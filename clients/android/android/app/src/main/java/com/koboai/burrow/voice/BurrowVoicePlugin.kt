@@ -322,6 +322,23 @@ class BurrowVoicePlugin : Plugin() {
         call.resolve()
     }
 
+    /**
+     * `{voice}`: the iPhone removes one downloaded Pocket voice (task 01a22398
+     * stage 4). Not built on Android yet: its rows carry no `removable`, so
+     * the page offers no remove button; a call resolves `{removed: false,
+     * reason: "unsupported"}`.
+     */
+    @PluginMethod
+    fun removeVoice(call: PluginCall) {
+        call.resolve(JSObject().put("removed", false).put("reason", "unsupported"))
+    }
+
+    /** The iPhone removes the whole Pocket engine; not built on Android yet (see [removeVoice]). */
+    @PluginMethod
+    fun removeModel(call: PluginCall) {
+        call.resolve(JSObject().put("removed", false).put("reason", "unsupported"))
+    }
+
     // MARK: Replies
 
     fun prepareModel(voice: String?): JSObject =
@@ -670,6 +687,8 @@ class BurrowVoicePlugin : Plugin() {
                 "prepareModel",
                 "sampleVoice",
                 "stopSample",
+                "removeVoice",
+                "removeModel",
             )
 
         /** The events this plugin sends, in the iOS names. */

@@ -222,7 +222,8 @@ final class AVClipPlayer: NSObject, ClipPlaying, AVAudioPlayerDelegate {
 }
 
 enum ClipPlaybackError: Error {
-    case refused, http(Int)
+    case refused
+    case http(Int)
 }
 
 /// A plain GET; a clip is a few tens of KB.

@@ -712,6 +712,120 @@ final class PocketSpeakerTests: XCTestCase {
 
     // MARK: Pure parts
 
+    // MARK: Sizes and removal (task 01a22398 stage 4)
+
+    /// Every file under `dir`, recursively (an absent directory has none).
+    private func filesUnder(_ dir: URL) -> [String] {
+        guard let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
+        return walk.compactMap { item -> String? in
+            guard let url = item as? URL, (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+            return url.lastPathComponent
+        }
+    }
+
+    /// The model and javert downloaded and ready.
+    private func downloaded() async -> (BurrowVoicePlugin, ReplySpeakerSpy, PocketModelStore, FakeFetcher) {
+        let fetcher = FakeFetcher()
+        let store = makeStore(files(), fetcher)
+        let (plugin, system) = makePlugin(store: store)
+        _ = plugin.prepareModel(voice: "pocket-tts:javert")
+        await store.waitForJob()
+        await voiceStores["javert"]?.waitForJob()
+        XCTAssertEqual(store.state, .ready)
+        XCTAssertEqual(voiceStores["javert"]?.state, .ready)
+        return (plugin, system, store, fetcher)
+    }
+
+    func testRowsCarryTheirSizeAndWhatIsDownloaded() async {
+        let fetcher = FakeFetcher()
+        let store = makeStore(files(), fetcher)
+        let (plugin, _) = makePlugin(store: store)
+        func row(_ id: String) -> [String: Any]? {
+            (plugin.voiceList()["voices"] as? [[String: Any]])?.first { $0["id"] as? String == id }
+        }
+        let engine = plugin.voiceList()["engine"] as? [String: Any]
+        XCTAssertEqual(engine?["size"] as? Int64, store.total)
+        XCTAssertEqual(engine?["downloaded"] as? Bool, false)
+        let javert = PocketTTSManifest.voice(named: "javert")!
+        XCTAssertEqual(row("pocket-tts:javert")?["size"] as? Int, javert.size)
+        XCTAssertEqual(row("pocket-tts:javert")?["downloaded"] as? Bool, false)
+        XCTAssertEqual(row("pocket-tts:marius")?["downloaded"] as? Bool, false)
+
+        _ = plugin.prepareModel(voice: "pocket-tts:javert")
+        await store.waitForJob()
+        await voiceStores["javert"]?.waitForJob()
+        XCTAssertEqual((plugin.voiceList()["engine"] as? [String: Any])?["downloaded"] as? Bool, true)
+        XCTAssertEqual(row("pocket-tts:marius")?["downloaded"] as? Bool, true)
+        XCTAssertEqual(row("pocket-tts:marius")?["removable"] as? Bool, false, "the default goes only with the engine")
+        XCTAssertEqual(row("pocket-tts:javert")?["downloaded"] as? Bool, true)
+        XCTAssertEqual(row("pocket-tts:javert")?["removable"] as? Bool, true)
+        XCTAssertEqual(row("pocket-tts:alba")?["downloaded"] as? Bool, false)
+        // A system row carries none of it.
+        XCTAssertNil(row("en-best")?["size"])
+    }
+
+    func testRemovingAVoiceDeletesItsFileAndNothingElse() async {
+        let (plugin, _, store, _) = await downloaded()
+        let javert = voiceStores["javert"]!
+        let file = javert.localURL(javert.files[0])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        // A half-downloaded part is cleared too.
+        FileManager.default.createFile(atPath: file.appendingPathExtension("part").path, contents: Data("x".utf8))
+
+        let result = await plugin.removeVoice(voice: "pocket-tts:javert")
+        XCTAssertEqual(result["removed"] as? Bool, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.appendingPathExtension("part").path))
+        XCTAssertEqual(javert.state, .absent)
+        XCTAssertEqual(store.state, .ready, "the engine stays")
+        XCTAssertTrue(store.files.allSatisfy { FileManager.default.fileExists(atPath: store.localURL($0).path) })
+        let removed = events.filter { $0.name == "model" }.last?.data
+        XCTAssertEqual(removed?["state"] as? String, "removed")
+        XCTAssertEqual(removed?["voice"] as? String, "pocket-tts:javert")
+
+        let refused = await plugin.removeVoice(voice: "pocket-tts:marius")
+        XCTAssertEqual(refused["reason"] as? String, "with_engine")
+        XCTAssertEqual((await plugin.removeVoice(voice: "en-best"))["reason"] as? String, "unknown_voice")
+    }
+
+    func testRemovingTheEngineLeavesNoModelFileAndRepliesFallToARealSystemVoice() async {
+        let (plugin, system, store, fetcher) = await downloaded()
+        let leftover = root.deletingLastPathComponent().appendingPathComponent("leftover-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: leftover.appendingPathComponent("old.bin").path, contents: Data("x".utf8))
+        plugin.pocketLeftovers = { [leftover] }
+        // A voice file this launch never opened is still under the root.
+        let stray = PocketModelStore.directory(for: .weights, under: root).appendingPathComponent("languages/english/embeddings/alba.safetensors")
+        FileManager.default.createFile(atPath: stray.path, contents: Data("alba".utf8))
+        XCTAssertFalse(filesUnder(root).isEmpty)
+
+        let result = await plugin.removeModel()
+        XCTAssertEqual(result["removed"] as? Bool, true)
+        XCTAssertEqual(filesUnder(root), [], "no model file is left")
+        XCTAssertEqual(filesUnder(leftover), [])
+        XCTAssertEqual(store.state, .absent)
+        XCTAssertEqual(voiceStores["javert"]?.state, .absent)
+        XCTAssertGreaterThanOrEqual(engine.releases, 1)
+        XCTAssertEqual(events.filter { $0.name == "model" }.last?.data["state"] as? String, "removed")
+
+        // The next reply, even in the remembered Pocket voice, is read by the
+        // best system voice (never a novelty one) and downloads nothing.
+        plugin.voiceCatalog = NoveltyFirstVoices()
+        let fetchesBefore = fetcher.offsets.values.map(\.count).reduce(0, +)
+        let reply = plugin.speakReply(id: "r9", text: "Hello.", voice: PocketVoice.id)
+        await settle()
+        XCTAssertEqual(reply["voice"] as? String, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(reply["fellBack"] as? Bool, true)
+        XCTAssertEqual(system.spoken.last, "r9")
+        XCTAssertEqual(store.state, .absent, "no download restarts by itself")
+        XCTAssertEqual(fetcher.offsets.values.map(\.count).reduce(0, +), fetchesBefore)
+
+        // Choosing it again downloads it again.
+        _ = plugin.prepareModel(voice: PocketVoice.id)
+        await store.waitForJob()
+        XCTAssertEqual(store.state, .ready)
+    }
+
     func testPartQueueReleasesInOrderAndDropsRepeats() {
         var queue = ReplyPartQueue()
         XCTAssertEqual(queue.add(seq: 1, text: "b"), [])
@@ -759,6 +873,18 @@ final class ReplySpeakerSpy: VoiceSpeaking {
         guard let id else { return }
         self.id = nil
         onEvent?(ReplySpeechEvent(id: id, state: .stopped, reason: reason))
+    }
+}
+
+/// A compact-only phone: a novelty voice sorts first by name.
+private struct NoveltyFirstVoices: ReplyVoiceCatalog {
+    func installedVoices() -> [ReplyVoice] {
+        [
+            ReplyVoice(
+                id: "com.apple.speech.synthesis.voice.Albert", name: "Albert", quality: .default, language: "en-US",
+                isNovelty: true),
+            ReplyVoice(id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", quality: .default, language: "en-US"),
+        ]
     }
 }
 

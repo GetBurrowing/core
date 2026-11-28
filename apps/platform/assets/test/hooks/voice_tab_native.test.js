@@ -64,7 +64,12 @@ import VoiceTab, {
 import { onDeviceVoiceCapability } from "../../js/lib/on_device_voice.js"
 import VoiceTabNative from "../../js/hooks/voice_tab_native_runtime.js"
 import { DRAG_CANCEL_PX } from "../../js/hooks/voice_tab_shared.js"
-import { REPLY_VOICE_KEY, VOICE_NAMESPACE } from "../../js/hooks/voice_tab_native_runtime.js"
+import {
+  POCKET_OFFER_KEY,
+  POCKET_STALL_MS,
+  REPLY_VOICE_KEY,
+  VOICE_NAMESPACE,
+} from "../../js/hooks/voice_tab_native_runtime.js"
 import { __resetForTests as resetClientState } from "../../js/client_state.js"
 
 const REASONS = ["os_too_old", "unavailable", "locale_unsupported", "speech_permission_denied", "assets_missing"]
@@ -810,6 +815,8 @@ describe("reply voices on the device", () => {
           { id: "v-default", name: "Samantha", quality: "default" },
         ],
         sample: false,
+        engine: null,
+        offer_done: false,
         selected: "v-premium",
         missing: false,
         missing_pocket: false,
@@ -1200,5 +1207,140 @@ describe("voice samples on the device (task 01a22398 stage 3)", () => {
     expect(plugin.stopSample).toHaveBeenCalledTimes(1)
     t.handlers.voice_native_stop()
     expect(plugin.stopSample).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("the natural voice's offer, download state and removal (task 01a22398 stage 4)", () => {
+  let store
+  const offerKey = `suite:${VOICE_NAMESPACE}:${POCKET_OFFER_KEY}:u1`
+  const LISTED = {
+    voices: [
+      {
+        id: "pocket-tts:marius",
+        name: "Pocket TTS (Marius)",
+        quality: "neural",
+        language: "en",
+        model: { state: "ready", received: 10, total: 10 },
+        size: 6194424,
+        downloaded: true,
+        removable: false,
+      },
+      {
+        id: "pocket-tts:javert",
+        name: "Pocket TTS (Javert)",
+        quality: "neural",
+        language: "en",
+        model: { state: "ready", received: 10, total: 10 },
+        size: 6194424,
+        downloaded: true,
+        removable: true,
+      },
+      ...VOICES.voices,
+    ],
+    default: "v-premium",
+    sample: true,
+    engine: { size: 437400422, downloaded: true },
+  }
+  const pocketPlugin = () => {
+    const plugin = fakePlugin({ voices: LISTED })
+    plugin.prepareModel = vi.fn(() => Promise.resolve({ state: "downloading" }))
+    plugin.removeVoice = vi.fn(() => Promise.resolve({ removed: true }))
+    plugin.removeModel = vi.fn(() => Promise.resolve({ removed: true }))
+    return plugin
+  }
+  beforeEach(() => {
+    store = new Map()
+    vi.stubGlobal("localStorage", {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+      key: (i) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size
+      },
+    })
+    resetClientState()
+  })
+
+  it("lists sizes, what is downloaded and the engine; the offer is unanswered", async () => {
+    install({ plugin: pocketPlugin() })
+    const t = await mount()
+    await settle()
+    const listed = t.sent("voice_native_voices").at(-1)
+    expect(listed.engine).toEqual({ size: 437400422, downloaded: true })
+    expect(listed.offer_done).toBe(false)
+    expect(listed.voices[1]).toMatchObject({ id: "pocket-tts:javert", size: 6194424, downloaded: true, removable: true })
+    expect(listed.voices[2]).toEqual({ id: "v-premium", name: "Zoe", quality: "premium" })
+  })
+
+  it("an answered offer is kept per user and read back on the next launch", async () => {
+    install({ plugin: pocketPlugin() })
+    const t = await mount()
+    await settle()
+    t.handlers.voice_native_offer_done({ choice: "nonsense" })
+    expect(store.has(offerKey)).toBe(false)
+    t.handlers.voice_native_offer_done({ choice: "dismissed" })
+    expect(JSON.parse(store.get(offerKey))).toBe("dismissed")
+    const again = await mount()
+    await settle()
+    expect(again.sent("voice_native_voices").at(-1).offer_done).toBe(true)
+  })
+
+  it("removing a voice or the engine calls the plugin, then re-lists the voices", async () => {
+    const plugin = pocketPlugin()
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    expect(plugin.voices).toHaveBeenCalledTimes(1)
+    t.handlers.voice_native_remove_voice({ id: "pocket-tts:javert" })
+    await settle()
+    expect(plugin.removeVoice).toHaveBeenCalledWith({ voice: "pocket-tts:javert" })
+    expect(plugin.voices).toHaveBeenCalledTimes(2)
+    t.handlers.voice_native_remove_voice({ id: "v-premium" })
+    await settle()
+    expect(plugin.removeVoice).toHaveBeenCalledTimes(1)
+    t.handlers.voice_native_remove_engine()
+    await settle()
+    expect(plugin.removeModel).toHaveBeenCalledTimes(1)
+    expect(plugin.voices).toHaveBeenCalledTimes(3)
+    expect(plugin.prepareModel).not.toHaveBeenCalled()
+    plugin.emit("model", { state: "removed", received: 0, total: 437400422 })
+    expect(t.sent("voice_native_model").at(-1)).toMatchObject({ state: "removed" })
+  })
+
+  it("retry calls prepareModel for that voice", async () => {
+    const plugin = pocketPlugin()
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    t.handlers.voice_native_prepare({ id: "pocket-tts:javert" })
+    expect(plugin.prepareModel).toHaveBeenCalledWith({ voice: "pocket-tts:javert" })
+    t.handlers.voice_native_prepare({ id: "v-premium" })
+    expect(plugin.prepareModel).toHaveBeenCalledTimes(1)
+  })
+
+  it("no bytes for POCKET_STALL_MS while downloading says stalled; bytes reset the clock", async () => {
+    const plugin = pocketPlugin()
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    vi.useFakeTimers()
+    plugin.emit("model", { state: "downloading", received: 100, total: 1000 })
+    vi.advanceTimersByTime(POCKET_STALL_MS - 1000)
+    plugin.emit("model", { state: "downloading", received: 101, total: 1000 })
+    vi.advanceTimersByTime(POCKET_STALL_MS - 1000)
+    expect(t.sent("voice_native_model_stalled")).toEqual([])
+    // The same figure again is no progress.
+    plugin.emit("model", { state: "downloading", received: 101, total: 1000 })
+    vi.advanceTimersByTime(1000)
+    expect(t.sent("voice_native_model_stalled")).toEqual([{ received: 101 }])
+    // After a stall the next byte reaches the server even within the same percent.
+    const before = t.sent("voice_native_model").length
+    plugin.emit("model", { state: "downloading", received: 102, total: 1000 })
+    expect(t.sent("voice_native_model").length).toBe(before + 1)
+    // Ready stops the clock.
+    plugin.emit("model", { state: "ready", received: 1000, total: 1000 })
+    vi.advanceTimersByTime(POCKET_STALL_MS * 2)
+    expect(t.sent("voice_native_model_stalled")).toHaveLength(1)
   })
 })

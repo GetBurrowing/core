@@ -316,8 +316,19 @@ defmodule PlatformWeb.Components.Voice do
   attr :sample?, :boolean, default: false, doc: "on-device: the app plays voice samples"
   attr :sampling, :string, default: nil, doc: "on-device: the voice whose sample is playing"
 
+  attr :engine, :map,
+    default: nil,
+    doc: "on-device: the natural voice's engine, %{size, downloaded}"
+
+  attr :offer_done?, :boolean, default: false, doc: "on-device: the one-time offer was answered"
+  attr :pocket_ready, :string, default: nil, doc: "on-device: the voice that just became ready"
+  attr :pocket_stalled?, :boolean, default: false, doc: "on-device: its download stopped"
+
   def voice_area(assigns) do
-    assigns = assign(assigns, :card?, assigns.on_device? and assigns.mic_permission == :denied)
+    assigns =
+      assigns
+      |> assign(:card?, assigns.on_device? and assigns.mic_permission == :denied)
+      |> assign_pocket()
 
     ~H"""
     <%= if @on_device? do %>
@@ -443,6 +454,22 @@ defmodule PlatformWeb.Components.Voice do
       >
         {@caption}
       </p>
+      <.pocket_offer
+        :if={@offer}
+        voice={@offer}
+        engine={@engine}
+        sample?={@sample?}
+      />
+      <.pocket_download
+        :if={
+          not @voice_sheet? and
+            pocket_download_shown?(@pocket_current, @pocket_ready, @pocket_stalled?)
+        }
+        id="voice-pocket-download-page"
+        voice={@pocket_current}
+        ready?={@pocket_ready == @voice}
+        stalled?={@pocket_stalled?}
+      />
       <.voice_settings_sheet
         :if={@voices != []}
         open={@voice_sheet?}
@@ -452,6 +479,9 @@ defmodule PlatformWeb.Components.Voice do
         pocket_missing?={@pocket_missing?}
         sample?={@sample?}
         sampling={@sampling}
+        engine={@engine}
+        pocket_ready={@pocket_ready}
+        pocket_stalled?={@pocket_stalled?}
       />
       <div id="voice-audio" class="hidden" phx-update="ignore"></div>
     </div>
@@ -906,6 +936,9 @@ defmodule PlatformWeb.Components.Voice do
   attr :pocket_missing?, :boolean, default: false
   attr :sample?, :boolean, default: false
   attr :sampling, :string, default: nil
+  attr :engine, :map, default: nil
+  attr :pocket_ready, :string, default: nil
+  attr :pocket_stalled?, :boolean, default: false
 
   # The reply voice (on the device only), in the sheet the voice settings
   # button opens, with rows like the partner sheet's: the phone's installed
@@ -937,8 +970,29 @@ defmodule PlatformWeb.Components.Voice do
       <h2 class="px-2.5 pt-1 pb-2.5 text-base font-semibold text-base-content" aria-hidden="true">
         Reply voice
       </h2>
+      <div
+        :if={@engine && Enum.any?(@voices, &(&1.quality == "neural"))}
+        id="voice-pocket-engine"
+        data-role="pocket-engine"
+        class="flex items-center gap-2 px-2.5 pb-2 text-xs text-subtle"
+      >
+        <span class="flex-1">
+          Voice engine · {mb(@engine.size)}{if @engine.downloaded, do: " · Downloaded"}
+        </span>
+        <button
+          :if={@engine.downloaded}
+          type="button"
+          id="voice-pocket-remove-engine"
+          data-role="pocket-remove-engine"
+          phx-click="voice_native_remove_engine"
+          aria-label="Remove the voice engine"
+          class="btn btn-xs btn-ghost min-h-11 font-normal text-subtle"
+        >
+          <span class="hero-trash size-4" aria-hidden="true"></span> Remove
+        </button>
+      </div>
       <div id="voice-native-voice" class="flex max-h-[55vh] flex-col overflow-y-auto">
-        <div :for={{v, i} <- Enum.with_index(@voices)} class="flex items-center gap-1">
+        <div :for={{v, i} <- Enum.with_index(@voices)} class="flex flex-wrap items-center gap-1">
           <button
             type="button"
             id={"voice-opt-#{i}"}
@@ -951,10 +1005,34 @@ defmodule PlatformWeb.Components.Voice do
             <span class="min-w-0 flex-1">
               <b class="block text-[15px] font-semibold text-base-content">{v.name}</b>
               <small class="block text-xs text-subtle">{voice_quality(v.quality)}</small>
+              <small :if={v[:size]} data-role="voice-size" class="block text-xs text-subtle">
+                {mb(v.size)}{if v[:downloaded], do: " · Downloaded"}
+              </small>
             </span>
             <small :if={v.id == @voice} class="text-sm text-subtle">current</small>
           </button>
           <.voice_sample_button :if={@sample?} index={i} voice={v} playing?={v.id == @sampling} />
+          <button
+            :if={v[:removable]}
+            type="button"
+            id={"voice-remove-#{i}"}
+            data-role="pocket-remove-voice"
+            data-remove-voice={v.id}
+            phx-click="voice_native_remove_voice"
+            phx-value-voice={v.id}
+            aria-label={"Remove #{v.name}"}
+            class="btn btn-sm btn-square btn-ghost min-h-11 min-w-11 shrink-0 rounded-field font-normal text-subtle"
+          >
+            <span class="hero-trash size-5" aria-hidden="true"></span>
+          </button>
+          <.pocket_download
+            :if={v.id == @voice and pocket_download_shown?(v, @pocket_ready, @pocket_stalled?)}
+            id={"voice-pocket-download-#{i}"}
+            voice={v}
+            ready?={@pocket_ready == v.id}
+            stalled?={@pocket_stalled?}
+            class="basis-full px-2.5 pb-2"
+          />
         </div>
       </div>
       <div class="flex flex-col gap-1 px-2.5 pt-2 pb-1">
@@ -964,9 +1042,6 @@ defmodule PlatformWeb.Components.Voice do
           class="text-xs text-secondary"
         >
           Your chosen voice isn't available. Using {@current.name} instead.
-        </p>
-        <p :if={@pocket.progress} id="voice-native-pocket-progress" class="text-xs text-secondary">
-          {@pocket.progress}
         </p>
         <p :if={@pocket.meanwhile} id="voice-native-pocket-meanwhile" class="text-xs text-secondary">
           {@pocket.meanwhile}
@@ -985,6 +1060,150 @@ defmodule PlatformWeb.Components.Voice do
     </.sheet>
     """
   end
+
+  # The natural voice beyond picking it (task 01a22398 stage 4): which
+  # Pocket voice the offer shows, and the chosen one when it is Pocket.
+  defp assign_pocket(assigns) do
+    voices = assigns[:voices] || []
+    current = Enum.find(voices, &(&1.id == assigns[:voice] and &1.quality == "neural"))
+    system_chosen? = Enum.any?(voices, &(&1.id == assigns[:voice] and &1.quality != "neural"))
+
+    offer =
+      if assigns.on_device? and not assigns.offer_done? and system_chosen?,
+        do: Enum.find(voices, &(&1.quality == "neural"))
+
+    assigns |> assign(:offer, offer) |> assign(:pocket_current, current)
+  end
+
+  @doc """
+  Whether the chosen Pocket voice has a download state to show: downloading,
+  getting ready, failed or stopped, or the moment it became ready.
+  """
+  def pocket_download_shown?(nil, _ready, _stalled?), do: false
+
+  def pocket_download_shown?(%{id: id} = voice, ready, stalled?) do
+    state = get_in(voice, [:model, :state])
+    ready == id or stalled? or state in ~w(downloading compiling failed)
+  end
+
+  attr :voice, :map, required: true
+  attr :engine, :map, default: nil
+  attr :sample?, :boolean, default: false
+
+  # The one-time offer: a line, a sample of the default natural voice (the
+  # hosted clip; nothing downloads), the download, and not now.
+  defp pocket_offer(assigns) do
+    ~H"""
+    <div
+      id="voice-pocket-offer"
+      data-role="pocket-offer"
+      class="flex w-full max-w-md flex-col gap-2 rounded-box border border-edge bg-base-100 p-3"
+    >
+      <p class="text-sm text-base-content">A more natural voice is available for replies.</p>
+      <div class="flex flex-wrap gap-2">
+        <button
+          :if={@sample?}
+          type="button"
+          id="voice-pocket-offer-sample"
+          data-role="pocket-offer-sample"
+          phx-click="voice_native_sample_voice"
+          phx-value-voice={@voice.id}
+          aria-label={"Play sample of #{short_name(@voice)}"}
+          class="btn btn-sm min-h-11 rounded-field border-edge bg-base-100 font-normal"
+        >
+          <span class="hero-play-solid size-4" aria-hidden="true"></span> Hear it
+        </button>
+        <button
+          type="button"
+          id="voice-pocket-offer-download"
+          data-role="pocket-offer-download"
+          phx-click="voice_native_offer"
+          phx-value-choice="download"
+          class="btn btn-sm btn-primary min-h-11 rounded-field font-normal"
+        >
+          Download ({mb(@engine && @engine.size)}, Wi-Fi recommended)
+        </button>
+        <button
+          type="button"
+          id="voice-pocket-offer-dismiss"
+          data-role="pocket-offer-dismiss"
+          phx-click="voice_native_offer"
+          phx-value-choice="dismiss"
+          class="btn btn-sm btn-ghost min-h-11 rounded-field font-normal"
+        >
+          Not now
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :voice, :map, required: true
+  attr :ready?, :boolean, default: false
+  attr :stalled?, :boolean, default: false
+  attr :class, :string, default: "w-full max-w-md"
+
+  # The chosen Pocket voice's download, on its row and (sheet closed) on the
+  # page: a bar with a whole percent, "getting ready" while it loads, a
+  # ready moment, or "download stopped" with a retry.
+  defp pocket_download(assigns) do
+    model = assigns.voice[:model] || %{state: "absent", received: 0, total: 0}
+    state = if assigns.ready?, do: "ready", else: model.state
+
+    state =
+      if assigns.stalled? and state == "downloading", do: "stopped", else: state
+
+    assigns = assigns |> assign(:state, state) |> assign(:pct, percent(model))
+
+    ~H"""
+    <div id={@id} data-role="pocket-download" data-state={@state} class={["text-xs", @class]}>
+      <div :if={@state == "downloading"} data-role="pocket-progress" class="flex items-center gap-2">
+        <div
+          class="h-1.5 flex-1 overflow-hidden rounded-full bg-base-200"
+          role="progressbar"
+          aria-label={"Downloading #{short_name(@voice)}"}
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={@pct}
+        >
+          <div class="h-full rounded-full bg-primary" style={"width: #{@pct}%"}></div>
+        </div>
+        <span data-role="pocket-percent" class="tabular-nums text-secondary">{@pct}%</span>
+      </div>
+      <p :if={@state == "compiling"} class="text-secondary">
+        Getting {short_name(@voice)} ready…
+      </p>
+      <p :if={@state == "ready"} data-role="pocket-ready" class="flex items-center gap-1 text-success">
+        <span class="hero-check-circle size-4" aria-hidden="true"></span>
+        {short_name(@voice)} is ready
+      </p>
+      <button
+        :if={@state in ~w(failed stopped)}
+        type="button"
+        data-role="pocket-retry"
+        phx-click="voice_native_retry_download"
+        class="btn btn-xs btn-ghost min-h-11 px-0 font-normal text-secondary"
+      >
+        Download stopped. Tap to retry.
+      </button>
+    </div>
+    """
+  end
+
+  # "Pocket TTS (Marius)" -> "Marius".
+  defp short_name(%{name: name}) do
+    case Regex.run(~r/\(([^)]+)\)\s*$/, name) do
+      [_, short] -> short
+      _ -> name
+    end
+  end
+
+  # Bytes as whole decimal megabytes ("437 MB", "6 MB").
+  defp mb(bytes) when is_integer(bytes) and bytes > 0,
+    do: "#{max(round(bytes / 1_000_000), 1)} MB"
+
+  defp mb(_bytes), do: "437 MB"
 
   attr :index, :integer, required: true
   attr :voice, :map, required: true
@@ -1022,10 +1241,11 @@ defmodule PlatformWeb.Components.Voice do
   end
 
   @doc """
-  The lines under the reply-voice list for Pocket TTS: `progress`
-  ("Downloading Pocket TTS · N%"), `meanwhile` ("Speaking with <system voice>
-  until it finishes"), `unavailable` and `credit` (the CC BY attribution,
-  whenever Pocket TTS is the chosen voice). All nil/false for a system voice.
+  The lines under the reply-voice list for Pocket TTS: `meanwhile`
+  ("Speaking with <system voice> until it finishes"), `unavailable` and
+  `credit` (the CC BY attribution, whenever Pocket TTS is the chosen voice).
+  All nil/false for a system voice. Download progress is a bar on the
+  chosen row (`pocket_download`, task 01a22398 stage 4).
   """
   def pocket_status(current, system, pocket_missing?)
 
@@ -1034,8 +1254,6 @@ defmodule PlatformWeb.Components.Voice do
     waiting? = model.state in ~w(absent downloading compiling)
 
     %{
-      progress:
-        if(model.state == "downloading", do: "Downloading Pocket TTS · #{percent(model)}%"),
       meanwhile: if(waiting? and system, do: "Speaking with #{system.name} until it finishes"),
       unavailable: model.state == "failed",
       credit: pocket_credit(pocket.id)
@@ -1043,10 +1261,10 @@ defmodule PlatformWeb.Components.Voice do
   end
 
   def pocket_status(_current, _system, true),
-    do: %{progress: nil, meanwhile: nil, unavailable: true, credit: nil}
+    do: %{meanwhile: nil, unavailable: true, credit: nil}
 
   def pocket_status(_current, _system, _missing?),
-    do: %{progress: nil, meanwhile: nil, unavailable: false, credit: nil}
+    do: %{meanwhile: nil, unavailable: false, credit: nil}
 
   # The Pocket TTS voices whose source clip is CC BY 4.0 and so must be
   # credited too (task 01a20fdd stage 4; clients/ios/.../PocketTTS/THIRD_PARTY.md).

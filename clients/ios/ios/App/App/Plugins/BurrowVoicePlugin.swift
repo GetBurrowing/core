@@ -149,7 +149,7 @@ final class SystemVoiceTranscriber: VoiceTranscribing {
 ///
 /// Methods: `capabilities`, `prepare`, `start`, `stop`, `cancel`, `speak`,
 /// `stopSpeaking`, `openSettings`, `voices`, `speakPart`, `prepareModel`,
-/// `sampleVoice`, `stopSample`.
+/// `sampleVoice`, `stopSample`, `removeVoice`, `removeModel`.
 /// Events: `partial {text}`, `final {text}`, `ended {reason}`,
 /// `speech {id, state, reason}`, `route {label}`,
 /// `model {state, received, total, reason}`, `sample {voice, state, reason}`.
@@ -178,6 +178,9 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         // Voice samples (task 01a22398 stage 3).
         CAPPluginMethod(name: "sampleVoice", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopSample", returnType: CAPPluginReturnPromise),
+        // Removing Pocket voices and the engine (task 01a22398 stage 4).
+        CAPPluginMethod(name: "removeVoice", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeModel", returnType: CAPPluginReturnPromise),
     ]
 
     static let events = ["partial", "final", "ended", "speech", "route", "model", "sample"]
@@ -205,6 +208,9 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
     var languageCode: () -> String = { AVSpeechSynthesisVoice.currentLanguageCode() }
     /// Plays a voice's sample without picking it (task 01a22398 stage 3).
     lazy var sampler: VoiceSampler = MainActor.assumeIsolated { VoiceSampler.system() }
+    /// Other places an older build or the DEBUG probe may have left Pocket
+    /// files, cleared with the engine (task 01a22398 stage 4).
+    var pocketLeftovers: () -> [URL] = { BurrowVoicePlugin.defaultPocketLeftovers() }
     var callState: @MainActor () -> any VoiceCallState = { CallController.shared }
     /// Asks for the microphone if iOS has not yet; true when granted.
     var micPermission: @MainActor () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
@@ -239,6 +245,9 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
     private var droppedID: String?
     /// The last whole percent traced while the model downloads.
     private var lastTracedPercent: Int64?
+    /// The engine was removed: a reply in a remembered Pocket voice no
+    /// longer starts a download; only an explicit `prepareModel` does.
+    private var pocketRemoved = false
 
     override public func load() {
         observeSystem()
@@ -394,7 +403,7 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         let pocket = requested.flatMap { PocketVoice.isPocket($0) ? pocketAvailability($0) : nil } ?? .unsupported
         let resolved = ReplyVoicePicker.resolve(
             requested: requested, language: languageCode(), in: voiceCatalog.installedVoices(), pocket: pocket)
-        if resolved.reason == "model_not_ready" { preparePocket(requested) }
+        if resolved.reason == "model_not_ready", !pocketRemoved { preparePocket(requested) }
         let pocketReads = resolved.voice.map { PocketVoice.isPocket($0.id) } == true
         VoiceTrace.log(
             Self.replyVoiceTrace(
@@ -629,17 +638,21 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
     func voiceList() -> [String: Any] {
         let voices = ReplyVoicePicker.voices(for: languageCode(), in: voiceCatalog.installedVoices())
         var rows = voices.map(\.data)
+        var engine: [String: Any]?
         if PocketVoice.speaks(languageCode()), let store = pocketStore() {
             let others = PocketTTSManifest.voices.dropFirst().sorted { $0.displayName < $1.displayName }
             let pocket = ([PocketTTSManifest.voices[0]] + others).compactMap { voice -> [String: Any]? in
                 guard var row = PocketVoice.entry(for: voice.name)?.data else { return nil }
                 row["model"] = pocketModel(for: voice, core: store)
+                // Sizes and what is on the phone (task 01a22398 stage 4).
+                row.merge(pocketFootprint(for: voice, core: store)) { _, new in new }
                 return row
             }
             rows.insert(contentsOf: pocket, at: 0)
+            engine = ["size": store.total, "downloaded": store.state == .ready]
         }
         // `sample`: this build plays voice samples (task 01a22398 stage 3).
-        return ["voices": rows, "default": voices.first?.id ?? NSNull(), "sample": true]
+        return ["voices": rows, "default": voices.first?.id ?? NSNull(), "sample": true, "engine": engine ?? NSNull()]
     }
 
     /// `{id, seq, text, final, voice?}`: one sentence of a streamed reply
@@ -692,6 +705,7 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @MainActor
     func prepareModel(voice requested: String? = nil) -> [String: Any] {
+        pocketRemoved = false
         guard let store = pocketStore() else {
             return ["state": "absent", "received": 0, "total": 0, "reason": pocketGate().reason ?? NSNull()]
         }
@@ -823,6 +837,78 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
             self.releaseSessionIfIdle()
             call.resolve()
         }
+    }
+
+    /// A Pocket row's `size` (its embedding file), `downloaded` and
+    /// `removable`. The default voice comes with the engine: it is removed
+    /// only with it.
+    @MainActor
+    private func pocketFootprint(for voice: PocketTTSVoice, core: PocketModelStore) -> [String: Any] {
+        let isDefault = voice.name == PocketTTSManifest.voice
+        let here = core.state == .ready && (isDefault || pocketVoiceStore(voice)?.state == .ready)
+        return ["size": voice.size, "downloaded": here, "removable": here && !isDefault]
+    }
+
+    /// `{voice}` (task 01a22398 stage 4): deletes one downloaded Pocket voice
+    /// (its embedding file) from the phone. The default voice comes with the
+    /// engine and is refused (`with_engine`); remove the engine instead.
+    /// Resolves `{removed: true}` or `{removed: false, reason}`; then `model
+    /// {state: "removed", voice}`.
+    @objc func removeVoice(_ call: CAPPluginCall) {
+        let voice = call.getString("voice")
+        Task { @MainActor in call.resolve(await self.removeVoice(voice: voice)) }
+    }
+
+    @MainActor
+    func removeVoice(voice requested: String?) async -> [String: Any] {
+        guard let requested, let voice = PocketVoice.voice(for: requested) else { return ["removed": false, "reason": "unknown_voice"] }
+        guard voice.name != PocketTTSManifest.voice else { return ["removed": false, "reason": "with_engine"] }
+        guard let store = pocketVoiceStore(voice) else { return ["removed": false, "reason": "unsupported"] }
+        if pocketInstance?.isSpeaking == true { stopSpeakers(reason: "removed") }
+        await store.remove()
+        emit("model", ["state": "removed", "voice": requested, "received": 0, "total": voice.size, "reason": NSNull()])
+        releaseSessionIfIdle()
+        return ["removed": true]
+    }
+
+    /// `{}` (task 01a22398 stage 4): deletes the whole Pocket engine from
+    /// the phone, every voice with it, and anything an older build or the
+    /// DEBUG probe left. Replies fall back to the best system voice, which
+    /// is never a novelty voice, and a remembered Pocket voice no longer
+    /// restarts the download until `prepareModel` is called. Resolves
+    /// `{removed: true}`; then `model {state: "removed"}`.
+    @objc func removeModel(_ call: CAPPluginCall) {
+        Task { @MainActor in call.resolve(await self.removeModel()) }
+    }
+
+    @MainActor
+    func removeModel() async -> [String: Any] {
+        guard let store = pocketStore() else { return ["removed": false, "reason": "unsupported"] }
+        pocketRemoved = true
+        if pocketInstance?.isSpeaking == true { stopSpeakers(reason: "removed") }
+        for voiceStore in voiceStores.values { await voiceStore.remove() }
+        await store.remove()
+        pocketEngine.release()
+        // The whole directory: voices this launch never opened go too.
+        try? FileManager.default.removeItem(at: store.root)
+        for leftover in pocketLeftovers() { try? FileManager.default.removeItem(at: leftover) }
+        lastTracedPercent = nil
+        emit("model", ["state": "removed", "received": 0, "total": store.total, "reason": NSNull()])
+        releaseSessionIfIdle()
+        return ["removed": true]
+    }
+
+    /// The DEBUG probe's copy and the vendored host's own cache.
+    nonisolated static func defaultPocketLeftovers() -> [URL] {
+        let files = FileManager.default
+        var out: [URL] = []
+        if let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            out.append(support.appendingPathComponent("PocketTTS-probe", isDirectory: true))
+        }
+        if let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            out.append(caches.appendingPathComponent("pocket-tts-swift", isDirectory: true))
+        }
+        return out
     }
 
     // MARK: Helpers

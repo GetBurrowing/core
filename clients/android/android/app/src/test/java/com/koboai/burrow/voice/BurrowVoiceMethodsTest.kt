@@ -48,6 +48,8 @@ class BurrowVoiceMethodsTest {
                 "prepareModel",
                 "sampleVoice",
                 "stopSample",
+                "removeVoice",
+                "removeModel",
             )
         assertEquals(expected, BurrowVoicePlugin.METHODS)
         val reflected =

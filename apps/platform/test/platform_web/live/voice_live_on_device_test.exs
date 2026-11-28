@@ -759,13 +759,13 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     })
 
     d = doc(view)
-    assert text(d, "#voice-native-pocket-progress") == "Downloading Pocket TTS · 42%"
+    assert text(d, "#voice-pocket-download-0 [data-role=pocket-percent]") == "42%"
     assert text(d, "#voice-native-pocket-meanwhile") == "Speaking with Zoe until it finishes"
     assert text(d, "#voice-native-pocket-credit") == "Pocket TTS by Kyutai · CC BY 4.0"
     refute has_element?(view, "#voice-native-pocket-unavailable")
 
     hook(view, "voice_native_model", %{"state" => "ready", "received" => 1000, "total" => 1000})
-    refute has_element?(view, "#voice-native-pocket-progress")
+    refute has_element?(view, "[data-role=pocket-progress]")
     refute has_element?(view, "#voice-native-pocket-meanwhile")
     assert text(doc(view), "#voice-native-pocket-credit") == "Pocket TTS by Kyutai · CC BY 4.0"
   end
@@ -1061,6 +1061,326 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     assert conn.status == 200
     assert conn.resp_body == File.read!(Path.join(@samples_dir, "marius.m4a"))
     assert get(build_conn(), "/audio/voice-samples/manifest.json").status == 200
+  end
+
+  # ── the natural voice: offer, download state, sizes, removal ─────────
+  # (task 01a22398 stage 4)
+
+  @engine %{"size" => 437_400_422, "downloaded" => false}
+
+  defp pocket_row(name, state, opts \\ []) do
+    pocket(state, Keyword.get(opts, :received, 0), 1000, name)
+    |> Map.merge(%{
+      "size" => Keyword.get(opts, :size, 6_194_424),
+      "downloaded" => Keyword.get(opts, :downloaded, false),
+      "removable" => Keyword.get(opts, :removable, false)
+    })
+  end
+
+  defp list_pocket!(view, opts \\ []) do
+    hook(view, "voice_native_voices", %{
+      "voices" =>
+        Keyword.get(opts, :pockets, [
+          pocket_row("marius", "absent"),
+          pocket_row("javert", "absent")
+        ]) ++
+          @voices,
+      "selected" => Keyword.get(opts, :selected, "v-premium"),
+      "sample" => true,
+      "engine" => Keyword.get(opts, :engine, @engine),
+      "offer_done" => Keyword.get(opts, :offer_done, false)
+    })
+
+    view
+  end
+
+  defp click(view, sel), do: view |> element(sel) |> render_click()
+
+  test "the offer shows once Pocket rows exist and a system voice is chosen; showing it picks nothing",
+       %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!()
+
+    assert has_element?(view, ~s|[data-role="pocket-offer"]|)
+
+    assert text(doc(view), "#voice-pocket-offer-download") ==
+             "Download (437 MB, Wi-Fi recommended)"
+
+    assert text(doc(view), "#voice-pocket-offer p") ==
+             "A more natural voice is available for replies."
+
+    assert assigns(view).native_voice == "v-premium"
+    refute_push_event(view, "voice_native_voice", %{}, 50)
+    refute_push_event(view, "voice_native_prepare", %{}, 10)
+
+    # Its sample plays the default natural voice's hosted clip; nothing downloads.
+    click(view, "#voice-pocket-offer-sample")
+    assert_push_event(view, "voice_native_sample_play", %{id: "pocket-tts:marius"})
+    assert assigns(view).native_voice == "v-premium"
+  end
+
+  test "no offer without Pocket rows, once answered, or while a Pocket voice is chosen",
+       %{conn: conn} do
+    view = ready!(conn)
+    hook(view, "voice_native_voices", %{"voices" => @voices, "selected" => "v-premium"})
+    refute has_element?(view, ~s|[data-role="pocket-offer"]|)
+
+    list_pocket!(view, offer_done: true)
+    refute has_element?(view, ~s|[data-role="pocket-offer"]|)
+
+    list_pocket!(view, selected: "pocket-tts:javert")
+    refute has_element?(view, ~s|[data-role="pocket-offer"]|)
+
+    {:ok, browser, _html} = live(conn, ~p"/voice")
+    refute has_element?(browser, ~s|[data-role="pocket-offer"]|)
+  end
+
+  test "not now answers the offer for good", %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!()
+    click(view, "#voice-pocket-offer-dismiss")
+    assert_push_event(view, "voice_native_offer_done", %{choice: "dismissed"})
+    refute has_element?(view, ~s|[data-role="pocket-offer"]|)
+    assert assigns(view).native_voice == "v-premium"
+    refute_push_event(view, "voice_native_voice", %{}, 50)
+  end
+
+  test "download picks the default Pocket voice through the pick path", %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!()
+    click(view, "#voice-pocket-offer-download")
+    assert_push_event(view, "voice_native_voice", %{id: "pocket-tts:marius"})
+    assert_push_event(view, "voice_native_offer_done", %{choice: "accepted"})
+    assert assigns(view).native_voice == "pocket-tts:marius"
+    refute has_element?(view, ~s|[data-role="pocket-offer"]|)
+  end
+
+  test "a Pocket pick in the sheet answers the offer too; a system pick does not",
+       %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!()
+    pick(view, "v-default")
+    refute_push_event(view, "voice_native_offer_done", %{}, 50)
+    pick(view, "pocket-tts:javert")
+    assert_push_event(view, "voice_native_offer_done", %{choice: "accepted"})
+    pick(view, "v-premium")
+    refute has_element?(view, ~s|[data-role="pocket-offer"]|)
+  end
+
+  test "the chosen Pocket row and, sheet closed, the page show a percent bar", %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!(selected: "pocket-tts:javert")
+
+    hook(view, "voice_native_model", %{
+      "state" => "downloading",
+      "received" => 427,
+      "total" => 1000
+    })
+
+    d = doc(view)
+    assert text(d, "#voice-pocket-download-1 [data-role=pocket-percent]") == "42%"
+    assert text(d, "#voice-pocket-download-page [data-role=pocket-percent]") == "42%"
+
+    assert attr_of(view, "#voice-pocket-download-page [role=progressbar]", "aria-valuenow") ==
+             "42"
+
+    assert attr_of(view, "#voice-pocket-download-page [role=progressbar] div", "style") ==
+             "width: 42%"
+
+    # Only the chosen row draws it.
+    refute has_element?(view, "#voice-pocket-download-0")
+    refute has_element?(view, "#voice-native-pocket-progress")
+
+    view |> element("#voice-settings") |> render_click()
+    refute has_element?(view, "#voice-pocket-download-page")
+    assert has_element?(view, "#voice-pocket-download-1 [data-role=pocket-progress]")
+
+    hook(view, "voice_native_model", %{
+      "state" => "downloading",
+      "received" => 990,
+      "total" => 1000
+    })
+
+    assert text(doc(view), "#voice-pocket-download-1 [data-role=pocket-percent]") == "99%"
+  end
+
+  test "finishing shows a ready moment on the row and the page, then the row reads current",
+       %{conn: conn} do
+    Application.put_env(:platform, :voice_pocket_ready_ms, 60)
+    on_exit(fn -> Application.delete_env(:platform, :voice_pocket_ready_ms) end)
+
+    view = conn |> ready!() |> list_pocket!(selected: "pocket-tts:javert")
+
+    hook(view, "voice_native_model", %{
+      "state" => "compiling",
+      "received" => 1000,
+      "total" => 1000
+    })
+
+    assert text(doc(view), "#voice-pocket-download-page") == "Getting Javert ready…"
+
+    hook(view, "voice_native_model", %{"state" => "ready", "received" => 1000, "total" => 1000})
+
+    assert text(doc(view), "#voice-pocket-download-page [data-role=pocket-ready]") ==
+             "Javert is ready"
+
+    assert has_element?(
+             view,
+             "#voice-pocket-download-1 [data-role=pocket-ready] .hero-check-circle"
+           )
+
+    Process.sleep(120)
+    refute has_element?(view, "[data-role=pocket-ready]")
+    refute has_element?(view, "#voice-pocket-download-page")
+    assert has_element?(view, ~s|button.opt[data-voice="pocket-tts:javert"][data-current]|)
+
+    # A model that was already ready is no news.
+    hook(view, "voice_native_model", %{"state" => "ready", "received" => 1000, "total" => 1000})
+    refute has_element?(view, "[data-role=pocket-ready]")
+  end
+
+  test "failed, or stalled for 30 s, says download stopped with a retry", %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!(selected: "pocket-tts:javert")
+
+    hook(view, "voice_native_model", %{
+      "state" => "downloading",
+      "received" => 100,
+      "total" => 1000
+    })
+
+    refute has_element?(view, "[data-role=pocket-retry]")
+
+    hook(view, "voice_native_model_stalled", %{"received" => 100})
+
+    assert text(doc(view), "#voice-pocket-download-page [data-role=pocket-retry]") ==
+             "Download stopped. Tap to retry."
+
+    refute has_element?(view, "#voice-pocket-download-page [data-role=pocket-progress]")
+
+    click(view, "#voice-pocket-download-page [data-role=pocket-retry]")
+    assert_push_event(view, "voice_native_prepare", %{id: "pocket-tts:javert"})
+    refute has_element?(view, "[data-role=pocket-retry]")
+
+    # Bytes again: the bar is back.
+    hook(view, "voice_native_model_stalled", %{"received" => 100})
+
+    hook(view, "voice_native_model", %{
+      "state" => "downloading",
+      "received" => 200,
+      "total" => 1000
+    })
+
+    refute has_element?(view, "[data-role=pocket-retry]")
+    assert has_element?(view, "#voice-pocket-download-page [data-role=pocket-progress]")
+
+    hook(view, "voice_native_model", %{"state" => "failed", "received" => 0, "total" => 1000})
+    assert has_element?(view, "#voice-pocket-download-1 [data-role=pocket-retry]")
+    click(view, "#voice-pocket-download-1 [data-role=pocket-retry]")
+    assert_push_event(view, "voice_native_prepare", %{id: "pocket-tts:javert"})
+  end
+
+  test "a stall while a system voice is chosen shows nothing", %{conn: conn} do
+    view = conn |> ready!() |> list_pocket!()
+    hook(view, "voice_native_model_stalled", %{"received" => 0})
+    refute assigns(view).native_pocket_stalled?
+    hook(view, "voice_native_retry_download", %{})
+    refute_push_event(view, "voice_native_prepare", %{}, 50)
+  end
+
+  test "sizes render: the engine once, each Pocket voice, downloaded or not", %{conn: conn} do
+    view =
+      conn
+      |> ready!()
+      |> list_pocket!(
+        pockets: [
+          pocket_row("marius", "ready", downloaded: true),
+          pocket_row("javert", "ready", downloaded: true, removable: true),
+          pocket_row("alba", "ready", size: 6_194_424)
+        ],
+        engine: %{"size" => 437_400_422, "downloaded" => true}
+      )
+
+    d = doc(view)
+    assert text(d, "#voice-pocket-engine span") == "Voice engine · 437 MB · Downloaded"
+
+    assert d |> q("[data-role=voice-size]") |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim())) ==
+             ["6 MB · Downloaded", "6 MB · Downloaded", "6 MB"]
+
+    assert d |> q("[data-role=pocket-remove-voice]") |> LazyHTML.attribute("data-remove-voice") ==
+             ["pocket-tts:javert"]
+
+    assert has_element?(
+             view,
+             ~s|#voice-pocket-remove-engine[aria-label="Remove the voice engine"]|
+           )
+
+    # System rows carry no size.
+    assert rows(d) |> Enum.take(-3) == ["Zoe · Premium", "Ava · Enhanced", "Samantha · Default"]
+  end
+
+  test "removing the chosen voice falls back to the first system voice", %{conn: conn} do
+    view =
+      conn
+      |> ready!()
+      |> list_pocket!(
+        selected: "pocket-tts:javert",
+        pockets: [
+          pocket_row("marius", "ready", downloaded: true),
+          pocket_row("javert", "ready", downloaded: true, removable: true)
+        ]
+      )
+
+    click(view, ~s|[data-remove-voice="pocket-tts:javert"]|)
+    assert_push_event(view, "voice_native_remove_voice", %{id: "pocket-tts:javert"})
+    assert_push_event(view, "voice_native_voice", %{id: "v-premium"})
+    assert assigns(view).native_voice == "v-premium"
+
+    # Not removable, or not listed: ignored.
+    hook(view, "voice_native_remove_voice", %{"voice" => "pocket-tts:marius"})
+    hook(view, "voice_native_remove_voice", %{"voice" => "v-default"})
+    refute_push_event(view, "voice_native_remove_voice", %{}, 50)
+  end
+
+  test "removing the engine falls back to a system voice and the phone reports it gone",
+       %{conn: conn} do
+    view =
+      conn
+      |> ready!()
+      |> list_pocket!(
+        selected: "pocket-tts:marius",
+        pockets: [pocket_row("marius", "ready", downloaded: true)],
+        engine: %{"size" => 437_400_422, "downloaded" => true}
+      )
+
+    click(view, "#voice-pocket-remove-engine")
+    assert_push_event(view, "voice_native_remove_engine", %{})
+    assert_push_event(view, "voice_native_voice", %{id: "v-premium"})
+    assert assigns(view).native_voice == "v-premium"
+    refute has_element?(view, "#voice-pocket-remove-engine")
+
+    hook(view, "voice_native_model", %{
+      "state" => "removed",
+      "received" => 0,
+      "total" => 437_400_422
+    })
+
+    assert [%{model: %{state: "absent"}} | _] = assigns(view).native_voices
+
+    # Nothing downloaded: nothing to remove.
+    hook(view, "voice_native_remove_engine", %{})
+    refute_push_event(view, "voice_native_remove_engine", %{}, 50)
+  end
+
+  test "off the device path the new events do nothing", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/voice")
+
+    for {event, params} <- [
+          {"voice_native_offer", %{"choice" => "download"}},
+          {"voice_native_model_stalled", %{}},
+          {"voice_native_retry_download", %{}},
+          {"voice_native_remove_voice", %{"voice" => "pocket-tts:javert"}},
+          {"voice_native_remove_engine", %{}}
+        ] do
+      hook(view, event, params)
+    end
+
+    refute_push_event(view, "voice_native_voice", %{}, 50)
+    refute assigns(view).native_offer_done?
   end
 
   # ── helpers ───────────────────────────────────────────────────────────

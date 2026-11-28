@@ -27,11 +27,16 @@ import {
 // "voice", like the partner and context VoiceContext remembers).
 export const VOICE_NAMESPACE = "voice"
 export const REPLY_VOICE_KEY = "burrow-voice-reply-voice"
+// The one-time offer of the natural voice (task 01a22398 stage 4): set to
+// "dismissed" or "accepted" once, per user, and the offer never shows again.
+export const POCKET_OFFER_KEY = "burrow-voice-pocket-offer"
+// No new bytes for this long while downloading: "download stopped".
+export const POCKET_STALL_MS = 30000
 const QUALITIES = ["neural", "premium", "enhanced", "default"]
 // Pocket TTS (task 01a20fdd stage 3): its voice ids, and the model states
 // the plugin reports while it downloads.
 const POCKET_PREFIX = "pocket-tts:"
-const MODEL_STATES = ["absent", "downloading", "compiling", "ready", "failed"]
+const MODEL_STATES = ["absent", "downloading", "compiling", "ready", "failed", "removed"]
 const isPocket = (id) => typeof id === "string" && id.startsWith(POCKET_PREFIX)
 // Voice samples (task 01a22398 stage 3): a Pocket voice is heard from its
 // hosted clip, listed in this manifest, so no model download is needed.
@@ -149,6 +154,10 @@ const VoiceTabNative = {
     this.handleEvent("voice_native_voice", (p) => this._pickVoice(p && p.id))
     this.handleEvent("voice_native_sample_play", (p) => this._sampleVoice(p && p.id))
     this.handleEvent("voice_native_sample_stop", () => this._nativeCall("stopSample"))
+    this.handleEvent("voice_native_offer_done", (p) => this._offerDone(p && p.choice))
+    this.handleEvent("voice_native_prepare", (p) => this._retryDownload(p && p.id))
+    this.handleEvent("voice_native_remove_voice", (p) => this._removePocket("removeVoice", p && p.id))
+    this.handleEvent("voice_native_remove_engine", () => this._removePocket("removeModel"))
     this._loadVoices()
     this._listenNative(plugin)
     this.el.addEventListener("pointermove", this._onPointerMove)
@@ -249,6 +258,7 @@ const VoiceTabNative = {
   },
 
   _unlistenNative() {
+    this._clearStall()
     for (const h of this._nativeHandles) {
       Promise.resolve(h)
         .then((handle) => handle && typeof handle.remove === "function" && handle.remove())
@@ -453,6 +463,7 @@ const VoiceTabNative = {
   // Pocket TTS's model: pushed on a state change and on each whole percent.
   _nativeModel(d) {
     if (!d || !MODEL_STATES.includes(d.state)) return
+    this._watchStall(d)
     const received = Number(d.received) || 0
     const total = Number(d.total) || 0
     const pct = total > 0 ? Math.floor((received * 100) / total) : 0
@@ -460,6 +471,28 @@ const VoiceTabNative = {
     if (mark === this._modelMark) return
     this._modelMark = mark
     this.pushEvent("voice_native_model", { state: d.state, received, total, reason: d.reason || null })
+  },
+
+  // Every byte resets the clock; POCKET_STALL_MS with none while
+  // downloading tells the server the download stopped (task 01a22398 stage 4).
+  _watchStall(d) {
+    if (d.state !== "downloading") return this._clearStall()
+    const received = Number(d.received) || 0
+    if (this._stallTimer && received <= this._stallAt) return
+    this._clearStall()
+    this._stallAt = received
+    this._stallTimer = setTimeout(() => {
+      this._stallTimer = null
+      // The next byte is news again, whatever its percent.
+      this._modelMark = null
+      if (!this._destroyed) this.pushEvent("voice_native_model_stalled", { received })
+    }, POCKET_STALL_MS)
+  },
+
+  _clearStall() {
+    if (this._stallTimer) clearTimeout(this._stallTimer)
+    this._stallTimer = null
+    this._stallAt = -1
   },
 
   // ── reply voices ──────────────────────────────────────────────────────
@@ -487,6 +520,12 @@ const VoiceTabNative = {
       .map((v) => {
         const entry = { id: v.id, name: v.name, quality: QUALITIES.includes(v.quality) ? v.quality : "default" }
         if (entry.quality === "neural" && v.model && typeof v.model === "object") entry.model = v.model
+        // Sizes and what is on the phone (task 01a22398 stage 4).
+        if (entry.quality === "neural" && Number.isFinite(v.size)) {
+          entry.size = v.size
+          entry.downloaded = v.downloaded === true
+          entry.removable = v.removable === true
+        }
         return entry
       })
     const stored = ClientState.get(VOICE_NAMESPACE, this._voiceKey(), null)
@@ -496,6 +535,11 @@ const VoiceTabNative = {
     this.pushEvent("voice_native_voices", {
       voices,
       sample: r.sample === true,
+      engine:
+        r.engine && Number.isFinite(r.engine.size)
+          ? { size: r.engine.size, downloaded: r.engine.downloaded === true }
+          : null,
+      offer_done: ClientState.get(VOICE_NAMESPACE, this._offerKey(), null) !== null,
       selected: this._voice || fallback,
       missing: fellBack || (!!stored && !installed),
       missing_pocket: isPocket(stored) && !installed,
@@ -514,6 +558,38 @@ const VoiceTabNative = {
     // Picking Pocket TTS starts its download (the model, and this voice if
     // it is not on the phone); a system voice reads meanwhile.
     if (isPocket(id)) this._nativeCall("prepareModel", { voice: id })
+  },
+
+  _offerKey() {
+    return `${POCKET_OFFER_KEY}:${this.el.dataset.userId}`
+  },
+
+  // The offer was answered ("accepted" or "dismissed"): never again.
+  _offerDone(choice) {
+    if (choice !== "accepted" && choice !== "dismissed") return
+    ClientState.set(VOICE_NAMESPACE, this._offerKey(), choice)
+  },
+
+  // A stopped or failed download, retried from the row or the page.
+  _retryDownload(id) {
+    if (!isPocket(id)) return
+    this._modelMark = null
+    this._nativeCall("prepareModel", { voice: id })
+  },
+
+  // Removes a Pocket voice or the whole engine, then re-lists the voices so
+  // sizes and "downloaded" are read back from the phone.
+  async _removePocket(method, id) {
+    const plugin = this._native
+    if (!plugin || typeof plugin[method] !== "function") return
+    if (method === "removeVoice" && !isPocket(id)) return
+    try {
+      await (method === "removeVoice" ? plugin.removeVoice({ voice: id }) : plugin.removeModel())
+    } catch (_e) {
+      // the plugin refused; the list below says what is still there
+    }
+    this._modelMark = null
+    if (!this._destroyed) this._loadVoices()
   },
 
   // Plays `id` without picking it (task 01a22398 stage 3): a system voice

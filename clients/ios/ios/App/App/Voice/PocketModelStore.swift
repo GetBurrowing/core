@@ -123,6 +123,25 @@ final class PocketModelStore {
     /// Waits for the running download, if any (tests).
     func waitForJob() async { await job?.value }
 
+    /// Deletes this store's files from the phone, with any half-downloaded
+    /// part (task 01a22398 stage 4): a running download is cancelled and
+    /// waited out first, so nothing lands after. Ends `absent`.
+    func remove() async {
+        if let job {
+            job.cancel()
+            await job.value
+        }
+        job = nil
+        for file in files {
+            let local = localURL(file)
+            try? FileManager.default.removeItem(at: local)
+            try? FileManager.default.removeItem(at: local.appendingPathExtension("part"))
+        }
+        reported = -1
+        state = .absent
+        VoiceTrace.log("model removed files=\(files.count) total=\(total)")
+    }
+
     /// The last `downloading` figure sent: progress never goes backwards.
     private var reported: Int64 = -1
 

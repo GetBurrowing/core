@@ -155,7 +155,7 @@ private let installedVoices = [
 private let capturedDefaultOnlyCatalog: [ReplyVoice] = {
     let novelty = [
         "Albert", "BadNews", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Deranged", "Fred", "GoodNews",
-        "Hysterical", "Junior", "Kathy", "Organ", "Princess", "Ralph", "Trinoids", "Whisper", "Zarvox"
+        "Hysterical", "Junior", "Kathy", "Organ", "Princess", "Ralph", "Trinoids", "Whisper", "Zarvox",
     ].map { "com.apple.speech.synthesis.voice." + $0 }
     let eloquence = ["Eddy", "Flo", "Grandma", "Grandpa", "Reed", "Rocko", "Sandy", "Shelley"]
         .map { "com.apple.eloquence.en-US." + $0 }
@@ -165,7 +165,7 @@ private let capturedDefaultOnlyCatalog: [ReplyVoice] = {
         ("com.apple.voice.super-compact.en-IE.Moira", "en-IE"),
         ("com.apple.voice.super-compact.en-IN.Rishi", "en-IN"),
         ("com.apple.voice.super-compact.en-US.Samantha", "en-US"),
-        ("com.apple.voice.super-compact.en-ZA.Tessa", "en-ZA")
+        ("com.apple.voice.super-compact.en-ZA.Tessa", "en-ZA"),
     ]
     let usVoices = (novelty + eloquence).map { ($0, "en-US") }
     // Flags as `SystemReplyVoiceCatalog` sets them: novelty by id (no traits
@@ -272,7 +272,7 @@ final class BurrowVoicePluginTests: XCTestCase {
             plugin.pluginMethods.map(\.name),
             [
                 "capabilities", "prepare", "start", "stop", "cancel", "speak", "stopSpeaking", "openSettings", "voices", "speakPart",
-                "prepareModel", "sampleVoice", "stopSample",
+                "prepareModel", "sampleVoice", "stopSample", "removeVoice", "removeModel",
             ])
         XCTAssertEqual(BurrowVoicePlugin.events, ["partial", "final", "ended", "speech", "route", "model", "sample"])
     }
@@ -724,19 +724,21 @@ final class BurrowVoicePluginTests: XCTestCase {
     }
 
     func testAnEnhancedVoiceBeatsANoveltyVoice() {
-        let voices = compactOnlyVoices + [
-            ReplyVoice(id: "en-enhanced", name: "Ava", quality: .enhanced, language: "en-US"),
-            ReplyVoice(
-                id: "novelty-premium", name: "Aaron", quality: .premium, language: "en-US", isNovelty: true),
-        ]
+        let voices =
+            compactOnlyVoices + [
+                ReplyVoice(id: "en-enhanced", name: "Ava", quality: .enhanced, language: "en-US"),
+                ReplyVoice(
+                    id: "novelty-premium", name: "Aaron", quality: .premium, language: "en-US", isNovelty: true),
+            ]
         XCTAssertEqual(ReplyVoicePicker.best(for: "en-US", in: voices)?.id, "en-enhanced")
     }
 
     func testAPremiumVoiceBeatsAnEnhancedOne() {
-        let voices = compactOnlyVoices + [
-            ReplyVoice(id: "en-enhanced", name: "Ava", quality: .enhanced, language: "en-US"),
-            ReplyVoice(id: "en-premium", name: "Zoe", quality: .premium, language: "en-US"),
-        ]
+        let voices =
+            compactOnlyVoices + [
+                ReplyVoice(id: "en-enhanced", name: "Ava", quality: .enhanced, language: "en-US"),
+                ReplyVoice(id: "en-premium", name: "Zoe", quality: .premium, language: "en-US"),
+            ]
         XCTAssertEqual(ReplyVoicePicker.best(for: "en-US", in: voices)?.id, "en-premium")
     }
 

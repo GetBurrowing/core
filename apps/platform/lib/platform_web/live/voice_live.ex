@@ -118,6 +118,9 @@ defmodule PlatformWeb.VoiceLive do
       `voice_native_sample %{voice, state}` sets `:native_sampling`. Only
       ids in the current voice list are honoured; the chosen voice never
       changes.
+    * The natural voice's one-time offer, download progress, ready and
+      stopped states, sizes and removal (task 01a22398 stage 4) live in
+      `PlatformWeb.VoiceLive.PocketDownload`.
 
   The words still forming, "Sending", "Not sent" and Retry are drawn by the
   hook inside `#voice-native-pending` (`phx-update="ignore"`), so they still
@@ -190,6 +193,7 @@ defmodule PlatformWeb.VoiceLive do
   alias Platform.Meetings.VoiceSession
   alias PlatformWeb.SpaceTopics
   alias PlatformWeb.VoiceLive.Listening
+  alias PlatformWeb.VoiceLive.PocketDownload
 
   @default_slug "meeting-assistant"
   # VoiceContext's device keys (ClientState namespace "voice").
@@ -208,7 +212,7 @@ defmodule PlatformWeb.VoiceLive do
   @max_system_voices 40
   @max_pocket_voices 32
   @voice_qualities ~w(neural premium enhanced default)
-  @model_states ~w(absent downloading compiling ready failed)
+  @model_states ~w(absent downloading compiling ready failed removed)
   @max_retired 8
   @native_reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
@@ -264,6 +268,7 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_pocket_missing?, false)
       |> assign(:native_sample?, false)
       |> assign(:native_sampling, nil)
+      |> PocketDownload.mount()
       |> assign(:native_stream, nil)
       |> assign(:native_retired, [])
       |> assign(:voice_visible?, true)
@@ -340,6 +345,10 @@ defmodule PlatformWeb.VoiceLive do
           pocket_missing?={@native_pocket_missing?}
           sample?={@native_sample?}
           sampling={@native_sampling}
+          engine={@native_engine}
+          offer_done?={@native_offer_done?}
+          pocket_ready={@native_pocket_ready}
+          pocket_stalled?={@native_pocket_stalled?}
           voice_sheet?={@sheet == :voice}
         />
       </div>
@@ -669,7 +678,8 @@ defmodule PlatformWeb.VoiceLive do
      |> assign(:native_voice, voice)
      |> assign(:native_voice_missing?, params["missing"] == true)
      |> assign(:native_pocket_missing?, params["missing_pocket"] == true)
-     |> assign(:native_sample?, params["sample"] == true)}
+     |> assign(:native_sample?, params["sample"] == true)
+     |> PocketDownload.voices_listed(params)}
   end
 
   def handle_event("voice_native_voices", _params, socket), do: {:noreply, socket}
@@ -688,7 +698,8 @@ defmodule PlatformWeb.VoiceLive do
             v -> v
           end)
 
-        {:noreply, assign(socket, :native_voices, voices)}
+        {:noreply,
+         socket |> PocketDownload.model_changed(model) |> assign(:native_voices, voices)}
     end
   end
 
@@ -714,12 +725,7 @@ defmodule PlatformWeb.VoiceLive do
         %{assigns: %{on_device?: true}} = socket
       ) do
     if Enum.any?(socket.assigns.native_voices, &(&1.id == id)) do
-      {:noreply,
-       socket
-       |> assign(:native_voice, id)
-       |> assign(:native_voice_missing?, false)
-       |> assign(:native_pocket_missing?, false)
-       |> push_event("voice_native_voice", %{id: id})}
+      {:noreply, PocketDownload.pick(socket, id)}
     else
       {:noreply, socket}
     end
@@ -775,6 +781,35 @@ defmodule PlatformWeb.VoiceLive do
 
   def handle_event("voice_native_sample", _params, socket), do: {:noreply, socket}
 
+  # The natural voice: offer, stopped download, removal (task 01a22398 stage 4).
+  def handle_event(
+        "voice_native_offer",
+        %{"choice" => choice},
+        %{assigns: %{on_device?: true}} = s
+      ),
+      do: {:noreply, PocketDownload.offer(s, choice)}
+
+  def handle_event("voice_native_model_stalled", _params, %{assigns: %{on_device?: true}} = s),
+    do: {:noreply, PocketDownload.stalled(s)}
+
+  def handle_event("voice_native_retry_download", _params, %{assigns: %{on_device?: true}} = s),
+    do: {:noreply, PocketDownload.retry(s)}
+
+  def handle_event(
+        "voice_native_remove_voice",
+        %{"voice" => id},
+        %{assigns: %{on_device?: true}} = s
+      ),
+      do: {:noreply, PocketDownload.remove_voice(s, id)}
+
+  def handle_event("voice_native_remove_engine", _params, %{assigns: %{on_device?: true}} = s),
+    do: {:noreply, PocketDownload.remove_engine(s)}
+
+  def handle_event(event, _params, socket)
+      when event in ~w(voice_native_offer voice_native_model_stalled voice_native_retry_download
+                       voice_native_remove_voice voice_native_remove_engine),
+      do: {:noreply, socket}
+
   @impl true
   def terminate(_reason, socket) do
     finish_session(socket)
@@ -820,6 +855,9 @@ defmodule PlatformWeb.VoiceLive do
       do: {:noreply, native_chunk(socket, chunk)},
       else: {:noreply, socket}
   end
+
+  def handle_info({:pocket_ready_clear, ref}, socket),
+    do: {:noreply, PocketDownload.ready_cleared(socket, ref)}
 
   # The shell subscribes this process to the viewer's chat spaces (unread
   # badges, presence), so their broadcasts arrive here too; the Voice screen
@@ -1380,7 +1418,10 @@ defmodule PlatformWeb.VoiceLive do
   defp voice_entry(%{"id" => id, "name" => name} = v)
        when is_binary(id) and is_binary(name) and id != "" and byte_size(id) <= 200 do
     quality = if v["quality"] in @voice_qualities, do: v["quality"], else: "default"
-    entry = %{id: id, name: String.slice(name, 0, 60), quality: quality}
+
+    entry =
+      %{id: id, name: String.slice(name, 0, 60), quality: quality}
+      |> PocketDownload.footprint(v)
 
     case quality == "neural" && model_entry(v["model"]) do
       %{} = model -> [Map.put(entry, :model, model)]
@@ -1391,6 +1432,9 @@ defmodule PlatformWeb.VoiceLive do
   defp voice_entry(_voice), do: []
 
   # Pocket TTS's model as the picker shows it; nil for anything malformed.
+  # A removed model (task 01a22398 stage 4) reads as absent: it is gone.
+  defp model_entry(%{"state" => "removed"} = m), do: model_entry(%{m | "state" => "absent"})
+
   defp model_entry(%{"state" => state} = m) when state in @model_states do
     %{state: state, received: count(m["received"]), total: count(m["total"])}
   end
