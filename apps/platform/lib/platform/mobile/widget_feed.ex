@@ -40,17 +40,21 @@ defmodule Platform.Mobile.WidgetFeed do
       working on right now. A task counts when an agent is its current
       assignee (`assignee_type == "agent"`), it is not soft-deleted, it is
       in a visible project (the same visibility as `blocked`) and its status
-      is one of #{inspect(~w(planning in_progress in_review deploying blocked))}.
-      ONE row per agent, its most recently updated such task; rows newest
-      activity first (the task's `updated_at`), at most 6. IDLE AGENTS ARE
-      LEFT OUT: an agent with no such task has no row, so the widget lists
-      only who is working. Each row: `agent_id`, `agent` (the agent's
+      is one of #{inspect(~w(planning in_progress in_review deploying blocked))},
+      AND it has had real work in the last 24 hours: a stage started or
+      completed, a validation evaluated, or a runtime ack, heartbeat,
+      progress, start or finish event. `tasks.updated_at` is NOT activity
+      (batch touches bump it; on live data most in_progress tasks were
+      stale). ONE row per agent, its most recently active such task; rows
+      newest activity first, at most 6. IDLE AGENTS ARE LEFT OUT: an agent
+      with no such task has no row, so the widget lists only who is working. Each row: `agent_id`, `agent` (the agent's
       name), `task_id`, `label` (the title cut to 24 characters on a word
       boundary with an ellipsis, `label/1`), `task_status`, `stage`
       (`%{position, total}` in the current plan, the latest approved or
       completed version, or `nil` with no plan) and `stage_status`
-      (`state/2`: `blocked`, `review`, `deploying`, `planning`, or the
-      stage's own status), and `brief`: the first 300 characters of the
+      (`state/2`: `blocked`, also when a `metadata["blocked_reason"]` was
+      stamped at or after the task's last activity, `review`, `deploying`,
+      `planning`, or the stage's own status), and `brief`: the first 300 characters of the
       description on one line (markup stripped), the ONLY description text
       sent, as input for the app's on-device summary (device rev 5: the app
       writes a 2 to 4 word label from the title and brief and never sends
@@ -76,7 +80,8 @@ defmodule Platform.Mobile.WidgetFeed do
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Agents.Agent
-  alias Platform.Tasks.{PhaseTransition, Plan, Stage, Task}
+  alias Platform.Orchestration.RuntimeEvent
+  alias Platform.Tasks.{PhaseTransition, Plan, Stage, Task, Validation}
 
   @window_days 30
   @waiting_rows 5
@@ -87,6 +92,8 @@ defmodule Platform.Mobile.WidgetFeed do
   @agent_rows 6
   @label_max 24
   @brief_max 300
+  @active_within_hours 24
+  @runtime_activity ~w(execution.acked execution.heartbeat execution.progress execution.started execution.finished)
   @working_statuses ~w(planning in_progress in_review deploying blocked)
   @ellipsis "…"
 
@@ -111,7 +118,7 @@ defmodule Platform.Mobile.WidgetFeed do
       blocked: blocked(user, project_ids),
       recent: recent(user),
       shipped: shipped(project_ids, now),
-      agents: agents(project_ids)
+      agents: agents(project_ids, now)
     }
   end
 
@@ -348,21 +355,27 @@ defmodule Platform.Mobile.WidgetFeed do
 
   # ── agents ─────────────────────────────────────────────────────────────
 
-  defp agents(project_ids) do
+  defp agents(project_ids, now) do
+    since = DateTime.add(now, -@active_within_hours * 3600, :second)
+    activity = activity_since(since)
+
     latest =
       from(t in Task,
+        join: act in subquery(activity),
+        on: act.task_id == t.id,
         where: t.assignee_type == "agent" and not is_nil(t.assignee_id),
         where: is_nil(t.deleted_at) and t.status in ^@working_statuses,
         where: t.project_id in ^project_ids,
         distinct: t.assignee_id,
-        order_by: [asc: t.assignee_id, desc: t.updated_at, desc: t.id],
+        order_by: [asc: t.assignee_id, desc: act.at, desc: t.id],
         select: %{
           id: t.id,
           title: t.title,
           description: t.description,
           status: t.status,
+          metadata: t.metadata,
           agent_id: t.assignee_id,
-          updated_at: t.updated_at
+          at: act.at
         }
       )
 
@@ -370,7 +383,7 @@ defmodule Platform.Mobile.WidgetFeed do
       from(l in subquery(latest),
         join: a in Agent,
         on: a.id == l.agent_id,
-        order_by: [desc: l.updated_at, desc: l.id],
+        order_by: [desc: l.at, desc: l.id],
         limit: @agent_rows,
         select: %{task: l, agent: a.name}
       )
@@ -382,6 +395,7 @@ defmodule Platform.Mobile.WidgetFeed do
       Enum.map(tasks, fn %{task: task, agent: agent} ->
         plan_stages = Map.get(stages, task.id, [])
         current = current_stage(plan_stages)
+        status = if blocked_since?(task.metadata, task.at), do: "blocked", else: task.status
 
         %{
           agent_id: task.agent_id,
@@ -390,13 +404,72 @@ defmodule Platform.Mobile.WidgetFeed do
           label: label(task.title),
           task_status: task.status,
           stage: current && %{position: current.index, total: length(plan_stages)},
-          stage_status: state(task.status, current && current.status),
+          stage_status: state(status, current && current.status),
           brief: one_line(task.description, @brief_max)
         }
       end)
 
     %{rows: rows}
   end
+
+  # A task's newest REAL work since `since`, per task: a stage started or
+  # completed, a validation evaluated, or the runtime's own word (an ack, a
+  # heartbeat, progress, a start or a finish). Never `tasks.updated_at`,
+  # which batch touches bump.
+  defp activity_since(since) do
+    stage_starts =
+      from(s in Stage,
+        join: p in Plan,
+        on: p.id == s.plan_id,
+        where: s.started_at >= ^since,
+        select: %{task_id: p.task_id, at: s.started_at}
+      )
+
+    stage_ends =
+      from(s in Stage,
+        join: p in Plan,
+        on: p.id == s.plan_id,
+        where: s.completed_at >= ^since,
+        select: %{task_id: p.task_id, at: s.completed_at}
+      )
+
+    validations =
+      from(v in Validation,
+        join: s in Stage,
+        on: s.id == v.stage_id,
+        join: p in Plan,
+        on: p.id == s.plan_id,
+        where: v.evaluated_at >= ^since,
+        select: %{task_id: p.task_id, at: v.evaluated_at}
+      )
+
+    runtime =
+      from(e in RuntimeEvent,
+        where: e.event_type in ^@runtime_activity and e.occurred_at >= ^since,
+        where: not is_nil(e.task_id),
+        select: %{task_id: e.task_id, at: e.occurred_at}
+      )
+
+    all =
+      stage_starts
+      |> union_all(^stage_ends)
+      |> union_all(^validations)
+      |> union_all(^runtime)
+
+    from(a in subquery(all), group_by: a.task_id, select: %{task_id: a.task_id, at: max(a.at)})
+  end
+
+  # Blocked: the task says so, or the orchestration layer stamped a blocked
+  # reason after the task's last activity (the stamp persists past an
+  # unblock, so an older stamp does not count).
+  defp blocked_since?(%{"blocked_reason" => reason} = metadata, at) when is_binary(reason) do
+    case DateTime.from_iso8601(metadata["blocked_reason_at"] || "") do
+      {:ok, stamped, _} -> DateTime.compare(stamped, at) != :lt
+      _ -> false
+    end
+  end
+
+  defp blocked_since?(_metadata, _at), do: false
 
   # The stages of each task's current plan (the highest approved or
   # completed version), in position order.
