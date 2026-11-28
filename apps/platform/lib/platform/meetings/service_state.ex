@@ -154,7 +154,8 @@ defmodule Platform.Meetings.ServiceState do
           %{current | transcription: transcription}
       end
 
-    {:reply, :ok, put_state(room.id, current, next)}
+    _ = put_state(room.id, current, next)
+    {:reply, :ok, state}
   end
 
   def handle_call({:transcriber_present, room, false}, _from, state) do
@@ -170,13 +171,15 @@ defmodule Platform.Meetings.ServiceState do
       Process.send_after(self(), {:presence_check, room, now}, threshold_ms())
     end
 
-    {:reply, :ok, put_state(room.id, current, next)}
+    _ = put_state(room.id, current, next)
+    {:reply, :ok, state}
   end
 
   def handle_call({:segment_source, room, source}, _from, state) do
     source = if Map.has_key?(@source_tier, source), do: source, else: "primary"
     current = ensure_opened(room.id)
-    {:reply, :ok, put_state(room.id, current, apply_source(room, current, source))}
+    _ = put_state(room.id, current, apply_source(room, current, source))
+    {:reply, :ok, state}
   end
 
   def handle_call({:service, room_id, key, tier, reason}, _from, state) do
@@ -188,7 +191,8 @@ defmodule Platform.Meetings.ServiceState do
         do: current,
         else: Map.put(current, key, %{tier: tier, since: DateTime.utc_now(), reason: reason})
 
-    {:reply, :ok, put_state(room_id, current, next)}
+    _ = put_state(room_id, current, next)
+    {:reply, :ok, state}
   end
 
   def handle_call({:device_unavailable, room}, _from, state) do
@@ -213,7 +217,8 @@ defmodule Platform.Meetings.ServiceState do
         }
       end
 
-    {:reply, :ok, put_state(room.id, current, next)}
+    _ = put_state(room.id, current, next)
+    {:reply, :ok, state}
   end
 
   def handle_call({:reset, room_id}, _from, state) do

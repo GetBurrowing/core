@@ -733,7 +733,8 @@ defmodule Platform.Meetings.IntentClassifier do
          {:ok, _row} <-
            IntentQueue.enqueue(meeting_id, %{
              room_id: room_id,
-             dedupe_key: "vocative:" <> Base.encode16(:crypto.hash(:sha256, "#{chunk_id}|#{text}")),
+             dedupe_key:
+               "vocative:" <> Base.encode16(:crypto.hash(:sha256, "#{chunk_id}|#{text}")),
              classified_intent: "ask_assistant",
              target_role: nil,
              target_agent_id: assistant.id,
