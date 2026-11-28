@@ -65,6 +65,7 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
   test "the router answers directly: relayed as the front door, answered_by the router",
        %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
     {pid, origin} = ask(fd, front_door, "what time is the standup", "ct-1")
+    fd = OnDeviceVoice.mark_turn(fd, origin)
 
     hop = hop!(user, router)
     assert hop.content == "what time is the standup"

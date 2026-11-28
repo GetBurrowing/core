@@ -480,6 +480,8 @@ defmodule Platform.Meetings.VoiceFrontDoor do
         join: ap in Participant,
         on: ap.space_id == s.id and ap.participant_type == "agent",
         where: me.participant_id == ^user_id and s.kind == "dm" and is_nil(m.deleted_at),
+        # The person's own words, never the front door's hops on their behalf.
+        where: m.participant_id == me.id and not fragment("? \\? 'front_door'", m.metadata),
         where: ap.participant_id in ^Map.keys(by_id),
         group_by: ap.participant_id,
         order_by: [desc: max(m.inserted_at)],
