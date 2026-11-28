@@ -1,0 +1,503 @@
+defmodule Platform.Meetings.VoiceFrontDoorTest do
+  @moduledoc """
+  `Platform.Meetings.VoiceFrontDoor` (task 01a2239d stage 2): a text turn to
+  the front door (`meeting-assistant`) is answered by the router or by the
+  agent the router names, relayed into the user<->front door DM as the front
+  door, and never left silent.
+
+  The test plays the router and agent B: it waits for the hop message the
+  front door posts as the user in the user's DM with that agent, then posts
+  (or streams) the agent's reply there. Fixture names are generic.
+  """
+
+  use Platform.DataCase, async: false
+
+  import Ecto.Query
+  import ExUnit.CaptureLog
+
+  require Logger
+
+  alias Ecto.Adapters.SQL.Sandbox
+  alias Platform.Accounts.User
+  alias Platform.Agents.{Agent, AgentRuntime}
+  alias Platform.Chat
+  alias Platform.Chat.{Message, ReplyFailure}
+  alias Platform.Federation.RuntimePresence
+  alias Platform.Meetings.{OnDeviceVoice, VoiceFrontDoor}
+  alias Platform.Repo
+
+  doctest Platform.Meetings.VoiceFrontDoor
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    pid = Process.whereis(RuntimePresence) || start_supervised!(RuntimePresence)
+    Sandbox.allow(Repo, self(), pid)
+
+    keys = [:voice_front_door_timeout_ms, :codex_auth_file]
+    previous = Map.new(keys, &{&1, Application.fetch_env(:platform, &1)})
+
+    on_exit(fn ->
+      Enum.each(previous, fn
+        {key, {:ok, value}} -> Application.put_env(:platform, key, value)
+        {key, :error} -> Application.delete_env(:platform, key)
+      end)
+    end)
+
+    Application.put_env(:platform, :voice_front_door_timeout_ms, 5_000)
+    # Built-in agents are not answerable here: no provider credentials.
+    Application.put_env(:platform, :codex_auth_file, Path.join(tmp_dir, "absent.json"))
+
+    user = user!()
+    front_door = front_door!()
+    # "Bea" sorts before "Router": the router is picked by recent DM use,
+    # not by name.
+    bea = online_agent!("Bea", %{"description" => "owns the launch deck"})
+    router = online_agent!("Router")
+    {:ok, _} = said_before(user, router)
+
+    {:ok, fd} = OnDeviceVoice.open(user, front_door)
+    :ok = Chat.PubSub.subscribe(fd.space_id)
+
+    {:ok, user: user, front_door: front_door, fd: fd, router: router, bea: bea, tmp_dir: tmp_dir}
+  end
+
+  test "the router answers directly: relayed as the front door, answered_by the router",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, origin} = ask(fd, front_door, "what time is the standup", "ct-1")
+
+    hop = hop!(user, router)
+    assert hop.content == "what time is the standup"
+
+    assert hop.metadata["front_door"]["hop"] == "route"
+    assert hop.metadata["front_door"]["origin_message_id"] == origin.id
+    assert router.id in hop.metadata["front_door"]["roster"]
+    assert bea.id in hop.metadata["front_door"]["roster"]
+    refute front_door.id in hop.metadata["front_door"]["roster"]
+    assert hop.metadata["input"] == "on_device"
+    assert hop.metadata["client_turn_id"] == "ct-1:fd"
+
+    reply_as(user, router, "It is at nine.")
+    done!(pid)
+
+    [answer] = fd_replies(fd)
+    assert answer.content == "It is at nine."
+    assert answer.metadata["front_door"]["answered_by"] == router.id
+    assert answer.metadata["front_door"]["hop_space_id"] == hop.space_id
+    assert OnDeviceVoice.agent_reply?(fd, answer)
+    assert dm_messages(user, bea) == []
+  end
+
+  test "the stored hop holds only the words; the router is handed the roster and the rule",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, _origin} = ask(fd, front_door, "who owns the deck", "ct-2")
+    hop = hop!(user, router)
+
+    assert hop.content == "who owns the deck"
+    refute hop.content =~ "route"
+
+    body = OnDeviceVoice.agent_content(hop)
+    assert String.starts_with?(body, "who owns the deck\n\n" <> OnDeviceVoice.instruction())
+    assert body =~ "[[route:<agent_id>]]"
+    assert body =~ "#{bea.id} · Bea · owns the launch deck"
+    assert body =~ "#{router.id} · Router"
+
+    reply_as(user, router, "Bea does.")
+    done!(pid)
+  end
+
+  test "an explicit name skips the router: the words go straight to that agent",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, _origin} = ask(fd, front_door, "ask Bea if the deck is done", "ct-3")
+
+    hop = hop!(user, bea)
+    assert hop.metadata["front_door"]["hop"] == "forward"
+    assert hop.content == "ask Bea if the deck is done"
+    refute hop_in?(user, router)
+
+    reply_as(user, bea, "It is done.")
+    done!(pid)
+
+    [answer] = fd_replies(fd)
+    assert answer.content == "Asking Bea. From Bea: It is done."
+    assert answer.metadata["front_door"]["answered_by"] == bea.id
+  end
+
+  test "a route marker forwards once: Asking first, then the attributed streamed answer",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, _origin} = ask(fd, front_door, "is the launch deck done", "ct-4")
+
+    hop = hop!(user, router)
+    # A marker streamed by the router is never relayed.
+    chunk_as(user, router, "[[route:")
+    reply_as(user, router, "[[route:#{bea.id}]]")
+
+    assert_receive {:agent_reply_chunk, %{text: "Asking Bea. ", chunk_id: chunk_id} = first},
+                   2_000
+
+    assert first.participant_id == fd.agent_participant_id
+    assert first.space_id == fd.space_id
+
+    forwarded = hop!(user, bea)
+    assert forwarded.content == "is the launch deck done"
+    assert forwarded.metadata["front_door"]["hop"] == "forward"
+
+    chunk_as(user, bea, "It is done. ")
+
+    assert_receive {:agent_reply_chunk,
+                    %{chunk_id: ^chunk_id, text: "Asking Bea. From Bea: It is done. "}},
+                   2_000
+
+    reply_as(user, bea, "It is done. Ship it.")
+    done!(pid)
+
+    [answer] = fd_replies(fd)
+    assert answer.content == "Asking Bea. From Bea: It is done. Ship it."
+    assert answer.metadata["front_door"]["answered_by"] == bea.id
+    refute answer.content =~ "[[route"
+    assert length(dm_messages(user, bea) |> Enum.filter(&VoiceFrontDoor.hop?/1)) == 1
+    assert hop.space_id != forwarded.space_id
+
+    {:messages, mailbox} = Process.info(self(), :messages)
+
+    refute Enum.any?(mailbox, fn
+             {:agent_reply_chunk, %{text: text}} -> text =~ "[["
+             _ -> false
+           end)
+  end
+
+  test "an unknown or malformed marker is stripped and taken as the router's own answer",
+       %{fd: fd, user: user, router: router, front_door: front_door} do
+    {pid, _} = ask(fd, front_door, "what is new", "ct-5")
+    hop!(user, router)
+    reply_as(user, router, "[[route:#{Ecto.UUID.generate()}]] Nothing much.")
+    done!(pid)
+    assert [%{content: "Nothing much."} = answer] = fd_replies(fd)
+    assert answer.metadata["front_door"]["answered_by"] == router.id
+
+    {pid, _} = ask(fd, front_door, "and now", "ct-6")
+    Process.sleep(5)
+    wait_until(fn -> length(hops(user, router)) == 2 end)
+    reply_as(user, router, "Still quiet [[route:]].")
+    done!(pid)
+    assert List.last(fd_replies(fd)).content == "Still quiet ."
+  end
+
+  test "a second marker in the forward is NOT followed",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, _} = ask(fd, front_door, "the deck", "ct-7")
+    hop!(user, router)
+    reply_as(user, router, "[[route:#{bea.id}]]")
+    hop!(user, bea)
+    reply_as(user, bea, "[[route:#{router.id}]] It is done.")
+    done!(pid)
+
+    assert [%{content: "Asking Bea. From Bea: It is done."}] = fd_replies(fd)
+    assert length(hops(user, router)) == 1
+  end
+
+  test "a forward that fails falls back to the router's own answer, else names the agent",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, _} = ask(fd, front_door, "the deck", "ct-8")
+    hop!(user, router)
+    reply_as(user, router, "I think it is done. [[route:#{bea.id}]]")
+    hop = hop!(user, bea)
+    {:ok, _} = ReplyFailure.notify(%{agent: bea, message: hop}, :boom)
+    done!(pid)
+    assert [%{content: "I think it is done."} = a] = fd_replies(fd)
+    assert a.metadata["front_door"]["answered_by"] == router.id
+
+    {pid, _} = ask(fd, front_door, "the deck again", "ct-9")
+    wait_until(fn -> length(hops(user, router)) == 2 end)
+    reply_as(user, router, "[[route:#{bea.id}]]")
+    wait_until(fn -> length(hops(user, bea)) == 2 end)
+    hop = List.last(hops(user, bea))
+    # The per-agent dedupe window would swallow a second notice for Bea.
+    {:ok, _} = system_notice(hop, bea)
+    done!(pid)
+
+    assert List.last(fd_replies(fd)).content ==
+             "Asking Bea. Bea couldn't answer, try picking an agent."
+  end
+
+  test "a ReplyFailure on the router's hop posts one line at once, no 45 s wait",
+       %{fd: fd, user: user, router: router, front_door: front_door} do
+    Application.put_env(:platform, :voice_front_door_timeout_ms, 45_000)
+    {pid, _} = ask(fd, front_door, "anything", "ct-10")
+    hop = hop!(user, router)
+    started = System.monotonic_time(:millisecond)
+    {:ok, _} = ReplyFailure.notify(%{agent: router, message: hop}, :boom)
+    done!(pid)
+    assert System.monotonic_time(:millisecond) - started < 1_000
+
+    assert [%{content: "Router couldn't answer, try picking an agent."}] = fd_replies(fd)
+  end
+
+  test "a silent router times out into one line", %{fd: fd, user: user, router: router} = ctx do
+    Application.put_env(:platform, :voice_front_door_timeout_ms, 100)
+    {pid, _} = ask(fd, ctx.front_door, "anything", "ct-11")
+    hop!(user, router)
+    done!(pid)
+    assert [%{content: "Router couldn't answer, try picking an agent."}] = fd_replies(fd)
+  end
+
+  test "with no answerable agent, No agent here arrives within 1 s",
+       %{fd: fd, router: router, bea: bea, front_door: front_door} do
+    for agent <- [router, bea] do
+      agent |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
+    end
+
+    # A built-in agent with no provider credentials is no router either.
+    plain_agent!("Plain")
+    started = System.monotonic_time(:millisecond)
+    {pid, _} = ask(fd, front_door, "hello", "ct-12")
+    done!(pid)
+    assert System.monotonic_time(:millisecond) - started < 1_000
+    assert [%{content: "No agent here can answer yet."}] = fd_replies(fd)
+  end
+
+  test "the most recent answerable DM agent is the router, not the first by name",
+       %{user: user, router: router, bea: bea} do
+    candidates = VoiceFrontDoor.candidates(user)
+    assert VoiceFrontDoor.router(user, candidates).id == router.id
+    {:ok, _} = said_before(user, bea)
+    assert VoiceFrontDoor.router(user, candidates).id == bea.id
+  end
+
+  test "an agent the user cannot DM is never a target", %{user: user, bea: bea} do
+    hidden = online_agent!("Hidden")
+    hidden |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
+    candidates = VoiceFrontDoor.candidates(user)
+    refute Enum.any?(candidates, &(&1.id == hidden.id))
+    assert VoiceFrontDoor.named_agent("ask Hidden about it", candidates) == nil
+    assert VoiceFrontDoor.named_agent("ask @[Bea] about it", candidates).id == bea.id
+    assert VoiceFrontDoor.named_agent("ask Beatrice", candidates) == nil
+
+    root = Platform.Tenancy.get_org_by_slug!(Platform.Tenancy.root_org_slug())
+    external = Platform.ExternalUserFixtures.external_user!(root)
+    assert VoiceFrontDoor.candidates(external) == []
+    assert VoiceFrontDoor.router(external, []) == nil
+  end
+
+  test "a hop is never answered by the front door itself", %{front_door: front_door, fd: fd} do
+    {:ok, _fd, hop} =
+      OnDeviceVoice.send_turn(fd, "loop", "ct-loop", %{"front_door" => %{"hop" => "route"}})
+
+    assert VoiceFrontDoor.answer(%{
+             agent: front_door,
+             agent_participant: %{id: fd.agent_participant_id},
+             message: hop
+           }) == :ok
+  end
+
+  test "no log line carries the words or a name", %{fd: fd, user: user, router: router} = ctx do
+    Logger.put_module_level(VoiceFrontDoor, :info)
+    on_exit(fn -> Logger.delete_module_level(VoiceFrontDoor) end)
+
+    log =
+      capture_log([level: :info], fn ->
+        {pid, _} = ask(fd, ctx.front_door, "secret words about Bea", "ct-13")
+        hop!(user, ctx.bea)
+        reply_as(user, ctx.bea, "Private answer.")
+        done!(pid)
+      end)
+
+    assert log =~ "[VoiceFrontDoor]"
+
+    for word <- [
+          "secret words",
+          "Private answer",
+          "Bea",
+          "Router",
+          ctx.front_door.name,
+          user.name
+        ],
+        do: refute(log =~ word, "log carried #{inspect(word)}")
+
+    _ = router
+  end
+
+  # ── rig ───────────────────────────────────────────────────────────────
+
+  defp ask(fd, front_door, words, turn_id) do
+    {:ok, _fd, origin} = OnDeviceVoice.send_turn(fd, words, turn_id)
+
+    {:ok, pid} =
+      VoiceFrontDoor.answer(%{
+        agent: front_door,
+        agent_participant: %{id: fd.agent_participant_id},
+        message: origin
+      })
+
+    {pid, origin}
+  end
+
+  defp done!(pid) do
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 8_000
+  end
+
+  defp fd_replies(fd) do
+    from(m in Message,
+      where: m.space_id == ^fd.space_id and m.participant_id == ^fd.agent_participant_id,
+      order_by: [asc: m.inserted_at, asc: m.id]
+    )
+    |> Repo.all()
+  end
+
+  defp dm_messages(user, agent) do
+    {:ok, conn} = OnDeviceVoice.open(user, agent)
+
+    from(m in Message, where: m.space_id == ^conn.space_id, order_by: [asc: m.inserted_at])
+    |> Repo.all()
+  end
+
+  defp hops(user, agent), do: user |> dm_messages(agent) |> Enum.filter(&VoiceFrontDoor.hop?/1)
+  defp hop_in?(user, agent), do: hops(user, agent) != []
+
+  defp hop!(user, agent) do
+    wait_until(fn -> hop_in?(user, agent) end)
+    List.last(hops(user, agent))
+  end
+
+  defp wait_until(fun, tries \\ 200) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(10) && wait_until(fun, tries - 1)
+    end
+  end
+
+  defp reply_as(user, agent, text) do
+    {:ok, conn} = OnDeviceVoice.open(user, agent)
+
+    {:ok, _} =
+      Chat.post_message(%{
+        space_id: conn.space_id,
+        participant_id: conn.agent_participant_id,
+        content_type: "text",
+        content: text
+      })
+  end
+
+  defp chunk_as(user, agent, text) do
+    {:ok, conn} = OnDeviceVoice.open(user, agent)
+
+    Chat.PubSub.broadcast(
+      conn.space_id,
+      {:agent_reply_chunk,
+       %{
+         space_id: conn.space_id,
+         chunk_id: "c-#{System.unique_integer([:positive])}",
+         text: text,
+         done: false,
+         participant_id: conn.agent_participant_id
+       }}
+    )
+  end
+
+  defp said_before(user, agent) do
+    {:ok, conn} = OnDeviceVoice.open(user, agent)
+
+    Chat.post_message(%{
+      space_id: conn.space_id,
+      participant_id: conn.user_participant_id,
+      content_type: "text",
+      content: "earlier"
+    })
+  end
+
+  defp system_notice(hop, agent) do
+    {:ok, system} = Platform.Orchestration.ExecutionSpace.ensure_system_participant(hop.space_id)
+
+    Chat.post_message(%{
+      space_id: hop.space_id,
+      participant_id: system.id,
+      content_type: "system",
+      content: "#{agent.name} couldn't reply to this message.",
+      metadata: %{
+        "kind" => "reply_failure",
+        "agent_id" => agent.id,
+        "message_id" => hop.id,
+        "cause" => "unknown"
+      }
+    })
+  end
+
+  defp user! do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%User{
+        name: "Front door user #{n}",
+        email: "front-door-#{n}@example.com",
+        oidc_sub: "oidc-front-door-#{n}",
+        preferences: %{"first_run_goal" => "existing"}
+      })
+
+    root = Platform.Tenancy.get_org_by_slug!(Platform.Tenancy.root_org_slug())
+
+    %Platform.Tenancy.OrgMembership{}
+    |> Platform.Tenancy.OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: root.id,
+      role: "member"
+    })
+    |> Repo.insert!()
+
+    user
+  end
+
+  defp front_door! do
+    from(a in Agent, where: a.slug == "meeting-assistant")
+    |> Repo.update_all(
+      set: [slug: "meeting-assistant-old-#{System.unique_integer([:positive])}", status: "paused"]
+    )
+
+    %Agent{}
+    |> Agent.changeset(%{slug: "meeting-assistant", name: "Front Desk", status: "active"})
+    |> Repo.insert!()
+  end
+
+  defp plain_agent!(name) do
+    %Agent{}
+    |> Agent.changeset(%{
+      slug: "plain-#{System.unique_integer([:positive])}",
+      name: name,
+      status: "active"
+    })
+    |> Repo.insert!()
+  end
+
+  # An external agent whose runtime is online, so it can answer text.
+  defp online_agent!(name, metadata \\ %{}) do
+    n = System.unique_integer([:positive])
+    owner = user!()
+
+    runtime =
+      Repo.insert!(%AgentRuntime{
+        owner_user_id: owner.id,
+        status: "active",
+        runtime_id: "rt-front-door-#{n}",
+        display_name: "front-door-rt"
+      })
+
+    RuntimePresence.track(runtime.runtime_id)
+    on_exit(fn -> RuntimePresence.untrack(runtime.runtime_id) end)
+
+    agent =
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "fd-agent-#{n}",
+        name: name,
+        status: "active",
+        runtime_type: "external",
+        runtime_id: runtime.id,
+        metadata: metadata
+      })
+      |> Repo.insert!()
+
+    Repo.update!(Ecto.Changeset.change(runtime, agent_id: agent.id))
+    Repo.reload(agent)
+  end
+end

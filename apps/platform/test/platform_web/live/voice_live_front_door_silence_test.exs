@@ -15,6 +15,11 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
 
   `AttentionRouter` is not started in tests, so the test calls
   `AgentResponder.respond/1` with the signal the router builds for a DM.
+
+  Since stage 2 the front door itself never reaches QuickAgent (it routes,
+  `Platform.Meetings.VoiceFrontDoor`), so the repro now picks another
+  built-in agent: the same fall-through and the same notice, for any
+  partner.
   """
 
   use PlatformWeb.ConnCase, async: false
@@ -69,11 +74,12 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
   end
 
   test "a failed built-in reply shows at once instead of thinking for 60 s",
-       %{conn: conn, viewer: viewer, agent: agent} do
-    {:ok, view, _html} = live(conn, ~p"/voice")
-    hook(view, "voice_native_ready", %{"available" => true, "locale" => "en-US"})
-    assert assigns(view).on_device?
+       %{conn: conn, viewer: viewer} do
+    agent = agent!("ada-#{System.unique_integer([:positive])}", "Ada")
+    view = ready!(conn)
+    view |> element("#partner-opt-#{agent.id}") |> render_click()
     assert assigns(view).partner.agent.id == agent.id
+    refute has_element?(view, "#mic[disabled]")
 
     hook(view, "voice_native_turn", %{"text" => "what is on today", "client_turn_id" => "fd-1"})
     assert_reply(view, %{ok: true, message_id: message_id})
@@ -105,8 +111,8 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     refute has_element?(view, "#voice-failed")
     assert assigns(view).mic_state == :declined
     assert assigns(view).answer_ref == nil
-    assert has_element?(view, "#voice-declined", "Burrow couldn't reply to this message.")
-    assert has_element?(view, "#listen-text", "Burrow couldn't reply to this message.")
+    assert has_element?(view, "#voice-declined", "Ada couldn't reply to this message.")
+    assert has_element?(view, "#listen-text", "Ada couldn't reply to this message.")
     assert_push_event(view, "voice_native_stop_speaking", %{})
     refute has_element?(view, "#mic[disabled]")
   end

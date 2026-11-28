@@ -92,10 +92,17 @@ defmodule Platform.Meetings.OnDeviceVoice do
 
   Returns the conn with `turn_at` moved to the message's insert time, so
   `agent_reply?/2` only takes the agent's messages after it.
+
+  `metadata` is merged in (task 01a2239d stage 2): the Voice front door's
+  hop sets `"front_door"`, and `"input"` for a typed origin. The
+  `client_turn_id` always wins.
   """
-  @spec send_turn(conn(), String.t(), String.t()) ::
+  @spec send_turn(conn(), String.t(), String.t(), map()) ::
           {:ok, conn(), Message.t()} | {:error, term()}
-  def send_turn(conn, text, client_turn_id) when is_binary(text) and is_binary(client_turn_id) do
+  def send_turn(conn, text, client_turn_id, metadata \\ %{})
+
+  def send_turn(conn, text, client_turn_id, metadata)
+      when is_binary(text) and is_binary(client_turn_id) and is_map(metadata) do
     case String.trim(text) do
       "" ->
         {:error, :blank}
@@ -106,7 +113,11 @@ defmodule Platform.Meetings.OnDeviceVoice do
           participant_id: conn.user_participant_id,
           content_type: "text",
           content: content,
-          metadata: %{"input" => "on_device", "client_turn_id" => client_turn_id}
+          metadata:
+            Map.merge(
+              %{"input" => "on_device"},
+              Map.merge(metadata, %{"client_turn_id" => client_turn_id})
+            )
         }
 
         with {:ok, message} <- Chat.post_message(attrs) do
@@ -122,7 +133,8 @@ defmodule Platform.Meetings.OnDeviceVoice do
   @doc """
   The body an agent is handed for `message`: an on-device turn
   (`metadata.input = "on_device"`) gets `instruction/0` after a blank line;
-  every other message is its content, unchanged. Never stored.
+  every other message is its content, unchanged. A Voice front-door route
+  hop also gets `VoiceFrontDoor.router_instruction/1`. Never stored.
 
       iex> alias Platform.Meetings.OnDeviceVoice
       iex> body = OnDeviceVoice.agent_content(%{content: "Hi", metadata: %{"input" => "on_device"}})
@@ -132,11 +144,29 @@ defmodule Platform.Meetings.OnDeviceVoice do
       "Hi"
   """
   @spec agent_content(map()) :: String.t() | nil
-  def agent_content(%{content: content, metadata: %{"input" => "on_device"}})
-      when is_binary(content) and content != "",
-      do: content <> "\n\n" <> @instruction
+  def agent_content(%{content: content} = message) when is_binary(content) and content != "" do
+    content
+    |> with_spoken_instruction(message)
+    |> with_router_instruction(message)
+  end
 
   def agent_content(%{content: content}), do: content
+
+  defp with_spoken_instruction(body, %{metadata: %{"input" => "on_device"}}),
+    do: body <> "\n\n" <> @instruction
+
+  defp with_spoken_instruction(body, _message), do: body
+
+  # A Voice front-door route hop (task 01a2239d stage 2) also carries the
+  # roster and the route rule, after the spoken-style instruction.
+  defp with_router_instruction(body, %{
+         metadata: %{"front_door" => %{"hop" => "route"} = front_door}
+       }) do
+    roster = if is_list(front_door["roster"]), do: front_door["roster"], else: []
+    body <> "\n\n" <> Platform.Meetings.VoiceFrontDoor.router_instruction(roster)
+  end
+
+  defp with_router_instruction(body, _message), do: body
 
   @doc """
   The user's turn already posted with `client_turn_id` in the conn's DM, or

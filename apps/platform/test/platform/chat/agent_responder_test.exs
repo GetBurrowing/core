@@ -1548,4 +1548,58 @@ defmodule Platform.Chat.AgentResponderTest do
       assert notice.content == "Envelope Agent doesn't take chat messages."
     end
   end
+
+  describe "the Voice front door (task 01a2239d stage 2)" do
+    test "a DM to meeting-assistant is answered by the front door, never by QuickAgent" do
+      Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [slug: "meeting-assistant-old-#{System.unique_integer([:positive])}"]
+      )
+
+      front_door =
+        %Agent{}
+        |> Agent.changeset(%{slug: "meeting-assistant", name: "Front Desk", status: "active"})
+        |> Repo.insert!()
+
+      assert front_door.runtime_type == "built_in"
+
+      n = System.unique_integer([:positive])
+
+      user =
+        Repo.insert!(%User{
+          name: "Front door #{n}",
+          email: "front-door-responder-#{n}@example.com",
+          oidc_sub: "oidc-front-door-responder-#{n}"
+        })
+
+      {:ok, conn} = Platform.Meetings.OnDeviceVoice.open(user, front_door)
+      {:ok, conn, message} = Platform.Meetings.OnDeviceVoice.send_turn(conn, "hello", "ct-fd")
+      # The running router may dispatch it too; let that finish first.
+      :ok = GenServer.call(AttentionRouter, :__drain__)
+
+      assert :ok =
+               AgentResponder.respond(%{
+                 reason: :directed,
+                 participant_id: conn.agent_participant_id,
+                 message_id: message.id,
+                 space_id: conn.space_id
+               })
+
+      supervisor = Platform.Meetings.VoiceFrontDoor.supervisor()
+
+      for pid <- Task.Supervisor.children(supervisor) do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+      end
+
+      refute_received {:agent_chat_called, _, _}
+
+      replies =
+        conn.space_id
+        |> Chat.list_messages(limit: 20)
+        |> Enum.filter(&(&1.participant_id == conn.agent_participant_id))
+
+      assert Enum.any?(replies, &(&1.metadata["source"] == "voice_front_door"))
+      refute Enum.any?(replies, &Platform.Chat.ReplyFailure.notice?/1)
+    end
+  end
 end

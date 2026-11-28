@@ -296,6 +296,9 @@ defmodule Platform.Application do
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).
          Platform.Meetings.VoiceAsk.Supervisor,
+         # The Voice front door's answers (task 01a2239d stage 2): one
+         # temporary task per text turn to `meeting-assistant`.
+         {Task.Supervisor, name: Platform.Meetings.VoiceFrontDoor.TaskSupervisor},
          # Per-MEETING intent queues (task 019f70b8 stage 2) — one
          # on-demand GenServer per meeting, each owning an unnamed
          # ETS table that dies with it. No sweeper: cleanup is

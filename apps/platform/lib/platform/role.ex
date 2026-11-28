@@ -229,6 +229,9 @@ defmodule Platform.Role do
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
+    # Inert: an empty Task.Supervisor; a task starts only when a person's
+    # text turn reaches the Voice front door on this node (task 01a2239d).
+    Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
     # Inert: seeded from its own @built_in_steps in init/1, and the task
     # transition request path reads it (lifecycle/executor.ex).
     Platform.Lifecycle.StepRegistry,

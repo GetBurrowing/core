@@ -72,6 +72,9 @@ defmodule Platform.Mobile.VoiceTurns do
       where: s.kind == "dm" and is_nil(s.archived_at),
       where: is_nil(m.deleted_at),
       where: fragment("? @> ?::jsonb", m.metadata, ^%{"input" => "on_device"}),
+      # The Voice front door's hops (task 01a2239d) are the front door's
+      # doing, not a partner the person picked.
+      where: not fragment("? \\? 'front_door'", m.metadata),
       where: a.status == "active",
       group_by: [a.id, a.name],
       order_by: [desc: max(m.inserted_at)],
