@@ -419,6 +419,22 @@ class RoutingConfig:
         )
 
 
+def _fallback_endpoint(prefix: str, primary_model: str) -> BackendEndpoint | None:
+    """`<prefix>_BASE_URL` / `_MODEL` / `_API_KEY`, or None when no base URL is set.
+
+    The model defaults to the primary's, so a second server of the same kind
+    needs only its URL.
+    """
+    base_url = _env_optional_str(f"{prefix}_BASE_URL")
+    if base_url is None:
+        return None
+    return BackendEndpoint(
+        base_url=base_url,
+        model=_env_str(f"{prefix}_MODEL", primary_model),
+        api_key=_env_str(f"{prefix}_API_KEY", "not-needed"),
+    )
+
+
 @dataclass(frozen=True)
 class AgentConfig:
     """Top-level config assembled from the environment. See README.md."""
@@ -438,6 +454,11 @@ class AgentConfig:
     instructions: str
     worker_agent_name: str = field(default="")
     routing: RoutingConfig = field(default_factory=RoutingConfig)
+    # Backup speech endpoints (core task 01a223a2 stage 3). Set by
+    # MVA_STT_FALLBACK_BASE_URL / MVA_TTS_FALLBACK_BASE_URL; when absent the
+    # session runs the single primary backend exactly as before.
+    stt_fallback: BackendEndpoint | None = field(default=None)
+    tts_fallback: BackendEndpoint | None = field(default=None)
 
     @classmethod
     def from_env(cls) -> AgentConfig:
@@ -463,6 +484,8 @@ class AgentConfig:
         return cls(
             stt=stt,
             tts=tts,
+            stt_fallback=_fallback_endpoint("MVA_STT_FALLBACK", stt.model),
+            tts_fallback=_fallback_endpoint("MVA_TTS_FALLBACK", tts.model),
             tts_voice=tts_voice,
             llm=LlmConfig.from_env(),
             vad=VadConfig.from_env(),

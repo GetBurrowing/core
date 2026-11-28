@@ -229,6 +229,9 @@ defmodule Platform.Role do
     # ETS owner: the meetings readiness cache. Its one timer fires once at
     # boot to log the not-ok pieces; it reads, never writes (task 01a223a2).
     Platform.Meetings.Readiness.Cache,
+    # ETS owner: per-room meeting service tiers. Its timer is armed only by a
+    # LiveKit webhook request on this node, for the room it named (01a223a2).
+    Platform.Meetings.ServiceState,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,

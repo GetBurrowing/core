@@ -2553,6 +2553,8 @@ defmodule Platform.Chat do
       attrs
       |> apply_route_option(opts)
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
+      # Task 01a223a2 stage 3: the meeting assistant's text-backup reply.
+      |> Platform.Meetings.AssistantFallback.tag_reply_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
     # Wrap the insert + v1 history record in a single transaction. The
@@ -2728,6 +2730,7 @@ defmodule Platform.Chat do
       attrs
       |> apply_route_option(opts)
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
+      |> Platform.Meetings.AssistantFallback.tag_reply_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
     multi =

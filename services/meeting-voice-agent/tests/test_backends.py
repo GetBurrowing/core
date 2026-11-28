@@ -133,3 +133,76 @@ def test_build_turn_detector_none_disables_model(monkeypatch):
     result = backends.build_turn_detector(config)
 
     assert result is None
+
+
+# ── Backup speech endpoints (core task 01a223a2 stage 3) ─────────────────────
+
+
+def test_build_stt_without_a_fallback_is_the_single_primary():
+    config = AgentConfig.from_env()
+    assert config.stt_fallback is None
+
+    with (
+        patch.object(backends.lk_openai, "STT") as mock_stt,
+        patch.object(backends.stt_types, "FallbackAdapter") as mock_adapter,
+    ):
+        result = backends.build_stt(config)
+
+    mock_adapter.assert_not_called()
+    assert result is mock_stt.return_value
+
+
+def test_build_stt_wraps_primary_and_backup_in_the_fallback_adapter(monkeypatch):
+    monkeypatch.setenv("MVA_STT_FALLBACK_BASE_URL", "http://backup.example.test:8000/v1")
+    config = AgentConfig.from_env()
+    primary, backup = MagicMock(), MagicMock()
+
+    with (
+        patch.object(backends.lk_openai, "STT", side_effect=[primary, backup]) as mock_stt,
+        patch.object(backends.stt_types, "FallbackAdapter") as mock_adapter,
+    ):
+        result = backends.build_stt(config)
+
+    assert mock_stt.call_args_list[1].kwargs == {
+        "base_url": "http://backup.example.test:8000/v1",
+        "model": "faster-distil-whisper-small.en",
+        "api_key": "not-needed",
+    }
+    mock_adapter.assert_called_once_with([primary, backup])
+    assert result is mock_adapter.return_value
+
+
+def test_build_tts_without_a_fallback_is_the_single_primary():
+    config = AgentConfig.from_env()
+    assert config.tts_fallback is None
+
+    with (
+        patch.object(backends.lk_openai, "TTS") as mock_tts,
+        patch.object(backends.tts_types, "FallbackAdapter") as mock_adapter,
+    ):
+        result = backends.build_tts(config)
+
+    mock_adapter.assert_not_called()
+    assert result is mock_tts.return_value
+
+
+def test_build_tts_wraps_primary_and_backup_in_the_fallback_adapter(monkeypatch):
+    monkeypatch.setenv("MVA_TTS_FALLBACK_BASE_URL", "http://backup.example.test:8000/v1")
+    monkeypatch.setenv("MVA_TTS_FALLBACK_MODEL", "backup-voice-model")
+    config = AgentConfig.from_env()
+    primary, backup = MagicMock(), MagicMock()
+
+    with (
+        patch.object(backends.lk_openai, "TTS", side_effect=[primary, backup]) as mock_tts,
+        patch.object(backends.tts_types, "FallbackAdapter") as mock_adapter,
+    ):
+        result = backends.build_tts(config)
+
+    assert mock_tts.call_args_list[1].kwargs == {
+        "base_url": "http://backup.example.test:8000/v1",
+        "model": "backup-voice-model",
+        "voice": "af_heart",
+        "api_key": "not-needed",
+    }
+    mock_adapter.assert_called_once_with([primary, backup])
+    assert result is mock_adapter.return_value

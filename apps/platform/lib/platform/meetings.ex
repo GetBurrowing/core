@@ -7544,7 +7544,7 @@ defmodule Platform.Meetings do
             Repo.rollback(:not_found)
 
           transcript ->
-            segment = enrich_speaker_name(segment, transcript)
+            segment = maybe_enrich_speaker_name(segment, transcript)
             segments = transcript.segments || []
             index = Enum.find_index(segments, &(&1["id"] == segment["id"]))
             previous = if index, do: Enum.at(segments, index)
@@ -7598,15 +7598,24 @@ defmodule Platform.Meetings do
         {:ok, updated}
 
       {:ok, {updated, segment, refresh?}} ->
-        Platform.Meetings.PubSub.broadcast_transcript_chunk(updated.room_id, %{
+        chunk = %{
           room_id: updated.room_id,
           transcript_id: updated.id,
           space_id: updated.space_id,
           segment: segment,
           meeting_id: meeting_id_for_space(updated.space_id, updated.started_at)
-        })
+        }
 
-        _ = deliver_transcript_segment(updated, segment)
+        if Transcript.entry_kind(segment) == "gap" do
+          # A gap marker (task 01a223a2 stage 3) is nobody's speech: it goes
+          # to the room's own feed (the transcript pane) only, never to the
+          # global classifier topic or to the agents' segment delivery.
+          Platform.Meetings.PubSub.broadcast_transcript_gap(updated.room_id, chunk)
+        else
+          Platform.Meetings.PubSub.broadcast_transcript_chunk(updated.room_id, chunk)
+          _ = deliver_transcript_segment(updated, segment)
+        end
+
         Platform.Meetings.Completion.transcript_changed(updated)
         if refresh?, do: Platform.Meetings.Summarizer.summarize_async(updated)
         {:ok, updated}
@@ -7630,6 +7639,13 @@ defmodule Platform.Meetings do
   # directly; otherwise the room's participant row stamped with this exact
   # identity and carrying an agent FK (an `agent-AJ_…` worker folded onto
   # its invite row by `voice_worker_row/4`, or an `agent:<slug>` joiner).
+  # A gap marker carries no speaker by design (`Platform.Meetings.TranscriptGap`).
+  defp maybe_enrich_speaker_name(segment, transcript) do
+    if Transcript.entry_kind(segment) == "gap",
+      do: segment,
+      else: enrich_speaker_name(segment, transcript)
+  end
+
   defp enrich_speaker_name(segment, %Transcript{} = transcript) do
     identity = segment["participant_identity"]
     speaker_name = segment["speaker_name"]

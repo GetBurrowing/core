@@ -1,0 +1,222 @@
+defmodule Platform.Meetings.ServiceStateTest do
+  @moduledoc """
+  `Platform.Meetings.ServiceState` (task 01a223a2 stage 3): each input moves
+  its tier and broadcasts on the room topic; a source change writes a gap
+  marker into the room's one transcript; recovery is quiet except down back
+  to normal ("Transcription is back.").
+
+  `async: false`: the state is one node-wide ETS table and the render names
+  are application env. Shared sandbox so the ServiceState process can write.
+  """
+
+  use Platform.DataCase, async: false
+
+  alias Platform.Accounts.User
+  alias Platform.Chat
+  alias Platform.Meetings
+  alias Platform.Meetings.PubSub, as: MeetingsPubSub
+  alias Platform.Meetings.Readiness
+  alias Platform.Meetings.ServiceState
+  alias Platform.Repo
+
+  setup do
+    Ecto.Adapters.SQL.Sandbox.mode(Repo, {:shared, self()})
+
+    saved =
+      Map.new(
+        [:meetings_rendered, :transcriber_presence_threshold_seconds],
+        &{&1, Application.fetch_env(:platform, &1)}
+      )
+
+    Application.put_env(:platform, :meetings_rendered, %{
+      transcription: "on",
+      stt_primary: "local"
+    })
+
+    Readiness.Cache.clear()
+
+    n = System.unique_integer([:positive])
+    {:ok, space} = Chat.create_space(%{name: "SS #{n}", slug: "ss-#{n}", kind: "channel"})
+    {:ok, room} = Meetings.ensure_room(space.id)
+    :ok = Phoenix.PubSub.subscribe(Platform.PubSub, MeetingsPubSub.room_topic(room.id))
+
+    on_exit(fn ->
+      ServiceState.reset(room.id)
+      Readiness.Cache.clear()
+
+      Enum.each(saved, fn
+        {key, {:ok, value}} -> Application.put_env(:platform, key, value)
+        {key, :error} -> Application.delete_env(:platform, key)
+      end)
+    end)
+
+    %{room: room, space: space}
+  end
+
+  defp human!(room) do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%User{
+        email: "ss-#{n}@example.com",
+        name: "Human #{n}",
+        oidc_sub: "oidc-ss-#{n}"
+      })
+
+    {:ok, _} =
+      Meetings.upsert_live_participant(room, %{identity: "user:#{user.id}", name: user.name})
+
+    user
+  end
+
+  defp gaps(room) do
+    case Meetings.get_transcript_for_room(room.livekit_room_name) do
+      %{segments: segments} -> Enum.filter(segments, &(&1["kind"] == "gap"))
+      _ -> []
+    end
+  end
+
+  defp drain_broadcasts(acc \\ []) do
+    receive do
+      {:meeting_service_state, _room_id, state} -> drain_broadcasts([state | acc])
+    after
+      50 -> Enum.reverse(acc)
+    end
+  end
+
+  test "a room seen first is normal when a server route exists", %{room: room} do
+    state = ServiceState.open(room)
+    assert state.transcription.tier == :normal
+    assert state.transcription.source == "primary"
+    assert_receive {:meeting_service_state, room_id, _}
+    assert room_id == room.id
+  end
+
+  test "with no server route the room starts on the device tier at once", %{room: room} do
+    Application.put_env(:platform, :meetings_rendered, %{
+      transcription: "device",
+      reduced_reason: "local_speech_tier_too_small",
+      stt_primary: "none"
+    })
+
+    Readiness.Cache.clear()
+    state = ServiceState.open(room)
+    assert state.transcription.tier == :reduced
+    assert state.transcription.source == "device"
+    assert state.transcription.reason == :local_speech_tier_too_small
+    refute ServiceState.server_transcription_normal?(room.id)
+  end
+
+  test "a backup segment is switched and writes a no-gap marker", %{room: room} do
+    ServiceState.open(room)
+    _ = drain_broadcasts()
+    :ok = ServiceState.segment_source(room, "backup")
+
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :switched
+    assert [%{transcription: %{tier: :switched}}] = drain_broadcasts()
+    assert [gap] = gaps(room)
+    assert gap["took_over"] == "backup"
+    assert gap["started_at"] == gap["ended_at"]
+
+    # The same source again is not a transition.
+    :ok = ServiceState.segment_source(room, "backup")
+    assert drain_broadcasts() == []
+    assert length(gaps(room)) == 1
+  end
+
+  test "an unknown source reads as primary", %{room: room} do
+    ServiceState.open(room)
+    :ok = ServiceState.segment_source(room, "something")
+    assert ServiceState.get(room.id).transcription.tier == :normal
+  end
+
+  test "presence loss past the threshold is down; the device then takes over with a real gap",
+       %{room: room} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+    human!(room)
+    ServiceState.open(room)
+    :ok = ServiceState.transcriber_present(room, false)
+    Process.sleep(50)
+    _ = :sys.get_state(ServiceState)
+
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :down
+    assert state.transcription.reason == :transcriber_absent
+    assert state.gap
+
+    Process.sleep(20)
+    :ok = ServiceState.segment_source(room, "device")
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :reduced
+    assert state.transcription.recovered_at == nil
+    assert [gap] = gaps(room)
+    assert gap["took_over"] == "device"
+    refute gap["started_at"] == gap["ended_at"]
+  end
+
+  test "presence loss with no human joined stays normal", %{room: room} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+    ServiceState.open(room)
+    :ok = ServiceState.transcriber_present(room, false)
+    Process.sleep(50)
+    _ = :sys.get_state(ServiceState)
+    assert ServiceState.get(room.id).transcription.tier == :normal
+  end
+
+  test "the transcriber rejoining after a down is the one loud recovery", %{room: room} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+    human!(room)
+    ServiceState.open(room)
+    :ok = ServiceState.transcriber_present(room, false)
+    Process.sleep(50)
+    _ = :sys.get_state(ServiceState)
+    assert ServiceState.get(room.id).transcription.tier == :down
+
+    :ok = ServiceState.transcriber_present(room, true)
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :normal
+    assert %DateTime{} = state.transcription.recovered_at
+    assert [gap] = gaps(room)
+    assert gap["took_over"] == nil
+  end
+
+  test "recovery from switched or reduced is quiet: no recovered_at", %{room: room} do
+    ServiceState.open(room)
+    :ok = ServiceState.segment_source(room, "backup")
+    :ok = ServiceState.segment_source(room, "primary")
+    assert ServiceState.get(room.id).transcription.recovered_at == nil
+
+    :ok = ServiceState.segment_source(room, "device")
+    :ok = ServiceState.segment_source(room, "primary")
+    assert ServiceState.get(room.id).transcription.recovered_at == nil
+  end
+
+  test "device unavailable while not normal is down; down to primary is back", %{room: room} do
+    ServiceState.open(room)
+    :ok = ServiceState.device_unavailable(room)
+    assert ServiceState.get(room.id).transcription.tier == :normal
+
+    :ok = ServiceState.segment_source(room, "device")
+    :ok = ServiceState.device_unavailable(room)
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :down
+    assert state.transcription.reason == :device_transcription_unavailable
+
+    :ok = ServiceState.segment_source(room, "primary")
+    assert %DateTime{} = ServiceState.get(room.id).transcription.recovered_at
+  end
+
+  test "assistant and spoken replies move and broadcast once per change", %{room: room} do
+    ServiceState.open(room)
+    _ = drain_broadcasts()
+    :ok = ServiceState.assistant(room.id, :switched, :answering_from_backup)
+    :ok = ServiceState.assistant(room.id, :switched, :answering_from_backup)
+    :ok = ServiceState.spoken_replies(room.id, :reduced, :system_voice_unavailable)
+
+    assert [first, second] = drain_broadcasts()
+    assert first.assistant.tier == :switched
+    assert second.spoken_replies.tier == :reduced
+    assert second.spoken_replies.reason == :system_voice_unavailable
+  end
+end

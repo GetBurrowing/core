@@ -1,0 +1,364 @@
+defmodule Platform.Meetings.AssistantFallbackTest do
+  @moduledoc """
+  The meeting assistant's fallbacks (task 01a223a2 stage 3):
+
+    * `IntentDispatcher` hand-off: with the assistant's voice runtime
+      offline, the same words go to the text backup in the meeting chat,
+      the backup's reply is tagged `meeting_fallback: "text_backup"`, the
+      row closes in the same turn (thinking clears), and the tiers read
+      switched; with no backup at all the assistant is down;
+    * `meeting_say` with the voice runtime offline posts the words to chat;
+    * intent off: an utterance addressed to the assistant by name is
+      enqueued to it with no model call;
+    * `meeting_activity_push`'s `service` argument moves the tiers.
+  """
+
+  use Platform.DataCase, async: false
+
+  alias Platform.Accounts.User
+  alias Platform.Agents.Agent
+  alias Platform.Chat
+  alias Platform.Federation
+  alias Platform.Meetings
+  alias Platform.Meetings.AssistantFallback
+  alias Platform.Meetings.IntentClassifier
+  alias Platform.Meetings.IntentDispatcher
+  alias Platform.Meetings.IntentQueue
+  alias Platform.Meetings.Meeting
+  alias Platform.Meetings.ServiceState
+  alias Platform.Repo
+
+  defmodule Responder do
+    @moduledoc false
+    def maybe_dispatch(signal) do
+      send(Application.get_env(:platform, :assistant_fallback_test_pid), {:dispatched, signal})
+      :ok
+    end
+  end
+
+  @app_keys [
+    :meeting_assistant_backup,
+    :meeting_assistant_responder,
+    :assistant_fallback_test_pid
+  ]
+
+  setup do
+    Ecto.Adapters.SQL.Sandbox.mode(Repo, {:shared, self()})
+    saved = Map.new(@app_keys, &{&1, Application.fetch_env(:platform, &1)})
+    Application.put_env(:platform, :meeting_assistant_responder, Responder)
+    Application.put_env(:platform, :assistant_fallback_test_pid, self())
+
+    on_exit(fn ->
+      Enum.each(saved, fn
+        {key, {:ok, value}} -> Application.put_env(:platform, key, value)
+        {key, :error} -> Application.delete_env(:platform, key)
+      end)
+    end)
+
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%User{
+        email: "af-#{n}@example.com",
+        name: "Ada #{n}",
+        oidc_sub: "oidc-af-#{n}"
+      })
+
+    {:ok, project} =
+      Platform.Tasks.create_project(%{
+        name: "Fallback #{n}",
+        org_id: Platform.TenancyFixtures.acme_org_id()
+      })
+
+    {:ok, space} = Chat.create_space(%{name: "AF #{n}", slug: "af-#{n}", kind: "meeting"})
+
+    {:ok, human} =
+      Chat.add_participant(space.id, %{
+        participant_type: "user",
+        participant_id: user.id,
+        display_name: user.name,
+        joined_at: DateTime.utc_now()
+      })
+
+    meeting =
+      %Meeting{}
+      |> Meeting.changeset(%{
+        project_id: project.id,
+        chat_space_id: space.id,
+        slug: "af-#{n}",
+        name: "Fallback meeting",
+        livekit_room_name: "meeting-#{Ecto.UUID.generate()}"
+      })
+      |> Repo.insert!()
+
+    {:ok, room} = Meetings.ensure_room(space.id)
+    {:ok, room} = Meetings.activate_room(room)
+    {:ok, _pid} = IntentQueue.ensure_started(meeting.id)
+
+    on_exit(fn ->
+      IntentQueue.stop(meeting.id)
+      ServiceState.reset(room.id)
+    end)
+
+    %{user: user, space: space, human: human, meeting: meeting, room: room}
+  end
+
+  defp agent!(slug, name) do
+    %Agent{}
+    |> Agent.changeset(%{slug: slug, name: name, status: "active"})
+    |> Repo.insert!()
+  end
+
+  # A voice runtime with no LiveKit dispatch target and no socket:
+  # `voice_reachable?/1` answers :voice_runtime_offline.
+  defp offline_assistant!(user) do
+    agent = agent!("meeting-assistant", "Burrow")
+
+    {:ok, _runtime, _token} =
+      Federation.register_voice_runtime(user.id, agent, %{
+        metadata: %{"client_info" => %{"features" => ["meeting_voice"]}}
+      })
+
+    Repo.reload(agent)
+  end
+
+  defp spoken!(room, user, text) do
+    {:ok, t} =
+      Meetings.ensure_transcript(%{room_id: room.livekit_room_name, space_id: room.space_id})
+
+    {:ok, _} =
+      Meetings.append_segment(t.id, %{
+        "participant_identity" => "user:" <> user.id,
+        "speaker_name" => user.name,
+        "text" => text,
+        "start_time" => 0
+      })
+
+    :ok
+  end
+
+  defp row!(meeting, room, assistant, text) do
+    {:ok, row} =
+      IntentQueue.enqueue(meeting.id, %{
+        room_id: room.livekit_room_name,
+        dedupe_key: "af-#{System.unique_integer([:positive])}",
+        classified_intent: "ask_assistant",
+        target_agent_id: assistant.id,
+        target_agent_slug: assistant.slug,
+        chunk_excerpt: text,
+        confidence: 1.0,
+        transcript_chunk_id: "chunk-#{System.unique_integer([:positive])}",
+        source: "vocative"
+      })
+
+    row
+  end
+
+  defp drain!(meeting) do
+    name = :"af_dispatcher_#{System.unique_integer([:positive])}"
+    {:ok, pid} = start_supervised({IntentDispatcher, name: name, tick_interval_ms: 60_000})
+    _ = :sys.get_state(pid)
+    IntentDispatcher.drain(meeting.id, name)
+  end
+
+  describe "IntentDispatcher hand-off" do
+    test "voice runtime offline: the words go to the text backup in the meeting chat",
+         %{user: user, space: space, human: human, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+      backup = agent!("burrow-backup-#{System.unique_integer([:positive])}", "Backup")
+      Application.put_env(:platform, :meeting_assistant_backup, {:agent, backup})
+
+      text = "Burrow, what did we decide about the launch?"
+      spoken!(room, user, text)
+      row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert_receive {:dispatched, %{reason: :mention} = signal}, 2_000
+      assert signal.space_id == space.id
+
+      asked = Repo.get!(Chat.Message, signal.message_id)
+      assert asked.participant_id == human.id
+      assert asked.content == text
+      assert asked.metadata["meeting_fallback_request"] == "text_backup"
+
+      # Thinking clears in the same turn: the row is closed.
+      assert {:ok, %{status: :completed}} = IntentQueue.get(meeting.id, row.id)
+
+      state = ServiceState.get(room.id)
+      assert state.assistant.tier == :switched
+      assert state.assistant.reason == :answering_from_backup
+      assert state.spoken_replies.tier == :switched
+
+      # The backup's reply carries the tag; the next message does not.
+      {:ok, reply} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: signal.participant_id,
+          content: "We ship Tuesday."
+        })
+
+      assert reply.metadata["meeting_fallback"] == "text_backup"
+
+      {:ok, later} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: signal.participant_id,
+          content: "Anything else?"
+        })
+
+      refute Map.has_key?(later.metadata || %{}, "meeting_fallback")
+    end
+
+    test "no backup at all: the assistant is down and the row fails", %{
+      user: user,
+      meeting: meeting,
+      room: room
+    } do
+      assistant = offline_assistant!(user)
+      Application.put_env(:platform, :meeting_assistant_backup, :none)
+      text = "Burrow, are you there?"
+      spoken!(room, user, text)
+      row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      refute_receive {:dispatched, _}, 200
+      assert {:ok, %{status: :dispatch_failed}} = IntentQueue.get(meeting.id, row.id)
+      state = ServiceState.get(room.id)
+      assert state.assistant.tier == :down
+      assert state.assistant.reason == :no_backup
+    end
+
+    test "the hook prefers the front door module once it exists" do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+
+      if Code.ensure_loaded?(Platform.Meetings.VoiceFrontDoor) do
+        assert {:front_door, Platform.Meetings.VoiceFrontDoor} = AssistantFallback.backup()
+      else
+        refute match?({:front_door, _}, AssistantFallback.backup())
+      end
+    end
+  end
+
+  test "say_in_chat posts the assistant's words tagged for the system voice",
+       %{user: user, space: space, room: room} do
+    assistant = offline_assistant!(user)
+
+    assert {:ok, message_id} =
+             AssistantFallback.say_in_chat(
+               assistant,
+               room.livekit_room_name,
+               "Here is the summary."
+             )
+
+    message = Repo.get!(Chat.Message, message_id)
+    assert message.space_id == space.id
+    assert message.metadata["meeting_fallback"] == "text_backup"
+    assert ServiceState.get(room.id).spoken_replies.tier == :switched
+  end
+
+  test "meeting_activity_push's service argument moves the tiers", %{
+    user: user,
+    meeting: meeting,
+    room: room
+  } do
+    agent = agent!("voice-svc-#{System.unique_integer([:positive])}", "Voice")
+
+    {:ok, runtime, _token} =
+      Federation.register_voice_runtime(user.id, agent, %{
+        metadata: %{"client_info" => %{"features" => ["meeting_voice"]}}
+      })
+
+    {:ok, _} =
+      Meetings.upsert_live_participant(room, %{identity: "agent:#{agent.id}", name: agent.name})
+
+    ctx = %{runtime_id: runtime.runtime_id}
+
+    assert {:ok, %{service: %{kind: "tts", tier: "switched"}}} =
+             Platform.Federation.ToolSurface.execute(
+               "meeting_activity_push",
+               %{
+                 "meeting_id" => meeting.id,
+                 "service" => %{"kind" => "tts", "tier" => "switched"}
+               },
+               ctx
+             )
+
+    assert ServiceState.get(room.id).spoken_replies.tier == :switched
+
+    assert {:ok, _} =
+             Platform.Federation.ToolSurface.execute(
+               "meeting_activity_push",
+               %{"meeting_id" => meeting.id, "service" => %{"kind" => "stt", "tier" => "down"}},
+               ctx
+             )
+
+    assert ServiceState.get(room.id).assistant.tier == :down
+
+    assert {:error, %{recoverable: false}} =
+             Platform.Federation.ToolSurface.execute(
+               "meeting_activity_push",
+               %{
+                 "meeting_id" => meeting.id,
+                 "service" => %{"kind" => "tts", "tier" => "reduced"}
+               },
+               ctx
+             )
+  end
+
+  describe "intent off: addressed by name" do
+    test "an utterance whose vocative is the assistant's name is enqueued to it",
+         %{user: user, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+
+      payload = %{
+        room_id: room.livekit_room_name,
+        meeting_id: meeting.id,
+        segment: %{
+          "id" => "s-1",
+          "text" => "Burrow, can you summarise the last ten minutes?",
+          "speaker_name" => "Ada"
+        }
+      }
+
+      assert :enqueued =
+               IntentClassifier.route_assistant_vocative(
+                 payload,
+                 room.livekit_room_name,
+                 meeting.id
+               )
+
+      assert :duplicate =
+               IntentClassifier.route_assistant_vocative(
+                 payload,
+                 room.livekit_room_name,
+                 meeting.id
+               )
+
+      assert [row] = IntentQueue.list(meeting.id)
+      assert row.target_agent_id == assistant.id
+      assert row.source == "vocative"
+    end
+
+    test "an utterance addressed to nobody, or to someone else, is not",
+         %{user: user, meeting: meeting, room: room} do
+      offline_assistant!(user)
+
+      for text <- ["Let's ship it on Tuesday.", "Sam, can you write that up?"] do
+        payload = %{
+          room_id: room.livekit_room_name,
+          meeting_id: meeting.id,
+          segment: %{"text" => text}
+        }
+
+        assert :skipped =
+                 IntentClassifier.route_assistant_vocative(
+                   payload,
+                   room.livekit_room_name,
+                   meeting.id
+                 )
+      end
+
+      assert IntentQueue.list(meeting.id) == []
+    end
+  end
+end

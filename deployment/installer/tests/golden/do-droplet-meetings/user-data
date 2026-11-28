@@ -440,7 +440,7 @@ write_files:
             LIVEKIT_URL: "wss://livekit.burrow-01a0d69d.test"
             MEETINGS_STT_BACKUP: "none"
             MEETINGS_STT_PRIMARY: "hosted"
-            MEETINGS_STT_PRIMARY_BASE_URL: "https://api.openai.com/v1"
+            MEETINGS_STT_PRIMARY_BASE_URL: "https://stt.example.test/v1"
             MEETINGS_TRANSCRIPTION: "on"
             MEETINGS_TURN: "off"
             MEMORY_SERVICE_INGEST_TIMEOUT_MS: "2700000"
@@ -574,7 +574,7 @@ write_files:
             NUM_IDLE_PROCESSES: "0"
             PERSIST_URL: "http://caddy:4080/api/meetings/segments"
             ROOM_PATTERN: "space-*"
-            STT_BASE_URL: "https://api.openai.com/v1"
+            STT_BASE_URL: "https://stt.example.test/v1"
             STT_MODEL: "whisper-1"
           depends_on:
             caddy:
@@ -652,7 +652,7 @@ write_files:
         "endpoints": [
           {
             "api_key_ref": "OPENAI_STT_API_KEY",
-            "base_url": "https://api.openai.com/v1",
+            "base_url": "https://stt.example.test/v1",
             "kind": "hosted",
             "name": "openai-stt"
           }

@@ -1,0 +1,413 @@
+defmodule Platform.Meetings.ServiceState do
+  @moduledoc """
+  What each shared meeting service is running on, per room, right now (task
+  01a223a2 stage 3): transcription, spoken replies and the meeting
+  assistant, plus any open transcription gap.
+
+  An ETS table keyed by `meeting_rooms.id`, written only through this
+  GenServer so every transition is serial, read directly by anyone. Every
+  transition broadcasts `{:meeting_service_state, room_id, state}` on the
+  room's existing topic (`Platform.Meetings.PubSub.room_topic/1`). Stage 4
+  renders the notices from it; this module renders nothing.
+
+  Each service is `%{tier, since, reason}` with a tier of `:normal`,
+  `:switched` (a backup is serving), `:reduced` (running with less) or
+  `:down`. Transcription also carries its `source` (`"primary"`, `"backup"`
+  or `"device"`) and `recovered_at`, set once when it comes back from a
+  `:down` ("Transcription is back."); every other return to normal is quiet.
+
+  ## Inputs
+
+    * `transcriber_present/2`: the transcriber's presence, from the
+      LiveKit webhook. Absent past `transcriber_presence_threshold_seconds`
+      with at least one human joined means `:down`, and a gap opens at the
+      moment it left.
+    * `segment_source/2`: a persisted segment's `metadata.stt_source`.
+      `backup` is `:switched`, `device` is `:reduced`, and `primary` (or no
+      `stt_source`, which is every transcriber before its fallback task
+      ships) is `:normal`. A source change writes a gap marker.
+    * `open/1`: the first sight of a room reads `Platform.Meetings.Readiness`.
+      With no server transcription route (`transcription_primary` missing
+      or reduced: hosted with no key, a tier too small for local speech)
+      the room starts on the device tier at once, never waiting on the
+      threshold.
+    * `assistant/3` and `spoken_replies/3`: the assistant hand-off
+      (`Platform.Meetings.AssistantFallback`) and the voice runtime's
+      `meeting_activity_push` service reports.
+
+  Gap markers are written with `Platform.Meetings.TranscriptGap` through
+  `Meetings.append_segment/2`, into the room's one transcript row.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias Platform.Meetings
+  alias Platform.Meetings.PubSub, as: MeetingsPubSub
+  alias Platform.Meetings.Readiness
+  alias Platform.Meetings.Room
+  alias Platform.Meetings.TranscriptGap
+
+  @table :meeting_service_state
+  @tiers [:normal, :switched, :reduced, :down]
+  @source_tier %{"primary" => :normal, "backup" => :switched, "device" => :reduced}
+  @default_threshold_s 120
+
+  @type tier :: :normal | :switched | :reduced | :down
+
+  # ── Client API ────────────────────────────────────────────────────────
+
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "Every tier, mildest first."
+  def tiers, do: @tiers
+
+  @doc "The room's current state; all normal for a room never seen."
+  @spec get(binary()) :: map()
+  def get(room_id) when is_binary(room_id) do
+    case :ets.lookup(@table, room_id) do
+      [{^room_id, state}] -> state
+      [] -> initial(DateTime.utc_now())
+    end
+  rescue
+    ArgumentError -> initial(DateTime.utc_now())
+  end
+
+  @doc "True when server transcription is serving normally (device segments are then refused)."
+  @spec server_transcription_normal?(binary()) :: boolean()
+  def server_transcription_normal?(room_id), do: get(room_id).transcription.tier == :normal
+
+  @doc "First sight of a room: seed it from Readiness, once."
+  def open(%Room{id: room_id}), do: call({:open, room_id})
+
+  @doc "The transcriber joined (`true`) or left (`false`) the room."
+  def transcriber_present(%Room{} = room, present?) when is_boolean(present?),
+    do: call({:transcriber_present, room, present?})
+
+  @doc "A segment was persisted from `source` (`metadata.stt_source`; nil reads as primary)."
+  def segment_source(%Room{} = room, source), do: call({:segment_source, room, source})
+
+  @doc "The assistant's tier, with a reason code."
+  def assistant(room_id, tier, reason) when tier in @tiers,
+    do: call({:service, room_id, :assistant, tier, reason})
+
+  @doc "Spoken replies' tier, with a reason code."
+  def spoken_replies(room_id, tier, reason) when tier in @tiers,
+    do: call({:service, room_id, :spoken_replies, tier, reason})
+
+  @doc "A client reported its device cannot transcribe: transcription is down."
+  def device_unavailable(%Room{} = room), do: call({:device_unavailable, room})
+
+  @doc "Test seam: drop a room's state."
+  def reset(room_id), do: call({:reset, room_id})
+
+  defp call(message) do
+    GenServer.call(__MODULE__, message)
+  catch
+    :exit, reason ->
+      Logger.warning("[ServiceState] call failed: #{inspect(reason, limit: 5)}")
+      {:error, :unavailable}
+  end
+
+  # ── Server ────────────────────────────────────────────────────────────
+
+  @impl GenServer
+  def init(_opts) do
+    :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
+    # The device-segment rate window lives with the room state it guards.
+    :ets.new(Platform.Meetings.DeviceTranscription.rate_table(), [:named_table, :public, :set])
+    # Backup replies the meeting assistant's text fallback is waiting for.
+    :ets.new(Platform.Meetings.AssistantFallback.pending_table(), [:named_table, :public, :set])
+    {:ok, %{}}
+  end
+
+  @impl GenServer
+  def handle_call({:open, room_id}, _from, state) do
+    {:reply, ensure_opened(room_id), state}
+  end
+
+  def handle_call({:transcriber_present, room, true}, _from, state) do
+    current = ensure_opened(room.id)
+    transcription = Map.delete(current.transcription, :absent_since)
+
+    next =
+      case current.transcription do
+        %{tier: :down, reason: :transcriber_absent} ->
+          now = DateTime.utc_now()
+          close_gap(room, current.gap, now, nil)
+
+          %{
+            current
+            | transcription: %{
+                transcription
+                | tier: :normal,
+                  since: now,
+                  source: "primary",
+                  reason: nil,
+                  recovered_at: now
+              },
+              gap: nil
+          }
+
+        _ ->
+          %{current | transcription: transcription}
+      end
+
+    {:reply, :ok, put_state(room.id, current, next)}
+  end
+
+  def handle_call({:transcriber_present, room, false}, _from, state) do
+    current = ensure_opened(room.id)
+    now = DateTime.utc_now()
+
+    next =
+      if current.transcription.source == "device" or current.transcription.tier == :down,
+        do: current,
+        else: %{current | transcription: Map.put(current.transcription, :absent_since, now)}
+
+    if next != current do
+      Process.send_after(self(), {:presence_check, room, now}, threshold_ms())
+    end
+
+    {:reply, :ok, put_state(room.id, current, next)}
+  end
+
+  def handle_call({:segment_source, room, source}, _from, state) do
+    source = if Map.has_key?(@source_tier, source), do: source, else: "primary"
+    current = ensure_opened(room.id)
+    {:reply, :ok, put_state(room.id, current, apply_source(room, current, source))}
+  end
+
+  def handle_call({:service, room_id, key, tier, reason}, _from, state) do
+    current = ensure_opened(room_id)
+    service = Map.fetch!(current, key)
+
+    next =
+      if service.tier == tier and service.reason == reason,
+        do: current,
+        else: Map.put(current, key, %{tier: tier, since: DateTime.utc_now(), reason: reason})
+
+    {:reply, :ok, put_state(room_id, current, next)}
+  end
+
+  def handle_call({:device_unavailable, room}, _from, state) do
+    current = ensure_opened(room.id)
+
+    next =
+      if current.transcription.tier == :normal do
+        current
+      else
+        now = DateTime.utc_now()
+
+        %{
+          current
+          | transcription: %{
+              current.transcription
+              | tier: :down,
+                since: now,
+                reason: :device_transcription_unavailable,
+                recovered_at: nil
+            },
+            gap: current.gap || %{started_at: now}
+        }
+      end
+
+    {:reply, :ok, put_state(room.id, current, next)}
+  end
+
+  def handle_call({:reset, room_id}, _from, state) do
+    :ets.delete(@table, room_id)
+    {:reply, :ok, state}
+  end
+
+  @impl GenServer
+  def handle_info({:presence_check, room, left_at}, state) do
+    current = get(room.id)
+
+    if current.transcription[:absent_since] == left_at and humans_present?(room) do
+      next = %{
+        current
+        | transcription:
+            current.transcription
+            |> Map.delete(:absent_since)
+            |> Map.merge(%{
+              tier: :down,
+              since: DateTime.utc_now(),
+              reason: :transcriber_absent,
+              recovered_at: nil
+            }),
+          gap: current.gap || %{started_at: left_at}
+      }
+
+      put_state(room.id, current, next)
+    end
+
+    {:noreply, state}
+  rescue
+    error ->
+      Logger.warning("[ServiceState] presence check failed: #{Exception.message(error)}")
+      {:noreply, state}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # ── Transitions ───────────────────────────────────────────────────────
+
+  defp apply_source(room, current, source) do
+    t = current.transcription
+    now = DateTime.utc_now()
+    tier = Map.fetch!(@source_tier, source)
+
+    if t.source == source and t.tier == tier do
+      %{current | transcription: Map.delete(t, :absent_since)}
+    else
+      took_over = if source in ["backup", "device"], do: source
+      gap_start = if current.gap, do: current.gap.started_at, else: now
+
+      if current.gap || took_over do
+        write_gap(room, gap_start, now, took_over)
+      end
+
+      recovered_at = if t.tier == :down and tier == :normal, do: now
+
+      transcription =
+        t
+        |> Map.delete(:absent_since)
+        |> Map.merge(%{
+          tier: tier,
+          since: now,
+          source: source,
+          reason: source_reason(source),
+          recovered_at: recovered_at
+        })
+
+      %{current | transcription: transcription, gap: nil}
+    end
+  end
+
+  defp source_reason("primary"), do: nil
+  defp source_reason("backup"), do: :primary_unavailable
+  defp source_reason("device"), do: :no_server_transcription
+
+  defp close_gap(_room, nil, _now, _took_over), do: :ok
+
+  defp close_gap(room, %{started_at: started_at}, now, took_over),
+    do: write_gap(room, started_at, now, took_over)
+
+  # Into the room's ONE transcript row, through the same append path every
+  # segment takes (lock, dedupe, broadcast). Never fatal to the transition.
+  defp write_gap(%Room{} = room, started_at, ended_at, took_over) do
+    with name when is_binary(name) <- room.livekit_room_name,
+         {:ok, transcript} <-
+           Meetings.ensure_transcript(%{room_id: name, space_id: room.space_id}) do
+      start_time =
+        case transcript.started_at do
+          %DateTime{} = t0 -> DateTime.diff(started_at, t0, :millisecond)
+          _ -> 0
+        end
+
+      entry =
+        TranscriptGap.build(%{
+          started_at: started_at,
+          ended_at: ended_at,
+          took_over: took_over,
+          start_time: start_time
+        })
+
+      Meetings.append_segment(transcript.id, entry)
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "[ServiceState] gap write failed room=#{room.id}: #{Exception.message(error)}"
+      )
+
+      :error
+  end
+
+  defp ensure_opened(room_id) do
+    case :ets.lookup(@table, room_id) do
+      [{^room_id, state}] ->
+        state
+
+      [] ->
+        state = seed(DateTime.utc_now())
+        :ets.insert(@table, {room_id, state})
+        broadcast(room_id, state)
+        state
+    end
+  end
+
+  # The device tier at once when the install has no server route; down when
+  # the owner switched transcription off.
+  defp seed(now) do
+    base = initial(now)
+
+    case readiness_primary() do
+      %{state: state, reason: reason} when state in [:missing, :reduced] ->
+        %{
+          base
+          | transcription: %{
+              base.transcription
+              | tier: :reduced,
+                source: "device",
+                reason: reason
+            }
+        }
+
+      %{state: :down, reason: reason} ->
+        %{base | transcription: %{base.transcription | tier: :down, reason: reason}}
+
+      _ ->
+        base
+    end
+  end
+
+  defp readiness_primary do
+    Readiness.summary().pieces.transcription_primary
+  rescue
+    _ -> nil
+  end
+
+  defp initial(now) do
+    %{
+      transcription: %{
+        tier: :normal,
+        since: now,
+        source: "primary",
+        reason: nil,
+        recovered_at: nil
+      },
+      spoken_replies: %{tier: :normal, since: now, reason: nil},
+      assistant: %{tier: :normal, since: now, reason: nil},
+      gap: nil
+    }
+  end
+
+  defp put_state(room_id, current, next) do
+    :ets.insert(@table, {room_id, next})
+    if public_view(next) != public_view(current), do: broadcast(room_id, next)
+    next
+  end
+
+  # `absent_since` is bookkeeping, not a notice: changing it is not a transition.
+  defp public_view(state), do: update_in(state.transcription, &Map.delete(&1, :absent_since))
+
+  defp broadcast(room_id, state) do
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      MeetingsPubSub.room_topic(room_id),
+      {:meeting_service_state, room_id, public_view(state)}
+    )
+  end
+
+  defp humans_present?(%Room{id: room_id}) do
+    room_id |> Meetings.active_participants() |> Enum.any?(&(not is_nil(&1.user_id)))
+  end
+
+  defp threshold_ms do
+    Application.get_env(:platform, :transcriber_presence_threshold_seconds, @default_threshold_s) *
+      1000
+  end
+end

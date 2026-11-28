@@ -483,6 +483,23 @@ defmodule Platform.Meetings.PubSub do
   end
 
   @doc """
+  Broadcast a transcript GAP marker (task 01a223a2 stage 3) on the per-room
+  transcript topic only, as the same `{:transcript_chunk, payload}` event the
+  pane already receives. Never on the global topic: the intent classifier
+  must not see a gap as an utterance.
+  """
+  @spec broadcast_transcript_gap(String.t(), map()) :: :ok
+  def broadcast_transcript_gap(room_id, payload) when is_binary(room_id) and is_map(payload) do
+    Phoenix.PubSub.broadcast(
+      @pubsub,
+      transcript_chunk_topic(room_id),
+      {:transcript_chunk, payload}
+    )
+
+    :ok
+  end
+
+  @doc """
   Broadcast a `:transcript_chunk` event on BOTH the canonical
   `meeting:transcript_chunk` topic AND the per-room
   `meeting:transcript_chunk:{room_id}` topic.

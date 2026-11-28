@@ -705,12 +705,61 @@ defmodule Platform.Meetings.IntentClassifier do
         # cannot serve at all is "off" whatever its mute toggle says.
         case resolve_route(agent, state) do
           {:error, :not_configured} ->
+            # Task 01a223a2 stage 3: with no intent model, the meeting
+            # assistant is still reachable by name. No model call.
+            _ = route_assistant_vocative(payload, room_id, meeting_id)
             note_not_configured(room_id, meeting_id, state)
 
           route ->
             classify_routed(payload, room_id, meeting_id, agent, route, state)
         end
     end
+  end
+
+  @doc false
+  # Intent off (no model configured): an utterance whose leading vocative is
+  # the meeting assistant's display name (`IntentAddressee.addressees/1`) is
+  # enqueued straight to the assistant, `source: "vocative"`, with no model
+  # call. Returns `:enqueued`, `:duplicate` or `:skipped`.
+  @spec route_assistant_vocative(map(), term(), term()) :: :enqueued | :duplicate | :skipped
+  def route_assistant_vocative(payload, room_id, meeting_id) when is_binary(meeting_id) do
+    segment = Map.get(payload, :segment) || %{}
+    text = payload_text(payload)
+    chunk_id = Map.get(segment, :id) || Map.get(segment, "id") || Map.get(payload, :transcript_id)
+
+    with {:ok, %{name: name} = assistant} when is_binary(name) <-
+           Platform.Agents.SlugLookup.resolve("meeting-assistant", workspace_id: nil),
+         true <- addressed_to?(text, name),
+         {:ok, _row} <-
+           IntentQueue.enqueue(meeting_id, %{
+             room_id: room_id,
+             dedupe_key: "vocative:" <> Base.encode16(:crypto.hash(:sha256, "#{chunk_id}|#{text}")),
+             classified_intent: "ask_assistant",
+             target_role: nil,
+             target_agent_id: assistant.id,
+             target_agent_slug: assistant.slug,
+             confidence: 1.0,
+             transcript_chunk_id: chunk_id,
+             chunk_excerpt: excerpt(text),
+             speaker: segment_speaker(segment, payload),
+             source: "vocative"
+           }) do
+      :enqueued
+    else
+      {:duplicate, _row} -> :duplicate
+      _ -> :skipped
+    end
+  rescue
+    _ -> :skipped
+  catch
+    :exit, _ -> :skipped
+  end
+
+  def route_assistant_vocative(_payload, _room_id, _meeting_id), do: :skipped
+
+  defp addressed_to?(text, name) do
+    wanted = String.downcase(String.trim(name))
+    Enum.any?(IntentAddressee.addressees(text), &(String.downcase(&1) == wanted))
   end
 
   # Pinned (explicit `:provider_module`): today's route, from the agent.

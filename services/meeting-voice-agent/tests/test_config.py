@@ -295,3 +295,31 @@ def test_ask_floor_grace_ms_can_be_zero(monkeypatch):
     monkeypatch.setenv("MVA_ASK_FLOOR_GRACE_MS", "0")
     config = AgentConfig.from_env()
     assert config.ask_floor.grace_ms == 0
+
+
+# ── Backup speech endpoints (core task 01a223a2 stage 3) ─────────────────────
+
+
+def test_fallback_endpoints_are_absent_by_default():
+    config = AgentConfig.from_env()
+    assert config.stt_fallback is None
+    assert config.tts_fallback is None
+
+
+def test_fallback_endpoints_read_their_env_and_default_to_the_primary_model(monkeypatch):
+    monkeypatch.setenv("MVA_STT_FALLBACK_BASE_URL", "http://stt-backup.example.test/v1")
+    monkeypatch.setenv("MVA_TTS_FALLBACK_BASE_URL", "http://tts-backup.example.test/v1")
+    monkeypatch.setenv("MVA_TTS_FALLBACK_MODEL", "other-voice")
+    monkeypatch.setenv("MVA_TTS_FALLBACK_API_KEY", "backup-key-name-only")
+    config = AgentConfig.from_env()
+
+    assert config.stt_fallback.base_url == "http://stt-backup.example.test/v1"
+    assert config.stt_fallback.model == config.stt.model
+    assert config.stt_fallback.api_key == "not-needed"
+    assert config.tts_fallback.model == "other-voice"
+    assert config.tts_fallback.api_key == "backup-key-name-only"
+
+
+def test_a_blank_fallback_base_url_is_absent(monkeypatch):
+    monkeypatch.setenv("MVA_STT_FALLBACK_BASE_URL", "")
+    assert AgentConfig.from_env().stt_fallback is None

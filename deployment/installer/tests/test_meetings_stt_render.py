@@ -49,17 +49,20 @@ from burrow_install.validate import validate, warnings
 
 # sha256 of each meetings golden as committed BEFORE this stage (core
 # f6f89c99), so "old manifest renders the same" is checked against the old
-# bytes, not against a golden this stage rewrote.
+# bytes, not against a golden this stage rewrote. The do-droplet-meetings
+# fixture's STT host was later made neutral (`https://stt.example.test/v1`,
+# no-brand rule), so its two pins are the f6f89c99 bytes with only that host
+# substituted.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
     (
         "do-droplet-meetings",
         "compose.yaml",
-    ): "0922d2819eb01422614cbd1f1b2a9d8d9afa3abe7bc2305f96e71eb1cef53dd3",
+    ): "a6a898b359e6f6e25f63485aa713da4751614d48d447b21b5d3483b0e330b701",
     (
         "do-droplet-meetings",
         "user-data",
-    ): "2b014e10953fe2a99454eb6013f8ec8c0e44615c568ef42c528804c3fcd5d5a4",
+    ): "7369a38023969fea0395cd09a60dd072e78d2e5e908b587cc6c15f21d7657fc7",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

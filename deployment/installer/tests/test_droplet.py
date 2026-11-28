@@ -275,7 +275,7 @@ class DropletMeetingsRenderTest(unittest.TestCase):
                     {
                         "name": "openai-stt",
                         "kind": "hosted",
-                        "base_url": "https://api.openai.com/v1",
+                        "base_url": "https://stt.example.test/v1",
                         "api_key_ref": "OPENAI_STT_API_KEY",
                     }
                 ]
@@ -302,7 +302,7 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         transcriber = blocks["meeting-transcriber"]
         self.assertIn('image: "ghcr.io/example/meeting-transcriber:0.1.1"', transcriber)
         self.assertIn('LIVEKIT_URL: "ws://livekit:7880"', transcriber)
-        self.assertIn('STT_BASE_URL: "https://api.openai.com/v1"', transcriber)
+        self.assertIn('STT_BASE_URL: "https://stt.example.test/v1"', transcriber)
         self.assertIn('STT_MODEL: "whisper-1"', transcriber)
         # PERSIST_URL and LiveKit's webhook reach core without leaving the
         # host: Caddy's internal listener, published on no host port.
