@@ -403,7 +403,7 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         # test_no_voice_worker_or_speaches_rendered). The local speech server
         # is now expected wherever the size tier's measured budget fits it,
         # and a fresh `setup init` turns it on there. This fixture is the
-        # small tier, where it does not fit (registry.SPEACHES_PEAK_MB), so
+        # small tier, where no local model fits (registry.LOCAL_STT_MODELS), so
         # it stays absent. The meeting voice worker is packaged for no
         # installer target yet (its own break task) and stays absent always.
         self.assertFalse(registry.local_speech_fits(load(DO_MEETINGS)["install"]["size_tier"]))

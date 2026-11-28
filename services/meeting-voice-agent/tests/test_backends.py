@@ -38,7 +38,7 @@ def test_build_stt_uses_the_configured_endpoint_and_default_model():
 
     mock_stt.assert_called_once_with(
         base_url="http://stt.example.test:8081/v1",
-        model="faster-distil-whisper-small.en",
+        model="Systran/faster-whisper-tiny.en",
         api_key="not-needed",
     )
     assert result is mock_stt.return_value
@@ -165,7 +165,7 @@ def test_build_stt_wraps_primary_and_backup_in_the_fallback_adapter(monkeypatch)
 
     assert mock_stt.call_args_list[1].kwargs == {
         "base_url": "http://backup.example.test:8000/v1",
-        "model": "faster-distil-whisper-small.en",
+        "model": "Systran/faster-whisper-tiny.en",
         "api_key": "not-needed",
     }
     mock_adapter.assert_called_once_with([primary, backup])

@@ -638,33 +638,44 @@ def meetings_mem_limits(row):
 # endpoint is declared, the backup when a declared one is the primary. Same
 # in-network URL the files-service inject uses.
 LOCAL_STT_BASE_URL = "http://speaches:8000/v1"
-# The Hugging Face id the server loads; measured to answer below. The meeting
-# voice agent's MVA_STT_MODEL default names the same model.
-LOCAL_STT_MODEL = "Systran/faster-distil-whisper-small.en"
+# The local models, best first, each with the peak memory it is budgeted at.
+# Dalton measurement, 2026-11-28 (speaches v0.8.2, cpu image, a 4 vCPU / 8 GB
+# droplet, four speakers in parallel):
+# - Systran/faster-whisper-tiny.en: peak about 726 MB, RTF 0.30 at four in
+#   parallel. Budgeted at 820 MiB to cover the page cache of its files.
+# - Systran/faster-whisper-base.en: peak about 868 MB. Budgeted at 962 MiB
+#   (the same page-cache margin), and used only on a tier where it fits.
+# - faster-distil-whisper-small.en is NOT used: past about 25 s of audio it
+#   repeats two words (5 runs of 5), and small is too slow with four
+#   speakers. (It peaked at 1280 MiB memory.peak on the test host the same
+#   day.)
+# Every local route names its model explicitly in STT_MODEL; the server's
+# `whisper-1` alias maps to a large model and is never relied on. A model
+# answers 404 until `POST /v1/models/<id>` downloads it, which the speaches
+# healthcheck does (`speaches_model_healthcheck/1`); the transcriber waits
+# for that healthcheck.
+LOCAL_STT_MODELS = (
+    ("Systran/faster-whisper-base.en", 962),
+    ("Systran/faster-whisper-tiny.en", 820),
+)
+LOCAL_STT_FALLBACK_MODEL = LOCAL_STT_MODELS[-1][0]
 DEFAULT_HOSTED_STT_MODEL = "whisper-1"
 
-# speaches memory, measured 2026-11-28 on the test host (rootless podman,
-# cgroup v2, --cpus 2, image ghcr.io/speaches-ai/speaches:latest-cpu
-# sha256:21e3df06d842, model above already on its volume):
-# - idle, model not loaded: anon 141 MiB.
-# - 12 back-to-back 7.9 s clips (the transcriber sends VAD segments): anon
-#   peak 1100 MiB, cgroup memory.peak 1158 MiB, 2.6-3.5 s per request.
-# - 4 back-to-back 75 s clips: anon peak 1269 MiB, memory.peak 1280 MiB,
-#   9.0-10.1 s per request.
-# SPEACHES_PEAK_MB is the worst memory.peak; its limit is ceil(1.2 x peak) like
-# every other row. On "small" the budget is 3479 MiB of the 3524 MiB limits
-# line BEFORE speaches, so its 1536 MiB limit does not fit, and the "medium"
-# row (measured on the same 3915 MiB droplet, a lower bound for 8 GB) does not
-# either. The line is never raised to make it fit: a tier that does not fit
-# runs no local server by default and its meetings transcribe on each
-# participant's device (reduced), with the reason code core reads.
-SPEACHES_PEAK_MB = 1280
+# The budget, from the measured tables (tests/test_meetings_profiles.py): on
+# "small" a meetings install already sums to 3479 MiB of limits against the
+# 3524 MiB line, so even tiny.en's ceil(1.2 x 820) = 984 MiB limit does not
+# fit, and the "medium" row (measured on the same 3915 MiB droplet, a lower
+# bound for 8 GB) does not either. The line is never raised to make it fit:
+# a tier that fits no model runs no local server by default, and its
+# meetings transcribe on each participant's device (reduced), with the
+# reason code core reads. A measured 8 GB row is what turns it on there.
 
 
-def meetings_budget(tier, voice=False):
+def meetings_budget(tier, voice_peak_mb=None):
     """(limit sum, peak sum, host MemTotal) of a meetings install on ``tier``.
 
-    ``voice`` adds the local speech server. Read from the measured tables only.
+    ``voice_peak_mb`` adds a local speech model at that budgeted peak. Read
+    from the measured tables only.
     """
     emb = EMBEDDINGS_PROFILES.get(tier, EMBEDDINGS_PROFILES[EMBEDDINGS_FALLBACK_TIER])
     meet = MEETINGS_PROFILES.get(tier, MEETINGS_PROFILES[MEETINGS_FALLBACK_TIER])
@@ -676,16 +687,44 @@ def meetings_budget(tier, voice=False):
         + meet["livekit_peak_mb"]
         + meet["transcriber_peak_mb"]
     )
-    if voice:
-        limit_sum += math.ceil(1.2 * SPEACHES_PEAK_MB)
-        peak_sum += SPEACHES_PEAK_MB
+    if voice_peak_mb:
+        limit_sum += math.ceil(1.2 * voice_peak_mb)
+        peak_sum += voice_peak_mb
     return limit_sum, peak_sum, emb["host_ram_mb"]
 
 
-def local_speech_fits(tier):
-    """Whether the local speech server fits a meetings install on ``tier``."""
-    limit_sum, peak_sum, host = meetings_budget(tier, voice=True)
+def _fits(tier, peak_mb):
+    limit_sum, peak_sum, host = meetings_budget(tier, peak_mb)
     return limit_sum <= MEETINGS_LIMITS_LINE * host and peak_sum < MEETINGS_PEAKS_LINE * host
+
+
+def local_speech_model(tier):
+    """The best local STT model that fits a meetings install on ``tier``, or None."""
+    return next((model for model, peak in LOCAL_STT_MODELS if _fits(tier, peak)), None)
+
+
+def local_speech_fits(tier):
+    """Whether any local speech model fits a meetings install on ``tier``."""
+    return local_speech_model(tier) is not None
+
+
+def local_stt_model_for(m):
+    """The model a running local server serves: the tier's best fit, else the smallest."""
+    return local_speech_model(m["install"]["size_tier"]) or LOCAL_STT_FALLBACK_MODEL
+
+
+def speaches_model_healthcheck(m):
+    """Download the local STT model, then pass once the server serves it.
+
+    `POST /v1/models/<id>` downloads it (a quick no-op once present); the GET
+    answers 404 until it is there. Measured against the cpu image 2026-11-28:
+    GET 404, POST 200 in 2.4 s, GET 200, a second POST 200 in 0.3 s.
+    """
+    url = f"http://localhost:8000/v1/models/{local_stt_model_for(m)}"
+    return [
+        "CMD-SHELL",
+        f"curl -sf -X POST -m 110 {url} >/dev/null; curl -sf -m 5 {url} >/dev/null",
+    ]
 
 
 def _runs_local_speech(m):
@@ -702,12 +741,13 @@ def _route_endpoint(m, name, model):
     }
 
 
-_LOCAL_ROUTE = {
-    "source": "local",
-    "base_url": LOCAL_STT_BASE_URL,
-    "model": LOCAL_STT_MODEL,
-    "api_key_ref": None,
-}
+def _local_route(m):
+    return {
+        "source": "local",
+        "base_url": LOCAL_STT_BASE_URL,
+        "model": local_stt_model_for(m),
+        "api_key_ref": None,
+    }
 
 
 def stt_route(m):
@@ -727,7 +767,7 @@ def stt_route(m):
     if meetings["stt_endpoint"] is not None:
         primary = _route_endpoint(m, meetings["stt_endpoint"], meetings["stt_model"])
     elif local:
-        primary = dict(_LOCAL_ROUTE)
+        primary = _local_route(m)
     else:
         return {"mode": "device", "primary": None, "backup": None, "reason": _device_reason(m)}
     if meetings["stt_fallback_endpoint"] is not None:
@@ -735,7 +775,7 @@ def stt_route(m):
             m, meetings["stt_fallback_endpoint"], meetings["stt_fallback_model"]
         )
     elif primary["source"] == "hosted" and local:
-        backup = dict(_LOCAL_ROUTE)
+        backup = _local_route(m)
     else:
         backup = None
     return {"mode": "on", "primary": primary, "backup": backup, "reason": None}
@@ -1030,6 +1070,9 @@ class Service:
 
     def ports_for(self, ctx):
         return tuple(self._ports(ctx) if callable(self._ports) else self._ports)
+
+    def healthcheck_for(self, ctx):
+        return self.healthcheck(ctx) if callable(self.healthcheck) else self.healthcheck
 
     def command_for(self, ctx):
         return self.command(ctx) if callable(self.command) else self.command
@@ -1552,6 +1595,15 @@ def _transcriber_env(ctx):
     return env
 
 
+def _transcriber_depends_on(ctx):
+    deps = {"livekit": "service_started", "caddy": "service_started"}
+    route = stt_route(ctx.m)
+    if any(r and r["source"] == "local" for r in (route["primary"], route["backup"])):
+        # The local model is downloaded by speaches' healthcheck.
+        deps["speaches"] = "service_healthy"
+    return deps
+
+
 def _tailscale_service(role):
     def host(ctx):
         return {
@@ -1693,6 +1745,8 @@ SERVICES = {
             volumes={"speaches-data": "/home/ubuntu/.cache/huggingface/hub"},
             injects=lambda ctx: {"files-service": {"STT_BASE_URL": "http://speaches:8000/v1"}},
             gpu=lambda ctx: ctx.m["voice"]["accelerator"] == "cuda",
+            # Core task 01a223a2 stage 3: pull the local STT model at boot.
+            healthcheck=lambda ctx: speaches_model_healthcheck(ctx.m),
         ),
         Service(
             "embeddings",
@@ -1737,7 +1791,7 @@ SERVICES = {
                 "core-platform": {"MEETING_AGENT_TOKEN": "{secret:MEETING_AGENT_TOKEN}"}
             },
             secrets=[SECRETS["MEETING_AGENT_TOKEN"]],
-            depends_on={"livekit": "service_started", "caddy": "service_started"},
+            depends_on=_transcriber_depends_on,
         ),
         # target = "mac", [access] mode = "cloudflare-tunnel": a remotely-managed
         # tunnel (ingress written through the API by stage 4); every public

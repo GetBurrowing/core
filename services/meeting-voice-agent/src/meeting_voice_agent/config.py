@@ -468,7 +468,11 @@ class AgentConfig:
                 "set it to this deployment's OpenAI-compatible STT endpoint, "
                 "e.g. http://speech.example.com:8081/v1",
             ),
-            model=_env_str("MVA_STT_MODEL", "faster-distil-whisper-small.en"),
+            # tiny.en, not distil small (Dalton measurement, 2026-11-28):
+            # distil small repeats two words past ~25 s of audio, 5 runs of 5;
+            # tiny.en peaks ~726 MB with RTF 0.30 at four speakers. Named in
+            # full so the server never resolves an alias to a large model.
+            model=_env_str("MVA_STT_MODEL", "Systran/faster-whisper-tiny.en"),
             api_key=_env_str("MVA_STT_API_KEY", "not-needed"),
         )
         tts = BackendEndpoint(

@@ -131,27 +131,39 @@ class MeetingsProfileTest(unittest.TestCase):
         )
 
     def test_local_speech_server_budget_per_tier(self):
-        # Core task 01a223a2 stage 2: speaches added to the single-host
-        # siblings at each tier, from the measured SPEACHES_PEAK_MB. The lines
-        # are never raised to make it fit; a tier that does not fit runs no
-        # local server by default (its meetings transcribe on the device).
-        self.assertEqual(registry.SPEACHES_PEAK_MB, 1280)
+        # Core task 01a223a2 stage 3: speaches added to the single-host
+        # siblings at each tier, from the budgeted model peaks (Dalton
+        # measurement, 2026-11-28: tiny.en ~726 MB -> 820, base.en ~868 MB ->
+        # 962). The lines are never raised to make it fit; a tier that fits no
+        # model runs no local server by default (its meetings transcribe on
+        # the device).
+        self.assertEqual(
+            registry.LOCAL_STT_MODELS,
+            (("Systran/faster-whisper-base.en", 962), ("Systran/faster-whisper-tiny.en", 820)),
+        )
+        self.assertNotIn("distil", " ".join(m for m, _ in registry.LOCAL_STT_MODELS))
         for tier in ("small", "medium", "large"):
-            with self.subTest(tier=tier):
-                base_limits, base_peaks, host = registry.meetings_budget(tier)
-                limits, peaks, _ = registry.meetings_budget(tier, voice=True)
-                self.assertEqual(limits - base_limits, math.ceil(1.2 * registry.SPEACHES_PEAK_MB))
-                self.assertEqual(peaks - base_peaks, registry.SPEACHES_PEAK_MB)
-                fits = (
-                    limits <= registry.MEETINGS_LIMITS_LINE * host
-                    and peaks < registry.MEETINGS_PEAKS_LINE * host
-                )
-                self.assertEqual(registry.local_speech_fits(tier), fits)
-        # Measured 2026-11-28: small is 3479 of 3524 MiB before speaches, so
-        # its 1536 MiB limit does not fit; no measured tier fits today.
+            for model, peak in registry.LOCAL_STT_MODELS:
+                with self.subTest(tier=tier, model=model):
+                    base_limits, base_peaks, host = registry.meetings_budget(tier)
+                    limits, peaks, _ = registry.meetings_budget(tier, peak)
+                    self.assertEqual(limits - base_limits, math.ceil(1.2 * peak))
+                    self.assertEqual(peaks - base_peaks, peak)
+            fits = [
+                model
+                for model, peak in registry.LOCAL_STT_MODELS
+                if registry.meetings_budget(tier, peak)[0]
+                <= registry.MEETINGS_LIMITS_LINE * registry.meetings_budget(tier)[2]
+                and registry.meetings_budget(tier, peak)[1]
+                < registry.MEETINGS_PEAKS_LINE * registry.meetings_budget(tier)[2]
+            ]
+            self.assertEqual(registry.local_speech_model(tier), fits[0] if fits else None)
+        # Measured: small is 3479 of 3524 MiB before speaches, so tiny.en's
+        # 984 MiB limit does not fit; no measured tier fits today.
         self.assertEqual(registry.meetings_budget("small"), (3479, 3133, 3915))
-        self.assertEqual(registry.meetings_budget("small", voice=True), (5015, 4413, 3915))
+        self.assertEqual(registry.meetings_budget("small", 820), (4463, 3953, 3915))
         self.assertFalse(registry.local_speech_fits("small"))
+        self.assertEqual(registry.MEETINGS_LIMITS_LINE, 0.90)
 
     def test_budget_helper_matches_this_files_sums(self):
         for tier in ("small", "medium"):

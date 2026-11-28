@@ -174,8 +174,13 @@ class RouteRenderTest(unittest.TestCase):
         self.assertIn("speaches", blocks)
         env = env_of(blocks[registry.TRANSCRIBER])
         self.assertEqual(env["STT_BASE_URL"], "http://speaches:8000/v1")
-        self.assertEqual(env["STT_MODEL"], registry.LOCAL_STT_MODEL)
+        self.assertEqual(env["STT_MODEL"], "Systran/faster-whisper-tiny.en")
         self.assertNotIn("STT_API_KEY", env_names(files["secrets.env"]))
+        # The model is named explicitly, never the server's whisper-1 alias,
+        # and the transcriber waits for speaches' model-pull healthcheck.
+        self.assertNotEqual(env["STT_MODEL"], "whisper-1")
+        self.assertIn('speaches:\n        condition: "service_healthy"', blocks[registry.TRANSCRIBER])
+        self.assertIn("/v1/models/Systran/faster-whisper-tiny.en", blocks["speaches"])
         core = env_of(blocks["core-platform"])
         self.assertEqual(
             {k: v for k, v in core.items() if k.startswith("MEETINGS_") and k in RENDER_NAMES},
@@ -193,7 +198,7 @@ class RouteRenderTest(unittest.TestCase):
         env = env_of(blocks[registry.TRANSCRIBER])
         self.assertEqual(env["STT_BASE_URL"], FIXTURE_STT_BASE)
         self.assertEqual(env["STT_FALLBACK_BASE_URL"], "http://speaches:8000/v1")
-        self.assertEqual(env["STT_FALLBACK_MODEL"], registry.LOCAL_STT_MODEL)
+        self.assertEqual(env["STT_FALLBACK_MODEL"], "Systran/faster-whisper-tiny.en")
         self.assertNotIn("STT_FALLBACK_API_KEY", env_names(files["secrets.env"]))
         core = env_of(blocks["core-platform"])
         self.assertEqual(core["MEETINGS_STT_PRIMARY"], "hosted")
@@ -297,6 +302,37 @@ class RouteRenderTest(unittest.TestCase):
             self.assertNotIn("{secret:", value)
             self.assertNotIn(FAKE_STT_KEY, value)
         self.assertNotIn(FAKE_STT_KEY, files["compose.yaml"])
+
+
+class LocalModelTest(unittest.TestCase):
+    def test_the_model_pull_healthcheck_posts_then_gets_the_tier_model(self):
+        raw = voiced_meetings()
+        normalized = valid(raw)
+        test = registry.speaches_model_healthcheck(normalized)
+        url = "http://localhost:8000/v1/models/Systran/faster-whisper-tiny.en"
+        self.assertEqual(test[0], "CMD-SHELL")
+        self.assertIn(f"curl -sf -X POST -m 110 {url}", test[1])
+        self.assertIn(f"curl -sf -m 5 {url}", test[1])
+        blocks = compose_blocks(render(raw)["compose.yaml"])
+        self.assertIn("healthcheck:", blocks["speaches"])
+        self.assertIn('timeout: "120s"', blocks["speaches"])
+
+    def test_the_best_fitting_model_is_chosen_base_before_tiny(self):
+        raw = voiced_meetings()
+        with mock.patch.object(registry, "_fits", return_value=True):
+            self.assertEqual(
+                registry.local_stt_model_for(valid(raw)), "Systran/faster-whisper-base.en"
+            )
+        with mock.patch.object(registry, "_fits", side_effect=lambda _t, peak: peak <= 820):
+            self.assertEqual(
+                registry.local_stt_model_for(valid(raw)), "Systran/faster-whisper-tiny.en"
+            )
+        # Nothing fits but the owner turned voice on: the smallest model.
+        self.assertEqual(registry.local_stt_model_for(valid(raw)), "Systran/faster-whisper-tiny.en")
+
+    def test_a_hosted_only_transcriber_does_not_wait_for_speaches(self):
+        blocks = compose_blocks(render(load(DO_MEETINGS))["compose.yaml"])
+        self.assertNotIn("speaches", blocks[registry.TRANSCRIBER])
 
 
 class FreshInitPresetTest(unittest.TestCase):

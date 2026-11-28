@@ -16,7 +16,7 @@ def test_defaults_are_config_not_hardcoded_elsewhere():
     assert config.llm.model == "qwen3.5-9b"
     assert config.llm.fallback_model == "granite4.1-8b"
     assert config.llm.base_url == "http://llm.example.test:8090/v1"
-    assert config.stt.model == "faster-distil-whisper-small.en"
+    assert config.stt.model == "Systran/faster-whisper-tiny.en"
     assert config.tts.model == "kokoro"
     assert config.preemptive_generation is True
     assert config.interruption.allow_interruptions is True
