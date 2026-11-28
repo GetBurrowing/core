@@ -665,6 +665,10 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`agent_slug/1` receives an `agent_id` the classifier read off a `%Participant{}` row in the same pipeline"},
     {"platform/meetings/intent_classifier.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "task 01a0e58f stage 2 — `read_participants/1` guards the transcript payload's `room_id` with Platform.UUID.valid?/1 before `Meetings.active_participants/1` puts it in `where: p.room_id == ^room_id`. The room_id is free-form on the transcript chunk topic (tests and the eval harness use slugs like \"room-decide\"), so an unguarded query would raise Ecto.Query.CastError; a malformed id reads as nil, which the addressee gate treats as inert rather than as an empty room"},
+    {"platform/meetings/assistant_fallback.ex", :get, "Meeting", 1, :safe_internal,
+     "task 01a223a2 stage 3: `meeting_space/1` reaches `Repo.get(Meeting, ...)` only through its `Platform.UUID.valid?/1 &&` branch, so the value is a canonical uuid by construction; the meeting id is the IntentQueue key the dispatcher hands over, and a malformed or missing one answers {:error, :no_space}"},
+    {"platform/meetings/assistant_fallback.ex", :platform_uuid_guard, "-", 2, :safe_internal,
+     "task 01a223a2 stage 3: (1) `meeting_space/1` guards the IntentQueue meeting id before `get(Meeting)`; (2) `speaker_participant/2` guards the user id parsed out of a transcript segment's `participant_identity` (transcript data, free-form) before the `Repo.one` on `chat_participants.participant_id` (this file's `@repo_one_counts` entry). Each is used as a BOOLEAN; a malformed id answers {:error, :no_space} or {:error, :no_speaker}"},
     {"platform/meetings/intent_context.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "task 01a0e58f stage 4 — `room_participants/1` guards the dispatch payload's `room_id` with Platform.UUID.valid?/1 before `Meetings.active_participants/1` puts it in `where: p.room_id == ^room_id`. The room_id rides the IntentQueue row from a transcript payload and is free-form there (tests use slugs like \"seam-room-1\"), so an unguarded query would raise Ecto.Query.CastError inside `gather_context/2`; a malformed id reads as nil, which the addressee gate treats as inert rather than as an empty room"},
     {"platform/meetings/intent_dispatcher.ex", :get, "Agent", 1, :safe_internal,
@@ -1816,6 +1820,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Task01a17f00: row locks/retries pin persisted meeting/transcript FK ids;
     # legacy transcript hook resolves a schema space_id and capture timestamp.
     # Task01a1830b synthesis hook also locks its validated meeting identity.
+    # task 01a223a2 stage 3: `speaker_participant/2`; its user id is checked
+    # with Platform.UUID.valid?/1 first and its space id comes off the Meeting row.
+    "platform/meetings/assistant_fallback.ex" => 1,
     "platform/meetings/completion.ex" => 5,
     # Task 01a1694a — the meeting briefing. Triaged by hand: `lock_briefing/1`
     # and `lock_row!/1` pin ids read off rows already loaded (the briefing's

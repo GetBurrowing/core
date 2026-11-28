@@ -5936,6 +5936,18 @@ defmodule Platform.Federation.ToolSurface do
     end
   end
 
+  # `state` is `required: false` only because a service-only report omits
+  # it; a call with neither is refused here with the gate's own code.
+  def execute("meeting_activity_push", args, _context) when not is_map_key(args, "state") do
+    {:error,
+     %{
+       error: "meeting_activity_push: state is required (or pass service)",
+       code: :missing_state,
+       recoverable: false,
+       suggestion: "Pass state: thinking or composing."
+     }}
+  end
+
   def execute("meeting_activity_push", args, context) do
     meeting_id = Map.get(args, "meeting_id")
 

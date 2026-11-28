@@ -193,6 +193,9 @@ defmodule Platform.Meetings.AssistantFallback do
   # segment the intent came from names its speaker's identity.
   defp speaker_participant(space_id, row) do
     with %{"participant_identity" => "user:" <> user_id} <- source_segment(row),
+         # The identity is transcript data, so it is checked before it meets a
+         # binary_id column.
+         true <- Platform.UUID.valid?(user_id),
          %Participant{} = participant <-
            Repo.one(
              from(p in Participant,
