@@ -985,6 +985,7 @@ defmodule PlatformWeb.AppApiControllerTest do
              }
 
       assert body["shipped"] == %{"count" => 0, "newest_title" => nil}
+      assert body["agents"] == %{"rows" => []}
     end
 
     test "another user's bearer sees none of this user's rows", %{

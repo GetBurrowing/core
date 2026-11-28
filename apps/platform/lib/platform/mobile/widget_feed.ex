@@ -36,6 +36,25 @@ defmodule Platform.Mobile.WidgetFeed do
       transition to `done` at or after the start of today in
       `Platform.Memory.Insights.Disseminator.timezone/0` (the briefing's
       zone). `count` and the newest one's title.
+    * `agents` ("Agents now", task 01a21e75 device rev 5): what each agent is
+      working on right now. A task counts when an agent is its current
+      assignee (`assignee_type == "agent"`), it is not soft-deleted, it is
+      in a visible project (the same visibility as `blocked`) and its status
+      is one of #{inspect(~w(planning in_progress in_review deploying blocked))}.
+      ONE row per agent, its most recently updated such task; rows newest
+      activity first (the task's `updated_at`), at most 6. IDLE AGENTS ARE
+      LEFT OUT: an agent with no such task has no row, so the widget lists
+      only who is working. Each row: `agent_id`, `agent` (the agent's
+      name), `task_id`, `label` (the title cut to 24 characters on a word
+      boundary with an ellipsis, `label/1`), `task_status`, `stage`
+      (`%{position, total}` in the current plan, the latest approved or
+      completed version, or `nil` with no plan) and `stage_status`
+      (`state/2`: `blocked`, `review`, `deploying`, `planning`, or the
+      stage's own status), and `brief`: the first 300 characters of the
+      description on one line (markup stripped), the ONLY description text
+      sent, as input for the app's on-device summary (device rev 5: the app
+      writes a 2 to 4 word label from the title and brief and never sends
+      either anywhere).
 
   ## Message text
 
@@ -56,7 +75,8 @@ defmodule Platform.Mobile.WidgetFeed do
   alias Platform.Memory.Insights.Disseminator
   alias Platform.Repo
   alias Platform.Tasks
-  alias Platform.Tasks.{PhaseTransition, Task}
+  alias Platform.Agents.Agent
+  alias Platform.Tasks.{PhaseTransition, Plan, Stage, Task}
 
   @window_days 30
   @waiting_rows 5
@@ -64,6 +84,10 @@ defmodule Platform.Mobile.WidgetFeed do
   @recent_rows 4
   @summary_max 100
   @reason_max 80
+  @agent_rows 6
+  @label_max 24
+  @brief_max 300
+  @working_statuses ~w(planning in_progress in_review deploying blocked)
   @ellipsis "…"
 
   @type t :: %{
@@ -71,7 +95,8 @@ defmodule Platform.Mobile.WidgetFeed do
           waiting: %{count: non_neg_integer(), rows: [map()]},
           blocked: %{count: non_neg_integer(), rows: [map()]},
           recent: %{rows: [map()]},
-          shipped: %{count: non_neg_integer(), newest_title: String.t() | nil}
+          shipped: %{count: non_neg_integer(), newest_title: String.t() | nil},
+          agents: %{rows: [map()]}
         }
 
   @spec for_user(User.t(), keyword()) :: t()
@@ -85,7 +110,8 @@ defmodule Platform.Mobile.WidgetFeed do
       waiting: waiting(user, now),
       blocked: blocked(user, project_ids),
       recent: recent(user),
-      shipped: shipped(project_ids, now)
+      shipped: shipped(project_ids, now),
+      agents: agents(project_ids)
     }
   end
 
@@ -317,6 +343,136 @@ defmodule Platform.Mobile.WidgetFeed do
       {:ambiguous, first, _second} -> DateTime.shift_zone!(first, "Etc/UTC")
       {:gap, _before, after_gap} -> DateTime.shift_zone!(after_gap, "Etc/UTC")
       {:error, _} -> DateTime.new!(date, ~T[00:00:00.000000], "Etc/UTC")
+    end
+  end
+
+  # ── agents ─────────────────────────────────────────────────────────────
+
+  defp agents(project_ids) do
+    latest =
+      from(t in Task,
+        where: t.assignee_type == "agent" and not is_nil(t.assignee_id),
+        where: is_nil(t.deleted_at) and t.status in ^@working_statuses,
+        where: t.project_id in ^project_ids,
+        distinct: t.assignee_id,
+        order_by: [asc: t.assignee_id, desc: t.updated_at, desc: t.id],
+        select: %{
+          id: t.id,
+          title: t.title,
+          description: t.description,
+          status: t.status,
+          agent_id: t.assignee_id,
+          updated_at: t.updated_at
+        }
+      )
+
+    tasks =
+      from(l in subquery(latest),
+        join: a in Agent,
+        on: a.id == l.agent_id,
+        order_by: [desc: l.updated_at, desc: l.id],
+        limit: @agent_rows,
+        select: %{task: l, agent: a.name}
+      )
+      |> Repo.all()
+
+    stages = current_stages(Enum.map(tasks, & &1.task.id))
+
+    rows =
+      Enum.map(tasks, fn %{task: task, agent: agent} ->
+        plan_stages = Map.get(stages, task.id, [])
+        current = current_stage(plan_stages)
+
+        %{
+          agent_id: task.agent_id,
+          agent: agent,
+          task_id: task.id,
+          label: label(task.title),
+          task_status: task.status,
+          stage: current && %{position: current.index, total: length(plan_stages)},
+          stage_status: state(task.status, current && current.status),
+          brief: one_line(task.description, @brief_max)
+        }
+      end)
+
+    %{rows: rows}
+  end
+
+  # The stages of each task's current plan (the highest approved or
+  # completed version), in position order.
+  defp current_stages([]), do: %{}
+
+  defp current_stages(task_ids) do
+    plans =
+      from(p in Plan,
+        where: p.task_id in ^task_ids and p.status in ["approved", "completed"],
+        distinct: p.task_id,
+        order_by: [asc: p.task_id, desc: p.version],
+        select: %{id: p.id, task_id: p.task_id}
+      )
+
+    from(s in Stage,
+      join: p in subquery(plans),
+      on: p.id == s.plan_id,
+      order_by: [asc: s.position, asc: s.id],
+      select: %{task_id: p.task_id, status: s.status}
+    )
+    |> Repo.all()
+    |> Enum.group_by(& &1.task_id, & &1.status)
+  end
+
+  # The running stage, else the first that has not passed or been
+  # skipped, else the last; 1-based.
+  defp current_stage([]), do: nil
+
+  defp current_stage(statuses) do
+    indexed = Enum.with_index(statuses, 1)
+
+    {status, index} =
+      Enum.find(indexed, fn {s, _} -> s == "running" end) ||
+        Enum.find(indexed, fn {s, _} -> s not in ["passed", "skipped"] end) ||
+        List.last(indexed)
+
+    %{index: index, status: status}
+  end
+
+  @doc """
+  The short state an Agents now row shows: the task's own state where it
+  says more than the stage (`blocked`, `review`, `deploying`, `planning`),
+  else the stage's status (`running`, `pending`, ...), else the task status.
+  """
+  @spec state(String.t(), String.t() | nil) :: String.t()
+  def state("blocked", _stage), do: "blocked"
+  def state("in_review", _stage), do: "review"
+  def state("deploying", _stage), do: "deploying"
+  def state("planning", _stage), do: "planning"
+  def state(_task_status, stage) when is_binary(stage), do: stage
+  def state(task_status, nil), do: task_status
+
+  @doc """
+  A task title as an Agents now label: one line, at most #{@label_max}
+  characters, cut on a word boundary with an ellipsis (a single word longer
+  than that is cut inside it). The same label for every client.
+  """
+  @spec label(String.t() | nil) :: String.t()
+  def label(nil), do: ""
+
+  def label(title) when is_binary(title) do
+    text = collapse_whitespace(title)
+
+    if String.length(text) <= @label_max do
+      text
+    else
+      room = String.slice(text, 0, @label_max - 1)
+
+      cut =
+        cond do
+          String.at(text, @label_max - 1) == " " -> room
+          match = Regex.run(~r/^(.*\S)\s+\S*$/u, room) -> Enum.at(match, 1)
+          true -> room
+        end
+
+      String.trim_trailing(cut, ",;:-–—.") <> @ellipsis
     end
   end
 
