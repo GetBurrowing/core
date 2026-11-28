@@ -409,6 +409,7 @@ defmodule Platform.Meetings.ReadinessTest do
       Application.delete_env(:platform, :livekit)
       rendered!(%{})
       test_pid = self()
+
       stub(fn conn ->
         send(test_pid, :called)
         Req.Test.json(conn, %{})
@@ -452,6 +453,7 @@ defmodule Platform.Meetings.ReadinessTest do
           send(Cache, :boot_log)
           :sys.get_state(Cache)
         end)
+
       assert log =~ "[meetings] livekit missing livekit_not_rendered"
     end
   end
