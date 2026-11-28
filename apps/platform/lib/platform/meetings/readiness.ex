@@ -319,7 +319,6 @@ defmodule Platform.Meetings.Readiness do
             :ok -> entry(:ok)
             {:error, :voice_runtime_offline} -> entry(:down, :voice_runtime_offline)
             {:error, :no_runtime} -> entry(:missing, :voice_runtime_missing)
-            {:error, _} -> entry(:down, :voice_runtime_offline)
           end
 
         {:error, :not_found} ->
