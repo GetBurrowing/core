@@ -111,7 +111,125 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     refute has_element?(view, "#mic[disabled]")
   end
 
+  test "a notice for another agent, or one that lands after the turn ended, changes nothing",
+       %{conn: conn, agent: agent} do
+    view = ready!(conn)
+    hook(view, "voice_native_turn", %{"text" => "hello", "client_turn_id" => "fd-2"})
+    assert_reply(view, %{ok: true, message_id: message_id})
+    conn_state = assigns(view).native_conn
+
+    {:ok, _} = notice(conn_state.space_id, Ecto.UUID.generate(), message_id)
+    _ = render(view)
+    assert assigns(view).mic_state == :thinking
+    assert has_element?(view, "#voice-thinking")
+
+    # The user presses the mic again before any notice: a late one leaves
+    # the new turn alone.
+    hook(view, "voice_native_mic", %{"state" => "held"})
+    assert assigns(view).mic_state == :listening
+    {:ok, _} = notice(conn_state.space_id, agent.id, message_id)
+    _ = render(view)
+    assert assigns(view).mic_state == :listening
+    refute has_element?(view, "#voice-declined")
+  end
+
+  test "after a declined turn the mic works and the next turn thinks again",
+       %{conn: conn, agent: agent} do
+    view = ready!(conn)
+    hook(view, "voice_native_turn", %{"text" => "hello", "client_turn_id" => "fd-3"})
+    assert_reply(view, %{ok: true, message_id: message_id})
+    {:ok, _} = notice(assigns(view).native_conn.space_id, agent.id, message_id)
+    _ = render(view)
+    assert assigns(view).mic_state == :declined
+    refute has_element?(view, "#mic[disabled]")
+
+    hook(view, "voice_native_turn", %{"text" => "again", "client_turn_id" => "fd-4"})
+    assert_reply(view, %{ok: true})
+    assert assigns(view).mic_state == :thinking
+    assert has_element?(view, "#voice-thinking")
+    refute has_element?(view, "#voice-declined")
+  end
+
+  # ── the answerable? gate on the device ─────────────────────────────────
+
+  test "on the device a built-in agent with no credentials can't talk before the user speaks",
+       %{conn: conn, agent: front_door, tmp_dir: tmp_dir} do
+    Application.put_env(:platform, :codex_auth_file, Path.join(tmp_dir, "absent.json"))
+    other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
+
+    view = ready!(conn)
+    view |> element("#partner-opt-#{other.id}") |> render_click()
+    assert assigns(view).partner.agent.id == other.id
+
+    assert has_element?(view, "#listen-text", "Helper can't talk right now.")
+    assert has_element?(view, "#mic[disabled]")
+
+    # The front door stays answerable: stage 2 answers it.
+    view |> element("#partner-opt-#{front_door.id}") |> render_click()
+
+    assert assigns(view).partner.agent.slug == "meeting-assistant"
+    refute has_element?(view, "#mic[disabled]")
+  end
+
+  test "on the device an external agent whose runtime is offline can't talk", %{conn: conn} do
+    other =
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "remote-#{System.unique_integer([:positive])}",
+        name: "Remote",
+        status: "active",
+        color: "orange",
+        runtime_type: "external"
+      })
+      |> Repo.insert!()
+
+    view = ready!(conn)
+    view |> element("#partner-opt-#{other.id}") |> render_click()
+    assert has_element?(view, "#listen-text", "Remote can't talk right now.")
+    assert has_element?(view, "#mic[disabled]")
+  end
+
+  test "off the device the LiveKit reachability is unchanged", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/voice")
+    # The front door here has no voice runtime: today's web tab disables it.
+    assert has_element?(view, "#mic[disabled]")
+    hook(view, "voice_native_ready", %{"available" => true})
+    refute has_element?(view, "#mic[disabled]")
+    hook(view, "voice_native_ready", %{"available" => false, "reason" => "assets_missing"})
+    assert has_element?(view, "#mic[disabled]")
+  end
+
   # ── helpers ───────────────────────────────────────────────────────────
+
+  defp ready!(conn) do
+    {:ok, view, _html} = live(conn, ~p"/voice")
+    hook(view, "voice_native_ready", %{"available" => true, "locale" => "en-US"})
+    assert assigns(view).on_device?
+    view
+  end
+
+  defp notice(space_id, agent_id, message_id) do
+    {:ok, system} = Platform.Orchestration.ExecutionSpace.ensure_system_participant(space_id)
+
+    Chat.post_message(%{
+      space_id: space_id,
+      participant_id: system.id,
+      content_type: "system",
+      content: "Burrow couldn't reply to this message.\nSomething went wrong before Burrow could reply.",
+      metadata: %{
+        "kind" => "reply_failure",
+        "agent_id" => agent_id,
+        "message_id" => message_id,
+        "cause" => "unknown"
+      }
+    })
+  end
+
+  defp agent!(slug, name) do
+    %Agent{}
+    |> Agent.changeset(%{slug: slug, name: name, status: "active", color: "orange"})
+    |> Repo.insert!()
+  end
 
   defp hook(view, event, params), do: view |> element("#voice-area") |> render_hook(event, params)
 

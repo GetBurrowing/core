@@ -38,10 +38,11 @@ defmodule Platform.Mobile.VoiceTurns do
   @max_wait_ms 25_000
 
   @type reply :: %{
-          state: String.t(),
-          sentences: [String.t()],
-          spoken: non_neg_integer(),
-          final: boolean()
+          required(:state) => String.t(),
+          required(:sentences) => [String.t()],
+          required(:spoken) => non_neg_integer(),
+          required(:final) => boolean(),
+          optional(:reason) => String.t() | nil
         }
 
   @doc "The longest `await_reply/4` waits, in milliseconds."
@@ -167,6 +168,10 @@ defmodule Platform.Mobile.VoiceTurns do
       `state: "done", final: true` and the sentences after `spoken`.
     * A streamed chunk (`agent_chunk?/2`) that completes new sentences gives
       `state: "speaking", final: false`.
+    * The agent's reply-failure notice (`OnDeviceVoice.reply_failure?/2`,
+      task 01a2239d stage 1) gives `state: "failed", final: true`, no
+      sentences, and the notice's `cause` as `reason`, so the device stops
+      polling at once instead of waiting out its own timer.
     * Nothing in time gives `state: "thinking"` (or `"speaking"` once some
       sentences were spoken) and `[]`.
 
@@ -265,7 +270,7 @@ defmodule Platform.Mobile.VoiceTurns do
   defp wait(conn, spoken, timeout_ms) do
     case posted_reply(conn) do
       %Message{} = reply ->
-        done(reply, spoken)
+        finish(conn, reply, spoken)
 
       nil ->
         :ok = ChatPubSub.subscribe(conn.space_id)
@@ -274,7 +279,7 @@ defmodule Platform.Mobile.VoiceTurns do
           # Re-check: the reply may have been posted between the read and
           # the subscription.
           case posted_reply(conn) do
-            %Message{} = reply -> done(reply, spoken)
+            %Message{} = reply -> finish(conn, reply, spoken)
             nil -> receive_reply(conn, spoken, deadline(timeout_ms))
           end
         after
@@ -291,9 +296,11 @@ defmodule Platform.Mobile.VoiceTurns do
   defp receive_reply(conn, spoken, deadline) do
     receive do
       {:new_message, %{} = message} ->
-        if OnDeviceVoice.agent_reply?(conn, message),
-          do: done(message, spoken),
-          else: receive_reply(conn, spoken, deadline)
+        cond do
+          OnDeviceVoice.agent_reply?(conn, message) -> done(message, spoken)
+          OnDeviceVoice.reply_failure?(conn, message) -> failed(message, spoken)
+          true -> receive_reply(conn, spoken, deadline)
+        end
 
       {:agent_reply_chunk, %{} = chunk} ->
         with true <- OnDeviceVoice.agent_chunk?(conn, chunk),
@@ -310,21 +317,35 @@ defmodule Platform.Mobile.VoiceTurns do
     end
   end
 
+  defp finish(conn, %Message{} = message, spoken) do
+    if OnDeviceVoice.reply_failure?(conn, message),
+      do: failed(message, spoken),
+      else: done(message, spoken)
+  end
+
   defp done(%Message{content: content}, spoken) do
     {sentences, count} = OnDeviceVoice.speakable_sentences(spoken, content, true)
     %{state: "done", sentences: sentences, spoken: count, final: true}
   end
 
-  # The agent's first posted message at or after the turn.
+  defp failed(%{metadata: metadata}, spoken) do
+    reason = if is_map(metadata), do: metadata["cause"]
+    %{state: "failed", reason: reason, sentences: [], spoken: spoken, final: true}
+  end
+
+  # The agent's first posted message at or after the turn, or the turn's
+  # reply-failure notice (posted by the DM's system participant), whichever
+  # came first.
   defp posted_reply(conn) do
     from(m in Message,
-      where: m.space_id == ^conn.space_id and m.participant_id == ^conn.agent_participant_id,
+      where: m.space_id == ^conn.space_id,
+      where: m.participant_id == ^conn.agent_participant_id or m.content_type == "system",
       where: m.inserted_at >= ^conn.turn_at and is_nil(m.deleted_at),
       order_by: [asc: m.inserted_at, asc: m.id],
       limit: 10
     )
     |> Repo.all()
-    |> Enum.find(&OnDeviceVoice.agent_reply?(conn, &1))
+    |> Enum.find(&(OnDeviceVoice.agent_reply?(conn, &1) or OnDeviceVoice.reply_failure?(conn, &1)))
   end
 
   # Frames already delivered for this space before the unsubscribe; a

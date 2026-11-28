@@ -11,7 +11,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
   alias Platform.Agents.Agent
   alias Platform.Chat
-  alias Platform.Chat.{Message, Participant}
+  alias Platform.Chat.{Message, Participant, ReplyFailure}
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Mobile.VoiceTurns
   alias Platform.Repo
@@ -260,6 +260,56 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
       assert {:ok, %{state: "done", sentences: ["All done."], spoken: 1, final: true}} =
                VoiceTurns.await_reply(user, id, 0, 5_000)
+    end
+
+    # Task 01a2239d stage 1: the agent's reply-failure notice ends the poll.
+    test "the agent's failure notice already posted is a final failed reply", %{
+      user: user,
+      agent: agent,
+      id: id,
+      conn: conn
+    } do
+      turn = OnDeviceVoice.find_turn(conn, id)
+      assert {:ok, _notice} = ReplyFailure.notify(%{agent: agent, message: turn}, :boom)
+
+      assert {:ok, %{state: "failed", reason: "unknown", sentences: [], spoken: 0, final: true}} =
+               VoiceTurns.await_reply(user, id, 0, 5_000)
+    end
+
+    test "a failure notice that arrives while waiting ends the wait", %{
+      user: user,
+      agent: agent,
+      id: id,
+      conn: conn
+    } do
+      parent = self()
+      turn = OnDeviceVoice.find_turn(conn, id)
+
+      spawn(fn ->
+        Ecto.Adapters.SQL.Sandbox.allow(Repo, parent, self())
+        Process.sleep(150)
+        {:ok, _} = ReplyFailure.notify(%{agent: agent, message: turn}, :boom)
+      end)
+
+      started = System.monotonic_time(:millisecond)
+
+      assert {:ok, %{state: "failed", final: true, spoken: 2}} =
+               VoiceTurns.await_reply(user, id, 2, 5_000)
+
+      assert System.monotonic_time(:millisecond) - started < 4_000
+    end
+
+    test "another agent's notice in the DM is not this turn's answer", %{
+      user: user,
+      id: id,
+      conn: conn
+    } do
+      other = agent!()
+      turn = OnDeviceVoice.find_turn(conn, id)
+      {:ok, _} = ReplyFailure.notify(%{agent: other, message: turn}, :boom)
+
+      assert {:ok, %{state: "thinking", sentences: [], final: false}} =
+               VoiceTurns.await_reply(user, id, 0, 100)
     end
 
     test "nothing in time is thinking with no sentences, and the topic is released", %{

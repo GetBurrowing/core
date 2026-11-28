@@ -214,11 +214,13 @@ defmodule PlatformWeb.Components.Voice do
 
   attr :state, :atom, required: true
   attr :partner, :map, default: nil
+  attr :line, :string, default: nil, doc: ":declined only: the failure notice's line"
 
   @doc """
   What sits under the transcript while a turn is in flight: your live bubble
   (dashed primary edge and a caret) while listening, the partner's thinking
-  dots after release, or "Didn't get an answer." with "Try again".
+  dots after release, "Didn't get an answer." with "Try again", or, once the
+  agent's reply failed (`:declined`), the failure notice's line.
   """
   def pending_turn(%{state: state} = assigns) when state in [:listening, :toggled] do
     ~H"""
@@ -271,6 +273,23 @@ defmodule PlatformWeb.Components.Voice do
     """
   end
 
+  def pending_turn(%{state: :declined, partner: %{}, line: line} = assigns)
+      when is_binary(line) and line != "" do
+    ~H"""
+    <div
+      id="voice-declined"
+      class="bubble agent voice-bubble-agent max-w-[82%] self-start rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-[15px] leading-snug text-base-content"
+      data-agent-slot={@partner.slot}
+      role="status"
+    >
+      <span class="from voice-bubble-from mb-0.5 block text-xs font-bold tracking-wide">
+        {@partner.agent.name}
+      </span>
+      {@line}
+    </div>
+    """
+  end
+
   def pending_turn(assigns), do: ~H""
 
   @doc """
@@ -296,6 +315,7 @@ defmodule PlatformWeb.Components.Voice do
   attr :toast, :string, default: nil
   attr :state, :atom, default: :idle
   attr :mic_failure, :string, default: nil
+  attr :declined_line, :string, default: nil, doc: ":declined: the failure notice's line"
   attr :typing?, :boolean, default: false
   attr :type_form, :any, default: nil
   attr :user_id, :string, default: nil
@@ -373,7 +393,7 @@ defmodule PlatformWeb.Components.Voice do
           id="listen-text"
           class={native_listen_class(@native_mic)}
         >
-          {native_listen_text(@partner, @state, @native_mic)}
+          {native_listen_text(@partner, @state, @native_mic, @declined_line)}
         </span>
       </div>
       <div
@@ -428,7 +448,7 @@ defmodule PlatformWeb.Components.Voice do
           ]}
           aria-pressed={if live?(@state), do: "true", else: "false"}
           aria-label={mic_aria(@partner)}
-          disabled={is_nil(@partner) or @native_mic in [:in_use, :preparing]}
+          disabled={not talkable?(@partner) or @native_mic in [:in_use, :preparing]}
         >
           <.icon name="hero-microphone" class="size-10" />
         </button>
@@ -527,7 +547,7 @@ defmodule PlatformWeb.Components.Voice do
           class={listen_class(@partner, @state)}
           data-mic-failure={@state == :mic_failed && (@mic_failure || "unknown")}
         >
-          {listen_text(@partner, @state)}
+          {listen_text(@partner, @state, @declined_line)}
         </span>
         <button
           :if={@state == :blocked and not @typing?}
@@ -859,16 +879,21 @@ defmodule PlatformWeb.Components.Voice do
   # A local failure: never the partner's fault, so never cant_talk/1.
   @mic_failed_line "Couldn't start the microphone. Hold to try again."
 
-  @doc "The listen line's copy for a partner in a talk state."
-  def listen_text(nil, _state), do: "No voice partner"
-  def listen_text(%{reachable?: false, agent: agent}, _state), do: cant_talk(agent)
-  def listen_text(%{agent: agent}, :unavailable), do: cant_talk(agent)
-  def listen_text(_partner, :blocked), do: @blocked_line
-  def listen_text(_partner, :mic_failed), do: @mic_failed_line
-  def listen_text(_partner, :listening), do: "listening…"
-  def listen_text(_partner, :toggled), do: "listening… tap again to stop"
-  def listen_text(%{agent: agent}, :thinking), do: "#{agent.name} is thinking…"
-  def listen_text(_partner, _state), do: @idle_line
+  @doc """
+  The listen line's copy for a partner in a talk state. `line` is the
+  failure notice's line, shown in `:declined`.
+  """
+  def listen_text(partner, state, line \\ nil)
+  def listen_text(nil, _state, _line), do: "No voice partner"
+  def listen_text(%{reachable?: false, agent: agent}, _state, _line), do: cant_talk(agent)
+  def listen_text(%{agent: agent}, :unavailable, _line), do: cant_talk(agent)
+  def listen_text(_partner, :blocked, _line), do: @blocked_line
+  def listen_text(_partner, :mic_failed, _line), do: @mic_failed_line
+  def listen_text(_partner, :listening, _line), do: "listening…"
+  def listen_text(_partner, :toggled, _line), do: "listening… tap again to stop"
+  def listen_text(%{agent: agent}, :thinking, _line), do: "#{agent.name} is thinking…"
+  def listen_text(_partner, :declined, line) when is_binary(line) and line != "", do: line
+  def listen_text(_partner, _state, _line), do: @idle_line
 
   defp cant_talk(agent), do: "#{agent.name} can't talk right now."
 
@@ -1054,15 +1079,29 @@ defmodule PlatformWeb.Components.Voice do
 
   @doc """
   The on-device listen line. The partner needs no voice worker here (the
-  turn is a text DM message), so an unreachable partner reads as idle.
+  turn is a text DM message); `reachable?` on this path is whether it can
+  answer text at all (`OnDeviceVoice.answerable?/1`, task 01a2239d), and a
+  partner that cannot reads "{name} can't talk right now.". `line` is the
+  failure notice's line, shown in `:declined`.
   """
-  def native_listen_text(nil, _state, _mic), do: "No voice partner"
-  def native_listen_text(_partner, _state, :in_use), do: "Microphone in use by another app"
-  def native_listen_text(_partner, _state, :preparing), do: "Preparing speech"
-  def native_listen_text(_partner, :listening, _mic), do: "Release to send"
-  def native_listen_text(_partner, :toggled, _mic), do: "Tap to send"
-  def native_listen_text(%{agent: agent}, :thinking, _mic), do: "#{agent.name} is thinking…"
-  def native_listen_text(_partner, _state, _mic), do: @idle_line
+  def native_listen_text(partner, state, mic, line \\ nil)
+  def native_listen_text(nil, _state, _mic, _line), do: "No voice partner"
+
+  def native_listen_text(%{reachable?: false, agent: agent}, _state, _mic, _line),
+    do: cant_talk(agent)
+
+  def native_listen_text(_partner, _state, :in_use, _line), do: "Microphone in use by another app"
+  def native_listen_text(_partner, _state, :preparing, _line), do: "Preparing speech"
+  def native_listen_text(_partner, :listening, _mic, _line), do: "Release to send"
+  def native_listen_text(_partner, :toggled, _mic, _line), do: "Tap to send"
+
+  def native_listen_text(%{agent: agent}, :thinking, _mic, _line),
+    do: "#{agent.name} is thinking…"
+
+  def native_listen_text(_partner, :declined, _mic, line) when is_binary(line) and line != "",
+    do: line
+
+  def native_listen_text(_partner, _state, _mic, _line), do: @idle_line
 
   defp native_listen_class(mic) when mic in [:in_use, :preparing], do: "text-secondary"
   defp native_listen_class(_mic), do: nil

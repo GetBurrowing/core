@@ -19,7 +19,7 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
   alias Platform.Accounts.User
   alias Platform.Agents.{Agent, AgentRuntime}
   alias Platform.Chat
-  alias Platform.Chat.{ActiveAgentStore, AttentionRouter, Message}
+  alias Platform.Chat.{ActiveAgentStore, AttentionRouter, Message, ReplyFailure}
   alias Platform.Federation.RuntimePresence
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Repo
@@ -135,6 +135,101 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
            })
 
     refute OnDeviceVoice.agent_reply?(nil, reply)
+  end
+
+  # ── the failed reply (task 01a2239d stage 1) ──────────────────────────
+
+  describe "reply_failure?/2 and failure_line/1" do
+    test "the conn agent's notice after the turn is the turn's answer", %{
+      voice: voice,
+      agent: agent
+    } do
+      {:ok, voice, turn} = OnDeviceVoice.send_turn(voice, "what is left", "ct-rf")
+
+      assert {:ok, notice} = ReplyFailure.notify(%{agent: agent, message: turn}, :runtime_offline)
+      assert ReplyFailure.notice?(notice)
+      refute notice.participant_id == voice.agent_participant_id
+      refute OnDeviceVoice.agent_reply?(voice, notice), "the system notice is never a reply"
+
+      assert OnDeviceVoice.reply_failure?(voice, notice)
+      assert OnDeviceVoice.failure_line(notice) == "Helper Agent couldn't reply to this message."
+      refute OnDeviceVoice.reply_failure?(nil, notice)
+    end
+
+    test "another agent's notice, an earlier notice and a plain system message are not",
+         %{voice: voice, agent: agent} do
+      {:ok, earlier} = system_line(voice.space_id, notice_meta(agent.id), "Earlier.")
+      {:ok, voice, _turn} = OnDeviceVoice.send_turn(voice, "what is left", "ct-rf2")
+
+      refute OnDeviceVoice.reply_failure?(voice, earlier),
+             "a notice from before the turn is not its answer"
+
+      refute OnDeviceVoice.reply_failure?(voice, %{
+               earlier
+               | inserted_at: DateTime.add(voice.turn_at, -1, :second)
+             })
+
+      {:ok, other} =
+        system_line(voice.space_id, notice_meta(Ecto.UUID.generate()), "Other couldn't reply.")
+
+      refute OnDeviceVoice.reply_failure?(voice, other), "another agent's notice"
+
+      {:ok, plain} =
+        system_line(voice.space_id, %{"kind" => "log", "agent_id" => agent.id}, "A log line.")
+
+      refute OnDeviceVoice.reply_failure?(voice, plain), "a system message that is not a notice"
+
+      {:ok, mine} = system_line(voice.space_id, notice_meta(agent.id), "Helper couldn't reply.")
+      assert OnDeviceVoice.reply_failure?(voice, mine)
+      refute OnDeviceVoice.reply_failure?(voice, %{mine | space_id: Ecto.UUID.generate()})
+      refute OnDeviceVoice.reply_failure?(voice, %{mine | content_type: "text"})
+    end
+  end
+
+  describe "answerable?/1" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      previous = Application.fetch_env(:platform, :codex_auth_file)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :codex_auth_file, value)
+          :error -> Application.delete_env(:platform, :codex_auth_file)
+        end
+      end)
+
+      Application.put_env(:platform, :codex_auth_file, Path.join(tmp_dir, "absent.json"))
+      :ok
+    end
+
+    test "an external runtime agent needs its runtime online", %{agent: agent} do
+      assert OnDeviceVoice.answerable?(agent) == :ok
+
+      runtime = Platform.Federation.get_runtime_for_agent(agent)
+      RuntimePresence.untrack(runtime.runtime_id)
+      assert OnDeviceVoice.answerable?(agent) == {:error, :runtime_offline}
+    end
+
+    test "a built-in agent needs the provider credentials; the front door never does",
+         %{tmp_dir: tmp_dir} do
+      built_in = %Agent{slug: "plain-built-in", runtime_type: "built_in", kind: "native"}
+      front_door = %Agent{built_in | slug: "meeting-assistant"}
+
+      assert OnDeviceVoice.answerable?(built_in) == {:error, :no_brain}
+      assert OnDeviceVoice.answerable?(front_door) == :ok
+
+      auth = Path.join(tmp_dir, "auth.json")
+      File.write!(auth, Jason.encode!(%{"tokens" => %{"access_token" => "test-only"}}))
+      Application.put_env(:platform, :codex_auth_file, auth)
+      assert OnDeviceVoice.answerable?(built_in) == :ok
+    end
+
+    test "an external http agent is answerable; nil is not" do
+      http = %Agent{slug: "http-agent", runtime_type: "http", kind: "external"}
+      assert OnDeviceVoice.answerable?(http) == :ok
+      assert OnDeviceVoice.answerable?(nil) == {:error, :no_brain}
+    end
   end
 
   describe "speakable_text/1" do
@@ -274,6 +369,27 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
       participant_id: participant_id,
       content_type: "text",
       content: text
+    })
+  end
+
+  defp notice_meta(agent_id) do
+    %{
+      "kind" => "reply_failure",
+      "agent_id" => agent_id,
+      "message_id" => Ecto.UUID.generate(),
+      "cause" => "unknown"
+    }
+  end
+
+  defp system_line(space_id, metadata, text) do
+    {:ok, system} = Platform.Orchestration.ExecutionSpace.ensure_system_participant(space_id)
+
+    Chat.post_message(%{
+      space_id: space_id,
+      participant_id: system.id,
+      content_type: "system",
+      content: text,
+      metadata: metadata
     })
   end
 

@@ -39,10 +39,17 @@ defmodule Platform.Meetings.OnDeviceVoice do
   the sentences the phone may speak.
   """
 
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, AgentRuntime, CodexAuth}
   alias Platform.Chat
   alias Platform.Chat.Message
+  alias Platform.Chat.ReplyFailure
   alias Platform.Chat.SpaceAccess
+  alias Platform.Federation
+  alias Platform.Federation.RuntimePresence
+
+  # The front door (task 01a2239d): answered by stage 2's router, never
+  # gated here on a brain of its own.
+  @front_door_slug "meeting-assistant"
 
   @instruction "(Spoken on a phone: answer in short spoken-style sentences, plain text, no markdown. Stream it with burrow_reply_chunk, or suite_reply_chunk on a channel plugin older than 0.5.0.)"
 
@@ -167,6 +174,88 @@ defmodule Platform.Meetings.OnDeviceVoice do
   end
 
   def agent_reply?(_conn, _message), do: false
+
+  @doc """
+  Whether `message` is the reply-failure notice for the conn's last turn
+  (task 01a2239d stage 1): a `Platform.Chat.ReplyFailure.notice?/1` message
+  in the conn's DM, at or after the turn, naming the conn's agent in
+  `metadata["agent_id"]`. The notice is posted by the space's SYSTEM
+  participant, so `agent_reply?/2` never takes it; this is what lets the
+  Voice tab and the native poll end the turn at once instead of waiting out
+  their timers. Another agent's notice, an earlier one, and any other system
+  message are not the turn's answer.
+  """
+  @spec reply_failure?(conn() | nil, Message.t() | map()) :: boolean()
+  def reply_failure?(%{turn_at: %DateTime{} = turn_at} = conn, %{} = message) do
+    ReplyFailure.notice?(message) and
+      Map.get(message, :space_id) == conn.space_id and
+      Map.get(message, :participant_id) != conn.user_participant_id and
+      get_in(message, [Access.key(:metadata, %{}), "agent_id"]) == conn.agent_id and
+      match?(%DateTime{}, Map.get(message, :inserted_at)) and
+      DateTime.compare(message.inserted_at, turn_at) != :lt
+  end
+
+  def reply_failure?(_conn, _message), do: false
+
+  @doc """
+  The line a reply-failure notice is shown and spoken as: its first line,
+  "<Name> couldn't reply to this message." (or the one-line chat-declined
+  copy). It carries the agent's name and nothing else.
+
+      iex> Platform.Meetings.OnDeviceVoice.failure_line(%{content: "Ada couldn't reply to this message.\\nAda is stopped."})
+      "Ada couldn't reply to this message."
+  """
+  @spec failure_line(map()) :: String.t()
+  def failure_line(%{content: content}) when is_binary(content) do
+    content |> String.split(~r/\R/u, parts: 2) |> List.first() |> String.trim()
+  end
+
+  def failure_line(_message), do: ""
+
+  @doc """
+  Whether `agent` can answer an on-device turn at all, checked BEFORE the
+  user speaks (task 01a2239d stage 1):
+
+    * the front door (`meeting-assistant`) is `:ok`: its answer is the
+      router's (stage 2), not a brain of its own;
+    * a `runtime_type: "external"` agent needs its runtime connected
+      (`RuntimePresence.online?/1`), else `{:error, :runtime_offline}`;
+    * a `kind: "external"` HTTP agent is `:ok` (its endpoint is called);
+    * any other agent is built-in and answers through QuickAgent, so it is
+      `:ok` only when `CodexAuth.credentials/1` succeeds, else
+      `{:error, :no_brain}`.
+  """
+  @spec answerable?(Agent.t() | nil) :: :ok | {:error, :no_brain | :runtime_offline}
+  def answerable?(%Agent{slug: @front_door_slug}), do: :ok
+
+  def answerable?(%Agent{runtime_type: "external"} = agent) do
+    if runtime_online?(agent), do: :ok, else: {:error, :runtime_offline}
+  end
+
+  def answerable?(%Agent{kind: "external"}), do: :ok
+
+  def answerable?(%Agent{}) do
+    case CodexAuth.credentials() do
+      {:ok, _credentials} -> :ok
+      _ -> {:error, :no_brain}
+    end
+  end
+
+  def answerable?(_agent), do: {:error, :no_brain}
+
+  defp runtime_online?(agent) do
+    case Federation.get_runtime_for_agent(agent) do
+      %AgentRuntime{runtime_id: runtime_id} when is_binary(runtime_id) ->
+        RuntimePresence.online?(runtime_id)
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
 
   @doc """
   Whether `chunk` (a `{:agent_reply_chunk, chunk}` payload) is part of the
