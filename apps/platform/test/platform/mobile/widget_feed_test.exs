@@ -509,7 +509,12 @@ defmodule Platform.Mobile.WidgetFeedTest do
     plan = Repo.insert!(struct(%Plan{task_id: task.id, status: "approved", version: 1}, attrs))
 
     for {status, position} <- Enum.with_index(statuses, 1) do
-      Repo.insert!(%Stage{plan_id: plan.id, position: position, name: "Stage #{position}", status: status})
+      Repo.insert!(%Stage{
+        plan_id: plan.id,
+        position: position,
+        name: "Stage #{position}",
+        status: status
+      })
     end
 
     plan
@@ -528,7 +533,10 @@ defmodule Platform.Mobile.WidgetFeedTest do
   end
 
   defp working!(project, agent, attrs) do
-    task!(project, Map.merge(%{status: "in_progress", assignee_type: "agent", assignee_id: agent.id}, attrs))
+    task!(
+      project,
+      Map.merge(%{status: "in_progress", assignee_type: "agent", assignee_id: agent.id}, attrs)
+    )
   end
 
   # A task moving now: a running stage and an ack `ago` seconds back.
@@ -567,6 +575,7 @@ defmodule Platform.Mobile.WidgetFeedTest do
       assert row.agent_id == agent.id
       assert row.task_id == task.id
       assert row.label == "iOS widgets: Waiting on…"
+      assert row.title == task.title
       assert String.length(row.label) <= 24
       assert row.task_status == "in_progress"
       assert row.stage == %{position: 4, total: 5}
@@ -665,7 +674,12 @@ defmodule Platform.Mobile.WidgetFeedTest do
       a_newer = moving!(project, a, %{status: "in_review"}, 600)
       b_task = moving!(project, b, %{status: "deploying"}, 60)
 
-      for attrs <- [%{status: "done"}, %{status: "backlog"}, %{status: "planning"}, %{deleted_at: now}] do
+      for attrs <- [
+            %{status: "done"},
+            %{status: "backlog"},
+            %{status: "planning"},
+            %{deleted_at: now}
+          ] do
         moving!(project, idle, attrs)
       end
 
@@ -711,9 +725,15 @@ defmodule Platform.Mobile.WidgetFeedTest do
     test "cuts on a word boundary at 24 characters" do
       assert WidgetFeed.label("Short title") == "Short title"
       assert WidgetFeed.label("Exactly twenty-four chr!") == "Exactly twenty-four chr!"
-      assert WidgetFeed.label("Agents now widget for the unfolded Duo") == "Agents now widget for…"
+
+      assert WidgetFeed.label("Agents now widget for the unfolded Duo") ==
+               "Agents now widget for…"
+
       assert WidgetFeed.label("Supercalifragilisticexpialidocious") == "Supercalifragilisticexp…"
-      assert WidgetFeed.label("Fix: the  thing,\n then more words here") == "Fix: the thing, then…"
+
+      assert WidgetFeed.label("Fix: the  thing,\n then more words here") ==
+               "Fix: the thing, then…"
+
       assert WidgetFeed.label(nil) == ""
     end
 
@@ -723,5 +743,4 @@ defmodule Platform.Mobile.WidgetFeedTest do
       assert WidgetFeed.state("in_progress", nil) == "in_progress"
     end
   end
-
 end

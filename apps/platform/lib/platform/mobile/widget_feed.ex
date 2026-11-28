@@ -52,7 +52,8 @@ defmodule Platform.Mobile.WidgetFeed do
       recently active such task; newest first, at most 6. Idle agents have
       no row. Each row: `agent_id`, `agent` (the agent's name), `task_id`,
       `label` (the title cut to 24 characters on a word boundary with an
-      ellipsis, `label/1`), `task_status`, `stage` (`%{position, total}`),
+      ellipsis, `label/1`), `title` (whole, the on-device summary's input
+      and cache key), `task_status`, `stage` (`%{position, total}`),
       `stage_status` (`state/2`: `review`, `deploying`, or `running`),
       `active_at` (the last sign of life, so clients can merge installs), and
       `brief`: the first 300 characters of the description on one line
@@ -409,6 +410,7 @@ defmodule Platform.Mobile.WidgetFeed do
           agent: agent,
           task_id: task.id,
           label: label(task.title),
+          title: task.title,
           task_status: task.status,
           stage: current && %{position: current.index, total: length(plan_stages)},
           stage_status: state(status, current && current.status),
