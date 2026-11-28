@@ -201,10 +201,10 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         PocketModelStore(root: PocketModelStore.defaultRoot(), files: [file], fetcher: HTTPRangeFetcher(), engine: PocketVoiceFileLoader())
     }
     lazy var session: any VoiceAudioSessionControl = MainActor.assumeIsolated { VoiceAudioSession() }
-    /// Plays a voice's sample without picking it (task 01a22398 stage 3).
-    lazy var sampler: VoiceSampler = MainActor.assumeIsolated { VoiceSampler.system() }
     var voiceCatalog: any ReplyVoiceCatalog = SystemReplyVoiceCatalog()
     var languageCode: () -> String = { AVSpeechSynthesisVoice.currentLanguageCode() }
+    /// Plays a voice's sample without picking it (task 01a22398 stage 3).
+    lazy var sampler: VoiceSampler = MainActor.assumeIsolated { VoiceSampler.system() }
     var callState: @MainActor () -> any VoiceCallState = { CallController.shared }
     /// Asks for the microphone if iOS has not yet; true when granted.
     var micPermission: @MainActor () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
@@ -747,6 +747,18 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// The app's page in Settings, for the permission card (canvas state 12).
+    @objc func openSettings(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let url = URL(string: UIApplication.openSettingsURLString) else {
+                call.reject("no settings URL")
+                return
+            }
+            let opened = await UIApplication.shared.open(url)
+            call.resolve(["opened": opened])
+        }
+    }
+
     /// `{voice, url?}` (task 01a22398 stage 3): plays a few seconds of
     /// `voice` without picking it. A system voice id speaks the sample
     /// sentence in exactly that voice; a Pocket TTS id plays its hosted clip
@@ -810,18 +822,6 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
             self.sampler.stop(reason: "stopped")
             self.releaseSessionIfIdle()
             call.resolve()
-        }
-    }
-
-    /// The app's page in Settings, for the permission card (canvas state 12).
-    @objc func openSettings(_ call: CAPPluginCall) {
-        Task { @MainActor in
-            guard let url = URL(string: UIApplication.openSettingsURLString) else {
-                call.reject("no settings URL")
-                return
-            }
-            let opened = await UIApplication.shared.open(url)
-            call.resolve(["opened": opened])
         }
     }
 
