@@ -22,9 +22,19 @@ struct ReplyVoice: Equatable {
     let name: String
     let quality: Quality
     let language: String
+    /// A novelty, personal, MacinTalk or Eloquence voice (task 01a22398
+    /// stage 2): still listed, but last, and never the default.
+    var isNovelty: Bool = false
+    /// The voice iOS itself picks for the current language: first among
+    /// voices of the same quality.
+    var isSystemDefault: Bool = false
 
+    /// `isSystemDefault` stays native; `novelty` is sent only when true and
+    /// the page may ignore it.
     var data: [String: Any] {
-        ["id": id, "name": name, "quality": quality.rawValue, "language": language]
+        var data: [String: Any] = ["id": id, "name": name, "quality": quality.rawValue, "language": language]
+        if isNovelty { data["novelty"] = true }
+        return data
     }
 }
 
@@ -37,11 +47,23 @@ protocol ReplyVoiceCatalog {
 /// `AVSpeechSynthesisVoice.speechVoices()`: what iOS has installed.
 struct SystemReplyVoiceCatalog: ReplyVoiceCatalog {
     func installedVoices() -> [ReplyVoice] {
-        AVSpeechSynthesisVoice.speechVoices().map { voice in
+        let systemDefault = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())?.identifier
+        return AVSpeechSynthesisVoice.speechVoices().map { voice in
             ReplyVoice(
                 id: voice.identifier, name: voice.name, quality: Self.quality(voice.quality),
-                language: voice.language)
+                language: voice.language,
+                isNovelty: Self.isNovelty(identifier: voice.identifier, traits: voice.voiceTraits),
+                isSystemDefault: voice.identifier == systemDefault)
         }
+    }
+
+    /// Novelty or personal trait, or a MacinTalk (`com.apple.speech.synthesis.voice.`)
+    /// or Eloquence (`com.apple.eloquence.`) id. On iOS 27 Fred, Junior,
+    /// Kathy and Ralph lack the novelty trait but are just as robotic.
+    static func isNovelty(identifier: String, traits: AVSpeechSynthesisVoice.Traits) -> Bool {
+        traits.contains(.isNoveltyVoice) || traits.contains(.isPersonalVoice)
+            || identifier.hasPrefix("com.apple.speech.synthesis.voice.")
+            || identifier.hasPrefix("com.apple.eloquence.")
     }
 
     static func quality(_ quality: AVSpeechSynthesisVoiceQuality) -> ReplyVoice.Quality {
@@ -55,13 +77,16 @@ struct SystemReplyVoiceCatalog: ReplyVoiceCatalog {
 
 /// Which voice reads a reply. Pure, so the rules are unit-tested.
 enum ReplyVoicePicker {
-    /// The voices for `language` (e.g. "en-US"): its language ("en"), the
-    /// exact region first within a quality, best quality first, then by name.
+    /// The voices for `language` (e.g. "en-US"): its language ("en"). Novelty
+    /// voices last; then best quality first, iOS's own default voice first,
+    /// the exact region first, then by name.
     static func voices(for language: String, in all: [ReplyVoice]) -> [ReplyVoice] {
         let base = languagePart(language)
         return all.filter { languagePart($0.language) == base }
             .sorted { lhs, rhs in
+                if lhs.isNovelty != rhs.isNovelty { return !lhs.isNovelty }
                 if lhs.quality.rank != rhs.quality.rank { return lhs.quality.rank < rhs.quality.rank }
+                if lhs.isSystemDefault != rhs.isSystemDefault { return lhs.isSystemDefault }
                 let lhsExact = lhs.language == language
                 let rhsExact = rhs.language == language
                 if lhsExact != rhsExact { return lhsExact }
@@ -69,9 +94,10 @@ enum ReplyVoicePicker {
             }
     }
 
-    /// The default: the best installed voice for the language.
+    /// The default: the best installed non-novelty voice for the language;
+    /// nil when there is none. A novelty voice is spoken only when requested.
     static func best(for language: String, in all: [ReplyVoice]) -> ReplyVoice? {
-        voices(for: language, in: all).first
+        voices(for: language, in: all).first { !$0.isNovelty }
     }
 
     /// The voice to speak with. A requested voice that is not installed falls

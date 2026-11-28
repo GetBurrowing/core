@@ -78,6 +78,8 @@ struct ReplyPartQueue {
 final class ReplySpeaker: NSObject, VoiceSpeaking {
     var onEvent: ((ReplySpeechEvent) -> Void)?
     private let synthesizer = AVSpeechSynthesizer()
+    /// Installed voices for the default pick; injected by tests.
+    private let catalog: any ReplyVoiceCatalog
 
     private struct Reply {
         let id: String
@@ -92,12 +94,25 @@ final class ReplySpeaker: NSObject, VoiceSpeaking {
     /// The reply in flight.
     private var current: Reply?
 
-    override init() {
+    init(catalog: any ReplyVoiceCatalog = SystemReplyVoiceCatalog()) {
+        self.catalog = catalog
         super.init()
         synthesizer.delegate = self
     }
 
     var isSpeaking: Bool { current != nil }
+
+    /// The identifier of the voice reading the open reply (nil: none, or
+    /// iOS's language voice).
+    var currentVoiceID: String? { current?.voice?.identifier }
+
+    /// The voice id to read with (task 01a22398 stage 2): `requested` when it
+    /// is installed (a novelty voice included), else the picker's default.
+    /// Nil only when the language has no non-novelty voice.
+    static func voiceID(requested: String?, language: String, in all: [ReplyVoice]) -> String? {
+        if let requested, all.contains(where: { $0.id == requested }) { return requested }
+        return ReplyVoicePicker.best(for: language, in: all)?.id
+    }
 
     func speak(id: String, text: String, voiceID: String?) {
         begin(id: id, voiceID: voiceID)
@@ -107,15 +122,17 @@ final class ReplySpeaker: NSObject, VoiceSpeaking {
 
     func begin(id: String, voiceID: String?) {
         stop(reason: "replaced")
+        let language = AVSpeechSynthesisVoice.currentLanguageCode()
+        // A nil or uninstalled voiceID resolves through the picker, never
+        // iOS's name-sorted language voice (task 01a22398 stage 2).
+        let picked = Self.voiceID(requested: voiceID, language: language, in: catalog.installedVoices())
         let voice =
-            voiceID.flatMap(AVSpeechSynthesisVoice.init(identifier:))
-            ?? AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
-        // The voice iOS will actually use (task 01a22398 stage 1): a nil or
-        // unknown voiceID falls to the language voice, bypassing the picker.
+            picked.flatMap(AVSpeechSynthesisVoice.init(identifier:))
+            ?? AVSpeechSynthesisVoice(language: language)
         let quality = voice.map { SystemReplyVoiceCatalog.quality($0.quality).rawValue } ?? "-"
         VoiceTrace.log(
             "system_voice requested=\(voiceID ?? "-") used=\(voice?.identifier ?? "-") quality=\(quality) "
-                + "bypassed_picker=\(voice?.identifier != voiceID)"
+                + "bypassed_picker=\(voice?.identifier != picked)"
         )
         current = Reply(id: id, voice: voice)
     }

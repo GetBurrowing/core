@@ -168,10 +168,32 @@ private let capturedDefaultOnlyCatalog: [ReplyVoice] = {
         ("com.apple.voice.super-compact.en-ZA.Tessa", "en-ZA")
     ]
     let usVoices = (novelty + eloquence).map { ($0, "en-US") }
+    // Flags as `SystemReplyVoiceCatalog` sets them: novelty by id (no traits
+    // captured), and Samantha is what `AVSpeechSynthesisVoice(language: "en-US")`
+    // returns.
     return (usVoices + regional).map { id, language in
-        ReplyVoice(id: id, name: String(id.split(separator: ".").last ?? ""), quality: .default, language: language)
+        ReplyVoice(
+            id: id, name: String(id.split(separator: ".").last ?? ""), quality: .default, language: language,
+            isNovelty: SystemReplyVoiceCatalog.isNovelty(identifier: id, traits: []),
+            isSystemDefault: id == "com.apple.voice.super-compact.en-US.Samantha")
     }
 }()
+
+/// Task 01a22398 stage 2: a compact-only phone. Samantha is iOS's default.
+private let compactOnlyVoices = [
+    ReplyVoice(
+        id: "com.apple.speech.synthesis.voice.Albert", name: "Albert", quality: .default, language: "en-US",
+        isNovelty: true),
+    ReplyVoice(
+        id: "com.apple.speech.synthesis.voice.BadNews", name: "Bad News", quality: .default, language: "en-US",
+        isNovelty: true),
+    ReplyVoice(
+        id: "com.apple.eloquence.en-US.Eddy", name: "Eddy", quality: .default, language: "en-US", isNovelty: true),
+    ReplyVoice(
+        id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", quality: .default, language: "en-US",
+        isSystemDefault: true),
+    ReplyVoice(id: "com.apple.voice.compact.en-US.Fred", name: "Fred", quality: .default, language: "en-US"),
+]
 
 /// A novelty (MacinTalk) or Eloquence (DECtalk-style) voice: never a fit
 /// for reading a reply.
@@ -684,9 +706,89 @@ final class BurrowVoicePluginTests: XCTestCase {
     /// voice. The fixed rule (stage 2) must pick a real voice instead.
     func testOnlyDefaultVoicesOnMainPicksANoveltyVoice() throws {
         let winner = try XCTUnwrap(ReplyVoicePicker.best(for: "en-US", in: capturedDefaultOnlyCatalog))
-        XCTExpectFailure("main's picker picks \(winner.id); task 01a22398 stage 2 fixes the rule") {
-            XCTAssertFalse(isNoveltyOrEloquence(winner.id), "winner \(winner.id)")
+        XCTAssertFalse(isNoveltyOrEloquence(winner.id), "winner \(winner.id)")
+        XCTAssertEqual(winner.id, "com.apple.voice.super-compact.en-US.Samantha")
+    }
+
+    // MARK: Novelty ranking (task 01a22398 stage 2)
+
+    func testACompactOnlyPhonePicksTheSystemDefaultCompactVoice() {
+        XCTAssertEqual(
+            ReplyVoicePicker.best(for: "en-US", in: compactOnlyVoices)?.id, "com.apple.voice.compact.en-US.Samantha")
+        let order = ReplyVoicePicker.voices(for: "en-US", in: compactOnlyVoices).map(\.name)
+        // Novelty voices stay listed, but last.
+        XCTAssertEqual(order, ["Samantha", "Fred", "Albert", "Bad News", "Eddy"])
+    }
+
+    func testAnEnhancedVoiceBeatsANoveltyVoice() {
+        let voices = compactOnlyVoices + [
+            ReplyVoice(id: "en-enhanced", name: "Ava", quality: .enhanced, language: "en-US"),
+            ReplyVoice(
+                id: "novelty-premium", name: "Aaron", quality: .premium, language: "en-US", isNovelty: true),
+        ]
+        XCTAssertEqual(ReplyVoicePicker.best(for: "en-US", in: voices)?.id, "en-enhanced")
+    }
+
+    func testAPremiumVoiceBeatsAnEnhancedOne() {
+        let voices = compactOnlyVoices + [
+            ReplyVoice(id: "en-enhanced", name: "Ava", quality: .enhanced, language: "en-US"),
+            ReplyVoice(id: "en-premium", name: "Zoe", quality: .premium, language: "en-US"),
+        ]
+        XCTAssertEqual(ReplyVoicePicker.best(for: "en-US", in: voices)?.id, "en-premium")
+    }
+
+    func testOnlyNoveltyVoicesHasNoDefault() {
+        XCTAssertNil(ReplyVoicePicker.best(for: "en-US", in: compactOnlyVoices.filter(\.isNovelty)))
+    }
+
+    func testARequestedNoveltyVoiceIsHonoured() {
+        let albert = "com.apple.speech.synthesis.voice.Albert"
+        let resolved = ReplyVoicePicker.resolve(requested: albert, language: "en-US", in: compactOnlyVoices)
+        XCTAssertEqual(resolved.voice?.id, albert)
+        XCTAssertFalse(resolved.fellBack)
+        XCTAssertEqual(ReplySpeaker.voiceID(requested: albert, language: "en-US", in: compactOnlyVoices), albert)
+    }
+
+    func testARequestedVoiceNotInstalledFallsBackToANonNoveltyVoice() {
+        let resolved = ReplyVoicePicker.resolve(requested: "gone", language: "en-US", in: compactOnlyVoices)
+        XCTAssertEqual(resolved.voice?.id, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(resolved.voice?.isNovelty, false)
+        XCTAssertTrue(resolved.fellBack)
+    }
+
+    func testTheCatalogFlagsNoveltyByTraitAndId() {
+        XCTAssertTrue(SystemReplyVoiceCatalog.isNovelty(identifier: "x", traits: .isNoveltyVoice))
+        XCTAssertTrue(SystemReplyVoiceCatalog.isNovelty(identifier: "x", traits: .isPersonalVoice))
+        XCTAssertTrue(SystemReplyVoiceCatalog.isNovelty(identifier: "com.apple.eloquence.en-US.Eddy", traits: []))
+        XCTAssertTrue(SystemReplyVoiceCatalog.isNovelty(identifier: "com.apple.speech.synthesis.voice.Fred", traits: []))
+        XCTAssertFalse(SystemReplyVoiceCatalog.isNovelty(identifier: "com.apple.voice.compact.en-US.Samantha", traits: []))
+        XCTAssertEqual(ReplyVoice(id: "a", name: "A", quality: .default, language: "en", isNovelty: true).data["novelty"] as? Bool, true)
+        XCTAssertNil(ReplyVoice(id: "a", name: "A", quality: .default, language: "en").data["novelty"])
+    }
+
+    /// The real speaker: no voiceID reads in the picker's choice, not iOS's
+    /// language voice. Uses two voices this simulator really has.
+    @MainActor
+    func testReplySpeakerWithNoVoiceUsesThePickersChoice() throws {
+        let language = AVSpeechSynthesisVoice.currentLanguageCode()
+        let real = AVSpeechSynthesisVoice.speechVoices().filter {
+            ReplyVoicePicker.languagePart($0.language) == ReplyVoicePicker.languagePart(language)
         }
+        guard let novelty = real.first(where: { $0.identifier.hasPrefix("com.apple.speech.synthesis.voice.") }),
+            let plain = real.first(where: { !SystemReplyVoiceCatalog.isNovelty(identifier: $0.identifier, traits: $0.voiceTraits) })
+        else { throw XCTSkip("simulator lacks a novelty and a plain voice") }
+        let catalog = FakeVoices(voices: [
+            ReplyVoice(id: novelty.identifier, name: "A", quality: .default, language: language, isNovelty: true),
+            ReplyVoice(id: plain.identifier, name: "Z", quality: .default, language: language),
+        ])
+        let speaker = ReplySpeaker(catalog: catalog)
+        speaker.begin(id: "r", voiceID: nil)
+        XCTAssertEqual(speaker.currentVoiceID, plain.identifier)
+        speaker.begin(id: "r2", voiceID: "not-installed")
+        XCTAssertEqual(speaker.currentVoiceID, plain.identifier)
+        speaker.begin(id: "r3", voiceID: novelty.identifier)
+        XCTAssertEqual(speaker.currentVoiceID, novelty.identifier)
+        speaker.stop(reason: "stopped")
     }
 
     /// The trace line carries the engine, voice id, quality and why: no text.
