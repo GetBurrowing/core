@@ -300,6 +300,28 @@ class BurrowVoicePlugin : Plugin() {
         onMain { call.resolve(prepareModel(voice)) }
     }
 
+    /**
+     * `{voice, url?}`: the iPhone plays a voice's sample without picking it
+     * (task 01a22398 stage 3). Not built on Android yet: `voices` does not
+     * offer it (no `sample` key), so the page shows no sample button; a call
+     * resolves `{sampling: false, reason: "unsupported"}` and sends `sample
+     * {state: failed}` so a caller is never left waiting.
+     */
+    @PluginMethod
+    fun sampleVoice(call: PluginCall) {
+        val voice = call.getString("voice") ?: ""
+        onMain {
+            emit("sample", JSObject().put("voice", voice).put("state", "failed").put("reason", "unsupported"))
+            call.resolve(JSObject().put("sampling", false).put("reason", "unsupported"))
+        }
+    }
+
+    /** Nothing plays a sample on Android yet (see [sampleVoice]). */
+    @PluginMethod
+    fun stopSample(call: PluginCall) {
+        call.resolve()
+    }
+
     // MARK: Replies
 
     fun prepareModel(voice: String?): JSObject =
@@ -646,10 +668,12 @@ class BurrowVoicePlugin : Plugin() {
                 "stopSpeaking",
                 "voices",
                 "prepareModel",
+                "sampleVoice",
+                "stopSample",
             )
 
         /** The events this plugin sends, in the iOS names. */
-        val EVENTS = listOf("partial", "final", "ended", "route", "speech", "model")
+        val EVENTS = listOf("partial", "final", "ended", "route", "speech", "model", "sample")
     }
 }
 

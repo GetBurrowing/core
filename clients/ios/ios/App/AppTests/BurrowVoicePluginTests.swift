@@ -270,8 +270,11 @@ final class BurrowVoicePluginTests: XCTestCase {
         XCTAssertEqual(plugin.jsName, "BurrowVoice")
         XCTAssertEqual(
             plugin.pluginMethods.map(\.name),
-            ["capabilities", "prepare", "start", "stop", "cancel", "speak", "stopSpeaking", "openSettings", "voices", "speakPart", "prepareModel"])
-        XCTAssertEqual(BurrowVoicePlugin.events, ["partial", "final", "ended", "speech", "route", "model"])
+            [
+                "capabilities", "prepare", "start", "stop", "cancel", "speak", "stopSpeaking", "openSettings", "voices", "speakPart",
+                "prepareModel", "sampleVoice", "stopSample",
+            ])
+        XCTAssertEqual(BurrowVoicePlugin.events, ["partial", "final", "ended", "speech", "route", "model", "sample"])
     }
 
     // MARK: Capabilities

@@ -809,6 +809,7 @@ describe("reply voices on the device", () => {
           { id: "v-enhanced", name: "Ava", quality: "enhanced" },
           { id: "v-default", name: "Samantha", quality: "default" },
         ],
+        sample: false,
         selected: "v-premium",
         missing: false,
         missing_pocket: false,
@@ -1106,5 +1107,98 @@ describe("source hygiene", () => {
 
   it("never reaches the meetings plugin", () => {
     expect(src).not.toMatch(/BurrowMeetings|SuiteMeetings/)
+  })
+})
+
+describe("voice samples on the device (task 01a22398 stage 3)", () => {
+  const MANIFEST = {
+    sentence: "Hi, this is how I'll sound reading your replies.",
+    voices: [
+      { voice: "marius", file: "marius.m4a", sha256: "dcc4ff68a437d856844add14b0e50cfebbfd360cc9397ef92cd8a9823c3b26d8", duration_ms: 2560 },
+      { voice: "javert", file: "javert.m4a", sha256: "a07e931c8a6ababafd7ba7f1ac003b5f4660b856815f7e133dfef77f1071ee37", duration_ms: 3840 },
+    ],
+  }
+  let fetched
+  const sampling = (opts = {}) => {
+    const plugin = fakePlugin({ voices: { ...VOICES, sample: true }, ...opts })
+    plugin.sampleVoice = vi.fn(() => Promise.resolve({ sampling: true }))
+    plugin.stopSample = vi.fn(() => Promise.resolve())
+    plugin.prepareModel = vi.fn(() => Promise.resolve({ state: "absent" }))
+    return plugin
+  }
+  beforeEach(() => {
+    fetched = []
+    vi.stubGlobal("fetch", (url) => {
+      fetched.push(url)
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(MANIFEST) })
+    })
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      key: () => null,
+      length: 0,
+    })
+    resetClientState()
+  })
+
+  const mountWith = async (plugin) => {
+    const win = install({ plugin })
+    win.location = { origin: "https://app.example" }
+    const t = await mount()
+    await settle()
+    return t
+  }
+
+  it("says the app plays samples, and a system voice is sampled by id with no clip", async () => {
+    const plugin = sampling()
+    const t = await mountWith(plugin)
+    expect(t.sent("voice_native_voices").at(-1)).toMatchObject({ sample: true })
+    t.handlers.voice_native_sample_play({ id: "v-enhanced" })
+    await settle()
+    expect(plugin.sampleVoice).toHaveBeenCalledWith({ voice: "v-enhanced" })
+    expect(fetched).toEqual([])
+  })
+
+  it("a Pocket voice plays its hosted clip, versioned by its hash; nothing is picked or prepared", async () => {
+    const plugin = sampling()
+    const t = await mountWith(plugin)
+    t.handlers.voice_native_sample_play({ id: "pocket-tts:javert" })
+    await settle()
+    expect(plugin.sampleVoice).toHaveBeenCalledWith({
+      voice: "pocket-tts:javert",
+      url: "https://app.example/audio/voice-samples/javert.m4a?v=a07e931c8a6a",
+    })
+    t.handlers.voice_native_sample_play({ id: "pocket-tts:marius" })
+    await settle()
+    expect(fetched).toEqual(["/audio/voice-samples/manifest.json"])
+    expect(plugin.prepareModel).not.toHaveBeenCalled()
+    t.handlers.voice_native_speak({ id: "r1", text: "hello" })
+    expect(plugin.speak).toHaveBeenLastCalledWith({ id: "r1", text: "hello" })
+  })
+
+  it("a Pocket voice with no clip in the manifest fails without calling the plugin", async () => {
+    const plugin = sampling()
+    const t = await mountWith(plugin)
+    t.handlers.voice_native_sample_play({ id: "pocket-tts:nobody" })
+    await settle()
+    expect(plugin.sampleVoice).not.toHaveBeenCalled()
+    expect(t.sent("voice_native_sample")).toEqual([{ voice: "pocket-tts:nobody", state: "failed" }])
+  })
+
+  it("sample events reach the server; stop and leaving stop the sample", async () => {
+    const plugin = sampling()
+    const t = await mountWith(plugin)
+    plugin.emit("sample", { voice: "v-enhanced", state: "playing" })
+    plugin.emit("sample", { voice: "v-enhanced", state: "finished", reason: "replaced" })
+    plugin.emit("sample", { voice: "v-enhanced", state: "bogus" })
+    expect(t.sent("voice_native_sample")).toEqual([
+      { voice: "v-enhanced", state: "playing" },
+      { voice: "v-enhanced", state: "finished" },
+    ])
+    t.handlers.voice_native_sample_stop()
+    expect(plugin.stopSample).toHaveBeenCalledTimes(1)
+    t.handlers.voice_native_stop()
+    expect(plugin.stopSample).toHaveBeenCalledTimes(2)
   })
 })

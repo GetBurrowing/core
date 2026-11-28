@@ -33,6 +33,10 @@ const QUALITIES = ["neural", "premium", "enhanced", "default"]
 const POCKET_PREFIX = "pocket-tts:"
 const MODEL_STATES = ["absent", "downloading", "compiling", "ready", "failed"]
 const isPocket = (id) => typeof id === "string" && id.startsWith(POCKET_PREFIX)
+// Voice samples (task 01a22398 stage 3): a Pocket voice is heard from its
+// hosted clip, listed in this manifest, so no model download is needed.
+export const SAMPLES_PATH = "/audio/voice-samples/"
+const SAMPLE_STATES = ["playing", "finished", "failed"]
 
 const VoiceTabNative = {
   // On the device only: while held, the pointer leaving the mic or a
@@ -143,6 +147,8 @@ const VoiceTabNative = {
     this._modelMark = null
     this.handleEvent("voice_native_stop", () => this._nativeStop())
     this.handleEvent("voice_native_voice", (p) => this._pickVoice(p && p.id))
+    this.handleEvent("voice_native_sample_play", (p) => this._sampleVoice(p && p.id))
+    this.handleEvent("voice_native_sample_stop", () => this._nativeCall("stopSample"))
     this._loadVoices()
     this._listenNative(plugin)
     this.el.addEventListener("pointermove", this._onPointerMove)
@@ -232,6 +238,10 @@ const VoiceTabNative = {
       this.pushEvent("voice_native_speaking", { id: d.id, state: d.state, reason: d.reason || null })
     })
     on("model", (d) => this._nativeModel(d))
+    on("sample", (d) => {
+      if (!d || typeof d.voice !== "string" || !SAMPLE_STATES.includes(d.state)) return
+      this.pushEvent("voice_native_sample", { voice: d.voice, state: d.state })
+    })
     on("route", (d) => {
       this._nativeRoute = (d && d.label) || null
       this.pushEvent("voice_native_route", { label: this._nativeRoute })
@@ -376,12 +386,14 @@ const VoiceTabNative = {
     this._nativeCancel()
     this._nativeCall("cancel")
     this._nativeCall("stopSpeaking", { reason: "left" })
+    this._nativeCall("stopSample")
   },
 
   _nativeStop() {
     if (!this._native) return
     this._nativeCancel()
     this._nativeCall("stopSpeaking", { reason: "stopped" })
+    this._nativeCall("stopSample")
   },
 
   _nativeSpeak(p) {
@@ -483,6 +495,7 @@ const VoiceTabNative = {
     const fallback = typeof r.default === "string" ? r.default : voices[0] ? voices[0].id : null
     this.pushEvent("voice_native_voices", {
       voices,
+      sample: r.sample === true,
       selected: this._voice || fallback,
       missing: fellBack || (!!stored && !installed),
       missing_pocket: isPocket(stored) && !installed,
@@ -501,6 +514,37 @@ const VoiceTabNative = {
     // Picking Pocket TTS starts its download (the model, and this voice if
     // it is not on the phone); a system voice reads meanwhile.
     if (isPocket(id)) this._nativeCall("prepareModel", { voice: id })
+  },
+
+  // Plays `id` without picking it (task 01a22398 stage 3): a system voice
+  // speaks a fixed sentence natively; a Pocket voice plays its hosted clip,
+  // whose URL comes from the samples manifest (fetched once per page). The
+  // saved choice is never touched and nothing is downloaded but the clip.
+  async _sampleVoice(id) {
+    if (!this._native || typeof id !== "string" || !id) return
+    if (!isPocket(id)) return this._nativeCall("sampleVoice", { voice: id })
+    const url = await this._sampleUrl(id.slice(POCKET_PREFIX.length))
+    if (this._destroyed) return
+    if (!url) return this.pushEvent("voice_native_sample", { voice: id, state: "failed" })
+    this._nativeCall("sampleVoice", { voice: id, url })
+  },
+
+  // The clip URL for a Pocket voice name, versioned by its sha256 so the
+  // phone's cache drops a regenerated clip; null when the manifest lacks it.
+  async _sampleUrl(name) {
+    if (!this._sampleManifest) {
+      this._sampleManifest = fetch(`${SAMPLES_PATH}manifest.json`)
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null)
+    }
+    const manifest = await this._sampleManifest
+    if (!manifest) this._sampleManifest = null
+    const rows = manifest && Array.isArray(manifest.voices) ? manifest.voices : []
+    const row = rows.find((r) => r && r.voice === name && typeof r.file === "string")
+    if (!row || row.file !== `${name}.m4a`) return null
+    const version = typeof row.sha256 === "string" ? row.sha256.slice(0, 12) : "0"
+    const origin = typeof window !== "undefined" && window.location ? window.location.origin : ""
+    return `${origin}${SAMPLES_PATH}${row.file}?v=${version}`
   },
 
   _nativeCall(method, args) {

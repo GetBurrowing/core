@@ -1,0 +1,25 @@
+{
+  "sentence": "Hi, this is how I'll sound reading your replies.",
+  "voices": [
+    {"voice": "marius", "file": "marius.m4a", "sha256": "dcc4ff68a437d856844add14b0e50cfebbfd360cc9397ef92cd8a9823c3b26d8", "duration_ms": 2560, "pcm_sha256": "bc2101cac67209532e03cc544a93b746c31abab40353607425e3459c92169cde"},
+    {"voice": "javert", "file": "javert.m4a", "sha256": "a07e931c8a6ababafd7ba7f1ac003b5f4660b856815f7e133dfef77f1071ee37", "duration_ms": 3840, "pcm_sha256": "d4e4115a62fcf36a9c48e0197a6a54ed60b7d344de1bd283c67321892cd42e0c"},
+    {"voice": "bill_boerst", "file": "bill_boerst.m4a", "sha256": "d37bf89a6c1cdbe078ba0d83b6005ceb32d163abdbd37fa6a6f24a30b2a720fa", "duration_ms": 3040, "pcm_sha256": "0c8c52392dbf2c3358e092a8f398e119e2acb249525c17ccc7330ac81ec5341c"},
+    {"voice": "caro_davy", "file": "caro_davy.m4a", "sha256": "1992dc7e3e711685a529f525667327ed6ccb6a5e2a5088e1aea35a687d0aa6d6", "duration_ms": 3200, "pcm_sha256": "729568b63277bd6544ec9dd5b1f91b8910bbc64d0b652a9d76681103b3886d6d"},
+    {"voice": "peter_yearsley", "file": "peter_yearsley.m4a", "sha256": "9c2ae3555c5193c949a9b61a283f71902deaed603a98f1845040e6d9329e03a4", "duration_ms": 2880, "pcm_sha256": "8c7d689059d9ffdeec26428d8e5ab608071e4b38985e91c1429c2538f7e70e87"},
+    {"voice": "stuart_bell", "file": "stuart_bell.m4a", "sha256": "4833ba6ba574472d66c9298afceed213b88ae0859b6a81f6b38578d517c52a6e", "duration_ms": 3200, "pcm_sha256": "12e4d483de2226f16102069de3163d58b404f3c2326e852d7b0b792a164ad710"},
+    {"voice": "estelle", "file": "estelle.m4a", "sha256": "babf91c50681e2e972ab22bcfa44ca593980789b34d8d5b3a5adf842989d98b5", "duration_ms": 2880, "pcm_sha256": "1c2cc6182c7f131907f17765d21b307ba20fc47c1a064f7f2e61618984f3c0c3"},
+    {"voice": "alba", "file": "alba.m4a", "sha256": "0254497cd21fa92aa8442ad9be1ac996469f50cab59aec62665e8811dc290701", "duration_ms": 3040, "pcm_sha256": "289693d34c296e7ff35109ec89269336e132b707f5e03778070b81e1419a1a56"},
+    {"voice": "anna", "file": "anna.m4a", "sha256": "6f162af770beb7adeee48bb7e56e93677a368eb06dd886993c27d57db3755416", "duration_ms": 3440, "pcm_sha256": "7a7f1e14cabefefe0cb751906144a5d818b3faba588f59f87232d20049aebeda"},
+    {"voice": "vera", "file": "vera.m4a", "sha256": "8bbc0014649ec37006064cf8a15b6656b3104536aa9b40dced6c9dcd31d039df", "duration_ms": 2880, "pcm_sha256": "28e6c02d970a875c4ef8372f3e97c5f3b2ac1c8bf4e10784eb398f2dd0c8fe63"},
+    {"voice": "fantine", "file": "fantine.m4a", "sha256": "8b18403c0f776aae9ba6245b8435a93922c593438817e4b589ddc29f10aece4b", "duration_ms": 2640, "pcm_sha256": "371e235b4214de450c409720ea294a2957a181278e6542d566a9d11deb375652"},
+    {"voice": "charles", "file": "charles.m4a", "sha256": "ff62013f2b0c567410b9f87fd69419ce9623054b012ed8aeb10dd806933b66d3", "duration_ms": 2960, "pcm_sha256": "9064e5a2942590d02d83d30953e6210a63461a0d1d0594c4fe416b19a03eebfb"},
+    {"voice": "paul", "file": "paul.m4a", "sha256": "9786e111cc7e7bd1843e8b287f37bf55ed24e0bfac558edbd4a0b9e5ee55e7d1", "duration_ms": 3120, "pcm_sha256": "1d4cf8b920b333e40b26b547a692c9098f0887f85c233b0108ad82ef2776f2b8"},
+    {"voice": "eponine", "file": "eponine.m4a", "sha256": "ef56a0c178a33cbbba7ed66b075abbf3f7befba3021b80e40ad8b0b67c7b0cbe", "duration_ms": 3120, "pcm_sha256": "cd8adf747e97c3c340195dfb41463f44f47dbc135af477887ca99a99ce84bb8f"},
+    {"voice": "azelma", "file": "azelma.m4a", "sha256": "5b7df0191c2b086fb07b1025133a3c073eacbeaff5639232d97f8aa2c2627da6", "duration_ms": 3440, "pcm_sha256": "353fa72327bbccedcb29ab7aac20d6672006a5041e0e810d9dc0f5e4d77d2014"},
+    {"voice": "george", "file": "george.m4a", "sha256": "d46258af605bb6f6c7d87d4c8db0459cd3fd895e0f4a9e4f57323ca43ab5d0d2", "duration_ms": 2640, "pcm_sha256": "bb416f950bde82661d3d5112723ade51fe4ffa9c8a75b40745387f2292753114"},
+    {"voice": "mary", "file": "mary.m4a", "sha256": "14ca9a9e9b9287a93c998e976cfde9d7e4a5faf5e01e637d8fa8482f8f133c09", "duration_ms": 2880, "pcm_sha256": "d3ec46afffc0b59e063ff780e835b3c85639c6f46fd8b9cd106f060510cfc01c"},
+    {"voice": "jane", "file": "jane.m4a", "sha256": "887a0f4858f3573cf9207fb5a128be2b952f232a97ab527f8fabb526e8451816", "duration_ms": 3040, "pcm_sha256": "310c8652c7dff4b1233c1de460e18f7630306a5c5ca5a1048f125a0a73cb2020"},
+    {"voice": "michael", "file": "michael.m4a", "sha256": "79b20cd3e371ba57d601219b696912bb9a20487e8053fc98cd6713c24f5d3d74", "duration_ms": 3120, "pcm_sha256": "50b90ec08788d9f7a40e25dc5431dee2ffba7b48e6719b940e777e86540345ff"},
+    {"voice": "eve", "file": "eve.m4a", "sha256": "aef20ff003d10b302e7d5c436b42d1f9391ad9f75360e468c27e509e34571f44", "duration_ms": 3120, "pcm_sha256": "e6b3919dc5fe09834f0c5909349f79d4062d6ca4067c0d934e2c501e2d8694e5"}
+  ]
+}

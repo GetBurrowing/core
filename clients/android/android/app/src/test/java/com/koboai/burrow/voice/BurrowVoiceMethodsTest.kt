@@ -46,6 +46,8 @@ class BurrowVoiceMethodsTest {
                 "stopSpeaking",
                 "voices",
                 "prepareModel",
+                "sampleVoice",
+                "stopSample",
             )
         assertEquals(expected, BurrowVoicePlugin.METHODS)
         val reflected =
@@ -60,7 +62,7 @@ class BurrowVoiceMethodsTest {
 
     @Test
     fun `the events are the iOS names, and the source sends exactly those`() {
-        assertEquals(listOf("partial", "final", "ended", "route", "speech", "model"), BurrowVoicePlugin.EVENTS)
+        assertEquals(listOf("partial", "final", "ended", "route", "speech", "model", "sample"), BurrowVoicePlugin.EVENTS)
         val listed =
             EVENTS_DECL
                 .find(source)!!

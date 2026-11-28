@@ -112,6 +112,12 @@ defmodule PlatformWeb.VoiceLive do
       %{state, received, total}`; `voice_native_model` updates it while it
       downloads. `voice_native_ttfs %{id, ms}` (test builds only) is logged
       with no reply text.
+    * Voice samples (task 01a22398 stage 3): `voice_native_sample_voice
+      %{voice}` (a row's play button) pushes `voice_native_sample_play %{id}`,
+      or `voice_native_sample_stop` for the row already sounding; the hook's
+      `voice_native_sample %{voice, state}` sets `:native_sampling`. Only
+      ids in the current voice list are honoured; the chosen voice never
+      changes.
 
   The words still forming, "Sending", "Not sent" and Retry are drawn by the
   hook inside `#voice-native-pending` (`phx-update="ignore"`), so they still
@@ -256,6 +262,8 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_voice, nil)
       |> assign(:native_voice_missing?, false)
       |> assign(:native_pocket_missing?, false)
+      |> assign(:native_sample?, false)
+      |> assign(:native_sampling, nil)
       |> assign(:native_stream, nil)
       |> assign(:native_retired, [])
       |> assign(:voice_visible?, true)
@@ -330,6 +338,8 @@ defmodule PlatformWeb.VoiceLive do
           voice={@native_voice}
           voice_missing?={@native_voice_missing?}
           pocket_missing?={@native_pocket_missing?}
+          sample?={@native_sample?}
+          sampling={@native_sampling}
           voice_sheet?={@sheet == :voice}
         />
       </div>
@@ -658,7 +668,8 @@ defmodule PlatformWeb.VoiceLive do
      |> assign(:native_voices, voices)
      |> assign(:native_voice, voice)
      |> assign(:native_voice_missing?, params["missing"] == true)
-     |> assign(:native_pocket_missing?, params["missing_pocket"] == true)}
+     |> assign(:native_pocket_missing?, params["missing_pocket"] == true)
+     |> assign(:native_sample?, params["sample"] == true)}
   end
 
   def handle_event("voice_native_voices", _params, socket), do: {:noreply, socket}
@@ -715,6 +726,54 @@ defmodule PlatformWeb.VoiceLive do
   end
 
   def handle_event("voice_native_pick_voice", _params, socket), do: {:noreply, socket}
+
+  # A row's play button (task 01a22398 stage 3): hear a voice without
+  # picking it. A second tap on the row sounding stops it.
+  def handle_event(
+        "voice_native_sample_voice",
+        %{"voice" => id},
+        %{assigns: %{on_device?: true}} = socket
+      ) do
+    cond do
+      not Enum.any?(socket.assigns.native_voices, &(&1.id == id)) ->
+        {:noreply, socket}
+
+      socket.assigns.native_sampling == id ->
+        {:noreply,
+         socket |> assign(:native_sampling, nil) |> push_event("voice_native_sample_stop", %{})}
+
+      true ->
+        {:noreply, push_event(socket, "voice_native_sample_play", %{id: id})}
+    end
+  end
+
+  def handle_event("voice_native_sample_voice", _params, socket), do: {:noreply, socket}
+
+  # The phone's sample state: `playing` marks the row sounding; `finished`
+  # or `failed` clears it.
+  def handle_event(
+        "voice_native_sample",
+        %{"voice" => id, "state" => state},
+        %{assigns: %{on_device?: true}} = socket
+      ) do
+    known? = Enum.any?(socket.assigns.native_voices, &(&1.id == id))
+
+    cond do
+      not known? ->
+        {:noreply, socket}
+
+      state == "playing" ->
+        {:noreply, assign(socket, :native_sampling, id)}
+
+      state in ~w(finished failed) and socket.assigns.native_sampling == id ->
+        {:noreply, assign(socket, :native_sampling, nil)}
+
+      true ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("voice_native_sample", _params, socket), do: {:noreply, socket}
 
   @impl true
   def terminate(_reason, socket) do

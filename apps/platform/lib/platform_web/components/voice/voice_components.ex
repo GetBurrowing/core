@@ -313,6 +313,8 @@ defmodule PlatformWeb.Components.Voice do
     doc: "on-device: Pocket TTS was chosen but is not offered"
 
   attr :voice_sheet?, :boolean, default: false, doc: "on-device: the reply-voice sheet is open"
+  attr :sample?, :boolean, default: false, doc: "on-device: the app plays voice samples"
+  attr :sampling, :string, default: nil, doc: "on-device: the voice whose sample is playing"
 
   def voice_area(assigns) do
     assigns = assign(assigns, :card?, assigns.on_device? and assigns.mic_permission == :denied)
@@ -448,6 +450,8 @@ defmodule PlatformWeb.Components.Voice do
         voice={@voice}
         missing?={@voice_missing?}
         pocket_missing?={@pocket_missing?}
+        sample?={@sample?}
+        sampling={@sampling}
       />
       <div id="voice-audio" class="hidden" phx-update="ignore"></div>
     </div>
@@ -900,6 +904,8 @@ defmodule PlatformWeb.Components.Voice do
   attr :voice, :string, default: nil
   attr :missing?, :boolean, default: false
   attr :pocket_missing?, :boolean, default: false
+  attr :sample?, :boolean, default: false
+  attr :sampling, :string, default: nil
 
   # The reply voice (on the device only), in the sheet the voice settings
   # button opens, with rows like the partner sheet's: the phone's installed
@@ -932,22 +938,24 @@ defmodule PlatformWeb.Components.Voice do
         Reply voice
       </h2>
       <div id="voice-native-voice" class="flex max-h-[55vh] flex-col overflow-y-auto">
-        <button
-          :for={{v, i} <- Enum.with_index(@voices)}
-          type="button"
-          id={"voice-opt-#{i}"}
-          class="opt flex w-full items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200"
-          data-voice={v.id}
-          data-current={v.id == @voice && "true"}
-          phx-click="voice_native_pick_voice"
-          phx-value-voice={v.id}
-        >
-          <span class="min-w-0 flex-1">
-            <b class="block text-[15px] font-semibold text-base-content">{v.name}</b>
-            <small class="block text-xs text-subtle">{voice_quality(v.quality)}</small>
-          </span>
-          <small :if={v.id == @voice} class="text-sm text-subtle">current</small>
-        </button>
+        <div :for={{v, i} <- Enum.with_index(@voices)} class="flex items-center gap-1">
+          <button
+            type="button"
+            id={"voice-opt-#{i}"}
+            class="opt flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200"
+            data-voice={v.id}
+            data-current={v.id == @voice && "true"}
+            phx-click="voice_native_pick_voice"
+            phx-value-voice={v.id}
+          >
+            <span class="min-w-0 flex-1">
+              <b class="block text-[15px] font-semibold text-base-content">{v.name}</b>
+              <small class="block text-xs text-subtle">{voice_quality(v.quality)}</small>
+            </span>
+            <small :if={v.id == @voice} class="text-sm text-subtle">current</small>
+          </button>
+          <.voice_sample_button :if={@sample?} index={i} voice={v} playing?={v.id == @sampling} />
+        </div>
       </div>
       <div class="flex flex-col gap-1 px-2.5 pt-2 pb-1">
         <p
@@ -975,6 +983,41 @@ defmodule PlatformWeb.Components.Voice do
         </p>
       </div>
     </.sheet>
+    """
+  end
+
+  attr :index, :integer, required: true
+  attr :voice, :map, required: true
+  attr :playing?, :boolean, default: false
+
+  # A row's play button (task 01a22398 stage 3): a SIBLING of the pick
+  # button, never inside it, so hearing a voice never picks it. Stop while
+  # that row's sample plays.
+  defp voice_sample_button(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={"voice-sample-#{@index}"}
+      data-role="voice-sample"
+      data-sample-voice={@voice.id}
+      data-playing={@playing? && "true"}
+      phx-click="voice_native_sample_voice"
+      phx-value-voice={@voice.id}
+      aria-label={
+        if @playing?, do: "Stop sample of #{@voice.name}", else: "Play sample of #{@voice.name}"
+      }
+      aria-pressed={if @playing?, do: "true", else: "false"}
+      class={[
+        "btn btn-sm btn-square btn-ghost min-h-11 min-w-11 shrink-0 rounded-field font-normal",
+        if(@playing?, do: "text-primary", else: "text-subtle")
+      ]}
+    >
+      <span
+        class={[if(@playing?, do: "hero-stop-solid", else: "hero-play-solid"), "size-5"]}
+        aria-hidden="true"
+      >
+      </span>
+    </button>
     """
   end
 

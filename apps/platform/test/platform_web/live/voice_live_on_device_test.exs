@@ -696,7 +696,7 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
   # The reply-voice sheet's rows as "<name> · <quality>", in order.
   defp rows(d) do
-    for row <- q(d, "#voice-native-voice button") do
+    for row <- q(d, "#voice-native-voice button.opt") do
       name = row |> LazyHTML.query("b") |> LazyHTML.text() |> String.trim()
       quality = row |> LazyHTML.query("small") |> Enum.at(0) |> LazyHTML.text() |> String.trim()
       "#{name} · #{quality}"
@@ -903,6 +903,164 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     assert capture_log(fn ->
              hook(store_view, "voice_native_ttfs", %{"id" => "c1", "ms" => 742})
            end) == ""
+  end
+
+  # ── voice samples (task 01a22398 stage 3) ────────────────────────────
+
+  defp sample_ready!(conn) do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [pocket("absent"), pocket("absent", 0, 1000, "javert") | @voices],
+      "selected" => "v-premium",
+      "sample" => true
+    })
+
+    view
+  end
+
+  defp sample(view, id) do
+    view |> element(~s|[data-role="voice-sample"][data-sample-voice="#{id}"]|) |> render_click()
+  end
+
+  defp current_id(view),
+    do: attr_of(view, "#voice-native-voice button.opt[data-current]", "data-voice")
+
+  test "every reply-voice row has its own play button, outside the pick button", %{conn: conn} do
+    view = sample_ready!(conn)
+    d = doc(view)
+    ids = Enum.map(@voices, & &1["id"])
+    rows = ["pocket-tts:marius", "pocket-tts:javert" | ids]
+
+    assert d |> q(~s|[data-role="voice-sample"]|) |> LazyHTML.attribute("data-sample-voice") ==
+             rows
+
+    assert q(d, ~s|button.opt [data-role="voice-sample"]|) |> Enum.empty?(),
+           "no button nested in a pick button"
+
+    assert has_element?(
+             view,
+             ~s|#voice-sample-2[aria-label="Play sample of Zoe"][aria-pressed="false"] .hero-play-solid|
+           )
+
+    assert has_element?(
+             view,
+             ~s|#voice-sample-0[aria-label="Play sample of Pocket TTS (Marius)"]|
+           )
+  end
+
+  test "no play buttons when the app cannot play samples", %{conn: conn} do
+    view = ready!(conn)
+    hook(view, "voice_native_voices", %{"voices" => @voices, "selected" => "v-premium"})
+    refute has_element?(view, ~s|[data-role="voice-sample"]|)
+    assert has_element?(view, "#voice-native-voice button.opt")
+  end
+
+  test "a play button pushes the sample and never changes the current voice", %{conn: conn} do
+    view = sample_ready!(conn)
+
+    sample(view, "pocket-tts:javert")
+    assert_push_event(view, "voice_native_sample_play", %{id: "pocket-tts:javert"})
+    refute_push_event(view, "voice_native_voice", %{}, 50)
+    assert current_id(view) == "v-premium"
+    assert assigns(view).native_voice == "v-premium"
+
+    sample(view, "v-default")
+    assert_push_event(view, "voice_native_sample_play", %{id: "v-default"})
+    assert current_id(view) == "v-premium"
+  end
+
+  test "the playing state follows the phone's sample events", %{conn: conn} do
+    view = sample_ready!(conn)
+
+    hook(view, "voice_native_sample", %{"voice" => "pocket-tts:javert", "state" => "playing"})
+    assert assigns(view).native_sampling == "pocket-tts:javert"
+
+    assert has_element?(
+             view,
+             ~s|[data-sample-voice="pocket-tts:javert"][data-playing][aria-pressed="true"][aria-label="Stop sample of Pocket TTS (Javert)"] .hero-stop-solid|
+           )
+
+    assert view |> doc() |> q("[data-playing]") |> Enum.count() == 1
+
+    # A second sample replaces the first.
+    hook(view, "voice_native_sample", %{"voice" => "pocket-tts:javert", "state" => "finished"})
+    hook(view, "voice_native_sample", %{"voice" => "v-enhanced", "state" => "playing"})
+    assert has_element?(view, ~s|[data-sample-voice="v-enhanced"][data-playing]|)
+    refute has_element?(view, ~s|[data-sample-voice="pocket-tts:javert"][data-playing]|)
+
+    # A stale finish for another row leaves the sounding one alone.
+    hook(view, "voice_native_sample", %{"voice" => "v-default", "state" => "finished"})
+    assert assigns(view).native_sampling == "v-enhanced"
+
+    hook(view, "voice_native_sample", %{"voice" => "v-enhanced", "state" => "failed"})
+    assert assigns(view).native_sampling == nil
+    refute has_element?(view, "[data-playing]")
+    assert current_id(view) == "v-premium"
+  end
+
+  test "tapping the row that is sounding stops it", %{conn: conn} do
+    view = sample_ready!(conn)
+    hook(view, "voice_native_sample", %{"voice" => "v-default", "state" => "playing"})
+
+    sample(view, "v-default")
+    assert_push_event(view, "voice_native_sample_stop", %{})
+    refute_push_event(view, "voice_native_sample_play", %{}, 50)
+    assert assigns(view).native_sampling == nil
+  end
+
+  test "unknown voice ids are ignored", %{conn: conn} do
+    view = sample_ready!(conn)
+
+    hook(view, "voice_native_sample_voice", %{"voice" => "not-a-listed-voice"})
+    refute_push_event(view, "voice_native_sample_play", %{}, 50)
+
+    hook(view, "voice_native_sample", %{"voice" => "not-a-listed-voice", "state" => "playing"})
+    assert assigns(view).native_sampling == nil
+
+    hook(view, "voice_native_sample", %{"voice" => "v-default", "state" => "nonsense"})
+    hook(view, "voice_native_sample", %{"bogus" => true})
+    assert assigns(view).native_sampling == nil
+  end
+
+  test "off the on-device path sample events do nothing", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/voice")
+    hook(view, "voice_native_sample_voice", %{"voice" => "v-default"})
+    hook(view, "voice_native_sample", %{"voice" => "v-default", "state" => "playing"})
+    refute_push_event(view, "voice_native_sample_play", %{}, 50)
+    assert assigns(view).native_sampling == nil
+  end
+
+  @samples_dir Path.expand("../../../priv/static/audio/voice-samples", __DIR__)
+  @pocket_manifest_swift Path.expand(
+                           "../../../../../clients/ios/ios/App/App/Voice/PocketTTSSupport.swift",
+                           __DIR__
+                         )
+
+  test "every built-in Pocket voice has a hosted clip with its listed sha256", %{conn: conn} do
+    # The voice names, in order, from PocketTTSManifest.voices.
+    names =
+      Regex.scan(~r/PocketTTSVoice\(\s*name: "(\w+)"/, File.read!(@pocket_manifest_swift))
+      |> Enum.map(fn [_, name] -> name end)
+
+    assert length(names) >= 20
+
+    manifest = @samples_dir |> Path.join("manifest.json") |> File.read!() |> Jason.decode!()
+    assert Enum.map(manifest["voices"], & &1["voice"]) == names
+
+    for %{"voice" => name, "file" => file, "sha256" => sha} = row <- manifest["voices"] do
+      assert file == "#{name}.m4a"
+      bytes = @samples_dir |> Path.join(file) |> File.read!()
+      assert :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower) == sha, name
+      assert byte_size(bytes) < 40_000, "#{name} is small"
+      assert row["duration_ms"] > 1_000
+    end
+
+    # Served as static files, same origin as the page.
+    conn = get(conn, "/audio/voice-samples/marius.m4a")
+    assert conn.status == 200
+    assert conn.resp_body == File.read!(Path.join(@samples_dir, "marius.m4a"))
+    assert get(build_conn(), "/audio/voice-samples/manifest.json").status == 200
   end
 
   # ── helpers ───────────────────────────────────────────────────────────

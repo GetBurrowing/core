@@ -148,10 +148,11 @@ final class SystemVoiceTranscriber: VoiceTranscribing {
 /// `BurrowBridgeViewController.capacitorDidLoad`.
 ///
 /// Methods: `capabilities`, `prepare`, `start`, `stop`, `cancel`, `speak`,
-/// `stopSpeaking`, `openSettings`, `voices`, `speakPart`, `prepareModel`.
+/// `stopSpeaking`, `openSettings`, `voices`, `speakPart`, `prepareModel`,
+/// `sampleVoice`, `stopSample`.
 /// Events: `partial {text}`, `final {text}`, `ended {reason}`,
 /// `speech {id, state, reason}`, `route {label}`,
-/// `model {state, received, total, reason}`.
+/// `model {state, received, total, reason}`, `sample {voice, state, reason}`.
 ///
 /// Two reply voices (task 01a20fdd stage 2): the system voice (`speaker`) and,
 /// on an iPhone `PocketTTSSupport` allows, Pocket TTS. ONE is active at a
@@ -174,9 +175,12 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "voices", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "speakPart", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "prepareModel", returnType: CAPPluginReturnPromise),
+        // Voice samples (task 01a22398 stage 3).
+        CAPPluginMethod(name: "sampleVoice", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopSample", returnType: CAPPluginReturnPromise),
     ]
 
-    static let events = ["partial", "final", "ended", "speech", "route", "model"]
+    static let events = ["partial", "final", "ended", "speech", "route", "model", "sample"]
 
     // Seams, injected by tests.
     lazy var transcriber: any VoiceTranscribing = MainActor.assumeIsolated { SystemVoiceTranscriber() }
@@ -197,6 +201,8 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         PocketModelStore(root: PocketModelStore.defaultRoot(), files: [file], fetcher: HTTPRangeFetcher(), engine: PocketVoiceFileLoader())
     }
     lazy var session: any VoiceAudioSessionControl = MainActor.assumeIsolated { VoiceAudioSession() }
+    /// Plays a voice's sample without picking it (task 01a22398 stage 3).
+    lazy var sampler: VoiceSampler = MainActor.assumeIsolated { VoiceSampler.system() }
     var voiceCatalog: any ReplyVoiceCatalog = SystemReplyVoiceCatalog()
     var languageCode: () -> String = { AVSpeechSynthesisVoice.currentLanguageCode() }
     var callState: @MainActor () -> any VoiceCallState = { CallController.shared }
@@ -294,16 +300,17 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @MainActor
     private func releaseSessionIfIdle() {
-        guard turn == .idle, !speaker.isSpeaking, pocketInstance?.isSpeaking != true else { return }
+        guard turn == .idle, !speaker.isSpeaking, pocketInstance?.isSpeaking != true, !sampler.isPlaying else { return }
         session.deactivate()
     }
 
     /// Stops whichever reply voice is playing (the other one is idle and
-    /// sends nothing).
+    /// sends nothing), and any voice sample.
     @MainActor
     private func stopSpeakers(reason: String) {
         speaker.stop(reason: reason)
         pocketInstance?.stop(reason: reason)
+        sampler.stop(reason: reason)
     }
 
     @MainActor
@@ -431,6 +438,8 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
     /// Makes `reader` the one active speaker: the other stops (`replaced`).
     @MainActor
     private func activate(_ reader: any VoiceSpeaking) {
+        // A reply arriving stops a voice sample (task 01a22398 stage 3).
+        sampler.stop(reason: "reply")
         if reader !== speaker { speaker.stop(reason: "replaced") }
         if let pocketInstance, reader !== pocketInstance { pocketInstance.stop(reason: "replaced") }
         wire(reader)
@@ -605,7 +614,7 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         Task { @MainActor in call.resolve(self.speakReply(id: id, text: text, voice: voice)) }
     }
 
-    /// `{voices: [{id, name, quality, language}], default}`: the on-device
+    /// `{voices: [{id, name, quality, language}], default, sample}`: the on-device
     /// voices for the current language, best first (premium, enhanced,
     /// default); `default` is the first, or null when there is none.
     @objc func voices(_ call: CAPPluginCall) {
@@ -629,7 +638,8 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             rows.insert(contentsOf: pocket, at: 0)
         }
-        return ["voices": rows, "default": voices.first?.id ?? NSNull()]
+        // `sample`: this build plays voice samples (task 01a22398 stage 3).
+        return ["voices": rows, "default": voices.first?.id ?? NSNull(), "sample": true]
     }
 
     /// `{id, seq, text, final, voice?}`: one sentence of a streamed reply
@@ -732,6 +742,72 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         let reason = call.getString("reason") ?? "stopped"
         Task { @MainActor in
             self.stopSpeakers(reason: reason)
+            self.releaseSessionIfIdle()
+            call.resolve()
+        }
+    }
+
+    /// `{voice, url?}` (task 01a22398 stage 3): plays a few seconds of
+    /// `voice` without picking it. A system voice id speaks the sample
+    /// sentence in exactly that voice; a Pocket TTS id plays its hosted clip
+    /// at `url` (`/audio/voice-samples/<name>.m4a`), so no model is needed.
+    /// Never changes the saved choice, never prepares the model, never starts
+    /// a download. Stops any reply or sample playing first. Resolves
+    /// `{sampling: true}`, else `{sampling: false, reason}`; then `sample
+    /// {voice, state: playing|finished|failed, reason?}` events follow.
+    @objc func sampleVoice(_ call: CAPPluginCall) {
+        let voice = call.getString("voice")
+        let url = call.getString("url")
+        Task { @MainActor in call.resolve(self.sampleVoice(voice: voice, url: url)) }
+    }
+
+    @MainActor
+    func sampleVoice(voice: String?, url: String?) -> [String: Any] {
+        guard let voice, !voice.isEmpty else { return ["sampling": false, "reason": "unknown_voice"] }
+        var clip: URL?
+        if PocketVoice.isPocket(voice) {
+            guard let pocket = PocketVoice.voice(for: voice) else { return ["sampling": false, "reason": "unknown_voice"] }
+            guard let checked = Self.sampleClipURL(url, for: pocket.name) else { return ["sampling": false, "reason": "bad_url"] }
+            clip = checked
+        } else if !voiceCatalog.installedVoices().contains(where: { $0.id == voice }) {
+            return ["sampling": false, "reason": "unknown_voice"]
+        }
+        if turn != .idle { return ["sampling": false, "reason": "listening"] }
+        if callState().hasCall { return ["sampling": false, "reason": "mic_in_use"] }
+        stopSpeakers(reason: "sample")
+        do {
+            try session.activate()
+        } catch {
+            return ["sampling": false, "reason": "audio_unavailable"]
+        }
+        guard session.hasOutputRoute else {
+            releaseSessionIfIdle()
+            return ["sampling": false, "reason": "no_audio_route"]
+        }
+        sampler.onEvent = { [weak self] event in
+            guard let self else { return }
+            VoiceTrace.log("sample voice=\(event.voice) state=\(event.state.rawValue) reason=\(event.reason ?? "-")")
+            self.emit("sample", event.data)
+            if event.state != .playing { self.releaseSessionIfIdle() }
+        }
+        sampler.play(voice: voice, clip: clip)
+        return ["sampling": true]
+    }
+
+    /// A Pocket voice's clip URL, accepted only when it is the hosted sample
+    /// for that exact voice: http(s), path `/audio/voice-samples/<name>.m4a`.
+    static func sampleClipURL(_ raw: String?, for name: String) -> URL? {
+        guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+            url.host?.isEmpty == false, url.path == "/audio/voice-samples/\(name).m4a"
+        else { return nil }
+        return url
+    }
+
+    /// Stops the voice sample, if one is playing (`sample {state: finished,
+    /// reason: "stopped"}`).
+    @objc func stopSample(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            self.sampler.stop(reason: "stopped")
             self.releaseSessionIfIdle()
             call.resolve()
         }
