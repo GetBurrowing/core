@@ -4,6 +4,21 @@ The top `## v<version>` section is sent as the build's "What to Test" by
 `scripts/set_testflight_notes.py`. It must match project.yml's
 MARKETING_VERSION, and it is capped at 4000 characters.
 
+## v1.6: hear a reply voice before you pick it
+New in this build:
+- Every voice under Reply voice has a play button. Tap it to hear a few seconds of that voice without choosing it. The natural voices play a short recording, so nothing downloads.
+- No more novelty voice by default. On an iPhone with no enhanced voices downloaded, replies were sometimes read by a robotic novelty voice; now the phone's own standard voice reads them unless you pick something else.
+- A one-time offer of the natural voice, with a sample to hear first. Nothing downloads until you tap Download (437 MB, Wi-Fi recommended), and Not now hides it for good.
+- Clear download progress: a bar with a percentage on the voice you picked, and on the Voice screen when the list is closed; a short "ready" when it finishes; and "Download stopped. Tap to retry." if it stalls.
+- Sizes are shown: the voice engine (437 MB) once, and each natural voice, marked downloaded or not. A downloaded voice, or the whole engine, can be removed; replies then go back to the standard voice.
+
+Please try:
+1. Open Reply voice and tap the play button next to a few voices, natural and standard. Each should play briefly, and the voice marked current should not change.
+2. If you see the offer, tap Hear it, then Not now. It should not come back after you reopen the app.
+3. Pick a natural voice and watch the percentage rise, then the ready message.
+4. Remove that voice (or the engine) and ask the agent something. The standard voice should read the reply.
+Tell us whether any reply was read in a robotic voice you did not pick.
+
 ## v1.4: Pocket TTS reads replies on this iPhone
 New in this build:
 - Reply voice can now be Pocket TTS, a natural-sounding voice that runs entirely on this iPhone. It is offered on iPhones with iOS 27 and enough memory; on others the list is unchanged.

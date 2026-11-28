@@ -29,8 +29,11 @@ packages:
 
 settings:
   base:
-    MARKETING_VERSION: "1.4"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.6"
+    # Above every uploaded build (TestFlight 1.5 (23); widgets device builds
+    # 23.x) for the reply-voice work (task 01a22398). testflight.sh still
+    # numbers uploads from its own counter.
+    CURRENT_PROJECT_VERSION: "24"
     SWIFT_VERSION: "5.0"
     # iOS 17: App Intents (interactive widgets, AppIntentConfiguration);
     # `npx cap sync ios` writes `.iOS(.v17)` into CapApp-SPM to match.
