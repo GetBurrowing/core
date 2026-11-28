@@ -95,6 +95,15 @@ defmodule Platform.Meetings.PubSub do
   @spec room_topic(binary()) :: String.t()
   def room_topic(room_id), do: "meetings:room:#{room_id}"
 
+  @doc """
+  A room's service-state topic (task 01a223a2 stage 4): only
+  `{:meeting_service_state, room_id, state}` and
+  `{:meeting_transcript_gap, room_id, entry}`, for a surface that must not
+  take the room topic's participant events.
+  """
+  @spec service_topic(binary()) :: String.t()
+  def service_topic(room_id), do: "meetings:service:#{room_id}"
+
   @doc "Returns the lightweight presence topic for a space."
   @spec presence_topic(binary()) :: String.t()
   def presence_topic(space_id), do: "meetings:presence:#{space_id}"

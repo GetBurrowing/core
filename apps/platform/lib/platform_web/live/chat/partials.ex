@@ -1252,6 +1252,13 @@ defmodule PlatformWeb.ChatLive.Partials do
            reason the hook keeps working is the `phx-hook` attribute,
            not the id. Dropping either would leave a Share button that
            silently fails only in a real browser. --%>
+      <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+        id="meeting-service-desktop"
+        class="px-2 pt-1"
+        notices={assigns[:meeting_service_notices] || []}
+        all={assigns[:meeting_service_all] || []}
+        open={assigns[:meeting_status_open] || false}
+      />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-2"
         mic_event="meeting_toggle_mic"
@@ -1424,6 +1431,13 @@ defmodule PlatformWeb.ChatLive.Partials do
            `data-in-call`, so the tab bar is hidden while it shows and
            there is no bar to clear. This is the primary action row at
            375px. --%>
+      <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+        id="meeting-service-mobile"
+        class="px-3 pt-1"
+        notices={assigns[:meeting_service_notices] || []}
+        all={assigns[:meeting_service_all] || []}
+        open={assigns[:meeting_status_open] || false}
+      />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-3 py-2 safe-area-bottom"
         mic_event="meeting_toggle_mic"

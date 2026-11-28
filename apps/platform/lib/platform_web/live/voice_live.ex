@@ -252,6 +252,9 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:query, "")
       |> assign(:ctx_form, to_form(%{"q" => ""}, as: :ctx))
       |> assign(:toast, nil)
+      # Task 01a223a2 stage 4: a fallback line, e.g. "Spoken replies are
+      # using the system voice." Fed once 01a2239d and 01a22398 land.
+      |> assign(:service_notice, nil)
       |> assign(:turn_seq, 0)
       |> assign(:session, nil)
       |> assign(:mic_state, :idle)
@@ -322,6 +325,7 @@ defmodule PlatformWeb.VoiceLive do
           </div>
         </header>
         <.thread_line partner={@partner} context={@context} />
+        <.service_notice text={@service_notice} />
 
         <div id="voice-scroll" class="min-h-0 flex-1 overflow-y-auto">
           <div id="convo" class="mx-auto flex max-w-2xl flex-col gap-2 px-3.5 pb-3">

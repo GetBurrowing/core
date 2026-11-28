@@ -1,0 +1,238 @@
+defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
+  @moduledoc """
+  The meeting fallback notices (task 01a223a2 stage 4, canvas 01a223a8
+  revision 1): every line word for word, the tier treatment, one strap with
+  "+N more", Meeting status, the marks and labels, and room-vs-local scope.
+  """
+  use ExUnit.Case, async: true
+
+  import Phoenix.LiveViewTest
+
+  alias PlatformWeb.Components.Meetings.ServiceNotice
+
+  @now ~U[2026-11-28 19:42:00Z]
+
+  test "every line of the canvas table, word for word, and no provider name" do
+    assert ServiceNotice.copy() == %{
+             transcription_switched_clean:
+               "Transcription switched to a backup. Nothing was missed.",
+             transcription_switched_gap:
+               "Transcription switched to a backup. About 1 minute wasn't transcribed.",
+             spoken_system_voice: "Spoken replies are using the system voice.",
+             assistant_backup: "Meeting Assistant is answering from a backup.",
+             connection_relay: "Your connection is going through a relay. The call continues.",
+             transcription_device:
+               "Transcription is running on your device. Accuracy may be lower.",
+             video_paused: "Your video is paused to keep audio clear. Turn back on",
+             connection_weak: "Your connection is weak. Audio only for now.",
+             assistant_cant_speak:
+               "Meeting Assistant can't speak right now. Replies appear in chat.",
+             transcription_back: "Transcription is back.",
+             transcription_down: "Transcription stopped. Audio and video continue. Retry",
+             transcription_down_recording:
+               "Transcription stopped. Audio, video and recording continue. Retry",
+             assistant_offline: "Meeting Assistant is offline. Ask it in chat instead.",
+             camera_unavailable: "Your camera isn't available. Others still hear you. Retry",
+             reconnect_failed: "Can't reconnect. Rejoin"
+           }
+
+    for {_id, line} <- ServiceNotice.copy() do
+      refute line =~ ~r/openai|whisper|speaches|livekit|captions|\bCC\b/i
+    end
+  end
+
+  test "scope: shared services are room notices, the viewer's device is local" do
+    room =
+      ~w(transcription_switched_clean transcription_switched_gap spoken_system_voice assistant_backup assistant_cant_speak transcription_back transcription_down transcription_down_recording assistant_offline)a
+
+    local =
+      ~w(connection_relay transcription_device video_paused connection_weak camera_unavailable reconnect_failed)a
+
+    for id <- room, do: assert(ServiceNotice.notice(id).scope == :room)
+    for id <- local, do: assert(ServiceNotice.notice(id).scope == :local)
+  end
+
+  defp state(t, s \\ %{tier: :normal}, a \\ %{tier: :normal}) do
+    %{
+      transcription:
+        Map.merge(
+          %{tier: :normal, since: @now, source: "primary", recovered_at: nil, missed: false},
+          t
+        ),
+      spoken_replies: Map.put_new(s, :since, @now),
+      assistant: Map.put_new(a, :since, @now)
+    }
+  end
+
+  defp ids(notices), do: Enum.map(notices, & &1.id)
+
+  test "each ServiceState tier reads as its notice" do
+    assert ids(ServiceNotice.notices(state(%{}))) == []
+
+    assert ids(ServiceNotice.notices(state(%{tier: :switched}))) == [
+             :transcription_switched_clean
+           ]
+
+    assert ids(ServiceNotice.notices(state(%{tier: :switched, missed: true}))) == [
+             :transcription_switched_gap
+           ]
+
+    assert ids(ServiceNotice.notices(state(%{tier: :reduced, source: "device"}))) == [
+             :transcription_device
+           ]
+
+    assert ids(ServiceNotice.notices(state(%{tier: :down}))) == [:transcription_down]
+
+    assert ids(ServiceNotice.notices(state(%{tier: :down}), recording: true)) == [
+             :transcription_down_recording
+           ]
+
+    assert ids(ServiceNotice.notices(state(%{recovered_at: @now}))) == [:transcription_back]
+    assert ids(ServiceNotice.notices(state(%{}, %{tier: :switched}))) == [:spoken_system_voice]
+    assert ids(ServiceNotice.notices(state(%{}, %{tier: :reduced}))) == [:assistant_cant_speak]
+
+    assert ids(ServiceNotice.notices(state(%{}, %{tier: :normal}, %{tier: :switched}))) == [
+             :assistant_backup
+           ]
+
+    assert ids(ServiceNotice.notices(state(%{}, %{tier: :normal}, %{tier: :down}))) == [
+             :assistant_offline
+           ]
+
+    assert ServiceNotice.notices(nil) == []
+  end
+
+  test "severity order: tier first, then area; duplicates collapse" do
+    notices =
+      ServiceNotice.notices(state(%{tier: :switched}, %{tier: :reduced}, %{tier: :reduced}))
+
+    assert ids(notices) == [:assistant_cant_speak, :transcription_switched_clean]
+
+    ordered =
+      ServiceNotice.order(
+        Enum.map(
+          ~w(assistant_backup transcription_down connection_weak assistant_offline)a,
+          &ServiceNotice.notice/1
+        )
+      )
+
+    assert ids(ordered) == [
+             :transcription_down,
+             :assistant_offline,
+             :connection_weak,
+             :assistant_backup
+           ]
+  end
+
+  test "a dismissed notice hides; the same state recurring later shows again" do
+    [notice] = ServiceNotice.notices(state(%{tier: :down}))
+    assert ServiceNotice.visible([notice], [notice.key]) == []
+    later = ServiceNotice.notice(:transcription_down, DateTime.add(@now, 60))
+    assert ServiceNotice.visible([later], [notice.key]) == [later]
+  end
+
+  test "one strap: the most severe notice, +N more, aria-live by tier, the tier look" do
+    notices = ServiceNotice.notices(state(%{tier: :switched}, %{tier: :reduced}))
+    html = render_component(&ServiceNotice.strap/1, id: "s", notices: notices)
+
+    assert html =~ ~s(data-role="meeting-service-notice")
+    assert html =~ ~s(data-tier="reduced")
+    assert html =~ ~s(aria-live="polite")
+    assert html =~ "Meeting Assistant can&#39;t speak right now. Replies appear in chat."
+    refute html =~ "Transcription switched"
+    assert html =~ "+1 more"
+    assert html =~ "border-l-warning"
+    assert html =~ "font-semibold"
+    assert html =~ "hero-exclamation-triangle text-warning"
+    assert html =~ "bg-base-100"
+    refute html =~ ~r/\bprimary\b/
+    assert html =~ ~s(aria-label="Dismiss")
+    assert html =~ "min-h-11"
+  end
+
+  test "switched is info at 500; down is error, x-in-disc, a full edge, assertive, Retry" do
+    switched =
+      render_component(&ServiceNotice.strap/1,
+        id: "s",
+        notices: ServiceNotice.notices(state(%{tier: :switched}))
+      )
+
+    assert switched =~ "border-l-info font-medium"
+    assert switched =~ "hero-information-circle text-info"
+    refute switched =~ "+0 more"
+
+    down =
+      render_component(&ServiceNotice.strap/1,
+        id: "s",
+        notices: ServiceNotice.notices(state(%{tier: :down}))
+      )
+
+    assert down =~ ~s(aria-live="assertive")
+    assert down =~ "border border-l-4 border-error font-semibold"
+    assert down =~ "hero-x-circle text-error"
+    assert down =~ "Transcription stopped. Audio and video continue."
+    assert down =~ ~s(phx-value-action="retry")
+    assert down =~ "Retry"
+    refute down =~ ~r/btn-primary|text-primary|bg-primary/
+  end
+
+  test "no notice renders no strap" do
+    assert render_component(&ServiceNotice.strap/1, id: "s", notices: []) == ""
+  end
+
+  test "Meeting status lists every active notice in severity order, word for word" do
+    all = ServiceNotice.notices(state(%{tier: :down}, %{tier: :switched}, %{tier: :switched}))
+    html = render_component(&ServiceNotice.status_panel/1, id: "st", notices: all, open: true)
+    assert html =~ ~s(data-role="meeting-status")
+    assert html =~ "rounded-box"
+    assert html =~ "rounded-t-box"
+    [first | _] = String.split(html, ~s(data-role="meeting-status-item")) |> tl()
+    assert first =~ "Transcription stopped. Audio and video continue."
+    assert html =~ "Spoken replies are using the system voice."
+    assert html =~ "Meeting Assistant is answering from a backup."
+
+    assert render_component(&ServiceNotice.status_panel/1, id: "st", notices: all, open: false) ==
+             ""
+  end
+
+  test "marks: triangle for reduced, x-in-disc for down, nothing for switched; labels state the condition" do
+    assert render_component(&ServiceNotice.tier_mark/1, tier: :reduced) =~
+             "hero-exclamation-triangle"
+
+    assert render_component(&ServiceNotice.tier_mark/1, tier: :down) =~ "hero-x-circle"
+    assert render_component(&ServiceNotice.tier_mark/1, tier: :switched) == ""
+    assert ServiceNotice.mark_tier(%{tier: :switched}) == nil
+    assert ServiceNotice.mark_tier(%{tier: :reduced}) == :reduced
+
+    assert ServiceNotice.transcription_label(%{tier: :reduced}) ==
+             "Transcription, running on your device, accuracy may be lower"
+
+    assert ServiceNotice.transcription_label(%{tier: :switched}) == nil
+    assert ServiceNotice.camera_audio_only_label() == "Camera, audio only for now"
+  end
+
+  test "the admin row" do
+    assert ServiceNotice.admin_line(%{status: :ok, pieces: %{}}) == "Meetings: all working"
+
+    assert ServiceNotice.admin_line(%{
+             status: :reduced,
+             pieces: %{livekit: %{state: :ok}, transcription_primary: %{state: :switched}}
+           }) == "Meetings: transcription switched to a backup"
+
+    assert ServiceNotice.admin_line(%{
+             status: :reduced,
+             pieces: %{transcription_primary: %{state: :missing}}
+           }) == "Meetings: transcription runs on each person's device"
+  end
+
+  test "the Voice tab line renders word for word under the partner, nothing when nil" do
+    html =
+      render_component(&PlatformWeb.Components.Voice.service_notice/1,
+        text: "Spoken replies are using the system voice."
+      )
+
+    assert html =~ ~s(data-role="voice-service-notice")
+    assert html =~ "Spoken replies are using the system voice."
+    assert render_component(&PlatformWeb.Components.Voice.service_notice/1, text: nil) == ""
+  end
+end

@@ -1064,12 +1064,15 @@ const MeetingDevicePanel = {
       {
         "data-role": NOTICE_ROLE,
         "data-kind": kind || "",
+        // The switched tier of the meeting fallback strap (task 01a223a2
+        // stage 4, canvas 01a223a8): devices and services share one strap.
+        "data-tier": "switched",
         class:
-          "mx-2 my-1 flex items-center gap-2 rounded-field bg-info px-3 py-1.5 text-sm text-info-content",
+          "mx-2 my-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-field border-l-4 border-l-info bg-base-100 py-1.5 pr-1 pl-3 text-sm font-medium text-base-content",
       },
       [
         el(doc, "span", {
-          class: "hero-information-circle size-4 shrink-0",
+          class: "hero-information-circle size-5 shrink-0 text-info",
           "aria-hidden": "true",
         }),
         el(doc, "span", { "data-notice-text": "", class: "min-w-0 flex-1 break-words" }, [
@@ -1082,7 +1085,7 @@ const MeetingDevicePanel = {
             type: "button",
             "data-notice-change": "",
             class:
-              "btn btn-ghost btn-xs pointer-coarse:min-h-11 shrink-0 font-semibold text-info-content underline",
+              "btn btn-ghost btn-xs pointer-coarse:min-h-11 shrink-0 font-semibold text-base-content underline",
           },
           ["Change"],
         ),
@@ -1094,7 +1097,7 @@ const MeetingDevicePanel = {
             "data-notice-dismiss": "",
             "aria-label": "Dismiss",
             class:
-              "btn btn-ghost btn-xs btn-square pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 text-info-content",
+              "btn btn-ghost btn-xs btn-square pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 text-base-content",
           },
           [el(doc, "span", { class: "hero-x-mark size-4", "aria-hidden": "true" })],
         ),
@@ -1117,6 +1120,9 @@ const MeetingDevicePanel = {
       })
     })
     slot.replaceChildren(strap)
+    // One strap at a time: a more severe service notice (reduced or down)
+    // already showing wins, and this one counts toward its "+N more".
+    this._yieldToService(strap)
     // The fallback's own active-device event fires BEFORE this one; only a
     // LATER change of the same kind clears the strap.
     this._notice = { kind, strap, armed: true }
@@ -1125,6 +1131,22 @@ const MeetingDevicePanel = {
       this._micName = toLabel
       this._applyMicName()
     }
+  },
+
+  _yieldToService(strap) {
+    const doc = this._doc()
+    const service =
+      doc && typeof doc.querySelector === "function"
+        ? doc.querySelector('[data-role="meeting-service-notice"]')
+        : null
+    const tier = service && service.getAttribute("data-tier")
+    if (tier !== "down" && tier !== "reduced") return
+    strap.setAttribute("hidden", "")
+    strap.setAttribute("data-yielded", "true")
+    const more = service.querySelector('[data-role="meeting-service-notice-more"]')
+    const count = Number(service.getAttribute("data-more") || 0) + 1
+    service.setAttribute("data-device-extra", "1")
+    if (more) more.replaceChildren(doc.createTextNode(`+${count} more`))
   },
 
   clearNotice() {

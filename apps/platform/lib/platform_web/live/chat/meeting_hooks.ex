@@ -134,6 +134,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       |> TranscriberMarkersHook.attach()
       |> attach_hook(:meeting_events, :handle_event, &handle_event/3)
       |> attach_hook(:meeting_info, :handle_info, &handle_info/2)
+      # Task 01a223a2 stage 4: the fallback notices.
+      |> PlatformWeb.ChatLive.MeetingServiceHooks.attach()
 
     socket = assign(socket, :meeting_reconnect?, reconnect_mount?(socket))
 
@@ -333,6 +335,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     # pass, for the same halt-order reason as in `attach/2`.
     |> TranscriberMarkersHook.attach()
     |> attach_hook(:meeting_events, :handle_event, &handle_guest_event/3)
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.assign_defaults()
   end
 
   @doc """
@@ -2360,7 +2363,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           _ -> space.slug
         end
 
-      socket = join_call_shell(socket, live_meeting)
+      socket =
+        socket
+        |> join_call_shell(live_meeting)
+        |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
       MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
 
@@ -2643,6 +2649,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     socket
     |> leave_call_shell()
     |> release_roster_topic()
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
     |> assign(:call_space_id, nil)
     |> assign(:call_room_name, nil)

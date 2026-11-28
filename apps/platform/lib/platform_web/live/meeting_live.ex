@@ -7106,6 +7106,16 @@ defmodule PlatformWeb.MeetingLive do
           Visible to: everyone who can open this meeting
         </p>
       </div>
+      <%!-- Meeting status (task 01a223a2 stage 4): every active fallback
+           notice, in severity order. --%>
+      <button
+        type="button"
+        phx-click="meeting_status_toggle"
+        data-role="meeting-status-open"
+        class="btn btn-ghost btn-sm min-h-11 justify-start border-t border-edge px-3 font-medium text-base-content"
+      >
+        Meeting status
+      </button>
     </div>
     """
   end

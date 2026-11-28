@@ -322,6 +322,10 @@ defmodule Platform.Meetings.ServiceState do
         write_gap(room, gap_start, now, took_over)
       end
 
+      # Whether this change lost speech ("About 1 minute wasn't
+      # transcribed.") or not ("Nothing was missed.").
+      missed = DateTime.compare(gap_start, now) == :lt
+
       recovered_at = if t.tier == :down and tier == :normal, do: now
 
       transcription =
@@ -332,7 +336,8 @@ defmodule Platform.Meetings.ServiceState do
           since: now,
           source: source,
           reason: source_reason(source),
-          recovered_at: recovered_at
+          recovered_at: recovered_at,
+          missed: missed
         })
 
       %{current | transcription: transcription, gap: nil}
@@ -368,7 +373,11 @@ defmodule Platform.Meetings.ServiceState do
           start_time: start_time
         })
 
-      Meetings.append_segment(transcript.id, entry)
+      with {:ok, _} = ok <- Meetings.append_segment(transcript.id, entry) do
+        # The live transcript panes draw it (task 01a223a2 stage 4).
+        broadcast_event(room.id, {:meeting_transcript_gap, room.id, entry})
+        ok
+      end
     end
   rescue
     error ->
@@ -430,7 +439,8 @@ defmodule Platform.Meetings.ServiceState do
         since: now,
         source: "primary",
         reason: nil,
-        recovered_at: nil
+        recovered_at: nil,
+        missed: false
       },
       spoken_replies: %{tier: :normal, since: now, reason: nil},
       assistant: %{tier: :normal, since: now, reason: nil},
@@ -447,12 +457,15 @@ defmodule Platform.Meetings.ServiceState do
   # `absent_since` is bookkeeping, not a notice: changing it is not a transition.
   defp public_view(state), do: update_in(state.transcription, &Map.delete(&1, :absent_since))
 
-  defp broadcast(room_id, state) do
-    Phoenix.PubSub.broadcast(
-      Platform.PubSub,
-      MeetingsPubSub.room_topic(room_id),
-      {:meeting_service_state, room_id, public_view(state)}
-    )
+  defp broadcast(room_id, state),
+    do: broadcast_event(room_id, {:meeting_service_state, room_id, public_view(state)})
+
+  # The room topic (`/meetings` holds it) and the narrow service topic (the
+  # chat-embedded call subscribes to that one only, so it never receives the
+  # room topic's participant events).
+  defp broadcast_event(room_id, event) do
+    Phoenix.PubSub.broadcast(Platform.PubSub, MeetingsPubSub.room_topic(room_id), event)
+    Phoenix.PubSub.broadcast(Platform.PubSub, MeetingsPubSub.service_topic(room_id), event)
   end
 
   defp humans_present?(%Room{id: room_id}) do
