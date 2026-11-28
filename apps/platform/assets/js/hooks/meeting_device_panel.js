@@ -52,6 +52,9 @@ import * as MD from "../lib/media_devices.js"
 import { openLayer } from "../lib/dismissable_overlay.js"
 import { paintBars } from "./lib/ptt_waveform.js"
 
+// The switched-tier strap's icon (task 01a223a2 stage 4): an aria-hidden
+// glyph beside base-content text, the info hue on the icon only.
+const SWITCHED_ICON_CLASS = "hero-information-circle size-5 shrink-0 text-info"
 export const NOTICE_ROLE = "meeting-device-notice"
 export const OPEN_PANEL_EVENT = "meeting:device-panel-open"
 // The `sm` breakpoint: an `auto` trigger opens inline at and above it.
@@ -1071,10 +1074,7 @@ const MeetingDevicePanel = {
           "mx-2 my-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-field border-l-4 border-l-info bg-base-100 py-1.5 pr-1 pl-3 text-sm font-medium text-base-content",
       },
       [
-        el(doc, "span", {
-          class: "hero-information-circle size-5 shrink-0 text-info",
-          "aria-hidden": "true",
-        }),
+        el(doc, "span", { class: SWITCHED_ICON_CLASS, "aria-hidden": "true" }),
         el(doc, "span", { "data-notice-text": "", class: "min-w-0 flex-1 break-words" }, [
           noticeText(fromLabel, toLabel),
         ]),

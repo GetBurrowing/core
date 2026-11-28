@@ -2576,11 +2576,8 @@
               <button
                 type="button"
                 phx-click="toggle_captions_meeting"
-                aria-label={
-                  PlatformWeb.Components.Meetings.ServiceNotice.transcription_label(
-                    assigns[:meeting_service] && @meeting_service.transcription
-                  ) || captions_toggle_label(@captions_visible, @transcriber_present?)
-                }
+                aria-label={captions_toggle_label(@captions_visible, @transcriber_present?)}
+                aria-describedby="meeting-transcription-condition"
                 aria-pressed={to_string(@captions_visible)}
                 title={captions_toggle_label(@captions_visible, @transcriber_present?)}
                 data-role="meeting-captions-toggle"
@@ -2606,6 +2603,13 @@
                     assigns[:meeting_service] && @meeting_service.transcription
                   )
                 } />
+                <%!-- The condition, for screen readers (task 01a223a2 stage 4):
+                     the toggle's own label stays the captions label. --%>
+                <span id="meeting-transcription-condition" class="sr-only">
+                  {PlatformWeb.Components.Meetings.ServiceNotice.transcription_label(
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )}
+                </span>
                 <span
                   :if={@transcriber_present?}
                   data-role="meeting-captions-pulse"
