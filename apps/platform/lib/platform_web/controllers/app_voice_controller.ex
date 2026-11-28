@@ -28,6 +28,7 @@ defmodule PlatformWeb.AppVoiceController do
 
         p ->
           %{agent_id: p.agent_id, name: p.name, last_used_at: DateTime.to_iso8601(p.last_used_at)}
+          |> Map.merge(if p[:default], do: %{default: true}, else: %{})
       end
 
     json(conn, %{partner: partner})

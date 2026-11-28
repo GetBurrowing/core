@@ -8,6 +8,8 @@ defmodule Platform.Meetings.VoiceSessionTest do
 
   use Platform.DataCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
@@ -404,6 +406,16 @@ defmodule Platform.Meetings.VoiceSessionTest do
   # ── partners ─────────────────────────────────────────────────────────
 
   describe "partners/1 and default_partner/1" do
+    # The test database carries the front door the stage-3 migration
+    # inserted (task 01a2239d); each case states its own.
+    setup do
+      Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
+      )
+
+      :ok
+    end
+
     test "Burrow first, with reachable? from voice_reachable?/1" do
       user = user!()
       burrow = voice_agent!("meeting-assistant")
@@ -414,6 +426,39 @@ defmodule Platform.Meetings.VoiceSessionTest do
       assert first_id == burrow.id
 
       assert %{reachable?: false} = Enum.find(partners, &(&1.agent.id == offline.id))
+      assert VoiceSession.default_partner(user).id == burrow.id
+    end
+
+    test "default_partner/1: the front door first, else the install's Burrow, else nil" do
+      user = user!()
+      assert VoiceSession.default_partner(user) == nil
+
+      admin = user!()
+
+      %Platform.Tenancy.OrgMembership{}
+      |> Platform.Tenancy.OrgMembership.changeset(%{
+        user_id: admin.id,
+        org_id: Platform.TenancyFixtures.acme_org_id(),
+        role: "admin"
+      })
+      |> Repo.insert!()
+
+      previous = Application.get_env(:platform, :agent_host_token)
+      Application.put_env(:platform, :agent_host_token, "test-host-token")
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:platform, :agent_host_token, previous),
+          else: Application.delete_env(:platform, :agent_host_token)
+      end)
+
+      {:ok, burrow} = Platform.Agents.Burrow.ensure(admin.id, "codex")
+      # ensure/2 also creates the front door (stage 3); take it away again
+      # to see the fallback.
+      {:ok, front_door} = Platform.Meetings.VoiceFrontDoor.ensure_agent()
+      assert VoiceSession.default_partner(user).id == front_door.id
+
+      front_door |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
       assert VoiceSession.default_partner(user).id == burrow.id
     end
   end

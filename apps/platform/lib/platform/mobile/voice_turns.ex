@@ -51,14 +51,43 @@ defmodule Platform.Mobile.VoiceTurns do
 
   # ── partner ────────────────────────────────────────────────────────────
 
+  @default_used_at ~U[1970-01-01 00:00:00Z]
+
   @doc """
   The agent of `user`'s most recent on-device turn, as
-  `%{agent_id, name, last_used_at}`, or nil. Turns whose agent is no longer
-  active or no longer DM-able are skipped, so an older partner can answer.
+  `%{agent_id, name, last_used_at}`. Turns whose agent is no longer active
+  or no longer DM-able are skipped, so an older partner can answer.
+
+  With no such turn it is the default partner
+  (`VoiceSession.default_partner/1`, the Voice front door) as
+  `%{agent_id, name, last_used_at: ~U[1970-01-01 00:00:00Z], default: true}`
+  (task 01a2239d stage 3), or nil when there is none. The epoch is
+  deliberate: the app's decoder needs a timestamp, and the epoch sorts the
+  default after any real use on another install.
   """
   @spec last_partner(map()) ::
-          %{agent_id: binary(), name: String.t(), last_used_at: DateTime.t()} | nil
-  def last_partner(%{id: user_id} = user) do
+          %{
+            required(:agent_id) => binary(),
+            required(:name) => String.t(),
+            required(:last_used_at) => DateTime.t(),
+            optional(:default) => true
+          }
+          | nil
+  def last_partner(user) do
+    used_partner(user) || default_partner(user)
+  end
+
+  defp default_partner(user) do
+    case Platform.Meetings.VoiceSession.default_partner(user) do
+      %Agent{} = agent ->
+        %{agent_id: agent.id, name: agent.name, last_used_at: @default_used_at, default: true}
+
+      nil ->
+        nil
+    end
+  end
+
+  defp used_partner(%{id: user_id} = user) do
     from(m in Message,
       join: me in Participant,
       on: me.id == m.participant_id,
@@ -271,7 +300,7 @@ defmodule Platform.Mobile.VoiceTurns do
   end
 
   defp wait(conn, spoken, timeout_ms) do
-    case posted_reply(conn) do
+    case OnDeviceVoice.posted_reply(conn) do
       %Message{} = reply ->
         finish(conn, reply, spoken)
 
@@ -281,7 +310,7 @@ defmodule Platform.Mobile.VoiceTurns do
         try do
           # Re-check: the reply may have been posted between the read and
           # the subscription.
-          case posted_reply(conn) do
+          case OnDeviceVoice.posted_reply(conn) do
             %Message{} = reply -> finish(conn, reply, spoken)
             nil -> receive_reply(conn, spoken, deadline(timeout_ms))
           end
@@ -334,23 +363,6 @@ defmodule Platform.Mobile.VoiceTurns do
   defp failed(%{metadata: metadata}, spoken) do
     reason = if is_map(metadata), do: metadata["cause"]
     %{state: "failed", reason: reason, sentences: [], spoken: spoken, final: true}
-  end
-
-  # The agent's first posted message at or after the turn, or the turn's
-  # reply-failure notice (posted by the DM's system participant), whichever
-  # came first.
-  defp posted_reply(conn) do
-    from(m in Message,
-      where: m.space_id == ^conn.space_id,
-      where: m.participant_id == ^conn.agent_participant_id or m.content_type == "system",
-      where: m.inserted_at >= ^conn.turn_at and is_nil(m.deleted_at),
-      order_by: [asc: m.inserted_at, asc: m.id],
-      limit: 10
-    )
-    |> Repo.all()
-    |> Enum.find(
-      &(OnDeviceVoice.agent_reply?(conn, &1) or OnDeviceVoice.reply_failure?(conn, &1))
-    )
   end
 
   # Frames already delivered for this space before the unsubscribe; a

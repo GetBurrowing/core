@@ -89,9 +89,37 @@ defmodule Platform.Mobile.VoiceTurnsTest do
   # ── partner ────────────────────────────────────────────────────────────
 
   describe "last_partner/1" do
-    test "nil with no on-device turn" do
+    # Task 01a2239d stage 3: with no on-device turn the default partner (the
+    # front door the migration inserted) comes back at the epoch.
+    test "the default partner at the 1970 epoch with no on-device turn" do
       user = create_user!()
+      [front_door] = Repo.all(from(a in Agent, where: a.slug == "meeting-assistant"))
+
+      assert VoiceTurns.last_partner(user) == %{
+               agent_id: front_door.id,
+               name: front_door.name,
+               last_used_at: ~U[1970-01-01 00:00:00Z],
+               default: true
+             }
+    end
+
+    test "nil with no on-device turn and no default partner" do
+      user = create_user!()
+
+      Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [status: "paused"]
+      )
+
       assert VoiceTurns.last_partner(user) == nil
+    end
+
+    test "real use wins over the default, and carries no default flag" do
+      user = create_user!()
+      agent = agent!()
+      {:ok, _} = VoiceTurns.send_turn(user, agent.id, "Hello", turn_id())
+      partner = VoiceTurns.last_partner(user)
+      assert partner.agent_id == agent.id
+      refute Map.has_key?(partner, :default)
     end
 
     test "the agent of the one turn" do
@@ -123,7 +151,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
       other = create_user!()
       {:ok, _} = VoiceTurns.send_turn(other, agent!().id, "Not mine", turn_id())
 
-      assert VoiceTurns.last_partner(user) == nil
+      assert %{default: true} = VoiceTurns.last_partner(user)
     end
 
     test "a typed DM message is not a Voice turn" do
@@ -131,7 +159,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
       agent = agent!()
       {:ok, _space, _msg} = Chat.post_to_agent_dm(user.id, agent.id, "typed")
 
-      assert VoiceTurns.last_partner(user) == nil
+      assert %{default: true} = VoiceTurns.last_partner(user)
     end
 
     test "an archived agent is skipped for the next newest" do

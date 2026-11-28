@@ -122,7 +122,21 @@ defmodule Platform.Agents.Burrow do
     owner_id
     |> ensure_or_leave_starter(harness, get())
     |> assign_default_roles()
+    |> ensure_front_door()
   end
+
+  # Every install that connects AI also gets the Voice front door (task
+  # 01a2239d stage 3). Its failure never fails connecting Burrow.
+  defp ensure_front_door({:ok, %Agent{}} = ok) do
+    case Platform.Meetings.VoiceFrontDoor.ensure_agent() do
+      {:ok, _front_door} -> :ok
+      {:error, reason} -> Logger.warning("[Burrow] front door not ensured: #{inspect(reason)}")
+    end
+
+    ok
+  end
+
+  defp ensure_front_door(other), do: other
 
   defp ensure_or_leave_starter(owner_id, harness, agent) do
     if Starter.active?(agent),
@@ -150,7 +164,7 @@ defmodule Platform.Agents.Burrow do
              ),
            {:ok, agent} <- Starter.activate(agent),
            {:ok, agent} <- start(agent) do
-        assign_default_roles({:ok, agent})
+        {:ok, agent} |> assign_default_roles() |> ensure_front_door()
       else
         # Lost a race with another sign-in: the winner's Burrow is ours.
         {:error, reason} -> existing_or_error(reason)

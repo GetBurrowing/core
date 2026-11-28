@@ -186,6 +186,29 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
     end
   end
 
+  describe "posted_reply/1 (one read for every waiter)" do
+    test "the reply, else the notice, else nil; VoiceTurns answers from the same read",
+         %{voice: voice, agent: agent, user: user} do
+      assert OnDeviceVoice.posted_reply(voice) == nil, "no turn yet"
+
+      {:ok, voice, turn} = OnDeviceVoice.send_turn(voice, "what is left", "ct-pr")
+      assert OnDeviceVoice.posted_reply(voice) == nil
+
+      {:ok, notice} = ReplyFailure.notify(%{agent: agent, message: turn}, :boom)
+      assert OnDeviceVoice.posted_reply(voice).id == notice.id
+
+      assert {:ok, %{state: "failed", final: true}} =
+               Platform.Mobile.VoiceTurns.await_reply(user, "ct-pr", 0, 50)
+
+      {:ok, voice, _turn} = OnDeviceVoice.send_turn(voice, "and now", "ct-pr2")
+      {:ok, reply} = post_as(voice.agent_participant_id, voice.space_id, "All done.")
+      assert OnDeviceVoice.posted_reply(voice).id == reply.id
+
+      assert {:ok, %{state: "done", sentences: ["All done."]}} =
+               Platform.Mobile.VoiceTurns.await_reply(user, "ct-pr2", 0, 50)
+    end
+  end
+
   describe "answerable?/1" do
     @describetag :tmp_dir
 
@@ -223,6 +246,23 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
       File.write!(auth, Jason.encode!(%{"tokens" => %{"access_token" => "test-only"}}))
       Application.put_env(:platform, :codex_auth_file, auth)
       assert OnDeviceVoice.answerable?(built_in) == :ok
+    end
+
+    # Task 01a2239d stage 3 (architect's consolidation): ONE liveness check.
+    # answerable?/1 reads ReplyFailure.runtime_alive?/1, the check the
+    # reply-failure notice takes its cause from, so the two cannot disagree.
+    test "an external agent's answerability is exactly ReplyFailure.runtime_alive?/1",
+         %{agent: agent} do
+      runtime = Platform.Federation.get_runtime_for_agent(agent)
+
+      for state <- [:online, :offline] do
+        if state == :offline, do: RuntimePresence.untrack(runtime.runtime_id)
+
+        assert (OnDeviceVoice.answerable?(agent) == :ok) == ReplyFailure.runtime_alive?(agent),
+               "disagreed while #{state}"
+      end
+
+      refute ReplyFailure.runtime_alive?(agent)
     end
 
     test "an external http agent is answerable; nil is not" do

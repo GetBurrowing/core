@@ -39,13 +39,14 @@ defmodule Platform.Meetings.OnDeviceVoice do
   the sentences the phone may speak.
   """
 
-  alias Platform.Agents.{Agent, AgentRuntime, CodexAuth}
+  alias Platform.Agents.{Agent, CodexAuth}
   alias Platform.Chat
   alias Platform.Chat.Message
   alias Platform.Chat.ReplyFailure
   alias Platform.Chat.SpaceAccess
-  alias Platform.Federation
-  alias Platform.Federation.RuntimePresence
+  alias Platform.Repo
+
+  import Ecto.Query, only: [from: 2]
 
   # The front door (task 01a2239d): answered by stage 2's router, never
   # gated here on a brain of its own.
@@ -249,7 +250,9 @@ defmodule Platform.Meetings.OnDeviceVoice do
     * the front door (`meeting-assistant`) is `:ok`: its answer is the
       router's (stage 2), not a brain of its own;
     * a `runtime_type: "external"` agent needs its runtime connected
-      (`RuntimePresence.online?/1`), else `{:error, :runtime_offline}`;
+      (`ReplyFailure.runtime_alive?/1`, the same check the reply-failure
+      notice reads its cause from: connected AND heard from within 90 s),
+      else `{:error, :runtime_offline}`;
     * a `kind: "external"` HTTP agent is `:ok` (its endpoint is called);
     * any other agent is built-in and answers through QuickAgent, so it is
       `:ok` only when `CodexAuth.credentials/1` succeeds, else
@@ -259,7 +262,7 @@ defmodule Platform.Meetings.OnDeviceVoice do
   def answerable?(%Agent{slug: @front_door_slug}), do: :ok
 
   def answerable?(%Agent{runtime_type: "external"} = agent) do
-    if runtime_online?(agent), do: :ok, else: {:error, :runtime_offline}
+    if ReplyFailure.runtime_alive?(agent), do: :ok, else: {:error, :runtime_offline}
   end
 
   def answerable?(%Agent{kind: "external"}), do: :ok
@@ -273,19 +276,27 @@ defmodule Platform.Meetings.OnDeviceVoice do
 
   def answerable?(_agent), do: {:error, :no_brain}
 
-  defp runtime_online?(agent) do
-    case Federation.get_runtime_for_agent(agent) do
-      %AgentRuntime{runtime_id: runtime_id} when is_binary(runtime_id) ->
-        RuntimePresence.online?(runtime_id)
-
-      _ ->
-        false
-    end
-  rescue
-    _ -> false
-  catch
-    :exit, _ -> false
+  @doc """
+  The agent's first posted reply to the conn's last turn, or the turn's
+  reply-failure notice (posted by the DM's system participant), whichever
+  came first, or nil. The ONE read both waiters use, `Platform.Mobile.VoiceTurns`
+  and `Platform.Meetings.VoiceFrontDoor`, so they never disagree about
+  whether a turn was answered (task 01a2239d).
+  """
+  @spec posted_reply(conn()) :: Message.t() | nil
+  def posted_reply(%{turn_at: %DateTime{} = turn_at} = conn) do
+    from(m in Message,
+      where: m.space_id == ^conn.space_id,
+      where: m.participant_id == ^conn.agent_participant_id or m.content_type == "system",
+      where: m.inserted_at >= ^turn_at and is_nil(m.deleted_at),
+      order_by: [asc: m.inserted_at, asc: m.id],
+      limit: 10
+    )
+    |> Repo.all()
+    |> Enum.find(&(agent_reply?(conn, &1) or reply_failure?(conn, &1)))
   end
+
+  def posted_reply(_conn), do: nil
 
   @doc """
   Whether `chunk` (a `{:agent_reply_chunk, chunk}` payload) is part of the

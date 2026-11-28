@@ -7,6 +7,7 @@ defmodule PlatformWeb.AppVoiceControllerTest do
   use PlatformWeb.ConnCase, async: false
 
   import ExUnit.CaptureLog
+  require Ecto.Query
   import Platform.ExternalUserFixtures
 
   alias Platform.Agents.Agent
@@ -69,9 +70,24 @@ defmodule PlatformWeb.AppVoiceControllerTest do
   end
 
   describe "partner" do
-    test "null, then the agent of the last turn", %{conn: conn, token: token} do
+    test "the default partner at the epoch, then the agent of the last turn", %{
+      conn: conn,
+      token: token
+    } do
+      # Task 01a2239d stage 3: the front door (inserted by migration) is the
+      # default, flagged and at the 1970 epoch so real use always wins.
+      [front_door] =
+        Repo.all(Ecto.Query.from(a in Agent, where: a.slug == "meeting-assistant"))
+
       assert conn |> bearer(token) |> get("/api/app/voice/partner") |> json_response(200) ==
-               %{"partner" => nil}
+               %{
+                 "partner" => %{
+                   "agent_id" => front_door.id,
+                   "name" => front_door.name,
+                   "last_used_at" => "1970-01-01T00:00:00Z",
+                   "default" => true
+                 }
+               }
 
       agent = agent!()
 
@@ -90,6 +106,16 @@ defmodule PlatformWeb.AppVoiceControllerTest do
       assert partner["agent_id"] == agent.id
       assert partner["name"] == agent.name
       assert {:ok, _, 0} = DateTime.from_iso8601(partner["last_used_at"])
+      refute Map.has_key?(partner, "default")
+    end
+
+    test "null with no default partner and no turn", %{conn: conn, token: token} do
+      Repo.update_all(Ecto.Query.from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [status: "paused"]
+      )
+
+      assert conn |> bearer(token) |> get("/api/app/voice/partner") |> json_response(200) ==
+               %{"partner" => nil}
     end
   end
 

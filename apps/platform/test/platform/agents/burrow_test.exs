@@ -96,6 +96,27 @@ defmodule Platform.Agents.BurrowTest do
       assert rt.harness == "codex"
     end
 
+    test "ensure/2 also ensures the Voice front door, once (task 01a2239d stage 3)" do
+      Repo.update_all(
+        from(a in Platform.Agents.Agent, where: a.slug == "meeting-assistant"),
+        set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
+      )
+
+      owner = admin!()
+      assert {:ok, _agent} = Burrow.ensure(owner.id, "codex")
+      assert {:ok, _agent} = Burrow.ensure(owner.id, "codex")
+
+      assert [front_door] =
+               Repo.all(
+                 from(a in Platform.Agents.Agent, where: a.slug == "meeting-assistant")
+               )
+
+      assert front_door.name == "Burrow"
+      assert {front_door.kind, front_door.accepts_chat} == {"native", true}
+
+      assert Platform.Agents.MemoryContext.get_workspace_file(front_door.id, "SOUL.md")
+    end
+
     test "ensure/2 audits its create once, with the signed-in admin as actor (01a1f42d)" do
       # Mutant: drop `actor: owner_id` in `Burrow.create/2` -> actor_type is
       # "system" and this goes red.

@@ -121,13 +121,19 @@ defmodule Platform.Meetings.VoiceSession do
 
   @doc """
   The default voice partner: the viewer-visible agent with slug
-  `"meeting-assistant"` (Burrow), or nil.
+  `"meeting-assistant"` (the Voice front door), else the install's Burrow
+  agent (`Platform.Agents.Burrow.get/0`) when the viewer can see it (task
+  01a2239d stage 3), else nil.
   """
   @spec default_partner(map()) :: Agent.t() | nil
   def default_partner(user) do
-    user
-    |> visible_agents()
-    |> Enum.find(&(&1.slug == @default_partner_slug))
+    visible = visible_agents(user)
+
+    Enum.find(visible, &(&1.slug == @default_partner_slug)) ||
+      case Platform.Agents.Burrow.get() do
+        %Agent{id: id} -> Enum.find(visible, &(&1.id == id))
+        _ -> nil
+      end
   end
 
   @doc """

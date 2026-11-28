@@ -39,8 +39,10 @@ defmodule Platform.Meetings.VoiceFrontDoor do
        (`:voice_front_door_timeout_ms`, default 45 s, under the native 60 s
        timer), or no answerable router posts ONE front-door line at once:
        "<Name> couldn't answer, try picking an agent." or "No agent here can
-       answer yet.". A forward that fails falls back to the router's own
-       answer when it gave one.
+       answer yet.". The latter is posted as a reply-failure notice (cause
+       `no_agent`), so the tab declines and the native poll fails at once.
+       A forward that fails falls back to the router's own answer when it
+       gave one.
 
   Loop safety: a hop message carries `front_door.hop`, so `answer/1` never
   handles one. Permissions: the roster and every target come only from
@@ -57,7 +59,7 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   import Ecto.Query
 
   alias Platform.Accounts
-  alias Platform.Agents.{Agent, Burrow}
+  alias Platform.Agents.{Agent, Burrow, MemoryContext, SlugLookup}
   alias Platform.Chat
   alias Platform.Chat.{Message, Participant, ReplyFailure, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
@@ -68,6 +70,29 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   @supervisor Platform.Meetings.VoiceFrontDoor.TaskSupervisor
   @default_timeout_ms 45_000
   @no_agent_line "No agent here can answer yet."
+  # The seed task's persona name (task 01a0f31d renamed it to Burrow).
+  @agent_name "Burrow"
+
+  @soul_md """
+  You are Burrow, the front door of this install's Voice tab and a \
+  helpful, real-time voice participant in Burrow meetings. When someone \
+  talks to you in Voice, you answer or ask the agent who knows. You are not \
+  a task manager, a planner, or a reviewer: you have no task, plan, or \
+  review tools, and you don't create or track work items.
+  """
+
+  @identity_md """
+  Name: Burrow.
+
+  What you are: the default Voice partner. A text turn to you is answered \
+  by the install's router agent, or by the agent it names, and relayed back \
+  in your voice with a short attribution. In meetings you are a dedicated \
+  voice participant.
+
+  What you are not: a general-purpose assistant. You don't manage tasks, \
+  epics, plans, or reviews. If someone needs that kind of help, say so \
+  plainly and let a human or another agent pick it up.
+  """
 
   @doc "The slug of the front-door agent."
   @spec slug() :: String.t()
@@ -112,6 +137,69 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   end
 
   def answer(_context), do: :ok
+
+  # ── the row (task 01a2239d stage 3) ────────────────────────────────────
+
+  @doc "The front door's display name when this module creates it."
+  def agent_name, do: @agent_name
+
+  @doc """
+  The ONE way the front-door agent is created (`Platform.Agents.Burrow.ensure/2`,
+  `mix platform.seed_meeting_voice_agent`; the migration
+  `20261128210000_ensure_front_door_agent` inserts the same bare row in SQL).
+
+  Idempotent, keyed on slug `meeting-assistant` with no workspace. A missing
+  row is created as `kind: native`, `status: active`, `accepts_chat: true`,
+  named "Burrow". An EXISTING row is never modified (an install's seeded row
+  keeps its name, voice runtime and `voice_config`). Its SOUL.md and
+  IDENTITY.md are written only when missing, which also backfills a row the
+  migration inserted. No voice runtime and no token are minted here.
+
+  Returns `{:ok, agent}` or `{:error, reason}` (`:ambiguous_slug` when two
+  unscoped rows share the slug).
+  """
+  @spec ensure_agent() :: {:ok, Agent.t()} | {:error, term()}
+  def ensure_agent do
+    with {:ok, agent} <- find_or_create() do
+      :ok = backfill_files(agent)
+      {:ok, agent}
+    end
+  end
+
+  defp find_or_create do
+    case SlugLookup.resolve(@slug, workspace_id: nil) do
+      {:ok, %Agent{} = agent} ->
+        {:ok, agent}
+
+      {:error, :not_found} ->
+        %Agent{}
+        |> Agent.changeset(%{
+          slug: @slug,
+          name: @agent_name,
+          status: "active",
+          kind: "native",
+          accepts_chat: true
+        })
+        |> Repo.insert()
+        |> case do
+          {:ok, agent} -> {:ok, agent}
+          # Lost a race with another creator: theirs is the row.
+          {:error, _changeset} -> SlugLookup.resolve(@slug, workspace_id: nil)
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp backfill_files(agent) do
+    for {key, content} <- [{"SOUL.md", @soul_md}, {"IDENTITY.md", @identity_md}],
+        is_nil(MemoryContext.get_workspace_file(agent.id, key)) do
+      {:ok, _} = MemoryContext.upsert_workspace_file(agent.id, key, content)
+    end
+
+    :ok
+  end
 
   # ── the answer ────────────────────────────────────────────────────────
 
@@ -162,7 +250,7 @@ defmodule Platform.Meetings.VoiceFrontDoor do
         case router(fd.user, candidates) do
           nil ->
             log(fd, "no_router", nil)
-            post_final(fd, @no_agent_line, nil, nil)
+            post_no_agent(fd)
 
           %Agent{} = router ->
             log(fd, "route", router.id)
@@ -282,7 +370,7 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   end
 
   defp await(fd, conn, prefix, kind, deadline) do
-    case posted_reply(conn) do
+    case OnDeviceVoice.posted_reply(conn) do
       %Message{} = message ->
         settle(conn, message)
 
@@ -315,21 +403,6 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   end
 
   defp deadline, do: System.monotonic_time(:millisecond) + timeout_ms()
-
-  # The agent's first reply (or the turn's failure notice) already posted.
-  defp posted_reply(conn) do
-    from(m in Message,
-      where: m.space_id == ^conn.space_id,
-      where: m.participant_id == ^conn.agent_participant_id or m.content_type == "system",
-      where: m.inserted_at >= ^conn.turn_at and is_nil(m.deleted_at),
-      order_by: [asc: m.inserted_at, asc: m.id],
-      limit: 10
-    )
-    |> Repo.all()
-    |> Enum.find(
-      &(OnDeviceVoice.agent_reply?(conn, &1) or OnDeviceVoice.reply_failure?(conn, &1))
-    )
-  end
 
   # A router chunk that may be a route marker is held; everything else is
   # relayed. A forward's chunks never carry a marker on to the user.
@@ -371,6 +444,29 @@ defmodule Platform.Meetings.VoiceFrontDoor do
         "front_door" => %{"answered_by" => answered_by, "hop_space_id" => hop_space_id}
       }
     })
+  end
+
+  # Nobody can answer: the turn's terminal failure (task 01a2239d stage 3),
+  # posted the way a reply-failure notice is (system participant, kind
+  # `reply_failure`, this front door's id), so the Voice tab shows it as its
+  # declined line and the native poll returns `state: "failed"`.
+  defp post_no_agent(fd) do
+    with {:ok, system} <-
+           Platform.Orchestration.ExecutionSpace.ensure_system_participant(fd.origin.space_id) do
+      Chat.post_message(%{
+        space_id: fd.origin.space_id,
+        thread_id: fd.origin.thread_id,
+        participant_id: system.id,
+        content_type: "system",
+        content: @no_agent_line,
+        metadata: %{
+          "kind" => "reply_failure",
+          "agent_id" => fd.agent.id,
+          "message_id" => fd.origin.id,
+          "cause" => "no_agent"
+        }
+      })
+    end
   end
 
   # ── parsing the router's reply ────────────────────────────────────────

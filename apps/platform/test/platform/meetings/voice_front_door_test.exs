@@ -87,6 +87,10 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
     assert answer.metadata["front_door"]["hop_space_id"] == hop.space_id
     assert OnDeviceVoice.agent_reply?(fd, answer)
     assert dm_messages(user, bea) == []
+
+    # The answer needs no SOUL/IDENTITY files (stage 3: a row the migration
+    # inserted has none until ensure_agent/0 backfills them).
+    assert Platform.Agents.MemoryContext.get_workspace_file(front_door.id, "SOUL.md") == nil
   end
 
   test "the stored hop holds only the words; the router is handed the roster and the rule",
@@ -251,10 +255,19 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
     # A built-in agent with no provider credentials is no router either.
     plain_agent!("Plain")
     started = System.monotonic_time(:millisecond)
-    {pid, _} = ask(fd, front_door, "hello", "ct-12")
+    {pid, origin} = ask(fd, front_door, "hello", "ct-12")
     done!(pid)
     assert System.monotonic_time(:millisecond) - started < 1_000
-    assert [%{content: "No agent here can answer yet."}] = fd_replies(fd)
+    assert fd_replies(fd) == []
+
+    # Posted as the turn's failure notice (stage 3), so the tab declines and
+    # the native poll fails at once.
+    fd = OnDeviceVoice.mark_turn(fd, origin)
+    notice = OnDeviceVoice.posted_reply(fd)
+    assert OnDeviceVoice.reply_failure?(fd, notice)
+    assert notice.content == "No agent here can answer yet."
+    assert notice.metadata["cause"] == "no_agent"
+    assert OnDeviceVoice.failure_line(notice) == "No agent here can answer yet."
   end
 
   test "the most recent answerable DM agent is the router, not the first by name",
@@ -317,6 +330,74 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
 
     _ = router
   end
+
+  # ── the row (stage 3) ─────────────────────────────────────────────────
+
+  describe "ensure_agent/0" do
+    setup do
+      Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
+      )
+
+      :ok
+    end
+
+    test "creates the row and its files once; a rerun is a no-op" do
+      assert {:ok, agent} = VoiceFrontDoor.ensure_agent()
+      assert agent.slug == "meeting-assistant"
+      assert agent.name == "Burrow"
+      assert {agent.kind, agent.status, agent.accepts_chat} == {"native", "active", true}
+      assert agent.runtime_type == "built_in"
+      assert Platform.Federation.voice_runtimes_for_agent(agent) == []
+
+      soul = Platform.Agents.MemoryContext.get_workspace_file(agent.id, "SOUL.md")
+      identity = Platform.Agents.MemoryContext.get_workspace_file(agent.id, "IDENTITY.md")
+      assert soul.content =~ "Burrow"
+      assert identity.content =~ "Burrow"
+
+      assert {:ok, again} = VoiceFrontDoor.ensure_agent()
+      assert again.id == agent.id
+      assert again.updated_at == agent.updated_at
+      assert count_slug() == 1
+
+      assert Platform.Agents.MemoryContext.get_workspace_file(agent.id, "SOUL.md").updated_at ==
+               soul.updated_at
+    end
+
+    test "an existing row is never modified; a missing file is backfilled" do
+      # The shape of Kobo's seeded row: its own id, name and voice_config.
+      kobo_id = "01a0db75-037c-7001-96ff-d2a14fdb707f"
+
+      existing =
+        Repo.insert!(%Agent{
+          id: kobo_id,
+          slug: "meeting-assistant",
+          name: "Seeded voice",
+          status: "active",
+          voice_config: %{"provider" => "openai", "voice_id" => "af_heart"}
+        })
+
+      {:ok, _} =
+        Platform.Agents.MemoryContext.upsert_workspace_file(kobo_id, "SOUL.md", "Edited soul.")
+
+      assert {:ok, agent} = VoiceFrontDoor.ensure_agent()
+      assert agent.id == kobo_id
+
+      after_row = Repo.get!(Agent, kobo_id)
+      assert after_row.name == "Seeded voice"
+      assert after_row.voice_config == existing.voice_config
+      assert after_row.updated_at == existing.updated_at
+
+      assert Platform.Agents.MemoryContext.get_workspace_file(kobo_id, "SOUL.md").content ==
+               "Edited soul."
+
+      assert Platform.Agents.MemoryContext.get_workspace_file(kobo_id, "IDENTITY.md").content =~
+               "Burrow"
+    end
+  end
+
+  defp count_slug,
+    do: Repo.aggregate(from(a in Agent, where: a.slug == "meeting-assistant"), :count)
 
   # ── rig ───────────────────────────────────────────────────────────────
 
