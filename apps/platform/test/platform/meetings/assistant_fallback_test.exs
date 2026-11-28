@@ -271,7 +271,7 @@ defmodule Platform.Meetings.AssistantFallbackTest do
     {:ok, _} =
       Meetings.upsert_live_participant(room, %{identity: "agent:#{agent.id}", name: agent.name})
 
-    ctx = %{runtime_id: runtime.runtime_id}
+    ctx = %{agent_id: agent.id, runtime_id: runtime.runtime_id}
 
     assert {:ok, %{service: %{kind: "tts", tier: "switched"}}} =
              Platform.Federation.ToolSurface.execute(
