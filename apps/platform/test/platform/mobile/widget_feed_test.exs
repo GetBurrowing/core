@@ -19,7 +19,8 @@ defmodule Platform.Mobile.WidgetFeedTest do
   alias Platform.Mobile.WidgetFeed
   alias Platform.Repo
   alias Platform.Tasks
-  alias Platform.Tasks.{PhaseTransition, Task}
+  alias Platform.Orchestration.RuntimeEvent
+  alias Platform.Tasks.{PhaseTransition, Plan, Stage, Task, Validation}
 
   # ── fixtures ───────────────────────────────────────────────────────────
 
@@ -499,6 +500,247 @@ defmodule Platform.Mobile.WidgetFeedTest do
 
       assert %{shipped: %{count: 4, newest_title: "Shipped 1"}} =
                WidgetFeed.for_user(user, now: now)
+    end
+  end
+
+  # ── agents (device rev 5) ─────────────────────────────────────────────
+
+  defp plan!(task, statuses, attrs \\ %{}) do
+    plan = Repo.insert!(struct(%Plan{task_id: task.id, status: "approved", version: 1}, attrs))
+
+    for {status, position} <- Enum.with_index(statuses, 1) do
+      Repo.insert!(%Stage{
+        plan_id: plan.id,
+        position: position,
+        name: "Stage #{position}",
+        status: status
+      })
+    end
+
+    plan
+  end
+
+  # The runtime's own word on `task` at `at` (an ack): real activity.
+  defp acked!(task, at \\ DateTime.utc_now(), type \\ "execution.acked") do
+    Repo.insert!(%RuntimeEvent{
+      task_id: task.id,
+      phase: "execution",
+      runtime_id: "test-runtime",
+      event_type: type,
+      occurred_at: at,
+      idempotency_key: "widget-feed-#{System.unique_integer([:positive])}"
+    })
+  end
+
+  defp working!(project, agent, attrs) do
+    task!(
+      project,
+      Map.merge(%{status: "in_progress", assignee_type: "agent", assignee_id: agent.id}, attrs)
+    )
+  end
+
+  # A task moving now: a running stage and an ack `ago` seconds back.
+  defp moving!(project, agent, attrs \\ %{}, ago \\ 60) do
+    task = working!(project, agent, attrs)
+    plan!(task, ~w(passed running pending))
+    acked!(task, DateTime.add(DateTime.utc_now(), -ago, :second))
+    task
+  end
+
+  describe "agents" do
+    test "empty: no agent is working" do
+      user = create_user!()
+      org_project!(user)
+      assert %{agents: %{rows: []}} = WidgetFeed.for_user(user)
+    end
+
+    test "a running stage with a fresh sign of life is shown: label, stage, state, brief" do
+      user = create_user!()
+      project = org_project!(user)
+      agent = agent!()
+      now = DateTime.utc_now()
+
+      task =
+        working!(project, agent, %{
+          title: "iOS widgets: Waiting on you, Voice mic and more",
+          description: "Line one\n\nsecret " <> String.duplicate("d", 400),
+          updated_at: DateTime.add(now, -86_400 * 30, :second)
+        })
+
+      plan!(task, ~w(passed passed passed running pending))
+      acked!(task, DateTime.add(now, -60, :second), "execution.heartbeat")
+
+      assert %{agents: %{rows: [row]}} = WidgetFeed.for_user(user)
+      assert row.agent == agent.name
+      assert row.agent_id == agent.id
+      assert row.task_id == task.id
+      assert row.label == "iOS widgets: Waiting on…"
+      assert row.title == task.title
+      assert String.length(row.label) <= 24
+      assert row.task_status == "in_progress"
+      assert row.stage == %{position: 4, total: 5}
+      assert row.stage_status == "running"
+      assert String.starts_with?(row.brief, "Line one secret ")
+      assert String.length(row.brief) <= 301
+      assert DateTime.diff(row.active_at, DateTime.add(now, -60, :second), :second) |> abs() <= 1
+      refute Map.has_key?(row, :description)
+    end
+
+    test "a running stage whose last sign of life is over 60 minutes old is hidden, however fresh updated_at is" do
+      user = create_user!()
+      project = org_project!(user)
+      now = DateTime.utc_now()
+      stale = moving!(project, agent!(), %{updated_at: now}, 90 * 60)
+      # An alarm is not the agent's sign of life.
+      acked!(stale, now, "execution.no_ack_timeout")
+
+      assert %{agents: %{rows: []}} = WidgetFeed.for_user(user)
+    end
+
+    test "a stage start or a validation evaluated is a sign of life" do
+      user = create_user!()
+      project = org_project!(user)
+      now = DateTime.utc_now()
+      [a, b] = for _ <- 1..2, do: agent!()
+
+      started = working!(project, a, %{})
+      plan = plan!(started, ~w(running))
+
+      Repo.update_all(from(s in Stage, where: s.plan_id == ^plan.id),
+        set: [started_at: DateTime.add(now, -600, :second)]
+      )
+
+      validated = working!(project, b, %{})
+      vplan = plan!(validated, ~w(running))
+      stage = Repo.one!(from(s in Stage, where: s.plan_id == ^vplan.id))
+
+      Repo.insert!(%Validation{
+        stage_id: stage.id,
+        kind: "test_pass",
+        status: "passed",
+        evaluated_at: DateTime.add(now, -300, :second)
+      })
+
+      assert %{agents: %{rows: rows}} = WidgetFeed.for_user(user)
+      assert Enum.map(rows, & &1.task_id) == [validated.id, started.id]
+    end
+
+    test "a blocked task is hidden, as is one stamped blocked after its last sign of life" do
+      user = create_user!()
+      project = org_project!(user)
+      now = DateTime.utc_now()
+
+      moving!(project, agent!(), %{status: "blocked"})
+
+      moving!(project, agent!(), %{
+        metadata: %{
+          "blocked_reason" => "Dead-lettered",
+          "blocked_reason_at" => DateTime.to_iso8601(now)
+        }
+      })
+
+      # The stamp persists past an unblock: an older one does not hide it.
+      unblocked =
+        moving!(project, agent!(), %{
+          metadata: %{
+            "blocked_reason" => "No ack in 5 minutes",
+            "blocked_reason_at" => DateTime.to_iso8601(DateTime.add(now, -7200, :second))
+          }
+        })
+
+      assert %{agents: %{rows: [row]}} = WidgetFeed.for_user(user)
+      assert row.task_id == unblocked.id
+    end
+
+    test "a task with no running stage is hidden, fresh sign of life or not" do
+      user = create_user!()
+      project = org_project!(user)
+      between = working!(project, agent!(), %{})
+      plan!(between, ~w(passed pending))
+      acked!(between)
+      no_plan = working!(project, agent!(), %{})
+      acked!(no_plan)
+
+      assert %{agents: %{rows: []}} = WidgetFeed.for_user(user)
+    end
+
+    test "one row per agent, its most recently active task; newest first; idle and finished left out" do
+      user = create_user!()
+      project = org_project!(user)
+      [a, b, idle] = for _ <- 1..3, do: agent!()
+      now = DateTime.utc_now()
+
+      _a_older = moving!(project, a, %{updated_at: now}, 1800)
+      a_newer = moving!(project, a, %{status: "in_review"}, 600)
+      b_task = moving!(project, b, %{status: "deploying"}, 60)
+
+      for attrs <- [
+            %{status: "done"},
+            %{status: "backlog"},
+            %{status: "planning"},
+            %{deleted_at: now}
+          ] do
+        moving!(project, idle, attrs)
+      end
+
+      assert %{agents: %{rows: rows}} = WidgetFeed.for_user(user)
+      assert Enum.map(rows, & &1.task_id) == [b_task.id, a_newer.id]
+      assert Enum.map(rows, & &1.stage_status) == ["deploying", "review"]
+    end
+
+    test "the current plan is the latest approved or completed version" do
+      user = create_user!()
+      project = org_project!(user)
+      task = working!(project, agent!(), %{})
+      plan!(task, ~w(passed running), %{version: 1, status: "completed"})
+      plan!(task, ~w(passed passed running), %{version: 2})
+      plan!(task, ~w(pending pending pending pending), %{version: 3, status: "draft"})
+      acked!(task)
+
+      assert %{agents: %{rows: [row]}} = WidgetFeed.for_user(user)
+      assert row.stage == %{position: 3, total: 3}
+    end
+
+    test "a task in a project the user cannot see never appears" do
+      user = create_user!()
+      org_project!(user)
+      hidden = hidden_project!()
+      refute Enum.any?(Tasks.list_projects_for_user(user), &(&1.id == hidden.id))
+      moving!(hidden, agent!(), %{title: "Hidden work"})
+
+      assert %{agents: %{rows: []}} = WidgetFeed.for_user(user)
+    end
+
+    test "a user assignee is not an agent row" do
+      user = create_user!()
+      project = org_project!(user)
+      task = task!(project, %{status: "in_progress", assignee_type: "user", assignee_id: user.id})
+      plan!(task, ~w(running))
+      acked!(task)
+      assert %{agents: %{rows: []}} = WidgetFeed.for_user(user)
+    end
+  end
+
+  describe "label/1 and state/2" do
+    test "cuts on a word boundary at 24 characters" do
+      assert WidgetFeed.label("Short title") == "Short title"
+      assert WidgetFeed.label("Exactly twenty-four chr!") == "Exactly twenty-four chr!"
+
+      assert WidgetFeed.label("Agents now widget for the unfolded Duo") ==
+               "Agents now widget for…"
+
+      assert WidgetFeed.label("Supercalifragilisticexpialidocious") == "Supercalifragilisticexp…"
+
+      assert WidgetFeed.label("Fix: the  thing,\n then more words here") ==
+               "Fix: the thing, then…"
+
+      assert WidgetFeed.label(nil) == ""
+    end
+
+    test "the task's own state wins over the stage" do
+      assert WidgetFeed.state("in_review", "running") == "review"
+      assert WidgetFeed.state("in_progress", "running") == "running"
+      assert WidgetFeed.state("in_progress", nil) == "in_progress"
     end
   end
 end

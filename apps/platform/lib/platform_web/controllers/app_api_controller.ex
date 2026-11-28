@@ -496,7 +496,7 @@ defmodule PlatformWeb.AppApiController do
 
   @doc """
   `GET /api/app/widgets` (task 01a21e75): the iOS Waiting on you, Blocked
-  for you, Recent and Shipped today widgets in one response; see
+  for you, Recent, Shipped today and Agents now widgets in one response; see
   `Platform.Mobile.WidgetFeed`. Every query param is ignored: the user is the
   bearer's. A mention row carries a one-line `summary`, never the message
   body. Nothing here logs a name, summary, title or content.
@@ -512,7 +512,8 @@ defmodule PlatformWeb.AppApiController do
       },
       blocked: feed.blocked,
       recent: feed.recent,
-      shipped: feed.shipped
+      shipped: feed.shipped,
+      agents: feed.agents
     })
   end
 

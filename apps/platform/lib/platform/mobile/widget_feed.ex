@@ -36,6 +36,30 @@ defmodule Platform.Mobile.WidgetFeed do
       transition to `done` at or after the start of today in
       `Platform.Memory.Insights.Disseminator.timezone/0` (the briefing's
       zone). `count` and the newest one's title.
+    * `agents` ("Agents now", task 01a21e75 device rev 5): work that is
+      moving RIGHT NOW. A row needs BOTH: (1) the task's current plan (the
+      latest approved or completed version) has a stage whose status is
+      `running`, and (2) a sign of life within the last 60 minutes
+      (`@active_within_minutes`): a stage started or completed, a validation
+      evaluated, or a runtime ack, heartbeat, progress, start or finish
+      event. `tasks.updated_at` is NOT a sign of life (batch touches bump
+      it). The task: an agent is its current assignee (`assignee_type ==
+      "agent"`), not soft-deleted, in a visible project (the same
+      visibility as `blocked`), status `in_progress`, `in_review` or
+      `deploying`. Blocked tasks are LEFT OUT, as is a task whose
+      `metadata["blocked_reason"]` (no ack, safety net, dead letter) was
+      stamped at or after its last sign of life. ONE row per agent, its most
+      recently active such task; newest first, at most 6. Idle agents have
+      no row. Each row: `agent_id`, `agent` (the agent's name), `task_id`,
+      `label` (the title cut to 24 characters on a word boundary with an
+      ellipsis, `label/1`), `title` (whole, the on-device summary's input
+      and cache key), `task_status`, `stage` (`%{position, total}`),
+      `stage_status` (`state/2`: `review`, `deploying`, or `running`),
+      `active_at` (the last sign of life, so clients can merge installs), and
+      `brief`: the first 300 characters of the description on one line
+      (markup stripped), the ONLY description text sent, as input for the
+      app's on-device summary (the app writes a 2 to 4 word label from the
+      title and brief and never sends either anywhere).
 
   ## Message text
 
@@ -56,7 +80,9 @@ defmodule Platform.Mobile.WidgetFeed do
   alias Platform.Memory.Insights.Disseminator
   alias Platform.Repo
   alias Platform.Tasks
-  alias Platform.Tasks.{PhaseTransition, Task}
+  alias Platform.Agents.Agent
+  alias Platform.Orchestration.RuntimeEvent
+  alias Platform.Tasks.{PhaseTransition, Plan, Stage, Task, Validation}
 
   @window_days 30
   @waiting_rows 5
@@ -64,6 +90,13 @@ defmodule Platform.Mobile.WidgetFeed do
   @recent_rows 4
   @summary_max 100
   @reason_max 80
+  @agent_rows 6
+  @label_max 24
+  @brief_max 300
+  # Agents now shows only work moving NOW: a sign of life this recent.
+  @active_within_minutes 60
+  @runtime_activity ~w(execution.acked execution.heartbeat execution.progress execution.started execution.finished)
+  @working_statuses ~w(in_progress in_review deploying)
   @ellipsis "…"
 
   @type t :: %{
@@ -71,7 +104,8 @@ defmodule Platform.Mobile.WidgetFeed do
           waiting: %{count: non_neg_integer(), rows: [map()]},
           blocked: %{count: non_neg_integer(), rows: [map()]},
           recent: %{rows: [map()]},
-          shipped: %{count: non_neg_integer(), newest_title: String.t() | nil}
+          shipped: %{count: non_neg_integer(), newest_title: String.t() | nil},
+          agents: %{rows: [map()]}
         }
 
   @spec for_user(User.t(), keyword()) :: t()
@@ -85,7 +119,8 @@ defmodule Platform.Mobile.WidgetFeed do
       waiting: waiting(user, now),
       blocked: blocked(user, project_ids),
       recent: recent(user),
-      shipped: shipped(project_ids, now)
+      shipped: shipped(project_ids, now),
+      agents: agents(project_ids, now)
     }
   end
 
@@ -317,6 +352,210 @@ defmodule Platform.Mobile.WidgetFeed do
       {:ambiguous, first, _second} -> DateTime.shift_zone!(first, "Etc/UTC")
       {:gap, _before, after_gap} -> DateTime.shift_zone!(after_gap, "Etc/UTC")
       {:error, _} -> DateTime.new!(date, ~T[00:00:00.000000], "Etc/UTC")
+    end
+  end
+
+  # ── agents ─────────────────────────────────────────────────────────────
+
+  defp agents(project_ids, now) do
+    since = DateTime.add(now, -@active_within_minutes * 60, :second)
+    activity = activity_since(since)
+
+    latest =
+      from(t in Task,
+        join: act in subquery(activity),
+        on: act.task_id == t.id,
+        where: t.assignee_type == "agent" and not is_nil(t.assignee_id),
+        where: is_nil(t.deleted_at) and t.status in ^@working_statuses,
+        where: t.project_id in ^project_ids,
+        distinct: t.assignee_id,
+        order_by: [asc: t.assignee_id, desc: act.at, desc: t.id],
+        select: %{
+          id: t.id,
+          title: t.title,
+          description: t.description,
+          status: t.status,
+          metadata: t.metadata,
+          agent_id: t.assignee_id,
+          at: act.at
+        }
+      )
+
+    candidates =
+      from(l in subquery(latest),
+        join: a in Agent,
+        on: a.id == l.agent_id,
+        order_by: [desc: l.at, desc: l.id],
+        select: %{task: l, agent: a.name}
+      )
+      |> Repo.all()
+      |> Enum.reject(&blocked_since?(&1.task.metadata, &1.task.at))
+
+    stages = current_stages(Enum.map(candidates, & &1.task.id))
+
+    # Only a task whose current plan has a stage RUNNING right now.
+    tasks =
+      candidates
+      |> Enum.filter(&("running" in Map.get(stages, &1.task.id, [])))
+      |> Enum.take(@agent_rows)
+
+    rows =
+      Enum.map(tasks, fn %{task: task, agent: agent} ->
+        plan_stages = Map.get(stages, task.id, [])
+        current = current_stage(plan_stages)
+        status = task.status
+
+        %{
+          agent_id: task.agent_id,
+          agent: agent,
+          task_id: task.id,
+          label: label(task.title),
+          title: task.title,
+          task_status: task.status,
+          stage: current && %{position: current.index, total: length(plan_stages)},
+          stage_status: state(status, current && current.status),
+          brief: one_line(task.description, @brief_max),
+          active_at: task.at
+        }
+      end)
+
+    %{rows: rows}
+  end
+
+  # A task's newest REAL work since `since`, per task: a stage started or
+  # completed, a validation evaluated, or the runtime's own word (an ack, a
+  # heartbeat, progress, a start or a finish). Never `tasks.updated_at`,
+  # which batch touches bump.
+  defp activity_since(since) do
+    stage_starts =
+      from(s in Stage,
+        join: p in Plan,
+        on: p.id == s.plan_id,
+        where: s.started_at >= ^since,
+        select: %{task_id: p.task_id, at: s.started_at}
+      )
+
+    stage_ends =
+      from(s in Stage,
+        join: p in Plan,
+        on: p.id == s.plan_id,
+        where: s.completed_at >= ^since,
+        select: %{task_id: p.task_id, at: s.completed_at}
+      )
+
+    validations =
+      from(v in Validation,
+        join: s in Stage,
+        on: s.id == v.stage_id,
+        join: p in Plan,
+        on: p.id == s.plan_id,
+        where: v.evaluated_at >= ^since,
+        select: %{task_id: p.task_id, at: v.evaluated_at}
+      )
+
+    runtime =
+      from(e in RuntimeEvent,
+        where: e.event_type in ^@runtime_activity and e.occurred_at >= ^since,
+        where: not is_nil(e.task_id),
+        select: %{task_id: e.task_id, at: e.occurred_at}
+      )
+
+    all =
+      stage_starts
+      |> union_all(^stage_ends)
+      |> union_all(^validations)
+      |> union_all(^runtime)
+
+    from(a in subquery(all), group_by: a.task_id, select: %{task_id: a.task_id, at: max(a.at)})
+  end
+
+  # Blocked (left out): the orchestration layer stamped a blocked reason
+  # (no ack, safety net, dead letter) at or after the task's last sign of
+  # life. The stamp persists past an unblock, so an older one does not count.
+  defp blocked_since?(%{"blocked_reason" => reason} = metadata, at) when is_binary(reason) do
+    case DateTime.from_iso8601(metadata["blocked_reason_at"] || "") do
+      {:ok, stamped, _} -> DateTime.compare(stamped, at) != :lt
+      _ -> false
+    end
+  end
+
+  defp blocked_since?(_metadata, _at), do: false
+
+  # The stages of each task's current plan (the highest approved or
+  # completed version), in position order.
+  defp current_stages([]), do: %{}
+
+  defp current_stages(task_ids) do
+    plans =
+      from(p in Plan,
+        where: p.task_id in ^task_ids and p.status in ["approved", "completed"],
+        distinct: p.task_id,
+        order_by: [asc: p.task_id, desc: p.version],
+        select: %{id: p.id, task_id: p.task_id}
+      )
+
+    from(s in Stage,
+      join: p in subquery(plans),
+      on: p.id == s.plan_id,
+      order_by: [asc: s.position, asc: s.id],
+      select: %{task_id: p.task_id, status: s.status}
+    )
+    |> Repo.all()
+    |> Enum.group_by(& &1.task_id, & &1.status)
+  end
+
+  # The running stage, else the first that has not passed or been
+  # skipped, else the last; 1-based.
+  defp current_stage([]), do: nil
+
+  defp current_stage(statuses) do
+    indexed = Enum.with_index(statuses, 1)
+
+    {status, index} =
+      Enum.find(indexed, fn {s, _} -> s == "running" end) ||
+        Enum.find(indexed, fn {s, _} -> s not in ["passed", "skipped"] end) ||
+        List.last(indexed)
+
+    %{index: index, status: status}
+  end
+
+  @doc """
+  The short state an Agents now row shows: the task's own state where it
+  says more than the stage (`blocked`, `review`, `deploying`, `planning`),
+  else the stage's status (`running`, `pending`, ...), else the task status.
+  """
+  @spec state(String.t(), String.t() | nil) :: String.t()
+  def state("blocked", _stage), do: "blocked"
+  def state("in_review", _stage), do: "review"
+  def state("deploying", _stage), do: "deploying"
+  def state("planning", _stage), do: "planning"
+  def state(_task_status, stage) when is_binary(stage), do: stage
+  def state(task_status, nil), do: task_status
+
+  @doc """
+  A task title as an Agents now label: one line, at most #{@label_max}
+  characters, cut on a word boundary with an ellipsis (a single word longer
+  than that is cut inside it). The same label for every client.
+  """
+  @spec label(String.t() | nil) :: String.t()
+  def label(nil), do: ""
+
+  def label(title) when is_binary(title) do
+    text = collapse_whitespace(title)
+
+    if String.length(text) <= @label_max do
+      text
+    else
+      room = String.slice(text, 0, @label_max - 1)
+
+      cut =
+        cond do
+          String.at(text, @label_max - 1) == " " -> room
+          match = Regex.run(~r/^(.*\S)\s+\S*$/u, room) -> Enum.at(match, 1)
+          true -> room
+        end
+
+      String.trim_trailing(cut, ",;:-–—.") <> @ellipsis
     end
   end
 
