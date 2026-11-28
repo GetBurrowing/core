@@ -179,7 +179,9 @@ class RouteRenderTest(unittest.TestCase):
         # The model is named explicitly, never the server's whisper-1 alias,
         # and the transcriber waits for speaches' model-pull healthcheck.
         self.assertNotEqual(env["STT_MODEL"], "whisper-1")
-        self.assertIn('speaches:\n        condition: "service_healthy"', blocks[registry.TRANSCRIBER])
+        self.assertIn(
+            'speaches:\n        condition: "service_healthy"', blocks[registry.TRANSCRIBER]
+        )
         self.assertIn("/v1/models/Systran/faster-whisper-tiny.en", blocks["speaches"])
         core = env_of(blocks["core-platform"])
         self.assertEqual(
@@ -304,7 +306,61 @@ class RouteRenderTest(unittest.TestCase):
         self.assertNotIn(FAKE_STT_KEY, files["compose.yaml"])
 
 
+class _FakeSpeaches:
+    """A local stand-in for the model endpoints: GET is 404 until a POST pulls."""
+
+    def __init__(self, pull_status=200):
+        import http.server
+        import threading
+
+        state = {"pulled": False, "posts": 0}
+        self.state = state
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                state["posts"] += 1
+                if pull_status == 200:
+                    state["pulled"] = True
+                self.send_response(pull_status)
+                self.end_headers()
+
+            def do_GET(self):
+                self.send_response(200 if state["pulled"] else 404)
+                self.end_headers()
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def run_healthcheck(test, port):
+    import subprocess
+
+    command = test[1].replace("localhost:8000", f"127.0.0.1:{port}")
+    return subprocess.run(["sh", "-c", command], capture_output=True, timeout=30).returncode
+
+
 class LocalModelTest(unittest.TestCase):
+    def test_the_model_download_step_runs_and_only_passes_once_the_model_is_served(self):
+        test = registry.speaches_model_healthcheck(valid(voiced_meetings()))
+        fake = _FakeSpeaches()
+        self.addCleanup(fake.close)
+        self.assertEqual(run_healthcheck(test, fake.port), 0)
+        self.assertEqual(fake.state["posts"], 1)
+        self.assertTrue(fake.state["pulled"])
+        # A pull that fails leaves the model unserved: the check fails.
+        failing = _FakeSpeaches(pull_status=500)
+        self.addCleanup(failing.close)
+        self.assertNotEqual(run_healthcheck(test, failing.port), 0)
+        self.assertEqual(failing.state["posts"], 1)
+
     def test_the_model_pull_healthcheck_posts_then_gets_the_tier_model(self):
         raw = voiced_meetings()
         normalized = valid(raw)
@@ -315,6 +371,7 @@ class LocalModelTest(unittest.TestCase):
         self.assertIn(f"curl -sf -m 5 {url}", test[1])
         blocks = compose_blocks(render(raw)["compose.yaml"])
         self.assertIn("healthcheck:", blocks["speaches"])
+        self.assertIn('WHISPER__COMPUTE_TYPE: "int8"', blocks["speaches"])
         self.assertIn('timeout: "120s"', blocks["speaches"])
 
     def test_the_best_fitting_model_is_chosen_base_before_tiny(self):
@@ -323,7 +380,7 @@ class LocalModelTest(unittest.TestCase):
             self.assertEqual(
                 registry.local_stt_model_for(valid(raw)), "Systran/faster-whisper-base.en"
             )
-        with mock.patch.object(registry, "_fits", side_effect=lambda _t, peak: peak <= 820):
+        with mock.patch.object(registry, "_fits", side_effect=lambda _t, peak: peak <= 700):
             self.assertEqual(
                 registry.local_stt_model_for(valid(raw)), "Systran/faster-whisper-tiny.en"
             )

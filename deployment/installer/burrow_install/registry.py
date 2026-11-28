@@ -638,32 +638,36 @@ def meetings_mem_limits(row):
 # endpoint is declared, the backup when a declared one is the primary. Same
 # in-network URL the files-service inject uses.
 LOCAL_STT_BASE_URL = "http://speaches:8000/v1"
-# The local models, best first, each with the peak memory it is budgeted at.
+# The local models, best first, each with the memory it is budgeted at.
 # Dalton measurement, 2026-11-28 (speaches v0.8.2, cpu image, a 4 vCPU / 8 GB
-# droplet, four speakers in parallel):
-# - Systran/faster-whisper-tiny.en: peak about 726 MB, RTF 0.30 at four in
-#   parallel. Budgeted at 820 MiB to cover the page cache of its files.
-# - Systran/faster-whisper-base.en: peak about 868 MB. Budgeted at 962 MiB
-#   (the same page-cache margin), and used only on a tier where it fits.
-# - faster-distil-whisper-small.en is NOT used: past about 25 s of audio it
-#   repeats two words (5 runs of 5), and small is too slow with four
-#   speakers. (It peaked at 1280 MiB memory.peak on the test host the same
-#   day.)
-# Every local route names its model explicitly in STT_MODEL; the server's
-# `whisper-1` alias maps to a large model and is never relied on. A model
-# answers 404 until `POST /v1/models/<id>` downloads it, which the speaches
-# healthcheck does (`speaches_model_healthcheck/1`); the transcriber waits
-# for that healthcheck.
+# droplet, four speakers in parallel, WHISPER__COMPUTE_TYPE=int8), NOT a
+# live install:
+# - Systran/faster-whisper-tiny.en int8: peak 617 MB, RTF 0.29 at four in
+#   parallel, transcript correct. Budgeted at 700 MiB (after-use idle plus
+#   peak headroom).
+# - Systran/faster-whisper-base.en int8: peak 775 MB, RTF 0.43. Budgeted at
+#   860 MiB (the same headroom), and used only on a tier where it fits.
+# - small.en int8 (1128 MB, RTF 1.16) is too slow with four speakers, and
+#   faster-distil-whisper-small.en repeats two words past about 25 s of
+#   audio (5 runs of 5). Neither is used.
+# Every local route names an English (`.en`) model explicitly in STT_MODEL:
+# a multilingual model with no language is 1.5-1.7x slower, and the server's
+# `whisper-1` alias maps to large-v3, which was OOM-killed on an empty 8 GB
+# host. A model answers 404 until `POST /v1/models/<id>` downloads it, which
+# the speaches healthcheck does (`speaches_model_healthcheck/1`); the
+# transcriber waits for that healthcheck.
 LOCAL_STT_MODELS = (
-    ("Systran/faster-whisper-base.en", 962),
-    ("Systran/faster-whisper-tiny.en", 820),
+    ("Systran/faster-whisper-base.en", 860),
+    ("Systran/faster-whisper-tiny.en", 700),
 )
+# speaches' own setting (its WHISPER__COMPUTE_TYPE), the one measured above.
+LOCAL_STT_COMPUTE_TYPE = "int8"
 LOCAL_STT_FALLBACK_MODEL = LOCAL_STT_MODELS[-1][0]
 DEFAULT_HOSTED_STT_MODEL = "whisper-1"
 
 # The budget, from the measured tables (tests/test_meetings_profiles.py): on
 # "small" a meetings install already sums to 3479 MiB of limits against the
-# 3524 MiB line, so even tiny.en's ceil(1.2 x 820) = 984 MiB limit does not
+# 3524 MiB line, so even tiny.en's ceil(1.2 x 700) = 840 MiB limit does not
 # fit, and the "medium" row (measured on the same 3915 MiB droplet, a lower
 # bound for 8 GB) does not either. The line is never raised to make it fit:
 # a tier that fits no model runs no local server by default, and its
@@ -1745,7 +1749,9 @@ SERVICES = {
             volumes={"speaches-data": "/home/ubuntu/.cache/huggingface/hub"},
             injects=lambda ctx: {"files-service": {"STT_BASE_URL": "http://speaches:8000/v1"}},
             gpu=lambda ctx: ctx.m["voice"]["accelerator"] == "cuda",
-            # Core task 01a223a2 stage 3: pull the local STT model at boot.
+            # Core task 01a223a2 stage 3: the measured compute type, and the
+            # local STT model pulled at boot.
+            env=lambda ctx: {"WHISPER__COMPUTE_TYPE": LOCAL_STT_COMPUTE_TYPE},
             healthcheck=lambda ctx: speaches_model_healthcheck(ctx.m),
         ),
         Service(

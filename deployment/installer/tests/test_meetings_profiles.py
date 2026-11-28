@@ -132,14 +132,14 @@ class MeetingsProfileTest(unittest.TestCase):
 
     def test_local_speech_server_budget_per_tier(self):
         # Core task 01a223a2 stage 3: speaches added to the single-host
-        # siblings at each tier, from the budgeted model peaks (Dalton
-        # measurement, 2026-11-28: tiny.en ~726 MB -> 820, base.en ~868 MB ->
-        # 962). The lines are never raised to make it fit; a tier that fits no
+        # siblings at each tier, from the budgeted model footprints (Dalton
+        # measurement, 2026-11-28, int8: tiny.en peak 617 MB -> 700, base.en
+        # peak 775 MB -> 860). The lines are never raised to make it fit; a tier that fits no
         # model runs no local server by default (its meetings transcribe on
         # the device).
         self.assertEqual(
             registry.LOCAL_STT_MODELS,
-            (("Systran/faster-whisper-base.en", 962), ("Systran/faster-whisper-tiny.en", 820)),
+            (("Systran/faster-whisper-base.en", 860), ("Systran/faster-whisper-tiny.en", 700)),
         )
         self.assertNotIn("distil", " ".join(m for m, _ in registry.LOCAL_STT_MODELS))
         for tier in ("small", "medium", "large"):
@@ -159,9 +159,9 @@ class MeetingsProfileTest(unittest.TestCase):
             ]
             self.assertEqual(registry.local_speech_model(tier), fits[0] if fits else None)
         # Measured: small is 3479 of 3524 MiB before speaches, so tiny.en's
-        # 984 MiB limit does not fit; no measured tier fits today.
+        # 840 MiB limit does not fit; no measured tier fits today.
         self.assertEqual(registry.meetings_budget("small"), (3479, 3133, 3915))
-        self.assertEqual(registry.meetings_budget("small", 820), (4463, 3953, 3915))
+        self.assertEqual(registry.meetings_budget("small", 700), (4319, 3833, 3915))
         self.assertFalse(registry.local_speech_fits("small"))
         self.assertEqual(registry.MEETINGS_LIMITS_LINE, 0.90)
 
