@@ -158,8 +158,7 @@ final class AVPocketAudioOutput: PocketAudioOutput {
     func start(sampleRate: Int) throws {
         if let engine, engine.isRunning, format?.sampleRate == Double(sampleRate) { return }
         stop()
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)
-        else { throw PocketAudioError.format }
+        guard let format = Self.format(sampleRate: sampleRate) else { throw PocketAudioError.format }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         engine.attach(player)
@@ -172,19 +171,29 @@ final class AVPocketAudioOutput: PocketAudioOutput {
     }
 
     func schedule(_ samples: [Float], played: @escaping @Sendable () -> Void) {
-        guard let player, let format,
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(samples.count, 1)))
-        else {
+        guard let player, let format, let buffer = Self.buffer(samples, format: format) else {
             played()
             return
         }
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in played() }
+    }
+
+    /// The player's format: Float32 mono, non-interleaved, at the model's rate.
+    nonisolated static func format(sampleRate: Int) -> AVAudioFormat? {
+        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)
+    }
+
+    /// `samples` copied into one buffer of `format`.
+    nonisolated static func buffer(_ samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let capacity = AVAudioFrameCount(max(samples.count, 1))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         if let channel = buffer.floatChannelData?[0] {
             samples.withUnsafeBufferPointer { source in
                 if let base = source.baseAddress { channel.update(from: base, count: samples.count) }
             }
         }
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in played() }
+        return buffer
     }
 
     func stop() {
@@ -318,9 +327,18 @@ final class PocketSpeaker: VoiceSpeaking {
             return stop(reason: "audio_unavailable")
         }
         current?.scheduled += 1
-        output.schedule(Self.shaped(pcm.samples, sampleRate: pcm.sampleRate)) { [weak self] in
+        let samples = Self.shaped(pcm.samples, sampleRate: pcm.sampleRate)
+        let audio = Double(samples.count) / Double(max(pcm.sampleRate, 1))
+        let rate = pcm.sampleRate
+        let scheduledAt = Date()
+        output.schedule(samples) { [weak self] in
+            // Schedule to `.dataPlayedBack` (task 01a22398 stage 1): beside
+            // audio_s, a sentence that plays at the wrong rate shows here.
+            // Includes any wait behind the sentence queued before it.
+            let playedMs = Int(Date().timeIntervalSince(scheduledAt) * 1000)
             Task { @MainActor in
                 guard let self, self.generation == mine else { return }
+                VoiceTrace.log("played audio_s=\(String(format: "%.2f", audio)) played_ms=\(playedMs) rate=\(rate)")
                 self.current?.played += 1
                 self.finishIfDone()
             }

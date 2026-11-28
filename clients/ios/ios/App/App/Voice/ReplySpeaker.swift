@@ -110,6 +110,13 @@ final class ReplySpeaker: NSObject, VoiceSpeaking {
         let voice =
             voiceID.flatMap(AVSpeechSynthesisVoice.init(identifier:))
             ?? AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+        // The voice iOS will actually use (task 01a22398 stage 1): a nil or
+        // unknown voiceID falls to the language voice, bypassing the picker.
+        let quality = voice.map { SystemReplyVoiceCatalog.quality($0.quality).rawValue } ?? "-"
+        VoiceTrace.log(
+            "system_voice requested=\(voiceID ?? "-") used=\(voice?.identifier ?? "-") quality=\(quality) "
+                + "bypassed_picker=\(voice?.identifier != voiceID)"
+        )
         current = Reply(id: id, voice: voice)
     }
 

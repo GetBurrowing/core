@@ -353,6 +353,32 @@ final class PocketSpeakerTests: XCTestCase {
         }
     }
 
+    /// Task 01a22398 stage 1: Pocket TTS plays at the model's rate. The
+    /// format `AVPocketAudioOutput` builds is 24 kHz, mono, Float32, and a
+    /// buffer of N samples lasts N / 24,000 s. A wrong rate here would be a
+    /// slowed (robotic) or chipmunk voice.
+    func testThePlayerFormatIsTheModelsRateMonoFloat32AndBuffersLastNOver24000() throws {
+        #if canImport(CoreAI)
+            let rate = Model.sampleRate
+        #else
+            // The simulator SDK has no CoreAI, so no `Model`: its value
+            // (PocketTTS/Weights.swift), checked on device builds above.
+            let rate = 24_000
+        #endif
+        XCTAssertEqual(rate, 24_000)
+        let format = try XCTUnwrap(AVPocketAudioOutput.format(sampleRate: rate))
+        XCTAssertEqual(format.sampleRate, 24_000)
+        XCTAssertEqual(format.channelCount, 1)
+        XCTAssertEqual(format.commonFormat, .pcmFormatFloat32)
+        XCTAssertFalse(format.isInterleaved)
+        let samples = 36_000
+        let buffer = try XCTUnwrap(AVPocketAudioOutput.buffer([Float](repeating: 0.1, count: samples), format: format))
+        XCTAssertEqual(Int(buffer.frameLength), samples)
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+        XCTAssertEqual(seconds, Double(samples) / 24_000, accuracy: Double(samples) / 24_000 * 0.05)
+        XCTAssertEqual(buffer.floatChannelData?[0][samples - 1], 0.1)
+    }
+
     func testShapingAShortBufferYieldsNothingAndKeepsTheRest() {
         XCTAssertEqual(PocketSpeaker.shaped([Float](repeating: 0.5, count: 1_000), sampleRate: 24_000), [])
         let out = PocketSpeaker.shaped([Float](repeating: 0.5, count: 1_920 + 1_000), sampleRate: 24_000)

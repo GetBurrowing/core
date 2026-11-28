@@ -389,7 +389,24 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
             requested: requested, language: languageCode(), in: voiceCatalog.installedVoices(), pocket: pocket)
         if resolved.reason == "model_not_ready" { preparePocket(requested) }
         let pocketReads = resolved.voice.map { PocketVoice.isPocket($0.id) } == true
+        VoiceTrace.log(
+            Self.replyVoiceTrace(
+                pocketReads: pocketReads, voice: resolved.voice, fellBack: resolved.fellBack, reason: resolved.reason,
+                requested: requested))
         return (pocketReads ? pocketSpeaker() : speaker, resolved.voice, resolved.fellBack, resolved.reason)
+    }
+
+    /// The reply-voice trace line (task 01a22398 stage 1): which engine reads,
+    /// the voice id and quality, and why. Voice ids only: no text, no names.
+    /// `reason` is the picker's fallback reason, else `requested` (a saved
+    /// choice was found) or `default` (no choice: the picker's best).
+    static func replyVoiceTrace(
+        pocketReads: Bool, voice: ReplyVoice?, fellBack: Bool, reason: String?, requested: String?
+    ) -> String {
+        let why = reason ?? (fellBack ? "not_installed" : (requested?.isEmpty == false ? "requested" : "default"))
+        let engine = pocketReads ? "pocket" : "system"
+        return "reply_voice engine=\(engine) id=\(voice?.id ?? "-") quality=\(voice?.quality.rawValue ?? "-") "
+            + "fell_back=\(fellBack) reason=\(why)"
     }
 
     /// Routes a speaker's events to the page and keeps the stream in step.
