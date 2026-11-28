@@ -215,7 +215,8 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
       space_id: space_id,
       participant_id: system.id,
       content_type: "system",
-      content: "Burrow couldn't reply to this message.\nSomething went wrong before Burrow could reply.",
+      content:
+        "Burrow couldn't reply to this message.\nSomething went wrong before Burrow could reply.",
       metadata: %{
         "kind" => "reply_failure",
         "agent_id" => agent_id,

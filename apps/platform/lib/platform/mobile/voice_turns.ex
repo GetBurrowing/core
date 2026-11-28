@@ -345,7 +345,9 @@ defmodule Platform.Mobile.VoiceTurns do
       limit: 10
     )
     |> Repo.all()
-    |> Enum.find(&(OnDeviceVoice.agent_reply?(conn, &1) or OnDeviceVoice.reply_failure?(conn, &1)))
+    |> Enum.find(
+      &(OnDeviceVoice.agent_reply?(conn, &1) or OnDeviceVoice.reply_failure?(conn, &1))
+    )
   end
 
   # Frames already delivered for this space before the unsubscribe; a
