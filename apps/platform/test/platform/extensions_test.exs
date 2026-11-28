@@ -1045,7 +1045,7 @@ defmodule Platform.ExtensionsTest do
     # optional `service` parameter and its `state` is no longer `required`
     # (refused in the handler unless `service` is given), so both
     # tool-definition digests move. Names, bundles and the kind digests are
-    # unchanged. Measured on moon at the stage's branch.
+    # unchanged. Measured on the test host at the stage's branch.
     @main_tool_digest_off "1d41e15ef2bf5520f78bc91eb5e923d99c64d7a3fd71ebdb32b8bc3b7b0be67e"
     @main_kinds_summaries_digest_off "cdfa332e00934d0fc7ab3288d73b2506f57abde6d47848626dd090f7c948a66f"
     @main_kinds_tool_schemas_digest_off "7200834a166530d83aecfb8c4b5c0a37d23035b91da696f78dc4c4a04e092797"
