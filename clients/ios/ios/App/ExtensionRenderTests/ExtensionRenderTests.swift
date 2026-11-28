@@ -272,37 +272,6 @@ final class ExtensionRenderTests: XCTestCase {
         }
     }
 
-    func testLockScreenAccessories() throws {
-        let e = entry(approvals: 3, tasks: 12)
-        func lock<V: View>(_ view: V) -> some View {
-            view
-                .foregroundStyle(.white)
-                .padding(12)
-                .background(Color.black.opacity(0.75))
-        }
-        try save(
-            "lock-circular", lock(SingleCountView(kind: .approvals, entry: e, family: .accessoryCircular).frame(width: 72, height: 72)),
-            size: CGSize(width: 96, height: 96), dark: true)
-        try save(
-            "lock-rectangular", lock(OverviewView(entry: e, family: .accessoryRectangular).frame(width: 172, height: 76)),
-            size: CGSize(width: 196, height: 100), dark: true)
-        try save(
-            "lock-inline", lock(SingleCountView(kind: .approvals, entry: e, family: .accessoryInline).frame(width: 260, height: 24)),
-            size: CGSize(width: 284, height: 48), dark: true)
-        // As a locked phone draws them (device rev 4).
-        try save(
-            "lock-circular-locked",
-            lock(SingleCountView(kind: .approvals, entry: e, family: .accessoryCircular).redacted(reason: .privacy).frame(width: 72, height: 72)),
-            size: CGSize(width: 96, height: 96), dark: true)
-        try save(
-            "lock-rectangular-locked", lock(OverviewView(entry: e, family: .accessoryRectangular).redacted(reason: .privacy).frame(width: 172, height: 76)),
-            size: CGSize(width: 196, height: 100), dark: true)
-        try save(
-            "lock-inline-locked",
-            lock(SingleCountView(kind: .approvals, entry: e, family: .accessoryInline).redacted(reason: .privacy).frame(width: 260, height: 24)),
-            size: CGSize(width: 284, height: 48), dark: true)
-    }
-
     // MARK: Siri and Shortcuts snippets (task 01a10db6 stage 3)
 
     /// The system card a snippet sits in: the spoken/printed dialog line on
@@ -501,15 +470,6 @@ final class ExtensionRenderTests: XCTestCase {
                     widgetFrame(OverviewView(entry: e, family: .systemMedium).frame(width: 364, height: 170)),
                     size: CGSize(width: 388, height: 194), dark: dark)
             }
-            func lock<V: View>(_ view: V) -> some View {
-                view.foregroundStyle(.white).padding(12).background(Color.black.opacity(0.75))
-            }
-            try save(
-                "all-tasks-circular-\(state)", lock(SingleCountView(kind: .tasks, entry: e, family: .accessoryCircular).frame(width: 72, height: 72)),
-                size: CGSize(width: 96, height: 96), dark: true)
-            try save(
-                "all-overview-rectangular-\(state)", lock(OverviewView(entry: e, family: .accessoryRectangular).frame(width: 172, height: 76)),
-                size: CGSize(width: 196, height: 100), dark: true)
         }
     }
 
@@ -663,39 +623,6 @@ final class ExtensionRenderTests: XCTestCase {
                 try framed("feed-recent-medium-\(state)\(suffix)", RecentWidgetView(entry: e), medium, dark: dark)
                 try framed("feed-shipped-small-\(state)\(suffix)", ShippedWidgetView(entry: e), small, dark: dark)
             }
-            func lock<V: View>(_ view: V) -> some View {
-                view.foregroundStyle(.white).padding(12).background(Color.black.opacity(0.75))
-            }
-            try save(
-                "feed-waiting-circular-\(state)", lock(WaitingWidgetView(entry: e, family: .accessoryCircular).frame(width: 72, height: 72)),
-                size: CGSize(width: 96, height: 96), dark: true)
-            try save(
-                "feed-waiting-rectangular-\(state)", lock(WaitingWidgetView(entry: e, family: .accessoryRectangular).frame(width: 172, height: 76)),
-                size: CGSize(width: 196, height: 100), dark: true)
-            try save(
-                "feed-waiting-rectangular-locked-\(state)",
-                lock(WaitingWidgetView(entry: e, family: .accessoryRectangular).redacted(reason: .privacy).frame(width: 172, height: 76)),
-                size: CGSize(width: 196, height: 100), dark: true)
-            // Device rev 4: every Lock Screen family, as a locked phone draws
-            // it (privacy redaction): the title and the count must remain.
-            try save(
-                "feed-waiting-circular-locked-\(state)",
-                lock(WaitingWidgetView(entry: e, family: .accessoryCircular).redacted(reason: .privacy).frame(width: 72, height: 72)),
-                size: CGSize(width: 96, height: 96), dark: true)
-            try save(
-                "feed-blocked-circular-\(state)", lock(BlockedWidgetView(entry: e, family: .accessoryCircular).frame(width: 72, height: 72)),
-                size: CGSize(width: 96, height: 96), dark: true)
-            try save(
-                "feed-blocked-circular-locked-\(state)",
-                lock(BlockedWidgetView(entry: e, family: .accessoryCircular).redacted(reason: .privacy).frame(width: 72, height: 72)),
-                size: CGSize(width: 96, height: 96), dark: true)
-            try save(
-                "feed-blocked-rectangular-\(state)", lock(BlockedWidgetView(entry: e, family: .accessoryRectangular).frame(width: 172, height: 76)),
-                size: CGSize(width: 196, height: 100), dark: true)
-            try save(
-                "feed-blocked-rectangular-locked-\(state)",
-                lock(BlockedWidgetView(entry: e, family: .accessoryRectangular).redacted(reason: .privacy).frame(width: 172, height: 76)),
-                size: CGSize(width: 196, height: 100), dark: true)
         }
         // Two rows that do not fit: the largest accessibility text size, and a
         // shorter widget (a smaller phone).
@@ -877,18 +804,6 @@ final class ExtensionRenderTests: XCTestCase {
                     "voice-island-expanded-\(name)\(label)", expanded.padding(8).background(Color(white: 0.5)), size: CGSize(width: 387, height: 180),
                     dark: true)
             }
-        }
-
-        for (name, copy) in [
-            ("voice", ControlCopy.voice(signedIn: true, partner: "Test Agent", install: nil)),
-            ("voice-several", .voice(signedIn: true, partner: "Test Agent", install: "Lab")),
-            ("voice-signed-out", .voice(signedIn: false, partner: nil, install: nil)),
-            ("voice-listening", .voice(signedIn: true, partner: "Test Agent", install: nil, phase: .listening)),
-            ("voice-sending", .voice(signedIn: true, partner: "Test Agent", install: nil, phase: .sending)),
-            ("voice-replying", .voice(signedIn: true, partner: "Test Agent", install: nil, phase: .replying)),
-        ] {
-            try save(
-                "control-\(name)", controlTile(copy).padding(12).background(Color(white: 0.3)), size: CGSize(width: 244, height: 100), dark: true)
         }
     }
 

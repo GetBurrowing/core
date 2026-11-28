@@ -86,12 +86,11 @@ final class VoiceTurnRunner {
     /// "Talk to <partner>" needs a label for the install when several are
     /// signed in.
     var installLabel: (String) -> String?
-    /// Tells the Voice widget and the Voice control the turn's state
-    /// (device rev 4): written to the App Group, then both reload.
+    /// Tells the Voice widget the turn's state (device rev 4): written to
+    /// the App Group, then the widget reloads.
     var statusMark: (VoiceWidgetPhase) -> Void = { phase in
         VoiceTurnStatusStore().set(phase)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKinds.voice)
-        if #available(iOS 18, *) { ControlCenter.shared.reloadControls(ofKind: WidgetKinds.voiceControl) }
     }
     /// Where the app opens when the turn cannot run in the background.
     var fallbackLink: () -> DeepLink? = { VoiceLauncher.fallback() }

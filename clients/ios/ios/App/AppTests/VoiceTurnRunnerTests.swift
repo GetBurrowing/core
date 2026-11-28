@@ -327,7 +327,7 @@ final class VoiceTurnRunnerTests: XCTestCase {
         XCTAssertEqual(activity.ended.last?.1, VoiceTurnRunner.endedDismissAfter)
         XCTAssertEqual(activity.ended.last?.0.pathSegment, "d0000000-0000-4000-8000-000000000001")
         XCTAssertEqual(tasks.begun, 1, "a background task holds the reply while thinking")
-        XCTAssertEqual(marks, [.listening, .sending, .replying, .idle], "the widget and control saw every state")
+        XCTAssertEqual(marks, [.listening, .sending, .replying, .idle], "the widget saw every state")
         assertReleased(runner)
     }
 
@@ -695,7 +695,7 @@ final class VoiceTurnRunnerTests: XCTestCase {
         XCTAssertEqual(store.phase(now: at), .idle)
     }
 
-    func testTheTileAndControlFollowTheTurn() {
+    func testTheTileFollowsTheTurn() {
         let listening = VoiceTileModel.make(signedIn: true, partner: "Test Agent", install: nil, phase: .listening)
         XCTAssertEqual(listening.kind, .listening)
         XCTAssertEqual(listening.title, "Tap to send")
@@ -703,9 +703,6 @@ final class VoiceTurnRunnerTests: XCTestCase {
         XCTAssertEqual(VoiceTileModel.make(signedIn: true, partner: "Test Agent", install: nil, phase: .sending).title, "Sending")
         XCTAssertEqual(VoiceTileModel.make(signedIn: true, partner: "Test Agent", install: nil, phase: .replying).title, "Test Agent is replying")
         XCTAssertFalse(VoiceTileModel.make(signedIn: true, partner: "Test Agent", install: nil, phase: .idle).showsCancel)
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: "Test Agent", install: nil, phase: .listening).label, "Tap to send")
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: "Test Agent", install: nil, phase: .listening).symbol, "arrow.up.circle.fill")
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: "Test Agent", install: nil, phase: .idle).label, "Voice")
     }
 
     /// Ryan: "use the last stored voice". The reply of a turn started from
@@ -810,11 +807,6 @@ final class VoiceTurnRunnerTests: XCTestCase {
         XCTAssertEqual(listening.title, "Tap to send")
         XCTAssertEqual(listening.accessibilityLabel(partner: "Test Agent"), "Send to Test Agent")
         XCTAssertEqual(VoiceTileModel.make(signedIn: false, partner: nil, install: nil, listening: false).title, "Sign in to Burrow")
-
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: "Test Agent", install: nil).value, "Test Agent")
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: "Test Agent", install: "Lab").value, "Test Agent · Lab")
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: nil, install: nil).label, "Voice")
-        XCTAssertEqual(ControlCopy.voice(signedIn: true, partner: nil, install: nil).symbol, "mic")
     }
 
     func testButtonsPerPhaseKeepOneOrange() {

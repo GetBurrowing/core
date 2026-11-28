@@ -112,7 +112,7 @@ enum VoiceFallback {
     }
 }
 
-/// The turn state a Voice widget or control shows (device rev 4).
+/// The turn state the Voice widget shows (device rev 4).
 enum VoiceWidgetPhase: String, Codable, Equatable, CaseIterable {
     case idle, listening, sending, replying
 }
@@ -174,8 +174,8 @@ struct VoiceTileModel: Equatable {
     }
 }
 
-/// The Voice turn's state, in the App Group, so the Voice widget and the
-/// Voice control can show it (device rev 4). A phase and a time, never
+/// The Voice turn's state, in the App Group, so the Voice widget can show
+/// it (device rev 4). A phase and a time, never
 /// words. A state older than its phase can last reads as idle, so a turn
 /// whose process died never leaves the widget stuck.
 struct VoiceTurnStatusStore {

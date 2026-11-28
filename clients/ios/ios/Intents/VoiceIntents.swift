@@ -34,8 +34,8 @@ enum VoiceLauncher {
 /// Starts a Voice turn with the last partner without bringing the app to
 /// the foreground (iOS 18 `AudioRecordingIntent`; a Live Activity starts
 /// with it, or the recording stops). A `LiveActivityIntent` too, so it runs
-/// in the APP's process, where the launcher is. Used by the Voice control
-/// (Control Center, Lock Screen, Action button) and the Voice widget.
+/// in the APP's process, where the launcher is. Used by the Home Screen
+/// Voice widget (the Voice control was removed in device rev 5).
 @available(iOS 18, *)
 struct StartVoiceTurnIntent: AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Talk to Burrow"
@@ -125,28 +125,10 @@ struct OpenVoiceIntent: AppIntent {
     }
 }
 
-extension ControlCopy {
-    /// The Voice control (canvas "Control"): the system mic, "Voice", and
-    /// the partner as the value; with several installs "<partner> · <install>".
-    static func voice(signedIn: Bool, partner: String?, install: String?, phase: VoiceWidgetPhase = .idle) -> ControlCopy {
-        guard signedIn else { return ControlCopy(symbol: "mic", label: "Voice", value: "Sign in to Burrow") }
-        let name = partner ?? "Burrow"
-        // The turn's state (device rev 4): a tap while listening sends.
-        switch phase {
-        case .listening: return ControlCopy(symbol: "arrow.up.circle.fill", label: "Tap to send", value: name)
-        case .sending: return ControlCopy(symbol: "arrow.up.circle", label: "Sending", value: name)
-        case .replying: return ControlCopy(symbol: "waveform", label: "\(name) is replying", value: "Tap to talk")
-        case .idle: break
-        }
-        let value = install.flatMap { $0.isEmpty ? nil : "\(name) · \($0)" } ?? name
-        return ControlCopy(symbol: "mic", label: "Voice", value: value)
-    }
-}
-
 // MARK: - The agent a Voice surface talks to (device rev 3)
 
-/// "Last used", or one agent on one install: the Voice widget's and the
-/// Voice control's configuration parameter. Its id is `last` or an agent
+/// "Last used", or one agent on one install: the Voice widget's
+/// configuration parameter. Its id is `last` or an agent
 /// `EntityRef` (`<host>|<uuid>`); the host is never shown.
 struct VoiceAgentEntity: AppEntity {
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "Agent"
@@ -207,18 +189,6 @@ struct VoiceAgentQuery: EntityStringQuery {
 struct VoiceWidgetIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource = "Voice"
     static var description = IntentDescription("Pick the agent the mic talks to.")
-
-    @Parameter(title: "Agent")
-    var agent: VoiceAgentEntity?
-
-    init() {}
-}
-
-/// The Voice control's configuration (Control Center, Lock Screen).
-@available(iOS 18, *)
-struct VoiceControlIntent: ControlConfigurationIntent {
-    static var title: LocalizedStringResource = "Voice"
-    static var description = IntentDescription("Pick the agent the control talks to.")
 
     @Parameter(title: "Agent")
     var agent: VoiceAgentEntity?

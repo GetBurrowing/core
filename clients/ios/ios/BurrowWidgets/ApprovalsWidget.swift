@@ -18,7 +18,7 @@ struct ApprovalsWidget: Widget {
         }
         .configurationDisplayName("My approvals")
         .description("Approvals waiting on you, across your Burrow installs or in one. Approve takes two taps.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge, .accessoryCircular, .accessoryInline])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
         .contentMarginsDisabled()
     }
 }
@@ -45,7 +45,7 @@ struct ApprovalsWidgetView: View {
     var body: some View {
         let family = family ?? environmentFamily
         switch family {
-        case .systemSmall, .accessoryCircular, .accessoryInline, .accessoryRectangular:
+        case .systemSmall:
             SingleCountView(kind: .approvals, entry: entry.countsEntry, family: family)
         case .systemExtraLarge:
             // The full-size count slab on the left third, 4 items right.

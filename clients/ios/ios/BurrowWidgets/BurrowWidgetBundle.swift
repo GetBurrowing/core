@@ -21,7 +21,6 @@ struct BurrowWidgetBundle: WidgetBundle {
         if #available(iOS 18, *) {
             WhatsWaitingControl()
             StartMeetingControl()
-            VoiceControl()
             VoiceLiveActivity()
         }
     }

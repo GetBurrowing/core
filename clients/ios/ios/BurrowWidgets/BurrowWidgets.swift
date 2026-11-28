@@ -1,8 +1,8 @@
 import SwiftUI
 import WidgetKit
 
-// Home and lock screen widgets (canvas 01a10887, "Widgets"). My tasks and
-// the overview are static; My approvals (ApprovalsWidget.swift) is
+// Home Screen widgets (canvas 01a10887, "Widgets"); the Lock Screen sizes
+// were removed in device rev 5. My tasks and the overview are static; My approvals (ApprovalsWidget.swift) is
 // interactive. The numeral is SF Pro Heavy; the widget target bundles no
 // font (canvas Q5).
 
@@ -15,7 +15,7 @@ struct TasksWidget: Widget {
         }
         .configurationDisplayName("My tasks")
         .description("Open tasks assigned to you, across your Burrow installs or in one.")
-        .supportedFamilies([.systemSmall, .accessoryCircular, .accessoryInline])
+        .supportedFamilies([.systemSmall])
         .contentMarginsDisabled()
     }
 }
@@ -27,7 +27,7 @@ struct OverviewWidget: Widget {
         }
         .configurationDisplayName("My approvals and tasks")
         .description("Both counts, each opening its own page.")
-        .supportedFamilies([.systemMedium, .accessoryRectangular])
+        .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
 }
@@ -42,21 +42,10 @@ struct SingleCountView: View {
     var family: WidgetFamily?
 
     var body: some View {
-        switch family ?? environmentFamily {
-        case .accessoryCircular:
-            CircularAccessory(kind: kind, entry: entry)
-                .widgetURL(entry.link(kind))
-                .containerBackground(for: .widget) { AccessoryWidgetBackground() }
-        case .accessoryInline:
-            InlineAccessory(kind: kind, entry: entry)
-                .widgetURL(entry.link(kind))
-                .containerBackground(.clear, for: .widget)
-        default:
-            SlabView(kind: kind, entry: entry, compact: true)
-                .padding(8)
-                .widgetURL(entry.link(kind))
-                .containerBackground(BurrowColor.surface.color, for: .widget)
-        }
+        SlabView(kind: kind, entry: entry, compact: true)
+            .padding(8)
+            .widgetURL(entry.link(kind))
+            .containerBackground(BurrowColor.surface.color, for: .widget)
     }
 }
 
@@ -67,22 +56,15 @@ struct OverviewView: View {
     var family: WidgetFamily?
 
     var body: some View {
-        switch family ?? environmentFamily {
-        case .accessoryRectangular:
-            RectangularAccessory(entry: entry)
-                .widgetURL(entry.link(.approvals))
-                .containerBackground(.clear, for: .widget)
-        default:
-            HStack(spacing: 8) {
-                ForEach(SlabKind.allCases, id: \.self) { kind in
-                    Link(destination: entry.link(kind)) {
-                        SlabView(kind: kind, entry: entry)
-                    }
+        HStack(spacing: 8) {
+            ForEach(SlabKind.allCases, id: \.self) { kind in
+                Link(destination: entry.link(kind)) {
+                    SlabView(kind: kind, entry: entry)
                 }
             }
-            .padding(8)
-            .containerBackground(BurrowColor.surface.color, for: .widget)
         }
+        .padding(8)
+        .containerBackground(BurrowColor.surface.color, for: .widget)
     }
 }
 
@@ -168,83 +150,6 @@ struct InstallDetailLine: View {
         if !compact, let breakdown = entry.breakdown(kind) { lines.append(Text(breakdown)) }
         if let count = entry.installCountLine { lines.append(Text(count)) }
         return lines
-    }
-}
-
-// Lock-screen accessories are tinted by the system: no brand colour.
-
-struct CircularAccessory: View {
-    let kind: SlabKind
-    let entry: CountsEntry
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Image(systemName: kind.glyph)
-                .font(.system(size: 11, weight: .semibold))
-            if entry.state(kind) == .signedOut {
-                Image(systemName: "person.crop.circle.badge.exclamationmark")
-                    .font(.system(size: 18, weight: .semibold))
-            } else {
-                Text(entry.count(kind).map(String.init) ?? "-")
-                    .font(.system(size: 22, weight: .heavy))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-            }
-        }
-        .accessibilityLabel(accessoryLine(kind, entry))
-    }
-}
-
-struct RectangularAccessory: View {
-    let entry: CountsEntry
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !entry.signedIn {
-                Text("Burrow").font(.headline)
-                Text(SlabKind.approvals.caption(for: .signedOut, fetchedAt: nil))
-            } else {
-                Text(phrase(.approvals)).font(.headline).monospacedDigit()
-                Text(phrase(.tasks)).monospacedDigit()
-                if entry.state(.approvals) == .stale {
-                    Text(SlabKind.approvals.caption(for: .stale, fetchedAt: entry.counts?.fetchedAt))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func phrase(_ kind: SlabKind) -> String {
-        guard let count = entry.count(kind) else { return "- \(kind.noun(plural: true))" }
-        return "\(count) \(kind.noun(plural: count != 1))"
-    }
-}
-
-struct InlineAccessory: View {
-    let kind: SlabKind
-    let entry: CountsEntry
-
-    var body: some View {
-        Text(accessoryLine(kind, entry))
-    }
-}
-
-/// One sentence for the inline accessory and VoiceOver.
-func accessoryLine(_ kind: SlabKind, _ entry: CountsEntry) -> String {
-    let state = entry.state(kind)
-    switch state {
-    case .signedOut:
-        return kind.caption(for: .signedOut, fetchedAt: nil)
-    case .stale:
-        guard let count = entry.count(kind) else { return kind.caption(for: .stale, fetchedAt: nil) }
-        return "\(count) \(kind.noun(plural: count != 1)), \(kind.caption(for: .stale, fetchedAt: entry.counts?.fetchedAt).lowercased())"
-    case .zero:
-        return kind.caption(for: .zero, fetchedAt: nil)
-    case .live:
-        let count = entry.count(kind) ?? 0
-        return "\(count) \(kind.noun(plural: count != 1)) \(kind.caption(for: .live, fetchedAt: nil))"
     }
 }
 
