@@ -2,23 +2,25 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-// The interactive My approvals widget (task 01a10db6 stage 4; canvas
-// 01a10db8 "Layout intent" and "States"). Small and lock-screen families
-// render exactly as v1. Medium shows 2 items, large 4 plus See all, and
-// iPad extra-large the full count slab beside 4 items with a plan summary.
+// My queue (task 01a21e75 device rev 5): ONE widget in place of My tasks,
+// My approvals and the approvals-and-tasks overview. It keeps My approvals'
+// kind, so a placed My approvals widget becomes My queue; the other two
+// kinds are gone. Small: both counts, each opening its own page. Medium and
+// large: the approval rows first (Approve still takes two taps), then the
+// open tasks assigned to the person, each opening its item.
 //
 // Colour: Approve is the only primary (orange) in a row; Reject and Cancel
-// are a border outline; the header count is `info` (cyan) only when live
-// and above zero; failure tone is on the icon only.
+// are a border outline; a count is `info` (cyan) only when live and above
+// zero; failure tone is on the icon only.
 
-struct ApprovalsWidget: Widget {
+struct MyQueueWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: WidgetKinds.approvals, intent: ApprovalsWidgetIntent.self, provider: ApprovalsProvider()) { entry in
-            ApprovalsWidgetView(entry: entry)
+            MyQueueWidgetView(entry: entry)
         }
-        .configurationDisplayName("My approvals")
-        .description("Approvals waiting on you, across your Burrow installs or in one. Approve takes two taps.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+        .configurationDisplayName("My queue")
+        .description("Approvals waiting on you, then your open tasks, across your Burrow installs or in one. Approve takes two taps.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
 }
@@ -28,104 +30,95 @@ enum ApprovalsLayout {
     static let buttonSpacing: CGFloat = 8
     static let padding: CGFloat = 12
 
-    static func maxRows(_ family: WidgetFamily) -> Int {
-        switch family {
-        case .systemMedium: return 2
-        default: return 4
-        }
-    }
+    /// Approval rows: 2 medium, 4 large. Task rows fill what is left.
+    static func approvalRows(_ family: WidgetFamily) -> Int { family == .systemLarge ? 4 : 2 }
+    static func taskRows(_ family: WidgetFamily) -> Int { family == .systemLarge ? 6 : 3 }
 }
 
-struct ApprovalsWidgetView: View {
+struct MyQueueWidgetView: View {
+    static let title = "My queue"
+    static let empty = "Nothing in your queue"
+
     @Environment(\.widgetFamily) private var environmentFamily
     let entry: ApprovalsEntry
     /// Render tests only: `widgetFamily` cannot be set from outside WidgetKit.
     var family: WidgetFamily?
 
+    /// Both counts, as the old counts widget read them (`/api/app/counts`,
+    /// with its install breakdown and diagnosis); the approvals list's own
+    /// count before they load.
+    private var counts: CountsEntry { entry.queueCounts ?? entry.countsEntry }
+
     var body: some View {
         let family = family ?? environmentFamily
-        switch family {
-        case .systemSmall:
-            SingleCountView(kind: .approvals, entry: entry.countsEntry, family: family)
-        case .systemExtraLarge:
-            // The full-size count slab on the left third, 4 items right.
-            GeometryReader { geometry in
-                HStack(spacing: ApprovalsLayout.padding) {
-                    Link(destination: entry.inboxURL) {
-                        SlabView(kind: .approvals, entry: entry.countsEntry)
-                    }
-                    .frame(width: (geometry.size.width - ApprovalsLayout.padding) / 3)
-                    ApprovalsList(entry: entry, maxRows: 4, showsSummary: true, showsHeader: false)
-                }
+        if family == .systemSmall {
+            VStack(spacing: 8) {
+                Link(destination: counts.link(.approvals)) { QueueCountSlab(kind: .approvals, entry: counts) }
+                Link(destination: counts.link(.tasks)) { QueueCountSlab(kind: .tasks, entry: counts) }
             }
-            .padding(ApprovalsLayout.padding)
+            .padding(8)
             .containerBackground(BurrowColor.surface.color, for: .widget)
-        default:
-            ApprovalsList(entry: entry, maxRows: ApprovalsLayout.maxRows(family), showsSummary: false, showsHeader: true)
+        } else {
+            list(family)
                 .padding(ApprovalsLayout.padding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .containerBackground(BurrowColor.surface.color, for: .widget)
         }
     }
-}
 
-/// Header, rows, and (when there are more) See all.
-struct ApprovalsList: View {
-    let entry: ApprovalsEntry
-    let maxRows: Int
-    let showsSummary: Bool
-    let showsHeader: Bool
-
-    var body: some View {
+    private func list(_ family: WidgetFamily) -> some View {
         VStack(alignment: .leading, spacing: ApprovalsLayout.rowSpacing) {
-            if showsHeader {
-                ApprovalsHeader(entry: entry)
-                if entry.countsEntry.isMultiInstall || !entry.countsEntry.failures.isEmpty {
-                    InstallDetailLine(entry: entry.countsEntry, kind: .approvals)
-                        .foregroundStyle(BurrowColor.muted.color)
-                }
+            QueueHeader(entry: entry, counts: counts)
+            if entry.countsEntry.isMultiInstall || !entry.countsEntry.failures.isEmpty {
+                InstallDetailLine(entry: entry.countsEntry, kind: .approvals).foregroundStyle(BurrowColor.muted.color)
             }
-            switch entry.slab {
-            case .signedOut, .zero:
-                Link(destination: entry.inboxURL) {
-                    Text(SlabKind.approvals.caption(for: entry.slab, fetchedAt: nil))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(BurrowColor.onSurface.color)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                }
-            case .live, .stale:
-                ForEach(entry.rows.prefix(maxRows)) { row in
-                    ApprovalRowView(entry: entry, row: row, showsSummary: showsSummary)
-                }
-                if entry.slab == .stale {
+            if !entry.signedIn {
+                Link(destination: entry.inboxURL) { placeholder(SlabKind.approvals.caption(for: .signedOut, fetchedAt: nil)) }
+            } else if entry.rows.isEmpty && entry.tasks.isEmpty {
+                Link(destination: entry.inboxURL) { placeholder(Self.empty) }
+            } else {
+                let approvals = Array(entry.rows.prefix(ApprovalsLayout.approvalRows(family)))
+                ForEach(approvals) { row in ApprovalRowView(entry: entry, row: row, showsSummary: false) }
+                if entry.slab == .stale, !approvals.isEmpty {
                     Text(SlabKind.approvals.caption(for: .stale, fetchedAt: entry.fetchedAt))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(BurrowColor.muted.color)
                 }
-                Spacer(minLength: 0)
-                if maxRows > 2, entry.rows.count > maxRows {
-                    Link(destination: entry.inboxURL) {
-                        HStack {
-                            Text("See all \(entry.rows.count)")
-                            Spacer()
-                            Image(systemName: "chevron.right")
+                // Task rows drop from the bottom when they do not fit.
+                let most = max(0, ApprovalsLayout.taskRows(family) - approvals.count)
+                if most > 0, !entry.tasks.isEmpty {
+                    ViewThatFits(in: .vertical) {
+                        ForEach((0...most).reversed(), id: \.self) { n in
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(entry.tasks.prefix(n))) { task in
+                                    Link(destination: task.link) { QueueTaskRow(task: task) }.staysInside("queue.task.\(task.id)")
+                                }
+                            }
                         }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(BurrowColor.onSurface.color)
                     }
                 }
+                Spacer(minLength: 0)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func placeholder(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(BurrowColor.onSurface.color)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
-/// Label left; install pill (multi-install only) and the count block right.
-struct ApprovalsHeader: View {
+/// "My queue" left; the install pill (pinned or one of several) and the
+/// two counts right: approvals in a cyan block when live, then tasks.
+struct QueueHeader: View {
     let entry: ApprovalsEntry
+    let counts: CountsEntry
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(SlabKind.approvals.title)
+            Text(MyQueueWidgetView.title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(BurrowColor.onSurface.color)
                 .lineLimit(1)
@@ -146,18 +139,52 @@ struct ApprovalsHeader: View {
                 }
             }
             if entry.slab != .signedOut {
-                let live = entry.slab.usesLiveFill
-                Text("\(entry.count)")
-                    .font(.system(size: 15, weight: .heavy))
-                    .monospacedDigit()
-                    .fixedSize()
-                    .neverTruncates("approvals.count")
-                    .foregroundStyle(live ? BurrowColor.onInfo.color : BurrowColor.onSurface.color)
-                    .frame(minWidth: 28, minHeight: 24)
-                    .padding(.horizontal, 4)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(live ? BurrowColor.info.color : BurrowColor.surfaceMuted.color))
+                badge("\(entry.count)", live: entry.slab.usesLiveFill, id: "approvals.count")
+                    .accessibilityLabel("\(entry.count) approvals")
+                if let tasks = counts.counts?.tasks {
+                    badge("\(tasks)", live: false, id: "tasks.count").accessibilityLabel("\(tasks) tasks")
+                }
             }
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func badge(_ text: String, live: Bool, id: String) -> some View {
+        Text(text)
+            .font(.system(size: 15, weight: .heavy))
+            .monospacedDigit()
+            .fixedSize()
+            .neverTruncates(id)
+            .foregroundStyle(live ? BurrowColor.onInfo.color : BurrowColor.onSurface.color)
+            .frame(minWidth: 28, minHeight: 24)
+            .padding(.horizontal, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(live ? BurrowColor.info.color : BurrowColor.surfaceMuted.color))
+    }
+}
+
+/// An open task: a checklist mark, its title, and its install with several.
+struct QueueTaskRow: View {
+    let task: ApprovalsEntry.QueueTask
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checklist")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(BurrowColor.onSurface.color)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(BurrowColor.surfaceMuted.color))
+                .accessibilityHidden(true)
+            Text(task.task.title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(BurrowColor.onSurface.color)
+                .lineLimit(1)
+                .privacySensitive()
+            Spacer(minLength: 4)
+            if let label = task.installLabel {
+                Text(label).font(.system(size: 12)).foregroundStyle(BurrowColor.muted.color).lineLimit(1).fixedSize()
+            }
+        }
+        .frame(minHeight: 24)
         .accessibilityElement(children: .combine)
     }
 }

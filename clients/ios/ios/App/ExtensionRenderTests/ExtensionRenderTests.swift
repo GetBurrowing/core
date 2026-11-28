@@ -230,12 +230,6 @@ final class ExtensionRenderTests: XCTestCase {
 
     // MARK: Widgets
 
-    private func entry(approvals: Int, tasks: Int, minutesOld: Double = 2, signedIn: Bool = true) -> CountsEntry {
-        CountsEntry(
-            date: now, host: "burrow.example.net", signedIn: signedIn,
-            counts: BurrowCounts(approvals: approvals, tasks: tasks, fetchedAt: now.addingTimeInterval(-minutesOld * 60)))
-    }
-
     private func widgetFrame<V: View>(_ view: V) -> some View {
         view
             .fitProbeRoot()
@@ -243,33 +237,6 @@ final class ExtensionRenderTests: XCTestCase {
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .padding(12)
             .background(BurrowColor.surfaceMuted.color)
-    }
-
-    func testSmallWidgetStates() throws {
-        let size = CGSize(width: 194, height: 194)
-        for (name, e) in [
-            ("live", entry(approvals: 3, tasks: 12)),
-            ("zero", entry(approvals: 0, tasks: 0)),
-            ("stale", entry(approvals: 3, tasks: 12, minutesOld: 47)),
-            ("signed-out", entry(approvals: 0, tasks: 0, signedIn: false)),
-            ("four-digit", entry(approvals: 1284, tasks: 0)),
-        ] {
-            try save(
-                "widget-small-\(name)",
-                widgetFrame(SingleCountView(kind: .approvals, entry: e, family: .systemSmall).frame(width: 170, height: 170)),
-                size: size)
-        }
-    }
-
-    func testMediumWidgetLightAndDark() throws {
-        let size = CGSize(width: 388, height: 194)
-        let e = entry(approvals: 3, tasks: 0)
-        for dark in [false, true] {
-            try save(
-                "widget-medium-\(dark ? "dark" : "light")",
-                widgetFrame(OverviewView(entry: e, family: .systemMedium).frame(width: 364, height: 170)),
-                size: size, dark: dark)
-        }
     }
 
     // MARK: Siri and Shortcuts snippets (task 01a10db6 stage 3)
@@ -397,23 +364,22 @@ final class ExtensionRenderTests: XCTestCase {
         let sizes: [(String, WidgetFamily, CGSize)] = [
             ("medium", .systemMedium, CGSize(width: 364, height: 170)),
             ("large", .systemLarge, CGSize(width: 364, height: 382)),
-            ("xl", .systemExtraLarge, CGSize(width: 716, height: 342)),
         ]
         for (sizeName, family, size) in sizes {
             for (stateName, entry) in states {
                 try save(
                     "approvals-\(sizeName)-\(stateName)",
-                    widgetFrame(ApprovalsWidgetView(entry: entry, family: family).frame(width: size.width, height: size.height)),
+                    widgetFrame(MyQueueWidgetView(entry: entry, family: family).frame(width: size.width, height: size.height)),
                     size: CGSize(width: size.width + 24, height: size.height + 24))
             }
         }
         try save(
             "approvals-medium-live-dark",
-            widgetFrame(ApprovalsWidgetView(entry: states[0].1, family: .systemMedium).frame(width: 364, height: 170)),
+            widgetFrame(MyQueueWidgetView(entry: states[0].1, family: .systemMedium).frame(width: 364, height: 170)),
             size: CGSize(width: 388, height: 194), dark: true)
         try save(
             "approvals-small-live",
-            widgetFrame(ApprovalsWidgetView(entry: states[0].1, family: .systemSmall).frame(width: 170, height: 170)),
+            widgetFrame(MyQueueWidgetView(entry: states[0].1, family: .systemSmall).frame(width: 170, height: 170)),
             size: CGSize(width: 194, height: 194))
     }
 
@@ -423,55 +389,6 @@ final class ExtensionRenderTests: XCTestCase {
         Install(host: "app.example.test", name: "Alpha"), Install(host: "lab.example.test", name: "Lab"),
         Install(host: "home.example.test", name: nil),
     ]
-
-    private func counts(_ approvals: Int, _ tasks: Int, minutesOld: Double = 2) -> BurrowCounts {
-        BurrowCounts(approvals: approvals, tasks: tasks, fetchedAt: now.addingTimeInterval(-minutesOld * 60))
-    }
-
-    /// The counts entry for each All installs state, from the same merge the
-    /// provider runs.
-    private func allInstallsStates() -> [(String, CountsEntry)] {
-        let one = [fixtureInstalls[0]]
-        let two = Array(fixtureInstalls.prefix(2))
-        func merged(_ saved: [Install], _ results: [InstallResult<BurrowCounts>], scope: WidgetScope = .all) -> CountsEntry {
-            let covered = scope.installs(from: saved)
-            return CountsEntry.merged(
-                date: now, results: zip(covered, results).map { (install: $0.0, result: $0.1) }, saved: saved, scope: scope)
-        }
-        func stale(_ approvals: Int, _ tasks: Int, minutes: Double) -> InstallResult<BurrowCounts> {
-            .unreachable(lastKnown: counts(approvals, tasks, minutesOld: minutes), fetchedAt: nil)
-        }
-        return [
-            ("empty", merged(one, [.ok(counts(0, 0))])),
-            ("some", merged(one, [.ok(counts(3, 4))])),
-            ("many", merged(one, [.ok(counts(48, 112))])),
-            ("signed-out", merged(one, [.signedOut])),
-            ("several", merged(two, [.ok(counts(5, 7)), .ok(counts(2, 1))])),
-            ("one-failing", merged(two, [.ok(counts(5, 7)), stale(2, 1, minutes: 120)])),
-            ("one-failing-no-count", merged(two, [.ok(counts(5, 7)), .unreachable(lastKnown: nil, fetchedAt: nil)])),
-            ("one-signed-out", merged(two, [.ok(counts(5, 7)), .signedOut])),
-            ("two-failing", merged(fixtureInstalls, [.ok(counts(5, 7)), stale(1, 1, minutes: 90), .signedOut])),
-            ("all-failing", merged(two, [stale(5, 7, minutes: 120), stale(2, 1, minutes: 120)])),
-            ("pinned", merged(two, [.ok(counts(2, 1))], scope: .pinned("lab.example.test"))),
-            ("three-nameless", merged(fixtureInstalls, [.ok(counts(5, 7)), .ok(counts(2, 1)), .ok(counts(1, 0))])),
-        ]
-    }
-
-    func testCountsWidgetsAcrossInstalls() throws {
-        for (state, e) in allInstallsStates() {
-            for dark in [false, true] {
-                let suffix = dark ? "-dark" : ""
-                try save(
-                    "all-tasks-small-\(state)\(suffix)",
-                    widgetFrame(SingleCountView(kind: .tasks, entry: e, family: .systemSmall).frame(width: 170, height: 170)),
-                    size: CGSize(width: 194, height: 194), dark: dark)
-                try save(
-                    "all-overview-medium-\(state)\(suffix)",
-                    widgetFrame(OverviewView(entry: e, family: .systemMedium).frame(width: 364, height: 170)),
-                    size: CGSize(width: 388, height: 194), dark: dark)
-            }
-        }
-    }
 
     func testApprovalsWidgetAcrossInstalls() throws {
         let two = Array(fixtureInstalls.prefix(2))
@@ -506,17 +423,71 @@ final class ExtensionRenderTests: XCTestCase {
                 let suffix = dark ? "-dark" : ""
                 try save(
                     "all-approvals-medium-\(state)\(suffix)",
-                    widgetFrame(ApprovalsWidgetView(entry: e, family: .systemMedium).frame(width: 364, height: 170)),
+                    widgetFrame(MyQueueWidgetView(entry: e, family: .systemMedium).frame(width: 364, height: 170)),
                     size: CGSize(width: 388, height: 194), dark: dark)
                 try save(
                     "all-approvals-small-\(state)\(suffix)",
-                    widgetFrame(ApprovalsWidgetView(entry: e, family: .systemSmall).frame(width: 170, height: 170)),
+                    widgetFrame(MyQueueWidgetView(entry: e, family: .systemSmall).frame(width: 170, height: 170)),
                     size: CGSize(width: 194, height: 194), dark: dark)
             }
             try save(
                 "all-approvals-large-\(state)",
-                widgetFrame(ApprovalsWidgetView(entry: e, family: .systemLarge).frame(width: 364, height: 382)),
+                widgetFrame(MyQueueWidgetView(entry: e, family: .systemLarge).frame(width: 364, height: 382)),
                 size: CGSize(width: 388, height: 406))
+        }
+    }
+
+    /// My queue (device rev 5): approvals first, then open tasks, at every
+    /// size, with one install and several, and at the largest text.
+    func testMyQueue() throws {
+        let two = Array(fixtureInstalls.prefix(2))
+        let titles = ["Review the release notes", "Calendar landscape tab bar on iPad", "Rotate the APNs key", "Quota alerts", "Push relay", "Email privacy"]
+        func tasks(_ n: Int, _ prefix: String) -> [BurrowTask] {
+            (0..<n).map {
+                BurrowTask(id: "0d000000-0000-4000-8000-0000000\(prefix)00\($0)", title: titles[$0 % titles.count], status: "in_progress", projectName: nil)
+            }
+        }
+        func queue(_ approvals: ApprovalsEntry, _ perInstall: [(Install, Int)], counts: (Int, Int)?) -> ApprovalsEntry {
+            var e = approvals
+            e.tasks = ApprovalsEntry.queueTasks(
+                perInstall.enumerated().map { i, item in
+                    (host: item.0.host, label: InstallLabel.name(for: item.0.host, installs: fixtureInstalls), tasks: tasks(item.1, "\(i)"))
+                })
+            e.queueCounts = counts.map { c in
+                CountsEntry(
+                    date: now, host: two[0].host, signedIn: true, counts: BurrowCounts(approvals: c.0, tasks: c.1, fetchedAt: now.addingTimeInterval(-120)))
+            }
+            return e
+        }
+        let states: [(String, ApprovalsEntry)] = [
+            ("approvals-and-tasks", queue(approvalsEntry([.live, .live]), [(two[0], 4)], counts: (2, 4))),
+            ("one-approval", queue(approvalsEntry([.live]), [(two[0], 6)], counts: (1, 6))),
+            ("tasks-only", queue(approvalsEntry([]), [(two[0], 6)], counts: (0, 6))),
+            ("empty", queue(approvalsEntry([]), [(two[0], 0)], counts: (0, 0))),
+            ("signed-out", queue(approvalsEntry([], signedIn: false), [], counts: nil)),
+            ("several", queue(approvalsEntry([.live]), [(two[0], 3), (two[1], 2)], counts: (3, 12))),
+            ("many", queue(approvalsEntry([.live, .live], extra: 3), [(two[0], 6)], counts: (48, 112))),
+        ]
+        let sizes: [(String, WidgetFamily, CGSize)] = [
+            ("small", .systemSmall, CGSize(width: 170, height: 170)),
+            ("medium", .systemMedium, CGSize(width: 364, height: 170)),
+            ("large", .systemLarge, CGSize(width: 364, height: 382)),
+        ]
+        for (sizeName, family, size) in sizes {
+            for (state, e) in states {
+                for dark in [false, true] {
+                    try save(
+                        "queue-\(sizeName)-\(state)\(dark ? "-dark" : "")",
+                        widgetFrame(MyQueueWidgetView(entry: e, family: family).frame(width: size.width, height: size.height)),
+                        size: CGSize(width: size.width + 24, height: size.height + 24), dark: dark)
+                }
+            }
+            try save(
+                "queue-\(sizeName)-several-ax5",
+                widgetFrame(
+                    MyQueueWidgetView(entry: states[5].1, family: family).environment(\.dynamicTypeSize, .accessibility5)
+                        .frame(width: size.width, height: size.height)),
+                size: CGSize(width: size.width + 24, height: size.height + 24))
         }
     }
 
@@ -532,7 +503,9 @@ final class ExtensionRenderTests: XCTestCase {
 
     // MARK: Feed widgets (task 01a21e75 stage 4)
 
-    private func feed(waiting: Int, blocked: Int, recent: Int, shipped: Int, prefix: String = "a", unreadEvery: Int = 2) -> WidgetFeed {
+    private func feed(
+        waiting: Int, blocked: Int, recent: Int, shipped: Int, prefix: String = "a", unreadEvery: Int = 2, agents: Int? = 0
+    ) -> WidgetFeed {
         let askers = ["Build agent", "Voice agent", "Test Person", "Release agent", "Calendar agent"]
         let summaries = [
             "Needs a yes on the release note", "Can you check the test inbox?",
@@ -569,7 +542,31 @@ final class ExtensionRenderTests: XCTestCase {
                         spaceID: "\(prefix)s\(i)", pathSegment: "\(prefix)p\(i)", kind: n.1, name: n.0, counterpart: n.2.map { .init(type: $0, id: "c\(i)") },
                         unread: i % unreadEvery == 0)
                 }),
-            shipped: .init(count: shipped, newestTitle: shipped > 0 ? "Calendar mobile landscape fix for the tab bar" : nil))
+            shipped: .init(count: shipped, newestTitle: shipped > 0 ? "Calendar mobile landscape fix for the tab bar" : nil),
+            agents: agents.map { count in .init(rows: (0..<count).map { agentRow($0, prefix: prefix) }) })
+    }
+
+    /// An Agents now row: agent names and task titles from the fixtures,
+    /// newest activity first.
+    private func agentRow(_ i: Int, prefix: String) -> WidgetFeed.AgentRow {
+        let agents = ["Brosnan", "Octavius", "Dalton", "Moore", "Higgins", "Release agent with a long name"]
+        let titles = [
+            ("iOS widgets: Waiting on…", "iOS widgets: Waiting on you, Voice mic, Blocked, Recent"),
+            ("Calendar landscape tab…", "Calendar landscape tab bar on iPad"),
+            ("Deploy gate refuses…", "Deploy gate refuses wrong-repo payloads"),
+            ("Email privacy", "Email privacy"),
+            ("Android briefing widget", "Android briefing widget"),
+            ("Push relay retries", "Push relay retries"),
+        ]
+        let stages: [(Int, Int, String)?] = [(4, 5, "running"), (2, 3, "running"), nil, (1, 4, "running"), (3, 3, "running"), (5, 6, "running")]
+        let status = ["in_progress", "in_progress", "in_review", "in_progress", "deploying", "in_progress"]
+        let t = titles[i % titles.count]
+        let stage = stages[i % stages.count]
+        return .init(
+            agentID: "\(prefix)g\(i)", agent: agents[i % agents.count], taskID: "0c000000-0000-4000-8000-00000000\(prefix == "a" ? "01" : "02")\(i)\(i)",
+            label: t.0, title: t.1, taskStatus: status[i % status.count], stage: stage.map { .init(position: $0.0, total: $0.1) },
+            stageStatus: stage?.2 ?? "review", brief: nil,
+            activeAt: ISO8601DateFormatter().string(from: now.addingTimeInterval(TimeInterval(-60 * (2 + 7 * i + (prefix == "a" ? 0 : 3))))))
     }
 
     private func feedStates() -> [(String, FeedEntry)] {
@@ -637,6 +634,52 @@ final class ExtensionRenderTests: XCTestCase {
         let short = CGSize(width: 322, height: 148)
         try framed("feed-waiting-medium-many-short", WaitingWidgetView(entry: feedStates()[2].1, family: .systemMedium), short)
         try framed("feed-recent-medium-several-short", RecentWidgetView(entry: several), short)
+    }
+
+    /// Agents now (device rev 5): medium and large, every state, the
+    /// on-device summary in place of the cut title, and the largest text.
+    func testAgentsNowWidget() throws {
+        let medium = CGSize(width: 338, height: 158)
+        let large = CGSize(width: 338, height: 354)
+        func framed<V: View>(_ name: String, _ view: V, _ size: CGSize, dark: Bool = false, type: DynamicTypeSize = .large) throws {
+            try save(
+                name, widgetFrame(view.environment(\.dynamicTypeSize, type).frame(width: size.width, height: size.height)),
+                size: CGSize(width: size.width + 24, height: size.height + 24), dark: dark)
+        }
+        let one = [fixtureInstalls[0]]
+        let two = Array(fixtureInstalls.prefix(2))
+        func entry(_ saved: [Install], _ results: [InstallResult<CachedWidgetFeed>], labels: [String: String] = [:]) -> FeedEntry {
+            var e = FeedEntry.merged(date: now, results: zip(saved, results).map { (install: $0.0, result: $0.1) }, saved: saved, scope: .all)
+            e.agentLabels = labels
+            return e
+        }
+        func ok(_ f: WidgetFeed) -> InstallResult<CachedWidgetFeed> { .ok(CachedWidgetFeed(feed: f, fetchedAt: now.addingTimeInterval(-60))) }
+        let some = feed(waiting: 0, blocked: 0, recent: 0, shipped: 0, agents: 3)
+        let many = feed(waiting: 0, blocked: 0, recent: 0, shipped: 0, agents: 6)
+        let lab = feed(waiting: 0, blocked: 0, recent: 0, shipped: 0, prefix: "b", agents: 2)
+        let summaries = Dictionary(
+            uniqueKeysWithValues: zip(many.agents!.rows.map(\.taskID), ["widgets", "calendar tab bar", "deploy gate payloads", "email privacy"]))
+        let states: [(String, FeedEntry)] = [
+            ("signed-out", entry(one, [.signedOut])),
+            ("not-loaded", entry(one, [.unreachable(lastKnown: nil, fetchedAt: nil)])),
+            ("unsupported", entry(one, [ok(feed(waiting: 0, blocked: 0, recent: 0, shipped: 0, agents: nil))])),
+            ("empty", entry(one, [ok(feed(waiting: 0, blocked: 0, recent: 0, shipped: 0))])),
+            ("some", entry(one, [ok(some)])),
+            ("many", entry(one, [ok(many)])),
+            ("summaries", entry(one, [ok(many)], labels: summaries)),
+            ("several", entry(two, [ok(some), ok(lab)])),
+        ]
+        for (state, e) in states {
+            for dark in [false, true] {
+                let suffix = dark ? "-dark" : ""
+                try framed("agents-now-medium-\(state)\(suffix)", AgentsNowWidgetView(entry: e, family: .systemMedium), medium, dark: dark)
+                try framed("agents-now-large-\(state)\(suffix)", AgentsNowWidgetView(entry: e, family: .systemLarge), large, dark: dark)
+            }
+        }
+        for (name, e) in [("summaries", states[6].1), ("several", states[7].1)] {
+            try framed("agents-now-medium-\(name)-ax5", AgentsNowWidgetView(entry: e, family: .systemMedium), medium, type: .accessibility5)
+            try framed("agents-now-large-\(name)-ax5", AgentsNowWidgetView(entry: e, family: .systemLarge), large, type: .accessibility5)
+        }
     }
 
     /// Stand-in for the system's control tile: iOS draws the tile and its

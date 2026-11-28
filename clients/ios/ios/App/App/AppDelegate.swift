@@ -27,6 +27,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         center.delegate = NotificationRouter.shared
         BurrowNotificationCategory.register(center: center)
         IntentAppHooks.install()
+        // Agents now's on-device labels (device rev 5): the background
+        // refresh is registered before launch finishes.
+        AgentsNowRefresh.shared.register()
         IntentTrace.append("launch sha=\(IntentTrace.buildSHA) state=\(application.applicationState.rawValue)")
         // Rings (stage 5): the CallKit provider exists, then PushKit starts,
         // both before launch returns, so a VoIP push that launched the app

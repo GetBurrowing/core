@@ -2,7 +2,8 @@ import AppIntents
 import Foundation
 import WidgetKit
 
-/// Which installs a My approvals widget shows (task 01a21e75 stage 3).
+/// Which installs a My queue widget (My approvals before device rev 5)
+/// shows (task 01a21e75 stage 3).
 ///
 /// `install` is the v1 parameter, kept so a widget placed before this
 /// change decodes unchanged: a legacy `install` that is still saved keeps
@@ -10,7 +11,7 @@ import WidgetKit
 /// explicit one-install `scope` wins over `install`. Each install is
 /// fetched and acted on with its own bearer only.
 struct ApprovalsWidgetIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "My approvals"
+    static var title: LocalizedStringResource = "My queue"
     static var description = IntentDescription("Choose the Burrow installs this widget shows.")
 
     /// v1: the one install a widget was pinned to.
@@ -49,13 +50,19 @@ struct ApprovalsProvider: AppIntentTimelineProvider {
     var cache = ApprovalsCache()
     var store = WidgetApprovalStore()
     var sender = WidgetApprovalSender()
+    /// My queue (device rev 5): the counts for the small size and the
+    /// open tasks under the approvals.
+    var counts = CountsProvider()
+    var tasksCache = QueueTasksCache()
 
     func placeholder(in context: Context) -> ApprovalsEntry { .preview }
 
     func snapshot(for configuration: ApprovalsWidgetIntent, in context: Context) async -> ApprovalsEntry {
         if context.isPreview { return .preview }
         let scope = configuration.widgetScope(saved: installs.installs)
-        return entries(scope: scope, unreachable: [], now: Date()).first ?? .preview
+        let now = Date()
+        return queue(entries(scope: scope, unreachable: [], now: now), counts: counts.cachedEntry(scope: scope, now: now), scope: scope).first
+            ?? .preview
     }
 
     func timeline(for configuration: ApprovalsWidgetIntent, in context: Context) async -> Timeline<ApprovalsEntry> {
@@ -87,9 +94,39 @@ struct ApprovalsProvider: AppIntentTimelineProvider {
                 break
             }
         }
+        async let countsEntry = counts.refreshedEntry(scope: scope)
+        await refreshTasks(covered)
+        let queueCounts = await countsEntry
         let now = Date()
         return Timeline(
-            entries: entries(scope: scope, unreachable: unreachable, now: now), policy: .after(now.addingTimeInterval(CountsEntry.refreshInterval)))
+            entries: queue(entries(scope: scope, unreachable: unreachable, now: now), counts: queueCounts, scope: scope),
+            policy: .after(now.addingTimeInterval(CountsEntry.refreshInterval)))
+    }
+
+    /// Each covered install's open tasks into the App Group; an install
+    /// that fails keeps what it had.
+    private func refreshTasks(_ covered: [Install]) async {
+        let client = client
+        let results = await InstallFanout.fetch(
+            installs: covered, client: client, fetch: { host in try await client.tasks(host: host, limit: QueueTasksCache.limit) })
+        for (install, result) in results {
+            if case .ok(let tasks) = result { tasksCache.write(CachedQueueTasks(tasks: tasks, fetchedAt: Date()), for: install.host) }
+        }
+    }
+
+    /// The approvals entries with My queue's counts and tasks.
+    private func queue(_ entries: [ApprovalsEntry], counts: CountsEntry, scope: WidgetScope) -> [ApprovalsEntry] {
+        let saved = installs.installs
+        let perInstall = scope.installs(from: saved).filter { client.isSignedIn(host: $0.host) }.map { install in
+            (host: install.host, label: InstallLabel.name(for: install.host, installs: saved), tasks: tasksCache.tasks(for: install.host)?.tasks ?? [])
+        }
+        let tasks = ApprovalsEntry.queueTasks(perInstall)
+        return entries.map { entry in
+            var entry = entry
+            entry.queueCounts = counts
+            entry.tasks = tasks
+            return entry
+        }
     }
 
     private func entries(scope: WidgetScope, unreachable: Set<String>, now: Date) -> [ApprovalsEntry] {

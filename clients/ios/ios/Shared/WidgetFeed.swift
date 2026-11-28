@@ -75,15 +75,58 @@ struct WidgetFeed: Codable, Equatable {
         }
     }
 
+    /// Agents now (device rev 5): work moving right now, one row per agent.
+    struct AgentRow: Codable, Equatable {
+        struct Stage: Codable, Equatable {
+            let position: Int
+            let total: Int
+        }
+
+        let agentID: String
+        let agent: String
+        let taskID: String
+        /// The server's short label: the title cut to 24 characters.
+        let label: String
+        /// The whole title: on-device summary input and its cache key.
+        let title: String?
+        let taskStatus: String
+        let stage: Stage?
+        let stageStatus: String
+        /// The first 300 characters of the description: on-device summary
+        /// input only, never shown and never logged.
+        let brief: String?
+        let activeAt: String?
+
+        var date: Date? { InstallUnreadStore.parseDate(activeAt) }
+
+        enum CodingKeys: String, CodingKey {
+            case agentID = "agent_id"
+            case agent
+            case taskID = "task_id"
+            case label, title
+            case taskStatus = "task_status"
+            case stage
+            case stageStatus = "stage_status"
+            case brief
+            case activeAt = "active_at"
+        }
+    }
+
+    struct Agents: Codable, Equatable {
+        let rows: [AgentRow]
+    }
+
     let asOf: String?
     let waiting: Waiting
     let blocked: Blocked
     let recent: Recent
     let shipped: Shipped
+    /// Nil from a server without the section (before the Agents now PR).
+    var agents: Agents? = nil
 
     enum CodingKeys: String, CodingKey {
         case asOf = "as_of"
-        case waiting, blocked, recent, shipped
+        case waiting, blocked, recent, shipped, agents
     }
 }
 
@@ -192,6 +235,8 @@ struct FeedEntry: TimelineEntry {
     let installs: [FeedInstall]
     /// "<install> only" for a widget pinned to one of several installs.
     var pinnedLabel: String? = nil
+    /// Agents now: the on-device summaries by task id (`TaskSummaryCache`).
+    var agentLabels: [String: String] = [:]
     /// Which step failed when there is nothing to show
     /// (`WidgetDiagnosis`): "HTTP 404", "no token", "no install"…
     var diagnosis: String? = nil
@@ -278,6 +323,43 @@ struct FeedEntry: TimelineEntry {
 
     var recentRows: [Recent] {
         interleave(feeds.map { install, feed in feed.recent.rows.map { Recent(host: install.host, installLabel: label(install), row: $0) } })
+    }
+
+    /// Agents now rows from every install, the most recent sign of life
+    /// first.
+    var agentRows: [AgentNow] {
+        feeds.flatMap { install, feed in
+            (feed.agents?.rows ?? []).map {
+                AgentNow(host: install.host, installLabel: label(install), row: $0, summary: agentLabels[$0.taskID])
+            }
+        }
+        .sorted { ($0.row.date ?? .distantPast) > ($1.row.date ?? .distantPast) }
+    }
+
+    /// Every loaded install answered without an `agents` section: the server
+    /// predates Agents now.
+    var agentsUnsupported: Bool {
+        let loaded = feeds.map(\.1)
+        return !loaded.isEmpty && loaded.allSatisfy { $0.agents == nil }
+    }
+
+    struct AgentNow: Equatable, Identifiable {
+        let host: String
+        let installLabel: String?
+        let row: WidgetFeed.AgentRow
+        /// The on-device summary, when one is cached for this title.
+        let summary: String?
+        var id: String { "\(host)|\(row.agentID)" }
+        var link: URL { DeepLink.task(host: host, id: row.taskID)?.url ?? DeepLink(host: host, path: "/tasks").url }
+        /// "widgets", or the server's cut title without a summary.
+        var label: String { summary ?? row.label }
+        /// "3/5", or the state with no plan: the progress at large text.
+        var shortProgress: String { row.stage.map { "\($0.position)/\($0.total)" } ?? row.stageStatus }
+        /// "3/5 running", or "review" with no plan.
+        var progress: String {
+            guard let stage = row.stage else { return row.stageStatus }
+            return "\(stage.position)/\(stage.total) \(row.stageStatus)"
+        }
     }
 
     /// The first install's newest shipped title (the server has no time on it).
@@ -377,7 +459,9 @@ struct FeedEntry: TimelineEntry {
         return FeedEntry(date: date, installs: parts, pinnedLabel: pinned)
     }
 
-    func at(_ date: Date) -> FeedEntry { FeedEntry(date: date, installs: installs, pinnedLabel: pinnedLabel, diagnosis: diagnosis) }
+    func at(_ date: Date) -> FeedEntry {
+        FeedEntry(date: date, installs: installs, pinnedLabel: pinnedLabel, agentLabels: agentLabels, diagnosis: diagnosis)
+    }
 
     /// "Not loaded yet · HTTP 404": the placeholder with the failed step.
     var notLoadedLine: String { diagnosis.map { "Not loaded yet · \($0)" } ?? "Not loaded yet" }
@@ -413,7 +497,12 @@ struct FeedEntry: TimelineEntry {
                         recent: .init(rows: [
                             .init(spaceID: "s1", pathSegment: "agents", kind: "channel", name: "Agents", counterpart: nil, unread: true)
                         ]),
-                        shipped: .init(count: 3, newestTitle: "Calendar landscape fix")),
+                        shipped: .init(count: 3, newestTitle: "Calendar landscape fix"),
+                        agents: .init(rows: [
+                            .init(
+                                agentID: "g1", agent: "Build agent", taskID: "t1", label: "Widget feed", title: "Widget feed", taskStatus: "in_progress",
+                                stage: .init(position: 3, total: 5), stageStatus: "running", brief: nil, activeAt: nil)
+                        ])),
                     fetchedAt: Date()))
         ])
 }

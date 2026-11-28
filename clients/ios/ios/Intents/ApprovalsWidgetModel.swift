@@ -6,12 +6,10 @@ import WidgetKit
 // app's unit tests drive the same code the widget runs.
 
 enum WidgetKinds {
-    /// Unchanged from v1, so a placed widget survives the update.
+    /// Unchanged from v1, so a placed widget survives the update: My
+    /// approvals' kind is My queue's since device rev 5 (My tasks and the
+    /// overview kinds were removed then).
     static let approvals = "com.kobo-ai.burrow.widgets.approvals"
-    /// Unchanged from v1 (task 01a21e75 stage 3 moved them to
-    /// `AppIntentConfiguration` under the same kinds).
-    static let tasks = "com.kobo-ai.burrow.widgets.tasks"
-    static let overview = "com.kobo-ai.burrow.widgets.overview"
     /// The feed widgets (task 01a21e75 stage 4).
     static let waiting = "com.kobo-ai.burrow.widgets.waiting"
     static let blocked = "com.kobo-ai.burrow.widgets.blocked"
@@ -20,6 +18,8 @@ enum WidgetKinds {
     static let feed = [waiting, blocked, recent, shipped]
     /// The Voice tile (task 01a21e75 stage 5).
     static let voice = "com.kobo-ai.burrow.widgets.voice"
+    /// Agents now (device rev 5).
+    static let agentsNow = "com.kobo-ai.burrow.widgets.agents-now"
 }
 
 /// What an intent wrote about one row, keyed by its `<host>|<id>`.
@@ -143,6 +143,33 @@ struct CachedApprovals: Codable, Equatable {
     var fetchedAt: Date
 }
 
+/// My queue's open tasks per install (device rev 5), from
+/// `GET /api/app/tasks` (open tasks assigned to the person), cached in the
+/// App Group like the approvals.
+struct CachedQueueTasks: Codable, Equatable {
+    var tasks: [BurrowTask]
+    var fetchedAt: Date
+}
+
+struct QueueTasksCache {
+    private static let keyPrefix = "burrow.queue.tasks.v1."
+    /// Rows asked for per install: the large size shows at most this many.
+    static let limit = 6
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults? = UserDefaults(suiteName: InstallStore.appGroup)) {
+        self.defaults = defaults ?? .standard
+    }
+
+    func tasks(for host: String) -> CachedQueueTasks? {
+        defaults.data(forKey: Self.keyPrefix + host).flatMap { try? JSONDecoder().decode(CachedQueueTasks.self, from: $0) }
+    }
+
+    func write(_ value: CachedQueueTasks, for host: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: Self.keyPrefix + host) }
+    }
+}
+
 struct ApprovalsCache {
     private static let keyPrefix = "suite.approvals.v1."
     let defaults: UserDefaults
@@ -225,6 +252,33 @@ struct ApprovalsEntry: TimelineEntry {
     /// Per install, for the summed count's breakdown and the failure line
     /// (task 01a21e75 stage 3). Empty for one install.
     var installs: [InstallCounts] = []
+    /// My queue (device rev 5): both counts for the small size, from
+    /// `/api/app/counts`; nil before they load.
+    var queueCounts: CountsEntry? = nil
+    /// My queue's open tasks, after the approvals, from every install.
+    var tasks: [QueueTask] = []
+
+    /// An open task assigned to the person, in its own install.
+    struct QueueTask: Equatable, Identifiable {
+        let host: String
+        let installLabel: String?
+        let task: BurrowTask
+        var id: String { "\(host)|\(task.id)" }
+        var link: URL { DeepLink.task(host: host, id: task.id)?.url ?? DeepLink(host: host, path: "/tasks").url }
+    }
+
+    /// Each install's tasks, interleaved, labelled only with several installs.
+    static func queueTasks(_ perInstall: [(host: String, label: String, tasks: [BurrowTask])]) -> [QueueTask] {
+        let several = perInstall.count > 1
+        let lists = perInstall.map { install in
+            install.tasks.map { QueueTask(host: install.host, installLabel: several ? install.label : nil, task: $0) }
+        }
+        var out: [QueueTask] = []
+        for index in 0..<(lists.map(\.count).max() ?? 0) {
+            for list in lists where index < list.count { out.append(list[index]) }
+        }
+        return out
+    }
 
     var count: Int { rows.count }
 

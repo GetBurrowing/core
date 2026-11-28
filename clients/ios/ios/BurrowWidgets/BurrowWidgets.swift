@@ -1,119 +1,45 @@
 import SwiftUI
 import WidgetKit
 
-// Home Screen widgets (canvas 01a10887, "Widgets"); the Lock Screen sizes
-// were removed in device rev 5. My tasks and the overview are static; My approvals (ApprovalsWidget.swift) is
-// interactive. The numeral is SF Pro Heavy; the widget target bundles no
-// font (canvas Q5).
+// Home Screen count widgets (canvas 01a10887, "Widgets"). My tasks, My
+// approvals and the approvals-and-tasks overview were folded into ONE
+// widget, My queue (MyQueueWidget.swift), in device rev 5; what is left
+// here are the count parts it draws.
 
-struct TasksWidget: Widget {
-    var body: some WidgetConfiguration {
-        // Kind unchanged (task 01a21e75 stage 3), so a placed widget survives
-        // and takes the All installs default.
-        AppIntentConfiguration(kind: WidgetKinds.tasks, intent: WidgetScopeIntent.self, provider: CountsProvider()) { entry in
-            SingleCountView(kind: .tasks, entry: entry)
-        }
-        .configurationDisplayName("My tasks")
-        .description("Open tasks assigned to you, across your Burrow installs or in one.")
-        .supportedFamilies([.systemSmall])
-        .contentMarginsDisabled()
-    }
-}
-
-struct OverviewWidget: Widget {
-    var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: WidgetKinds.overview, intent: WidgetScopeIntent.self, provider: CountsProvider()) { entry in
-            OverviewView(entry: entry)
-        }
-        .configurationDisplayName("My approvals and tasks")
-        .description("Both counts, each opening its own page.")
-        .supportedFamilies([.systemMedium])
-        .contentMarginsDisabled()
-    }
-}
-
-// MARK: - Views
-
-struct SingleCountView: View {
-    @Environment(\.widgetFamily) private var environmentFamily
+/// One count in My queue's small size: the label, then the numeral on a
+/// slab, info (cyan) fill ONLY when live, opening its own page.
+struct QueueCountSlab: View {
     let kind: SlabKind
     let entry: CountsEntry
-    /// Render tests only: `widgetFamily` cannot be set from outside WidgetKit.
-    var family: WidgetFamily?
-
-    var body: some View {
-        SlabView(kind: kind, entry: entry, compact: true)
-            .padding(8)
-            .widgetURL(entry.link(kind))
-            .containerBackground(BurrowColor.surface.color, for: .widget)
-    }
-}
-
-struct OverviewView: View {
-    @Environment(\.widgetFamily) private var environmentFamily
-    let entry: CountsEntry
-    /// Render tests only: `widgetFamily` cannot be set from outside WidgetKit.
-    var family: WidgetFamily?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(SlabKind.allCases, id: \.self) { kind in
-                Link(destination: entry.link(kind)) {
-                    SlabView(kind: kind, entry: entry)
-                }
-            }
-        }
-        .padding(8)
-        .containerBackground(BurrowColor.surface.color, for: .widget)
-    }
-}
-
-/// The signature count slab: label top-left, then a slab filling the rest
-/// with the numeral bottom-left and a one-line caption. Info (cyan) fill
-/// ONLY when `slabState` is `.live`.
-struct SlabView: View {
-    let kind: SlabKind
-    let entry: CountsEntry
-    /// The small size: "2 installs" in place of the per-install breakdown.
-    var compact = false
 
     var body: some View {
         let state = entry.state(kind)
         VStack(alignment: .leading, spacing: 0) {
             Text(kind.title)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(BurrowColor.onSurface.color)
                 .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-            VStack(alignment: .leading, spacing: 2) {
-                Spacer(minLength: 0)
-                if state != .signedOut, let count = entry.count(kind) {
-                    Text("\(count)")
-                        .font(.system(size: 56, weight: .heavy))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                }
-                Text(entry.caption(kind))
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                if state != .signedOut {
-                    InstallDetailLine(entry: entry, kind: kind, compact: compact)
-                }
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+            if state == .signedOut {
+                Image(systemName: "person.crop.circle.badge.exclamationmark").font(.system(size: 18, weight: .semibold))
+            } else {
+                Text(entry.count(kind).map(String.init) ?? "-")
+                    .font(.system(size: 30, weight: .heavy))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .neverTruncates("queue.count.\(kind.title)")
             }
-            .foregroundColor(state.usesLiveFill ? BurrowColor.onInfo.color : BurrowColor.onSurface.color)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            .background(
-                ContainerRelativeShape()
-                    .fill(state.usesLiveFill ? BurrowColor.info.color : BurrowColor.surfaceMuted.color)
-            )
         }
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, 6)
+        .foregroundColor(state.usesLiveFill ? BurrowColor.onInfo.color : BurrowColor.onSurface.color)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(
+            ContainerRelativeShape().fill(state.usesLiveFill ? BurrowColor.info.color : BurrowColor.surfaceMuted.color)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(kind.title), \(entry.caption(kind))")
         .accessibilityValue(entry.spokenBreakdown(kind) ?? "")
     }
 }
@@ -150,21 +76,5 @@ struct InstallDetailLine: View {
         if !compact, let breakdown = entry.breakdown(kind) { lines.append(Text(breakdown)) }
         if let count = entry.installCountLine { lines.append(Text(count)) }
         return lines
-    }
-}
-
-extension SlabKind {
-    var glyph: String {
-        switch self {
-        case .approvals: return "checkmark.seal"
-        case .tasks: return "checklist"
-        }
-    }
-
-    func noun(plural: Bool) -> String {
-        switch self {
-        case .approvals: return plural ? "approvals" : "approval"
-        case .tasks: return plural ? "tasks" : "task"
-        }
     }
 }

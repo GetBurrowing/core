@@ -427,7 +427,7 @@ enum ApprovalOutcome: Equatable {
     case alreadyHandled(by: String?)
 }
 
-struct BurrowTask: Decodable, Equatable {
+struct BurrowTask: Codable, Equatable {
     let id: String
     let title: String
     let status: String?
