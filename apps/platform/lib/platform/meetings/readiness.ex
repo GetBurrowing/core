@@ -162,7 +162,11 @@ defmodule Platform.Meetings.Readiness do
     |> Map.put(:media_reach, media_reach)
     |> Map.put(
       :transcription_primary,
-      probe_stt(passive.transcription_primary, rendered.stt_primary, rendered.stt_primary_base_url)
+      probe_stt(
+        passive.transcription_primary,
+        rendered.stt_primary,
+        rendered.stt_primary_base_url
+      )
     )
     |> Map.put(
       :transcription_backup,
@@ -176,7 +180,8 @@ defmodule Platform.Meetings.Readiness do
   def public_view(%{status: status, pieces: pieces}) do
     %{
       status: to_string(status),
-      pieces: Map.new(pieces, fn {name, %{state: state}} -> {to_string(name), to_string(state)} end)
+      pieces:
+        Map.new(pieces, fn {name, %{state: state}} -> {to_string(name), to_string(state)} end)
     }
   end
 
@@ -403,7 +408,11 @@ defmodule Platform.Meetings.Readiness do
   defp stt_base(_source, nil), do: nil
 
   defp req do
-    [retry: false, receive_timeout: @probe_timeout_ms, connect_options: [timeout: @probe_timeout_ms]]
+    [
+      retry: false,
+      receive_timeout: @probe_timeout_ms,
+      connect_options: [timeout: @probe_timeout_ms]
+    ]
     |> Keyword.merge(Application.get_env(:platform, :meetings_readiness_req_options, []))
     |> Req.new()
   end

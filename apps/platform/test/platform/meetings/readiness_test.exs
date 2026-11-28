@@ -215,7 +215,10 @@ defmodule Platform.Meetings.ReadinessTest do
 
     test "fallbacks that are not built yet say so" do
       pieces = Readiness.pieces()
-      assert %{state: :missing, reason: :device_transcription_not_built} = pieces.transcription_device
+
+      assert %{state: :missing, reason: :device_transcription_not_built} =
+               pieces.transcription_device
+
       assert %{state: :missing, reason: :assistant_backup_not_built} = pieces.assistant_backup
     end
 

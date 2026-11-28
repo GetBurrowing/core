@@ -249,6 +249,7 @@ defmodule PlatformWeb.HealthControllerTest do
       refute Jason.encode!(body) =~ "sha256:"
     end
   end
+
   # Task 01a223a2 stage 1: the meetings readiness object.
   describe "meetings readiness" do
     @key "test-static-api-key-0123456789"
