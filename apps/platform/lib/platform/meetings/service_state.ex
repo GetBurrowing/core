@@ -99,6 +99,56 @@ defmodule Platform.Meetings.ServiceState do
   @doc "A client reported its device cannot transcribe: transcription is down."
   def device_unavailable(%Room{} = room), do: call({:device_unavailable, room})
 
+  @runtime_kinds %{"stt" => :assistant, "tts" => :spoken_replies}
+  @runtime_tiers %{"normal" => :normal, "switched" => :switched, "down" => :down}
+  @runtime_reasons %{normal: nil, switched: :voice_runtime_backup, down: :voice_runtime_down}
+
+  @doc """
+  The meeting voice runtime's STT/TTS fallback report
+  (`meeting_activity_push`'s `service` argument): `%{"kind" => "stt" | "tts",
+  "tier" => "normal" | "switched" | "down"}`. STT moves the assistant's tier
+  (it can no longer hear), TTS moves spoken replies. Closed word lists: any
+  other value is refused, never coerced. Returns the tool's result map or
+  its error map.
+  """
+  @spec report_runtime(Platform.Meetings.Meeting.t(), map()) :: {:ok, map()} | {:error, map()}
+  def report_runtime(%Platform.Meetings.Meeting{} = meeting, service) when is_map(service) do
+    with {:ok, key} <- Map.fetch(@runtime_kinds, Map.get(service, "kind")),
+         {:ok, tier} <- Map.fetch(@runtime_tiers, Map.get(service, "tier")),
+         %Room{} = room <- Meetings.get_active_room(meeting.chat_space_id) do
+      reason = Map.fetch!(@runtime_reasons, tier)
+
+      _ =
+        case key do
+          :assistant -> assistant(room.id, tier, reason)
+          :spoken_replies -> spoken_replies(room.id, tier, reason)
+        end
+
+      {:ok,
+       %{
+         meeting_id: meeting.id,
+         service: %{kind: Map.get(service, "kind"), tier: Atom.to_string(tier)}
+       }}
+    else
+      nil ->
+        {:error,
+         %{
+           error: "meeting_activity_push: the meeting has no live room",
+           recoverable: true,
+           suggestion: "Report the service state while the meeting is live."
+         }}
+
+      _ ->
+        {:error,
+         %{
+           error:
+             "meeting_activity_push: service must be %{kind: \"stt\" | \"tts\", tier: \"normal\" | \"switched\" | \"down\"}",
+           recoverable: false,
+           suggestion: "Pass exactly those words; anything else is refused, not coerced."
+         }}
+    end
+  end
+
   @doc "Test seam: drop a room's state."
   def reset(room_id), do: call({:reset, room_id})
 
@@ -117,8 +167,6 @@ defmodule Platform.Meetings.ServiceState do
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
     # The device-segment rate window lives with the room state it guards.
     :ets.new(Platform.Meetings.DeviceTranscription.rate_table(), [:named_table, :public, :set])
-    # Backup replies the meeting assistant's text fallback is waiting for.
-    :ets.new(Platform.Meetings.AssistantFallback.pending_table(), [:named_table, :public, :set])
     {:ok, %{}}
   end
 

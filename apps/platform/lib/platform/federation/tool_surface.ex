@@ -5914,25 +5914,21 @@ defmodule Platform.Federation.ToolSurface do
     end
   end
 
-  # Task 01a223a2 stage 3: the meeting voice runtime reports its STT/TTS
-  # fallback tier through the optional `service` argument (no new tool).
-  # `state` is optional when `service` is given.
-  def execute("meeting_activity_push", %{"service" => service} = args, context)
-      when is_map(service) and not is_map_key(args, "state") do
-    with {:ok, %Agent{} = agent} <- activity_push_agent(context),
-         {:ok, meeting} <- activity_push_meeting(Map.get(args, "meeting_id")),
-         :ok <- activity_push_seated(meeting, agent) do
-      activity_push_service(meeting, service)
-    end
-  end
-
+  # Task 01a223a2: the voice runtime's optional `service` report; the
+  # mapping and the write live in `ServiceState.report_runtime/2`.
   def execute("meeting_activity_push", %{"service" => service} = args, context)
       when is_map(service) do
-    with {:ok, result} <-
-           execute("meeting_activity_push", Map.delete(args, "service"), context),
-         {:ok, %{service: reported}} <-
-           execute("meeting_activity_push", Map.delete(args, "state"), context) do
-      {:ok, Map.put(result, :service, reported)}
+    with {:ok, %Agent{} = agent} <- activity_push_agent(context),
+         {:ok, meeting} <- activity_push_meeting(Map.get(args, "meeting_id")),
+         :ok <- activity_push_seated(meeting, agent),
+         {:ok, reported} <- Platform.Meetings.ServiceState.report_runtime(meeting, service) do
+      if is_map_key(args, "state") do
+        with {:ok, result} <-
+               execute("meeting_activity_push", Map.delete(args, "service"), context),
+             do: {:ok, Map.put(result, :service, reported.service)}
+      else
+        {:ok, reported}
+      end
     end
   end
 
@@ -13649,47 +13645,6 @@ defmodule Platform.Federation.ToolSurface do
            recoverable: false,
            suggestion:
              "This tool must be called from an agent runtime; the caller's agent could not be resolved."
-         }}
-    end
-  end
-
-  @service_kinds %{"stt" => :assistant, "tts" => :spoken_replies}
-  @service_tiers %{"normal" => :normal, "switched" => :switched, "down" => :down}
-  @service_reasons %{normal: nil, switched: :voice_runtime_backup, down: :voice_runtime_down}
-
-  defp activity_push_service(meeting, service) do
-    with {:ok, key} <- Map.fetch(@service_kinds, Map.get(service, "kind")),
-         {:ok, tier} <- Map.fetch(@service_tiers, Map.get(service, "tier")),
-         %Meetings.Room{} = room <- Meetings.get_active_room(meeting.chat_space_id) do
-      reason = Map.fetch!(@service_reasons, tier)
-
-      _ =
-        case key do
-          :assistant -> Platform.Meetings.ServiceState.assistant(room.id, tier, reason)
-          :spoken_replies -> Platform.Meetings.ServiceState.spoken_replies(room.id, tier, reason)
-        end
-
-      {:ok,
-       %{
-         meeting_id: meeting.id,
-         service: %{kind: Map.get(service, "kind"), tier: Atom.to_string(tier)}
-       }}
-    else
-      nil ->
-        {:error,
-         %{
-           error: "meeting_activity_push: the meeting has no live room",
-           recoverable: true,
-           suggestion: "Report the service state while the meeting is live."
-         }}
-
-      _ ->
-        {:error,
-         %{
-           error:
-             "meeting_activity_push: service must be %{kind: \"stt\" | \"tts\", tier: \"normal\" | \"switched\" | \"down\"}",
-           recoverable: false,
-           suggestion: "Pass exactly those words; anything else is refused, not coerced."
          }}
     end
   end

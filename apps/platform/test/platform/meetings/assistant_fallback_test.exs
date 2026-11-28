@@ -36,6 +36,12 @@ defmodule Platform.Meetings.AssistantFallbackTest do
     end
   end
 
+  defmodule StubChat do
+    @moduledoc false
+    def chat(_message, _opts),
+      do: {:ok, %{content: "stub backup reply", model: "stub", usage: %{}}}
+  end
+
   @app_keys [
     :meeting_assistant_backup,
     :meeting_assistant_responder,
@@ -189,24 +195,108 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       assert state.assistant.reason == :answering_from_backup
       assert state.spoken_replies.tier == :switched
 
-      # The backup's reply carries the tag; the next message does not.
+      # The tag rides the reply, never the author: the dispatch carries it
+      # for a built-in reply, and the request carries it for a runtime reply
+      # that names the request.
+      assert signal.reply_metadata == %{"meeting_fallback" => "text_backup"}
+
+      {additions, []} =
+        Chat.ReplyContext.normalize(
+          %{"in_reply_to_message_id" => asked.id},
+          space.id,
+          signal.participant_id
+        )
+
+      assert additions["meeting_fallback"] == "text_backup"
+
       {:ok, reply} =
         Chat.post_message(%{
           space_id: space.id,
           participant_id: signal.participant_id,
-          content: "We ship Tuesday."
+          content: "We ship Tuesday.",
+          metadata: additions
         })
 
       assert reply.metadata["meeting_fallback"] == "text_backup"
 
-      {:ok, later} =
+      # The backup's next, unrelated post is NOT tagged.
+      {:ok, unrelated} =
         Chat.post_message(%{
           space_id: space.id,
           participant_id: signal.participant_id,
           content: "Anything else?"
         })
 
-      refute Map.has_key?(later.metadata || %{}, "meeting_fallback")
+      refute Map.has_key?(unrelated.metadata || %{}, "meeting_fallback")
+
+      {plain, []} =
+        Chat.ReplyContext.normalize(
+          %{"in_reply_to_message_id" => unrelated.id},
+          space.id,
+          human.id
+        )
+
+      refute Map.has_key?(plain, "meeting_fallback")
+    end
+
+    test "a built-in backup's reply is tagged through the dispatch option, and only it",
+         %{user: user, space: space, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+      backup = agent!("burrow-builtin-#{System.unique_integer([:positive])}", "Backup")
+      Application.put_env(:platform, :meeting_assistant_backup, {:agent, backup})
+      Application.put_env(:platform, :meeting_assistant_responder, Platform.Chat.AgentResponder)
+
+      saved =
+        Map.new(
+          [:chat_agent_module, :chat_agent_dispatch_mode],
+          &{&1, Application.fetch_env(:platform, &1)}
+        )
+
+      Application.put_env(:platform, :chat_agent_module, __MODULE__.StubChat)
+      Application.put_env(:platform, :chat_agent_dispatch_mode, :sync)
+
+      on_exit(fn ->
+        Enum.each(saved, fn
+          {key, {:ok, value}} -> Application.put_env(:platform, key, value)
+          {key, :error} -> Application.delete_env(:platform, key)
+        end)
+      end)
+
+      text = "Burrow, summarise please."
+      spoken!(room, user, text)
+      _row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      backup_participant = Chat.get_agent_participant(space.id, backup)
+
+      replies =
+        space.id
+        |> Chat.list_messages(top_level_only: true, limit: 20)
+        |> Enum.filter(&(&1.participant_id == backup_participant.id))
+
+      assert [reply] = replies
+      assert reply.content == "stub backup reply"
+      assert reply.metadata["meeting_fallback"] == "text_backup"
+
+      {:ok, unrelated} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: backup_participant.id,
+          content: "Unrelated."
+        })
+
+      refute Map.has_key?(unrelated.metadata || %{}, "meeting_fallback")
+    end
+
+    test "reply_metadata is a closed key list" do
+      assert Chat.ReplyContext.reply_metadata(%{
+               "meeting_fallback" => "text_backup",
+               "agent_id" => "x"
+             }) ==
+               %{"meeting_fallback" => "text_backup"}
+
+      assert Chat.ReplyContext.reply_metadata(%{"meeting_fallback" => 1}) == %{}
+      assert Chat.ReplyContext.reply_metadata(nil) == %{}
     end
 
     test "no backup at all: the assistant is down and the row fails", %{

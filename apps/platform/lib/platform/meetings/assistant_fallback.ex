@@ -46,12 +46,7 @@ defmodule Platform.Meetings.AssistantFallback do
 
   @slug "meeting-assistant"
   @tag "text_backup"
-  @pending_table :meeting_assistant_fallback_pending
-  @pending_ttl_ms 120_000
   @front_door Platform.Meetings.VoiceFrontDoor
-
-  @doc "The table of awaited backup replies; `ServiceState` owns it."
-  def pending_table, do: @pending_table
 
   @doc "The metadata value a backup reply carries."
   def tag, do: @tag
@@ -167,15 +162,22 @@ defmodule Platform.Meetings.AssistantFallback do
              participant_id: author.id,
              content: row.chunk_excerpt,
              content_type: "text",
-             metadata: %{"meeting_fallback_request" => @tag, "source" => "meeting_voice"}
+             metadata: %{
+               "meeting_fallback_request" => @tag,
+               "source" => "meeting_voice",
+               # A runtime reply that names this message
+               # (`in_reply_to_message_id`) carries the tag
+               # (`Chat.ReplyContext.reply_metadata/1`).
+               "reply_metadata" => %{"meeting_fallback" => @tag}
+             }
            }) do
-      expect_reply(space_id, backup.id)
-
+      # A built-in agent's reply carries it through the dispatch option.
       responder().maybe_dispatch(%{
         reason: :mention,
         participant_id: backup.id,
         message_id: message.id,
-        space_id: space_id
+        space_id: space_id,
+        reply_metadata: %{"meeting_fallback" => @tag}
       })
 
       :ok
@@ -277,46 +279,5 @@ defmodule Platform.Meetings.AssistantFallback do
       {:error, reason} when is_atom(reason) -> {:error, reason}
       _ -> {:error, :no_room}
     end
-  end
-
-  # ── Reply tagging ─────────────────────────────────────────────────────
-
-  defp expect_reply(space_id, participant_id) do
-    :ets.insert(
-      @pending_table,
-      {{space_id, participant_id}, System.monotonic_time(:millisecond) + @pending_ttl_ms}
-    )
-  rescue
-    ArgumentError -> :ok
-  end
-
-  @doc """
-  Called by `Platform.Chat.post_message/2` on every insert: a message from
-  the backup agent's participant in a space where a backup reply is awaited
-  gets `metadata.meeting_fallback = "text_backup"`, once.
-  """
-  @spec tag_reply_attrs(map()) :: map()
-  def tag_reply_attrs(attrs) when is_map(attrs) do
-    space_id = attrs[:space_id] || attrs["space_id"]
-    participant_id = attrs[:participant_id] || attrs["participant_id"]
-    key = {space_id, participant_id}
-    now = System.monotonic_time(:millisecond)
-
-    case :ets.lookup(@pending_table, key) do
-      [{^key, expires_at}] when expires_at > now ->
-        :ets.delete(@pending_table, key)
-        put_tag(attrs)
-
-      _ ->
-        attrs
-    end
-  rescue
-    ArgumentError -> attrs
-  end
-
-  defp put_tag(attrs) do
-    key = if Enum.any?(Map.keys(attrs), &is_binary/1), do: "metadata", else: :metadata
-    metadata = Map.get(attrs, key) || %{}
-    Map.put(attrs, key, Map.put(metadata, "meeting_fallback", @tag))
   end
 end

@@ -86,13 +86,48 @@ defmodule Platform.Chat.ReplyContext do
 
   defp put_reply_to({additions, dropped}, id, space_id, agent_participant_id) do
     case check(id, space_id, agent_participant_id) do
-      {:ok, _message} ->
-        {Map.put(additions, "reply_to_message_id", id), dropped}
+      {:ok, message} ->
+        additions =
+          additions
+          |> Map.put("reply_to_message_id", id)
+          |> Map.merge(reply_metadata(message))
+
+        {additions, dropped}
 
       {:drop, reason} ->
         {additions, [%{field: "in_reply_to_message_id", reason: reason} | dropped]}
     end
   end
+
+  # The keys a message may ask its reply to carry (task 01a223a2 stage 4):
+  # `metadata["reply_metadata"]` on the message being answered, or
+  # `AgentResponder`'s `:reply_metadata` signal option. A closed list, so a
+  # request can never stamp an arbitrary key on someone else's reply.
+  @reply_metadata_keys ~w(meeting_fallback)
+
+  @doc """
+  The reply metadata a message asks for, from its `metadata["reply_metadata"]`
+  (or a bare map), limited to the closed key list, string values only.
+  Only a reply that NAMES the message (`in_reply_to_message_id`, or the
+  dispatch that answers it) carries it; nothing else that participant posts
+  does.
+  """
+  @spec reply_metadata(Message.t() | map() | nil) :: %{optional(String.t()) => String.t()}
+  def reply_metadata(%Message{metadata: %{"reply_metadata" => requested}}),
+    do: reply_metadata(requested)
+
+  def reply_metadata(%Message{}), do: %{}
+
+  def reply_metadata(requested) when is_map(requested) do
+    for {key, value} <- requested,
+        key = to_string(key),
+        key in @reply_metadata_keys,
+        is_binary(value),
+        into: %{},
+        do: {key, value}
+  end
+
+  def reply_metadata(_), do: %{}
 
   @doc """
   The `in_reply_to_message_id` checks above, in that order, for a reply posted
