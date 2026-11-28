@@ -235,6 +235,36 @@ case meetings_intent_env.("MEETINGS_INTENT_PROVIDER") do
     }
 end
 
+# Meetings render names (task 01a223a2 stage 2), written by the installer
+# into core-platform's env and read by Platform.Meetings.Readiness. Non-secret
+# words and hosts only:
+#   MEETINGS_TRANSCRIPTION            on | device | off
+#   MEETINGS_TRANSCRIPTION_OFF_REASON / _REDUCED_REASON   a reason code
+#   MEETINGS_STT_PRIMARY / MEETINGS_STT_BACKUP            hosted | local | none
+#   MEETINGS_STT_PRIMARY_BASE_URL / MEETINGS_STT_BACKUP_BASE_URL  hosted only
+#   MEETINGS_TURN                     on | off
+# Guarded on MEETINGS_TRANSCRIPTION being set, so an install rendered before
+# stage 2 (and config/test.exs's injected empty map) is left alone.
+meetings_render_env = fn name ->
+  case System.get_env(name) do
+    nil -> nil
+    value -> if String.trim(value) == "", do: nil, else: String.trim(value)
+  end
+end
+
+if meetings_render_env.("MEETINGS_TRANSCRIPTION") do
+  config :platform, :meetings_rendered, %{
+    transcription: meetings_render_env.("MEETINGS_TRANSCRIPTION"),
+    off_reason: meetings_render_env.("MEETINGS_TRANSCRIPTION_OFF_REASON"),
+    reduced_reason: meetings_render_env.("MEETINGS_TRANSCRIPTION_REDUCED_REASON"),
+    stt_primary: meetings_render_env.("MEETINGS_STT_PRIMARY"),
+    stt_backup: meetings_render_env.("MEETINGS_STT_BACKUP"),
+    stt_primary_base_url: meetings_render_env.("MEETINGS_STT_PRIMARY_BASE_URL"),
+    stt_backup_base_url: meetings_render_env.("MEETINGS_STT_BACKUP_BASE_URL"),
+    turn: meetings_render_env.("MEETINGS_TURN")
+  }
+end
+
 # DESIGN_EVALUATOR_PROVIDER  the designer's independent evaluator (task
 #                     01a1f048): grades published prototypes on a DIFFERENT
 #                     vendor's model than the designer runs on. Only `openai`

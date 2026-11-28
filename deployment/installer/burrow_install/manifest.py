@@ -202,6 +202,13 @@ SCHEMA = {
         "transcription": _bool(False),
         "stt_endpoint": _str(),
         "stt_model": _str(),
+        # Core task 01a223a2 stage 2: a second [[models.endpoints]] entry the
+        # transcriber falls back to (STT_FALLBACK_*). Unset, with a declared
+        # primary and the local speech server running, the local server is
+        # the implicit backup. Unset stt_endpoint with the local server
+        # running makes the local server the primary.
+        "stt_fallback_endpoint": _str(),
+        "stt_fallback_model": _str(),
         # Meeting intent model (core task 01a1e5da stage 4): rendered into
         # core-platform's env as MEETINGS_INTENT_* (registry.meetings_intent_env).
         # intent_endpoint names a [[models.endpoints]] entry, like stt_endpoint.

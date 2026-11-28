@@ -398,18 +398,30 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         for needle in ("UDP 7882", "ICE-TCP on 7881", "443", "SNI", "follow-up"):
             self.assertIn(needle, joined)
 
-    def test_no_voice_worker_or_speaches_rendered(self):
+    def test_voice_worker_absent_and_speaches_only_where_the_tier_fits(self):
+        # Core task 01a223a2 stage 2 (deliberate edit; was
+        # test_no_voice_worker_or_speaches_rendered). The local speech server
+        # is now expected wherever the size tier's measured budget fits it,
+        # and a fresh `setup init` turns it on there. This fixture is the
+        # small tier, where it does not fit (registry.SPEACHES_PEAK_MB), so
+        # it stays absent. The meeting voice worker is packaged for no
+        # installer target yet (its own break task) and stays absent always.
+        self.assertFalse(registry.local_speech_fits(load(DO_MEETINGS)["install"]["size_tier"]))
         raw = load(DO_MEETINGS)
         raw["services"]["voice"] = True
         raw["voice"]["accelerator"] = "cpu"
         voiced = build(valid(raw), registry_auth=DO_AUTH, customer_secrets=DO_MEETINGS_CUSTOMER)
         # Positive control: the same (redacted) search finds speaches when voiced.
-        voiced_scan = identity_scan_files(voiced)["compose.yaml"]
-        self.assertTrue("speaches" in voiced_scan, "speaches absent when voiced")
+        voiced_scan = identity_scan_files(voiced)
+        self.assertTrue("speaches" in voiced_scan["compose.yaml"], "speaches absent when voiced")
         # Generated values redacted: 'TTS_' is four urlsafe characters.
         for rel, text in self.scan.items():
             for absent in ("speaches", "voice-worker", "burrow-voice", "TTS_"):
                 with self.subTest(file=rel, absent=absent):
+                    self.assertNotIn(absent, text)
+        for rel, text in voiced_scan.items():
+            for absent in ("voice-worker", "burrow-voice", "meeting-voice-agent"):
+                with self.subTest(voiced=rel, absent=absent):
                     self.assertNotIn(absent, text)
 
     def test_files_service_gets_no_stt_base_url(self):

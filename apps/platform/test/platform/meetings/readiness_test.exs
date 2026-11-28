@@ -190,6 +190,20 @@ defmodule Platform.Meetings.ReadinessTest do
       assert %{state: :ok} = Readiness.pieces().transcription_primary
     end
 
+    test "device mode (no server route) is reduced with its code, never off or ok" do
+      for {reason, code} <- [
+            {"stt_endpoint_required", :stt_endpoint_required},
+            {"local_speech_tier_too_small", :local_speech_tier_too_small},
+            {"local_speech_off", :local_speech_off},
+            {"not a code we wrote", :no_server_transcription}
+          ] do
+        rendered!(%{transcription: "device", reduced_reason: reason, stt_primary: "none"})
+        pieces = Readiness.pieces()
+        assert %{state: :reduced, reason: ^code} = pieces.transcription_primary
+        assert %{state: :missing, reason: :stt_backup_none} = pieces.transcription_backup
+      end
+    end
+
     test "transcription_backup is missing until the transcriber can use it" do
       rendered!(%{transcription: "on", stt_primary: "hosted", stt_backup: "none"})
 

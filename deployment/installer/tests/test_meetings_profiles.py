@@ -130,6 +130,34 @@ class MeetingsProfileTest(unittest.TestCase):
             (registry.MEETINGS_LIMITS_LINE, registry.MEETINGS_PEAKS_LINE), (0.90, 0.85)
         )
 
+    def test_local_speech_server_budget_per_tier(self):
+        # Core task 01a223a2 stage 2: speaches added to the single-host
+        # siblings at each tier, from the measured SPEACHES_PEAK_MB. The lines
+        # are never raised to make it fit; a tier that does not fit runs no
+        # local server by default (its meetings transcribe on the device).
+        self.assertEqual(registry.SPEACHES_PEAK_MB, 1280)
+        for tier in ("small", "medium", "large"):
+            with self.subTest(tier=tier):
+                base_limits, base_peaks, host = registry.meetings_budget(tier)
+                limits, peaks, _ = registry.meetings_budget(tier, voice=True)
+                self.assertEqual(limits - base_limits, math.ceil(1.2 * registry.SPEACHES_PEAK_MB))
+                self.assertEqual(peaks - base_peaks, registry.SPEACHES_PEAK_MB)
+                fits = (
+                    limits <= registry.MEETINGS_LIMITS_LINE * host
+                    and peaks < registry.MEETINGS_PEAKS_LINE * host
+                )
+                self.assertEqual(registry.local_speech_fits(tier), fits)
+        # Measured 2026-11-28: small is 3479 of 3524 MiB before speaches, so
+        # its 1536 MiB limit does not fit; no measured tier fits today.
+        self.assertEqual(registry.meetings_budget("small"), (3479, 3133, 3915))
+        self.assertEqual(registry.meetings_budget("small", voice=True), (5015, 4413, 3915))
+        self.assertFalse(registry.local_speech_fits("small"))
+
+    def test_budget_helper_matches_this_files_sums(self):
+        for tier in ("small", "medium"):
+            with self.subTest(tier=tier):
+                self.assertEqual(registry.meetings_budget(tier), budget(tier))
+
     def test_medium_tier_unchanged(self):
         # The do-droplet-8gb golden (test_render.GoldenTest) pins the whole
         # render; here, its embeddings row is today's, not the small tier's.

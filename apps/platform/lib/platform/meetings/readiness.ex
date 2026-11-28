@@ -37,7 +37,9 @@ defmodule Platform.Meetings.Readiness do
 
   Core cannot see the installer's manifest, so the renderer passes
   non-secret NAMES into core-platform's environment (stage 2):
-  `MEETINGS_TRANSCRIPTION=on|off`, `MEETINGS_TRANSCRIPTION_OFF_REASON=<code>`,
+  `MEETINGS_TRANSCRIPTION=on|device|off` (device: no server route, each
+  participant's device transcribes, reported `:reduced` with
+  `MEETINGS_TRANSCRIPTION_REDUCED_REASON`), `MEETINGS_TRANSCRIPTION_OFF_REASON=<code>`,
   `MEETINGS_STT_PRIMARY=hosted|local|none`, `MEETINGS_STT_BACKUP=...`, and
   optionally `MEETINGS_STT_PRIMARY_BASE_URL`, `MEETINGS_STT_BACKUP_BASE_URL`
   and `MEETINGS_TURN=on|off`. An absent name means the install was rendered
@@ -85,6 +87,14 @@ defmodule Platform.Meetings.Readiness do
     "stt_key_source_missing" => :stt_key_source_missing,
     "stt_endpoint_required" => :stt_endpoint_required,
     "mac_voice_unsupported" => :mac_voice_unsupported
+  }
+
+  # Why a server route is absent and each participant's device transcribes
+  # (MEETINGS_TRANSCRIPTION=device, installer stage 2). Same allowlist rule.
+  @reduced_reasons %{
+    "stt_endpoint_required" => :stt_endpoint_required,
+    "local_speech_tier_too_small" => :local_speech_tier_too_small,
+    "local_speech_off" => :local_speech_off
   }
 
   @assistant_slug "meeting-assistant"
@@ -229,6 +239,7 @@ defmodule Platform.Meetings.Readiness do
     %{
       transcription: blank(source[:transcription]),
       off_reason: blank(source[:off_reason]),
+      reduced_reason: blank(source[:reduced_reason]),
       stt_primary: blank(source[:stt_primary]),
       stt_backup: blank(source[:stt_backup]),
       stt_primary_base_url: blank(source[:stt_primary_base_url]),
@@ -241,6 +252,7 @@ defmodule Platform.Meetings.Readiness do
     %{
       transcription: System.get_env("MEETINGS_TRANSCRIPTION"),
       off_reason: System.get_env("MEETINGS_TRANSCRIPTION_OFF_REASON"),
+      reduced_reason: System.get_env("MEETINGS_TRANSCRIPTION_REDUCED_REASON"),
       stt_primary: System.get_env("MEETINGS_STT_PRIMARY"),
       stt_backup: System.get_env("MEETINGS_STT_BACKUP"),
       stt_primary_base_url: System.get_env("MEETINGS_STT_PRIMARY_BASE_URL"),
@@ -285,6 +297,11 @@ defmodule Platform.Meetings.Readiness do
     end
   end
 
+  # No server route: the meeting transcribes on each participant's device.
+  # Reduced, never off (task 01a223a2 direction, 2026-11-28).
+  defp primary_piece(%{transcription: "device", reduced_reason: reason}),
+    do: entry(:reduced, Map.get(@reduced_reasons, reason, :no_server_transcription))
+
   defp primary_piece(%{transcription: "off", off_reason: "disabled_by_owner"}),
     do: entry(:down, :disabled_by_owner)
 
@@ -311,6 +328,7 @@ defmodule Platform.Meetings.Readiness do
     end
   end
 
+  defp backup_piece(%{transcription: "device"}), do: entry(:missing, :stt_backup_none)
   defp backup_piece(%{transcription: "off"}), do: entry(:missing, :transcription_off)
   defp backup_piece(_rendered), do: entry(:missing, :stt_not_rendered)
 
