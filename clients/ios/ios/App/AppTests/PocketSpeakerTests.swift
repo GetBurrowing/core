@@ -785,7 +785,8 @@ final class PocketSpeakerTests: XCTestCase {
 
         let refused = await plugin.removeVoice(voice: "pocket-tts:marius")
         XCTAssertEqual(refused["reason"] as? String, "with_engine")
-        XCTAssertEqual((await plugin.removeVoice(voice: "en-best"))["reason"] as? String, "unknown_voice")
+        let notPocket = await plugin.removeVoice(voice: "en-best")
+        XCTAssertEqual(notPocket["reason"] as? String, "unknown_voice")
     }
 
     func testRemovingTheEngineLeavesNoModelFileAndRepliesFallToARealSystemVoice() async {
