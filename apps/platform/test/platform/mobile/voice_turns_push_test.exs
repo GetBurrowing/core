@@ -35,7 +35,26 @@ defmodule Platform.Mobile.VoiceTurnsPushTest do
     end
   end
 
+  # The turn is routed to the built-in agent. With no provider credentials
+  # its dispatch fails and ReplyFailure posts a notice, which (task 01a2239d
+  # stage 1) ends `await_reply/4` at once as `state: "failed"`. These cases
+  # need an agent that stays silent so the waiter keeps waiting, so its
+  # chat call is a no-reply that posts no notice.
+  defmodule SilentAgent do
+    def chat(_body, _opts), do: {:error, :ignore}
+  end
+
   setup do
+    previous_chat = Application.fetch_env(:platform, :chat_agent_module)
+    Application.put_env(:platform, :chat_agent_module, SilentAgent)
+
+    on_exit(fn ->
+      case previous_chat do
+        {:ok, module} -> Application.put_env(:platform, :chat_agent_module, module)
+        :error -> Application.delete_env(:platform, :chat_agent_module)
+      end
+    end)
+
     router = Process.whereis(AttentionRouter) || start_supervised!({AttentionRouter, []})
     Sandbox.allow(Repo, self(), router)
     store = Process.whereis(ActiveAgentStore) || start_supervised!({ActiveAgentStore, []})
