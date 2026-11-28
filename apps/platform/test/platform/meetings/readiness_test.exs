@@ -409,7 +409,10 @@ defmodule Platform.Meetings.ReadinessTest do
       Application.delete_env(:platform, :livekit)
       rendered!(%{})
       test_pid = self()
-      stub(fn conn -> send(test_pid, :called) && Req.Test.json(conn, %{}) end)
+      stub(fn conn ->
+        send(test_pid, :called)
+        Req.Test.json(conn, %{})
+      end)
 
       probe = Readiness.probe()
       assert probe.pieces.livekit.state == :missing
@@ -444,7 +447,11 @@ defmodule Platform.Meetings.ReadinessTest do
     end
 
     test "the cache's boot message logs the summary" do
-      log = capture_log(fn -> send(Cache, :boot_log) && :sys.get_state(Cache) end)
+      log =
+        capture_log(fn ->
+          send(Cache, :boot_log)
+          :sys.get_state(Cache)
+        end)
       assert log =~ "[meetings] livekit missing livekit_not_rendered"
     end
   end
