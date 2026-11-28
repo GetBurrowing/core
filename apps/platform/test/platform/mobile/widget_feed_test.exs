@@ -573,6 +573,7 @@ defmodule Platform.Mobile.WidgetFeedTest do
       assert row.stage_status == "running"
       assert String.starts_with?(row.brief, "Line one secret ")
       assert String.length(row.brief) <= 301
+      assert DateTime.diff(row.active_at, DateTime.add(now, -60, :second), :second) |> abs() <= 1
       refute Map.has_key?(row, :description)
     end
 

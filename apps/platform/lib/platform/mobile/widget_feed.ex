@@ -53,7 +53,8 @@ defmodule Platform.Mobile.WidgetFeed do
       no row. Each row: `agent_id`, `agent` (the agent's name), `task_id`,
       `label` (the title cut to 24 characters on a word boundary with an
       ellipsis, `label/1`), `task_status`, `stage` (`%{position, total}`),
-      `stage_status` (`state/2`: `review`, `deploying`, or `running`), and
+      `stage_status` (`state/2`: `review`, `deploying`, or `running`),
+      `active_at` (the last sign of life, so clients can merge installs), and
       `brief`: the first 300 characters of the description on one line
       (markup stripped), the ONLY description text sent, as input for the
       app's on-device summary (the app writes a 2 to 4 word label from the
@@ -411,7 +412,8 @@ defmodule Platform.Mobile.WidgetFeed do
           task_status: task.status,
           stage: current && %{position: current.index, total: length(plan_stages)},
           stage_status: state(status, current && current.status),
-          brief: one_line(task.description, @brief_max)
+          brief: one_line(task.description, @brief_max),
+          active_at: task.at
         }
       end)
 
