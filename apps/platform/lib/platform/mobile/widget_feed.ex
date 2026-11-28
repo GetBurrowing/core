@@ -36,29 +36,28 @@ defmodule Platform.Mobile.WidgetFeed do
       transition to `done` at or after the start of today in
       `Platform.Memory.Insights.Disseminator.timezone/0` (the briefing's
       zone). `count` and the newest one's title.
-    * `agents` ("Agents now", task 01a21e75 device rev 5): what each agent is
-      working on right now. A task counts when an agent is its current
-      assignee (`assignee_type == "agent"`), it is not soft-deleted, it is
-      in a visible project (the same visibility as `blocked`) and its status
-      is one of #{inspect(~w(planning in_progress in_review deploying blocked))},
-      AND it has had real work in the last 24 hours: a stage started or
-      completed, a validation evaluated, or a runtime ack, heartbeat,
-      progress, start or finish event. `tasks.updated_at` is NOT activity
-      (batch touches bump it; on live data most in_progress tasks were
-      stale). ONE row per agent, its most recently active such task; rows
-      newest activity first, at most 6. IDLE AGENTS ARE LEFT OUT: an agent
-      with no such task has no row, so the widget lists only who is working. Each row: `agent_id`, `agent` (the agent's
-      name), `task_id`, `label` (the title cut to 24 characters on a word
-      boundary with an ellipsis, `label/1`), `task_status`, `stage`
-      (`%{position, total}` in the current plan, the latest approved or
-      completed version, or `nil` with no plan) and `stage_status`
-      (`state/2`: `blocked`, also when a `metadata["blocked_reason"]` was
-      stamped at or after the task's last activity, `review`, `deploying`,
-      `planning`, or the stage's own status), and `brief`: the first 300 characters of the
-      description on one line (markup stripped), the ONLY description text
-      sent, as input for the app's on-device summary (device rev 5: the app
-      writes a 2 to 4 word label from the title and brief and never sends
-      either anywhere).
+    * `agents` ("Agents now", task 01a21e75 device rev 5): work that is
+      moving RIGHT NOW. A row needs BOTH: (1) the task's current plan (the
+      latest approved or completed version) has a stage whose status is
+      `running`, and (2) a sign of life within the last 60 minutes
+      (`@active_within_minutes`): a stage started or completed, a validation
+      evaluated, or a runtime ack, heartbeat, progress, start or finish
+      event. `tasks.updated_at` is NOT a sign of life (batch touches bump
+      it). The task: an agent is its current assignee (`assignee_type ==
+      "agent"`), not soft-deleted, in a visible project (the same
+      visibility as `blocked`), status `in_progress`, `in_review` or
+      `deploying`. Blocked tasks are LEFT OUT, as is a task whose
+      `metadata["blocked_reason"]` (no ack, safety net, dead letter) was
+      stamped at or after its last sign of life. ONE row per agent, its most
+      recently active such task; newest first, at most 6. Idle agents have
+      no row. Each row: `agent_id`, `agent` (the agent's name), `task_id`,
+      `label` (the title cut to 24 characters on a word boundary with an
+      ellipsis, `label/1`), `task_status`, `stage` (`%{position, total}`),
+      `stage_status` (`state/2`: `review`, `deploying`, or `running`), and
+      `brief`: the first 300 characters of the description on one line
+      (markup stripped), the ONLY description text sent, as input for the
+      app's on-device summary (the app writes a 2 to 4 word label from the
+      title and brief and never sends either anywhere).
 
   ## Message text
 
@@ -92,9 +91,10 @@ defmodule Platform.Mobile.WidgetFeed do
   @agent_rows 6
   @label_max 24
   @brief_max 300
-  @active_within_hours 24
+  # Agents now shows only work moving NOW: a sign of life this recent.
+  @active_within_minutes 60
   @runtime_activity ~w(execution.acked execution.heartbeat execution.progress execution.started execution.finished)
-  @working_statuses ~w(planning in_progress in_review deploying blocked)
+  @working_statuses ~w(in_progress in_review deploying)
   @ellipsis "…"
 
   @type t :: %{
@@ -356,7 +356,7 @@ defmodule Platform.Mobile.WidgetFeed do
   # ── agents ─────────────────────────────────────────────────────────────
 
   defp agents(project_ids, now) do
-    since = DateTime.add(now, -@active_within_hours * 3600, :second)
+    since = DateTime.add(now, -@active_within_minutes * 60, :second)
     activity = activity_since(since)
 
     latest =
@@ -379,23 +379,29 @@ defmodule Platform.Mobile.WidgetFeed do
         }
       )
 
-    tasks =
+    candidates =
       from(l in subquery(latest),
         join: a in Agent,
         on: a.id == l.agent_id,
         order_by: [desc: l.at, desc: l.id],
-        limit: @agent_rows,
         select: %{task: l, agent: a.name}
       )
       |> Repo.all()
+      |> Enum.reject(&blocked_since?(&1.task.metadata, &1.task.at))
 
-    stages = current_stages(Enum.map(tasks, & &1.task.id))
+    stages = current_stages(Enum.map(candidates, & &1.task.id))
+
+    # Only a task whose current plan has a stage RUNNING right now.
+    tasks =
+      candidates
+      |> Enum.filter(&("running" in Map.get(stages, &1.task.id, [])))
+      |> Enum.take(@agent_rows)
 
     rows =
       Enum.map(tasks, fn %{task: task, agent: agent} ->
         plan_stages = Map.get(stages, task.id, [])
         current = current_stage(plan_stages)
-        status = if blocked_since?(task.metadata, task.at), do: "blocked", else: task.status
+        status = task.status
 
         %{
           agent_id: task.agent_id,
@@ -459,9 +465,9 @@ defmodule Platform.Mobile.WidgetFeed do
     from(a in subquery(all), group_by: a.task_id, select: %{task_id: a.task_id, at: max(a.at)})
   end
 
-  # Blocked: the task says so, or the orchestration layer stamped a blocked
-  # reason after the task's last activity (the stamp persists past an
-  # unblock, so an older stamp does not count).
+  # Blocked (left out): the orchestration layer stamped a blocked reason
+  # (no ack, safety net, dead letter) at or after the task's last sign of
+  # life. The stamp persists past an unblock, so an older one does not count.
   defp blocked_since?(%{"blocked_reason" => reason} = metadata, at) when is_binary(reason) do
     case DateTime.from_iso8601(metadata["blocked_reason_at"] || "") do
       {:ok, stamped, _} -> DateTime.compare(stamped, at) != :lt
