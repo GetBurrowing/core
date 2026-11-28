@@ -254,7 +254,11 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   """
   def service_area(assigns) do
     ~H"""
-    <div id={@id} data-role="meeting-service-area" class={["relative w-full shrink-0 empty:hidden", @class]}>
+    <div
+      id={@id}
+      data-role="meeting-service-area"
+      class={["relative w-full shrink-0 empty:hidden", @class]}
+    >
       <.strap :if={@notices != []} id={"#{@id}-strap"} notices={@notices} status_open={@open} />
       <.status_panel :if={@open} id={"#{@id}-status"} notices={@all} open={@open} />
     </div>
@@ -424,7 +428,11 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
           class="flex items-start gap-2"
         >
           <.tier_icon tier={notice.tier} class="mt-0.5 size-4 shrink-0" />
-          <span class={["min-w-0 flex-1 break-words", notice.tier == :switched && "font-medium", notice.tier != :switched && "font-semibold"]}>
+          <span class={[
+            "min-w-0 flex-1 break-words",
+            notice.tier == :switched && "font-medium",
+            notice.tier != :switched && "font-semibold"
+          ]}>
             {notice.text}
           </span>
         </li>
