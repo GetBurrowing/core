@@ -1,15 +1,10 @@
----
-title: Meetings dependencies
-summary: What each meeting piece needs, per install type, and how an install reports it.
-order: 14
-verified_at: "f6f89c99"
----
-
 # Meetings dependencies
 
 ## What it is
 
 The inventory of every piece a meeting depends on (media, transcription and its backups, spoken replies, the meeting assistant and the intent model), and whether each install type gets it **pre-set** (works on a fresh install with no hand step), **manual** (works only after an operator edits the manifest or runs a step by hand) or **missing** (no path exists today).
+
+This page lives outside `docs/burrow/` on purpose: that directory is the product docs corpus every install serves to its agents, with a fixed topic list and an index token budget, and this is an operator inventory. It was planned as `docs/burrow/meetings-dependencies.md`; the stage 5 proof reads it here.
 
 Measured from core f6f89c99, burrow-cloud ef1c0a3 and meeting-transcriber 604ca2f on 2026-11-28 (task 01a223a2 stage 1). Nothing on a customer or production install was read except through public `/health`.
 
@@ -121,5 +116,3 @@ The proof script `deployment/installer/proof/meetings.sh` reads the table betwee
   - `media_reach` reads reduced (`turn_not_rendered` or `turn_off`) until TURN/TLS on 443 ships and the installer renders `MEETINGS_TURN`.
   - `assistant_runtime` and `spoken_replies` read missing on installer targets until the meeting voice agent is packaged.
 - Assuming adding the hosted speech-key secret fixes existing hosted installs: it fixes only new ones until the re-mint step in task 01a22279 ships.
-
-_Last verified at f6f89c99._

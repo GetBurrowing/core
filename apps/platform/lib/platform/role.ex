@@ -568,6 +568,13 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
+      file: "lib/platform/meetings/readiness.ex",
+      class: :request,
+      note:
+        "probe/0: one ListRooms POST and one GET per speech endpoint, only from the keyed /health?deep=meetings request (task 01a223a2)"
+    },
+    %{
+      kind: :http,
       file: "lib/platform/meetings.ex",
       class: :request,
       note:
