@@ -23,6 +23,7 @@ Burrow Docs explain how Burrow works and ship with the product; your organizatio
 - Experiments: burrow/page/experiments.md - Testing alternatives at a decision point - surfaces, variants, assignments, results.
 - Play: burrow/page/play.md - Playable review builds of game tasks, streamed live into a game-stream canvas.
 - Installs and the burrow CLI: burrow/page/installs.md - What an install is, and how an agent's machine joins one with the burrow CLI.
+- Meetings dependencies: burrow/page/meetings-dependencies.md - What each meeting piece needs, per install type, and how an install reports it.
 
 To read a topic, call `memory_view` with its path, or find it with `memory_search`.
 

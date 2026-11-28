@@ -226,6 +226,9 @@ defmodule Platform.Role do
     Platform.Meetings.SayRegistry,
     Platform.Meetings.VoiceSeatCache,
     Platform.Meetings.AgentActivity.Store,
+    # ETS owner: the meetings readiness cache. Its one timer fires once at
+    # boot to log the not-ok pieces; it reads, never writes (task 01a223a2).
+    Platform.Meetings.Readiness.Cache,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
