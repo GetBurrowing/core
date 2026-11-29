@@ -269,6 +269,7 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_mic, :ready)
       |> assign(:speaking_id, nil)
       |> assign(:native_conn, nil)
+      |> assign(:native_turn_clock, nil)
       |> assign(:native_turn_ids, %{})
       |> assign(:native_replies, %{})
       |> assign(:native_announce, nil)
@@ -1120,6 +1121,7 @@ defmodule PlatformWeb.VoiceLive do
       text: message.content,
       meta: "on device · #{clock(at)}"
     })
+    |> assign(:native_turn_clock, clock(at))
     |> assign(:mic_state, :thinking)
     |> start_answer_timer()
   end
@@ -1157,12 +1159,15 @@ defmodule PlatformWeb.VoiceLive do
 
   # A front-door reply answered by another agent (task 01a2239d stage 4)
   # carries `front_door.answered_by`; its bubble meta reads "from <Name> ·
-  # {clock}". The name comes from the partner list only, never an id.
+  # {clock}", the device clock of the turn it answers, so it never reads in
+  # another time zone than the turn above it. The name comes from the
+  # partner list only, never an id.
   defp attribute(turn, socket, %{metadata: %{"front_door" => %{"answered_by" => by}}})
        when is_binary(by) do
     with %{agent: %{id: fd_id}} when fd_id != by <- socket.assigns.partner,
          %{agent: %{name: name}} <- Enum.find(socket.assigns.partners, &(&1.agent.id == by)) do
-      Map.put(turn, :meta, "from #{name} · #{clock(nil)}")
+      at = socket.assigns.native_turn_clock || clock(nil)
+      Map.put(turn, :meta, "from #{name} · #{at}")
     else
       _ -> turn
     end

@@ -66,12 +66,12 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
     other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
 
     for {answered_by, expect} <- [
-          {other.id, "from Helper · "},
+          {other.id, "from Helper · 9:41 AM"},
           {front_door.id, nil},
           {Ecto.UUID.generate(), nil}
         ] do
       view = ready!(conn)
-      c = turn!(view, "ct-#{System.unique_integer([:positive])}")
+      c = turn!(view, "ct-#{System.unique_integer([:positive])}", "9:41 AM")
       bubbles = view |> doc() |> q("#voice-turns > .agent") |> Enum.count()
 
       {:ok, _} =
@@ -88,9 +88,8 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
       assert LazyHTML.text(last) =~ "Asking Helper. From Helper: the answer."
       meta = last |> LazyHTML.query("[data-reply-from]") |> LazyHTML.text() |> String.trim()
 
-      if expect,
-        do: assert(meta =~ ~r/^from Helper · [0-9]{1,2}:[0-9]{2}$/),
-        else: assert(meta == "")
+      # The clock is the device's, from the turn it answers.
+      assert meta == (expect || "")
 
       # One bubble: the "Asking" sentence is the reply's first, not its own.
       assert view |> doc() |> q("#voice-turns > .agent") |> Enum.count() == bubbles + 1
@@ -140,8 +139,10 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
     view
   end
 
-  defp turn!(view, id \\ "ct-s") do
-    hook(view, "voice_native_turn", %{"text" => "tell me", "client_turn_id" => id})
+  defp turn!(view, id \\ "ct-s", at \\ nil) do
+    params = %{"text" => "tell me", "client_turn_id" => id}
+    params = if at, do: Map.put(params, "at", at), else: params
+    hook(view, "voice_native_turn", params)
     assert_reply(view, %{ok: true})
     assigns(view).native_conn
   end
