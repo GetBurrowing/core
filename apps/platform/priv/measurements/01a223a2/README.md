@@ -1,0 +1,143 @@
+# Meetings rig kit (task 01a223a2)
+
+A review rig on moon for the meeting fallbacks: a dev media server, a stub
+model, a recognizer stub and a voice spy. It makes every e2e case of task
+01a223a2 runnable inside the known limits:
+
+- headless Chrome has no working speech recognizer and no voices;
+- the proof VM publishes only https and ssh, so it carries no call media;
+- the proof VM's identity provider is passkey-only, with no scripted sign-in
+  (task 01a224e4-c99f-7000-9aff-b42050870014).
+
+**Inert in the release.** `priv/` rides in the release image, like the other
+`priv/measurements/` kits, but nothing in the app loads, links or runs these
+files. They run only on moon, by hand.
+
+No product or vendor name is written in prose here. Identifiers the code
+already uses (the `LIVEKIT_*` env names, the webhook route) appear as they
+are, and the media images are derived from the installer's pin.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `rig.sh` | `media-up`, `wire`, `stub-up`, `chrome-up`, `rpc`, `down`. Every container is named `rig-01a223a2-*`. |
+| `stub_model.py` | Standard-library chat-completions server: `GET /v1/models`, `POST /v1/chat/completions` (streaming and not), one fixed sentence. `--fail` answers 503, `--hang` never answers. No key; it rejects nothing. Its `/v1/models` alone is also a stub speech endpoint for the readiness probe. |
+| `cdp_stubs.js` | Page script for `Page.addScriptToEvaluateOnNewDocument`: the recognizer stub (`window.__rig.recognizer`), the `speechSynthesis.speak` spy (`window.__spoken`) and the synthesis-unavailable switch (`window.__rig.synthesis.unavailable`). |
+| `transcriber_sim.sh` | `join <room>`, `say <room> <text> [<user_id>]`, `leave`: a transcriber participant through the real signed webhook, and primary segments through `POST /api/meetings/segments`. |
+
+## Rules (moon is shared)
+
+- Run every command ON MOON, in the FOREGROUND, as `rocks`.
+- Only named containers (`rig-01a223a2-*`). `rig.sh` checks each port is free
+  before it binds, and refuses if not.
+- Never print the media key pair: `rig.sh media-up` writes it into
+  `$RIG_DIR` (default `~/rig-01a223a2`, mode 700) and nothing echoes it.
+  `MEETING_AGENT_TOKEN` exists only inside the dev BEAM's VM; `say` reads it
+  there by NAME and pipes it straight into curl's header input.
+- Never `podman inspect`; filter `ps` to your own containers.
+- Teardown removes only what this rig created, and untags only the images it
+  pulled (recorded in `$RIG_DIR/pulled-images`).
+
+## Recipe
+
+Set these once per shell (values from step a):
+
+```bash
+export DEV_CONTAINER=dev-platform-<worktree>
+export DEV_PORT=<port spawn printed>
+KIT=/var/home/rocks/dev-from-hive/<worktree>/apps/platform/priv/measurements/01a223a2
+```
+
+### (a) The branch's dev server, proved live
+
+On hive: `~/cron/spawn-dev-on-moon.sh <worktree>` (the worktree at the branch
+tip under `/home/queen/sources/worktrees/`). Read the port it prints. Then
+prove the UI is live before measuring anything:
+
+```bash
+curl -sI http://192.168.1.200:$DEV_PORT/assets/js/app.js | head -1   # 200
+```
+
+and, in a page, `typeof window.liveSocket !== "undefined" && liveSocket.isConnected()`.
+
+### (b) Dev media server, wired to the dev server
+
+```bash
+$KIT/rig.sh media-up     # ports 7880 tcp, 7881 tcp, 7882 udp must be free
+$KIT/rig.sh wire         # inside the dev VM: media url and key pair, MEETING_AGENT_TOKEN
+```
+
+`media-up` generates a per-run key pair, starts the media server image the
+installer pins (`deployment/installer/burrow_install/registry.py`) on host
+networking, and points its webhook at
+`http://192.168.1.200:$DEV_PORT/api/webhooks/livekit`, signed with that pair,
+so transcriber joins and leaves reach `ServiceState.transcriber_present/2`.
+`wire` sets the dev VM's `:livekit` app env and `MEETING_AGENT_TOKEN` inside
+that VM (a dev BEAM restart forgets both; run `wire` again).
+
+### (c) The stub model as the install's Burrow and the intent model
+
+```bash
+$KIT/rig.sh stub-up                 # or: stub-up --fail / stub-up --hang
+$KIT/rig.sh rpc '
+  import Ecto.Query
+  alias Platform.{Repo, Agents.Agent, Agents.AgentRuntime}
+  owner = Repo.one(from u in Platform.Accounts.User, order_by: [asc: u.inserted_at], limit: 1)
+  runtime = Repo.get_by(AgentRuntime, runtime_id: "rig-01a223a2-burrow") ||
+    Repo.insert!(%AgentRuntime{owner_user_id: owner.id, status: "active",
+      runtime_id: "rig-01a223a2-burrow", display_name: "rig burrow", managed_by: "install"})
+  attrs = %{name: "Burrow", status: "active", kind: "external", endpoint_kind: "openai_compat",
+    base_url: "http://192.168.1.200:18080/v1", model: "rig-stub", runtime_id: runtime.id}
+  agent = case Repo.get_by(Agent, slug: "burrow") do
+    nil -> Repo.insert!(Agent.changeset(%Agent{}, Map.put(attrs, :slug, "burrow")))
+    a -> Repo.update!(Agent.changeset(a, attrs))
+  end
+  Repo.update!(Ecto.Changeset.change(runtime, agent_id: agent.id))
+  {:ok, _} = Platform.Roles.set_override("meetings.intent_classify", agent.id)
+  Platform.Meetings.Readiness.Cache.clear()
+  inspect({Platform.Meetings.OnDeviceVoice.answerable?(agent), Platform.Meetings.AssistantFallback.backup_status() |> elem(0)})
+'
+```
+
+It should print `{:ok, :ok}`: `OnDeviceVoice.answerable?/1` is `:ok` and the
+meeting assistant's text backup resolves. For the provisioned speech case,
+declare the stub's `/v1/models` as the primary speech endpoint through the
+dev container's `MEETINGS_STT_*` names (respawn with `EXTRA_ENV`).
+
+### (d) Two people in their own CDP targets, with fake media
+
+```bash
+$KIT/rig.sh chrome-up    # CDP on moon's 127.0.0.1:19222 only
+```
+
+From the machine that drives CDP, tunnel to it with its own ssh process
+(`ssh -f -N -o ControlMaster=no -L 127.0.0.1:<p>:127.0.0.1:19222 rocks@moon.local`).
+Create two browser contexts (`Target.createBrowserContext`), one target in
+each (`Target.createTarget` with that `browserContextId`), install
+`cdp_stubs.js` in each with `Page.addScriptToEvaluateOnNewDocument`, then
+sign each in: `http://192.168.1.200:$DEV_PORT/dev/login?as=a` and `?as=b`.
+Never index into `/json/list`: other agents share Chrome instances on moon.
+
+Drive the transcriber with `transcriber_sim.sh join|say|leave` and the room
+name `space-<space uuid>`. Read the state words with
+`curl -s http://192.168.1.200:$DEV_PORT/health`.
+
+### (e) Teardown
+
+```bash
+$KIT/rig.sh down                                    # rig containers, run dir, pulled images
+ssh queen@hive.local '~/cron/teardown-dev-on-moon.sh <worktree>'   # dev BEAM and its own database
+```
+
+Close your own CDP targets and your ssh tunnel. Remove nothing you did not
+create.
+
+## Checks
+
+```bash
+python3 -I -m py_compile stub_model.py
+node --check cdp_stubs.js
+bash -n rig.sh && bash -n transcriber_sim.sh && shellcheck -x rig.sh transcriber_sim.sh
+ruff check stub_model.py
+```
