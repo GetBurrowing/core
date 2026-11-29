@@ -7,9 +7,8 @@ defmodule Platform.Repo.Migrations.EnsureFrontDoorAgent do
   text turns for, on its next deploy, with no manual step.
 
   Plain SQL, insert-only: `INSERT ... WHERE NOT EXISTS` on the slug in ANY
-  workspace, so an install that already has the row (Kobo's
-  01a0db75-037c-7001-96ff-d2a14fdb707f, seeded with its voice runtime) is
-  never touched. The row is the bare agent (`kind: native`, `status:
+  workspace, so an install that already has the row (one seeded by hand
+  with its voice runtime) is never touched. The row is the bare agent (`kind: native`, `status:
   active`, `accepts_chat: true`, name "Burrow"); every other column takes
   its database default.
 

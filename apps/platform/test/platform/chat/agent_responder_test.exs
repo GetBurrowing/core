@@ -1598,8 +1598,17 @@ defmodule Platform.Chat.AgentResponderTest do
         |> Chat.list_messages(limit: 20)
         |> Enum.filter(&(&1.participant_id == conn.agent_participant_id))
 
-      assert Enum.any?(replies, &(&1.metadata["source"] == "voice_front_door"))
-      refute Enum.any?(replies, &Platform.Chat.ReplyFailure.notice?/1)
+      # No agent here can answer, so the front door's line is the turn's
+      # failure notice (stage 3), never a QuickAgent notice for itself.
+      assert replies == []
+
+      [notice] =
+        conn.space_id
+        |> Chat.list_messages(limit: 20)
+        |> Enum.filter(&Platform.Chat.ReplyFailure.notice?/1)
+
+      assert notice.metadata["cause"] == "no_agent"
+      assert notice.metadata["agent_id"] == front_door.id
     end
   end
 end

@@ -365,12 +365,12 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
     end
 
     test "an existing row is never modified; a missing file is backfilled" do
-      # The shape of Kobo's seeded row: its own id, name and voice_config.
-      kobo_id = "01a0db75-037c-7001-96ff-d2a14fdb707f"
+      # The shape of an install's hand-seeded row: its own id, name and voice_config.
+      seeded_id = "01a0db75-037c-7001-96ff-d2a14fdb707f"
 
       existing =
         Repo.insert!(%Agent{
-          id: kobo_id,
+          id: seeded_id,
           slug: "meeting-assistant",
           name: "Seeded voice",
           status: "active",
@@ -378,20 +378,20 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
         })
 
       {:ok, _} =
-        Platform.Agents.MemoryContext.upsert_workspace_file(kobo_id, "SOUL.md", "Edited soul.")
+        Platform.Agents.MemoryContext.upsert_workspace_file(seeded_id, "SOUL.md", "Edited soul.")
 
       assert {:ok, agent} = VoiceFrontDoor.ensure_agent()
-      assert agent.id == kobo_id
+      assert agent.id == seeded_id
 
-      after_row = Repo.get!(Agent, kobo_id)
+      after_row = Repo.get!(Agent, seeded_id)
       assert after_row.name == "Seeded voice"
       assert after_row.voice_config == existing.voice_config
       assert after_row.updated_at == existing.updated_at
 
-      assert Platform.Agents.MemoryContext.get_workspace_file(kobo_id, "SOUL.md").content ==
+      assert Platform.Agents.MemoryContext.get_workspace_file(seeded_id, "SOUL.md").content ==
                "Edited soul."
 
-      assert Platform.Agents.MemoryContext.get_workspace_file(kobo_id, "IDENTITY.md").content =~
+      assert Platform.Agents.MemoryContext.get_workspace_file(seeded_id, "IDENTITY.md").content =~
                "Burrow"
     end
   end

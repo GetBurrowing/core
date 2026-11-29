@@ -218,6 +218,9 @@ defmodule PlatformWeb.ChatLive.MeetingHooksInviteTest do
          %{conn: conn, space: space} do
       # Since task 01a05553 the list is the ACTIVE AGENT ROSTER, so an empty
       # space is no longer enough to empty the section. Both are asserted.
+      # The Voice front door is on every install since task 01a2239d stage 3.
+      Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
       assert Chat.list_space_agents(space.id) == []
       assert Chat.list_agents_for_picker() == []
 

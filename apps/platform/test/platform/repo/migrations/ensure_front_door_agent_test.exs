@@ -60,7 +60,7 @@ defmodule Platform.Repo.Migrations.EnsureFrontDoorAgentTest do
     assert length(rows()) == 1
   end
 
-  test "a database that already has the row (Kobo's seeded one) is left alone" do
+  test "a database that already has the row (an install's hand-seeded one) is left alone" do
     clear!()
 
     existing =

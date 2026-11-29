@@ -2957,6 +2957,9 @@ defmodule PlatformWeb.TasksLiveTest do
     end
 
     test "Create & Request Plan submit still functions with deploy_target", %{conn: conn} do
+      # The Voice front door is on every install since task 01a2239d stage 3.
+      Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
       project = create_project()
 
       {:ok, project} =
