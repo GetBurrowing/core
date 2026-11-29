@@ -6,7 +6,8 @@ defmodule Platform.Meetings.OpenQuestionPilot.ProviderLM do
   (`Platform.Agents.Providers.Ollama.chat/3`, via the meter's
   `live_module`) with the SAME options `IntentClassifier.call_provider/5`
   uses: `temperature: 0.0`, `max_tokens: 1024`,
-  `chat_template_kwargs: %{"enable_thinking" => false}`, and the agent's
+  `chat_template_kwargs: %{"enable_thinking" => false}`, the per-call
+  `receive_timeout` (`IntentClassifier.model_timeout_ms/0`), and the agent's
   `base_url` / `model`. Options Imp passes per call are ignored on
   purpose, so the two arms differ in the program, never in sampling.
 
@@ -69,7 +70,8 @@ defmodule Platform.Meetings.OpenQuestionPilot.ProviderLM do
       model: Map.get(agent, :model),
       temperature: 0.0,
       max_tokens: 1024,
-      chat_template_kwargs: %{"enable_thinking" => false}
+      chat_template_kwargs: %{"enable_thinking" => false},
+      receive_timeout: Platform.Meetings.IntentClassifier.model_timeout_ms()
     ]
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
