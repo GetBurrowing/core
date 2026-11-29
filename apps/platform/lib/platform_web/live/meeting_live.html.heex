@@ -2454,6 +2454,14 @@
              off; the preference persists through the always-mounted
              `#meeting-captions-persist-host`). Turning captions off never
              touches transcription: the CC pulse keeps breathing. --%>
+          <%!-- The fallback notices (task 01a223a2 stage 4): one strap, in
+               flow above the captions strip and the control row, and Meeting status. --%>
+          <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+            id="meeting-service-stage"
+            notices={assigns[:meeting_service_notices] || []}
+            all={assigns[:meeting_service_all] || []}
+            open={assigns[:meeting_status_open] || false}
+          />
           <div
             :if={@captions_visible}
             data-role="meeting-captions-shell"
@@ -2501,14 +2509,6 @@
               </button>
             </div>
           </div>
-          <%!-- The fallback notices (task 01a223a2 stage 4): one strap, in
-               flow above the control row, and Meeting status. --%>
-          <PlatformWeb.Components.Meetings.ServiceNotice.service_area
-            id="meeting-service-stage"
-            notices={assigns[:meeting_service_notices] || []}
-            all={assigns[:meeting_service_all] || []}
-            open={assigns[:meeting_status_open] || false}
-          />
           <CallShell.call_controls
             data-role="meeting-stage-controls"
             class="min-h-[46px] w-full shrink-0 gap-2 rounded-box border border-edge bg-base-100 px-3"

@@ -363,6 +363,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   attr(:tier, :atom, default: nil)
 
+  # No background utility on the mark: a hero icon is a mask painted with
+  # currentColor through background-color, so a bg class repaints the glyph
+  # itself (measured on the stage 4 rig).
   @doc "The small mark on an affected control; nothing for switched or normal."
   def tier_mark(assigns) do
     ~H"""
@@ -371,13 +374,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       data-role="meeting-service-mark"
       data-tier={@tier}
       aria-hidden="true"
-      class={[
-        # No background utility: a hero icon is a mask painted with
-        # currentColor through background-color, so a bg class would
-        # repaint the glyph itself (measured on the stage 4 rig).
-        "absolute -top-0.5 -right-0.5 size-3.5",
-        icon_class(@tier)
-      ]}
+      class={["absolute -top-0.5 -right-0.5 size-3.5", icon_class(@tier)]}
     >
     </span>
     """
