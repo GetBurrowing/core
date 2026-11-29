@@ -121,6 +121,8 @@ each (`Target.createTarget` with that `browserContextId`), install
 `cdp_stubs.js` in each with `Page.addScriptToEvaluateOnNewDocument`, then
 sign each in: `http://192.168.1.200:$DEV_PORT/dev/login?as=a` and `?as=b`.
 Never index into `/json/list`: other agents share Chrome instances on moon.
+The rig's Chrome treats the dev server's plain-http origin as secure, so
+`navigator.mediaDevices` (fake camera and microphone) exists there.
 
 Drive the transcriber with `transcriber_sim.sh join|say|leave` and the room
 name `space-<space uuid>`. Read the state words with

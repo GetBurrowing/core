@@ -179,6 +179,7 @@ cmd_stub_up() {
 }
 
 cmd_chrome_up() {
+  need_dev
   mkdir -p "$RIG_DIR" && chmod 700 "$RIG_DIR"
   podman container exists "$CHROME_CTR" && die "$CHROME_CTR already exists; run down first"
   port_free t "$CHROME_PORT" || die "tcp $CHROME_PORT is in use on moon"
@@ -188,7 +189,8 @@ cmd_chrome_up() {
     --no-sandbox --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CHROME_PORT" \
     --remote-allow-origins='*' --use-fake-device-for-media-stream \
     --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required \
-    --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" >/dev/null
+    --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" \
+    --unsafely-treat-insecure-origin-as-secure="http://$MOON_IP:$DEV_PORT" >/dev/null
   log "$CHROME_CTR up, CDP on 127.0.0.1:$CHROME_PORT (moon loopback; tunnel to reach it)"
 }
 
