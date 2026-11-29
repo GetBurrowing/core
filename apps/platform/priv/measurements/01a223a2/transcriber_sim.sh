@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A simulated meeting transcriber for the 01a223a2 rig (task 01a223a2 v3
-# stage 4). Run ON MOON after `rig.sh media-up` and `rig.sh wire`.
+# stage 4). Run ON THE RIG HOST after `rig.sh media-up` and `rig.sh wire`.
 #
 #   transcriber_sim.sh join  <room>                      join as a transcriber
 #   transcriber_sim.sh say   <room> <text> [<user_id>]   post one primary segment
@@ -67,7 +67,7 @@ print(json.dumps({"room_sid": "RM_rig", "room_name": os.environ["ROOM"], "segmen
   cmd_rpc '"Authorization: Bearer " <> System.fetch_env!("MEETING_AGENT_TOKEN")' |
     curl -sS -o /dev/null -w "segments %{http_code}\n" \
       -H @- -H "Content-Type: application/json" \
-      --data-binary "$payload" "http://$MOON_IP:$DEV_PORT/api/meetings/segments"
+      --data-binary "$payload" "http://$RIG_HOST_IP:$DEV_PORT/api/meetings/segments"
 }
 
 cmd_leave() {

@@ -1,6 +1,6 @@
 # Meetings rig kit (task 01a223a2)
 
-A review rig on moon for the meeting fallbacks: a dev media server, a stub
+A review rig, on the shared build host, for the meeting fallbacks: a dev media server, a stub
 model, a recognizer stub and a voice spy. It makes every e2e case of task
 01a223a2 runnable inside the known limits:
 
@@ -11,7 +11,7 @@ model, a recognizer stub and a voice spy. It makes every e2e case of task
 
 **Inert in the release.** `priv/` rides in the release image, like the other
 `priv/measurements/` kits, but nothing in the app loads, links or runs these
-files. They run only on moon, by hand.
+files. They run only on the rig host, by hand.
 
 No product or vendor name is written in prose here. Identifiers the code
 already uses (the `LIVEKIT_*` env names, the webhook route) appear as they
@@ -26,9 +26,9 @@ are, and the media images are derived from the installer's pin.
 | `cdp_stubs.js` | Page script for `Page.addScriptToEvaluateOnNewDocument`: the recognizer stub (`window.__rig.recognizer`), the `speechSynthesis.speak` spy (`window.__spoken`) and the synthesis-unavailable switch (`window.__rig.synthesis.unavailable`). |
 | `transcriber_sim.sh` | `join <room>`, `say <room> <text> [<user_id>]`, `leave`: a transcriber participant through the real signed webhook, and primary segments through `POST /api/meetings/segments`. |
 
-## Rules (moon is shared)
+## Rules (the rig host is shared)
 
-- Run every command ON MOON, in the FOREGROUND, as `rocks`.
+- Run every command ON THE RIG HOST, in the FOREGROUND, as its build user.
 - Only named containers (`rig-01a223a2-*`). `rig.sh` checks each port is free
   before it binds, and refuses if not.
 - Never print the media key pair: `rig.sh media-up` writes it into
@@ -46,17 +46,19 @@ Set these once per shell (values from step a):
 ```bash
 export DEV_CONTAINER=dev-platform-<worktree>
 export DEV_PORT=<port spawn printed>
-KIT=/var/home/rocks/dev-from-hive/<worktree>/apps/platform/priv/measurements/01a223a2
+export RIG_HOST_IP=<the rig host's LAN address>
+KIT=<the synced copy of the worktree on the rig host>/apps/platform/priv/measurements/01a223a2
 ```
 
 ### (a) The branch's dev server, proved live
 
-On hive: `~/cron/spawn-dev-on-moon.sh <worktree>` (the worktree at the branch
-tip under `/home/queen/sources/worktrees/`). Read the port it prints. Then
+Spawn the branch's per-worktree dev BEAM with the e2e rig skill's spawn script
+(the e2e rig skill in the skills catalog names the hosts), from a
+worktree at the branch tip. Read the port it prints. Then
 prove the UI is live before measuring anything:
 
 ```bash
-curl -sI http://192.168.1.200:$DEV_PORT/assets/js/app.js | head -1   # 200
+curl -sI http://$RIG_HOST_IP:$DEV_PORT/assets/js/app.js | head -1   # 200
 ```
 
 and, in a page, `typeof window.liveSocket !== "undefined" && liveSocket.isConnected()`.
@@ -71,13 +73,13 @@ $KIT/rig.sh wire         # inside the dev VM: media url and key pair, MEETING_AG
 `media-up` generates a per-run key pair, starts the media server image the
 installer pins (`deployment/installer/burrow_install/registry.py`) on host
 networking, and points its webhook at
-`http://192.168.1.200:$DEV_PORT/api/webhooks/livekit`, signed with that pair,
+`http://$RIG_HOST_IP:$DEV_PORT/api/webhooks/livekit`, signed with that pair,
 so transcriber joins and leaves reach `ServiceState.transcriber_present/2`.
 `wire` sets the dev VM's `:livekit` app env and `MEETING_AGENT_TOKEN` inside
 that VM (a dev BEAM restart forgets both; run `wire` again). The media url it
-sets is `ws://host.containers.internal:7880`: inside the dev container moon's
-LAN address is the container itself, and that name is moon's host. The
-rig's Chrome (step d) maps the same name to moon's loopback.
+sets is `ws://host.containers.internal:7880`: inside the dev container the rig
+host's LAN address is the container itself, and that name is the host. The
+rig's Chrome (step d) maps the same name to the host's loopback.
 
 ### (c) The stub model as the install's Burrow and the intent model
 
@@ -111,17 +113,17 @@ dev container's `MEETINGS_STT_*` names (respawn with `EXTRA_ENV`).
 ### (d) Two people in their own CDP targets, with fake media
 
 ```bash
-$KIT/rig.sh chrome-up    # CDP on moon's 127.0.0.1:19222 only
+$KIT/rig.sh chrome-up    # CDP on the rig host's 127.0.0.1:19222 only
 ```
 
 From the machine that drives CDP, tunnel to it with its own ssh process
-(`ssh -f -N -o ControlMaster=no -L 127.0.0.1:<p>:127.0.0.1:19222 rocks@moon.local`).
+(`ssh -f -N -o ControlMaster=no -L 127.0.0.1:<p>:127.0.0.1:19222 <user>@<rig host>`).
 Create two browser contexts (`Target.createBrowserContext`), one target in
 each (`Target.createTarget` with that `browserContextId`), install
 `cdp_stubs.js` in each with `Page.addScriptToEvaluateOnNewDocument`, then
 sign each in: `http://127.0.0.1:14033/dev/login?as=a` and `?as=b` (the
 loopback forward `chrome-up` starts; see below).
-Never index into `/json/list`: other agents share Chrome instances on moon.
+Never index into `/json/list`: other agents share Chrome instances on the rig host.
 Camera and microphone need a secure context, and the dev server's plain-http
 LAN origin is not one, so `chrome-up` also starts `rig-01a223a2-devproxy`, a
 loopback forward from `127.0.0.1:14033` to the dev server. Pages loaded
@@ -129,13 +131,13 @@ there have `navigator.mediaDevices` with the fake camera and microphone.
 
 Drive the transcriber with `transcriber_sim.sh join|say|leave` and the room
 name `space-<space uuid>`. Read the state words with
-`curl -s http://192.168.1.200:$DEV_PORT/health`.
+`curl -s http://$RIG_HOST_IP:$DEV_PORT/health`.
 
 ### (e) Teardown
 
 ```bash
 $KIT/rig.sh down                                    # rig containers, run dir, pulled images
-ssh queen@hive.local '~/cron/teardown-dev-on-moon.sh <worktree>'   # dev BEAM and its own database
+# then the skill's teardown script for <worktree>: the dev BEAM and its own database
 ```
 
 Close your own CDP targets and your ssh tunnel. Remove nothing you did not

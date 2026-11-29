@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The 01a223a2 meetings rig on moon (task 01a223a2 v3 stage 4). Run ON MOON,
-# next to a dev BEAM from spawn-dev-on-moon.sh. See README.md for the order.
+# The 01a223a2 meetings rig (task 01a223a2 v3 stage 4). Run ON THE RIG HOST,
+# next to a per-worktree dev BEAM. See README.md for the order.
 #
 #   rig.sh media-up          dev media server in its own named container
 #   rig.sh wire              point the dev BEAM at it (in that BEAM's own VM)
@@ -17,7 +17,8 @@ set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$KIT/../../../../.." && pwd)"
-MOON_IP="${MOON_IP:-192.168.1.200}"
+# The rig host's LAN address (where the dev BEAM publishes its port).
+RIG_HOST_IP="${RIG_HOST_IP:?set RIG_HOST_IP to the rig host LAN address}"
 RIG_DIR="${RIG_DIR:-$HOME/rig-01a223a2}"
 MEDIA_PORT="${MEDIA_PORT:-7880}"
 MEDIA_TCP_PORT="${MEDIA_TCP_PORT:-7881}"
@@ -28,9 +29,9 @@ DEV_PROXY_PORT="${DEV_PROXY_PORT:-14033}"
 PROXY_IMAGE="${PROXY_IMAGE:-docker.io/alpine/socat:latest}"
 STUB_IMAGE="${STUB_IMAGE:-docker.io/library/python:3.12-slim}"
 CHROME_IMAGE="${CHROME_IMAGE:-docker.io/chromedp/headless-shell:latest}"
-# The dev BEAM's container reaches moon's host network by this name, not by
-# moon's LAN address (which, inside the container, is the container itself).
-# The rig's Chrome maps the same name to moon's loopback, so the one media url
+# The dev BEAM's container reaches the rig host's network by this name, not by
+# the rig host's LAN address (which, inside the container, is the container itself).
+# The rig's Chrome maps the same name to the rig host's loopback, so the one media url
 # the dev BEAM hands out works for its own API calls and for the browser.
 DEV_HOST_NAME="${DEV_HOST_NAME:-host.containers.internal}"
 
@@ -61,7 +62,7 @@ media_cli_image() {
 
 need_dev() {
   [ -n "${DEV_CONTAINER:-}" ] || die "set DEV_CONTAINER (dev-platform-<worktree>)"
-  [ -n "${DEV_PORT:-}" ] || die "set DEV_PORT (the port spawn-dev-on-moon.sh printed)"
+  [ -n "${DEV_PORT:-}" ] || die "set DEV_PORT (the port the dev BEAM's spawn printed)"
 }
 
 port_free() {
@@ -86,9 +87,9 @@ cmd_media_up() {
   need_dev
   mkdir -p "$RIG_DIR" && chmod 700 "$RIG_DIR"
   podman container exists "$MEDIA_CTR" && die "$MEDIA_CTR already exists; run down first"
-  port_free t "$MEDIA_PORT" || die "tcp $MEDIA_PORT is in use on moon (another rig?)"
-  port_free t "$MEDIA_TCP_PORT" || die "tcp $MEDIA_TCP_PORT is in use on moon"
-  port_free u "$MEDIA_UDP_PORT" || die "udp $MEDIA_UDP_PORT is in use on moon"
+  port_free t "$MEDIA_PORT" || die "tcp $MEDIA_PORT is in use on the rig host (another rig?)"
+  port_free t "$MEDIA_TCP_PORT" || die "tcp $MEDIA_TCP_PORT is in use on the rig host"
+  port_free u "$MEDIA_UDP_PORT" || die "udp $MEDIA_UDP_PORT is in use on the rig host"
 
   local key secret image
   key="rig$(rand_hex 6)"
@@ -105,26 +106,26 @@ rtc:
   tcp_port: $MEDIA_TCP_PORT
   udp_port: $MEDIA_UDP_PORT
   use_external_ip: false
-  node_ip: $MOON_IP
+  node_ip: $RIG_HOST_IP
 keys:
   $key: $secret
 webhook:
   api_key: $key
   urls:
-    - http://$MOON_IP:$DEV_PORT/api/webhooks/livekit
+    - http://$RIG_HOST_IP:$DEV_PORT/api/webhooks/livekit
 logging:
   level: info
 YAML
   # The names the media CLI reads; values stay in this file.
   cat >"$RIG_DIR/media.env" <<ENV
-LIVEKIT_URL=ws://$MOON_IP:$MEDIA_PORT
+LIVEKIT_URL=ws://$RIG_HOST_IP:$MEDIA_PORT
 LIVEKIT_API_KEY=$key
 LIVEKIT_API_SECRET=$secret
 ENV
   podman run -d --name "$MEDIA_CTR" --network host \
     -v "$RIG_DIR/media.yaml:/etc/rig-media.yaml:ro,Z" \
     "$image" --config /etc/rig-media.yaml >/dev/null
-  log "$MEDIA_CTR up on $MOON_IP:$MEDIA_PORT (tcp $MEDIA_TCP_PORT, udp $MEDIA_UDP_PORT)"
+  log "$MEDIA_CTR up on $RIG_HOST_IP:$MEDIA_PORT (tcp $MEDIA_TCP_PORT, udp $MEDIA_UDP_PORT)"
 }
 
 # Evaluate Elixir inside the dev BEAM's own VM (its PubSub, ETS and app env),
@@ -173,19 +174,19 @@ cmd_wire() {
 cmd_stub_up() {
   mkdir -p "$RIG_DIR" && chmod 700 "$RIG_DIR"
   podman rm -f "$STUB_CTR" >/dev/null 2>&1 || true
-  port_free t "$STUB_PORT" || die "tcp $STUB_PORT is in use on moon"
+  port_free t "$STUB_PORT" || die "tcp $STUB_PORT is in use on the rig host"
   ensure_image "$STUB_IMAGE"
   podman run -d --name "$STUB_CTR" --network host \
     -v "$KIT/stub_model.py:/rig/stub_model.py:ro,Z" \
     "$STUB_IMAGE" python3 -I /rig/stub_model.py --host 0.0.0.0 --port "$STUB_PORT" "$@" >/dev/null
-  log "$STUB_CTR up on $MOON_IP:$STUB_PORT ${*:-(answers)}"
+  log "$STUB_CTR up on $RIG_HOST_IP:$STUB_PORT ${*:-(answers)}"
 }
 
 cmd_chrome_up() {
   need_dev
   mkdir -p "$RIG_DIR" && chmod 700 "$RIG_DIR"
   podman container exists "$CHROME_CTR" && die "$CHROME_CTR already exists; run down first"
-  port_free t "$CHROME_PORT" || die "tcp $CHROME_PORT is in use on moon"
+  port_free t "$CHROME_PORT" || die "tcp $CHROME_PORT is in use on the rig host"
   ensure_image "$CHROME_IMAGE"
   podman run -d --name "$CHROME_CTR" --network host \
     --entrypoint /headless-shell/headless-shell "$CHROME_IMAGE" \
@@ -197,11 +198,11 @@ cmd_chrome_up() {
   # is not one; loopback is. So the rig's pages load the dev server through
   # a loopback forward (this headless build ignores the insecure-origin flag).
   podman container exists "$PROXY_CTR" && die "$PROXY_CTR already exists; run down first"
-  port_free t "$DEV_PROXY_PORT" || die "tcp $DEV_PROXY_PORT is in use on moon"
+  port_free t "$DEV_PROXY_PORT" || die "tcp $DEV_PROXY_PORT is in use on the rig host"
   ensure_image "$PROXY_IMAGE"
   podman run -d --name "$PROXY_CTR" --network host "$PROXY_IMAGE" \
-    "TCP-LISTEN:$DEV_PROXY_PORT,bind=127.0.0.1,fork,reuseaddr" "TCP:$MOON_IP:$DEV_PORT" >/dev/null
-  log "$CHROME_CTR up, CDP on 127.0.0.1:$CHROME_PORT (moon loopback; tunnel to reach it)"
+    "TCP-LISTEN:$DEV_PROXY_PORT,bind=127.0.0.1,fork,reuseaddr" "TCP:$RIG_HOST_IP:$DEV_PORT" >/dev/null
+  log "$CHROME_CTR up, CDP on 127.0.0.1:$CHROME_PORT (rig host loopback; tunnel to reach it)"
   log "$PROXY_CTR up: pages load the dev server at http://127.0.0.1:$DEV_PROXY_PORT"
 }
 
@@ -218,7 +219,7 @@ cmd_down() {
     done < <(sort -u "$RIG_DIR/pulled-images")
   fi
   rm -rf "$RIG_DIR"
-  log "rig down; the dev BEAM and its database are spawn-dev-on-moon's to tear down"
+  log "rig down; the dev BEAM and its database are the spawn script's to tear down"
 }
 
 case "${1:-}" in
