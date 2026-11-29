@@ -301,6 +301,13 @@ defmodule Platform.Chat.ReplyFailureTest do
       previous_mode = Application.get_env(:platform, :chat_agent_dispatch_mode)
       Application.put_env(:platform, :chat_agent_dispatch_mode, :sync)
 
+      # Pin the failing chat module rather than inheriting it: a key another
+      # suite left set to nil beats the QuickAgent default, and the dispatch
+      # then raises `nil.chat/2` before any notice (CI run 46219301686, the
+      # typed-DM case failed [0, 0] on the first pass). The file's setup
+      # restores it.
+      Application.put_env(:platform, :chat_agent_module, CodexAuthMissingChat)
+
       on_exit(fn ->
         if previous_mode,
           do: Application.put_env(:platform, :chat_agent_dispatch_mode, previous_mode),
