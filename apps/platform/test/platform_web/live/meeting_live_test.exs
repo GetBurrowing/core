@@ -8229,10 +8229,12 @@ defmodule PlatformWeb.MeetingLiveTest do
       # the control says what a click does (v3 stage 5, F5a: on the device
       # tier its name states that condition instead).
       saved_rendered = Application.fetch_env(:platform, :meetings_rendered)
+
       Application.put_env(:platform, :meetings_rendered, %{
         transcription: "on",
         stt_primary: "local"
       })
+
       Platform.Meetings.Readiness.Cache.clear()
 
       on_exit(fn ->

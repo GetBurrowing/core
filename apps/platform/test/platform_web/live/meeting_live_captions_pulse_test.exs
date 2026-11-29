@@ -146,10 +146,12 @@ defmodule PlatformWeb.MeetingLiveCaptionsPulseTest do
   # stage 5, F5a), which the condition test below covers.
   defp put_server_route do
     saved = Application.fetch_env(:platform, :meetings_rendered)
+
     Application.put_env(:platform, :meetings_rendered, %{
       transcription: "on",
       stt_primary: "local"
     })
+
     Platform.Meetings.Readiness.Cache.clear()
 
     on_exit(fn ->
