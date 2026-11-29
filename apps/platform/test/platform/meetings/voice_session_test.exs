@@ -91,6 +91,25 @@ defmodule Platform.Meetings.VoiceSessionTest do
     Repo.reload(agent)
   end
 
+  # The install's Burrow as `Platform.Agents.Burrow.get/0` resolves it: slug
+  # burrow on an install-managed runtime.
+  defp install_burrow! do
+    agent = agent!("burrow")
+
+    runtime =
+      Repo.insert!(%Platform.Agents.AgentRuntime{
+        owner_user_id: user!().id,
+        runtime_id: "rt-install-burrow-#{System.unique_integer([:positive])}",
+        agent_id: agent.id,
+        managed_by: "install",
+        harness: "codex"
+      })
+
+    agent = agent |> Ecto.Changeset.change(runtime_id: runtime.id) |> Repo.update!()
+    assert Platform.Agents.Burrow.get().id == agent.id
+    agent
+  end
+
   # Voice-capable row with no LiveKit dispatch target and no connected
   # socket: `voice_reachable?/1` answers :voice_runtime_offline.
   defp offline_agent! do
@@ -425,6 +444,22 @@ defmodule Platform.Meetings.VoiceSessionTest do
 
       assert %{reachable?: false} = Enum.find(partners, &(&1.agent.id == offline.id))
       assert VoiceSession.default_partner(user).id == burrow.id
+    end
+
+    test "while the front door is listed, the install's Burrow is not offered again" do
+      user = user!()
+      front_door = voice_agent!("meeting-assistant")
+      burrow = install_burrow!()
+      other = offline_agent!()
+
+      ids = user |> VoiceSession.partners() |> Enum.map(& &1.agent.id)
+      assert hd(ids) == front_door.id
+      refute burrow.id in ids
+      assert other.id in ids
+
+      # Without a front door, Burrow is offered as before.
+      front_door |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
+      assert burrow.id in (user |> VoiceSession.partners() |> Enum.map(& &1.agent.id))
     end
 
     test "default_partner/1: the front door first, else the install's Burrow, else nil" do

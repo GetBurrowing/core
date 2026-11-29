@@ -96,6 +96,48 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
     end
   end
 
+  # Moore's audit (task 01a2239d): the front door, named Burrow, fronts the
+  # install's Burrow agent, so the sheet shows one Burrow and a reply that
+  # Burrow answered reads no "from Burrow"; another agent's still does.
+  test "with the install's Burrow present: one Burrow row, and its answers carry no attribution",
+       %{conn: conn, agent: front_door} do
+    burrow = install_burrow!()
+    other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
+
+    {:ok, view, _html} = live(conn, ~p"/voice")
+    view |> element("#partner") |> render_click()
+    d = doc(view)
+    names = d |> q("#partner-list > .opt b") |> Enum.map(&String.trim(LazyHTML.text(&1)))
+    assert Enum.count(names, &(&1 == "Burrow")) == 1
+    assert "Helper" in names
+    assert d |> q("#partner-opt-#{front_door.id}") |> Enum.count() == 1
+    assert d |> q("#partner-opt-#{burrow.id}") |> Enum.count() == 0
+    assert d |> q("#partner-opt-#{other.id}") |> Enum.count() == 1
+
+    for {answered_by, content, expect} <- [
+          {burrow.id, "It is at nine.", ""},
+          {other.id, "Asking Helper. From Helper: the answer.", "from Helper · 9:41 AM"}
+        ] do
+      view = ready!(conn)
+      c = turn!(view, "ct-#{System.unique_integer([:positive])}", "9:41 AM")
+
+      {:ok, _} =
+        Chat.post_message(%{
+          space_id: c.space_id,
+          participant_id: c.agent_participant_id,
+          content_type: "text",
+          content: content,
+          metadata: %{"front_door" => %{"answered_by" => answered_by}}
+        })
+
+      _ = render(view)
+      last = view |> doc() |> q("#voice-turns > .agent") |> Enum.to_list() |> List.last()
+      assert LazyHTML.text(last) =~ content
+      meta = last |> LazyHTML.query("[data-reply-from]") |> LazyHTML.text() |> String.trim()
+      assert meta == expect
+    end
+  end
+
   test "every front-door chunk restarts the answer timer; another partner's does not",
        %{conn: conn} do
     Application.put_env(:platform, :voice_native_answer_timeout_ms, 150)
@@ -187,6 +229,23 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
     )
 
     agent!("meeting-assistant", "Burrow")
+  end
+
+  # The install's Burrow as `Platform.Agents.Burrow.get/0` resolves it: slug
+  # burrow on an install-managed runtime, named like the front door.
+  defp install_burrow! do
+    agent = agent!("burrow", "Burrow")
+
+    runtime =
+      Repo.insert!(%Platform.Agents.AgentRuntime{
+        owner_user_id: user!().id,
+        runtime_id: "rt-install-burrow-#{System.unique_integer([:positive])}",
+        agent_id: agent.id,
+        managed_by: "install",
+        harness: "codex"
+      })
+
+    agent |> Ecto.Changeset.change(runtime_id: runtime.id) |> Repo.update!()
   end
 
   defp agent!(slug, name) do

@@ -128,6 +128,35 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
     assert answer.metadata["front_door"]["answered_by"] == bea.id
   end
 
+  test "an answer from the install's Burrow carries no Asking line and no From prefix",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    # Bea becomes the install's Burrow (slug burrow, install-managed runtime),
+    # which the front door fronts (task 01a2239d, Moore's audit).
+    bea = install_burrow!(bea)
+    assert VoiceFrontDoor.install_burrow?(bea)
+    refute VoiceFrontDoor.install_burrow?(router)
+
+    {pid, _origin} = ask(fd, front_door, "ask Bea if the deck is done", "ct-ib")
+    hop = hop!(user, bea)
+    assert hop.metadata["front_door"]["hop"] == "forward"
+
+    chunk_as(user, bea, "It is done. ")
+    assert_receive {:agent_reply_chunk, %{text: "It is done. "}}, 2_000
+    reply_as(user, bea, "It is done.")
+    done!(pid)
+
+    [answer] = fd_replies(fd)
+    assert answer.content == "It is done."
+    assert answer.metadata["front_door"]["answered_by"] == bea.id
+
+    {:messages, mailbox} = Process.info(self(), :messages)
+
+    refute Enum.any?(mailbox, fn
+             {:agent_reply_chunk, %{text: text}} -> text =~ "Asking" or text =~ "From "
+             _ -> false
+           end)
+  end
+
   test "a route marker forwards once: Asking first, then the attributed streamed answer",
        %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
     {pid, _origin} = ask(fd, front_door, "is the launch deck done", "ct-4")
@@ -571,6 +600,17 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
   end
 
   # An external agent whose runtime is online, so it can answer text.
+  # Makes `agent` the install's Burrow: what `Platform.Agents.Burrow.get/0`
+  # resolves (slug burrow, an install-managed runtime). Presence is kept.
+  defp install_burrow!(agent) do
+    AgentRuntime
+    |> Repo.get!(agent.runtime_id)
+    |> Ecto.Changeset.change(managed_by: "install", harness: "codex")
+    |> Repo.update!()
+
+    agent |> Ecto.Changeset.change(slug: "burrow") |> Repo.update!()
+  end
+
   defp online_agent!(name, metadata \\ %{}) do
     n = System.unique_integer([:positive])
     owner = user!()

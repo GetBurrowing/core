@@ -148,9 +148,27 @@ defmodule Platform.Meetings.VoiceSession do
       |> visible_agents()
       |> Enum.split_with(&(&1.slug == @default_partner_slug))
 
+    # While the front door is listed it fronts the install's Burrow agent,
+    # so that agent is not offered again under it (task 01a2239d, Moore's
+    # audit): one "Burrow" row, not two. Without a front door it stays.
+    others = if burrow == [], do: others, else: reject_install_burrow(others)
+
     Enum.map(burrow ++ others, fn agent ->
       %{agent: agent, reachable?: Meetings.voice_reachable?(agent) == :ok}
     end)
+  end
+
+  defp reject_install_burrow(agents) do
+    case install_burrow() do
+      %Agent{id: id} -> Enum.reject(agents, &(&1.id == id))
+      _ -> agents
+    end
+  end
+
+  defp install_burrow do
+    Platform.Agents.Burrow.get()
+  rescue
+    _ -> nil
   end
 
   @doc """

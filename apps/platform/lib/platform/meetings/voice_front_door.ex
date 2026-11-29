@@ -34,7 +34,9 @@ defmodule Platform.Meetings.VoiceFrontDoor do
        never relayed. An unknown id or a malformed marker is stripped, and
        the rest is the router's own answer.
     4. ATTRIBUTION. An answer from an agent other than the router is
-       streamed as "Asking <Name>." first, then "From <Name>: <answer>".
+       streamed as "Asking <Name>." first, then "From <Name>: <answer>",
+       except an answer from the install's Burrow, which the front door
+       fronts: that one carries no attribution.
     5. NEVER SILENT. A ReplyFailure notice on a hop, a waiter timeout
        (`:voice_front_door_timeout_ms`, default 45 s, under the native 60 s
        timer), or no answerable router posts ONE front-door line at once:
@@ -297,9 +299,8 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   # The words go to `target` directly (a named agent, or the router's pick).
   # At most one forward: the target's reply is never routed again.
   defp forward(fd, target, words, fallback) do
-    asking = "Asking #{target.name}."
-    prefix = asking <> " From #{target.name}: "
-    relay_chunk(fd, asking <> " ", false)
+    {asking, prefix} = attribution(target)
+    if asking != "", do: relay_chunk(fd, asking <> " ", false)
     meta = %{"hop" => "forward", "origin_message_id" => fd.origin.id}
 
     case hop(fd, target, words, ":fwd", meta, prefix, :forward) do
@@ -322,8 +323,30 @@ defmodule Platform.Meetings.VoiceFrontDoor do
 
   defp forward_failed(fd, target, _fallback, asking, reason) do
     log(fd, "forward_" <> reason, target.id)
-    post_final(fd, asking <> " " <> couldnt_answer_line(target.name), nil, nil)
+    line = String.trim_leading(asking <> " " <> couldnt_answer_line(target.name))
+    post_final(fd, line, nil, nil)
   end
+
+  # "Asking <Name>." and "From <Name>: " name the agent that answers. Not
+  # for the install's Burrow: the front door fronts it and carries the same
+  # name, so "From Burrow" under Burrow says nothing (task 01a2239d, Moore's
+  # audit).
+  defp attribution(target) do
+    if install_burrow?(target),
+      do: {"", ""},
+      else: {"Asking #{target.name}.", "Asking #{target.name}. From #{target.name}: "}
+  end
+
+  @doc "True when `agent` is the install's Burrow agent (`Platform.Agents.Burrow.get/0`)."
+  @spec install_burrow?(Agent.t() | nil) :: boolean()
+  def install_burrow?(%Agent{id: id}) do
+    case safe_burrow() do
+      %Agent{id: ^id} -> true
+      _ -> false
+    end
+  end
+
+  def install_burrow?(_), do: false
 
   # ── one hop ───────────────────────────────────────────────────────────
 

@@ -1161,7 +1161,9 @@ defmodule PlatformWeb.VoiceLive do
   # carries `front_door.answered_by`; its bubble meta reads "from <Name> ·
   # {clock}", the device clock of the turn it answers, so it never reads in
   # another time zone than the turn above it. The name comes from the
-  # partner list only, never an id.
+  # partner list only, never an id, so a reply the install's Burrow answered
+  # carries no meta: `VoiceSession.partners/1` leaves Burrow out while the
+  # front door fronts it.
   defp attribute(turn, socket, %{metadata: %{"front_door" => %{"answered_by" => by}}})
        when is_binary(by) do
     with %{agent: %{id: fd_id}} when fd_id != by <- socket.assigns.partner,
