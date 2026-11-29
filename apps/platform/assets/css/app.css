@@ -9864,17 +9864,25 @@ body.screen-share-fullscreen-active {
 /* Phone clipboard bar and host line (task 01a225af stage 2, canvas 01a225b5).
    Named classes rather than utilities because the page's copy test reads the
    raw #terminal-screen HTML, and the inset function's name would trip it.
-   Line: 20px, 8px gutters. Bar: 44px buttons + 4px above and below = 52px,
+   Line: 20px, 8px gutters. Bar: 52px with its top edge (see below),
    8px gutters plus the side insets. The bottom inset is not added here:
    #terminal-screen already clears the tab bar and the home indicator
    (.clears-tab-bar), and the key row may sit below the bar. */
+/* Above the terminal: when rows run out (keyboard up, short screens) xterm's
+   canvas must not paint over the line or the bar. */
+.terminal-link-line,
+.terminal-clip-bar {
+  position: relative;
+  z-index: 1;
+}
 .terminal-link-line {
   min-height: 20px;
   padding-left: calc(8px + env(safe-area-inset-left, 0px));
   padding-right: calc(8px + env(safe-area-inset-right, 0px));
 }
+/* 1px top edge + 3px + 44px + 4px = 52px. */
 .terminal-clip-bar {
-  padding: 4px calc(8px + env(safe-area-inset-right, 0px)) 4px
+  padding: 3px calc(8px + env(safe-area-inset-right, 0px)) 4px
     calc(8px + env(safe-area-inset-left, 0px));
 }
 .terminal-clip-idle {
