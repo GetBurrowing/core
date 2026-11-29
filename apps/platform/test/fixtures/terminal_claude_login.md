@@ -14,7 +14,10 @@ Checked by `assets/test/terminal_login_fixture_test.mjs`.
 | `terminal_claude_login_long_40col.bin` | 2.1.300 | 40 | `https://claude.com/cai/oauth/authorize?code=...&client_id=...&response_type=...&redirect_uri=...&scope=...&code_challenge=...&code_challenge_method=...&state=...` | 346 | 9 (8 x 40 + 26) |
 
 Each file is the byte span from the start of the line holding
-`Browser didn't open?` through the end of the line holding `Paste code here`.
+`Browser didn't open?` through the end of the line holding `Paste code here`,
+and on 2.1.330 through the three-row input box the CLI draws under it (stage
+3 re-cut, so the fake CLI's `/login` can be rebuilt from these bytes;
+`dev_support/terminal_fake_cli.ex`). 2.1.300 draws no box.
 
 ## How they were captured
 
