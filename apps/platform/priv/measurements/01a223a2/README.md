@@ -88,7 +88,10 @@ $KIT/rig.sh stub-up                 # or: stub-up --fail / stub-up --hang
 $KIT/rig.sh rpc '
   import Ecto.Query
   alias Platform.{Repo, Agents.Agent, Agents.AgentRuntime}
-  owner = Repo.one(from u in Platform.Accounts.User, order_by: [asc: u.inserted_at], limit: 1)
+  # A freshly created dev database has no user yet: the rig makes its own.
+  owner = Repo.one(from u in Platform.Accounts.User, order_by: [asc: u.inserted_at], limit: 1) ||
+    Repo.insert!(%Platform.Accounts.User{email: "rig-owner@example.com", name: "Rig owner",
+      oidc_sub: "rig-owner"})
   runtime = Repo.get_by(AgentRuntime, runtime_id: "rig-01a223a2-burrow") ||
     Repo.insert!(%AgentRuntime{owner_user_id: owner.id, status: "active",
       runtime_id: "rig-01a223a2-burrow", display_name: "rig burrow", managed_by: "install"})
