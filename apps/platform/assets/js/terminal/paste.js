@@ -13,3 +13,21 @@ export function countLines(text) {
 export const needsConfirm = (text) => countLines(text) > 1
 
 export const confirmText = (text) => `Paste ${countLines(text)} lines into your terminal?`
+
+/**
+ * The one paste path, shared by the native paste event and the Paste button.
+ * More than one line asks first (`confirm(text)` resolves true or false); then
+ * the text goes in as typed input through `term.paste`. Resolves true when it
+ * was pasted. Injected so node tests drive the same function the page uses.
+ * `getTerm()` and `getMode()` are read on every call, because xterm is created
+ * only once a session connects and the mode changes under it.
+ */
+export function createGuardedPaste({ getTerm, getMode, confirm }) {
+  return async (text) => {
+    const term = getTerm()
+    if (!term || getMode() !== "rw" || typeof text !== "string" || text === "") return false
+    if (needsConfirm(text) && !(await confirm(text))) return false
+    term.paste(text)
+    return true
+  }
+}

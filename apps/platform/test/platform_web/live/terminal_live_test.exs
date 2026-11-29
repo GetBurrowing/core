@@ -176,6 +176,75 @@ defmodule PlatformWeb.TerminalLiveTest do
       refute has_element?(view, "#terminal-rw-dot")
     end
 
+    # Task 01a225af stage 2: the phone clipboard bar and its host line.
+    test "the owner gets the clipboard bar and host line in both modes, above the key row", %{
+      conn: conn,
+      owner: owner,
+      runtime: runtime
+    } do
+      {:ok, view, _} = live(as_user(conn, owner), ~p"/terminal/#{runtime.runtime_id}")
+
+      for mode <- ["ro", "rw"] do
+        render_hook(view, "terminal_mode", %{"mode" => mode})
+
+        assert has_element?(
+                 view,
+                 ~s(#terminal-link-line[phx-update="ignore"][aria-live="polite"]),
+                 "No link yet"
+               )
+
+        assert has_element?(view, ~s(#terminal-link-line[class~="lg:hidden"]))
+        assert has_element?(view, ~s(#terminal-clip-bar[phx-update="ignore"][class~="lg:hidden"]))
+
+        for {kind, label, aria} <- [
+              {"paste", "Paste", "Paste from clipboard"},
+              {"open", "Open", "Open link"},
+              {"copy", "Copy", "Copy link"},
+              {"screen", "Copy screen", "Copy visible terminal text"}
+            ] do
+          assert has_element?(
+                   view,
+                   ~s(#terminal-clip-bar button[data-terminal-clip="#{kind}"][aria-label="#{aria}"][disabled]),
+                   label
+                 )
+        end
+      end
+
+      # Focus order Paste, Open, Copy, Copy screen; the bar sits above the key row.
+      html = view |> element("#terminal-screen") |> render()
+
+      order =
+        for marker <- [
+              ~s(id="terminal-link-line"),
+              ~s(data-terminal-clip="paste"),
+              ~s(data-terminal-clip="open"),
+              ~s(data-terminal-clip="copy"),
+              ~s(data-terminal-clip="screen"),
+              ~s(id="terminal-keys")
+            ] do
+          {index, _} = :binary.match(html, marker)
+          index
+        end
+
+      assert order == Enum.sort(order)
+
+      # Static chrome only: no URL and no vendor host is rendered by the server.
+      bar = view |> element("#terminal-clip-bar") |> render()
+      line = view |> element("#terminal-link-line") |> render()
+      refute bar <> line =~ ~r/https?:|claude/i
+    end
+
+    test "a non-owner gets neither the clipboard bar nor the host line", %{
+      conn: conn,
+      other: other,
+      runtime: runtime
+    } do
+      {:ok, view, html} = live(as_user(conn, other), ~p"/terminal/#{runtime.runtime_id}")
+      refute has_element?(view, "#terminal-link-line")
+      refute has_element?(view, "#terminal-clip-bar")
+      refute html =~ "data-terminal-clip"
+    end
+
     test "the starting folder arrives from the browser and shows in the copy", %{
       conn: conn,
       owner: owner,

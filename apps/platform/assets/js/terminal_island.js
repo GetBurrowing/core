@@ -4,23 +4,70 @@
 // on the built app.js bytes.
 //
 // Loaded on demand by js/lib/load_terminal.js, which resolves with
-// `window.__burrow_terminal`: `{ mount }`.
+// `window.__burrow_terminal`: `{ mount, openLink }`.
 //
-// This file wires the pieces: xterm, the fit addon, a Phoenix socket to
-// /terminal/ws, and TerminalSession (js/terminal/session.js). It does not touch
-// what the terminal prints: output goes straight to xterm.
+// This file wires the pieces: xterm, the fit and web links addons, a Phoenix
+// socket to /terminal/ws, and TerminalSession (js/terminal/session.js). It does
+// not touch what the terminal prints: output goes to xterm unmodified. Links are
+// recognised here in the browser, from the rendered buffer xterm keeps
+// (js/terminal/links.js), never from the byte stream.
 
 import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
+import { WebLinksAddon } from "@xterm/addon-web-links"
 import "@xterm/xterm/css/xterm.css"
 import { Socket } from "phoenix"
 import { supportsX25519 } from "./terminal/crypto.js"
 import { THEME } from "./terminal/palette.js"
 import { TerminalSession, toArrayBuffer } from "./terminal/session.js"
 import { KEY_BYTES, applyCtrl, holdFocus } from "./terminal/keys.js"
-import { needsConfirm, confirmText } from "./terminal/paste.js"
+import { needsConfirm, confirmText, createGuardedPaste } from "./terminal/paste.js"
+import { URL_REGEX, findLastUrl, isWebUrl, joinWrappedRows } from "./terminal/links.js"
+import { createClipBar, hostBudget } from "./terminal/clip_bar.js"
+import { copyText } from "./hooks/copy_to_clipboard.js"
+
+// How far back the last link is looked for: the screen plus this many rows.
+const LINK_SCROLLBACK_ROWS = 200
+
+/** Rows `from` .. `to` (exclusive) of xterm's active buffer, as links.js reads them. */
+function bufferRows(term, from, to) {
+  const buffer = term.buffer.active
+  const rows = []
+  for (let i = Math.max(0, from); i < Math.min(to, buffer.length); i++) {
+    const line = buffer.getLine(i)
+    if (line) rows.push({ text: line.translateToString(true), isWrapped: line.isWrapped })
+  }
+  return rows
+}
+
+/** The text on screen now: wrapped rows rejoined, trailing blank rows dropped. */
+function visibleText(term) {
+  if (!term) return ""
+  const top = term.buffer.active.viewportY
+  const lines = joinWrappedRows(bufferRows(term, top, top + term.rows))
+  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop()
+  return lines.join("\n")
+}
+
+/** The last http(s) link in the bottom screen and the rows just above it. */
+function lastUrl(term) {
+  if (!term) return null
+  const base = term.buffer.active.baseY
+  return findLastUrl(joinWrappedRows(bufferRows(term, base - LINK_SCROLLBACK_ROWS, base + term.rows)))
+}
 
 const FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
+
+/**
+ * Open a link from the terminal in a new tab. Only http(s); anything else is
+ * ignored. Shared by a tap on a link in the terminal and the Open button, and
+ * silent on purpose: the link is never logged.
+ */
+export function openLink(_event, uri) {
+  if (!isWebUrl(uri)) return false
+  window.open(uri, "_blank", "noopener,noreferrer")
+  return true
+}
 
 /** A Phoenix channel as the session's adapter. One socket per attempt, so a token is never reused. */
 function phoenixConnect(runtimeId, token) {
@@ -111,6 +158,11 @@ async function mount(ctx) {
   let fit = null
   let ctrl = false
   let observer = null
+  let linkTimer = null
+  let bar = null
+  // The key row and the clipboard bar render beside the hook element, not in
+  // it, so their taps are heard on the page's terminal screen.
+  const screen = root.closest?.("#terminal-screen") ?? root
 
   // xterm is created only once a session has really connected, so a refused
   // join (someone else's terminal, the opt-in off) never builds a terminal.
@@ -130,8 +182,13 @@ async function mount(ctx) {
     })
     fit = new FitAddon()
     term.loadAddon(fit)
+    term.loadAddon(new WebLinksAddon(openLink, { urlRegex: URL_REGEX }))
     term.open(host)
     term.onData((text) => sendText(text))
+    term.onWriteParsed(() => {
+      clearTimeout(linkTimer)
+      linkTimer = setTimeout(() => bar?.refreshLink(), 120)
+    })
     term.onResize(({ cols, rows }) => session.resize(cols, rows))
     observer = new ResizeObserver(refit)
     observer.observe(host)
@@ -164,24 +221,74 @@ async function mount(ctx) {
     },
     onState: (s, reason) => {
       if (s === "connected") openTerm()
+      bar?.setConnected(s === "connected")
+      if (s === "connected") bar?.refreshLink()
       state(s, reason)
     },
     onCwd: (cwd) => ctx.pushEvent("terminal_cwd", { cwd }),
-    onMode: (mode) => ctx.pushEvent("terminal_mode", { mode }),
+    onMode: (mode) => {
+      bar?.setMode(mode)
+      ctx.pushEvent("terminal_mode", { mode })
+    },
   })
 
   const sendText = (text) => session.send(enc.encode(ctrl ? applyCtrl(text) : text)).then(() => (ctrl = false))
 
-  // Multi-line paste: acts on the user's clipboard text before it is sent.
+  // The one paste path, for the native paste event and the Paste button alike:
+  // more than one line asks first (terminal/paste.js), then the text goes in
+  // as typed input through term.paste -> onData -> sendText. Resolves true
+  // when it was pasted.
+  const guardedPaste = createGuardedPaste({
+    getTerm: () => term,
+    getMode: () => session.mode,
+    confirm: (text) => confirmPaste(root, text),
+  })
+
   const onPaste = (e) => {
     const text = e.clipboardData?.getData("text") ?? ""
     if (term && session.mode === "rw" && needsConfirm(text)) {
       e.preventDefault()
       e.stopPropagation()
-      confirmPaste(root, text).then((yes) => yes && term.paste(text))
+      guardedPaste(text)
     }
   }
   host.addEventListener("paste", onPaste, true)
+
+  // Phone clipboard bar (rendered by the LiveView for the owner, both modes).
+  const lineEl = screen.querySelector?.("#terminal-link-line")
+  const barEl = screen.querySelector?.("#terminal-clip-bar")
+  const clip = (kind) => barEl?.querySelector(`[data-terminal-clip="${kind}"]`)
+  bar =
+    lineEl && barEl
+      ? createClipBar(
+          {
+            text: lineEl.querySelector("[data-clip-text]"),
+            host: lineEl.querySelector("[data-clip-host]"),
+            icon: lineEl.querySelector("[data-clip-icon]"),
+            paste: clip("paste"),
+            open: clip("open"),
+            copy: clip("copy"),
+            screen: clip("screen"),
+          },
+          {
+            clipboard: {
+              readText: () => navigator.clipboard.readText(),
+            },
+            copy: (text) => copyText(text),
+            term: { visibleText: () => visibleText(term), lastUrl: () => lastUrl(term) },
+            guardedPaste,
+            openLink,
+            budget: () => hostBudget(window.innerWidth),
+          },
+        )
+      : null
+
+  const onClip = (e) => {
+    const btn = e.target.closest?.("[data-terminal-clip]")
+    if (!btn || !bar || btn.disabled) return
+    bar.handle(btn.getAttribute("data-terminal-clip"), e)
+    term?.focus()
+  }
 
   // Phone key row (rendered by the LiveView in Can type only).
   const onKey = (e) => {
@@ -196,9 +303,10 @@ async function mount(ctx) {
     }
     term?.focus()
   }
-  root.addEventListener("click", onKey)
-  root.addEventListener("pointerdown", holdFocus)
-  root.addEventListener("mousedown", holdFocus)
+  screen.addEventListener("click", onKey)
+  screen.addEventListener("click", onClip)
+  screen.addEventListener("pointerdown", holdFocus)
+  screen.addEventListener("mousedown", holdFocus)
 
   ctx.handleEvent("terminal:set_mode", async ({ mode }) => {
     const ok = await session.setMode(mode)
@@ -211,15 +319,18 @@ async function mount(ctx) {
     destroy() {
       observer?.disconnect()
       host.removeEventListener("paste", onPaste, true)
-      root.removeEventListener("click", onKey)
-      root.removeEventListener("pointerdown", holdFocus)
-      root.removeEventListener("mousedown", holdFocus)
+      screen.removeEventListener("click", onKey)
+      screen.removeEventListener("click", onClip)
+      screen.removeEventListener("pointerdown", holdFocus)
+      screen.removeEventListener("mousedown", holdFocus)
+      clearTimeout(linkTimer)
+      bar?.destroy()
       session.detach()
       term?.dispose()
     },
   }
 }
 
-const api = Object.freeze({ mount })
+const api = Object.freeze({ mount, openLink })
 window.__burrow_terminal = api
 export default api

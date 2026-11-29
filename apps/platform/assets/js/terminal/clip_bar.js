@@ -1,0 +1,210 @@
+// The phone clipboard bar and its host line (task 01a225af stage 2).
+//
+// Paste puts the clipboard into the terminal, Open and Copy act on the last
+// link the terminal printed, and Copy screen takes the visible rows. The line
+// above the bar says where that link goes: the parsed host only, never the
+// link itself, a code or anything read from the clipboard.
+//
+// Everything outside is injected (the elements, the clipboard, the terminal,
+// the paste guard, the opener, the timer), so this runs in node tests. The
+// link is held in memory only, one at a time, and dropped when the session
+// ends. Nothing here logs, stores or sends anything; a failed clipboard read
+// is swallowed and shown as a message.
+
+import { ellipsizeStart, hostLabel, isWebUrl } from "./links.js"
+
+export const MESSAGES = Object.freeze({
+  idle: "No link yet",
+  linkTo: "Link to",
+  linkCopied: "Link copied",
+  screenCopied: "Screen copied",
+  pasted: "Pasted",
+  nothing: "Nothing to paste",
+  blocked: "Paste blocked. Try Paste again.",
+  copyFailed: "Couldn't copy",
+  ended: "Session ended. Link forgotten.",
+})
+
+// The ones that wear the success tick (canvas: "✓ Link copied").
+const TICKED = new Set(["linkCopied", "screenCopied", "pasted"])
+
+export const FLASH_MS = 3000
+
+// Host budget in mono characters next to "Link to" (canvas: about 40 at 390px,
+// about 31 at 320px).
+export const hostBudget = (width) => (width < 360 ? 31 : 40)
+
+/**
+ * `els`: { text, host, icon, paste, open, copy, screen } (the line's three
+ * children and the four buttons). `deps`: { clipboard, copy(text) -> Promise<bool>,
+ * term: { visibleText(), lastUrl() }, guardedPaste(text) -> Promise<bool>,
+ * openLink(event, url), schedule(fn, ms) -> cancel, budget() -> number }.
+ */
+export function createClipBar(els, deps) {
+  const schedule = deps.schedule ?? ((fn, ms) => {
+    const t = setTimeout(fn, ms)
+    return () => clearTimeout(t)
+  })
+  const budget = deps.budget ?? (() => 40)
+
+  let link = null
+  let mode = "ro"
+  let connected = false
+  let everConnected = false
+  let flash = null
+  let cancelFlash = () => {}
+
+  const host = () => (link ? hostLabel(link) : null)
+
+  const render = () => {
+    const h = host()
+    let text
+    let shownHost = ""
+    let idle = false
+    let tick = false
+    if (flash) {
+      text = MESSAGES[flash]
+      tick = TICKED.has(flash)
+    } else if (!connected && everConnected) {
+      text = MESSAGES.ended
+    } else if (h) {
+      text = MESSAGES.linkTo
+      shownHost = ellipsizeStart(h, budget())
+    } else {
+      text = MESSAGES.idle
+      idle = true
+    }
+    els.text.textContent = text
+    els.host.textContent = shownHost
+    toggle(els.host, "terminal-clip-off", shownHost === "")
+    toggle(els.icon, "terminal-clip-off", !tick)
+    toggle(els.text, "terminal-clip-idle", idle)
+
+    setDisabled(els.paste, !(connected && mode === "rw"))
+    setDisabled(els.open, !(connected && h))
+    setDisabled(els.copy, !(connected && h))
+    setDisabled(els.screen, !connected)
+    els.open.setAttribute("aria-label", h ? `Open link to ${h}` : "Open link")
+    els.copy.setAttribute("aria-label", h ? `Copy link to ${h}` : "Copy link")
+  }
+
+  const show = (key) => {
+    cancelFlash()
+    flash = key
+    render()
+    cancelFlash = schedule(() => {
+      flash = null
+      cancelFlash = () => {}
+      render()
+    }, FLASH_MS)
+  }
+
+  const clearFlash = () => {
+    cancelFlash()
+    cancelFlash = () => {}
+    flash = null
+  }
+
+  const api = {
+    get link() {
+      return link
+    },
+
+    setMode(next) {
+      mode = next === "rw" ? "rw" : "ro"
+      render()
+    },
+
+    setConnected(on) {
+      connected = Boolean(on)
+      if (connected) everConnected = true
+      else {
+        link = null
+        clearFlash()
+      }
+      render()
+    },
+
+    /** Re-read the last link from the terminal. A newer link replaces the old one. */
+    refreshLink() {
+      if (!connected) return
+      const found = deps.term.lastUrl()
+      if (found && isWebUrl(found) && found !== link) {
+        link = found
+        render()
+      }
+    },
+
+    async paste() {
+      if (!(connected && mode === "rw")) return
+      let text
+      try {
+        text = await deps.clipboard.readText()
+      } catch {
+        return show("blocked")
+      }
+      if (typeof text !== "string" || text === "") return show("nothing")
+      let pasted = false
+      try {
+        pasted = await deps.guardedPaste(text)
+      } catch {
+        pasted = false
+      }
+      if (pasted) show("pasted")
+    },
+
+    open(event = null) {
+      if (!(connected && link)) return false
+      return deps.openLink(event, link)
+    },
+
+    async copyLink() {
+      if (!(connected && link)) return
+      const ok = await tryCopy(deps.copy, link)
+      show(ok ? "linkCopied" : "copyFailed")
+    },
+
+    async copyScreen() {
+      if (!connected) return
+      const ok = await tryCopy(deps.copy, deps.term.visibleText())
+      show(ok ? "screenCopied" : "copyFailed")
+    },
+
+    /** Route a tap on `[data-terminal-clip=<kind>]`. */
+    handle(kind, event = null) {
+      if (kind === "paste") return api.paste()
+      if (kind === "open") return api.open(event)
+      if (kind === "copy") return api.copyLink()
+      if (kind === "screen") return api.copyScreen()
+    },
+
+    render,
+
+    destroy() {
+      clearFlash()
+      link = null
+    },
+  }
+
+  render()
+  return api
+}
+
+async function tryCopy(copy, text) {
+  try {
+    return Boolean(await copy(text))
+  } catch {
+    return false
+  }
+}
+
+function setDisabled(el, off) {
+  el.disabled = off
+  if (off) el.setAttribute("disabled", "")
+  else el.removeAttribute("disabled")
+}
+
+function toggle(el, cls, on) {
+  if (on) el.classList.add(cls)
+  else el.classList.remove(cls)
+}
