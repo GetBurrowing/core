@@ -250,6 +250,35 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     assert render_component(&ServiceNotice.inline_mark/1, tier: nil, label: nil) == ""
   end
 
+  test "same tier and area: the assistant's backup line comes before the system voice line" do
+    notices = ServiceNotice.notices(state(%{}, %{tier: :switched}, %{tier: :switched}))
+    assert ids(notices) == [:assistant_backup, :spoken_system_voice]
+
+    html = render_component(&ServiceNotice.status_panel/1, id: "st", notices: notices, open: true)
+    {a, _} = :binary.match(html, "Meeting Assistant is answering from a backup.")
+    {b, _} = :binary.match(html, "Spoken replies are using the system voice.")
+    assert a < b
+
+    strap = render_component(&ServiceNotice.strap/1, id: "s", notices: notices)
+    assert strap =~ "Meeting Assistant is answering from a backup."
+    refute strap =~ "Spoken replies are using the system voice."
+  end
+
+  test "the admin row names the assistant offline unless a backup is ok" do
+    offline = %{
+      status: :missing,
+      pieces: %{assistant_runtime: %{state: :missing}, assistant_backup: %{state: :missing}}
+    }
+
+    backed = %{
+      status: :missing,
+      pieces: %{assistant_runtime: %{state: :missing}, assistant_backup: %{state: :ok}}
+    }
+
+    assert ServiceNotice.admin_line(offline) =~ "Meeting Assistant is offline"
+    assert ServiceNotice.admin_line(backed) == "Meetings: Meeting Assistant answers from a backup"
+  end
+
   test "the admin row" do
     assert ServiceNotice.admin_line(%{status: :ok, pieces: %{}}) == "Meetings: all working"
 

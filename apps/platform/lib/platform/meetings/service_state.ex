@@ -279,7 +279,9 @@ defmodule Platform.Meetings.ServiceState do
     current = ensure_opened(room.id)
 
     next =
-      if current.transcription.tier == :normal do
+      if not device_tier?(current.transcription) do
+        # Normal or switched (a server route is serving): one browser's
+        # recognizer failing changes nothing for the room (review round 2).
         current
       else
         now = DateTime.utc_now()
@@ -464,6 +466,12 @@ defmodule Platform.Meetings.ServiceState do
 
     %{base | transcription: transcription, assistant: assistant}
   end
+
+  # The device is transcribing (reduced on the device), or about to (the
+  # server transcriber is gone).
+  defp device_tier?(%{tier: :reduced, source: "device"}), do: true
+  defp device_tier?(%{tier: :down, reason: :transcriber_absent}), do: true
+  defp device_tier?(_), do: false
 
   defp readiness_pieces do
     Readiness.summary().pieces

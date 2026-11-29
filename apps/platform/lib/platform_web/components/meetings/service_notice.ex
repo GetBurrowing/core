@@ -26,6 +26,13 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   @tier_rank %{down: 0, reduced: 1, switched: 2}
   @area_rank %{connection: 0, audio: 1, video: 2, transcription: 3, assistant: 4}
+  # Within one tier and area: who answers before how it sounds (review round 2).
+  @tie_rank %{
+    assistant_backup: 0,
+    assistant_offline: 0,
+    assistant_cant_speak: 1,
+    spoken_system_voice: 2
+  }
 
   # {tier, scope, area, text, action label or nil}
   @copy %{
@@ -170,7 +177,12 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   @doc "Severity order: tier, then connection, audio, video, transcription, assistant."
   @spec order([notice()]) :: [notice()]
   def order(notices),
-    do: Enum.sort_by(notices, &{Map.fetch!(@tier_rank, &1.tier), Map.fetch!(@area_rank, &1.area)})
+    do:
+      Enum.sort_by(
+        notices,
+        &{Map.fetch!(@tier_rank, &1.tier), Map.fetch!(@area_rank, &1.area),
+         Map.get(@tie_rank, &1.id, 9)}
+      )
 
   @doc "The notices the viewer has not dismissed."
   @spec visible([notice()], MapSet.t() | list()) :: [notice()]
@@ -224,7 +236,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       @admin_order
       |> Enum.flat_map(fn piece ->
         case Map.get(pieces, piece) do
-          %{state: state} when state != :ok -> [admin_phrase(piece, state)]
+          %{state: state} when state != :ok -> [admin_phrase(piece, state, pieces)]
           _ -> []
         end
       end)
@@ -253,7 +265,15 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   defp admin_phrase(:transcription_backup, _), do: "transcription has no backup"
   defp admin_phrase(:transcription_device, _), do: "device transcription is unavailable"
   defp admin_phrase(:spoken_replies, _), do: "spoken replies use the system voice"
-  defp admin_phrase(:assistant_runtime, _), do: "Meeting Assistant answers from a backup"
+  # The runtime is gone: a backup answers only if one exists (review round 2).
+  defp admin_phrase(:assistant_runtime, _state, pieces) do
+    case Map.get(pieces, :assistant_backup) do
+      %{state: :ok} -> "Meeting Assistant answers from a backup"
+      _ -> "Meeting Assistant is offline"
+    end
+  end
+
+  defp admin_phrase(piece, state, _pieces), do: admin_phrase(piece, state)
   defp admin_phrase(:assistant_backup, _), do: "Meeting Assistant has no backup"
   defp admin_phrase(:intent_model, _), do: "Meeting Assistant answers only when named"
 

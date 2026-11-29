@@ -265,6 +265,14 @@ defmodule Platform.Meetings.ServiceStateTest do
     assert %DateTime{} = ServiceState.get(room.id).transcription.recovered_at
   end
 
+  test "device unavailable while a backup is serving does not take transcription down",
+       %{room: room} do
+    ServiceState.open(room)
+    :ok = ServiceState.segment_source(room, "backup")
+    :ok = ServiceState.device_unavailable(room)
+    assert ServiceState.get(room.id).transcription.tier == :switched
+  end
+
   test "assistant and spoken replies move and broadcast once per change", %{room: room} do
     ServiceState.open(room)
     _ = drain_broadcasts()
