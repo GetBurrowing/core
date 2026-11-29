@@ -119,10 +119,13 @@ From the machine that drives CDP, tunnel to it with its own ssh process
 Create two browser contexts (`Target.createBrowserContext`), one target in
 each (`Target.createTarget` with that `browserContextId`), install
 `cdp_stubs.js` in each with `Page.addScriptToEvaluateOnNewDocument`, then
-sign each in: `http://192.168.1.200:$DEV_PORT/dev/login?as=a` and `?as=b`.
+sign each in: `http://127.0.0.1:14033/dev/login?as=a` and `?as=b` (the
+loopback forward `chrome-up` starts; see below).
 Never index into `/json/list`: other agents share Chrome instances on moon.
-The rig's Chrome treats the dev server's plain-http origin as secure, so
-`navigator.mediaDevices` (fake camera and microphone) exists there.
+Camera and microphone need a secure context, and the dev server's plain-http
+LAN origin is not one, so `chrome-up` also starts `rig-01a223a2-devproxy`, a
+loopback forward from `127.0.0.1:14033` to the dev server. Pages loaded
+there have `navigator.mediaDevices` with the fake camera and microphone.
 
 Drive the transcriber with `transcriber_sim.sh join|say|leave` and the room
 name `space-<space uuid>`. Read the state words with

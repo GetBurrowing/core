@@ -24,6 +24,8 @@ MEDIA_TCP_PORT="${MEDIA_TCP_PORT:-7881}"
 MEDIA_UDP_PORT="${MEDIA_UDP_PORT:-7882}"
 STUB_PORT="${STUB_PORT:-18080}"
 CHROME_PORT="${CHROME_PORT:-19222}"
+DEV_PROXY_PORT="${DEV_PROXY_PORT:-14033}"
+PROXY_IMAGE="${PROXY_IMAGE:-docker.io/alpine/socat:latest}"
 STUB_IMAGE="${STUB_IMAGE:-docker.io/library/python:3.12-slim}"
 CHROME_IMAGE="${CHROME_IMAGE:-docker.io/chromedp/headless-shell:latest}"
 # The dev BEAM's container reaches moon's host network by this name, not by
@@ -35,6 +37,7 @@ DEV_HOST_NAME="${DEV_HOST_NAME:-host.containers.internal}"
 MEDIA_CTR=rig-01a223a2-media
 STUB_CTR=rig-01a223a2-stub
 CHROME_CTR=rig-01a223a2-chrome
+PROXY_CTR=rig-01a223a2-devproxy
 TRANSCRIBER_CTR=rig-01a223a2-transcriber
 
 log() { echo "[rig] $*" >&2; }
@@ -189,13 +192,21 @@ cmd_chrome_up() {
     --no-sandbox --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CHROME_PORT" \
     --remote-allow-origins='*' --use-fake-device-for-media-stream \
     --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required \
-    --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" \
-    --unsafely-treat-insecure-origin-as-secure="http://$MOON_IP:$DEV_PORT" >/dev/null
+    --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" >/dev/null
+  # Camera and microphone need a secure context, and a plain-http LAN origin
+  # is not one; loopback is. So the rig's pages load the dev server through
+  # a loopback forward (this headless build ignores the insecure-origin flag).
+  podman container exists "$PROXY_CTR" && die "$PROXY_CTR already exists; run down first"
+  port_free t "$DEV_PROXY_PORT" || die "tcp $DEV_PROXY_PORT is in use on moon"
+  ensure_image "$PROXY_IMAGE"
+  podman run -d --name "$PROXY_CTR" --network host "$PROXY_IMAGE" \
+    "TCP-LISTEN:$DEV_PROXY_PORT,bind=127.0.0.1,fork,reuseaddr" "TCP:$MOON_IP:$DEV_PORT" >/dev/null
   log "$CHROME_CTR up, CDP on 127.0.0.1:$CHROME_PORT (moon loopback; tunnel to reach it)"
+  log "$PROXY_CTR up: pages load the dev server at http://127.0.0.1:$DEV_PROXY_PORT"
 }
 
 cmd_down() {
-  for ctr in "$TRANSCRIBER_CTR" "$CHROME_CTR" "$STUB_CTR" "$MEDIA_CTR"; do
+  for ctr in "$TRANSCRIBER_CTR" "$PROXY_CTR" "$CHROME_CTR" "$STUB_CTR" "$MEDIA_CTR"; do
     if podman rm -f "$ctr" >/dev/null 2>&1; then log "removed $ctr"; fi
   done
   if [ -f "$RIG_DIR/pulled-images" ]; then
