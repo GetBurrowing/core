@@ -238,13 +238,15 @@ state() { jq -r ".meetings.pieces.$1 | if type == \"object\" then .state else . 
 reason() { jq -r ".meetings.pieces.$1.reason // empty" <<<"$deep" 2>/dev/null; }
 [[ -n "$deep" ]] || line FAIL b_deep "no deep body"
 
-# A piece whose fix is its own task is WAITING_ON that task, never a pass.
+# A piece whose fix is its own task is WAITING_ON that task's id, never a
+# pass. Ids are core tasks filed from task 01a223a2 (plan v3 stage 1); the
+# intent model is 01a1e65e. assistant_backup waits on the install's owner.
 waiting_for() {
   case "$1" in
-  transcription_backup) echo "transcriber-fallback-task" ;;
-  assistant_runtime | spoken_replies) echo "voice-agent-packaging-task" ;;
-  media_reach) echo "turn-on-443-task" ;;
-  intent_model) echo "hosted-intent-model-01a1e65e" ;;
+  transcription_backup) echo "01a2257c-9b21-7000-b39c-a8b12577b9d2" ;;
+  assistant_runtime | spoken_replies) echo "01a2257c-94bc-7000-a1af-d9b71936d973" ;;
+  media_reach) echo "01a2257c-9ce4-7000-b6e1-f54387e6f4b6" ;;
+  intent_model) echo "01a1e65e-58a1-7000-9e68-5927f5ff6822" ;;
   assistant_backup) echo "owner-connects-an-ai" ;;
   *) echo "" ;;
   esac
@@ -269,19 +271,19 @@ for piece in livekit media_reach transcription_primary transcription_backup tran
 done
 
 # ── (c) participants ─────────────────────────────────────────────────────
-line NOT_RUN c_two_participants "needs a scripted sign-in on the fresh install's own identity provider; not built in this stage"
+line NOT_RUN c_two_participants "needs a scripted sign-in on the fresh install's own identity provider (task 01a224e4-c99f-7000-9aff-b42050870014)"
 
 # ── (d) kill matrix, server side ─────────────────────────────────────────
-line WAITING_ON transcriber-fallback-task "d1 stop primary STT: no server STT on this tier; the device tier is asserted from the start (b)"
-line WAITING_ON transcriber-fallback-task "d2 stop the backup"
-line NOT_RUN d3_deny_recognizer "browser step (see c)"
+line WAITING_ON 01a2257c-9b21-7000-b39c-a8b12577b9d2 "d1 stop primary STT: no server STT on this tier; the device tier is asserted from the start (b)"
+line WAITING_ON 01a2257c-9b21-7000-b39c-a8b12577b9d2 "d2 stop the backup"
+line NOT_RUN d3_deny_recognizer "browser step, needs the scripted sign-in (task 01a224e4-c99f-7000-9aff-b42050870014)"
 s=$(state assistant_runtime)
 if [[ "$s" != ok && -n "$s" ]]; then
   line PASS d4_voice_runtime_absent "assistant_runtime reported $s $(reason assistant_runtime), never ok"
 else
   line FAIL d4_voice_runtime_absent "assistant_runtime $s"
 fi
-line NOT_RUN d5_deny_speech_synthesis "browser step (see c)"
+line NOT_RUN d5_deny_speech_synthesis "browser step, needs the scripted sign-in (task 01a224e4-c99f-7000-9aff-b42050870014)"
 
 # ── (e) key-ref removal ──────────────────────────────────────────────────
 for case_ in livekit stt; do

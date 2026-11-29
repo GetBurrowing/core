@@ -31,7 +31,7 @@ The `piece` column is the `Platform.Meetings.Readiness` piece the row maps to. A
 | meeting voice agent runtime | assistant_runtime | manual | missing | missing | missing |
 | spoken replies in meetings | spoken_replies | manual | missing | missing | missing |
 | text backup for the meeting assistant | assistant_backup | missing | missing | missing | missing |
-| meeting-assistant agent row | assistant_runtime | manual | manual | manual | manual |
+| meeting-assistant agent row | assistant_runtime | pre-set | pre-set | pre-set | pre-set |
 | meeting intent model | intent_model | pre-set | manual | manual | missing |
 <!-- inventory:end -->
 
@@ -47,11 +47,11 @@ The `piece` column is the `Platform.Meetings.Readiness` piece the row maps to. A
 - **Media reach.** On single-host the media server renders `turn: enabled:
   false` with `registry.TURN_OFF_REASON` (`registry.py:1321`): direct UDP 7882
   and ICE-TCP 7881 work, but a network that allows only 443 gets no media. The
-  team install runs its own TURN relay.
+  team install runs its own TURN relay. Task 01a2257c-9ce4-7000-b6e1-f54387e6f4b6 adds TURN/TLS on 443.
 - **Transcriber container and image.** `meetings.transcription` defaults to
   false (`manifest.py`, `_bool(False)`), and `meeting-transcriber` is in
   `UNPUBLISHED_IN_REGISTRY` (`registry.py:140`), so a self-host needs a hand
-  image pin. Hosted pins `meeting-transcriber:0.1.1` by default (burrow-cloud
+  image pin (task 01a2257c-968c-7000-be11-8baf9b75e81e publishes it). Hosted pins `meeting-transcriber:0.1.1` by default (burrow-cloud
   `config/config.exs:72`, overridable by `BURROW_CLOUD_MEETING_TRANSCRIBER_IMAGE`)
   but renders the container only when a key mints (`render.ex:117`).
 - **Speech-to-text key or endpoint.** Self-host declares a
@@ -65,8 +65,19 @@ The `piece` column is the `Platform.Meetings.Readiness` piece the row maps to. A
   host's first render. Nothing revisits a reserve step left `pending_key`, and
   burrow-cloud holds no root credential for a customer host, so adding the
   secret fixes only NEW installs. Task 01a22279 carries the re-mint step.
+- **Server speech-to-text tier: by decision only.** A fresh install
+  transcribes on the device by design. No local speech model fits any
+  measured tier: the small model needs 4319 MiB against the 3524 MiB line,
+  and the tiny English int8 model (about 617 MB) has unproven quality. Kobo
+  pays for no hosted speech key (the operator speech-key secret stays unset
+  and the 01a22279 re-mint stays on hold). Ryan has been asked whether browser
+  transcription is acceptable as the default. If he says no, a server
+  speech-to-text tier is added as its own task; task 01a223a2 builds nothing
+  for it, and the proof script reports it as `WAITING_ON server_stt`.
 - **Second speech-to-text provider.** The transcriber reads one
   `STT_BASE_URL` (meeting-transcriber `src/meeting_transcriber/config.py:66`).
+  Task 01a2257c-9b21-7000-b39c-a8b12577b9d2 adds a fallback adapter reading `STT_FALLBACK_*` and
+  reporting `metadata.stt_source` per segment.
 - **On-device transcription in a meeting.** Exists only on the iPhone Voice
   tab (`OnDeviceVoice`); no meeting client uses it.
 - **Local speech server.** The `voice` knob renders it. Hosted renders
@@ -76,15 +87,20 @@ The `piece` column is the `Platform.Meetings.Readiness` piece the row maps to. A
   team install runs it, set up by hand. `deployment/schema/install-manifest.md:185`
   says agent voice in meetings is not part of either target in v1, and
   `deployment/installer/tests/test_droplet.py:401`
-  (`test_no_voice_worker_or_speaches_rendered`) pins its absence.
+  (`test_no_voice_worker_or_speaches_rendered`) pins its absence. Task
+  01a2257c-94bc-7000-a1af-d9b71936d973 packages it (image publish plus a registry Service).
 - **Spoken replies.** Synthesis happens only inside that runtime, so it is
   missing wherever the runtime is; there is no system-voice fallback in
   meetings yet.
 - **Text backup for the meeting assistant.** No meeting path hands an
   addressed turn to a text agent when the voice runtime is offline (stage 3).
-- **meeting-assistant agent row.** Seeded by hand with
-  `mix platform.seed_meeting_voice_agent`. Task 01a2239d stage 3 owns the fix.
-- **Meeting intent model.** Hosted is missing (task 01a1e65e); self-host
+- **meeting-assistant agent row.** Seeded on every install's next deploy by
+  migration `20261128210000_ensure_front_door_agent` (task 01a2239d, PR #302):
+  an insert-only row, so `Readiness.assistant_presence/0` now reads
+  `missing voice_runtime_missing` on installer targets (row present, no voice
+  runtime). An install that has not deployed that migration yet still reads
+  `missing assistant_not_seeded`.
+- **Meeting intent model.** Hosted is missing (task 01a1e65e-58a1-7000-9e68-5927f5ff6822); self-host
   declares `[meetings] intent_*` by hand.
 
 ### Client installs
@@ -112,7 +128,8 @@ The proof script `deployment/installer/proof/meetings.sh` reads the table betwee
 - Treating a not-yet-built fallback as a fault in the install. These pieces read below ok on every install until the work that builds them ships, so no install reads `meetings.status: ok` before then:
   - `transcription_device` reads ok since stage 4 of task 01a223a2 (each participant's browser recognizer; a browser without one is reported per room).
   - `assistant_backup` reads ok when a text backup exists (the install's own agent), else missing (`no_backup`): a fresh install has none until its owner connects an AI.
-  - `transcription_backup` reads missing (`transcriber_backup_unsupported`) until the transcriber's fallback ships and core sets `:meetings_transcriber_backup_supported`.
-  - `media_reach` reads reduced (`turn_not_rendered` or `turn_off`) until TURN/TLS on 443 ships and the installer renders `MEETINGS_TURN`.
-  - `assistant_runtime` and `spoken_replies` read missing on installer targets until the meeting voice agent is packaged.
+  - `transcription_backup` reads missing (`transcriber_backup_unsupported`) until the transcriber's fallback ships (task 01a2257c-9b21-7000-b39c-a8b12577b9d2) and core sets `:meetings_transcriber_backup_supported`.
+  - `media_reach` reads reduced (`turn_not_rendered` or `turn_off`) until TURN/TLS on 443 ships (task 01a2257c-9ce4-7000-b6e1-f54387e6f4b6) and the installer renders `MEETINGS_TURN`.
+  - `assistant_runtime` and `spoken_replies` read missing with `voice_runtime_missing` on installer targets until the meeting voice agent is packaged (task 01a2257c-94bc-7000-a1af-d9b71936d973). The `meeting-assistant` row itself is seeded on every install since task 01a2239d.
+- Reading `assistant_not_seeded` as the normal fresh-install state: since migration `20261128210000_ensure_front_door_agent` it means the install has not deployed that migration yet (or the row was renamed away), not that the voice agent is missing.
 - Assuming adding the hosted speech-key secret fixes existing hosted installs: it fixes only new ones until the re-mint step in task 01a22279 ships.

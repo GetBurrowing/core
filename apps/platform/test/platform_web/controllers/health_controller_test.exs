@@ -299,8 +299,8 @@ defmodule PlatformWeb.HealthControllerTest do
     end
 
     @reason_codes ~w(pending_key stt_not_rendered livekit_not_rendered no_media_server
-                     turn_not_rendered no_backup assistant_not_seeded intent_no_assignee
-                     transcription_off)
+                     turn_not_rendered no_backup assistant_not_seeded voice_runtime_missing
+                     intent_no_assignee transcription_off)
 
     test "the public body carries state words for every piece and no reason code", %{conn: conn} do
       body = conn |> raw("/health") |> Jason.decode!()

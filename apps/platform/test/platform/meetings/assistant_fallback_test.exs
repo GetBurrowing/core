@@ -15,6 +15,8 @@ defmodule Platform.Meetings.AssistantFallbackTest do
 
   use Platform.DataCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
@@ -118,7 +120,11 @@ defmodule Platform.Meetings.AssistantFallbackTest do
   # A voice runtime with no LiveKit dispatch target and no socket:
   # `voice_reachable?/1` answers :voice_runtime_offline.
   defp offline_assistant!(user) do
-    agent = agent!("meeting-assistant", "Burrow")
+    # Reuse the row migration 20261128210000 seeds on every install.
+    agent =
+      Repo.one(
+        from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))
+      ) || agent!("meeting-assistant", "Burrow")
 
     {:ok, _runtime, _token} =
       Federation.register_voice_runtime(user.id, agent, %{

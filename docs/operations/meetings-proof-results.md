@@ -30,3 +30,27 @@ NOT_RUN d5_deny_speech_synthesis browser step (see c)
 PASS e_livekit exits non-zero naming livekit missing_secret LIVEKIT_API_SECRET
 PASS e_stt exits non-zero naming transcription_primary missing_secret STT_API_KEY
 ```
+
+## Since this run (task 01a223a2 plan v3 stage 1, not a new run)
+
+The block above is the stage 5 run as recorded; it is not edited. Two things
+changed after it, so the next run will print different lines:
+
+- Task 01a2239d (PR #302) seeds the `meeting-assistant` row on every install
+  (migration `20261128210000_ensure_front_door_agent`). On a fresh install the
+  `spoken_replies`, `assistant_runtime` and `d4_voice_runtime_absent` lines
+  will read `missing voice_runtime_missing` instead of
+  `missing assistant_not_seeded`.
+- `meetings.sh` now names task ids instead of slugs:
+
+| old slug | task |
+| --- | --- |
+| `voice-agent-packaging-task` | 01a2257c-94bc-7000-a1af-d9b71936d973 |
+| `transcriber-fallback-task` | 01a2257c-9b21-7000-b39c-a8b12577b9d2 |
+| `turn-on-443-task` | 01a2257c-9ce4-7000-b6e1-f54387e6f4b6 |
+| `hosted-intent-model-01a1e65e` | 01a1e65e-58a1-7000-9e68-5927f5ff6822 |
+
+  The NOT_RUN lines (c, d3, d5) name the scripted sign-in task
+  01a224e4-c99f-7000-9aff-b42050870014. The unpublished transcriber image is
+  task 01a2257c-968c-7000-be11-8baf9b75e81e; it has no line here because this tier transcribes on the
+  device.

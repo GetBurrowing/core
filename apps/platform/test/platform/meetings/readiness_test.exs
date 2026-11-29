@@ -11,6 +11,7 @@ defmodule Platform.Meetings.ReadinessTest do
 
   use Platform.DataCase, async: false
 
+  import Ecto.Query, only: [from: 2]
   import ExUnit.CaptureLog
 
   alias Platform.Accounts.User
@@ -86,11 +87,29 @@ defmodule Platform.Meetings.ReadinessTest do
     })
   end
 
+  # Every install has the `meeting-assistant` row since migration
+  # 20261128210000_ensure_front_door_agent (task 01a2239d), so the test
+  # database starts with it. Reuse that row; insert only when a test has
+  # cleared it.
+  defp seeded_assistant do
+    Repo.one(
+      from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))
+    )
+  end
+
+  # An install that predates the seeding migration: no row at all.
+  defp clear_assistant! do
+    Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+      set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
+    )
+  end
+
   defp assistant!(client_info) do
     agent =
-      %Agent{}
-      |> Agent.changeset(%{slug: "meeting-assistant", name: "Burrow", status: "active"})
-      |> Repo.insert!()
+      seeded_assistant() ||
+        %Agent{}
+        |> Agent.changeset(%{slug: "meeting-assistant", name: "Burrow", status: "active"})
+        |> Repo.insert!()
 
     {:ok, _runtime, _token} =
       Federation.register_voice_runtime(user!().id, agent, %{
@@ -261,9 +280,12 @@ defmodule Platform.Meetings.ReadinessTest do
       assert %{state: :ok} = Readiness.pieces().assistant_backup
     end
 
-    test "assistant runtime and spoken replies: not seeded, then offline" do
+    test "assistant runtime and spoken replies: seeded with no voice runtime, then offline" do
+      # The row every install now has (task 01a2239d), bare: no runtime.
+      assert %Agent{} = seeded_assistant()
+
       pieces = Readiness.pieces()
-      assert %{state: :missing, reason: :assistant_not_seeded} = pieces.assistant_runtime
+      assert %{state: :missing, reason: :voice_runtime_missing} = pieces.assistant_runtime
       assert pieces.spoken_replies == pieces.assistant_runtime
 
       assistant!(%{"features" => ["meeting_voice"]})
@@ -271,6 +293,15 @@ defmodule Platform.Meetings.ReadinessTest do
       pieces = Readiness.pieces()
       assert %{state: :down, reason: :voice_runtime_offline} = pieces.assistant_runtime
       assert %{state: :down, reason: :voice_runtime_offline} = pieces.spoken_replies
+    end
+
+    test "an install that predates the seeding migration reads assistant_not_seeded" do
+      clear_assistant!()
+      assert seeded_assistant() == nil
+
+      pieces = Readiness.pieces()
+      assert %{state: :missing, reason: :assistant_not_seeded} = pieces.assistant_runtime
+      assert pieces.spoken_replies == pieces.assistant_runtime
     end
 
     test "assistant runtime and spoken replies are ok when the voice runtime is reachable" do
