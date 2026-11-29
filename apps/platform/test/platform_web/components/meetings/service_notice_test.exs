@@ -213,6 +213,43 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     assert ServiceNotice.camera_audio_only_label() == "Camera, audio only for now"
   end
 
+  test "the server transcriber gone with the device taking over reads as the device line" do
+    t = %{tier: :down, reason: :transcriber_absent}
+    assert ids(ServiceNotice.notices(state(t))) == [:transcription_device]
+    assert ServiceNotice.mark_tier(t) == :reduced
+    assert ServiceNotice.transcription_label(t) =~ "running on your device"
+    # Any other down is still "stopped".
+    assert ids(
+             ServiceNotice.notices(
+               state(%{tier: :down, reason: :device_transcription_unavailable})
+             )
+           ) ==
+             [:transcription_down]
+  end
+
+  test "the admin row states a transcription degradation first, up to two pieces" do
+    assert ServiceNotice.admin_line(%{
+             status: :missing,
+             pieces: %{
+               livekit: %{state: :missing},
+               media_reach: %{state: :reduced},
+               transcription_primary: %{state: :reduced}
+             }
+           }) == "Meetings: transcription runs on each person's device; calls are not set up"
+  end
+
+  test "the Meeting Assistant row carries its mark and label" do
+    html =
+      render_component(&ServiceNotice.inline_mark/1,
+        tier: :down,
+        label: ServiceNotice.assistant_label(%{tier: :down})
+      )
+
+    assert html =~ "hero-x-circle"
+    assert html =~ "Meeting Assistant, offline"
+    assert render_component(&ServiceNotice.inline_mark/1, tier: nil, label: nil) == ""
+  end
+
   test "the admin row" do
     assert ServiceNotice.admin_line(%{status: :ok, pieces: %{}}) == "Meetings: all working"
 

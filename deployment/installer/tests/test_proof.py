@@ -11,11 +11,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROOF = os.path.join(os.path.dirname(HERE), "proof")
-SCRIPTS = ("lib.sh", "vm-up.sh", "vm-down.sh", "vm-exec.sh", "preload.sh")
+SCRIPTS = ("lib.sh", "vm-up.sh", "vm-down.sh", "vm-exec.sh", "preload.sh", "meetings.sh")
 
 NAME = "t3st-01a0d69d"
 WORKDIR = f"/nonexistent/{NAME}-vm"
@@ -74,6 +75,42 @@ class SyntaxTest(unittest.TestCase):
                 continue
             with self.subTest(script=script), open(os.path.join(PROOF, script)) as fh:
                 self.assertIn("\nset -euo pipefail\n", fh.read())
+
+
+@unittest.skipIf(BASH is None, "bash not installed")
+class MeetingsCheckRenderTest(unittest.TestCase):
+    """meetings.sh --check-render (core task 01a223a2 stage 5): key NAMES only."""
+
+    def render(self, secrets, primary="none"):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "compose.yaml"), "w") as fh:
+            fh.write(f'      LIVEKIT_API_KEY: "suite"\n      MEETINGS_STT_PRIMARY: "{primary}"\n')
+        with open(os.path.join(d, "secrets.env"), "w") as fh:
+            fh.write("".join(f"{n}=redacted-value\n" for n in secrets))
+        return d
+
+    def check(self, d):
+        return subprocess.run(
+            [BASH, os.path.join(PROOF, "meetings.sh"), "--check-render", d],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def test_keys_present_pass_and_print_no_value(self):
+        r = self.check(self.render(["LIVEKIT_API_SECRET"]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("redacted-value", r.stdout + r.stderr)
+
+    def test_a_missing_key_fails_naming_piece_and_key(self):
+        r = self.check(self.render([]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAIL livekit missing_secret LIVEKIT_API_SECRET", r.stdout)
+        r = self.check(self.render(["LIVEKIT_API_SECRET"], primary="hosted"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAIL transcription_primary missing_secret STT_API_KEY", r.stdout)
 
 
 @unittest.skipIf(BASH is None, "bash not installed")

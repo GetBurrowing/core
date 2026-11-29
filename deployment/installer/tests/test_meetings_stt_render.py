@@ -72,6 +72,7 @@ RENDER_NAMES = (
     "MEETINGS_STT_BACKUP",
     "MEETINGS_STT_PRIMARY_BASE_URL",
     "MEETINGS_STT_BACKUP_BASE_URL",
+    "MEETINGS_STT_PRIMARY_KEY",
     "MEETINGS_TURN",
 )
 # The fixture's own values, read rather than restated.

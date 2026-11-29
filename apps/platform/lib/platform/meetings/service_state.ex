@@ -99,6 +99,38 @@ defmodule Platform.Meetings.ServiceState do
   @doc "A client reported its device cannot transcribe: transcription is down."
   def device_unavailable(%Room{} = room), do: call({:device_unavailable, room})
 
+  @doc """
+  The live rooms' service tiers for `/health?deep=meetings`: counts by tier
+  per service, and the ids of rooms not normal. Room ids and tier words
+  only: no names, no text.
+  """
+  @spec summary() :: map()
+  def summary do
+    rooms = :ets.tab2list(@table)
+
+    by = fn key ->
+      Enum.reduce(rooms, %{}, fn {_id, state}, acc ->
+        Map.update(acc, to_string(state[key].tier), 1, &(&1 + 1))
+      end)
+    end
+
+    not_normal =
+      for {id, state} <- rooms,
+          Enum.any?([:transcription, :spoken_replies, :assistant], &(state[&1].tier != :normal)),
+          do: id
+
+    %{
+      count: length(rooms),
+      transcription: by.(:transcription),
+      spoken_replies: by.(:spoken_replies),
+      assistant: by.(:assistant),
+      not_normal: not_normal
+    }
+  rescue
+    ArgumentError ->
+      %{count: 0, transcription: %{}, spoken_replies: %{}, assistant: %{}, not_normal: []}
+  end
+
   @runtime_kinds %{"stt" => :assistant, "tts" => :spoken_replies}
   @runtime_tiers %{"normal" => :normal, "switched" => :switched, "down" => :down}
   @runtime_reasons %{normal: nil, switched: :voice_runtime_backup, down: :voice_runtime_down}
@@ -403,33 +435,40 @@ defmodule Platform.Meetings.ServiceState do
 
   # The device tier at once when the install has no server route; down when
   # the owner switched transcription off.
+  # The device tier at once for every "no server route" reason; down only
+  # when the owner switched transcription off. The assistant starts from its
+  # runtime and backup pieces (task 01a223a2 stage 6).
   defp seed(now) do
     base = initial(now)
+    pieces = readiness_pieces()
 
-    case readiness_primary() do
-      %{state: state, reason: reason} when state in [:missing, :reduced] ->
-        %{
-          base
-          | transcription: %{
-              base.transcription
-              | tier: :reduced,
-                source: "device",
-                reason: reason
-            }
-        }
+    transcription =
+      case pieces[:transcription_primary] do
+        %{state: :down, reason: :disabled_by_owner} ->
+          %{base.transcription | tier: :down, reason: :disabled_by_owner}
 
-      %{state: :down, reason: reason} ->
-        %{base | transcription: %{base.transcription | tier: :down, reason: reason}}
+        %{state: state, reason: reason} when state in [:missing, :reduced, :down] ->
+          %{base.transcription | tier: :reduced, source: "device", reason: reason}
 
-      _ ->
-        base
-    end
+        _ ->
+          base.transcription
+      end
+
+    assistant =
+      case {pieces[:assistant_runtime], pieces[:assistant_backup]} do
+        {%{state: :ok}, _} -> base.assistant
+        {_, %{state: :ok}} -> %{base.assistant | tier: :switched, reason: :answering_from_backup}
+        {%{}, %{}} -> %{base.assistant | tier: :down, reason: :no_backup}
+        _ -> base.assistant
+      end
+
+    %{base | transcription: transcription, assistant: assistant}
   end
 
-  defp readiness_primary do
-    Readiness.summary().pieces.transcription_primary
+  defp readiness_pieces do
+    Readiness.summary().pieces
   rescue
-    _ -> nil
+    _ -> %{}
   end
 
   defp initial(now) do

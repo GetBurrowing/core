@@ -107,6 +107,64 @@ defmodule Platform.Meetings.ServiceStateTest do
     refute ServiceState.server_transcription_normal?(room.id)
   end
 
+  test "every no-server-route reason seeds the device tier; only the owner's opt-out is down",
+       %{room: room} do
+    for {rendered, tier} <- [
+          {%{transcription: "off", off_reason: "stt_key_source_missing"}, :reduced},
+          {%{transcription: "off", off_reason: "pending_key"}, :reduced},
+          {%{transcription: "on", stt_primary: "hosted", stt_primary_key: "absent"}, :reduced},
+          {%{transcription: "on", stt_primary: "none"}, :reduced},
+          {%{transcription: "off", off_reason: "disabled_by_owner"}, :down}
+        ] do
+      Application.put_env(:platform, :meetings_rendered, rendered)
+      Readiness.Cache.clear()
+      ServiceState.reset(room.id)
+      state = ServiceState.open(room)
+      assert state.transcription.tier == tier, inspect(rendered)
+      if tier == :reduced, do: assert(state.transcription.source == "device")
+    end
+  end
+
+  test "the assistant seeds from its runtime and backup pieces", %{room: room} do
+    saved = Application.fetch_env(:platform, :meeting_assistant_backup)
+
+    on_exit(fn ->
+      case saved do
+        {:ok, v} -> Application.put_env(:platform, :meeting_assistant_backup, v)
+        :error -> Application.delete_env(:platform, :meeting_assistant_backup)
+      end
+    end)
+
+    # No runtime (not seeded here) and no backup: offline from the start.
+    Application.put_env(:platform, :meeting_assistant_backup, :none)
+    Readiness.Cache.clear()
+    state = ServiceState.open(room)
+    assert state.assistant.tier == :down
+    assert state.assistant.reason == :no_backup
+
+    # A backup exists: answering from it.
+    Application.put_env(
+      :platform,
+      :meeting_assistant_backup,
+      {:agent, %Platform.Agents.Agent{slug: "backup"}}
+    )
+
+    Readiness.Cache.clear()
+    ServiceState.reset(room.id)
+    state = ServiceState.open(room)
+    assert state.assistant.tier == :switched
+    assert state.assistant.reason == :answering_from_backup
+  end
+
+  test "summary/0: counts by tier and the ids of rooms not normal", %{room: room} do
+    ServiceState.open(room)
+    :ok = ServiceState.segment_source(room, "backup")
+    summary = ServiceState.summary()
+    assert summary.count >= 1
+    assert summary.transcription["switched"] >= 1
+    assert room.id in summary.not_normal
+  end
+
   test "a backup segment is switched and writes a no-gap marker", %{room: room} do
     ServiceState.open(room)
     _ = drain_broadcasts()

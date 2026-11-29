@@ -184,6 +184,12 @@ defmodule PlatformWeb.Components.Meetings.ParticipantRail do
 
   attr(:participants, :list, required: true)
   attr(:agents_by_id, :map, required: true)
+
+  attr(:assistant_service, :map,
+    default: nil,
+    doc: "The room's assistant tier (task 01a223a2): marks the Meeting Assistant row."
+  )
+
   attr(:meeting, :any, required: true)
 
   attr(:agent_activity, :any,
@@ -562,6 +568,12 @@ defmodule PlatformWeb.Components.Meetings.ParticipantRail do
             <% can_mute? = @can_remove_agents? and is_binary(aid) %>
             <% mic = mic_state(@muted, p) %>
             <% ask_disabled? = held_by_other? or not is_binary(aid) %>
+            <% assistant? = assistant_row?(@agents_by_id, aid) %>
+            <PlatformWeb.Components.Meetings.ServiceNotice.inline_mark
+              :if={assistant?}
+              tier={PlatformWeb.Components.Meetings.ServiceNotice.mark_tier(@assistant_service)}
+              label={PlatformWeb.Components.Meetings.ServiceNotice.assistant_label(@assistant_service)}
+            />
 
             <%!-- `.av`: the mockup's initials circle. The 8px `.avs` badge
                  (deviation, decision 2 option A) carries the old trailing
@@ -1850,4 +1862,11 @@ defmodule PlatformWeb.Components.Meetings.ParticipantRail do
   defp format_duration(age_s) when is_integer(age_s) and age_s < 60, do: "#{age_s}s"
   defp format_duration(age_s) when is_integer(age_s), do: "#{div(age_s, 60)}m"
   defp format_duration(_age_s), do: "0s"
+
+  # The meeting assistant's row (task 01a223a2 stage 6).
+  defp assistant_row?(agents_by_id, aid) when is_binary(aid) do
+    match?(%{slug: "meeting-assistant"}, Map.get(agents_by_id || %{}, aid))
+  end
+
+  defp assistant_row?(_agents_by_id, _aid), do: false
 end

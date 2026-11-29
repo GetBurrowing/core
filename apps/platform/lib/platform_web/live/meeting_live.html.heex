@@ -1664,6 +1664,7 @@
             <div>
               <ParticipantRail.participant_rail
                 participants={assigns[:participants] || []}
+                assistant_service={assigns[:meeting_service] && @meeting_service.assistant}
                 agents_by_id={assigns[:agents_by_id] || %{}}
                 meeting={@meeting}
                 agent_activity={assigns[:agent_activity]}

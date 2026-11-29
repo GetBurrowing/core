@@ -59,7 +59,16 @@ defmodule PlatformWeb.HealthController do
 
     body =
       if params["deep"] == "meetings" and key_matches?(conn),
-        do: Map.put(body, :meetings, Readiness.detailed_view(Readiness.probe())),
+        do:
+          Map.put(
+            body,
+            :meetings,
+            # Install-level pieces plus the live rooms' service tiers (task
+            # 01a223a2 stage 6): counts by tier and room ids, nothing else.
+            Readiness.probe()
+            |> Readiness.detailed_view()
+            |> Map.put(:rooms, Platform.Meetings.ServiceState.summary())
+          ),
         else: body
 
     json(conn, body)

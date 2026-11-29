@@ -1362,11 +1362,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     {:halt, socket}
   end
 
+  # One browser's speech synthesis failing is that viewer's problem, not the
+  # room's (task 01a223a2 stage 6): the notice goes to this viewer only.
   defp handle_event("system_voice_unavailable", _params, socket) do
-    with %Room{} = room <- call_room(socket),
-         do: ServiceState.spoken_replies(room.id, :reduced, :system_voice_unavailable)
-
-    {:halt, socket}
+    {:halt, PlatformWeb.ChatLive.MeetingServiceHooks.local_notice(socket, :assistant_cant_speak)}
   end
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}

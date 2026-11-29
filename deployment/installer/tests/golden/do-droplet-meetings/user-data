@@ -441,6 +441,7 @@ write_files:
             MEETINGS_STT_BACKUP: "none"
             MEETINGS_STT_PRIMARY: "hosted"
             MEETINGS_STT_PRIMARY_BASE_URL: "https://stt.example.test/v1"
+            MEETINGS_STT_PRIMARY_KEY: "present"
             MEETINGS_TRANSCRIPTION: "on"
             MEETINGS_TURN: "off"
             MEMORY_SERVICE_INGEST_TIMEOUT_MS: "2700000"

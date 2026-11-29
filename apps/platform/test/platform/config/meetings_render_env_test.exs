@@ -20,7 +20,8 @@ defmodule Platform.Config.MeetingsRenderEnvTest do
 
   @names ~w(MEETINGS_TRANSCRIPTION MEETINGS_TRANSCRIPTION_OFF_REASON
             MEETINGS_TRANSCRIPTION_REDUCED_REASON MEETINGS_STT_PRIMARY MEETINGS_STT_BACKUP
-            MEETINGS_STT_PRIMARY_BASE_URL MEETINGS_STT_BACKUP_BASE_URL MEETINGS_TURN)
+            MEETINGS_STT_PRIMARY_BASE_URL MEETINGS_STT_BACKUP_BASE_URL MEETINGS_STT_PRIMARY_KEY
+            MEETINGS_TURN)
 
   setup do
     saved = Map.new(@names, &{&1, System.get_env(&1)})
@@ -59,6 +60,7 @@ defmodule Platform.Config.MeetingsRenderEnvTest do
         "MEETINGS_STT_PRIMARY" => "hosted",
         "MEETINGS_STT_BACKUP" => "local",
         "MEETINGS_STT_PRIMARY_BASE_URL" => "https://stt.example.test/v1",
+        "MEETINGS_STT_PRIMARY_KEY" => "present",
         "MEETINGS_TURN" => "off"
       })
 
@@ -70,6 +72,7 @@ defmodule Platform.Config.MeetingsRenderEnvTest do
              stt_backup: "local",
              stt_primary_base_url: "https://stt.example.test/v1",
              stt_backup_base_url: nil,
+             stt_primary_key: "present",
              turn: "off"
            }
   end

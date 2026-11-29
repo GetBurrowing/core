@@ -1106,6 +1106,13 @@ defmodule PlatformWeb.ChatLive.Partials do
     doc: "`MeetingHumanInvite.rail_state/2` for the quickmeet rail, or nil (task 01a18d0a-ec37)."
   )
 
+  # Task 01a223a2 stage 6: the fallback strap and Meeting status on the
+  # chat-space call (MeetingServiceHooks' assigns, passed by ChatLive).
+  attr(:meeting_service_notices, :list, default: [])
+  attr(:meeting_service_all, :list, default: [])
+  attr(:meeting_status_open, :boolean, default: false)
+  attr(:meeting_service, :map, default: nil)
+
   def meeting_panel(assigns) do
     ~H"""
     <div
@@ -1255,9 +1262,9 @@ defmodule PlatformWeb.ChatLive.Partials do
       <PlatformWeb.Components.Meetings.ServiceNotice.service_area
         id="meeting-service-desktop"
         class="px-2 pt-1"
-        notices={assigns[:meeting_service_notices] || []}
-        all={assigns[:meeting_service_all] || []}
-        open={assigns[:meeting_status_open] || false}
+        notices={@meeting_service_notices}
+        all={@meeting_service_all}
+        open={@meeting_status_open}
       />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-2"
@@ -1434,9 +1441,9 @@ defmodule PlatformWeb.ChatLive.Partials do
       <PlatformWeb.Components.Meetings.ServiceNotice.service_area
         id="meeting-service-mobile"
         class="px-3 pt-1"
-        notices={assigns[:meeting_service_notices] || []}
-        all={assigns[:meeting_service_all] || []}
-        open={assigns[:meeting_status_open] || false}
+        notices={@meeting_service_notices}
+        all={@meeting_service_all}
+        open={@meeting_status_open}
       />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-3 py-2 safe-area-bottom"
@@ -1570,6 +1577,7 @@ defmodule PlatformWeb.ChatLive.Partials do
       </div>
 
       <CallShell.call_rail
+        assistant_service={@meeting_service && @meeting_service.assistant}
         id="quickmeet-call-rail"
         class="min-h-0 flex-1"
         width_class="w-full lg:w-[312px]"

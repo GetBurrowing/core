@@ -65,7 +65,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     reconnect_failed: {:down, :local, :connection, "Can't reconnect.", "Rejoin"}
   }
 
-  @admin_order ~w(livekit media_reach transcription_primary transcription_backup transcription_device spoken_replies assistant_runtime assistant_backup intent_model)a
+  # Transcription first: a transcription degradation is always stated (task
+  # 01a223a2 stage 6, review finding F4); the row names up to two pieces.
+  @admin_order ~w(transcription_primary livekit transcription_device assistant_runtime assistant_backup media_reach transcription_backup spoken_replies intent_model)a
 
   @actions %{"Retry" => "retry", "Turn back on" => "turn_back_on", "Rejoin" => "rejoin"}
 
@@ -137,6 +139,12 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   defp transcription_notice(%{tier: :reduced} = t, _rec),
     do: notice(:transcription_device, t[:since])
 
+  # The server transcriber is gone and every participant's device is about to
+  # take over (MeetingServiceHooks starts the recognizers on this state): the
+  # device line, not "stopped" (task 01a223a2 stage 6).
+  defp transcription_notice(%{tier: :down, reason: :transcriber_absent} = t, _rec),
+    do: notice(:transcription_device, t[:since])
+
   defp transcription_notice(%{tier: :down} = t, true),
     do: notice(:transcription_down_recording, t[:since])
 
@@ -180,11 +188,15 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   switched state leaves none): `:reduced`, `:down` or nil.
   """
   @spec mark_tier(map() | nil) :: :reduced | :down | nil
+  def mark_tier(%{tier: :down, reason: :transcriber_absent}), do: :reduced
   def mark_tier(%{tier: tier}) when tier in [:reduced, :down], do: tier
   def mark_tier(_), do: nil
 
   @doc "The Transcription control's accessible label, stating the condition."
   @spec transcription_label(map() | nil) :: String.t() | nil
+  def transcription_label(%{tier: :down, reason: :transcriber_absent}),
+    do: "Transcription, running on your device, accuracy may be lower"
+
   def transcription_label(%{tier: :reduced}),
     do: "Transcription, running on your device, accuracy may be lower"
 
@@ -208,15 +220,21 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   def admin_line(%{status: :ok}), do: "Meetings: all working"
 
   def admin_line(%{pieces: pieces}) when is_map(pieces) do
-    phrase =
-      Enum.find_value(@admin_order, fn piece ->
+    phrases =
+      @admin_order
+      |> Enum.flat_map(fn piece ->
         case Map.get(pieces, piece) do
-          %{state: state} when state != :ok -> admin_phrase(piece, state)
-          _ -> nil
+          %{state: state} when state != :ok -> [admin_phrase(piece, state)]
+          _ -> []
         end
       end)
+      |> Enum.uniq()
+      |> Enum.take(2)
 
-    "Meetings: " <> (phrase || "all working")
+    case phrases do
+      [] -> "Meetings: all working"
+      _ -> "Meetings: " <> Enum.join(phrases, "; ")
+    end
   end
 
   def admin_line(_), do: "Meetings: status unknown"
@@ -376,6 +394,27 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       aria-hidden="true"
       class={["absolute -top-0.5 -right-0.5 size-3.5", icon_class(@tier)]}
     >
+    </span>
+    """
+  end
+
+  attr(:tier, :atom, default: nil)
+  attr(:label, :string, default: nil)
+
+  @doc """
+  The mark inline on a row (the Meeting Assistant in the people list): the
+  tier icon plus its condition for screen readers. Nothing for switched.
+  """
+  def inline_mark(assigns) do
+    ~H"""
+    <span
+      :if={@tier in [:reduced, :down]}
+      data-role="meeting-service-mark"
+      data-tier={@tier}
+      class="inline-flex shrink-0 items-center"
+    >
+      <span class={["size-3.5", icon_class(@tier)]} aria-hidden="true"></span>
+      <span :if={@label} class="sr-only">{@label}</span>
     </span>
     """
   end

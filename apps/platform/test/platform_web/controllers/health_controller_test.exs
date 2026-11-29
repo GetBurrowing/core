@@ -364,6 +364,12 @@ defmodule PlatformWeb.HealthControllerTest do
              }
 
       refute Jason.encode!(body) =~ @livekit_secret
+
+      # Task 01a223a2 stage 6: the live rooms' tiers, counts and ids only.
+      assert %{"count" => _, "transcription" => _, "assistant" => _, "not_normal" => _} =
+               body["meetings"]["rooms"]
+
+      refute Map.has_key?(Jason.decode!(raw(conn, "/health"))["meetings"], "rooms")
     end
 
     test "a probe timeout reads down in the deep body, still 200", %{conn: conn} do

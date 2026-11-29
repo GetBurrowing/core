@@ -229,10 +229,11 @@ else
   line PASS b_public_body "words only"
 fi
 
-# The deep check, run INSIDE the guest so the bearer never leaves it.
+# The deep check, run INSIDE the guest so the bearer never leaves it. The key
+# is read with sed into a variable (never sourcing secrets.env, never echoed).
 # shellcheck disable=SC2016
-deep=$("$here/vm-exec.sh" --workdir "$workdir" -- \
-  'sudo sh -c '"'"'set -a; . /opt/burrow/secrets.env; curl -sk -H "Authorization: Bearer $STATIC_API_KEY" --resolve '"$host"':443:127.0.0.1 "https://'"$host"'/health?deep=meetings"'"'"'' 2>/dev/null || true)
+guest_deep='key=$(sudo sed -n "s/^STATIC_API_KEY=//p" /opt/burrow/secrets.env); curl -sk -H "Authorization: Bearer $key" --resolve HOST:443:127.0.0.1 "https://HOST/health?deep=meetings"'
+deep=$("$here/vm-exec.sh" --workdir "$workdir" -- "${guest_deep//HOST/$host}" 2>/dev/null || true)
 state() { jq -r ".meetings.pieces.$1 | if type == \"object\" then .state else . end" <<<"$deep" 2>/dev/null; }
 reason() { jq -r ".meetings.pieces.$1.reason // empty" <<<"$deep" 2>/dev/null; }
 [[ -n "$deep" ]] || line FAIL b_deep "no deep body"

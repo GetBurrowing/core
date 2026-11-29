@@ -64,10 +64,11 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooksTest do
            })
   end
 
-  test "entering a normal room shows nothing and starts no recognizer", %{room: room} do
+  test "entering a normal room shows no transcription notice and starts no recognizer",
+       %{room: room} do
     s = MeetingServiceHooks.enter(socket(), room)
     assert s.assigns.meeting_service.transcription.tier == :normal
-    assert s.assigns.meeting_service_notices == []
+    refute Enum.any?(s.assigns.meeting_service_notices, &(&1.area == :transcription))
     refute Enum.any?(pushes(s), &match?(["meeting:transcription-device", _], &1))
   end
 
@@ -88,6 +89,35 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooksTest do
     s = MeetingServiceHooks.leave(s)
     assert ["meeting:transcription-device", %{on: false}] in pushes(s)
     assert s.assigns.meeting_service == nil
+  end
+
+  test "a server-normal room where ONE viewer's browser fell back: only that viewer sees it",
+       %{room: room} do
+    viewer = MeetingServiceHooks.enter(socket(), room)
+    other = MeetingServiceHooks.enter(socket(), room)
+    viewer = MeetingServiceHooks.local_notice(viewer, :assistant_cant_speak)
+
+    assert Enum.any?(viewer.assigns.meeting_service_notices, &(&1.id == :assistant_cant_speak))
+    refute Enum.any?(other.assigns.meeting_service_notices, &(&1.id == :assistant_cant_speak))
+    # The room itself is untouched.
+    assert ServiceState.get(room.id).spoken_replies.tier == :normal
+  end
+
+  test "a no-server-STT room: every participant sees the device line", %{room: room} do
+    Application.put_env(:platform, :meetings_rendered, %{
+      transcription: "device",
+      reduced_reason: "local_speech_tier_too_small",
+      stt_primary: "none"
+    })
+
+    Platform.Meetings.Readiness.Cache.clear()
+    a = MeetingServiceHooks.enter(socket(), room)
+    b = MeetingServiceHooks.enter(socket(), room)
+
+    for s <- [a, b] do
+      assert Enum.any?(s.assigns.meeting_service_notices, &(&1.id == :transcription_device))
+      assert ["meeting:transcription-device", %{on: true}] in pushes(s)
+    end
   end
 
   test "gap_for_client passes kind through and never a text key from the entry" do

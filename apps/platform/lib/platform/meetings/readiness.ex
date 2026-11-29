@@ -247,6 +247,7 @@ defmodule Platform.Meetings.Readiness do
       stt_backup: blank(source[:stt_backup]),
       stt_primary_base_url: blank(source[:stt_primary_base_url]),
       stt_backup_base_url: blank(source[:stt_backup_base_url]),
+      stt_primary_key: blank(source[:stt_primary_key]),
       turn: blank(source[:turn])
     }
   end
@@ -260,6 +261,7 @@ defmodule Platform.Meetings.Readiness do
       stt_backup: System.get_env("MEETINGS_STT_BACKUP"),
       stt_primary_base_url: System.get_env("MEETINGS_STT_PRIMARY_BASE_URL"),
       stt_backup_base_url: System.get_env("MEETINGS_STT_BACKUP_BASE_URL"),
+      stt_primary_key: System.get_env("MEETINGS_STT_PRIMARY_KEY"),
       turn: System.get_env("MEETINGS_TURN")
     }
   end
@@ -294,9 +296,19 @@ defmodule Platform.Meetings.Readiness do
 
   defp primary_piece(%{transcription: "on"} = rendered) do
     case rendered.stt_primary do
-      source when source in ["hosted", "local"] -> entry(:ok)
-      "none" -> entry(:missing, :stt_primary_none)
-      _ -> entry(:missing, :stt_not_rendered)
+      # A hosted route whose key reference is absent never reads ok (task
+      # 01a223a2 stage 6); its rooms start on the device tier.
+      "hosted" when rendered.stt_primary_key == "absent" ->
+        entry(:missing, :stt_key_source_missing)
+
+      source when source in ["hosted", "local"] ->
+        entry(:ok)
+
+      "none" ->
+        entry(:missing, :stt_primary_none)
+
+      _ ->
+        entry(:missing, :stt_not_rendered)
     end
   end
 

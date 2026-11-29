@@ -45,6 +45,17 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
     |> assign(:meeting_service_all, [])
     |> assign(:meeting_status_open, false)
     |> assign(:meeting_device_transcribing, false)
+    |> assign(:meeting_local_notices, [])
+  end
+
+  @doc """
+  A notice for THIS viewer only (their own browser fell back while the room
+  is fine), merged into the strap and Meeting status by severity.
+  """
+  def local_notice(socket, id) do
+    notice = ServiceNotice.notice(id)
+    local = Enum.uniq_by([notice | socket.assigns[:meeting_local_notices] || []], & &1.id)
+    socket |> assign(:meeting_local_notices, local) |> refresh()
   end
 
   @doc "Defaults plus the event and info hooks. Idempotent."
@@ -170,10 +181,15 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   end
 
   defp refresh(socket) do
-    all =
+    room =
       ServiceNotice.notices(socket.assigns[:meeting_service],
         recording: socket.assigns[:room_recording?] == true
       )
+
+    all =
+      (room ++ (socket.assigns[:meeting_local_notices] || []))
+      |> Enum.uniq_by(& &1.id)
+      |> ServiceNotice.order()
 
     socket
     |> assign(:meeting_service_all, all)

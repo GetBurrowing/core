@@ -242,6 +242,7 @@ end
 #   MEETINGS_TRANSCRIPTION_OFF_REASON / _REDUCED_REASON   a reason code
 #   MEETINGS_STT_PRIMARY / MEETINGS_STT_BACKUP            hosted | local | none
 #   MEETINGS_STT_PRIMARY_BASE_URL / MEETINGS_STT_BACKUP_BASE_URL  hosted only
+#   MEETINGS_STT_PRIMARY_KEY          present | absent (hosted primary; a NAME check)
 #   MEETINGS_TURN                     on | off
 # Guarded on MEETINGS_TRANSCRIPTION being set, so an install rendered before
 # stage 2 (and config/test.exs's injected empty map) is left alone.
@@ -261,6 +262,7 @@ if meetings_render_env.("MEETINGS_TRANSCRIPTION") do
     stt_backup: meetings_render_env.("MEETINGS_STT_BACKUP"),
     stt_primary_base_url: meetings_render_env.("MEETINGS_STT_PRIMARY_BASE_URL"),
     stt_backup_base_url: meetings_render_env.("MEETINGS_STT_BACKUP_BASE_URL"),
+    stt_primary_key: meetings_render_env.("MEETINGS_STT_PRIMARY_KEY"),
     turn: meetings_render_env.("MEETINGS_TURN")
   }
 end

@@ -204,6 +204,16 @@ defmodule Platform.Meetings.ReadinessTest do
       end
     end
 
+    test "a hosted primary whose key reference is absent never reads ok" do
+      rendered!(%{transcription: "on", stt_primary: "hosted", stt_primary_key: "absent"})
+
+      assert %{state: :missing, reason: :stt_key_source_missing} =
+               Readiness.pieces().transcription_primary
+
+      rendered!(%{transcription: "on", stt_primary: "hosted", stt_primary_key: "present"})
+      assert %{state: :ok} = Readiness.pieces().transcription_primary
+    end
+
     test "transcription_backup is missing until the transcriber can use it" do
       rendered!(%{transcription: "on", stt_primary: "hosted", stt_backup: "none"})
 

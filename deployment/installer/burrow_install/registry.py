@@ -812,6 +812,11 @@ def meetings_render_env(m):
         r = route[role]
         if r and r["source"] == "hosted":
             env[f"MEETINGS_STT_{role.upper()}_BASE_URL"] = r["base_url"]
+    # Whether the hosted primary has a key reference, by NAME presence only
+    # (core task 01a223a2 stage 6): a hosted route with no key must not read ok.
+    primary = route["primary"]
+    if primary and primary["source"] == "hosted":
+        env["MEETINGS_STT_PRIMARY_KEY"] = "present" if primary.get("api_key_ref") else "absent"
     if route["mode"] == "off":
         env["MEETINGS_TRANSCRIPTION_OFF_REASON"] = route["reason"]
     elif route["mode"] == "device":
