@@ -173,13 +173,13 @@ defmodule PlatformWeb.MeetingLiveCaptionsPulseTest do
       assert attr(html, @pulse, "aria-hidden") == "true"
 
       # Screen readers learn the state from the label instead.
-      assert attr(html, @toggle, "aria-label") == "Show captions (meeting is being transcribed)"
-      assert attr(html, @toggle, "title") == "Show captions (meeting is being transcribed)"
+      assert attr(html, @toggle, "aria-label") == "Show transcription (meeting is being transcribed)"
+      assert attr(html, @toggle, "title") == "Show transcription (meeting is being transcribed)"
 
       html = view |> element(@toggle) |> render_click()
       assert attr(html, @toggle, "data-active") == "true"
       assert attr(html, @toggle, "aria-pressed") == "true"
-      assert attr(html, @toggle, "aria-label") == "Hide captions (meeting is being transcribed)"
+      assert attr(html, @toggle, "aria-label") == "Hide transcription (meeting is being transcribed)"
       assert has_element?(view, @pulse)
 
       html = view |> element(@toggle) |> render_click()
@@ -208,8 +208,28 @@ defmodule PlatformWeb.MeetingLiveCaptionsPulseTest do
       refute has_element?(view, @pulse)
       assert assigns(view).transcriber_present? == false
       assert assigns(view).transcription_started_at == nil
-      assert attr(html, @toggle, "aria-label") == "Show captions"
+      assert attr(html, @toggle, "aria-label") == "Show transcription"
     end
+  end
+
+  # ── The condition is the name (task 01a223a2 v3 stage 5, review F5a) ──
+
+  test "on the device tier the control's name states the condition, never captions", %{
+    conn: conn,
+    meeting: meeting,
+    room: room
+  } do
+    on_exit(fn -> Platform.Meetings.ServiceState.reset(room.id) end)
+    view = joined_view(conn, meeting)
+    :ok = Platform.Meetings.ServiceState.segment_source(room, "device")
+    html = render(view)
+
+    label = "Transcription, running on your device, accuracy may be lower"
+    assert attr(html, @toggle, "aria-label") == label
+    assert attr(html, @toggle, "title") == label
+    refute attr(html, @toggle, "aria-label") =~ ~r/caption/i
+    # The tier mark stays on the control.
+    assert html =~ ~s(data-role="meeting-service-mark")
   end
 
   # ── (b) absent ──────────────────────────────────────────────────────────
@@ -224,8 +244,8 @@ defmodule PlatformWeb.MeetingLiveCaptionsPulseTest do
     assert has_element?(view, @toggle)
     refute has_element?(view, @pulse)
     assert assigns(view).transcription_started_at == nil
-    assert attr(html, @toggle, "aria-label") == "Show captions"
-    assert attr(html, @toggle, "title") == "Show captions"
+    assert attr(html, @toggle, "aria-label") == "Show transcription"
+    assert attr(html, @toggle, "title") == "Show transcription"
 
     view |> element(@toggle) |> render_click()
     refute has_element?(view, @pulse)

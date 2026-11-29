@@ -42,6 +42,11 @@ defmodule Platform.Meetings.AssistantFallbackTest do
     end
   end
 
+  defmodule ErrProvider do
+    @moduledoc false
+    def chat(_credentials, _messages, _opts), do: {:error, :boom}
+  end
+
   defmodule StubChat do
     @moduledoc false
     def chat(_message, _opts),
@@ -226,6 +231,26 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       })
 
     row
+  end
+
+  defp start_classifier!(opts) do
+    name = :"af_classifier_#{System.unique_integer([:positive])}"
+    {:ok, pid} = start_supervised({IntentClassifier, Keyword.put(opts, :name, name)})
+    _ = :sys.get_state(pid)
+    pid
+  end
+
+  defp chunk(meeting, room, text) do
+    %{
+      room_id: room.livekit_room_name,
+      meeting_id: meeting.id,
+      transcript_id: "t-#{System.unique_integer([:positive])}",
+      segment: %{
+        "id" => "s-#{System.unique_integer([:positive])}",
+        "text" => text,
+        "speaker_name" => "Ada"
+      }
+    }
   end
 
   defp drain!(meeting) do
@@ -656,6 +681,50 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       assert [row] = IntentQueue.list(meeting.id)
       assert row.target_agent_id == assistant.id
       assert row.target_agent_slug == "meeting-assistant"
+    end
+
+    # v3 stage 5 (review F2b): a classifier that errors, or has no assignee,
+    # must not leave a named ask silent. The name match runs the ladder.
+    test "the classifier errors: an utterance naming the assistant still reaches it",
+         %{user: user, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+
+      classifier_agent =
+        %Agent{}
+        |> Agent.changeset(%{
+          slug: "af-intent-#{System.unique_integer([:positive])}",
+          name: "Intent",
+          status: "active",
+          kind: "external",
+          endpoint_kind: "openai_compat",
+          base_url: "http://intent.af.test:11434",
+          model: "intent-model"
+        })
+        |> Repo.insert!()
+
+      {:ok, _} = Platform.Roles.set_override("meetings.intent_classify", classifier_agent.id)
+
+      pid = start_classifier!(provider_module: ErrProvider)
+      send(pid, {:transcript_chunk, chunk(meeting, room, "Burrow, what is on the agenda?")})
+      _ = :sys.get_state(pid)
+
+      assert [row] = IntentQueue.list(meeting.id)
+      assert row.target_agent_id == assistant.id
+      assert row.source == "vocative"
+    end
+
+    test "no classifier assignee: an utterance naming the assistant still reaches it",
+         %{user: user, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+      assert Platform.Roles.assignee_for("meetings.intent_classify") == nil
+
+      pid = start_classifier!(provider_module: ErrProvider)
+      send(pid, {:transcript_chunk, chunk(meeting, room, "Burrow, are you listening?")})
+      _ = :sys.get_state(pid)
+
+      assert [row] = IntentQueue.list(meeting.id)
+      assert row.target_agent_id == assistant.id
+      assert row.source == "vocative"
     end
 
     test "an utterance addressed to nobody, or to someone else, is not",

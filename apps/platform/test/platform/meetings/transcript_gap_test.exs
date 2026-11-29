@@ -193,4 +193,14 @@ defmodule Platform.Meetings.TranscriptGapTest do
       assert matches_speech
     end
   end
+
+  # v3 stage 5 (review F3b): the device handing back to the primary
+  # transcriber is logged at the switch, with no false takeover suffix.
+  test "a return to the primary transcriber reads plainly" do
+    at = ~U[2026-11-28 19:42:00Z]
+    entry = TranscriptGap.build(%{started_at: at, ended_at: at, took_over: "primary"})
+    assert entry["took_over"] == "primary"
+    assert TranscriptGap.marker_line(entry) == "19:42 · transcription is back · nothing was missed"
+    refute TranscriptGap.marker_line(entry) =~ "a backup took over"
+  end
 end

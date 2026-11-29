@@ -118,4 +118,40 @@ describe("gap markers", () => {
     expect((hook.el.innerHTML.match(/data-role="transcript-gap"/g) || []).length).toBe(1)
     expect(hook._lines.length).toBe(1)
   })
+
+  // v3 stage 5 (F3b): device back to primary writes a marker at the switch.
+  // Nothing was lost, and no backup took over, so it says so plainly.
+  it("words a return to the primary transcriber with no false takeover", () => {
+    const fmt = (ms) => hhmm(ms)
+    const back = { ...noGap, id: "g3", took_over: "primary" }
+    expect(gapMarkerText(back, fmt)).toBe(`${hhmm(back.started_at)} · transcription is back · nothing was missed`)
+    expect(gapMarkerText(back, fmt)).not.toContain("a backup took over")
+  })
+})
+
+// v3 stage 5 (F1a): an accepted device segment reaches every page's pane,
+// the speaker's included, as a pushed `meeting:transcript-line`.
+describe("device transcript lines", () => {
+  beforeEach(() => {
+    installDocumentStub()
+  })
+
+  it("renders a pushed device line as a speaker line, in the speaker's group", () => {
+    const { hook, events } = newHook()
+    expect(typeof events["meeting:transcript-line"]).toBe("function")
+    events["meeting:transcript-line"]({
+      id: "d1",
+      speaker: "Ada",
+      identity: "user:a",
+      text: "we ship tuesday",
+      timestamp: Date.parse("2026-11-28T19:45:00Z"),
+    })
+    const html = hook.el.innerHTML
+    expect(html).toContain('data-role="transcript-line"')
+    expect(html).toContain("we ship tuesday")
+    expect(html).toContain("Ada")
+    // A redelivered line replaces itself rather than doubling.
+    events["meeting:transcript-line"]({ id: "d1", speaker: "Ada", identity: "user:a", text: "we ship tuesday" })
+    expect((hook.el.innerHTML.match(/we ship tuesday/g) || []).length).toBe(1)
+  })
 })

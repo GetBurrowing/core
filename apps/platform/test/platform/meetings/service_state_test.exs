@@ -142,7 +142,9 @@ defmodule Platform.Meetings.ServiceStateTest do
     assert state.assistant.tier == :down
     assert state.assistant.reason == :no_backup
 
-    # A backup exists: answering from it.
+    # An answerable backup exists: the assistant starts normal (v3 stage 5,
+    # review F2c). It reads switched only once a hand-off actually happens
+    # (`AssistantFallback.hand_off/3`), never at room open.
     Application.put_env(
       :platform,
       :meeting_assistant_backup,
@@ -152,8 +154,8 @@ defmodule Platform.Meetings.ServiceStateTest do
     Readiness.Cache.clear()
     ServiceState.reset(room.id)
     state = ServiceState.open(room)
-    assert state.assistant.tier == :switched
-    assert state.assistant.reason == :answering_from_backup
+    assert state.assistant.tier == :normal
+    assert state.assistant.reason == nil
   end
 
   test "summary/0: counts by tier and the ids of rooms not normal", %{room: room} do
@@ -237,6 +239,42 @@ defmodule Platform.Meetings.ServiceStateTest do
     assert %DateTime{} = state.transcription.recovered_at
     assert [gap] = gaps(room)
     assert gap["took_over"] == nil
+  end
+
+  # v3 stage 5 (review F3b): every source change writes a gap entry at the
+  # switch, device back to primary included.
+  test "every source change writes a marker at the switch, primary included", %{room: room} do
+    ServiceState.open(room)
+    :ok = ServiceState.segment_source(room, "backup")
+    :ok = ServiceState.segment_source(room, "primary")
+    :ok = ServiceState.segment_source(room, "device")
+    :ok = ServiceState.segment_source(room, "primary")
+
+    assert Enum.map(gaps(room), & &1["took_over"]) == ["backup", "primary", "device", "primary"]
+  end
+
+  test "the transcriber rejoining while the device transcribes switches back at once",
+       %{room: room} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+    human!(room)
+    ServiceState.open(room)
+    :ok = ServiceState.transcriber_present(room, false)
+    Process.sleep(50)
+    _ = :sys.get_state(ServiceState)
+    :ok = ServiceState.segment_source(room, "device")
+    assert ServiceState.get(room.id).transcription.source == "device"
+    assert [%{"took_over" => "device"}] = gaps(room)
+
+    # The rejoin itself is the switch: no primary segment has arrived yet.
+    :ok = ServiceState.transcriber_present(room, true)
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :normal
+    assert state.transcription.source == "primary"
+    # Recovery from the device tier is quiet.
+    assert state.transcription.recovered_at == nil
+    assert [%{"took_over" => "device"}, back] = gaps(room)
+    assert back["took_over"] == "primary"
+    assert back["started_at"] == back["ended_at"]
   end
 
   test "recovery from switched or reduced is quiet: no recovered_at", %{room: room} do
