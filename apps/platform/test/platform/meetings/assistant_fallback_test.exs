@@ -19,16 +19,20 @@ defmodule Platform.Meetings.AssistantFallbackTest do
 
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
+  alias Platform.Agents.AgentRuntime
   alias Platform.Chat
   alias Platform.Federation
+  alias Platform.Federation.RuntimePresence
   alias Platform.Meetings
   alias Platform.Meetings.AssistantFallback
   alias Platform.Meetings.IntentClassifier
   alias Platform.Meetings.IntentDispatcher
+  alias Platform.Meetings.AgentActivity
   alias Platform.Meetings.IntentQueue
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.ServiceState
   alias Platform.Repo
+  alias PlatformWeb.Components.Meetings.ServiceNotice
 
   defmodule Responder do
     @moduledoc false
@@ -47,7 +51,8 @@ defmodule Platform.Meetings.AssistantFallbackTest do
   @app_keys [
     :meeting_assistant_backup,
     :meeting_assistant_responder,
-    :assistant_fallback_test_pid
+    :assistant_fallback_test_pid,
+    :meeting_assistant_backup_timeout_ms
   ]
 
   setup do
@@ -131,6 +136,64 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       })
 
     Repo.reload(agent)
+  end
+
+  # An external agent whose runtime is online, so `OnDeviceVoice.answerable?/1`
+  # is :ok (mirrors voice_front_door_test.exs).
+  defp online_agent!(owner, name \\ "Burrow") do
+    n = System.unique_integer([:positive])
+
+    runtime =
+      Repo.insert!(%AgentRuntime{
+        owner_user_id: owner.id,
+        status: "active",
+        runtime_id: "rt-af-#{n}",
+        display_name: "af-rt"
+      })
+
+    RuntimePresence.track(runtime.runtime_id)
+    on_exit(fn -> RuntimePresence.untrack(runtime.runtime_id) end)
+
+    agent =
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "af-agent-#{n}",
+        name: name,
+        status: "active",
+        runtime_type: "external",
+        runtime_id: runtime.id
+      })
+      |> Repo.insert!()
+
+    Repo.update!(Ecto.Changeset.change(runtime, agent_id: agent.id))
+    Repo.reload(agent)
+  end
+
+  # Makes `agent` the install's Burrow: what `Platform.Agents.Burrow.get/0`
+  # resolves (slug burrow, an install-managed runtime).
+  defp install_burrow!(agent) do
+    AgentRuntime
+    |> Repo.get!(agent.runtime_id)
+    |> Ecto.Changeset.change(managed_by: "install", harness: "codex")
+    |> Repo.update!()
+
+    agent |> Ecto.Changeset.change(slug: "burrow") |> Repo.update!()
+  end
+
+  defp await_assistant(room, tier, tries \\ 40) do
+    state = ServiceState.get(room.id)
+
+    cond do
+      state.assistant.tier == tier -> state
+      tries == 0 -> state
+      true -> Process.sleep(50) && await_assistant(room, tier, tries - 1)
+    end
+  end
+
+  defp offline_line?(state) do
+    state
+    |> ServiceNotice.notices()
+    |> Enum.any?(&(&1.text == "Meeting Assistant is offline. Ask it in chat instead."))
   end
 
   defp spoken!(room, user, text) do
@@ -323,14 +386,145 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       assert state.assistant.reason == :no_backup
     end
 
-    test "the hook prefers the front door module once it exists" do
+    # v3 stage 2: the front door answers into a person's DM, never a
+    # meeting chat, and its answer/1 posts nothing for a meeting payload, so
+    # it is never the meeting's backup even though it is loaded.
+    test "the front door is never the backup, with VoiceFrontDoor loaded" do
       Application.delete_env(:platform, :meeting_assistant_backup)
+      assert Code.ensure_loaded?(Platform.Meetings.VoiceFrontDoor)
 
-      if Code.ensure_loaded?(Platform.Meetings.VoiceFrontDoor) do
-        assert {:front_door, Platform.Meetings.VoiceFrontDoor} = AssistantFallback.backup()
-      else
-        refute match?({:front_door, _}, AssistantFallback.backup())
-      end
+      refute match?({:front_door, _}, AssistantFallback.backup())
+      assert AssistantFallback.backup() == nil
+      assert AssistantFallback.backup_status() == {:error, :no_backup}
+    end
+
+    test "an answerable Burrow answers in the MEETING chat, tagged",
+         %{user: user, space: space, meeting: meeting, room: room} do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+      assert Code.ensure_loaded?(Platform.Meetings.VoiceFrontDoor)
+      burrow = install_burrow!(online_agent!(user))
+      assert {:agent, %Agent{id: id}} = AssistantFallback.backup()
+      assert id == burrow.id
+
+      assistant = offline_assistant!(user)
+      text = "Burrow, what is next on the agenda?"
+      spoken!(room, user, text)
+      row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert_receive {:dispatched, %{reason: :mention} = signal}, 2_000
+      assert signal.space_id == space.id
+      assert signal.space_id == meeting.chat_space_id
+      assert signal.participant_id == Chat.get_agent_participant(space.id, burrow).id
+      assert signal.reply_metadata == %{"meeting_fallback" => "text_backup"}
+
+      asked = Repo.get!(Chat.Message, signal.message_id)
+      assert asked.space_id == space.id
+      assert asked.metadata["meeting_fallback_request"] == "text_backup"
+
+      assert {:ok, %{status: :completed}} = IntentQueue.get(meeting.id, row.id)
+      assert %{tier: :switched, reason: :answering_from_backup} = ServiceState.get(room.id).assistant
+    end
+
+    test "an unanswerable Burrow: assistant down :no_backup, thinking cleared",
+         %{user: user, meeting: meeting, room: room} do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+      burrow = install_burrow!(online_agent!(user))
+      runtime = Repo.get!(AgentRuntime, burrow.runtime_id)
+      RuntimePresence.untrack(runtime.runtime_id)
+      assert AssistantFallback.backup() == nil
+      assert AssistantFallback.backup_status() == {:error, :backup_not_answerable}
+
+      assistant = offline_assistant!(user)
+      {:ok, _} = AgentActivity.push(meeting.id, assistant.id, :thinking)
+
+      text = "Burrow, are you there?"
+      spoken!(room, user, text)
+      row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      refute_receive {:dispatched, _}, 200
+      assert {:ok, %{status: :dispatch_failed}} = IntentQueue.get(meeting.id, row.id)
+
+      state = ServiceState.get(room.id)
+      assert %{tier: :down, reason: :no_backup} = state.assistant
+      assert AgentActivity.pushed(meeting.id, assistant.id) == nil
+      assert offline_line?(state)
+    end
+
+    # Seen live: an install's Burrow connected, heartbeating and answerable,
+    # whose model login had expired, so no reply ever came. answerable?/1
+    # cannot see that; the reply timeout is the guard.
+    test "an answerable backup that never posts: :backup_failed, thinking cleared",
+         %{user: user, space: space, meeting: meeting, room: room} do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+      Application.put_env(:platform, :meeting_assistant_backup_timeout_ms, 150)
+      burrow = install_burrow!(online_agent!(user))
+      assistant = offline_assistant!(user)
+      :ok = Chat.PubSub.subscribe(space.id)
+
+      text = "Burrow, can you hear me?"
+      spoken!(room, user, text)
+      _row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert_receive {:dispatched, signal}, 2_000
+      {:ok, _} = AgentActivity.push(meeting.id, burrow.id, :thinking)
+      {:ok, _} = AgentActivity.push(meeting.id, assistant.id, :thinking)
+      assert ServiceState.get(room.id).assistant.tier == :switched
+
+      backup_participant_id = signal.participant_id
+
+      assert_receive {:agent_typing,
+                      %{participant_id: ^backup_participant_id, typing: false}},
+                     2_000
+
+      state = await_assistant(room, :down)
+      assert state.assistant.reason == :backup_failed
+      assert AgentActivity.pushed(meeting.id, burrow.id) == nil
+      assert AgentActivity.pushed(meeting.id, assistant.id) == nil
+      assert offline_line?(state)
+    end
+
+    test "a tagged reply that lands first cancels the timeout",
+         %{user: user, space: space, meeting: meeting, room: room} do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+      Application.put_env(:platform, :meeting_assistant_backup_timeout_ms, 300)
+      _burrow = install_burrow!(online_agent!(user))
+      assistant = offline_assistant!(user)
+
+      text = "Burrow, quick one."
+      spoken!(room, user, text)
+      _row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert_receive {:dispatched, signal}, 2_000
+
+      {:ok, _reply} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: signal.participant_id,
+          content: "Here you go.",
+          metadata: %{"meeting_fallback" => "text_backup"}
+        })
+
+      Process.sleep(600)
+      assert %{tier: :switched, reason: :answering_from_backup} = ServiceState.get(room.id).assistant
+    end
+
+    test "a room that is recording still moves the assistant's tier",
+         %{user: user, meeting: meeting, room: room} do
+      {:ok, _} = room |> Meetings.Room.changeset(%{status: "recording"}) |> Repo.update()
+      assert Meetings.get_active_room(room.space_id) == nil
+
+      assistant = offline_assistant!(user)
+      Application.put_env(:platform, :meeting_assistant_backup, :none)
+      text = "Burrow, still there?"
+      spoken!(room, user, text)
+      _row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert %{tier: :down, reason: :no_backup} = ServiceState.get(room.id).assistant
     end
   end
 
@@ -432,6 +626,33 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       assert [row] = IntentQueue.list(meeting.id)
       assert row.target_agent_id == assistant.id
       assert row.source == "vocative"
+    end
+
+    # The seeded front door is named Burrow and so is the install's own
+    # agent: "Burrow, ..." must still reach the meeting-assistant row.
+    test "two agents named Burrow: the vocative goes to the meeting assistant",
+         %{user: user, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+      burrow = install_burrow!(online_agent!(user, "Burrow"))
+      assert assistant.name == "Burrow"
+      assert burrow.name == "Burrow"
+
+      payload = %{
+        room_id: room.livekit_room_name,
+        meeting_id: meeting.id,
+        segment: %{"id" => "s-two", "text" => "Burrow, what did we agree?"}
+      }
+
+      assert :enqueued =
+               IntentClassifier.route_assistant_vocative(
+                 payload,
+                 room.livekit_room_name,
+                 meeting.id
+               )
+
+      assert [row] = IntentQueue.list(meeting.id)
+      assert row.target_agent_id == assistant.id
+      assert row.target_agent_slug == "meeting-assistant"
     end
 
     test "an utterance addressed to nobody, or to someone else, is not",

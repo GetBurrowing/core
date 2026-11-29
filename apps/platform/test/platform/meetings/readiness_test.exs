@@ -77,6 +77,42 @@ defmodule Platform.Meetings.ReadinessTest do
 
   defp rendered!(map), do: Application.put_env(:platform, :meetings_rendered, map)
 
+  # The install's Burrow (`Platform.Agents.Burrow.get/0`: slug burrow on an
+  # install-managed runtime), external, so its answerability is its
+  # runtime's presence.
+  defp install_burrow!(online?) do
+    n = System.unique_integer([:positive])
+
+    runtime =
+      Repo.insert!(%Platform.Agents.AgentRuntime{
+        owner_user_id: user!().id,
+        status: "active",
+        runtime_id: "rt-readiness-#{n}",
+        display_name: "readiness-rt",
+        managed_by: "install",
+        harness: "codex"
+      })
+
+    if online? do
+      Platform.Federation.RuntimePresence.track(runtime.runtime_id)
+      on_exit(fn -> Platform.Federation.RuntimePresence.untrack(runtime.runtime_id) end)
+    end
+
+    agent =
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "burrow",
+        name: "Burrow",
+        status: "active",
+        runtime_type: "external",
+        runtime_id: runtime.id
+      })
+      |> Repo.insert!()
+
+    Repo.update!(Ecto.Changeset.change(runtime, agent_id: agent.id))
+    agent
+  end
+
   defp user! do
     n = System.unique_integer([:positive])
 
@@ -276,6 +312,34 @@ defmodule Platform.Meetings.ReadinessTest do
       )
 
       assert %{state: :ok} = Readiness.pieces().assistant_backup
+    end
+
+    test "assistant backup: no Burrow, an unanswerable Burrow, an answerable one" do
+      saved = Application.fetch_env(:platform, :meeting_assistant_backup)
+
+      on_exit(fn ->
+        case saved do
+          {:ok, v} -> Application.put_env(:platform, :meeting_assistant_backup, v)
+          :error -> Application.delete_env(:platform, :meeting_assistant_backup)
+        end
+      end)
+
+      Application.delete_env(:platform, :meeting_assistant_backup)
+
+      # The front door is loaded but is never the meeting's backup.
+      assert Code.ensure_loaded?(Platform.Meetings.VoiceFrontDoor)
+      assert %{state: :missing, reason: :no_backup} = Readiness.pieces().assistant_backup
+
+      burrow = install_burrow!(false)
+
+      assert %{state: :missing, reason: :backup_not_answerable} =
+               Readiness.pieces().assistant_backup
+
+      runtime = Repo.get!(Platform.Agents.AgentRuntime, burrow.runtime_id)
+      Platform.Federation.RuntimePresence.track(runtime.runtime_id)
+      on_exit(fn -> Platform.Federation.RuntimePresence.untrack(runtime.runtime_id) end)
+
+      assert %{state: :ok, reason: nil} = Readiness.pieces().assistant_backup
     end
 
     test "assistant runtime and spoken replies: seeded with no voice runtime, then offline" do

@@ -292,4 +292,21 @@ defmodule Platform.Meetings.ServiceStateTest do
     assert second.spoken_replies.tier == :reduced
     assert second.spoken_replies.reason == :system_voice_unavailable
   end
+
+  describe "report_runtime/2 on a room that is recording" do
+    test "a voice runtime's report moves the tier while a recording runs", %{room: room} do
+      {:ok, room} = room |> Meetings.Room.changeset(%{status: "recording"}) |> Repo.update()
+      assert Meetings.get_active_room(room.space_id) == nil
+
+      meeting = %Platform.Meetings.Meeting{id: Ecto.UUID.generate(), chat_space_id: room.space_id}
+
+      assert {:ok, %{service: %{kind: "tts", tier: "switched"}}} =
+               ServiceState.report_runtime(meeting, %{"kind" => "tts", "tier" => "switched"})
+
+      assert ServiceState.get(room.id).spoken_replies.tier == :switched
+
+      assert {:ok, _} = ServiceState.report_runtime(meeting, %{"kind" => "stt", "tier" => "down"})
+      assert ServiceState.get(room.id).assistant.tier == :down
+    end
+  end
 end
