@@ -194,7 +194,8 @@ defmodule PlatformWeb.Components.Voice do
         :if={@turn[:note]}
         class="voice-reply-note mt-1 block text-xs text-secondary"
         data-reply-note
-      >{@turn[:note]}</span><span
+      >{@turn[:note]}</span>
+      <span
         :if={@turn[:meta]}
         class="meta mt-1 block text-xs text-subtle"
         data-reply-from
