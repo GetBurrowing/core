@@ -195,6 +195,13 @@ defmodule PlatformWeb.Components.Voice do
         class="voice-reply-note mt-1 block text-xs text-secondary"
         data-reply-note
       >{@turn[:note]}</span>
+      <span
+        :if={@turn[:meta]}
+        class="meta mt-1 block text-xs text-subtle"
+        data-reply-from
+      >
+        {@turn[:meta]}
+      </span>
     </div>
     """
   end
@@ -214,11 +221,13 @@ defmodule PlatformWeb.Components.Voice do
 
   attr :state, :atom, required: true
   attr :partner, :map, default: nil
+  attr :line, :string, default: nil, doc: ":declined only: the failure notice's line"
 
   @doc """
   What sits under the transcript while a turn is in flight: your live bubble
   (dashed primary edge and a caret) while listening, the partner's thinking
-  dots after release, or "Didn't get an answer." with "Try again".
+  dots after release, "Didn't get an answer." with "Try again", or, once the
+  agent's reply failed (`:declined`), the failure notice's line.
   """
   def pending_turn(%{state: state} = assigns) when state in [:listening, :toggled] do
     ~H"""
@@ -271,6 +280,23 @@ defmodule PlatformWeb.Components.Voice do
     """
   end
 
+  def pending_turn(%{state: :declined, partner: %{}, line: line} = assigns)
+      when is_binary(line) and line != "" do
+    ~H"""
+    <div
+      id="voice-declined"
+      class="bubble agent voice-bubble-agent max-w-[82%] self-start rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-[15px] leading-snug text-base-content"
+      data-agent-slot={@partner.slot}
+      role="status"
+    >
+      <span class="from voice-bubble-from mb-0.5 block text-xs font-bold tracking-wide">
+        {@partner.agent.name}
+      </span>
+      {@line}
+    </div>
+    """
+  end
+
   def pending_turn(assigns), do: ~H""
 
   @doc """
@@ -296,6 +322,7 @@ defmodule PlatformWeb.Components.Voice do
   attr :toast, :string, default: nil
   attr :state, :atom, default: :idle
   attr :mic_failure, :string, default: nil
+  attr :declined_line, :string, default: nil, doc: ":declined: the failure notice's line"
   attr :typing?, :boolean, default: false
   attr :type_form, :any, default: nil
   attr :user_id, :string, default: nil
@@ -373,7 +400,7 @@ defmodule PlatformWeb.Components.Voice do
           id="listen-text"
           class={native_listen_class(@native_mic)}
         >
-          {native_listen_text(@partner, @state, @native_mic)}
+          {native_listen_text(@partner, @state, @native_mic, @declined_line)}
         </span>
       </div>
       <div
@@ -428,7 +455,7 @@ defmodule PlatformWeb.Components.Voice do
           ]}
           aria-pressed={if live?(@state), do: "true", else: "false"}
           aria-label={mic_aria(@partner)}
-          disabled={is_nil(@partner) or @native_mic in [:in_use, :preparing]}
+          disabled={not talkable?(@partner) or @native_mic in [:in_use, :preparing]}
         >
           <.icon name="hero-microphone" class="size-10" />
         </button>
@@ -527,7 +554,7 @@ defmodule PlatformWeb.Components.Voice do
           class={listen_class(@partner, @state)}
           data-mic-failure={@state == :mic_failed && (@mic_failure || "unknown")}
         >
-          {listen_text(@partner, @state)}
+          {listen_text(@partner, @state, @declined_line)}
         </span>
         <button
           :if={@state == :blocked and not @typing?}
@@ -685,6 +712,9 @@ defmodule PlatformWeb.Components.Voice do
     doc: "`:popover` is a bottom sheet on a phone and a popover under #partner at lg"
 
   def partner_sheet(assigns) do
+    {front, others} = Enum.split_with(assigns.partners, &(&1.agent.slug == assigns.default_slug))
+    assigns = assign(assigns, front: front, others: others)
+
     ~H"""
     <.sheet
       id="partner-sheet"
@@ -702,29 +732,59 @@ defmodule PlatformWeb.Components.Voice do
         Voice with
       </h2>
       <div id="partner-list" class="flex flex-col">
-        <button
-          :for={p <- @partners}
-          type="button"
-          id={"partner-opt-#{p.agent.id}"}
-          class={[
-            "opt flex w-full items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200",
-            row_hover(@variant)
-          ]}
-          data-current={p.agent.id == @current_id && "true"}
-          phx-click="pick_partner"
-          phx-value-id={p.agent.id}
+        <.partner_opt
+          :for={p <- @front}
+          partner={p}
+          current_id={@current_id}
+          default_slug={@default_slug}
+          variant={@variant}
+        />
+        <p
+          :if={@front != [] and @others != []}
+          id="partner-group-label"
+          class="px-2.5 pt-3 pb-1 text-xs text-subtle"
         >
-          <.avatar name={p.agent.name} slot={p.slot} class="size-9 text-sm" />
-          <span class="min-w-0 flex-1">
-            <b class="block text-[15px] font-semibold text-base-content">{p.agent.name}</b>
-            <small class="block text-xs text-subtle">
-              {partner_subtitle(p, @default_slug)}
-            </small>
-          </span>
-          <small :if={p.agent.id == @current_id} class="text-sm text-subtle">current</small>
-        </button>
+          Or talk to one agent
+        </p>
+        <.partner_opt
+          :for={p <- @others}
+          partner={p}
+          current_id={@current_id}
+          default_slug={@default_slug}
+          variant={@variant}
+        />
       </div>
     </.sheet>
+    """
+  end
+
+  attr :partner, :map, required: true
+  attr :current_id, :string, default: nil
+  attr :default_slug, :string, required: true
+  attr :variant, :atom, required: true
+
+  defp partner_opt(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={"partner-opt-#{@partner.agent.id}"}
+      class={[
+        "opt flex w-full items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200",
+        row_hover(@variant)
+      ]}
+      data-current={@partner.agent.id == @current_id && "true"}
+      phx-click="pick_partner"
+      phx-value-id={@partner.agent.id}
+    >
+      <.avatar name={@partner.agent.name} slot={@partner.slot} class="size-9 text-sm" />
+      <span class="min-w-0 flex-1">
+        <b class="block text-[15px] font-semibold text-base-content">{@partner.agent.name}</b>
+        <small class="block text-xs text-subtle">
+          {partner_subtitle(@partner, @default_slug)}
+        </small>
+      </span>
+      <small :if={@partner.agent.id == @current_id} class="text-sm text-subtle">current</small>
+    </button>
     """
   end
 
@@ -859,16 +919,21 @@ defmodule PlatformWeb.Components.Voice do
   # A local failure: never the partner's fault, so never cant_talk/1.
   @mic_failed_line "Couldn't start the microphone. Hold to try again."
 
-  @doc "The listen line's copy for a partner in a talk state."
-  def listen_text(nil, _state), do: "No voice partner"
-  def listen_text(%{reachable?: false, agent: agent}, _state), do: cant_talk(agent)
-  def listen_text(%{agent: agent}, :unavailable), do: cant_talk(agent)
-  def listen_text(_partner, :blocked), do: @blocked_line
-  def listen_text(_partner, :mic_failed), do: @mic_failed_line
-  def listen_text(_partner, :listening), do: "listening…"
-  def listen_text(_partner, :toggled), do: "listening… tap again to stop"
-  def listen_text(%{agent: agent}, :thinking), do: "#{agent.name} is thinking…"
-  def listen_text(_partner, _state), do: @idle_line
+  @doc """
+  The listen line's copy for a partner in a talk state. `line` is the
+  failure notice's line, shown in `:declined`.
+  """
+  def listen_text(partner, state, line \\ nil)
+  def listen_text(nil, _state, _line), do: "No voice partner"
+  def listen_text(%{reachable?: false, agent: agent}, _state, _line), do: cant_talk(agent)
+  def listen_text(%{agent: agent}, :unavailable, _line), do: cant_talk(agent)
+  def listen_text(_partner, :blocked, _line), do: @blocked_line
+  def listen_text(_partner, :mic_failed, _line), do: @mic_failed_line
+  def listen_text(_partner, :listening, _line), do: "listening…"
+  def listen_text(_partner, :toggled, _line), do: "listening… tap again to stop"
+  def listen_text(%{agent: agent}, :thinking, _line), do: "#{agent.name} is thinking…"
+  def listen_text(_partner, :declined, line) when is_binary(line) and line != "", do: line
+  def listen_text(_partner, _state, _line), do: @idle_line
 
   defp cant_talk(agent), do: "#{agent.name} can't talk right now."
 
@@ -1054,15 +1119,29 @@ defmodule PlatformWeb.Components.Voice do
 
   @doc """
   The on-device listen line. The partner needs no voice worker here (the
-  turn is a text DM message), so an unreachable partner reads as idle.
+  turn is a text DM message); `reachable?` on this path is whether it can
+  answer text at all (`OnDeviceVoice.answerable?/1`, task 01a2239d), and a
+  partner that cannot reads "{name} can't talk right now.". `line` is the
+  failure notice's line, shown in `:declined`.
   """
-  def native_listen_text(nil, _state, _mic), do: "No voice partner"
-  def native_listen_text(_partner, _state, :in_use), do: "Microphone in use by another app"
-  def native_listen_text(_partner, _state, :preparing), do: "Preparing speech"
-  def native_listen_text(_partner, :listening, _mic), do: "Release to send"
-  def native_listen_text(_partner, :toggled, _mic), do: "Tap to send"
-  def native_listen_text(%{agent: agent}, :thinking, _mic), do: "#{agent.name} is thinking…"
-  def native_listen_text(_partner, _state, _mic), do: @idle_line
+  def native_listen_text(partner, state, mic, line \\ nil)
+  def native_listen_text(nil, _state, _mic, _line), do: "No voice partner"
+
+  def native_listen_text(%{reachable?: false, agent: agent}, _state, _mic, _line),
+    do: cant_talk(agent)
+
+  def native_listen_text(_partner, _state, :in_use, _line), do: "Microphone in use by another app"
+  def native_listen_text(_partner, _state, :preparing, _line), do: "Preparing speech"
+  def native_listen_text(_partner, :listening, _mic, _line), do: "Release to send"
+  def native_listen_text(_partner, :toggled, _mic, _line), do: "Tap to send"
+
+  def native_listen_text(%{agent: agent}, :thinking, _mic, _line),
+    do: "#{agent.name} is thinking…"
+
+  def native_listen_text(_partner, :declined, _mic, line) when is_binary(line) and line != "",
+    do: line
+
+  def native_listen_text(_partner, _state, _mic, _line), do: @idle_line
 
   defp native_listen_class(mic) when mic in [:in_use, :preparing], do: "text-secondary"
   defp native_listen_class(_mic), do: nil
@@ -1074,7 +1153,7 @@ defmodule PlatformWeb.Components.Voice do
 
   defp listen_class(_partner, _state), do: nil
 
-  defp partner_subtitle(%{agent: %{slug: slug}}, slug), do: "your default · knows every space"
+  defp partner_subtitle(%{agent: %{slug: slug}}, slug), do: "Answers, or asks the right agent"
   defp partner_subtitle(p, _), do: p.description || "agent"
 
   defp initial(name) when is_binary(name) and name != "",

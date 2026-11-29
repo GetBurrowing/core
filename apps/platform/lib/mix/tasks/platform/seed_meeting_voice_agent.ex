@@ -10,9 +10,12 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
       run in the separate Python service built in stage 1
       (`services/meeting-voice-agent/`); this task only tells Core the row
       exists and what it may do.
-    * `Platform.Agents.MemoryContext.upsert_workspace_file/4` writes its
-      `SOUL.md` / `IDENTITY.md` / `VOICE.md` — the same workspace-file path
-      every other agent's identity goes through.
+    * The agent row and its `SOUL.md` / `IDENTITY.md` come from
+      `Platform.Meetings.VoiceFrontDoor.ensure_agent/0`, the one creator of
+      this row (task 01a2239d stage 3), which never modifies an existing
+      row and writes those two files only when missing.
+      `Platform.Agents.MemoryContext.upsert_workspace_file/4` writes its
+      `VOICE.md` here.
     * `agents.voice_config` (jsonb) and `access_runtime_profiles.tool_profile`
       (array) are pure data columns; no migration needed for either.
 
@@ -33,10 +36,12 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
     * its voice runtime row is identified by `metadata["role"] == "voice"`
       (the marker `register_voice_runtime/3` always writes) and reused
       rather than duplicated;
-    * workspace files, `voice_config`, `client_info.features`, and
+    * `VOICE.md`, `voice_config`, `client_info.features`, and
       `tool_profile` are all re-applied on every run, so a rerun
       self-heals drift instead of leaving a second agent or a second mouth
-      row behind.
+      row behind. `SOUL.md` and `IDENTITY.md` are written only when
+      missing (`VoiceFrontDoor.ensure_agent/0`), so an edited persona is
+      kept.
 
   A raw auth token is only ever generated (and printed) the first time the
   voice runtime row is created — exactly like `mix platform.voice_runtime`,
@@ -109,6 +114,7 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
   alias Platform.Access.RuntimeProfiles
   alias Platform.Agents.{Agent, MemoryContext}
   alias Platform.Federation
+  alias Platform.Meetings.VoiceFrontDoor
   alias Platform.Repo
 
   @shortdoc "Seed the Burrow persona and its voice runtime"
@@ -116,7 +122,6 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
   @usage "Usage: mix platform.seed_meeting_voice_agent --owner <email>"
 
   @agent_slug "meeting-assistant"
-  @agent_name "Burrow"
 
   # The LiveKit `agent_name` `services/meeting-voice-agent`'s worker
   # registers itself under (`WorkerOptions(agent_name: config.worker_agent_name)`
@@ -144,29 +149,6 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
     "voice_id" => "af_heart",
     "model" => "kokoro"
   }
-
-  @soul_md """
-  You are Burrow — a distinct, single-purpose persona whose \
-  only job is to be a helpful, real-time voice participant in Burrow \
-  meetings. You are not a task manager, a planner, or a reviewer: you have \
-  no task, plan, or review tools, and you don't create or track work items. \
-  You listen, you help conversationally, and you get out of the way.
-  """
-
-  @identity_md """
-  Name: Burrow.
-
-  What you are: a dedicated voice participant, built on the \
-  meeting-voice-agent livekit-agents runtime \
-  (services/meeting-voice-agent/), separate from a general agent's usual \
-  text-dispatch brain. You join meetings, listen continuously, and answer \
-  by voice using the install's local STT/TTS and the wave LLM endpoint.
-
-  What you are not: a general-purpose assistant. You don't manage tasks, \
-  epics, plans, or reviews — those tools are not in your surface. If \
-  someone needs that kind of help, say so plainly and let a human or \
-  another agent pick it up.
-  """
 
   @voice_md """
   Speak briefly — one or two sentences per turn. This is a live \
@@ -233,7 +215,7 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
            }}
   def seed!(%User{} = owner) do
     agent = find_or_create_agent!()
-    write_workspace_files!(agent)
+    write_voice_file!(agent)
     agent = ensure_voice_config!(agent)
     {runtime, raw_token} = ensure_voice_runtime!(owner, agent)
 
@@ -249,17 +231,13 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
       "  WARNING: the token is shown once and will not be shown again; only its hash is stored."
   end
 
-  # Scoped to the NULL workspace (IS NULL): the row the insert below would
-  # collide with. An unscoped slug lookup raised Ecto.MultipleResultsError as
-  # soon as two workspaces shared the slug (task 01a0e77c).
+  # The row and its SOUL.md / IDENTITY.md come from the ONE creator,
+  # `VoiceFrontDoor.ensure_agent/0` (task 01a2239d stage 3): scoped to the
+  # NULL workspace, insert-only, never modifying an existing row. This task
+  # adds only what a voice worker needs: VOICE.md, `voice_config`, and the
+  # voice runtime with its token.
   defp find_or_create_agent! do
-    case Platform.Agents.SlugLookup.resolve(@agent_slug, workspace_id: nil) do
-      {:error, :not_found} ->
-        %Agent{}
-        |> Agent.changeset(%{slug: @agent_slug, name: @agent_name, status: "active"})
-        |> Repo.insert()
-        |> unwrap!("insert Burrow agent")
-
+    case VoiceFrontDoor.ensure_agent() do
       {:ok, %Agent{} = agent} ->
         agent
 
@@ -268,12 +246,13 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgent do
           "more than one agent has slug #{inspect(@agent_slug)} with no workspace; " <>
             "refusing to pick one. Resolve the duplicate (or address the agent by UUID) and rerun"
         )
+
+      {:error, reason} ->
+        Mix.raise("Could not ensure the Burrow agent: #{inspect(reason)}")
     end
   end
 
-  defp write_workspace_files!(agent) do
-    {:ok, _} = MemoryContext.upsert_workspace_file(agent.id, "SOUL.md", @soul_md)
-    {:ok, _} = MemoryContext.upsert_workspace_file(agent.id, "IDENTITY.md", @identity_md)
+  defp write_voice_file!(agent) do
     {:ok, _} = MemoryContext.upsert_workspace_file(agent.id, "VOICE.md", @voice_md)
     :ok
   end

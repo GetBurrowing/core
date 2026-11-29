@@ -124,10 +124,29 @@ defmodule PlatformWeb.VoiceLive do
       otherwise: the last pick is remembered per user on the device by the
       `VoiceContext` hook and pushed back on mount AND on every reconnect (a
       reconnect mounts this LiveView afresh, which used to drop the user back
-      on Burrow mid-conversation). With no Burrow visible the
+      on Burrow mid-conversation). Only a partner the user PICKED is
+      remembered: picking the front door stores nothing, and a stored
+      front-door id is forgotten silently (task 01a2239d stage 4). A
+      front-door reply another agent answered (`front_door.answered_by`)
+      reads "from <Name> · {clock}" under the bubble, and each of its chunks
+      restarts the answer timer. With no Burrow visible the
       pill reads "No voice partner" and the mic is disabled. A partner that
       is not `voice_reachable?` keeps the pill but disables the mic, and the
-      listen line reads "{partner} can't talk right now.".
+      listen line reads "{partner} can't talk right now.". On the device
+      (`:on_device?`) `reachable?` is `OnDeviceVoice.answerable?/1` instead
+      (task 01a2239d stage 1): the turn is a text DM, so what matters is
+      whether the agent can answer text, and an agent that cannot reads
+      "{partner} can't talk right now." with the mic disabled BEFORE the
+      user speaks. `voice_reachable?` keeps the LiveKit answer for a
+      fallback off the device.
+    * `:declined` (on the device): the agent's dispatch failed and
+      `Platform.Chat.ReplyFailure` posted its notice in the DM
+      (`OnDeviceVoice.reply_failure?/2`). The notice ends the turn at once:
+      the answer timer is cancelled, the phone stops speaking, and the
+      notice's first line (`:declined_line`) shows in the listen line and
+      the pending turn in place of thinking. The mic stays enabled. Before
+      this the notice, posted by the system participant, was ignored and
+      the tab sat on thinking for the whole 60 s answer timer.
     * `:context`: `%{id, name}` or nil. "No context" or ONE non-archived
       channel the viewer participates in (projects and tasks are out of
       scope). The last pick is remembered on the device by the
@@ -237,6 +256,7 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:session, nil)
       |> assign(:mic_state, :idle)
       |> assign(:mic_failure, nil)
+      |> assign(:declined_line, nil)
       |> assign(:heard?, false)
       |> assign(:answer_ref, nil)
       |> assign(:typing?, false)
@@ -249,6 +269,7 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_mic, :ready)
       |> assign(:speaking_id, nil)
       |> assign(:native_conn, nil)
+      |> assign(:native_turn_clock, nil)
       |> assign(:native_turn_ids, %{})
       |> assign(:native_replies, %{})
       |> assign(:native_announce, nil)
@@ -309,7 +330,11 @@ defmodule PlatformWeb.VoiceLive do
               <.turn :for={{id, turn} <- @streams.turns} id={id} turn={turn} />
             </div>
             <.native_pending :if={@on_device?} />
-            <.pending_turn state={pending_state(@on_device?, @mic_state)} partner={@partner} />
+            <.pending_turn
+              state={pending_state(@on_device?, @mic_state)}
+              partner={@partner}
+              line={@declined_line}
+            />
           </div>
         </div>
 
@@ -318,6 +343,7 @@ defmodule PlatformWeb.VoiceLive do
           toast={@toast}
           state={@mic_state}
           mic_failure={@mic_failure}
+          declined_line={@declined_line}
           typing?={@typing?}
           type_form={@type_form}
           user_id={@current_user_record && @current_user_record.id}
@@ -368,7 +394,7 @@ defmodule PlatformWeb.VoiceLive do
          |> end_session()
          |> stop_native()
          |> switch_partner(partner)
-         |> push_event("voice_saved", %{key: partner_key(socket), id: partner.agent.id})}
+         |> push_event("voice_saved", %{key: partner_key(socket), id: picked_id(partner)})}
     end
   end
 
@@ -546,6 +572,7 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_test_build?, test_build?)
       |> assign(:native_route, route_label(params["route"]))
       |> assign(:on_device?, true)
+      |> assign_reachability()
       |> assign_caption()
       |> Listening.set_visible(params["visible"] != false)
 
@@ -560,6 +587,7 @@ defmodule PlatformWeb.VoiceLive do
      socket
      |> drop_native()
      |> assign(:on_device?, false)
+     |> assign_reachability()
      |> assign(:native_mic, :ready)
      |> assign(:mic_permission, nil)
      |> assign(:native_test_build?, false)
@@ -743,11 +771,16 @@ defmodule PlatformWeb.VoiceLive do
         {:new_message, %{} = message},
         %{assigns: %{on_device?: true, native_conn: %{} = conn}} = socket
       ) do
-    if OnDeviceVoice.agent_reply?(conn, message) and
-         not Map.has_key?(socket.assigns.native_replies, message.id) do
-      {:noreply, native_reply(socket, message)}
-    else
-      {:noreply, socket}
+    cond do
+      OnDeviceVoice.agent_reply?(conn, message) and
+          not Map.has_key?(socket.assigns.native_replies, message.id) ->
+        {:noreply, native_reply(socket, message)}
+
+      OnDeviceVoice.reply_failure?(conn, message) ->
+        {:noreply, native_declined(socket, message)}
+
+      true ->
+        {:noreply, socket}
     end
   end
 
@@ -953,6 +986,7 @@ defmodule PlatformWeb.VoiceLive do
     %{
       agent: agent,
       reachable?: reachable?,
+      voice_reachable?: reachable?,
       slot: ColorPalette.slot_for(agent.color),
       description: description(agent)
     }
@@ -1087,6 +1121,7 @@ defmodule PlatformWeb.VoiceLive do
       text: message.content,
       meta: "on device · #{clock(at)}"
     })
+    |> assign(:native_turn_clock, clock(at))
     |> assign(:mic_state, :thinking)
     |> start_answer_timer()
   end
@@ -1110,6 +1145,7 @@ defmodule PlatformWeb.VoiceLive do
     }
 
     turn = if note = opts[:note], do: Map.put(turn, :note, note), else: turn
+    turn = attribute(turn, socket, message)
     ids = Enum.reject([message.id, opts[:also]], &is_nil/1)
 
     socket
@@ -1119,6 +1155,74 @@ defmodule PlatformWeb.VoiceLive do
     |> update(:native_replies, fn replies -> Enum.reduce(ids, replies, &Map.put(&2, &1, turn)) end)
     |> assign(:native_announce, "#{partner.agent.name} replied")
     |> stream_insert(:turns, turn)
+  end
+
+  # A front-door reply answered by another agent (task 01a2239d stage 4)
+  # carries `front_door.answered_by`; its bubble meta reads "from <Name> ·
+  # {clock}", the device clock of the turn it answers, so it never reads in
+  # another time zone than the turn above it. The name comes from the
+  # partner list only, never an id, so a reply the install's Burrow answered
+  # carries no meta: `VoiceSession.partners/1` leaves Burrow out while the
+  # front door fronts it.
+  defp attribute(turn, socket, %{metadata: %{"front_door" => %{"answered_by" => by}}})
+       when is_binary(by) do
+    with %{agent: %{id: fd_id}} when fd_id != by <- socket.assigns.partner,
+         %{agent: %{name: name}} <- Enum.find(socket.assigns.partners, &(&1.agent.id == by)) do
+      at = socket.assigns.native_turn_clock || clock(nil)
+      Map.put(turn, :meta, "from #{name} · #{at}")
+    else
+      _ -> turn
+    end
+  end
+
+  defp attribute(turn, _socket, _message), do: turn
+
+  # The awaited turn's reply-failure notice (task 01a2239d stage 1): the
+  # turn is over. Only while a turn is awaited (thinking, or already timed
+  # out): a notice that lands while the user talks again changes nothing.
+  # Logs no text and no name.
+  defp native_declined(%{assigns: %{mic_state: mic}} = socket, message)
+       when mic in [:thinking, :failed] do
+    Logger.info(
+      "[VoiceLive] on-device reply failed agent=#{socket.assigns.native_conn.agent_id} cause=#{message.metadata["cause"]}"
+    )
+
+    stop_id =
+      case socket.assigns.native_stream do
+        %{chunk_id: id} -> id
+        _ -> message.id
+      end
+
+    socket
+    |> finish_stream()
+    |> cancel_answer_timer()
+    |> assign(:mic_state, :declined)
+    |> assign(:declined_line, OnDeviceVoice.failure_line(message))
+    |> assign(:speaking_id, nil)
+    |> push_event("voice_native_stop_speaking", %{id: stop_id})
+  end
+
+  defp native_declined(socket, _message), do: socket
+
+  # `reachable?` follows the path in use: on the device the agent must be
+  # able to answer TEXT (`OnDeviceVoice.answerable?/1`); otherwise it is the
+  # LiveKit `voice_reachable?` the entry was built with.
+  defp assign_reachability(socket) do
+    on_device? = socket.assigns.on_device?
+
+    reach = fn entry ->
+      reachable? =
+        if on_device?,
+          do: OnDeviceVoice.answerable?(entry.agent) == :ok,
+          else: entry.voice_reachable?
+
+      %{entry | reachable?: reachable?}
+    end
+
+    partners = Enum.map(socket.assigns.partners, reach)
+    partner = socket.assigns.partner && reach.(socket.assigns.partner)
+
+    socket |> assign(:partners, partners) |> assign(:partner, partner)
   end
 
   # ── streamed replies (task 01a20fdd stage 3) ──────────────────────────
@@ -1137,14 +1241,25 @@ defmodule PlatformWeb.VoiceLive do
         socket
         |> assign(:native_stream, %{chunk_id: id, said: [], seq: 0, stopped?: false})
         |> speak_chunk(text, chunk[:done] == true)
+        |> front_door_activity()
 
       match?(%{chunk_id: ^id, stopped?: false}, stream) ->
-        speak_chunk(socket, text, chunk[:done] == true)
+        socket
+        |> speak_chunk(text, chunk[:done] == true)
+        |> front_door_activity()
 
       true ->
         socket
     end
   end
+
+  # Every chunk of a front-door reply is activity (task 01a2239d stage 4),
+  # even one with no whole sentence yet: a routed answer still streaming at
+  # 50 s is never cut off by the 60 s timer.
+  defp front_door_activity(%{assigns: %{partner: %{agent: %{slug: @default_slug}}}} = socket),
+    do: start_answer_timer(socket)
+
+  defp front_door_activity(socket), do: socket
 
   defp speak_chunk(socket, text, done?) do
     stream = socket.assigns.native_stream
@@ -1378,6 +1493,14 @@ defmodule PlatformWeb.VoiceLive do
       nil ->
         push_event(socket, "voice_saved", %{key: partner_key(socket), id: nil})
 
+      # A stored front door is no pick (task 01a2239d stage 4): the tab opens
+      # on it anyway, and the device forgets the id, silently.
+      %{agent: %{slug: @default_slug}} = partner ->
+        socket =
+          if current_id(socket) == id, do: socket, else: switch_partner(socket, partner)
+
+        push_event(socket, "voice_saved", %{key: partner_key(socket), id: nil})
+
       %{agent: %{id: ^id}} when socket.assigns.partner.agent.id == id ->
         socket
 
@@ -1385,6 +1508,14 @@ defmodule PlatformWeb.VoiceLive do
         switch_partner(socket, partner)
     end
   end
+
+  # The id the device remembers for a pick: none for the front door, which
+  # the tab opens on without one.
+  defp picked_id(%{agent: %{slug: @default_slug}}), do: nil
+  defp picked_id(partner), do: partner.agent.id
+
+  defp current_id(%{assigns: %{partner: %{agent: %{id: id}}}}), do: id
+  defp current_id(_socket), do: nil
 
   defp restore_context(%{assigns: %{context_restored?: true}} = socket, _id), do: socket
   defp restore_context(socket, id) when not is_binary(id), do: socket

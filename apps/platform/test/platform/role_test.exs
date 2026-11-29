@@ -175,6 +175,7 @@ defmodule Platform.RoleTest do
                Platform.Meetings.VoiceSeatCache,
                Platform.Meetings.AgentActivity.Store,
                Platform.Meetings.VoiceAsk.Supervisor,
+               Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
                Platform.Meetings.IntentQueue.Supervisor,
                Platform.Vault.RefreshWorker,
                Platform.Chat.AttachmentReaper,

@@ -197,6 +197,14 @@ defmodule Platform.Chat.AgentResponder do
 
           dispatch_to_built_in(signal, context, &external_http_chat/2)
 
+        # The Voice front door (task 01a2239d stage 2): a person's turn to
+        # `meeting-assistant` is answered by asking the agent who knows,
+        # never by QuickAgent. Runs under its own Task.Supervisor.
+        Platform.Meetings.VoiceFrontDoor.front_door?(context.agent) and
+            reason in @addressed_reasons ->
+          _ = Platform.Meetings.VoiceFrontDoor.answer(context)
+          :ok
+
         true ->
           dispatch_to_built_in(signal, context)
       end

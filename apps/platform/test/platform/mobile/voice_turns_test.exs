@@ -11,7 +11,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
   alias Platform.Agents.Agent
   alias Platform.Chat
-  alias Platform.Chat.{Message, Participant}
+  alias Platform.Chat.{Message, Participant, ReplyFailure}
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Mobile.VoiceTurns
   alias Platform.Repo
@@ -89,9 +89,63 @@ defmodule Platform.Mobile.VoiceTurnsTest do
   # ── partner ────────────────────────────────────────────────────────────
 
   describe "last_partner/1" do
-    test "nil with no on-device turn" do
+    # Task 01a2239d stage 3: with no on-device turn the default partner (the
+    # front door the migration inserted) comes back at the epoch.
+    test "the default partner at the 1970 epoch with no on-device turn" do
       user = create_user!()
+      [front_door] = Repo.all(from(a in Agent, where: a.slug == "meeting-assistant"))
+
+      assert VoiceTurns.last_partner(user) == %{
+               agent_id: front_door.id,
+               name: front_door.name,
+               last_used_at: ~U[1970-01-01 00:00:00Z],
+               default: true
+             }
+    end
+
+    # Stage 6 (review finding 1): talking to the default is not a pick.
+    test "turns to the front door keep it the default at the epoch; a picked agent still wins" do
+      user = create_user!()
+      [front_door] = Repo.all(from(a in Agent, where: a.slug == "meeting-assistant"))
+
+      default = %{
+        agent_id: front_door.id,
+        name: front_door.name,
+        last_used_at: ~U[1970-01-01 00:00:00Z],
+        default: true
+      }
+
+      {:ok, _} = VoiceTurns.send_turn(user, front_door.id, "Hello", turn_id())
+      assert VoiceTurns.last_partner(user) == default
+
+      picked = agent!()
+      {:ok, b} = VoiceTurns.send_turn(user, picked.id, "Hi", turn_id())
+      backdate!(b, DateTime.add(DateTime.utc_now(), -60, :second))
+      # A newer front-door turn does not take it back.
+      {:ok, _} = VoiceTurns.send_turn(user, front_door.id, "Again", turn_id())
+
+      partner = VoiceTurns.last_partner(user)
+      assert partner.agent_id == picked.id
+      refute Map.has_key?(partner, :default)
+    end
+
+    test "nil with no on-device turn and no default partner" do
+      user = create_user!()
+
+      Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [status: "paused"]
+      )
+
       assert VoiceTurns.last_partner(user) == nil
+    end
+
+    test "real use wins over the default, and carries no default flag" do
+      user = create_user!()
+      agent = agent!()
+      {:ok, _} = VoiceTurns.send_turn(user, agent.id, "Hello", turn_id())
+      partner = VoiceTurns.last_partner(user)
+      assert partner.agent_id == agent.id
+      refute Map.has_key?(partner, :default)
     end
 
     test "the agent of the one turn" do
@@ -123,7 +177,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
       other = create_user!()
       {:ok, _} = VoiceTurns.send_turn(other, agent!().id, "Not mine", turn_id())
 
-      assert VoiceTurns.last_partner(user) == nil
+      assert %{default: true} = VoiceTurns.last_partner(user)
     end
 
     test "a typed DM message is not a Voice turn" do
@@ -131,7 +185,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
       agent = agent!()
       {:ok, _space, _msg} = Chat.post_to_agent_dm(user.id, agent.id, "typed")
 
-      assert VoiceTurns.last_partner(user) == nil
+      assert %{default: true} = VoiceTurns.last_partner(user)
     end
 
     test "an archived agent is skipped for the next newest" do
@@ -260,6 +314,90 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
       assert {:ok, %{state: "done", sentences: ["All done."], spoken: 1, final: true}} =
                VoiceTurns.await_reply(user, id, 0, 5_000)
+    end
+
+    # Task 01a2239d stage 1: the agent's reply-failure notice ends the poll.
+    test "the agent's failure notice already posted is a final failed reply", %{
+      user: user,
+      agent: agent,
+      id: id,
+      conn: conn
+    } do
+      turn = OnDeviceVoice.find_turn(conn, id)
+      assert {:ok, _notice} = ReplyFailure.notify(%{agent: agent, message: turn}, :boom)
+
+      assert {:ok, %{state: "failed", reason: "unknown", sentences: [], spoken: 0, final: true}} =
+               VoiceTurns.await_reply(user, id, 0, 5_000)
+    end
+
+    # Stage 6 (review finding 2): a second person's failure for the same
+    # agent inside the notice window still ends that person's poll.
+    test "two people failing the same agent a second apart both poll failed at once", %{
+      user: user,
+      agent: agent,
+      id: id,
+      conn: conn
+    } do
+      other = create_user!()
+      other_id = turn_id()
+      {:ok, _} = VoiceTurns.send_turn(other, agent.id, "And mine", other_id)
+      {:ok, other_conn} = OnDeviceVoice.open(other, agent)
+
+      assert {:ok, _} =
+               ReplyFailure.notify(
+                 %{agent: agent, message: OnDeviceVoice.find_turn(conn, id)},
+                 :boom
+               )
+
+      Process.sleep(1_000)
+
+      assert {:ok, _} =
+               ReplyFailure.notify(
+                 %{agent: agent, message: OnDeviceVoice.find_turn(other_conn, other_id)},
+                 :boom
+               )
+
+      for {u, t} <- [{user, id}, {other, other_id}] do
+        started = System.monotonic_time(:millisecond)
+        assert {:ok, %{state: "failed", final: true}} = VoiceTurns.await_reply(u, t, 0, 5_000)
+        assert System.monotonic_time(:millisecond) - started < 2_000
+      end
+    end
+
+    test "a failure notice that arrives while waiting ends the wait", %{
+      user: user,
+      agent: agent,
+      id: id,
+      conn: conn
+    } do
+      parent = self()
+      turn = OnDeviceVoice.find_turn(conn, id)
+
+      spawn(fn ->
+        Ecto.Adapters.SQL.Sandbox.allow(Repo, parent, self())
+        Process.sleep(150)
+        {:ok, _} = ReplyFailure.notify(%{agent: agent, message: turn}, :boom)
+      end)
+
+      started = System.monotonic_time(:millisecond)
+
+      assert {:ok, %{state: "failed", final: true, spoken: 2}} =
+               VoiceTurns.await_reply(user, id, 2, 5_000)
+
+      assert System.monotonic_time(:millisecond) - started < 4_000
+    end
+
+    test "another agent's notice in the DM is not this turn's answer", %{
+      user: user,
+      id: id,
+      conn: conn
+    } do
+      other = agent!()
+      turn = OnDeviceVoice.find_turn(conn, id)
+      {:ok, _} = ReplyFailure.notify(%{agent: other, message: turn}, :boom)
+
+      assert {:ok, %{state: "thinking", sentences: [], final: false}} =
+               VoiceTurns.await_reply(user, id, 0, 100)
     end
 
     test "nothing in time is thinking with no sentences, and the topic is released", %{

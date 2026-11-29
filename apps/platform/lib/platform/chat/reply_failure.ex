@@ -55,7 +55,8 @@ defmodule Platform.Chat.ReplyFailure do
 
   At most one notice per `(agent_id, message_id)`, and at most one per agent
   inside the dedupe window (`REPLY_FAILURE_NOTICE_DEDUPE_S`, default 300 s,
-  read per call). The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`,
+  read per call). A Voice turn (`voice_turn?/1`) skips the agent window:
+  its waiters end the turn only on the notice (task 01a2239d stage 6). The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`,
   ETS, per node): a restart may let one extra notice through, which is the
   cheaper failure.
 
@@ -130,7 +131,7 @@ defmodule Platform.Chat.ReplyFailure do
       else
         cause = cause_for(agent, reason)
 
-        case Dedupe.claim(agent.id, message.id, dedupe_window_ms()) do
+        case claim(agent, message) do
           :ok -> post(agent, message, cause, detail(reason))
           :duplicate -> :deduped
         end
@@ -150,6 +151,27 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify(_context, _reason), do: {:error, :invalid_context}
+
+  # A Voice turn is claimed per message: the Voice tab, the native poll and
+  # the front door's hop waiter end a failed turn only on this notice, so the
+  # per-agent window would leave a second person's turn waiting 45-60 s, or
+  # forever on the native poll (task 01a2239d stage 6, review finding 2).
+  # Other chat keeps the window, which stops a down agent from posting a
+  # notice under every message in a busy channel.
+  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message) do
+    if voice_turn?(message),
+      do: Dedupe.claim_per_message(agent_id, message_id),
+      else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
+  end
+
+  @doc """
+  True for a Voice turn: a message spoken on the device (`input:
+  on_device`), which includes the front door's hops, or any front-door hop.
+  """
+  @spec voice_turn?(Message.t() | map()) :: boolean()
+  def voice_turn?(%{metadata: %{"input" => "on_device"}}), do: true
+  def voice_turn?(%{metadata: %{"front_door" => %{}}}), do: true
+  def voice_turn?(_), do: false
 
   @doc """
   Post the one-line notice that `context`'s agent does not take chat

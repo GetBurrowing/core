@@ -39,10 +39,18 @@ defmodule Platform.Meetings.OnDeviceVoice do
   the sentences the phone may speak.
   """
 
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, CodexAuth}
   alias Platform.Chat
   alias Platform.Chat.Message
+  alias Platform.Chat.ReplyFailure
   alias Platform.Chat.SpaceAccess
+  alias Platform.Repo
+
+  import Ecto.Query, only: [from: 2]
+
+  # The front door (task 01a2239d): answered by stage 2's router, never
+  # gated here on a brain of its own.
+  @front_door_slug "meeting-assistant"
 
   @instruction "(Spoken on a phone: answer in short spoken-style sentences, plain text, no markdown. Stream it with burrow_reply_chunk, or suite_reply_chunk on a channel plugin older than 0.5.0.)"
 
@@ -85,10 +93,17 @@ defmodule Platform.Meetings.OnDeviceVoice do
 
   Returns the conn with `turn_at` moved to the message's insert time, so
   `agent_reply?/2` only takes the agent's messages after it.
+
+  `metadata` is merged in (task 01a2239d stage 2): the Voice front door's
+  hop sets `"front_door"`, and `"input"` for a typed origin. The
+  `client_turn_id` always wins.
   """
-  @spec send_turn(conn(), String.t(), String.t()) ::
+  @spec send_turn(conn(), String.t(), String.t(), map()) ::
           {:ok, conn(), Message.t()} | {:error, term()}
-  def send_turn(conn, text, client_turn_id) when is_binary(text) and is_binary(client_turn_id) do
+  def send_turn(conn, text, client_turn_id, metadata \\ %{})
+
+  def send_turn(conn, text, client_turn_id, metadata)
+      when is_binary(text) and is_binary(client_turn_id) and is_map(metadata) do
     case String.trim(text) do
       "" ->
         {:error, :blank}
@@ -99,7 +114,11 @@ defmodule Platform.Meetings.OnDeviceVoice do
           participant_id: conn.user_participant_id,
           content_type: "text",
           content: content,
-          metadata: %{"input" => "on_device", "client_turn_id" => client_turn_id}
+          metadata:
+            Map.merge(
+              %{"input" => "on_device"},
+              Map.merge(metadata, %{"client_turn_id" => client_turn_id})
+            )
         }
 
         with {:ok, message} <- Chat.post_message(attrs) do
@@ -115,7 +134,8 @@ defmodule Platform.Meetings.OnDeviceVoice do
   @doc """
   The body an agent is handed for `message`: an on-device turn
   (`metadata.input = "on_device"`) gets `instruction/0` after a blank line;
-  every other message is its content, unchanged. Never stored.
+  every other message is its content, unchanged. A Voice front-door route
+  hop also gets `VoiceFrontDoor.router_instruction/1`. Never stored.
 
       iex> alias Platform.Meetings.OnDeviceVoice
       iex> body = OnDeviceVoice.agent_content(%{content: "Hi", metadata: %{"input" => "on_device"}})
@@ -125,11 +145,29 @@ defmodule Platform.Meetings.OnDeviceVoice do
       "Hi"
   """
   @spec agent_content(map()) :: String.t() | nil
-  def agent_content(%{content: content, metadata: %{"input" => "on_device"}})
-      when is_binary(content) and content != "",
-      do: content <> "\n\n" <> @instruction
+  def agent_content(%{content: content} = message) when is_binary(content) and content != "" do
+    content
+    |> with_spoken_instruction(message)
+    |> with_router_instruction(message)
+  end
 
   def agent_content(%{content: content}), do: content
+
+  defp with_spoken_instruction(body, %{metadata: %{"input" => "on_device"}}),
+    do: body <> "\n\n" <> @instruction
+
+  defp with_spoken_instruction(body, _message), do: body
+
+  # A Voice front-door route hop (task 01a2239d stage 2) also carries the
+  # roster and the route rule, after the spoken-style instruction.
+  defp with_router_instruction(body, %{
+         metadata: %{"front_door" => %{"hop" => "route"} = front_door}
+       }) do
+    roster = if is_list(front_door["roster"]), do: front_door["roster"], else: []
+    body <> "\n\n" <> Platform.Meetings.VoiceFrontDoor.router_instruction(roster)
+  end
+
+  defp with_router_instruction(body, _message), do: body
 
   @doc """
   The user's turn already posted with `client_turn_id` in the conn's DM, or
@@ -167,6 +205,98 @@ defmodule Platform.Meetings.OnDeviceVoice do
   end
 
   def agent_reply?(_conn, _message), do: false
+
+  @doc """
+  Whether `message` is the reply-failure notice for the conn's last turn
+  (task 01a2239d stage 1): a `Platform.Chat.ReplyFailure.notice?/1` message
+  in the conn's DM, at or after the turn, naming the conn's agent in
+  `metadata["agent_id"]`. The notice is posted by the space's SYSTEM
+  participant, so `agent_reply?/2` never takes it; this is what lets the
+  Voice tab and the native poll end the turn at once instead of waiting out
+  their timers. Another agent's notice, an earlier one, and any other system
+  message are not the turn's answer.
+  """
+  @spec reply_failure?(conn() | nil, Message.t() | map()) :: boolean()
+  def reply_failure?(%{turn_at: %DateTime{} = turn_at} = conn, %{} = message) do
+    ReplyFailure.notice?(message) and
+      Map.get(message, :space_id) == conn.space_id and
+      Map.get(message, :participant_id) != conn.user_participant_id and
+      get_in(message, [Access.key(:metadata, %{}), "agent_id"]) == conn.agent_id and
+      match?(%DateTime{}, Map.get(message, :inserted_at)) and
+      DateTime.compare(message.inserted_at, turn_at) != :lt
+  end
+
+  def reply_failure?(_conn, _message), do: false
+
+  @doc """
+  The line a reply-failure notice is shown and spoken as: its first line,
+  "<Name> couldn't reply to this message." (or the one-line chat-declined
+  copy). It carries the agent's name and nothing else.
+
+      iex> Platform.Meetings.OnDeviceVoice.failure_line(%{content: "Ada couldn't reply to this message.\\nAda is stopped."})
+      "Ada couldn't reply to this message."
+  """
+  @spec failure_line(map()) :: String.t()
+  def failure_line(%{content: content}) when is_binary(content) do
+    content |> String.split(~r/\R/u, parts: 2) |> List.first() |> String.trim()
+  end
+
+  def failure_line(_message), do: ""
+
+  @doc """
+  Whether `agent` can answer an on-device turn at all, checked BEFORE the
+  user speaks (task 01a2239d stage 1):
+
+    * the front door (`meeting-assistant`) is `:ok`: its answer is the
+      router's (stage 2), not a brain of its own;
+    * a `runtime_type: "external"` agent needs its runtime connected
+      (`ReplyFailure.runtime_alive?/1`, the same check the reply-failure
+      notice reads its cause from: connected AND heard from within 90 s),
+      else `{:error, :runtime_offline}`;
+    * a `kind: "external"` HTTP agent is `:ok` (its endpoint is called);
+    * any other agent is built-in and answers through QuickAgent, so it is
+      `:ok` only when `CodexAuth.credentials/1` succeeds, else
+      `{:error, :no_brain}`.
+  """
+  @spec answerable?(Agent.t() | nil) :: :ok | {:error, :no_brain | :runtime_offline}
+  def answerable?(%Agent{slug: @front_door_slug}), do: :ok
+
+  def answerable?(%Agent{runtime_type: "external"} = agent) do
+    if ReplyFailure.runtime_alive?(agent), do: :ok, else: {:error, :runtime_offline}
+  end
+
+  def answerable?(%Agent{kind: "external"}), do: :ok
+
+  def answerable?(%Agent{}) do
+    case CodexAuth.credentials() do
+      {:ok, _credentials} -> :ok
+      _ -> {:error, :no_brain}
+    end
+  end
+
+  def answerable?(_agent), do: {:error, :no_brain}
+
+  @doc """
+  The agent's first posted reply to the conn's last turn, or the turn's
+  reply-failure notice (posted by the DM's system participant), whichever
+  came first, or nil. The ONE read both waiters use, `Platform.Mobile.VoiceTurns`
+  and `Platform.Meetings.VoiceFrontDoor`, so they never disagree about
+  whether a turn was answered (task 01a2239d).
+  """
+  @spec posted_reply(conn()) :: Message.t() | nil
+  def posted_reply(%{turn_at: %DateTime{} = turn_at} = conn) do
+    from(m in Message,
+      where: m.space_id == ^conn.space_id,
+      where: m.participant_id == ^conn.agent_participant_id or m.content_type == "system",
+      where: m.inserted_at >= ^turn_at and is_nil(m.deleted_at),
+      order_by: [asc: m.inserted_at, asc: m.id],
+      limit: 10
+    )
+    |> Repo.all()
+    |> Enum.find(&(agent_reply?(conn, &1) or reply_failure?(conn, &1)))
+  end
+
+  def posted_reply(_conn), do: nil
 
   @doc """
   Whether `chunk` (a `{:agent_reply_chunk, chunk}` payload) is part of the
