@@ -312,6 +312,77 @@ defmodule PlatformWeb.TerminalLive do
           </div>
         </div>
 
+        <%!-- Phone clipboard bar (task 01a225af). Static chrome only: the
+             terminal island writes the line's text and each button's
+             disabled state on the CHILDREN, so both are phx-update="ignore".
+             The host it shows is parsed in the browser; no link, code or
+             clipboard text ever reaches this LiveView. --%>
+        <p
+          :if={@offer?}
+          id="terminal-link-line"
+          phx-update="ignore"
+          aria-live="polite"
+          class="terminal-link-line flex flex-none items-center gap-1.5 bg-base-300 text-[15px] font-medium leading-5 text-base-content lg:hidden"
+        >
+          <span data-clip-icon class="terminal-clip-off hero-check size-4 shrink-0 text-success" />
+          <span data-clip-text class="terminal-clip-idle shrink-0">No link yet</span>
+          <span
+            data-clip-host
+            class="terminal-clip-off min-w-0 break-all font-mono text-[13px] font-normal text-base-content"
+          />
+        </p>
+
+        <div
+          :if={@offer?}
+          id="terminal-clip-bar"
+          phx-update="ignore"
+          role="group"
+          aria-label="Clipboard"
+          class="terminal-clip-bar flex flex-none items-center gap-2 border-t border-edge bg-base-300 lg:hidden"
+        >
+          <button
+            type="button"
+            data-terminal-clip="paste"
+            aria-label="Paste from clipboard"
+            disabled
+            class="terminal-clip-btn w-16 shrink-0"
+          >
+            Paste
+          </button>
+          <div class="flex min-w-0 flex-1 items-stretch">
+            <button
+              type="button"
+              data-terminal-clip="open"
+              aria-label="Open link"
+              disabled
+              class="terminal-clip-btn min-w-0 flex-1 gap-1"
+            >
+              <span class="terminal-clip-wide hero-arrow-up-right size-4 shrink-0" aria-hidden="true" />
+              Open
+            </button>
+            <span class="w-px shrink-0 self-stretch bg-edge" aria-hidden="true" />
+            <button
+              type="button"
+              data-terminal-clip="copy"
+              aria-label="Copy link"
+              disabled
+              class="terminal-clip-btn w-[60px] shrink-0"
+            >
+              Copy
+            </button>
+          </div>
+          <button
+            type="button"
+            data-terminal-clip="screen"
+            aria-label="Copy visible terminal text"
+            disabled
+            class="terminal-clip-btn terminal-clip-screen shrink-0"
+          >
+            <span class="terminal-clip-wide">Copy screen</span>
+            <span class="terminal-clip-narrow">Copy all</span>
+          </button>
+        </div>
+
         <div
           :if={@offer? and @mode == "rw"}
           id="terminal-keys"

@@ -35,6 +35,9 @@ hand, taken from the upstream repository.
 | `@excalidraw/excalidraw` | 0.18.1 | MIT |
 | `react` | 18.3.1 | MIT |
 | `react-dom` | 18.3.1 | MIT |
+| `@xterm/xterm` | 6.0.0 | MIT |
+| `@xterm/addon-fit` | 0.11.0 | MIT |
+| `@xterm/addon-web-links` | 0.12.0 | MIT |
 
 Excalidraw also ships font files under `dist/prod/fonts`, copied into
 `priv/static/assets/excalidraw/` at build time so Suite serves them from its own
@@ -93,3 +96,16 @@ reproduced in the generated `.LEGAL.txt`.
 
 Apache-2.0. Ships its own `LICENSE` in `node_modules/livekit-client`; no
 attribution notice is reproduced here beyond this entry.
+
+### `@xterm/xterm`, `@xterm/addon-fit` and `@xterm/addon-web-links`
+
+Bundled into the remote terminal island only (the `terminal` esbuild profile),
+never into `app.js`. MIT; each package ships its own `LICENSE` in
+`node_modules/@xterm/<package>`. The copyright lines are:
+
+    Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+    Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+    Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+
+The addons carry `Copyright (c) 2019` (fit) and `Copyright (c) 2017` (web links),
+The xterm.js authors, under the same MIT text reproduced for Excalidraw above.
