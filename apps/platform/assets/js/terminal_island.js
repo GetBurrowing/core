@@ -21,7 +21,7 @@ import { supportsX25519 } from "./terminal/crypto.js"
 import { THEME } from "./terminal/palette.js"
 import { TerminalSession, toArrayBuffer } from "./terminal/session.js"
 import { KEY_BYTES, applyCtrl, holdFocus } from "./terminal/keys.js"
-import { needsConfirm, confirmText } from "./terminal/paste.js"
+import { needsConfirm, confirmText, createGuardedPaste } from "./terminal/paste.js"
 import { URL_REGEX, findLastUrl, isWebUrl, joinWrappedRows } from "./terminal/links.js"
 import { createClipBar, hostBudget } from "./terminal/clip_bar.js"
 import { copyText } from "./hooks/copy_to_clipboard.js"
@@ -238,12 +238,11 @@ async function mount(ctx) {
   // more than one line asks first (terminal/paste.js), then the text goes in
   // as typed input through term.paste -> onData -> sendText. Resolves true
   // when it was pasted.
-  const guardedPaste = async (text) => {
-    if (!term || session.mode !== "rw" || typeof text !== "string" || text === "") return false
-    if (needsConfirm(text) && !(await confirmPaste(root, text))) return false
-    term.paste(text)
-    return true
-  }
+  const guardedPaste = createGuardedPaste({
+    getTerm: () => term,
+    getMode: () => session.mode,
+    confirm: (text) => confirmPaste(root, text),
+  })
 
   const onPaste = (e) => {
     const text = e.clipboardData?.getData("text") ?? ""
