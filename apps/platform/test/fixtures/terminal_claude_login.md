@@ -21,7 +21,7 @@ and on 2.1.330 through the three-row input box the CLI draws under it (stage
 
 ## How they were captured
 
-On rock (macOS), 2026-11-29, each in its own `mktemp -d` config dir, on its own
+On a macOS dev machine, 2026-11-29, each in its own `mktemp -d` config dir, on its own
 tmux socket, with `pipe-pane -o` started before the CLI execs:
 
 ```sh
@@ -64,7 +64,7 @@ or the id holds a character other than `A`.
    2.1.330 prints the short `https://claude.ai/oauth/authorize?<opaque>`
    (78-79 chars). 2.1.150 and 2.1.300 print the long
    `https://claude.com/cai/oauth/authorize?code=true&...` (346 chars), which is
-   the form seen on the Kobo install. Both hard-break and wrap in OSC 8 the same
+   the form seen on a production install. Both hard-break and wrap in OSC 8 the same
    way. For contrast, 2.0.62 and 2.1.0 print the long `claude.ai/oauth/...`
    form as ONE plain line (no OSC 8, single `\r\n`), which xterm soft-wraps;
    there `isWrapped` is set and main's code returns the whole URL.
