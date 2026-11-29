@@ -91,6 +91,9 @@ done
 check_name "$name"
 check_workdir "$name" "$workdir"
 mkdir -p "$workdir"
+# Logs and results live BESIDE the workdir: vm-down.sh removes the workdir.
+logs="${workdir%/}-logs"
+mkdir -p "$logs"
 host="burrow-$name.test"
 export PYTHONPATH="$src/deployment/installer"
 sha=$(git -C "$src" rev-parse HEAD)
@@ -99,10 +102,10 @@ echo "meetings proof: id=$name sha=$sha"
 tags=()
 teardown() {
   if [[ $keep -eq 0 ]]; then
-    if "$here/vm-down.sh" --name "$name" --workdir "$workdir" >"$workdir/vm-down.log" 2>&1; then
+    if "$here/vm-down.sh" --name "$name" --workdir "$workdir" >"$logs/vm-down.log" 2>&1; then
       echo "TEARDOWN vm-down ok"
     else
-      echo "TEARDOWN vm-down FAILED (see vm-down.log)"
+      echo "TEARDOWN vm-down FAILED (see $logs/vm-down.log)"
     fi
     for t in "${tags[@]}"; do podman untag "$t" >/dev/null 2>&1 || true; done
     echo "TEARDOWN untagged ${#tags[@]} host image tags"
@@ -121,16 +124,16 @@ write_results() {
     echo '```'
     printf '%s\n' "${results[@]}"
     echo '```'
-  } >"$workdir/meetings-proof-results.md"
+  } >"$logs/meetings-proof-results.md"
 }
 
 # ── (a) fresh init, render, boot ─────────────────────────────────────────
 inst=$workdir/install
 rm -rf "$inst" "$workdir/render"
 python3 -m burrow_install setup init --from "$src/deployment/examples/single-host.install.toml" \
-  --dir "$inst" --name "burrow-$name" --domain "$host" </dev/null >"$workdir/init.json" 2>&1 ||
+  --dir "$inst" --name "burrow-$name" --domain "$host" </dev/null >"$logs/init.json" 2>&1 ||
   die "setup init failed (see init.json)"
-python3 -m burrow_install render "$inst/install.toml" --out "$workdir/render" >"$workdir/render.json" 2>&1 ||
+python3 -m burrow_install render "$inst/install.toml" --out "$workdir/render" >"$logs/render.json" 2>&1 ||
   die "render failed (see render.json)"
 line PASS a_init_render "$(grep -c 'container_name' "$workdir/render/compose.yaml") services" \
   "transcription=$(sed -n 's/^ *MEETINGS_TRANSCRIPTION: "\(.*\)"$/\1/p' "$workdir/render/compose.yaml")"
@@ -161,11 +164,11 @@ PY
 trap teardown EXIT
 
 "$here/vm-up.sh" --name "$name" --workdir "$workdir" --render "$workdir/render" \
-  --https-port "$https_port" --ssh-port "$ssh_port" >"$workdir/vm-up.log" 2>&1 ||
+  --https-port "$https_port" --ssh-port "$ssh_port" >"$logs/vm-up.log" 2>&1 ||
   { line FAIL a_vm_up "see vm-up.log"; write_results; exit 1; }
 "$here/preload.sh" --workdir "$workdir" --render "$workdir/render" --pull-missing-public \
   --file "$HOME/models/qwen3-embedding-0.6b-gguf/Qwen3-Embedding-0.6B-f16.gguf=models/Qwen3-Embedding-0.6B-f16.gguf" \
-  >"$workdir/preload.log" 2>&1 ||
+  >"$logs/preload.log" 2>&1 ||
   { line FAIL a_preload "see preload.log"; write_results; exit 1; }
 line PASS a_vm_up_preload
 
