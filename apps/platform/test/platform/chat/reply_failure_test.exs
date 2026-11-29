@@ -292,6 +292,45 @@ defmodule Platform.Chat.ReplyFailureTest do
     end
   end
 
+  # Task 01a2239d stage 6 (review finding 2): a Voice turn ends only on its
+  # notice, so it is claimed per message; other chat keeps the agent window.
+  describe "voice turns" do
+    setup do
+      agent =
+        %Agent{}
+        |> Agent.changeset(%{slug: "rf-voice-#{System.unique_integer([:positive])}", name: "Ada", status: "active"})
+        |> Repo.insert!()
+
+      {:ok, agent: agent}
+    end
+
+    test "two people's Voice turns to one agent inside the window each get a notice",
+         %{agent: agent} do
+      for n <- 1..2 do
+        {:ok, conn} = Platform.Meetings.OnDeviceVoice.open(create_user(), agent)
+        {:ok, _conn, turn} = Platform.Meetings.OnDeviceVoice.send_turn(conn, "hello", "rf-#{n}")
+        assert ReplyFailure.voice_turn?(turn)
+        assert {:ok, notice} = ReplyFailure.notify(%{agent: agent, message: turn}, :boom)
+        assert notice.metadata["message_id"] == turn.id
+        # The same turn again is still one notice.
+        assert ReplyFailure.notify(%{agent: agent, message: turn}, :boom) == :deduped
+      end
+    end
+
+    test "typed DMs keep the agent window: the second person's failure is deduped",
+         %{agent: agent} do
+      [first, second] =
+        for _ <- 1..2 do
+          {:ok, _space, message} = Chat.post_to_agent_dm(create_user().id, agent.id, "typed")
+          refute ReplyFailure.voice_turn?(message)
+          message
+        end
+
+      assert {:ok, _} = ReplyFailure.notify(%{agent: agent, message: first}, :boom)
+      assert ReplyFailure.notify(%{agent: agent, message: second}, :boom) == :deduped
+    end
+  end
+
   describe "copy" do
     test "line 2 matches the design canvas for every cause" do
       assert ReplyFailure.headline("Ada") == "Ada couldn't reply to this message."

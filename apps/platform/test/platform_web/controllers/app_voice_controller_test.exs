@@ -109,6 +109,32 @@ defmodule PlatformWeb.AppVoiceControllerTest do
       refute Map.has_key?(partner, "default")
     end
 
+    # Stage 6 (review finding 1): GET, a turn to the front door, GET again.
+    test "a turn to the front door leaves it the default at the epoch", %{
+      conn: conn,
+      token: token
+    } do
+      [front_door] =
+        Repo.all(Ecto.Query.from(a in Agent, where: a.slug == "meeting-assistant"))
+
+      before = conn |> bearer(token) |> get("/api/app/voice/partner") |> json_response(200)
+      assert before["partner"]["default"] == true
+
+      conn
+      |> bearer(token)
+      |> post("/api/app/voice/turns", %{
+        "agent_id" => front_door.id,
+        "text" => "Hi",
+        "client_turn_id" => turn_id()
+      })
+      |> json_response(201)
+
+      assert conn |> bearer(token) |> get("/api/app/voice/partner") |> json_response(200) ==
+               before
+
+      assert before["partner"]["last_used_at"] == "1970-01-01T00:00:00Z"
+    end
+
     test "null with no default partner and no turn", %{conn: conn, token: token} do
       Repo.update_all(Ecto.Query.from(a in Agent, where: a.slug == "meeting-assistant"),
         set: [status: "paused"]

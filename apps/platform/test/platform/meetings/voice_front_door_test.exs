@@ -200,6 +200,31 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
            end)
   end
 
+  # Stage 6 (reviewer's note): people never see a route marker in any DM.
+  test "the router's marker reply is hidden from its DM; words around a marker stay",
+       %{fd: fd, user: user, router: router, bea: bea, front_door: front_door} do
+    {pid, _} = ask(fd, front_door, "is the launch deck done", "ct-hide-1")
+    hop!(user, router)
+    reply_as(user, router, "[[route:#{bea.id}]]")
+    hop!(user, bea)
+    reply_as(user, bea, "It is done.")
+    done!(pid)
+
+    {pid, _} = ask(fd, front_door, "and the slides", "ct-hide-2")
+    wait_until(fn -> length(hops(user, router)) == 2 end)
+    reply_as(user, router, "I think so. [[route:#{bea.id}]]")
+    wait_until(fn -> length(hops(user, bea)) == 2 end)
+    reply_as(user, bea, "Yes.")
+    done!(pid)
+
+    visible = user |> dm_messages(router) |> Enum.filter(&is_nil(&1.deleted_at))
+    refute Enum.any?(visible, &(&1.content =~ "[["))
+    assert Enum.any?(visible, &(&1.content == "I think so."))
+
+    # The marker-only reply is kept, soft-deleted, not destroyed.
+    assert Enum.any?(dm_messages(user, router), &(&1.deleted_at && &1.content =~ "[[route:"))
+  end
+
   test "an unknown or malformed marker is stripped and taken as the router's own answer",
        %{fd: fd, user: user, router: router, front_door: front_door} do
     {pid, _} = ask(fd, front_door, "what is new", "ct-5")
@@ -246,12 +271,35 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
     reply_as(user, router, "[[route:#{bea.id}]]")
     wait_until(fn -> length(hops(user, bea)) == 2 end)
     hop = List.last(hops(user, bea))
-    # The per-agent dedupe window would swallow a second notice for Bea.
-    {:ok, _} = system_notice(hop, bea)
+    # A second notice for Bea inside the window: a hop is a Voice turn, so
+    # it is claimed per message (stage 6).
+    {:ok, _} = ReplyFailure.notify(%{agent: bea, message: hop}, :boom)
     done!(pid)
 
     assert List.last(fd_replies(fd)).content ==
              "Asking Bea. Bea couldn't answer, try picking an agent."
+  end
+
+  # Stage 6 (review finding 2): two people's forwards to the same agent fail
+  # a second apart; the second is not swallowed by the per-agent window.
+  test "two people's hops to the same agent fail a second apart: both get the line at once",
+       %{fd: fd, user: user, bea: bea, front_door: front_door} do
+    Application.put_env(:platform, :voice_front_door_timeout_ms, 45_000)
+    other = user!()
+    {:ok, other_fd} = OnDeviceVoice.open(other, front_door)
+
+    for {u, c, n} <- [{user, fd, 1}, {other, other_fd, 2}] do
+      if n == 2, do: Process.sleep(1_000)
+      {pid, _} = ask(c, front_door, "ask Bea if the deck is done", "ct-two-#{n}")
+      hop = hop!(u, bea)
+      started = System.monotonic_time(:millisecond)
+      assert {:ok, _} = ReplyFailure.notify(%{agent: bea, message: hop}, :boom)
+      done!(pid)
+      assert System.monotonic_time(:millisecond) - started < 2_000
+
+      assert List.last(fd_replies(c)).content ==
+               "Asking Bea. Bea couldn't answer, try picking an agent."
+    end
   end
 
   test "a ReplyFailure on the router's hop posts one line at once, no 45 s wait",
@@ -534,23 +582,6 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
       participant_id: conn.user_participant_id,
       content_type: "text",
       content: "earlier"
-    })
-  end
-
-  defp system_notice(hop, agent) do
-    {:ok, system} = Platform.Orchestration.ExecutionSpace.ensure_system_participant(hop.space_id)
-
-    Chat.post_message(%{
-      space_id: hop.space_id,
-      participant_id: system.id,
-      content_type: "system",
-      content: "#{agent.name} couldn't reply to this message.",
-      metadata: %{
-        "kind" => "reply_failure",
-        "agent_id" => agent.id,
-        "message_id" => hop.id,
-        "cause" => "unknown"
-      }
     })
   end
 

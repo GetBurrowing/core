@@ -56,7 +56,10 @@ defmodule Platform.Mobile.VoiceTurns do
   @doc """
   The agent of `user`'s most recent on-device turn, as
   `%{agent_id, name, last_used_at}`. Turns whose agent is no longer active
-  or no longer DM-able are skipped, so an older partner can answer.
+  or no longer DM-able are skipped, so an older partner can answer. Turns
+  to the default partner (the front door) are skipped too: talking to the
+  default is not picking someone, so a person who has only talked to it
+  keeps getting it as the default (task 01a2239d stage 6).
 
   With no such turn it is the default partner
   (`VoiceSession.default_partner/1`, the Voice front door) as
@@ -74,20 +77,16 @@ defmodule Platform.Mobile.VoiceTurns do
           }
           | nil
   def last_partner(user) do
-    used_partner(user) || default_partner(user)
+    default = Platform.Meetings.VoiceSession.default_partner(user)
+    used_partner(user, default) || default_entry(default)
   end
 
-  defp default_partner(user) do
-    case Platform.Meetings.VoiceSession.default_partner(user) do
-      %Agent{} = agent ->
-        %{agent_id: agent.id, name: agent.name, last_used_at: @default_used_at, default: true}
+  defp default_entry(%Agent{} = agent),
+    do: %{agent_id: agent.id, name: agent.name, last_used_at: @default_used_at, default: true}
 
-      nil ->
-        nil
-    end
-  end
+  defp default_entry(nil), do: nil
 
-  defp used_partner(%{id: user_id} = user) do
+  defp used_partner(%{id: user_id} = user, default) do
     from(m in Message,
       join: me in Participant,
       on: me.id == m.participant_id,
@@ -105,13 +104,22 @@ defmodule Platform.Mobile.VoiceTurns do
       # doing, not a partner the person picked.
       where: not fragment("? \\? 'front_door'", m.metadata),
       where: a.status == "active",
+      # Talking to the default partner (the front door) is not a pick.
+      where: a.slug != ^Platform.Meetings.VoiceFrontDoor.slug(),
       group_by: [a.id, a.name],
       order_by: [desc: max(m.inserted_at)],
       select: %{agent_id: a.id, name: a.name, last_used_at: max(m.inserted_at)}
     )
+    |> skip_default(default)
     |> Repo.all()
     |> Enum.find(&dm_able?(user, &1.agent_id))
   end
+
+  # The default partner may be the install's Burrow (no front door).
+  defp skip_default(query, %Agent{id: id}),
+    do: from([m, me, s, ap, a] in query, where: a.id != ^id)
+
+  defp skip_default(query, nil), do: query
 
   defp dm_able?(user, agent_id),
     do: Chat.dm_agent_candidates(user, nil, ids: [agent_id]) != []

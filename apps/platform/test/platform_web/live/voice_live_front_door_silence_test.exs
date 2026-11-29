@@ -117,6 +117,37 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     refute has_element?(view, "#mic[disabled]")
   end
 
+  # Stage 6 (review finding 2): the per-agent notice window must not leave a
+  # second person's Voice turn waiting 60 s.
+  test "two people failing the same agent a second apart both see it at once",
+       %{conn: conn} do
+    agent = agent!("ada-#{System.unique_integer([:positive])}", "Ada")
+    second = Phoenix.ConnTest.build_conn() |> init_test_session(current_user_id: user!().id)
+
+    for {c, n} <- [{conn, 1}, {second, 2}] do
+      if n == 2, do: Process.sleep(1_000)
+      view = ready!(c)
+      view |> element("#partner-opt-#{agent.id}") |> render_click()
+      hook(view, "voice_native_turn", %{"text" => "what is on today", "client_turn_id" => "two-#{n}"})
+      assert_reply(view, %{ok: true, message_id: message_id})
+      conn_state = assigns(view).native_conn
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error, _} =
+               AgentResponder.respond(%{
+                 reason: :directed,
+                 participant_id: conn_state.agent_participant_id,
+                 message_id: message_id,
+                 space_id: conn_state.space_id
+               })
+
+      _ = render(view)
+      assert assigns(view).mic_state == :declined, "person #{n} was left thinking"
+      assert System.monotonic_time(:millisecond) - started < 2_000
+      assert has_element?(view, "#voice-declined", "Ada couldn't reply to this message.")
+    end
+  end
+
   test "a notice for another agent, or one that lands after the turn ended, changes nothing",
        %{conn: conn, agent: agent} do
     view = ready!(conn)

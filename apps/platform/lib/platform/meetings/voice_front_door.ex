@@ -406,7 +406,7 @@ defmodule Platform.Meetings.VoiceFrontDoor do
     receive do
       {:new_message, %{} = message} ->
         cond do
-          OnDeviceVoice.agent_reply?(conn, message) -> {:answer, message.content, conn.space_id}
+          OnDeviceVoice.agent_reply?(conn, message) -> answered(conn, message)
           OnDeviceVoice.reply_failure?(conn, message) -> {:failed, "reply_failure"}
           true -> receive_reply(fd, conn, prefix, kind, deadline)
         end
@@ -422,8 +422,31 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   defp settle(conn, message) do
     if OnDeviceVoice.reply_failure?(conn, message),
       do: {:failed, "reply_failure"},
-      else: {:answer, message.content, conn.space_id}
+      else: answered(conn, message)
   end
+
+  defp answered(conn, %Message{} = message) do
+    hide_markers(message)
+    {:answer, message.content, conn.space_id}
+  end
+
+  # A route marker is for the front door, never for people: the hop's reply
+  # sits in the person's own DM with that agent (task 01a2239d stage 6). A
+  # reply that is only a marker is soft-deleted (hidden from every view);
+  # one with words around the marker keeps just the words. The front door
+  # still reads the original text it was handed.
+  defp hide_markers(%Message{content: content} = message) when is_binary(content) do
+    if Regex.match?(marker(), content) do
+      case strip_markers(content) do
+        "" -> Chat.delete_message(message)
+        words -> Chat.edit_message(message, words)
+      end
+    end
+
+    :ok
+  end
+
+  defp hide_markers(_message), do: :ok
 
   defp deadline, do: System.monotonic_time(:millisecond) + timeout_ms()
 
