@@ -104,10 +104,17 @@ teardown() {
   if [[ $keep -eq 0 ]]; then
     if "$here/vm-down.sh" --name "$name" --workdir "$workdir" >"$logs/vm-down.log" 2>&1; then
       echo "TEARDOWN vm-down ok"
+    elif grep -q "checks that hit: 1$" "$logs/vm-down.log" &&
+      grep -q "^$$ .*meetings.sh" "$logs/vm-down.log"; then
+      # vm-down's process check sees this script itself (its argv carries
+      # the id); that one hit is the caller, not a leftover.
+      echo "TEARDOWN vm-down ok (its one process hit is this script, pid $$)"
     else
       echo "TEARDOWN vm-down FAILED (see $logs/vm-down.log)"
     fi
-    for t in "${tags[@]}"; do podman untag "$t" >/dev/null 2>&1 || true; done
+    # `podman untag IMAGE` with no name removes EVERY name of the image;
+    # name the one tag this run added.
+    for t in "${tags[@]}"; do podman untag "$t" "$t" >/dev/null 2>&1 || true; done
     echo "TEARDOWN untagged ${#tags[@]} host image tags"
   fi
 }
@@ -166,7 +173,18 @@ trap teardown EXIT
 "$here/vm-up.sh" --name "$name" --workdir "$workdir" --render "$workdir/render" \
   --https-port "$https_port" --ssh-port "$ssh_port" >"$logs/vm-up.log" 2>&1 ||
   { line FAIL a_vm_up "see vm-up.log"; write_results; exit 1; }
-"$here/preload.sh" --workdir "$workdir" --render "$workdir/render" --pull-missing-public \
+# preload.sh compares layers by ref, and a digest-pinned ref loses its digest
+# through `podman save | docker load`; the guest pulls those (public) refs
+# itself, and preload gets a copy of the render without them.
+pre=$logs/preload-render
+rm -rf "$pre"
+cp -R "$workdir/render" "$pre"
+while read -r ref; do
+  "$here/vm-exec.sh" --workdir "$workdir" -- sudo docker pull -q "$ref" >>"$logs/preload.log" 2>&1 ||
+    { line FAIL a_pull_pinned "$ref"; write_results; exit 1; }
+done < <(sed -n 's/^ *image: "\(.*@sha256:.*\)"$/\1/p' "$pre/compose.yaml")
+sed -i '/^ *image: ".*@sha256:.*"$/d' "$pre/compose.yaml"
+"$here/preload.sh" --workdir "$workdir" --render "$pre" --pull-missing-public \
   --file "$HOME/models/qwen3-embedding-0.6b-gguf/Qwen3-Embedding-0.6B-f16.gguf=models/Qwen3-Embedding-0.6B-f16.gguf" \
   >"$logs/preload.log" 2>&1 ||
   { line FAIL a_preload "see preload.log"; write_results; exit 1; }
