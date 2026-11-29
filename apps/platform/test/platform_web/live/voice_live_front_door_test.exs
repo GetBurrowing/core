@@ -102,6 +102,8 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
     Application.put_env(:platform, :voice_native_answer_timeout_ms, 150)
     on_exit(fn -> Application.delete_env(:platform, :voice_native_answer_timeout_ms) end)
 
+    other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
+
     # No whole sentence in any chunk, so only the front-door rule can keep
     # the turn alive past 150 ms.
     view = ready!(conn)
@@ -117,7 +119,6 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
     refute has_element?(view, "#voice-failed")
 
     # Control: the same stream from a picked agent times out.
-    other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
     view |> element("#partner-opt-#{other.id}") |> render_click()
     c = turn!(view, "ct-other")
 
