@@ -2525,6 +2525,9 @@ defmodule PlatformWeb.TasksLiveTest do
   end
 
   test "create_and_plan requires an available agent", %{conn: conn} do
+    # The Voice front door is on every install since task 01a2239d stage 3.
+    Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
     project = create_project()
 
     conn = authenticated_conn(conn)
