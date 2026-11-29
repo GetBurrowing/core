@@ -74,7 +74,10 @@ networking, and points its webhook at
 `http://192.168.1.200:$DEV_PORT/api/webhooks/livekit`, signed with that pair,
 so transcriber joins and leaves reach `ServiceState.transcriber_present/2`.
 `wire` sets the dev VM's `:livekit` app env and `MEETING_AGENT_TOKEN` inside
-that VM (a dev BEAM restart forgets both; run `wire` again).
+that VM (a dev BEAM restart forgets both; run `wire` again). The media url it
+sets is `ws://host.containers.internal:7880`: inside the dev container moon's
+LAN address is the container itself, and that name is moon's host. The
+rig's Chrome (step d) maps the same name to moon's loopback.
 
 ### (c) The stub model as the install's Burrow and the intent model
 

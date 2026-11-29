@@ -26,6 +26,11 @@ STUB_PORT="${STUB_PORT:-18080}"
 CHROME_PORT="${CHROME_PORT:-19222}"
 STUB_IMAGE="${STUB_IMAGE:-docker.io/library/python:3.12-slim}"
 CHROME_IMAGE="${CHROME_IMAGE:-docker.io/chromedp/headless-shell:latest}"
+# The dev BEAM's container reaches moon's host network by this name, not by
+# moon's LAN address (which, inside the container, is the container itself).
+# The rig's Chrome maps the same name to moon's loopback, so the one media url
+# the dev BEAM hands out works for its own API calls and for the browser.
+DEV_HOST_NAME="${DEV_HOST_NAME:-host.containers.internal}"
 
 MEDIA_CTR=rig-01a223a2-media
 STUB_CTR=rig-01a223a2-stub
@@ -131,7 +136,8 @@ true = Node.connect(node)
 {result, _} = :erpc.call(node, Code, :eval_string, [System.fetch_env!("RIG_CODE")], 60_000)
 if is_binary(result), do: IO.puts(result), else: IO.inspect(result, limit: 50)
 EXS
-  podman exec -e RIG_CODE="$code" "$DEV_CONTAINER" \
+  podman exec -e RIG_CODE="$code" -e RIG_DEV_HOST="$DEV_HOST_NAME" \
+    -e RIG_MEDIA_PORT="$MEDIA_PORT" "$DEV_CONTAINER" \
     sh -c 'cd /tmp && elixir --sname "rig$$" /tmp/rig_rpc.exs'
 }
 
@@ -150,7 +156,7 @@ cmd_wire() {
       |> Map.new(fn line -> [k, v] = String.split(line, "=", parts: 2); {k, v} end)
     File.rm!(path)
     Application.put_env(:platform, :livekit,
-      url: env["LIVEKIT_URL"],
+      url: "ws://" <> System.fetch_env!("RIG_DEV_HOST") <> ":" <> System.fetch_env!("RIG_MEDIA_PORT"),
       api_key: env["LIVEKIT_API_KEY"],
       api_secret: env["LIVEKIT_API_SECRET"]
     )
@@ -182,7 +188,8 @@ cmd_chrome_up() {
     --entrypoint /headless-shell/headless-shell "$CHROME_IMAGE" \
     --no-sandbox --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CHROME_PORT" \
     --remote-allow-origins='*' --use-fake-device-for-media-stream \
-    --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required >/dev/null
+    --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required \
+    --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" >/dev/null
   log "$CHROME_CTR up, CDP on 127.0.0.1:$CHROME_PORT (moon loopback; tunnel to reach it)"
 }
 
