@@ -119,7 +119,9 @@ logs="${workdir%/}-logs"
 mkdir -p "$logs"
 host="burrow-$name.test"
 export PYTHONPATH="$src/deployment/installer"
-sha=$(git -C "$src" rev-parse HEAD)
+# The proof records the branch sha when git is there; a host without git
+# (the CI installer container) still runs the script and says so.
+sha=$(git -C "$src" rev-parse HEAD 2>/dev/null) || sha=unknown
 echo "meetings proof: id=$name sha=$sha"
 
 tags=()

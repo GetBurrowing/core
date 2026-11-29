@@ -349,6 +349,8 @@ def run_healthcheck(test, port):
 
 
 class LocalModelTest(unittest.TestCase):
+    # The healthcheck is a curl command; the CI installer container has no curl.
+    @unittest.skipIf(shutil.which("curl") is None, "curl not installed")
     def test_the_model_download_step_runs_and_only_passes_once_the_model_is_served(self):
         test = registry.speaches_model_healthcheck(valid(voiced_meetings()))
         fake = _FakeSpeaches()
