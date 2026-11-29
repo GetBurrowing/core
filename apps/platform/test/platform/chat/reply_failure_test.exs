@@ -298,7 +298,11 @@ defmodule Platform.Chat.ReplyFailureTest do
     setup do
       agent =
         %Agent{}
-        |> Agent.changeset(%{slug: "rf-voice-#{System.unique_integer([:positive])}", name: "Ada", status: "active"})
+        |> Agent.changeset(%{
+          slug: "rf-voice-#{System.unique_integer([:positive])}",
+          name: "Ada",
+          status: "active"
+        })
         |> Repo.insert!()
 
       {:ok, agent: agent}

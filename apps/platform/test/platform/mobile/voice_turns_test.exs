@@ -107,7 +107,13 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     test "turns to the front door keep it the default at the epoch; a picked agent still wins" do
       user = create_user!()
       [front_door] = Repo.all(from(a in Agent, where: a.slug == "meeting-assistant"))
-      default = %{agent_id: front_door.id, name: front_door.name, last_used_at: ~U[1970-01-01 00:00:00Z], default: true}
+
+      default = %{
+        agent_id: front_door.id,
+        name: front_door.name,
+        last_used_at: ~U[1970-01-01 00:00:00Z],
+        default: true
+      }
 
       {:ok, _} = VoiceTurns.send_turn(user, front_door.id, "Hello", turn_id())
       assert VoiceTurns.last_partner(user) == default
@@ -338,7 +344,10 @@ defmodule Platform.Mobile.VoiceTurnsTest do
       {:ok, other_conn} = OnDeviceVoice.open(other, agent)
 
       assert {:ok, _} =
-               ReplyFailure.notify(%{agent: agent, message: OnDeviceVoice.find_turn(conn, id)}, :boom)
+               ReplyFailure.notify(
+                 %{agent: agent, message: OnDeviceVoice.find_turn(conn, id)},
+                 :boom
+               )
 
       Process.sleep(1_000)
 

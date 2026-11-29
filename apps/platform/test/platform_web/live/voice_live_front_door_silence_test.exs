@@ -128,7 +128,12 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
       if n == 2, do: Process.sleep(1_000)
       view = ready!(c)
       view |> element("#partner-opt-#{agent.id}") |> render_click()
-      hook(view, "voice_native_turn", %{"text" => "what is on today", "client_turn_id" => "two-#{n}"})
+
+      hook(view, "voice_native_turn", %{
+        "text" => "what is on today",
+        "client_turn_id" => "two-#{n}"
+      })
+
       assert_reply(view, %{ok: true, message_id: message_id})
       conn_state = assigns(view).native_conn
       started = System.monotonic_time(:millisecond)
