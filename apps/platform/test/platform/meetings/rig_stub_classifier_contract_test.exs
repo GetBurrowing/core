@@ -40,9 +40,7 @@ defmodule Platform.Meetings.RigStubClassifierContractTest do
 
   defp assistant_in_roster! do
     agent =
-      Repo.one(
-        from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))
-      ) ||
+      Repo.one(from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))) ||
         %Agent{}
         |> Agent.changeset(%{slug: "meeting-assistant", name: "Burrow", status: "active"})
         |> Repo.insert!()
@@ -56,6 +54,7 @@ defmodule Platform.Meetings.RigStubClassifierContractTest do
     {prompt, roster} = IntentClassifier.render_prompt("Burrow, what should we ship first?", "Ada")
 
     assert marks() != []
+
     assert Enum.any?(marks(), &String.contains?(String.downcase(prompt), String.downcase(&1))),
            "none of the stub's CLASSIFIER_MARKS #{inspect(marks())} is in the real prompt"
 

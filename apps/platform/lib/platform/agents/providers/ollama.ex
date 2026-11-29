@@ -42,7 +42,10 @@ defmodule Platform.Agents.Providers.Ollama do
     headers = request_headers(credentials)
     started_at = System.monotonic_time()
 
-    case Req.post(req_client(), [url: url, json: body, headers: headers] ++ per_call_timeout(opts)) do
+    case Req.post(
+           req_client(),
+           [url: url, json: body, headers: headers] ++ per_call_timeout(opts)
+         ) do
       {:ok, %{status: 200, body: resp_body}} when is_map(resp_body) ->
         duration_ms = elapsed_ms(started_at)
         choice = first_choice(resp_body)

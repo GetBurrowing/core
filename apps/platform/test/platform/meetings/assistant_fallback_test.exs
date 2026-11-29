@@ -51,7 +51,10 @@ defmodule Platform.Meetings.AssistantFallbackTest do
   defmodule SpyProvider do
     @moduledoc false
     def chat(_credentials, _messages, opts) do
-      send(Application.get_env(:platform, :assistant_fallback_test_pid), {:classifier_called, opts})
+      send(
+        Application.get_env(:platform, :assistant_fallback_test_pid),
+        {:classifier_called, opts}
+      )
 
       {:ok,
        %{

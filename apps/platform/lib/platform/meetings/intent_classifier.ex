@@ -2066,7 +2066,8 @@ defmodule Platform.Meetings.IntentClassifier do
 
   @doc false
   def model_timeout_ms,
-    do: Application.get_env(:platform, :meeting_intent_model_timeout_ms, @default_model_timeout_ms)
+    do:
+      Application.get_env(:platform, :meeting_intent_model_timeout_ms, @default_model_timeout_ms)
 
   defp run_provider(provider_module, credentials, messages, opts, room_id) do
     try do
