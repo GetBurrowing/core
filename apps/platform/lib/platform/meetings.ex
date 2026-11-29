@@ -4603,6 +4603,23 @@ defmodule Platform.Meetings do
     |> Repo.one()
   end
 
+  @doc """
+  The live room for a space: status `"active"` OR `"recording"`, newest
+  first, or nil (task 01a223a2 v3 stage 2). `start_recording/2` moves a
+  live room to `"recording"`, which `get_active_room/1` does not match; a
+  caller that must keep working while a recording runs (the assistant's
+  text backup, a voice runtime's service report) reads this one.
+  `get_active_room/1` keeps its meaning for its other callers.
+  """
+  @spec get_live_room(binary()) :: Room.t() | nil
+  def get_live_room(space_id) do
+    Room
+    |> where([r], r.space_id == ^space_id and r.status in ["active", "recording"])
+    |> order_by([r], desc: r.inserted_at)
+    |> limit(1)
+    |> Repo.one()
+  end
+
   @doc "Update room status to active."
   @spec activate_room(Room.t()) :: {:ok, Room.t()} | {:error, Ecto.Changeset.t()}
   def activate_room(%Room{} = room) do

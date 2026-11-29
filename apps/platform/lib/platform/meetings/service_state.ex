@@ -147,7 +147,7 @@ defmodule Platform.Meetings.ServiceState do
   def report_runtime(%Platform.Meetings.Meeting{} = meeting, service) when is_map(service) do
     with {:ok, key} <- Map.fetch(@runtime_kinds, Map.get(service, "kind")),
          {:ok, tier} <- Map.fetch(@runtime_tiers, Map.get(service, "tier")),
-         %Room{} = room <- Meetings.get_active_room(meeting.chat_space_id) do
+         %Room{} = room <- Meetings.get_live_room(meeting.chat_space_id) do
       reason = Map.fetch!(@runtime_reasons, tier)
 
       _ =

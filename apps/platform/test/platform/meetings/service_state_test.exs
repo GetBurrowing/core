@@ -277,18 +277,17 @@ defmodule Platform.Meetings.ServiceStateTest do
     ServiceState.open(room)
     _ = drain_broadcasts()
 
-    # Since task 01a2239d every install has the seeded meeting-assistant row
-    # (no voice runtime) and the Voice front door as its text backup, so a
-    # room opens already answering from the backup.
-    assert %{tier: :switched, reason: :answering_from_backup} =
-             ServiceState.get(room.id).assistant
+    # The seeded meeting-assistant row has no voice runtime and the test
+    # install has no answerable Burrow, so a room opens with the assistant
+    # down (no backup).
+    assert %{tier: :down, reason: :no_backup} = ServiceState.get(room.id).assistant
 
-    :ok = ServiceState.assistant(room.id, :down, :no_backup)
-    :ok = ServiceState.assistant(room.id, :down, :no_backup)
+    :ok = ServiceState.assistant(room.id, :switched, :answering_from_backup)
+    :ok = ServiceState.assistant(room.id, :switched, :answering_from_backup)
     :ok = ServiceState.spoken_replies(room.id, :reduced, :system_voice_unavailable)
 
     assert [first, second] = drain_broadcasts()
-    assert first.assistant.tier == :down
+    assert first.assistant.tier == :switched
     assert second.spoken_replies.tier == :reduced
     assert second.spoken_replies.reason == :system_voice_unavailable
   end

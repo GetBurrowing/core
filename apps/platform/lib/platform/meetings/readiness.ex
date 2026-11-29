@@ -486,12 +486,15 @@ defmodule Platform.Meetings.Readiness do
     :exit, _ -> entry(:down, :check_failed)
   end
 
-  # The assistant's text backup (stage 3): the install's own agent until the
-  # front door lands. A fresh install has none until its owner connects an AI.
+  # The assistant's text backup: the install's own agent, ok only when it can
+  # answer (`AssistantFallback.backup_status/0`, the same read the hand-off
+  # makes, so readiness says what will happen). A fresh install has none
+  # until its owner connects an AI.
   defp assistant_backup_piece do
-    case Platform.Meetings.AssistantFallback.backup() do
-      nil -> entry(:missing, :no_backup)
-      _ -> entry(:ok, nil)
+    case Platform.Meetings.AssistantFallback.backup_status() do
+      {:ok, _target} -> entry(:ok, nil)
+      {:error, :backup_not_answerable} -> entry(:missing, :backup_not_answerable)
+      {:error, _} -> entry(:missing, :no_backup)
     end
   end
 
