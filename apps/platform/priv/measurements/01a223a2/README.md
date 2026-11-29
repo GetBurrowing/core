@@ -91,7 +91,7 @@ $KIT/rig.sh rpc '
     Repo.insert!(%AgentRuntime{owner_user_id: owner.id, status: "active",
       runtime_id: "rig-01a223a2-burrow", display_name: "rig burrow", managed_by: "install"})
   attrs = %{name: "Burrow", status: "active", kind: "external", endpoint_kind: "openai_compat",
-    base_url: "http://192.168.1.200:18080/v1", model: "rig-stub", runtime_id: runtime.id}
+    base_url: "http://host.containers.internal:18080/v1", model: "rig-stub", runtime_id: runtime.id}
   agent = case Repo.get_by(Agent, slug: "burrow") do
     nil -> Repo.insert!(Agent.changeset(%Agent{}, Map.put(attrs, :slug, "burrow")))
     a -> Repo.update!(Agent.changeset(a, attrs))
