@@ -4,14 +4,17 @@
 // on the built app.js bytes.
 //
 // Loaded on demand by js/lib/load_terminal.js, which resolves with
-// `window.__burrow_terminal`: `{ mount }`.
+// `window.__burrow_terminal`: `{ mount, openLink }`.
 //
-// This file wires the pieces: xterm, the fit addon, a Phoenix socket to
-// /terminal/ws, and TerminalSession (js/terminal/session.js). It does not touch
-// what the terminal prints: output goes straight to xterm.
+// This file wires the pieces: xterm, the fit and web links addons, a Phoenix
+// socket to /terminal/ws, and TerminalSession (js/terminal/session.js). It does
+// not touch what the terminal prints: output goes to xterm unmodified. Links are
+// recognised here in the browser, from the rendered buffer xterm keeps
+// (js/terminal/links.js), never from the byte stream.
 
 import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
+import { WebLinksAddon } from "@xterm/addon-web-links"
 import "@xterm/xterm/css/xterm.css"
 import { Socket } from "phoenix"
 import { supportsX25519 } from "./terminal/crypto.js"
@@ -19,8 +22,20 @@ import { THEME } from "./terminal/palette.js"
 import { TerminalSession, toArrayBuffer } from "./terminal/session.js"
 import { KEY_BYTES, applyCtrl, holdFocus } from "./terminal/keys.js"
 import { needsConfirm, confirmText } from "./terminal/paste.js"
+import { URL_REGEX, isWebUrl } from "./terminal/links.js"
 
 const FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
+
+/**
+ * Open a link from the terminal in a new tab. Only http(s); anything else is
+ * ignored. Shared by a tap on a link in the terminal and the Open button, and
+ * silent on purpose: the link is never logged.
+ */
+export function openLink(_event, uri) {
+  if (!isWebUrl(uri)) return false
+  window.open(uri, "_blank", "noopener,noreferrer")
+  return true
+}
 
 /** A Phoenix channel as the session's adapter. One socket per attempt, so a token is never reused. */
 function phoenixConnect(runtimeId, token) {
@@ -130,6 +145,7 @@ async function mount(ctx) {
     })
     fit = new FitAddon()
     term.loadAddon(fit)
+    term.loadAddon(new WebLinksAddon(openLink, { urlRegex: URL_REGEX }))
     term.open(host)
     term.onData((text) => sendText(text))
     term.onResize(({ cols, rows }) => session.resize(cols, rows))
@@ -220,6 +236,6 @@ async function mount(ctx) {
   }
 }
 
-const api = Object.freeze({ mount })
+const api = Object.freeze({ mount, openLink })
 window.__burrow_terminal = api
 export default api
