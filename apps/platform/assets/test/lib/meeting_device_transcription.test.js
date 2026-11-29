@@ -70,19 +70,34 @@ describe("meeting_device_transcription", () => {
     expect(dt.running).toBe(false)
   })
 
-  // v3 stage 5 (F3a): a recognizer that claims to run but never starts, or
-  // starts and then goes silent with no result and no error while the mic is
-  // live, is reported unavailable so the room reads down instead of quiet.
+  // v3 stage 5 round 2 (W): liveness only. A recognizer that started and
+  // stays quiet is ALIVE indefinitely (a quiet person is not a dead
+  // recognizer). Unavailable means: never started, an automatic restart that
+  // never starts, or a fatal error.
   describe("watchdog", () => {
     afterEach(() => {
       vi.useRealTimers()
     })
 
-    it("reports unavailable when onstart never fires within the start window", () => {
+    const setup = () => {
       vi.useFakeTimers()
       const pushed = []
       const { win, made } = fakeRecognizerWin()
       const dt = new MeetingDeviceTranscription({ push: (e, p) => pushed.push([e, p]), win })
+      return { pushed, made, dt }
+    }
+
+    it("a started recognizer that stays quiet for 120 s is never reported", () => {
+      const { pushed, made, dt } = setup()
+      dt.apply({ on: true })
+      made[0].onstart()
+      vi.advanceTimersByTime(120000)
+      expect(pushed).toEqual([])
+      expect(dt.running).toBe(true)
+    })
+
+    it("a recognizer that never starts is reported at 5 s", () => {
+      const { pushed, made, dt } = setup()
       dt.apply({ on: true })
       vi.advanceTimersByTime(4900)
       expect(pushed).toEqual([])
@@ -92,46 +107,56 @@ describe("meeting_device_transcription", () => {
       expect(dt.running).toBe(false)
     })
 
-    it("reports unavailable after a long window with no result and no error while the mic is live", () => {
-      vi.useFakeTimers()
-      const pushed = []
-      const { win, made } = fakeRecognizerWin()
-      const dt = new MeetingDeviceTranscription({ push: (e, p) => pushed.push([e, p]), win })
+    it("an end whose automatic restart never starts is reported", () => {
+      const { pushed, made, dt } = setup()
       dt.apply({ on: true })
       made[0].onstart()
-      vi.advanceTimersByTime(20000)
-      // A result resets the window.
-      made[0].onresult({ resultIndex: 0, results: [result("still here")] })
-      vi.advanceTimersByTime(29000)
-      expect(pushed).toEqual([["meeting_device_segment", { text: "still here" }]])
-      vi.advanceTimersByTime(2000)
-      expect(pushed[1]).toEqual(["device_transcription_unavailable", {}])
-    })
-
-    it("a muted mic is not silence: no report while the mic is off", () => {
-      vi.useFakeTimers()
-      const pushed = []
-      let micLive = false
-      const { win, made } = fakeRecognizerWin()
-      const dt = new MeetingDeviceTranscription({
-        push: (e, p) => pushed.push([e, p]),
-        win,
-        micLive: () => micLive,
-      })
-      dt.apply({ on: true })
-      made[0].onstart()
-      vi.advanceTimersByTime(90000)
-      expect(pushed).toEqual([])
-      micLive = true
-      vi.advanceTimersByTime(31000)
+      vi.advanceTimersByTime(30000)
+      made[0].onend()
+      expect(made.length).toBe(2)
+      vi.advanceTimersByTime(5100)
       expect(pushed).toEqual([["device_transcription_unavailable", {}]])
     })
 
+    it("an end whose restart does start is fine, and the cycle can repeat", () => {
+      const { pushed, made, dt } = setup()
+      dt.apply({ on: true })
+      for (let i = 0; i < 5; i++) {
+        made[i].onstart()
+        vi.advanceTimersByTime(8000)
+        made[i].onend()
+      }
+      made[5].onstart()
+      vi.advanceTimersByTime(60000)
+      expect(pushed).toEqual([])
+    })
+
+    it("no-speech and aborted errors are never reported; a quiet room keeps cycling", () => {
+      const { pushed, made, dt } = setup()
+      dt.apply({ on: true })
+      for (let i = 0; i < 10; i++) {
+        made[i].onstart()
+        made[i].onerror({ error: i % 2 ? "aborted" : "no-speech" })
+        made[i].onend()
+      }
+      made[10].onstart()
+      vi.advanceTimersByTime(120000)
+      expect(pushed).toEqual([])
+    })
+
+    it("fatal errors, network included, are reported", () => {
+      for (const error of ["not-allowed", "service-not-allowed", "audio-capture", "network"]) {
+        const { pushed, made, dt } = setup()
+        dt.apply({ on: true })
+        made[0].onstart()
+        made[0].onerror({ error })
+        expect(pushed).toEqual([["device_transcription_unavailable", {}]])
+        vi.useRealTimers()
+      }
+    })
+
     it("stopping clears the watchdog", () => {
-      vi.useFakeTimers()
-      const pushed = []
-      const { win } = fakeRecognizerWin()
-      const dt = new MeetingDeviceTranscription({ push: (e, p) => pushed.push([e, p]), win })
+      const { pushed, dt } = setup()
       dt.apply({ on: true })
       dt.apply({ on: false })
       vi.advanceTimersByTime(60000)

@@ -47,6 +47,35 @@ defmodule Platform.Meetings.AssistantFallbackTest do
     def chat(_credentials, _messages, _opts), do: {:error, :boom}
   end
 
+  # Reports every classifier call to the test and answers off_topic.
+  defmodule SpyProvider do
+    @moduledoc false
+    def chat(_credentials, _messages, opts) do
+      send(Application.get_env(:platform, :assistant_fallback_test_pid), {:classifier_called, opts})
+
+      {:ok,
+       %{
+         content:
+           ~s({"intent":"off_topic","target_role":"null","confidence":0.2,"dedupe_key":"off_topic:x","evidence_quote":""}),
+         model: "spy",
+         usage: %{}
+       }}
+    end
+  end
+
+  # A built-in backup whose model errors inside the dispatch: the failure
+  # notice lands before the reply watcher has subscribed.
+  defmodule FailingResponder do
+    @moduledoc false
+    def maybe_dispatch(signal) do
+      message = Platform.Repo.get!(Platform.Chat.Message, signal.message_id)
+      agent = Platform.Agents.Burrow.get()
+      _ = Platform.Chat.ReplyFailure.notify(%{agent: agent, message: message}, :model_error)
+      send(Application.get_env(:platform, :assistant_fallback_test_pid), {:dispatched, signal})
+      :ok
+    end
+  end
+
   defmodule StubChat do
     @moduledoc false
     def chat(_message, _opts),
@@ -747,6 +776,99 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       end
 
       assert IntentQueue.list(meeting.id) == []
+    end
+  end
+
+  # v3 stage 5 round 2 (review case 2).
+  describe "named asks and backup errors" do
+    defp classifier_assigned! do
+      classifier_agent =
+        %Agent{}
+        |> Agent.changeset(%{
+          slug: "af-intent-#{System.unique_integer([:positive])}",
+          name: "Intent",
+          status: "active",
+          kind: "external",
+          endpoint_kind: "openai_compat",
+          base_url: "http://intent.af.test:11434",
+          model: "intent-model"
+        })
+        |> Repo.insert!()
+
+      {:ok, _} = Platform.Roles.set_override("meetings.intent_classify", classifier_agent.id)
+      classifier_agent
+    end
+
+    test "a short named ask routes by name before the content gate, with no model call",
+         %{user: user, meeting: meeting, room: room} do
+      assistant = offline_assistant!(user)
+      classifier_assigned!()
+
+      pid = start_classifier!(provider_module: SpyProvider, debounce_ms: 0)
+      send(pid, {:transcript_chunk, chunk(meeting, room, "Burrow, are you still there?")})
+      _ = :sys.get_state(pid)
+
+      assert [row] = IntentQueue.list(meeting.id)
+      assert row.target_agent_id == assistant.id
+      assert row.source == "vocative"
+      refute_received {:classifier_called, _opts}
+    end
+
+    test "every other chunk's classifier call is bounded at 8 s",
+         %{user: user, meeting: meeting, room: room} do
+      offline_assistant!(user)
+      classifier_assigned!()
+
+      pid = start_classifier!(provider_module: SpyProvider, debounce_ms: 0)
+
+      text = "We should decide whether to ship the release on Tuesday after the review."
+      send(pid, {:transcript_chunk, chunk(meeting, room, text)})
+      _ = :sys.get_state(pid)
+
+      assert_received {:classifier_called, opts}
+      assert opts[:receive_timeout] == 8_000
+    end
+
+    test "a backup that errors is down at once, not after the reply timeout",
+         %{user: user, meeting: meeting, room: room} do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+      Application.put_env(:platform, :meeting_assistant_backup_timeout_ms, 30_000)
+      burrow = install_burrow!(online_agent!(user))
+      assistant = offline_assistant!(user)
+
+      text = "Burrow, should we ship?"
+      spoken!(room, user, text)
+      _row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert_receive {:dispatched, signal}, 2_000
+      {:ok, _} = AgentActivity.push(meeting.id, burrow.id, :thinking)
+      assert ServiceState.get(room.id).assistant.tier == :switched
+
+      message = Repo.get!(Chat.Message, signal.message_id)
+      {:ok, _notice} = Chat.ReplyFailure.notify(%{agent: burrow, message: message}, :model_error)
+
+      state = await_assistant(room, :down)
+      assert %{tier: :down, reason: :backup_failed} = state.assistant
+      assert AgentActivity.pushed(meeting.id, burrow.id) == nil
+    end
+
+    test "a backup error notice posted before the watcher starts counts too",
+         %{user: user, meeting: meeting, room: room} do
+      Application.delete_env(:platform, :meeting_assistant_backup)
+      Application.put_env(:platform, :meeting_assistant_backup_timeout_ms, 30_000)
+      Application.put_env(:platform, :meeting_assistant_responder, FailingResponder)
+      _burrow = install_burrow!(online_agent!(user))
+      assistant = offline_assistant!(user)
+
+      text = "Burrow, what next?"
+      spoken!(room, user, text)
+      _row = row!(meeting, room, assistant, text)
+      drain!(meeting)
+
+      assert_receive {:dispatched, _signal}, 2_000
+      state = await_assistant(room, :down)
+      assert %{tier: :down, reason: :backup_failed} = state.assistant
     end
   end
 end
