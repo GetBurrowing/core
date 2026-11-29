@@ -8225,6 +8225,25 @@ defmodule PlatformWeb.MeetingLiveTest do
 
       on_exit(fn -> Application.put_env(:platform, :livekit, original) end)
 
+      # A server transcription route, so the room seeds the normal tier and
+      # the control says what a click does (v3 stage 5, F5a: on the device
+      # tier its name states that condition instead).
+      saved_rendered = Application.fetch_env(:platform, :meetings_rendered)
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "on",
+        stt_primary: "local"
+      })
+      Platform.Meetings.Readiness.Cache.clear()
+
+      on_exit(fn ->
+        case saved_rendered do
+          {:ok, v} -> Application.put_env(:platform, :meetings_rendered, v)
+          :error -> Application.delete_env(:platform, :meetings_rendered)
+        end
+
+        Platform.Meetings.Readiness.Cache.clear()
+      end)
+
       {meeting, space} = create_meeting(%{slug: "cc-stage-1", name: "CC Stage 1"})
       {conn, user} = authenticated_conn(conn)
 

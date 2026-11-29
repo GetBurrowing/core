@@ -140,8 +140,31 @@ defmodule PlatformWeb.MeetingLiveCaptionsPulseTest do
 
   defp assigns(view), do: :sys.get_state(view.pid).socket.assigns
 
+  # A server transcription route, so a room seeds on the normal tier and the
+  # control says what a click does. With none (the test default) the room
+  # seeds the device tier and the name states that condition instead (v3
+  # stage 5, F5a), which the condition test below covers.
+  defp put_server_route do
+    saved = Application.fetch_env(:platform, :meetings_rendered)
+    Application.put_env(:platform, :meetings_rendered, %{
+      transcription: "on",
+      stt_primary: "local"
+    })
+    Platform.Meetings.Readiness.Cache.clear()
+
+    on_exit(fn ->
+      case saved do
+        {:ok, v} -> Application.put_env(:platform, :meetings_rendered, v)
+        :error -> Application.delete_env(:platform, :meetings_rendered)
+      end
+
+      Platform.Meetings.Readiness.Cache.clear()
+    end)
+  end
+
   setup %{conn: conn} do
     put_livekit_env()
+    put_server_route()
     {meeting, space, room} = meeting!()
     %{conn: viewer_conn(conn, space), meeting: meeting, space: space, room: room}
   end
@@ -173,13 +196,18 @@ defmodule PlatformWeb.MeetingLiveCaptionsPulseTest do
       assert attr(html, @pulse, "aria-hidden") == "true"
 
       # Screen readers learn the state from the label instead.
-      assert attr(html, @toggle, "aria-label") == "Show transcription (meeting is being transcribed)"
+      assert attr(html, @toggle, "aria-label") ==
+               "Show transcription (meeting is being transcribed)"
+
       assert attr(html, @toggle, "title") == "Show transcription (meeting is being transcribed)"
 
       html = view |> element(@toggle) |> render_click()
       assert attr(html, @toggle, "data-active") == "true"
       assert attr(html, @toggle, "aria-pressed") == "true"
-      assert attr(html, @toggle, "aria-label") == "Hide transcription (meeting is being transcribed)"
+
+      assert attr(html, @toggle, "aria-label") ==
+               "Hide transcription (meeting is being transcribed)"
+
       assert has_element?(view, @pulse)
 
       html = view |> element(@toggle) |> render_click()

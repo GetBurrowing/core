@@ -78,9 +78,14 @@ defmodule Platform.Meetings.TranscriptGap do
       entry["took_over"] == "primary" ->
         "not transcribed #{from}–#{to}"
 
-      no_gap?(entry) and took -> Enum.join([from, took, "nothing was missed"], sep)
-      took -> Enum.join(["not transcribed #{from}–#{to}", took], sep)
-      true -> "not transcribed #{from}–#{to}"
+      no_gap?(entry) and took ->
+        Enum.join([from, took, "nothing was missed"], sep)
+
+      took ->
+        Enum.join(["not transcribed #{from}–#{to}", took], sep)
+
+      true ->
+        "not transcribed #{from}–#{to}"
     end
   end
 
