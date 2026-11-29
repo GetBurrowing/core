@@ -6493,8 +6493,22 @@ defmodule Platform.Meetings do
   #
   # It carries the whole `%Recording{}` rather than the status alone so a
   # subscriber can tell WHICH recording changed without a re-read.
+  #
+  # It also wakes the call's fallback notices on the room's SERVICE topic
+  # (task 01a223a2 v3 stage 3): `{:meeting_service_recording, room_id}`, so
+  # the down strap's recording wording follows a recording on both call
+  # surfaces, including the chat quick-meet, which never takes the room
+  # topic. The message carries no state; the hooks re-read
+  # `live_recording_for_room/1`.
   defp broadcast_recording_updated({:ok, %Recording{} = recording} = result) do
     MeetingsPubSub.broadcast_room(recording.room_id, {:recording_updated, recording})
+
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      MeetingsPubSub.service_topic(recording.room_id),
+      {:meeting_service_recording, recording.room_id}
+    )
+
     result
   end
 

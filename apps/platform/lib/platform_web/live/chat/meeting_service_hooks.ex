@@ -13,6 +13,11 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       strap shows the first, "+N more" the rest);
     * `:meeting_service_all` - every active notice (Meeting status);
     * `:meeting_service_dismissed` - keys this viewer dismissed;
+    * `:meeting_service_recording?` - a recording is live in the room
+      (`Meetings.live_recording_for_room/1`), re-read on enter, on every
+      refresh and on `{:meeting_service_recording, room_id}` (v3 stage 3).
+      The hooks own it on both call surfaces; the host's `:room_recording?`
+      (the `/meetings` pill) is never read here;
     * `:meeting_status_open`.
 
   Pushes to the meeting client (`meeting_client.js`):
@@ -41,6 +46,7 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
     |> assign(:meeting_service, nil)
     |> assign(:meeting_service_room_id, nil)
     |> assign(:meeting_service_dismissed, MapSet.new())
+    |> assign(:meeting_service_recording?, false)
     |> assign(:meeting_service_notices, [])
     |> assign(:meeting_service_all, [])
     |> assign(:meeting_status_open, false)
@@ -120,6 +126,14 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       else: {:halt, socket}
   end
 
+  # A recording in this room started or stopped: re-read and redraw. Another
+  # room's message is ignored.
+  defp handle_info({:meeting_service_recording, room_id}, socket) do
+    if room_id == socket.assigns[:meeting_service_room_id],
+      do: {:halt, refresh(socket)},
+      else: {:halt, socket}
+  end
+
   defp handle_info({:meeting_transcript_gap, room_id, entry}, socket) do
     if room_id == socket.assigns[:meeting_service_room_id],
       do:
@@ -181,9 +195,11 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   end
 
   defp refresh(socket) do
+    socket = assign(socket, :meeting_service_recording?, recording?(socket))
+
     room =
       ServiceNotice.notices(socket.assigns[:meeting_service],
-        recording: socket.assigns[:room_recording?] == true
+        recording: socket.assigns[:meeting_service_recording?]
       )
 
     all =
@@ -197,6 +213,16 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       :meeting_service_notices,
       ServiceNotice.visible(all, socket.assigns[:meeting_service_dismissed])
     )
+  end
+
+  defp recording?(socket) do
+    case socket.assigns[:meeting_service_room_id] do
+      room_id when is_binary(room_id) ->
+        safe(fn -> Meetings.live_recording_for_room(room_id) end) != nil
+
+      _ ->
+        false
+    end
   end
 
   defp dismiss(socket, %{"key" => key}) when is_binary(key) do

@@ -97,9 +97,11 @@ defmodule Platform.Meetings.PubSub do
 
   @doc """
   A room's service-state topic (task 01a223a2 stage 4): only
-  `{:meeting_service_state, room_id, state}` and
-  `{:meeting_transcript_gap, room_id, entry}`, for a surface that must not
-  take the room topic's participant events.
+  `{:meeting_service_state, room_id, state}`,
+  `{:meeting_transcript_gap, room_id, entry}` and
+  `{:meeting_service_recording, room_id}` (a recording in the room started
+  or stopped; re-read `Meetings.live_recording_for_room/1`, v3 stage 3),
+  for a surface that must not take the room topic's participant events.
   """
   @spec service_topic(binary()) :: String.t()
   def service_topic(room_id), do: "meetings:service:#{room_id}"

@@ -6638,14 +6638,15 @@ defmodule PlatformWeb.MeetingLive do
   # room holds more than one row. The broadcast is the wake-up, the read is
   # the answer.
   #
-  # KNOWN INTERACTION, reported in stage 1 and unchanged here: `start_recording/2`
-  # sets `meeting_rooms.status` to `"recording"`, and `get_active_room/1` matches
-  # `"active"` only. So on the real write path this read finds no active room and
-  # answers false — and the green live pill above disappears on the same tick,
-  # for the same reason. That is backend lifecycle, outside this ticket, and it
-  # is why nothing in production lights this pill today.
+  # KNOWN INTERACTION, fixed for this pill in task 01a223a2 v3 stage 3:
+  # `start_recording/2` sets `meeting_rooms.status` to `"recording"`, and
+  # `get_active_room/1` matches `"active"` only, so this read used to find no
+  # room and answer false on the real write path. It now reads
+  # `Meetings.get_live_room/1` (`"active"` or `"recording"`). The green live
+  # pill (`room_live?/1`) still reads `get_active_room/1` and still goes dark
+  # while a recording runs; that is outside this ticket.
   defp room_recording?(space_id) when is_binary(space_id) do
-    case Meetings.get_active_room(space_id) do
+    case Meetings.get_live_room(space_id) do
       %Room{id: room_id} -> Meetings.live_recording_for_room(room_id) != nil
       _ -> false
     end
