@@ -268,6 +268,25 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
     assert notice.content == "No agent here can answer yet."
     assert notice.metadata["cause"] == "no_agent"
     assert OnDeviceVoice.failure_line(notice) == "No agent here can answer yet."
+
+    # A second dispatch of the same turn (the router and a direct respond/1,
+    # or a redelivery) posts no second line.
+    {:ok, again} =
+      VoiceFrontDoor.answer(%{
+        agent: front_door,
+        agent_participant: %{id: fd.agent_participant_id},
+        message: origin
+      })
+
+    done!(again)
+
+    notices =
+      from(m in Message, where: m.space_id == ^fd.space_id)
+      |> Repo.all()
+      |> Enum.filter(&Platform.Chat.ReplyFailure.notice?/1)
+      |> Enum.filter(&(&1.metadata["message_id"] == origin.id))
+
+    assert [_one] = notices
   end
 
   test "the most recent answerable DM agent is the router, not the first by name",

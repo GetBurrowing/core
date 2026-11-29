@@ -449,8 +449,36 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   # Nobody can answer: the turn's terminal failure (task 01a2239d stage 3),
   # posted the way a reply-failure notice is (system participant, kind
   # `reply_failure`, this front door's id), so the Voice tab shows it as its
-  # declined line and the native poll returns `state: "failed"`.
+  # declined line and the native poll returns `state: "failed"`. ONE per
+  # turn: a second dispatch of the same message (the router and a direct
+  # respond/1, or a redelivery) posts nothing, by the ETS claim and by the
+  # notice row itself.
   defp post_no_agent(fd) do
+    cond do
+      ReplyFailure.Dedupe.claim_no_agent(fd.agent.id, fd.origin.id) == :duplicate -> :deduped
+      no_agent_posted?(fd) -> :deduped
+      true -> insert_no_agent(fd)
+    end
+  end
+
+  defp no_agent_posted?(fd) do
+    agent_id = fd.agent.id
+    message_id = fd.origin.id
+
+    Repo.exists?(
+      from(m in Message,
+        where:
+          m.space_id == ^fd.origin.space_id and m.content_type == "system" and
+            is_nil(m.deleted_at) and
+            fragment("?->>'kind'", m.metadata) == "reply_failure" and
+            fragment("?->>'cause'", m.metadata) == "no_agent" and
+            fragment("?->>'agent_id'", m.metadata) == ^agent_id and
+            fragment("?->>'message_id'", m.metadata) == ^message_id
+      )
+    )
+  end
+
+  defp insert_no_agent(fd) do
     with {:ok, system} <-
            Platform.Orchestration.ExecutionSpace.ensure_system_participant(fd.origin.space_id) do
       Chat.post_message(%{

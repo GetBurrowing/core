@@ -81,6 +81,20 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
       else: :duplicate
   end
 
+  @doc """
+  Claim the right to post the Voice front door's one no-agent line for
+  `agent_id` about `message_id` (task 01a2239d stage 3). Per message only,
+  under a key of its own, like `claim_message/3`: an earlier failure notice's
+  agent window never silences it. Returns `:ok` once per pair inside
+  `@message_ttl_ms`.
+  """
+  @spec claim_no_agent(binary(), binary(), integer()) :: :ok | :duplicate
+  def claim_no_agent(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    if claim_key({:no_agent, agent_id, message_id}, now_ms + @message_ttl_ms, now_ms),
+      do: :ok,
+      else: :duplicate
+  end
+
   @doc "How long a delivered message stays pending: 10 minutes."
   @spec pending_ttl_ms() :: pos_integer()
   def pending_ttl_ms, do: @pending_ttl_ms
