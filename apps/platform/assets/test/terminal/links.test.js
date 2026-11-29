@@ -7,6 +7,7 @@ import {
   isWebUrl,
   joinWrappedRows,
 } from "../../js/terminal/links.js"
+import { breakAt, fixtureRows, fixtureUri } from "./login_fixture.js"
 
 const row = (text, isWrapped = false) => ({ text, isWrapped })
 
@@ -33,6 +34,101 @@ describe("joinWrappedRows rebuilds a link that wraps on a narrow screen", () => 
     expect(joinWrappedRows([row("tail", true), row("next")])).toEqual(["tail", "next"])
     expect(joinWrappedRows([])).toEqual([])
     expect(joinWrappedRows(undefined)).toEqual([])
+  })
+})
+
+// A URL the CLI HARD-breaks: every row ends CR CR LF, so xterm's isWrapped is
+// false and only the layout says the rows are one link (task 01a22883).
+const LONG_URL =
+  "https://claude.com/cai/oauth/authorize?code=true&client_id=" +
+  "A".repeat(36) +
+  "&response_type=code&redirect_uri=" +
+  "A".repeat(59) +
+  "&scope=" +
+  "A".repeat(16) +
+  "&code_challenge=" +
+  "A".repeat(43) +
+  "&code_challenge_method=S256&state=" +
+  "A".repeat(43)
+
+describe("joinWrappedRows(rows, cols) joins a URL the CLI hard-breaks at the terminal width", () => {
+  it("(a) rejoins the captured 2-row sign-in URL (2.1.330, 40 and 48 cols)", () => {
+    for (const [name, cols] of [["short40", 40], ["short48", 48]]) {
+      const rows = fixtureRows(name)
+      expect(rows.filter((r) => r.text.startsWith("https://"))).toHaveLength(1)
+      expect(findLastUrl(joinWrappedRows(rows, cols))).toBe(fixtureUri(name))
+    }
+  })
+
+  it("(a) rejoins the captured 9-row long form (2.1.300, 40 cols)", () => {
+    const rows = fixtureRows("long40")
+    expect(fixtureUri("long40").length).toBe(346)
+    expect(findLastUrl(joinWrappedRows(rows, 40))).toBe(fixtureUri("long40"))
+  })
+
+  it("(a) rejoins a long URL hard-broken over 3+ rows at 44 cols", () => {
+    const rows = [row("Use the URL below:"), ...breakAt(LONG_URL, 44), row(""), row("Paste code here if prompted >")]
+    expect(rows.length).toBeGreaterThan(5)
+    expect(findLastUrl(joinWrappedRows(rows, 44))).toBe(LONG_URL)
+  })
+
+  it("(a) rejoins a URL that starts mid-row behind a prompt", () => {
+    const text = "go: " + LONG_URL
+    expect(findLastUrl(joinWrappedRows(breakAt(text, 44), 44))).toBe(LONG_URL)
+  })
+
+  it("(a) rejoins a break that falls on a character a URL may not end on", () => {
+    // Row 1 ends "...authorize?" at the last column: the regex alone stops before "?".
+    const url = "https://claude.ai/oauth/authorize?" + "A".repeat(44)
+    expect(url.indexOf("?")).toBe(33)
+    expect(findLastUrl(joinWrappedRows(breakAt(url, 34), 34))).toBe(url)
+  })
+
+  it("(b) rejoins the same URL soft-wrapped (isWrapped), with or without cols", () => {
+    expect(findLastUrl(joinWrappedRows(breakAt(LONG_URL, 44, { soft: true }), 44))).toBe(LONG_URL)
+    expect(findLastUrl(joinWrappedRows(breakAt(LONG_URL, 44, { soft: true })))).toBe(LONG_URL)
+  })
+
+  it("(c) does not join the prompt that follows a URL ending at the row end", () => {
+    const url = fixtureUri("short40").slice(0, 40)
+    expect(url).toHaveLength(40)
+    for (const next of ["Paste code here if prompted", " Paste code here if prompted", "Paste code here if prompted >"]) {
+      const lines = joinWrappedRows([row(url), row(next)], 40)
+      expect(lines).toEqual([url, next])
+      expect(findLastUrl(lines)).toBe(url)
+    }
+  })
+
+  it("(c) does not join a following row that starts a link of its own", () => {
+    const url = "https://a.example/" + "A".repeat(22)
+    expect(url).toHaveLength(40)
+    expect(joinWrappedRows([row(url), row("https://b.example/x")], 40)).toEqual([url, "https://b.example/x"])
+  })
+
+  it("(d) leaves a short single-row URL unchanged", () => {
+    const lines = joinWrappedRows([row("see https://a.example/x"), row("next")], 40)
+    expect(lines).toEqual(["see https://a.example/x", "next"])
+    expect(findLastUrl(lines)).toBe("https://a.example/x")
+  })
+
+  it("(d) does not join a row of plain words filled to cols onto a URL-looking row", () => {
+    const words = "this row is plain words filled to forty."
+    expect(words).toHaveLength(40)
+    for (const next of ["https://a.example/x", "AAAA&state=AAAA", "example.com/path"]) {
+      expect(joinWrappedRows([row(words), row(next)], 40)).toEqual([words, next])
+    }
+  })
+
+  it("(d) does not join when the URL row is short of the last column", () => {
+    const url = "https://a.example/" + "A".repeat(21)
+    expect(url).toHaveLength(39)
+    expect(joinWrappedRows([row(url), row("AAAA")], 40)).toEqual([url, "AAAA"])
+  })
+
+  it("without cols behaves exactly as before: hard-broken rows stay apart", () => {
+    const rows = breakAt(LONG_URL, 44)
+    expect(joinWrappedRows(rows)).toEqual(rows.map((r) => r.text))
+    expect(findLastUrl(joinWrappedRows(rows))).toBe(LONG_URL.slice(0, 44))
   })
 })
 

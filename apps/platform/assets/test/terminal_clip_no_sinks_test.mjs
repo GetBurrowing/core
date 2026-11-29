@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ASSETS = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
-const FILES = ["js/terminal/clip_bar.js", "js/terminal/links.js"];
+const FILES = ["js/terminal/clip_bar.js", "js/terminal/links.js", "js/terminal/buffer_links.js"];
 const SINKS = ["console.", "fetch(", "XMLHttpRequest", "sendBeacon", "localStorage", "sessionStorage", "indexedDB", "pushEvent"];
 
 export function sinksIn(source) {

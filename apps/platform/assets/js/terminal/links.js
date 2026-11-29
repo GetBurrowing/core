@@ -6,9 +6,10 @@
 // when the person taps Open or Copy.
 
 /**
- * The web links addon's own pattern (addon-web-links 0.12.0, WebLinksAddon.ts),
- * with `;` added to the characters a link may not end on. The island passes this
- * same pattern to the addon, so what is tappable and what Copy takes agree.
+ * The pattern xterm's web links addon used (addon-web-links 0.12.0,
+ * WebLinksAddon.ts), with `;` added to the characters a link may not end on.
+ * The island's tap (linkSpans) and Copy (findLastUrl) both use it, over the same
+ * joined rows, so what is tappable and what Copy takes agree.
  */
 export const URL_REGEX =
   /(https?|HTTPS?):[/]{2}[^\s"'!*(){}|\\^<>`]*[^\s"':;,.!?{}|\\^~[\]`()<>]/
@@ -24,20 +25,85 @@ export function isWebUrl(text) {
   }
 }
 
+// The characters a URL_REGEX match may hold anywhere but its last place.
+const URL_BODY = `[^\\s"'!*(){}|\\\\^<>\`]`
+// A link that runs to the end of the text: its last row may be cut anywhere.
+const URL_AT_END = new RegExp(`(?:https?|HTTPS?):[/]{2}${URL_BODY}*$`)
+// A row that is one run of URL characters from column 0, and not a new link.
+const URL_TOKEN_ROW = new RegExp(`^${URL_BODY}+$`)
+const STARTS_LINK = /^(https?|HTTPS?):[/]{2}/
+
+/**
+ * Rebuild logical lines from buffer rows, with where each came from.
+ * Returns `[{ text, parts: [{ row, start, length }] }]`: `row` indexes `rows`,
+ * `start` is the offset in the line where that row's text begins.
+ */
+export function joinRowSpans(rows, cols) {
+  const lines = []
+  let lastRow = null
+  ;(rows ?? []).forEach((row, i) => {
+    const text = row?.text ?? ""
+    const line = lines[lines.length - 1]
+    if (line && (row?.isWrapped || continuesLink(line.text, lastRow, text, cols))) {
+      line.parts.push({ row: i, start: line.text.length, length: text.length })
+      line.text += text
+    } else {
+      lines.push({ text, parts: [{ row: i, start: 0, length: text.length }] })
+    }
+    lastRow = text
+  })
+  return lines
+}
+
+/**
+ * A HARD break: the CLI printed a newline because the link reached the edge,
+ * so xterm does not mark the next row as wrapped. Only the layout says the rows
+ * are one link. Join `next` onto the line when the row above it is filled to
+ * the last column, a link runs to that column, `next` starts at column 0 and is
+ * one run of URL characters (not a word, not a prompt, not a link of its own),
+ * and the joined link still parses as http(s).
+ */
+function continuesLink(lineText, lastRow, next, cols) {
+  if (!(cols > 0) || lastRow?.length !== cols) return false
+  if (!URL_TOKEN_ROW.test(next) || STARTS_LINK.test(next)) return false
+  const m = URL_AT_END.exec(lineText)
+  return m !== null && isWebUrl(m[0] + next)
+}
+
 /**
  * Rebuild logical lines from buffer rows. `rows` are `{ text, isWrapped }`, as
  * read from `buffer.getLine(i)` (`translateToString(true)` and `isWrapped`). A
  * wrapped row continues the row above it, so a link that wraps on a narrow
- * screen comes back whole.
+ * screen comes back whole. With `cols` (the terminal width), a link the
+ * program itself broke at the width is joined too; without it, only wrapped
+ * rows are.
  */
-export function joinWrappedRows(rows) {
-  const lines = []
-  for (const row of rows ?? []) {
-    const text = row?.text ?? ""
-    if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text
-    else lines.push(text)
+export function joinWrappedRows(rows, cols) {
+  return joinRowSpans(rows, cols).map((line) => line.text)
+}
+
+/**
+ * Every http(s) link in `rows`, as `{ url, from: { row, offset }, to: { row, offset } }`
+ * with `to.offset` exclusive. A link joined from several rows spans them.
+ */
+export function linkSpans(rows, cols) {
+  const out = []
+  const rex = new RegExp(URL_REGEX.source, "g")
+  for (const line of joinRowSpans(rows, cols)) {
+    rex.lastIndex = 0
+    let m
+    while ((m = rex.exec(line.text))) {
+      if (!isWebUrl(m[0])) continue
+      // The row holding `index`; an end offset belongs to the row it closes.
+      const at = (index, end) => {
+        let part = line.parts[0]
+        for (const p of line.parts) if (end ? p.start < index : p.start <= index) part = p
+        return { row: part.row, offset: index - part.start }
+      }
+      out.push({ url: m[0], from: at(m.index, false), to: at(m.index + m[0].length, true) })
+    }
   }
-  return lines
+  return out
 }
 
 /** The last http(s) link in `lines` (an array of logical lines), or null. */

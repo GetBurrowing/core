@@ -15,10 +15,31 @@ import { createClipBar } from "../../js/terminal/clip_bar.js"
 import { createGuardedPaste } from "../../js/terminal/paste.js"
 import { findLastUrl, joinWrappedRows } from "../../js/terminal/links.js"
 import { copyText } from "../../js/hooks/copy_to_clipboard.js"
+import { createLinkProvider, lastUrl, visibleText } from "../../js/terminal/buffer_links.js"
+import { fakeTerm, fixtureRows, fixtureUri } from "./login_fixture.js"
 
 const SENTINEL_URL = "https://claude.ai/oauth/authorize?state=sentinel-url-4c1d"
 const SENTINEL_CODE = "sentinel-code-9e2b"
 const SENTINELS = ["sentinel-url-4c1d", "sentinel-code-9e2b"]
+
+// The captured long sign-in URL (task 01a22883 fixture, 9 hard-broken rows at
+// 40 cols) with every placeholder value swapped for a sentinel of the same
+// length, so each row fragment and the joined URL are recognisable in a sink.
+const FIX_TAG = "fxsentinel"
+const fill = (n) => FIX_TAG.repeat(Math.ceil(n / FIX_TAG.length)).slice(0, n)
+const sentinelize = (text) => text.replace(/A{4,}/g, (run) => fill(run.length))
+const FIXTURE_URL = sentinelize(fixtureUri("long40"))
+const FIXTURE_ROWS = (() => {
+  const rows = fixtureRows("long40")
+  const first = rows.findIndex((r) => r.text.startsWith("https://"))
+  let at = 0
+  return rows.map((r, i) => {
+    if (i < first || at >= FIXTURE_URL.length) return r
+    const text = FIXTURE_URL.slice(at, at + r.text.length)
+    at += r.text.length
+    return { ...r, text }
+  })
+})()
 
 // ---- instruments ------------------------------------------------------------
 
@@ -116,7 +137,7 @@ afterEach(() => {
 
 // ---- the page, faked only where the browser is ---------------------------
 
-function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = true } = {}) {
+function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = true, termApi = null } = {}) {
   // A wrapped terminal screen holding the sentinel link, as xterm's buffer gives it.
   const rows = [
     { text: "Open this link:", isWrapped: false },
@@ -153,7 +174,7 @@ function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = tru
   const bar = createClipBar(els, {
     clipboard,
     copy: (text) => copyText(text, { clipboard, fallback: () => false }),
-    term: {
+    term: termApi ?? {
       lastUrl: () => findLastUrl(joinWrappedRows(rows)),
       visibleText: () => joinWrappedRows(rows).join("\n"),
     },
@@ -170,8 +191,8 @@ function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = tru
   return { bar, els, allowed }
 }
 
-const hits = () =>
-  records.filter((r) => SENTINELS.some((s) => r.text.includes(s))).map((r) => `${r.sink}: ${r.text.slice(0, 80)}`)
+const hits = (sentinels = SENTINELS) =>
+  records.filter((r) => sentinels.some((s) => r.text.includes(s))).map((r) => `${r.sink}: ${r.text.slice(0, 80)}`)
 
 const storageDump = () => `${localStorage.dump()} ${sessionStorage.dump()}`
 
@@ -275,5 +296,45 @@ describe("the link and the code reach only the clipboard, the opener and the ter
     await bar.handle("paste")
     bar.setConnected(false)
     expect(records).toEqual([])
+  })
+})
+
+describe("the captured hard-broken sign-in URL, joined, reaches only the clipboard and the opener", () => {
+  it("the sentinel fixture is the real layout: 9 rows that join to one URL", () => {
+    expect(FIXTURE_URL).toHaveLength(346)
+    expect(FIXTURE_URL).toContain(FIX_TAG)
+    const urlRows = FIXTURE_ROWS.filter((r) => FIXTURE_URL.includes(r.text) && r.text.length > 0)
+    expect(urlRows).toHaveLength(9)
+    expect(FIXTURE_ROWS.every((r) => r.isWrapped === false)).toBe(true)
+  })
+
+  it("Open, Copy link, Copy screen and a tap on every row, through buffer_links over the fixture", async () => {
+    const term = fakeTerm(FIXTURE_ROWS, 40)
+    const { bar, allowed } = rig({ termApi: { lastUrl: () => lastUrl(term), visibleText: () => visibleText(term) } })
+    expect(bar.link).toBe(FIXTURE_URL)
+
+    await bar.handle("open")
+    await bar.handle("copy")
+    await bar.handle("screen")
+
+    const tapped = []
+    const provider = createLinkProvider(term, (event, url) => tapped.push(url))
+    for (let y = 1; y <= FIXTURE_ROWS.length; y++) {
+      provider.provideLinks(y, (links) => links?.forEach((l) => l.activate({}, l.text)))
+    }
+
+    expect(allowed.openLink).toEqual([FIXTURE_URL])
+    expect(allowed.writeText[0]).toBe(FIXTURE_URL)
+    expect(tapped).toHaveLength(9)
+    expect(new Set(tapped)).toEqual(new Set([FIXTURE_URL]))
+    expect(hits([FIX_TAG])).toEqual([])
+    expect(storageDump()).not.toMatch(FIX_TAG)
+    expect(records).toEqual([])
+    expect(unhandled).toEqual([])
+  })
+
+  it("the hit finder sees a fixture fragment written to a sink", () => {
+    console.log(FIXTURE_ROWS.find((r) => r.text.includes(FIX_TAG)).text)
+    expect(hits([FIX_TAG])).toHaveLength(1)
   })
 })

@@ -6,7 +6,7 @@
 // Loaded on demand by js/lib/load_terminal.js, which resolves with
 // `window.__burrow_terminal`: `{ mount, openLink }`.
 //
-// This file wires the pieces: xterm, the fit and web links addons, a Phoenix
+// This file wires the pieces: xterm, the fit addon, a link provider, a Phoenix
 // socket to /terminal/ws, and TerminalSession (js/terminal/session.js). It does
 // not touch what the terminal prints: output goes to xterm unmodified. Links are
 // recognised here in the browser, from the rendered buffer xterm keeps
@@ -14,7 +14,6 @@
 
 import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
-import { WebLinksAddon } from "@xterm/addon-web-links"
 import "@xterm/xterm/css/xterm.css"
 import { Socket } from "phoenix"
 import { supportsX25519 } from "./terminal/crypto.js"
@@ -22,39 +21,10 @@ import { THEME } from "./terminal/palette.js"
 import { TerminalSession, toArrayBuffer } from "./terminal/session.js"
 import { KEY_BYTES, applyCtrl, holdFocus } from "./terminal/keys.js"
 import { needsConfirm, confirmText, createGuardedPaste } from "./terminal/paste.js"
-import { URL_REGEX, findLastUrl, isWebUrl, joinWrappedRows } from "./terminal/links.js"
+import { isWebUrl } from "./terminal/links.js"
+import { createLinkProvider, lastUrl, visibleText } from "./terminal/buffer_links.js"
 import { createClipBar, hostBudget } from "./terminal/clip_bar.js"
 import { copyText } from "./hooks/copy_to_clipboard.js"
-
-// How far back the last link is looked for: the screen plus this many rows.
-const LINK_SCROLLBACK_ROWS = 200
-
-/** Rows `from` .. `to` (exclusive) of xterm's active buffer, as links.js reads them. */
-function bufferRows(term, from, to) {
-  const buffer = term.buffer.active
-  const rows = []
-  for (let i = Math.max(0, from); i < Math.min(to, buffer.length); i++) {
-    const line = buffer.getLine(i)
-    if (line) rows.push({ text: line.translateToString(true), isWrapped: line.isWrapped })
-  }
-  return rows
-}
-
-/** The text on screen now: wrapped rows rejoined, trailing blank rows dropped. */
-function visibleText(term) {
-  if (!term) return ""
-  const top = term.buffer.active.viewportY
-  const lines = joinWrappedRows(bufferRows(term, top, top + term.rows))
-  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop()
-  return lines.join("\n")
-}
-
-/** The last http(s) link in the bottom screen and the rows just above it. */
-function lastUrl(term) {
-  if (!term) return null
-  const base = term.buffer.active.baseY
-  return findLastUrl(joinWrappedRows(bufferRows(term, base - LINK_SCROLLBACK_ROWS, base + term.rows)))
-}
 
 const FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
 
@@ -179,10 +149,14 @@ async function mount(ctx) {
       allowProposedApi: false,
       disableStdin: true,
       scrollback: 5000,
+      // OSC 8 hyperlinks the program prints go through openLink too (http(s)
+      // only, noopener, never logged), not xterm's default confirm prompt.
+      linkHandler: { activate: (event, uri) => openLink(event, uri), allowNonHttpProtocols: false },
     })
     fit = new FitAddon()
     term.loadAddon(fit)
-    term.loadAddon(new WebLinksAddon(openLink, { urlRegex: URL_REGEX }))
+    // Tappable links, joined across rows the same way Open and Copy join them.
+    term.registerLinkProvider(createLinkProvider(term, openLink))
     term.open(host)
     term.onData((text) => sendText(text))
     term.onWriteParsed(() => {
