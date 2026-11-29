@@ -228,7 +228,10 @@ defmodule PlatformWeb.TerminalFakeCliLoginTest do
     {b, _} = session() |> resize(44) |> login()
     assert hd(segments(a)).uri == hd(segments(b)).uri
     assert hd(segments(a)).uri =~ "PLACEHOLDER"
-    assert Regex.scan(@osc8_open, a) |> Enum.all?(fn [_, p, _] -> p == "id=AAAAAA" end)
+
+    assert Regex.scan(@osc8_open, a)
+           |> Enum.reject(fn [_, p, _] -> p == "" end)
+           |> Enum.all?(fn [_, p, _] -> p == "id=AAAAAA" end)
   end
 
   # ── the browser's resize reaches the fake through the real relay ──

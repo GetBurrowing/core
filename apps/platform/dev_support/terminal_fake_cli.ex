@@ -135,8 +135,8 @@ defmodule PlatformWeb.TerminalFakeCli do
                "&code_challenge=PLACEHOLDERCHALLENGE0000000000000000000000000" <>
                "&code_challenge_method=S256" <>
                "&state=PLACEHOLDERSTATE0000000000000000000000000000"
-  @short_url "https://claude.ai/oauth/authorize?state=PLACEHOLDER"
-  @edge_prefix "https://claude.ai/oauth/authorize?state="
+  @short_url "https://claude.ai/oauth?s=PLACEHOLDER"
+  @edge_prefix "https://claude.ai/oauth?state="
 
   @doc false
   def login_url, do: @login_url
