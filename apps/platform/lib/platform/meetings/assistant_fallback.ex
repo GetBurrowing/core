@@ -70,6 +70,8 @@ defmodule Platform.Meetings.AssistantFallback do
   @slug "meeting-assistant"
   @tag "text_backup"
   @default_timeout_ms 20_000
+  # `Platform.Chat.ReplyFailure`'s notice kind (its `@kind`).
+  @failure_kind "reply_failure"
 
   @doc "The metadata value a backup reply carries."
   def tag, do: @tag
@@ -157,6 +159,7 @@ defmodule Platform.Meetings.AssistantFallback do
             meeting_id: meeting_id,
             space_id: space_id,
             participant_id: backup_participant_id,
+            backup_agent_id: backup.id,
             agent_ids: [backup.id, assistant.id],
             asked_at: asked_at
           })
@@ -191,15 +194,26 @@ defmodule Platform.Meetings.AssistantFallback do
     :exit, _ -> :ok
   end
 
-  # Subscribe first, then check the chat: a reply posted before the
-  # subscription (a synchronous built-in reply) is found by the read, and
-  # one posted after it by the broadcast.
+  # Subscribe first, then check the chat: a reply (or a failure notice)
+  # posted before the subscription, as a synchronous built-in dispatch does,
+  # is found by the read, and one posted after it by the broadcast.
+  #
+  # A backup that ERRORS (its model call failed: `ReplyFailure` posts its
+  # notice in the meeting chat) is down at once (v3 stage 5 round 2); only a
+  # backup that says nothing waits out the timeout.
   defp await_reply(ctx) do
     :ok = ChatPubSub.subscribe(ctx.space_id)
 
-    unless replied?(ctx) do
-      deadline = System.monotonic_time(:millisecond) + timeout_ms()
-      receive_reply(ctx, deadline)
+    case answered(ctx) do
+      :replied ->
+        :ok
+
+      :failed ->
+        backup_failed(ctx)
+
+      nil ->
+        deadline = System.monotonic_time(:millisecond) + timeout_ms()
+        receive_reply(ctx, deadline)
     end
 
     :ok
@@ -214,6 +228,11 @@ defmodule Platform.Meetings.AssistantFallback do
        %Message{participant_id: ^participant_id, metadata: %{"meeting_fallback" => @tag}}} ->
         :ok
 
+      {:new_message, %Message{} = message} ->
+        if failure_notice?(message, ctx),
+          do: backup_failed(ctx),
+          else: receive_reply(ctx, deadline)
+
       _other ->
         receive_reply(ctx, deadline)
     after
@@ -221,21 +240,48 @@ defmodule Platform.Meetings.AssistantFallback do
     end
   end
 
-  defp replied?(ctx) do
+  # `ReplyFailure`'s notice for this backup agent: a system line whose
+  # metadata names the agent.
+  defp failure_notice?(%Message{metadata: %{"kind" => @failure_kind} = meta}, ctx),
+    do: meta["agent_id"] == ctx.backup_agent_id
+
+  defp failure_notice?(_message, _ctx), do: false
+
+  # `:replied`, `:failed` (a failure notice for this backup), or nil.
+  defp answered(ctx) do
     since = ctx.asked_at |> DateTime.add(-1, :second)
 
-    Repo.exists?(
+    recent =
       from(m in Message,
-        where: m.space_id == ^ctx.space_id and m.participant_id == ^ctx.participant_id,
-        where: m.inserted_at >= ^since and is_nil(m.deleted_at),
-        where: fragment("?->>'meeting_fallback'", m.metadata) == ^@tag
+        where: m.space_id == ^ctx.space_id,
+        where: m.inserted_at >= ^since and is_nil(m.deleted_at)
       )
-    )
+
+    cond do
+      Repo.exists?(
+        from(m in recent,
+          where: m.participant_id == ^ctx.participant_id,
+          where: fragment("?->>'meeting_fallback'", m.metadata) == ^@tag
+        )
+      ) ->
+        :replied
+
+      Repo.exists?(
+        from(m in recent,
+          where: fragment("?->>'kind'", m.metadata) == ^@failure_kind,
+          where: fragment("?->>'agent_id'", m.metadata) == ^ctx.backup_agent_id
+        )
+      ) ->
+        :failed
+
+      true ->
+        nil
+    end
   rescue
     # A watcher outliving a test's sandbox owner reads as "no reply yet"; the
     # timeout path touches no database.
-    DBConnection.OwnershipError -> false
-    _ -> false
+    DBConnection.OwnershipError -> nil
+    _ -> nil
   end
 
   # Only a room still answering from the backup is moved: a later turn, a
@@ -254,7 +300,7 @@ defmodule Platform.Meetings.AssistantFallback do
     _ = ChatPubSub.broadcast_agent_typing(ctx.space_id, ctx.participant_id, false)
 
     Logger.info(
-      "[AssistantFallback] backup did not reply meeting=#{ctx.meeting_id} reason=backup_failed"
+      "[AssistantFallback] backup did not answer meeting=#{ctx.meeting_id} reason=backup_failed"
     )
 
     :ok

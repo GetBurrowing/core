@@ -9,9 +9,14 @@ Standard library only. Speaks the common chat-completions shape:
   POST /v1/chat/completions  answers every prompt with one fixed sentence,
                              streaming (server-sent events) or not
 
-A request whose system prompt is the meeting intent classifier's (it
-starts "You are a meeting intent classifier") gets classifier JSON instead,
-mirroring the classifier's own schema: {"intent", "target_role",
+A request whose system prompt is the meeting intent classifier's gets
+classifier JSON instead. The live prompt template opens "You are the Meeting
+Producer's `meetings.intent_classify` classifier" and the inline fallback
+"You are a meeting intent classifier"; either mark (CLASSIFIER_MARKS) counts.
+core's rig_stub_classifier_contract_test.exs renders the real prompt and
+checks it against these marks and ROSTER_LINE, so a prompt change that the
+stub no longer recognises goes red there. The answer is
+in the classifier's own schema: {"intent", "target_role",
 "confidence", "dedupe_key", "evidence_quote"}. When the transcript chunk
 (the user message) leads with the meeting assistant's display name, the
 answer is `open_question`, quoting the chunk verbatim, and targets the role
@@ -56,7 +61,7 @@ def completion(created, content=SENTENCE):
     }
 
 
-CLASSIFIER_MARK = "you are a meeting intent classifier"
+CLASSIFIER_MARKS = ("`meetings.intent_classify` classifier", "You are a meeting intent classifier")
 ROSTER_LINE = re.compile(r'^- "(?P<name>[^"]+)" \(slug `(?P<slug>[^`]+)`\) serves the `(?P<role>[^`]+)` role', re.M)
 
 
@@ -70,7 +75,7 @@ def _text(message):
 def classifier_answer(messages):
     """Classifier JSON for a classifier-shaped request, else None."""
     system = " ".join(_text(m) for m in messages if isinstance(m, dict) and m.get("role") == "system")
-    if CLASSIFIER_MARK not in system.lower():
+    if not any(mark.lower() in system.lower() for mark in CLASSIFIER_MARKS):
         return None
     chunk = next((_text(m) for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), "")
     roster = {m.group("slug"): (m.group("name"), m.group("role")) for m in ROSTER_LINE.finditer(system)}

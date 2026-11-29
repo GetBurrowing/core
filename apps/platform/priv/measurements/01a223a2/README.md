@@ -136,6 +136,29 @@ Drive the transcriber with `transcriber_sim.sh join|say|leave` and the room
 name `space-<space uuid>`. Read the state words with
 `curl -s http://$RIG_HOST_IP:$DEV_PORT/health`.
 
+### (c2) Classifier check: the stub answers the REAL prompt
+
+The core test `rig_stub_classifier_contract_test.exs` checks the stub's
+marks against the rendered prompt everywhere, and runs the stub end to end
+only where `python3` exists. This is that end-to-end half, in the dev
+server's own VM, against the running stub: the real prompt, the production
+provider call, the classifier's own parser.
+
+```bash
+$KIT/rig.sh rpc '
+  alias Platform.Meetings.IntentClassifier
+  agent = %Platform.Agents.Agent{base_url: "http://host.containers.internal:18080/v1", model: "rig-stub"}
+  for text <- ["Burrow, what should we ship first?", "Let us move on to the budget."] do
+    {prompt, roster} = IntentClassifier.render_prompt(text, "Ada")
+    {:ok, d} = IntentClassifier.decide(%{provider_module: Platform.Agents.Providers.Ollama,
+      agent: agent, prompt: prompt, chunk_text: text, room_id: "rig-check", roster: roster})
+    {text, d.intent, d.target_role}
+  end |> inspect()
+'
+```
+
+It should print `open_question` for the first and `off_topic` for the second.
+
 ### (e) Teardown
 
 ```bash

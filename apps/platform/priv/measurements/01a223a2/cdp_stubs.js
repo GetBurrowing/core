@@ -10,6 +10,12 @@
 //         accuracy is NOT observable on this rig.
 //         Control: window.__rig.recognizer
 //           .enabled = true|false     emit nothing while false (default)
+//           .noSpeechMs = 8000        like Chrome: a session that hears
+//                                     nothing for this long fires a
+//                                     `no-speech` error, then `end`; the
+//                                     page restarts it with start(), which
+//                                     fires `start` again. This cycle runs
+//                                     whether or not .enabled is set.
 //           .script  = ["sentence", ...]  emitted in order, one per gapMs
 //           .gapMs   = 1500
 //           .say("sentence")          emit one final result now
@@ -25,7 +31,7 @@
   if (window.__rig) return
 
   const rig = {
-    recognizer: { enabled: false, script: [], gapMs: 1500, active: [] },
+    recognizer: { enabled: false, script: [], gapMs: 1500, noSpeechMs: 8000, active: [] },
     synthesis: { unavailable: false },
   }
   window.__rig = rig
@@ -65,6 +71,7 @@
       if (this._running) throw new DOMException("already started", "InvalidStateError")
       this._running = true
       rig.recognizer.active.push(this)
+      this._heardAt = Date.now()
       setTimeout(() => this._fire("start", {}), 0)
       this._tick()
     }
@@ -76,6 +83,10 @@
         if (rig.recognizer.enabled && rig.recognizer.script.length > 0) {
           this._emit(rig.recognizer.script.shift())
         }
+        if (Date.now() - this._heardAt >= rig.recognizer.noSpeechMs) {
+          this._fire("error", { error: "no-speech" })
+          return this._end()
+        }
         this._tick()
       }, rig.recognizer.gapMs)
     }
@@ -83,6 +94,7 @@
     _emit(text) {
       const alternative = { transcript: String(text), confidence: 0.9 }
       const result = Object.assign([alternative], { isFinal: true, length: 1 })
+      this._heardAt = Date.now()
       this._fire("result", { resultIndex: 0, results: [result] })
     }
 
