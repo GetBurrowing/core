@@ -735,6 +735,109 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
   end
 
+  # ── Delete account (task 01a1934d stage 2) ─────────────────────────────────
+
+  describe "delete account" do
+    defp confirm_button(view),
+      do:
+        view |> render() |> query("[data-role=settings-delete-account-confirm]") |> Enum.to_list()
+
+    defp confirm_disabled?(view) do
+      [button] = confirm_button(view)
+      LazyHTML.attribute(button, "disabled") != []
+    end
+
+    defp type_confirm(view, text),
+      do: view |> form("#settings-delete-account-form", %{"confirm" => text}) |> render_change()
+
+    test "the row opens the sheet, which says what is removed and that it can't be undone" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+
+      refute has_element?(view, "#settings-delete-account-sheet[data-open=true]")
+      view |> element("[data-role=settings-delete-account]") |> render_click()
+      assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
+
+      removed = view |> element("[data-role=settings-delete-account-removed]") |> render()
+      assert removed =~ "name, email address and photo are removed"
+      assert removed =~ "signed out everywhere"
+
+      assert has_element?(
+               view,
+               "[data-role=settings-delete-account-irreversible]",
+               "This can't be undone."
+             )
+
+      refute has_element?(view, "[data-role=settings-delete-account-sole-admin]")
+    end
+
+    test "confirm stays disabled until DELETE is typed" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      view |> element("[data-role=settings-delete-account]") |> render_click()
+
+      assert confirm_disabled?(view)
+
+      for text <- ["", "delete", "DELET", "DELETE NOW", " DELETE"] do
+        type_confirm(view, text)
+        assert confirm_disabled?(view), inspect(text)
+      end
+
+      type_confirm(view, "DELETE")
+      refute confirm_disabled?(view)
+    end
+
+    test "the form is a CSRF-carrying POST to /account/delete" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      html = view |> element("[data-role=settings-delete-account]") |> render_click()
+
+      [form] = html |> query("#settings-delete-account-form") |> Enum.to_list()
+      assert LazyHTML.attribute(form, "action") == ["/account/delete"]
+      assert LazyHTML.attribute(form, "method") == ["post"]
+
+      assert html
+             |> query("#settings-delete-account-form input[name=_csrf_token]")
+             |> Enum.count() == 1
+
+      assert %{plug: PlatformWeb.AccountDeletionController, plug_opts: :delete} =
+               Phoenix.Router.route_info(
+                 PlatformWeb.Router,
+                 "POST",
+                 "/account/delete",
+                 "localhost"
+               )
+    end
+
+    test "the sole admin sees the refusal inline and cannot confirm" do
+      sole = root!()
+      assert Accounts.sole_admin?(sole)
+      {:ok, view, _html} = live(authed(sole), "/settings")
+      view |> element("[data-role=settings-delete-account]") |> render_click()
+
+      assert has_element?(
+               view,
+               "[data-role=settings-delete-account-sole-admin]",
+               "You're the only admin"
+             )
+
+      assert confirm_disabled?(view)
+
+      [input] =
+        view |> render() |> query("[data-role=settings-delete-account-input]") |> Enum.to_list()
+
+      assert LazyHTML.attribute(input, "disabled") != []
+    end
+
+    test "?sheet=delete_account&error=sole_admin (the controller's refusal) reopens it with the message" do
+      sole = root!()
+      {:ok, view, _html} = live(authed(sole), "/settings?sheet=delete_account&error=sole_admin")
+
+      assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
+      assert has_element?(view, "[data-role=settings-delete-account-sole-admin]")
+    end
+  end
+
   # ── Notifications (task 01a1557a-e538 stage 4) ─────────────────────────────
 
   defp channel_with!(user) do

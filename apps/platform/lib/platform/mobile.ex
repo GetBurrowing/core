@@ -388,6 +388,47 @@ defmodule Platform.Mobile do
   end
 
   @doc """
+  Close every native-app door a user holds, for
+  `Platform.Accounts.delete_own_account/2` (task 01a1934d stage 2): stamp
+  `revoked_at` on each live session (as `revoke_session/1` does), delete every
+  APNs alert, FCM and PushKit VoIP device row the user registered (as
+  `unregister_device/2` does, across all installs), and delete every
+  unconsumed exchange and handoff login code.
+
+  Bulk statements, so it can run inside the caller's transaction. Returns
+  the counts.
+  """
+  @spec revoke_all_for_user(String.t()) :: %{
+          sessions: non_neg_integer(),
+          devices: non_neg_integer(),
+          codes: non_neg_integer()
+        }
+  def revoke_all_for_user(user_id) when is_binary(user_id) do
+    now = DateTime.utc_now()
+
+    {sessions, _} =
+      from(s in AppSession, where: s.user_id == ^user_id and is_nil(s.revoked_at))
+      |> Repo.update_all(set: [revoked_at: now])
+
+    devices =
+      for schema <- [ApnsDevice, FcmDevice, ApnsVoipDevice], reduce: 0 do
+        acc ->
+          {n, _} = Repo.delete_all(from(d in schema, where: d.user_id == ^user_id), log: false)
+          acc + n
+      end
+
+    {codes, _} =
+      from(c in AppLoginCode,
+        where:
+          c.user_id == ^user_id and is_nil(c.consumed_at) and
+            c.purpose in ^AppLoginCode.purposes()
+      )
+      |> Repo.delete_all()
+
+    %{sessions: sessions, devices: devices, codes: codes}
+  end
+
+  @doc """
   Remove the user's device rows (APNs alert, FCM and PushKit VoIP) for one
   app install. Idempotent.
   """

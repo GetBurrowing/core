@@ -773,4 +773,219 @@ defmodule Platform.AccountsTest do
       for _ <- 1..5, do: assert(Accounts.install_owner().id == ctx.oldest_admin.id)
     end
   end
+
+  # ── Self-service deletion (task 01a1934d stage 2) ────────────────────
+
+  describe "delete_own_account/2" do
+    alias Platform.Chat
+    alias Platform.Chat.Message
+    alias Platform.Chat.Participant
+    alias Platform.Mobile
+    alias Platform.Mobile.ApnsDevice
+    alias Platform.Mobile.ApnsVoipDevice
+    alias Platform.Mobile.AppLoginCode
+    alias Platform.Mobile.AppSession
+    alias Platform.Mobile.FcmDevice
+
+    setup do
+      seed_bystander_acme_membership!()
+      {:ok, user} = Accounts.find_or_create_from_oidc(oidc_attrs(%{name: "Dana Delete"}))
+      %{user: user}
+    end
+
+    defp pkce_pair do
+      verifier = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+      {verifier, :crypto.hash(:sha256, verifier) |> Base.url_encode64(padding: false)}
+    end
+
+    defp app_session!(user) do
+      {verifier, challenge} = pkce_pair()
+      {:ok, code} = Mobile.issue_exchange_code(user, challenge)
+
+      {:ok, result} =
+        Mobile.exchange_code(code, verifier, %{
+          app_install_id: "install-del",
+          device_name: "Phone"
+        })
+
+      result
+    end
+
+    defp authored!(user) do
+      {:ok, space} =
+        Chat.create_space(%{
+          name: "Deletion",
+          slug: "deletion-#{System.unique_integer([:positive])}",
+          kind: "channel"
+        })
+
+      {:ok, participant} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: user.id,
+          display_name: user.name,
+          avatar_url: "https://avatars.example/dana.png",
+          joined_at: DateTime.utc_now()
+        })
+
+      message =
+        %Message{}
+        |> Message.changeset(%{
+          space_id: space.id,
+          participant_id: participant.id,
+          content_type: "text",
+          content: "kept after deletion",
+          author_user_id: user.id,
+          author_display_name: user.name,
+          author_avatar_url: "https://avatars.example/dana.png"
+        })
+        |> Repo.insert!()
+
+      {participant, message}
+    end
+
+    test "scrubs the row's PII, archives it and stamps deleted_at", %{user: user} do
+      {:ok, user} =
+        user
+        |> Accounts.User.changeset(%{avatar_url: "https://a.example/x.png", avatar_source: :oidc})
+        |> Repo.update()
+
+      assert {:ok, deleted} = Accounts.delete_own_account(user)
+
+      row = Repo.reload!(deleted)
+      assert row.id == user.id
+      assert row.name == "Deleted user"
+      assert row.email == "deleted+#{user.id}@deleted.invalid"
+      assert is_nil(row.avatar_url)
+      assert row.avatar_source == :generated
+      assert row.oidc_sub == "deleted:#{user.id}"
+      assert %DateTime{} = row.deleted_at
+      assert %DateTime{} = row.archived_at
+      assert row.archived_reason == "self-deleted"
+      assert row.archived_by_user_id == user.id
+      refute row.email =~ user.email
+    end
+
+    test "anonymises chat authorship and keeps message content", %{user: user} do
+      {participant, message} = authored!(user)
+
+      assert {:ok, _} = Accounts.delete_own_account(user)
+
+      kept = Repo.get!(Message, message.id)
+      assert kept.content == "kept after deletion"
+      assert kept.author_user_id == user.id
+      assert kept.author_display_name == "Deleted user"
+      assert is_nil(kept.author_avatar_url)
+
+      renamed = Repo.get!(Participant, participant.id)
+      assert renamed.display_name == "Deleted user"
+      assert is_nil(renamed.avatar_url)
+    end
+
+    test "revokes every app session and deletes devices and unconsumed codes", %{user: user} do
+      %{token: token, session: session, handoff_code: handoff} = app_session!(user)
+
+      {:ok, _} =
+        Mobile.register_device(session, %{
+          "token" => String.duplicate("de1e", 16),
+          "environment" => "sandbox",
+          "bundle_id" => "com.kobo-ai.burrow",
+          "app_install_id" => "install-del"
+        })
+
+      {:ok, _} =
+        Mobile.register_device(session, %{
+          "platform" => "android",
+          "token" => "fcmDel:APA91b" <> String.duplicate("Del_T0ken-", 12),
+          "package_name" => "com.koboai.burrow",
+          "app_install_id" => "install-del"
+        })
+
+      {:ok, _} =
+        Mobile.register_voip_device(session, %{
+          "token" => String.duplicate("401b", 16),
+          "environment" => "sandbox",
+          "bundle_id" => "com.kobo-ai.burrow",
+          "app_install_id" => "install-del"
+        })
+
+      {_verifier, challenge} = pkce_pair()
+      {:ok, _exchange} = Mobile.issue_exchange_code(user, challenge)
+      {:ok, handoff2} = Mobile.issue_handoff_code(session)
+
+      assert {:ok, %Accounts.User{id: live_id}, _} = Mobile.verify_bearer(token)
+      assert live_id == user.id
+
+      assert {:ok, _} = Accounts.delete_own_account(user)
+
+      assert %AppSession{revoked_at: %DateTime{}} = Repo.get_by!(AppSession, id: session.id)
+      assert :error = Mobile.verify_bearer(token)
+
+      for schema <- [ApnsDevice, FcmDevice, ApnsVoipDevice] do
+        assert Repo.aggregate(from(d in schema, where: d.user_id == ^user.id), :count) == 0
+      end
+
+      assert Repo.aggregate(
+               from(c in AppLoginCode, where: c.user_id == ^user.id and is_nil(c.consumed_at)),
+               :count
+             ) == 0
+
+      assert {:error, :invalid_code} = Mobile.consume_handoff_code(handoff)
+      assert {:error, :invalid_code} = Mobile.consume_handoff_code(handoff2)
+    end
+
+    test "is irreversible: unarchive and relink are refused", %{user: user} do
+      assert {:ok, deleted} = Accounts.delete_own_account(user)
+
+      assert {:error, :deleted} = Accounts.unarchive_user(deleted)
+      assert {:error, :deleted} = Accounts.relink_oidc_identity(deleted, "new-sub-#{user.id}")
+      assert {:error, :deleted} = Accounts.delete_own_account(deleted)
+
+      row = Repo.reload!(deleted)
+      assert %DateTime{} = row.archived_at
+      assert row.oidc_sub == "deleted:#{user.id}"
+    end
+
+    test "a later OIDC login with the old sub creates a new, empty user", %{user: user} do
+      old_sub = user.oidc_sub
+      old_email = user.email
+      assert {:ok, _} = Accounts.delete_own_account(user)
+
+      assert {:ok, fresh} =
+               Accounts.find_or_create_from_oidc(%{
+                 sub: old_sub,
+                 email: old_email,
+                 name: "Back Again"
+               })
+
+      refute fresh.id == user.id
+      assert is_nil(fresh.deleted_at)
+      assert Repo.reload!(user).name == "Deleted user"
+    end
+
+    test "refuses the install's sole admin and writes nothing", %{user: user} do
+      {:ok, _} = Tenancy.promote_to_admin(user)
+      assert [%{id: id}] = Accounts.install_admins()
+      assert id == user.id
+
+      assert Accounts.sole_admin?(user)
+      assert {:error, :sole_admin} = Accounts.delete_own_account(user)
+
+      row = Repo.reload!(user)
+      assert row.name == user.name
+      assert is_nil(row.deleted_at)
+      assert is_nil(row.archived_at)
+    end
+
+    test "an admin with another admin beside them can delete", %{user: user} do
+      {:ok, other} = Accounts.find_or_create_from_oidc(oidc_attrs(%{}))
+      {:ok, _} = Tenancy.promote_to_admin(user)
+      {:ok, _} = Tenancy.promote_to_admin(other)
+
+      refute Accounts.sole_admin?(user)
+      assert {:ok, _} = Accounts.delete_own_account(user)
+      assert [%{id: id}] = Accounts.install_admins()
+      assert id == other.id
+    end
+  end
 end

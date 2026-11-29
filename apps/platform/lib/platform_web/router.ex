@@ -990,6 +990,9 @@ defmodule PlatformWeb.Router do
     # Task 01a1ccd4 stage 2: the web install switcher's consent hop.
     get("/switcher/connect", SwitcherConnectController, :show)
     post("/switcher/connect", SwitcherConnectController, :allow)
+    # Task 01a1934d stage 2: self-service account deletion (CSRF-protected
+    # POST from the Settings sheet; session users only).
+    post("/account/delete", AccountDeletionController, :delete)
 
     live_session :authenticated,
       on_mount: [
