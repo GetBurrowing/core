@@ -210,7 +210,8 @@ defmodule Platform.Meetings.AssistantFallback do
     participant_id = ctx.participant_id
 
     receive do
-      {:new_message, %Message{participant_id: ^participant_id, metadata: %{"meeting_fallback" => @tag}}} ->
+      {:new_message,
+       %Message{participant_id: ^participant_id, metadata: %{"meeting_fallback" => @tag}}} ->
         :ok
 
       _other ->
@@ -231,6 +232,9 @@ defmodule Platform.Meetings.AssistantFallback do
       )
     )
   rescue
+    # A watcher outliving a test's sandbox owner reads as "no reply yet"; the
+    # timeout path touches no database.
+    DBConnection.OwnershipError -> false
     _ -> false
   end
 

@@ -1816,7 +1816,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `Repo.one` sits inside `if Platform.UUID.valid?(...)` (the meetings.ex
     # `:platform_uuid_guard` entry, 26 -> 27 by the same change). A malformed
     # id answers nil, so both callers return {:error, :not_found}.
-    "platform/meetings.ex" => 27,
+    #
+    # 27 -> 28 with task 01a223a2 v3 stage 2: `get_live_room/1` pins
+    # `r.space_id == ^space_id`, the same shape as `get_active_room/1`. Its
+    # two callers pass `meeting.chat_space_id` read out of the column
+    # (`AssistantFallback.room_for_meeting/1`, after `meeting_space/1`
+    # guarded the meeting id, and `ServiceState.report_runtime/2` with a
+    # `%Meeting{}` struct), so no boundary id reaches it unguarded.
+    "platform/meetings.ex" => 28,
     # Task01a17f00: row locks/retries pin persisted meeting/transcript FK ids;
     # legacy transcript hook resolves a schema space_id and capture timestamp.
     # Task01a1830b synthesis hook also locks its validated meeting identity.

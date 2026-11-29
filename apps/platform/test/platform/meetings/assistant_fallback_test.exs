@@ -423,7 +423,9 @@ defmodule Platform.Meetings.AssistantFallbackTest do
       assert asked.metadata["meeting_fallback_request"] == "text_backup"
 
       assert {:ok, %{status: :completed}} = IntentQueue.get(meeting.id, row.id)
-      assert %{tier: :switched, reason: :answering_from_backup} = ServiceState.get(room.id).assistant
+
+      assert %{tier: :switched, reason: :answering_from_backup} =
+               ServiceState.get(room.id).assistant
     end
 
     test "an unanswerable Burrow: assistant down :no_backup, thinking cleared",
@@ -475,8 +477,7 @@ defmodule Platform.Meetings.AssistantFallbackTest do
 
       backup_participant_id = signal.participant_id
 
-      assert_receive {:agent_typing,
-                      %{participant_id: ^backup_participant_id, typing: false}},
+      assert_receive {:agent_typing, %{participant_id: ^backup_participant_id, typing: false}},
                      2_000
 
       state = await_assistant(room, :down)
@@ -509,7 +510,9 @@ defmodule Platform.Meetings.AssistantFallbackTest do
         })
 
       Process.sleep(600)
-      assert %{tier: :switched, reason: :answering_from_backup} = ServiceState.get(room.id).assistant
+
+      assert %{tier: :switched, reason: :answering_from_backup} =
+               ServiceState.get(room.id).assistant
     end
 
     test "a room that is recording still moves the assistant's tier",
