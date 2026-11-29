@@ -196,8 +196,10 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
   end
 
   test "marks: triangle for reduced, x-in-disc for down, nothing for switched; labels state the condition" do
-    assert render_component(&ServiceNotice.tier_mark/1, tier: :reduced) =~
-             "hero-exclamation-triangle"
+    reduced = render_component(&ServiceNotice.tier_mark/1, tier: :reduced)
+    assert reduced =~ "hero-exclamation-triangle"
+    # A bg-* utility would repaint the masked glyph and hide it.
+    refute reduced =~ ~r/\bbg-/
 
     assert render_component(&ServiceNotice.tier_mark/1, tier: :down) =~ "hero-x-circle"
     assert render_component(&ServiceNotice.tier_mark/1, tier: :switched) == ""

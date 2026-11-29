@@ -372,7 +372,10 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       data-tier={@tier}
       aria-hidden="true"
       class={[
-        "absolute -top-0.5 -right-0.5 size-3.5 rounded-full bg-base-100",
+        # No background utility: a hero icon is a mask painted with
+        # currentColor through background-color, so a bg class would
+        # repaint the glyph itself (measured on the stage 4 rig).
+        "absolute -top-0.5 -right-0.5 size-3.5",
         icon_class(@tier)
       ]}
     >
