@@ -203,6 +203,9 @@ defmodule PlatformWeb.ChatLive.MeetingServiceRecordingTest do
         {path, room} = surface(kind)
         view = join!(member_conn(conn), path)
         transcription_down!(room)
+        # Drain the down-state broadcast first, so nothing queued refreshes
+        # the strap after the row below is written.
+        assert @down in strap_texts(view)
 
         # A live row written with no broadcast: nothing has woken the hooks.
         Repo.insert!(%Recording{room_id: room.id, space_id: room.space_id, status: "recording"})
