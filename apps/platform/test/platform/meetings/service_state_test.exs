@@ -280,7 +280,8 @@ defmodule Platform.Meetings.ServiceStateTest do
     # Since task 01a2239d every install has the seeded meeting-assistant row
     # (no voice runtime) and the Voice front door as its text backup, so a
     # room opens already answering from the backup.
-    assert %{tier: :switched, reason: :answering_from_backup} = ServiceState.get(room.id).assistant
+    assert %{tier: :switched, reason: :answering_from_backup} =
+             ServiceState.get(room.id).assistant
 
     :ok = ServiceState.assistant(room.id, :down, :no_backup)
     :ok = ServiceState.assistant(room.id, :down, :no_backup)

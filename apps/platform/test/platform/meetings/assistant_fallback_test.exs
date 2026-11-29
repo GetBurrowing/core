@@ -122,9 +122,8 @@ defmodule Platform.Meetings.AssistantFallbackTest do
   defp offline_assistant!(user) do
     # Reuse the row migration 20261128210000 seeds on every install.
     agent =
-      Repo.one(
-        from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))
-      ) || agent!("meeting-assistant", "Burrow")
+      Repo.one(from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))) ||
+        agent!("meeting-assistant", "Burrow")
 
     {:ok, _runtime, _token} =
       Federation.register_voice_runtime(user.id, agent, %{

@@ -92,9 +92,7 @@ defmodule Platform.Meetings.ReadinessTest do
   # database starts with it. Reuse that row; insert only when a test has
   # cleared it.
   defp seeded_assistant do
-    Repo.one(
-      from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id))
-    )
+    Repo.one(from(a in Agent, where: a.slug == "meeting-assistant" and is_nil(a.workspace_id)))
   end
 
   # An install that predates the seeding migration: no row at all.
