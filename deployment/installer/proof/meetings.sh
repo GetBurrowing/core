@@ -89,7 +89,7 @@ done
 [[ -n "$name" && -n "$workdir" && -n "$src" && -n "$core_image" && -n "$https_port" && -n "$ssh_port" ]] ||
   die "--name, --workdir, --src, --core-image, --https-port and --ssh-port are required"
 check_name "$name"
-check_workdir "$workdir" "$name"
+check_workdir "$name" "$workdir"
 mkdir -p "$workdir"
 host="burrow-$name.test"
 export PYTHONPATH="$src/deployment/installer"
