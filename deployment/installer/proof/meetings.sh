@@ -184,8 +184,25 @@ while read -r ref; do
     { line FAIL a_pull_pinned "$ref"; write_results; exit 1; }
 done < <(sed -n 's/^ *image: "\(.*@sha256:.*\)"$/\1/p' "$pre/compose.yaml")
 sed -i '/^ *image: ".*@sha256:.*"$/d' "$pre/compose.yaml"
+# The embeddings model the render names, fetched once into a host cache from
+# the registry's pinned source and checked against its sha256.
+model=$(sed -n 's#^ *- "/models/\(.*\.gguf\)"$#\1#p' "$workdir/render/compose.yaml" | head -1)
+cache=${MODEL_CACHE:-$HOME/models/proof-cache}
+mkdir -p "$cache"
+read -r model_url model_sha < <(python3 - "$model" <<'PY'
+import sys
+from burrow_install import registry
+src = next(v for v in registry.EMBEDDINGS_MODELS.values() if v["file"] == sys.argv[1])
+print(src["url"], src["sha256"])
+PY
+)
+if [[ ! -s "$cache/$model" ]]; then
+  curl -fsSL -o "$cache/$model.part" "$model_url" && mv "$cache/$model.part" "$cache/$model"
+fi
+echo "$model_sha  $cache/$model" | sha256sum -c --quiet - ||
+  { line FAIL a_model "sha256 of $model"; write_results; exit 1; }
 "$here/preload.sh" --workdir "$workdir" --render "$pre" --pull-missing-public \
-  --file "$HOME/models/qwen3-embedding-0.6b-gguf/Qwen3-Embedding-0.6B-f16.gguf=models/Qwen3-Embedding-0.6B-f16.gguf" \
+  --file "$cache/$model=models/$model" \
   >"$logs/preload.log" 2>&1 ||
   { line FAIL a_preload "see preload.log"; write_results; exit 1; }
 line PASS a_vm_up_preload
