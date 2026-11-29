@@ -124,10 +124,13 @@ defmodule Platform.Meetings.Readiness do
       media_reach: guard(fn -> media_reach_piece(livekit, rendered) end),
       transcription_primary: guard(fn -> primary_piece(rendered) end),
       transcription_backup: guard(fn -> backup_piece(rendered) end),
-      transcription_device: entry(:missing, :device_transcription_not_built),
+      # Built in stage 4 (task 01a223a2): each participant's own browser
+      # recognizer; a browser without one reports it per room
+      # (ServiceState `:device_transcription_unavailable`).
+      transcription_device: entry(:ok, nil),
       spoken_replies: assistant,
       assistant_runtime: assistant,
-      assistant_backup: entry(:missing, :assistant_backup_not_built),
+      assistant_backup: guard(fn -> assistant_backup_piece() end),
       intent_model: guard(fn -> intent_piece() end)
     }
   end
@@ -469,6 +472,15 @@ defmodule Platform.Meetings.Readiness do
     _ -> entry(:down, :check_failed)
   catch
     :exit, _ -> entry(:down, :check_failed)
+  end
+
+  # The assistant's text backup (stage 3): the install's own agent until the
+  # front door lands. A fresh install has none until its owner connects an AI.
+  defp assistant_backup_piece do
+    case Platform.Meetings.AssistantFallback.backup() do
+      nil -> entry(:missing, :no_backup)
+      _ -> entry(:ok, nil)
+    end
   end
 
   defp entry(state, reason \\ nil), do: %{state: state, reason: reason}

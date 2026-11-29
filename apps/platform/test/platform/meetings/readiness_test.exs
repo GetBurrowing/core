@@ -227,13 +227,28 @@ defmodule Platform.Meetings.ReadinessTest do
       assert %{state: :ok} = Readiness.pieces().transcription_primary
     end
 
-    test "fallbacks that are not built yet say so" do
-      pieces = Readiness.pieces()
+    test "device transcription is built; the assistant backup is missing until one exists" do
+      saved = Application.fetch_env(:platform, :meeting_assistant_backup)
 
-      assert %{state: :missing, reason: :device_transcription_not_built} =
-               pieces.transcription_device
+      on_exit(fn ->
+        case saved do
+          {:ok, v} -> Application.put_env(:platform, :meeting_assistant_backup, v)
+          :error -> Application.delete_env(:platform, :meeting_assistant_backup)
+        end
+      end)
 
-      assert %{state: :missing, reason: :assistant_backup_not_built} = pieces.assistant_backup
+      assert %{state: :ok, reason: nil} = Readiness.pieces().transcription_device
+
+      Application.put_env(:platform, :meeting_assistant_backup, :none)
+      assert %{state: :missing, reason: :no_backup} = Readiness.pieces().assistant_backup
+
+      Application.put_env(
+        :platform,
+        :meeting_assistant_backup,
+        {:agent, %Platform.Agents.Agent{slug: "backup"}}
+      )
+
+      assert %{state: :ok} = Readiness.pieces().assistant_backup
     end
 
     test "assistant runtime and spoken replies: not seeded, then offline" do

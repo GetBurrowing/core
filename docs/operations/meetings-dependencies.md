@@ -110,8 +110,8 @@ The proof script `deployment/installer/proof/meetings.sh` reads the table betwee
 
 - Reading `meetings.status` as the core's health: `status` at the top of `/health` stays `ok` and the response stays 200 whatever the meetings state, so a status-only probe never restarts a working core.
 - Treating a not-yet-built fallback as a fault in the install. These pieces read below ok on every install until the work that builds them ships, so no install reads `meetings.status: ok` before then:
-  - `transcription_device` reads missing (`device_transcription_not_built`) until stage 4 of task 01a223a2.
-  - `assistant_backup` reads missing (`assistant_backup_not_built`) until stage 3.
+  - `transcription_device` reads ok since stage 4 of task 01a223a2 (each participant's browser recognizer; a browser without one is reported per room).
+  - `assistant_backup` reads ok when a text backup exists (the install's own agent), else missing (`no_backup`): a fresh install has none until its owner connects an AI.
   - `transcription_backup` reads missing (`transcriber_backup_unsupported`) until the transcriber's fallback ships and core sets `:meetings_transcriber_backup_supported`.
   - `media_reach` reads reduced (`turn_not_rendered` or `turn_off`) until TURN/TLS on 443 ships and the installer renders `MEETINGS_TURN`.
   - `assistant_runtime` and `spoken_replies` read missing on installer targets until the meeting voice agent is packaged.
