@@ -68,10 +68,11 @@ The `piece` column is the `Platform.Meetings.Readiness` piece the row maps to. A
 - **Server speech-to-text tier: by decision only.** A fresh install
   transcribes on the device by design. No local speech model fits any
   measured tier: the small model needs 4319 MiB against the 3524 MiB line,
-  and the tiny English int8 model (about 617 MB) has unproven quality. Kobo
-  pays for no hosted speech key (the operator speech-key secret stays unset
-  and the 01a22279 re-mint stays on hold). Ryan has been asked whether browser
-  transcription is acceptable as the default. If he says no, a server
+  and the tiny English int8 model (about 617 MB) has unproven quality. The
+  operator pays for no hosted speech key (the operator speech-key secret stays
+  unset and the 01a22279 re-mint stays on hold). The product owner has been
+  asked whether browser transcription is acceptable as the default. If the
+  answer is no, a server
   speech-to-text tier is added as its own task; task 01a223a2 builds nothing
   for it, and the proof script reports it as `WAITING_ON server_stt`.
 - **Second speech-to-text provider.** The transcriber reads one
