@@ -177,6 +177,14 @@ const MeetingTranscript = {
         this._render()
         if (this._followLive) this._scrollToBottom()
       })
+
+      // Device transcription lines (v3 stage 5): a segment one participant's
+      // own recognizer heard never travels through the media server, so the
+      // server pushes each accepted one to every page, the speaker's own
+      // included. It is a final speaker line like any caption.
+      this.handleEvent("meeting:transcript-line", (line = {}) => {
+        this._onCaption({ detail: { ...line, final: true } })
+      })
     }
 
     // The host is the scroll container. Guarded because the vitest
@@ -475,12 +483,20 @@ const MeetingTranscript = {
  *   with a gap: "not transcribed 19:42–19:43 · a backup took over"
  *   no gap:     "19:42 · a backup took over · nothing was missed"
  * A gap no backup filled reads "not transcribed 19:42–19:45".
+ * The primary coming back with nothing lost reads
+ * "19:42 · transcription is back · nothing was missed".
  */
 function gapMarkerText(entry, formatTime) {
   const start = Date.parse(entry.started_at)
   const end = Date.parse(entry.ended_at)
   if (!Number.isFinite(start)) return entry.text || ""
   const a = formatTime(start)
+  // The primary transcriber coming back (v3 stage 5): logged at the switch,
+  // never worded as a backup taking over.
+  if (entry.took_over === "primary") {
+    if (!Number.isFinite(end) || end <= start) return `${a} · transcription is back · nothing was missed`
+    return `not transcribed ${a}–${formatTime(end)}`
+  }
   const took = entry.took_over === "backup" || entry.took_over === "device"
   if (!Number.isFinite(end) || end <= start) {
     return `${a} · a backup took over · nothing was missed`

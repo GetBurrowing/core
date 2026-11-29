@@ -100,7 +100,9 @@ defmodule Platform.Meetings.PubSub do
   `{:meeting_service_state, room_id, state}`,
   `{:meeting_transcript_gap, room_id, entry}` and
   `{:meeting_service_recording, room_id}` (a recording in the room started
-  or stopped; re-read `Meetings.live_recording_for_room/1`, v3 stage 3),
+  or stopped; re-read `Meetings.live_recording_for_room/1`, v3 stage 3) and
+  `{:meeting_device_line, room_id, line}` (an accepted device transcript
+  line for every page's pane, v3 stage 5),
   for a surface that must not take the room topic's participant events.
   """
   @spec service_topic(binary()) :: String.t()

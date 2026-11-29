@@ -113,13 +113,16 @@ dev container's `MEETINGS_STT_*` names (respawn with `EXTRA_ENV`).
 ### (d) Two people in their own CDP targets, with fake media
 
 ```bash
-$KIT/rig.sh chrome-up    # CDP on the rig host's 127.0.0.1:19222 only
+$KIT/rig.sh chrome-up    # two Chromes: person A on 127.0.0.1:19222, person B on :19224
 ```
 
 From the machine that drives CDP, tunnel to it with its own ssh process
 (`ssh -f -N -o ControlMaster=no -L 127.0.0.1:<p>:127.0.0.1:19222 <user>@<rig host>`).
-Create two browser contexts (`Target.createBrowserContext`), one target in
-each (`Target.createTarget` with that `browserContextId`), install
+One person per Chrome: a second browser context inside one headless Chrome
+hangs after it joins a call, so `chrome-up` starts `rig-01a223a2-chrome`
+(person A, port 19222) and `rig-01a223a2-chrome2` (person B, port 19224),
+each with its own profile. In each, create your own target
+(`Target.createTarget`, never an index into `/json/list`), install
 `cdp_stubs.js` in each with `Page.addScriptToEvaluateOnNewDocument`, then
 sign each in: `http://127.0.0.1:14033/dev/login?as=a` and `?as=b` (the
 loopback forward `chrome-up` starts; see below).

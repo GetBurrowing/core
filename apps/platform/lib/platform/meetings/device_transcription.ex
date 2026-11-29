@@ -58,8 +58,10 @@ defmodule Platform.Meetings.DeviceTranscription do
          :ok <- rate(caller.participant_id || caller.user_id),
          {:ok, transcript} <-
            Meetings.ensure_transcript(%{room_id: caller.room_name, space_id: caller.space_id}),
-         {:ok, _updated} <- Meetings.append_segment(transcript.id, segment(caller, text, params)) do
+         segment = segment(caller, text, params),
+         {:ok, _updated} <- Meetings.append_segment(transcript.id, segment) do
       _ = ServiceState.segment_source(room, "device")
+      broadcast_line(room, segment)
       {:ok, %{transcript_id: transcript.id}}
     else
       {:error, reason} when is_atom(reason) ->
@@ -113,8 +115,29 @@ defmodule Platform.Meetings.DeviceTranscription do
       else: :ok
   end
 
+  # A device line never travels through the media server, so no page's
+  # transcript pane would see it: every call surface in the room (the
+  # speaker's own included) gets it on the room's service topic and pushes
+  # it to its pane (v3 stage 5, review F1a).
+  defp broadcast_line(room, segment) do
+    line = %{
+      id: segment["id"],
+      speaker: segment["speaker_name"] || "Unknown",
+      identity: segment["participant_identity"],
+      text: segment["text"],
+      timestamp: System.system_time(:millisecond)
+    }
+
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      Platform.Meetings.PubSub.service_topic(room.id),
+      {:meeting_device_line, room.id, line}
+    )
+  end
+
   defp segment(caller, text, params) do
     %{
+      "id" => "device-" <> Platform.Types.UUIDv7.generate(),
       "participant_identity" => "user:" <> caller.user_id,
       "speaker_name" => Map.get(caller, :display_name),
       "text" => text,

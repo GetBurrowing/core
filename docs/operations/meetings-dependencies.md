@@ -74,7 +74,7 @@ The `piece` column is the `Platform.Meetings.Readiness` piece the row maps to. A
   asked whether browser transcription is acceptable as the default. If the
   answer is no, a server
   speech-to-text tier is added as its own task; task 01a223a2 builds nothing
-  for it, and the proof script reports it as `WAITING_ON server_stt`.
+  for it, and the proof script reports it as `DECISION_PENDING transcription_primary`.
 - **Second speech-to-text provider.** The transcriber reads one
   `STT_BASE_URL` (meeting-transcriber `src/meeting_transcriber/config.py:66`).
   Task 01a2257c-9b21-7000-b39c-a8b12577b9d2 adds a fallback adapter reading `STT_FALLBACK_*` and

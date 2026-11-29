@@ -12,6 +12,12 @@
  * With no recognizer, or one the browser refuses (permission, service
  * error), it pushes `device_transcription_unavailable` so the meeting shows
  * the down notice rather than going quiet.
+ *
+ * A watchdog covers the recognizer that claims to run and does nothing
+ * (v3 stage 5, review F3a): no `onstart` within `startTimeoutMs` (5 s) of
+ * start(), or, once started, no result and no error for `silenceMs` (30 s)
+ * while the viewer's mic is live (`micLive()`), reports it unavailable too.
+ * A muted mic is not silence, so that window only counts while it is live.
  */
 
 const FATAL_ERRORS = new Set(["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"])
@@ -28,13 +34,19 @@ export class MeetingDeviceTranscription {
    * @param {Window} [opts.win]
    * @param {string} [opts.lang]
    */
-  constructor({ push, win, lang } = {}) {
+  constructor({ push, win, lang, micLive, startTimeoutMs, silenceMs } = {}) {
     this._push = push
     this._win = win
     this._lang = lang || (win && win.navigator && win.navigator.language) || "en-US"
+    this._micLive = typeof micLive === "function" ? micLive : () => true
+    this._startTimeoutMs = startTimeoutMs || 5000
+    this._silenceMs = silenceMs || 30000
     this._rec = null
     this._wanted = false
     this._reported = false
+    this._startTimer = null
+    this._silenceTimer = null
+    this._quietMs = 0
   }
 
   get running() {
@@ -66,9 +78,19 @@ export class MeetingDeviceTranscription {
     rec.continuous = true
     rec.interimResults = false
     rec.lang = this._lang
-    rec.onresult = (event) => this._onResult(event)
+    rec.onstart = () => {
+      if (this._rec !== rec) return
+      this._clearStartTimer()
+      this._armSilence()
+    }
+    rec.onresult = (event) => {
+      this._quietMs = 0
+      this._onResult(event)
+    }
     rec.onerror = (event) => {
+      this._quietMs = 0
       if (event && FATAL_ERRORS.has(event.error)) {
+        this._clearTimers()
         this._rec = null
         this._wanted = false
         this._unavailable()
@@ -87,11 +109,14 @@ export class MeetingDeviceTranscription {
       this._rec = null
       this._wanted = false
       this._unavailable()
+      return
     }
+    this._armStart(rec)
   }
 
   stop() {
     this._wanted = false
+    this._clearTimers()
     const rec = this._rec
     this._rec = null
     if (rec) {
@@ -101,6 +126,55 @@ export class MeetingDeviceTranscription {
         // already stopped
       }
     }
+  }
+
+  // ── Watchdog ───────────────────────────────────────────────────────────
+
+  _armStart(rec) {
+    if (this._startTimer) return
+    this._startTimer = setTimeout(() => {
+      this._startTimer = null
+      if (this._rec === rec && this._wanted) this._dead()
+    }, this._startTimeoutMs)
+  }
+
+  // Ticks once a second; only a live mic adds to the quiet window.
+  _armSilence() {
+    if (this._silenceTimer) return
+    this._quietMs = 0
+    this._silenceTimer = setInterval(() => {
+      if (!this._wanted) return this._clearTimers()
+      if (this._micLive()) this._quietMs += 1000
+      if (this._quietMs >= this._silenceMs) this._dead()
+    }, 1000)
+  }
+
+  _clearStartTimer() {
+    if (this._startTimer) clearTimeout(this._startTimer)
+    this._startTimer = null
+  }
+
+  _clearTimers() {
+    this._clearStartTimer()
+    if (this._silenceTimer) clearInterval(this._silenceTimer)
+    this._silenceTimer = null
+    this._quietMs = 0
+  }
+
+  // The recognizer claims to run and does nothing: stop it and say so.
+  _dead() {
+    const rec = this._rec
+    this._wanted = false
+    this._clearTimers()
+    this._rec = null
+    if (rec) {
+      try {
+        rec.stop()
+      } catch (_e) {
+        // already stopped
+      }
+    }
+    this._unavailable()
   }
 
   _onResult(event) {

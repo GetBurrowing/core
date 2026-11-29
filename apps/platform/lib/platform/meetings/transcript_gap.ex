@@ -7,9 +7,12 @@ defmodule Platform.Meetings.TranscriptGap do
 
       %{"kind" => "gap", "id" => uuid, "start_time" => ms,
         "started_at" => iso8601, "ended_at" => iso8601,
-        "took_over" => "backup" | "device" | nil}
+        "took_over" => "backup" | "device" | "primary" | nil}
 
   `ended_at == started_at` means a backup took over with nothing missed.
+  `took_over: "primary"` is the primary transcriber coming back from a
+  backup or the device (v3 stage 5): logged at the switch, and never worded
+  as a backup taking over.
 
   NEVER add a `"text"`, `"participant_identity"` or `"speaker_name"` key.
   The stored `search_vector` column (migration 20260804014331) and
@@ -24,7 +27,7 @@ defmodule Platform.Meetings.TranscriptGap do
   pane, the design canvas wording).
   """
 
-  @took_over ~w(backup device)
+  @took_over ~w(backup device primary)
 
   @doc "Build a gap entry. `start_time` is ms on the transcript's own clock."
   @spec build(map()) :: map()
@@ -66,9 +69,15 @@ defmodule Platform.Meetings.TranscriptGap do
   defp render(entry, sep) do
     from = hh_mm(entry["started_at"])
     to = hh_mm(entry["ended_at"])
-    took = if entry["took_over"], do: "a backup took over"
+    took = if entry["took_over"] in ["backup", "device"], do: "a backup took over"
 
     cond do
+      entry["took_over"] == "primary" and no_gap?(entry) ->
+        Enum.join([from, "transcription is back", "nothing was missed"], sep)
+
+      entry["took_over"] == "primary" ->
+        "not transcribed #{from}–#{to}"
+
       no_gap?(entry) and took -> Enum.join([from, took, "nothing was missed"], sep)
       took -> Enum.join(["not transcribed #{from}–#{to}", took], sep)
       true -> "not transcribed #{from}–#{to}"

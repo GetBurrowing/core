@@ -694,6 +694,9 @@ defmodule Platform.Meetings.IntentClassifier do
   defp classify_or_skip(payload, room_id, state) do
     case Roles.assignee_for(@responsibility_key) do
       nil ->
+        # v3 stage 5 (review F2b): no classifier is never silence for an ask
+        # that names the meeting assistant; the name match runs the ladder.
+        _ = route_assistant_vocative(payload, room_id, Map.get(payload, :meeting_id))
         note_no_assignee(room_id, state)
 
       agent ->
@@ -1253,6 +1256,15 @@ defmodule Platform.Meetings.IntentClassifier do
 
         settle_skeleton(skeleton, enqueue_result)
 
+        # v3 stage 5 (review F2b): an answer that routes to nobody (no role
+        # maps, or off_topic) is not where a named ask to the meeting
+        # assistant ends. Its closed role enum has no assistant role, so the
+        # name match runs the ladder; it enqueues only when the leading
+        # vocative IS the assistant's display name, and dedupes on its own key.
+        if target_role in [nil, @no_target_role] do
+          _ = route_assistant_vocative(payload, room_id, meeting_id)
+        end
+
         :telemetry.execute(
           [:platform, :meetings, :intent_classified],
           %{count: 1},
@@ -1274,6 +1286,10 @@ defmodule Platform.Meetings.IntentClassifier do
         :ok
 
       {:error, reason} ->
+        # v3 stage 5 (review F2b): the classifier failing is never silence
+        # for an ask that names the meeting assistant.
+        _ = route_assistant_vocative(payload, room_id, meeting_id)
+
         # The whole ghost surface, in one branch. A chunk whose model
         # call errored NEVER reaches the queue, so nothing downstream
         # will ever close the card it opened. `:timed_out` is the

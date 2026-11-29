@@ -9,6 +9,16 @@ Standard library only. Speaks the common chat-completions shape:
   POST /v1/chat/completions  answers every prompt with one fixed sentence,
                              streaming (server-sent events) or not
 
+A request whose system prompt is the meeting intent classifier's (it
+starts "You are a meeting intent classifier") gets classifier JSON instead,
+mirroring the classifier's own schema: {"intent", "target_role",
+"confidence", "dedupe_key", "evidence_quote"}. When the transcript chunk
+(the user message) leads with the meeting assistant's display name, the
+answer is `open_question`, quoting the chunk verbatim, and targets the role
+the roster line for slug `meeting-assistant` serves, or null when the
+assistant holds no role (core then reaches it by name). Anything else is
+`off_topic`.
+
 Flags:
   --fail   answer every request with HTTP 503 (a backup that errors)
   --hang   accept every request and never answer (a backup that is
@@ -20,6 +30,7 @@ method, path and status only, never a request body.
 
 import argparse
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +39,7 @@ MODEL = "rig-stub"
 SENTENCE = "This is the rig stub answering."
 
 
-def completion(created):
+def completion(created, content=SENTENCE):
     return {
         "id": f"chatcmpl-rig-{created}",
         "object": "chat.completion",
@@ -37,11 +48,49 @@ def completion(created):
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": SENTENCE},
+                "message": {"role": "assistant", "content": content},
                 "finish_reason": "stop",
             }
         ],
         "usage": {"prompt_tokens": 0, "completion_tokens": 7, "total_tokens": 7},
+    }
+
+
+CLASSIFIER_MARK = "you are a meeting intent classifier"
+ROSTER_LINE = re.compile(r'^- "(?P<name>[^"]+)" \(slug `(?P<slug>[^`]+)`\) serves the `(?P<role>[^`]+)` role', re.M)
+
+
+def _text(message):
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return content if isinstance(content, str) else ""
+
+
+def classifier_answer(messages):
+    """Classifier JSON for a classifier-shaped request, else None."""
+    system = " ".join(_text(m) for m in messages if isinstance(m, dict) and m.get("role") == "system")
+    if CLASSIFIER_MARK not in system.lower():
+        return None
+    chunk = next((_text(m) for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), "")
+    roster = {m.group("slug"): (m.group("name"), m.group("role")) for m in ROSTER_LINE.finditer(system)}
+    name, role = roster.get("meeting-assistant", ("Burrow", None))
+    lead = chunk.strip().lower()
+    if lead.startswith(name.lower()) and len(lead) > len(name):
+        subject = re.sub(r"[^a-z0-9]+", "_", lead[len(name) :]).strip("_")[:40] or "ask"
+        return {
+            "intent": "open_question",
+            "target_role": role,
+            "confidence": 0.9,
+            "dedupe_key": f"open_question:{subject}",
+            "evidence_quote": chunk.strip(),
+        }
+    return {
+        "intent": "off_topic",
+        "target_role": None,
+        "confidence": 0.2,
+        "dedupe_key": "off_topic:small_talk",
+        "evidence_quote": "",
     }
 
 
@@ -104,6 +153,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._gate():
             return
         created = int(time.time())
+        messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+        answer = classifier_answer(messages)
+        content = json.dumps(answer) if answer is not None else SENTENCE
         if body.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -112,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             events = [
                 chunk(created, {"role": "assistant"}),
-                chunk(created, {"content": SENTENCE}),
+                chunk(created, {"content": content}),
                 chunk(created, {}, "stop"),
             ]
             for event in events:
@@ -122,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             self.close_connection = True
         else:
-            self._json(200, completion(created))
+            self._json(200, completion(created, content))
 
 
 def main():

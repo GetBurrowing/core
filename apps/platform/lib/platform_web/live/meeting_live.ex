@@ -7014,12 +7014,23 @@ defmodule PlatformWeb.MeetingLive do
     {participants, transcriber_present?}
   end
 
-  # The CC button's aria-label/title (task 01a1eb27 stage 1). The pulse dot
-  # is aria-hidden, so the transcription state reaches screen readers here.
+  # The Transcription control's accessible name and tooltip (task 01a1eb27
+  # stage 1; renamed in task 01a223a2 v3 stage 5, review F5a). The feature
+  # has one name, Transcription, never "captions" (canvas 01a223a8). When
+  # transcription is reduced or down, the name IS the condition ("Transcription,
+  # running on your device, accuracy may be lower"); `aria-pressed` carries
+  # whether the text is shown. Otherwise it says what a click does. The pulse
+  # dot is aria-hidden, so "being transcribed" reaches screen readers here.
   @doc false
-  def captions_toggle_label(captions_visible?, transcriber_present?) do
-    base = if captions_visible?, do: "Hide captions", else: "Show captions"
-    if transcriber_present?, do: base <> " (meeting is being transcribed)", else: base
+  def captions_toggle_label(captions_visible?, transcriber_present?, transcription \\ nil) do
+    case PlatformWeb.Components.Meetings.ServiceNotice.transcription_label(transcription) do
+      condition when is_binary(condition) ->
+        condition
+
+      nil ->
+        base = if captions_visible?, do: "Hide transcription", else: "Show transcription"
+        if transcriber_present?, do: base <> " (meeting is being transcribed)", else: base
+    end
   end
 
   # The CC menu's rows (task 01a1eb27 stage 2). ONE private component that

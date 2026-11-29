@@ -161,7 +161,14 @@ const MeetingClient = {
     // Task 01a223a2 stage 4: the device recognizer and the system voice,
     // each driven only by a server push.
     const pushService = (event, payload) => this.pushEvent(event, payload)
-    this._deviceTranscription = new MeetingDeviceTranscription({ push: pushService, win: window })
+    // The watchdog counts silence only while this viewer's mic is live.
+    // With no room yet (or no local participant) the mic is not live.
+    const micLive = () => {
+      const room = this._room
+      const lp = room && room.localParticipant
+      return lp ? lp.isMicrophoneEnabled === true : false
+    }
+    this._deviceTranscription = new MeetingDeviceTranscription({ push: pushService, win: window, micLive })
     this._systemVoice = new MeetingSystemVoice({ push: pushService, win: window })
     this.handleEvent("meeting:transcription-device", (payload) =>
       this._deviceTranscription.apply(payload),

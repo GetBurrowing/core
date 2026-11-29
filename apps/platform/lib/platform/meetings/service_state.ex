@@ -230,6 +230,13 @@ defmodule Platform.Meetings.ServiceState do
               gap: nil
           }
 
+        # The device was transcribing while the server transcriber was gone:
+        # its return is the switch back, logged now rather than on the next
+        # primary segment (v3 stage 5, review F3b). Quiet, like every
+        # recovery from reduced.
+        %{source: "device", reason: :no_server_transcription} ->
+          apply_source(room, %{current | transcription: transcription}, "primary")
+
         _ ->
           %{current | transcription: transcription}
       end
@@ -349,12 +356,12 @@ defmodule Platform.Meetings.ServiceState do
     if t.source == source and t.tier == tier do
       %{current | transcription: Map.delete(t, :absent_since)}
     else
-      took_over = if source in ["backup", "device"], do: source
+      # Every source change is logged at the switch (v3 stage 5, review
+      # F3b): a backup or the device taking over, and the primary coming
+      # back, which nothing took over from (`took_over: "primary"`).
+      took_over = source
       gap_start = if current.gap, do: current.gap.started_at, else: now
-
-      if current.gap || took_over do
-        write_gap(room, gap_start, now, took_over)
-      end
+      write_gap(room, gap_start, now, took_over)
 
       # Whether this change lost speech ("About 1 minute wasn't
       # transcribed.") or not ("Nothing was missed.").
@@ -456,10 +463,14 @@ defmodule Platform.Meetings.ServiceState do
           base.transcription
       end
 
+    # An answerable backup is not a switch until a hand-off happens
+    # (`AssistantFallback.hand_off/3` moves it): the assistant starts normal
+    # (v3 stage 5, review F2c). With no backup at all it is offline from the
+    # start.
     assistant =
       case {pieces[:assistant_runtime], pieces[:assistant_backup]} do
         {%{state: :ok}, _} -> base.assistant
-        {_, %{state: :ok}} -> %{base.assistant | tier: :switched, reason: :answering_from_backup}
+        {_, %{state: :ok}} -> base.assistant
         {%{}, %{}} -> %{base.assistant | tier: :down, reason: :no_backup}
         _ -> base.assistant
       end

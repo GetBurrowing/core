@@ -26,6 +26,8 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       on-device recognizer (`assets/js/lib/meeting_device_transcription.js`);
     * `meeting:transcript-gaps` `%{entries: [gap]}` - gap entries for the
       transcript pane, the room's existing ones on join and each new one;
+    * `meeting:transcript-line` `%{id, speaker, identity, text, timestamp}` -
+      an accepted device transcript line, to every page in the room;
     * `meeting:system-voice` `%{id, text}` - a text-backup reply to speak
       (`assets/js/lib/meeting_system_voice.js`).
   """
@@ -123,6 +125,14 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   defp handle_info({:meeting_service_state, room_id, state}, socket) do
     if room_id == socket.assigns[:meeting_service_room_id],
       do: {:halt, put_state(socket, state)},
+      else: {:halt, socket}
+  end
+
+  # An accepted device transcript line (v3 stage 5): every page's pane draws
+  # it, the speaker's own included. Another room's line is ignored.
+  defp handle_info({:meeting_device_line, room_id, line}, socket) do
+    if room_id == socket.assigns[:meeting_service_room_id],
+      do: {:halt, push_event(socket, "meeting:transcript-line", line)},
       else: {:halt, socket}
   end
 

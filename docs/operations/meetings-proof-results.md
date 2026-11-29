@@ -54,3 +54,10 @@ changed after it, so the next run will print different lines:
   01a224e4-c99f-7000-9aff-b42050870014. The unpublished transcriber image is
   task 01a2257c-968c-7000-be11-8baf9b75e81e; it has no line here because this tier transcribes on the
   device.
+- Since v3 stage 5, `meetings.sh` prints `WAITING_ON` only for a real task
+  id. The two lines above that named no task now read
+  `DECISION_PENDING transcription_primary ... (server transcription tier awaits a product decision)`
+  and `OWNER_ACTION assistant_backup missing no_backup (connect an AI model)`.
+  Neither kind counts as a miss. The script also removes every render copy
+  it made beside the workdir (`preload-render`, which carried
+  `secrets.env` and `user-data`) on every exit path.

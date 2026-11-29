@@ -25,6 +25,7 @@ MEDIA_TCP_PORT="${MEDIA_TCP_PORT:-7881}"
 MEDIA_UDP_PORT="${MEDIA_UDP_PORT:-7882}"
 STUB_PORT="${STUB_PORT:-18080}"
 CHROME_PORT="${CHROME_PORT:-19222}"
+CHROME2_PORT="${CHROME2_PORT:-19224}"
 DEV_PROXY_PORT="${DEV_PROXY_PORT:-14033}"
 PROXY_IMAGE="${PROXY_IMAGE:-docker.io/alpine/socat:latest}"
 STUB_IMAGE="${STUB_IMAGE:-docker.io/library/python:3.12-slim}"
@@ -38,6 +39,7 @@ DEV_HOST_NAME="${DEV_HOST_NAME:-host.containers.internal}"
 MEDIA_CTR=rig-01a223a2-media
 STUB_CTR=rig-01a223a2-stub
 CHROME_CTR=rig-01a223a2-chrome
+CHROME2_CTR=rig-01a223a2-chrome2
 PROXY_CTR=rig-01a223a2-devproxy
 TRANSCRIBER_CTR=rig-01a223a2-transcriber
 
@@ -185,15 +187,23 @@ cmd_stub_up() {
 cmd_chrome_up() {
   need_dev
   mkdir -p "$RIG_DIR" && chmod 700 "$RIG_DIR"
-  podman container exists "$CHROME_CTR" && die "$CHROME_CTR already exists; run down first"
-  port_free t "$CHROME_PORT" || die "tcp $CHROME_PORT is in use on the rig host"
   ensure_image "$CHROME_IMAGE"
-  podman run -d --name "$CHROME_CTR" --network host \
-    --entrypoint /headless-shell/headless-shell "$CHROME_IMAGE" \
-    --no-sandbox --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CHROME_PORT" \
-    --remote-allow-origins='*' --use-fake-device-for-media-stream \
-    --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required \
-    --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" >/dev/null
+  # One Chrome per person: a second browser context in one headless Chrome
+  # hangs after it joins a call (review round 1), so person B gets their own.
+  local ctr port
+  for pair in "$CHROME_CTR:$CHROME_PORT" "$CHROME2_CTR:$CHROME2_PORT"; do
+    ctr=${pair%%:*}
+    port=${pair##*:}
+    podman container exists "$ctr" && die "$ctr already exists; run down first"
+    port_free t "$port" || die "tcp $port is in use on the rig host"
+    podman run -d --name "$ctr" --network host \
+      --entrypoint /headless-shell/headless-shell "$CHROME_IMAGE" \
+      --no-sandbox --remote-debugging-address=127.0.0.1 --remote-debugging-port="$port" \
+      --remote-allow-origins='*' --use-fake-device-for-media-stream \
+      --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required \
+      --user-data-dir="/tmp/$ctr-profile" \
+      --host-resolver-rules="MAP $DEV_HOST_NAME 127.0.0.1" >/dev/null
+  done
   # Camera and microphone need a secure context, and a plain-http LAN origin
   # is not one; loopback is. So the rig's pages load the dev server through
   # a loopback forward (this headless build ignores the insecure-origin flag).
@@ -202,12 +212,12 @@ cmd_chrome_up() {
   ensure_image "$PROXY_IMAGE"
   podman run -d --name "$PROXY_CTR" --network host "$PROXY_IMAGE" \
     "TCP-LISTEN:$DEV_PROXY_PORT,bind=127.0.0.1,fork,reuseaddr" "TCP:$RIG_HOST_IP:$DEV_PORT" >/dev/null
-  log "$CHROME_CTR up, CDP on 127.0.0.1:$CHROME_PORT (rig host loopback; tunnel to reach it)"
+  log "$CHROME_CTR (person A) CDP on 127.0.0.1:$CHROME_PORT, $CHROME2_CTR (person B) on 127.0.0.1:$CHROME2_PORT (rig host loopback; tunnel to reach them)"
   log "$PROXY_CTR up: pages load the dev server at http://127.0.0.1:$DEV_PROXY_PORT"
 }
 
 cmd_down() {
-  for ctr in "$TRANSCRIBER_CTR" "$PROXY_CTR" "$CHROME_CTR" "$STUB_CTR" "$MEDIA_CTR"; do
+  for ctr in "$TRANSCRIBER_CTR" "$PROXY_CTR" "$CHROME_CTR" "$CHROME2_CTR" "$STUB_CTR" "$MEDIA_CTR"; do
     if podman rm -f "$ctr" >/dev/null 2>&1; then log "removed $ctr"; fi
   done
   if [ -f "$RIG_DIR/pulled-images" ]; then

@@ -23,7 +23,9 @@
 # Then tears the VM down (vm-down.sh) unless --keep, and writes the result
 # lines to <workdir>/meetings-proof-results.md.
 #
-# Exit status: non-zero on any FAIL or NOT_RUN. A WAITING_ON is not a miss.
+# Exit status: non-zero on any FAIL or NOT_RUN. WAITING_ON (a filed task id),
+# OWNER_ACTION (the install's owner does it) and DECISION_PENDING (a product
+# decision) are not misses.
 # Prints piece names, states, reason codes and key NAMES only: never a value,
 # never user-data or secrets.env.
 set -euo pipefail
@@ -34,6 +36,27 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 results=()
 misses=0
+
+# Every render copy this script makes OUTSIDE the workdir (vm-down removes
+# the workdir and nothing beside it). A copy carries secrets.env, and
+# user-data where the target renders one, so each goes on every exit path:
+# the normal end, an error exit, and INT/TERM (v3 stage 5).
+copies=()
+scrub_copies() {
+  local c
+  for c in "${copies[@]}"; do rm -rf "$c"; done
+  copies=()
+}
+armed=0
+on_exit() {
+  local rc=$?
+  if [[ $armed -eq 1 ]]; then teardown; fi
+  scrub_copies
+  return $rc
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 line() {
   results+=("$*")
   echo "$*"
@@ -168,7 +191,7 @@ for raw in open(sys.argv[1]):
         print(svc, m.group(1))
 PY
 )
-trap teardown EXIT
+armed=1
 
 "$here/vm-up.sh" --name "$name" --workdir "$workdir" --render "$workdir/render" \
   --https-port "$https_port" --ssh-port "$ssh_port" >"$logs/vm-up.log" 2>&1 ||
@@ -178,6 +201,7 @@ trap teardown EXIT
 # itself, and preload gets a copy of the render without them.
 pre=$logs/preload-render
 rm -rf "$pre"
+copies+=("$pre")
 cp -R "$workdir/render" "$pre"
 while read -r ref; do
   "$here/vm-exec.sh" --workdir "$workdir" -- sudo docker pull -q "$ref" >>"$logs/preload.log" 2>&1 ||
@@ -205,6 +229,7 @@ echo "$model_sha  $cache/$model" | sha256sum -c --quiet - ||
   --file "$cache/$model=models/$model" \
   >"$logs/preload.log" 2>&1 ||
   { line FAIL a_preload "see preload.log"; write_results; exit 1; }
+scrub_copies
 line PASS a_vm_up_preload
 
 "$here/vm-exec.sh" --workdir "$workdir" -- sudo cat /opt/burrow/tls/root.crt >"$workdir/root.crt"
@@ -247,7 +272,6 @@ waiting_for() {
   assistant_runtime | spoken_replies) echo "01a2257c-94bc-7000-a1af-d9b71936d973" ;;
   media_reach) echo "01a2257c-9ce4-7000-b6e1-f54387e6f4b6" ;;
   intent_model) echo "01a1e65e-58a1-7000-9e68-5927f5ff6822" ;;
-  assistant_backup) echo "owner-connects-an-ai" ;;
   *) echo "" ;;
   esac
 }
@@ -257,12 +281,14 @@ for piece in livekit media_reach transcription_primary transcription_backup tran
   if [[ "$piece" == transcription_primary ]]; then
     if [[ "$s" == reduced && "$r" == local_speech_tier_too_small ]]; then
       line PASS b_transcription_primary "reduced $r (device tier, the normal path here)"
-      line WAITING_ON server_stt "no local model fits this tier and no key is provisioned (cost decision)"
+      line DECISION_PENDING transcription_primary "$s $r (server transcription tier awaits a product decision)"
     else
       line FAIL b_transcription_primary "$s $r"
     fi
   elif [[ "$s" == ok ]]; then
     line PASS "b_$piece" ok
+  elif [[ "$piece" == assistant_backup && "$s" == missing ]]; then
+    line OWNER_ACTION assistant_backup "$s $r (connect an AI model)"
   elif [[ -n "$(waiting_for "$piece")" ]]; then
     line WAITING_ON "$(waiting_for "$piece")" "$piece $s $r"
   else
@@ -289,6 +315,7 @@ line NOT_RUN d5_deny_speech_synthesis "browser step, needs the scripted sign-in 
 for case_ in livekit stt; do
   copy=$workdir/render-$case_
   rm -rf "$copy"
+  copies+=("$copy")
   cp -R "$workdir/render" "$copy"
   if [[ $case_ == livekit ]]; then
     sed -i '/^LIVEKIT_API_SECRET=/d' "$copy/secrets.env"

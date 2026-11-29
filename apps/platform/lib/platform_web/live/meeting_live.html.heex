@@ -2577,10 +2577,21 @@
               <button
                 type="button"
                 phx-click="toggle_captions_meeting"
-                aria-label={captions_toggle_label(@captions_visible, @transcriber_present?)}
-                aria-describedby="meeting-transcription-condition"
+                aria-label={
+                  captions_toggle_label(
+                    @captions_visible,
+                    @transcriber_present?,
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )
+                }
                 aria-pressed={to_string(@captions_visible)}
-                title={captions_toggle_label(@captions_visible, @transcriber_present?)}
+                title={
+                  captions_toggle_label(
+                    @captions_visible,
+                    @transcriber_present?,
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )
+                }
                 data-role="meeting-captions-toggle"
                 data-active={to_string(@captions_visible)}
                 class={[
@@ -2604,8 +2615,10 @@
                     assigns[:meeting_service] && @meeting_service.transcription
                   )
                 } />
-                <%!-- The condition, for screen readers (task 01a223a2 stage 4):
-                     the toggle's own label stays the captions label. --%>
+                <%!-- The condition, also kept as text (task 01a223a2 stage 4).
+                     Since v3 stage 5 the control's own name states it, so it
+                     is no longer referenced by aria-describedby (that would
+                     read it twice). --%>
                 <span id="meeting-transcription-condition" class="sr-only">
                   {PlatformWeb.Components.Meetings.ServiceNotice.transcription_label(
                     assigns[:meeting_service] && @meeting_service.transcription
