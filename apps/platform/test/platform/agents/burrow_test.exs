@@ -107,9 +107,7 @@ defmodule Platform.Agents.BurrowTest do
       assert {:ok, _agent} = Burrow.ensure(owner.id, "codex")
 
       assert [front_door] =
-               Repo.all(
-                 from(a in Platform.Agents.Agent, where: a.slug == "meeting-assistant")
-               )
+               Repo.all(from(a in Platform.Agents.Agent, where: a.slug == "meeting-assistant"))
 
       assert front_door.name == "Burrow"
       assert {front_door.kind, front_door.accepts_chat} == {"native", true}

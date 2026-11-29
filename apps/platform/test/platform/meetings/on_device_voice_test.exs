@@ -258,7 +258,7 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
       for state <- [:online, :offline] do
         if state == :offline, do: RuntimePresence.untrack(runtime.runtime_id)
 
-        assert (OnDeviceVoice.answerable?(agent) == :ok) == ReplyFailure.runtime_alive?(agent),
+        assert OnDeviceVoice.answerable?(agent) == :ok == ReplyFailure.runtime_alive?(agent),
                "disagreed while #{state}"
       end
 
