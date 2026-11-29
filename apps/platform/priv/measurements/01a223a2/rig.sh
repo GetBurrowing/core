@@ -136,8 +136,7 @@ true = Node.connect(node)
 {result, _} = :erpc.call(node, Code, :eval_string, [System.fetch_env!("RIG_CODE")], 60_000)
 if is_binary(result), do: IO.puts(result), else: IO.inspect(result, limit: 50)
 EXS
-  podman exec -e RIG_CODE="$code" -e RIG_DEV_HOST="$DEV_HOST_NAME" \
-    -e RIG_MEDIA_PORT="$MEDIA_PORT" "$DEV_CONTAINER" \
+  podman exec -e RIG_CODE="$code" "$DEV_CONTAINER" \
     sh -c 'cd /tmp && elixir --sname "rig$$" /tmp/rig_rpc.exs'
 }
 
@@ -156,7 +155,7 @@ cmd_wire() {
       |> Map.new(fn line -> [k, v] = String.split(line, "=", parts: 2); {k, v} end)
     File.rm!(path)
     Application.put_env(:platform, :livekit,
-      url: "ws://" <> System.fetch_env!("RIG_DEV_HOST") <> ":" <> System.fetch_env!("RIG_MEDIA_PORT"),
+      url: "ws://'"$DEV_HOST_NAME:$MEDIA_PORT"'",
       api_key: env["LIVEKIT_API_KEY"],
       api_secret: env["LIVEKIT_API_SECRET"]
     )
