@@ -194,7 +194,11 @@ defmodule PlatformWeb.Components.Voice do
         :if={@turn[:note]}
         class="voice-reply-note mt-1 block text-xs text-secondary"
         data-reply-note
-      >{@turn[:note]}</span>
+      >{@turn[:note]}</span><span
+        :if={@turn[:meta]}
+        class="meta mt-1 block text-xs text-subtle"
+        data-reply-from
+      >{@turn[:meta]}</span>
     </div>
     """
   end
@@ -705,6 +709,9 @@ defmodule PlatformWeb.Components.Voice do
     doc: "`:popover` is a bottom sheet on a phone and a popover under #partner at lg"
 
   def partner_sheet(assigns) do
+    {front, others} = Enum.split_with(assigns.partners, &(&1.agent.slug == assigns.default_slug))
+    assigns = assign(assigns, front: front, others: others)
+
     ~H"""
     <.sheet
       id="partner-sheet"
@@ -722,29 +729,59 @@ defmodule PlatformWeb.Components.Voice do
         Voice with
       </h2>
       <div id="partner-list" class="flex flex-col">
-        <button
-          :for={p <- @partners}
-          type="button"
-          id={"partner-opt-#{p.agent.id}"}
-          class={[
-            "opt flex w-full items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200",
-            row_hover(@variant)
-          ]}
-          data-current={p.agent.id == @current_id && "true"}
-          phx-click="pick_partner"
-          phx-value-id={p.agent.id}
+        <.partner_opt
+          :for={p <- @front}
+          partner={p}
+          current_id={@current_id}
+          default_slug={@default_slug}
+          variant={@variant}
+        />
+        <p
+          :if={@front != [] and @others != []}
+          id="partner-group-label"
+          class="px-2.5 pt-3 pb-1 text-xs text-subtle"
         >
-          <.avatar name={p.agent.name} slot={p.slot} class="size-9 text-sm" />
-          <span class="min-w-0 flex-1">
-            <b class="block text-[15px] font-semibold text-base-content">{p.agent.name}</b>
-            <small class="block text-xs text-subtle">
-              {partner_subtitle(p, @default_slug)}
-            </small>
-          </span>
-          <small :if={p.agent.id == @current_id} class="text-sm text-subtle">current</small>
-        </button>
+          Or talk to one agent
+        </p>
+        <.partner_opt
+          :for={p <- @others}
+          partner={p}
+          current_id={@current_id}
+          default_slug={@default_slug}
+          variant={@variant}
+        />
       </div>
     </.sheet>
+    """
+  end
+
+  attr :partner, :map, required: true
+  attr :current_id, :string, default: nil
+  attr :default_slug, :string, required: true
+  attr :variant, :atom, required: true
+
+  defp partner_opt(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={"partner-opt-#{@partner.agent.id}"}
+      class={[
+        "opt flex w-full items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200",
+        row_hover(@variant)
+      ]}
+      data-current={@partner.agent.id == @current_id && "true"}
+      phx-click="pick_partner"
+      phx-value-id={@partner.agent.id}
+    >
+      <.avatar name={@partner.agent.name} slot={@partner.slot} class="size-9 text-sm" />
+      <span class="min-w-0 flex-1">
+        <b class="block text-[15px] font-semibold text-base-content">{@partner.agent.name}</b>
+        <small class="block text-xs text-subtle">
+          {partner_subtitle(@partner, @default_slug)}
+        </small>
+      </span>
+      <small :if={@partner.agent.id == @current_id} class="text-sm text-subtle">current</small>
+    </button>
     """
   end
 
@@ -1113,7 +1150,7 @@ defmodule PlatformWeb.Components.Voice do
 
   defp listen_class(_partner, _state), do: nil
 
-  defp partner_subtitle(%{agent: %{slug: slug}}, slug), do: "your default · knows every space"
+  defp partner_subtitle(%{agent: %{slug: slug}}, slug), do: "Answers, or asks the right agent"
   defp partner_subtitle(p, _), do: p.description || "agent"
 
   defp initial(name) when is_binary(name) and name != "",

@@ -332,7 +332,20 @@ defmodule PlatformWeb.VoiceLiveTest do
       assert first == "partner-opt-#{burrow.id}"
 
       burrow_row = q(d, "#partner-opt-#{burrow.id}")
-      assert text(burrow_row, "small.block") == "your default · knows every space"
+      assert text(burrow_row, "small.block") == "Answers, or asks the right agent"
+
+      # The others sit under a quiet group label, after the front door
+      # (task 01a2239d stage 4). The label is not a row.
+      assert text(d, "#partner-group-label") == "Or talk to one agent"
+
+      order =
+        d
+        |> q("#partner-list > *")
+        |> Enum.map(&(&1 |> LazyHTML.attribute("id") |> List.first()))
+
+      assert Enum.take(order, 2) == ["partner-opt-#{burrow.id}", "partner-group-label"]
+      assert "partner-opt-#{pixel.id}" in Enum.drop(order, 2)
+      assert d |> q("#partner-list > .opt#partner-group-label") |> Enum.count() == 0
       assert LazyHTML.attribute(burrow_row, "data-current") == ["true"]
       assert LazyHTML.text(burrow_row) =~ "current"
 

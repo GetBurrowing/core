@@ -124,7 +124,12 @@ defmodule PlatformWeb.VoiceLive do
       otherwise: the last pick is remembered per user on the device by the
       `VoiceContext` hook and pushed back on mount AND on every reconnect (a
       reconnect mounts this LiveView afresh, which used to drop the user back
-      on Burrow mid-conversation). With no Burrow visible the
+      on Burrow mid-conversation). Only a partner the user PICKED is
+      remembered: picking the front door stores nothing, and a stored
+      front-door id is forgotten silently (task 01a2239d stage 4). A
+      front-door reply another agent answered (`front_door.answered_by`)
+      reads "from <Name> · {clock}" under the bubble, and each of its chunks
+      restarts the answer timer. With no Burrow visible the
       pill reads "No voice partner" and the mic is disabled. A partner that
       is not `voice_reachable?` keeps the pill but disables the mic, and the
       listen line reads "{partner} can't talk right now.". On the device
@@ -388,7 +393,7 @@ defmodule PlatformWeb.VoiceLive do
          |> end_session()
          |> stop_native()
          |> switch_partner(partner)
-         |> push_event("voice_saved", %{key: partner_key(socket), id: partner.agent.id})}
+         |> push_event("voice_saved", %{key: partner_key(socket), id: picked_id(partner)})}
     end
   end
 
@@ -1138,6 +1143,7 @@ defmodule PlatformWeb.VoiceLive do
     }
 
     turn = if note = opts[:note], do: Map.put(turn, :note, note), else: turn
+    turn = attribute(turn, socket, message)
     ids = Enum.reject([message.id, opts[:also]], &is_nil/1)
 
     socket
@@ -1148,6 +1154,21 @@ defmodule PlatformWeb.VoiceLive do
     |> assign(:native_announce, "#{partner.agent.name} replied")
     |> stream_insert(:turns, turn)
   end
+
+  # A front-door reply answered by another agent (task 01a2239d stage 4)
+  # carries `front_door.answered_by`; its bubble meta reads "from <Name> ·
+  # {clock}". The name comes from the partner list only, never an id.
+  defp attribute(turn, socket, %{metadata: %{"front_door" => %{"answered_by" => by}}})
+       when is_binary(by) do
+    with %{agent: %{id: fd_id}} when fd_id != by <- socket.assigns.partner,
+         %{agent: %{name: name}} <- Enum.find(socket.assigns.partners, &(&1.agent.id == by)) do
+      Map.put(turn, :meta, "from #{name} · #{clock(nil)}")
+    else
+      _ -> turn
+    end
+  end
+
+  defp attribute(turn, _socket, _message), do: turn
 
   # The awaited turn's reply-failure notice (task 01a2239d stage 1): the
   # turn is over. Only while a turn is awaited (thinking, or already timed
@@ -1213,14 +1234,25 @@ defmodule PlatformWeb.VoiceLive do
         socket
         |> assign(:native_stream, %{chunk_id: id, said: [], seq: 0, stopped?: false})
         |> speak_chunk(text, chunk[:done] == true)
+        |> front_door_activity()
 
       match?(%{chunk_id: ^id, stopped?: false}, stream) ->
-        speak_chunk(socket, text, chunk[:done] == true)
+        socket
+        |> speak_chunk(text, chunk[:done] == true)
+        |> front_door_activity()
 
       true ->
         socket
     end
   end
+
+  # Every chunk of a front-door reply is activity (task 01a2239d stage 4),
+  # even one with no whole sentence yet: a routed answer still streaming at
+  # 50 s is never cut off by the 60 s timer.
+  defp front_door_activity(%{assigns: %{partner: %{agent: %{slug: @default_slug}}}} = socket),
+    do: start_answer_timer(socket)
+
+  defp front_door_activity(socket), do: socket
 
   defp speak_chunk(socket, text, done?) do
     stream = socket.assigns.native_stream
@@ -1454,6 +1486,14 @@ defmodule PlatformWeb.VoiceLive do
       nil ->
         push_event(socket, "voice_saved", %{key: partner_key(socket), id: nil})
 
+      # A stored front door is no pick (task 01a2239d stage 4): the tab opens
+      # on it anyway, and the device forgets the id, silently.
+      %{agent: %{slug: @default_slug}} = partner ->
+        socket =
+          if current_id(socket) == id, do: socket, else: switch_partner(socket, partner)
+
+        push_event(socket, "voice_saved", %{key: partner_key(socket), id: nil})
+
       %{agent: %{id: ^id}} when socket.assigns.partner.agent.id == id ->
         socket
 
@@ -1461,6 +1501,14 @@ defmodule PlatformWeb.VoiceLive do
         switch_partner(socket, partner)
     end
   end
+
+  # The id the device remembers for a pick: none for the front door, which
+  # the tab opens on without one.
+  defp picked_id(%{agent: %{slug: @default_slug}}), do: nil
+  defp picked_id(partner), do: partner.agent.id
+
+  defp current_id(%{assigns: %{partner: %{agent: %{id: id}}}}), do: id
+  defp current_id(_socket), do: nil
 
   defp restore_context(%{assigns: %{context_restored?: true}} = socket, _id), do: socket
   defp restore_context(socket, id) when not is_binary(id), do: socket
