@@ -113,6 +113,9 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
     # 2): a hero-* icon rendered aria-hidden beside base-content text.
     {"assets/js/hooks/meeting_device_panel.js",
      ~r/^const ERROR_ICON_CLASS = "hero-exclamation-circle [^"]* text-error"$/},
+    # The device strap's switched-tier glyph (task 01a223a2 stage 4).
+    {"assets/js/hooks/meeting_device_panel.js",
+     ~r/^const SWITCHED_ICON_CLASS = "hero-information-circle [^"]* text-info"$/},
     # (VideoTile's mic/camera-off glyph left this list in stage 3: it is
     # `text-error-content` on a solid error well, not a hue on text.)
     # The People tab's mic/camera glyph (hero-* span).

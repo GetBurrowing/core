@@ -22,6 +22,8 @@ defmodule PlatformWeb.AdminLive do
      socket
      |> assign(:page_title, "Admin")
      |> assign(:sign_in_admin?, Platform.SignInAdmin.Config.enabled?())
+     # Task 01a223a2 stage 4: the one Meetings status row.
+     |> assign(:meetings_line, meetings_line())
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
      # agent is connected, for root admins (the only ones who can open it). It
      # stays while Burrow runs on the starter allowance: the owner's own plan
@@ -32,6 +34,14 @@ defmodule PlatformWeb.AdminLive do
          (not Platform.Agents.Burrow.connected?() or
             Platform.Agents.Burrow.Starter.active?(Platform.Agents.Burrow.get()))
      )}
+  end
+
+  defp meetings_line do
+    PlatformWeb.Components.Meetings.ServiceNotice.admin_line(
+      Platform.Meetings.Readiness.summary()
+    )
+  rescue
+    _ -> PlatformWeb.Components.Meetings.ServiceNotice.admin_line(nil)
   end
 
   # Burrow redesign 24 stage 4: the index subscribes to nothing, but a stray

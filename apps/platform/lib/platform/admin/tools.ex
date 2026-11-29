@@ -191,6 +191,7 @@ defmodule Platform.Admin.Tools do
          description: AgentHost.describe()
        },
        meeting_intent: meeting_intent_health(),
+       meetings_readiness: meetings_readiness(),
        feedback_intake: Platform.Feedback.ClassifierRoute.health()
      }}
   end
@@ -317,6 +318,12 @@ defmodule Platform.Admin.Tools do
             %{status: "off", reason: "no model configured", route: nil}
         end
     end
+  end
+
+  # Every meeting piece's state and reason CODE (task 01a223a2 stage 1), from
+  # the cached `Readiness.summary/0`. Codes only: never a host, model or key.
+  defp meetings_readiness do
+    Platform.Meetings.Readiness.detailed_view(Platform.Meetings.Readiness.summary())
   end
 
   defp host_admin(op, args) do

@@ -3571,9 +3571,15 @@ defmodule Platform.Federation.ToolSurface do
           },
           state: %{
             type: "string",
-            required: true,
+            required: false,
             description:
-              "Exactly `thinking` or `composing`. Any other value — including `idle`, `typing`, `computing`, `failed` or `heard` — is refused, not coerced."
+              "Exactly `thinking` or `composing`. Any other value — including `idle`, `typing`, `computing`, `failed` or `heard` — is refused, not coerced. Required unless `service` is given."
+          },
+          service: %{
+            type: "object",
+            required: false,
+            description:
+              "Optional, for the meeting voice runtime: `{kind: \"stt\" | \"tts\", tier: \"normal\" | \"switched\" | \"down\"}`, reported when its speech fallback changes which backend serves. `stt` is the assistant hearing the room, `tts` its spoken replies. The meeting shows the matching notice. Other words are refused, not coerced."
           },
           reason: %{
             type: "string",
@@ -5791,6 +5797,29 @@ defmodule Platform.Federation.ToolSurface do
                room_name: Map.get(ack, :room_name) || room_name
              }}
 
+          # Task 01a223a2 stage 3: the meeting assistant's voice runtime is
+          # offline, so its words go to the meeting chat (tagged for the
+          # clients' system voice) instead of into a void.
+          {:error, :voice_runtime_offline} = error ->
+            with true <- Platform.Meetings.AssistantFallback.assistant?(agent),
+                 {:ok, message_id} <-
+                   Platform.Meetings.AssistantFallback.say_in_chat(
+                     agent,
+                     to_string(room_name),
+                     to_string(text)
+                   ) do
+              {:ok,
+               %{
+                 utterance_id: message_id,
+                 status: "text_backup",
+                 duration_s: nil,
+                 error: nil,
+                 room_name: room_name
+               }}
+            else
+              _ -> {:error, meeting_say_error(elem(error, 1), room_name)}
+            end
+
           {:error, reason} ->
             {:error, meeting_say_error(reason, room_name)}
         end
@@ -5883,6 +5912,36 @@ defmodule Platform.Federation.ToolSurface do
            recoverable: false
          }}
     end
+  end
+
+  # Task 01a223a2: the voice runtime's optional `service` report; the
+  # mapping and the write live in `ServiceState.report_runtime/2`.
+  def execute("meeting_activity_push", %{"service" => service} = args, context)
+      when is_map(service) do
+    with {:ok, %Agent{} = agent} <- activity_push_agent(context),
+         {:ok, meeting} <- activity_push_meeting(Map.get(args, "meeting_id")),
+         :ok <- activity_push_seated(meeting, agent),
+         {:ok, reported} <- Platform.Meetings.ServiceState.report_runtime(meeting, service) do
+      if is_map_key(args, "state") do
+        with {:ok, result} <-
+               execute("meeting_activity_push", Map.delete(args, "service"), context),
+             do: {:ok, Map.put(result, :service, reported.service)}
+      else
+        {:ok, reported}
+      end
+    end
+  end
+
+  # `state` is `required: false` only because a service-only report omits
+  # it; a call with neither is refused here with the gate's own code.
+  def execute("meeting_activity_push", args, _context) when not is_map_key(args, "state") do
+    {:error,
+     %{
+       error: "meeting_activity_push: state is required (or pass service)",
+       code: :missing_state,
+       recoverable: false,
+       suggestion: "Pass state: thinking or composing."
+     }}
   end
 
   def execute("meeting_activity_push", args, context) do

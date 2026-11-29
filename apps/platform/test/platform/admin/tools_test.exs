@@ -262,6 +262,59 @@ defmodule Platform.Admin.ToolsTest do
     end
   end
 
+  describe "admin_health meetings_readiness (task 01a223a2 stage 1)" do
+    setup do
+      saved = Map.new([:livekit, :meetings_rendered], &{&1, Application.fetch_env(:platform, &1)})
+      Platform.Meetings.Readiness.Cache.clear()
+
+      on_exit(fn ->
+        Enum.each(saved, fn
+          {key, {:ok, value}} -> Application.put_env(:platform, key, value)
+          {key, :error} -> Application.delete_env(:platform, key)
+        end)
+
+        Platform.Meetings.Readiness.Cache.clear()
+      end)
+
+      :ok
+    end
+
+    test "every piece with its state and reason code, and no secret", %{ctx: ctx} do
+      secret = "admin-readiness-secret-#{System.unique_integer([:positive])}"
+
+      Application.put_env(:platform, :livekit,
+        api_key: "admin-readiness-key",
+        api_secret: secret,
+        url: "wss://livekit.admin-readiness.test"
+      )
+
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "off",
+        off_reason: "pending_key"
+      })
+
+      assert {:ok, result} = ToolSurface.execute("admin_health", %{}, ctx)
+      readiness = result.meetings_readiness
+
+      assert Map.keys(readiness.pieces) |> Enum.sort() ==
+               Platform.Meetings.Readiness.piece_names() |> Enum.map(&to_string/1) |> Enum.sort()
+
+      assert readiness.pieces["livekit"] == %{state: "ok", reason: nil}
+
+      assert readiness.pieces["transcription_primary"] == %{
+               state: "missing",
+               reason: "pending_key"
+             }
+
+      assert readiness.status in ~w(switched reduced down missing)
+
+      encoded = Jason.encode!(result.meetings_readiness)
+      refute encoded =~ secret
+      refute encoded =~ "admin-readiness-key"
+      refute encoded =~ "admin-readiness.test"
+    end
+  end
+
   describe "admin_health feedback_intake (task 01a1e670 stage 1)" do
     test "reads the bounded ClassifierRoute health and no endpoint detail", %{ctx: ctx} do
       n = System.unique_integer([:positive])

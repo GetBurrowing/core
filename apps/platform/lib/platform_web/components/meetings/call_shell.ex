@@ -435,6 +435,9 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
   # ── People pane ──────────────────────────────────────────────────
   attr(:participants, :list, default: [])
   attr(:agents_by_id, :map, default: %{})
+  # Task 01a223a2 stage 6: the room's assistant tier, for the Meeting
+  # Assistant row's mark.
+  attr(:assistant_service, :map, default: nil)
   attr(:meeting, :any, default: nil)
   attr(:agent_activity, :any, default: nil)
 
@@ -812,6 +815,7 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
             <.participant_rail
               participants={@participants}
               agents_by_id={@agents_by_id}
+              assistant_service={@assistant_service}
               meeting={@meeting}
               agent_activity={@agent_activity}
               muted_identities={@muted_identities}

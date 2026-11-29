@@ -1106,6 +1106,13 @@ defmodule PlatformWeb.ChatLive.Partials do
     doc: "`MeetingHumanInvite.rail_state/2` for the quickmeet rail, or nil (task 01a18d0a-ec37)."
   )
 
+  # Task 01a223a2 stage 6: the fallback strap and Meeting status on the
+  # chat-space call (MeetingServiceHooks' assigns, passed by ChatLive).
+  attr(:meeting_service_notices, :list, default: [])
+  attr(:meeting_service_all, :list, default: [])
+  attr(:meeting_status_open, :boolean, default: false)
+  attr(:meeting_service, :map, default: nil)
+
   def meeting_panel(assigns) do
     ~H"""
     <div
@@ -1252,6 +1259,13 @@ defmodule PlatformWeb.ChatLive.Partials do
            reason the hook keeps working is the `phx-hook` attribute,
            not the id. Dropping either would leave a Share button that
            silently fails only in a real browser. --%>
+      <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+        id="meeting-service-desktop"
+        class="px-2 pt-1"
+        notices={@meeting_service_notices}
+        all={@meeting_service_all}
+        open={@meeting_status_open}
+      />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-2"
         mic_event="meeting_toggle_mic"
@@ -1424,6 +1438,13 @@ defmodule PlatformWeb.ChatLive.Partials do
            `data-in-call`, so the tab bar is hidden while it shows and
            there is no bar to clear. This is the primary action row at
            375px. --%>
+      <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+        id="meeting-service-mobile"
+        class="px-3 pt-1"
+        notices={@meeting_service_notices}
+        all={@meeting_service_all}
+        open={@meeting_status_open}
+      />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-3 py-2 safe-area-bottom"
         mic_event="meeting_toggle_mic"
@@ -1556,6 +1577,7 @@ defmodule PlatformWeb.ChatLive.Partials do
       </div>
 
       <CallShell.call_rail
+        assistant_service={@meeting_service && @meeting_service.assistant}
         id="quickmeet-call-rail"
         class="min-h-0 flex-1"
         width_class="w-full lg:w-[312px]"

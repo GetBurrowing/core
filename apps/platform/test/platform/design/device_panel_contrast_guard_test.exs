@@ -96,7 +96,10 @@ defmodule Platform.Design.DevicePanelContrastGuardTest do
       {"tag (subtle) / base-100", subtle_on(b, "--color-base-100"), @aa_text},
       {"row hover / base-200", ratio(b, "--color-base-content", "--color-base-200"), @aa_text},
       {"tag hover (subtle) / base-200", subtle_on(b, "--color-base-200"), @aa_text},
-      {"strap info-content / info", ratio(b, "--color-info-content", "--color-info"), @aa_text},
+      # Task 01a223a2 stage 4: the device strap is the switched tier of the
+      # shared fallback strap: base-content on base-100 (the label row
+      # above), with an info bar and icon.
+      {"strap bar/icon info / base-100", ratio(b, "--color-info", "--color-base-100"), @non_text},
       {"meter info / base-200", ratio(b, "--color-info", "--color-base-200"), @non_text},
       {"check / base-100", ratio(b, "--color-base-content", "--color-base-100"), @non_text},
       {"error icon / base-100", ratio(b, "--color-error", "--color-base-100"), @non_text},
@@ -140,7 +143,7 @@ defmodule Platform.Design.DevicePanelContrastGuardTest do
 
     # The slots measured above are the ones used.
     for token <-
-          ~w(bg-base-100 border-edge text-base-content text-subtle bg-info text-info-content bg-scrim) do
+          ~w(bg-base-100 border-edge text-base-content text-subtle bg-info border-l-info bg-scrim) do
       assert src =~ token, "expected #{token} in the panel or hook"
     end
 

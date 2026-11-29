@@ -19,12 +19,21 @@ defmodule PlatformWeb.HealthControllerTest do
     :ok
   end
 
+  # Every body carries the meetings readiness object (task 01a223a2 stage 1);
+  # the tests below that pin the rest of the body exactly compare it without
+  # that key, after checking its shape.
   defp health(conn) do
     conn = get(conn, "/health")
     assert conn.status == 200
     assert [content_type | _] = get_resp_header(conn, "content-type")
     assert content_type =~ "application/json"
-    Jason.decode!(conn.resp_body)
+    conn.resp_body |> Jason.decode!() |> without_meetings()
+  end
+
+  defp without_meetings(body) do
+    assert %{"status" => status, "pieces" => pieces} = body["meetings"]
+    assert is_binary(status) and is_map(pieces)
+    Map.delete(body, "meetings")
   end
 
   test "reports the injected commit and tracks it when it changes", %{conn: conn} do
@@ -115,7 +124,7 @@ defmodule PlatformWeb.HealthControllerTest do
       conn = if auth, do: put_req_header(conn, "authorization", auth), else: conn
       conn = get(conn, "/health?deep=memory")
       assert conn.status == 200
-      Jason.decode!(conn.resp_body)
+      conn.resp_body |> Jason.decode!() |> without_meetings()
     end
 
     @plain %{"status" => "ok", "commit" => @sha_a}
@@ -238,6 +247,146 @@ defmodule PlatformWeb.HealthControllerTest do
              }
 
       refute Jason.encode!(body) =~ "sha256:"
+    end
+  end
+
+  # Task 01a223a2 stage 1: the meetings readiness object.
+  describe "meetings readiness" do
+    @key "test-static-api-key-0123456789"
+    @livekit_secret "health-livekit-secret-abcdef0123456789"
+
+    setup do
+      saved = Map.new([:livekit, :meetings_rendered], &{&1, Application.fetch_env(:platform, &1)})
+      Application.put_env(:platform, :sign_in_admin_api_key, @key)
+
+      Application.put_env(:platform, :livekit,
+        api_key: "health-livekit-key",
+        api_secret: @livekit_secret,
+        url: "wss://livekit.health.test"
+      )
+
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "off",
+        off_reason: "pending_key"
+      })
+
+      Application.put_env(:platform, :meetings_readiness_req_options,
+        plug: {Req.Test, PlatformWeb.HealthControllerTest.Meetings}
+      )
+
+      Req.Test.stub(PlatformWeb.HealthControllerTest.Meetings, &Req.Test.json(&1, %{}))
+      Platform.Meetings.Readiness.Cache.clear()
+
+      on_exit(fn ->
+        Enum.each(saved, fn
+          {key, {:ok, value}} -> Application.put_env(:platform, key, value)
+          {key, :error} -> Application.delete_env(:platform, key)
+        end)
+
+        Application.delete_env(:platform, :sign_in_admin_api_key)
+        Application.delete_env(:platform, :meetings_readiness_req_options)
+        Platform.Meetings.Readiness.Cache.clear()
+      end)
+
+      :ok
+    end
+
+    defp raw(conn, path, auth \\ nil) do
+      conn = if auth, do: put_req_header(conn, "authorization", auth), else: conn
+      conn = get(conn, path)
+      assert conn.status == 200
+      conn.resp_body
+    end
+
+    @reason_codes ~w(pending_key stt_not_rendered livekit_not_rendered no_media_server
+                     turn_not_rendered no_backup backup_not_answerable assistant_not_seeded
+                     voice_runtime_missing intent_no_assignee transcription_off)
+
+    test "the public body carries state words for every piece and no reason code", %{conn: conn} do
+      body = conn |> raw("/health") |> Jason.decode!()
+
+      assert body["status"] == "ok"
+      meetings = body["meetings"]
+      assert meetings["status"] == "missing"
+
+      assert Map.keys(meetings["pieces"]) |> Enum.sort() ==
+               Platform.Meetings.Readiness.piece_names() |> Enum.map(&to_string/1) |> Enum.sort()
+
+      assert meetings["pieces"]["livekit"] == "ok"
+      assert meetings["pieces"]["transcription_primary"] == "missing"
+
+      for {_piece, word} <- meetings["pieces"] do
+        assert word in ~w(ok switched reduced down missing)
+      end
+
+      text = Jason.encode!(body)
+      for code <- @reason_codes, do: refute(text =~ code)
+      refute text =~ "livekit.health.test"
+      refute text =~ "health-livekit-key"
+      refute text =~ @livekit_secret
+    end
+
+    test "status stays 200 and ok while a meetings piece is down", %{conn: conn} do
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "off",
+        off_reason: "disabled_by_owner"
+      })
+
+      body = conn |> raw("/health") |> Jason.decode!()
+      assert body["status"] == "ok"
+      assert body["meetings"]["status"] == "down"
+    end
+
+    test "a wrong or missing bearer with deep=meetings gets the plain body", %{conn: conn} do
+      plain = conn |> raw("/health") |> Jason.decode!()
+
+      for auth <- [nil, "Bearer wrong-key", "Bearer ", @key, "Basic " <> @key] do
+        assert conn |> raw("/health?deep=meetings", auth) |> Jason.decode!() == plain
+      end
+    end
+
+    test "the right bearer with deep=meetings runs the probe and adds reason codes", %{conn: conn} do
+      test_pid = self()
+
+      Req.Test.stub(PlatformWeb.HealthControllerTest.Meetings, fn conn ->
+        send(test_pid, {:probed, conn.request_path})
+        Req.Test.json(conn, %{})
+      end)
+
+      body = conn |> raw("/health?deep=meetings", "Bearer " <> @key) |> Jason.decode!()
+      assert_received {:probed, "/twirp/livekit.RoomService/ListRooms"}
+
+      assert body["meetings"]["pieces"]["livekit"] == %{"state" => "ok", "reason" => nil}
+
+      assert body["meetings"]["pieces"]["transcription_primary"] == %{
+               "state" => "missing",
+               "reason" => "pending_key"
+             }
+
+      refute Jason.encode!(body) =~ @livekit_secret
+
+      # Task 01a223a2 stage 6: the live rooms' tiers, counts and ids only.
+      assert %{"count" => _, "transcription" => _, "assistant" => _, "not_normal" => _} =
+               body["meetings"]["rooms"]
+
+      refute Map.has_key?(Jason.decode!(raw(conn, "/health"))["meetings"], "rooms")
+    end
+
+    test "a probe timeout reads down in the deep body, still 200", %{conn: conn} do
+      Req.Test.stub(
+        PlatformWeb.HealthControllerTest.Meetings,
+        &Req.Test.transport_error(&1, :timeout)
+      )
+
+      body = conn |> raw("/health?deep=meetings", "Bearer " <> @key) |> Jason.decode!()
+      assert body["status"] == "ok"
+
+      assert body["meetings"]["pieces"]["livekit"] == %{
+               "state" => "down",
+               "reason" => "livekit_unreachable"
+             }
+
+      assert body["meetings"]["status"] == "down"
     end
   end
 end

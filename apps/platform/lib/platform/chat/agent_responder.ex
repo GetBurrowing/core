@@ -1078,12 +1078,16 @@ defmodule Platform.Chat.AgentResponder do
       participant_id: context.agent_participant.id,
       content_type: "text",
       content: String.trim(reply),
-      metadata: %{
-        "source" => "agent_responder",
-        "trigger" => trigger,
-        "reply_to_message_id" => context.message.id,
-        "agent_id" => context.agent.id
-      }
+      metadata:
+        context.signal
+        |> Map.get(:reply_metadata)
+        |> Platform.Chat.ReplyContext.reply_metadata()
+        |> Map.merge(%{
+          "source" => "agent_responder",
+          "trigger" => trigger,
+          "reply_to_message_id" => context.message.id,
+          "agent_id" => context.agent.id
+        })
     })
   end
 

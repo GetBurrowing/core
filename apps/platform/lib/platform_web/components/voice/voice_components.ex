@@ -155,6 +155,27 @@ defmodule PlatformWeb.Components.Voice do
     """
   end
 
+  attr :text, :string, default: nil, doc: "a fallback line, word for word, or nil"
+
+  @doc """
+  The Voice tab's fallback line (task 01a223a2 stage 4), under the partner
+  name and above the transcript: the same words the meeting strap uses, e.g.
+  "Spoken replies are using the system voice." Nothing when nil.
+  """
+  def service_notice(assigns) do
+    ~H"""
+    <p
+      :if={@text}
+      data-role="voice-service-notice"
+      role="status"
+      aria-live="polite"
+      class="mx-auto w-full max-w-2xl flex-none px-4 pb-1 text-sm font-medium text-base-content"
+    >
+      {@text}
+    </p>
+    """
+  end
+
   attr :partner, :map, default: nil
   attr :context, :map, default: nil
 

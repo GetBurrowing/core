@@ -7,6 +7,8 @@ import {
 } from "./lib/participant_label"
 import { cancelActiveSpeakers, offerActiveSpeakers } from "./lib/active_speakers_debounce"
 import { toggleScreenShare } from "./lib/screen_share_policy"
+import { MeetingDeviceTranscription } from "../lib/meeting_device_transcription"
+import { MeetingSystemVoice } from "../lib/meeting_system_voice"
 import { ScreenShareFullscreenController } from "./lib/screen_share_viewer"
 import {
   announceActiveDevice,
@@ -156,6 +158,15 @@ const MeetingClient = {
     // Task 01a13ca2 stage 3: the iOS app's video-only companion connection.
     this.handleEvent("join-companion", (payload) => this._joinCompanion(payload))
     this.handleEvent("toggle-screen-share", () => this._toggleScreenShare())
+    // Task 01a223a2 stage 4: the device recognizer and the system voice,
+    // each driven only by a server push.
+    const pushService = (event, payload) => this.pushEvent(event, payload)
+    this._deviceTranscription = new MeetingDeviceTranscription({ push: pushService, win: window })
+    this._systemVoice = new MeetingSystemVoice({ push: pushService, win: window })
+    this.handleEvent("meeting:transcription-device", (payload) =>
+      this._deviceTranscription.apply(payload),
+    )
+    this.handleEvent("meeting:system-voice", (payload) => this._systemVoice.speak(payload))
     // The server pushes this on every `set_stage_mode` (meeting_live.ex).
     this.handleEvent("meeting_stage_mode_changed", ({ mode }) =>
       this._dockLocalVideo(mode),

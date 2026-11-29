@@ -171,9 +171,11 @@ an intent model there would read as configured and render nothing.
 | `media_reach` | `lan` \| `tailnet` \| `public` | none | Required (`meetings_media_reach_required`). Where LiveKit's single-port media listeners (7881/tcp, 7882/udp, the only host ports the `mac` target publishes) are reachable from. `lan`: `rtc.node_ip` is the machine's LAN address. `tailnet`: the host's Tailscale address. `public`: `use_external_ip` (STUN at boot; needs a router forward of both ports on a Mac). On `single-host` only `public` is accepted (`lan`/`tailnet` are `field_not_applicable`): the server's own public IPv4 takes both ports, published next to Caddy's 80/443, and signalling stays behind Caddy on `livekit_host`. |
 | `node_ip` | string | detected | IPv4. Pins `rtc.node_ip` for `lan`/`tailnet`; detected at render time when unset (a failed detection is `media_ip_undetected`, never a silent fall-back to public). `field_not_applicable` with `public`, and on `single-host`. |
 | `media_host` | string | none | `public` only, optional. A DNS-only (grey-cloud) A record, e.g. `media.example.com`, that the setup CLI's `ddns` job (task 01a0d6ab stage 4) keeps pointed at this machine's public IP. LiveKit itself needs no hostname for media (ICE uses the STUN-learned IP). |
-| `transcription` | bool | `false` | Adds `meeting-transcriber`. |
-| `stt_endpoint` | string | none | With `transcription`: the `name` of a `[[models.endpoints]]` entry speaking OpenAI-compatible `/audio/transcriptions` (`stt_endpoint_unknown` otherwise). Its `base_url` ends at `/v1`. |
-| `stt_model` | string | `whisper-1` | The transcriber's `STT_MODEL`. |
+| `transcription` | bool | schema `false`; a NEW manifest from `setup init` writes `true` | Turns meeting transcription on. Adds `meeting-transcriber` when a server route exists (below). An explicit `false` is the owner's choice and renders `MEETINGS_TRANSCRIPTION=off` with `MEETINGS_TRANSCRIPTION_OFF_REASON=disabled_by_owner`, so the meeting says so. |
+| `stt_endpoint` | string | none | The primary: the `name` of a `[[models.endpoints]]` entry speaking the `/audio/transcriptions` protocol (`stt_endpoint_unknown` when it names none). Its `base_url` ends at `/v1`. Unset, on `single-host` with `services.voice`, the local speech server (`http://speaches:8000/v1`, model `Systran/faster-whisper-base.en` on a tier where it fits, else `Systran/faster-whisper-tiny.en`, always named explicitly and run with `WHISPER__COMPUTE_TYPE=int8`, downloaded by the `speaches` healthcheck the transcriber waits for) is the primary. Unset with no local server, there is no server route: transcription renders `MEETINGS_TRANSCRIPTION=device` (each participant's device transcribes, reduced) with a `MEETINGS_TRANSCRIPTION_REDUCED_REASON`, never off, and `validate` prints `warning stt_endpoint_required` naming the fix. |
+| `stt_model` | string | `whisper-1` | The transcriber's `STT_MODEL` for a declared endpoint. |
+| `stt_fallback_endpoint` | string | none | The backup: a second `[[models.endpoints]]` name (`stt_endpoint_unknown` when it names none, `invalid_value` when it is `stt_endpoint`). Rendered into the transcriber as `STT_FALLBACK_BASE_URL`, `STT_FALLBACK_MODEL` and, from its `api_key_ref` only, `STT_FALLBACK_API_KEY` in `secrets.env`. Unset, with a declared primary and the local speech server running, the local server is the implicit backup. The transcriber reads these names once its fallback adapter ships. |
+| `stt_fallback_model` | string | `whisper-1` | `STT_FALLBACK_MODEL` for a declared backup endpoint. |
 | `intent_provider` | `anthropic` \| `openai` \| `ollama` | none | The install-level model for core's meeting intent classifier (core task 01a1e5da). Rendered into core-platform's env as `MEETINGS_INTENT_PROVIDER`. Unset renders none of the `MEETINGS_INTENT_*` variables: meeting intent is then off unless the `meetings.intent_classify` agent brings its own `base_url` and model, and the meeting top bar shows an "Intent off" chip saying so. Needs `intent_endpoint` (`intent_endpoint_required`). |
 | `intent_endpoint` | string | none | With `intent_provider`: the `name` of a `[[models.endpoints]]` entry (`intent_endpoint_unknown` otherwise; `field_not_applicable` without `intent_provider`). There is no default endpoint: an install has no model endpoint unless its owner declares one. Its `api_key_ref`, when set, is rendered as `MEETINGS_INTENT_API_KEY` into core-platform's `secrets.env` (never `compose.yaml`) and never printed. Its `base_url` is rendered as `MEETINGS_INTENT_BASE_URL` for `ollama` only: the `anthropic` and `openai` adapters call their fixed API hosts and ignore it. |
 | `intent_model` | string | adapter default | Optional, with `intent_provider` only. Rendered as `MEETINGS_INTENT_MODEL`; unset leaves the adapter's default model. |
@@ -183,6 +185,22 @@ On `single-host`, `livekit.yaml` says why TURN is off: direct UDP 7882 with ICE-
 fallback already reaches every network embedded TURN on UDP would; only 443-only egress needs
 TURN/TLS on 443 shared with Caddy by SNI, a named follow-up.
 Agent voice in meetings (burrow-voice-worker) is not part of either target in v1.
+
+**Pre-set on a new install (core task 01a223a2 stage 2).** `setup init` creating a NEW install
+writes `services.meetings = true`, `[meetings] transcription = true` and a default `media_reach`
+(`public` on `single-host`, `lan` on `mac`) for every key the `--from` manifest leaves unset. On
+`single-host` it also writes `services.voice`, `true` only where the size tier's measured memory
+budget fits the local speech server (`registry.local_speech_fits`; measured 2026-11-28, no tier
+fits yet, see `registry.SPEACHES_PEAK_MB`). An explicit value, `--meetings off`, and any existing
+install's manifest are kept as they are.
+
+**What core is told.** With meetings on, core-platform's env carries non-secret names only, read
+by core's `config/runtime.exs` into its meetings readiness check: `MEETINGS_TRANSCRIPTION`
+(`on` | `device` | `off`), `MEETINGS_STT_PRIMARY` and `MEETINGS_STT_BACKUP` (`hosted` | `local`
+| `none`), `MEETINGS_STT_PRIMARY_BASE_URL` / `MEETINGS_STT_BACKUP_BASE_URL` for a declared
+endpoint, `MEETINGS_TRANSCRIPTION_OFF_REASON` or `MEETINGS_TRANSCRIPTION_REDUCED_REASON`
+(`stt_endpoint_required` on `mac`, `local_speech_tier_too_small` or `local_speech_off` on
+`single-host`), and `MEETINGS_TURN=off`. A manifest with meetings off renders none of them.
 
 ## `[day2]`
 
@@ -332,7 +350,7 @@ A valid manifest prints `ok` and exits `0`.
 | `invalid_org_name` | `install.org_name` is empty, longer than 80, not printable, padded, or has `"`, `$` or a backtick |
 | `invalid_ssh_authorized_key` | `host.ssh_authorized_key` is not one `ssh-ed25519` / `ecdsa-sha2-nistp256` public key |
 | `vapid_requires_single_host` | `push.vapid = "generate-on-host"` with `target = "mac"` |
-| `stt_endpoint_unknown` | transcription on and `meetings.stt_endpoint` names no `[[models.endpoints]]` entry |
+| `stt_endpoint_unknown` | transcription on and a SET `meetings.stt_endpoint` or `meetings.stt_fallback_endpoint` names no `[[models.endpoints]]` entry (an unset `stt_endpoint` is valid: see `[meetings]`) |
 | `intent_endpoint_unknown` | meetings on and `meetings.intent_endpoint` names no `[[models.endpoints]]` entry |
 | `intent_endpoint_required` | meetings on and `meetings.intent_provider` set without `meetings.intent_endpoint` |
 | `invalid_toml` | the file does not parse as TOML (loader) |

@@ -29,6 +29,12 @@ services:
       FILES_SERVICE_URL: "http://files-service:8200"
       LIVEKIT_API_KEY: "suite"
       LIVEKIT_URL: "wss://livekit.burrow-01a0d69d.test"
+      MEETINGS_STT_BACKUP: "none"
+      MEETINGS_STT_PRIMARY: "hosted"
+      MEETINGS_STT_PRIMARY_BASE_URL: "https://stt.example.test/v1"
+      MEETINGS_STT_PRIMARY_KEY: "present"
+      MEETINGS_TRANSCRIPTION: "on"
+      MEETINGS_TURN: "off"
       MEMORY_SERVICE_INGEST_TIMEOUT_MS: "2700000"
       MEMORY_SERVICE_URL: "http://memory-service:8100"
       NATIVE_AGENT_LOGIN: "api_key"
@@ -160,7 +166,7 @@ services:
       NUM_IDLE_PROCESSES: "0"
       PERSIST_URL: "http://caddy:4080/api/meetings/segments"
       ROOM_PATTERN: "space-*"
-      STT_BASE_URL: "https://api.openai.com/v1"
+      STT_BASE_URL: "https://stt.example.test/v1"
       STT_MODEL: "whisper-1"
     depends_on:
       caddy:

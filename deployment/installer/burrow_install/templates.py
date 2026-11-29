@@ -133,6 +133,10 @@ def _caddy_mounts(plan):
 def _healthcheck(test):
     if test[:2] == ["CMD", "pg_isready"]:
         timing = {"interval": "10s", "timeout": "5s", "retries": 5}
+    elif test[0] == "CMD-SHELL" and "/v1/models/" in test[1]:
+        # The local STT model download (core task 01a223a2 stage 3): a first
+        # boot fetches the model, so the check gets room to finish.
+        timing = {"interval": "30s", "timeout": "120s", "retries": 10, "start_period": "60s"}
     else:
         timing = {"interval": "30s", "timeout": "10s", "retries": 3, "start_period": "30s"}
     return {"test": list(test), **timing}
