@@ -251,6 +251,16 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   def admin_line(_), do: "Meetings: status unknown"
 
+  # The runtime is gone: a backup answers only if one exists (review round 2).
+  defp admin_phrase(:assistant_runtime, _state, pieces) do
+    case Map.get(pieces, :assistant_backup) do
+      %{state: :ok} -> "Meeting Assistant answers from a backup"
+      _ -> "Meeting Assistant is offline"
+    end
+  end
+
+  defp admin_phrase(piece, state, _pieces), do: admin_phrase(piece, state)
+
   defp admin_phrase(:livekit, _), do: "calls are not set up"
   defp admin_phrase(:media_reach, _), do: "some networks cannot reach calls"
   defp admin_phrase(:transcription_primary, :switched), do: "transcription switched to a backup"
@@ -265,15 +275,6 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   defp admin_phrase(:transcription_backup, _), do: "transcription has no backup"
   defp admin_phrase(:transcription_device, _), do: "device transcription is unavailable"
   defp admin_phrase(:spoken_replies, _), do: "spoken replies use the system voice"
-  # The runtime is gone: a backup answers only if one exists (review round 2).
-  defp admin_phrase(:assistant_runtime, _state, pieces) do
-    case Map.get(pieces, :assistant_backup) do
-      %{state: :ok} -> "Meeting Assistant answers from a backup"
-      _ -> "Meeting Assistant is offline"
-    end
-  end
-
-  defp admin_phrase(piece, state, _pieces), do: admin_phrase(piece, state)
   defp admin_phrase(:assistant_backup, _), do: "Meeting Assistant has no backup"
   defp admin_phrase(:intent_model, _), do: "Meeting Assistant answers only when named"
 
