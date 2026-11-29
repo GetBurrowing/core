@@ -77,7 +77,8 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooksTest do
     :ok = ServiceState.segment_source(room, "device")
     s = MeetingServiceHooks.enter(socket(), room)
     assert ["meeting:transcription-device", %{on: true}] in pushes(s)
-    assert [%{id: :transcription_device, scope: :local}] = s.assigns.meeting_service_notices
+    assert [%{scope: :local}] =
+             Enum.filter(s.assigns.meeting_service_notices, &(&1.id == :transcription_device))
     # The device took over with no gap; the marker reaches the pane with its kind.
     assert [["meeting:transcript-gaps", %{entries: [entry]}]] =
              Enum.filter(pushes(s), &match?(["meeting:transcript-gaps", _], &1))

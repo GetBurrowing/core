@@ -572,7 +572,9 @@ defmodule PlatformWeb.Components.Meetings.ParticipantRail do
             <PlatformWeb.Components.Meetings.ServiceNotice.inline_mark
               :if={assistant?}
               tier={PlatformWeb.Components.Meetings.ServiceNotice.mark_tier(@assistant_service)}
-              label={PlatformWeb.Components.Meetings.ServiceNotice.assistant_label(@assistant_service)}
+              label={
+                PlatformWeb.Components.Meetings.ServiceNotice.assistant_label(@assistant_service)
+              }
             />
 
             <%!-- `.av`: the mockup's initials circle. The 8px `.avs` badge
