@@ -19,7 +19,7 @@ defmodule PlatformWeb.Voice.DesktopNotice do
   speech); otherwise it is `:disabled` (rendered `aria-disabled`).
 
   Not built (Design deviations of the stage): the two speech-recognition
-  rows, because stage 1 measured on rock that SpeechTranscriber needs no
+  rows, because stage 1 measured on a macOS 27 Mac that SpeechTranscriber needs no
   speech-recognition grant on macOS (D3); "Update Burrow" (D2). The reasons
   the canvas is silent on (`unavailable`, `locale_unsupported`, and anything
   unknown) read "Voice isn't available on this Mac." (D1).
