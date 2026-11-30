@@ -1,0 +1,199 @@
+defmodule Platform.Hosting.CloudLink do
+  @moduledoc """
+  A hosted install's link to Burrow Cloud (task 01a22918 stage 1): polls the
+  install's credit state and usage gateway token and applies it through
+  `Platform.Hosting.GatewayRoute`.
+
+  Started only when BOTH `BURROW_CLOUD_URL` and `BURROW_CLOUD_LINK_TOKEN`
+  are set (`config :platform, :burrow_cloud_link`); a self-hosted or team
+  install renders neither, so `start_link/1` returns `:ignore` there.
+
+  ## Contract with Burrow Cloud
+
+    * `GET <cloud>/api/installs/v1/link` with `authorization: Bearer <link
+      token>` answers `{"agent_credits": bool, "support_credits": bool,
+      "ai_usage_suspended": bool, "gateway": {"base_url": url, "token":
+      "bgw_..." | null}}`.
+    * `POST <cloud>/api/installs/v1/link/ack`, same bearer, with
+      `{"status": "token_applied", "token_sha256_prefix": <12 hex>}` once per
+      newly held token, or `{"status": "token_missing"}` while credits are on
+      and no token was sent or held (the cloud then rotates one). The token
+      itself is never sent back.
+
+  Polled every `config :platform, :burrow_cloud_link_poll_ms` (default
+  300_000) and on demand (`refresh/0`, the admin panel). A 404, a timeout or
+  any other failure keeps the last applied state (GatewayRoute caches it in
+  the vault, so it also survives a restart) and logs a code. Requests are
+  bounded at 10 s. Nothing on a request path calls this module.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias Platform.Hosting.GatewayRoute
+
+  @default_poll_ms 300_000
+  @timeout_ms 10_000
+
+  # ── Client API ────────────────────────────────────────────────────────
+
+  @doc "Starts the link, or `:ignore` when the install has no Burrow Cloud link."
+  def start_link(opts \\ []) do
+    case settings(opts) do
+      nil ->
+        :ignore
+
+      settings ->
+        GenServer.start_link(__MODULE__, settings, name: Keyword.get(opts, :name, __MODULE__))
+    end
+  end
+
+  @doc "Whether this install is linked (both env names set)."
+  @spec configured?() :: boolean()
+  def configured?, do: settings([]) != nil
+
+  @doc """
+  Poll Burrow Cloud now. `{:ok, outcome}` with outcome `:stored`,
+  `:token_missing` or `:off`; `{:error, code}` on a failed poll;
+  `{:error, :not_linked}` when the link is not running.
+  """
+  @spec refresh(GenServer.server()) :: {:ok, atom()} | {:error, atom()}
+  def refresh(server \\ __MODULE__) do
+    GenServer.call(server, :refresh, 3 * @timeout_ms)
+  catch
+    :exit, _ -> {:error, :not_linked}
+  end
+
+  # ── Server ────────────────────────────────────────────────────────────
+
+  @impl GenServer
+  def init(settings) do
+    send(self(), :poll)
+    {:ok, Map.put(settings, :acked, nil)}
+  end
+
+  @impl GenServer
+  def handle_call(:refresh, _from, state) do
+    {reply, state} = poll(state)
+    {:reply, reply, state}
+  end
+
+  @impl GenServer
+  def handle_info(:poll, state) do
+    {_reply, state} = poll(state)
+    Process.send_after(self(), :poll, state.poll_ms)
+    {:noreply, state}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # ── Poll ──────────────────────────────────────────────────────────────
+
+  defp poll(state) do
+    case fetch(state) do
+      {:ok, link} ->
+        case GatewayRoute.apply_link(link) do
+          {:ok, {:stored, fp}} ->
+            {{:ok, :stored}, ack_stored(state, fp)}
+
+          {:ok, :token_missing} ->
+            _ = ack(state, %{status: "token_missing"})
+            {{:ok, :token_missing}, %{state | acked: nil}}
+
+          {:ok, :off} ->
+            {{:ok, :off}, %{state | acked: nil}}
+
+          {:error, code} ->
+            log(code)
+            {{:error, code}, state}
+        end
+
+      {:error, code} ->
+        log(code)
+        {{:error, code}, state}
+    end
+  end
+
+  defp fetch(state) do
+    case Req.get(req(state), url: state.url <> "/api/installs/v1/link") do
+      {:ok, %{status: 200, body: body}} -> decode(body)
+      {:ok, %{status: 404}} -> {:error, :link_not_found}
+      {:ok, %{status: status}} when status in [401, 403] -> {:error, :link_unauthorized}
+      {:ok, %{status: _}} -> {:error, :link_error}
+      {:error, _} -> {:error, :link_unreachable}
+    end
+  rescue
+    _ -> {:error, :link_unreachable}
+  end
+
+  defp decode(%{} = body), do: {:ok, body}
+
+  defp decode(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{} = map} -> {:ok, map}
+      _ -> {:error, :link_malformed}
+    end
+  end
+
+  defp decode(_), do: {:error, :link_malformed}
+
+  defp ack_stored(%{acked: fp} = state, fp), do: state
+
+  defp ack_stored(state, fp) do
+    case ack(state, %{status: "token_applied", token_sha256_prefix: fp}) do
+      :ok -> %{state | acked: fp}
+      :error -> state
+    end
+  end
+
+  defp ack(state, body) do
+    case Req.post(req(state), url: state.url <> "/api/installs/v1/link/ack", json: body) do
+      {:ok, %{status: status}} when status in 200..299 ->
+        :ok
+
+      _ ->
+        log(:ack_failed)
+        :error
+    end
+  rescue
+    _ ->
+      log(:ack_failed)
+      :error
+  end
+
+  defp req(state) do
+    [
+      retry: false,
+      receive_timeout: @timeout_ms,
+      connect_options: [timeout: @timeout_ms],
+      headers: [{"authorization", "Bearer " <> state.token}]
+    ]
+    |> Keyword.merge(Application.get_env(:platform, :burrow_cloud_link_req_options, []))
+    |> Req.new()
+  end
+
+  defp log(code), do: Logger.warning("[hosting] cloud_link #{code}")
+
+  defp settings(opts) do
+    cfg = Keyword.get(opts, :config) || Application.get_env(:platform, :burrow_cloud_link) || []
+    url = present(cfg[:url])
+    token = present(cfg[:token])
+
+    if url && token do
+      %{
+        url: String.trim_trailing(url, "/"),
+        token: token,
+        poll_ms:
+          Keyword.get(opts, :poll_ms) ||
+            Application.get_env(:platform, :burrow_cloud_link_poll_ms, @default_poll_ms)
+      }
+    end
+  end
+
+  defp present(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: String.trim(value)
+  end
+
+  defp present(_), do: nil
+end
