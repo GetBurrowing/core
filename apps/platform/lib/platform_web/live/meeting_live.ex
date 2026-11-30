@@ -263,6 +263,7 @@ defmodule PlatformWeb.MeetingLive do
   alias Platform.Meetings.Archive
   alias Platform.Meetings.AskFloor
   alias Platform.Meetings.CandidateEvents
+  alias Platform.Meetings.CohostProfiles
   alias Platform.Meetings.Candidates
   alias Platform.Meetings.Countdown
   alias Platform.Meetings.IntentCorrection
@@ -442,6 +443,7 @@ defmodule PlatformWeb.MeetingLive do
     socket =
       socket
       |> PlatformWeb.Extensions.attach_live_hooks()
+      |> assign_cohost_profile()
       |> assign(:user_id, nil)
       |> assign(:chrome_mode, :none)
       |> assign(:shell?, false)
@@ -559,6 +561,7 @@ defmodule PlatformWeb.MeetingLive do
      # Canvas tiles can hold an extension's node (e.g. `game_stream`, task
      # 01a0db5f stage 4), whose hook pushes events here (ADR 0055).
      |> PlatformWeb.Extensions.attach_live_hooks()
+     |> assign_cohost_profile()
      |> assign(:user_id, user_id)
      |> assign(:chrome_mode, chrome_mode)
      |> assign(:shell?, chrome_mode == :shell)
@@ -2937,8 +2940,11 @@ defmodule PlatformWeb.MeetingLive do
     {:noreply, invite_agent_into_call(socket, agent_id)}
   end
 
+  # Without a profile the button is not rendered, so a stray event cannot
+  # arm a mode that has nothing to apply (task 01a22de1 stage 2).
   def handle_event("meeting_toggle_show_cohost", _params, socket) do
-    {:noreply, assign(socket, :show_cohost?, !socket.assigns[:show_cohost?])}
+    enabled? = socket.assigns[:cohost_profile] != nil and !socket.assigns[:show_cohost?]
+    {:noreply, assign(socket, :show_cohost?, enabled?)}
   end
 
   # "Show me the discussion" (task 01a084bf stage 3). This used to toggle
@@ -5769,7 +5775,28 @@ defmodule PlatformWeb.MeetingLive do
   # Catch-all: chat-space topic carries many event shapes (messages,
   # reactions, pins, …). The shell only cares about roster + canvas
   # events; ignore the rest so a broadcast can't crash the LV.
+  # The install's cohost profile was set, edited or removed (task 01a22de1
+  # stage 2). Re-read rather than trust the payload; a removal also turns
+  # the mode off, so the next invite is an ordinary one.
+  def handle_info({:cohost_profile_changed, _profile}, socket) do
+    profile = CohostProfiles.get()
+
+    {:noreply,
+     socket
+     |> assign(:cohost_profile, profile)
+     |> assign(:show_cohost?, profile != nil and !!socket.assigns[:show_cohost?])}
+  end
+
   def handle_info(_event, socket), do: {:noreply, socket}
+
+  # The install's meeting cohost profile (task 01a22de1 stage 2): nil means
+  # this install offers no cohost, so neither the side-panel button nor the
+  # CRT face on voice tiles renders. Subscribed so an admin's change reaches
+  # an open meeting without a reload.
+  defp assign_cohost_profile(socket) do
+    if connected?(socket), do: CohostProfiles.subscribe()
+    assign(socket, :cohost_profile, CohostProfiles.get())
+  end
 
   # Three gates, each closing a different way the dot would lie.
   #

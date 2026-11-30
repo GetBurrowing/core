@@ -101,11 +101,15 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
   alias Platform.Chat
   alias Platform.Federation
   alias Platform.Meetings
+  alias Platform.Meetings.CohostProfiles
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Participant, as: MeetingParticipant
   alias Platform.Repo
   alias Platform.Tasks.Project
   alias Platform.Tenancy.OrgMembership
+
+  # Neutral fixture (task 01a22de1): no install's persona text in tests.
+  @studio %{"name" => "Studio", "persona" => "Studio persona.", "briefing" => "Studio briefing."}
 
   # ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -308,8 +312,9 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
   end
 
   describe "the invite-an-agent control" do
-    test "show mode carries its brief through the existing LiveKit worker dispatch",
+    test "cohost mode carries the install profile through the existing LiveKit worker dispatch",
          %{conn: conn, meeting: meeting, agent: agent, space: space} do
+      {:ok, _} = CohostProfiles.put(Platform.TenancyFixtures.root_admin!(), @studio)
       viewer = seat!(space, user!("show-operator"))
 
       {:ok, _, _} =
@@ -355,7 +360,62 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
 
       assert_receive {:cohost_dispatch, metadata}
       assert metadata["mode"] == "show_cohost"
-      assert metadata["cohost_profile"]["episode_brief"] =~ "AI economy"
+
+      # From the DB row, field for field: the worker reads `persona` and
+      # `episode_brief`, and nothing else rides along.
+      assert metadata["cohost_profile"] == %{
+               "persona" => @studio["persona"],
+               "episode_brief" => @studio["briefing"]
+             }
+    end
+
+    # Task 01a22de1 stage 2: the cohost is install data. No profile, no
+    # button: no disabled control and no teaser.
+    test "an install with no cohost profile renders no cohost control",
+         %{conn: conn, meeting: meeting, space: space} do
+      viewer = seat!(space, user!("no-profile"))
+      {:ok, view, html} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+
+      refute has_element?(view, ~s([data-role="show-cohost-mode"]))
+      refute html =~ "cohost on"
+      refute html =~ "cohost off"
+    end
+
+    test "the button takes its name from the profile and toggles on and off",
+         %{conn: conn, meeting: meeting, space: space} do
+      {:ok, _} = CohostProfiles.put(Platform.TenancyFixtures.root_admin!(), @studio)
+      viewer = seat!(space, user!("studio"))
+      {:ok, view, _} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+
+      button = ~s([data-role="show-cohost-mode"])
+
+      assert view
+             |> element(~s(#{button}[aria-pressed="false"][aria-label="Studio cohost"]))
+             |> render() =~ ~r/Studio cohost\s+off/
+
+      assert render(view) =~
+               "Applies the Studio persona and briefing to the next agent you invite."
+
+      view |> element(button) |> render_click()
+
+      assert view
+             |> element(~s(#{button}[aria-pressed="true"]))
+             |> render() =~ ~r/Studio cohost\s+on/
+
+      assert has_element?(view, ~s(#{button}.btn-primary))
+    end
+
+    test "a profile removed while the meeting is open takes the button away",
+         %{conn: conn, meeting: meeting, space: space} do
+      admin = Platform.TenancyFixtures.root_admin!()
+      {:ok, _} = CohostProfiles.put(admin, @studio)
+      viewer = seat!(space, user!("removed"))
+      {:ok, view, _} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+
+      assert has_element?(view, ~s([data-role="show-cohost-mode"]))
+      {:ok, _} = CohostProfiles.remove(admin)
+      _ = :sys.get_state(view.pid)
+      refute has_element?(view, ~s([data-role="show-cohost-mode"]))
     end
 
     test "offers each space agent and is wired to the invite event",

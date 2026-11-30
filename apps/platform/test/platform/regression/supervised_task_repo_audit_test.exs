@@ -265,6 +265,10 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # "#general" on an install with no channel, from its own process at boot.
     # Tests call `DefaultSpace.ensure/0` inside the sandbox instead.
     :start_default_space_seed,
+    # Task 01a22de1 stage 2: `CohostProfiles.import_from_env/0` may insert the
+    # install's cohost profile from its own process at boot. Tests call it
+    # inside the sandbox instead.
+    :start_cohost_profile_import,
     # Task 01a1e65e stage 2: `EmailLoginCodeBoot.run_at_boot/0` reads and
     # writes `install_boot_markers` from its own process at boot. Tests call
     # `run_at_boot/1` inside the sandbox instead.

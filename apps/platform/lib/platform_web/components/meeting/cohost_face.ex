@@ -18,7 +18,7 @@ defmodule PlatformWeb.Components.Meeting.CohostFace do
           <button type="button" data-face-close class="btn btn-sm">Back to call</button>
         </div>
         <div class="cohost-face-stage" data-face-stage data-state="disconnected">
-          <svg viewBox="0 0 600 600" role="img" aria-label={"#{@name}, computer cohost"}>
+          <svg viewBox="0 0 600 600" role="img" aria-label={"#{@name}, cohost"}>
             <g class="cohost-face-ink">
               <path
                 d="M135 194 Q190 164 235 190 M365 190 Q413 172 465 199"

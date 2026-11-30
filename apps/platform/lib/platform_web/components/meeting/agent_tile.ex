@@ -111,6 +111,14 @@ defmodule PlatformWeb.Components.Meeting.AgentTile do
         "(task 01a1117f stage 4; task 01a1557a rung 3 stage 3)"
   )
 
+  attr(:cohost_face?, :boolean,
+    default: false,
+    doc:
+      "render the CRT face control on a voice tile. Part of the meeting cohost " <>
+        "feature, so the caller passes true only when the install has a cohost " <>
+        "profile (task 01a22de1 stage 2)"
+  )
+
   attr(:id_prefix, :string,
     default: "agent-tile",
     doc:
@@ -160,7 +168,7 @@ defmodule PlatformWeb.Components.Meeting.AgentTile do
       {@rest}
     >
       <.cohost_face
-        :if={@voice?}
+        :if={@voice? and @cohost_face?}
         id={"#{@id_prefix}-face-#{@identity}"}
         identity={@identity}
         name={@name}

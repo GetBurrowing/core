@@ -247,6 +247,8 @@ config :platform, :start_canvas_search_backfill, false
 config :platform, :start_burrow_docs_seed, false
 # Task 01a10322 stage 6: tests call Platform.Chat.DefaultSpace.ensure/0 directly.
 config :platform, :start_default_space_seed, false
+# Task 01a22de1 stage 2: tests call Platform.Meetings.CohostProfiles.import_from_env/0 directly.
+config :platform, :start_cohost_profile_import, false
 # Task 01a1e65e stage 2: tests call EmailLoginCodeBoot.run_at_boot/1 directly.
 config :platform, :start_pocket_id_email_login_code, false
 

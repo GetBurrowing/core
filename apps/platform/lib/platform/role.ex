@@ -314,6 +314,8 @@ defmodule Platform.Role do
     :canvas_search_backfill,
     :burrow_docs_seed,
     :default_space_seed,
+    # Once-per-install meeting cohost profile import (task 01a22de1).
+    :cohost_profile_import,
     # Once-per-install pocket-id email login code switch (task 01a1e65e).
     :pocket_id_email_login_code
   ]
