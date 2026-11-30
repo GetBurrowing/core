@@ -6,9 +6,9 @@ recommendation and a follow-up build ticket draft.
 Every citation below is to core `origin/main` at `549fdf0f` unless it names
 another repository. Nothing in this document prints, quotes or summarises a
 secret value; it records file names, owners, modes, group lists and exit codes
-only. The executor did not SSH to any hosted droplet, customer install or Kobo
+only. The executor did not SSH to any hosted droplet, customer install or operator
 production host. The executor's own probing ran on a throwaway VM on the test
-rig (moon), which was then torn down. The live read-only checks ran on Kobo's
+rig, which was then torn down. The live read-only checks ran on the operator's
 non-customer canary install, done by the infra operator (section 3).
 
 ## Summary
@@ -48,7 +48,7 @@ and the render disagree.
 
 ## Measurement
 
-### 1. Render (rock, 2026-11-30)
+### 1. Render (dev workstation, 2026-11-30)
 
 Command, from the repository root at `549fdf0f`:
 
@@ -86,7 +86,7 @@ write_files entries in the rendered `user-data` with a restrictive mode
 
 Every other write_files entry is 0644 or 0755.
 
-### 2. Throwaway VM (moon, 2026-11-30)
+### 2. Throwaway VM (test rig, 2026-11-30)
 
 The render above was booted with `deployment/installer/proof/vm-up.sh` (QEMU/KVM
 inside rootless podman, Ubuntu 24.04 cloud image, 8 GB, 4 vCPU). cloud-init
@@ -150,7 +150,7 @@ sudo -n test -r /opt/burrow/secrets.env; echo rc=$?
 id -nG
 ```
 
-Live results. The infra operator (Dalton) ran these on Kobo's own canary hosted
+Live results. The infra operator (Dalton) ran these on the operator's own canary hosted
 install `zz-export-canary-1124` (provisioned 2026-11-24, not a customer
 install), as root over SSH, read-only, on 2026-11-30 at 21:12 UTC. The executor
 did not connect to it.
@@ -249,7 +249,7 @@ Pinned by existing tests: `deployment/installer/tests/test_agents_render.py`
 and `ContainedTest.test_no_sudoers_and_no_agent_host_unit_on_the_host`
 (line 437).
 
-Interactions for stage 2 to weigh (not inventory items on main): the Kobo
+Interactions for stage 2 to weigh (not inventory items on main): the operator
 support access work (task 01a1b362, not merged) renders support SSH trust and a
 repair shell on the same droplets; the credits step 3 design (task 01a22e24)
 accepts that a root agent can read the `bgw_` token.
@@ -439,7 +439,7 @@ C3 is the right shape only as a separate product tier.
 
 ### Interactions
 
-- **Kobo support access (task 01a1b362, not merged; its ADR 0059 on that
+- **Operator support access (task 01a1b362, not merged; its ADR 0059 on that
   branch):** the repair path is an SSH certificate for principal
   `support-<INSTALL_ID>`, admitted by a host principals command that reads
   `/var/lib/burrow-support/state.json`, and "a repair session is root on the
@@ -559,7 +559,7 @@ After that, the same steps run on customer droplets in a scheduled window.
 **Constraints:**
 - Measure on the non-customer hosted test install first.
 - Stay read-only on customer installs until the rollout is approved.
-- No SSH to customer or Kobo production hosts by an executor.
+- No SSH to customer or operator production hosts by an executor.
 - Never print a secret value: names, owners, modes and exit codes only.
 - Do not change the `contained` profile's in-container sudo.
 
