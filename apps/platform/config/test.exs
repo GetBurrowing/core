@@ -691,3 +691,11 @@ config :platform, Platform.Vault,
 # tests, so its responsibility dispatch runs inside the test's sandbox rather
 # than in an unowned task.
 config :platform, :designer_loop_mode, :sync
+
+# Burrow Cloud link and the meeting STT relay (task 01a22918 stage 1): every
+# outbound request goes to a `Req.Test` stub of the module's name; no host
+# ever resolves in a test.
+config :platform, :burrow_cloud_link_req_options, plug: {Req.Test, Platform.Hosting.CloudLink}
+
+config :platform, :meetings_stt_relay_req_options,
+  plug: {Req.Test, PlatformWeb.MeetingSttRelayController}

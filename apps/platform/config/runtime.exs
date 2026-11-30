@@ -240,7 +240,7 @@ end
 # words and hosts only:
 #   MEETINGS_TRANSCRIPTION            on | device | off
 #   MEETINGS_TRANSCRIPTION_OFF_REASON / _REDUCED_REASON   a reason code
-#   MEETINGS_STT_PRIMARY / MEETINGS_STT_BACKUP            hosted | local | none
+#   MEETINGS_STT_PRIMARY / MEETINGS_STT_BACKUP            hosted | local | relay | none
 #   MEETINGS_STT_PRIMARY_BASE_URL / MEETINGS_STT_BACKUP_BASE_URL  hosted only
 #   MEETINGS_STT_PRIMARY_KEY          present | absent (hosted primary; a NAME check)
 #   MEETINGS_TURN                     on | off
@@ -264,6 +264,27 @@ if meetings_render_env.("MEETINGS_TRANSCRIPTION") do
     stt_backup_base_url: meetings_render_env.("MEETINGS_STT_BACKUP_BASE_URL"),
     stt_primary_key: meetings_render_env.("MEETINGS_STT_PRIMARY_KEY"),
     turn: meetings_render_env.("MEETINGS_TURN")
+  }
+end
+
+# Burrow Cloud link and the STT relay's own-key route (task 01a22918 stage 1),
+# rendered by the installer into a HOSTED install only:
+#   BURROW_CLOUD_URL                 non-secret; with the token, starts
+#                                    Platform.Hosting.CloudLink
+#   BURROW_CLOUD_LINK_TOKEN          secret (secrets.env); never logged
+#   MEETINGS_STT_CUSTOMER_BASE_URL   the install's own STT endpoint (host only)
+#   MEETINGS_STT_CUSTOMER_API_KEY    its key (secrets.env); never logged
+# Unset on every self-hosted or team install, which keeps both keys unset.
+if meetings_render_env.("BURROW_CLOUD_URL") && meetings_render_env.("BURROW_CLOUD_LINK_TOKEN") do
+  config :platform, :burrow_cloud_link,
+    url: meetings_render_env.("BURROW_CLOUD_URL"),
+    token: meetings_render_env.("BURROW_CLOUD_LINK_TOKEN")
+end
+
+if meetings_render_env.("MEETINGS_STT_CUSTOMER_BASE_URL") do
+  config :platform, :meetings_stt_customer, %{
+    base_url: meetings_render_env.("MEETINGS_STT_CUSTOMER_BASE_URL"),
+    api_key: meetings_render_env.("MEETINGS_STT_CUSTOMER_API_KEY")
   }
 end
 

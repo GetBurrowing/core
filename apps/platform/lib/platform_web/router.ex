@@ -1391,6 +1391,10 @@ defmodule PlatformWeb.Router do
   scope "/api/meetings", PlatformWeb do
     pipe_through(:api)
     post("/segments", MeetingAgentController, :segments)
+    # The transcriber's STT relay (task 01a22918 stage 1): an OpenAI-shaped
+    # /audio/transcriptions that core routes to the usage gateway, the
+    # install's own key, or nowhere (Platform.Hosting.GatewayRoute).
+    post("/stt/v1/audio/transcriptions", MeetingSttRelayController, :transcribe)
   end
 
   scope "/api/webhooks", PlatformWeb do

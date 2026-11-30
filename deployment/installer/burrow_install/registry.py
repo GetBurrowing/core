@@ -754,6 +754,40 @@ def _local_route(m):
     }
 
 
+# Core task 01a22918 stage 1: the reserved [meetings] stt_endpoint name of a
+# hosted install whose transcriber sends its audio to CORE, which decides per
+# request where it goes (the Burrow Cloud usage gateway, the install's own
+# key, or nowhere). It names no [[models.endpoints]] entry and carries no key:
+# the transcriber authenticates to core with MEETING_AGENT_TOKEN.
+RELAY_STT_ENDPOINT = "install-relay"
+# core router.ex scope "/api/meetings", post "/stt/v1/audio/transcriptions",
+# reached through the internal Caddy listener like PERSIST_URL (a plain POST
+# to core-platform:4000 is redirected by force_ssl; see CORE_INTERNAL_URL).
+RELAY_STT_PATH = "/api/meetings/stt/v1"
+
+
+def relay_stt(m):
+    """Whether this manifest's transcriber talks to core's STT relay."""
+    return m["meetings"]["stt_endpoint"] == RELAY_STT_ENDPOINT
+
+
+def _relay_route(m):
+    return {
+        "source": "relay",
+        "base_url": f"{CORE_INTERNAL_URL}{RELAY_STT_PATH}",
+        "model": m["meetings"]["stt_model"] or DEFAULT_HOSTED_STT_MODEL,
+        "api_key_ref": None,
+    }
+
+
+def stt_own_route(m):
+    """A relay install's own STT endpoint (core's ``{:customer, base_url}``), or None."""
+    name = m["meetings"]["stt_own_endpoint"]
+    if not relay_stt(m) or name is None:
+        return None
+    return _route_endpoint(m, name, m["meetings"]["stt_model"])
+
+
 def stt_route(m):
     """Where meeting transcription goes, for a VALID normalized manifest.
 
@@ -767,6 +801,9 @@ def stt_route(m):
     meetings = m["meetings"]
     if not meetings["transcription"]:
         return {"mode": "off", "primary": None, "backup": None, "reason": "disabled_by_owner"}
+    if relay_stt(m):
+        # Core holds every route decision; the transcriber has no backup.
+        return {"mode": "on", "primary": _relay_route(m), "backup": None, "reason": None}
     local = _runs_local_speech(m)
     if meetings["stt_endpoint"] is not None:
         primary = _route_endpoint(m, meetings["stt_endpoint"], meetings["stt_model"])
@@ -817,12 +854,36 @@ def meetings_render_env(m):
     primary = route["primary"]
     if primary and primary["source"] == "hosted":
         env["MEETINGS_STT_PRIMARY_KEY"] = "present" if primary.get("api_key_ref") else "absent"
+    own = stt_own_route(m) if route["mode"] == "on" else None
+    if own:
+        # The relay's credits-off route (core Platform.Hosting.SttRoute
+        # {:customer, base_url}): a host only here; its key is in hosting_env.
+        env["MEETINGS_STT_CUSTOMER_BASE_URL"] = own["base_url"]
     if route["mode"] == "off":
         env["MEETINGS_TRANSCRIPTION_OFF_REASON"] = route["reason"]
     elif route["mode"] == "device":
         env["MEETINGS_TRANSCRIPTION_REDUCED_REASON"] = route["reason"]
     # The installer renders no TURN relay on either target (TURN_OFF_REASON).
     env["MEETINGS_TURN"] = "off"
+    return env
+
+
+def hosting_env(m):
+    """core-platform's Burrow Cloud link and relay key names (core task 01a22918).
+
+    Empty unless the manifest declares them, so every install rendered
+    before [hosting] existed, and every self-hosted or team install, is
+    byte-unchanged. Keys are {customer:...} markers: secrets.env only.
+    """
+    env = {}
+    hosting = m["hosting"]
+    if hosting["cloud_url"] is not None and hosting["link_token_ref"] is not None:
+        env["BURROW_CLOUD_URL"] = hosting["cloud_url"]
+        env["BURROW_CLOUD_LINK_TOKEN"] = f"{{customer:{hosting['link_token_ref']}}}"
+    if m["services"]["meetings"] and m["meetings"]["transcription"]:
+        own = stt_own_route(m)
+        if own and own["api_key_ref"]:
+            env["MEETINGS_STT_CUSTOMER_API_KEY"] = f"{{customer:{own['api_key_ref']}}}"
     return env
 
 
@@ -1225,6 +1286,7 @@ def _core_env(ctx):
     env.update(system_mail_env(ctx.m))
     env.update(meetings_intent_env(ctx.m))
     env.update(meetings_render_env(ctx.m))
+    env.update(hosting_env(ctx.m))
     auth = ctx.m["auth"]
     if not ctx.bundled_auth:
         env["OIDC_ISSUER"] = auth["issuer"]
@@ -1588,7 +1650,12 @@ def _transcriber_env(ctx):
         "PERSIST_URL": f"{CORE_INTERNAL_URL}/api/meetings/segments",
         "PERSIST_TOKEN": "{secret:MEETING_AGENT_TOKEN}",
     }
-    if primary["api_key_ref"]:
+    if primary["source"] == "relay":
+        # Core's relay authenticates the transcriber exactly as /segments
+        # does: the host-generated token it already holds as PERSIST_TOKEN.
+        # Never a customer key (core task 01a22918 stage 1).
+        env["STT_API_KEY"] = "{secret:MEETING_AGENT_TOKEN}"
+    elif primary["api_key_ref"]:
         env["STT_API_KEY"] = f"{{customer:{primary['api_key_ref']}}}"
     if backup:
         # The transcriber's backup route (core task 01a223a2 stage 2). The

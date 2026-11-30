@@ -176,6 +176,7 @@ defmodule Platform.RoleTest do
                Platform.Meetings.AgentActivity.Store,
                Platform.Meetings.Readiness.Cache,
                Platform.Meetings.ServiceState,
+               Platform.Hosting.CloudLink,
                Platform.Meetings.VoiceAsk.Supervisor,
                Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
                Platform.Meetings.IntentQueue.Supervisor,

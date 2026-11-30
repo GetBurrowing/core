@@ -143,7 +143,8 @@ class OldManifestIdentityTest(unittest.TestCase):
 
     def test_meetings_off_goldens_carry_no_render_name(self):
         for case in sorted(os.listdir(GOLDEN)):
-            if case in {c for c, _ in PRE_STAGE2_SHA256}:
+            # The relay golden (core task 01a22918) is a meetings-on render.
+            if case in {c for c, _ in PRE_STAGE2_SHA256} | {"do-droplet-meetings-relay"}:
                 continue
             root = os.path.join(GOLDEN, case)
             for rel in sorted(

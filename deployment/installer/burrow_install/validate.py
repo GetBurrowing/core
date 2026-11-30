@@ -365,6 +365,7 @@ def _rules(m, bad, errors, present=frozenset()):
                     f"meetings.{key}",
                     "only used with services.meetings = true",
                 )
+    _hosting_rules(m, add, check_url, check_ref, present)
     if not mac:
         for key in ("mode", "tunnel_token_ref", "tailscale_authkey_ref"):
             if f"access.{key}" in present:
@@ -754,8 +755,25 @@ def _stt_endpoint_rule(m, bad, add):
     if not meetings["transcription"]:
         return
     names = {e["name"] for e in m["models"]["endpoints"]}
+    relay = meetings["stt_endpoint"] == registry.RELAY_STT_ENDPOINT
+    if registry.RELAY_STT_ENDPOINT in names:
+        add(
+            "invalid_value",
+            "models.endpoints",
+            f"{registry.RELAY_STT_ENDPOINT!r} is reserved for core's STT relay; rename the entry",
+        )
+    if relay:
+        _relay_rule(m, bad, add, names)
+    elif meetings["stt_own_endpoint"] is not None:
+        add(
+            "field_not_applicable",
+            "meetings.stt_own_endpoint",
+            f'only used with stt_endpoint = "{registry.RELAY_STT_ENDPOINT}"',
+        )
     for key in ("stt_endpoint", "stt_fallback_endpoint"):
         name = meetings[key]
+        if key == "stt_endpoint" and relay:
+            continue
         if name is not None and name not in names and not _is_bad(f"meetings.{key}", bad):
             add(
                 "stt_endpoint_unknown",
@@ -770,6 +788,60 @@ def _stt_endpoint_rule(m, bad, add):
             "invalid_value",
             "meetings.stt_fallback_endpoint",
             "the backup must be a different endpoint from stt_endpoint",
+        )
+
+
+def _relay_rule(m, bad, add, names):
+    """``stt_endpoint = "install-relay"`` (core task 01a22918 stage 1).
+
+    Hosted single-host installs only: a self-hosted or team install renders
+    its transcriber straight to its own endpoint and has no relay hop. The
+    relay has no transcriber-side backup (core decides every route), and
+    ``stt_own_endpoint``, when set, names the install's own key's entry.
+    """
+    meetings = m["meetings"]
+    if m["install"]["target"] != "single-host" or m["install"]["hosted"] is not True:
+        add(
+            "invalid_value",
+            "meetings.stt_endpoint",
+            f'"{registry.RELAY_STT_ENDPOINT}" is for a hosted install (install.hosted = true, '
+            'target = "single-host"); a self-hosted install names its own endpoint',
+        )
+    if meetings["stt_fallback_endpoint"] is not None:
+        add(
+            "field_not_applicable",
+            "meetings.stt_fallback_endpoint",
+            "core's relay decides every route; the transcriber has no backup",
+        )
+    own = meetings["stt_own_endpoint"]
+    if own is not None and own not in names and not _is_bad("meetings.stt_own_endpoint", bad):
+        add(
+            "stt_endpoint_unknown",
+            "meetings.stt_own_endpoint",
+            f"{own!r} names no [[models.endpoints]] entry",
+        )
+
+
+def _hosting_rules(m, add, check_url, check_ref, present):
+    """``[hosting]`` (core task 01a22918 stage 1): the Burrow Cloud link."""
+    hosting = m["hosting"]
+    check_url("hosting.cloud_url", hosting["cloud_url"], https_only=True)
+    check_ref("hosting.link_token_ref", hosting["link_token_ref"])
+    keys = [k for k in ("cloud_url", "link_token_ref") if f"hosting.{k}" in present]
+    if keys and m["install"]["hosted"] is not True:
+        for key in keys:
+            add(
+                "field_not_applicable",
+                f"hosting.{key}",
+                "only used by a hosted install (install.hosted = true)",
+            )
+        return
+    if len(keys) == 1:
+        missing = "link_token_ref" if keys == ["cloud_url"] else "cloud_url"
+        add(
+            "missing_required",
+            f"hosting.{missing}",
+            "the Burrow Cloud link needs both cloud_url and link_token_ref",
         )
 
 

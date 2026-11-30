@@ -176,6 +176,8 @@ an intent model there would read as configured and render nothing.
 | `stt_model` | string | `whisper-1` | The transcriber's `STT_MODEL` for a declared endpoint. |
 | `stt_fallback_endpoint` | string | none | The backup: a second `[[models.endpoints]]` name (`stt_endpoint_unknown` when it names none, `invalid_value` when it is `stt_endpoint`). Rendered into the transcriber as `STT_FALLBACK_BASE_URL`, `STT_FALLBACK_MODEL` and, from its `api_key_ref` only, `STT_FALLBACK_API_KEY` in `secrets.env`. Unset, with a declared primary and the local speech server running, the local server is the implicit backup. The transcriber reads these names once its fallback adapter ships. |
 | `stt_fallback_model` | string | `whisper-1` | `STT_FALLBACK_MODEL` for a declared backup endpoint. |
+| `stt_endpoint = "install-relay"` | reserved name | | Core task 01a22918. A hosted install only (`install.hosted = true`, `target = "single-host"`; `invalid_value` otherwise, so a self-hosted, team or mac install never has a relay hop). Names no `[[models.endpoints]]` entry (an entry named `install-relay` is `invalid_value`) and needs no customer key: the transcriber's `STT_BASE_URL` is core's relay through the internal Caddy listener (`http://caddy:4080/api/meetings/stt/v1`) and its `STT_API_KEY` is the host-generated `MEETING_AGENT_TOKEN` it already holds as `PERSIST_TOKEN`. Core then decides per request where the audio goes: the Burrow Cloud usage gateway while the install's AI credits are on, the install's own key (`stt_own_endpoint`) while they are off, else no server route (each participant's device transcribes). Renders `MEETINGS_STT_PRIMARY=relay`. `stt_fallback_endpoint` is `field_not_applicable` with it. |
+| `stt_own_endpoint` | string | none | With `stt_endpoint = "install-relay"` only (`field_not_applicable` otherwise): the `name` of the install's own `[[models.endpoints]]` STT entry (`stt_endpoint_unknown` when it names none). Rendered into core-platform, never the transcriber: its `base_url` as `MEETINGS_STT_CUSTOMER_BASE_URL`, its `api_key_ref` as `MEETINGS_STT_CUSTOMER_API_KEY` in `secrets.env`. Core uses it while Burrow Cloud credits are off, including while Burrow Cloud is unreachable. |
 | `intent_provider` | `anthropic` \| `openai` \| `ollama` | none | The install-level model for core's meeting intent classifier (core task 01a1e5da). Rendered into core-platform's env as `MEETINGS_INTENT_PROVIDER`. Unset renders none of the `MEETINGS_INTENT_*` variables: meeting intent is then off unless the `meetings.intent_classify` agent brings its own `base_url` and model, and the meeting top bar shows an "Intent off" chip saying so. Needs `intent_endpoint` (`intent_endpoint_required`). |
 | `intent_endpoint` | string | none | With `intent_provider`: the `name` of a `[[models.endpoints]]` entry (`intent_endpoint_unknown` otherwise; `field_not_applicable` without `intent_provider`). There is no default endpoint: an install has no model endpoint unless its owner declares one. Its `api_key_ref`, when set, is rendered as `MEETINGS_INTENT_API_KEY` into core-platform's `secrets.env` (never `compose.yaml`) and never printed. Its `base_url` is rendered as `MEETINGS_INTENT_BASE_URL` for `ollama` only: the `anthropic` and `openai` adapters call their fixed API hosts and ignore it. |
 | `intent_model` | string | adapter default | Optional, with `intent_provider` only. Rendered as `MEETINGS_INTENT_MODEL`; unset leaves the adapter's default model. |
@@ -200,7 +202,19 @@ by core's `config/runtime.exs` into its meetings readiness check: `MEETINGS_TRAN
 | `none`), `MEETINGS_STT_PRIMARY_BASE_URL` / `MEETINGS_STT_BACKUP_BASE_URL` for a declared
 endpoint, `MEETINGS_TRANSCRIPTION_OFF_REASON` or `MEETINGS_TRANSCRIPTION_REDUCED_REASON`
 (`stt_endpoint_required` on `mac`, `local_speech_tier_too_small` or `local_speech_off` on
-`single-host`), and `MEETINGS_TURN=off`. A manifest with meetings off renders none of them.
+`single-host`), and `MEETINGS_TURN=off`. A relay install adds `MEETINGS_STT_PRIMARY=relay` and,
+with `stt_own_endpoint`, `MEETINGS_STT_CUSTOMER_BASE_URL`. A manifest with meetings off renders none of them.
+
+## `[hosting]` (Burrow Cloud link, hosted installs only)
+
+Core task 01a22918. Both keys or neither (`missing_required` names the absent one); either key
+on an install without `install.hosted = true` is `field_not_applicable`. A manifest without the
+table renders nothing, so every self-hosted install is unchanged.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `cloud_url` | string | none | An `https://` URL (`invalid_value` otherwise). Rendered into core-platform's env as `BURROW_CLOUD_URL`. Core's `Platform.Hosting.CloudLink` polls `GET <cloud_url>/api/installs/v1/link` for the install's credit state and the usage gateway token, and caches the last answer so a restart with Burrow Cloud down keeps it. |
+| `link_token_ref` | secret ref | none | The install's link token, from `--customer-secrets`. Rendered into core-platform's `secrets.env` as `BURROW_CLOUD_LINK_TOKEN`, never `compose.yaml`. |
 
 ## `[day2]`
 
