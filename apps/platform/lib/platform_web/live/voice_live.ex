@@ -364,7 +364,10 @@ defmodule PlatformWeb.VoiceLive do
           </div>
         </header>
         <.thread_line partner={@partner} context={@context} />
-        <.service_notice text={@service_notice} />
+        <.service_notice
+          text={@service_notice}
+          tone={if @native_fallback_reason == "no_tts", do: :reduced, else: :switched}
+        />
         <.desktop_notice
           desktop?={@desktop?}
           reason={@desktop_notice}
@@ -404,11 +407,12 @@ defmodule PlatformWeb.VoiceLive do
           announce={@native_announce}
           voices={@native_voices}
           voice={@native_voice}
-          voice_missing?={@native_voice_missing?}
-          pocket_missing?={@native_pocket_missing?}
           voice_sheet?={@sheet == :voice}
           desktop?={@desktop?}
           desktop_mic={@desktop_notice && DesktopNotice.mic(@desktop_notice)}
+          speaking={@native_speaking_voice}
+          speaking_for={@native_chosen_voice}
+          fallback={@native_fallback_reason}
         />
       </div>
     </Layouts.app>
