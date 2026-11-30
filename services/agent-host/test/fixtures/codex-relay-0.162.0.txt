@@ -1,0 +1,152 @@
+# codex-cli 0.162.0 against a fake OpenAI Responses server, logged in with an
+# API key on stdin (core task 01a22e45 stage 3, item 6). MEASURED 2026-11-30
+# on rock: throwaway `node:22` container, `npm i -g @openai/codex@0.162.0`,
+# fresh HOME and CODEX_HOME (mktemp -d), a local stub on 127.0.0.1:8787 that
+# logs method, path, Upgrade and Content-Encoding headers, the request body's
+# KEYS and the values of model/stream/store/max_output_tokens, whether
+# previous_response_id is present, input item types (never input text), and
+# the Bearer token as a sha256 prefix only.
+#
+# The key is a FAKE brk_-shaped key generated for this run, read from a 0600
+# file and given to codex on stdin only; every occurrence below is replaced by
+# `brk_<redacted>` (including the masked form `codex login status` prints).
+# sha256(key)[0:12] = b0ab7c00e451, which is the auth_sha256_12 on every stub
+# request: codex sends the stdin key as the Bearer token.
+#
+# Findings:
+#   - `codex login --with-api-key` exists; reads stdin; rc 0; auth.json holds
+#     {OPENAI_API_KEY, auth_mode}.
+#   - `codex login status`: rc 1 "Not logged in" before, rc 0 after.
+#   - `openai_base_url` from $CODEX_HOME/config.toml is honoured.
+#   - Paths: GET /v1/responses with `Upgrade: websocket` (7 tries per session,
+#     ~6 s) then fallback to POST /v1/responses over HTTPS. No /v1/models.
+#   - POST body keys: client_metadata, include, input, model,
+#     parallel_tool_calls, prompt_cache_key, reasoning, store, stream,
+#     tool_choice, tools. store=false, stream=true, no previous_response_id,
+#     no max_output_tokens; a resumed session re-sends the whole history
+#     (input items 4 -> 6). No Content-Encoding (uncompressed JSON).
+#   - The "PATH aliases ... under /tmp" WARNING is this rig's mktemp home.
+#
+WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: AbsolutePathBuf("/tmp/tmp.IMPd94cQLO/.codex"))
+codex --version: codex-cli 0.162.0
+fresh CODEX_HOME, files: 
+
+$ codex login --help
+WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: AbsolutePathBuf("/tmp/tmp.IMPd94cQLO/.codex"))
+Manage login
+
+Usage: codex login [OPTIONS] [COMMAND]
+
+Commands:
+  status  Show login status
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -c, --config <key=value>
+          Override a configuration value that would otherwise be loaded from `~/.codex/config.toml`.
+          Use a dotted path (`foo.bar.baz`) to override nested values. The `value` portion is parsed
+          as TOML. If it fails to parse as TOML, the raw string is used as a literal.
+          
+          Examples: - `-c model="o3"` - `-c 'sandbox_permissions=["disk-full-read-access"]'` - `-c
+          shell_environment_policy.inherit=all`
+
+      --with-api-key
+          Read the API key from stdin (e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`)
+
+      --enable <FEATURE>
+          Enable a feature (repeatable). Equivalent to `-c features.<name>=true`
+
+      --with-access-token
+          Read the access token from stdin (e.g. `printenv CODEX_ACCESS_TOKEN | codex login
+          --with-access-token`)
+
+      --disable <FEATURE>
+          Disable a feature (repeatable). Equivalent to `-c features.<name>=false`
+
+      --device-auth
+          
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ codex login status
+WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: AbsolutePathBuf("/tmp/tmp.IMPd94cQLO/.codex"))
+Not logged in
+rc=1
+
+$ codex login --with-api-key  (key on stdin from a 0600 file)
+WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: AbsolutePathBuf("/tmp/tmp.IMPd94cQLO/.codex"))
+Reading API key from stdin...
+Successfully logged in
+rc=0
+
+$ codex login status
+WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: AbsolutePathBuf("/tmp/tmp.IMPd94cQLO/.codex"))
+Logged in using an API key - brk_<redacted>
+rc=0
+CODEX_HOME files after login: auth.json log 
+auth.json keys: OPENAI_API_KEY,auth_mode
+auth.json OPENAI_API_KEY sha256_12 equals key file sha256_12: true
+
+$ config.toml
+openai_base_url = "http://127.0.0.1:8787/v1"
+model = "fake-gpt"
+
+$ codex exec --skip-git-repo-check "reply with pong"
+2026-11-30T22:21:30.602405Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+ERROR: Reconnecting... 3/5
+2026-11-30T22:21:31.578310Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+ERROR: Reconnecting... 4/5
+2026-11-30T22:21:33.262430Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+ERROR: Reconnecting... 5/5
+2026-11-30T22:21:36.873237Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+warning: Falling back from WebSockets to HTTPS transport. unexpected status 404 Not Found: 27
+{"error":{"message":"stub: not found"}}
+0, url: ws://127.0.0.1:8787/v1/responses
+codex
+pong
+tokens used
+12
+pong
+rc=0
+
+$ codex exec --skip-git-repo-check resume --last "again"
+2026-11-30T22:21:38.422817Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+ERROR: Reconnecting... 3/5
+2026-11-30T22:21:39.308792Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+ERROR: Reconnecting... 4/5
+2026-11-30T22:21:41.104140Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+ERROR: Reconnecting... 5/5
+2026-11-30T22:21:44.455439Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 404 Not Found, url: ws://127.0.0.1:8787/v1/responses
+warning: Falling back from WebSockets to HTTPS transport. unexpected status 404 Not Found: 27
+{"error":{"message":"stub: not found"}}
+0, url: ws://127.0.0.1:8787/v1/responses
+codex
+pong
+tokens used
+24
+pong
+rc=0
+
+$ config.toml after the runs
+openai_base_url = "http://127.0.0.1:8787/v1"
+model = "fake-gpt"
+
+=== stub log (one line per request) ===
+STUB {"listening":8787}
+STUB {"n":1,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":2,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":3,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":4,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":5,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":6,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":7,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":8,"method":"POST","path":"/v1/responses","upgrade":null,"content_encoding":null,"auth_sha256_12":"b0ab7c00e451","body_keys":["client_metadata","include","input","model","parallel_tool_calls","prompt_cache_key","reasoning","store","stream","tool_choice","tools"],"model":"fake-gpt","stream":true,"store":false,"previous_response_id_present":false,"input_items":4,"input_item_types":["message:developer","message:developer","message:user","message:user"]}
+STUB {"n":9,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":10,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":11,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":12,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":13,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":14,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":15,"method":"GET","path":"/v1/responses","upgrade":"websocket","content_encoding":null,"auth_sha256_12":"b0ab7c00e451"}
+STUB {"n":16,"method":"POST","path":"/v1/responses","upgrade":null,"content_encoding":null,"auth_sha256_12":"b0ab7c00e451","body_keys":["client_metadata","include","input","model","parallel_tool_calls","prompt_cache_key","reasoning","store","stream","tool_choice","tools"],"model":"fake-gpt","stream":true,"store":false,"previous_response_id_present":false,"input_items":6,"input_item_types":["message:developer","message:developer","message:user","message:user","message:assistant","message:user"]}

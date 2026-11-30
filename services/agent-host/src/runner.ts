@@ -39,7 +39,11 @@
  *    path. Both are re-asserted every POLL_MS while the agent runs, so an
  *    owner who types `exit` gets a fresh shell on the next open. SIGTERM's
  *    `tmux kill-server` ends that shell with the rest.
- * 1. While `codex login status` is non-zero, Codex's own device login
+ * 1r. A METERED agent (CODEX_RELAY_KEY in its env, core task 01a22e45):
+ *    the key on stdin to `codex login --with-api-key`, `openai_base_url` and
+ *    `model` written into $CODEX_HOME/config.toml (codex_login.ts
+ *    ensureRelayLogin), and NO device login. A key Codex refuses is exit 1.
+ * 1. Otherwise, while `codex login status` is non-zero, Codex's own device login
  *    (codex_login.ts): the status file carries its URL and one-time code for
  *    the owner to enter on auth.openai.com, and a fresh login starts when one
  *    expires, at most once a minute.
@@ -59,7 +63,10 @@ import {
   codexEnv,
   codexHomeFor,
   ensureCodexLogin,
+  ensureRelayLogin,
+  relayFromEnv,
   writeStatusFile,
+  type CodexRelay,
   type CodexLoginIo,
   type CodexLoginOptions,
 } from "./codex_login.ts";
@@ -121,6 +128,8 @@ export async function runCodexAgent(
   runBridge: (argv: string[]) => Promise<number> = async (argv) => (await io.spawn(argv)).exitCode,
   terminal?: CodexTerminal,
   session: string = SESSION,
+  relay: CodexRelay | null = null,
+  writeConfig?: (codexHome: string, relay: CodexRelay) => void,
 ): Promise<number> {
   login.writeStatus({ state: "starting" });
   let finished = false;
@@ -138,7 +147,11 @@ export async function runCodexAgent(
     })().catch(() => {});
   }
   try {
-    if (!(await ensureCodexLogin(agentId, login, opts))) return 0;
+    if (relay !== null) {
+      const result = await ensureRelayLogin(agentId, login, opts, relay, writeConfig);
+      if (result === "stopping") return 0;
+      if (result === "failed") return 1;
+    } else if (!(await ensureCodexLogin(agentId, login, opts))) return 0;
     login.writeStatus({ state: "ready" });
     const exitCode = await runBridge(CODEX_BRIDGE);
     if (io.stopping()) return 0;
@@ -198,6 +211,14 @@ if (import.meta.main) {
         const proc = Bun.spawn(argv, { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
         return await proc.exited;
       },
+      // The relay key goes in on stdin only. Output is discarded: `codex login
+      // status` prints a masked key, and an error could echo what it read.
+      async feed(argv, env, stdin) {
+        const proc = Bun.spawn(argv, { env, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+        proc.stdin.write(stdin);
+        await proc.stdin.end();
+        return await proc.exited;
+      },
       writeStatus: (status) => writeStatusFile(statusFile(agentId), status),
       now: () => Date.now(),
       sleep: io.sleep,
@@ -205,6 +226,12 @@ if (import.meta.main) {
       stopping: io.stopping,
     };
     const opts = { codexBin: "codex", codexHome, env: codexEnv(process.env, codexHome) };
+    const relay = relayFromEnv(process.env);
+    if (typeof relay === "string") {
+      io.log(`codex relay settings refused: ${relay}`);
+      writeStatusFile(statusFile(agentId), { state: "starting", detail: "the relay settings are incomplete" });
+      process.exit(1);
+    }
     // The bridge runs for the agent's life: its output goes to the journal, not a buffer.
     const runBridge = async (argv: string[]) => await Bun.spawn(argv, { stdin: "ignore", stdout: "inherit", stderr: "inherit" }).exited;
     const me = userInfo();
@@ -215,7 +242,7 @@ if (import.meta.main) {
       workDir: process.cwd(),
       loginShell: me.shell ?? "/bin/bash",
     };
-    process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal));
+    process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay));
   }
   process.exit(await runAgent(io, SESSION, terminal));
 }
