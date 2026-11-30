@@ -68,6 +68,42 @@ def doc_grant(doc_text):
     return the_grant(blocks[0])
 
 
+OPTION_HEADINGS = (
+    "### Option A: no sudo",
+    "### Option B: sudo limited to a named command list",
+    "### Option C: agents in a sandbox with sudo inside it",
+)
+TICKET_HEADING = "## Follow-up build ticket (DRAFT, not filed)"
+WRONG_IF = "### Wrong if"
+PRESCRIPTION = "### Prescription"
+
+
+def check_doc_structure(doc_text):
+    """Fails unless the options are in order and the ticket's falsifier precedes its prescription."""
+    lines = doc_text.splitlines()
+
+    def at(heading, after=0):
+        for i in range(after, len(lines)):
+            if lines[i].startswith(heading):
+                return i
+        raise AssertionError(f"heading {heading!r} not found after line {after + 1}")
+
+    last = 0
+    for heading in OPTION_HEADINGS:
+        last = at(heading, last) + 1
+    ticket = at(TICKET_HEADING)
+    wrong_if = at(WRONG_IF, ticket)
+    prescription = at(PRESCRIPTION, ticket)
+    if not wrong_if < prescription:
+        raise AssertionError(
+            "the ticket draft's 'Wrong if' block must come before its prescription"
+        )
+    if "test_hosted_agents_have_passwordless_sudo_for_all_today" not in "\n".join(
+        lines[wrong_if:prescription]
+    ):
+        raise AssertionError("the 'Wrong if' block must name the pinned test it flips")
+
+
 def render_files():
     rendered = build(manifest_from(DO_DROPLET), registry_auth=DO_DROPLET_AUTH)
     return write_files(rendered.files["user-data"][0])
@@ -95,6 +131,30 @@ class PositiveControl(unittest.TestCase):
     def test_a_narrowed_grant_is_seen_as_different(self):
         narrowed = "%burrow-agents ALL=(ALL) /usr/bin/true\n"
         self.assertNotEqual(the_grant(narrowed), TODAY_GRANT)
+
+    def test_a_ticket_with_the_prescription_first_fails_the_structure_check(self):
+        with open(DOC, encoding="utf-8") as handle:
+            doc = handle.read()
+        head, ticket = doc.split(TICKET_HEADING, 1)
+        wrong_if_part, rest = ticket.split(WRONG_IF, 1)
+        falsifier, prescription = rest.split(PRESCRIPTION, 1)
+        reordered = (
+            head
+            + TICKET_HEADING
+            + wrong_if_part
+            + PRESCRIPTION
+            + prescription
+            + WRONG_IF
+            + falsifier
+        )
+        with self.assertRaises(AssertionError):
+            check_doc_structure(reordered)
+
+    def test_a_doc_missing_an_option_heading_fails_the_structure_check(self):
+        with open(DOC, encoding="utf-8") as handle:
+            doc = handle.read()
+        with self.assertRaises(AssertionError):
+            check_doc_structure(doc.replace(OPTION_HEADINGS[1], "### Something else"))
 
 
 class HostedAgentPrivilegesTodayTest(unittest.TestCase):
@@ -130,6 +190,14 @@ class HostedAgentPrivilegesTodayTest(unittest.TestCase):
             rendered.encode("utf-8"),
             f"the doc quotes sudoers line {quoted!r}; the render has {rendered!r}",
         )
+
+
+class HostedAgentPrivilegesDocTest(unittest.TestCase):
+    """Stage 2: the options and the follow-up ticket draft keep their shape."""
+
+    def test_doc_has_the_three_options_and_the_falsifier_precedes_the_prescription(self):
+        with open(DOC, encoding="utf-8") as handle:
+            check_doc_structure(handle.read())
 
 
 if __name__ == "__main__":

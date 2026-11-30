@@ -1,7 +1,7 @@
 # Hosted agent privileges (full_machine droplets)
 
-Task 01a22e44, stage 1: measurement and inventory. Stage 2 adds options, a
-recommendation and a follow-up ticket draft.
+Task 01a22e44. Stage 1: measurement and inventory. Stage 2: options, a
+recommendation and a follow-up build ticket draft.
 
 Every citation below is to core `origin/main` at `549fdf0f` unless it names
 another repository. Nothing in this document prints, quotes or summarises a
@@ -124,16 +124,15 @@ The control shows the rc=0 comes from the group grant, not from a default
 Ubuntu rule. The VM was torn down with `vm-down.sh` (0 resources left) and the
 scratch render, which held throwaway generated secrets, was deleted.
 
-What this proves: what a NEW hosted droplet gets. It does not prove what an
-EXISTING hosted droplet has; core's updater cannot rewrite host files, so a
-droplet keeps whatever its first-boot render wrote. That needs the live
-measurement below.
+What this proves: what a NEW hosted droplet gets. On its own it does not prove
+what an EXISTING hosted droplet has, because core's updater cannot rewrite host
+files and a droplet keeps whatever its first-boot render wrote. Sections 3 and
+4 cover existing droplets.
 
-### 3. Live measurement for the non-customer test install (for the infra operator)
+### 3. Live measurement on the non-customer canary install (infra operator)
 
-To be run by the infra operator (Dalton) on the non-customer hosted test
-install only. The executor did not run these and did not connect to any hosted
-droplet. Every command is read-only, and none prints a file's contents or an
+Run by the infra operator (Dalton) on a non-customer hosted install only. The
+executor did not run these and did not connect to any hosted droplet. Every command is read-only, and none prints a file's contents or an
 environment: the output is names, owners, modes, group lists and exit codes.
 Replace `<agent user>` with one native agent's OS user (`agent-<short id>`,
 from `getent group burrow-agents` or `ls /home`).
@@ -150,20 +149,53 @@ sudo -n test -r /opt/burrow/secrets.env; echo rc=$?
 id -nG
 ```
 
-Results (blank until run):
+Live results. The infra operator (Dalton) ran these on Kobo's own canary hosted
+install `zz-export-canary-1124` (provisioned 2026-11-24, not a customer
+install), as root over SSH, read-only, on 2026-11-30 at 21:12 UTC. The executor
+did not connect to it.
 
 | Command | Result | Run by / when |
 | --- | --- | --- |
-| `getent group burrow-agents` | | |
-| `stat -c ... secrets.env` | | |
-| `stat -c ... burrow-agent-host.env` | | |
-| `stat -c ... sudoers.d/burrow-agents` | | |
-| `sudo -l -U <agent user>` | | |
-| `id` (agent) | | |
-| `sudo -n true` rc (agent) | | |
-| `ls -l ...` (agent) | | |
-| `sudo -n test -r /opt/burrow/secrets.env` rc (agent) | | |
-| `id -nG` (agent; is `docker` listed?) | | |
+| `getent group burrow-agents` | `burrow-agents:x:987:` (no members) | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `stat -c ... secrets.env` | `/opt/burrow/secrets.env root:root 600` | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `stat -c ... burrow-agent-host.env` | `/etc/burrow-agent-host.env root:root 600` | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `stat -c ... sudoers.d/burrow-agents` | `root:root 440`, mtime 2026-11-24 17:04:50 (written at first boot) | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| grant line in `/etc/sudoers.d/burrow-agents` | `%burrow-agents ALL=(ALL) NOPASSWD:ALL` (byte-identical to the render) | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `visudo -cf /etc/sudoers.d/burrow-agents` | passes | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `getent group docker` | `docker:x:112:` (no members) | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `sudo -l -U <agent user>` | not run live: the canary has no native agent. Proven on the fresh VM with a byte-identical grant line; no probe user was added to the live droplet, because that would be a write and would add nothing. | |
+| `id` (agent) | not run live: the canary has no native agent. Proven on the fresh VM with a byte-identical grant line; no probe user was added to the live droplet, because that would be a write and would add nothing. | |
+| `sudo -n true` rc (agent) | not run live: the canary has no native agent. Proven on the fresh VM with a byte-identical grant line; no probe user was added to the live droplet, because that would be a write and would add nothing. | |
+| `ls -l ...` (agent) | not run live: the canary has no native agent. Proven on the fresh VM with a byte-identical grant line; no probe user was added to the live droplet, because that would be a write and would add nothing. | |
+| `sudo -n test -r /opt/burrow/secrets.env` rc (agent) | not run live: the canary has no native agent. Proven on the fresh VM with a byte-identical grant line; no probe user was added to the live droplet, because that would be a write and would add nothing. | |
+| `id -nG` (agent; is `docker` listed?) | not run live: the canary has no native agent. Proven on the fresh VM with a byte-identical grant line; no probe user was added to the live droplet, because that would be a write and would add nothing. | |
+
+The agent-user rows are proven by group membership. The grant is to the group
+`burrow-agents`, and every native agent's OS user has that group as its
+primary group (`services/agent-host/src/users.ts:73`). The canary's grant line,
+its mode (0440) and its `visudo` result all match the throwaway VM in section
+2. On that VM, a member of the group got `sudo -n true` rc=0 and
+`sudo -n test -r /opt/burrow/secrets.env` rc=0. So the first native agent
+created on the canary would get the same results. The canary's `docker` group
+has no members, which matches the render: agent users are not added to it.
+
+### 4. Age of the grant: every hosted droplet carries it
+
+- **bb6cd1f78 (2026-10-14), "Native agents at parity with federated:
+  install-managed runtimes (Hetzner single-host first)":** brought the
+  passwordless grant in with native agents. At that commit the group was named
+  `suite-agents` (`%suite-agents ALL=(ALL) NOPASSWD:ALL`, in
+  `services/agent-host/packaging/sudoers-suite-agents`). The Burrow rename
+  changed it to `burrow-agents` later.
+- **dd3dd0efa (2026-10-30), "One-click Burrow install on DigitalOcean":**
+  shipped the hosted droplet path, whose first `do-droplet` golden already
+  contains `%burrow-agents ALL=(ALL) NOPASSWD:ALL` and which rendered
+  `profile = "full_machine"`.
+
+Both commits are ancestors of `origin/main`; I checked them with
+`git show --no-patch`. No hosted droplet predates the grant or the
+`burrow-agents` name, so the whole hosted fleet carries the same line, and the
+canary confirms it on a live droplet.
 
 ## What root on the droplet reaches
 
@@ -220,6 +252,315 @@ Interactions for stage 2 to weigh (not inventory items on main): the Kobo
 support access work (task 01a1b362, not merged) renders support SSH trust and a
 repair shell on the same droplets; the credits step 3 design (task 01a22e24)
 accepts that a root agent can read the `bgw_` token.
+
+## Options
+
+The question is what native agents on a hosted (`full_machine`) droplet should
+be allowed to do as root. "Inventory row" below means a row of the inventory
+table above. Facts that hold for every option:
+
+- Core's updater (`/opt/burrow/bin/burrow-update`) moves core's image only. The
+  host files it would need to change are cloud-init `write_files`, and core
+  cannot write them (golden `user-data:55-60`, the `updater.env` comment:
+  "Core cannot write it"). So a change to `full_machine_files`
+  (`agents.py:258-270`) reaches NEW droplets through a re-render and nothing
+  else.
+- The agent-host setup unit does reach existing droplets. It is a root oneshot
+  that runs at every boot. It pulls the agent-host image, copies
+  `/opt/burrow/agent-host` out of it and runs that copy's
+  `packaging/install-tools.sh` (`agents.py:209-255`). So an agent-host IMAGE
+  change can change host files on an existing droplet the next time that unit
+  runs: at the next reboot, or after an operator runs
+  `systemctl restart burrow-agent-host-setup.service`. The daemon is already
+  root on the host, so this channel grants no new privilege.
+- Agent users are not in the `docker` group (measured above;
+  `services/agent-host/src/users.ts:73` passes only `--gid burrow-agents`).
+  Without sudo, the docker socket gives them no path to root. Any option that
+  removes sudo must also pin that agents stay out of `docker`, or a later
+  `usermod -aG docker` quietly brings root back.
+- Agents keep `systemctl --user` and `crontab` without sudo, because the agent
+  host enables lingering for each agent user (`users.ts:108`).
+
+### Option A: no sudo
+
+Drop `/etc/sudoers.d/burrow-agents` from `full_machine_files`
+(`agents.py:262`).
+
+- **What breaks:** two inventory rows. Agents' own `sudo apt-get install` and
+  `sudo systemctl` stop working (`agents.py:6-8`). The identity text
+  (`native_agents.ex:594`, `:610`) becomes false and has to change. Nothing in
+  Burrow itself breaks: the daemon, setup, tool installs, chromium, the
+  `full_root` admin tools and the updater are all root without the agent
+  (inventory rows marked "No").
+- **What the customer loses:** agents cannot install system packages, write
+  `/etc`, or run system services. They still get user-space installs
+  (`~/.local`, npm or bun without `-g`, `uv`, `pip --user`), user services
+  (`systemctl --user`) and cron. An operator can still install a system
+  package for an agent.
+- **Migrating existing droplets:** new droplets get it from a re-render
+  (`agents.py` plus the goldens). Existing droplets need an agent-host image
+  change: a step in `install-tools.sh` (or the daemon at start) that, on
+  `full_machine` only, removes `/etc/sudoers.d/burrow-agents`. That step takes
+  effect when the setup unit next runs. For each existing droplet, the infra
+  operator then either reboots it or restarts `burrow-agent-host-setup.service`,
+  and checks it with the read-only command list above. No re-render of an
+  existing droplet is needed.
+- **One migration path covers the whole fleet.** Every hosted droplet has the
+  same sudoers file. The grant predates the DigitalOcean path (section 4), and
+  the canary matches the render byte for byte (section 3). So there is no older
+  variant to detect or handle separately.
+  - Agent identity files are stored rows that core rewrites on every start
+    (`native_agents.ex:36-40`). Existing agents keep the old "you may use sudo"
+    text until those rows are edited, so the build should rewrite that line
+    once.
+- **Residual risk:** `secrets.env` and `burrow-agent-host.env` are 0600 root,
+  so an agent cannot read them. The only remaining paths are a local kernel or
+  setuid privilege escalation, or a compromise of the root agent-host daemon.
+  For `bgw_`, the "root agent imitates the relay" gap from the credits step 3
+  design (task 01a22e24) closes. An agent can still read a token placed in its
+  OWN env file (`/etc/burrow-agents/<id>.env` is 0600 and owned by that agent,
+  `agents.ts:12`), and that case is bounded by the spend cap. Other agents'
+  homes (0700) and env files also stop being readable, so agents become
+  separated from each other as well, not only from the host.
+- **Cost on a 4-8 GB droplet:** none. It removes a file.
+
+### Option B: sudo limited to a named command list
+
+Replace `NOPASSWD:ALL` with `NOPASSWD: <commands>`.
+
+Most likely entries escalate to full root, so a list is safe only if it
+contains none of these:
+- **`apt-get` / `apt` / `dpkg`:** package maintainer scripts run as root, a
+  local `.deb` can be installed, and `-o` options such as
+  `APT::Update::Pre-Invoke` run arbitrary commands.
+- **`systemctl`:** a unit's `ExecStart` runs as root, and `systemctl edit` or
+  `link` installs one.
+- **`snap`:** `--dangerous` and classic-confinement snaps install root code.
+- **`docker`:** `docker run -v /:/host` is root.
+- **Any editor or pager (`vi`, `nano`, `less`, `sudoedit` on a path outside
+  the agent's own files):** a shell escape, or an edit of `/etc/sudoers.d`.
+
+Any of these binaries with arguments is listed under GTFOBins.
+
+What is left that is actually safe: root-owned wrapper scripts that take no
+free-form arguments. For example, `burrow-agent-apt-install <name>` installs
+only names from a fixed allow-list, from the Ubuntu archive, with no options.
+Even then, installing an allow-listed package runs its maintainer scripts as
+root. So each package added to the list is a security review.
+
+- **What breaks:** the same two inventory rows as Option A, except for what the
+  wrapper re-allows.
+- **What the customer loses:** nearly as much as under Option A. An agent can
+  install only the packages Burrow chose ahead of time.
+- **Migrating existing droplets:** as for Option A (image change plus a setup-unit
+  run), plus the wrapper and its allow-list in the image.
+- **Residual risk:** every allow-list entry and every wrapper bug is a path to
+  `secrets.env`, `burrow-agent-host.env` and `bgw_`. Failures are silent: a
+  single unsafe entry restores full root.
+- **Cost:** no runtime cost. The maintenance cost is ongoing, because every
+  package request becomes a review.
+
+### Option C: agents in a sandbox with sudo inside it and no access to `/opt/burrow`
+
+#### C1: the existing `contained` profile under rootful docker (today's droplet runtime)
+
+Hosted droplets run rootful docker: cloud-init installs `docker.io`
+(golden `user-data:7`), and the stack is a compose project. Under rootful
+docker, `contained` runs the agent host's systemd with the HOST cgroup
+namespace mounted read-write. `systemd_init_compose` documents this as
+"network and filesystem containment ... and NOT a privilege boundary"
+(`agents.py:276-286`). So root inside it is close to root on the host.
+
+- **What breaks:** nothing from the inventory. Agents keep sudo inside the
+  container (`services/agent-host/Dockerfile:7-10`).
+- **What the customer loses:** host-level work. Agents' services and packages
+  live inside the container, and they lose access to the host's chromium snap
+  and other host tools.
+- **Migrating existing droplets:** a profile change. That means burrow-cloud
+  `lib/burrow_cloud/installs/render.ex:170` plus a re-render, which an existing
+  droplet cannot pick up. Each droplet needs an operator migration: stop the
+  host agent host, move agent homes into the container's volume, and remove the
+  host units and the sudoers file.
+- **Residual risk:** the secrets files are not mounted into the container. But
+  a container root with a writable host cgroup tree is not a boundary, so
+  `secrets.env`, `burrow-agent-host.env` and `bgw_` are still reachable by an
+  escape. Agents can also read each other's homes and env files inside the
+  container.
+- **Cost:** one systemd container. Its overhead is small next to the harnesses
+  themselves (not measured on a droplet).
+
+C1 alone is not a fix.
+
+#### C2: `contained` under rootless podman, or docker with userns-remap
+
+Rootless podman is the measured `contained` profile on the reference install:
+"container root is not host root" (`agents.py:282-283`,
+`services/agent-host/Dockerfile:7-10`).
+- **Rootless podman on a droplet:** podman would run alongside rootful docker,
+  with the agent-host container rootless under a dedicated host user. Agents
+  reach core through Caddy at the public URL, as they do today.
+- **Docker userns-remap:** this is daemon-wide, so it would remap
+  core-postgres's and core-platform's volumes too. That is a much larger
+  migration than adding podman.
+
+The rest applies to both:
+- **What breaks:** nothing from the inventory; agents keep sudo inside the
+  container.
+- **What the customer loses:** the same as C1.
+- **Migrating existing droplets:** the same as C1 (render.ex profile, a
+  re-render for new droplets, a per-droplet operator migration). C2 also needs
+  podman installed and a host user with subuid/subgid ranges.
+- **Residual risk:** a kernel user-namespace escape is the path to host
+  secrets. `secrets.env` and `burrow-agent-host.env` are otherwise out of reach.
+  Inside the container agents are root over each other, so one agent can read
+  another agent's `bgw_`, though not the host's secrets.
+- **Cost:** podman, plus rootless networking (pasta). Memory overhead is
+  modest, but it adds a second container runtime to a 4 GB droplet. Not
+  measured.
+
+#### C3: a VM or microVM per agent
+
+- **What breaks:** nothing from the inventory; agents keep sudo inside their
+  own VM.
+- **What the customer loses:** nothing functionally. It is the strongest
+  boundary of the options.
+- **Migrating existing droplets:** a new runtime in the agent host. Each agent's
+  home moves into its VM disk.
+- **Residual risk:** hypervisor escape only. Agents are separated from each
+  other too.
+- **Cost:** each agent needs its own kernel plus its harness (node-based Claude
+  Code or Codex), roughly 0.5-1 GB per agent. On a 4 GB droplet that also runs
+  core, Postgres, memory and embeddings, that is one agent at most. It also
+  needs nested KVM, which we have not measured as available on DigitalOcean
+  droplets.
+
+C3 is the right shape only as a separate product tier.
+
+### Interactions
+
+- **Kobo support access (task 01a1b362, not merged; its ADR 0059 on that
+  branch):** the repair path is an SSH certificate for principal
+  `support-<INSTALL_ID>`, admitted by a host principals command that reads
+  `/var/lib/burrow-support/state.json`, and "a repair session is root on the
+  host". It does not use the `burrow-agents` grant, so Options A, B and C do not
+  break it. While agents are root, an agent could rewrite that state file or
+  sshd's configuration and admit or forge a session. Option A closes that only
+  if the state file and sshd configuration are not writable by agent users; the
+  follow-up must check this against that branch.
+- **Credits step 3 (task 01a22e24):** see Recommendation.
+
+## Recommendation
+
+Adopt Option A on hosted droplets now: remove the sudoers grant from
+`full_machine`, pin that agents are not in `docker`, and migrate existing
+droplets with an agent-host image change plus one setup-unit run per droplet.
+Offer C2 later only if customers need agents with root-level installs.
+
+Reasoning:
+- A is the only option that closes the path from an agent to `secrets.env`
+  with no new runtime and no droplet re-provisioning.
+- B carries A's loss plus a standing review burden, and it fails open on one
+  bad entry.
+- C1 is not a boundary on today's rootful-docker droplets.
+- C2 is sound but costs a second runtime and a per-droplet migration.
+- C3 does not fit a 4-8 GB droplet.
+
+What the `bgw_` acceptance covers, and what it does not:
+- **Covers:** the infra operator (Dalton) accepted on 2026-11-30 that an agent
+  can read a `bgw_` usage-gateway token, because the token's damage is bounded
+  by a spend cap. That covers `bgw_` only.
+- **Does not cover:** none of the following has a spend cap, and today every
+  one is readable by any agent through sudo. Option A takes them out of an
+  agent's reach.
+
+| Secret | Where on the droplet | Who can use it |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD`, `DATABASE_URL`, `MEMORY_DB_PASSWORD`, `MEMORY_DATABASE_URL` | `secrets.env` | Whoever holds them reads and writes every customer's data and the audit log |
+| `VAULT_MASTER_KEY`, `ENCRYPTION_KEY` | `secrets.env` | Whoever holds them decrypts what core stores encrypted: integration and mail-account credentials, and agent logins |
+| `SECRET_KEY_BASE`, `ATTACHMENT_SIGNING_KEY`, `MEETING_GUEST_SIGNING_KEY`, `MEETING_CALENDAR_SIGNING_KEY` | `secrets.env` | Whoever holds them forges sessions, signed attachment URLs and meeting links |
+| `OIDC_CLIENT_SECRET`, `POCKET_ID_API_KEY` | `secrets.env` | Whoever holds them controls sign-in |
+| `VAPID_PRIVATE_KEY` | appended to `secrets.env` by `burrow-vapid` (golden `user-data:346-379`) | Whoever holds it sends push notifications as the install |
+| `SYSTEM_SMTP_*`, where set | core's environment (`apps/platform/config/runtime.exs:572-586`) | Whoever holds them sends mail as the install |
+| `STATIC_API_KEY`, `MEMORY_API_KEY`, `MEMORY_SERVICE_API_KEY`, `FILES_SERVICE_TOKEN` | `secrets.env` | Whoever holds them calls internal services |
+| `AGENT_HOST_TOKEN` | `secrets.env` and `burrow-agent-host.env` | Whoever holds it impersonates the agent host to core |
+| registry pull credential | `/root/.docker/config.json` | Whoever holds it pulls images from the registry |
+
+## Follow-up build ticket (DRAFT, not filed)
+
+This is a draft for Brosnan to file as a task. It has not been created.
+
+**Title:** Hosted droplets: native agents get no sudo (remove the
+`burrow-agents` sudoers grant from `full_machine`)
+
+### Wrong if
+
+The build is wrong if any of these holds, measured as an agent user (`sudo -u
+<agent user> -H bash`) with the read-only command list in this document:
+
+- On a FRESH hosted droplet rendered after the build:
+  - `sudo -n true; echo rc=$?` prints `rc=0`;
+  - `sudo -n test -r /opt/burrow/secrets.env; echo rc=$?` prints `rc=0`;
+  - `test -r /opt/burrow/secrets.env; echo rc=$?` prints `rc=0`;
+  - `id -nG` lists `docker`.
+- On the non-customer hosted test install, after its migration, any of the
+  checks above.
+- `deployment/installer/tests/test_hosted_agent_privileges.py`
+  `HostedAgentPrivilegesTodayTest.test_hosted_agents_have_passwordless_sudo_for_all_today`
+  still passes unchanged. It pins today's grant and must be flipped, not
+  deleted.
+- An agent on the test install can no longer run `systemctl --user` or
+  `crontab -l`. That would mean the build removed more than sudo.
+
+### Prescription
+
+1. Change `deployment/installer/burrow_install/agents.py`:
+   - remove `SUDOERS_PATH` from `full_machine_files` (line 262);
+   - update the module docstring (lines 6-22) and the `SUDOERS` comment.
+   - Keep `services/agent-host/packaging/sudoers-burrow-agents` for the
+     `contained` image (`services/agent-host/Dockerfile:41-42`), where sudo is
+     inside the container; update its comment to say so.
+   - burrow-cloud `lib/burrow_cloud/installs/render.ex:170` does not change,
+     because the profile stays `full_machine`. Change it only if the build
+     picks C2 instead.
+2. Regenerate the goldens that carry the grant: `tests/golden/do-droplet`,
+   `do-droplet-8gb`, `do-droplet-meetings` and `single-host-agents-full`
+   (`BURROW_INSTALL_UPDATE_GOLDEN=1`), plus
+   `tests/fixtures/bootstrap/do-droplet-user-data`. Update
+   `tests/test_agents_render.py`
+   `FullMachineTest.test_sudoers_is_0440_and_exactly_the_group_grant` to
+   assert the file is absent from `full_machine`.
+3. Flip `tests/test_hosted_agent_privileges.py`:
+   - `test_hosted_agents_have_passwordless_sudo_for_all_today` becomes an
+     assertion that the hosted render has no `/etc/sudoers.d/burrow-agents`;
+   - update this document's `sudoers` block and measurement sections;
+   - add a test that no rendered or agent-host code adds an agent user to
+     `docker` (`users.ts:73` keeps `--gid` only, with no `-G`).
+4. Change the agent-host image: in `services/agent-host/packaging/install-tools.sh`
+   or the daemon's start, on `AGENT_HOST_PROFILE=full_machine` only, remove
+   `/etc/sudoers.d/burrow-agents` if present. This is how existing droplets
+   migrate, since core's updater cannot write host files.
+5. Update the identity text: `apps/platform/lib/platform/agents/native_agents.ex:594`,
+   `:610` should say agents install user-space tools and run user services,
+   with system packages going through the install's operator. Rewrite the
+   stored identity file of existing agents once.
+6. Check against the support access branch (task 01a1b362) that
+   `/var/lib/burrow-support/state.json` and sshd's configuration are not
+   writable by `burrow-agents`.
+
+**Migration of existing droplets:** every hosted droplet has the same grant
+line (section 4), so this one path covers the fleet. Release the agent-host
+image. Then the
+infra operator, first on the non-customer test install, restarts
+`burrow-agent-host-setup.service` (or reboots), runs the read-only command
+list as root and as an agent user, and records the results in this document.
+After that, the same steps run on customer droplets in a scheduled window.
+
+**Constraints:**
+- Measure on the non-customer hosted test install first.
+- Stay read-only on customer installs until the rollout is approved.
+- No SSH to customer or Kobo production hosts by an executor.
+- Never print a secret value: names, owners, modes and exit codes only.
+- Do not change the `contained` profile's in-container sudo.
 
 ## Pinned test
 
