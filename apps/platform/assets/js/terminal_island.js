@@ -6,7 +6,7 @@
 // Loaded on demand by js/lib/load_terminal.js, which resolves with
 // `window.__burrow_terminal`: `{ mount, openLink }`.
 //
-// This file wires the pieces: xterm, the fit and web links addons, a Phoenix
+// This file wires the pieces: xterm, the fit addon, a link provider, a Phoenix
 // socket to /terminal/ws, and TerminalSession (js/terminal/session.js). It does
 // not touch what the terminal prints: output goes to xterm unmodified. Links are
 // recognised here in the browser, from the rendered buffer xterm keeps
@@ -14,7 +14,6 @@
 
 import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
-import { WebLinksAddon } from "@xterm/addon-web-links"
 import "@xterm/xterm/css/xterm.css"
 import { Socket } from "phoenix"
 import { supportsX25519 } from "./terminal/crypto.js"
@@ -22,39 +21,12 @@ import { THEME } from "./terminal/palette.js"
 import { TerminalSession, toArrayBuffer } from "./terminal/session.js"
 import { KEY_BYTES, applyCtrl, holdFocus } from "./terminal/keys.js"
 import { needsConfirm, confirmText, createGuardedPaste } from "./terminal/paste.js"
-import { URL_REGEX, findLastUrl, isWebUrl, joinWrappedRows } from "./terminal/links.js"
-import { createClipBar, hostBudget } from "./terminal/clip_bar.js"
+import { isWebUrl } from "./terminal/links.js"
+import { createLinkProvider, lastUrl, visibleText } from "./terminal/buffer_links.js"
+import { MESSAGES, createClipBar, hostBudget } from "./terminal/clip_bar.js"
+import { registerOsc52 } from "./terminal/osc52.js"
+import { nativeCopier } from "./terminal/native_copy.js"
 import { copyText } from "./hooks/copy_to_clipboard.js"
-
-// How far back the last link is looked for: the screen plus this many rows.
-const LINK_SCROLLBACK_ROWS = 200
-
-/** Rows `from` .. `to` (exclusive) of xterm's active buffer, as links.js reads them. */
-function bufferRows(term, from, to) {
-  const buffer = term.buffer.active
-  const rows = []
-  for (let i = Math.max(0, from); i < Math.min(to, buffer.length); i++) {
-    const line = buffer.getLine(i)
-    if (line) rows.push({ text: line.translateToString(true), isWrapped: line.isWrapped })
-  }
-  return rows
-}
-
-/** The text on screen now: wrapped rows rejoined, trailing blank rows dropped. */
-function visibleText(term) {
-  if (!term) return ""
-  const top = term.buffer.active.viewportY
-  const lines = joinWrappedRows(bufferRows(term, top, top + term.rows))
-  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop()
-  return lines.join("\n")
-}
-
-/** The last http(s) link in the bottom screen and the rows just above it. */
-function lastUrl(term) {
-  if (!term) return null
-  const base = term.buffer.active.baseY
-  return findLastUrl(joinWrappedRows(bufferRows(term, base - LINK_SCROLLBACK_ROWS, base + term.rows)))
-}
 
 const FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
 
@@ -139,6 +111,22 @@ function confirmPaste(host, text) {
 }
 
 /**
+ * The host line's "Copy full link" button, hidden until the program copies
+ * a link the native clipboard did not take (clip_bar.js decides). A tap on it
+ * routes through the screen's clip handler like the bar's buttons.
+ */
+function fullLinkButton(lineEl) {
+  const b = document.createElement("button")
+  b.type = "button"
+  b.setAttribute("data-terminal-clip", "full")
+  b.setAttribute("aria-label", MESSAGES.copyFull)
+  b.className = "terminal-clip-btn terminal-clip-full terminal-clip-off"
+  b.textContent = MESSAGES.copyFull
+  lineEl.append(b)
+  return b
+}
+
+/**
  * Mount the terminal. `ctx`: { root, host, runtimeId, pushEvent(event, payload, cb), handleEvent(event, cb) }.
  * Returns { destroy }.
  */
@@ -179,10 +167,19 @@ async function mount(ctx) {
       allowProposedApi: false,
       disableStdin: true,
       scrollback: 5000,
+      // OSC 8 hyperlinks the program prints go through openLink too (http(s)
+      // only, noopener, never logged), not xterm's default confirm prompt.
+      linkHandler: { activate: (event, uri) => openLink(event, uri), allowNonHttpProtocols: false },
     })
+    // OSC 52: the program setting the clipboard (the Claude CLI's "c to
+    // copy"). Only an http(s) link under the size cap is taken, and it goes
+    // to the clip bar, never to a log. Always handled, so nothing else acts
+    // on it.
+    registerOsc52(term, (url) => bar?.programCopied(url))
     fit = new FitAddon()
     term.loadAddon(fit)
-    term.loadAddon(new WebLinksAddon(openLink, { urlRegex: URL_REGEX }))
+    // Tappable links, joined across rows the same way Open and Copy join them.
+    term.registerLinkProvider(createLinkProvider(term, openLink))
     term.open(host)
     term.onData((text) => sendText(text))
     term.onWriteParsed(() => {
@@ -258,6 +255,7 @@ async function mount(ctx) {
   const lineEl = screen.querySelector?.("#terminal-link-line")
   const barEl = screen.querySelector?.("#terminal-clip-bar")
   const clip = (kind) => barEl?.querySelector(`[data-terminal-clip="${kind}"]`)
+  const fullEl = lineEl ? fullLinkButton(lineEl) : null
   bar =
     lineEl && barEl
       ? createClipBar(
@@ -269,6 +267,7 @@ async function mount(ctx) {
             open: clip("open"),
             copy: clip("copy"),
             screen: clip("screen"),
+            full: fullEl,
           },
           {
             clipboard: {
@@ -279,6 +278,7 @@ async function mount(ctx) {
             guardedPaste,
             openLink,
             budget: () => hostBudget(window.innerWidth),
+            nativeCopy: nativeCopier(window),
           },
         )
       : null
@@ -325,6 +325,7 @@ async function mount(ctx) {
       screen.removeEventListener("mousedown", holdFocus)
       clearTimeout(linkTimer)
       bar?.destroy()
+      fullEl?.remove()
       session.detach()
       term?.dispose()
     },

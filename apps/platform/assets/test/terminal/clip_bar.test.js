@@ -25,7 +25,7 @@ function el() {
 const URL_A = "https://claude.ai/oauth/authorize?code=true&state=made-up"
 const URL_B = "https://example.org/first"
 
-function setup({ clipboardText = "", readRejects = false, copyOk = true, confirm = true } = {}) {
+function setup({ clipboardText = "", readRejects = false, copyOk = true, confirm = true, nativeCopy } = {}) {
   const els = {
     text: el(),
     host: el(),
@@ -34,7 +34,9 @@ function setup({ clipboardText = "", readRejects = false, copyOk = true, confirm
     open: el(),
     copy: el(),
     screen: el(),
+    full: el(),
   }
+  els.full.classList.add("terminal-clip-off")
   const timers = []
   const schedule = vi.fn((fn, ms) => {
     const t = { fn, ms, cancelled: false }
@@ -65,7 +67,7 @@ function setup({ clipboardText = "", readRejects = false, copyOk = true, confirm
     return copyOk
   })
   const openLink = vi.fn(() => true)
-  const bar = createClipBar(els, { clipboard, copy, term, guardedPaste, openLink, schedule, budget: () => 40 })
+  const bar = createClipBar(els, { clipboard, copy, term, guardedPaste, openLink, schedule, budget: () => 40, nativeCopy })
   return { bar, els, term, fire, schedule, terminalInput, confirmAsked, copied, openLink, guardedPaste, clipboard }
 }
 
@@ -105,7 +107,7 @@ describe("host line states", () => {
     expect(els.host.textContent).toBe("evil.example")
   })
 
-  it("a newer link replaces the old one; no link found keeps the last", () => {
+  it("a newer link replaces the old one; no link on screen clears the stale one (01a22883)", () => {
     const { bar, els, term } = setup()
     bar.setConnected(true)
     term.url = URL_B
@@ -116,7 +118,10 @@ describe("host line states", () => {
     expect(els.host.textContent).toBe("claude.ai")
     term.url = null
     bar.refreshLink()
-    expect(bar.link).toBe(URL_A)
+    expect(bar.link).toBe(null)
+    expect(line(els)).toEqual({ text: "No link yet", host: "", tick: false, idle: true })
+    expect(els.open.disabled).toBe(true)
+    expect(els.copy.disabled).toBe(true)
   })
 
   it("the session ending clears the link and disables all four", () => {
@@ -281,5 +286,97 @@ describe("Open, Copy and Copy screen", () => {
     bar.open()
     expect(copied).toEqual([])
     expect(openLink).not.toHaveBeenCalled()
+  })
+})
+
+describe("a link the program copied (OSC 52, task 01a22883)", () => {
+  const FULL = "https://claude.com/cai/oauth/authorize?code=true&state=" + "A".repeat(43)
+  const CUT = FULL.slice(0, 47)
+  const fullShown = (els) => !els.full.classList.contains("terminal-clip-off")
+
+  it("in the app: it becomes the current link and goes to the native clipboard, no button", async () => {
+    const native = vi.fn(async () => true)
+    const { bar, els, copied } = setup({ nativeCopy: native })
+    bar.setConnected(true)
+    await bar.programCopied(FULL)
+    expect(native).toHaveBeenCalledWith(FULL)
+    expect(bar.link).toBe(FULL)
+    expect(line(els)).toEqual({ text: "Full link copied", host: "", tick: true, idle: false })
+    expect(fullShown(els)).toBe(false)
+    expect(copied).toEqual([])
+  })
+
+  it("in Safari (no native copy): it offers Copy full link, and a tap copies the whole link", async () => {
+    const { bar, els, copied, fire } = setup()
+    bar.setConnected(true)
+    await bar.programCopied(FULL)
+    expect(bar.link).toBe(FULL)
+    expect(fullShown(els)).toBe(true)
+    expect(els.open.disabled).toBe(false)
+    await bar.handle("full")
+    expect(copied).toEqual([FULL])
+    expect(line(els).text).toBe("Full link copied")
+    expect(fullShown(els)).toBe(false)
+    fire()
+    expect(line(els)).toEqual({ text: "Link to", host: "claude.com", tick: false, idle: false })
+  })
+
+  it("an app build whose copyText refuses or rejects falls back to the button", async () => {
+    for (const native of [vi.fn(async () => false), vi.fn(async () => Promise.reject(new Error("UNIMPLEMENTED")))]) {
+      const { bar, els } = setup({ nativeCopy: native })
+      bar.setConnected(true)
+      await bar.programCopied(FULL)
+      expect(fullShown(els)).toBe(true)
+    }
+  })
+
+  it("survives a redraw that shows the link cut at the width, and is cleared when no link is on screen", async () => {
+    const { bar, els, term } = setup()
+    bar.setConnected(true)
+    term.url = CUT
+    bar.refreshLink()
+    await bar.programCopied(FULL)
+    bar.refreshLink()
+    expect(bar.link).toBe(FULL)
+    expect(fullShown(els)).toBe(true)
+    term.url = null
+    bar.refreshLink()
+    expect(bar.link).toBe(null)
+    expect(fullShown(els)).toBe(false)
+    expect(els.open.disabled).toBe(true)
+  })
+
+  it("stays while a short screen shows only its later rows, and goes when they go", async () => {
+    const { bar, els, term } = setup()
+    bar.setConnected(true)
+    await bar.programCopied(FULL)
+    // The head scrolled above the top: lastUrl finds nothing, the tail rows are there.
+    term.url = null
+    term.screen = [FULL.slice(47, 94), FULL.slice(94), "", "  Paste code here if prompted >"].join("\n")
+    bar.refreshLink()
+    expect(bar.link).toBe(FULL)
+    expect(fullShown(els)).toBe(true)
+    // A row shorter than SHOWN_PART_CHARS is not enough.
+    term.screen = "AAAAAAA\n  Paste code here if prompted >"
+    bar.refreshLink()
+    expect(bar.link).toBe(null)
+  })
+
+  it("a different link on screen replaces it; non-web and disconnected are ignored", async () => {
+    const { bar, els, term } = setup()
+    await bar.programCopied(FULL)
+    expect(bar.link).toBe(null)
+    bar.setConnected(true)
+    await bar.programCopied("javascript:alert(1)")
+    expect(bar.link).toBe(null)
+    await bar.programCopied(FULL)
+    term.url = URL_B
+    bar.refreshLink()
+    expect(bar.link).toBe(URL_B)
+    expect(fullShown(els)).toBe(false)
+    await bar.programCopied(FULL)
+    bar.setConnected(false)
+    expect(bar.link).toBe(null)
+    expect(fullShown(els)).toBe(false)
   })
 })
