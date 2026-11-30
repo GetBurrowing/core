@@ -650,7 +650,10 @@ defmodule Platform.Meetings.ReadinessTest do
     end
 
     test "the relay has no transcriber-side backup" do
-      assert Readiness.pieces().transcription_backup == %{state: :missing, reason: :stt_backup_none}
+      assert Readiness.pieces().transcription_backup == %{
+               state: :missing,
+               reason: :stt_backup_none
+             }
     end
 
     test "the probe does not call out for the relay" do
