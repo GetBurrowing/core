@@ -297,7 +297,8 @@ class PocketSpeaker(
         generation.incrementAndGet()
         output.stop()
         focus.abandon()
-        onEvent?.invoke(ReplySpeechEvent(reply.id, ReplySpeechEvent.STOPPED, REASON_REFUSED, unspoken))
+        val event = ReplySpeechEvent(reply.id, ReplySpeechEvent.STOPPED, REASON_REFUSED, unspoken, reply.parts.nextSeq, reply.final)
+        onEvent?.invoke(event)
     }
 
     private fun played(mine: Int) {

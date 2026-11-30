@@ -17,6 +17,10 @@ data class ReplySpeechEvent(
      * [data]: the page already has the text.
      */
     val unspoken: List<String> = emptyList(),
+    /** With [unspoken]: the next part seq the reply expected, so later parts can follow [unspoken] in order. */
+    val nextSeq: Int = 0,
+    /** With [unspoken]: the reply had had its last part ([VoiceSpeaking.finish]). */
+    val final: Boolean = false,
 ) {
     fun data(): JSObject =
         JSObject().put("id", id).put("state", state).also { data ->
@@ -110,6 +114,9 @@ class ReplyPartQueue {
     private val held = sortedMapOf<Int, String>()
 
     val isEmpty: Boolean get() = held.isEmpty()
+
+    /** The seq the next part in order would carry. */
+    val nextSeq: Int get() = next
 
     /** The parts that are now in order, starting with this one if it is next. */
     fun add(

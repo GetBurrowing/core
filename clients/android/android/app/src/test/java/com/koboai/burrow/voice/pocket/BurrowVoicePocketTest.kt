@@ -1,6 +1,7 @@
 package com.koboai.burrow.voice.pocket
 
 import com.getcapacitor.JSObject
+import com.koboai.burrow.voice.BurrowVoicePlugin
 import com.koboai.burrow.voice.ReplyVoice
 import com.koboai.burrow.voice.VoiceRig
 import org.junit.Assert.assertEquals
@@ -35,6 +36,14 @@ class BurrowVoicePocketTest {
     private val output = FakeOutput()
     private val synthesis = ManualWorker()
 
+    private val prefs =
+        org.robolectric.RuntimeEnvironment
+            .getApplication()
+            .getSharedPreferences(PocketRefusals.PREFS, android.content.Context.MODE_PRIVATE)
+            .also { it.edit().clear().commit() }
+    private var voiceSha = "sha-1"
+    private val refusals = PocketRefusals(prefs, 11) { voiceSha }
+
     private val pocket =
         PocketVoices(
             gate = gate,
@@ -46,7 +55,11 @@ class BurrowVoicePocketTest {
             },
             makeVoiceStore = { v -> PocketModelStore(tmp.root, listOf(voiceFile(v.name)), fetcher, null, { it.run() }, { it() }) },
             makeSpeaker = { PocketSpeaker(engine, output, rig.focus, synthesis, { it() }) },
-            emit = { data -> rig.events.add("model" to data) },
+            emit = { data ->
+                rig.events.add("model" to data)
+                rig.plugin.modelChanged()
+            },
+            refusals = refusals,
         )
 
     init {
@@ -216,5 +229,149 @@ class BurrowVoicePocketTest {
         rig.plugin.speakReply("r1", "Pocket.", "pocket-tts:marius")
         rig.plugin.speakReply("r2", "System.")
         assertEquals(listOf("stopped:replaced"), rig.speech())
+    }
+
+    private fun voiceEvents(): List<String> =
+        rig.events.filter { it.first == "voice" }.map { (_, d) ->
+            listOf("chosen", "speaking", "reason").joinToString(" ") { k -> if (d.isNull(k)) "-" else d.optString(k) }
+        }
+
+    private val whine = SpeechSignals.sine(3_000.0, n = 24_000)
+
+    @Test
+    fun `model_not_ready_emits_voice_with_speaking_system`() {
+        var during: JSObject? = null
+        fetcher.during = { if (during == null) during = rig.plugin.speakReply("r1", "Hello there.", "pocket-tts:marius") }
+        rig.plugin.prepareModel("pocket-tts:marius")
+        assertEquals("model_not_ready", during!!.getString("reason"))
+        // Downloading: the system voice speaks; once ready, the chosen one again, with no reason.
+        assertEquals(
+            listOf("pocket-tts:marius sys-best model_not_ready", "pocket-tts:marius pocket-tts:marius -"),
+            voiceEvents(),
+        )
+        rig.plugin.speakReply("r2", "Hello.", "pocket-tts:marius")
+        assertEquals("a reply in the chosen voice sends nothing new", 2, voiceEvents().size)
+    }
+
+    @Test
+    fun `a failed download reports download_failed and is not retried by a reply`() {
+        fetcher.failAfter = 4
+        rig.plugin.prepareModel("pocket-tts:marius")
+        assertEquals(PocketModelState.Failed("network"), pocket.store()!!.state)
+        val tries = fetcher.offsets.size
+        val r = rig.plugin.speakReply("r1", "Hello.", "pocket-tts:marius")
+        assertEquals("model_not_ready", r.getString("reason"))
+        assertEquals(listOf("pocket-tts:marius sys-best download_failed"), voiceEvents())
+        assertEquals("only the pick retries", tries, fetcher.offsets.size)
+        // Retry (the pick) downloads again, and the chosen voice comes back.
+        rig.plugin.prepareModel("pocket-tts:marius")
+        assertEquals(PocketModelState.Ready, pocket.store()!!.state)
+        assertEquals("pocket-tts:marius pocket-tts:marius -", voiceEvents().last())
+    }
+
+    @Test
+    fun `a failed speech check maps to refused, anything else to download_failed`() {
+        assertEquals("refused", BurrowVoicePlugin.notReadyReason("speech_check"))
+        for (reason in listOf("network", "checksum", "storage", "load")) {
+            assertEquals("download_failed", BurrowVoicePlugin.notReadyReason(reason))
+        }
+        assertEquals("model_not_ready", BurrowVoicePlugin.notReadyReason(null))
+    }
+
+    @Test
+    fun `pocket_refusal_mid_reply_hands_rest_to_system_and_emits_voice_refused`() {
+        ready()
+        engine.pcmFor = { text -> if (text == "Two.") whine else SpeechSignals.speechLike(24_000) }
+        rig.part("r1", 0, "One.", voice = "pocket-tts:marius")
+        rig.part("r1", 1, "Two.")
+        synthesis.runOne()
+        assertEquals(1, output.played.size)
+        synthesis.runOne()
+        // Sentence 2 was refused: none of it played; the system voice reads it, and every later part.
+        assertEquals(1, output.played.size)
+        assertEquals(listOf("Two."), rig.engine.texts())
+        assertEquals(listOf("pocket-tts:marius sys-best refused"), voiceEvents())
+        assertTrue(pocket.refused(PocketManifest.voice("marius")!!))
+        assertTrue(rig.part("r1", 2, "Three.", final = true).getBoolean("spoken"))
+        assertEquals(listOf("Two.", "Three."), rig.engine.texts())
+        rig.engine.start("Two.")
+        rig.engine.texts().forEach { rig.engine.done(it) }
+        assertFalse("the page never sees the reply stop", rig.speech().any { it.startsWith("stopped") })
+        assertEquals("finished", rig.speech().last())
+        assertEquals(listOf("One.", "Two."), engine.asked.map { it.first })
+    }
+
+    @Test
+    fun `a refusal in a reply spoken whole hands the rest over and finishes`() {
+        ready()
+        engine.pcmFor = { whine }
+        rig.plugin.speakReply("r1", "Hello there.", "pocket-tts:marius")
+        synthesis.runAll()
+        assertTrue(output.played.isEmpty())
+        assertEquals(listOf("Hello there."), rig.engine.texts())
+        rig.engine.start("Hello there.")
+        rig.engine.done("Hello there.")
+        assertEquals(listOf("started", "finished"), rig.speech())
+    }
+
+    @Test
+    fun `refused_voice_skips_pocket_until_cleared`() {
+        ready()
+        refusals.record(PocketManifest.voice("marius")!!)
+        val r = rig.plugin.speakReply("r1", "Hello.", "pocket-tts:marius")
+        assertEquals("sys-best", r.getString("voice"))
+        assertTrue(r.getBoolean("fellBack"))
+        assertEquals("refused", r.getString("reason"))
+        rig.plugin.speakReply("r2", "Hello.", "pocket-tts:marius")
+        synthesis.runAll()
+        assertTrue("Pocket is never tried", engine.asked.isEmpty())
+        assertEquals(listOf("Hello.", "Hello."), rig.engine.texts())
+        assertEquals(listOf("pocket-tts:marius sys-best refused"), voiceEvents())
+        assertTrue(
+            rig.plugin
+                .voiceList()
+                .getJSONArray("voices")
+                .getJSONObject(0)
+                .getBoolean("refused"),
+        )
+        // A new voice file clears it: Pocket reads again.
+        voiceSha = "sha-2"
+        val again = rig.plugin.speakReply("r3", "Hello.", "pocket-tts:marius")
+        assertEquals("pocket-tts:marius", again.getString("voice"))
+        assertEquals("pocket-tts:marius pocket-tts:marius -", voiceEvents().last())
+    }
+
+    @Test
+    fun `voices carry the download size and refused`() {
+        val rows = rig.plugin.voiceList().getJSONArray("voices")
+        val marius = rows.getJSONObject(0)
+        // The model is absent: its bytes (the non-voice files) count too.
+        assertEquals(PocketManifest.voice("marius")!!.file.size + 40L, marius.getLong("size"))
+        assertFalse(marius.getBoolean("refused"))
+        ready()
+        val alba =
+            rig.plugin
+                .voiceList()
+                .getJSONArray("voices")
+                .getJSONObject(1)
+        assertEquals("pocket-tts:alba", alba.getString("id"))
+        assertEquals(PocketManifest.voice("alba")!!.file.size, alba.getLong("size"))
+    }
+
+    @Test
+    fun `with the screen off a fallback says the spoken notice first, once per process`() {
+        rig.plugin.isInteractive = { false }
+        lowRam = true
+        rig.plugin.speakReply("r1", "Hello.", "pocket-tts:alba")
+        assertEquals(listOf(BurrowVoicePlugin.SPOKEN_NOTICE, "Hello."), rig.engine.texts())
+        rig.part("r2", 0, "Again.", final = true, voice = "pocket-tts:alba")
+        assertEquals("Again.", rig.engine.texts().last())
+        assertEquals(1, rig.engine.texts().count { it == BurrowVoicePlugin.SPOKEN_NOTICE })
+    }
+
+    @Test
+    fun `with the screen on there is no spoken notice`() {
+        rig.plugin.speakReply("r1", "Hello.", "pocket-tts:alba")
+        assertEquals(listOf("Hello."), rig.engine.texts())
     }
 }

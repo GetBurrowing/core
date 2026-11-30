@@ -83,7 +83,12 @@ final class BurrowVoiceContractTests: XCTestCase {
             XCTAssertTrue(registered.contains(method), "the hook calls \(method), which the plugin does not register")
         }
 
-        let events = Self.matches(#"\bon\("(\w+)""#, in: hookSource)
+        // Android-only events (task 01a22e7c: `voice`, which voice is really
+        // speaking). The web listens for them on every platform; this plugin
+        // never sends them, so the listener stays silent here. The web scan
+        // (voice_tab_native_contract.test.js) holds the same list.
+        let androidOnly: Set<String> = ["voice"]
+        let events = Self.matches(#"\bon\("(\w+)""#, in: hookSource).subtracting(androidOnly)
         XCTAssertTrue(events.isSuperset(of: ["partial", "ended", "speech", "route"]), "\(events.sorted())")
         for event in events {
             XCTAssertTrue(BurrowVoicePlugin.events.contains(event), "the hook listens for \(event), which the plugin never sends")

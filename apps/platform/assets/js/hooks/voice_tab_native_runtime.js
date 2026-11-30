@@ -406,6 +406,9 @@ const VoiceTabNative = {
       this.pushEvent("voice_native_speaking", { id: d.id, state: d.state, reason: d.reason || null })
     })
     on("model", (d) => this._nativeModel(d))
+    // Which voice is really speaking (task 01a22e7c): the chosen one, the
+    // system voice in its place, or none, and why. Android sends it.
+    on("voice", (d) => this._nativeVoice(d))
     on("route", (d) => {
       this._nativeRoute = (d && d.label) || null
       this.pushEvent("voice_native_route", { label: this._nativeRoute })
@@ -631,6 +634,17 @@ const VoiceTabNative = {
     this.pushEvent("voice_native_model", { state: d.state, received, total, reason: d.reason || null })
   },
 
+  // `voice {chosen, speaking, reason}` -> `voice_native_speaking_voice`.
+  _nativeVoice(d) {
+    if (!d || typeof d !== "object") return
+    const id = (v) => (typeof v === "string" && v ? v : null)
+    this.pushEvent("voice_native_speaking_voice", {
+      chosen: id(d.chosen),
+      speaking: id(d.speaking),
+      reason: id(d.reason),
+    })
+  },
+
   // ── reply voices ──────────────────────────────────────────────────────
 
   _voiceKey() {
@@ -656,6 +670,10 @@ const VoiceTabNative = {
       .map((v) => {
         const entry = { id: v.id, name: v.name, quality: QUALITIES.includes(v.quality) ? v.quality : "default" }
         if (entry.quality === "neural" && v.model && typeof v.model === "object") entry.model = v.model
+        // Android (task 01a22e7c): the download size in bytes, and whether
+        // this phone refused the voice's output. Absent from older builds.
+        if (entry.quality === "neural" && Number.isFinite(v.size) && v.size >= 0) entry.size = v.size
+        if (entry.quality === "neural" && typeof v.refused === "boolean") entry.refused = v.refused
         return entry
       })
     const stored = ClientState.get(VOICE_NAMESPACE, this._voiceKey(), null)

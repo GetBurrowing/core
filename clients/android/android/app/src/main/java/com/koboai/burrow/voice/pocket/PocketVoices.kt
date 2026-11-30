@@ -81,6 +81,18 @@ class PocketVoices(
         refusals?.record(voice)
     }
 
+    /**
+     * Why [voice] cannot be read although it was picked, from a store that
+     * failed: the model's, then the voice file's. `network`, `checksum`,
+     * `storage`, `load` or `speech_check`; null while nothing failed.
+     */
+    fun failure(voice: PocketVoice): String? {
+        val core = store() ?: return null
+        (core.state as? PocketModelState.Failed)?.let { return it.reason }
+        if (core.state != PocketModelState.Ready) return null
+        return (voiceStore(voice)?.state as? PocketModelState.Failed)?.reason
+    }
+
     /** Starts whatever [voice] still needs: the model, its voice file, or both. */
     fun prepare(voice: PocketVoice?) {
         store()?.prepare()
@@ -105,8 +117,13 @@ class PocketVoices(
         return (listOf(default) + others).map { voice ->
             val source = if (core.state == PocketModelState.Ready) voiceStore(voice) ?: core else core
             val data = source.data()
+            // The bytes a pick would still download: the voice file, plus the model while it is not ready.
+            val modelBytes = core.files.filterNot { it.path.startsWith(VOICES_DIR) }.sumOf { it.size }
+            val size = voice.file.size + if (core.state == PocketModelState.Ready) 0 else modelBytes
             JSObject()
                 .put("id", voice.id)
+                .put("size", size)
+                .put("refused", refused(voice))
                 .put("name", voice.rowName)
                 .put("quality", "neural")
                 .put("language", "en")
@@ -152,6 +169,8 @@ class PocketVoices(
             .put("reason", gate.current().second ?: JSONObject.NULL)
 
     companion object {
+        private const val VOICES_DIR = "voices/"
+
         /** `noBackupFilesDir/pocket-tts/<revision>/`: excluded from backup, and not a cache the system can evict. */
         fun directory(context: Context): File = File(File(context.noBackupFilesDir, "pocket-tts"), PocketManifest.REVISION)
 

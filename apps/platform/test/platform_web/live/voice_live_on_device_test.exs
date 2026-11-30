@@ -19,6 +19,7 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
   use PlatformWeb.ConnCase, async: false
 
   doctest PlatformWeb.Components.Voice, only: [pocket_credit: 1]
+  doctest PlatformWeb.VoiceLive, only: [fallback_notice: 3]
 
   import Ecto.Query
   import Phoenix.LiveViewTest
@@ -30,6 +31,7 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
   alias Platform.Repo
   alias PlatformWeb.Components.Voice
   alias PlatformWeb.SpaceTopics
+  alias PlatformWeb.VoiceLive
 
   @reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
@@ -794,6 +796,136 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
     pick(view, "v-premium")
     refute has_element?(view, "#voice-native-pocket-credit")
+  end
+
+  # ── which voice is really speaking (task 01a22e7c stage 2) ─────────────
+
+  describe "fallback_notice/3" do
+    test "returns each canvas line verbatim per reason, and nil for null" do
+      v = "Pocket TTS (Alba)"
+
+      assert VoiceLive.fallback_notice("model_not_ready", v, "Burrow") ==
+               "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."
+
+      assert VoiceLive.fallback_notice("download_failed", v, "Burrow") ==
+               "Spoken replies are using the system voice. Pocket TTS (Alba) didn't download."
+
+      assert VoiceLive.fallback_notice("refused", v, "Burrow") ==
+               "Spoken replies are using the system voice. Pocket TTS (Alba) didn't sound right on this phone and wasn't played; pick another voice."
+
+      assert VoiceLive.fallback_notice("no_tts", v, "Burrow") ==
+               "Burrow can't speak right now. Replies appear in chat."
+
+      assert VoiceLive.fallback_notice(nil, v, "Burrow") == nil
+      assert VoiceLive.fallback_notice("unsupported", v, "Burrow") == nil
+      assert VoiceLive.fallback_notice("bogus", v, "Burrow") == nil
+    end
+  end
+
+  defp speaking_voice(view, chosen, speaking, reason) do
+    hook(view, "voice_native_speaking_voice", %{
+      "chosen" => chosen,
+      "speaking" => speaking,
+      "reason" => reason
+    })
+  end
+
+  defp notice(view), do: text(doc(view), "[data-role=voice-service-notice]")
+
+  test "voice_native_speaking_voice assigns the speaking voice and reason, and the notice follows",
+       %{conn: conn, agent: agent} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [pocket("downloading", 0, 1000, "alba") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    refute has_element?(view, "[data-role=voice-service-notice]")
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+    assert assigns(view).native_speaking_voice == "v-premium"
+    assert assigns(view).native_fallback_reason == "model_not_ready"
+
+    assert notice(view) ==
+             "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+
+    assert notice(view) ==
+             "Spoken replies are using the system voice. Pocket TTS (Alba) didn't sound right on this phone and wasn't played; pick another voice."
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "download_failed")
+
+    assert notice(view) ==
+             "Spoken replies are using the system voice. Pocket TTS (Alba) didn't download."
+
+    speaking_voice(view, "v-premium", nil, "no_tts")
+    assert assigns(view).native_speaking_voice == nil
+    assert notice(view) == "#{agent.name} can't speak right now. Replies appear in chat."
+
+    # Back to the voice asked for: the line clears, with no extra notice.
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    refute has_element?(view, "[data-role=voice-service-notice]")
+    assert assigns(view).native_fallback_reason == nil
+    assert assigns(view).native_speaking_voice == "pocket-tts:alba"
+  end
+
+  test "a downloading voice that is ready is announced once, politely; percent never is",
+       %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [pocket("downloading", 0, 1000, "alba") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+    hook(view, "voice_native_model", %{"state" => "downloading", "received" => 400, "total" => 1000})
+    refute text(doc(view), "#voice-native-announce") =~ "%"
+
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    assert text(doc(view), "#voice-native-announce") == "Pocket TTS (Alba) is ready."
+
+    # Not again for the same voice: a later reply announces as before ("Burrow replied" and so on).
+    :sys.replace_state(view.pid, fn state ->
+      put_in(state.socket.assigns.native_announce, nil)
+    end)
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    assert assigns(view).native_announce == nil
+    assert assigns(view).native_ready_announced == MapSet.new(["pocket-tts:alba"])
+  end
+
+  test "a malformed or unknown voice event changes nothing it should not", %{conn: conn} do
+    view = ready!(conn)
+    speaking_voice(view, 7, "", "made_up")
+    assert assigns(view).native_fallback_reason == nil
+    assert assigns(view).native_speaking_voice == nil
+    refute has_element?(view, "[data-role=voice-service-notice]")
+  end
+
+  test "off the on-device path the voice event is ignored", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/voice")
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    assert assigns(view).service_notice == nil
+  end
+
+  test "Pocket rows keep size and refused; system rows never carry them", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [
+        Map.merge(pocket("ready", 0, 1000, "alba"), %{"size" => 3_096_580, "refused" => true}),
+        Map.merge(hd(@voices), %{"size" => 5, "refused" => true})
+      ],
+      "selected" => "pocket-tts:alba"
+    })
+
+    assert [%{size: 3_096_580, refused: true}, system] = assigns(view).native_voices
+    refute Map.has_key?(system, :size)
+    refute Map.has_key?(system, :refused)
   end
 
   test "every CC BY 4.0 voice the phone lists is credited (THIRD_PARTY.md)" do
