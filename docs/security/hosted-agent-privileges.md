@@ -7,8 +7,9 @@ Every citation below is to core `origin/main` at `549fdf0f` unless it names
 another repository. Nothing in this document prints, quotes or summarises a
 secret value; it records file names, owners, modes, group lists and exit codes
 only. The executor did not SSH to any hosted droplet, customer install or Kobo
-production host. All live probing was done on a throwaway VM on the test rig
-(moon), which was then torn down.
+production host. The executor's own probing ran on a throwaway VM on the test
+rig (moon), which was then torn down. The live read-only checks ran on Kobo's
+non-customer canary install, done by the infra operator (section 3).
 
 ## Summary
 
