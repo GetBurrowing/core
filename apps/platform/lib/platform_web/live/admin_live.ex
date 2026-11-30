@@ -67,8 +67,11 @@ defmodule PlatformWeb.AdminLive do
          {:ok, _balance} <- AgentUsage.set_limit(user, credits * 1000) do
       {:noreply, assign(socket, :agent_usage, AgentUsagePanel.load())}
     else
-      {:error, reason} -> {:noreply, update_panel(socket, &%{&1 | limit_error: limit_error(reason)})}
-      _ -> {:noreply, update_panel(socket, &%{&1 | limit_error: "Enter a whole amount."})}
+      {:error, reason} ->
+        {:noreply, update_panel(socket, &%{&1 | limit_error: limit_error(reason)})}
+
+      _ ->
+        {:noreply, update_panel(socket, &%{&1 | limit_error: "Enter a whole amount."})}
     end
   end
 

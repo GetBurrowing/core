@@ -25,7 +25,15 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   @doc "The state while models load (before `load/1` answers)."
   @spec loading(boolean()) :: map()
   def loading(admin?) do
-    %{status: :loading, models: [], selected: nil, usage: :unavailable, admin?: admin?, name: "", name_error: nil}
+    %{
+      status: :loading,
+      models: [],
+      selected: nil,
+      usage: :unavailable,
+      admin?: admin?,
+      name: "",
+      name_error: nil
+    }
   end
 
   @doc "Read the offer and this month's usage, server-side. For `start_async`."
@@ -124,7 +132,11 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         <legend id="metered-model-label" class="mb-1 text-sm font-semibold text-base-content">
           Model
         </legend>
-        <p :if={@picker.status == :loading} data-role="models-loading" class="text-sm text-base-content">
+        <p
+          :if={@picker.status == :loading}
+          data-role="models-loading"
+          class="text-sm text-base-content"
+        >
           Loading models…
         </p>
         <p :if={@picker.status == :failed} data-role="models-failed" class="text-sm text-base-content">
@@ -146,19 +158,34 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
               name="native[model]"
               value={model["model"]}
               checked={model["model"] == @picker.selected}
-              aria-label={Enum.join(Enum.reject([model["label"] || model["model"], price_hint(model)], &is_nil/1), ", ")}
+              aria-label={
+                Enum.join(
+                  Enum.reject([model["label"] || model["model"], price_hint(model)], &is_nil/1),
+                  ", "
+                )
+              }
               class="peer sr-only"
             />
             <span class="min-w-0 flex-1">
               <span class="flex items-baseline justify-between gap-3">
-                <span class="text-sm font-medium text-base-content">{model["label"] || model["model"]}</span>
-                <span :if={price_hint(model)} class="text-sm font-medium tabular-nums text-base-content">
+                <span class="text-sm font-medium text-base-content">
+                  {model["label"] || model["model"]}
+                </span>
+                <span
+                  :if={price_hint(model)}
+                  class="text-sm font-medium tabular-nums text-base-content"
+                >
                   {price_hint(model)}
                 </span>
               </span>
-              <span :if={model["good_for"]} class="block text-xs text-subtle">{model["good_for"]}</span>
+              <span :if={model["good_for"]} class="block text-xs text-subtle">
+                {model["good_for"]}
+              </span>
             </span>
-            <span class="hero-check mt-0.5 size-4 shrink-0 text-base-content invisible peer-checked:visible" aria-hidden="true" />
+            <span
+              class="hero-check mt-0.5 size-4 shrink-0 text-base-content invisible peer-checked:visible"
+              aria-hidden="true"
+            />
           </label>
         </div>
       </fieldset>
@@ -189,7 +216,10 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         >
           Raise limit
         </a>
-        <span :if={@picker.admin? && @sentence.action == :add_credits} class="block text-xs text-subtle">
+        <span
+          :if={@picker.admin? && @sentence.action == :add_credits}
+          class="block text-xs text-subtle"
+        >
           {Copy.add_credits_line()}
         </span>
       </p>

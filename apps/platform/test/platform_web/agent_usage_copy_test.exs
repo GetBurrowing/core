@@ -45,32 +45,55 @@ defmodule PlatformWeb.AgentUsageCopyTest do
 
   describe "chat refusals" do
     test "admin lines, verbatim" do
-      cap = %{"code" => "monthly_cap_reached", "limit_millicredits" => 50_000, "at_ceiling" => false}
+      cap = %{
+        "code" => "monthly_cap_reached",
+        "limit_millicredits" => 50_000,
+        "at_ceiling" => false
+      }
 
       assert Copy.refusal(:monthly_cap_reached, "Ada", :admin, cap) ==
-               %{text: "Ada can't reply: this install reached its $50 monthly limit.", action: :raise_limit, note: nil}
+               %{
+                 text: "Ada can't reply: this install reached its $50 monthly limit.",
+                 action: :raise_limit,
+                 note: nil
+               }
 
       assert Copy.refusal(:monthly_cap_reached, "Ada", :admin, %{cap | "at_ceiling" => true}).text ==
                "Ada can't reply: this install reached its $50 monthly limit. Ask the install's owner to raise the ceiling."
 
-      assert Copy.refusal(:monthly_cap_reached, "Ada", :admin, %{cap | "at_ceiling" => true}).action == nil
+      assert Copy.refusal(:monthly_cap_reached, "Ada", :admin, %{cap | "at_ceiling" => true}).action ==
+               nil
 
-      assert %{text: "Ada can't reply: this install is out of agent credits.", action: :add_credits} =
+      assert %{
+               text: "Ada can't reply: this install is out of agent credits.",
+               action: :add_credits
+             } =
                Copy.refusal(:out_of_credits, "Ada", :admin, %{})
 
-      assert %{text: "Ada can't reply: agent usage is off for this install because an invoice is unpaid.", action: :pay_invoice} =
+      assert %{
+               text:
+                 "Ada can't reply: agent usage is off for this install because an invoice is unpaid.",
+               action: :pay_invoice
+             } =
                Copy.refusal(:agent_usage_off, "Ada", :admin, %{"code" => "ai_usage_suspended"})
 
       assert Copy.refusal(:agent_usage_off, "Ada", :admin, %{}).text ==
                "Agent usage is off for this install. Ada can't reply until it's back on."
 
       assert Copy.refusal(:gateway_provider_unavailable, "Ada", :admin, %{}) ==
-               %{text: "Ada can't reply right now: the model service is down.", action: nil, note: nil}
+               %{
+                 text: "Ada can't reply right now: the model service is down.",
+                 action: nil,
+                 note: nil
+               }
 
       assert Copy.refusal(:price_not_configured, "Ada", :admin, %{}).text ==
                "Ada can't reply: its model isn't available on this install. Contact Kobo."
 
-      assert Copy.refusal(:agent_paused, "Ada", :admin, %{"max_millicredits" => 5_000, "window_s" => 600}) ==
+      assert Copy.refusal(:agent_paused, "Ada", :admin, %{
+               "max_millicredits" => 5_000,
+               "window_s" => 600
+             }) ==
                %{
                  text: "Ada is paused: it spent more than $5 in 10 minutes.",
                  action: :resume,
@@ -117,7 +140,10 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       assert Copy.limit_sentence(@postpaid, :member).text ==
                "Agents stop replying when this install reaches its monthly limit."
 
-      assert Copy.limit_sentence(%{"mode" => "prepaid", "balance_millicredits" => 18_200}, :member).text ==
+      assert Copy.limit_sentence(
+               %{"mode" => "prepaid", "balance_millicredits" => 18_200},
+               :member
+             ).text ==
                "Agents stop replying if this install runs out of agent credits."
 
       for usage <- [@postpaid, :unavailable, %{"mode" => "prepaid", "balance_millicredits" => 1}] do
@@ -138,22 +164,25 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                action: :raise_limit
              }
 
-      assert Copy.limit_sentence(%{@postpaid | "ceiling_millicredits" => 50_000}, :admin).action == :ceiling
+      assert Copy.limit_sentence(%{@postpaid | "ceiling_millicredits" => 50_000}, :admin).action ==
+               :ceiling
     end
 
     test "prepaid before purchases: the balance and Add credits (contact Kobo)" do
-      assert Copy.limit_sentence(%{"mode" => "prepaid", "balance_millicredits" => 18_200}, :admin) == %{
-               text:
-                 "$18.20 in agent credits. Agents and transcription stop when they run out, " <>
-                   "so you're never charged more than you've added.",
-               action: :add_credits
-             }
+      assert Copy.limit_sentence(%{"mode" => "prepaid", "balance_millicredits" => 18_200}, :admin) ==
+               %{
+                 text:
+                   "$18.20 in agent credits. Agents and transcription stop when they run out, " <>
+                     "so you're never charged more than you've added.",
+                 action: :add_credits
+               }
 
       assert Copy.add_credits_line() =~ "To add credits, contact Kobo"
     end
 
     test "unavailable: never a figure" do
-      assert Copy.limit_sentence(:unavailable, :admin).text == "This month's usage is unavailable right now."
+      assert Copy.limit_sentence(:unavailable, :admin).text ==
+               "This month's usage is unavailable right now."
     end
 
     test "the ceiling line, verbatim" do

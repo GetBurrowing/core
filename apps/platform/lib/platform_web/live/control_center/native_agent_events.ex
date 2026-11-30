@@ -182,17 +182,23 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
 
           {:error, %Ecto.Changeset{} = changeset} ->
             if Keyword.has_key?(changeset.errors, :slug),
-              do: {:noreply, name_error(socket, picker, name, "An agent called #{name} already exists.")},
+              do:
+                {:noreply,
+                 name_error(socket, picker, name, "An agent called #{name} already exists.")},
               else: {:noreply, put_flash(socket, :error, changeset_error_summary(changeset))}
 
           {:error, :unknown_model} ->
             {:noreply, open_metered_picker(socket)}
 
           {:error, :metered_unavailable} ->
-            {:noreply, socket |> assign(:metered_picker, nil) |> put_flash(:error, "Agent usage is off for this install.")}
+            {:noreply,
+             socket
+             |> assign(:metered_picker, nil)
+             |> put_flash(:error, "Agent usage is off for this install.")}
 
           {:error, reason} ->
-            {:noreply, put_flash(socket, :error, "Could not create the agent: #{inspect(reason)}")}
+            {:noreply,
+             put_flash(socket, :error, "Could not create the agent: #{inspect(reason)}")}
         end
     end
   end

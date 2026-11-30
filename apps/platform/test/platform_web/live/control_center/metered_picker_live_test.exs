@@ -104,7 +104,10 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       refute_received {:gateway_get, _, _}
     end
 
-    test "with agent credits off or usage suspended the form is today's", %{conn: conn, admin: admin} do
+    test "with agent credits off or usage suspended the form is today's", %{
+      conn: conn,
+      admin: admin
+    } do
       for overrides <- [%{agent_credits: false}, %{ai_usage_suspended: true}] do
         link!(overrides, @postpaid)
         view = open_native(conn, admin)
@@ -115,13 +118,21 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
   end
 
   describe "the picker" do
-    test "lists the gateway's models with price hints, default selected", %{conn: conn, admin: admin} do
+    test "lists the gateway's models with price hints, default selected", %{
+      conn: conn,
+      admin: admin
+    } do
       link!(%{}, @postpaid)
       view = open_native(conn, admin)
       html = form_html(view)
 
       assert render(view) =~ "New agent"
-      assert has_element?(view, ~s{fieldset[role=radiogroup][aria-labelledby=metered-model-label]})
+
+      assert has_element?(
+               view,
+               ~s{fieldset[role=radiogroup][aria-labelledby=metered-model-label]}
+             )
+
       refute html =~ "Harness"
       assert has_element?(view, ~s{input[name="native[model]"][value="fake-claude"][checked]})
       assert has_element?(view, ~s{input[name="native[model]"][value="fake-claude-big"]})
@@ -195,7 +206,11 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       link!(%{}, %{@postpaid | "used_pct" => 100, "spent_millicredits" => 50_000})
       view = open_native(conn, admin)
 
-      assert has_element?(view, ~s{[data-role=create-agent][aria-disabled=true][aria-describedby=metered-blocked]})
+      assert has_element?(
+               view,
+               ~s{[data-role=create-agent][aria-disabled=true][aria-describedby=metered-blocked]}
+             )
+
       assert view |> element("#metered-blocked") |> render() =~ "Monthly limit reached."
 
       view = open_native(build_conn(), member)
@@ -204,7 +219,11 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       refute blocked =~ "$"
     end
 
-    test "models failed: Couldn't load models with Retry; none: by role", %{conn: conn, admin: admin, member: member} do
+    test "models failed: Couldn't load models with Retry; none: by role", %{
+      conn: conn,
+      admin: admin,
+      member: member
+    } do
       link!(%{}, @postpaid)
       Req.Test.stub(AgentUsage, fn conn -> Plug.Conn.send_resp(conn, 503, "{}") end)
       AgentUsage.reset_cache()
@@ -223,7 +242,12 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       AgentUsage.reset_cache()
       view |> element("[data-role=models-failed] button", "Retry") |> render_click()
       _ = render_async(view)
-      assert has_element?(view, "[data-role=models-none]", "No models are available on this install yet. Contact Kobo.")
+
+      assert has_element?(
+               view,
+               "[data-role=models-none]",
+               "No models are available on this install yet. Contact Kobo."
+             )
 
       AgentUsage.reset_cache()
       view = open_native(build_conn(), member)
@@ -262,7 +286,10 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       assert has_element?(view, "[data-role=name-error]", "An agent called Ada already exists.")
     end
 
-    test "Use your own model subscription instead opens today's harness form", %{conn: conn, admin: admin} do
+    test "Use your own model subscription instead opens today's harness form", %{
+      conn: conn,
+      admin: admin
+    } do
       link!(%{}, @postpaid)
       view = open_native(conn, admin)
       view |> element("[data-role=own-login-link]") |> render_click()

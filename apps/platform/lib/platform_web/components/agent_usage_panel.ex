@@ -161,7 +161,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           data-role="agent-usage-strap"
           class="mt-3 flex items-start gap-2 text-sm font-medium text-base-content"
         >
-          <span class="hero-exclamation-triangle mt-0.5 size-5 shrink-0 text-warning" aria-hidden="true" />
+          <span
+            class="hero-exclamation-triangle mt-0.5 size-5 shrink-0 text-warning"
+            aria-hidden="true"
+          />
           <span>{@strap}</span>
         </p>
 
@@ -206,8 +209,14 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             <p class="text-xs text-subtle">
               You can set up to {Copy.money(@balance["ceiling_millicredits"] || 0)}, the ceiling set by the install's owner.
             </p>
-            <p class="text-xs text-subtle">Agents and transcription stop at this amount each month.</p>
-            <p :if={@panel.limit_error} data-role="agent-usage-limit-error" class="text-sm text-base-content">
+            <p class="text-xs text-subtle">
+              Agents and transcription stop at this amount each month.
+            </p>
+            <p
+              :if={@panel.limit_error}
+              data-role="agent-usage-limit-error"
+              class="text-sm text-base-content"
+            >
               {@panel.limit_error}
             </p>
             <button type="submit" class="btn btn-primary btn-sm">Save limit</button>
@@ -221,10 +230,15 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         <div :if={@panel.by_agent != []} class="mt-4" data-role="agent-usage-by-agent">
           <h4 class="text-sm font-semibold text-base-content">This month by agent</h4>
           <ul class="mt-1 space-y-1">
-            <li :for={row <- @panel.by_agent} class="flex justify-between gap-4 text-sm text-base-content">
+            <li
+              :for={row <- @panel.by_agent}
+              class="flex justify-between gap-4 text-sm text-base-content"
+            >
               <span class="truncate">{row.name}</span>
               <span class="tabular-nums">
-                {Copy.money(row.millicredits)} · {row.calls} {if row.calls == 1, do: "call", else: "calls"}
+                {Copy.money(row.millicredits)} · {row.calls} {if row.calls == 1,
+                  do: "call",
+                  else: "calls"}
               </span>
             </li>
           </ul>
@@ -234,7 +248,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       <div :if={@panel.paused != []} class="mt-4" data-role="agent-usage-paused">
         <h4 class="text-sm font-semibold text-base-content">Paused agents</h4>
         <ul class="mt-1 space-y-1">
-          <li :for={agent <- @panel.paused} class="flex items-center justify-between gap-4 text-sm text-base-content">
+          <li
+            :for={agent <- @panel.paused}
+            class="flex items-center justify-between gap-4 text-sm text-base-content"
+          >
             <span>{Copy.refusal(:agent_paused, agent.name, :admin).text}</span>
             <button
               type="button"

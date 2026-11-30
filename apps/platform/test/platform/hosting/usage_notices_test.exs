@@ -63,7 +63,9 @@ defmodule Platform.Hosting.UsageNoticesTest do
     assert check(91) == {:ok, [90]}
     [{_, %{body: body90}} | _] = sent90 = notified()
     assert length(sent90) >= length(admin_ids)
-    assert body90 == "This install has used 90% of its $50 monthly limit. Agents and transcription stop at $50."
+
+    assert body90 ==
+             "This install has used 90% of its $50 monthly limit. Agents and transcription stop at $50."
 
     assert check(95) == {:ok, []}
     assert check(100) == {:ok, []}
@@ -76,7 +78,11 @@ defmodule Platform.Hosting.UsageNoticesTest do
 
   test "crossing both at once marks both and sends only the 90% notice" do
     assert check(93) == {:ok, [90]}
-    assert Enum.all?(notified(), fn {_, %{body: body}} -> body =~ "Agents and transcription stop at" end)
+
+    assert Enum.all?(notified(), fn {_, %{body: body}} ->
+             body =~ "Agents and transcription stop at"
+           end)
+
     assert check(60) == {:ok, []}
     assert Repo.aggregate(UsageNotices, :count) == 2
   end

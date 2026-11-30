@@ -65,7 +65,14 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     name = (agent && agent.name) || "This agent"
     cause = Enum.find(ReplyFailure.usage_causes(), &(Atom.to_string(&1) == metadata["cause"]))
     admin? = admin?(assigns.viewer_user_id)
-    copy = AgentUsageCopy.refusal(cause, name, if(admin?, do: :admin, else: :member), metadata["usage"] || %{})
+
+    copy =
+      AgentUsageCopy.refusal(
+        cause,
+        name,
+        if(admin?, do: :admin, else: :member),
+        metadata["usage"] || %{}
+      )
 
     assigns =
       assigns

@@ -13,7 +13,9 @@ defmodule PlatformWeb.AdminAgentUsageTest do
 
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
-  import Platform.AgentUsageFixtures, only: [link!: 2, unlink!: 0, fp: 1, user!: 1, metered_agent!: 2]
+
+  import Platform.AgentUsageFixtures,
+    only: [link!: 2, unlink!: 0, fp: 1, user!: 1, metered_agent!: 2]
 
   alias Platform.Hosting.{AgentGuard, AgentUsage}
   alias Platform.Repo
@@ -52,7 +54,12 @@ defmodule PlatformWeb.AdminAgentUsageTest do
 
         {"PUT", "/api/gateway/v1/limit"} ->
           {:ok, body, conn} = Plug.Conn.read_body(conn)
-          send(test_pid, {:put_limit, Jason.decode!(body), Platform.AgentUsageFixtures.auth_fp(conn)})
+
+          send(
+            test_pid,
+            {:put_limit, Jason.decode!(body), Platform.AgentUsageFixtures.auth_fp(conn)}
+          )
+
           Req.Test.json(conn, %{"ok" => true})
       end
     end)
@@ -76,7 +83,10 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     state = link!(%{}, @postpaid)
     owner = user!("owner")
     {ada, _} = metered_agent!(owner, "Ada")
-    gateway!(state, @postpaid, %{"by_agent" => [%{"agent_ref" => ada.id, "millicredits" => 12_400, "calls" => 31}]})
+
+    gateway!(state, @postpaid, %{
+      "by_agent" => [%{"agent_ref" => ada.id, "millicredits" => 12_400, "calls" => 31}]
+    })
 
     {:ok, view, _html} = live(authed(admin), "/admin")
     panel = view |> element("[data-role=agent-usage-panel]") |> render()
@@ -178,7 +188,9 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     {:ok, _} = AgentGuard.trip(ada, "spend")
 
     {:ok, view, _html} = live(authed(admin), "/admin")
-    assert view |> element("[data-role=agent-usage-paused]") |> render() =~ "Ada is paused: it spent more than $5 in 10 minutes."
+
+    assert view |> element("[data-role=agent-usage-paused]") |> render() =~
+             "Ada is paused: it spent more than $5 in 10 minutes."
 
     view |> element("[data-role=agent-usage-paused] button", "Resume") |> render_click()
     refute AgentGuard.paused?(Repo.reload!(ada))

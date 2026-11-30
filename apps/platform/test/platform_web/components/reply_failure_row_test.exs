@@ -262,7 +262,12 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     test "an admin reads the amount and the one action; a member asks an admin", %{agent: agent} do
       admin = user!("admin", "admin")
       member = user!("member", "member")
-      ctx = %{"code" => "monthly_cap_reached", "limit_millicredits" => 50_000, "at_ceiling" => false}
+
+      ctx = %{
+        "code" => "monthly_cap_reached",
+        "limit_millicredits" => 50_000,
+        "at_ceiling" => false
+      }
 
       admin_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
       assert text(admin_html) =~ "Ada can't reply: this install reached its $50 monthly limit."
@@ -282,18 +287,27 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
 
     test "at the ceiling the admin gets the ceiling clause, not Raise limit", %{agent: agent} do
       admin = user!("admin", "admin")
-      ctx = %{"code" => "monthly_cap_reached", "limit_millicredits" => 50_000, "at_ceiling" => true}
+
+      ctx = %{
+        "code" => "monthly_cap_reached",
+        "limit_millicredits" => 50_000,
+        "at_ceiling" => true
+      }
+
       html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
 
       assert text(html) =~ "Ask the install's owner to raise the ceiling."
       refute html =~ "usage-refusal-action"
     end
 
-    test "every usage cause renders a system line with the error mark, for both roles", %{agent: agent} do
+    test "every usage cause renders a system line with the error mark, for both roles", %{
+      agent: agent
+    } do
       admin = user!("admin", "admin")
       member = user!("member", "member")
 
-      for cause <- Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1), viewer <- [admin, member] do
+      for cause <- Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1),
+          viewer <- [admin, member] do
         html = agent |> usage_notice(cause, %{"code" => cause}) |> row_html(viewer)
         assert html =~ ~s(data-role="reply-failure"), cause
         assert html =~ "hero-x-circle", cause

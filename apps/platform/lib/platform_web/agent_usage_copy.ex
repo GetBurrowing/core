@@ -141,10 +141,16 @@ defmodule PlatformWeb.AgentUsageCopy do
       %{} = u ->
         case mode(u) do
           :postpaid ->
-            %{text: "Agents stop replying when this install reaches its monthly limit.", action: nil}
+            %{
+              text: "Agents stop replying when this install reaches its monthly limit.",
+              action: nil
+            }
 
           :prepaid ->
-            %{text: "Agents stop replying if this install runs out of agent credits.", action: nil}
+            %{
+              text: "Agents stop replying if this install runs out of agent credits.",
+              action: nil
+            }
         end
 
       _ ->
@@ -225,7 +231,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   aria-disabled with this as its description).
   """
   @spec stopped_line(atom(), map(), :admin | :member) :: String.t()
-  def stopped_line(_reason, _usage, :member), do: "New agents can't reply right now. Ask an admin."
+  def stopped_line(_reason, _usage, :member),
+    do: "New agents can't reply right now. Ask an admin."
 
   def stopped_line(:monthly_cap_reached, usage, :admin) do
     "Monthly limit reached. Agents and transcription are stopped until #{reset_date(usage)}, " <>
