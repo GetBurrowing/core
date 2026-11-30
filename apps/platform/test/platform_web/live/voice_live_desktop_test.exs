@@ -19,6 +19,8 @@ defmodule PlatformWeb.VoiceLiveDesktopTest do
   import ExUnit.CaptureLog
   import Phoenix.LiveViewTest
 
+  require Logger
+
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Repo
@@ -221,6 +223,10 @@ defmodule PlatformWeb.VoiceLiveDesktopTest do
   describe "voice_start" do
     setup do
       livekit_stub!()
+      # The test env logs at :warning; the evidence line is :info. Without
+      # this both log assertions would read an empty log.
+      Logger.put_module_level(PlatformWeb.VoiceLive, :info)
+      on_exit(fn -> Logger.delete_module_level(PlatformWeb.VoiceLive) end)
       :ok
     end
 
