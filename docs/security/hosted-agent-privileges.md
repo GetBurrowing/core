@@ -19,11 +19,10 @@ non-customer canary install, done by the infra operator (section 3).
 - `full_machine` writes `/etc/sudoers.d/burrow-agents`, mode 0440, granting
   every member of group `burrow-agents` passwordless sudo for every command.
   Every native agent's OS user has `burrow-agents` as its primary group.
-- So every native agent on a hosted droplet is root on that droplet, and can
-  read `/opt/burrow/secrets.env` (core-platform's secrets, including the
-  Postgres password and the Vault master key) and `/etc/burrow-agent-host.env`
-  (`AGENT_HOST_TOKEN`). Both files are 0600 root, so the ONLY path to them is
-  the sudo grant. Measured on a booted render: `sudo -n test -r
+- So every native agent on a hosted droplet is root on that droplet. An agent
+  with root can read every secret on the droplet. The secrets files
+  (`/opt/burrow/secrets.env`, `/etc/burrow-agent-host.env`) are 0600 root, so
+  the ONLY path to them is the sudo grant. Measured on a booted render: `sudo -n test -r
   /opt/burrow/secrets.env` exits 0 for an agent user, and a plain `test -r`
   exits 1.
 - Agent users are NOT in the `docker` group, so the docker socket is not a
@@ -70,18 +69,17 @@ Result:
   compares) is byte-identical to `tests/golden/do-droplet/` for all eight files.
 - The unredacted CLI render differs from the golden `user-data` in 39 lines.
   Classified by key name only (values never printed): every differing line is a
-  generated secret value (`AGENT_HOST_TOKEN` twice, `SECRET_KEY_BASE`,
-  `POSTGRES_PASSWORD`, `VAULT_MASTER_KEY`, and the other `secrets.env` keys) or
-  the registry-auth placeholder. No structural difference.
+  generated secret value or the registry-auth placeholder. No structural
+  difference.
 
 write_files entries in the rendered `user-data` with a restrictive mode
 (path, owner, mode):
 
 | Path | Owner | Mode | Golden user-data line | Holds |
 | --- | --- | --- | --- | --- |
-| `/etc/burrow-agent-host.env` | root:root | 0600 | 20-22 | `AGENT_HOST_TOKEN`, profile, core URL |
+| `/etc/burrow-agent-host.env` | root:root | 0600 | 20-22 | the agent host's settings and credential |
 | `/etc/sudoers.d/burrow-agents` | root:root | 0440 | 68-76 | the grant above |
-| `/opt/burrow/secrets.env` | root:root | 0600 | 578-580 | core-platform's secrets (DB, Vault, signing keys) |
+| `/opt/burrow/secrets.env` | root:root | 0600 | 578-580 | core-platform's secrets |
 | `/root/.docker/config.json` | root:root | 0600 | 612-614 | the registry pull credential |
 
 Every other write_files entry is 0644 or 0755.
@@ -150,9 +148,9 @@ sudo -n test -r /opt/burrow/secrets.env; echo rc=$?
 id -nG
 ```
 
-Live results. The infra operator (Dalton) ran these on the operator's own canary hosted
-install `zz-export-canary-1124` (provisioned 2026-11-24, not a customer
-install), as root over SSH, read-only, on 2026-11-30 at 21:12 UTC. The executor
+Live results. The infra operator (Dalton) ran these on the operator's own
+canary hosted install (not a customer install), as root over SSH, read-only, on
+2026-11-30 at 21:12 UTC. The executor
 did not connect to it.
 
 | Command | Result | Run by / when |
@@ -160,7 +158,7 @@ did not connect to it.
 | `getent group burrow-agents` | `burrow-agents:x:987:` (no members) | infra operator (Dalton), 2026-11-30 21:12 UTC |
 | `stat -c ... secrets.env` | `/opt/burrow/secrets.env root:root 600` | infra operator (Dalton), 2026-11-30 21:12 UTC |
 | `stat -c ... burrow-agent-host.env` | `/etc/burrow-agent-host.env root:root 600` | infra operator (Dalton), 2026-11-30 21:12 UTC |
-| `stat -c ... sudoers.d/burrow-agents` | `root:root 440`, mtime 2026-11-24 17:04:50 (written at first boot) | infra operator (Dalton), 2026-11-30 21:12 UTC |
+| `stat -c ... sudoers.d/burrow-agents` | `root:root 440` (written at first boot) | infra operator (Dalton), 2026-11-30 21:12 UTC |
 | grant line in `/etc/sudoers.d/burrow-agents` | `%burrow-agents ALL=(ALL) NOPASSWD:ALL` (byte-identical to the render) | infra operator (Dalton), 2026-11-30 21:12 UTC |
 | `visudo -cf /etc/sudoers.d/burrow-agents` | passes | infra operator (Dalton), 2026-11-30 21:12 UTC |
 | `getent group docker` | `docker:x:112:` (no members) | infra operator (Dalton), 2026-11-30 21:12 UTC |
@@ -200,23 +198,11 @@ canary confirms it on a live droplet.
 
 ## What root on the droplet reaches
 
-Beyond the two secrets files, an agent that is root reaches:
+An agent with root can read every secret on the droplet.
 
-- the docker socket (`/var/run/docker.sock`, root:docker 0660) and so every
-  container, including core-platform's environment and core-postgres;
-- core-postgres directly: it publishes no host port (golden
-  `compose.yaml` publishes only Caddy's 80/443), but a root process reaches
-  container addresses on the compose bridge, and the password is in
-  `secrets.env`;
-- the registry pull credential (`/root/.docker/config.json`, 0600);
-- every other agent's home and env file (`/etc/burrow-agents/<id>.env`, 0600,
-  owned by that agent: `services/agent-host/src/agents.ts:12`);
-- the install's internal TLS root key under `/opt/burrow/tls` when
-  `tls = internal`.
-
-Without sudo, an agent reaches none of these: it is not in `docker` (measured
-above), the secrets files are 0600 root, and per-agent env files are owned by
-their own agent.
+Without sudo it cannot: it is not in `docker` (measured above), the secrets
+files are 0600 root, and each agent's env file is owned by that agent
+(`services/agent-host/src/agents.ts:12`).
 
 ## Inventory: what relies on the agent user having sudo
 
@@ -317,8 +303,8 @@ Drop `/etc/sudoers.d/burrow-agents` from `full_machine_files`
 - **Residual risk:** `secrets.env` and `burrow-agent-host.env` are 0600 root,
   so an agent cannot read them. The only remaining paths are a local kernel or
   setuid privilege escalation, or a compromise of the root agent-host daemon.
-  For `bgw_`, the "root agent imitates the relay" gap from the credits step 3
-  design (task 01a22e24) closes. An agent can still read a token placed in its
+  For `bgw_`, the root-agent gap that the credits step 3 design (task
+  01a22e24) accepted closes. An agent can still read a token placed in its
   OWN env file (`/etc/burrow-agents/<id>.env` is 0600 and owned by that agent,
   `agents.ts:12`), and that case is bounded by the spend cap. Other agents'
   homes (0700) and env files also stop being readable, so agents become
@@ -329,19 +315,10 @@ Drop `/etc/sudoers.d/burrow-agents` from `full_machine_files`
 
 Replace `NOPASSWD:ALL` with `NOPASSWD: <commands>`.
 
-Most likely entries escalate to full root, so a list is safe only if it
-contains none of these:
-- **`apt-get` / `apt` / `dpkg`:** package maintainer scripts run as root, a
-  local `.deb` can be installed, and `-o` options such as
-  `APT::Update::Pre-Invoke` run arbitrary commands.
-- **`systemctl`:** a unit's `ExecStart` runs as root, and `systemctl edit` or
-  `link` installs one.
-- **`snap`:** `--dangerous` and classic-confinement snaps install root code.
-- **`docker`:** `docker run -v /:/host` is root.
-- **Any editor or pager (`vi`, `nano`, `less`, `sudoedit` on a path outside
-  the agent's own files):** a shell escape, or an edit of `/etc/sudoers.d`.
-
-Any of these binaries with arguments is listed under GTFOBins.
+Most likely entries escalate to full root: package managers (`apt-get`,
+`apt`, `dpkg`, `snap`), `systemctl`, `docker`, and any editor or pager. These
+are all listed in the public GTFOBins catalogue, so a list is safe only if it
+contains none of them.
 
 What is left that is actually safe: root-owned wrapper scripts that take no
 free-form arguments. For example, `burrow-agent-apt-install <name>` installs
@@ -440,14 +417,12 @@ C3 is the right shape only as a separate product tier.
 ### Interactions
 
 - **Operator support access (task 01a1b362, not merged; its ADR 0059 on that
-  branch):** the repair path is an SSH certificate for principal
-  `support-<INSTALL_ID>`, admitted by a host principals command that reads
-  `/var/lib/burrow-support/state.json`, and "a repair session is root on the
-  host". It does not use the `burrow-agents` grant, so Options A, B and C do not
-  break it. While agents are root, an agent could rewrite that state file or
-  sshd's configuration and admit or forge a session. Option A closes that only
-  if the state file and sshd configuration are not writable by agent users; the
-  follow-up must check this against that branch.
+  branch):** the repair path is an SSH certificate checked against host-side
+  state, and "a repair session is root on the host". It does not use the
+  `burrow-agents` grant, so Options A, B and C do not break it. While agents
+  are root they can also tamper with support access. Option A closes that only
+  if the support state and sshd configuration are not writable by agent users;
+  the follow-up must check this against that branch.
 - **Credits step 3 (task 01a22e24):** see Recommendation.
 
 ## Recommendation
@@ -470,21 +445,10 @@ What the `bgw_` acceptance covers, and what it does not:
 - **Covers:** the infra operator (Dalton) accepted on 2026-11-30 that an agent
   can read a `bgw_` usage-gateway token, because the token's damage is bounded
   by a spend cap. That covers `bgw_` only.
-- **Does not cover:** none of the following has a spend cap, and today every
-  one is readable by any agent through sudo. Option A takes them out of an
-  agent's reach.
-
-| Secret | Where on the droplet | Who can use it |
-| --- | --- | --- |
-| `POSTGRES_PASSWORD`, `DATABASE_URL`, `MEMORY_DB_PASSWORD`, `MEMORY_DATABASE_URL` | `secrets.env` | Whoever holds them reads and writes every customer's data and the audit log |
-| `VAULT_MASTER_KEY`, `ENCRYPTION_KEY` | `secrets.env` | Whoever holds them decrypts what core stores encrypted: integration and mail-account credentials, and agent logins |
-| `SECRET_KEY_BASE`, `ATTACHMENT_SIGNING_KEY`, `MEETING_GUEST_SIGNING_KEY`, `MEETING_CALENDAR_SIGNING_KEY` | `secrets.env` | Whoever holds them forges sessions, signed attachment URLs and meeting links |
-| `OIDC_CLIENT_SECRET`, `POCKET_ID_API_KEY` | `secrets.env` | Whoever holds them controls sign-in |
-| `VAPID_PRIVATE_KEY` | appended to `secrets.env` by `burrow-vapid` (golden `user-data:346-379`) | Whoever holds it sends push notifications as the install |
-| `SYSTEM_SMTP_*`, where set | core's environment (`apps/platform/config/runtime.exs:572-586`) | Whoever holds them sends mail as the install |
-| `STATIC_API_KEY`, `MEMORY_API_KEY`, `MEMORY_SERVICE_API_KEY`, `FILES_SERVICE_TOKEN` | `secrets.env` | Whoever holds them calls internal services |
-| `AGENT_HOST_TOKEN` | `secrets.env` and `burrow-agent-host.env` | Whoever holds it impersonates the agent host to core |
-| registry pull credential | `/root/.docker/config.json` | Whoever holds it pulls images from the registry |
+- **Does not cover:** every other secret on the droplet (database, encryption,
+  signing and service credentials). None has a spend cap, and today every one
+  is readable by any agent through sudo. Option A takes them out of an agent's
+  reach.
 
 ## Follow-up build ticket (DRAFT, not filed)
 
