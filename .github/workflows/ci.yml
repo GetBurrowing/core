@@ -199,6 +199,19 @@ jobs:
           fi
           sh scripts/test/surface_budget_check_test.sh
 
+      # Core is the open-source distribution: an install's own brand or show
+      # names are install data, never literals in apps/*/{lib,priv,config},
+      # services/ or clients/.
+      - name: Check install-neutral literals
+        working-directory: ${{ github.workspace }}
+        run: |
+          chmod +x scripts/check-install-neutral-literals.sh
+          if ! sh scripts/check-install-neutral-literals.sh; then
+            echo "::error file=scripts/install-neutral-allowlist.txt::Install-neutral literal check failed. See annotations above. Move the literal into install data, or add the path to scripts/install-neutral-allowlist.txt with a '# reason'."
+            exit 1
+          fi
+          sh scripts/test/install_neutral_literals_check_test.sh
+
       - name: Install Hex and Rebar
         run: |
           mix local.hex --force
