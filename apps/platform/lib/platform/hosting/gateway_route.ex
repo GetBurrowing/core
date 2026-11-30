@@ -30,9 +30,10 @@ defmodule Platform.Hosting.GatewayRoute do
   applies it), the `bgw_` token and the last refusal live in ONE encrypted
   vault row (`Platform.Vault.put_inline/2`, slug `hosting.gateway_route`),
   so a restart with Burrow Cloud down keeps the last known answer. Reads go
-  through a `:persistent_term` cache loaded from the vault once, so the
-  relay's request path never waits on Burrow Cloud and never writes a vault
-  access-log row per request.
+  through a `:persistent_term` cache loaded from the vault and re-read after
+  `@cache_ttl_ms` (so a web node sees what the full node's CloudLink
+  applied), so the relay's request path never waits on Burrow Cloud and
+  never reads the vault per request.
 
   The token never leaves this module except to the relay's outbound
   `authorization` header; logs and acknowledgements carry
@@ -46,6 +47,7 @@ defmodule Platform.Hosting.GatewayRoute do
   @vault_key "hosting.gateway_route"
   @cache_key {__MODULE__, :state}
   @lock {__MODULE__, :write}
+  @cache_ttl_ms 30_000
 
   # Every code the usage gateway refuses with (burrow-cloud
   # docs/usage-gateway.md). Closed list: any other text is never atomized.
@@ -282,9 +284,11 @@ defmodule Platform.Hosting.GatewayRoute do
   # ── State ───────────────────────────────────────────────────────────────
 
   defp state do
+    now = System.monotonic_time(:millisecond)
+
     case :persistent_term.get(@cache_key, :unset) do
-      :unset -> load()
-      state -> state
+      {loaded_at, state} when now - loaded_at < @cache_ttl_ms -> state
+      _ -> load()
     end
   end
 
@@ -301,8 +305,7 @@ defmodule Platform.Hosting.GatewayRoute do
           @empty
       end
 
-    :persistent_term.put(@cache_key, state)
-    state
+    cache(state)
   rescue
     error ->
       # The database is unreachable: answer from nothing held, cache nothing,
@@ -321,7 +324,7 @@ defmodule Platform.Hosting.GatewayRoute do
       else
         case Vault.put_inline(@vault_key, Jason.encode!(next)) do
           {:ok, _} ->
-            :persistent_term.put(@cache_key, next)
+            _ = cache(next)
             {:ok, result}
 
           {:error, _changeset} ->
@@ -332,9 +335,17 @@ defmodule Platform.Hosting.GatewayRoute do
     end)
   end
 
-  # Writes start from the cached copy when there is one (it is only ever
-  # written through `update/1`, under the same lock).
-  defp load_fresh, do: state()
+  # Writes start from the vault row, never a cache another node may have
+  # moved past.
+  defp load_fresh do
+    _ = reset_cache()
+    state()
+  end
+
+  defp cache(state) do
+    :persistent_term.put(@cache_key, {System.monotonic_time(:millisecond), state})
+    state
+  end
 
   defp billing_mode(mode) when mode in @billing_modes, do: mode
   defp billing_mode(_), do: @default_billing_mode

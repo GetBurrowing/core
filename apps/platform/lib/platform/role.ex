@@ -297,6 +297,9 @@ defmodule Platform.Role do
     Platform.Tasks.DeployMergeReconciler,
     # Hourly outbound POST of usage counts (task 01a1b678 stage 2).
     Platform.Sharing.UsageBatcher,
+    # Polls Burrow Cloud's install link on a timer and applies it (task
+    # 01a22918 stage 1): it acts. `:ignore` unless the link env is set.
+    Platform.Hosting.CloudLink,
     # Scheduled pack application belongs to the full node only.
     Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
@@ -575,6 +578,20 @@ defmodule Platform.Role do
       class: :request,
       note:
         "probe/0: one ListRooms POST and one GET per speech endpoint, only from the keyed /health?deep=meetings request (task 01a223a2)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/hosting/cloud_link.ex",
+      class: :background,
+      note:
+        "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/meeting_stt_relay_controller.ex",
+      class: :request,
+      note:
+        "the transcriber's STT relay forwards each request to the usage gateway or the install's own key, in the request (task 01a22918 stage 1)"
     },
     %{
       kind: :http,
