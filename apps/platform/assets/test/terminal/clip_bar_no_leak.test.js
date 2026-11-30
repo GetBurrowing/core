@@ -15,6 +15,7 @@ import { createClipBar } from "../../js/terminal/clip_bar.js"
 import { createGuardedPaste } from "../../js/terminal/paste.js"
 import { findLastUrl, joinWrappedRows } from "../../js/terminal/links.js"
 import { copyText } from "../../js/hooks/copy_to_clipboard.js"
+import { registerOsc52 } from "../../js/terminal/osc52.js"
 import { createLinkProvider, lastUrl, visibleText } from "../../js/terminal/buffer_links.js"
 import { fakeTerm, fixtureRows, fixtureUri } from "./login_fixture.js"
 
@@ -137,7 +138,7 @@ afterEach(() => {
 
 // ---- the page, faked only where the browser is ---------------------------
 
-function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = true, termApi = null } = {}) {
+function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = true, termApi = null, native = false } = {}) {
   // A wrapped terminal screen holding the sentinel link, as xterm's buffer gives it.
   const rows = [
     { text: "Open this link:", isWrapped: false },
@@ -145,7 +146,7 @@ function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = tru
     { text: SENTINEL_URL.slice(30), isWrapped: true },
     { text: "Paste code here >", isWrapped: false },
   ]
-  const allowed = { writeText: [], openLink: [], termPaste: [] }
+  const allowed = { writeText: [], openLink: [], termPaste: [], nativeCopy: [] }
   const clipboard = {
     readText: () => (readRejects ? Promise.reject(new Error("NotAllowedError")) : Promise.resolve(clipboardText)),
     writeText: async (text) => {
@@ -170,7 +171,7 @@ function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = tru
       removeAttribute() {},
     }
   }
-  const els = { text: el(), host: el(), icon: el(), paste: el(), open: el(), copy: el(), screen: el() }
+  const els = { text: el(), host: el(), icon: el(), paste: el(), open: el(), copy: el(), screen: el(), full: el() }
   const bar = createClipBar(els, {
     clipboard,
     copy: (text) => copyText(text, { clipboard, fallback: () => false }),
@@ -184,6 +185,12 @@ function rig({ clipboardText = SENTINEL_CODE, readRejects = false, confirm = tru
       return true
     },
     schedule: () => () => {},
+    nativeCopy: native
+      ? async (text) => {
+          allowed.nativeCopy.push(text)
+          return true
+        }
+      : null,
   })
   bar.setConnected(true)
   bar.setMode("rw")
@@ -249,6 +256,36 @@ describe("the link and the code reach only the clipboard, the opener and the ter
     expect(hits()).toEqual([])
     expect(storageDump()).not.toMatch(/sentinel/)
     expect(els.text.textContent + els.host.textContent).not.toMatch(/sentinel/)
+    expect(unhandled).toEqual([])
+  })
+
+  it("OSC 52 (the CLI's c to copy): the link reaches the native clipboard, or the page clipboard on a tap, and nowhere else", async () => {
+    const osc = (rigged) => {
+      let handler
+      registerOsc52({ parser: { registerOscHandler: (_id, fn) => ((handler = fn), { dispose() {} }) } }, (u) =>
+        rigged.bar.programCopied(u),
+      )
+      return (payload) => handler(payload)
+    }
+    const b64 = btoa(SENTINEL_URL)
+
+    const app = rig({ native: true })
+    expect(osc(app)(";" + b64)).toBe(true)
+    await Promise.resolve()
+    expect(app.allowed.nativeCopy).toEqual([SENTINEL_URL])
+    expect(app.allowed.writeText).toEqual([])
+
+    const safari = rig()
+    osc(safari)(";" + b64)
+    await safari.bar.handle("full")
+    expect(safari.allowed.writeText).toEqual([SENTINEL_URL])
+    expect(safari.allowed.nativeCopy).toEqual([])
+
+    for (const r of [app, safari]) {
+      expect(r.els.text.textContent + r.els.host.textContent).not.toMatch(/sentinel/)
+    }
+    expect(hits()).toEqual([])
+    expect(storageDump()).not.toMatch(/sentinel/)
     expect(unhandled).toEqual([])
   })
 

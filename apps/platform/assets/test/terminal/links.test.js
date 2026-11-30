@@ -6,6 +6,7 @@ import {
   hostLabel,
   isWebUrl,
   joinWrappedRows,
+  linkSpans,
 } from "../../js/terminal/links.js"
 import { breakAt, fixtureRows, fixtureUri } from "./login_fixture.js"
 
@@ -211,5 +212,49 @@ describe("ellipsizeStart keeps the end of the host", () => {
   it("is safe on bad input", () => {
     expect(ellipsizeStart(null, 10)).toBe("")
     expect(ellipsizeStart("abc", 0)).toBe("abc")
+  })
+})
+
+describe("a hard break inside a quote block or before tmux padding (task 01a22883)", () => {
+  const DOCS = "https://code.claude.com/docs/en/permission-modes"
+  // The CLI at 47 cols: the link fills row 1 after a rule, row 2 starts with the gutter.
+  const quoted = [row("──" + DOCS.slice(0, 45)), row("▎ " + DOCS.slice(45))]
+
+  it("joins a continuation row behind a quote gutter", () => {
+    expect(findLastUrl(joinWrappedRows(quoted, 47))).toBe(DOCS)
+    expect(findLastUrl(joinWrappedRows([row("──" + DOCS.slice(0, 45)), row("│ " + DOCS.slice(45))], 47))).toBe(DOCS)
+  })
+
+  it("joins a last row tmux padded with real spaces, and a full row before it padded too", () => {
+    const url = "https://a.example/" + "A".repeat(80)
+    const rows = [row(url.slice(0, 47)), row(url.slice(47, 94)), row(url.slice(94).padEnd(47))]
+    expect(findLastUrl(joinWrappedRows(rows, 47))).toBe(url)
+  })
+
+  it("does not join past a padded short row: the link ended there", () => {
+    const url = "https://a.example/" + "A".repeat(20)
+    expect(findLastUrl(joinWrappedRows([row(url.padEnd(47)), row("BBBB")], 47))).toBe(url)
+  })
+
+  it("a URL followed by a sentence never swallows the sentence, gutter or not", () => {
+    const url = "https://a.example/" + "A".repeat(29)
+    expect(url).toHaveLength(47)
+    for (const next of ["▎ see the docs for more", "Press Enter to continue", "▎ Esc to cancel   ", "  ▎ two words"]) {
+      const lines = joinWrappedRows([row(url), row(next)], 47)
+      expect(lines, next).toEqual([url, next])
+      expect(findLastUrl(lines)).toBe(url)
+    }
+  })
+
+  it("a gutter row that starts a new link is its own link", () => {
+    const url = "https://a.example/" + "A".repeat(29)
+    expect(joinWrappedRows([row(url), row("▎ https://b.example/x")], 47)).toEqual([url, "▎ https://b.example/x"])
+  })
+
+  it("a tap's range on the gutter row starts after the gutter", () => {
+    const [span] = linkSpans(quoted, 47)
+    expect(span.url).toBe(DOCS)
+    expect(span.from).toEqual({ row: 0, offset: 2 })
+    expect(span.to).toEqual({ row: 1, offset: 2 + 3 })
   })
 })

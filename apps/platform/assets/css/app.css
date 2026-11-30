@@ -9932,6 +9932,15 @@ body.screen-share-fullscreen-active {
 .terminal-clip-screen {
   width: 108px;
 }
+/* "Copy full link" (task 01a22883): on the host line, after the host, when
+   the CLI copied a link the native clipboard did not take. */
+.terminal-clip-full {
+  margin-left: auto;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--color-base-content);
+  font-size: 14px;
+}
 .terminal-clip-narrow {
   display: none;
 }

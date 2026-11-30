@@ -23,7 +23,9 @@ import { KEY_BYTES, applyCtrl, holdFocus } from "./terminal/keys.js"
 import { needsConfirm, confirmText, createGuardedPaste } from "./terminal/paste.js"
 import { isWebUrl } from "./terminal/links.js"
 import { createLinkProvider, lastUrl, visibleText } from "./terminal/buffer_links.js"
-import { createClipBar, hostBudget } from "./terminal/clip_bar.js"
+import { MESSAGES, createClipBar, hostBudget } from "./terminal/clip_bar.js"
+import { registerOsc52 } from "./terminal/osc52.js"
+import { nativeCopier } from "./terminal/native_copy.js"
 import { copyText } from "./hooks/copy_to_clipboard.js"
 
 const FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
@@ -109,6 +111,22 @@ function confirmPaste(host, text) {
 }
 
 /**
+ * The host line's "Copy full link" button, hidden until the program copies
+ * a link the native clipboard did not take (clip_bar.js decides). A tap on it
+ * routes through the screen's clip handler like the bar's buttons.
+ */
+function fullLinkButton(lineEl) {
+  const b = document.createElement("button")
+  b.type = "button"
+  b.setAttribute("data-terminal-clip", "full")
+  b.setAttribute("aria-label", MESSAGES.copyFull)
+  b.className = "terminal-clip-btn terminal-clip-full terminal-clip-off"
+  b.textContent = MESSAGES.copyFull
+  lineEl.append(b)
+  return b
+}
+
+/**
  * Mount the terminal. `ctx`: { root, host, runtimeId, pushEvent(event, payload, cb), handleEvent(event, cb) }.
  * Returns { destroy }.
  */
@@ -153,6 +171,11 @@ async function mount(ctx) {
       // only, noopener, never logged), not xterm's default confirm prompt.
       linkHandler: { activate: (event, uri) => openLink(event, uri), allowNonHttpProtocols: false },
     })
+    // OSC 52: the program setting the clipboard (the Claude CLI's "c to
+    // copy"). Only an http(s) link under the size cap is taken, and it goes
+    // to the clip bar, never to a log. Always handled, so nothing else acts
+    // on it.
+    registerOsc52(term, (url) => bar?.programCopied(url))
     fit = new FitAddon()
     term.loadAddon(fit)
     // Tappable links, joined across rows the same way Open and Copy join them.
@@ -232,6 +255,7 @@ async function mount(ctx) {
   const lineEl = screen.querySelector?.("#terminal-link-line")
   const barEl = screen.querySelector?.("#terminal-clip-bar")
   const clip = (kind) => barEl?.querySelector(`[data-terminal-clip="${kind}"]`)
+  const fullEl = lineEl ? fullLinkButton(lineEl) : null
   bar =
     lineEl && barEl
       ? createClipBar(
@@ -243,6 +267,7 @@ async function mount(ctx) {
             open: clip("open"),
             copy: clip("copy"),
             screen: clip("screen"),
+            full: fullEl,
           },
           {
             clipboard: {
@@ -253,6 +278,7 @@ async function mount(ctx) {
             guardedPaste,
             openLink,
             budget: () => hostBudget(window.innerWidth),
+            nativeCopy: nativeCopier(window),
           },
         )
       : null
@@ -299,6 +325,7 @@ async function mount(ctx) {
       screen.removeEventListener("mousedown", holdFocus)
       clearTimeout(linkTimer)
       bar?.destroy()
+      fullEl?.remove()
       session.detach()
       term?.dispose()
     },
