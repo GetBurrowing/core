@@ -41,10 +41,15 @@ defmodule PlatformWeb.Plugs.RawBodyPaths do
   # The meeting STT relay (task 01a22918 stage 1) forwards the transcriber's
   # multipart body to the chosen route byte for byte, boundary and all, so
   # it must reach the controller unparsed.
+  #
+  # The metered agents' LLM relay (task 01a22e24 stage 3) rewrites only the
+  # JSON body's `model` and forwards the rest as the agent wrote it; it
+  # reads its own body, up to 32 MB.
   @raw_body_prefixes [
     ["chat", "attachments", "upload"],
     ["federation", "v1", "inbox"],
-    ["api", "meetings", "stt"]
+    ["api", "meetings", "stt"],
+    ["api", "agents", "llm"]
   ]
 
   @impl true

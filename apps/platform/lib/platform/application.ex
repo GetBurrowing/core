@@ -305,6 +305,9 @@ defmodule Platform.Application do
          # self-hosted or team install never starts it. Polls the cloud; no
          # request path waits on it.
          Platform.Hosting.CloudLink,
+         # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
+         # ETS counters the LLM relay admits and records calls against.
+         Platform.Hosting.AgentGuard,
          # Per-ask answer accumulators for the `voice_ask` tools (task
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).

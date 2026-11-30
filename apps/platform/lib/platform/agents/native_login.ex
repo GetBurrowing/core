@@ -306,12 +306,63 @@ defmodule Platform.Agents.NativeLogin do
   allowance (`Platform.Agents.Burrow.Starter`) gets the install's starter key
   as `ANTHROPIC_API_KEY`, read from config, not the Vault. It stops the moment
   the agent is retired from the starter.
+
+  ## Metered agents (task 01a22e24 stage 3)
+
+  An agent whose metadata says `"usage" => %{"mode" => "metered"}` runs on
+  the install's Burrow Cloud agent credits, through core's LLM relay. Its
+  env is `metered_env/1` and NOTHING else, in both login modes: the relay's
+  URL (`ANTHROPIC_BASE_URL`), a freshly minted per-agent `brk_` relay key
+  (`ANTHROPIC_AUTH_TOKEN`, minted at every start like the runtime token, so
+  the previous one stops working) and the chosen model. Never the Vault's
+  `ANTHROPIC_API_KEY`, never the starter key, never the install's `bgw_`
+  gateway token: the `bgw_` token is never exposed through any Burrow
+  surface; if an agent with root takes it, spend is bounded by the
+  per-install monthly limit.
   """
   @spec start_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def start_env(%Agent{} = agent) do
-    case Platform.Agents.Burrow.Starter.key_for(agent) do
-      nil -> vault_env(agent)
-      key -> %{@env_name => key}
+    if metered?(agent) do
+      metered_env(agent)
+    else
+      case Platform.Agents.Burrow.Starter.key_for(agent) do
+        nil -> vault_env(agent)
+        key -> %{@env_name => key}
+      end
+    end
+  end
+
+  @doc "True when `agent` runs on metered agent usage (its metadata says so)."
+  @spec metered?(Agent.t()) :: boolean()
+  def metered?(%Agent{metadata: %{"usage" => %{"mode" => "metered"}}}), do: true
+  def metered?(_agent), do: false
+
+  @doc """
+  A metered agent's start env: `ANTHROPIC_BASE_URL` (`<core_url>/api/agents/llm`),
+  `ANTHROPIC_AUTH_TOKEN` (a fresh `brk_` relay key), and the model as
+  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
+  `ANTHROPIC_SMALL_FAST_MODEL`, so Claude Code's background calls use the
+  same model the owner picked. `%{}` when no key can be minted (the agent
+  then waits at its login, and the relay refuses nothing it never gets).
+  """
+  @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
+  def metered_env(%Agent{} = agent) do
+    model = get_in(agent.metadata, ["usage", "model"])
+
+    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+      {:ok, key, _agent} when is_binary(model) ->
+        base = String.trim_trailing(Platform.AgentHost.core_url(), "/") <> "/api/agents/llm"
+
+        %{
+          "ANTHROPIC_BASE_URL" => base,
+          "ANTHROPIC_AUTH_TOKEN" => key,
+          "ANTHROPIC_MODEL" => model,
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
+          "ANTHROPIC_SMALL_FAST_MODEL" => model
+        }
+
+      _ ->
+        %{}
     end
   end
 

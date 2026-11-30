@@ -38,6 +38,8 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   alias Platform.Chat.ReplyFailure
   alias Platform.Repo
 
+  @usage_causes Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1)
+
   attr :msg, :map, required: true
   # The viewing user's id; decides whether the action or the hand-off line
   # renders. A nil viewer (anonymous / embedded without a user) manages
@@ -150,6 +152,10 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   def action_label(cause, name, true) when cause in ["needs_login", "stopped", "crashed"],
     do: action_label(cause, name)
 
+  # A metered usage refusal (task 01a22e24 stage 3) is not fixed by a
+  # restart; stage 4 renders its own action. Until then: Open <Name>.
+  def action_label(cause, name, true) when cause in @usage_causes, do: action_label(cause, name)
+
   def action_label(_unknown, name, true), do: "Restart #{name}"
   def action_label(cause, name, _native?), do: action_label(cause, name)
 
@@ -167,7 +173,8 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     end
   end
 
-  defp restart_cause?(cause), do: cause not in ["needs_login", "stopped", "chat_declined"]
+  defp restart_cause?(cause),
+    do: cause not in ["needs_login", "stopped", "chat_declined" | @usage_causes]
 
   # The posted text is the record of what was true when it was posted; fall
   # back to the canvas copy when the body is not the two-line shape.

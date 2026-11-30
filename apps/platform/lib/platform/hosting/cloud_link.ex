@@ -95,6 +95,9 @@ defmodule Platform.Hosting.CloudLink do
       {:ok, link} ->
         case GatewayRoute.apply_link(link) do
           {:ok, {:stored, fp}} ->
+            # The 50%/90% agent usage notices (task 01a22e24 stage 3),
+            # throttled and off this process.
+            _ = Platform.Hosting.UsageNotices.maybe_check()
             {{:ok, :stored}, ack_stored(state, fp)}
 
           {:ok, :token_missing} ->
