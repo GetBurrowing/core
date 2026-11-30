@@ -19,8 +19,8 @@ defmodule Platform.Hosting.GatewayRoute do
       holds while Burrow Cloud is unreachable.
     * `:none` - neither: rooms transcribe on each participant's device.
 
-  A gateway refusal NEVER selects another route. Kobo never pays for a
-  customer's usage and core holds no Kobo key, so a refused request is
+  A gateway refusal NEVER selects another route. The hosting operator never
+  pays for a customer's usage and core holds no operator key, so a refused request is
   refused; the refusal is recorded (`record_refusal/1`) for readiness and
   the room notices, and cleared by the next gateway success or a new token.
 

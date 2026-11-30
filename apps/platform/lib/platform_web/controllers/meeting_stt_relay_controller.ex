@@ -24,7 +24,7 @@ defmodule PlatformWeb.MeetingSttRelayController do
   recorded on GatewayRoute, moves every live room to the device tier through
   `Platform.Meetings.ServiceState.stt_refused/1`, and goes back to the
   transcriber with the gateway's own status and body. It NEVER tries another
-  route: Kobo never pays for a customer's usage, and there is no Kobo key in
+  route: the hosting operator never pays for a customer's usage, and there is no operator key in
   core to fall back to.
   """
 
