@@ -856,7 +856,7 @@ def meetings_render_env(m):
         env["MEETINGS_STT_PRIMARY_KEY"] = "present" if primary.get("api_key_ref") else "absent"
     own = stt_own_route(m) if route["mode"] == "on" else None
     if own:
-        # The relay's credits-off route (core Platform.Hosting.SttRoute
+        # The relay's credits-off route (core Platform.Hosting.GatewayRoute
         # {:customer, base_url}): a host only here; its key is in hosting_env.
         env["MEETINGS_STT_CUSTOMER_BASE_URL"] = own["base_url"]
     if route["mode"] == "off":

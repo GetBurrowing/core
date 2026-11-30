@@ -206,6 +206,8 @@ defmodule PlatformWeb.MeetingSttRelayTest do
   # ── Refusals ────────────────────────────────────────────────────────────
 
   test "a refusal makes no second call", %{conn: conn} do
+    # An own key is configured, so a fallback would have somewhere to go.
+    own_key!()
     gateway_on!()
     upstream!(refuse(402, "out_of_credits"))
 
