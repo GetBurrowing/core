@@ -112,6 +112,10 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform_web/live/admin_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "`handle_event(\"agent_usage_resume\")` guards the LiveView `agent_id` param before it reaches Agent's UUIDv7 primary key; a malformed id is a flash, not a raise"},
+    {"platform_web/components/agent_usage_panel.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "`by_agent/1` keeps only `agent_ref` labels from the usage gateway's /usage that pass the guard before they reach an `a.id in ^ids` query; any other label is shown as a removed agent"},
     {"platform_web/live/admin_live.ex", :get, "Platform.Agents.Agent", 1, :safe_internal,
      "`handle_event(\"agent_usage_resume\")` looks the agent up only after `Platform.UUID.valid?/1` accepted the LiveView param; a malformed id is a flash, not a raise"},
     {"platform/hosting/agent_guard.ex", :get, "Agent", 1, :safe_internal,
