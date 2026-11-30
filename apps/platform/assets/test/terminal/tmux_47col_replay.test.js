@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import headless from "@xterm/headless"
-import { lastUrl } from "../../js/terminal/buffer_links.js"
+import { lastUrl, visibleText } from "../../js/terminal/buffer_links.js"
 import { createClipBar } from "../../js/terminal/clip_bar.js"
 import { registerOsc52 } from "../../js/terminal/osc52.js"
 
@@ -29,11 +29,12 @@ const bytes = (f) => readFileSync(resolve(FIXTURES, f))
 const PROMPT = "terminal_claude_prompt_screen_47col_tmux.bin"
 const PICKER = "terminal_claude_prompt_to_picker_47col_tmux.bin"
 const LOGIN = "terminal_claude_login_47col_tmux_masked.bin"
+const SHORT = "terminal_claude_login_47x19_tmux_masked.bin"
 const DOCS = "https://code.claude.com/docs/en/permission-modes"
 
 // The capture's pane: 47 x 28. Headless gates `buffer` and `parser` behind
 // allowProposedApi; the browser build the island uses does not.
-const newTerm = () => new Terminal({ cols: 47, rows: 28, scrollback: 5000, allowProposedApi: true })
+const newTerm = (rows = 28) => new Terminal({ cols: 47, rows, scrollback: 5000, allowProposedApi: true })
 const write = (term, data) => new Promise((r) => term.write(data, r))
 const where = (u) => {
   const x = new URL(u)
@@ -57,7 +58,7 @@ function barOn(term) {
   const bar = createClipBar(els, {
     clipboard: { readText: async () => "" },
     copy: async () => true,
-    term: { lastUrl: () => lastUrl(term), visibleText: () => "" },
+    term: { lastUrl: () => lastUrl(term), visibleText: () => visibleText(term) },
     guardedPaste: async () => false,
     openLink: (_e, u) => opened.push(u),
     schedule: () => () => {},
@@ -128,5 +129,25 @@ describe("47 cols behind tmux: Open takes the whole link the CLI printed", () =>
     bar.refreshLink()
     expect(bar.link).toBe(got[0])
     expect(els.full.classList.contains("terminal-clip-off")).toBe(false)
+  })
+
+  it("login on a 19-row screen (the live 382x678 view), c pressed: the URL's head is above the top, OSC 52 still gives Open all 465", async () => {
+    const term = newTerm(19)
+    const { bar, els, opened } = barOn(term)
+    registerOsc52(term, (u) => bar.programCopied(u))
+    await write(term, bytes(SHORT))
+    // What the rows alone give: no link (its first two rows are not in the buffer).
+    expect(lastUrl(term)).toBe(null)
+    bar.refreshLink()
+    expect(bar.link && bar.link.length).toBe(465)
+    expect(where(bar.link)).toBe("claude.com/cai/oauth/authorize")
+    expect(els.full.classList.contains("terminal-clip-off")).toBe(false)
+    bar.open()
+    expect(opened.map((u) => u.length)).toEqual([465])
+    // The CLI moves on (screen cleared): the link goes with it.
+    await write(term, "\x1b[H\x1b[2J> ")
+    bar.refreshLink()
+    expect(bar.link).toBe(null)
+    expect(els.open.disabled).toBe(true)
   })
 })

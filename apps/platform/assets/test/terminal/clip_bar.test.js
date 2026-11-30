@@ -346,6 +346,22 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
     expect(els.open.disabled).toBe(true)
   })
 
+  it("stays while a short screen shows only its later rows, and goes when they go", async () => {
+    const { bar, els, term } = setup()
+    bar.setConnected(true)
+    await bar.programCopied(FULL)
+    // The head scrolled above the top: lastUrl finds nothing, the tail rows are there.
+    term.url = null
+    term.screen = [FULL.slice(47, 94), FULL.slice(94), "", "  Paste code here if prompted >"].join("\n")
+    bar.refreshLink()
+    expect(bar.link).toBe(FULL)
+    expect(fullShown(els)).toBe(true)
+    // A row shorter than SHOWN_PART_CHARS is not enough.
+    term.screen = "AAAAAAA\n  Paste code here if prompted >"
+    bar.refreshLink()
+    expect(bar.link).toBe(null)
+  })
+
   it("a different link on screen replaces it; non-web and disconnected are ignored", async () => {
     const { bar, els, term } = setup()
     await bar.programCopied(FULL)

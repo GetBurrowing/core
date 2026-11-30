@@ -80,7 +80,7 @@ long form. The same holds on the unredacted captures. On the 2.0.62 capture
 
 ## 47 columns behind tmux (deploy fix)
 
-The folded iPhone Duo's web view (382x678) is 47 columns. These three are the
+The folded iPhone Duo's web view (382x678) is 47 columns. These are the
 bytes tmux sent the browser for CLI 2.1.300 run inside tmux at 47 x 28, in a
 fresh `mktemp -d` config dir. tmux strips OSC 8, so only the rows are left.
 Replayed by `assets/test/terminal/tmux_47col_replay.test.js` into
@@ -92,12 +92,14 @@ Replayed by `assets/test/terminal/tmux_47col_replay.test.js` into
 | `terminal_claude_prompt_to_picker_47col_tmux.bin` | The same bytes, then the redraw to the login method picker, which leaves no link on screen. |
 | `terminal_claude_login_47col_tmux_masked.bin` | Through the sign-in URL screen and `c` pressed: the 465-char URL over 10 hard-broken rows, the last padded by tmux with real spaces, then OSC 52 (`ESC ] 52 ; ; <base64> BEL`) carrying the whole URL. |
 
-The prompt screen file is a byte prefix of the other two.
+| `terminal_claude_login_47x19_tmux_masked.bin` | The same sign-in screen as the bridge sent it to a 382x678 browser view (47 x 19, the live harness), through `c`, cut before Escape. Only the URL's last 8 rows are on screen: its first two are above the top and never reach xterm, so the rows alone give no link and only the OSC 52 copy carries it. |
+
+The prompt screen file is a byte prefix of the picker and 47 x 28 login files.
 
 Redaction: every query value of the URL is a run of `A` of the same length,
 in the drawn rows, in partial redraws and in the OSC 52 payload. Before
 commit, no 5-char fragment of the real `state` or `code_challenge` was found
-in any of the three files.
+in any of the four files.
 
 At 52a44753 (before the fix) the replay gave a 45-char cut docs link on the
 prompt screen (a 404), kept offering it after the picker redraw, and took 423

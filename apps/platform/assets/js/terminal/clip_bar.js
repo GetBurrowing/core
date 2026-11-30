@@ -37,6 +37,12 @@ const TICKED = new Set(["linkCopied", "screenCopied", "pasted", "fullCopied"])
 
 export const FLASH_MS = 3000
 
+// A row this long that is part of the copied link means the screen still
+// shows it (a URL's last row on the CLI is often shorter than the width, so
+// this is well under a row; a coincidental match this long is not plausible).
+export const SHOWN_PART_CHARS = 16
+const GUTTER = /^ *[\u2500-\u259F] /
+
 // Host budget in mono characters next to "Link to" (canvas: about 40 at 390px,
 // about 31 at 320px).
 export const hostBudget = (width) => (width < 360 ? 31 : 40)
@@ -102,6 +108,23 @@ export function createClipBar(els, deps) {
     if (els.full) toggle(els.full, "terminal-clip-off", !(connected && pinned && offerFull))
   }
 
+  // The screen still shows part of `url`: a row (quote gutter aside) of at
+  // least SHOWN_PART_CHARS that is a piece of it. On a short screen the CLI's
+  // URL starts above the top row, so lastUrl finds no link while the rest of
+  // it is still there.
+  const showsPart = (url) => {
+    let text = ""
+    try {
+      text = deps.term.visibleText() ?? ""
+    } catch {
+      return false
+    }
+    return text.split("\n").some((row) => {
+      const piece = row.replace(GUTTER, "").trim()
+      return piece.length >= SHOWN_PART_CHARS && url.includes(piece)
+    })
+  }
+
   const forget = () => {
     link = null
     pinned = null
@@ -149,13 +172,14 @@ export function createClipBar(els, deps) {
      * Re-read the last link from the terminal. A newer link replaces the old
      * one, and no link on screen clears it: a link that has left the screen
      * (the program redrew) is not offered. The link the program copied stays
-     * while the screen still shows it, whole or cut at the width.
+     * while the screen still shows it: whole, cut at the width, or with its
+     * first rows above the top of a short screen.
      */
     refreshLink() {
       if (!connected) return
       const found = deps.term.lastUrl()
       const next = found && isWebUrl(found) ? found : null
-      if (pinned && next && pinned.startsWith(next)) return
+      if (pinned && ((next && pinned.startsWith(next)) || showsPart(pinned))) return
       if (!pinned && next === link) return
       forget()
       link = next
