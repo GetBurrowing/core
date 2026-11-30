@@ -28,6 +28,8 @@ defmodule Platform.Repo.Migrations.CreateMeetingCohostProfiles do
 
   use Ecto.Migration
 
+  # old-code-compatible: a new table; the previous release never reads or writes meeting_cohost_profiles
+
   def change do
     create table(:meeting_cohost_profiles, primary_key: false) do
       add(:id, :binary_id, primary_key: true, default: fragment("gen_random_uuid()"))

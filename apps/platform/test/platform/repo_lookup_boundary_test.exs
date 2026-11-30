@@ -1841,6 +1841,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # with Platform.UUID.valid?/1 first and its space id comes off the Meeting row.
     "platform/meetings/assistant_fallback.ex" => 1,
     "platform/meetings/completion.ex" => 5,
+    # Task 01a22de1 stage 2: `get/0` reads the singleton profile row; no id
+    # in the query, so nothing from a boundary can reach a cast.
+    "platform/meetings/cohost_profiles.ex" => 1,
     # Task 01a1694a — the meeting briefing. Triaged by hand: `lock_briefing/1`
     # and `lock_row!/1` pin ids read off rows already loaded (the briefing's
     # own id, the meeting's id); `get_for_attendee/2` and `inbox_row_stale?/2`
