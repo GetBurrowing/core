@@ -30,6 +30,10 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   attr :can_create_ownerless?, :boolean, default: false
   # A policy refusal raised while this overlay is open (task 01a1ae4b stage 2).
   attr :sheet_refusal, :string, default: nil
+  # Metered agent usage (task 01a22e24 stage 4): the Model picker's state,
+  # or nil when metered usage is off, which leaves the native flow exactly
+  # as it was.
+  attr :metered_picker, :map, default: nil
 
   def overlay(assigns) do
     ~H"""
@@ -50,6 +54,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
                 @onboarding_flow == :import -> "Import from Workspace"
                 @onboarding_flow == :create -> "Create Custom Agent"
                 @onboarding_flow == :external -> "External Agent"
+                @onboarding_flow == :native and metered?(@metered_picker) -> "New agent"
                 @onboarding_flow == :native -> "Run on this server"
                 true -> "Add Agent"
               end}
@@ -73,7 +78,11 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
             can_create_ownerless?={@can_create_ownerless?}
           />
 
-          <.native_flow :if={@onboarding_flow == :native} />
+          <PlatformWeb.ControlCenter.MeteredPicker.form
+            :if={@onboarding_flow == :native and metered?(@metered_picker)}
+            picker={@metered_picker}
+          />
+          <.native_flow :if={@onboarding_flow == :native and not metered?(@metered_picker)} />
 
           <.template_flow
             :if={@onboarding_flow == :template}
@@ -317,6 +326,11 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
     </p>
     """
   end
+
+  # The picker replaces the harness form while metered usage is on, unless
+  # the person chose their own model subscription instead.
+  defp metered?(%{status: status}) when status != :own_login, do: true
+  defp metered?(_), do: false
 
   # Name and harness, nothing else: the token, the user and the unit are the
   # install's job. Codex CLI stays disabled until suite-cli's `suite codex`

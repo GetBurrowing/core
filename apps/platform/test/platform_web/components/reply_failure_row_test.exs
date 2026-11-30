@@ -250,4 +250,61 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     assert html =~ "Start Ada"
     refute html =~ "message-row-inner"
   end
+
+  describe "metered usage refusals (task 01a22e24 stage 4)" do
+    defp usage_notice(agent, cause, ctx) do
+      msg = notice(agent, cause)
+      %{msg | metadata: Map.put(msg.metadata, "usage", ctx)}
+    end
+
+    defp text(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.text()
+
+    test "an admin reads the amount and the one action; a member asks an admin", %{agent: agent} do
+      admin = user!("admin", "admin")
+      member = user!("member", "member")
+      ctx = %{"code" => "monthly_cap_reached", "limit_millicredits" => 50_000, "at_ceiling" => false}
+
+      admin_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
+      assert text(admin_html) =~ "Ada can't reply: this install reached its $50 monthly limit."
+      assert admin_html =~ ~s(data-usage-role="admin")
+      doc = LazyHTML.from_fragment(admin_html)
+      [action] = doc |> LazyHTML.query(~s([data-role="usage-refusal-action"])) |> Enum.to_list()
+      assert String.trim(LazyHTML.text(action)) == "Raise limit"
+      assert LazyHTML.attribute(action, "href") == ["/admin#agent-usage"]
+      # Never Restart: a restart cannot fix a limit.
+      refute text(admin_html) =~ "Restart"
+
+      member_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(member)
+      assert text(member_html) =~ "Ada can't reply. Ask an admin about the monthly limit."
+      refute text(member_html) =~ "$"
+      refute member_html =~ "usage-refusal-action"
+    end
+
+    test "at the ceiling the admin gets the ceiling clause, not Raise limit", %{agent: agent} do
+      admin = user!("admin", "admin")
+      ctx = %{"code" => "monthly_cap_reached", "limit_millicredits" => 50_000, "at_ceiling" => true}
+      html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
+
+      assert text(html) =~ "Ask the install's owner to raise the ceiling."
+      refute html =~ "usage-refusal-action"
+    end
+
+    test "every usage cause renders a system line with the error mark, for both roles", %{agent: agent} do
+      admin = user!("admin", "admin")
+      member = user!("member", "member")
+
+      for cause <- Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1), viewer <- [admin, member] do
+        html = agent |> usage_notice(cause, %{"code" => cause}) |> row_html(viewer)
+        assert html =~ ~s(data-role="reply-failure"), cause
+        assert html =~ "hero-x-circle", cause
+        refute text(html) =~ "couldn't reply to this message", cause
+        if viewer == member, do: refute(text(html) =~ "$", cause)
+      end
+
+      # The model service is down: no action at all (a retry cannot succeed).
+      html = agent |> usage_notice("gateway_provider_unavailable", %{}) |> row_html(admin)
+      refute html =~ "usage-refusal-action"
+      refute text(html) =~ "Retry"
+    end
+  end
 end

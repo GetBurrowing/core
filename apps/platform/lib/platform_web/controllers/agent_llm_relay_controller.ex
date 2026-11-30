@@ -172,9 +172,39 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp refuse(conn, agent, code) do
     {status, type, cause} = Map.fetch!(@refusals, code)
     Logger.info("[agent_llm_relay] refused #{code} agent=#{agent.id}")
-    _ = ReplyFailure.notify_pending(agent.id, cause)
+    _ = ReplyFailure.notify_pending(agent.id, cause, fn -> notice_details(code) end)
     anthropic_error(conn, status, type, Map.fetch!(@messages, cause))
   end
+
+  # What the chat line needs to be rendered per role later (stage 4): the
+  # gateway code, and for the monthly limit the limit and whether it is at
+  # the owner's ceiling, read once, when the notice is posted.
+  defp notice_details(:monthly_cap_reached) do
+    base = %{"code" => "monthly_cap_reached"}
+
+    case AgentUsage.balance() do
+      {:ok, %{"monthly_limit_millicredits" => limit} = balance} when is_integer(limit) ->
+        Map.merge(base, %{
+          "limit_millicredits" => limit,
+          "at_ceiling" => PlatformWeb.AgentUsageCopy.at_ceiling?(balance)
+        })
+
+      _ ->
+        base
+    end
+  end
+
+  defp notice_details(:agent_paused) do
+    cfg = AgentGuard.config()
+
+    %{
+      "code" => "agent_paused",
+      "max_millicredits" => cfg[:max_millicredits],
+      "window_s" => cfg[:window_s]
+    }
+  end
+
+  defp notice_details(code), do: %{"code" => Atom.to_string(code)}
 
   defp pin_model(raw, agent) do
     model = get_in(agent.metadata, ["usage", "model"])

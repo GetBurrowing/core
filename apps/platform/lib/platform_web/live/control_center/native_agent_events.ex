@@ -15,12 +15,14 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   use PlatformWeb, :verified_routes
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2]
+  import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, start_async: 3]
   import PlatformWeb.ControlCenter.Helpers, only: [changeset_error_summary: 1]
 
   alias Platform.AgentHost
   alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
+  alias Platform.Hosting.AgentUsage
   alias Platform.Repo
+  alias PlatformWeb.ControlCenter.MeteredPicker
 
   @refused "Only the agent's owner or an admin can do that."
 
@@ -127,6 +129,74 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
       when event in ["native_api_key_save", "native_api_key_remove", "native_recent_output"],
       do: {:noreply, socket}
 
+  # ── The metered Model picker (task 01a22e24 stage 4) ─────────────────
+
+  def handle("metered_retry", _params, socket), do: {:noreply, open_metered_picker(socket)}
+
+  def handle("metered_own_login", _params, socket) do
+    case socket.assigns[:metered_picker] do
+      %{} = picker -> {:noreply, assign(socket, :metered_picker, %{picker | status: :own_login})}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle("submit_native", %{"native" => %{"usage" => "metered"} = params}, socket) do
+    picker = socket.assigns[:metered_picker]
+    name = String.trim(params["name"] || "")
+    owner_id = socket.assigns.current_user_id
+
+    cond do
+      not is_map(picker) or picker.status != :ready ->
+        {:noreply, socket}
+
+      MeteredPicker.blocked_reason(picker) != nil ->
+        {:noreply, socket}
+
+      name == "" ->
+        {:noreply, name_error(socket, picker, name, "Give the agent a name.")}
+
+      not AgentHost.connected?() ->
+        {:noreply, put_flash(socket, :error, AgentHost.describe() <> ".")}
+
+      is_nil(owner_id) ->
+        {:noreply, put_flash(socket, :error, "You must be logged in.")}
+
+      true ->
+        model = params["model"] || picker.selected
+        picker = %{picker | selected: model, name: name}
+
+        case NativeAgents.create(owner_id, %{name: name, usage: :metered, model: model},
+               actor: owner_id,
+               path: "control_center"
+             ) do
+          {:ok, agent, _runtime} ->
+            _ = AgentHost.start_agent(agent)
+
+            {:noreply,
+             socket
+             |> assign(:show_onboarding_chooser, false)
+             |> assign(:onboarding_flow, nil)
+             |> assign(:metered_picker, nil)
+             |> put_flash(:info, "#{agent.name} is starting…")
+             |> push_patch(to: ~p"/control/#{agent.slug}")}
+
+          {:error, %Ecto.Changeset{} = changeset} ->
+            if Keyword.has_key?(changeset.errors, :slug),
+              do: {:noreply, name_error(socket, picker, name, "An agent called #{name} already exists.")},
+              else: {:noreply, put_flash(socket, :error, changeset_error_summary(changeset))}
+
+          {:error, :unknown_model} ->
+            {:noreply, open_metered_picker(socket)}
+
+          {:error, :metered_unavailable} ->
+            {:noreply, socket |> assign(:metered_picker, nil) |> put_flash(:error, "Agent usage is off for this install.")}
+
+          {:error, reason} ->
+            {:noreply, put_flash(socket, :error, "Could not create the agent: #{inspect(reason)}")}
+        end
+    end
+  end
+
   def handle("submit_native", %{"native" => params}, socket) do
     name = String.trim(params["name"] || "")
     harness = params["harness"] || "claude_code"
@@ -152,6 +222,41 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   end
 
   def handle("submit_native", _params, socket), do: {:noreply, socket}
+
+  @doc """
+  Open the native flow's Model picker when metered agent usage is on for
+  this install: `:loading` now, the offer and usage via `start_async`.
+  With usage off it assigns nil, and the flow is today's harness form.
+  """
+  def open_metered_picker(socket) do
+    if AgentUsage.metered_available?() do
+      admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+
+      socket
+      |> assign(:metered_picker, MeteredPicker.loading(admin?))
+      |> start_async(:metered_picker, fn -> MeteredPicker.load(admin?) end)
+    else
+      assign(socket, :metered_picker, nil)
+    end
+  end
+
+  @doc "The picker's `start_async` result."
+  def handle_async(:metered_picker, {:ok, %{} = picker}, socket) do
+    case socket.assigns[:metered_picker] do
+      %{} = current -> {:noreply, assign(socket, :metered_picker, %{picker | name: current.name})}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_async(:metered_picker, _failed, socket) do
+    case socket.assigns[:metered_picker] do
+      %{} = current -> {:noreply, assign(socket, :metered_picker, %{current | status: :failed})}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  defp name_error(socket, picker, name, message),
+    do: assign(socket, :metered_picker, %{picker | name: name, name_error: message})
 
   @doc "Harnesses this build can run. Codex waits on suite-cli's `suite codex`."
   def available_harnesses, do: ["claude_code"]

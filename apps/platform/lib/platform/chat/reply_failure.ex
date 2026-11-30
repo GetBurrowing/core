@@ -152,7 +152,7 @@ defmodule Platform.Chat.ReplyFailure do
         cause = cause_for(agent, reason)
 
         case claim(agent, message) do
-          :ok -> post(agent, message, cause, detail(reason))
+          :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
           :duplicate -> :deduped
         end
       end
@@ -337,17 +337,32 @@ defmodule Platform.Chat.ReplyFailure do
   the refusal. The pending delivery is consumed, so the agent's retries
   post nothing more; dedupe is `notify/2`'s. The message is not re-sent.
 
+  `details` (string keys; or a zero-arity function returning them, read
+  only when a notice is posted) is stored on the notice as `metadata["usage"]`,
+  so the line each viewer reads is rendered for THEIR role later
+  (`PlatformWeb.AgentUsageCopy.refusal/4`): the gateway `code`, and for
+  `monthly_cap_reached` the `limit_millicredits` and `at_ceiling` read when
+  it was posted. Never a secret.
+
   Returns what `notify/2` returns, or `:none` (no pending delivery, the
   agent already answered, or an unknown cause).
   """
-  @spec notify_pending(binary(), cause()) ::
+  @spec notify_pending(binary(), cause(), map()) ::
           {:ok, Message.t()} | :deduped | :skipped | :none | {:error, term()}
-  def notify_pending(agent_id, cause) when is_binary(agent_id) and cause in @usage_causes do
+  def notify_pending(agent_id, cause, details \\ %{})
+
+  def notify_pending(agent_id, cause, details)
+      when is_binary(agent_id) and cause in @usage_causes and
+             (is_map(details) or is_function(details, 0)) do
     with %{message_id: message_id} = pending <- Dedupe.take_pending(agent_id),
          {:ok, agent, message} <- unanswered(agent_id, message_id) do
+      # A function is read only now, once a notice will really be posted, so
+      # an agent's retries do not each pay for it.
+      details = if is_function(details, 0), do: details.(), else: details
+
       notify(
         %{agent: agent, message: message, agent_participant_id: pending[:agent_participant_id]},
-        {:usage, cause}
+        {:usage, cause, details}
       )
     else
       _ -> :none
@@ -361,7 +376,7 @@ defmodule Platform.Chat.ReplyFailure do
       {:error, error}
   end
 
-  def notify_pending(_agent_id, _cause), do: :none
+  def notify_pending(_agent_id, _cause, _details), do: :none
 
   @doc """
   The no-reply watchdog's verdict for one delivered message
@@ -637,7 +652,7 @@ defmodule Platform.Chat.ReplyFailure do
 
   # The relay saw a metered usage refusal: that is the cause, whatever the
   # host observes (the agent itself is running fine).
-  def cause_for(%Agent{}, {:usage, cause}) when cause in @usage_causes, do: cause
+  def cause_for(%Agent{}, {:usage, cause, _details}) when cause in @usage_causes, do: cause
 
   def cause_for(%Agent{} = agent, reason) do
     case observed_cause(agent) do
@@ -723,10 +738,15 @@ defmodule Platform.Chat.ReplyFailure do
   # metadata later. Only the watchdog's verdicts carry one.
   defp detail(:no_response), do: "no_response"
   defp detail(:auth_rejected), do: "auth_rejected"
-  defp detail({:usage, _cause}), do: "llm_relay"
+  defp detail({:usage, _cause, _details}), do: "llm_relay"
   defp detail(_reason), do: nil
 
-  defp post(%Agent{} = agent, %Message{} = message, cause, detail) do
+  defp usage_details({:usage, _cause, details}) when is_map(details) and details != %{},
+    do: details
+
+  defp usage_details(_reason), do: nil
+
+  defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
       headline(agent.name) <> "\n" <> cause_line(cause, agent.name),
@@ -737,6 +757,7 @@ defmodule Platform.Chat.ReplyFailure do
         "cause" => Atom.to_string(cause)
       }
       |> maybe_put("detail", detail)
+      |> maybe_put("usage", usage)
     )
   end
 

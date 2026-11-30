@@ -107,6 +107,99 @@ defmodule Platform.Hosting.AgentUsage do
   @spec balance() :: {:ok, map()} | {:error, atom()}
   def balance, do: get_json("/balance")
 
+  @doc """
+  Set this install's monthly agent usage limit to `millicredits`, as
+  `actor` (task 01a22e24 stage 4, ruling of 30 Nov 21:33Z): install admins
+  (root-org admins) may move the LIMIT up to the owner's CEILING, which only
+  the owner sets on Burrow Cloud. Refused here, before any request:
+
+    * `{:error, :forbidden}` unless `Platform.Tenancy.root_admin?(actor)`;
+    * `{:error, :unavailable}` when metered usage is off;
+    * `{:error, :invalid}` for a non-positive amount;
+    * `{:error, :above_ceiling}` above the ceiling `/balance` reports
+      (Burrow Cloud refuses it too, never clamps).
+
+  Sends `PUT <gateway>/limit` `{"monthly_limit_millicredits": n}` with the
+  held token. Records `agent_usage.limit_changed` (who and when) on success.
+  Returns `{:ok, balance}` re-read after the change.
+  """
+  @spec set_limit(map() | nil, integer()) :: {:ok, map()} | {:error, atom()}
+  def set_limit(actor, millicredits) do
+    with true <- Platform.Tenancy.root_admin?(actor) || {:error, :forbidden},
+         true <- (is_integer(millicredits) and millicredits > 0) || {:error, :invalid},
+         true <- metered_available?() || {:error, :unavailable},
+         {:ok, balance} <- balance(),
+         :ok <- within_ceiling(balance, millicredits),
+         {:gateway, base_url, token} <- Gateway.impl().resolve(),
+         :ok <- put_limit(base_url, token, millicredits) do
+      _ = record_limit_change(actor, balance["monthly_limit_millicredits"], millicredits)
+      balance()
+    else
+      :none -> {:error, :unavailable}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp within_ceiling(%{"ceiling_millicredits" => ceiling}, n)
+       when is_integer(ceiling) and n > ceiling,
+       do: {:error, :above_ceiling}
+
+  defp within_ceiling(_balance, _n), do: :ok
+
+  defp put_limit(base_url, token, millicredits) do
+    url = String.trim_trailing(base_url, "/") <> "/limit"
+
+    case Req.put(req(),
+           url: url,
+           headers: [{"authorization", "Bearer " <> token}],
+           json: %{monthly_limit_millicredits: millicredits}
+         ) do
+      {:ok, %Req.Response{status: status}} when status in 200..299 ->
+        :ok
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        Logger.warning("[hosting] agent_usage /limit status=#{status}")
+        {:error, limit_error(body)}
+
+      {:error, _} ->
+        {:error, :unreachable}
+    end
+  rescue
+    _ -> {:error, :unreachable}
+  end
+
+  defp limit_error(body) do
+    code =
+      case decode(body) do
+        {:ok, %{"error" => %{"code" => code}}} -> code
+        _ -> nil
+      end
+
+    case code do
+      "above_ceiling" -> :above_ceiling
+      "below_spent" -> :below_spent
+      _ -> :gateway_error
+    end
+  end
+
+  defp record_limit_change(actor, from, to) do
+    Platform.Audit.record(%{
+      event_type: "agent_usage.limit_changed",
+      action: "limit_changed",
+      actor_type: "user",
+      actor_id: actor_id(actor),
+      resource_type: "install",
+      resource_id: nil,
+      metadata: %{"from_millicredits" => from, "to_millicredits" => to}
+    })
+  rescue
+    _ -> :error
+  end
+
+  defp actor_id(%{id: id}), do: id
+  defp actor_id(id) when is_binary(id), do: id
+  defp actor_id(_), do: nil
+
   @doc "Test seam: drop the cached model list."
   @spec reset_cache() :: :ok
   def reset_cache do

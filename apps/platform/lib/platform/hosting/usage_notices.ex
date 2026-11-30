@@ -116,39 +116,38 @@ defmodule Platform.Hosting.UsageNotices do
     :ok
   end
 
-  @doc "The notice text for `threshold` (canvas copy)."
+  @doc """
+  The notice text for `threshold`, verbatim from canvas 01a22e21 rev 11
+  ("Warnings before a stop", postpaid). At 90% the admin's fix follows:
+  the ceiling line when the limit is already at the owner's ceiling (Raise
+  limit is otherwise the action the notice opens).
+  """
   @spec line(50 | 90, map()) :: String.t()
-  def line(threshold, answer) do
-    cur = Application.get_env(:platform, :agent_usage_currency, "$")
-    cap_mc = answer["monthly_limit_millicredits"]
-    pct = answer["used_pct"]
+  def line(50, %{"monthly_limit_millicredits" => limit}) when is_integer(limit),
+    do: "This install has used 50% of its #{money(limit)} monthly limit."
 
-    if is_integer(cap_mc) and is_integer(pct) do
-      cap = credits(cap_mc)
-      used = credits(div(cap_mc * pct, 100))
-
-      case threshold do
-        # The canvas names the half itself: "used <cur><half> of its <cur><cap>".
-        50 ->
-          half = credits(div(cap_mc, 2))
-          "This install has used #{cur}#{half} of its #{cur}#{cap} monthly agent usage limit."
-
-        90 ->
-          "This install has used #{cur}#{used} of its #{cur}#{cap} monthly agent usage limit. " <>
-            "Agents stop replying at #{cur}#{cap}."
-      end
-    else
-      "This install has used #{pct}% of its monthly agent usage limit."
-    end
+  def line(90, %{"monthly_limit_millicredits" => limit} = answer) when is_integer(limit) do
+    "This install has used 90% of its #{money(limit)} monthly limit. " <>
+      "Agents and transcription stop at #{money(limit)}." <> ceiling_tail(answer)
   end
 
-  defp credits(millicredits) do
-    whole = div(millicredits, 1000)
-    rem = rem(millicredits, 1000)
+  def line(threshold, _answer), do: "This install has used #{threshold}% of its monthly limit."
 
-    if rem == 0,
-      do: Integer.to_string(whole),
-      else: :erlang.float_to_binary(millicredits / 1000, decimals: 2)
+  defp ceiling_tail(%{"monthly_limit_millicredits" => limit, "ceiling_millicredits" => ceiling})
+       when is_integer(ceiling) and limit >= ceiling do
+    " Your limit is at the #{money(ceiling)} ceiling set by the install's owner. Ask the owner " <>
+      "to raise it on the install-status page; the link is in the email they got when the " <>
+      "install was set up."
+  end
+
+  defp ceiling_tail(_answer), do: ""
+
+  defp money(millicredits) do
+    cur = Application.get_env(:platform, :agent_usage_currency, "$")
+
+    if rem(millicredits, 1000) == 0,
+      do: cur <> Integer.to_string(div(millicredits, 1000)),
+      else: cur <> :erlang.float_to_binary(millicredits / 1000, decimals: 2)
   end
 
   defp claim(period, threshold, pct) do
@@ -182,8 +181,9 @@ defmodule Platform.Hosting.UsageNotices do
 
     payload = %{
       title: "Agent usage",
+      # Raise limit, or the ceiling line, lives on the admin panel.
       body: line(threshold, answer),
-      url: "/admin"
+      url: "/admin#agent-usage"
     }
 
     Logger.info("[hosting] usage_notices threshold=#{threshold} used_pct=#{pct}")

@@ -86,7 +86,8 @@ defmodule PlatformWeb.AdminLiveTest do
       access_scope: scope,
       sign_in_admin?: sign_in?,
       connect_ai?: false,
-      meetings_line: "Meetings: all working"
+      meetings_line: "Meetings: all working",
+      agent_usage: nil
     })
     |> rendered_to_string()
   end
