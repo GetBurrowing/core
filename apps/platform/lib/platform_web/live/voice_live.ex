@@ -1590,15 +1590,20 @@ defmodule PlatformWeb.VoiceLive do
     [pocket_extras(entry, v)]
   end
 
+  defp voice_entry(_voice), do: []
+
   # Android's Pocket rows (task 01a22e7c): the bytes a pick still downloads,
   # and whether this phone refused the voice's output.
   defp pocket_extras(%{quality: "neural"} = entry, v) do
     entry
-    |> then(&if is_integer(v["size"]) and v["size"] >= 0, do: Map.put(&1, :size, v["size"]), else: &1)
-    |> then(&if is_boolean(v["refused"]), do: Map.put(&1, :refused, v["refused"]), else: &1)
+    |> put_if(:size, v["size"], is_integer(v["size"]) and v["size"] >= 0)
+    |> put_if(:refused, v["refused"], is_boolean(v["refused"]))
   end
 
   defp pocket_extras(entry, _v), do: entry
+
+  defp put_if(map, key, value, true), do: Map.put(map, key, value)
+  defp put_if(map, _key, _value, false), do: map
 
   defp voice_id(id) when is_binary(id) and id != "" and byte_size(id) <= 200, do: id
   defp voice_id(_id), do: nil
@@ -1666,8 +1671,6 @@ defmodule PlatformWeb.VoiceLive do
   end
 
   defp announce_ready(socket, _previous, _reason, _chosen), do: socket
-
-  defp voice_entry(_voice), do: []
 
   # Pocket TTS's model as the picker shows it; nil for anything malformed.
   defp model_entry(%{"state" => state} = m) when state in @model_states do

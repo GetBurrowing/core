@@ -881,7 +881,13 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     })
 
     speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
-    hook(view, "voice_native_model", %{"state" => "downloading", "received" => 400, "total" => 1000})
+
+    hook(view, "voice_native_model", %{
+      "state" => "downloading",
+      "received" => 400,
+      "total" => 1000
+    })
+
     refute text(doc(view), "#voice-native-announce") =~ "%"
 
     speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
