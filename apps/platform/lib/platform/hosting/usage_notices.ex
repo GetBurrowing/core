@@ -74,6 +74,11 @@ defmodule Platform.Hosting.UsageNotices do
         error
     end
   rescue
+    # Run in a TaskSupervisor child (`maybe_check/0`): under an async test's
+    # manual sandbox it has no connection; the notice is best-effort.
+    DBConnection.OwnershipError ->
+      {:error, :no_connection}
+
     error ->
       Logger.warning("[hosting] usage_notices check_failed #{inspect(error.__struct__)}")
       {:error, :check_failed}

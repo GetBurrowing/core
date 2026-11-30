@@ -112,6 +112,10 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/hosting/agent_guard.ex", :get, "Agent", 1, :safe_internal,
+     "`update_usage/2` re-reads `agent.id` from the %Agent{} struct its caller already loaded (the relay's RelayKey.verify/1 result or an admin's loaded agent), a UUIDv7 primary key that cannot be malformed"},
+    {"platform/hosting/agent_usage/relay_key.ex", :get, "Agent", 1, :safe_internal,
+     "`put_key_id/2` re-reads `agent.id` from the %Agent{} struct `mint/1` was handed (created by NativeAgents.create/3 or listed by the reconciler), a UUIDv7 primary key that cannot be malformed"},
     {"platform/gaming/new_game.ex", :get_by!, "Chat.Participant", 1, :safe_internal,
      "Space ID comes from Chat.create_channel in the committed provisioning transaction; user ID comes from the authenticated Accounts.User struct"},
     {"platform/gaming/studio.ex", :get_by, "Chat.Participant", 1, :safe_internal,
