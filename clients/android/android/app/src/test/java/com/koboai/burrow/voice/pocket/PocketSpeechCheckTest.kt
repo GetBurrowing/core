@@ -74,8 +74,8 @@ class PocketSpeechCheckTest {
         assertEquals(Verdict.Pass, check(pcm))
         // The margin the thresholds were set with: the real output varies far more than the limits.
         val (rmsCv, zcrCv) = PocketSpeechCheck.variation(pcm, RATE)!!
-        assertTrue("rms cv $rmsCv", rmsCv > 2 * PocketSpeechCheck.MAX_STEADY_RMS_CV)
-        assertTrue("zcr cv $zcrCv", zcrCv > 2 * PocketSpeechCheck.MAX_STEADY_ZCR_CV)
+        assertTrue("rms cv $rmsCv", rmsCv > 5 * PocketSpeechCheck.MAX_STEADY_RMS_CV)
+        assertTrue("zcr cv $zcrCv", zcrCv > 5 * PocketSpeechCheck.MAX_STEADY_ZCR_CV)
     }
 
     @Test

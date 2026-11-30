@@ -21,9 +21,23 @@ import kotlin.math.sqrt
  *   variation are below their limits. Speech has syllabic energy modulation
  *   and alternates voiced and unvoiced sounds; a whine does neither.
  *
- * Thresholds were calibrated against real Pocket output from the CPU path
- * (the test fixture `pocket/marius_cpu_24k_f32le.bin`, and the same warm-up
- * sentence in all six voices, captured on moon's x86_64 emulator).
+ * Calibration: real Pocket output on the CPU path, the warm-up sentence
+ * ([PocketWarmUp.SENTENCE]) in all six voices, RAW PCM captured with the
+ * debug `pocket_dump` on moon's API 35 x86_64 emulator, 2026-11-30 (3.5-5.8 s
+ * each; the test fixture `pocket/marius_cpu_24k_f32le.bin` is the first 2 s of
+ * marius). Measured, whole sentence:
+ *
+ *     voice    RMS dBFS  peak   RMS CV  ZCR CV
+ *     marius   -29.9     0.25   1.33    1.16   (fixture, 2 s: -28.1, 0.25, 1.17, 1.15)
+ *     alba     -19.3     0.60   0.82    1.54
+ *     charles  -21.1     0.76   1.26    1.33
+ *     eve      -22.8     0.69   1.25    1.27
+ *     javert   -27.8     0.34   0.99    1.13
+ *     mary     -19.8     0.74   1.14    1.36
+ *
+ * No sample was non-finite or at full scale. The same bytes read as 16-bit
+ * PCM (the format-mismatch failure) measure RMS CV 0.018-0.024 and ZCR CV
+ * 0.057-0.065 in every voice.
  */
 object PocketSpeechCheck {
     sealed interface Verdict {
@@ -42,8 +56,8 @@ object PocketSpeechCheck {
     /**
      * Full scale. The decoder's output is coerced into [-1, 1]
      * ([PocketChunk]), so a sample pinned at the rail reads 1.0; 0.999 is
-     * that rail less one part in a thousand (about -0.01 dBFS), well above the
-     * real output's peaks (see [MAX_CLIPPED_FRACTION]).
+     * that rail less one part in a thousand (about -0.01 dBFS); the real
+     * output's highest peak was 0.76.
      */
     const val CLIP_LEVEL = 0.999f
 
@@ -55,16 +69,16 @@ object PocketSpeechCheck {
     const val CLIP_RUN_MS = 10
 
     /**
-     * More than 1% of samples at full scale. Real CPU output has no sample at
-     * full scale at all (the fixture's peak is under the rail), so 1% is a
-     * margin for a loud voice, not a tuned value: a decoder that saturates in
-     * short bursts spread over a sentence still crosses it.
+     * More than 1% of samples at full scale. Real CPU output had no sample at
+     * full scale at all (highest peak 0.76), so 1% is a margin for a louder
+     * sentence, not a tuned value: a decoder that saturates in short bursts
+     * spread over a sentence still crosses it.
      */
     const val MAX_CLIPPED_FRACTION = 0.01
 
     /**
-     * RMS below 1e-3 (-60 dBFS) over the whole buffer. Real sentences run
-     * around -20 to -25 dBFS (the fixture: see the test); -60 dBFS is
+     * RMS below 1e-3 (-60 dBFS) over the whole buffer. Real sentences
+     * measured -19.3 to -29.9 dBFS, 30 dB or more above it; -60 dBFS is
      * inaudible at any normal volume, so nothing worth playing sits below it.
      */
     const val SILENT_RMS = 1e-3
@@ -81,19 +95,23 @@ object PocketSpeechCheck {
 
     /**
      * The frame-RMS coefficient of variation below which the energy counts as
-     * steady. A pure or slowly drifting tone measures ~0; real Pocket speech
-     * measures far above it (the fixture and all six voices: see the test and
-     * the stage report). 0.15 is a factor of several below the lowest real
-     * voice, and still above a tone with a few percent of ripple.
+     * steady. A pure tone measures ~0 and float bytes misread as 16-bit PCM
+     * 0.024 at most; real sentences measured 0.82-1.33. 0.15 sits more than
+     * five times under the lowest real sentence and six times over the
+     * misread bytes. Alone it would not be enough: one 1 s window of javert
+     * measured 0.125, which is why a refusal also needs [MAX_STEADY_ZCR_CV]
+     * (that window's ZCR CV was far above it; the worst 1 s window of any
+     * voice had both CVs at 0.65 or more).
      */
     const val MAX_STEADY_RMS_CV = 0.15
 
     /**
      * The zero-crossing-rate coefficient of variation below which the
      * spectrum counts as steady. A tone crosses zero at the same rate in every
-     * frame (CV ~0); speech alternates voiced sounds (low rate) with
-     * fricatives (high rate), so its CV is several times higher. Same margin
-     * reasoning as [MAX_STEADY_RMS_CV].
+     * frame (CV ~0) and misread bytes measured 0.065 at most; speech
+     * alternates voiced sounds (low rate) with fricatives (high rate), and
+     * real sentences measured 1.13-1.54. 0.15 is more than twice the misread
+     * bytes and over seven times under the lowest real sentence.
      */
     const val MAX_STEADY_ZCR_CV = 0.15
 
