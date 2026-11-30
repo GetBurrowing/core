@@ -11,6 +11,12 @@ data class ReplySpeechEvent(
     val id: String,
     val state: String,
     val reason: String? = null,
+    /**
+     * `stopped`/`refused` only (task 01a22e7c): the sentences that were not
+     * spoken, the refused one first, so another voice can read them. Never in
+     * [data]: the page already has the text.
+     */
+    val unspoken: List<String> = emptyList(),
 ) {
     fun data(): JSObject =
         JSObject().put("id", id).put("state", state).also { data ->

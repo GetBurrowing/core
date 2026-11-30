@@ -25,6 +25,8 @@ class PocketVoices(
     private val makeSpeaker: () -> VoiceSpeaking,
     /** Sends a `model` event. */
     private val emit: (JSObject) -> Unit,
+    /** The voices whose output failed the speech check on this phone (task 01a22e7c); none when null. */
+    private val refusals: PocketRefusals? = null,
 ) {
     enum class Availability { UNSUPPORTED, NOT_READY, READY }
 
@@ -69,6 +71,14 @@ class PocketVoices(
         if (!gate.current().first) return Availability.UNSUPPORTED
         val extra = voiceStore(voice) ?: return Availability.READY
         return if (extra.state == PocketModelState.Ready) Availability.READY else Availability.NOT_READY
+    }
+
+    /** True while [voice]'s output stands refused by the speech check on this phone (until an app update or a new voice file). */
+    fun refused(voice: PocketVoice): Boolean = refusals?.refused(voice) == true
+
+    /** Remembers that [voice]'s output was refused (`stopped`/`refused` from the speaker). */
+    fun recordRefusal(voice: PocketVoice) {
+        refusals?.record(voice)
     }
 
     /** Starts whatever [voice] still needs: the model, its voice file, or both. */
@@ -162,14 +172,16 @@ class PocketVoices(
             return PocketVoices(
                 gate = gate,
                 makeStore = {
+                    // Load, warm up and speech-check; a GPU placement that fails
+                    // the check falls back to CPU (PocketPlacement, task 01a22e7c).
                     PocketModelStore(directory, PocketManifest.FILES, fetcher, {
-                        engine.load()
-                        gate.measuredRtf = PocketWarmUp.rtf(engine)
+                        gate.measuredRtf = PocketPlacement.prepare(engine)
                     }, downloads, post)
                 },
                 makeVoiceStore = { voice -> PocketModelStore(directory, listOf(voice.file), fetcher, null, downloads, post) },
                 makeSpeaker = { PocketSpeaker(engine, AudioTrackOutput(), SystemReplyFocus(app), synthesis, post) },
                 emit = emit,
+                refusals = PocketRefusals.forContext(app, directory),
             )
         }
     }

@@ -31,6 +31,13 @@ interface PocketEngine {
 
     /** Frees the graphs; the next use loads them again. */
     fun release()
+
+    /**
+     * Every graph on CPU from now on (task 01a22e7c): frees the graphs, and
+     * every later load skips the GPU attempt. The fallback after a GPU
+     * placement failed [PocketSpeechCheck].
+     */
+    fun forceCpu()
 }
 
 /** [PocketSynthesizer] over the downloaded files in [directory]. */
@@ -38,11 +45,18 @@ class LiteRtPocketEngine(
     private val directory: File,
 ) : PocketEngine {
     private var synthesizer: PocketSynthesizer? = null
+    private var cpuOnly = false
 
     override val isLoaded: Boolean get() = synthesizer != null
 
     @Synchronized
-    override fun load(): String = (synthesizer ?: PocketSynthesizer(directory).also { synthesizer = it }).placements
+    override fun load(): String = (synthesizer ?: PocketSynthesizer(directory, cpuOnly).also { synthesizer = it }).placements
+
+    @Synchronized
+    override fun forceCpu() {
+        release()
+        cpuOnly = true
+    }
 
     @Synchronized
     override fun synthesize(
@@ -66,17 +80,29 @@ object PocketWarmUp {
     /** About four seconds of speech, a typical reply sentence. */
     const val SENTENCE = "Here is a short sentence, about as long as a typical spoken reply."
 
-    fun rtf(
+    /** The warm-up's RAW PCM (for [PocketSpeechCheck]) and its RTF. */
+    class Result(
+        val pcm: FloatArray,
+        val rtf: Double,
+    )
+
+    fun run(
         engine: PocketEngine,
         voice: String = PocketManifest.VOICE,
         clock: () -> Long = SystemClock::elapsedRealtime,
-    ): Double {
+    ): Result {
         val start = clock()
         val pcm = engine.synthesize(SENTENCE, voice) { false }
         val ms = clock() - start
         val audioMs = pcm.size * 1000.0 / SAMPLE_RATE
-        return if (audioMs <= 0) Double.MAX_VALUE else ms / audioMs
+        return Result(pcm, if (audioMs <= 0) Double.MAX_VALUE else ms / audioMs)
     }
+
+    fun rtf(
+        engine: PocketEngine,
+        voice: String = PocketManifest.VOICE,
+        clock: () -> Long = SystemClock::elapsedRealtime,
+    ): Double = run(engine, voice, clock).rtf
 
     const val SAMPLE_RATE = 24_000
 }
@@ -209,12 +235,14 @@ class PocketSpeaker(
             val ms = clock() - start
             val audioMs = (pcm?.size ?: 0) * 1000L / PocketWarmUp.SAMPLE_RATE
             VoiceTrace.log { "pocket sentence id=$rid n=$n synth_ms=$ms audio_ms=$audioMs current=${generation.get() == mine}" }
-            post { synthesized(mine, pcm) }
+            post { synthesized(mine, n, text, pcm) }
         }
     }
 
     private fun synthesized(
         mine: Int,
+        n: Int,
+        text: String,
         pcm: FloatArray?,
     ) {
         // The generation guard: a sentence of a stopped or replaced reply is dropped.
@@ -229,6 +257,19 @@ class PocketSpeaker(
             onEvent?.invoke(ReplySpeechEvent(reply.id, ReplySpeechEvent.STOPPED, "system"))
             return
         }
+        // The speech check, on the RAW PCM, before shaping and before play
+        // (task 01a22e7c): a refused sentence is never played, not even in part.
+        if (pcm.isNotEmpty()) {
+            val verdict = PocketSpeechCheck.check(pcm, PocketWarmUp.SAMPLE_RATE)
+            val reason = (verdict as? PocketSpeechCheck.Verdict.Refuse)?.reason
+            val rid = reply.id
+            val outcome = if (reason == null) "pass" else "refuse"
+            VoiceTrace.log { "pocket speech_check id=$rid n=$n verdict=$outcome reason=${reason ?: "none"}" }
+            if (reason != null) {
+                refuse(reply, text)
+                return
+            }
+        }
         val shaped = shaped(pcm)
         if (shaped.isNotEmpty()) {
             reply.scheduled++
@@ -240,6 +281,23 @@ class PocketSpeaker(
         }
         pump(reply)
         finishIfDone(reply)
+    }
+
+    /**
+     * Stops [reply] because sentence [text] failed the speech check: nothing
+     * more of it plays, and `stopped`/`refused` carries [text] and every
+     * sentence not yet synthesized, in order, for the system voice.
+     */
+    private fun refuse(
+        reply: Reply,
+        text: String,
+    ) {
+        val unspoken = listOf(text) + reply.texts + reply.parts.flush().filter { it.isNotBlank() }
+        current = null
+        generation.incrementAndGet()
+        output.stop()
+        focus.abandon()
+        onEvent?.invoke(ReplySpeechEvent(reply.id, ReplySpeechEvent.STOPPED, REASON_REFUSED, unspoken))
     }
 
     private fun played(mine: Int) {
@@ -260,6 +318,9 @@ class PocketSpeaker(
 
     companion object {
         const val REASON_REPLACED = "replaced"
+
+        /** A sentence failed [PocketSpeechCheck]; the event carries the unspoken texts. */
+        const val REASON_REFUSED = "refused"
 
         /** The decoder's start-up frame, dropped from every sentence (one Mimi frame at 24 kHz). */
         const val STARTUP_MS = 80
@@ -294,7 +355,19 @@ class PocketSpeaker(
  * `done` fires when the playback head passes its last frame.
  */
 class AudioTrackOutput : PcmOutput {
-    private val rate = PocketWarmUp.SAMPLE_RATE
+    /** What the track is built with (task 01a22e7c: pinned by a test, so the format cannot drift from the synthesizer's). */
+    data class Format(
+        val encoding: Int,
+        val sampleRate: Int,
+        val channelMask: Int,
+    )
+
+    companion object {
+        /** 32-bit float, the synthesizer's 24 kHz, mono: exactly what [PocketSynthesizer] produces. */
+        val FORMAT = Format(AudioFormat.ENCODING_PCM_FLOAT, PocketSynthesizer.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO)
+    }
+
+    private val rate = FORMAT.sampleRate
     private val writer = Executors.newSingleThreadExecutor()
     private val watcher = Executors.newSingleThreadScheduledExecutor()
     private val epoch = AtomicInteger(0)
@@ -313,13 +386,16 @@ class AudioTrackOutput : PcmOutput {
             ).setAudioFormat(
                 AudioFormat
                     .Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(rate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(FORMAT.encoding)
+                    .setSampleRate(FORMAT.sampleRate)
+                    .setChannelMask(FORMAT.channelMask)
                     .build(),
             ).setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(rate * 4 / 2)
             .build()
+
+    /** The format the track was built with, read back from it (tests). */
+    internal fun builtFormat(): Format = Format(track.audioFormat, track.sampleRate, track.format.channelMask)
 
     init {
         watcher.scheduleWithFixedDelay({ fireDue() }, 20, 20, TimeUnit.MILLISECONDS)
