@@ -3,8 +3,10 @@
 // Paste puts the clipboard into the terminal, Open and Copy act on the last
 // link the terminal printed, and Copy screen takes the visible rows. A link
 // the program itself hands the clipboard (OSC 52, the CLI's "c to copy",
-// task 01a22883) becomes the current link: it is the one source the column
-// width never cuts. It goes to the native clipboard when the app has one
+// task 01a22883) becomes the current link, but only while the screen shows
+// it (a run of SHOWN_PART_CHARS or more of it on a visible row): it is the one
+// source the column width never cuts, and a link the user cannot see is
+// never taken. It goes to the native clipboard when the app has one
 // (deps.nativeCopy); otherwise the line offers "Copy full link", because a
 // browser only lets a tap write the clipboard. The line
 // above the bar says where that link goes: the parsed host only, never the
@@ -188,13 +190,16 @@ export function createClipBar(els, deps) {
 
     /**
      * The program put `url` on the clipboard (OSC 52; the island has already
-     * decoded it and kept only an http(s) link under the size cap). It becomes
-     * the current link, and goes to the native clipboard when there is one.
-     * Without one (Safari, or an app build older than copyText) the line
-     * offers "Copy full link" for a tap.
+     * decoded it and kept only an http(s) link under the size cap). If the
+     * screen shows it (a run of SHOWN_PART_CHARS or more of it on a visible
+     * row) it becomes the current link, and goes to the native clipboard when
+     * there is one. Without one (Safari, or an app build older than copyText)
+     * the line offers "Copy full link" for a tap. A link the screen does not
+     * show is refused outright: no state, no clipboard, no button.
      */
     async programCopied(url) {
       if (!(connected && isWebUrl(url))) return
+      if (!showsPart(url)) return
       link = url
       pinned = url
       offerFull = false

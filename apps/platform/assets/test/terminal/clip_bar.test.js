@@ -293,10 +293,13 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
   const FULL = "https://claude.com/cai/oauth/authorize?code=true&state=" + "A".repeat(43)
   const CUT = FULL.slice(0, 47)
   const fullShown = (els) => !els.full.classList.contains("terminal-clip-off")
+  // The screen as the CLI leaves it: the link cut at the width, then its rest.
+  const ON_SCREEN = [CUT, FULL.slice(47, 94), FULL.slice(94), "", "  Paste code here if prompted >"].join("\n")
 
   it("in the app: it becomes the current link and goes to the native clipboard, no button", async () => {
     const native = vi.fn(async () => true)
-    const { bar, els, copied } = setup({ nativeCopy: native })
+    const { bar, els, copied, term } = setup({ nativeCopy: native })
+    term.screen = ON_SCREEN
     bar.setConnected(true)
     await bar.programCopied(FULL)
     expect(native).toHaveBeenCalledWith(FULL)
@@ -307,7 +310,8 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
   })
 
   it("in Safari (no native copy): it offers Copy full link, and a tap copies the whole link", async () => {
-    const { bar, els, copied, fire } = setup()
+    const { bar, els, copied, fire, term } = setup()
+    term.screen = ON_SCREEN
     bar.setConnected(true)
     await bar.programCopied(FULL)
     expect(bar.link).toBe(FULL)
@@ -323,7 +327,8 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
 
   it("an app build whose copyText refuses or rejects falls back to the button", async () => {
     for (const native of [vi.fn(async () => false), vi.fn(async () => Promise.reject(new Error("UNIMPLEMENTED")))]) {
-      const { bar, els } = setup({ nativeCopy: native })
+      const { bar, els, term } = setup({ nativeCopy: native })
+      term.screen = ON_SCREEN
       bar.setConnected(true)
       await bar.programCopied(FULL)
       expect(fullShown(els)).toBe(true)
@@ -334,12 +339,14 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
     const { bar, els, term } = setup()
     bar.setConnected(true)
     term.url = CUT
+    term.screen = CUT
     bar.refreshLink()
     await bar.programCopied(FULL)
     bar.refreshLink()
     expect(bar.link).toBe(FULL)
     expect(fullShown(els)).toBe(true)
     term.url = null
+    term.screen = "line one\nline two"
     bar.refreshLink()
     expect(bar.link).toBe(null)
     expect(fullShown(els)).toBe(false)
@@ -348,6 +355,7 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
 
   it("stays while a short screen shows only its later rows, and goes when they go", async () => {
     const { bar, els, term } = setup()
+    term.screen = ON_SCREEN
     bar.setConnected(true)
     await bar.programCopied(FULL)
     // The head scrolled above the top: lastUrl finds nothing, the tail rows are there.
@@ -364,13 +372,16 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
 
   it("a different link on screen replaces it; non-web and disconnected are ignored", async () => {
     const { bar, els, term } = setup()
+    term.screen = ON_SCREEN
     await bar.programCopied(FULL)
     expect(bar.link).toBe(null)
     bar.setConnected(true)
     await bar.programCopied("javascript:alert(1)")
     expect(bar.link).toBe(null)
     await bar.programCopied(FULL)
+    expect(bar.link).toBe(FULL)
     term.url = URL_B
+    term.screen = URL_B + "\nline two"
     bar.refreshLink()
     expect(bar.link).toBe(URL_B)
     expect(fullShown(els)).toBe(false)
@@ -378,5 +389,65 @@ describe("a link the program copied (OSC 52, task 01a22883)", () => {
     bar.setConnected(false)
     expect(bar.link).toBe(null)
     expect(fullShown(els)).toBe(false)
+  })
+
+  it("a link the screen does not show is refused: no link, no native copy, no Copy full link", async () => {
+    const screens = [
+      "line one\nline two",
+      // A 15-char piece of it is one short of SHOWN_PART_CHARS.
+      ["line one", FULL.slice(60, 75), "line two"].join("\n"),
+    ]
+    for (const screen of screens) {
+      const native = vi.fn(async () => true)
+      const app = setup({ nativeCopy: native })
+      app.term.screen = screen
+      app.bar.setConnected(true)
+      await app.bar.programCopied(FULL)
+      expect(native).toHaveBeenCalledTimes(0)
+      expect(app.bar.link).toBe(null)
+      expect(fullShown(app.els)).toBe(false)
+      expect(line(app.els)).toEqual({ text: "No link yet", host: "", tick: false, idle: true })
+
+      // Safari: nothing to tap either.
+      const safari = setup()
+      safari.term.screen = screen
+      safari.bar.setConnected(true)
+      await safari.bar.programCopied(FULL)
+      expect(safari.bar.link).toBe(null)
+      expect(fullShown(safari.els)).toBe(false)
+      await safari.bar.handle("full")
+      expect(safari.copied).toEqual([])
+    }
+  })
+
+  it("a refused link leaves the current link alone", async () => {
+    const native = vi.fn(async () => true)
+    const { bar, els, term } = setup({ nativeCopy: native })
+    term.url = URL_B
+    term.screen = URL_B
+    bar.setConnected(true)
+    bar.refreshLink()
+    await bar.programCopied(FULL)
+    expect(native).toHaveBeenCalledTimes(0)
+    expect(bar.link).toBe(URL_B)
+    expect(fullShown(els)).toBe(false)
+  })
+
+  it("a 16+ char run of it on a visible row is enough (positive control)", async () => {
+    const native = vi.fn(async () => true)
+    const app = setup({ nativeCopy: native })
+    app.term.screen = ["line one", FULL.slice(47, 94), "line two"].join("\n")
+    app.bar.setConnected(true)
+    await app.bar.programCopied(FULL)
+    expect(native).toHaveBeenCalledTimes(1)
+    expect(native).toHaveBeenCalledWith(FULL)
+    expect(app.bar.link).toBe(FULL)
+
+    const safari = setup()
+    safari.term.screen = ["line one", FULL.slice(47, 63), "line two"].join("\n")
+    safari.bar.setConnected(true)
+    await safari.bar.programCopied(FULL)
+    expect(safari.bar.link).toBe(FULL)
+    expect(fullShown(safari.els)).toBe(true)
   })
 })
