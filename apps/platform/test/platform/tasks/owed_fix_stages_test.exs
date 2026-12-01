@@ -137,6 +137,29 @@ defmodule Platform.Tasks.OwedFixStagesTest do
       assert [_] = listed(f)
     end
 
+    test "a failed gate on an OLDER approved plan under a newer approved plan", ctx do
+      # The superseded case above is excluded by the plan's status alone.
+      # This one has two approved plans, so only "the current plan is the
+      # highest version" keeps the older gate out.
+      f = ctx |> stranded!() |> rewrite!(:in_progress) |> track()
+      assert [_] = listed(f)
+
+      {:ok, newer} = Tasks.create_plan(%{task_id: f.task.id, status: "approved", version: 2})
+      {:ok, stage} = Tasks.create_stage(%{plan_id: newer.id, position: 1, name: "Rebuild"})
+      {:ok, running} = Tasks.transition_stage(stage, "running")
+      {:ok, _passed} = Tasks.transition_stage(running, "passed")
+
+      assert Repo.get!(Plan, f.plan.id).status == "approved"
+      assert Tasks.current_plan(f.task.id).id == newer.id
+
+      before = snapshot(f)
+      assert listed(f) == []
+      assert_sweep_leaves!(f, before)
+
+      Repo.update_all(from(p in Plan, where: p.id == ^newer.id), set: [status: "draft"])
+      assert [_] = listed(f)
+    end
+
     test "every other status", ctx do
       f = ctx |> stranded!() |> rewrite!(:in_progress) |> track()
       assert [_] = listed(f)
