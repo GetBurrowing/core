@@ -21,8 +21,9 @@ defmodule Platform.Chat.AiDisclosure do
 
     * an agent is a participant (an agent DM, or a channel an agent is in);
     * the space names a primary or leader agent;
-    * the text `@[…]`-mentions a summonable agent by name, which would
-      summon it into the space (`Platform.Chat.summonable_agents_query/1`).
+    * the text `@[…]`-mentions a summonable agent by name or slug, which
+      would summon it into the space (`Platform.Chat.summonable_agents_query/1`,
+      matched as the summon path matches, `Platform.Chat.MentionIdentity`).
 
   It errs towards asking: a space with a silenced agent still counts.
   """
@@ -33,6 +34,7 @@ defmodule Platform.Chat.AiDisclosure do
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.AttentionRouter
+  alias Platform.Chat.MentionIdentity
   alias Platform.Chat.Participant
   alias Platform.Chat.Space
   alias Platform.Repo
@@ -181,20 +183,20 @@ defmodule Platform.Chat.AiDisclosure do
     |> Repo.exists?()
   end
 
+  # The summon path's own rule (`Platform.Chat.MentionIdentity`): a bracketed
+  # token naming a summonable agent by its name OR its slug. Matching names
+  # only let `@[<slug>]` summon an agent with no notice (task 01a1934d
+  # stage 7).
   defp mentions_agent?(space, content) when is_binary(content) do
-    names =
-      for %{kind: :name, value: name} <- AttentionRouter.extract_mention_tokens(content),
-          do: String.downcase(String.trim(name))
-
-    case names do
-      [] ->
+    case AttentionRouter.extract_bracketed_tokens(String.downcase(content)) do
+      {[], _legacy_zone} ->
         false
 
-      names ->
+      {tokens, _legacy_zone} ->
         space
         |> Chat.summonable_agents_query()
-        |> where([a], fragment("lower(?)", a.name) in ^names)
-        |> Repo.exists?()
+        |> Repo.all()
+        |> Enum.any?(&MentionIdentity.agent_named?(&1, tokens))
     end
   end
 
