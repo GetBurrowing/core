@@ -107,6 +107,18 @@ defmodule Platform.Chat.AiDisclosureTest do
       assert AiDisclosure.reaches_agent?(space, "@[#{String.upcase(name)}] can you look?")
     end
 
+    # Task 01a1934d stage 7: the summon path names an agent by its slug OR
+    # its name (`Platform.Chat.MentionIdentity`), so a slug token brought the
+    # agent into a people-only space without the notice.
+    test "mentioning a summonable agent by slug does, as the summon path matches it" do
+      space = space!()
+      agent = agent!("Slugged #{System.unique_integer([:positive])}")
+      assert AiDisclosure.reaches_agent?(space, "@[#{agent.slug}] can you look?")
+      assert AiDisclosure.reaches_agent?(space, "@[#{String.upcase(agent.slug)}] can you look?")
+      assert :ok != AiDisclosure.check(user!("slug"), space, "@[#{agent.slug}] hi")
+      refute AiDisclosure.reaches_agent?(space, "@[#{agent.slug}-2] hi")
+    end
+
     test "mentioning an archived agent does not" do
       space = space!()
       name = "Gone #{System.unique_integer([:positive])}"
