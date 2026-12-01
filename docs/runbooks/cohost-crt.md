@@ -39,8 +39,17 @@ install starts this way.
 ### Setting the profile
 
 - **Admin panel**: a root admin sets, edits or removes the profile at
-  `/admin/meeting-cohost`. Every write re-checks root admin. Open meetings
-  pick up the change without a reload.
+  `/admin/meeting-cohost` (Admin › Cohost). Every write re-checks root
+  admin. Open meetings pick up the change without a reload.
+  - With no profile the page reads "No cohost set up. Meetings don't offer
+    one." and offers **Set up a cohost**.
+  - The form takes Name, Persona and Briefing, all required. A name
+    containing "cohost" is refused inline.
+  - The **In meetings** box previews the exact button participants will
+    see, updating as you type. It is a picture: it cannot be focused or
+    pressed.
+  - **Remove cohost** asks once ("It disappears from every meeting on this
+    install."); only the confirmation's **Remove** deletes the profile.
 - **Import at boot**: stage a JSON file on the host and set
   `COHOST_PROFILE_IMPORT_PATH` to its path before the deploy:
 
@@ -56,6 +65,31 @@ install starts this way.
 
 Keep persona files out of this repository: core is the open-source
 distribution, and an install's persona is that install's data.
+
+### Upgrading an install that used the compiled-in persona
+
+Before task 01a22de1, core compiled one persona file from
+`apps/platform/priv/cohosts/` into every build, and every install showed
+its cohost button. An install that relied on that button has no profile
+after the upgrade, so its meetings show no cohost button and no **CRT
+face** until a profile exists. An operator for that install does one of
+these. No agent writes an install's production database.
+
+- **Preferred, no gap: import at boot.** BEFORE deploying the upgrade:
+  1. Extract the old file from history. `git ls-tree 549fdf0f2
+     apps/platform/priv/cohosts/` lists it; `git show
+     549fdf0f2:apps/platform/priv/cohosts/<file>.json` prints it.
+  2. Add a `name` key. The old file has none: use the text the old button
+     showed before ` cohost on`/` cohost off`.
+  3. Place the file on the install's host, readable by the app, and set
+     `COHOST_PROFILE_IMPORT_PATH` to its path in the app's environment.
+  4. Deploy. The first boot imports it; the log line names the profile.
+     Confirm at `/admin/meeting-cohost`.
+- **Fallback: enter it by hand after the deploy.** A root admin enters the
+  same name, persona and briefing (the old file's `episode_brief`) at
+  `/admin/meeting-cohost`. Until then that install's meetings show no
+  cohost button and no CRT face, so the install's owner must approve that
+  window before choosing this path.
 
 ### Using it
 

@@ -119,6 +119,9 @@ defmodule Platform.Design.PlaceholderContrastTest do
     "platform_web/live/control_center/runtime_panel.ex" => :global_default,
     # The Custom roles editor's name field (task 01a1a2e4-9265 stage 4).
     "platform_web/live/access_roles_live.ex" => :global_default,
+    # The admin cohost page's Name field, "e.g. Studio" (task 01a22de1
+    # stage 3): no placeholder: utility, so the base ::placeholder rule.
+    "platform_web/live/admin_meeting_cohost_live.html.heex" => :global_default,
     # The v4 event editor's Title/Notes and the settings page's iCal URL
     # and Label fields (task 01a18d9f stages 2-3): `.cal-input::placeholder`
     # paints --color-subtle in app.css.

@@ -49,6 +49,7 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.AdminGamesLive => {:admin, nil},
     PlatformWeb.AdminOrgsLive => {:admin, nil},
     PlatformWeb.AdminBrandingLive => {:admin, nil},
+    PlatformWeb.AdminMeetingCohostLive => {:admin, nil},
     PlatformWeb.AdminThemesLive => {:admin, nil},
     PlatformWeb.AdminPrototypesLive => {:admin, nil},
     PlatformWeb.AdminInsightsLive => {:admin, nil},

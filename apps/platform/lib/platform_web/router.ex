@@ -1193,6 +1193,10 @@ defmodule PlatformWeb.Router do
       # `/admin/orgs` does, and `Platform.Branding` re-checks the actor on
       # both writes.
       live("/admin/branding", AdminBrandingLive, :index)
+      # Task 01a22de1 stage 3: the install's meeting cohost profile.
+      # Install-wide for the same reason as branding; `CohostProfiles.put/2`
+      # and `remove/1` re-check root admin on every write.
+      live("/admin/meeting-cohost", AdminMeetingCohostLive, :index)
       # Task 01a1557a-fe9b stage 2: the org theme editor. Full-bleed: the view
       # mounts with the chrome-less `:holding` layout, overriding `:shell`.
       # `Platform.Theming` re-checks root admin on every write.

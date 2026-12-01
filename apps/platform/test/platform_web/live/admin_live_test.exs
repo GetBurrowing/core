@@ -30,6 +30,8 @@ defmodule PlatformWeb.AdminLiveTest do
     {"orgs", "/admin/orgs"},
     {"vault", "/admin/vault"},
     {"branding", "/admin/branding"},
+    # Task 01a22de1 stage 3: the install's meeting cohost profile.
+    {"meeting-cohost", "/admin/meeting-cohost"},
     {"themes", "/admin/themes"},
     {"prototypes", "/admin/prototypes"},
     {"insights", "/admin/insights"},
