@@ -169,7 +169,7 @@
         /// the widget had to fall back on.
         static func measure<T>(
             kind: String, saved: [Install], covered: [Install], client: BurrowAPIClient, cached: (String) -> Bool,
-            to url: URL? = WidgetTrace.fileURL, _ fetch: () async -> T
+            to url: URL? = WidgetTrace.fileURL, fetch: () async -> T
         ) async -> T {
             let hits = Set(covered.map(\.host).filter(cached))
             let outcomes = Outcomes()

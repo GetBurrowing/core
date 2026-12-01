@@ -81,7 +81,7 @@ struct ApprovalsProvider: AppIntentTimelineProvider {
         #if DEBUG
             let cache = cache
             let results = await WidgetTrace.measure(
-                kind: "approvals", saved: saved, covered: covered, client: client, cached: { cache.approvals(for: $0) != nil }, fetchAll)
+                kind: "approvals", saved: saved, covered: covered, client: client, cached: { cache.approvals(for: $0) != nil }, fetch: fetchAll)
         #else
             let results = await fetchAll()
         #endif

@@ -51,7 +51,7 @@ struct CountsProvider: AppIntentTimelineProvider {
         }
         #if DEBUG
             let results = await WidgetTrace.measure(
-                kind: "counts", saved: saved, covered: covered, client: client, cached: { cache.counts(for: $0) != nil }, fetchAll)
+                kind: "counts", saved: saved, covered: covered, client: client, cached: { cache.counts(for: $0) != nil }, fetch: fetchAll)
         #else
             let results = await fetchAll()
         #endif

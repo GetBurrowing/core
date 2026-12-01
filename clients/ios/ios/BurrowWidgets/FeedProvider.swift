@@ -30,8 +30,8 @@ struct FeedProvider: AppIntentTimelineProvider {
         #if DEBUG
             let cache = cache
             let results = await WidgetTrace.measure(
-                kind: "feed", saved: saved, covered: covered, client: client, cached: { cache.feed(for: $0) != nil }
-            ) { await WidgetFeedLoader.load(installs: covered, client: client, cache: cache) }
+                kind: "feed", saved: saved, covered: covered, client: client, cached: { cache.feed(for: $0) != nil },
+                fetch: { await WidgetFeedLoader.load(installs: covered, client: client, cache: cache) })
         #else
             let results = await WidgetFeedLoader.load(installs: covered, client: client, cache: cache)
         #endif

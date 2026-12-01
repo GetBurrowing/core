@@ -39,8 +39,8 @@ final class WidgetTraceTests: XCTestCase {
         let cache = WidgetFeedCache(defaults: UserDefaults(suiteName: cacheName))
         let diagnosis = WidgetDiagnosisStore(defaults: UserDefaults(suiteName: cacheName))
         _ = await WidgetTrace.measure(
-            kind: "feed", saved: saved, covered: saved, client: client, cached: { cache.feed(for: $0) != nil }, to: file
-        ) { await WidgetFeedLoader.load(installs: saved, client: client, cache: cache, diagnosis: diagnosis) }
+            kind: "feed", saved: saved, covered: saved, client: client, cached: { cache.feed(for: $0) != nil }, to: file,
+            fetch: { await WidgetFeedLoader.load(installs: saved, client: client, cache: cache, diagnosis: diagnosis) })
     }
 
     func testALineHoldsNoTokenHostNameOrServerText() async {
@@ -60,7 +60,9 @@ final class WidgetTraceTests: XCTestCase {
     }
 
     func testEachLinkHasItsOwnField() async {
-        let body = #"{"as_of":null,"waiting":{"count":0,"rows":[]},"blocked":{"count":0,"rows":[]},"recent":{"rows":[]},"shipped":{"count":0,"newest_title":null}}"#
+        let body =
+            #"{"as_of":null,"waiting":{"count":0,"rows":[]},"blocked":{"count":0,"rows":[]},"#
+            + #""recent":{"rows":[]},"shipped":{"count":0,"newest_title":null}}"#
         StubURLProtocol.respond = { request in
             request.url?.host == "app.example.test" ? (200, Data(body.utf8)) : (200, Data("not json".utf8))
         }
@@ -87,23 +89,31 @@ final class WidgetTraceTests: XCTestCase {
     func testCountsGoThroughTheCompletionPathWithTheirStatus() async {
         StubURLProtocol.respond = { _ in (404, Data(#"{"errors":{"detail":"Not Found"}}"#.utf8)) }
         let client = BurrowAPIClient(session: StubURLProtocol.session(), tokens: MemoryTokenStore(tokens: [a.host: "t-a"]))
-        _ = await WidgetTrace.measure(kind: "counts", saved: [a], covered: [a], client: client, cached: { _ in true }, to: file) {
-            await InstallFanout.fetch(installs: [a], client: client, fetch: { host in try await client.fetchCounts(host: host) })
-        }
+        _ = await WidgetTrace.measure(
+            kind: "counts", saved: [a], covered: [a], client: client, cached: { _ in true }, to: file,
+            fetch: { await InstallFanout.fetch(installs: [a], client: client, fetch: { host in try await client.fetchCounts(host: host) }) })
         XCTAssertEqual(traceLines().map(fields), ["kind=counts appgroup=yes install=0 bearer=yes http=404 decode=- cache=hit"])
     }
 
     func testAnInstallThatTimesOutSaysSo() async {
         let client = BurrowAPIClient(session: StubURLProtocol.session(), tokens: MemoryTokenStore(tokens: [a.host: "t-a"]))
-        _ = await WidgetTrace.measure(kind: "approvals", saved: [b, a], covered: [a], client: client, cached: { _ in false }, to: file) {
-            await InstallFanout.fetch(
-                installs: [a], client: client, timeout: 0.05,
-                fetch: { _ -> Int in
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
-                    return 1
-                })
+        let slow: @Sendable (String) async throws -> Int = { _ in
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            return 1
         }
+        _ = await WidgetTrace.measure(
+            kind: "approvals", saved: [b, a], covered: [a], client: client, cached: { _ in false }, to: file,
+            fetch: { await InstallFanout.fetch(installs: [a], client: client, timeout: 0.05, fetch: slow) })
         XCTAssertEqual(traceLines().map(fields), ["kind=approvals appgroup=yes install=1 bearer=yes http=timeout decode=- cache=miss"])
+    }
+
+    /// A signed-in install the fan-out left no outcome for was given up on.
+    func testASignedInInstallWithNoOutcomeReadsAsTimeout() {
+        let lines = WidgetTrace.lines(
+            kind: "counts", appGroupReadable: true, saved: [a, b], covered: [a, b], signedIn: { $0 == self.a.host }, cacheHit: { _ in false },
+            outcomes: [:])
+        XCTAssertEqual(lines.map(\.outcome), [.timedOut, .skipped])
+        XCTAssertEqual(lines.map(\.bearer), [true, false])
     }
 
     func testTheFileKeepsTheNewestLines() {
