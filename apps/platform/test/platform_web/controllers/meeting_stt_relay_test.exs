@@ -203,6 +203,52 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     assert auth == "Bearer " <> @own_key
   end
 
+  # Dalton's requirement 1: credits OFF plus the install's own key must keep
+  # transcribing while Burrow Cloud is down, whether the link times out or
+  # answers with an error. Calls to the own endpoint are counted.
+  test "a customer-key install keeps transcribing when Burrow Cloud is unreachable" do
+    own_key!()
+    gateway_off!()
+
+    for {failure, code} <- [
+          {fn conn -> Req.Test.transport_error(conn, :timeout) end, :link_unreachable},
+          {fn conn -> Plug.Conn.send_resp(conn, 500, "") end, :link_error}
+        ] do
+      GatewayRoute.reset_cache()
+      Req.Test.stub(CloudLink, failure)
+
+      pid =
+        start_supervised!(
+          {CloudLink,
+           config: [url: "https://cloud-down.relay.test", token: "link-relay-down"],
+           poll_ms: 3_600_000,
+           name: nil},
+          id: {CloudLink, code}
+        )
+
+      capture_log(fn -> assert {:error, ^code} = CloudLink.refresh(pid) end)
+
+      assert GatewayRoute.current() == {:customer, @own}
+      assert GatewayRoute.resolve() == {:customer, @own, @own_key}
+
+      upstream!(fn conn -> Req.Test.json(conn, %{text: "still transcribing"}) end)
+
+      for _ <- 1..2 do
+        resp = relay(build_conn())
+        assert resp.status == 200
+        assert Jason.decode!(resp.resp_body) == %{"text" => "still transcribing"}
+      end
+
+      customer_calls = calls()
+      assert length(customer_calls) == 2
+
+      for {:upstream, url, auth, _, _} <- customer_calls do
+        assert url == @own <> "/audio/transcriptions"
+        assert auth == "Bearer " <> @own_key
+      end
+    end
+  end
+
   # ── Refusals ────────────────────────────────────────────────────────────
 
   test "a refusal makes no second call", %{conn: conn} do
