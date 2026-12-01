@@ -116,8 +116,13 @@ defmodule Platform.Release.IrreversibleMigrationsTest do
   end
 
   test "every destructive migration newer than the cutoff is listed or waived" do
-    assert violations(migrations(), listed(), @cutoff) == [],
-           "Each migration above may break the PREVIOUS release's code. List its " <>
+    # Bind and inspect: an assert with a custom message prints only the
+    # message, so without this a red never names the offending file.
+    v = violations(migrations(), listed(), @cutoff)
+
+    assert v == [],
+           "#{inspect(v)}\n\n" <>
+             "Each migration above may break the PREVIOUS release's code. List its " <>
              "version in deployment/release/irreversible-migrations.txt, or add " <>
              "`# old-code-compatible: <reason>` to it if old code really runs against it."
   end
