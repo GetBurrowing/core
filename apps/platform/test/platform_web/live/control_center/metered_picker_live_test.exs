@@ -362,8 +362,12 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
 
       refute has_element?(view, "[data-role=limit-reached-raise]")
 
-      assert view |> element("#metered-blocked") |> render() =~
-               "or until you raise the limit. Ask the install&#39;s owner to raise the ceiling."
+      # At the ceiling the admin cannot raise the limit, so the line never
+      # offers to (task 01a22918 stage 4, the step 3 review's finding).
+      blocked = view |> element("#metered-blocked") |> render()
+      assert blocked =~ "Agents are stopped until"
+      assert blocked =~ ". Ask the install&#39;s owner to raise the ceiling."
+      refute blocked =~ "or until you raise the limit"
 
       member_view = open_native(build_conn(), member)
       blocked = member_view |> element("#metered-blocked") |> render()

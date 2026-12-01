@@ -183,14 +183,58 @@ defmodule Platform.Meetings.ServiceState do
 
   @doc """
   The usage gateway refused this install's transcription (task 01a22918
-  stage 1, `PlatformWeb.MeetingSttRelayController`): every room this node
-  holds moves to the device tier with the refusal's code as the reason, and
-  broadcasts it (stage 4 renders the notice). A room already there with the
-  same code is unchanged. The next server segment (`segment_source/2`)
-  brings a room back. `code` is one of `GatewayRoute.refusal_codes/0`.
+  stage 1, `PlatformWeb.MeetingSttRelayController`): transcription STOPS in
+  every room this node holds (`:down`, reason = the code) and a gap opens.
+  It never moves to the device tier: canvas 01a22e21 rev 11, "No fallback
+  hides a refusal" (task 01a22918 stage 4). `details` is
+  `GatewayRoute.last_refusal/0`'s map; its closed-list fields (`limit`,
+  `raised_by`, `action`, `notice`, `mode`, `cap_millicredits`) ride on the
+  state as `transcription.refusal` so the notice can say why and who can fix
+  it, by role. A room already stopped for the same refusal is unchanged.
+  `stt_recovered/0` (the next success) or the next server segment
+  (`segment_source/2`) brings a room back with "Transcription is back.".
+  `code` is one of `GatewayRoute.refusal_codes/0`.
   """
-  @spec stt_refused(atom()) :: :ok | {:error, :unavailable}
-  def stt_refused(code) when is_atom(code), do: call({:stt_refused, code})
+  @spec stt_refused(atom(), map()) :: :ok | {:error, :unavailable}
+  def stt_refused(code, details \\ %{}) when is_atom(code) and is_map(details),
+    do: call({:stt_refused, code, refusal_details(details)})
+
+  @doc """
+  The relay's next gateway success after a refusal: every room stopped by a
+  refusal comes back to normal (`recovered_at` set, so "Transcription is
+  back."), and its gap closes.
+  """
+  @spec stt_recovered() :: :ok | {:error, :unavailable}
+  def stt_recovered, do: call(:stt_recovered)
+
+  @doc """
+  The install's server transcription route went away while rooms were live
+  (task 01a22918 stage 5): agent credits turned off, or the link answered
+  with no route, so the relay answers `503 no_stt_route`. Hosted with credits
+  off is on-device transcription only (Dalton's ruling (b), 1 Dec), so every
+  room this node holds moves to the device tier with reason `:no_stt_route`,
+  the same tier `open/1` seeds a new room on. A standing refusal and a stale
+  "Transcription is back." both clear. Each participant's recognizer then
+  starts; a browser without one reports `device_unavailable/1`, which reads
+  "Transcription stopped. Audio and video continue.".
+
+  Unchanged: a room already on the device tier (or waiting for it), a room
+  whose devices already failed (`:device_transcription_unavailable`), and a
+  room whose owner switched transcription off.
+  """
+  @spec stt_route_gone() :: :ok | {:error, :unavailable}
+  def stt_route_gone, do: call(:stt_route_gone)
+
+  @doc "True when `reason` is a usage gateway refusal code."
+  @spec refusal_reason?(term()) :: boolean()
+  def refusal_reason?(reason),
+    do: is_atom(reason) and reason in Map.values(Platform.Hosting.GatewayRoute.refusal_codes())
+
+  @refusal_keys [:limit, :raised_by, :action, :notice, :mode, :cap_millicredits]
+
+  defp refusal_details(details) do
+    Map.new(@refusal_keys, fn key -> {key, Map.get(details, key)} end)
+  end
 
   @doc "Test seam: drop a room's state."
   def reset(room_id), do: call({:reset, room_id})
@@ -321,23 +365,96 @@ defmodule Platform.Meetings.ServiceState do
     {:reply, :ok, state}
   end
 
-  def handle_call({:stt_refused, code}, _from, state) do
+  def handle_call({:stt_refused, code, details}, _from, state) do
     now = DateTime.utc_now()
 
     for {room_id, current} <- :ets.tab2list(@table) do
       t = current.transcription
 
-      unless t.tier == :reduced and t.source == "device" and t.reason == code do
+      unless t.tier == :down and t.reason == code and Map.get(t, :refusal) == details do
         transcription =
           t
           |> Map.delete(:absent_since)
-          |> Map.merge(%{tier: :reduced, since: now, source: "device", reason: code})
+          |> Map.merge(%{
+            tier: :down,
+            since: if(t.tier == :down and t.reason == code, do: t.since, else: now),
+            reason: code,
+            refusal: details,
+            recovered_at: nil
+          })
 
-        put_state(room_id, current, %{current | transcription: transcription})
+        put_state(room_id, current, %{
+          current
+          | transcription: transcription,
+            gap: current.gap || %{started_at: now}
+        })
       end
     end
 
     {:reply, :ok, state}
+  end
+
+  def handle_call(:stt_recovered, _from, state) do
+    now = DateTime.utc_now()
+
+    for {room_id, current} <- :ets.tab2list(@table),
+        current.transcription.tier == :down,
+        refusal_reason?(current.transcription.reason) do
+      case Meetings.get_room(room_id) do
+        %Room{} = room -> close_gap(room, current.gap, now, nil)
+        nil -> :ok
+      end
+
+      transcription =
+        current.transcription
+        |> Map.delete(:refusal)
+        |> Map.merge(%{
+          tier: :normal,
+          since: now,
+          source: "primary",
+          reason: nil,
+          recovered_at: now
+        })
+
+      put_state(room_id, current, %{current | transcription: transcription, gap: nil})
+    end
+
+    {:reply, :ok, state}
+  rescue
+    error ->
+      Logger.warning("[ServiceState] recovery failed: #{Exception.message(error)}")
+      {:reply, :ok, state}
+  end
+
+  def handle_call(:stt_route_gone, _from, state) do
+    now = DateTime.utc_now()
+
+    for {room_id, current} <- :ets.tab2list(@table), route_gone_moves?(current.transcription) do
+      # A refusal's open gap ends here: the devices take over.
+      case current.gap && Meetings.get_room(room_id) do
+        %Room{} = room -> close_gap(room, current.gap, now, "device")
+        _ -> :ok
+      end
+
+      transcription =
+        current.transcription
+        |> Map.drop([:absent_since, :refusal])
+        |> Map.merge(%{
+          tier: :reduced,
+          since: now,
+          source: "device",
+          reason: :no_stt_route,
+          recovered_at: nil
+        })
+
+      put_state(room_id, current, %{current | transcription: transcription, gap: nil})
+    end
+
+    {:reply, :ok, state}
+  rescue
+    error ->
+      Logger.warning("[ServiceState] route-gone failed: #{Exception.message(error)}")
+      {:reply, :ok, state}
   end
 
   def handle_call({:reset, room_id}, _from, state) do
@@ -401,7 +518,7 @@ defmodule Platform.Meetings.ServiceState do
 
       transcription =
         t
-        |> Map.delete(:absent_since)
+        |> Map.drop([:absent_since, :refusal])
         |> Map.merge(%{
           tier: tier,
           since: now,
@@ -486,6 +603,15 @@ defmodule Platform.Meetings.ServiceState do
         %{state: :down, reason: :disabled_by_owner} ->
           %{base.transcription | tier: :down, reason: :disabled_by_owner}
 
+        # A standing gateway refusal: stopped, with why (task 01a22918
+        # stage 4), never the device tier.
+        %{state: :down, reason: reason} = piece when is_atom(reason) ->
+          if refusal_reason?(reason),
+            do:
+              base.transcription
+              |> Map.merge(%{tier: :down, reason: reason, refusal: standing_refusal()}),
+            else: %{base.transcription | tier: :reduced, source: "device", reason: piece.reason}
+
         %{state: state, reason: reason} when state in [:missing, :reduced, :down] ->
           %{base.transcription | tier: :reduced, source: "device", reason: reason}
 
@@ -506,6 +632,19 @@ defmodule Platform.Meetings.ServiceState do
       end
 
     %{base | transcription: transcription, assistant: assistant}
+  end
+
+  defp standing_refusal do
+    refusal_details(Platform.Hosting.GatewayRoute.last_refusal() || %{})
+  rescue
+    _ -> refusal_details(%{})
+  end
+
+  # Whether a room moves to the device tier when the server route goes away.
+  defp route_gone_moves?(t) do
+    not device_tier?(t) and
+      not match?(%{tier: :down, reason: :device_transcription_unavailable}, t) and
+      not match?(%{tier: :down, reason: :disabled_by_owner}, t)
   end
 
   # The device is transcribing (reduced on the device), or about to (the

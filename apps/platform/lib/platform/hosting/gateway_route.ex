@@ -213,30 +213,65 @@ defmodule Platform.Hosting.GatewayRoute do
 
   @doc """
   Record a gateway refusal (a code from `refusal_codes/0`). `details` may
-  carry the gateway's `mode` (`"prepaid"` / `"postpaid"`), which
-  `monthly_cap_reached` always reports; any other mode text is dropped.
+  carry the gateway's own fields, each read through a closed list and
+  dropped otherwise (task 01a22918 stage 4, burrow-cloud 6306f44):
+
+    * `mode` (`"prepaid"` / `"postpaid"`), which `monthly_cap_reached`
+      always reports;
+    * `limit` (`"agent"` / `"dictation"` / `"auto_reload"`): which bound a
+      `monthly_cap_reached` hit;
+    * `raised_by` (`"install_admin"` / `"owner"`): who can raise it;
+    * `action` (`"buy_agent_credits"`): what an empty agent pool offers;
+    * `notice` (`"reload_card_declined"`): a declined card rode on an
+      `out_of_credits`;
+    * `cap_millicredits` (a non-negative integer): the cap that was hit,
+      shown to admins only.
   """
   @spec record_refusal(atom(), map()) :: :ok
   def record_refusal(code, details \\ %{}) when is_atom(code) and is_map(details) do
     if code in Map.values(@refusal_codes) do
-      code_s = Atom.to_string(code)
-      mode = refusal_mode(code, link_value(details, :mode))
+      refusal =
+        details
+        |> refusal_details()
+        |> Map.merge(%{
+          "code" => Atom.to_string(code),
+          "mode" => refusal_mode(code, link_value(details, :mode))
+        })
 
       _ =
         update(fn state ->
-          case state["refusal"] do
-            %{"code" => ^code_s} = refusal when :erlang.map_get("mode", refusal) == mode ->
-              {state, :ok}
-
-            _ ->
-              refusal = %{"code" => code_s, "at" => now_iso(), "mode" => mode}
-              {%{state | "refusal" => refusal}, :ok}
-          end
+          if same_refusal?(state["refusal"], refusal),
+            do: {state, :ok},
+            else: {%{state | "refusal" => Map.put(refusal, "at", now_iso())}, :ok}
         end)
     end
 
     :ok
   end
+
+  @refusal_detail_words [
+    {:limit, ["agent", "dictation", "auto_reload"]},
+    {:raised_by, ["install_admin", "owner"]},
+    {:action, ["buy_agent_credits"]},
+    {:notice, ["reload_card_declined"]}
+  ]
+
+  defp refusal_details(details) do
+    words =
+      for {key, allowed} <- @refusal_detail_words,
+          value = link_value(details, key),
+          value in allowed,
+          into: %{},
+          do: {Atom.to_string(key), value}
+
+    case link_value(details, :cap_millicredits) do
+      cap when is_integer(cap) and cap >= 0 -> Map.put(words, "cap_millicredits", cap)
+      _ -> words
+    end
+  end
+
+  defp same_refusal?(%{} = held, refusal), do: Map.delete(held, "at") == refusal
+  defp same_refusal?(_held, _refusal), do: false
 
   @doc "Clear a standing refusal (a later gateway success)."
   @spec clear_refusal() :: :ok
@@ -250,15 +285,29 @@ defmodule Platform.Hosting.GatewayRoute do
 
   @doc """
   The standing refusal as `%{code: atom, at: iso8601, mode: "prepaid" |
-  "postpaid" | nil}`, or nil. `mode` is set for `monthly_cap_reached`.
+  "postpaid" | nil, limit, raised_by, action, notice, cap_millicredits}`
+  (each detail nil when the gateway did not send it), or nil. `mode` is set
+  for `monthly_cap_reached`.
   """
-  @spec last_refusal() :: %{code: atom(), at: String.t(), mode: String.t() | nil} | nil
+  @spec last_refusal() :: map() | nil
   def last_refusal do
     case state()["refusal"] do
       %{"code" => code, "at" => at} = refusal ->
         case Map.fetch(@refusal_codes, code) do
-          {:ok, atom} -> %{code: atom, at: at, mode: Map.get(refusal, "mode")}
-          :error -> nil
+          {:ok, atom} ->
+            %{
+              code: atom,
+              at: at,
+              mode: Map.get(refusal, "mode"),
+              limit: Map.get(refusal, "limit"),
+              raised_by: Map.get(refusal, "raised_by"),
+              action: Map.get(refusal, "action"),
+              notice: Map.get(refusal, "notice"),
+              cap_millicredits: Map.get(refusal, "cap_millicredits")
+            }
+
+          :error ->
+            nil
         end
 
       _ ->

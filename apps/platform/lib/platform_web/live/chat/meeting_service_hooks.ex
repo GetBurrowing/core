@@ -209,7 +209,8 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
 
     room =
       ServiceNotice.notices(socket.assigns[:meeting_service],
-        recording: socket.assigns[:meeting_service_recording?]
+        recording: socket.assigns[:meeting_service_recording?],
+        role: viewer_role(socket)
       )
 
     all =
@@ -223,6 +224,20 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       :meeting_service_notices,
       ServiceNotice.visible(all, socket.assigns[:meeting_service_dismissed])
     )
+  end
+
+  @doc """
+  Who is looking, for a refusal's wording (task 01a22918 stage 4): a
+  root-org admin (`:root_admin?`, set by `PlatformWeb.LiveAuth`) sees the
+  reason and its action, a signed-in member who to ask, anyone else (a
+  guest) neither.
+  """
+  def viewer_role(socket) do
+    cond do
+      socket.assigns[:root_admin?] == true -> :admin
+      socket.assigns[:current_user_record] || socket.assigns[:current_user] -> :member
+      true -> :guest
+    end
   end
 
   defp recording?(socket) do

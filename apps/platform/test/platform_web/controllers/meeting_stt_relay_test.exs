@@ -203,6 +203,52 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     assert auth == "Bearer " <> @own_key
   end
 
+  # Dalton's requirement 1: credits OFF plus the install's own key must keep
+  # transcribing while Burrow Cloud is down, whether the link times out or
+  # answers with an error. Calls to the own endpoint are counted.
+  test "a customer-key install keeps transcribing when Burrow Cloud is unreachable" do
+    own_key!()
+    gateway_off!()
+
+    for {failure, code} <- [
+          {fn conn -> Req.Test.transport_error(conn, :timeout) end, :link_unreachable},
+          {fn conn -> Plug.Conn.send_resp(conn, 500, "") end, :link_error}
+        ] do
+      GatewayRoute.reset_cache()
+      Req.Test.stub(CloudLink, failure)
+
+      pid =
+        start_supervised!(
+          {CloudLink,
+           config: [url: "https://cloud-down.relay.test", token: "link-relay-down"],
+           poll_ms: 3_600_000,
+           name: nil},
+          id: {CloudLink, code}
+        )
+
+      capture_log(fn -> assert {:error, ^code} = CloudLink.refresh(pid) end)
+
+      assert GatewayRoute.current() == {:customer, @own}
+      assert GatewayRoute.resolve() == {:customer, @own, @own_key}
+
+      upstream!(fn conn -> Req.Test.json(conn, %{text: "still transcribing"}) end)
+
+      for _ <- 1..2 do
+        resp = relay(build_conn())
+        assert resp.status == 200
+        assert Jason.decode!(resp.resp_body) == %{"text" => "still transcribing"}
+      end
+
+      customer_calls = calls()
+      assert length(customer_calls) == 2
+
+      for {:upstream, url, auth, _, _} <- customer_calls do
+        assert url == @own <> "/audio/transcriptions"
+        assert auth == "Bearer " <> @own_key
+      end
+    end
+  end
+
   # ── Refusals ────────────────────────────────────────────────────────────
 
   test "a refusal makes no second call", %{conn: conn} do
@@ -241,7 +287,7 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     refute Enum.any?(calls, fn {:upstream, _, auth, _, _} -> auth =~ @own_key end)
   end
 
-  test "each refusal code passes through, is recorded, moves live rooms to the device tier, and makes no further call",
+  test "each refusal code passes through, is recorded, stops live rooms, and makes no further call",
        %{conn: conn} do
     room = %Room{id: Ecto.UUID.generate()}
     _ = ServiceState.open(room)
@@ -279,14 +325,85 @@ defmodule PlatformWeb.MeetingSttRelayTest do
       assert log =~ "[meetings] stt_relay gateway refused #{code}"
       refute log =~ @token
 
+      # Stopped with the code, never the device tier: no fallback hides a
+      # refusal (canvas 01a22e21 rev 11, task 01a22918 stage 4).
       t = ServiceState.get(room.id).transcription
-      assert {t.tier, t.source, t.reason} == {:reduced, "device", atom}
+      assert {t.tier, t.reason} == {:down, atom}
     end
 
-    # A later gateway success clears the standing refusal.
+    # A later gateway success clears the standing refusal and brings the
+    # room back ("Transcription is back.").
     upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
     assert relay(conn).status == 200
     assert GatewayRoute.last_refusal() == nil
+    t = ServiceState.get(room.id).transcription
+    assert t.tier == :normal
+    assert %DateTime{} = t.recovered_at
+  end
+
+  test "a cap refusal carries limit, raised_by and the cap to the rooms", %{conn: conn} do
+    room = %Room{id: Ecto.UUID.generate()}
+    _ = ServiceState.open(room)
+    on_exit(fn -> ServiceState.reset(room.id) end)
+    gateway_on!()
+
+    upstream!(fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        402,
+        Jason.encode!(%{
+          error: %{
+            code: "monthly_cap_reached",
+            mode: "postpaid",
+            limit: "dictation",
+            raised_by: "owner",
+            cap_millicredits: 20_000,
+            spent_millicredits: 20_000,
+            available_millicredits: 0,
+            estimate_millicredits: 25
+          }
+        })
+      )
+    end)
+
+    capture_log(fn -> assert relay(conn).status == 402 end)
+
+    assert %{
+             code: :monthly_cap_reached,
+             mode: "postpaid",
+             limit: "dictation",
+             raised_by: "owner",
+             cap_millicredits: 20_000
+           } = GatewayRoute.last_refusal()
+
+    t = ServiceState.get(room.id).transcription
+    assert t.tier == :down
+    assert %{limit: "dictation", raised_by: "owner", cap_millicredits: 20_000} = t.refusal
+  end
+
+  test "an empty agent pool's buy_agent_credits action is kept", %{conn: conn} do
+    gateway_on!()
+
+    upstream!(fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        402,
+        Jason.encode!(%{
+          error: %{
+            code: "out_of_credits",
+            pool: "agent",
+            action: "buy_agent_credits",
+            balance_millicredits: 0,
+            available_millicredits: 0
+          }
+        })
+      )
+    end)
+
+    capture_log(fn -> assert relay(conn).status == 402 end)
+    assert %{code: :out_of_credits, action: "buy_agent_credits"} = GatewayRoute.last_refusal()
   end
 
   test "an unknown gateway error passes through and is not recorded", %{conn: conn} do
@@ -340,5 +457,91 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     assert [_] = calls()
     assert GatewayRoute.last_refusal() == nil
     assert ServiceState.get(room.id).transcription == before
+  end
+
+  # ── Credits turned off live (task 01a22918 stage 5) ─────────────────────
+
+  describe "credits on, then off while a room is live" do
+    alias PlatformWeb.Components.Meetings.ServiceNotice
+
+    defp texts(room_id),
+      do:
+        room_id
+        |> ServiceState.get()
+        |> ServiceNotice.notices(role: :admin)
+        |> Enum.map(& &1.text)
+
+    # A refusal, then a success: the room reads "Transcription is back.".
+    defp back!(conn, room) do
+      _ = ServiceState.open(room)
+      gateway_on!()
+      upstream!(refuse(402, "out_of_credits"))
+      capture_log(fn -> assert relay(conn).status == 402 end)
+      upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
+      assert relay(build_conn()).status == 200
+      assert "Transcription is back." in texts(room.id)
+    end
+
+    test "no route: the stale back line clears and the device line shows", %{conn: conn} do
+      room = %Room{id: Ecto.UUID.generate()}
+      on_exit(fn -> ServiceState.reset(room.id) end)
+      back!(conn, room)
+
+      gateway_off!()
+      _ = calls()
+      resp = relay(build_conn())
+      assert resp.status == 503
+      assert Jason.decode!(resp.resp_body) == %{"error" => %{"code" => "no_stt_route"}}
+      assert calls() == []
+
+      t = ServiceState.get(room.id).transcription
+
+      assert {t.tier, t.source, t.reason, t.recovered_at} ==
+               {:reduced, "device", :no_stt_route, nil}
+
+      assert PlatformWeb.ChatLive.MeetingServiceHooks.device_mode?(ServiceState.get(room.id))
+
+      texts = texts(room.id)
+      refute "Transcription is back." in texts
+      assert "Transcription is running on your device. Accuracy may be lower." in texts
+
+      # A browser with no recognizer: the stopped line, never the back line.
+      :ok = ServiceState.device_unavailable(room)
+      texts = texts(room.id)
+      refute "Transcription is back." in texts
+      assert "Transcription stopped. Audio and video continue." in texts
+    end
+
+    test "a standing refusal with credits then turned off moves to the device tier",
+         %{conn: conn} do
+      room = %Room{id: Ecto.UUID.generate()}
+      _ = ServiceState.open(room)
+      on_exit(fn -> ServiceState.reset(room.id) end)
+      gateway_on!()
+      upstream!(refuse(402, "out_of_credits"))
+      capture_log(fn -> assert relay(conn).status == 402 end)
+      assert ServiceState.get(room.id).transcription.tier == :down
+
+      gateway_off!()
+      assert relay(build_conn()).status == 503
+
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.source, t.reason} == {:reduced, "device", :no_stt_route}
+      refute Map.has_key?(t, :refusal)
+      assert ServiceState.get(room.id).gap == nil
+    end
+
+    test "a room whose devices already failed keeps the stopped line", %{conn: conn} do
+      room = %Room{id: Ecto.UUID.generate()}
+      on_exit(fn -> ServiceState.reset(room.id) end)
+      _ = ServiceState.open(room)
+      assert relay(conn).status == 503
+      :ok = ServiceState.device_unavailable(room)
+      before = ServiceState.get(room.id)
+
+      assert relay(build_conn()).status == 503
+      assert ServiceState.get(room.id) == before
+      assert "Transcription stopped. Audio and video continue." in texts(room.id)
+    end
   end
 end

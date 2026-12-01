@@ -246,9 +246,19 @@ defmodule Platform.Hosting.AgentUsageTest do
       assert Gateway.Live.entitlement() == %{
                agent_credits: true,
                ai_usage_suspended: false,
-               token_held: true
+               token_held: true,
+               billing_mode: "prepaid"
              }
 
+      {:ok, _} =
+        GatewayRoute.apply_link(%{
+          "agent_credits" => true,
+          "billing_mode" => "postpaid",
+          "gateway" => %{"base_url" => "https://cloud.test/api/gateway/v1", "token" => token}
+        })
+
+      # The link's billing mode crosses the seam (task 01a22918 stage 5).
+      assert Gateway.Live.entitlement().billing_mode == "postpaid"
       assert {:gateway, "https://cloud.test/api/gateway/v1", held} = Gateway.Live.resolve()
       assert fp(held) == fp(token)
       assert AgentUsage.metered_available?()

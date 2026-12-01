@@ -16,9 +16,10 @@ defmodule Platform.Hosting.AgentUsage.Gateway do
 
   @typedoc "What the link last applied, without the token."
   @type entitlement :: %{
-          agent_credits: boolean(),
-          ai_usage_suspended: boolean(),
-          token_held: boolean()
+          required(:agent_credits) => boolean(),
+          required(:ai_usage_suspended) => boolean(),
+          required(:token_held) => boolean(),
+          optional(:billing_mode) => String.t() | nil
         }
 
   @doc "Whether this install is linked to Burrow Cloud (both link env names set)."
@@ -41,6 +42,9 @@ defmodule Platform.Hosting.AgentUsage.Gateway do
 
   @doc "Clear a standing refusal after a gateway success."
   @callback clear_refusal() :: :ok
+
+  @doc "The standing refusal (`GatewayRoute.last_refusal/0`'s shape), or nil."
+  @callback last_refusal() :: map() | nil
 
   @doc "The gateway's refusal codes, string to atom (closed list)."
   @callback refusal_codes() :: %{String.t() => atom()}
@@ -77,7 +81,12 @@ defmodule Platform.Hosting.AgentUsage.Gateway.Live do
 
   @impl true
   def entitlement do
-    Map.take(GatewayRoute.entitlement(), [:agent_credits, :ai_usage_suspended, :token_held])
+    Map.take(GatewayRoute.entitlement(), [
+      :agent_credits,
+      :ai_usage_suspended,
+      :token_held,
+      :billing_mode
+    ])
   end
 
   @impl true
@@ -93,6 +102,9 @@ defmodule Platform.Hosting.AgentUsage.Gateway.Live do
 
   @impl true
   def clear_refusal, do: GatewayRoute.clear_refusal()
+
+  @impl true
+  def last_refusal, do: GatewayRoute.last_refusal()
 
   @impl true
   def refusal_codes, do: GatewayRoute.refusal_codes()

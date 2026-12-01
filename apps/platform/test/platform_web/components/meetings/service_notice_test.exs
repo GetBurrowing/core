@@ -303,4 +303,163 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     assert html =~ "Spoken replies are using the system voice."
     assert render_component(&PlatformWeb.Components.Voice.service_notice/1, text: nil) == ""
   end
+
+  describe "usage gateway refusals (task 01a22918 stage 4, canvas 01a22e21 rev 11)" do
+    defp refused(code, refusal) do
+      %{
+        transcription: %{
+          tier: :down,
+          since: @now,
+          source: "primary",
+          reason: code,
+          refusal: refusal,
+          recovered_at: nil
+        }
+      }
+    end
+
+    defp lead(state, role, recording \\ false) do
+      [n | _] = ServiceNotice.notices(state, role: role, recording: recording)
+      n
+    end
+
+    @c "Audio and video continue."
+    @rc "Audio, video and recording continue."
+
+    # {code, refusal, admin {text, action}, member text}. Lines marked
+    # PROPOSED are not in canvas and wait on a canvas revision.
+    defp rows do
+      [
+        {:out_of_credits, %{action: "buy_agent_credits"},
+         {"Transcription stopped: this install is out of agent credits. #{@c}", "Add credits"},
+         "Transcription stopped. #{@c} Ask an admin about agent credits."},
+        {:out_of_credits, %{notice: "reload_card_declined"},
+         {"Transcription stopped: auto-reload couldn't charge your card. #{@c}", "Update card"},
+         "Transcription stopped. #{@c} Ask an admin about agent credits."},
+        {:insufficient_credits_for_estimate, %{action: "buy_agent_credits"},
+         {"Transcription stopped: not enough agent credits left to continue. #{@c}",
+          "Add credits"}, "Transcription stopped. #{@c} Ask an admin about agent credits."},
+        {:monthly_cap_reached,
+         %{
+           limit: "agent",
+           raised_by: "install_admin",
+           cap_millicredits: 50_000,
+           mode: "postpaid"
+         },
+         {"Transcription stopped: this install reached its $50 monthly limit. #{@c}",
+          "Raise limit"}, "Transcription stopped. #{@c} Ask an admin about the monthly limit."},
+        {:monthly_cap_reached,
+         %{limit: "agent", raised_by: "owner", cap_millicredits: 50_000, mode: "postpaid"},
+         {"Transcription stopped: this install reached its $50 monthly limit. #{@c} " <>
+            "Ask the install's owner to raise the ceiling.", nil},
+         "Transcription stopped. #{@c} Ask an admin about the monthly limit."},
+        {:monthly_cap_reached,
+         %{limit: "auto_reload", raised_by: "owner", cap_millicredits: 25_000, mode: "prepaid"},
+         {"Transcription stopped: this install reached its $25 monthly limit. #{@c} " <>
+            "Ask the install's owner to raise the ceiling.", nil},
+         "Transcription stopped. #{@c} Ask an admin about the monthly limit."},
+        # PROPOSED: the postpaid dictation cap.
+        {:monthly_cap_reached,
+         %{limit: "dictation", raised_by: "owner", cap_millicredits: 20_000, mode: "postpaid"},
+         {"Transcription stopped: this install reached its $20 monthly transcription limit. #{@c} " <>
+            "Ask the install's owner to raise it.", nil},
+         "Transcription stopped. #{@c} Ask an admin about the monthly transcription limit."},
+        {:ai_usage_suspended, %{},
+         {"Transcription stopped: agent usage is off for this install because an invoice is unpaid. #{@c}",
+          "Pay invoice"}, "Transcription stopped. #{@c} Ask an admin."},
+        {:gateway_provider_unavailable, %{}, {"Transcription stopped. #{@c}", nil},
+         "Transcription stopped. #{@c}"},
+        {:price_not_configured, %{},
+         {"Transcription isn't set up for this install yet. #{@c} " <>
+            "Contact #{PlatformWeb.AgentUsageCopy.provider()} to finish setting it up.", nil},
+         "Transcription isn't available yet. #{@c}"},
+        {:invalid_gateway_token, %{}, {"Transcription stopped. #{@c}", nil},
+         "Transcription stopped. #{@c}"}
+      ]
+    end
+
+    test "every code x role x recording, word for word" do
+      for {code, refusal, {admin_text, admin_action}, member_text} <- rows() do
+        admin = lead(refused(code, refusal), :admin)
+        assert {admin.text, admin.action} == {admin_text, admin_action}, inspect({code, refusal})
+        assert admin.tier == :down
+        assert admin.id == :transcription_refused
+        if admin_action, do: assert(admin.href == "/admin#agent-usage")
+
+        member = lead(refused(code, refusal), :member)
+        assert {member.text, member.action} == {member_text, nil}, inspect({code, refusal})
+
+        guest = lead(refused(code, refusal), :guest)
+        assert {guest.text, guest.action} == {"Transcription stopped. #{@c}", nil}
+
+        for role <- [:admin, :member, :guest] do
+          rec = lead(refused(code, refusal), role, true)
+          refute rec.text =~ @c
+          assert rec.text =~ @rc, inspect({code, role})
+        end
+      end
+    end
+
+    test "a refusal is never a Retry and never the device line" do
+      for {code, refusal, _, _} <- rows(), role <- [:admin, :member, :guest] do
+        n = lead(refused(code, refusal), role)
+        assert n.action != "Retry"
+        assert n.tier == :down
+        refute n.text =~ "running on your device"
+      end
+    end
+
+    test "members never see the billing reason" do
+      for {code, refusal, _, _} <- rows(), role <- [:member, :guest] do
+        text = lead(refused(code, refusal), role).text
+        refute text =~ ~r/[$\d]/, inspect({code, role})
+        refute text =~ "out of agent credits"
+        refute text =~ "not enough agent credits"
+        refute text =~ "invoice"
+        refute text =~ "card"
+        refute text =~ "reached its"
+      end
+    end
+
+    test "the default role is the most reticent" do
+      [n | _] = ServiceNotice.notices(refused(:out_of_credits, %{}))
+      assert n.text == "Transcription stopped. #{@c}"
+    end
+
+    test "the strap renders an admin's action as a new-tab link to the panel" do
+      [n] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin)
+      html = render_component(&ServiceNotice.strap/1, id: "s", notices: [n])
+      assert html =~ ~s(href="/admin#agent-usage")
+      assert html =~ ~s(target="_blank")
+      assert html =~ "Add credits"
+      refute html =~ ~s(phx-value-action="retry")
+
+      [m] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :member)
+      html = render_component(&ServiceNotice.strap/1, id: "s", notices: [m])
+      refute html =~ "href="
+      refute html =~ "meeting-service-notice-action"
+    end
+
+    test "the admin status row names the refusal" do
+      row = fn reason ->
+        ServiceNotice.admin_line(%{
+          status: :down,
+          pieces: %{transcription_primary: %{state: :down, reason: reason}}
+        })
+      end
+
+      assert row.(:out_of_credits) == "Meetings: transcription stopped, out of agent credits"
+
+      assert row.(:insufficient_credits_for_estimate) ==
+               "Meetings: transcription stopped, agent credits too low"
+
+      assert row.(:monthly_cap_reached) ==
+               "Meetings: transcription stopped, monthly limit reached"
+
+      assert row.(:ai_usage_suspended) ==
+               "Meetings: transcription stopped, agent usage off (invoice unpaid)"
+
+      assert row.(:price_not_configured) == "Meetings: transcription stopped"
+    end
+  end
 end

@@ -346,4 +346,101 @@ defmodule Platform.Meetings.ServiceStateTest do
       assert ServiceState.get(room.id).assistant.tier == :down
     end
   end
+
+  describe "usage gateway refusals (task 01a22918 stage 4)" do
+    test "a refusal is never silent: transcription stops with the code and a gap opens",
+         %{room: room} do
+      ServiceState.open(room)
+      _ = drain_broadcasts()
+
+      :ok =
+        ServiceState.stt_refused(:out_of_credits, %{action: "buy_agent_credits", mode: "prepaid"})
+
+      state = ServiceState.get(room.id)
+      assert state.transcription.tier == :down
+      assert state.transcription.reason == :out_of_credits
+      assert state.transcription.refusal.action == "buy_agent_credits"
+      assert %{started_at: %DateTime{}} = state.gap
+      # Never the device tier: no fallback hides a refusal (canvas rev 11).
+      refute PlatformWeb.ChatLive.MeetingServiceHooks.device_mode?(state)
+      assert [%{transcription: %{tier: :down}}] = drain_broadcasts()
+    end
+
+    test "the same refusal twice broadcasts once; a different one moves again", %{room: room} do
+      ServiceState.open(room)
+      :ok = ServiceState.stt_refused(:monthly_cap_reached, %{limit: "agent"})
+      _ = drain_broadcasts()
+      :ok = ServiceState.stt_refused(:monthly_cap_reached, %{limit: "agent"})
+      assert drain_broadcasts() == []
+      :ok = ServiceState.stt_refused(:monthly_cap_reached, %{limit: "dictation"})
+      assert [%{transcription: %{refusal: %{limit: "dictation"}}}] = drain_broadcasts()
+    end
+
+    test "recovery: the next success is \"Transcription is back.\" and closes the gap",
+         %{room: room} do
+      ServiceState.open(room)
+      :ok = ServiceState.stt_refused(:ai_usage_suspended, %{})
+      :ok = ServiceState.stt_recovered()
+
+      state = ServiceState.get(room.id)
+      assert state.transcription.tier == :normal
+      assert %DateTime{} = state.transcription.recovered_at
+      refute Map.has_key?(state.transcription, :refusal)
+      assert state.gap == nil
+      assert [gap] = gaps(room)
+      assert gap["started_at"] && gap["ended_at"]
+
+      notices = PlatformWeb.Components.Meetings.ServiceNotice.notices(state, role: :member)
+
+      assert [%{text: "Transcription is back."}] =
+               Enum.filter(notices, &(&1.area == :transcription))
+    end
+
+    test "recovery leaves a room down for another reason alone", %{room: room} do
+      ServiceState.open(room)
+      :ok = ServiceState.segment_source(room, "device")
+      :ok = ServiceState.device_unavailable(room)
+      :ok = ServiceState.stt_recovered()
+      assert ServiceState.get(room.id).transcription.reason == :device_transcription_unavailable
+    end
+
+    test "a room opened while a refusal stands starts stopped, not on the device", %{room: room} do
+      alias Platform.Hosting.GatewayRoute
+
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "on",
+        stt_primary: "relay"
+      })
+
+      GatewayRoute.reset_cache()
+      on_exit(fn -> GatewayRoute.reset_cache() end)
+
+      {:ok, {:stored, _}} =
+        GatewayRoute.apply_link(%{
+          "agent_credits" => true,
+          "gateway" => %{"base_url" => "https://gw.ss.test/v1", "token" => "bgw_ss-test-0123"}
+        })
+
+      :ok =
+        GatewayRoute.record_refusal(:monthly_cap_reached, %{
+          "mode" => "prepaid",
+          "limit" => "auto_reload",
+          "raised_by" => "owner"
+        })
+
+      Readiness.Cache.clear()
+      state = ServiceState.open(room)
+      assert state.transcription.tier == :down
+      assert state.transcription.reason == :monthly_cap_reached
+      assert state.transcription.refusal.limit == "auto_reload"
+
+      # Credits off on a hosted install: no route, so the device tier (Dalton, 1 Dec).
+      {:ok, :off} = GatewayRoute.apply_link(%{"agent_credits" => false})
+      Readiness.Cache.clear()
+      ServiceState.reset(room.id)
+      state = ServiceState.open(room)
+      assert {state.transcription.tier, state.transcription.source} == {:reduced, "device"}
+      assert state.transcription.reason == :no_stt_route
+    end
+  end
 end

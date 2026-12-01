@@ -187,6 +187,46 @@ defmodule Platform.Hosting.GatewayRouteTest do
       end
     end
 
+    test "the gateway's limit, raised_by, action, notice and cap are kept through closed lists" do
+      {:ok, _} = GatewayRoute.apply_link(link(true))
+
+      :ok =
+        GatewayRoute.record_refusal(:monthly_cap_reached, %{
+          "mode" => "postpaid",
+          "limit" => "dictation",
+          "raised_by" => "owner",
+          "cap_millicredits" => 20_000,
+          "spent_millicredits" => 20_000
+        })
+
+      GatewayRoute.reset_cache()
+
+      assert %{limit: "dictation", raised_by: "owner", cap_millicredits: 20_000, action: nil} =
+               GatewayRoute.last_refusal()
+
+      :ok =
+        GatewayRoute.record_refusal(:out_of_credits, %{
+          "action" => "buy_agent_credits",
+          "notice" => "reload_card_declined",
+          "pool" => "agent"
+        })
+
+      assert %{action: "buy_agent_credits", notice: "reload_card_declined", limit: nil} =
+               GatewayRoute.last_refusal()
+
+      # Any other text is dropped, never kept or atomized.
+      :ok =
+        GatewayRoute.record_refusal(:monthly_cap_reached, %{
+          "limit" => "everything",
+          "raised_by" => "anyone",
+          "action" => "open_a_shell",
+          "cap_millicredits" => "lots"
+        })
+
+      assert %{limit: nil, raised_by: nil, action: nil, cap_millicredits: nil} =
+               GatewayRoute.last_refusal()
+    end
+
     test "reload_card_declined is a notice, never a refusal" do
       refute Map.has_key?(GatewayRoute.refusal_codes(), "reload_card_declined")
       assert GatewayRoute.notice_codes() == %{"reload_card_declined" => :reload_card_declined}
