@@ -244,8 +244,11 @@ defmodule Platform.Agents.HarnessTest do
     test "no web, sub-agent, jobs or pwsh tool is in the default set" do
       tools = OpenaiCompatible.default_tools()
 
-      for forbidden <- ~w(web_fetch web_search fetch browser subagent sub_agent task agent jobs job
-                          pwsh powershell codemode tool_search) do
+      forbidden_tools =
+        ~w(web_fetch web_search fetch browser subagent sub_agent task agent jobs job pwsh powershell
+           codemode tool_search)
+
+      for forbidden <- forbidden_tools do
         refute forbidden in tools, forbidden
       end
 

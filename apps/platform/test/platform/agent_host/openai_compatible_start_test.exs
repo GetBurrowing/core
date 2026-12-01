@@ -178,7 +178,13 @@ defmodule Platform.AgentHost.OpenaiCompatibleStartTest do
     end
 
     test "no usage-gateway wire maps to openai_compatible (hosted is not offered)" do
-      for wire <- [nil, "anthropic_messages", "openai_responses", "openai_chat", "chat_completions"] do
+      for wire <- [
+            nil,
+            "anthropic_messages",
+            "openai_responses",
+            "openai_chat",
+            "chat_completions"
+          ] do
         refute Platform.Hosting.AgentUsage.harness_for(%{"wire" => wire}) ==
                  {:ok, "openai_compatible"}
       end

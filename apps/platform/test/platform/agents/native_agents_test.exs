@@ -521,7 +521,6 @@ defmodule Platform.Agents.NativeAgentsTest do
     |> Task.await(30_000)
   end
 
-
   describe "the openai_compatible harness (task 01a2337d stage 1)" do
     alias Platform.Agents.Harness.OpenaiCompatible
 
@@ -581,7 +580,9 @@ defmodule Platform.Agents.NativeAgentsTest do
                "You run an OpenAI-compatible agent harness on this\nserver"
 
       assert NativeAgents.identity_template("A", "codex") =~ "You run Codex CLI on this\nserver"
-      assert NativeAgents.identity_template("A", "claude_code") =~ "You run Claude Code on this\nserver"
+
+      assert NativeAgents.identity_template("A", "claude_code") =~
+               "You run Claude Code on this\nserver"
     end
   end
 
