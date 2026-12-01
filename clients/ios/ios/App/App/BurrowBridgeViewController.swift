@@ -52,8 +52,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// When the shell last asked for a handoff; a web `/auth/login` right
     /// after one means the handoff did not take, so sign in natively.
     private var lastHandoffAt: Date?
-    /// The install a native sign-out is running for, until it finishes.
-    private var signingOutHost: String?
+    /// The sign-in and sign-out in flight (task 01a1934d stage 7).
+    private lazy var session = ShellSession(recovery: { [weak self] in self?.webRecovery })
     /// Set by SceneDelegate when the app was cold-launched from the
     /// Switch install quick action.
     var startOnPicker = false
@@ -92,11 +92,17 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
 
     /// Every shell-issued load goes through here so webload.log records it,
     /// and whether a navigation was already in flight.
-    private func loadTraced(_ request: URLRequest, reason: String) {
+    /// `recoverable: false` is the sign-out's `/auth/logout`, which recovery
+    /// must never issue a second time (`ShellSession`).
+    private func loadTraced(_ request: URLRequest, reason: String, recoverable: Bool = true) {
         loadErrorLabel?.removeFromSuperview()
         loadErrorLabel = nil
         navTrace?.noteShellLoad(reason, url: request.url, webView: webView)
-        webRecovery?.shellLoad(request)
+        if recoverable {
+            webRecovery?.shellLoad(request)
+        } else {
+            session.recordSignOutLoad(request)
+        }
         webView?.load(request)
     }
 
@@ -177,6 +183,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                 recovery?.progress(webView.estimatedProgress)
             }
             let trace = WebLoadTracingDelegate(target: webView.navigationDelegate, recovery: recovery)
+            trace.onServerRedirect = { [weak self] url in self?.serverRedirected(to: url) }
             navTrace = trace
             webView.navigationDelegate = trace
             WebLoadLog.logger.notice("trace-installed isLoading=\(webView.isLoading) current=\(WebLoadLog.describe(webView.url), privacy: .public)")
@@ -804,7 +811,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             webView?.stopLoading()
         }
         currentInstall = install
-        signingOutHost = nil
+        session.opened()
         policy = NavigationPolicy(installHost: install.host)
         addTabBarScript(host: install.host)
         let switched = store.selectedHost != install.host
@@ -837,23 +844,44 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// the identity provider's end-session page is not opened in Safari;
     /// the sign-out ends on the install picker.
     func signOut(of install: Install) {
-        signingOutHost = install.host
+        session.beginSignOut(host: install.host)
         cover.isHidden = false
         IntentAppHooks.forget(host: install.host)
         NativeSignOut().run(host: install.host) { [weak self] in
             DispatchQueue.main.async {
-                guard let self, self.signingOutHost == install.host else { return }
+                guard let self, self.session.signingOutHost == install.host else { return }
                 WidgetCountsRefresher.refresh(host: install.host)
-                self.loadTraced(URLRequest(url: install.baseURL.appendingPathComponent("auth/logout")), reason: "sign-out")
+                self.loadTraced(
+                    URLRequest(url: install.baseURL.appendingPathComponent("auth/logout")), reason: "sign-out", recoverable: false)
             }
         }
     }
 
     private func finishSignOut() {
-        signingOutHost = nil
+        session.finishSignOut()
         currentInstall = nil
         policy = nil
         presentPicker()
+    }
+
+    /// A main-frame server redirect. `POST /account/delete` ends with a
+    /// redirect to `/auth/logout`, which the navigation policy never sees as
+    /// an action; without this the web view followed it on to the identity
+    /// provider's end-session page instead of the install picker.
+    private func serverRedirected(to url: URL?) {
+        guard loginProbeHost == nil, let policy, let install = currentInstall else { return }
+        let decision = policy.decide(url: url, isMainFrame: true)
+        switch session.redirectAction(for: decision, installHost: install.host) {
+        case .signOut:
+            WebLoadLog.event("server redirect to sign-out taken over")
+            webView?.stopLoading()
+            signOut(of: install)
+        case .ignore:
+            WebLoadLog.event("server redirect to sign-out ignored: a sign-in is in flight")
+            webView?.stopLoading()
+        default:
+            break
+        }
     }
 
     /// A widget's `burrow://open?host=…&path=…`: switch to that install
@@ -864,13 +892,18 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     func signIn(to install: Install, then url: URL?) {
-        let session = AuthSession(install: install) { [weak self] in
+        // One sign-in sheet at a time: a second ASWebAuthenticationSession
+        // over a live one does not present, and its callback never comes.
+        auth?.cancel()
+        let authSession = AuthSession(install: install) { [weak self] in
             self?.view.window ?? ASPresentationAnchor()
         }
-        auth = session
-        session.start { [weak self] result in
-            guard let self else { return }
+        auth = authSession
+        session.beginSignIn(host: install.host)
+        authSession.start { [weak self, weak authSession] result in
+            guard let self, let authSession, self.auth === authSession else { return }
             self.auth = nil
+            self.session.endSignIn()
             switch result {
             case .success(let handoff):
                 self.loadTraced(URLRequest(url: handoff), reason: "sign-in-handoff")
@@ -883,6 +916,12 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     func presentPicker() {
+        // A picker whose presenter went away (it was stacked on a sign-in
+        // sheet that closed) is no longer on screen; replace it rather than
+        // keep a dead one whose Continue reaches nothing.
+        if let host = pickerHost, host.presentingViewController == nil, !host.isBeingPresented {
+            pickerHost = nil
+        }
         guard pickerHost == nil else { return }
         let model = InstallPickerModel(store: store, refreshUnread: { UnreadReconciler.refreshAll() })
         let picker = InstallPickerView(model: model) { [weak self] install in
@@ -892,7 +931,16 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = BurrowColor.surface.uiColor
         pickerHost = host
-        (presentedViewController ?? self).present(host, animated: currentInstall != nil)
+        Self.topPresenter(from: self).present(host, animated: currentInstall != nil)
+    }
+
+    /// The topmost controller that can present: never one on its way out.
+    static func topPresenter(from root: UIViewController) -> UIViewController {
+        var top = root
+        while let next = top.presentedViewController, !next.isBeingDismissed {
+            top = next
+        }
+        return top
     }
 
     private func dismissPicker() {
@@ -909,24 +957,15 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         guard let policy, let install = currentInstall else { return false }
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
         let decision = policy.decide(url: action.request.url, isMainFrame: isMainFrame, isNewWindow: action.targetFrame == nil)
-        if signingOutHost == install.host {
-            switch decision {
-            case .signOut:
-                // The shell's own load of /auth/logout, after NativeSignOut.
-                return false
-            case .openExternally, .startNativeLogin:
-                // The end-session redirect, or the signed-out install asking
-                // for a login: the sign-out is done.
-                DispatchQueue.main.async { self.finishSignOut() }
-                return true
-            case .allow:
-                return false
-            case .loadInMainView:
-                loadTraced(action.request, reason: "new-window")
-                return true
-            }
-        }
-        switch decision {
+        // During a sign-out the shell's own /auth/logout is allowed, and the
+        // end-session redirect or a login request finishes it (ShellSession).
+        switch session.action(for: decision, installHost: install.host) {
+        case .finishSignOut:
+            DispatchQueue.main.async { self.finishSignOut() }
+            return true
+        case .ignore:
+            WebLoadLog.event("sign-out ignored: a sign-in to this install is in flight")
+            return true
         case .allow:
             return false
         case .loadInMainView:
