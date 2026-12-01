@@ -20,6 +20,9 @@ import Foundation
 // on Voice and the runner starts the turn the moment it is in front.
 // A perform with no hook (`hook=false`, a process without the app's hooks)
 // takes that same open-listening fallback (`VoiceLauncher.launch`).
+// A send the server refuses with `ai_disclosure_required` (the person has
+// not seen the AI notice, task 01a1934d) ends the Live Activity, keeps
+// nothing to resend, and opens Voice so the notice shows in the app.
 
 /// How a Voice surface's tap ended.
 enum VoiceLaunchOutcome: Equatable {
@@ -37,7 +40,9 @@ enum VoiceLauncher {
     /// The agent chosen in the widget or control's configuration, or nil
     /// for the last one used.
     static var start: (@MainActor (VoicePartnerChoice?) async -> VoiceLaunchOutcome)?
-    static var send: (@MainActor () async -> Void)?
+    /// The send tap. `.openApp` when the server asks for the app first
+    /// (the AI notice, task 01a1934d).
+    static var send: (@MainActor () async -> VoiceLaunchOutcome)?
     static var cancel: (@MainActor () async -> Void)?
 
     /// `/voice` on the partner's install (else the selected one), with the
@@ -63,6 +68,23 @@ enum VoiceLauncher {
     ) async -> VoiceLaunchOutcome? {
         if let start { return await start(chosen) }
         return fallback().map { .openApp($0) }
+    }
+
+    /// What the Live Activity's Send does: the runner's answer, or nothing
+    /// in a process without the app's hooks.
+    @MainActor
+    static func sendTap(_ send: (@MainActor () async -> VoiceLaunchOutcome)?) async -> VoiceLaunchOutcome {
+        await send?() ?? .background
+    }
+
+    /// Opens the app at `link` (iOS 18.2: in the result; 18.0-18.1: parked
+    /// for the app's next launch).
+    @available(iOS 18, *)
+    @MainActor
+    static func open(_ link: DeepLink) -> IntentResultContainer<Never, Never, Never, Never> {
+        if #available(iOS 18.2, *) { return .result(opensIntent: OpenURLIntent(link.url)) }
+        IntentNavigator.open(link)
+        return .result()
     }
 }
 
@@ -97,18 +119,9 @@ struct StartVoiceTurnIntent: AudioRecordingIntent, LiveActivityIntent {
         let agentKind = chosen == nil ? "last" : "chosen"
         IntentLog.step("voice.perform", "process=\(process) hook=\(VoiceLauncher.start != nil) agent=\(agentKind)")
         switch await VoiceLauncher.launch(chosen, start: VoiceLauncher.start, fallback: { VoiceLauncher.fallback() }) {
-        case .openApp(let link)?: return open(link)
+        case .openApp(let link)?: return VoiceLauncher.open(link)
         case .background?, nil: return .result()
         }
-    }
-
-    /// Opens the app at `link` (iOS 18.2: in the result; 18.0-18.1: parked
-    /// for the app's next launch).
-    @MainActor
-    private func open(_ link: DeepLink) -> IntentResultContainer<Never, Never, Never, Never> {
-        if #available(iOS 18.2, *) { return .result(opensIntent: OpenURLIntent(link.url)) }
-        IntentNavigator.open(link)
-        return .result()
     }
 }
 
@@ -119,10 +132,12 @@ struct SendVoiceTurnIntent: LiveActivityIntent {
     static var isDiscoverable = false
 
     @MainActor
-    func perform() async throws -> some IntentResult {
+    func perform() async throws -> IntentResultContainer<Never, Never, Never, Never> {
         IntentLog.step("voice.send", "process=\(InstallQuery.isAppExtension ? "extension" : "app") hook=\(VoiceLauncher.send != nil)")
-        await VoiceLauncher.send?()
-        return .result()
+        switch await VoiceLauncher.sendTap(VoiceLauncher.send) {
+        case .openApp(let link): return VoiceLauncher.open(link)
+        case .background: return .result()
+        }
     }
 }
 

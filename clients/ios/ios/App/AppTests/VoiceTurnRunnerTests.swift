@@ -253,9 +253,9 @@ final class VoiceTurnRunnerTests: XCTestCase {
         UserDefaults().removePersistentDomain(forName: autoStartName + "-recents")
     }
 
-    private func makeRunner() -> VoiceTurnRunner {
+    private func makeRunner(api override: (any VoiceTurnAPI)? = nil) -> VoiceTurnRunner {
         let runner = VoiceTurnRunner(
-            transcriber: transcriber, speaker: speaker, api: api, activity: activity, session: shared.handle(.runner),
+            transcriber: transcriber, speaker: speaker, api: override ?? api, activity: activity, session: shared.handle(.runner),
             backgroundTasks: tasks, speechReady: { [unowned self] in self.speechReady }, micGranted: { [unowned self] in self.micGranted },
             callState: { [unowned self] in self.call }, installLabel: { _ in nil })
         runner.sleep = { _ in }
@@ -816,6 +816,63 @@ final class VoiceTurnRunnerTests: XCTestCase {
         XCTAssertFalse(VoiceActivityButtons.showsCancel(.noWords))
         XCTAssertEqual(VoiceActivityButtons.disc(.ended), VoiceActivityButtons.Disc.none)
         XCTAssertTrue(VoicePhase.ended.isOver)
+    }
+
+    // MARK: The AI notice (task 01a1934d's server answer)
+
+    /// The server refuses the turn with 403 `ai_disclosure_required` (the
+    /// person has not seen the AI notice, which only the app shows). The
+    /// send tap opens Voice in the app; the Live Activity ends; nothing is
+    /// kept to resend; and no second request is made: not a retry, not a
+    /// reply poll, and not the generic Not sent / Retry state.
+    func testADisclosureRefusalOpensVoiceEndsTheActivityAndMakesNoSecondRequest() async throws {
+        StubURLProtocol.reset()
+        defer { StubURLProtocol.reset() }
+        let host = "app.example.test"
+        StubURLProtocol.respond = { request in
+            (request.url?.path ?? "").hasSuffix("/voice/turns")
+                ? (403, Data(#"{"error":"ai_disclosure_required"}"#.utf8))
+                : (200, Data(#"{"state":"done","sentences":[],"spoken":0,"final":true}"#.utf8))
+        }
+        let live = LiveVoiceTurnAPI()
+        live.client = BurrowAPIClient(session: StubURLProtocol.session(), tokens: MemoryTokenStore(tokens: [host: "token-for-a"]))
+        live.installs = { [Install(host: host, name: "Alpha")] }
+        let runner = makeRunner(api: live)
+        let chosen = VoicePartnerChoice(host: host, agentID: "a0000000-0000-4000-8000-000000000001", name: "Test Agent", lastUsedAt: nil)
+        var traced: [String] = []
+        VoiceTrace.sink = { traced.append($0) }
+
+        let first = await VoiceLauncher.launch(chosen, start: { await runner.start(with: $0) }, fallback: { nil })
+        XCTAssertEqual(first, .background)
+        XCTAssertEqual(runner.phase, .listening)
+
+        // The second tap sends; the server asks for the app first.
+        let second = await VoiceLauncher.launch(nil, start: { await runner.start(with: $0) }, fallback: { nil })
+        XCTAssertEqual(second, .openApp(DeepLink(host: host, path: "/voice")), "the app opens on Voice, where the notice shows")
+        XCTAssertEqual(runner.phase, .idle, "not the Not sent / Retry state")
+        XCTAssertFalse(activity.phases.contains(.notSent))
+        XCTAssertEqual(activity.ended.last?.0.phase, .ended, "the Live Activity ended")
+        XCTAssertFalse(activity.isLive)
+        assertReleased(runner)
+        XCTAssertTrue(traced.contains { $0.contains("reason=ai_disclosure_required") })
+
+        // A Live Activity Send after it finds nothing to resend.
+        let resend = await VoiceLauncher.sendTap { await runner.send() }
+        XCTAssertEqual(resend, .background)
+
+        let requests = StubURLProtocol.requests
+        XCTAssertEqual(requests.count, 1, "one POST, then nothing: no retry and no reply poll")
+        XCTAssertEqual(requests.first?.httpMethod, "POST")
+        XCTAssertEqual(requests.first?.url?.path, "/api/app/voice/turns")
+    }
+
+    /// Any other refusal keeps today's Not sent / Retry state: the notice
+    /// code is the only one that opens the app.
+    func testAnotherRefusalIsStillNotSentWithRetry() async {
+        XCTAssertTrue(VoiceTurnRunner.isDisclosureRequired(BurrowAPIClient.Failure.refused(status: 403, code: "ai_disclosure_required")))
+        XCTAssertFalse(VoiceTurnRunner.isDisclosureRequired(BurrowAPIClient.Failure.refused(status: 403, code: "forbidden")))
+        XCTAssertFalse(VoiceTurnRunner.isDisclosureRequired(BurrowAPIClient.Failure.status(403)))
+        XCTAssertFalse(VoiceTurnRunner.isDisclosureRequired(BurrowAPIClient.Failure.badResponse))
     }
 }
 

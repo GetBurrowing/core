@@ -196,8 +196,7 @@ final class VoiceTurnRunner {
         trace("tap process=app")
         switch phase {
         case .listening:
-            await send()
-            return .background
+            return await send()
         case .sending, .starting:
             // Toggle only (device rev 4): a tap while the mic is opening is
             // a repeat of the same tap, never a second turn or a cancel.
@@ -345,22 +344,29 @@ final class VoiceTurnRunner {
 
     // MARK: Send (the disc, or Retry)
 
-    func send() async {
+    /// `.openApp` only when the server asks for the app first (the AI
+    /// notice, `disclosureRequired`); otherwise the turn stays in the
+    /// background.
+    @discardableResult
+    func send() async -> VoiceLaunchOutcome {
         switch phase {
         case .listening:
             phase = .sending
             activity.update(state(.sending))
             transcript = await transcriber.finish().trimmingCharacters(in: .whitespacesAndNewlines)
             trace("mic closed words=\(transcript.isEmpty ? 0 : transcript.split(separator: " ").count)")
-            if transcript.isEmpty { return await noWords() }
+            if transcript.isEmpty {
+                await noWords()
+                return .background
+            }
         case .notSent:
             phase = .sending
             activity.update(state(.sending))
             try? session.activate()
         default:
-            return
+            return .background
         }
-        await post()
+        return await post()
     }
 
     private func noWords() async {
@@ -374,13 +380,14 @@ final class VoiceTurnRunner {
         releaseAll()
     }
 
-    private func post() async {
-        guard let partner, let clientTurnID else { return }
+    private func post() async -> VoiceLaunchOutcome {
+        guard let partner, let clientTurnID else { return .background }
         let mine = generation
         do {
             pathSegment = try await api.send(partner, text: transcript, clientTurnID: clientTurnID).pathSegment
         } catch {
-            guard generation == mine else { return }
+            guard generation == mine else { return .background }
+            if Self.isDisclosureRequired(error) { return disclosureRequired(partner) }
             // Not sent: the words stay; Retry resends the SAME client_turn_id.
             phase = .notSent
             activity.update(state(.notSent))
@@ -392,14 +399,35 @@ final class VoiceTurnRunner {
                 backgroundTasks.end(backgroundTask)
                 backgroundTask = .invalid
             }
-            return
+            return .background
         }
-        guard generation == mine else { return }
+        guard generation == mine else { return .background }
         phase = .thinking
         activity.update(state(.thinking))
         trace("sent")
         if backgroundTask == .invalid { backgroundTask = backgroundTasks.begin() }
         await pollReply(mine)
+        return .background
+    }
+
+    /// The server refused the turn because the person has not seen the AI
+    /// notice, which only the app shows (task 01a1934d). Not a failure to
+    /// retry: the activity ends, nothing is kept to resend, and the app
+    /// opens on Voice so the notice shows there.
+    static func isDisclosureRequired(_ error: Error) -> Bool {
+        if case BurrowAPIClient.Failure.refused(status: _, code: BurrowAPIClient.aiDisclosureRequired) = error { return true }
+        return false
+    }
+
+    private func disclosureRequired(_ partner: VoicePartnerChoice) -> VoiceLaunchOutcome {
+        trace("not_sent reason=ai_disclosure_required")
+        generation += 1
+        transcript = ""
+        activity.end(state(.ended), dismissAfter: nil)
+        phase = .idle
+        releaseAll()
+        guard let link = handOffLink(partner) else { return .background }
+        return .openApp(link)
     }
 
     // MARK: The reply

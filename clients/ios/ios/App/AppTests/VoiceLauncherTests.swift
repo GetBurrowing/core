@@ -143,6 +143,19 @@ final class VoiceLauncherTests: XCTestCase {
             XCTAssertTrue(lines.first?.hasSuffix("n=5") == true)
         }
     #endif
+
+    /// The Live Activity's Send passes the runner's answer through: the
+    /// app opens only when the runner says so (the AI notice), and a
+    /// process without the app's hooks does nothing.
+    func testTheSendTapPassesTheRunnersOpenThrough() async {
+        let link = DeepLink(host: "app.example.test", path: "/voice")
+        let opened = await VoiceLauncher.sendTap { .openApp(link) }
+        XCTAssertEqual(opened, .openApp(link))
+        let stayed = await VoiceLauncher.sendTap { .background }
+        XCTAssertEqual(stayed, .background)
+        let none = await VoiceLauncher.sendTap(nil)
+        XCTAssertEqual(none, .background)
+    }
 }
 
 private struct NoTokenHosts: TokenHostListing {
