@@ -26,6 +26,18 @@
 #     nothing; `nifs` still runs;
 #   - a `cache-key` or `nifs` failure fails the step.
 #
+# Measured on the first run with this action (CI run 46619301949, PR #315):
+#   - in the container jobs HOME is /github/home, and `~` in the cache paths
+#     resolves there too: the script wrote to /github/home/.cache/elixir_make
+#     and /github/home/.cache/rustler_precompiled/precompiled_nifs, and jobs
+#     that restored the entry then reported `reused=4 downloaded=0
+#     requests=0`;
+#   - one job saved the entry; four siblings logged "Failed to save: Unable
+#     to reserve cache with key ..., another job may be creating this cache"
+#     and went on green;
+#   - a job that starts after a sibling saved gets a hit within the SAME run,
+#     so a cold run is a mix of misses and hits, not all misses.
+#
 # Must run after `mix deps.get` for the project (`nifs` reads deps/).
 name: NIF tarball cache
 description: Restore the precompiled-NIF tarballs, fetch what is missing with the shared script, save on a miss.
