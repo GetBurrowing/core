@@ -1397,6 +1397,12 @@ defmodule PlatformWeb.Router do
     get("/models", AgentLlmRelayController, :models)
   end
 
+  # Metered Codex agents (task 01a22e45 stage 3): the OpenAI Responses API
+  # shape, same controller and key check. Codex 0.162.0 calls no /models.
+  scope "/api/agents/llm/openai/v1", PlatformWeb do
+    post("/responses", AgentLlmRelayController, :responses)
+  end
+
   scope "/api/meetings", PlatformWeb do
     pipe_through(:api)
     post("/segments", MeetingAgentController, :segments)

@@ -711,6 +711,19 @@ defmodule Platform.Chat.ReplyFailure do
 
   def cause_line(_unknown, name), do: "Something went wrong before #{name} could reply."
 
+  @doc """
+  `cause_line/2` given also the refusal's stored `details` (string keys).
+  When the gateway named the provider (`provider_label`, task 01a22e45
+  stage 4; canvas 01a22e47), the outage line names it; otherwise the
+  generic line. An OpenRouter-served model's label is "OpenRouter".
+  """
+  @spec cause_line(cause(), String.t(), map() | nil) :: String.t()
+  def cause_line(:gateway_provider_unavailable, name, %{"provider_label" => label})
+      when is_binary(label) and label != "",
+      do: "#{name} can't reply right now: #{label}'s model service is down."
+
+  def cause_line(cause, name, _details), do: cause_line(cause, name)
+
   @doc "True for a reply-failure notice. `AttentionRouter` never routes one."
   @spec notice?(Message.t() | map()) :: boolean()
   def notice?(%{content_type: "system", metadata: %{"kind" => @kind}}), do: true
@@ -749,7 +762,7 @@ defmodule Platform.Chat.ReplyFailure do
   defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
-      headline(agent.name) <> "\n" <> cause_line(cause, agent.name),
+      headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage),
       %{
         "kind" => @kind,
         "agent_id" => agent.id,

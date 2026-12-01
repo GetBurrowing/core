@@ -240,6 +240,9 @@ function codexWorld(opts: { sessionUp?: boolean; record?: string | null } = {}) 
     start() {
       throw new Error("no device login in this world");
     },
+    async feed() {
+      throw new Error("no relay login in this world");
+    },
     async exitCode(argv) {
       order.push(argv.join(" "));
       return 0;

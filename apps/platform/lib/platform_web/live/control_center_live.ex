@@ -386,6 +386,10 @@ defmodule PlatformWeb.ControlCenterLive do
     # create itself is submit_native.
     "metered_retry" => :ui,
     "metered_own_login" => :ui,
+    # Provider groups (task 01a22e45 stage 4): expand one group, and keep
+    # the chosen model and name across that re-render. Reads only.
+    "metered_show_all" => :ui,
+    "metered_change" => :ui,
     "native_api_key_save" => :ui,
     "native_api_key_remove" => :ui,
     "native_recent_output" => :ui,
@@ -876,6 +880,12 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp handle_control_event("metered_own_login", params, socket),
     do: NativeAgentEvents.handle("metered_own_login", params, socket)
+
+  defp handle_control_event("metered_show_all", params, socket),
+    do: NativeAgentEvents.handle("metered_show_all", params, socket)
+
+  defp handle_control_event("metered_change", params, socket),
+    do: NativeAgentEvents.handle("metered_change", params, socket)
 
   defp handle_control_event("native_api_key_save", params, socket),
     do: NativeAgentEvents.handle("native_api_key_save", params, socket)

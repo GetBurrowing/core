@@ -36,6 +36,44 @@ defmodule PlatformWeb.AgentLlmRelayController do
   (`Platform.Chat.ReplyFailure.notify_pending/2`). The message is not
   re-sent automatically.
 
+  ## Codex: the OpenAI Responses route (task 01a22e45 stage 3)
+
+  A metered agent on an `openai_responses` model runs Codex, logged in by
+  the agent host with its own `brk_` key (on stdin) and pointed here with
+  `openai_base_url = <core_url>/api/agents/llm/openai/v1`:
+
+    * `POST /api/agents/llm/openai/v1/responses`
+
+  Same plug, same key check, same order as `/messages`: key -> agent
+  metered, on Codex, not paused -> `metered_available?/0` -> guard -> the
+  body's `model` pinned to the agent's model, `store` forced `false`, a
+  `previous_response_id` refused 400 (the gateway is stateless) -> streamed
+  to `<gateway>/openai/v1/responses` with the `bgw_` and the agent ref ->
+  the SSE passes through while the terminal `response.completed` /
+  `response.incomplete` usage (and an OpenRouter row's `usage.cost`) is
+  tapped for the guard. A usage refusal (the gateway's 402 limit or
+  credits, 503 provider outage, 404 not set up, or core's own pause and
+  usage-off checks) posts the same ONE chat line and answers Codex with a
+  CLEAN, EMPTY turn (task 01a22e45 stage 5): HTTP 200, an SSE
+  `response.created` then `response.completed` with no output and zero
+  usage. An HTTP error made Codex 0.162.0 retry (5 requests) and then fail
+  the turn, and burrow-cli's Codex bridge posts a failed turn's error text
+  in the agent's own voice, relay URL and request id included; the canvas
+  (01a22e27) says a refusal never appears in the agent's voice. Codex
+  0.162.0 (codex-rs/codex-api/src/sse/responses.rs) parses
+  `response.completed` as `{id, usage?, end_turn?}`; with no output item
+  and no `end_turn: false` the turn ends with nothing to say
+  (codex-rs/core/src/session/turn.rs), and the bridge posts only for a
+  `failed` turn. `response.incomplete` is not used: Codex treats any reason
+  but `interrupted` as a stream error. Codex 0.162.0 makes no `/models` call (measured, agent-host
+  test/fixtures/codex-relay-0.162.0.txt), so none is served; its
+  WebSocket upgrade try (GET `/responses`) gets the router's 404 and Codex
+  falls back to HTTPS POST.
+
+  A gateway refusal that names the provider (`provider_label`, burrow-cloud
+  task 01a22e45 stage 1) stores it on the chat notice's details, so the
+  line can name the provider whose service is down.
+
   ## Token rule
 
   The `bgw_` token is never exposed through any Burrow surface; if an agent
@@ -88,6 +126,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   def count_tokens(conn, _params),
     do: relay(conn, "/anthropic/v1/messages/count_tokens", :count_tokens)
+
+  def responses(conn, _params) do
+    case authenticate(conn) do
+      {:ok, agent} ->
+        responses_for(conn, agent)
+
+      :error ->
+        openai_error(conn, 401, "invalid_request_error", "invalid_api_key", "Invalid relay key.")
+    end
+  end
 
   def models(conn, _params) do
     case authenticate(conn) do
@@ -145,6 +193,93 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
+  # Codex's route: the same order as `relay_for/4`, plus the harness check
+  # and the stateless body rules, before ANY gateway call.
+  defp responses_for(conn, agent) do
+    with :ok <- codex(agent),
+         :ok <- not_paused(agent),
+         :ok <- available(),
+         :ok <- admit(agent),
+         {:ok, raw, conn} <- read_all(conn, []),
+         {:ok, body} <- pin_responses(raw, agent),
+         {:gateway, base_url, token} <- route() do
+      url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
+      forward(conn, agent, :responses, url, token, body)
+    else
+      {:refuse, code} ->
+        refuse(conn, agent, code, :openai)
+
+      :not_codex ->
+        openai_error(
+          conn,
+          403,
+          "permission_error",
+          "wrong_route",
+          "This agent's model is not served on this route."
+        )
+
+      :previous_response_id ->
+        openai_error(
+          conn,
+          400,
+          "invalid_request_error",
+          "previous_response_id_unsupported",
+          "previous_response_id is not supported: send the whole conversation."
+        )
+
+      {:error, :too_large, conn} ->
+        openai_error(
+          conn,
+          413,
+          "invalid_request_error",
+          "request_too_large",
+          "Request body is too large."
+        )
+
+      {:error, :read_failed, conn} ->
+        openai_error(
+          conn,
+          400,
+          "invalid_request_error",
+          "unreadable_body",
+          "Request body is unreadable."
+        )
+
+      {:error, :invalid_json} ->
+        openai_error(
+          conn,
+          400,
+          "invalid_request_error",
+          "invalid_json",
+          "Request body must be a JSON object."
+        )
+    end
+  end
+
+  defp codex(agent) do
+    case Platform.Agents.NativeAgents.get_managed_runtime(agent) do
+      %{harness: "codex"} -> :ok
+      _ -> :not_codex
+    end
+  end
+
+  # The agent's model, `store: false`; a `previous_response_id` is refused
+  # (the gateway keeps no response state).
+  defp pin_responses(raw, agent) do
+    model = get_in(agent.metadata, ["usage", "model"])
+
+    case Jason.decode(raw) do
+      {:ok, %{"previous_response_id" => id}} when not is_nil(id) ->
+        :previous_response_id
+
+      {:ok, %{} = body} ->
+        {:ok, body |> Map.put("model", model) |> Map.put("store", false) |> Jason.encode!()}
+
+      _ ->
+        {:error, :invalid_json}
+    end
+  end
+
   defp not_paused(agent) do
     if AgentGuard.paused?(agent), do: {:refuse, :agent_paused}, else: :ok
   end
@@ -169,12 +304,56 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # One refusal: the harness gets Anthropic's error shape, the person the
   # agent was answering gets ONE system line (deduped by ReplyFailure).
-  defp refuse(conn, agent, code) do
+  defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{}) do
     {status, type, cause} = Map.fetch!(@refusals, code)
     Logger.info("[agent_llm_relay] refused #{code} agent=#{agent.id}")
-    _ = ReplyFailure.notify_pending(agent.id, cause, fn -> notice_details(code) end)
-    anthropic_error(conn, status, type, Map.fetch!(@messages, cause))
+
+    _ =
+      ReplyFailure.notify_pending(agent.id, cause, fn ->
+        Map.merge(notice_details(code), extra)
+      end)
+
+    message = Map.fetch!(@messages, cause)
+
+    case dialect do
+      :anthropic -> anthropic_error(conn, status, type, message)
+      :openai -> responses_refusal(conn, code)
+    end
   end
+
+  # Codex's refusal answer: a well-formed, empty, completed turn (see the
+  # moduledoc). The refusal itself reaches the person as the system line.
+  defp responses_refusal(conn, code) do
+    id = "resp_refused_" <> Ecto.UUID.generate()
+
+    response = %{
+      "id" => id,
+      "object" => "response",
+      "status" => "completed",
+      "output" => [],
+      "usage" => %{
+        "input_tokens" => 0,
+        "input_tokens_details" => %{"cached_tokens" => 0},
+        "output_tokens" => 0,
+        "output_tokens_details" => %{"reasoning_tokens" => 0},
+        "total_tokens" => 0
+      },
+      "metadata" => %{"burrow_refusal" => Atom.to_string(code)}
+    }
+
+    created = %{response | "status" => "in_progress", "usage" => nil}
+
+    body =
+      sse("response.created", %{"type" => "response.created", "response" => created}) <>
+        sse("response.completed", %{"type" => "response.completed", "response" => response})
+
+    conn
+    |> put_resp_content_type("text/event-stream", nil)
+    |> put_resp_header("cache-control", "no-cache")
+    |> send_resp(200, body)
+  end
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
   # What the chat line needs to be rendered per role later (stage 4): the
   # gateway code, and for the monthly limit the limit and whether it is at
@@ -218,20 +397,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # ── Forward and stream ────────────────────────────────────────────────
 
   defp forward(conn, agent, kind, url, token, body) do
-    headers = [
-      {"authorization", "Bearer " <> token},
-      {"content-type", "application/json"},
-      {"anthropic-version", header(conn, "anthropic-version") || @anthropic_version},
-      {"x-burrow-agent-ref", agent.id}
-    ]
+    headers = forward_headers(conn, kind, token, agent)
 
-    headers =
-      case header(conn, "anthropic-beta") do
-        nil -> headers
-        beta -> [{"anthropic-beta", beta} | headers]
-      end
-
-    initial = %{conn: conn, started: false, tap: "", raw: [], raw_size: 0, start: %{}, delta: %{}}
+    initial = %{
+      conn: conn,
+      started: false,
+      tap: "",
+      raw: [],
+      raw_size: 0,
+      start: %{},
+      delta: %{},
+      responses: nil
+    }
 
     into = fn {:data, data}, {req, resp} ->
       state = Map.get(resp.private, :relay, initial)
@@ -243,17 +420,52 @@ defmodule PlatformWeb.AgentLlmRelayController do
         state = Map.get(resp.private, :relay, initial)
         conn = finish_ok(state, resp)
         _ = Gateway.impl().clear_refusal()
-        if kind == :messages, do: settle(agent, state)
+        if kind in [:messages, :responses], do: settle(agent, kind, state)
         UsageNotices.maybe_check()
         conn
 
       {:ok, %Req.Response{} = resp} ->
         state = Map.get(resp.private, :relay, initial)
-        gateway_error(conn, agent, resp, IO.iodata_to_binary(state.raw))
+        gateway_error(conn, agent, kind, resp, IO.iodata_to_binary(state.raw))
 
       {:error, _exception} ->
         Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
-        anthropic_error(conn, 502, "api_error", "The model service is unreachable.")
+        unreachable(conn, kind)
+    end
+  end
+
+  defp unreachable(conn, :responses),
+    do:
+      openai_error(
+        conn,
+        502,
+        "server_error",
+        "gateway_unreachable",
+        "The model service is unreachable."
+      )
+
+  defp unreachable(conn, _kind),
+    do: anthropic_error(conn, 502, "api_error", "The model service is unreachable.")
+
+  defp forward_headers(_conn, :responses, token, agent) do
+    [
+      {"authorization", "Bearer " <> token},
+      {"content-type", "application/json"},
+      {"x-burrow-agent-ref", agent.id}
+    ]
+  end
+
+  defp forward_headers(conn, _kind, token, agent) do
+    headers = [
+      {"authorization", "Bearer " <> token},
+      {"content-type", "application/json"},
+      {"anthropic-version", header(conn, "anthropic-version") || @anthropic_version},
+      {"x-burrow-agent-ref", agent.id}
+    ]
+
+    case header(conn, "anthropic-beta") do
+      nil -> headers
+      beta -> [{"anthropic-beta", beta} | headers]
     end
   end
 
@@ -319,6 +531,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:ok, %{"type" => "message_delta", "usage" => %{} = usage}} ->
         %{state | delta: Map.merge(state.delta, usage)}
 
+      # OpenAI Responses: usage only on the terminal event.
+      {:ok, %{"type" => type, "response" => %{"usage" => %{} = usage}}}
+      when type in ["response.completed", "response.incomplete"] ->
+        %{state | responses: usage}
+
       _ ->
         state
     end
@@ -339,7 +556,22 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  defp settle(agent, state) do
+  defp settle(agent, :responses, state) do
+    usage = state.responses || tapped_json_usage(state)
+    model = AgentUsage.model(get_in(agent.metadata, ["usage", "model"]))
+
+    millicredits =
+      AgentUsage.estimate_responses_millicredits(
+        usage,
+        model,
+        micros_per_credit(model)
+      )
+
+    _ = AgentGuard.record(agent, millicredits)
+    :ok
+  end
+
+  defp settle(agent, _kind, state) do
     usage = final_usage(state)
     model = AgentUsage.model(get_in(agent.metadata, ["usage", "model"]))
 
@@ -354,19 +586,29 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp micros_per_credit(%{"micros_per_credit" => n}) when is_integer(n) and n > 0, do: n
   defp micros_per_credit(_model), do: AgentGuard.config()[:micros_per_credit]
 
-  defp gateway_error(conn, agent, resp, body) do
+  # A non-streamed Responses answer: the JSON body's `usage`.
+  defp tapped_json_usage(state) do
+    case Jason.decode(state.tap) do
+      {:ok, %{"usage" => %{} = usage}} -> usage
+      _ -> %{}
+    end
+  end
+
+  defp gateway_error(conn, agent, kind, resp, body) do
     code = refusal_code(body)
     if code, do: Gateway.impl().record_refusal(code, refusal_details(body))
 
     if code && Map.has_key?(@refusals, code) do
-      refuse(conn, agent, code)
+      dialect = if kind == :responses, do: :openai, else: :anthropic
+      refuse(conn, agent, code, dialect, refusal_provider(body))
     else
       Logger.warning("[agent_llm_relay] gateway status=#{resp.status} agent=#{agent.id}")
 
-      # The provider's own Anthropic-shaped errors pass through as they are;
-      # anything else from the gateway (e.g. its `{"error": {"code":
-      # "provider_error"}}`) is put in Anthropic's shape for the harness.
-      if anthropic_error?(body),
+      # Responses errors pass through for Codex as they are. The provider's
+      # own Anthropic-shaped errors pass through too; anything else from the
+      # gateway (e.g. its `{"error": {"code": "provider_error"}}`) is put in
+      # Anthropic's shape for Claude Code.
+      if kind == :responses or anthropic_error?(body),
         do: passthrough(conn, resp.status, resp, body),
         else:
           anthropic_error(
@@ -419,6 +661,25 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
+  # The provider a gateway refusal names (burrow-cloud 01a22e45 stage 1),
+  # stored on the chat notice so its line can name the provider.
+  defp refusal_provider(body) do
+    case Jason.decode(body) do
+      {:ok, %{"error" => %{"provider_label" => label} = error}}
+      when is_binary(label) and label != "" ->
+        %{"provider_label" => label}
+        |> then(fn m ->
+          case error["provider"] do
+            p when is_binary(p) and p != "" -> Map.put(m, "provider", p)
+            _ -> m
+          end
+        end)
+
+      _ ->
+        %{}
+    end
+  end
+
   # ── Helpers ───────────────────────────────────────────────────────────
 
   defp authenticate(conn) do
@@ -439,6 +700,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
     conn
     |> put_status(status)
     |> json(%{type: "error", error: %{type: type, message: message}})
+  end
+
+  defp openai_error(conn, status, type, code, message) do
+    conn
+    |> put_status(status)
+    |> json(%{error: %{type: type, code: code, message: message}})
   end
 
   defp header(conn, name) do

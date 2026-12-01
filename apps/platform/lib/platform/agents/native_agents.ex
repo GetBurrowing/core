@@ -113,8 +113,10 @@ defmodule Platform.Agents.NativeAgents do
   Claude Code on the install's Burrow Cloud agent credits, through core's
   LLM relay. Refused unless `Platform.Hosting.AgentUsage.metered_available?/0`
   (`{:error, :metered_unavailable}`) and `model` is in the gateway's offer
-  (`{:error, :unknown_model}`); the harness is Claude Code (any other is
-  `{:error, :unsupported_harness}`). The agent's metadata carries
+  (`{:error, :unknown_model}`). The harness comes from the model's `wire`
+  (`Platform.Hosting.AgentUsage.harness_for/1`, task 01a22e45): Claude Code
+  for `anthropic_messages`, Codex for `openai_responses`; a form harness that
+  differs, or a wire with no harness, is `{:error, :unsupported_harness}`. The agent's metadata carries
   `"usage" => %{"mode" => "metered", "model" => id, "key_id" => ...}` and a
   per-agent relay key is minted (`Platform.Hosting.AgentUsage.RelayKey`),
   in the same transaction. No usage key means today's create, unchanged.
@@ -141,15 +143,30 @@ defmodule Platform.Agents.NativeAgents do
       usage when usage in [:metered, "metered"] ->
         model = fetch(attrs, :model)
 
-        cond do
-          harness not in [nil, "claude_code"] -> {:error, :unsupported_harness}
-          not Platform.Hosting.AgentUsage.metered_available?() -> {:error, :metered_unavailable}
-          is_nil(Platform.Hosting.AgentUsage.model(model)) -> {:error, :unknown_model}
-          true -> {:ok, "claude_code", %{"mode" => "metered", "model" => model}}
+        with :ok <- metered_available(),
+             %{} = offered <- Platform.Hosting.AgentUsage.model(model) || {:error, :unknown_model},
+             {:ok, derived} <- metered_harness(offered),
+             true <- harness in [nil, derived] || {:error, :unsupported_harness} do
+          {:ok, derived, %{"mode" => "metered", "model" => model}}
         end
 
       _ ->
         {:ok, harness, nil}
+    end
+  end
+
+  defp metered_available do
+    if Platform.Hosting.AgentUsage.metered_available?(),
+      do: :ok,
+      else: {:error, :metered_unavailable}
+  end
+
+  # The harness comes from the model's wire, never from the form (task
+  # 01a22e45 stage 3). A wire core has no harness for is refused.
+  defp metered_harness(model) do
+    case Platform.Hosting.AgentUsage.harness_for(model) do
+      {:ok, harness} -> {:ok, harness}
+      {:error, :unsupported_wire} -> {:error, :unsupported_harness}
     end
   end
 

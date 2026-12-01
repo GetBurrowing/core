@@ -342,11 +342,43 @@ defmodule Platform.Agents.NativeLogin do
   `ANTHROPIC_AUTH_TOKEN` (a fresh `brk_` relay key), and the model as
   `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
   `ANTHROPIC_SMALL_FAST_MODEL`, so Claude Code's background calls use the
-  same model the owner picked. `%{}` when no key can be minted (the agent
+  same model the owner picked. A metered Codex agent gets `CODEX_RELAY_KEY`
+  (the brk_), `CODEX_RELAY_BASE_URL` (`<core_url>/api/agents/llm/openai/v1`)
+  and `CODEX_RELAY_MODEL` instead (task 01a22e45). `%{}` when no key can be minted (the agent
   then waits at its login, and the relay refuses nothing it never gets).
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
+    case NativeAgents.get_managed_runtime(agent) do
+      %AgentRuntime{harness: "codex"} -> codex_metered_env(agent)
+      _ -> claude_metered_env(agent)
+    end
+  end
+
+  # A metered CODEX agent (task 01a22e45 stage 3): its own brk_ key, core's
+  # OpenAI-shaped relay and the model, for the agent host's runner to log
+  # Codex in with (key on stdin, `codex login --with-api-key`) and write into
+  # `$CODEX_HOME/config.toml`. NEVER the install's bgw_ token, a Vault key or
+  # a provider key.
+  defp codex_metered_env(agent) do
+    model = get_in(agent.metadata, ["usage", "model"])
+
+    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+      {:ok, key, _agent} when is_binary(model) ->
+        %{
+          "CODEX_RELAY_KEY" => key,
+          "CODEX_RELAY_BASE_URL" =>
+            String.trim_trailing(Platform.AgentHost.core_url(), "/") <>
+              "/api/agents/llm/openai/v1",
+          "CODEX_RELAY_MODEL" => model
+        }
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp claude_metered_env(agent) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
