@@ -182,10 +182,14 @@ defmodule Platform.Goals.ScriptedAgent do
         "body" =>
           "Newsletters that answer one reader question per issue get forwarded for months. Their first 1,000 subscribers mostly arrive from a handful of forwarded issues.",
         "sources" => [
-          %{"name" => "Newsletter growth guide", "url" => "https://example.com/newsletter-growth"},
+          %{
+            "name" => "Newsletter growth guide",
+            "url" => "https://example.com/newsletter-growth"
+          },
           %{"name" => "Notes from small newsletter writers"}
         ],
-        "doing" => "Each week I pick one question from your readers' replies and draft the answer issue."
+        "doing" =>
+          "Each week I pick one question from your readers' replies and draft the answer issue."
       },
       %{
         "title" => "A steady schedule beats a burst",
