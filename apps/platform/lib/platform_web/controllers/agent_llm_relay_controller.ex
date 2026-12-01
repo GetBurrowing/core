@@ -51,9 +51,21 @@ defmodule PlatformWeb.AgentLlmRelayController do
   to `<gateway>/openai/v1/responses` with the `bgw_` and the agent ref ->
   the SSE passes through while the terminal `response.completed` /
   `response.incomplete` usage (and an OpenRouter row's `usage.cost`) is
-  tapped for the guard. Refusals answer in OpenAI's error shape,
-  `{"error": {"type", "code", "message"}}`, and post the same ONE chat
-  line. Codex 0.162.0 makes no `/models` call (measured, agent-host
+  tapped for the guard. A usage refusal (the gateway's 402 limit or
+  credits, 503 provider outage, 404 not set up, or core's own pause and
+  usage-off checks) posts the same ONE chat line and answers Codex with a
+  CLEAN, EMPTY turn (task 01a22e45 stage 5): HTTP 200, an SSE
+  `response.created` then `response.completed` with no output and zero
+  usage. An HTTP error made Codex 0.162.0 retry (5 requests) and then fail
+  the turn, and burrow-cli's Codex bridge posts a failed turn's error text
+  in the agent's own voice, relay URL and request id included; the canvas
+  (01a22e27) says a refusal never appears in the agent's voice. Codex
+  0.162.0 (codex-rs/codex-api/src/sse/responses.rs) parses
+  `response.completed` as `{id, usage?, end_turn?}`; with no output item
+  and no `end_turn: false` the turn ends with nothing to say
+  (codex-rs/core/src/session/turn.rs), and the bridge posts only for a
+  `failed` turn. `response.incomplete` is not used: Codex treats any reason
+  but `interrupted` as a stream error. Codex 0.162.0 makes no `/models` call (measured, agent-host
   test/fixtures/codex-relay-0.162.0.txt), so none is served; its
   WebSocket upgrade try (GET `/responses`) gets the router's 404 and Codex
   falls back to HTTPS POST.
@@ -305,14 +317,43 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     case dialect do
       :anthropic -> anthropic_error(conn, status, type, message)
-      :openai -> openai_error(conn, status, openai_type(status), Atom.to_string(code), message)
+      :openai -> responses_refusal(conn, code)
     end
   end
 
-  defp openai_type(402), do: "insufficient_quota"
-  defp openai_type(403), do: "permission_error"
-  defp openai_type(404), do: "invalid_request_error"
-  defp openai_type(_), do: "server_error"
+  # Codex's refusal answer: a well-formed, empty, completed turn (see the
+  # moduledoc). The refusal itself reaches the person as the system line.
+  defp responses_refusal(conn, code) do
+    id = "resp_refused_" <> Ecto.UUID.generate()
+
+    response = %{
+      "id" => id,
+      "object" => "response",
+      "status" => "completed",
+      "output" => [],
+      "usage" => %{
+        "input_tokens" => 0,
+        "input_tokens_details" => %{"cached_tokens" => 0},
+        "output_tokens" => 0,
+        "output_tokens_details" => %{"reasoning_tokens" => 0},
+        "total_tokens" => 0
+      },
+      "metadata" => %{"burrow_refusal" => Atom.to_string(code)}
+    }
+
+    created = %{response | "status" => "in_progress", "usage" => nil}
+
+    body =
+      sse("response.created", %{"type" => "response.created", "response" => created}) <>
+        sse("response.completed", %{"type" => "response.completed", "response" => response})
+
+    conn
+    |> put_resp_content_type("text/event-stream", nil)
+    |> put_resp_header("cache-control", "no-cache")
+    |> send_resp(200, body)
+  end
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
   # What the chat line needs to be rendered per role later (stage 4): the
   # gateway code, and for the monthly limit the limit and whether it is at

@@ -14,7 +14,17 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
   `{:gateway_call, ...}` to the test process). Secrets are compared by
   sha256 prefix only.
 
+  Refusals (task 01a22e45 stage 5): Codex gets a clean, EMPTY completed
+  turn (HTTP 200 SSE `response.created` + `response.completed`, no output,
+  zero usage), never an HTTP error: Codex retried an error 5 times and then
+  burrow-cli's bridge posted the failed turn's error text, relay URL and
+  request id in the agent's own voice.
+
   Mutants these name:
+
+    * answer a refusal with the OpenAI-shaped HTTP error again -> "a
+      refused metered Responses call is a clean empty turn and posts ONE
+      chat line" goes red;
 
     * check the guard or the limit after the gateway call -> "a paused or
       limited codex agent makes zero gateway calls" goes red;
@@ -274,6 +284,42 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
     end
   end
 
+  # A refusal as Codex 0.162.0 must see it: 200, SSE, response.created then
+  # response.completed with no output and zero usage, and nothing a person
+  # could read (no relay URL, no request id, no error text).
+  defp assert_clean_empty_turn(conn) do
+    assert conn.status == 200
+    assert [type | _] = get_resp_header(conn, "content-type")
+    assert type =~ "text/event-stream"
+
+    events =
+      conn.resp_body
+      |> String.split("\n\n", trim: true)
+      |> Enum.map(fn block ->
+        [event_line, data_line] = String.split(block, "\n")
+        assert "event: " <> event = event_line
+        assert "data: " <> json = data_line
+        data = Jason.decode!(json)
+        assert data["type"] == event
+        data
+      end)
+
+    assert Enum.map(events, & &1["type"]) == ["response.created", "response.completed"]
+    completed = List.last(events)["response"]
+    assert is_binary(completed["id"]) and completed["id"] != ""
+    assert completed["status"] == "completed"
+    assert completed["output"] == []
+
+    assert %{"input_tokens" => 0, "output_tokens" => 0, "total_tokens" => 0} =
+             completed["usage"]
+
+    refute Map.has_key?(completed, "end_turn")
+    refute conn.resp_body =~ "http"
+    refute conn.resp_body =~ ~r/request.?id/i
+    refute conn.resp_body =~ "error"
+    events
+  end
+
   describe "the guard and the limit" do
     test "a paused or limited codex agent makes zero gateway calls",
          %{conn: conn, agent: agent, key: key} do
@@ -283,16 +329,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
       conn = post_responses(conn, key)
 
-      assert %{
-               "error" => %{
-                 "type" => "permission_error",
-                 "code" => "agent_paused",
-                 "message" => msg
-               }
-             } =
-               json_response(conn, 403)
-
-      assert msg =~ "paused"
+      assert_clean_empty_turn(conn)
       assert calls() == []
       assert [%{metadata: %{"cause" => "agent_paused"}}] = notices(space)
 
@@ -306,7 +343,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       AgentGuard.clear(agent.id)
       assert build_conn() |> post_responses(key) |> Map.get(:status) == 200
       assert [_] = calls()
-      assert build_conn() |> post_responses(key) |> json_response(403)
+      assert_clean_empty_turn(build_conn() |> post_responses(key))
       assert calls() == []
       Application.delete_env(:platform, AgentGuard)
       {:ok, _} = AgentGuard.resume(Platform.TenancyFixtures.root_admin!(), Repo.reload!(agent))
@@ -321,7 +358,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
         conn = post_responses(build_conn(), key)
 
-        assert %{"error" => %{"code" => "agent_usage_off"}} = json_response(conn, 403)
+        assert_clean_empty_turn(conn)
         assert calls() == []
         assert [%{metadata: %{"cause" => "agent_usage_off"}}] = notices(space)
       end
@@ -329,7 +366,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
   end
 
   describe "refusals" do
-    test "monthly_cap_reached: an OpenAI-shaped 402 for Codex and ONE chat line",
+    test "a refused metered Responses call is a clean empty turn and posts ONE chat line",
          %{conn: conn, agent: agent, key: key} do
       {space, _} = pending_message!(agent)
 
@@ -343,16 +380,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
       conn = post_responses(conn, key)
 
-      assert %{
-               "error" => %{
-                 "type" => "insufficient_quota",
-                 "code" => "monthly_cap_reached",
-                 "message" => msg
-               }
-             } =
-               json_response(conn, 402)
-
-      assert msg =~ "monthly agent usage limit"
+      assert_clean_empty_turn(conn)
       assert [_] = calls()
       assert GatewayStub.refusals() == [{:monthly_cap_reached, %{"mode" => "prepaid"}}]
 
@@ -360,8 +388,9 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       assert notice.metadata["cause"] == "monthly_cap_reached"
       assert notice.metadata["agent_id"] == agent.id
 
-      # Codex retries: still one line.
-      assert post_responses(build_conn(), key).status == 402
+      # A second call (no retry is expected now, but any later call) still
+      # posts no second line and is still a clean turn.
+      assert_clean_empty_turn(post_responses(build_conn(), key))
       assert [_] = notices(space)
     end
 
@@ -378,8 +407,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
       conn = post_responses(build_conn(), key)
 
-      assert %{"error" => %{"type" => "server_error", "code" => "gateway_provider_unavailable"}} =
-               json_response(conn, 503)
+      assert_clean_empty_turn(conn)
 
       assert [notice] = notices(space)
       assert notice.metadata["cause"] == "gateway_provider_unavailable"
@@ -391,7 +419,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       Dedupe.reset()
       {space, _} = pending_message!(agent)
       gateway_answers(refusal("gateway_provider_unavailable", 503))
-      assert post_responses(build_conn(), key).status == 503
+      assert_clean_empty_turn(post_responses(build_conn(), key))
       assert [notice] = notices(space)
       assert notice.metadata["cause"] == "gateway_provider_unavailable"
       refute Map.has_key?(notice.metadata["usage"] || %{}, "provider_label")
@@ -412,8 +440,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
         conn = post_responses(build_conn(), key)
 
-        assert %{"error" => %{"code" => ^code, "message" => _}} = json_response(conn, status),
-               code
+        assert_clean_empty_turn(conn)
 
         assert [%{metadata: %{"cause" => ^cause}}] = notices(space), code
       end
