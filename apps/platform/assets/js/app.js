@@ -251,6 +251,13 @@ window.addEventListener("phx:page-loading-stop", _info => {
   if (changed) connectionView.settle()
 })
 window.addEventListener("offline", () => escalation.offline())
+// The AI disclosure (task 01a1934d stage 5): the server held the space
+// composer's send until Continue, and the composer still holds the text, so
+// submit it again through the normal send path, uploads included.
+window.addEventListener("phx:ai_disclosure_resubmit", e => {
+  const form = document.getElementById((e.detail && e.detail.form) || "compose-form")
+  if (form && typeof form.requestSubmit === "function") form.requestSubmit()
+})
 // Background and freeze time does not count toward the red limits (see
 // reconnect_escalation.js BACKGROUND AND FREEZE).
 document.addEventListener("visibilitychange", () => {

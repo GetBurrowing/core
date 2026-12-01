@@ -1,0 +1,122 @@
+defmodule Platform.Chat.AiDisclosureTest do
+  @moduledoc """
+  The AI disclosure's consent record and its "can this reach an agent" rule
+  (task 01a1934d stage 5, App Store guideline 5.1.2(i)).
+  """
+  use Platform.DataCase, async: true
+
+  alias Platform.Accounts
+  alias Platform.Agents.Agent
+  alias Platform.Chat
+  alias Platform.Chat.AiDisclosure
+  alias Platform.Repo
+
+  defp user!(label) do
+    n = System.unique_integer([:positive])
+
+    {:ok, user} =
+      Accounts.find_or_create_from_oidc(%{
+        sub: "ai-disc-#{label}-#{n}",
+        email: "ai-disc-#{label}-#{n}@example.com",
+        name: "#{label} #{n}"
+      })
+
+    user
+  end
+
+  defp space! do
+    n = System.unique_integer([:positive])
+    {:ok, space} = Chat.create_space(%{name: "AI #{n}", slug: "ai-disc-#{n}", kind: "channel"})
+    space
+  end
+
+  defp agent!(name) do
+    n = System.unique_integer([:positive])
+    Repo.insert!(%Agent{slug: "ai-disc-agent-#{n}", name: name, status: "active"})
+  end
+
+  defp join_agent!(space, agent) do
+    {:ok, _} =
+      Chat.add_participant(space.id, %{
+        participant_type: "agent",
+        participant_id: agent.id,
+        display_name: agent.name,
+        joined_at: DateTime.utc_now()
+      })
+  end
+
+  describe "consent" do
+    test "a new person has not acknowledged; acknowledge/1 records it once" do
+      user = user!("new")
+      refute AiDisclosure.acknowledged?(user)
+      refute AiDisclosure.acknowledged?(user.id)
+
+      assert {:ok, first} = AiDisclosure.acknowledge(user.id)
+      assert AiDisclosure.acknowledged?(first)
+      assert AiDisclosure.acknowledged?(user.id)
+      stamp = first.preferences[AiDisclosure.preference_key()]
+      assert {:ok, _, _} = DateTime.from_iso8601(stamp)
+
+      # A second Continue keeps the first instant.
+      assert {:ok, again} = AiDisclosure.acknowledge(user.id)
+      assert again.preferences[AiDisclosure.preference_key()] == stamp
+    end
+
+    test "acknowledging keeps the person's other preferences" do
+      user = user!("prefs")
+      {:ok, _} = Accounts.update_user_preference(user.id, "chat_section_order", ["a", "b"])
+      {:ok, user} = AiDisclosure.acknowledge(user.id)
+      assert user.preferences["chat_section_order"] == ["a", "b"]
+    end
+
+    test "an unknown or malformed id is not found and not acknowledged" do
+      assert {:error, :not_found} = AiDisclosure.acknowledge(Ecto.UUID.generate())
+      assert {:error, :not_found} = AiDisclosure.acknowledge("not-a-uuid")
+      assert {:error, :not_found} = AiDisclosure.acknowledge(nil)
+      refute AiDisclosure.acknowledged?("not-a-uuid")
+      refute AiDisclosure.acknowledged?(Ecto.UUID.generate())
+      refute AiDisclosure.acknowledged?(nil)
+    end
+  end
+
+  describe "reaches_agent?/2" do
+    test "a people-only channel with no agent mention does not" do
+      space = space!()
+      _bystander = agent!("Bystander #{System.unique_integer([:positive])}")
+      refute AiDisclosure.reaches_agent?(space, "hello team")
+      refute AiDisclosure.reaches_agent?(space, "@[Someone Else] hi")
+    end
+
+    test "a space an agent participates in does" do
+      space = space!()
+      join_agent!(space, agent!("Helper"))
+      assert AiDisclosure.reaches_agent?(space, "hello")
+    end
+
+    test "a space with a primary agent does" do
+      agent = agent!("Primary")
+      space = %{space!() | primary_agent_id: agent.id}
+      assert AiDisclosure.reaches_agent?(space, "hello")
+    end
+
+    test "mentioning a summonable agent by name does, case-insensitively" do
+      space = space!()
+      name = "Summoned #{System.unique_integer([:positive])}"
+      agent!(name)
+      assert AiDisclosure.reaches_agent?(space, "@[#{name}] can you look?")
+      assert AiDisclosure.reaches_agent?(space, "@[#{String.upcase(name)}] can you look?")
+    end
+
+    test "mentioning an archived agent does not" do
+      space = space!()
+      name = "Gone #{System.unique_integer([:positive])}"
+      agent = agent!(name)
+      agent |> Ecto.Changeset.change(status: "archived") |> Repo.update!()
+      refute AiDisclosure.reaches_agent?(space, "@[#{name}] hi")
+    end
+
+    test "no space does not" do
+      refute AiDisclosure.reaches_agent?(nil, "hi")
+    end
+  end
+end

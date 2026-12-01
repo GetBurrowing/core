@@ -772,6 +772,72 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
     """
   end
 
+  attr(:ai_disclosure, :any, required: true)
+
+  @doc """
+  The first-use AI disclosure (task 01a1934d stage 5, App Store guideline
+  5.1.2(i)): the bottom sheet `PlatformWeb.ChatLive.AiDisclosureHooks` opens
+  when a person's first message could reach an agent. Three statements, then
+  Continue (records consent for this install and sends) or Not now.
+  """
+  def ai_disclosure_sheet(assigns) do
+    ~H"""
+    <.sheet
+      :if={@ai_disclosure}
+      id="ai-disclosure-sheet"
+      data-role="ai-disclosure-sheet"
+      open={true}
+      placement={:bottom}
+      on_close="ai_disclosure_cancel"
+      handle_close
+      swipe_dismiss
+    >
+      <:title>Before you message an agent</:title>
+      <p
+        class="px-4 pb-2 text-base font-semibold text-base-content"
+        aria-hidden="true"
+        data-role="ai-disclosure-title"
+      >
+        Before you message an agent
+      </p>
+      <div class="flex flex-col gap-3 px-4 pb-4 text-[15px] text-base-content">
+        <ul class="flex flex-col gap-3" data-role="ai-disclosure-copy">
+          <li class="flex gap-3">
+            <.icon name="hero-cpu-chip" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>
+              Agents on this server may send what you write to them to AI providers chosen by the server's operator.
+            </span>
+          </li>
+          <li class="flex gap-3">
+            <.icon name="hero-shield-check" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>The app's publisher receives none of it.</span>
+          </li>
+          <li class="flex gap-3">
+            <.icon name="hero-chat-bubble-left-right" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>You can use the app without agents.</span>
+          </li>
+        </ul>
+        <button
+          type="button"
+          phx-click="ai_disclosure_continue"
+          data-role="ai-disclosure-continue"
+          class="btn btn-primary min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+        >
+          Continue
+        </button>
+        <button
+          type="button"
+          phx-click="ai_disclosure_cancel"
+          data-role="ai-disclosure-cancel"
+          class="btn btn-ghost min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px]"
+        >
+          Not now
+        </button>
+      </div>
+    </.sheet>
+    """
+  end
+
   defp moderation_title(%{kind: :report}), do: "Report message"
   defp moderation_title(%{kind: :report_sent}), do: "Report sent"
   defp moderation_title(%{kind: :block, name: name}), do: "Block #{name}?"

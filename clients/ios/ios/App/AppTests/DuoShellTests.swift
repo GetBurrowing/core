@@ -606,7 +606,10 @@ final class DuoShellTests: XCTestCase {
 
     func testTheWindowMaskFollowsTheInjectedPredicate() {
         let window = UIWindow(frame: CGRect(origin: .zero, size: innerPortrait))
-        XCTAssertEqual(OrientationPolicy.mask(for: window, isDuo: false), .portrait)
+        // An iPad keeps all four orientations whatever the predicate says
+        // (testIPadKeepsAllFourOrientations), so the iPad run expects `.all`.
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        XCTAssertEqual(OrientationPolicy.mask(for: window, isDuo: false), pad ? .all : .portrait)
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertEqual(OrientationPolicy.mask(for: window, isDuo: true), [.portrait, .landscapeLeft, .landscapeRight])
             XCTAssertEqual(OrientationPolicy.mask(for: UIWindow(frame: CGRect(origin: .zero, size: outerPortrait)), isDuo: true), .portrait)

@@ -130,6 +130,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "Development-space references originate in operator game metadata or project config and are UUID-validated before Chat.get_space"},
     {"platform/sign_in/email_setup.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "complete/2 checks the browser challenge id before the locked query; malformed ids are refused"},
+    {"platform/chat/ai_disclosure.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a1934d stage 5: `acknowledged?/1` and `acknowledge/1` take the viewer's user id from the chat LiveView socket (`MessagesHooks.viewer_user_id/1`, the session's current_user_id); each checks it with Platform.UUID.valid?/1 before `where: u.id == ^user_id`, and a malformed id is false / {:error, :not_found}. Pinned by ai_disclosure_test.exs \"an unknown or malformed id is not found and not acknowledged\""},
     {"platform/chat/moderation.ex", :get, "ContentReport", 1, :must_cast,
      "task 01a1934d stage 3: `get_report/1` takes the report id from the /admin/reports LiveView `resolve` event params; it is checked with Platform.UUID.valid?/1 first and a malformed id is nil, so `resolve_report/3` answers {:error, :not_found}"},
     {"platform/chat/moderation.ex", :get, "Participant", 1, :safe_internal,
@@ -1284,6 +1286,9 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a1934d stage 5: `acknowledged?/1` pins the viewer's user id,
+    # already checked with Platform.UUID.valid?/1 in the same function.
+    "platform/chat/ai_disclosure.ex" => 1,
     # Task 01a1934d stage 3: `insert_once/2` (twice) pins blocker/blocked
     # ids that `block/2` and `mute_agent/2` already checked with
     # Platform.UUID.valid?/1; `apply_action/3` pins a report's own space and

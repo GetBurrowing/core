@@ -1054,6 +1054,63 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     end
   end
 
+  @doc """
+  Post a reply from an inline thread composer: the `send_inline_thread_message`
+  event's body, public so `PlatformWeb.ChatLive.AiDisclosureHooks` can send a
+  reply it held once the person has seen the AI disclosure (task 01a1934d
+  stage 5). Returns the socket; malformed params change nothing.
+  """
+  @spec send_inline_thread_message(Phoenix.LiveView.Socket.t(), map()) ::
+          Phoenix.LiveView.Socket.t()
+  def send_inline_thread_message(
+        socket,
+        %{"inline_thread_compose" => %{"text" => content, "message_id" => msg_id}}
+      ) do
+    content = String.trim(content || "")
+
+    with true <- content != "",
+         space when not is_nil(space) <- socket.assigns.active_space,
+         participant when not is_nil(participant) <- socket.assigns.current_participant do
+      {:ok, thread} = Chat.create_thread_for_message(space.id, msg_id)
+
+      attrs = %{
+        space_id: space.id,
+        thread_id: thread.id,
+        participant_id: participant.id,
+        content_type: "text",
+        content: content
+      }
+
+      case Chat.post_message(attrs, from_pid: self()) do
+        {:ok, msg} ->
+          socket
+          # Burrow personal context (task 01a111bb): recipients only.
+          |> NativeDonation.message_sent(space, participant.id)
+          |> update(:inline_thread_messages, fn itm ->
+            Map.update(itm, msg_id, [msg], &(&1 ++ [msg]))
+          end)
+          |> update(:thread_previews, fn tp ->
+            preview =
+              Map.get(tp, msg_id, %{thread_id: thread.id, reply_count: 0, last_reply_at: nil})
+
+            Map.put(tp, msg_id, %{
+              preview
+              | reply_count: preview.reply_count + 1,
+                last_reply_at: msg.inserted_at
+            })
+          end)
+          |> reinsert_stream_message(msg_id)
+
+        {:error, _reason} ->
+          put_flash(socket, :error, "Failed to send reply.")
+      end
+    else
+      _ -> socket
+    end
+  end
+
+  def send_inline_thread_message(socket, _params), do: socket
+
   # ── Hook callbacks ────────────────────────────────────────────────────
 
   defp handle_event("send_message", %{"compose" => %{"text" => content}}, socket) do
@@ -1167,54 +1224,8 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     end
   end
 
-  defp handle_event(
-         "send_inline_thread_message",
-         %{"inline_thread_compose" => %{"text" => content, "message_id" => msg_id}},
-         socket
-       ) do
-    content = String.trim(content || "")
-
-    with true <- content != "",
-         space when not is_nil(space) <- socket.assigns.active_space,
-         participant when not is_nil(participant) <- socket.assigns.current_participant do
-      {:ok, thread} = Chat.create_thread_for_message(space.id, msg_id)
-
-      attrs = %{
-        space_id: space.id,
-        thread_id: thread.id,
-        participant_id: participant.id,
-        content_type: "text",
-        content: content
-      }
-
-      case Chat.post_message(attrs, from_pid: self()) do
-        {:ok, msg} ->
-          {:halt,
-           socket
-           # Burrow personal context (task 01a111bb): recipients only.
-           |> NativeDonation.message_sent(space, participant.id)
-           |> update(:inline_thread_messages, fn itm ->
-             Map.update(itm, msg_id, [msg], &(&1 ++ [msg]))
-           end)
-           |> update(:thread_previews, fn tp ->
-             preview =
-               Map.get(tp, msg_id, %{thread_id: thread.id, reply_count: 0, last_reply_at: nil})
-
-             Map.put(tp, msg_id, %{
-               preview
-               | reply_count: preview.reply_count + 1,
-                 last_reply_at: msg.inserted_at
-             })
-           end)
-           |> reinsert_stream_message(msg_id)}
-
-        {:error, _reason} ->
-          {:halt, put_flash(socket, :error, "Failed to send reply.")}
-      end
-    else
-      _ -> {:halt, socket}
-    end
-  end
+  defp handle_event("send_inline_thread_message", params, socket),
+    do: {:halt, send_inline_thread_message(socket, params)}
 
   # Author-only refused-summon notice (task 01a0fd62 stage 2). Dropping the
   # key and re-rendering the row is the whole of it: the notice was never
