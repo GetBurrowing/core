@@ -774,6 +774,12 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
 
   attr(:ai_disclosure, :any, required: true)
 
+  attr(:target, :any,
+    default: nil,
+    doc:
+      "phx-target for the sheet's events. Pass a LiveComponent's `@myself` when the sheet is rendered inside one (Social's editing-request form); nil keeps Chat's events on its LiveView."
+  )
+
   @doc """
   The first-use AI disclosure (task 01a1934d stage 5, App Store guideline
   5.1.2(i)): the bottom sheet `PlatformWeb.ChatLive.AiDisclosureHooks` opens
@@ -789,6 +795,7 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
       open={true}
       placement={:bottom}
       on_close="ai_disclosure_cancel"
+      on_close_target={@target}
       handle_close
       swipe_dismiss
     >
@@ -820,6 +827,7 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
         <button
           type="button"
           phx-click="ai_disclosure_continue"
+          phx-target={@target}
           data-role="ai-disclosure-continue"
           class="btn btn-primary min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
         >
@@ -828,6 +836,7 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
         <button
           type="button"
           phx-click="ai_disclosure_cancel"
+          phx-target={@target}
           data-role="ai-disclosure-cancel"
           class="btn btn-ghost min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px]"
         >

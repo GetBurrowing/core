@@ -1,6 +1,8 @@
 defmodule PlatformWeb.SocialClipRevision do
   @moduledoc "Editing instructions and same-clip returns; publishing and working copy stay with their existing controls."
   use PlatformWeb, :live_component
+  alias Platform.Chat.AiDisclosure
+  alias PlatformWeb.ChatLive.Partials.Overlays
   alias Platform.Social.{ClipClosingVideo, ClipRevisionContract, ClipRevisions}
   alias PlatformWeb.SocialClipRevisionState
 
@@ -20,6 +22,7 @@ defmodule PlatformWeb.SocialClipRevision do
        form: nil,
        form_stamp: nil,
        upload_context: nil,
+       ai_disclosure: nil,
        error: nil,
        notice: nil
      )
@@ -40,7 +43,14 @@ defmodule PlatformWeb.SocialClipRevision do
       if previous != {assigns.clip.id, assigns.user_id},
         do:
           reset_upload(socket)
-          |> assign(form: nil, form_stamp: nil, upload_context: nil, error: nil, notice: nil),
+          |> assign(
+            form: nil,
+            form_stamp: nil,
+            upload_context: nil,
+            ai_disclosure: nil,
+            error: nil,
+            notice: nil
+          ),
         else: socket
 
     {:ok, socket |> refresh() |> sync_form()}
@@ -73,41 +83,37 @@ defmodule PlatformWeb.SocialClipRevision do
 
       true ->
         socket = merge_form(socket, params) |> assign(error: nil, notice: nil)
-        data = socket.assigns.form.params
-        state = socket.assigns.state
-
-        with {:ok, assignee} <- assignee(data["assignee"], state.agents),
-             attrs = %{
-               request_id: data["request_id"],
-               base_render_id: data["base_render_id"],
-               assignee: assignee,
-               note: data["note"],
-               replaces_request_id: data["replaces_request_id"]
-             },
-             {:ok, %{request: _request}} <-
-               ClipRevisions.request_edit(
-                 socket.assigns.scope,
-                 state.clip.id,
-                 socket.assigns.user_id,
-                 attrs
-               ) do
-          send(self(), {__MODULE__, :requested, state.clip.id})
-
-          {:noreply,
-           socket
-           |> assign(
-             notice: "Editing request saved.",
-             error: nil,
-             form_stamp: nil,
-             upload_context: nil
-           )
-           |> refresh()
-           |> sync_form()}
-        else
-          {:error, reason} -> {:noreply, assign(socket, :error, refusal(reason))}
-        end
+        {:noreply, submit_request(socket, socket.assigns.form.params)}
     end
   end
+
+  # Continue records the acknowledgement, then sends the held form ONCE through
+  # the same guards as a fresh submit. The held form is dropped first, so a
+  # replayed Continue finds nothing to send; the form's `request_id` is also the
+  # context's idempotency key, so a replay could not make a second request.
+  def handle_event("ai_disclosure_continue", _params, socket) do
+    case socket.assigns.ai_disclosure do
+      %{params: held} ->
+        socket = assign(socket, :ai_disclosure, nil) |> refresh()
+
+        with true <- socket.assigns.allowed?,
+             {:ok, _user} <- AiDisclosure.acknowledge(socket.assigns.user_id) do
+          {:noreply, submit_request(socket, held)}
+        else
+          _ ->
+            {:noreply,
+             assign(socket, :error, "Your acknowledgement could not be saved. Try again.")}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # Cancel only closes the sheet: the note and the chosen editor stay in the
+  # form (they were merged before the hold) and nothing was written.
+  def handle_event("ai_disclosure_cancel", _params, socket),
+    do: {:noreply, assign(socket, :ai_disclosure, nil)}
 
   def handle_event("revision_upload_change", _params, socket),
     do: {:noreply, refresh(socket)}
@@ -165,6 +171,63 @@ defmodule PlatformWeb.SocialClipRevision do
     do: {:noreply, socket |> cancel_upload(:recut, ref) |> refresh()}
 
   def handle_event(_event, _params, socket), do: {:noreply, refresh(socket)}
+
+  # Runs the request guards again, from the form data, for both a fresh submit
+  # and a Continue. `ClipRevisions.request_edit/4` enforces the disclosure; an
+  # `:ai_disclosure_required` refusal wrote nothing and opens the sheet.
+  defp submit_request(socket, data) do
+    socket = refresh(socket)
+    state = socket.assigns.state
+
+    cond do
+      not socket.assigns.allowed? or not state.can_request? ->
+        assign(socket, :error, "You cannot request an edit for this clip now.")
+
+      is_nil(socket.assigns.form) or
+          data["request_id"] != socket.assigns.form.params["request_id"] ->
+        assign(
+          socket,
+          :error,
+          "This editing form has changed. Use the current form to send a new request."
+        )
+
+      true ->
+        with {:ok, assignee} <- assignee(data["assignee"], state.agents),
+             attrs = %{
+               request_id: data["request_id"],
+               base_render_id: data["base_render_id"],
+               assignee: assignee,
+               note: data["note"],
+               replaces_request_id: data["replaces_request_id"]
+             },
+             {:ok, %{request: _request}} <-
+               ClipRevisions.request_edit(
+                 socket.assigns.scope,
+                 state.clip.id,
+                 socket.assigns.user_id,
+                 attrs
+               ) do
+          send(self(), {__MODULE__, :requested, state.clip.id})
+
+          socket
+          |> assign(
+            notice: "Editing request saved.",
+            error: nil,
+            ai_disclosure: nil,
+            form_stamp: nil,
+            upload_context: nil
+          )
+          |> refresh()
+          |> sync_form()
+        else
+          {:error, :ai_disclosure_required} ->
+            assign(socket, :ai_disclosure, %{params: data})
+
+          {:error, reason} ->
+            assign(socket, :error, refusal(reason))
+        end
+    end
+  end
 
   defp refresh(socket) do
     %{scope: scope, profile: profile, clip: clip, user_id: user_id} = socket.assigns
@@ -473,6 +536,7 @@ defmodule PlatformWeb.SocialClipRevision do
       <% else %>
         <p class="text-sm text-subtle">Editing requests are unavailable with your current access.</p>
       <% end %>
+      <Overlays.ai_disclosure_sheet ai_disclosure={@ai_disclosure} target={@myself} />
     </section>
     """
   end

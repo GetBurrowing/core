@@ -292,11 +292,19 @@ defmodule Platform.SocialFixtures do
   org; an outsider who is a member of ANOTHER org only; a tenant agent
   pinned to the org (scope `{:tenant, org_id}`); and a video plus a VTT
   transcript stored in Files under the profile's project.
+
+  The approver has already pressed Continue on the AI disclosure
+  (`Platform.Chat.AiDisclosure`), so an editing request to an agent is not
+  held. `ai_disclosure: :unacknowledged` leaves them as a new person.
   """
   def render_world!(opts \\ []) do
     org_id = org_id!()
     project = project!(org_id)
     approver = member!(user!(), org_id)
+
+    if Keyword.get(opts, :ai_disclosure) != :unacknowledged,
+      do: {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(approver.id)
+
     other_org_id = org_id!()
     outsider = member!(user!(), other_org_id)
 
