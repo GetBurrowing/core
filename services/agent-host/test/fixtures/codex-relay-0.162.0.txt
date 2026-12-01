@@ -1,6 +1,6 @@
 # codex-cli 0.162.0 against a fake OpenAI Responses server, logged in with an
 # API key on stdin (core task 01a22e45 stage 3, item 6). MEASURED 2026-11-30
-# on rock: throwaway `node:22` container, `npm i -g @openai/codex@0.162.0`,
+# on a build host: throwaway `node:22` container, `npm i -g @openai/codex@0.162.0`,
 # fresh HOME and CODEX_HOME (mktemp -d), a local stub on 127.0.0.1:8787 that
 # logs method, path, Upgrade and Content-Encoding headers, the request body's
 # KEYS and the values of model/stream/store/max_output_tokens, whether
