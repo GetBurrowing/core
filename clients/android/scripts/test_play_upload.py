@@ -31,8 +31,9 @@ def fake_signer(_pem, message):
 class FakeHttp:
     """Answers the Play API; `commit_errors` are returned by commit in order."""
 
-    def __init__(self, commit_errors=(), version_code=7):
+    def __init__(self, commit_errors=(), version_code=7, get_error=None):
         self.calls = []
+        self.get_error = get_error
         self.commit_errors = list(commit_errors)
         self.version_code = version_code
         self.edits = 0
@@ -63,6 +64,9 @@ class FakeHttp:
             self.deleted.append(url.rsplit("/", 1)[1])
             return 204, {}
         if method == "GET" and "/tracks/" in url:
+            if self.get_error:
+                status, message = self.get_error
+                return status, {"error": {"code": status, "message": message}}
             status = self.track_bodies[-1]["releases"][0]["status"] if self.track_bodies else "completed"
             return 200, {"track": "internal", "releases": [{"status": status, "versionCodes": [str(self.version_code)]}]}
         raise AssertionError(f"unexpected call {method} {url}")
@@ -170,6 +174,94 @@ class PlayUploadTest(unittest.TestCase):
         self.assertTrue(notes.startswith("First build."))
         self.assertNotIn("Old", notes)
         self.assertEqual(len(notes), play_upload.NOTES_LIMIT)
+
+SECRETS = (ACCESS, "FAKEKEYMATERIAL", "BEGIN PRIVATE KEY", "signature-over")
+
+
+def run_cli(http, argv):
+    """main(argv) against `http`: (exit code, stdout, stderr). A key file is made and passed."""
+    out, err = io.StringIO(), io.StringIO()
+    original = play_upload.make_play
+    with tempfile.TemporaryDirectory() as d:
+        key = os.path.join(d, "key.json")
+        with open(key, "w") as f:
+            json.dump(ACCOUNT, f)
+        aab = os.path.join(d, "a.aab")
+        with open(aab, "wb") as f:
+            f.write(b"AAB")
+        argv = [aab if a == "AAB_PATH" else a for a in argv]
+        try:
+            play_upload.make_play = lambda account, package, h=http: play_upload.Play(account, package, http=h, signer=fake_signer)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = play_upload.main(["--key", key] + argv)
+                except SystemExit as e:
+                    code = e.code
+        finally:
+            play_upload.make_play = original
+    return code, out.getvalue(), err.getvalue()
+
+
+class ReadTrackTest(unittest.TestCase):
+    def assert_no_secret(self, printed):
+        for secret in SECRETS:
+            self.assertNotIn(secret, printed)
+
+    def test_read_track_reads_in_a_fresh_edit_and_deletes_it_never_uploads(self):
+        http = FakeHttp()
+        code, out, err = run_cli(http, ["--read-track", "--track", "internal"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(steps(http), ["token", "insert", "get", "delete"])
+        self.assertNotIn("upload", steps(http))
+        self.assertNotIn("commit", steps(http))
+        self.assertEqual(http.deleted, ["edit1"])
+        self.assert_no_secret(out + err)
+
+    def test_read_track_prints_one_json_line_of_releases(self):
+        http = FakeHttp(version_code=42)
+        code, out, err = run_cli(http, ["--read-track", "--track", "internal"])
+        self.assertEqual(code, 0, err)
+        lines = out.strip().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(
+            json.loads(lines[0]),
+            {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["42"]}]},
+        )
+        self.assert_no_secret(out + err)
+
+    def test_read_track_play_error_exits_1_and_the_edit_is_still_deleted(self):
+        http = FakeHttp(get_error=(500, "backend error"))
+        code, out, err = run_cli(http, ["--read-track", "--track", "internal"])
+        self.assertEqual(code, 1)
+        self.assertEqual(steps(http), ["token", "insert", "get", "delete"])
+        self.assertEqual(http.deleted, ["edit1"])
+        self.assertEqual(out, "")
+        self.assertIn("edits.tracks.get: HTTP 500: backend error", err)
+        self.assert_no_secret(out + err)
+
+    def test_read_track_with_aab_is_refused_with_exit_2(self):
+        http = FakeHttp()
+        code, out, err = run_cli(http, ["--read-track", "--aab", "AAB_PATH"])
+        self.assertEqual(code, 2)
+        self.assertEqual(http.calls, [])
+        self.assertNotIn("unrecognized", err)
+        self.assertIn("--read-track", err)
+        self.assertIn("--aab", err)
+        self.assert_no_secret(out + err)
+
+    def test_aab_is_still_required_without_read_track(self):
+        http = FakeHttp()
+        code, _out, err = run_cli(http, [])
+        self.assertEqual(code, 2)
+        self.assertEqual(http.calls, [])
+        self.assertIn("--aab", err)
+
+    def test_release_shaping_is_one_helper_shared_with_run(self):
+        state = {"track": "internal", "releases": [{"status": "draft", "versionCodes": ["9"], "releaseNotes": []}, {"status": "completed"}]}
+        self.assertEqual(
+            play_upload.shape_releases(state),
+            [{"status": "draft", "versionCodes": ["9"]}, {"status": "completed", "versionCodes": []}],
+        )
 
 
 if __name__ == "__main__":
