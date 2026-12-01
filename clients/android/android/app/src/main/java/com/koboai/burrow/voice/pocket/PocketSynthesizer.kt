@@ -7,7 +7,9 @@
 // stop early when [cancelled] says so, checked before every graph run (the
 // prompt, generation and decode loops live in [PocketChunk], task 01a21e4a
 // stage 6, so they are tested without LiteRT); no logging (the sample logged token
-// and frame counts); the debug placement overrides are dropped; formatting.
+// and frame counts); the debug placement overrides are dropped; formatting;
+// [cpuOnly] skips the GPU attempt (task 01a22e7c stage 1: the placement a
+// failed speech check falls back to).
 package com.koboai.burrow.voice.pocket
 
 import android.annotation.SuppressLint
@@ -53,6 +55,8 @@ import kotlin.math.sqrt
  */
 class PocketSynthesizer(
     private val modelDir: File,
+    /** Every graph on CPU: no GPU attempt at all (the fallback after a GPU placement failed the speech check). */
+    private val cpuOnly: Boolean = false,
 ) : Closeable {
     companion object {
         const val H = 1024 // flow-LM width
@@ -106,9 +110,10 @@ class PocketSynthesizer(
         return f
     }
 
-    /** Compile on GPU; fall back to CPU (fp16 weights dequantize to fp32 there). */
+    /** Compile on GPU; fall back to CPU (fp16 weights dequantize to fp32 there). [cpuOnly]: CPU straight away. */
     private fun load(name: String): Pair<CompiledModel, String> {
         val p = path(name).absolutePath
+        if (cpuOnly) return CompiledModel.create(p, CompiledModel.Options(Accelerator.CPU), null) to "CPU"
         return try {
             // A delegate can compile and still be unable to hand out buffers
             // (the emulator's software GL): only a graph that does both is kept.

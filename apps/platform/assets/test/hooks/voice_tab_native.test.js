@@ -976,6 +976,73 @@ describe("Pocket TTS and streamed replies on the device (task 01a20fdd stage 3)"
     expect(sent).toEqual(["downloading:0", "downloading:1", "downloading:2", "downloading:99", "downloading:100", "compiling:100", "ready:100"])
   })
 
+  it("voice event pushes voice_native_speaking_voice", async () => {
+    const plugin = withParts()
+    install({ plugin })
+    const t = await mount()
+    plugin.emit("voice", { chosen: "pocket-tts:alba", speaking: "v-premium", reason: "refused" })
+    plugin.emit("voice", { chosen: "v-premium", speaking: null, reason: "no_tts" })
+    plugin.emit("voice", { chosen: "pocket-tts:alba", speaking: "pocket-tts:alba", reason: null })
+    plugin.emit("voice", { chosen: 7, speaking: "", reason: undefined })
+    plugin.emit("voice", null)
+    expect(t.sent("voice_native_speaking_voice")).toEqual([
+      { chosen: "pocket-tts:alba", speaking: "v-premium", reason: "refused" },
+      { chosen: "v-premium", speaking: null, reason: "no_tts" },
+      { chosen: "pocket-tts:alba", speaking: "pocket-tts:alba", reason: null },
+      { chosen: null, speaking: null, reason: null },
+    ])
+  })
+
+  it("a refused voice event fetches the voices again so the refused row says so; other reasons do not", async () => {
+    const plugin = withParts({ voices: POCKET })
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    const before = plugin.voices.mock.calls.length
+    const pushed = t.sent("voice_native_voices").length
+    plugin.emit("voice", { chosen: "pocket-tts:marius", speaking: "v-premium", reason: "model_not_ready" })
+    plugin.emit("voice", { chosen: "pocket-tts:marius", speaking: "pocket-tts:marius", reason: null })
+    await settle()
+    expect(plugin.voices.mock.calls.length).toBe(before)
+    plugin.emit("voice", { chosen: "pocket-tts:marius", speaking: "v-premium", reason: "refused" })
+    await settle()
+    expect(plugin.voices.mock.calls.length).toBe(before + 1)
+    expect(t.sent("voice_native_voices").length).toBe(pushed + 1)
+  })
+
+  it("an Android Pocket row's size and refused reach the picker; an iOS row without them is unchanged", async () => {
+    const plugin = withParts({
+      voices: {
+        voices: [
+          {
+            id: "pocket-tts:alba",
+            name: "Pocket TTS (Alba)",
+            quality: "neural",
+            model: { state: "ready", received: 1, total: 1 },
+            size: 3096580,
+            refused: true,
+          },
+          { id: "v-premium", name: "Zoe", quality: "premium", size: 5, refused: true },
+        ],
+        default: "v-premium",
+      },
+    })
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    expect(t.sent("voice_native_voices").at(-1).voices).toEqual([
+      {
+        id: "pocket-tts:alba",
+        name: "Pocket TTS (Alba)",
+        quality: "neural",
+        model: { state: "ready", received: 1, total: 1 },
+        size: 3096580,
+        refused: true,
+      },
+      { id: "v-premium", name: "Zoe", quality: "premium" },
+    ])
+  })
+
   it("a remembered Pocket voice the phone offers starts loading on mount; a system voice does not", async () => {
     store.set(key, JSON.stringify("pocket-tts:marius"))
     const plugin = withParts({ voices: POCKET })

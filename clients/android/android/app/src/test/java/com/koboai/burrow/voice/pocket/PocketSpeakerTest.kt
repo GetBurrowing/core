@@ -6,11 +6,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** A scripted Pocket engine: one second of PCM per sentence, and a record of what was asked. */
+/** A scripted Pocket engine: one second of speech-like PCM per sentence (or [pcmFor]'s), and a record of what was asked. */
 class FakePocketEngine : PocketEngine {
     val asked = mutableListOf<Pair<String, String>>()
     var releases = 0
+    var forcedCpu = 0
     var fail = false
+    var pcmFor: (String) -> FloatArray = { SpeechSignals.speechLike(24_000) }
     override var isLoaded = false
 
     override fun load(): String {
@@ -25,12 +27,17 @@ class FakePocketEngine : PocketEngine {
     ): FloatArray {
         asked.add(text to voice)
         if (fail) throw IllegalStateException("graph")
-        return FloatArray(24_000) { 0.5f }
+        return pcmFor(text)
     }
 
     override fun release() {
         releases++
         isLoaded = false
+    }
+
+    override fun forceCpu() {
+        forcedCpu++
+        release()
     }
 }
 
@@ -84,9 +91,75 @@ class PocketSpeakerTest {
     private val worker = ManualWorker()
     private val speaker = PocketSpeaker(engine, output, focus, worker, { it() }) { 0L }
     private val events = mutableListOf<String>()
+    private val unspoken = mutableListOf<List<String>>()
 
     init {
-        speaker.onEvent = { e -> events.add("${e.id}:${e.state}" + (e.reason?.let { ":$it" } ?: "")) }
+        speaker.onEvent = { e ->
+            events.add("${e.id}:${e.state}" + (e.reason?.let { ":$it" } ?: ""))
+            if (e.unspoken.isNotEmpty()) unspoken.add(e.unspoken)
+        }
+    }
+
+    private val whine = SpeechSignals.sine(3_000.0, n = 24_000)
+
+    @Test
+    fun `refused_sentence_is_never_played`() {
+        engine.pcmFor = { whine }
+        speaker.speak("r1", "Hello there.", "pocket-tts:alba")
+        worker.runAll()
+        assertTrue("nothing of a refused sentence plays: ${output.played}", output.played.isEmpty())
+        assertEquals(listOf("r1:stopped:refused"), events)
+        assertFalse(speaker.isSpeaking)
+        assertFalse(focus.held)
+    }
+
+    @Test
+    fun `refusal_emits_stopped_refused_with_unspoken_texts`() {
+        engine.pcmFor = { whine }
+        speaker.begin("r1", null)
+        speaker.append("r1", 0, "One.")
+        speaker.append("r1", 1, "Two.")
+        speaker.append("r1", 3, "Four.")
+        speaker.append("r1", 2, "Three.")
+        worker.runOne()
+        assertEquals(listOf("r1:stopped:refused"), events)
+        assertEquals(listOf(listOf("One.", "Two.", "Three.", "Four.")), unspoken)
+        assertEquals("one synthesis only: the rest is never tried", 1, engine.asked.size)
+        // Parts that arrive after the refusal are not Pocket's any more.
+        speaker.append("r1", 4, "Five.")
+        speaker.finish("r1")
+        worker.runAll()
+        assertEquals(1, engine.asked.size)
+        assertEquals(listOf("r1:stopped:refused"), events)
+    }
+
+    @Test
+    fun `later_sentence_refusal_stops_after_played_ones`() {
+        engine.pcmFor = { text -> if (text == "Two.") whine else SpeechSignals.speechLike(24_000) }
+        speaker.begin("r1", null)
+        speaker.append("r1", 0, "One.")
+        speaker.append("r1", 1, "Two.")
+        speaker.append("r1", 2, "Three.")
+        speaker.finish("r1")
+        worker.runOne()
+        assertEquals(1, output.played.size)
+        output.finishOne()
+        worker.runOne()
+        assertEquals("sentence 2 is never played", 1, output.played.size)
+        assertEquals(listOf("r1:started", "r1:stopped:refused"), events)
+        assertEquals(listOf(listOf("Two.", "Three.")), unspoken)
+        assertEquals(1, output.stops)
+        worker.runAll()
+        assertEquals(listOf("One.", "Two."), engine.asked.map { it.first })
+        assertFalse(focus.held)
+    }
+
+    @Test
+    fun `an empty sentence is not checked and the reply goes on`() {
+        engine.pcmFor = { text -> if (text == "One.") FloatArray(0) else SpeechSignals.speechLike(24_000) }
+        speaker.speak("r1", "One.", null)
+        worker.runAll()
+        assertEquals(listOf("r1:finished"), events)
     }
 
     @Test

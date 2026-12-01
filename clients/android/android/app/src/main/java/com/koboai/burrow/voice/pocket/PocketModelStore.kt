@@ -188,6 +188,9 @@ class PocketModelStore(
         try {
             loader.load()
             set(PocketModelState.Ready)
+        } catch (_: PocketSpeechRefused) {
+            // Every placement's warm-up failed the speech check (task 01a22e7c).
+            set(PocketModelState.Failed(PocketPlacement.FAILED_REASON))
         } catch (_: Exception) {
             set(PocketModelState.Failed("load"))
         }

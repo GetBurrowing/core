@@ -20,6 +20,34 @@ class BurrowVoiceSpeechTest {
         language: String = "en-US",
     ) = ReplyVoice(id, "Voice $id", quality, language)
 
+    private fun voiceEvents(): List<String> =
+        rig.events.filter { it.first == "voice" }.map { (_, d) ->
+            listOf("chosen", "speaking", "reason").joinToString(" ") { k -> if (d.isNull(k)) "-" else d.optString(k) }
+        }
+
+    @Test
+    fun `no_tts_emits_speaking_null`() {
+        rig.catalog.voices = mutableListOf(voice("sys-a"))
+        rig.engine.usable = false
+        val r = rig.plugin.speakReply("r1", "Hello.", "sys-a")
+        assertFalse(r.getBoolean("spoken"))
+        assertEquals(listOf("sys-a - no_tts"), voiceEvents())
+        // The same again sends nothing new; a TTS engine coming back says so once.
+        rig.part("r2", 0, "Hello.", final = true, voice = "sys-a")
+        assertEquals(listOf("sys-a - no_tts"), voiceEvents())
+        rig.engine.usable = true
+        rig.plugin.speakReply("r3", "Hello.", "sys-a")
+        assertEquals(listOf("sys-a - no_tts", "sys-a sys-a -"), voiceEvents())
+    }
+
+    @Test
+    fun `a system voice that reads as asked sends no voice event`() {
+        rig.catalog.voices = mutableListOf(voice("sys-a"))
+        rig.plugin.speakReply("r1", "Hello.", "sys-a")
+        rig.part("r2", 0, "Hello.", final = true)
+        assertTrue(voiceEvents().isEmpty())
+    }
+
     @Test
     fun `speakPart seq 0 starts speaking before the final part`() {
         val first = rig.part("r1", 0, "It is sunny.")

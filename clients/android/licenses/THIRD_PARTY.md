@@ -161,6 +161,29 @@ Credit for the CC BY 4.0 clips: `alba`, voice by Alba MacKenna; `charles`,
 `mary` and `eve`, CSTR VCTK Corpus, Centre for Speech Technology Research,
 University of Edinburgh. All used unmodified as conditioning for the states.
 
+## Test fixture: real Pocket output (task 01a22e7c)
+
+`android/app/src/test/resources/pocket/marius_cpu_24k_f32le.bin` is model
+output, not a recording of a person: the first 2.000 s (48,000 samples,
+192,000 bytes) of the RAW PCM Pocket TTS produced for the warm-up sentence
+(`PocketWarmUp.SENTENCE`) in the `marius` voice, 24 kHz mono float32
+little-endian, before `PocketSpeaker.shaped`.
+
+- Captured 2026-11-30 on an API 35 x86_64 emulator (AVD
+  `burrow_01a22e7c_api35`), debug build of the task branch, with the debug-only
+  `pocket_dump` action (`src/debug/.../DebugVoiceReceiver.kt`; absent from
+  release builds). Every graph on CPU (`lm:CPU dectx:CPU dec:CPU`); graphs and
+  voice at the pinned revision above, checked by size and SHA-256 on download.
+- The whole dump was 84,480 samples (3.52 s), SHA-256
+  `6556041c35259673e0d30739d60bf35eef5622735d609133e5142e8fbe20fa68` on the
+  emulator and after the copy; the fixture's own SHA-256 is
+  `5c99a2db4f9e4ba54ce57bc2f25a437a11e31ab7b844b8e1aee8e24996f08cf4`.
+- Licence and credit: output of Kyutai's Pocket TTS (CC BY 4.0), through the
+  LiteRT conversion `mlboydaisuke/Pocket-TTS-LiteRT` (CC BY 4.0); voice
+  `marius` from Kyutai voice donations (CC0). "Pocket TTS by Kyutai · CC BY 4.0".
+- Used only by the unit tests of `PocketSpeechCheck`, to calibrate its
+  thresholds against speech the model really produces.
+
 ## Rejected: sherpa-onnx
 
 `k2-fsa/sherpa-onnx` (Apache-2.0; release v2.0.3, 2026-11-22, with

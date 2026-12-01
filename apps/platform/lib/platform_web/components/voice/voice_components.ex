@@ -164,21 +164,48 @@ defmodule PlatformWeb.Components.Voice do
 
   attr :text, :string, default: nil, doc: "a fallback line, word for word, or nil"
 
+  attr :tone, :atom,
+    default: :switched,
+    values: [:switched, :reduced],
+    doc: ":switched (another voice speaks) or :reduced (no voice can speak)"
+
   @doc """
   The Voice tab's fallback line (task 01a223a2 stage 4), under the partner
   name and above the transcript: the same words the meeting strap uses, e.g.
   "Spoken replies are using the system voice." Nothing when nil.
+
+  Task 01a22e7c stage 3 (canvas 01a22e7e, N-style): a 4px leading bar and an
+  icon in a semantic slot, `info` when another voice is speaking (switched,
+  medium weight) and `warning` when none can (reduced, semibold). It wraps
+  and never truncates.
   """
   def service_notice(assigns) do
     ~H"""
     <p
       :if={@text}
       data-role="voice-service-notice"
+      data-tone={@tone}
       role="status"
       aria-live="polite"
-      class="mx-auto w-full max-w-2xl flex-none px-4 pb-1 text-sm font-medium text-base-content"
+      class={[
+        "mx-auto mb-1 flex w-full max-w-2xl flex-none items-start gap-2 border-l-4 px-3 py-1 text-sm text-base-content",
+        @tone == :switched && "border-info font-medium",
+        @tone == :reduced && "border-warning font-semibold"
+      ]}
     >
-      {@text}
+      <span
+        :if={@tone == :switched}
+        class="hero-information-circle mt-0.5 size-4 flex-none text-info"
+        aria-hidden="true"
+      >
+      </span>
+      <span
+        :if={@tone == :reduced}
+        class="hero-exclamation-triangle mt-0.5 size-4 flex-none text-warning"
+        aria-hidden="true"
+      >
+      </span>
+      <span class="min-w-0 flex-1">{@text}</span>
     </p>
     """
   end
@@ -440,18 +467,22 @@ defmodule PlatformWeb.Components.Voice do
   attr :announce, :string, default: nil, doc: "on-device live region, \"{partner} replied\""
   attr :voices, :list, default: [], doc: "on-device reply voices, best first"
   attr :voice, :string, default: nil, doc: "on-device: the reply voice in use"
-  attr :voice_missing?, :boolean, default: false
-
-  attr :pocket_missing?, :boolean,
-    default: false,
-    doc: "on-device: Pocket TTS was chosen but is not offered"
-
   attr :voice_sheet?, :boolean, default: false, doc: "on-device: the reply-voice sheet is open"
   attr :desktop?, :boolean, default: false, doc: "inside the Burrow Mac app (task 01a22e19)"
 
   attr :desktop_mic, :atom,
     default: nil,
     doc: "Mac notice up: :hidden or :disabled (aria-disabled); nil otherwise"
+
+  attr :speaking, :string,
+    default: nil,
+    doc: "on-device: the voice really speaking (task 01a22e7c)"
+
+  attr :speaking_for, :string,
+    default: nil,
+    doc: "on-device: the chosen voice that event was about"
+
+  attr :fallback, :string, default: nil, doc: "on-device: why the chosen voice is not speaking"
 
   def voice_area(assigns) do
     assigns =
@@ -592,8 +623,9 @@ defmodule PlatformWeb.Components.Voice do
         open={@voice_sheet?}
         voices={@voices}
         voice={@voice}
-        missing?={@voice_missing?}
-        pocket_missing?={@pocket_missing?}
+        speaking={@speaking}
+        speaking_for={@speaking_for}
+        fallback={@fallback}
       />
       <div id="voice-audio" class="hidden" phx-update="ignore"></div>
     </div>
@@ -1093,23 +1125,49 @@ defmodule PlatformWeb.Components.Voice do
   attr :open, :boolean, default: false
   attr :voices, :list, required: true
   attr :voice, :string, default: nil
-  attr :missing?, :boolean, default: false
-  attr :pocket_missing?, :boolean, default: false
+  attr :speaking, :string, default: nil
+  attr :speaking_for, :string, default: nil
+  attr :fallback, :string, default: nil
 
   # The reply voice (on the device only), in the sheet the voice settings
-  # button opens, with rows like the partner sheet's: the phone's installed
-  # voices for its language, best first, and Pocket TTS's voices where the
-  # phone offers them. The choice is remembered on the device. While a Pocket
-  # voice is not ready the best system voice reads the reply, and the lines
-  # under the list say so; the model credit is the last line.
+  # button opens: a radio list of the phone's installed voices for its
+  # language, best first, and Pocket TTS's voices where the phone offers
+  # them. Task 01a22e7c stage 3 (canvas 01a22e7e): the chosen row carries an
+  # inset edge and a check, "Speaking now" marks the one voice really
+  # producing sound, and each row reads its state. The model credit is the
+  # last line.
   def voice_settings_sheet(assigns) do
     current = Enum.find(assigns.voices, &(&1.id == assigns.voice))
-    system = Enum.find(assigns.voices, &(&1.quality != "neural"))
+
+    speaking =
+      speaking_voice(
+        assigns.voices,
+        current,
+        assigns.speaking,
+        assigns.speaking_for,
+        assigns.fallback
+      )
+
+    rows =
+      Enum.map(assigns.voices, fn v ->
+        chosen? = v.id == assigns.voice
+        # The plugin's reason is about the voice it was asked for, which a
+        # newer pick need not be (task 01a22e7c stage 5).
+        state = voice_state(v, v.id == assigns.speaking_for, assigns.fallback)
+
+        %{
+          voice: v,
+          chosen?: chosen?,
+          speaking?: v.id == speaking,
+          state: state,
+          label: voice_option_label(v, chosen?, v.id == speaking, state)
+        }
+      end)
 
     assigns =
       assigns
-      |> assign(:current, current)
-      |> assign(:pocket, pocket_status(current, system, assigns.pocket_missing?))
+      |> assign(:rows, rows)
+      |> assign(:credit, current && current.quality == "neural" && pocket_credit(current.id))
 
     ~H"""
     <.sheet
@@ -1126,47 +1184,78 @@ defmodule PlatformWeb.Components.Voice do
       <h2 class="px-2.5 pt-1 pb-2.5 text-base font-semibold text-base-content" aria-hidden="true">
         Reply voice
       </h2>
-      <div id="voice-native-voice" class="flex max-h-[55vh] flex-col overflow-y-auto">
-        <button
-          :for={{v, i} <- Enum.with_index(@voices)}
-          type="button"
-          id={"voice-opt-#{i}"}
-          class="opt flex w-full items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200"
-          data-voice={v.id}
-          data-current={v.id == @voice && "true"}
-          phx-click="voice_native_pick_voice"
-          phx-value-voice={v.id}
+      <div
+        id="voice-native-voice"
+        role="radiogroup"
+        aria-label="Reply voice"
+        class="flex max-h-[55vh] flex-col gap-1 overflow-y-auto"
+      >
+        <div
+          :for={{row, i} <- Enum.with_index(@rows)}
+          id={"voice-row-#{i}"}
+          class={[
+            "flex items-center gap-2 rounded-lg pr-1",
+            row.chosen? && "ring-2 ring-inset ring-base-content"
+          ]}
         >
-          <span class="min-w-0 flex-1">
-            <b class="block text-[15px] font-semibold text-base-content">{v.name}</b>
-            <small class="block text-xs text-subtle">{voice_quality(v.quality)}</small>
-          </span>
-          <small :if={v.id == @voice} class="text-sm text-subtle">current</small>
-        </button>
+          <button
+            type="button"
+            id={"voice-opt-#{i}"}
+            role="radio"
+            aria-checked={to_string(row.chosen?)}
+            aria-label={row.label}
+            class="opt flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-3 text-left active:bg-base-200"
+            data-voice={row.voice.id}
+            data-current={row.chosen? && "true"}
+            data-speaking={row.speaking? && "true"}
+            phx-click="voice_native_pick_voice"
+            phx-value-voice={row.voice.id}
+          >
+            <span class="flex size-5 flex-none items-center justify-center" aria-hidden="true">
+              <span
+                :if={row.chosen?}
+                data-role="voice-chosen"
+                class="hero-check size-5 text-base-content"
+              >
+              </span>
+            </span>
+            <span class="min-w-0 flex-1">
+              <b class="block text-[15px] font-medium text-base-content">{row.voice.name}</b>
+              <small class="block text-xs text-subtle">{voice_quality(row.voice.quality)}</small>
+              <span
+                :if={row.speaking?}
+                data-role="voice-speaking-now"
+                class="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-base-content"
+              >
+                <span class="inline-block size-2 rounded-full bg-base-content" aria-hidden="true">
+                </span>
+                Speaking now
+              </span>
+            </span>
+            <small
+              :if={row.state.text}
+              data-role="voice-state"
+              class="flex-none text-right text-xs font-normal text-secondary tabular-nums"
+            >
+              {row.state.text}
+            </small>
+          </button>
+          <button
+            :if={row.state.action}
+            type="button"
+            data-role={"voice-#{row.state.action}"}
+            class="min-h-11 min-w-11 flex-none rounded-lg px-2 text-sm font-medium text-base-content underline underline-offset-2 active:bg-base-200"
+            phx-click="voice_native_pick_voice"
+            phx-value-voice={row.voice.id}
+            aria-label={"#{action_label(row.state.action)} #{row.voice.name}"}
+          >
+            {action_label(row.state.action)}
+          </button>
+        </div>
       </div>
       <div class="flex flex-col gap-1 px-2.5 pt-2 pb-1">
-        <p
-          :if={@missing? and not is_nil(@current) and not @pocket_missing?}
-          id="voice-native-voice-missing"
-          class="text-xs text-secondary"
-        >
-          Your chosen voice isn't available. Using {@current.name} instead.
-        </p>
-        <p :if={@pocket.progress} id="voice-native-pocket-progress" class="text-xs text-secondary">
-          {@pocket.progress}
-        </p>
-        <p :if={@pocket.meanwhile} id="voice-native-pocket-meanwhile" class="text-xs text-secondary">
-          {@pocket.meanwhile}
-        </p>
-        <p
-          :if={@pocket.unavailable}
-          id="voice-native-pocket-unavailable"
-          class="text-xs text-secondary"
-        >
-          Pocket TTS unavailable
-        </p>
-        <p :if={@pocket.credit} id="voice-native-pocket-credit" class="text-xs text-secondary">
-          {@pocket.credit}
+        <p :if={@credit} id="voice-native-pocket-credit" class="text-xs text-secondary">
+          {@credit}
         </p>
       </div>
     </.sheet>
@@ -1174,31 +1263,105 @@ defmodule PlatformWeb.Components.Voice do
   end
 
   @doc """
-  The lines under the reply-voice list for Pocket TTS: `progress`
-  ("Downloading Pocket TTS · N%"), `meanwhile` ("Speaking with <system voice>
-  until it finishes"), `unavailable` and `credit` (the CC BY attribution,
-  whenever Pocket TTS is the chosen voice). All nil/false for a system voice.
+  The voice really producing sound (task 01a22e7c): the plugin's `speaking`
+  while it reports a fallback, for the voice chosen now or for an earlier
+  pick it has not read a reply in since (stage 5: a new pick moves "Speaking
+  now" only once the plugin speaks in it); else the chosen voice when it can
+  read (a system voice, or a Pocket voice that is ready and not refused);
+  else the best system voice, which reads in its place. nil when the plugin
+  says none can.
   """
-  def pocket_status(current, system, pocket_missing?)
+  def speaking_voice(voices, current, speaking, speaking_for, fallback)
 
-  def pocket_status(%{quality: "neural"} = pocket, system, _missing?) do
-    model = Map.get(pocket, :model) || %{state: "absent", received: 0, total: 0}
-    waiting? = model.state in ~w(absent downloading compiling)
+  def speaking_voice(_voices, nil, _speaking, _for, _fallback), do: nil
 
-    %{
-      progress:
-        if(model.state == "downloading", do: "Downloading Pocket TTS · #{percent(model)}%"),
-      meanwhile: if(waiting? and system, do: "Speaking with #{system.name} until it finishes"),
-      unavailable: model.state == "failed",
-      credit: pocket_credit(pocket.id)
-    }
+  def speaking_voice(_voices, _current, speaking, speaking_for, fallback)
+      when is_binary(speaking_for) and is_binary(fallback),
+      do: speaking
+
+  def speaking_voice(voices, %{quality: "neural"} = current, _speaking, _for, _fallback) do
+    ready? = match?(%{model: %{state: "ready"}}, current) and Map.get(current, :refused) != true
+
+    if ready? do
+      current.id
+    else
+      case Enum.find(voices, &(&1.quality != "neural")) do
+        %{id: id} -> id
+        nil -> nil
+      end
+    end
   end
 
-  def pocket_status(_current, _system, true),
-    do: %{progress: nil, meanwhile: nil, unavailable: true, credit: nil}
+  def speaking_voice(_voices, current, _speaking, _for, _fallback), do: current.id
 
-  def pocket_status(_current, _system, _missing?),
-    do: %{progress: nil, meanwhile: nil, unavailable: false, credit: nil}
+  @doc """
+  A row's state label and its text button (P4/P5, canvas 01a22e7e), as
+  `%{text, action}`; `action` is nil, `:retry` or `:download`. `reported?`
+  is whether the plugin's `fallback` reason is about this row's voice: the
+  voice it was last asked to read in, not necessarily the one chosen now.
+
+      iex> PlatformWeb.Components.Voice.voice_state(%{quality: "neural", model: %{state: "downloading", received: 40, total: 100}}, true, nil)
+      %{text: "Downloading… 40%", action: nil}
+
+      iex> PlatformWeb.Components.Voice.voice_state(%{quality: "premium"}, false, "no_tts")
+      %{text: "Not available on this phone", action: nil}
+  """
+  def voice_state(voice, reported?, fallback)
+
+  def voice_state(%{quality: "neural"} = v, reported?, fallback) do
+    model = Map.get(v, :model) || %{state: "absent", received: 0, total: 0}
+
+    cond do
+      Map.get(v, :refused) == true or (reported? and fallback == "refused") ->
+        %{text: "Can't play on this phone", action: nil}
+
+      model.state == "ready" ->
+        %{text: "Ready", action: nil}
+
+      model.state in ~w(downloading compiling) ->
+        %{text: "Downloading… #{percent(model)}%", action: nil}
+
+      model.state == "failed" or (reported? and fallback == "download_failed") ->
+        %{text: "Couldn't download.", action: :retry}
+
+      true ->
+        %{text: download_label(v), action: :download}
+    end
+  end
+
+  def voice_state(_system, _reported?, "no_tts"),
+    do: %{text: "Not available on this phone", action: nil}
+
+  def voice_state(_system, _reported?, _fallback),
+    do: %{text: "Built into this phone", action: nil}
+
+  # "Download · 3.1 MB" (decimal megabytes, one decimal); "Download" without a size.
+  defp download_label(%{size: size}) when is_integer(size) and size > 0,
+    do: "Download · #{:erlang.float_to_binary(size / 1_000_000, decimals: 1)} MB"
+
+  defp download_label(_voice), do: "Download"
+
+  defp action_label(:retry), do: "Retry"
+  defp action_label(:download), do: "Download"
+
+  # The radio's accessible name reads its state (canvas Accessibility), e.g.
+  # "Pocket TTS (Alba), chosen, downloading 40 percent".
+  defp voice_option_label(v, chosen?, speaking?, state) do
+    [
+      v.name,
+      chosen? && "chosen",
+      speaking? && "speaking now",
+      state.text &&
+        state.text |> String.replace("%", " percent") |> String.replace("…", "") |> spoken_state()
+    ]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join(", ")
+  end
+
+  defp spoken_state(text) do
+    text = text |> String.trim_trailing(".") |> String.replace(~r/\s+/, " ")
+    String.downcase(String.first(text)) <> String.slice(text, 1..-1//1)
+  end
 
   # The Pocket TTS voices whose source clip is CC BY 4.0 and so must be
   # credited too (task 01a20fdd stage 4; clients/ios/.../PocketTTS/THIRD_PARTY.md).

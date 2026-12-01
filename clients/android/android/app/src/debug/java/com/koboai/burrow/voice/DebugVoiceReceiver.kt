@@ -19,6 +19,8 @@ import com.koboai.burrow.voice.pocket.PocketSupport
 import com.koboai.burrow.voice.pocket.PocketVoices
 import com.koboai.burrow.voice.pocket.PocketWarmUp
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -36,6 +38,12 @@ import kotlin.math.abs
  *   synthesize a fixed three-sentence paragraph. Logs bytes, ms, RTF, peak
  *   PSS, each graph's accelerator and each sentence's synthesis time, and the
  *   start-up transient's level. Never any text.
+ * - `pocket_dump` (task 01a22e7c), optionally with `--es voices marius,alba`
+ *   (default: every voice): downloads the model and those voices, loads
+ *   every graph on CPU, synthesizes [PocketWarmUp.SENTENCE] in each voice and
+ *   writes the RAW PCM (before PocketSpeaker.shaped), 24 kHz mono float32
+ *   little-endian, to `files/pocket-dump/<voice>_cpu_24k_f32le.bin`. Pull it
+ *   with `run-as <package> cat`. Source of the speech-check test fixture.
  * - `pocket_reset`: deletes the model directory.
  * - `force_gate` with `--es gate supported` or `--es gate <reason>`: the
  *   Pocket gate's answer, kept across relaunches; `--es gate clear` drops it.
@@ -55,6 +63,10 @@ class DebugVoiceReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         when (intent.getStringExtra("action")) {
             "pocket_probe" -> Executors.newSingleThreadExecutor().execute { probe(app) }
+            "pocket_dump" -> {
+                val names = intent.getStringExtra("voices")?.split(',')?.map { it.trim() }
+                Executors.newSingleThreadExecutor().execute { dump(app, names) }
+            }
             "pocket_reset" -> {
                 directory(app).deleteRecursively()
                 Handler(Looper.getMainLooper()).post {
@@ -149,6 +161,40 @@ class DebugVoiceReceiver : BroadcastReceiver() {
         } finally {
             sampling.shutdownNow()
             Log.i(TAG, "probe done peak_pss_kb=${peak.get()}")
+        }
+    }
+
+    private fun dump(
+        app: Context,
+        names: List<String>?,
+    ) {
+        try {
+            val dir = directory(app)
+            val voices = PocketManifest.VOICES.filter { names == null || it.name in names }
+            val files = PocketManifest.FILES + voices.map { it.file }
+            val store = PocketModelStore(dir, files.distinct(), HttpRangeFetcher(), null, { it.run() }, { it() })
+            store.prepare()
+            Log.i(TAG, "dump download state=${store.state.name}")
+            if (store.state != PocketModelState.Ready) return
+            val engine = LiteRtPocketEngine(dir).also { it.forceCpu() }
+            val placements = engine.load()
+            val out = File(app.filesDir, "pocket-dump").also { it.mkdirs() }
+            voices.forEach { voice ->
+                val t0 = SystemClock.elapsedRealtime()
+                val pcm = engine.synthesize(PocketWarmUp.SENTENCE, voice.name) { false }
+                val bytes = ByteBuffer.allocate(pcm.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+                pcm.forEach { bytes.putFloat(it) }
+                File(out, "${voice.name}_cpu_24k_f32le.bin").writeBytes(bytes.array())
+                Log.i(
+                    TAG,
+                    "dump voice=${voice.name} samples=${pcm.size} synth_ms=${SystemClock.elapsedRealtime() - t0} placements=$placements",
+                )
+            }
+            engine.release()
+        } catch (e: Exception) {
+            Log.i(TAG, "dump failed ${e.javaClass.simpleName}: ${e.message?.take(200)}")
+        } finally {
+            Log.i(TAG, "dump done")
         }
     }
 

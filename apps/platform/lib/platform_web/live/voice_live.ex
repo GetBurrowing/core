@@ -250,6 +250,9 @@ defmodule PlatformWeb.VoiceLive do
   @max_pocket_voices 32
   @voice_qualities ~w(neural premium enhanced default)
   @model_states ~w(absent downloading compiling ready failed)
+  # Why the reply voice is not the one picked (task 01a22e7c): the Android
+  # plugin's `voice {chosen, speaking, reason}` event.
+  @fallback_reasons ~w(model_not_ready download_failed refused unsupported no_tts)
   @max_retired 8
   @native_reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
@@ -308,6 +311,10 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_voice, nil)
       |> assign(:native_voice_missing?, false)
       |> assign(:native_pocket_missing?, false)
+      |> assign(:native_speaking_voice, nil)
+      |> assign(:native_chosen_voice, nil)
+      |> assign(:native_fallback_reason, nil)
+      |> assign(:native_ready_announced, MapSet.new())
       |> assign(:native_stream, nil)
       |> assign(:native_retired, [])
       |> assign(:voice_visible?, true)
@@ -357,7 +364,10 @@ defmodule PlatformWeb.VoiceLive do
           </div>
         </header>
         <.thread_line partner={@partner} context={@context} />
-        <.service_notice text={@service_notice} />
+        <.service_notice
+          text={@service_notice}
+          tone={if @native_fallback_reason == "no_tts", do: :reduced, else: :switched}
+        />
         <.desktop_notice
           desktop?={@desktop?}
           reason={@desktop_notice}
@@ -397,11 +407,12 @@ defmodule PlatformWeb.VoiceLive do
           announce={@native_announce}
           voices={@native_voices}
           voice={@native_voice}
-          voice_missing?={@native_voice_missing?}
-          pocket_missing?={@native_pocket_missing?}
           voice_sheet?={@sheet == :voice}
           desktop?={@desktop?}
           desktop_mic={@desktop_notice && DesktopNotice.mic(@desktop_notice)}
+          speaking={@native_speaking_voice}
+          speaking_for={@native_chosen_voice}
+          fallback={@native_fallback_reason}
         />
       </div>
     </Layouts.app>
@@ -774,7 +785,8 @@ defmodule PlatformWeb.VoiceLive do
      |> assign(:native_voices, voices)
      |> assign(:native_voice, voice)
      |> assign(:native_voice_missing?, params["missing"] == true)
-     |> assign(:native_pocket_missing?, params["missing_pocket"] == true)}
+     |> assign(:native_pocket_missing?, params["missing_pocket"] == true)
+     |> assign_fallback_notice()}
   end
 
   def handle_event("voice_native_voices", _params, socket), do: {:noreply, socket}
@@ -798,6 +810,32 @@ defmodule PlatformWeb.VoiceLive do
   end
 
   def handle_event("voice_native_model", _params, socket), do: {:noreply, socket}
+
+  # Which voice is really speaking (task 01a22e7c): `speaking` is the voice
+  # producing sound (nil when none can), `reason` why it is not `chosen`.
+  # The notice line under the partner name follows the reason; it clears with
+  # no extra notice when the reason goes back to nil, and a voice that was
+  # still downloading is announced once as ready.
+  def handle_event(
+        "voice_native_speaking_voice",
+        params,
+        %{assigns: %{on_device?: true}} = socket
+      )
+      when is_map(params) do
+    chosen = voice_id(params["chosen"])
+    reason = if params["reason"] in @fallback_reasons, do: params["reason"]
+    previous = socket.assigns.native_fallback_reason
+
+    {:noreply,
+     socket
+     |> assign(:native_chosen_voice, chosen)
+     |> assign(:native_speaking_voice, voice_id(params["speaking"]))
+     |> assign(:native_fallback_reason, reason)
+     |> assign_fallback_notice()
+     |> announce_ready(previous, reason, chosen)}
+  end
+
+  def handle_event("voice_native_speaking_voice", _params, socket), do: {:noreply, socket}
 
   # Time to first sound (test builds only): logged for the device report,
   # with no reply text.
@@ -824,6 +862,7 @@ defmodule PlatformWeb.VoiceLive do
        |> assign(:native_voice, id)
        |> assign(:native_voice_missing?, false)
        |> assign(:native_pocket_missing?, false)
+       |> assign_fallback_notice()
        |> push_event("voice_native_voice", %{id: id})}
     else
       {:noreply, socket}
@@ -1547,13 +1586,115 @@ defmodule PlatformWeb.VoiceLive do
     quality = if v["quality"] in @voice_qualities, do: v["quality"], else: "default"
     entry = %{id: id, name: String.slice(name, 0, 60), quality: quality}
 
-    case quality == "neural" && model_entry(v["model"]) do
-      %{} = model -> [Map.put(entry, :model, model)]
-      _ -> [entry]
-    end
+    entry =
+      case quality == "neural" && model_entry(v["model"]) do
+        %{} = model -> Map.put(entry, :model, model)
+        _ -> entry
+      end
+
+    [pocket_extras(entry, v)]
   end
 
   defp voice_entry(_voice), do: []
+
+  # Android's Pocket rows (task 01a22e7c): the bytes a pick still downloads,
+  # and whether this phone refused the voice's output.
+  defp pocket_extras(%{quality: "neural"} = entry, v) do
+    entry
+    |> put_if(:size, v["size"], is_integer(v["size"]) and v["size"] >= 0)
+    |> put_if(:refused, v["refused"], is_boolean(v["refused"]))
+  end
+
+  defp pocket_extras(entry, _v), do: entry
+
+  defp put_if(map, key, value, true), do: Map.put(map, key, value)
+  defp put_if(map, _key, _value, false), do: map
+
+  defp voice_id(id) when is_binary(id) and id != "" and byte_size(id) <= 200, do: id
+  defp voice_id(_id), do: nil
+
+  @doc """
+  The Voice tab's notice line for a reply voice fallback (task 01a22e7c), the
+  canvas lines N1-N4 verbatim: `reason` from the plugin's `voice` event,
+  `voice` the chosen voice's row name, `partner` the agent's name. nil when
+  nothing needs saying (no reason, or `unsupported`, for which the canvas has
+  no line).
+
+      iex> PlatformWeb.VoiceLive.fallback_notice("model_not_ready", "Pocket TTS (Alba)", "Burrow")
+      "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."
+
+      iex> PlatformWeb.VoiceLive.fallback_notice(nil, "Pocket TTS (Alba)", "Burrow")
+      nil
+  """
+  def fallback_notice("model_not_ready", voice, _partner),
+    do: "Spoken replies are using the system voice until #{voice} is ready."
+
+  def fallback_notice("download_failed", voice, _partner),
+    do: "Spoken replies are using the system voice. #{voice} didn't download."
+
+  def fallback_notice("refused", voice, _partner),
+    do:
+      "Spoken replies are using the system voice. #{voice} didn't sound right on this phone and wasn't played; pick another voice."
+
+  def fallback_notice("no_tts", _voice, partner),
+    do: "#{partner} can't speak right now. Replies appear in chat."
+
+  def fallback_notice(_reason, _voice, _partner), do: nil
+
+  # The plugin's reason stays as it reported it (Speaking now still follows
+  # it), but a line about one voice (still downloading, didn't download,
+  # refused) shows only while that voice is the one chosen now: a pick of
+  # another voice clears it until the plugin reports on that one (task
+  # 01a22e7c stage 5). "can't speak right now" is about the phone, not a
+  # voice, and stays.
+  defp assign_fallback_notice(socket) do
+    assign(
+      socket,
+      :service_notice,
+      fallback_notice(
+        current_fallback(socket),
+        chosen_voice_name(socket),
+        partner_name(socket)
+      )
+    )
+  end
+
+  defp current_fallback(%{assigns: assigns}) do
+    reason = assigns.native_fallback_reason
+    chosen = assigns.native_chosen_voice
+
+    if reason != "no_tts" and is_binary(chosen) and chosen != assigns.native_voice,
+      do: nil,
+      else: reason
+  end
+
+  defp chosen_voice_name(%{assigns: %{native_chosen_voice: id, native_voices: voices}}) do
+    case Enum.find(voices, &(&1.id == id)) do
+      %{name: name} -> name
+      nil -> "The chosen voice"
+    end
+  end
+
+  defp partner_name(%{assigns: %{partner: %{agent: %{name: name}}}}) when is_binary(name),
+    do: name
+
+  defp partner_name(_socket), do: "Your agent"
+
+  # "<Voice> is ready.", politely and once per voice, when a voice the
+  # system voice stood in for while it downloaded is the one speaking again.
+  defp announce_ready(socket, "model_not_ready", nil, chosen) when is_binary(chosen) do
+    announced = socket.assigns.native_ready_announced
+
+    if MapSet.member?(announced, chosen) do
+      socket
+    else
+      socket
+      |> assign(:native_announce, "#{chosen_voice_name(socket)} is ready.")
+      |> assign(:native_ready_announced, MapSet.put(announced, chosen))
+    end
+  end
+
+  defp announce_ready(socket, _previous, _reason, _chosen), do: socket
 
   # Pocket TTS's model as the picker shows it; nil for anything malformed.
   defp model_entry(%{"state" => state} = m) when state in @model_states do
@@ -1586,6 +1727,7 @@ defmodule PlatformWeb.VoiceLive do
     socket
     |> drop_native()
     |> assign(:partner, partner)
+    |> assign_fallback_notice()
     |> assign(:sheet, nil)
     |> stream(:turns, [], reset: true)
     |> reopen_native()

@@ -45,6 +45,11 @@ const usedMethods = new Set([
   ...all(hookJs, /_nativeCall\("(\w+)"/g),
 ])
 const usedEvents = new Set(all(hookJs, /\bon\("(\w+)"/g))
+// Events only the Android plugin sends (task 01a22e7c: `voice`, which voice is
+// really speaking). The web listens for them everywhere; on iOS the listener
+// never fires. BurrowVoiceContractTests.swift holds the same list.
+const ANDROID_ONLY_EVENTS = ["voice"]
+const sharedEvents = new Set([...usedEvents].filter((e) => !ANDROID_ONLY_EVENTS.includes(e)))
 
 describe("on-device voice contract: BurrowVoicePlugin.swift vs the web", () => {
   it("the web looks the plugin up by its jsName", () => {
@@ -61,7 +66,7 @@ describe("on-device voice contract: BurrowVoicePlugin.swift vs the web", () => {
     ]) {
       expect(usedMethods, m).toContain(m)
     }
-    for (const e of ["partial", "ended", "speech", "route", "model"]) expect(usedEvents, e).toContain(e)
+    for (const e of ["partial", "ended", "speech", "route", "model", "voice"]) expect(usedEvents, e).toContain(e)
   })
 
   it("every method the web calls is a promise method the plugin registers, with an @objc body", () => {
@@ -72,8 +77,9 @@ describe("on-device voice contract: BurrowVoicePlugin.swift vs the web", () => {
     }
   })
 
-  it("every event the web listens for is one the plugin sends", () => {
-    for (const e of usedEvents) expect(swiftEvents, `${e} is not sent`).toContain(e)
+  it("every event the web listens for is one the plugin sends (but the Android-only ones)", () => {
+    for (const e of sharedEvents) expect(swiftEvents, `${e} is not sent`).toContain(e)
+    for (const e of ANDROID_ONLY_EVENTS) expect(swiftEvents, `${e} is Android-only`).not.toContain(e)
   })
 
   it("the capabilities keys the web reads are the ones the plugin resolves", () => {
@@ -114,9 +120,11 @@ describe("on-device voice contract: BurrowVoicePlugin.kt (Android) vs the web an
     }
   })
 
-  it("the Kotlin and Swift plugins declare the same methods and events", () => {
+  it("the Kotlin and Swift plugins declare the same methods and events, but the Android-only ones", () => {
     expect([...kotlinMethods].sort()).toEqual([...swiftMethods].sort())
-    expect([...kotlinEvents].sort()).toEqual([...swiftEvents].sort())
+    const shared = [...kotlinEvents].filter((e) => !ANDROID_ONLY_EVENTS.includes(e))
+    expect(shared.sort()).toEqual([...swiftEvents].sort())
+    for (const e of ANDROID_ONLY_EVENTS) expect(kotlinEvents, e).toContain(e)
   })
 
   it("the capabilities keys the web reads are ones the Android plugin resolves", () => {

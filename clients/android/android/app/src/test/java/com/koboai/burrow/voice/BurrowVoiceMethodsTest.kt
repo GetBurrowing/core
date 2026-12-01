@@ -60,7 +60,8 @@ class BurrowVoiceMethodsTest {
 
     @Test
     fun `the events are the iOS names, and the source sends exactly those`() {
-        assertEquals(listOf("partial", "final", "ended", "route", "speech", "model"), BurrowVoicePlugin.EVENTS)
+        // `voice` is Android-only (task 01a22e7c); the web contract scan allows exactly that one.
+        assertEquals(listOf("partial", "final", "ended", "route", "speech", "model", "voice"), BurrowVoicePlugin.EVENTS)
         val listed =
             EVENTS_DECL
                 .find(source)!!

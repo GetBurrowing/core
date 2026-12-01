@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -20,6 +21,9 @@ import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import com.koboai.burrow.BuildConfig
 import com.koboai.burrow.voice.pocket.PocketManifest
+import com.koboai.burrow.voice.pocket.PocketPlacement
+import com.koboai.burrow.voice.pocket.PocketSpeaker
+import com.koboai.burrow.voice.pocket.PocketVoice
 import com.koboai.burrow.voice.pocket.PocketVoices
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -80,6 +84,9 @@ class BurrowVoicePlugin : Plugin() {
     var isTestBuild: () -> Boolean = { BuildConfig.DEBUG }
     var openAppSettings: () -> Boolean = { false }
 
+    /** Whether the screen is on (PowerManager.isInteractive): with it off, a fallback is announced aloud once. */
+    var isInteractive: () -> Boolean = { true }
+
     /** Runs a method's body on the main thread. */
     var onMain: (() -> Unit) -> Unit = { task -> Handler(Looper.getMainLooper()).post(task) }
 
@@ -105,6 +112,18 @@ class BurrowVoicePlugin : Plugin() {
     private var droppedId: String? = null
     private var engine: AndroidTtsEngine? = null
 
+    /** The streamed reply's part seq -> the reading speaker's seq (a spoken notice or a hand-off shifts it). */
+    private var seqShift = 0
+
+    /** The reply Pocket TTS is reading, and in which voice: a refusal mid-reply hands it to the system voice. */
+    private var pocketReading: Pair<String, PocketVoice>? = null
+
+    /** The last `voice` event sent: {chosen, speaking, reason}. */
+    private var lastVoice: Triple<String?, String?, String?>? = null
+
+    /** The spoken notice is said at most once per process. */
+    private var spokenNoticeGiven = false
+
     override fun load() {
         val app = context.applicationContext
         live = WeakReference(this)
@@ -121,7 +140,14 @@ class BurrowVoicePlugin : Plugin() {
             speaker = SystemReplySpeaker(tts, SystemReplyFocus(app)) { languageTag() }
             voiceCatalog = EngineVoiceCatalog(tts)
         }
-        if (pocket == null) pocket = PocketVoices.forContext(app) { data -> emit("model", data) }
+        if (pocket == null) {
+            pocket =
+                PocketVoices.forContext(app) { data ->
+                    emit("model", data)
+                    modelChanged()
+                }
+        }
+        isInteractive = { app.getSystemService(PowerManager::class.java)?.isInteractive != false }
         app.registerComponentCallbacks(
             object : ComponentCallbacks2 {
                 override fun onTrimMemory(level: Int) {
@@ -162,6 +188,14 @@ class BurrowVoicePlugin : Plugin() {
     }
 
     private fun onSpeech(event: ReplySpeechEvent) {
+        val reading = pocketReading
+        if (reading != null && reading.first == event.id) {
+            if (event.state == ReplySpeechEvent.STOPPED && event.reason == PocketSpeaker.REASON_REFUSED) {
+                if (handOff(event, reading.second)) return
+            }
+            val ended = event.state == ReplySpeechEvent.FINISHED || event.state == ReplySpeechEvent.STOPPED
+            if (ended) pocketReading = null
+        }
         VoiceTrace.log { "speech id=${event.id} state=${event.state} reason=${event.reason ?: "-"}" }
         emit("speech", event.data())
         val ended = event.state == ReplySpeechEvent.FINISHED || event.state == ReplySpeechEvent.STOPPED
@@ -328,11 +362,24 @@ class BurrowVoicePlugin : Plugin() {
         refuseReply(id)?.let { return it }
         val chosen = choose(requested)
         trace(id, chosen)
-        chosen.speaker.unavailableReason(chosen.voice)?.let { return unheard(id, it) }
+        chosen.speaker.unavailableReason(chosen.voice)?.let {
+            reportVoice(chosen.requested, null, VOICE_NO_TTS)
+            return unheard(id, it)
+        }
+        reportVoice(chosen.requested, chosen.voice, chosen.voiceReason)
         activate(chosen.speaker)
         stream = null
         streamSpeaker = null
-        chosen.speaker.speak(id, text, chosen.voice)
+        reading(id, chosen)
+        val notice = spokenNotice(chosen)
+        if (notice == null) {
+            chosen.speaker.speak(id, text, chosen.voice)
+        } else {
+            chosen.speaker.begin(id, chosen.voice)
+            chosen.speaker.append(id, 0, notice)
+            chosen.speaker.append(id, 1, text)
+            chosen.speaker.finish(id)
+        }
         val result = JSObject().put("spoken", true).put("voice", chosen.voice ?: JSONObject.NULL).put("fellBack", chosen.fellBack)
         chosen.reason?.let { result.put("reason", it) }
         return result
@@ -349,7 +396,7 @@ class BurrowVoicePlugin : Plugin() {
         VoiceTrace.log { "part id=$id seq=$seq final=$final chars=$size" }
         val reading = streamSpeaker
         if (stream == id && reading != null) {
-            reading.append(id, seq, text)
+            reading.append(id, seq + seqShift, text)
             if (final) reading.finish(id)
             return JSObject().put("spoken", true)
         }
@@ -357,12 +404,23 @@ class BurrowVoicePlugin : Plugin() {
         refuseReply(id)?.let { return it }
         val chosen = choose(requested)
         trace(id, chosen)
-        chosen.speaker.unavailableReason(chosen.voice)?.let { return unheard(id, it) }
+        chosen.speaker.unavailableReason(chosen.voice)?.let {
+            reportVoice(chosen.requested, null, VOICE_NO_TTS)
+            return unheard(id, it)
+        }
+        reportVoice(chosen.requested, chosen.voice, chosen.voiceReason)
         activate(chosen.speaker)
         chosen.speaker.begin(id, chosen.voice)
         stream = id
         streamSpeaker = chosen.speaker
-        chosen.speaker.append(id, seq, text)
+        reading(id, chosen)
+        val notice = spokenNotice(chosen)
+        seqShift = 0
+        if (notice != null) {
+            chosen.speaker.append(id, 0, notice)
+            seqShift = 1
+        }
+        chosen.speaker.append(id, seq + seqShift, text)
         if (final) chosen.speaker.finish(id)
         return JSObject()
             .put("spoken", true)
@@ -385,7 +443,14 @@ class BurrowVoicePlugin : Plugin() {
         val speaker: VoiceSpeaking,
         val voice: String?,
         val fellBack: Boolean,
+        /** The speak result's `reason`, unchanged for older JS. */
         val reason: String?,
+        /** The voice asked for (the `voice` event's `chosen`). */
+        val requested: String?,
+        /** The `voice` event's reason; null when [voice] is the one asked for. */
+        val voiceReason: String? = null,
+        /** The Pocket voice reading, when [speaker] is Pocket's. */
+        val pocketVoice: PocketVoice? = null,
     )
 
     /**
@@ -398,19 +463,118 @@ class BurrowVoicePlugin : Plugin() {
         val installed = voiceCatalog.installedVoices()
         if (PocketManifest.isPocket(requested)) {
             val best = ReplyVoicePicker.best(languageTag(), installed)?.id
-            val voice = PocketManifest.voiceFor(requested) ?: return Choice(speaker, best, true, "unknown_voice")
+            val voice =
+                PocketManifest.voiceFor(requested)
+                    ?: return Choice(speaker, best, true, "unknown_voice", requested, VOICE_UNSUPPORTED)
             val voices = pocket
+            // Refused on this phone (task 01a22e7c): straight to the system voice, no Pocket attempt.
+            if (voices != null && voices.refused(voice)) {
+                return Choice(speaker, best, true, VOICE_REFUSED, requested, VOICE_REFUSED)
+            }
             return when (voices?.availability(voice) ?: PocketVoices.Availability.UNSUPPORTED) {
-                PocketVoices.Availability.READY -> Choice(voices!!.speaker().also { wire(it) }, voice.id, false, null)
+                PocketVoices.Availability.READY ->
+                    Choice(voices!!.speaker().also { wire(it) }, voice.id, false, null, requested, null, voice)
                 PocketVoices.Availability.NOT_READY -> {
-                    voices!!.prepare(voice)
-                    Choice(speaker, best, true, "model_not_ready")
+                    // A failed download is not retried behind the reader's back: the pick (Retry) does that.
+                    val failure = voices!!.failure(voice)
+                    if (failure == null) voices.prepare(voice)
+                    Choice(speaker, best, true, "model_not_ready", requested, notReadyReason(failure))
                 }
-                PocketVoices.Availability.UNSUPPORTED -> Choice(speaker, best, true, "unsupported")
+                PocketVoices.Availability.UNSUPPORTED -> Choice(speaker, best, true, "unsupported", requested, VOICE_UNSUPPORTED)
             }
         }
         val (voice, fellBack) = ReplyVoicePicker.resolve(requested, languageTag(), installed)
-        return Choice(speaker, voice?.id, fellBack, null)
+        return Choice(speaker, voice?.id, fellBack, null, requested ?: voice?.id)
+    }
+
+    /**
+     * Sends `voice {chosen, speaking, reason}` (task 01a22e7c) whenever the
+     * voice reading differs from the one asked for, and once more when they
+     * match again. A reply in the voice asked for, after one that was too,
+     * sends nothing.
+     */
+    private fun reportVoice(
+        chosen: String?,
+        speaking: String?,
+        reason: String?,
+    ) {
+        val next = Triple(chosen, speaking, reason)
+        val last = lastVoice
+        if (next == last) return
+        lastVoice = next
+        if (reason == null && last?.third == null) return
+        VoiceTrace.log { "voice chosen=${chosen ?: "-"} speaking=${speaking ?: "-"} reason=${reason ?: "-"}" }
+        val data =
+            JSObject()
+                .put("chosen", chosen ?: JSONObject.NULL)
+                .put("speaking", speaking ?: JSONObject.NULL)
+                .put("reason", reason ?: JSONObject.NULL)
+        emit("voice", data)
+    }
+
+    /** A `model` event: a Pocket voice reported not ready (or not downloaded) that now is sends `voice` with no reason. */
+    fun modelChanged() {
+        val (chosen, _, reason) = lastVoice ?: return
+        if (reason != VOICE_MODEL_NOT_READY && reason != VOICE_DOWNLOAD_FAILED) return
+        val voice = PocketManifest.voiceFor(chosen) ?: return
+        val voices = pocket ?: return
+        if (voices.availability(voice) == PocketVoices.Availability.READY && !voices.refused(voice)) {
+            reportVoice(chosen, voice.id, null)
+        }
+    }
+
+    private fun reading(
+        id: String,
+        chosen: Choice,
+    ) {
+        pocketReading = chosen.pocketVoice?.let { id to it }
+    }
+
+    /**
+     * "I'll answer with the system voice." before the reply, once per process,
+     * when a fallback begins while the screen is off (01a223a2's rule).
+     */
+    private fun spokenNotice(chosen: Choice): String? {
+        if (chosen.voiceReason == null || chosen.speaker !== speaker) return null
+        return spokenNotice()
+    }
+
+    private fun spokenNotice(): String? {
+        if (spokenNoticeGiven || isInteractive()) return null
+        spokenNoticeGiven = true
+        return SPOKEN_NOTICE
+    }
+
+    /**
+     * Pocket refused a sentence of reply [ReplySpeechEvent.id] mid-reply
+     * (task 01a22e7c): the refusal is remembered, the system voice reads what
+     * was not spoken and every later part, and nothing of the refused audio
+     * played. False when no system voice can read it either (`no_tts`): the
+     * stop then goes to the page as it is.
+     */
+    private fun handOff(
+        event: ReplySpeechEvent,
+        voice: PocketVoice,
+    ): Boolean {
+        pocketReading = null
+        pocket?.recordRefusal(voice)
+        val best = ReplyVoicePicker.best(languageTag(), voiceCatalog.installedVoices())?.id
+        if (speaker.unavailableReason(best) != null) {
+            reportVoice(voice.id, null, VOICE_NO_TTS)
+            return false
+        }
+        reportVoice(voice.id, best, VOICE_REFUSED)
+        VoiceTrace.log { "handoff id=${event.id} sentences=${event.unspoken.size} final=${event.final}" }
+        val lines = listOfNotNull(spokenNotice()) + event.unspoken
+        speaker.begin(event.id, best)
+        lines.forEachIndexed { i, line -> speaker.append(event.id, i, line) }
+        val streaming = stream == event.id
+        if (streaming) {
+            streamSpeaker = speaker
+            seqShift = lines.size - event.nextSeq
+        }
+        if (event.final || !streaming) speaker.finish(event.id)
+        return true
     }
 
     private fun wire(reader: VoiceSpeaking) {
@@ -632,6 +796,25 @@ class BurrowVoicePlugin : Plugin() {
         const val REASON_ROUTE_LOST = "route_lost"
         const val REASON_REPLACED = "replaced"
 
+        /** The `voice` event's reasons (task 01a22e7c). */
+        const val VOICE_MODEL_NOT_READY = "model_not_ready"
+        const val VOICE_DOWNLOAD_FAILED = "download_failed"
+        const val VOICE_REFUSED = "refused"
+        const val VOICE_UNSUPPORTED = "unsupported"
+        const val VOICE_NO_TTS = "no_tts"
+        val VOICE_REASONS = listOf(VOICE_MODEL_NOT_READY, VOICE_DOWNLOAD_FAILED, VOICE_REFUSED, VOICE_UNSUPPORTED, VOICE_NO_TTS)
+
+        /** Said once per process, before the reply, when a fallback begins with the screen off. */
+        const val SPOKEN_NOTICE = "I'll answer with the system voice."
+
+        /** A failed store's reason -> the `voice` event's: a failed speech check is `refused`, anything else `download_failed`. */
+        fun notReadyReason(failure: String?): String =
+            when (failure) {
+                null -> VOICE_MODEL_NOT_READY
+                PocketPlacement.FAILED_REASON -> VOICE_REFUSED
+                else -> VOICE_DOWNLOAD_FAILED
+            }
+
         /** The `@PluginMethod`s, in the iOS names (BurrowVoiceMethodsTest pins both). */
         val METHODS =
             listOf(
@@ -649,7 +832,7 @@ class BurrowVoicePlugin : Plugin() {
             )
 
         /** The events this plugin sends, in the iOS names. */
-        val EVENTS = listOf("partial", "final", "ended", "route", "speech", "model")
+        val EVENTS = listOf("partial", "final", "ended", "route", "speech", "model", "voice")
     }
 }
 

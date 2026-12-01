@@ -18,7 +18,8 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
   use PlatformWeb.ConnCase, async: false
 
-  doctest PlatformWeb.Components.Voice, only: [pocket_credit: 1]
+  doctest PlatformWeb.Components.Voice, only: [pocket_credit: 1, voice_state: 3]
+  doctest PlatformWeb.VoiceLive, only: [fallback_notice: 3]
 
   import Ecto.Query
   import Phoenix.LiveViewTest
@@ -30,6 +31,7 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
   alias Platform.Repo
   alias PlatformWeb.Components.Voice
   alias PlatformWeb.SpaceTopics
+  alias PlatformWeb.VoiceLive
 
   @reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
@@ -221,11 +223,10 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
       "missing" => true
     })
 
-    assert text(doc(view), "#voice-native-voice-missing") ==
-             "Your chosen voice isn't available. Using Zoe instead."
-
-    pick(view, "v-default")
+    # Task 01a22e7c stage 3: the old line named the wrong voice for a
+    # Pocket choice; the default row now reads as chosen instead.
     refute has_element?(view, "#voice-native-voice-missing")
+    assert has_element?(view, ~s|button[role=radio][data-voice="v-premium"][aria-checked="true"]|)
   end
 
   # ── the on-device turn ────────────────────────────────────────────────
@@ -696,10 +697,22 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
   # The reply-voice sheet's rows as "<name> · <quality>", in order.
   defp rows(d) do
-    for row <- q(d, "#voice-native-voice button") do
+    for row <- q(d, "#voice-native-voice button[role=radio]") do
       name = row |> LazyHTML.query("b") |> LazyHTML.text() |> String.trim()
       quality = row |> LazyHTML.query("small") |> Enum.at(0) |> LazyHTML.text() |> String.trim()
       "#{name} · #{quality}"
+    end
+  end
+
+  # The state label of the row for voice `id`.
+  defp state_of(d, id),
+    do: text(d, ~s|button[role=radio][data-voice="#{id}"] [data-role=voice-state]|)
+
+  # The voice id of the one row marked "Speaking now", or nil.
+  defp speaking_row(d) do
+    case d |> q("button[role=radio][data-speaking]") |> Enum.to_list() do
+      [] -> nil
+      [row] -> row |> LazyHTML.attribute("data-voice") |> hd()
     end
   end
 
@@ -741,7 +754,8 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
            "no line while a system voice is chosen"
   end
 
-  test "picked while downloading: progress, the system voice meanwhile, the credit", %{conn: conn} do
+  test "picked while downloading: progress on the row, the system voice speaking meanwhile, the credit",
+       %{conn: conn} do
     view = ready!(conn)
 
     hook(view, "voice_native_voices", %{
@@ -759,15 +773,15 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     })
 
     d = doc(view)
-    assert text(d, "#voice-native-pocket-progress") == "Downloading Pocket TTS · 42%"
-    assert text(d, "#voice-native-pocket-meanwhile") == "Speaking with Zoe until it finishes"
+    assert state_of(d, "pocket-tts:marius") == "Downloading… 42%"
+    assert speaking_row(d) == "v-premium"
     assert text(d, "#voice-native-pocket-credit") == "Pocket TTS by Kyutai · CC BY 4.0"
-    refute has_element?(view, "#voice-native-pocket-unavailable")
 
     hook(view, "voice_native_model", %{"state" => "ready", "received" => 1000, "total" => 1000})
-    refute has_element?(view, "#voice-native-pocket-progress")
-    refute has_element?(view, "#voice-native-pocket-meanwhile")
-    assert text(doc(view), "#voice-native-pocket-credit") == "Pocket TTS by Kyutai · CC BY 4.0"
+    d = doc(view)
+    assert state_of(d, "pocket-tts:marius") == "Ready"
+    assert speaking_row(d) == "pocket-tts:marius"
+    assert text(d, "#voice-native-pocket-credit") == "Pocket TTS by Kyutai · CC BY 4.0"
   end
 
   test "a CC BY voice credits its source too; a CC0 one only the model (task 01a20fdd stage 4)",
@@ -794,6 +808,413 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
     pick(view, "v-premium")
     refute has_element?(view, "#voice-native-pocket-credit")
+  end
+
+  # ── which voice is really speaking (task 01a22e7c stage 2) ─────────────
+
+  describe "fallback_notice/3" do
+    test "returns each canvas line verbatim per reason, and nil for null" do
+      v = "Pocket TTS (Alba)"
+
+      assert VoiceLive.fallback_notice("model_not_ready", v, "Burrow") ==
+               "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."
+
+      assert VoiceLive.fallback_notice("download_failed", v, "Burrow") ==
+               "Spoken replies are using the system voice. Pocket TTS (Alba) didn't download."
+
+      assert VoiceLive.fallback_notice("refused", v, "Burrow") ==
+               "Spoken replies are using the system voice. Pocket TTS (Alba) didn't sound right on this phone and wasn't played; pick another voice."
+
+      assert VoiceLive.fallback_notice("no_tts", v, "Burrow") ==
+               "Burrow can't speak right now. Replies appear in chat."
+
+      assert VoiceLive.fallback_notice(nil, v, "Burrow") == nil
+      assert VoiceLive.fallback_notice("unsupported", v, "Burrow") == nil
+      assert VoiceLive.fallback_notice("bogus", v, "Burrow") == nil
+    end
+  end
+
+  defp speaking_voice(view, chosen, speaking, reason) do
+    hook(view, "voice_native_speaking_voice", %{
+      "chosen" => chosen,
+      "speaking" => speaking,
+      "reason" => reason
+    })
+  end
+
+  defp notice(view), do: text(doc(view), "[data-role=voice-service-notice]")
+
+  test "voice_native_speaking_voice assigns the speaking voice and reason, and the notice follows",
+       %{conn: conn, agent: agent} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [pocket("downloading", 0, 1000, "alba") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    refute has_element?(view, "[data-role=voice-service-notice]")
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+    assert assigns(view).native_speaking_voice == "v-premium"
+    assert assigns(view).native_fallback_reason == "model_not_ready"
+
+    assert notice(view) ==
+             "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+
+    assert notice(view) ==
+             "Spoken replies are using the system voice. Pocket TTS (Alba) didn't sound right on this phone and wasn't played; pick another voice."
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "download_failed")
+
+    assert notice(view) ==
+             "Spoken replies are using the system voice. Pocket TTS (Alba) didn't download."
+
+    speaking_voice(view, "v-premium", nil, "no_tts")
+    assert assigns(view).native_speaking_voice == nil
+    assert notice(view) == "#{agent.name} can't speak right now. Replies appear in chat."
+
+    # Back to the voice asked for: the line clears, with no extra notice.
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    refute has_element?(view, "[data-role=voice-service-notice]")
+    assert assigns(view).native_fallback_reason == nil
+    assert assigns(view).native_speaking_voice == "pocket-tts:alba"
+  end
+
+  test "a downloading voice that is ready is announced once, politely; percent never is",
+       %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [pocket("downloading", 0, 1000, "alba") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+
+    hook(view, "voice_native_model", %{
+      "state" => "downloading",
+      "received" => 400,
+      "total" => 1000
+    })
+
+    refute text(doc(view), "#voice-native-announce") =~ "%"
+
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    assert text(doc(view), "#voice-native-announce") == "Pocket TTS (Alba) is ready."
+
+    # Not again for the same voice: a later reply announces as before ("Burrow replied" and so on).
+    :sys.replace_state(view.pid, fn state ->
+      put_in(state.socket.assigns.native_announce, nil)
+    end)
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    assert assigns(view).native_announce == nil
+    assert assigns(view).native_ready_announced == MapSet.new(["pocket-tts:alba"])
+  end
+
+  test "a malformed or unknown voice event changes nothing it should not", %{conn: conn} do
+    view = ready!(conn)
+    speaking_voice(view, 7, "", "made_up")
+    assert assigns(view).native_fallback_reason == nil
+    assert assigns(view).native_speaking_voice == nil
+    refute has_element?(view, "[data-role=voice-service-notice]")
+  end
+
+  test "off the on-device path the voice event is ignored", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/voice")
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    assert assigns(view).service_notice == nil
+  end
+
+  test "Pocket rows keep size and refused; system rows never carry them", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [
+        Map.merge(pocket("ready", 0, 1000, "alba"), %{"size" => 3_096_580, "refused" => true}),
+        Map.merge(hd(@voices), %{"size" => 5, "refused" => true})
+      ],
+      "selected" => "pocket-tts:alba"
+    })
+
+    assert [%{size: 3_096_580, refused: true}, system] = assigns(view).native_voices
+    refute Map.has_key?(system, :size)
+    refute Map.has_key?(system, :refused)
+  end
+
+  # ── the picker and the notice line, rendered (task 01a22e7c stage 3) ──
+
+  defp attr(d, sel, name) do
+    case d |> q(sel) |> LazyHTML.attribute(name) do
+      [value | _] -> value
+      [] -> nil
+    end
+  end
+
+  defp row_html(d, id),
+    do: d |> q(~s|button[role=radio][data-voice="#{id}"]|) |> LazyHTML.to_html()
+
+  defp alba(state, extra \\ %{}), do: Map.merge(pocket(state, 400, 1000, "alba"), extra)
+
+  test "notice_line_shows_for_each_fallback_reason", %{conn: conn, agent: agent} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("downloading") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    switched = [
+      {"model_not_ready",
+       "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."},
+      {"download_failed",
+       "Spoken replies are using the system voice. Pocket TTS (Alba) didn't download."},
+      {"refused",
+       "Spoken replies are using the system voice. Pocket TTS (Alba) didn't sound right on this phone and wasn't played; pick another voice."}
+    ]
+
+    for {reason, line} <- switched do
+      speaking_voice(view, "pocket-tts:alba", "v-premium", reason)
+      d = doc(view)
+      sel = "[data-role=voice-service-notice]"
+      assert text(d, sel) == line
+      assert attr(d, sel, "role") == "status"
+      assert attr(d, sel, "aria-live") == "polite"
+      classes = attr(d, sel, "class")
+      assert classes =~ "border-l-4" and classes =~ "border-info" and classes =~ "font-medium"
+      assert has_element?(view, "#{sel} .hero-information-circle.text-info")
+      refute classes =~ ~r/truncate|line-clamp|orange|error|red-/
+    end
+
+    speaking_voice(view, "pocket-tts:alba", nil, "no_tts")
+    d = doc(view)
+    sel = "[data-role=voice-service-notice]"
+    assert text(d, sel) == "#{agent.name} can't speak right now. Replies appear in chat."
+    classes = attr(d, sel, "class")
+    assert classes =~ "border-l-4" and classes =~ "border-warning" and classes =~ "font-semibold"
+    assert has_element?(view, "#{sel} .hero-exclamation-triangle.text-warning")
+    refute classes =~ ~r/truncate|line-clamp|orange|error|red-/
+    # N4's "chat" is the Voice tab's own transcript, right under the line.
+    assert has_element?(view, "#voice-turns")
+  end
+
+  test "speaking_now_marks_the_speaking_row_not_the_chosen_one", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("downloading") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "model_not_ready")
+    d = doc(view)
+    assert attr(d, "#voice-native-voice", "role") == "radiogroup"
+    assert row_html(d, "pocket-tts:alba") =~ ~s(data-role="voice-chosen")
+    refute row_html(d, "pocket-tts:alba") =~ "Speaking now"
+    assert row_html(d, "v-premium") =~ "Speaking now"
+    refute row_html(d, "v-premium") =~ ~s(data-role="voice-chosen")
+    assert speaking_row(d) == "v-premium"
+
+    assert attr(d, ~s|button[data-voice="pocket-tts:alba"]|, "aria-checked") == "true"
+    assert attr(d, ~s|button[data-voice="v-premium"]|, "aria-checked") == "false"
+
+    assert attr(d, ~s|button[data-voice="pocket-tts:alba"]|, "aria-label") ==
+             "Pocket TTS (Alba), chosen, downloading 40 percent"
+
+    assert attr(d, ~s|button[data-voice="v-premium"]|, "aria-label") ==
+             "Zoe, speaking now, built into this phone"
+
+    assert state_of(d, "v-premium") == "Built into this phone"
+    assert attr(d, "#voice-row-0", "class") =~ "ring-2 ring-inset ring-base-content"
+    refute attr(d, "#voice-row-1", "class") =~ "ring-2"
+  end
+
+  test "same_row_when_chosen_is_speaking", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "pocket-tts:alba", nil)
+    d = doc(view)
+    html = row_html(d, "pocket-tts:alba")
+    assert html =~ ~s(data-role="voice-chosen")
+    assert html =~ "Speaking now"
+    assert state_of(d, "pocket-tts:alba") == "Ready"
+    assert d |> q("[data-role=voice-speaking-now]") |> Enum.count() == 1
+    refute has_element?(view, "[data-role=voice-service-notice]")
+  end
+
+  test "refused_row_reads_cant_play", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready", %{"refused" => true}) | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    d = doc(view)
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+    assert row_html(d, "pocket-tts:alba") =~ ~s(data-role="voice-chosen")
+    assert speaking_row(d) == "v-premium"
+
+    # Refused this session, before the row says so: the plugin's reason decides.
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    d = doc(view)
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+    assert speaking_row(d) == "v-premium"
+  end
+
+  # Stage 5 (review case 01a22e82-e12b-7003): Alba refused, then another
+  # Pocket voice picked before the plugin has read a reply in it.
+  test "a pick after a refusal: the new row is clean, the notice goes, Speaking now waits for the plugin",
+       %{conn: conn} do
+    view = ready!(conn)
+    mary = pocket("ready", 1000, 1000, "mary")
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready"), mary | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    assert notice(view) =~ "Pocket TTS (Alba) didn't sound right"
+
+    pick(view, "pocket-tts:mary")
+    assert_push_event(view, "voice_native_voice", %{id: "pocket-tts:mary"})
+
+    d = doc(view)
+    assert state_of(d, "pocket-tts:mary") == "Ready"
+    refute row_html(d, "pocket-tts:mary") =~ "Can't play"
+    refute attr(d, ~s|button[data-voice="pocket-tts:mary"]|, "aria-label") =~ "can't play"
+    assert row_html(d, "pocket-tts:mary") =~ ~s(data-role="voice-chosen")
+    refute has_element?(view, "[data-role=voice-service-notice]")
+    assert assigns(view).service_notice == nil
+    # Speaking now stays where the plugin last put it until it reads in Mary.
+    assert speaking_row(d) == "v-premium"
+    # Alba is still the voice that was refused.
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+
+    # The phone's voices again (the hook re-fetches them after a refusal):
+    # Alba's own flag keeps its row, whatever the plugin reports next.
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready", %{"refused" => true}), mary | @voices],
+      "selected" => "pocket-tts:mary"
+    })
+
+    speaking_voice(view, "pocket-tts:mary", "pocket-tts:mary", nil)
+    d = doc(view)
+    assert speaking_row(d) == "pocket-tts:mary"
+    assert state_of(d, "pocket-tts:mary") == "Ready"
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+    refute has_element?(view, "[data-role=voice-service-notice]")
+
+    # Back to Alba: the plugin is asked again before it says anything; the
+    # row reads its refusal and the system voice is shown reading for it.
+    pick(view, "pocket-tts:alba")
+    d = doc(view)
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+    assert speaking_row(d) == "v-premium"
+  end
+
+  test "a pick back to the refused voice before the plugin speaks again shows its notice again",
+       %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready"), pocket("ready", 1000, 1000, "mary") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    pick(view, "pocket-tts:mary")
+    refute has_element?(view, "[data-role=voice-service-notice]")
+    pick(view, "pocket-tts:alba")
+    assert notice(view) =~ "Pocket TTS (Alba) didn't sound right"
+  end
+
+  test "retry_has_44px_target", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [
+        pocket("failed"),
+        Map.put(pocket("absent", 0, 1000, "eve"), "size", 3_268_612) | @voices
+      ],
+      "selected" => "pocket-tts:marius"
+    })
+
+    d = doc(view)
+    assert state_of(d, "pocket-tts:marius") == "Couldn't download."
+    assert text(d, "[data-role=voice-retry]") == "Retry"
+    assert attr(d, "[data-role=voice-retry]", "class") =~ "min-h-11 min-w-11"
+    assert state_of(d, "pocket-tts:eve") == "Download · 3.3 MB"
+    assert text(d, "[data-role=voice-download]") == "Download"
+    assert attr(d, "[data-role=voice-download]", "class") =~ "min-h-11 min-w-11"
+
+    for sel <- ["[data-role=voice-retry]", "[data-role=voice-download]"] do
+      refute attr(d, sel, "class") =~ ~r/orange|error|red-/
+      assert attr(d, sel, "class") =~ "text-base-content"
+    end
+
+    view |> element("[data-role=voice-download]") |> render_click()
+    assert_push_event(view, "voice_native_voice", %{id: "pocket-tts:eve"})
+  end
+
+  test "no_live_region_on_percent", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("downloading") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    d = doc(view)
+    assert state_of(d, "pocket-tts:alba") == "Downloading… 40%"
+    assert d |> q("#voice-settings-sheet [aria-live]") |> Enum.count() == 0
+    refute text(d, "#voice-native-announce") =~ "%"
+    refute d |> q("[aria-live]") |> LazyHTML.text() =~ "%"
+  end
+
+  test "old_missing_line_gone", %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [pocket("downloading", 400) | @voices],
+      "selected" => "pocket-tts:marius",
+      "missing" => true
+    })
+
+    html = render(view)
+    refute html =~ "isn't available. Using"
+    refute html =~ "Speaking with"
+    refute html =~ "Downloading Pocket TTS"
+    refute html =~ "Pocket TTS unavailable"
+    refute has_element?(view, "#voice-native-voice-missing")
+    refute has_element?(view, "#voice-native-pocket-progress")
+    refute has_element?(view, "#voice-native-pocket-meanwhile")
+    # The credit line stays.
+    assert text(doc(view), "#voice-native-pocket-credit") == "Pocket TTS by Kyutai · CC BY 4.0"
+  end
+
+  test "with no TTS engine the system rows read Not available on this phone", %{conn: conn} do
+    view = ready!(conn)
+    hook(view, "voice_native_voices", %{"voices" => @voices, "selected" => "v-premium"})
+    speaking_voice(view, "v-premium", nil, "no_tts")
+    d = doc(view)
+    assert state_of(d, "v-premium") == "Not available on this phone"
+    assert speaking_row(d) == nil
   end
 
   test "every CC BY 4.0 voice the phone lists is credited (THIRD_PARTY.md)" do
@@ -840,7 +1261,7 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     assert Enum.count(voices, &(&1.quality != "neural")) == 40
   end
 
-  test "a failed model, or a remembered Pocket voice the phone no longer offers, reads unavailable",
+  test "a failed model reads Couldn't download with Retry; a Pocket voice no longer offered shows no old line",
        %{conn: conn} do
     view = ready!(conn)
 
@@ -849,8 +1270,9 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
       "selected" => "pocket-tts:marius"
     })
 
-    assert text(doc(view), "#voice-native-pocket-unavailable") ==
-             "Pocket TTS unavailable"
+    assert state_of(doc(view), "pocket-tts:marius") == "Couldn't download."
+    view |> element("[data-role=voice-retry]") |> render_click()
+    assert_push_event(view, "voice_native_voice", %{id: "pocket-tts:marius"})
 
     hook(view, "voice_native_voices", %{
       "voices" => @voices,
@@ -859,8 +1281,8 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
       "missing_pocket" => true
     })
 
-    d = doc(view)
-    assert text(d, "#voice-native-pocket-unavailable") == "Pocket TTS unavailable"
+    refute has_element?(view, "#voice-native-pocket-unavailable")
+    refute render(view) =~ "Pocket TTS unavailable"
     refute render(view) =~ ~r/on this iPhone/i
     refute has_element?(view, "#voice-native-voice-missing")
     refute has_element?(view, "#voice-native-pocket-credit")
