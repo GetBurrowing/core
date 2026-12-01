@@ -243,15 +243,17 @@ defmodule Platform.ExtensionsTest do
       end
     end
 
-    test "the deferred optional callbacks have no reader: implementing one changes nothing" do
-      # ADR 0055 section 2: telemetry handlers, responsibility providers and
-      # prompt templates are declared, and deliberately read by nobody yet.
-      # routes/0 got its reader in task 01a140a9 (see the routes/0 case).
+    test "telemetry_handlers/0 is the one deferred optional callback; the role trio has readers" do
+      # ADR 0055 section 2: telemetry handlers are declared and deliberately
+      # read by nobody yet. routes/0 got its reader in task 01a140a9; roles/0,
+      # responsibility_providers/0 and prompt_templates/0 got theirs in task
+      # 01a22de1 stage 4 (test/platform/roles/extension_roles_test.exs).
       optional = Platform.Extension.behaviour_info(:optional_callbacks)
 
       for callback <- [
             routes: 0,
             telemetry_handlers: 0,
+            roles: 0,
             responsibility_providers: 0,
             prompt_templates: 0
           ] do
@@ -259,8 +261,9 @@ defmodule Platform.ExtensionsTest do
       end
 
       refute function_exported?(Extensions, :telemetry_handlers, 0)
-      refute function_exported?(Extensions, :responsibility_providers, 0)
-      refute function_exported?(Extensions, :prompt_templates, 0)
+      assert function_exported?(Extensions, :roles, 0)
+      assert function_exported?(Extensions, :responsibility_providers, 0)
+      assert function_exported?(Extensions, :prompt_templates, 0)
     end
 
     test "canvas kind: the inline chat-message path passes the renderer's viewer through" do

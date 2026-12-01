@@ -38,7 +38,7 @@ defmodule Platform.Repo.Migrations.MergeMeetingProducerIntoScribeTest do
   end
 
   defp stage_pre_merge! do
-    Repo.query!("ALTER TABLE roles DROP CONSTRAINT roles_key_check", [])
+    Repo.query!("ALTER TABLE roles DROP CONSTRAINT IF EXISTS roles_key_check", [])
 
     Repo.query!(
       """

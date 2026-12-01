@@ -165,6 +165,94 @@ defmodule Platform.Extensions do
     Enum.flat_map(list(), &ext_inbox_kinds/1)
   end
 
+  @doc """
+  Every extension's contributed roles (`roles/0` is optional), in
+  configuration order (see `t:Platform.Extension.role/0`). Read per call:
+  never capture the result in a module attribute, or an extension removed
+  from config would keep its role.
+  """
+  @spec roles() :: [Platform.Extension.role()]
+  def roles, do: Enum.flat_map(list(), &ext_roles/1)
+
+  @doc "The keys of `roles/0`, read per call."
+  @spec role_keys() :: [String.t()]
+  def role_keys, do: Enum.map(roles(), & &1.key)
+
+  @doc """
+  Every extension's contributed roles, each paired with its extension:
+  `[{extension, role}]`. Read per call.
+  """
+  @spec roles_by_extension() :: [{module(), Platform.Extension.role()}]
+  def roles_by_extension do
+    for ext <- list(), role <- ext_roles(ext), do: {ext, role}
+  end
+
+  @doc """
+  Every extension's contributed responsibility features
+  (`responsibility_providers/0` is optional), in configuration order (see
+  `t:Platform.Extension.responsibility_provider/0`). Read per call.
+  """
+  @spec responsibility_providers() :: [Platform.Extension.responsibility_provider()]
+  def responsibility_providers, do: Enum.flat_map(list(), &ext_responsibility_providers/1)
+
+  @doc """
+  Every extension's responsibility handler modules, each paired with its
+  extension: `[{extension, handler}]`, deduplicated, in configuration
+  order. The Responsibilities Registry registers these after core's
+  configured providers. Read per call.
+  """
+  @spec responsibility_handlers() :: [{module(), module()}]
+  def responsibility_handlers do
+    for ext <- list(),
+        spec <- ext_responsibility_providers(ext),
+        handler <- Map.get(spec, :handlers, []),
+        uniq: true,
+        do: {ext, handler}
+  end
+
+  @doc """
+  The extension feature provider for `feature`, or nil. First claim wins;
+  `validate/0` refuses a second claim. Read per call.
+  """
+  @spec feature_provider(String.t()) :: module() | nil
+  def feature_provider(feature) when is_binary(feature) do
+    Enum.find_value(responsibility_providers(), fn spec ->
+      if spec.feature == feature, do: spec.provider
+    end)
+  end
+
+  def feature_provider(_feature), do: nil
+
+  @doc """
+  Every extension's prompt template descriptors (`prompt_templates/0` is
+  optional), in configuration order. Read per call.
+  """
+  @spec prompt_templates() :: [map()]
+  def prompt_templates, do: Enum.flat_map(list(), &ext_prompt_templates/1)
+
+  @doc """
+  Whether `contributed_by` (a `metadata["contributed_by"]` value, the
+  `inspect/1` of an extension module) names a registered extension. Read
+  per call.
+  """
+  @spec contributor_registered?(String.t()) :: boolean()
+  def contributor_registered?(contributed_by) when is_binary(contributed_by),
+    do: Enum.any?(list(), &(inspect(&1) == contributed_by))
+
+  def contributor_registered?(_contributed_by), do: false
+
+  defp ext_roles(ext), do: if(implements?(ext, :roles, 0), do: ext.roles(), else: [])
+
+  defp ext_responsibility_providers(ext) do
+    if implements?(ext, :responsibility_providers, 0),
+      do: ext.responsibility_providers(),
+      else: []
+  end
+
+  defp ext_prompt_templates(ext) do
+    if implements?(ext, :prompt_templates, 0), do: ext.prompt_templates(), else: []
+  end
+
   @doc "Every extension's optional daily briefing sections, read per call."
   def briefing_sections do
     Enum.flat_map(list(), &ext_briefing_sections/1)
@@ -284,7 +372,8 @@ defmodule Platform.Extensions do
   extensions share one, across every registry the extensions merge into:
   tool bundle names, tool names, runtime-channel event names, canvas kind
   names, experiment surface keys, experiment metric slugs, HTTP route
-  prefixes, live page prefixes, inbox kinds, inbox source types and briefing section keys. A route
+  prefixes, live page prefixes, inbox kinds, inbox source types, briefing section keys, role
+  keys, responsibility features and prompt template slugs. A route
   prefix and a live page prefix must also each be one lowercase path segment.
   `claims_space_goal?/1` contributes no name, so it has nothing to clash on
   and is not checked.
@@ -329,7 +418,13 @@ defmodule Platform.Extensions do
       {"inbox kind", Platform.Inbox.Item.core_kinds(),
        fn ext -> Enum.map(ext_inbox_kinds(ext), & &1.kind) end},
       {"inbox source type", Platform.Inbox.Item.core_source_types(),
-       fn ext -> Enum.map(ext_inbox_kinds(ext), & &1.source_type) end}
+       fn ext -> Enum.map(ext_inbox_kinds(ext), & &1.source_type) end},
+      {"role key", Platform.Roles.Role.core_keys(),
+       fn ext -> Enum.map(ext_roles(ext), & &1.key) end},
+      {"responsibility feature", core_features(),
+       fn ext -> Enum.map(ext_responsibility_providers(ext), & &1.feature) end},
+      {"prompt template slug", core_prompt_slugs(),
+       fn ext -> Enum.map(ext_prompt_templates(ext), & &1.slug) end}
     ]
 
     case Enum.flat_map(checks, &clashes(&1, extensions)) ++
@@ -374,6 +469,15 @@ defmodule Platform.Extensions do
 
     Enum.reverse(messages)
   end
+
+  # Core's compiled features only. A RETIRED feature is deliberately
+  # claimable: `Providers.feature_provider/1` resolves extension features
+  # before `@retired`, so a module can bring back a feature core moved out
+  # (and adopt the rows an install kept) under its old name.
+  defp core_features, do: Map.keys(Platform.Responsibilities.Providers.all())
+
+  defp core_prompt_slugs,
+    do: Enum.map(Platform.Orchestration.PromptTemplates.default_templates(), & &1.slug)
 
   defp route_prefixes(ext) do
     if implements?(ext, :routes, 0), do: Enum.map(ext.routes(), & &1.prefix), else: []

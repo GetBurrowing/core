@@ -122,7 +122,13 @@ defmodule Platform.Roles do
   """
   @spec list_roles() :: [Role.t()]
   def list_roles do
+    # Filtered to `Role.valid_keys/0` (task 01a22de1 stage 4): a role an
+    # extension contributed keeps its row after the extension leaves the
+    # config, and must then drop out of every list.
+    valid = Role.valid_keys()
+
     Role
+    |> where([r], r.key in ^valid)
     |> order_by([r], asc: r.key)
     |> Repo.all()
   end
@@ -307,10 +313,12 @@ defmodule Platform.Roles do
   """
   @spec roles_for(binary()) :: [Role.t()]
   def roles_for(agent_id) when is_binary(agent_id) do
+    valid = Role.valid_keys()
+
     from(r in Role,
       join: ra in RoleAssignment,
       on: ra.role_key == r.key,
-      where: ra.agent_id == ^agent_id,
+      where: ra.agent_id == ^agent_id and r.key in ^valid,
       order_by: [asc: r.key]
     )
     |> Repo.all()
@@ -334,11 +342,14 @@ defmodule Platform.Roles do
           %{role_key: String.t(), agent_slug: String.t(), agent_name: String.t()}
         ]
   def assigned_agents do
+    valid = Role.valid_keys()
+
     from(r in Role,
       join: ra in RoleAssignment,
       on: ra.role_key == r.key,
       join: a in Agent,
       on: a.id == ra.agent_id,
+      where: r.key in ^valid,
       order_by: [asc: r.key],
       select: %{role_key: r.key, agent_slug: a.slug, agent_name: a.name}
     )

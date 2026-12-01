@@ -368,13 +368,23 @@ defmodule Platform.Responsibilities do
       map that failed validation;
     * `{:bad_return, term}` — `register/0` returned something other than
       a list.
+
+  `opts`:
+
+    * `:metadata` — a map merged into every declared row's `metadata`
+      before the upsert. The Registry passes
+      `%{"contributed_by" => inspect(extension)}` for an extension's
+      handlers (task 01a22de1 stage 4). `metadata` is replaced on conflict,
+      so the stamp follows the row's key at every boot.
   """
-  @spec register(module()) ::
+  @spec register(module(), keyword()) ::
           {:ok, [Responsibility.t()]} | {:error, {module(), term()}}
-  def register(provider_module) when is_atom(provider_module) do
+  def register(provider_module, opts \\ []) when is_atom(provider_module) do
+    stamp = Keyword.get(opts, :metadata, %{})
+
     with :ok <- ensure_provider(provider_module),
          attrs_list when is_list(attrs_list) <- safe_register(provider_module) do
-      upsert_each(provider_module, attrs_list, [])
+      upsert_each(provider_module, Enum.map(attrs_list, &stamp_metadata(&1, stamp)), [])
     else
       {:error, reason} -> {:error, {provider_module, reason}}
       other -> {:error, {provider_module, {:bad_return, other}}}
@@ -552,6 +562,15 @@ defmodule Platform.Responsibilities do
     mod.register()
   end
 
+  defp stamp_metadata(attrs, stamp) when map_size(stamp) == 0, do: attrs
+
+  defp stamp_metadata(attrs, stamp) when is_map(attrs) do
+    key = if Map.has_key?(attrs, "metadata"), do: "metadata", else: :metadata
+    Map.update(attrs, key, stamp, &Map.merge(&1 || %{}, stamp))
+  end
+
+  defp stamp_metadata(attrs, _stamp), do: attrs
+
   defp upsert_each(_mod, [], acc), do: {:ok, Enum.reverse(acc)}
 
   defp upsert_each(mod, [attrs | rest], acc) do
@@ -706,6 +725,9 @@ defmodule Platform.Responsibilities do
   # applicable to do. Mapping it to `:failed` would report a broken step
   # for a key the codebase deliberately has not finished.
   def outcome({:ok, :placeholder}), do: :not_applicable
+  # A row whose contributing extension is no longer registered (task
+  # 01a22de1 stage 4): skipped before any dispatch, nothing to do.
+  def outcome({:ok, :contributor_absent}), do: :not_applicable
   # A native provider refusal that means "nothing to do" (currently only
   # `AgentsGoalHeartbeat`'s `:no_measurement`) skipped the dispatch
   # entirely — not a failure, and distinct from `:unfilled` because an

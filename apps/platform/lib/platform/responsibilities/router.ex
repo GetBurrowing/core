@@ -95,7 +95,7 @@ defmodule Platform.Responsibilities.Router do
   ## Fire outcomes (ADR-0046)
 
   `fire_trigger/2,3` returns `t:fire_outcome/0` —
-  `{:ok, :dispatched} | {:ok, :unfilled} | {:ok, :placeholder} | {:ok, :no_measurement} | {:ok, :handled} | {:error, term()}`
+  `{:ok, :dispatched} | {:ok, :unfilled} | {:ok, :placeholder} | {:ok, :contributor_absent} | {:ok, :no_measurement} | {:ok, :handled} | {:error, term()}`
   — so a caller can tell "nobody holds this responsibility" apart from
   "the dispatch died". ADR-0046 requires a per-step
   `not_applicable | complete | failed` and those two states used to be the
@@ -143,6 +143,10 @@ defmodule Platform.Responsibilities.Router do
       is `not_applicable`, not `failed`; it gets its own tag rather than
       reusing `:unfilled` because an assignee may well exist — what is
       missing is the handler's downstream half, not a role holder.
+    * `{:ok, :contributor_absent}` — the row was contributed by a
+      `Platform.Extension` (`metadata["contributed_by"]`) that is no longer
+      registered, so it is skipped before assignee resolution (task
+      01a22de1 stage 4). Nothing was attempted: `not_applicable`.
     * `{:ok, :no_measurement}` — the assignee is a native/federated agent
       and the provider's `build_prompt/1` refused with
       `{:no_measurement, reason}` (currently only
@@ -168,6 +172,7 @@ defmodule Platform.Responsibilities.Router do
           {:ok, :dispatched}
           | {:ok, :unfilled}
           | {:ok, :placeholder}
+          | {:ok, :contributor_absent}
           | {:ok, :no_measurement}
           | {:ok, :handled}
           | {:error, term()}
@@ -1268,17 +1273,39 @@ defmodule Platform.Responsibilities.Router do
   @spec fire_trigger(Responsibility.t(), map(), map()) :: fire_outcome()
   def fire_trigger(%Responsibility{} = responsibility, trigger_meta, _state)
       when is_map(trigger_meta) do
-    if dispatch_inert?(responsibility) do
-      Logger.info(
-        "[ResponsibilityRouter] placeholder responsibility=#{responsibility.key} " <>
-          "— declared inert (metadata.dispatch=inert), not dispatching"
-      )
+    cond do
+      contributor_absent?(responsibility) ->
+        Logger.debug(
+          "[ResponsibilityRouter] skipping responsibility=#{responsibility.key} " <>
+            "— contributed by #{responsibility.metadata["contributed_by"]}, " <>
+            "which is not a registered extension"
+        )
 
-      {:ok, :placeholder}
-    else
-      do_fire_trigger(responsibility, trigger_meta)
+        {:ok, :contributor_absent}
+
+      dispatch_inert?(responsibility) ->
+        Logger.info(
+          "[ResponsibilityRouter] placeholder responsibility=#{responsibility.key} " <>
+            "— declared inert (metadata.dispatch=inert), not dispatching"
+        )
+
+        {:ok, :placeholder}
+
+      true ->
+        do_fire_trigger(responsibility, trigger_meta)
     end
   end
+
+  # A row an extension contributed carries `metadata["contributed_by"]`, the
+  # `inspect/1` of that extension module (task 01a22de1 stage 4). When the
+  # extension leaves the config its rows stay, but they must not fire. This
+  # sits in the same single funnel as the inert gate, so every trigger kind
+  # honours it. A row with no stamp is core's and is never skipped here.
+  defp contributor_absent?(%Responsibility{metadata: %{"contributed_by" => by}})
+       when is_binary(by),
+       do: not Platform.Extensions.contributor_registered?(by)
+
+  defp contributor_absent?(%Responsibility{}), do: false
 
   # A row that declares `metadata["dispatch"] == "inert"` is registered
   # but deliberately not dispatchable: its handler's downstream half
