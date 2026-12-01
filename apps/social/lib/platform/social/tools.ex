@@ -436,7 +436,12 @@ defmodule Platform.Social.Tools do
   end
 
   defp job_tool("social_clip_job_claim", args, scope, agent) do
-    scope |> ClipJobs.claim(args["job_id"], agent.id) |> job_reply()
+    opts =
+      if Map.has_key?(args, "runner_profiles"),
+        do: [runner_profiles: args["runner_profiles"]],
+        else: []
+
+    scope |> ClipJobs.claim(args["job_id"], agent.id, opts) |> job_reply()
   end
 
   defp job_tool("social_clip_job_source", args, scope, agent) do
@@ -1413,6 +1418,26 @@ defmodule Platform.Social.Tools do
       "already claimed: another runner (or you) claimed this job first",
       false,
       "Call social_clip_job_list for another queued job."
+    )
+  end
+
+  defp error_envelope({:error, {:base_profile_unknown, name}}) do
+    err(
+      :base_profile_unknown,
+      "base profile #{inspect(name)} is not in your profile list (clip profile list); " <>
+        "the job is now failed with BASE_PROFILE_UNKNOWN and nothing was rendered",
+      false,
+      "Do not run clip for this job. Relay to a human: set SOCIAL_CLIP_BASE_PROFILE to a profile " <>
+        "the runner lists, or add #{inspect(name)} on the runner host, then re-queue."
+    )
+  end
+
+  defp error_envelope({:error, :invalid_runner_profiles}) do
+    err(
+      :invalid_runner_profiles,
+      "runner_profiles must be a list of profile names (strings)",
+      true,
+      "Pass the first column of `clip profile list`, one name per entry."
     )
   end
 

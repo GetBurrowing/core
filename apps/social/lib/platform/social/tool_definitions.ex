@@ -187,7 +187,7 @@ defmodule Platform.Social.ToolDefinitions do
 
   @job_row "%{id, profile_id, clip_id, kind, status, progress, eta_s, payload, result, error, claimed_by_agent_id, claimed_at, finished_at, inserted_at}"
 
-  @runner_contract "The runner only runs `clip` commands plus review.toml. New clip: `clip process <video> --project <dir>`, write in/out to review.toml, `clip review <project> --apply`, `clip finalize`. Re-render: edit only that clip's start/end or look, `clip review <project> --apply`, `clip finalize`. Read state only through `clip project info --json`, `clip version --json` and `clip doctor --json`; project files are internal. Never write picks JSON. Look changes go into a user profile with extends = payload.base_profile (`clip profile new|import`, `clip profile use`), named by payload.clip_user_profile; never edit the built-in base profile. payload.clip_overrides.mapped holds the clip profile keys; payload.clip_overrides.unmapped lists studio look keys with no clip equivalent, which you report rather than invent. Upload the output to Burrow Files in the profile's project (file_add) and pass its file_id to social_clip_job_complete. Report progress with social_clip_job_progress and failures, with the clip error code, through social_clip_job_fail."
+  @runner_contract "The runner only runs `clip` commands plus review.toml. Claim with runner_profiles set to the names `clip profile list` prints on your host; a payload.base_profile not among them fails the job before any render. New clip: `clip process <video> --project <dir>`, write in/out to review.toml, `clip review <project> --apply`, `clip finalize`. Re-render: edit only that clip's start/end or look, `clip review <project> --apply`, `clip finalize`. Read state only through `clip project info --json`, `clip version --json` and `clip doctor --json`; project files are internal. Never write picks JSON. Look changes go into a user profile with extends = payload.base_profile (`clip profile new|import`, `clip profile use`), named by payload.clip_user_profile; never edit the built-in base profile. payload.clip_overrides.mapped holds the clip profile keys; payload.clip_overrides.unmapped lists studio look keys with no clip equivalent, which you report rather than invent. Upload the output to Burrow Files in the profile's project (file_add) and pass its file_id to social_clip_job_complete. Report progress with social_clip_job_progress and failures, with the clip error code, through social_clip_job_fail."
 
   @job_errors "not_found for a job or profile outside your org, exactly as for a missing id. already_claimed when another runner (or you) claimed it first. not_claimer when you did not claim it. job_closed when it is already done or failed. invalid_progress unless progress is 0..1 and eta_s >= 0. file_not_in_project when the file is missing, deleted, or in another project or org (all alike). not_a_video unless the file is video/*."
 
@@ -767,11 +767,18 @@ defmodule Platform.Social.ToolDefinitions do
           "Claim a queued Clip Studio job for yourself. Atomic: exactly one claimer wins; every other gets already_claimed. " <>
             @runner_contract <> " " <> @human_approves,
         parameters: %{
-          job_id: %{type: "string", required: true, description: "The job id."}
+          job_id: %{type: "string", required: true, description: "The job id."},
+          runner_profiles: %{
+            type: "array",
+            required: false,
+            description:
+              "Preflight: the profile names `clip profile list` prints on your host (its first column). When given, a job whose payload.base_profile is not in it is failed at once with BASE_PROFILE_UNKNOWN, before any render. Always pass it.",
+            schema: %{type: "array", items: %{type: "string"}}
+          }
         },
         returns: "%{job: #{@job_row}}",
         limitations:
-          "The claimer is always you (your agent), never an argument. " <>
+          "The claimer is always you (your agent), never an argument. base_profile_unknown (job now failed, render nothing) when runner_profiles is given and lacks payload.base_profile; invalid_runner_profiles unless it is a list of strings. " <>
             @job_errors <> " " <> @privacy_null,
         when_to_use: "Before running `clip` for a queued job."
       },
