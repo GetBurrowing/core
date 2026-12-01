@@ -509,6 +509,322 @@ eq "bytes in GITHUB_OUTPUT" "$(wc -c < "$t/github_output" | tr -d ' ')" 0
 eq "bytes in GITHUB_ENV" "$(wc -c < "$t/github_env" | tr -d ' ')" 0
 finish
 
+# ---- static guards on the CI wiring -----------------------------------------
+#
+# These read .github/ and the Dockerfiles as text; they run nothing. Each one
+# is first shown to fire on planted text (a guard that cannot fail proves
+# nothing), then run on the real tree.
+
+# One line per `nifs` call in a workflow job that has not used the composite
+# action earlier in the same job. Comment lines are not call sites.
+wiring_violations() { # wiring_violations <workflow file>
+  awk '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { job = $1; sub(/:$/, "", job); wired = 0; next }
+    /^[ \t]*#/ { next }
+    /uses: \.\/\.github\/actions\/nif-tarball-cache[ \t]*$/ { wired = 1; next }
+    /fetch-github-release-binaries\.sh"?[ \t]+nifs/ {
+      if (!wired) print "line " FNR ": job " job " calls nifs without using the nif-tarball-cache action first"
+    }
+  ' "$1"
+}
+
+# The jobs that use the composite action, in file order, space separated.
+wired_jobs() { # wired_jobs <workflow file>
+  awk '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { job = $1; sub(/:$/, "", job); next }
+    /^[ \t]*#/ { next }
+    /uses: \.\/\.github\/actions\/nif-tarball-cache[ \t]*$/ { printf "%s ", job }
+  ' "$1"
+}
+
+# How many direct (not through the action) `nifs` calls a workflow makes.
+direct_nifs_calls() { # direct_nifs_calls <workflow file>
+  grep -v '^[[:space:]]*#' "$1" | grep -c 'fetch-github-release-binaries\.sh"\{0,1\}[[:space:]]\{1,\}nifs' || true
+}
+
+# Every workflow, action and Dockerfile under a tree: the files the test hook
+# must never be named in.
+hook_scan_files() { # hook_scan_files <root>
+  (
+    cd "$1"
+    if [ -d .github ]; then find .github -type f; fi
+    find . \( -name .git -o -name deps -o -name _build -o -name node_modules \) -prune -o \
+      -type f \( -name 'Dockerfile*' -o -name '*.Dockerfile' -o -name 'Containerfile*' \) -print
+  ) | sed 's|^\./||' | LC_ALL=C sort
+}
+
+hook_name_hits() { # hook_name_hits <root>: file:line of every hook name
+  hook_scan_files "$1" | while IFS= read -r f; do
+    grep -n 'FETCH_GITHUB_RELEASE_TEST_' "$1/$f" | sed "s|^|$f:|" || true
+  done
+}
+
+code_lines() { grep -v '^[[:space:]]*#' "$1" || true; } # a file without its comment lines
+
+# One line per way the composite action could restore or save under a key
+# that is not the script's `cache-key` output for the project.
+action_key_violations() { # action_key_violations <action.yml>
+  a_code=$(code_lines "$1")
+  a_n() { printf '%s\n' "$a_code" | grep -c -- "$1" || true; }
+  a_nf() { printf '%s\n' "$a_code" | grep -cF -- "$1" || true; }
+  # shellcheck disable=SC2016 # literal text of the action, not expanded here
+  {
+    [ "$(a_nf 'key=$(sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" cache-key "$NIF_PROJECT")')" -eq 1 ] ||
+      echo "the key is not computed by the script's cache-key from the project"
+    [ "$(a_n '^[[:space:]]*key=')" -eq 1 ] ||
+      echo "the shell variable key is assigned more or less than once"
+    [ "$(a_nf 'echo "key=$key" >> "$GITHUB_OUTPUT"')" -eq 1 ] ||
+      echo "the computed key is not the step output"
+    [ "$(a_n '^[[:space:]]*id: key[[:space:]]*$')" -eq 1 ] ||
+      echo "no single step has id: key"
+    [ "$(a_n '^[[:space:]]*key:')" -eq 2 ] ||
+      echo "expected exactly two key: inputs (restore and save)"
+    [ "$(a_n '^[[:space:]]*key: \${{ steps\.key\.outputs\.key }}[[:space:]]*$')" -eq 2 ] ||
+      echo "a key: input is not exactly the key step's output"
+    [ "$(a_n 'restore-keys')" -eq 0 ] ||
+      echo "restore-keys is set, so an entry saved for other versions could be restored"
+    [ "$(a_n '^[[:space:]]*uses: actions/cache/restore@v5[[:space:]]*$')" -eq 1 ] ||
+      echo "expected exactly one actions/cache/restore@v5 step"
+    [ "$(a_n '^[[:space:]]*uses: actions/cache/save@v5[[:space:]]*$')" -eq 1 ] ||
+      echo "expected exactly one actions/cache/save@v5 step"
+    [ "$(a_n '^[[:space:]]*-\{0,1\}[[:space:]]*uses:')" -eq 2 ] ||
+      echo "the action uses something besides cache restore and save"
+    [ "$(a_n '^[[:space:]]*~/\.cache/elixir_make[[:space:]]*$')" -eq 2 ] &&
+      [ "$(a_n '^[[:space:]]*~/\.cache/rustler_precompiled/precompiled_nifs[[:space:]]*$')" -eq 2 ] &&
+      [ "$(a_n '^[[:space:]]*~/')" -eq 4 ] && [ "$(a_n '^[[:space:]]*path: |[[:space:]]*$')" -eq 2 ] ||
+      echo "restore and save do not both name exactly the two directories the script writes"
+    [ "$(a_n "^[[:space:]]*if: steps\.key\.outputs\.cacheable == 'true'[[:space:]]*\$")" -eq 1 ] ||
+      echo "restore is not skipped for a key that names no dep (-none)"
+    [ "$(a_n "^[[:space:]]*if: steps\.key\.outputs\.cacheable == 'true' && steps\.restore\.outputs\.cache-hit != 'true' && steps\.fetch\.outputs\.savable == 'true'[[:space:]]*\$")" -eq 1 ] ||
+      echo "save is not limited to a miss on a key that names deps, with files fetched"
+    [ "$(a_nf 'nif-tarballs-*-none) cacheable=false ;;')" -eq 1 ] ||
+      echo "a -none key is not marked uncacheable"
+    [ "$(a_nf 'sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs "$NIF_PROJECT"')" -eq 1 ] ||
+      echo "the action does not run the script's nifs for the project exactly once"
+    [ "$(a_n 'curl\|wget\|releases/download\|https\{0,1\}://')" -eq 0 ] ||
+      echo "the action has download logic of its own"
+    [ "$(a_n 'continue-on-error')" -eq 0 ] ||
+      echo "the action swallows a failure with continue-on-error"
+  }
+}
+
+repo_root=$(dirname "$scripts_dir")
+CI_YML="$repo_root/.github/workflows/ci.yml"
+ACTION_YML="$repo_root/.github/actions/nif-tarball-cache/action.yml"
+WIRED_JOBS="test-checks test-shard test-with-play test-with-social test-with-goals "
+
+begin ci_every_nifs_call_is_behind_the_cache_action
+out='' status=0
+# Positive control: one job wired, one not, one with only a commented call.
+cat > "$t/planted.yml" <<'EOF'
+jobs:
+  wired:
+    steps:
+      - uses: ./.github/actions/nif-tarball-cache
+      - run: sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+  unwired:
+    steps:
+      - run: |
+          mix deps.get
+          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+  late:
+    steps:
+      - run: sh scripts/fetch-github-release-binaries.sh nifs .
+      - uses: ./.github/actions/nif-tarball-cache
+  commented:
+    steps:
+      # - uses: ./.github/actions/nif-tarball-cache
+      # sh scripts/fetch-github-release-binaries.sh nifs .
+      - run: "true"
+EOF
+eq "violations in the planted workflow" "$(wiring_violations "$t/planted.yml" | tr '\n' ';')" \
+  "line 10: job unwired calls nifs without using the nif-tarball-cache action first;line 13: job late calls nifs without using the nif-tarball-cache action first;"
+eq "wired jobs in the planted workflow" "$(wired_jobs "$t/planted.yml")" "wired late "
+eq "direct nifs calls in the planted workflow" "$(direct_nifs_calls "$t/planted.yml")" 3
+# The real workflow.
+out=$(wiring_violations "$CI_YML")
+eq "nifs calls in ci.yml outside a job that used the action" "$out" ""
+eq "ci.yml jobs that use the action" "$(wired_jobs "$CI_YML")" "$WIRED_JOBS"
+# The two later calls in test-with-play stay direct: they show the parser
+# sees real call sites, and they are in a job the action already ran in.
+eq "direct nifs calls left in ci.yml" "$(direct_nifs_calls "$CI_YML")" 2
+finish
+
+begin ci_action_key_is_the_scripts_cache_key
+out='' status=0
+if [ -f "$ACTION_YML" ]; then
+  out=$(action_key_violations "$ACTION_YML")
+  eq "violations in the composite action" "$out" ""
+  # Positive controls: the same checker on the action with one line changed.
+  # shellcheck disable=SC2016 # a sed pattern for literal action text
+  sed 's|key=\$(sh .*cache-key.*)|key=nif-tarballs-v1-constant|' "$ACTION_YML" > "$t/constant.yml"
+  case $(action_key_violations "$t/constant.yml") in
+    *"not computed by the script's cache-key"*) ;;
+    *) bad "a constant key in the action is not reported" ;;
+  esac
+  sed 's|^\( *\)key: \${{ steps.key.outputs.key }}|\1key: nif-tarballs-v1-literal|' "$ACTION_YML" > "$t/literal.yml"
+  case $(action_key_violations "$t/literal.yml") in
+    *"not exactly the key step's output"*) ;;
+    *) bad "a literal key: input in the action is not reported" ;;
+  esac
+  sed 's|^\( *\)key: \${{ steps.key.outputs.key }}|&\n\1restore-keys: nif-tarballs-v1-|' "$ACTION_YML" > "$t/prefix.yml"
+  case $(action_key_violations "$t/prefix.yml") in
+    *"restore-keys is set"*) ;;
+    *) bad "restore-keys in the action is not reported" ;;
+  esac
+else
+  bad "no composite action at $ACTION_YML"
+fi
+finish
+
+begin ci_names_the_test_hook_nowhere
+out='' status=0
+# Positive control: a planted tree with the hook named in each kind of file.
+mkdir -p "$t/tree/.github/workflows" "$t/tree/.github/actions/x" "$t/tree/apps/a" "$t/tree/deps/b"
+echo "env: { FETCH_GITHUB_RELEASE_TEST_MODE: 1 }" > "$t/tree/.github/workflows/w.yml"
+echo "# FETCH_GITHUB_RELEASE_TEST_BASE_URL" > "$t/tree/.github/actions/x/action.yml"
+echo "ENV FETCH_GITHUB_RELEASE_TEST_BACKOFF_SCALE=0" > "$t/tree/apps/a/Dockerfile"
+echo "ENV FETCH_GITHUB_RELEASE_TEST_MODE=1" > "$t/tree/deps/b/Dockerfile"
+echo "FETCH_GITHUB_RELEASE_TEST_MODE=1" > "$t/tree/apps/a/notes.txt"
+eq "hook names found in the planted tree" "$(hook_name_hits "$t/tree" | cut -d: -f1,2 | tr '\n' ' ')" \
+  ".github/actions/x/action.yml:1 .github/workflows/w.yml:1 apps/a/Dockerfile:1 "
+# The real tree: the scan must see the files that matter, and find nothing.
+scanned=$(hook_scan_files "$repo_root")
+for must in .github/workflows/ci.yml .github/actions/nif-tarball-cache/action.yml \
+  apps/platform/Dockerfile apps/burrow_release/Dockerfile; do
+  printf '%s\n' "$scanned" | grep -qxF "$must" || bad "the scan did not read $must"
+done
+out=$(hook_name_hits "$repo_root")
+eq "FETCH_GITHUB_RELEASE_TEST_ names in workflows, actions and Dockerfiles" "$out" ""
+finish
+
+# The composite action's two shell steps, run for real: the text of each
+# `run:` block is cut out of action.yml and executed as the runner would
+# (`sh -e`), against the stub. The cache restore and save steps are GitHub's
+# and cannot run here; what they are given is pinned by the static test above.
+
+action_step() { # action_step <step id>: the body of that step's run block
+  awk -v want="      id: $1" '
+    $0 == want { found = 1; next }
+    found && !body && /^      run: \|[ \t]*$/ { body = 1; next }
+    body && /^        / { print substr($0, 9); next }
+    body && /^[ \t]*$/ { print ""; next }
+    body { exit }
+  ' "$ACTION_YML"
+}
+
+# run_step <step id> <project> <cache-hit>: sets $out and $status like run.
+run_step() {
+  action_step "$1" > "$t/step.sh"
+  [ -s "$t/step.sh" ] || bad "no run block for step id $1 in the action"
+  set +e
+  out=$(
+    cd "$t" && exec env \
+      FETCH_GITHUB_RELEASE_TEST_MODE=1 FETCH_GITHUB_RELEASE_TEST_BASE_URL="$BASE" \
+      FETCH_GITHUB_RELEASE_TEST_BACKOFF_SCALE=0 \
+      HOME="$t/home" XDG_CACHE_HOME="$t/cache" \
+      https_proxy="$DEAD" HTTPS_PROXY="$DEAD" no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost \
+      GITHUB_OUTPUT="$t/github_output" GITHUB_ENV="$t/github_env" \
+      GITHUB_WORKSPACE="$repo_root" NIF_PROJECT="$2" NIF_CACHE_HIT="$3" \
+      NIF_CACHE_KEY=nif-tarballs-v1-harness \
+      sh -e "$t/step.sh" 2>&1
+  )
+  status=$?
+  set -e
+}
+step_output() { tr '\n' ';' < "$t/github_output"; }
+
+begin action_key_step_outputs_the_scripts_key
+h_mode=- h_base=- h_scale=-
+run cache-key "$proj"
+want_key=$out
+run_step key proj ""
+exits 0
+eq "step outputs" "$(step_output)" "key=$want_key;cacheable=true;"
+has "nif-tarball-cache: key=$want_key cacheable=true"
+# A bumped version is a different key.
+make_lock "$proj" 0.1.11
+: > "$t/github_output"
+run_step key proj ""
+exits 0
+eq "step outputs after a version bump" "$(step_output)" \
+  "key=nif-tarballs-v1-$arch-$libc-lazy_html-0.1.11-vix-0.41.0-wasmex-0.15.1;cacheable=true;"
+finish
+
+begin action_key_step_marks_a_project_without_nif_deps_uncacheable
+{ echo '%{'; lock_line jason 1.4.4; echo '}'; } > "$proj/mix.lock"
+run_step key proj ""
+exits 0
+eq "step outputs" "$(step_output)" "key=nif-tarballs-v1-$arch-$libc-none;cacheable=false;"
+finish
+
+begin action_key_step_fails_when_the_key_cannot_be_computed
+{
+  echo '%{'
+  echo '  "lazy_html": {:git, "https://example.invalid/lazy_html.git", "abc", []},'
+  echo '}'
+} > "$proj/mix.lock"
+run_step key proj ""
+exits nonzero
+has "::error::nif-tarball-cache: could not compute the cache key"
+eq "step outputs" "$(step_output)" ""
+rm "$proj/mix.lock"
+run_step key proj ""
+exits nonzero
+eq "step outputs without a lock" "$(step_output)" ""
+finish
+
+begin action_fetch_step_cold_then_warm
+run_step fetch proj ""
+exits 0
+has "nif-tarball-cache: key=nif-tarballs-v1-harness restore=miss"
+has "nifs summary: files=2 reused=0 downloaded=2 requests=2"
+eq "step outputs (cold)" "$(step_output)" "savable=true;"
+eq "requests the stub saw (cold)" "$(requests)" 2
+cached_ok "$FILE_A" "$SHA_A"
+cached_ok "$FILE_B" "$SHA_B"
+: > "$t/github_output"
+run_step fetch proj true
+exits 0
+has "nif-tarball-cache: key=nif-tarballs-v1-harness restore=hit"
+has "nifs summary: files=2 reused=2 downloaded=0 requests=0"
+lacks "::warning::nif-tarball-cache"
+eq "requests the stub saw (warm)" "$(requests)" 2
+finish
+
+begin action_fetch_step_warns_when_a_hit_still_downloads
+run_step fetch proj true
+exits 0
+count "::warning::nif-tarball-cache: cache entry nif-tarballs-v1-harness was restored but 2 file(s) still had to be downloaded" 1
+finish
+
+begin action_fetch_step_fails_when_the_download_fails
+echo 99 > "$ctl/fail"
+run_step fetch proj ""
+exits nonzero
+has "after 5 attempts"
+has "nifs summary: files=1 reused=0 downloaded=0 requests=5"
+eq "step outputs" "$(step_output)" ""
+finish
+
+begin action_fetch_step_never_marks_an_empty_fetch_savable
+rm "$proj/deps/lazy_html/checksum.exs"
+run_step fetch proj ""
+exits 0
+has "nifs summary: files=0 reused=0 downloaded=0 requests=0"
+eq "step outputs" "$(step_output)" "savable=false;"
+finish
+
+begin ci_fetch_script_tests_gates_nothing
+out='' status=0
+eq "fetch-script-tests job definitions in ci.yml" "$(grep -c '^  fetch-script-tests:[[:space:]]*$' "$CI_YML" || true)" 1
+out=$(code_lines "$CI_YML" | grep -n 'needs:.*fetch-script-tests' || true)
+eq "needs: lines that name fetch-script-tests" "$out" ""
+# Block-list form: a needs: list item on its own line.
+out=$(code_lines "$CI_YML" | grep -n '^[[:space:]]*-[[:space:]]*fetch-script-tests[[:space:]]*$' || true)
+eq "list items that name fetch-script-tests" "$out" ""
+finish
+
 echo "fetch_github_release_binaries_test.sh: $passes passed, $fails failed."
 if [ "$fails" -ne 0 ]; then
   exit 1
