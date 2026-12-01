@@ -871,9 +871,11 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("submit_native", params, socket),
     do: NativeAgentEvents.handle("submit_native", params, socket)
 
-  defp handle_control_event(event, params, socket)
-       when event in ["metered_retry", "metered_own_login"],
-       do: NativeAgentEvents.handle(event, params, socket)
+  defp handle_control_event("metered_retry", params, socket),
+    do: NativeAgentEvents.handle("metered_retry", params, socket)
+
+  defp handle_control_event("metered_own_login", params, socket),
+    do: NativeAgentEvents.handle("metered_own_login", params, socket)
 
   defp handle_control_event("native_api_key_save", params, socket),
     do: NativeAgentEvents.handle("native_api_key_save", params, socket)

@@ -66,7 +66,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   def blocked_reason(%{status: :failed}), do: "Couldn't load models."
 
   def blocked_reason(%{status: :none, admin?: true}),
-    do: "No models are available on this install yet. Contact Kobo."
+    do:
+      "No models are available on this install yet. Contact #{PlatformWeb.AgentUsageCopy.provider()}."
 
   def blocked_reason(%{status: :none}), do: "No models are available yet."
 

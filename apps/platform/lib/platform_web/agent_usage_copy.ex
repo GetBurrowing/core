@@ -33,6 +33,20 @@ defmodule PlatformWeb.AgentUsageCopy do
   @stop_phrase "Agents and transcription stop"
   @ceiling_ask "Ask the install's owner to raise the ceiling."
 
+  @doc """
+  The hosting provider's display name for "Contact <provider>" lines, from
+  `config :platform, :agent_usage_provider` (the canvases name the hosting
+  company there). Install and company identity live in config, never in the
+  tree, so the default is generic.
+  """
+  @spec provider() :: String.t()
+  def provider do
+    case Application.get_env(:platform, :agent_usage_provider) do
+      name when is_binary(name) and name != "" -> name
+      _ -> "your hosting provider"
+    end
+  end
+
   @doc "The currency symbol, from config."
   @spec currency() :: String.t()
   def currency, do: Application.get_env(:platform, :agent_usage_currency, "$")
@@ -217,10 +231,10 @@ defmodule PlatformWeb.AgentUsageCopy do
   def add_credits_line do
     case Application.get_env(:platform, :agent_credits_contact) do
       contact when is_binary(contact) and contact != "" ->
-        "To add credits, contact Kobo: #{contact}"
+        "To add credits, contact #{provider()}: #{contact}"
 
       _ ->
-        "To add credits, contact Kobo."
+        "To add credits, contact #{provider()}."
     end
   end
 
@@ -321,7 +335,11 @@ defmodule PlatformWeb.AgentUsageCopy do
     do: line("#{name} can't reply right now: the model service is down.", nil)
 
   def refusal(:price_not_configured, name, :admin, _ctx),
-    do: line("#{name} can't reply: its model isn't available on this install. Contact Kobo.", nil)
+    do:
+      line(
+        "#{name} can't reply: its model isn't available on this install. Contact #{provider()}.",
+        nil
+      )
 
   def refusal(:price_not_configured, name, :member, _ctx),
     do: line("#{name} can't reply: its model isn't available right now.", nil)

@@ -31,15 +31,21 @@ defmodule PlatformWeb.AgentUsageCopyTest do
   ]
 
   setup do
-    previous = Application.fetch_env(:platform, :agent_usage_currency)
+    saved =
+      for key <- [:agent_usage_currency, :agent_usage_provider, :agent_credits_contact],
+          do: {key, Application.fetch_env(:platform, key)}
 
     on_exit(fn ->
-      case previous do
-        {:ok, v} -> Application.put_env(:platform, :agent_usage_currency, v)
-        :error -> Application.delete_env(:platform, :agent_usage_currency)
+      for {key, value} <- saved do
+        case value do
+          {:ok, v} -> Application.put_env(:platform, key, v)
+          :error -> Application.delete_env(:platform, key)
+        end
       end
     end)
 
+    Application.put_env(:platform, :agent_usage_provider, "Acme Hosting")
+    Application.delete_env(:platform, :agent_credits_contact)
     :ok
   end
 
@@ -88,7 +94,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                }
 
       assert Copy.refusal(:price_not_configured, "Ada", :admin, %{}).text ==
-               "Ada can't reply: its model isn't available on this install. Contact Kobo."
+               "Ada can't reply: its model isn't available on this install. Contact Acme Hosting."
 
       assert Copy.refusal(:agent_paused, "Ada", :admin, %{
                "max_millicredits" => 5_000,
@@ -168,7 +174,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                :ceiling
     end
 
-    test "prepaid before purchases: the balance and Add credits (contact Kobo)" do
+    test "prepaid before purchases: the balance and Add credits (contact the provider)" do
       assert Copy.limit_sentence(%{"mode" => "prepaid", "balance_millicredits" => 18_200}, :admin) ==
                %{
                  text:
@@ -177,7 +183,9 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                  action: :add_credits
                }
 
-      assert Copy.add_credits_line() =~ "To add credits, contact Kobo"
+      assert Copy.add_credits_line() == "To add credits, contact Acme Hosting."
+      Application.delete_env(:platform, :agent_usage_provider)
+      assert Copy.add_credits_line() == "To add credits, contact your hosting provider."
     end
 
     test "unavailable: never a figure" do
