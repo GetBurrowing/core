@@ -11,6 +11,10 @@ The flow is the Edits API:
     edits.insert -> edits.bundles.upload -> edits.tracks.update -> edits.commit
 then a fresh edit reads the track back (edits.tracks.get) and is deleted.
 
+--read-track (no --aab) only reads the track back: a fresh edit, edits.tracks.get,
+edits.delete, and one JSON line {"track", "releases": [{"status", "versionCodes"}]}.
+It never uploads and never commits; release.sh calls it to confirm an upload.
+
 --dry-run runs every step up to edits.commit, validates the edit
 (edits.validate), then DELETES it: nothing is published.
 
@@ -190,6 +194,18 @@ def release_notes(path):
     return text[:NOTES_LIMIT]
 
 
+def shape_releases(track_state):
+    """The releases of an edits.tracks.get payload as [{status, versionCodes}]."""
+    return [
+        {"status": r.get("status"), "versionCodes": r.get("versionCodes", [])} for r in track_state.get("releases", [])
+    ]
+
+
+def read_track(play, track):
+    """Read `track` in a fresh edit that is deleted. Never uploads or commits; raises PlayError."""
+    return {"track": track, "releases": shape_releases(play.get_track(track))}
+
+
 def run(play, aab_bytes, track, notes, dry_run):
     """The whole flow. Returns a summary dict; raises PlayError."""
     edit = play.insert_edit()
@@ -221,10 +237,7 @@ def run(play, aab_bytes, track, notes, dry_run):
                 play.delete(edit)
             except PlayError:
                 pass
-    track_state = play.get_track(track)
-    releases = [
-        {"status": r.get("status"), "versionCodes": r.get("versionCodes", [])} for r in track_state.get("releases", [])
-    ]
+    releases = shape_releases(play.get_track(track))
     summary = {"versionCode": version_code, "track": track, "status": status, "committed": True, "releases": releases}
     if status == "draft":
         summary["action"] = "The first rollout must be pressed in the Play Console (Testing > Internal testing)."
@@ -240,11 +253,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--key", required=True, help="service-account JSON path (never printed)")
     parser.add_argument("--package", default="com.koboai.burrow")
-    parser.add_argument("--aab", required=True)
+    parser.add_argument("--aab", help="the bundle to upload (required unless --read-track)")
     parser.add_argument("--track", default="internal")
     parser.add_argument("--notes", help="WHATSNEW.md path")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--read-track", action="store_true", help="only read --track back; never uploads or commits")
     args = parser.parse_args(argv)
+    if args.read_track and args.aab:
+        parser.error("--read-track never uploads: it takes no --aab")
+    if not args.read_track and not args.aab:
+        parser.error("the following arguments are required: --aab")
 
     with open(args.key, encoding="utf-8") as f:
         account = json.load(f)
@@ -252,6 +270,14 @@ def main(argv=None):
         if not account.get(field):
             print(f"play_upload: the key file lacks {field}", file=sys.stderr)
             return 3
+    if args.read_track:
+        try:
+            state = read_track(make_play(account, args.package), args.track)
+        except PlayError as e:
+            print(f"play_upload: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps(state))
+        return 0
     with open(args.aab, "rb") as f:
         aab = f.read()
     notes = release_notes(args.notes) if args.notes else ""
