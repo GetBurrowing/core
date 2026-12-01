@@ -865,9 +865,10 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     /// A main-frame server redirect. `POST /account/delete` ends with a
-    /// redirect to `/auth/logout`, which the navigation policy never sees as
-    /// an action; without this the web view followed it on to the identity
-    /// provider's end-session page instead of the install picker.
+    /// redirect to `/auth/logout`. WebKit normally asks `handle(_:)` about it
+    /// as well, but the App Review run saw the web view follow it on to the
+    /// identity provider's end-session page instead of the install picker,
+    /// so a redirect to the install's `/auth/logout` also signs out here.
     private func serverRedirected(to url: URL?) {
         guard loginProbeHost == nil, let policy, let install = currentInstall else { return }
         let decision = policy.decide(url: url, isMainFrame: true)

@@ -149,9 +149,10 @@ final class ShellSession {
 
     /// A main-frame server redirect (`didReceiveServerRedirectForProvisionalNavigation`)
     /// to `decision`. The server ends a session by redirecting to
-    /// `/auth/logout` (account deletion's `POST /account/delete`), and that
-    /// redirect does not reach the navigation policy as an action, so the
-    /// shell takes it over here. Only `.signOut` or `.allow`.
+    /// `/auth/logout` (account deletion's `POST /account/delete`). WebKit
+    /// normally puts that redirect through the navigation policy too, but
+    /// the App Review run saw it followed into the web view instead, so the
+    /// shell also takes it over here. Only `.signOut`, `.ignore` or `.allow`.
     func redirectAction(for decision: NavigationDecision, installHost: String) -> ShellNavigationAction {
         guard decision == .signOut, signingOutHost != installHost else { return .allow }
         return signingInHost == installHost ? .ignore : .signOut
