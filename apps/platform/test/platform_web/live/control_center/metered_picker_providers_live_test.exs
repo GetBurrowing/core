@@ -209,6 +209,57 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       refute has_element?(view, "[data-role=openrouter-prices]")
       refute has_element?(view, "#native-agent-form[phx-change]")
     end
+
+    # burrow-cloud main 8150580a (`Gateway.Models.entry/4`) lists only
+    # providers with a Messages adapter and sends exactly these keys: no
+    # provider_label, wire, lab or typical. Core may merge before the gateway
+    # side of this task, so the picker must stay step 3's against that answer.
+    test "a gateway that predates providers (8150580a's /models keys) gets step 3's picker",
+         %{conn: conn, admin: admin} do
+      row = fn model, label, default?, position ->
+        %{
+          "provider" => "anthropic",
+          "model" => model,
+          "label" => label,
+          "good_for" => "Everyday chat",
+          "is_default" => default?,
+          "position" => position,
+          "short_reply_input_tokens" => 400,
+          "short_reply_output_tokens" => 100,
+          "short_reply_charged_micros" => "3375",
+          "micros_per_credit" => 1000,
+          "price_per_million_micros" => %{
+            "input_token" => "3750000",
+            "output_token" => "18750000"
+          }
+        }
+      end
+
+      stub_models!(%{
+        "default_model" => "fake-claude",
+        "models" => [
+          row.("fake-claude", "Fake Claude", true, 1),
+          row.("fake-claude-big", "Fake Claude Big", false, 2)
+        ]
+      })
+
+      view = open_native(conn, admin)
+      doc = doc(view)
+
+      assert texts(doc, "legend") == ["Model"]
+      assert texts(doc, "[data-role=group-heading]") == []
+      refute has_element?(view, "[data-role=model-groups]")
+      refute has_element?(view, "[data-role=show-all]")
+
+      assert has_element?(
+               view,
+               ~s{fieldset[role=radiogroup][aria-labelledby=metered-model-label]}
+             )
+
+      assert card_models(doc) == ["fake-claude", "fake-claude-big"]
+      assert has_element?(view, ~s{input[name="native[model]"][value="fake-claude"][checked]})
+      refute form_html(view) =~ "OpenRouter"
+    end
   end
 
   describe "three providers" do
