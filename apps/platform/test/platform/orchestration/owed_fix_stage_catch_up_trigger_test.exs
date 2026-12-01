@@ -551,6 +551,47 @@ defmodule Platform.Orchestration.OwedFixStageCatchUpTriggerTest do
     end
   end
 
+  describe "B, deterministic: a settle placed INSIDE the router's bounce" do
+    # The router's in_review arm is `ReviewRoundRouting.spend_and_route/3`:
+    # spend a round, move the task to `in_progress`, THEN open the fix stage,
+    # as three separate writes with no lock on the task row. Its move is an
+    # injectable function, so this test puts one settle call exactly between
+    # the move and the open, which no amount of hammering reached above.
+    test "PINNED: a settle between the router's move and its open spends a second round", ctx do
+      f = ctx |> build!(block: :none) |> track()
+      {:ok, _} = Tasks.transition_task_status(record(f), "in_review")
+      fail_gate!(f, genuine())
+      assert status(f) == "in_review"
+      assert_nothing_opened!(f)
+
+      test_pid = self()
+
+      outcome =
+        Tasks.ReviewRoundRouting.spend_and_route(record(f), f.gate.id,
+          to_in_progress: fn task ->
+            moved = Tasks.transition_task(task, "in_progress")
+            send(test_pid, {:inside, ReviewFailureSettlement.settle(f.gate.id)})
+            moved
+          end,
+          by: "test",
+          log_tag: "test"
+        )
+
+      assert_received {:inside, inside}
+
+      IO.puts(
+        "\n[01a19f54 B2] settle inside the bounce: #{inspect(elem(inside, 0))}; " <>
+          "router outcome: #{inspect(elem(outcome, 0))}, its own open " <>
+          "#{if match?({:bounced, _, {:ok, _}}, outcome), do: "succeeded", else: "did not"}; " <>
+          "fix stages #{length(remediation_stages(f))}, review_round_count #{rounds(f)}"
+      )
+
+      assert {:remediated, _stage, 2} = inside
+      assert rounds(f) == 2
+      assert length(remediation_stages(f)) == 1
+    end
+  end
+
   # ── E: an older needs_human hold under a newer lease on the gate ───────
 
   describe "E: an OLDER needs_human hold with a NEWER live lease on the same gate stage" do

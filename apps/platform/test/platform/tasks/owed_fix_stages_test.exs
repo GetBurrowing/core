@@ -523,6 +523,49 @@ defmodule Platform.Tasks.OwedFixStagesTest do
     end
   end
 
+  # The two pasteable rpc snippets the assignee runs against a live install
+  # live in `test/support/fixtures/owed_fix_stages/`. They are evaluated here
+  # exactly as posted, so what was posted is what was tested.
+  describe "the pasteable snippets" do
+    @snippets Path.expand("../../support/fixtures/owed_fix_stages", __DIR__)
+
+    test "both print the same rows and total, and the embedded SQL is the function's", ctx do
+      in_progress = ctx |> stranded!(rounds_spent: 1) |> rewrite!(:in_progress) |> track()
+      safety_net = ctx |> stranded!() |> rewrite!(:safety_net) |> track()
+      _person_blocked = ctx |> stranded!() |> track()
+
+      unrunnable =
+        ctx
+        |> stranded!(evidence: unrunnable(), fail: :all)
+        |> rewrite!(:in_progress)
+        |> track()
+
+      self_contained = File.read!(Path.join(@snippets, "list_self_contained.exs"))
+      via_function = File.read!(Path.join(@snippets, "list_via_function.exs"))
+
+      {sql, params} = Ecto.Adapters.SQL.to_sql(:all, Repo, OwedFixStages.selection_query())
+      assert self_contained =~ sql, "the posted SQL is stale: regenerate it from the function"
+      assert self_contained =~ inspect(params)
+      refute self_contained =~ "OwedFixStages"
+
+      from_function = ExUnit.CaptureIO.capture_io(fn -> Code.eval_string(via_function) end)
+
+      # LAST: the snippet turns the enclosing transaction read-only, which
+      # under the sandbox is the whole test.
+      from_sql = ExUnit.CaptureIO.capture_io(fn -> Code.eval_string(self_contained) end)
+
+      assert from_sql == from_function
+      assert from_function =~ "TOTAL: 2"
+      assert from_function =~ "#{in_progress.task.id} | Owed fix"
+      assert from_function =~ "| in_progress | - | #{in_progress.gate.id} | 1 | v"
+
+      assert from_function =~
+               "| blocked | execution.safety_net_fired | #{safety_net.gate.id} | 0 | v"
+
+      refute from_function =~ unrunnable.task.id
+    end
+  end
+
   # ── helpers ────────────────────────────────────────────────────────────
 
   # The rows the selection lists for this fixture's task. Other tests' rows
