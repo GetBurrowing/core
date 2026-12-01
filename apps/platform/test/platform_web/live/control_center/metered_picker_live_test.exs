@@ -163,8 +163,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       html = conn |> open_native(admin) |> form_html()
 
       assert html =~
-               "$12.40 used this month. Agents and transcription stop at your $50 monthly limit, " <>
-                 "so this month&#39;s agent usage won&#39;t go over $50."
+               "$12.40 used this month. Agents stop at your $50 monthly limit. " <>
+                 "A reply that&#39;s already running still finishes, so the month can end slightly over $50."
 
       assert html =~ "Raise limit"
       refute html =~ "ceiling set by the install"
@@ -328,7 +328,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       link!(%{}, Map.delete(@postpaid, "spent_millicredits"))
       html = conn |> open_native(admin) |> element("[data-role=limit-sentence]") |> render()
 
-      assert html =~ "Agents and transcription stop at your $50 monthly limit."
+      assert html =~ "Agents stop at your $50 monthly limit."
       refute html =~ "used this month"
       refute html =~ "$12"
     end

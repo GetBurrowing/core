@@ -6,8 +6,19 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   Copy is VERBATIM from the design canvases: 01a22e27 rev 9 (the picker and
   the chat lines) and 01a22e21 rev 11 (the billing words, placeholders,
-  ceiling line and warnings). Placeholders use the step-3 column: "Agents and
-  transcription stop".
+  ceiling line and warnings), with two declared deviations (task 01a22e24,
+  posted in its execution space):
+
+    * The monthly limit covers AGENTS only (the gateway tags usage by pool;
+      transcription is bounded by the balance alone), so the postpaid lines
+      say "Agents stop", not "Agents and transcription stop". The prepaid
+      lines keep "Agents and transcription stop": both stop at an empty
+      balance.
+    * The limit is not a hard cap. A call's hold covers its maximum output
+      but not input the request body never carried (an image or file by
+      reference, a server tool's results), and a call already running is
+      finished and billed. So the postpaid admin sentence no longer
+      promises "won't go over"; it says the month can end slightly over.
 
   ## Roles
 
@@ -31,6 +42,7 @@ defmodule PlatformWeb.AgentUsageCopy do
   """
 
   @stop_phrase "Agents and transcription stop"
+  @limit_stop_phrase "Agents stop"
   @ceiling_ask "Ask the install's owner to raise the ceiling."
 
   @doc """
@@ -181,13 +193,13 @@ defmodule PlatformWeb.AgentUsageCopy do
           spent when is_integer(spent) and is_integer(limit) ->
             %{
               text:
-                "#{money(spent)} used this month. #{@stop_phrase} at your #{money(limit)} monthly limit, " <>
-                  "so this month's agent usage won't go over #{money(limit)}.",
+                "#{money(spent)} used this month. #{@limit_stop_phrase} at your #{money(limit)} monthly limit. " <>
+                  "A reply that's already running still finishes, so the month can end slightly over #{money(limit)}.",
               action: raise_or_ceiling(usage)
             }
 
           _ when is_integer(limit) ->
-            %{text: "#{@stop_phrase} at your #{money(limit)} monthly limit.", action: nil}
+            %{text: "#{@limit_stop_phrase} at your #{money(limit)} monthly limit.", action: nil}
 
           _ ->
             %{text: "This month's usage is unavailable right now.", action: nil}
@@ -252,7 +264,7 @@ defmodule PlatformWeb.AgentUsageCopy do
   # with the ceiling ask instead of offering Raise limit (stage 5).
   def stopped_line(:monthly_cap_reached, usage, :admin) do
     line =
-      "Monthly limit reached. Agents and transcription are stopped until #{reset_date(usage)}, " <>
+      "Monthly limit reached. Agents are stopped until #{reset_date(usage)}, " <>
         "or until you raise the limit."
 
     if at_ceiling?(usage), do: line <> " " <> @ceiling_ask, else: line

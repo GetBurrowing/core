@@ -165,8 +165,8 @@ defmodule PlatformWeb.AgentUsageCopyTest do
     test "postpaid admin: spend and the promise, Raise limit below the ceiling" do
       assert Copy.limit_sentence(@postpaid, :admin) == %{
                text:
-                 "$12.40 used this month. Agents and transcription stop at your $50 monthly limit, " <>
-                   "so this month's agent usage won't go over $50.",
+                 "$12.40 used this month. Agents stop at your $50 monthly limit. " <>
+                   "A reply that's already running still finishes, so the month can end slightly over $50.",
                action: :raise_limit
              }
 
@@ -205,7 +205,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       assert Copy.notice(50, @postpaid) == "This install has used 50% of its $50 monthly limit."
 
       assert Copy.notice(90, @postpaid) ==
-               "This install has used 90% of its $50 monthly limit. Agents and transcription stop at $50."
+               "This install has used 90% of its $50 monthly limit. Agents stop at $50."
 
       assert Copy.strap(%{@postpaid | "used_pct" => 91}) == Copy.notice(90, @postpaid)
       assert Copy.strap(%{@postpaid | "used_pct" => 89}) == nil
@@ -253,6 +253,6 @@ defmodule PlatformWeb.AgentUsageCopyTest do
     assert Copy.spent(%{"used_pct" => 9, "monthly_limit_millicredits" => 50_000}) == nil
 
     assert Copy.limit_sentence(Map.delete(@postpaid, "spent_millicredits"), :admin).text ==
-             "Agents and transcription stop at your $50 monthly limit."
+             "Agents stop at your $50 monthly limit."
   end
 end

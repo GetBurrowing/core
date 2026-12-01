@@ -128,7 +128,7 @@ defmodule Platform.Hosting.UsageNotices do
 
   def line(90, %{"monthly_limit_millicredits" => limit} = answer) when is_integer(limit) do
     "This install has used 90% of its #{money(limit)} monthly limit. " <>
-      "Agents and transcription stop at #{money(limit)}." <> ceiling_tail(answer)
+      "Agents stop at #{money(limit)}." <> ceiling_tail(answer)
   end
 
   def line(threshold, _answer), do: "This install has used #{threshold}% of its monthly limit."

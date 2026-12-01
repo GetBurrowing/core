@@ -154,7 +154,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     {:ok, view, _html} = live(authed(admin), "/admin")
 
     assert view |> element("[data-role=agent-usage-strap]") |> render() =~
-             "This install has used 90% of its $50 monthly limit. Agents and transcription stop at $50."
+             "This install has used 90% of its $50 monthly limit. Agents stop at $50."
 
     balance = %{@postpaid | "used_pct" => 100, "spent_millicredits" => 50_000}
     gateway!(state, balance)
@@ -162,7 +162,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     refute has_element?(view, "[data-role=agent-usage-strap]")
 
     assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
-             "Monthly limit reached. Agents and transcription are stopped until 1 December, or until you raise the limit."
+             "Monthly limit reached. Agents are stopped until 1 December, or until you raise the limit."
   end
 
   test "usage unavailable shows no figure", %{admin: admin} do

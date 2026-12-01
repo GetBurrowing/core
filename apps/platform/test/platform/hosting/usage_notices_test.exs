@@ -65,7 +65,7 @@ defmodule Platform.Hosting.UsageNoticesTest do
     assert length(sent90) >= length(admin_ids)
 
     assert body90 ==
-             "This install has used 90% of its $50 monthly limit. Agents and transcription stop at $50."
+             "This install has used 90% of its $50 monthly limit. Agents stop at $50."
 
     assert check(95) == {:ok, []}
     assert check(100) == {:ok, []}
@@ -80,7 +80,7 @@ defmodule Platform.Hosting.UsageNoticesTest do
     assert check(93) == {:ok, [90]}
 
     assert Enum.all?(notified(), fn {_, %{body: body}} ->
-             body =~ "Agents and transcription stop at"
+             body =~ "Agents stop at"
            end)
 
     assert check(60) == {:ok, []}

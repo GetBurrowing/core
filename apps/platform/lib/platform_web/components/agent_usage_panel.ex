@@ -210,7 +210,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
               You can set up to {Copy.money(@balance["ceiling_millicredits"] || 0)}, the ceiling set by the install's owner.
             </p>
             <p class="text-xs text-subtle">
-              Agents and transcription stop at this amount each month.
+              Agents stop at this amount each month.
             </p>
             <p
               :if={@panel.limit_error}
