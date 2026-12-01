@@ -52,6 +52,19 @@ defmodule PlatformWeb.SocialTodayQueueCountTest do
     assert has_element?(queue, "[data-role='social-tab-body'][data-tab='queue']")
   end
 
+  test "the separator wraps with the Open Queue link, never alone at a line start", %{conn: conn} do
+    w = studio_world!()
+    legacy!(w.org_id, w.tiktok, "quality_review", 9)
+    legacy!(w.org_id, w.tiktok, "needs_approval", 5)
+    {_parent, view} = open(conn, w.approver, "?profile=#{w.profile.id}")
+
+    href = "/m/social?profile=#{w.profile.id}&tab=queue"
+    link = "#{row(w.profile.id)} [data-role='today-queue-open']"
+    assert has_element?(view, "#{link}.whitespace-nowrap", "·")
+    assert has_element?(view, "#{link}.whitespace-nowrap a[href='#{href}']", "Open Queue")
+    refute has_element?(view, "#{row(w.profile.id)} > a")
+  end
+
   test "quality-review-only never mentions approval; mixed shows both separated", %{conn: conn} do
     w = studio_world!()
     legacy!(w.org_id, w.tiktok, "quality_review", 9)
