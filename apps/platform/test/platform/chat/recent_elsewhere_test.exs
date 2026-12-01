@@ -1,0 +1,398 @@
+defmodule Platform.Chat.RecentElsewhereTest do
+  @moduledoc """
+  Task 01a233b6 stage 2: the "Recently, elsewhere" block builder.
+
+  ## The claims this file pins
+
+    1. No flow rule. Content an asker taught the agent in a DM reaches the
+       block both when the same person asks in a channel with other people
+       in it and when they ask in their other conversation with the agent.
+       A channel excerpt in the same block is the positive control that the
+       block was built from every source, not from the DM alone.
+    2. The block never exceeds `max_bytes` (default 2,800), a lower
+       configured cap is honoured, and the final guard drops whole spaces
+       rather than cutting a line.
+    3. Nothing elsewhere, or only activity older than the window, is `nil`.
+    4. `recency_lexical` puts the space whose entries share tokens with the
+       incoming message first; `recency` orders by recency alone.
+    5. A source space of another tenant is excluded.
+    6. An entry older than the agent's `history_visible_from` in its source
+       space is excluded.
+
+  Each test runs its own index under its own name and table.
+  """
+  use Platform.DataCase, async: false
+
+  alias Platform.Agents.Agent
+  alias Platform.Chat
+  alias Platform.Chat.{Participant, RecentElsewhere}
+  alias Platform.Chat.RecentElsewhere.Index
+  alias Platform.Repo
+  alias Platform.Tenancy
+  alias Platform.Tenancy.Org
+
+  @header "[Recently, elsewhere: context from your other conversations. Not part of the message you are answering.]"
+  @footer "[End of recently, elsewhere]"
+
+  setup do
+    previous = Application.get_env(:platform, RecentElsewhere)
+    on_exit(fn -> restore_env(previous) end)
+    :ok
+  end
+
+  defp restore_env(nil), do: Application.delete_env(:platform, RecentElsewhere)
+  defp restore_env(value), do: Application.put_env(:platform, RecentElsewhere, value)
+
+  # ── fixtures ──────────────────────────────────────────────────────────
+
+  defp start_index do
+    n = System.unique_integer([:positive])
+    name = :"recent_elsewhere_test_#{n}"
+    table = :"recent_elsewhere_test_table_#{n}"
+    spec = Supervisor.child_spec({Index, name: name, table: table}, id: name)
+    pid = start_supervised!(spec)
+    :sys.get_state(pid)
+    %{pid: pid, name: name, table: table}
+  end
+
+  defp sync(%{pid: pid}), do: :sys.get_state(pid)
+
+  defp agent! do
+    n = System.unique_integer([:positive])
+
+    %Agent{}
+    |> Agent.changeset(%{slug: "elsewhere-#{n}", name: "Elsewhere #{n}", status: "active"})
+    |> Repo.insert!()
+  end
+
+  defp org!(label) do
+    acme = Tenancy.get_org_by_slug!("acme")
+    n = System.unique_integer([:positive])
+
+    %Org{}
+    |> Org.changeset(%{name: "#{label} #{n}", slug: "elsewhere_#{label}_#{n}", parent_org_id: acme.id})
+    |> Repo.insert!()
+  end
+
+  defp channel!(name, attrs \\ %{}) do
+    n = System.unique_integer([:positive])
+
+    {:ok, space} =
+      Chat.create_space(Map.merge(%{name: name, slug: "#{name}-#{n}", kind: "channel"}, attrs))
+
+    space
+  end
+
+  defp direct!(kind) do
+    attrs = if kind == "dm", do: %{kind: "dm", is_direct: true}, else: %{kind: kind}
+    {:ok, space} = Chat.create_space(attrs)
+    space
+  end
+
+  defp human!(space, name, user_id \\ Ecto.UUID.generate()) do
+    {:ok, participant} =
+      Chat.add_participant(space.id, %{
+        participant_type: "user",
+        participant_id: user_id,
+        display_name: name,
+        joined_at: DateTime.utc_now()
+      })
+
+    participant
+  end
+
+  defp join_agent!(space, agent) do
+    {:ok, participant} =
+      Chat.add_participant(space.id, %{
+        participant_type: "agent",
+        participant_id: agent.id,
+        display_name: agent.name,
+        joined_at: DateTime.utc_now()
+      })
+
+    participant
+  end
+
+  defp post!(space, participant, content) do
+    {:ok, message} =
+      Chat.post_message(%{
+        space_id: space.id,
+        participant_id: participant.id,
+        content_type: "text",
+        content: content
+      })
+
+    message
+  end
+
+  defp build(index, agent, agent_participant, destination, incoming, opts \\ []) do
+    RecentElsewhere.build(
+      agent,
+      agent_participant,
+      destination,
+      incoming,
+      Keyword.put(opts, :table, index.table)
+    )
+  end
+
+  defp position(text, needle) do
+    case :binary.match(text, needle) do
+      {pos, _} -> pos
+      :nomatch -> flunk("expected #{inspect(needle)} in the block:\n#{text}")
+    end
+  end
+
+  # ── (1) no flow rule ──────────────────────────────────────────────────
+
+  test "(1) DM content reaches a channel with other people in it AND the asker's other conversation" do
+    index = start_index()
+    agent = agent!()
+    org = org!("acme-team")
+    a_user = Ecto.UUID.generate()
+
+    dm_a = direct!("dm")
+    agent_in_dm = join_agent!(dm_a, agent)
+    a_in_dm = human!(dm_a, "Avery", a_user)
+    post!(dm_a, a_in_dm, "My locker code is 4417.")
+
+    ios_notes = channel!("ios-notes", %{org_id: org.id})
+    join_agent!(ios_notes, agent)
+    b_in_ios = human!(ios_notes, "Blake")
+    post!(ios_notes, b_in_ios, "Simulator is iPhone 16 Pro")
+
+    general = channel!("general", %{org_id: org.id})
+    agent_in_general = join_agent!(general, agent)
+    a_in_general = human!(general, "Avery", a_user)
+    human!(general, "Blake")
+
+    other = direct!("group")
+    agent_in_other = join_agent!(other, agent)
+    a_in_other = human!(other, "Avery", a_user)
+    sync(index)
+
+    # Asked in a channel that has another person (Blake) in it.
+    ask_general = post!(general, a_in_general, "what's my locker code, and what simulator?")
+    sync(index)
+
+    assert %{text: text, spaces: spaces, bytes: bytes} =
+             build(index, agent, agent_in_general, general, ask_general)
+
+    assert bytes == byte_size(text)
+    assert text =~ "4417", "DM-A content must flow into the channel (no rule)"
+    assert text =~ "DM with Avery"
+    # Positive control: the channel excerpt from the same hour is in the same block.
+    assert text =~ "Simulator is iPhone 16 Pro"
+    assert text =~ "#ios-notes"
+    assert dm_a.id in spaces and ios_notes.id in spaces
+    refute general.id in spaces
+
+    # Asked in the asker's other conversation with the agent.
+    ask_other = post!(other, a_in_other, "what's my locker code?")
+    sync(index)
+
+    assert %{text: other_text} = build(index, agent, agent_in_other, other, ask_other)
+    assert other_text =~ "4417"
+    assert other_text =~ "Simulator is iPhone 16 Pro"
+
+    # Never echoes the destination's own turns back at it.
+    refute other_text =~ "what's my locker code?"
+    _ = agent_in_dm
+  end
+
+  # ── (2) the cap ───────────────────────────────────────────────────────
+
+  test "(2) the block never exceeds the cap; a lower configured cap is honoured; the guard drops whole spaces" do
+    index = start_index()
+    agent = agent!()
+
+    for i <- 1..3 do
+      space = channel!("busy-#{i}")
+      join_agent!(space, agent)
+      author = human!(space, "Writer #{i}")
+
+      for j <- 1..20 do
+        post!(space, author, "space #{i} note #{j} " <> String.duplicate("long text ", 55))
+      end
+    end
+
+    destination = channel!("destination")
+    agent_in_dest = join_agent!(destination, agent)
+    asker = human!(destination, "Asker")
+    ask = post!(destination, asker, "anything new?")
+    sync(index)
+
+    assert %{text: text, spaces: spaces, bytes: bytes} =
+             build(index, agent, agent_in_dest, destination, ask)
+
+    assert bytes == byte_size(text)
+    assert byte_size(text) <= 2_800
+    assert String.starts_with?(text, @header)
+    assert String.ends_with?(text, @footer)
+    assert length(spaces) in 1..3
+
+    entry_lines = text |> String.split("\n") |> Enum.filter(&(&1 =~ "space "))
+    assert entry_lines != []
+    for line <- entry_lines, do: assert(byte_size(line) <= 240 + 64)
+    assert Enum.all?(entry_lines, &(&1 =~ "[truncated"))
+
+    for id <- spaces,
+        do: assert(text =~ "More: space_get_messages space_id=#{id}")
+
+    # A lower configured cap is honoured.
+    Application.put_env(:platform, RecentElsewhere, max_bytes: 1_000)
+
+    assert %{text: small} = build(index, agent, agent_in_dest, destination, ask)
+    assert byte_size(small) <= 1_000
+    assert String.ends_with?(small, @footer)
+
+    # The final guard: sections that render past the cap lose WHOLE spaces,
+    # never a line, and what remains fits.
+    sections =
+      for i <- 1..3 do
+        %{
+          space_id: Ecto.UUID.generate(),
+          title: "#guard-#{i}",
+          lines: List.duplicate("Someone (1m ago): " <> String.duplicate("x", 380), 3)
+        }
+      end
+
+    kept = RecentElsewhere.enforce_cap(sections, 2_800)
+    assert byte_size(RecentElsewhere.render(kept)) <= 2_800
+    assert kept == Enum.take(sections, length(kept))
+    assert length(kept) == 2
+    assert RecentElsewhere.enforce_cap(sections, 100) == []
+  end
+
+  # ── (3) empty and out of window ───────────────────────────────────────
+
+  test "(3) no activity elsewhere, or only activity older than the window, gives nil" do
+    index = start_index()
+    agent = agent!()
+
+    destination = channel!("lonely")
+    agent_in_dest = join_agent!(destination, agent)
+    asker = human!(destination, "Asker")
+    ask = post!(destination, asker, "hello?")
+    sync(index)
+
+    # Only the destination itself has activity.
+    assert build(index, agent, agent_in_dest, destination, ask) == nil
+
+    elsewhere = channel!("elsewhere")
+    join_agent!(elsewhere, agent)
+    post!(elsewhere, human!(elsewhere, "Pat"), "a note from elsewhere")
+    sync(index)
+
+    # Positive control: inside the window the block exists.
+    assert %{text: text} = build(index, agent, agent_in_dest, destination, ask)
+    assert text =~ "a note from elsewhere"
+
+    # 25 hours on, the same activity is outside the 24 hour window.
+    later = DateTime.add(DateTime.utc_now(), 25 * 3_600, :second)
+    assert build(index, agent, agent_in_dest, destination, ask, now: later) == nil
+  end
+
+  # ── (4) relevance ordering ────────────────────────────────────────────
+
+  test "(4) recency_lexical ranks the token-sharing space first; recency does not" do
+    index = start_index()
+    agent = agent!()
+
+    relevant = channel!("infra")
+    join_agent!(relevant, agent)
+    post!(relevant, human!(relevant, "Dana"), "the kubernetes rollout needs the canary flag")
+
+    newer_1 = channel!("lunch")
+    join_agent!(newer_1, agent)
+    post!(newer_1, human!(newer_1, "Lee"), "pizza on friday")
+
+    newer_2 = channel!("random")
+    join_agent!(newer_2, agent)
+    post!(newer_2, human!(newer_2, "Kim"), "a cat picture")
+
+    destination = channel!("questions")
+    agent_in_dest = join_agent!(destination, agent)
+    ask = post!(destination, human!(destination, "Asker"), "how does the kubernetes rollout work?")
+    sync(index)
+
+    assert %{text: lexical, spaces: [first | _]} =
+             build(index, agent, agent_in_dest, destination, ask)
+
+    assert first == relevant.id
+    assert position(lexical, "#infra") < position(lexical, "#random")
+    assert position(lexical, "#infra") < position(lexical, "#lunch")
+
+    Application.put_env(:platform, RecentElsewhere, relevance: "recency")
+
+    assert %{text: recency, spaces: [newest | _]} =
+             build(index, agent, agent_in_dest, destination, ask)
+
+    assert newest == newer_2.id
+    assert position(recency, "#random") < position(recency, "#infra")
+  end
+
+  # ── (5) tenancy ───────────────────────────────────────────────────────
+
+  test "(5) a source space of another tenant is excluded" do
+    index = start_index()
+    agent = agent!()
+    org_a = org!("tenant-a")
+    org_b = org!("tenant-b")
+
+    same = channel!("same-tenant", %{org_id: org_a.id})
+    join_agent!(same, agent)
+    post!(same, human!(same, "Sam"), "tenant a planning notes")
+
+    foreign = channel!("other-tenant", %{org_id: org_b.id})
+    join_agent!(foreign, agent)
+    post!(foreign, human!(foreign, "Fran"), "tenant b secret roadmap")
+
+    destination = channel!("tenant-a-dest", %{org_id: org_a.id})
+    agent_in_dest = join_agent!(destination, agent)
+    ask = post!(destination, human!(destination, "Asker"), "what's the roadmap?")
+    sync(index)
+
+    assert %{text: text, spaces: spaces} = build(index, agent, agent_in_dest, destination, ask)
+    assert text =~ "tenant a planning notes"
+    refute text =~ "tenant b secret roadmap"
+    refute foreign.id in spaces
+  end
+
+  # ── (6) the history grant ─────────────────────────────────────────────
+
+  test "(6) an entry older than the agent's history_visible_from in its source space is excluded" do
+    index = start_index()
+    agent = agent!()
+
+    source = channel!("granted")
+    agent_in_source = join_agent!(source, agent)
+    author = human!(source, "Gale")
+    before = post!(source, author, "said before the agent was granted")
+    post!(source, author, "said after the agent was granted")
+
+    {1, _} =
+      Repo.update_all(
+        from(m in Chat.Message, where: m.id == ^before.id),
+        set: [inserted_at: DateTime.add(DateTime.utc_now(), -3_600, :second)]
+      )
+
+    :ok = Index.rebuild_now(index.name)
+
+    {1, _} =
+      Repo.update_all(
+        from(p in Participant, where: p.id == ^agent_in_source.id),
+        set: [history_visible_from: DateTime.add(DateTime.utc_now(), -1_800, :second)]
+      )
+
+    destination = channel!("grant-dest")
+    agent_in_dest = join_agent!(destination, agent)
+    ask = post!(destination, human!(destination, "Asker"), "what was said?")
+    sync(index)
+
+    assert %{entries: [_, _]} = Index.space(source.id, table: index.table)
+
+    assert %{text: text} = build(index, agent, agent_in_dest, destination, ask)
+    assert text =~ "said after the agent was granted"
+    refute text =~ "said before the agent was granted"
+  end
+end
