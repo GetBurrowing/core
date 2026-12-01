@@ -32,7 +32,10 @@ defmodule Platform.Chat.RecentElsewhere.IndexTest do
     n = System.unique_integer([:positive])
     name = :"recent_elsewhere_index_test_#{n}"
     table = :"recent_elsewhere_index_test_table_#{n}"
-    spec = Supervisor.child_spec({Index, Keyword.merge([name: name, table: table], opts)}, id: name)
+
+    spec =
+      Supervisor.child_spec({Index, Keyword.merge([name: name, table: table], opts)}, id: name)
+
     pid = start_supervised!(spec)
     sync(pid)
     %{pid: pid, name: name, table: table, spec: spec}
