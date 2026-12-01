@@ -122,6 +122,94 @@ defmodule Platform.AgentUsageFixtures do
     })
   end
 
+  @doc """
+  `models_body/0` plus the providers of task 01a22e45: `fake-gpt` (OpenAI,
+  wire `openai_responses`), `fakelab/fake-model` (OpenRouter, typical) and
+  `fake-weird` (a wire core has no harness for).
+  """
+  def codex_models_body do
+    body = models_body()
+
+    extra = [
+      %{
+        "provider" => "openai",
+        "provider_label" => "OpenAI",
+        "wire" => "openai_responses",
+        "lab" => nil,
+        "typical" => false,
+        "model" => "fake-gpt",
+        "label" => "Fake GPT",
+        "good_for" => "Everyday chat",
+        "is_default" => false,
+        "short_reply_charged_micros" => "1000",
+        # $1 / $0.10 cached / $4 per million at cost, x 1.25
+        "price_per_million_micros" => %{
+          "input_token" => "1250000",
+          "cache_read_token" => "125000",
+          "output_token" => "5000000"
+        }
+      },
+      %{
+        "provider" => "openrouter",
+        "provider_label" => "OpenRouter",
+        "wire" => "openai_responses",
+        "lab" => "Fakelab",
+        "typical" => true,
+        "model" => "fakelab/fake-model",
+        "label" => "Fake Model",
+        "good_for" => "Other labs",
+        "is_default" => false,
+        "short_reply_charged_micros" => "500",
+        "price_per_million_micros" => %{"input_token" => "625000", "output_token" => "2500000"}
+      },
+      %{
+        "provider" => "elsewhere",
+        "provider_label" => "Elsewhere",
+        "wire" => "carrier_pigeon",
+        "model" => "fake-weird",
+        "label" => "Fake Weird",
+        "is_default" => false,
+        "price_per_million_micros" => %{"input_token" => "1", "output_token" => "1"}
+      }
+    ]
+
+    %{body | "models" => body["models"] ++ extra}
+  end
+
+  @doc "`link!/0` with the gateway's `/models` answering `codex_models_body/0`."
+  def link_codex!(overrides \\ %{}) do
+    state = link!(overrides)
+    test_pid = self()
+
+    Req.Test.stub(AgentUsage, fn conn ->
+      send(test_pid, {:gateway_get, conn.request_path, auth_fp(conn)})
+
+      case conn.request_path do
+        "/api/gateway/v1/models" ->
+          Req.Test.json(conn, codex_models_body())
+
+        "/api/gateway/v1/balance" ->
+          Req.Test.json(conn, %{"used_pct" => 0, "monthly_limit_millicredits" => 50_000})
+
+        "/api/gateway/v1/usage" ->
+          Req.Test.json(conn, %{"by_agent" => []})
+
+        _ ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+
+    state
+  end
+
+  @doc "A metered native agent on `model` (default `fake-gpt`; link with `link_codex!/0`)."
+  def metered_codex_agent!(owner, name \\ "Gpt", model \\ "fake-gpt") do
+    {:ok, agent, runtime} =
+      NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+
+    {agent, runtime}
+  end
+
   @doc "A metered native agent on `fake-claude` (the install must be linked)."
   def metered_agent!(owner, name \\ "Ada") do
     {:ok, agent, runtime} =

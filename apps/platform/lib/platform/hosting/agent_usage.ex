@@ -91,6 +91,62 @@ defmodule Platform.Hosting.AgentUsage do
   def model(_), do: nil
 
   @doc """
+  The harness a metered agent on `model` runs, from the model's `wire`
+  (task 01a22e45 stage 3): `anthropic_messages` -> `"claude_code"`,
+  `openai_responses` -> `"codex"`. A model with no `wire` is a step-3 row
+  (the gateway backfills those to `anthropic_messages`). Any other wire is
+  `{:error, :unsupported_wire}`: core has no harness for it.
+  """
+  @spec harness_for(map() | nil) :: {:ok, String.t()} | {:error, :unsupported_wire}
+  def harness_for(%{} = model) do
+    case Map.get(model, "wire") do
+      wire when wire in [nil, "anthropic_messages"] -> {:ok, "claude_code"}
+      "openai_responses" -> {:ok, "codex"}
+      _ -> {:error, :unsupported_wire}
+    end
+  end
+
+  def harness_for(_), do: {:error, :unsupported_wire}
+
+  @doc """
+  `estimate_millicredits/3` for an OpenAI Responses `usage` (task 01a22e45
+  stage 3): `input_tokens` INCLUDES `input_tokens_details.cached_tokens`,
+  so the cached part is priced at the cache-read price and the rest at the
+  input price. An OpenRouter answer also reports `cost` (USD, at cost):
+  the guard takes the larger of that and the token estimate at the
+  listing's marked-up ceiling prices, so it never counts less than the
+  provider charged. The ledger stays the truth; this feeds the guard only.
+  """
+  @spec estimate_responses_millicredits(map(), map() | nil, pos_integer()) ::
+          non_neg_integer()
+  def estimate_responses_millicredits(usage, model, micros_per_credit)
+      when is_map(usage) and is_integer(micros_per_credit) and micros_per_credit > 0 do
+    input = tokens(usage, "input_tokens")
+    cached = min(tokens(Map.get(usage, "input_tokens_details") || %{}, "cached_tokens"), input)
+
+    by_tokens =
+      estimate_millicredits(
+        %{
+          "input_tokens" => input - cached,
+          "cache_read_input_tokens" => cached,
+          "output_tokens" => tokens(usage, "output_tokens")
+        },
+        model,
+        micros_per_credit
+      )
+
+    by_cost =
+      case Map.get(usage, "cost") do
+        cost when is_number(cost) and cost > 0 -> ceil(cost * 1_000_000_000 / micros_per_credit)
+        _ -> 0
+      end
+
+    max(by_tokens, by_cost)
+  end
+
+  def estimate_responses_millicredits(_usage, _model, _micros_per_credit), do: 0
+
+  @doc """
   This month's usage: `{:ok, %{usage: <GET /usage>, balance: <GET
   /balance>}}` or `{:error, code}`. Never cached: a failed read is an
   error, never a stale figure.
