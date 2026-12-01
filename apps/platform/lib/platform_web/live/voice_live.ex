@@ -1642,9 +1642,11 @@ defmodule PlatformWeb.VoiceLive do
   def fallback_notice(_reason, _voice, _partner), do: nil
 
   # The plugin's reason stays as it reported it (Speaking now still follows
-  # it), but the line under the partner name is only about the voice chosen
-  # now: a pick of another voice clears it until the plugin reports on that
-  # one (task 01a22e7c stage 5).
+  # it), but a line about one voice (still downloading, didn't download,
+  # refused) shows only while that voice is the one chosen now: a pick of
+  # another voice clears it until the plugin reports on that one (task
+  # 01a22e7c stage 5). "can't speak right now" is about the phone, not a
+  # voice, and stays.
   defp assign_fallback_notice(socket) do
     assign(
       socket,
@@ -1657,11 +1659,14 @@ defmodule PlatformWeb.VoiceLive do
     )
   end
 
-  defp current_fallback(%{assigns: %{native_chosen_voice: chosen, native_voice: voice}})
-       when is_binary(chosen) and chosen != voice,
-       do: nil
+  defp current_fallback(%{assigns: assigns}) do
+    reason = assigns.native_fallback_reason
+    chosen = assigns.native_chosen_voice
 
-  defp current_fallback(%{assigns: %{native_fallback_reason: reason}}), do: reason
+    if reason != "no_tts" and is_binary(chosen) and chosen != assigns.native_voice,
+      do: nil,
+      else: reason
+  end
 
   defp chosen_voice_name(%{assigns: %{native_chosen_voice: id, native_voices: voices}}) do
     case Enum.find(voices, &(&1.id == id)) do

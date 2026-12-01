@@ -1332,7 +1332,8 @@ defmodule PlatformWeb.Components.Voice do
   def voice_state(_system, _reported?, "no_tts"),
     do: %{text: "Not available on this phone", action: nil}
 
-  def voice_state(_system, _reported?, _fallback), do: %{text: "Built into this phone", action: nil}
+  def voice_state(_system, _reported?, _fallback),
+    do: %{text: "Built into this phone", action: nil}
 
   # "Download · 3.1 MB" (decimal megabytes, one decimal); "Download" without a size.
   defp download_label(%{size: size}) when is_integer(size) and size > 0,
