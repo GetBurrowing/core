@@ -382,7 +382,7 @@ defmodule Platform.Meetings.ServiceState do
     for {room_id, current} <- :ets.tab2list(@table),
         current.transcription.tier == :down,
         refusal_reason?(current.transcription.reason) do
-      case Platform.Repo.get(Room, room_id) do
+      case Meetings.get_room(room_id) do
         %Room{} = room -> close_gap(room, current.gap, now, nil)
         nil -> :ok
       end
