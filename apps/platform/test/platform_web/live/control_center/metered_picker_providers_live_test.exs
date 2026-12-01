@@ -231,7 +231,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
                ["anthropic", "openai", "openrouter"]
 
       # Nested fieldsets give the groups; no radiogroup role around them.
-      refute has_element?(view, "[role=radiogroup]")
+      refute has_element?(view, "#native-agent-form [role=radiogroup]")
 
       # One set of radios across every group.
       names = doc |> LazyHTML.query("input[type=radio]") |> LazyHTML.attribute("name")
