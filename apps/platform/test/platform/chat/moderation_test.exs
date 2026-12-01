@@ -206,6 +206,44 @@ defmodule Platform.Chat.ModerationTest do
     end
   end
 
+  describe "unread counts (Chat.unread_counts_for_user/1, the badges)" do
+    # Task 01a1934d stage 7: a blocked person's message raised the blocker's
+    # unread badge for a row that never renders.
+    test "a blocked author's messages are not unread for the blocker, with or without a read cursor" do
+      %{a: a, b: b, c: c, space: space, pa: pa} = r = room!()
+
+      # No read cursor yet: B's and the agent's messages.
+      assert Chat.unread_counts_for_user(a.id)[space.id] == 2
+
+      {:ok, _} = Moderation.block(a.id, b.id)
+      assert Chat.unread_counts_for_user(a.id)[space.id] == 1
+
+      # A read cursor at A's own message: B writes twice more.
+      pa |> Ecto.Changeset.change(last_read_message_id: r.a_msg.id) |> Repo.update!()
+      post!(space, r.pb, "more from bob")
+      post!(space, r.pb, "and more")
+      assert Chat.unread_counts_for_user(a.id)[space.id] == 1
+      assert Chat.total_unread_for_viewer(a) == 1
+
+      # Others still count B: C has B's three messages, A's and the agent's.
+      assert Chat.unread_counts_for_user(c.id)[space.id] == 5
+
+      # Unblock restores the count.
+      :ok = Moderation.unblock(a.id, b.id)
+      assert Chat.unread_counts_for_user(a.id)[space.id] == 4
+    end
+
+    test "a muted agent's and a reported message are not unread either" do
+      %{a: a, b: b, agent: agent, space: space} = r = room!()
+      {:ok, _} = Moderation.mute_agent(a.id, agent.id)
+      assert Chat.unread_counts_for_user(a.id)[space.id] == 1
+
+      {:ok, _} = Moderation.report_message(a, r.b_msg, %{reason: "spam"})
+      assert Chat.unread_counts_for_user(a.id)[space.id] == nil
+      assert Chat.unread_counts_for_user(b.id)[space.id] == 2
+    end
+  end
+
   describe "report_message/3" do
     test "fans out one content_report inbox item per install admin, and none to anyone else" do
       %{a: a, b: b, c: c, b_msg: b_msg} = room!()

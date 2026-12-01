@@ -8670,7 +8670,7 @@ defmodule Platform.Chat do
     )
     |> Repo.all()
     |> Enum.map(fn {space_id, last_read_id, participant_pk} ->
-      {space_id, count_unread(space_id, last_read_id, participant_pk)}
+      {space_id, count_unread(space_id, last_read_id, participant_pk, user_id)}
     end)
     |> Enum.filter(fn {_, count} -> count > 0 end)
     |> Map.new()
@@ -9020,24 +9020,30 @@ defmodule Platform.Chat do
 
   # participant_pk is the internal chat_participants.id (PK), which is what
   # chat_messages.participant_id references via foreign key.
-  defp count_unread(space_id, nil, participant_pk) do
+  # What the reader blocked, muted or reported is not unread: it never
+  # renders for them, so a badge counting it could not be cleared by reading
+  # (task 01a1934d stage 7; `Platform.Chat.Moderation.exclude_hidden/2`, the
+  # same filter `messages_query/2` applies under `:hide_blocked_for`).
+  defp count_unread(space_id, nil, participant_pk, user_id) do
     from(m in Message,
       where:
         m.space_id == ^space_id and is_nil(m.thread_id) and is_nil(m.deleted_at) and
           m.participant_id != ^participant_pk,
       select: count(m.id)
     )
+    |> Platform.Chat.Moderation.exclude_hidden(user_id)
     |> Repo.one()
     |> min(10)
   end
 
-  defp count_unread(space_id, last_read_id, participant_pk) do
+  defp count_unread(space_id, last_read_id, participant_pk, user_id) do
     from(m in Message,
       where:
         m.space_id == ^space_id and m.id > ^last_read_id and is_nil(m.thread_id) and
           is_nil(m.deleted_at) and m.participant_id != ^participant_pk,
       select: count(m.id)
     )
+    |> Platform.Chat.Moderation.exclude_hidden(user_id)
     |> Repo.one()
   end
 
