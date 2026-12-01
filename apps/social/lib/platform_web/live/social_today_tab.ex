@@ -1015,6 +1015,35 @@ defmodule PlatformWeb.SocialTodayTab do
     }
   end
 
+  # One row per authorized brand with legacy Queue posts waiting. Reads only
+  # the shell's `@profiles` / `@legacy_counts` / `@quality_counts`, which
+  # `SocialScope.assign_profiles/2` fills from the viewer's own profiles.
+  defp legacy_queue_rows(assigns) do
+    profiles = Map.get(assigns, :profiles) || []
+
+    selected =
+      case assigns.scope do
+        {:profile, %{id: id}} -> Enum.filter(profiles, &(&1.id == id))
+        :all -> profiles
+        _ -> []
+      end
+
+    for profile <- selected,
+        quality = SocialScope.count(Map.get(assigns, :quality_counts, %{}), profile),
+        approval = SocialScope.count(Map.get(assigns, :legacy_counts, %{}), profile),
+        parts =
+          Enum.reject(
+            [
+              quality > 0 && "#{quality} waiting for quality review",
+              approval > 0 && "#{approval} waiting for approval"
+            ],
+            &(&1 == false)
+          ),
+        parts != [] do
+      %{profile: profile, text: Enum.join(parts, " · ")}
+    end
+  end
+
   @impl true
   def pane(assigns) do
     user = fresh_user(%{assigns: assigns})
@@ -1038,6 +1067,7 @@ defmodule PlatformWeb.SocialTodayTab do
       |> assign(:studio_work_posts, work.posts)
       |> assign(:studio_work_clips, work.clips)
       |> assign(:studio_work_count, length(work.posts) + length(work.clips))
+      |> assign(:legacy_queue_rows, legacy_queue_rows(assigns))
       |> assign(
         :studio_post_thumbnails,
         Map.new(work.posts, fn item ->
@@ -1058,6 +1088,21 @@ defmodule PlatformWeb.SocialTodayTab do
       <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)]">
         <section class="min-w-0 self-start space-y-3 rounded-box border border-base-content/25 bg-base-100 p-4">
           <h2 class="text-lg font-semibold">Prepare and review ({@studio_work_count})</h2>
+          <p
+            :for={row <- @legacy_queue_rows}
+            data-role="today-queue-waiting"
+            data-profile-id={row.profile.id}
+            class="text-sm"
+          >
+            <span :if={@scope == :all} class="font-medium">{row.profile.name}: </span>
+            {row.text} ·
+            <a
+              href={"/m/social?" <> URI.encode_query(%{"profile" => row.profile.id, "tab" => "queue"})}
+              class="link inline-flex min-h-[44px] items-center"
+            >
+              Open Queue
+            </a>
+          </p>
           <button
             :if={match?({:profile, %{id: _}}, @scope)}
             type="button"
@@ -1126,7 +1171,7 @@ defmodule PlatformWeb.SocialTodayTab do
             </button>
           </section>
           <p
-            :if={@studio_work_count == 0}
+            :if={@studio_work_count == 0 and @legacy_queue_rows == []}
             class="text-subtle"
           >
             Nothing to prepare or review yet.
