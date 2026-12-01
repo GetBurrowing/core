@@ -8,9 +8,13 @@ defmodule Platform.Agents.Harness do
   configuration is not available for it. There are no placeholder sections.
   """
 
-  alias Platform.Agents.Harness.{ClaudeCode, Codex, Config}
+  alias Platform.Agents.Harness.{ClaudeCode, Codex, Config, OpenaiCompatible}
 
-  @adapters %{"claude_code" => ClaudeCode, "codex" => Codex}
+  @adapters %{
+    "claude_code" => ClaudeCode,
+    "codex" => Codex,
+    "openai_compatible" => OpenaiCompatible
+  }
 
   @doc "The adapter for a stored harness name, or `:unsupported`."
   @spec adapter_for(term()) :: {:ok, module()} | :unsupported

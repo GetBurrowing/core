@@ -56,6 +56,8 @@ defmodule Platform.Agents.NativeAgents do
   alias Platform.Tenancy
 
   @managed_by "install"
+  # The one list of harnesses (task 01a2337d), read from `AgentRuntime`.
+  @harnesses AgentRuntime.valid_harnesses()
   @created_event "platform.agents.native_runtime_created"
   @owner_changed_event "platform.federation.runtime_owner_changed"
 
@@ -73,16 +75,17 @@ defmodule Platform.Agents.NativeAgents do
   @type entry :: %{agent: Agent.t(), runtime: AgentRuntime.t()}
 
   @doc """
-  Create a native agent named `name` running `harness` ("claude_code" or
-  "codex"), owned by `owner_user_id`.
+  Create a native agent named `name` running `harness` (one of
+  `AgentRuntime.valid_harnesses/0`: "claude_code", "codex" or
+  "openai_compatible"), owned by `owner_user_id`.
 
   The runtime starts `desired_state: "stopped"`; starting it is the
   supervisor's job. Its `runtime_id` is `<slug>-native-<8 hex>`.
 
   Seeds the agent's files in the same transaction: `CLAUDE.md` (Claude Code)
-  or `AGENTS.md` (Codex) from `identity_template/2`, and
-  the harness's settings file (`.claude/settings.json` as `{}`, or
-  `.codex/config.toml`).
+  or `AGENTS.md` (Codex, openai_compatible) from `identity_template/2`, and
+  the harness's settings file (`.claude/settings.json` as `{}`,
+  `.codex/config.toml`, or `Platform.Agents.Harness.OpenaiCompatible`'s).
 
   Returns `{:ok, agent, runtime}`. The raw runtime token is discarded, never
   returned or logged.
@@ -309,14 +312,14 @@ defmodule Platform.Agents.NativeAgents do
   end
 
   @doc """
-  Switch a native agent's harness (`"claude_code"` or `"codex"`), seeding the
+  Switch a native agent's harness (one of `AgentRuntime.valid_harnesses/0`), seeding the
   new harness's instructions and settings files. A no-op when it already runs
   `harness`. The caller stops the agent first and starts it after (task
   01a10315 stage 5; `Platform.Agents.Burrow.ensure/2`).
   """
   @spec set_harness(Agent.t(), String.t()) ::
           {:ok, AgentRuntime.t()} | {:error, :not_managed | term()}
-  def set_harness(%Agent{} = agent, harness) when harness in ~w(claude_code codex) do
+  def set_harness(%Agent{} = agent, harness) when harness in @harnesses do
     case get_managed_runtime(agent) do
       nil ->
         {:error, :not_managed}
@@ -665,7 +668,7 @@ defmodule Platform.Agents.NativeAgents do
   """
   @spec identity_template(String.t(), String.t() | nil) :: String.t()
   def identity_template(name, harness) do
-    harness_name = if harness == "codex", do: "Codex CLI", else: "Claude Code"
+    harness_name = harness_display_name(harness)
 
     """
     # #{name}
@@ -694,6 +697,12 @@ defmodule Platform.Agents.NativeAgents do
     start. Ask your owner to change it there; edits made here do not last.
     """
   end
+
+  # How the identity file names the harness the agent runs. claude_code and
+  # codex read exactly as before task 01a2337d.
+  defp harness_display_name("codex"), do: "Codex CLI"
+  defp harness_display_name("openai_compatible"), do: "an OpenAI-compatible agent harness"
+  defp harness_display_name(_), do: "Claude Code"
 
   @doc """
   Is `key` a file key a native agent's files may use? Relative only: no
@@ -897,12 +906,12 @@ defmodule Platform.Agents.NativeAgents do
   def live?(_), do: false
 
   defp seed_instructions(name, harness)
-       when name == "Burrow" and harness in ~w(claude_code codex),
+       when name == "Burrow" and harness in @harnesses,
        do: Platform.Agents.Burrow.identity_template(name, harness)
 
   defp seed_instructions(name, harness), do: identity_template(name, harness)
 
-  defp seed_files(%Agent{}, harness) when harness not in ~w(claude_code codex),
+  defp seed_files(%Agent{}, harness) when harness not in @harnesses,
     do: {:error, {:unsupported_harness, harness}}
 
   defp seed_files(%Agent{id: id, name: name}, harness) do

@@ -17,7 +17,8 @@ defmodule Platform.Agents.Burrow do
   `ensure/2` creates, or reuses, the ONE native agent named "Burrow" (slug
   `burrow`) and starts it. The harness follows the connect option
   (`harness_for/1`): ChatGPT (Codex) runs `codex`; an API key and a Claude Pro
-  or Max subscription run `claude_code`. A Burrow that is already running keeps
+  or Max subscription run `claude_code`; an OpenAI-compatible endpoint runs
+  `openai_compatible` (task 01a2337d). A Burrow that is already running keeps
   its harness; one that is not running and runs a different harness is
   stopped, switched (`NativeAgents.set_harness/2`) and started, which also
   covers an unconnected Burrow left by older code that created it at boot.
@@ -64,6 +65,10 @@ defmodule Platform.Agents.Burrow do
   alias Platform.Agents.Burrow.Starter
   alias Platform.Roles
 
+  # The one list of harnesses, read from `AgentRuntime` at compile time, so
+  # `ensure/2` never carries a second literal that can fall behind it.
+  @managed_harnesses AgentRuntime.valid_harnesses()
+
   @name "Burrow"
   @slug "burrow"
   @default_roles ~w(historian meeting_scribe triage_officer)
@@ -80,6 +85,7 @@ defmodule Platform.Agents.Burrow do
   def harness_for(:codex), do: "codex"
   def harness_for(:api_key), do: "claude_code"
   def harness_for(:claude_subscription), do: "claude_code"
+  def harness_for(:openai_compatible), do: "openai_compatible"
 
   @doc "The Burrow agent's runtime harness, or nil."
   @spec harness(Agent.t() | nil) :: String.t() | nil
@@ -118,7 +124,8 @@ defmodule Platform.Agents.Burrow do
   (`NativeAgents.create/3`, path `"connect_ai"`).
   """
   @spec ensure(binary(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
-  def ensure(owner_id, harness) when is_binary(owner_id) and harness in ~w(claude_code codex) do
+  def ensure(owner_id, harness)
+      when is_binary(owner_id) and harness in @managed_harnesses do
     owner_id
     |> ensure_or_leave_starter(harness, get())
     |> assign_default_roles()

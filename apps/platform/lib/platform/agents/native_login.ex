@@ -76,6 +76,8 @@ defmodule Platform.Agents.NativeLogin do
 
   @slug "anthropic-api-key"
   @env_name "ANTHROPIC_API_KEY"
+  @endpoint_slug "openai-compatible-endpoint-key"
+  @endpoint_env_name "OPENAI_COMPATIBLE_API_KEY"
 
   @modes [:api_key, :operator]
 
@@ -322,13 +324,48 @@ defmodule Platform.Agents.NativeLogin do
   """
   @spec start_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def start_env(%Agent{} = agent) do
-    if metered?(agent) do
-      metered_env(agent)
-    else
-      case Platform.Agents.Burrow.Starter.key_for(agent) do
-        nil -> vault_env(agent)
-        key -> %{@env_name => key}
-      end
+    cond do
+      metered?(agent) ->
+        metered_env(agent)
+
+      endpoint_harness?(agent) ->
+        endpoint_env(agent)
+
+      true ->
+        case Platform.Agents.Burrow.Starter.key_for(agent) do
+          nil -> vault_env(agent)
+          key -> %{@env_name => key}
+        end
+    end
+  end
+
+  # ── The openai_compatible endpoint key (task 01a2337d) ──────────────
+
+  @doc "The Vault slug an `openai_compatible` agent's endpoint key is stored under."
+  @spec endpoint_key_slug() :: String.t()
+  def endpoint_key_slug, do: @endpoint_slug
+
+  @doc "The env name the endpoint key reaches the agent host under."
+  @spec endpoint_key_env() :: String.t()
+  def endpoint_key_env, do: @endpoint_env_name
+
+  defp endpoint_harness?(agent) do
+    match?(
+      %AgentRuntime{harness: "openai_compatible"},
+      NativeAgents.get_managed_runtime(agent)
+    )
+  end
+
+  # An `openai_compatible` agent's env is its endpoint key and NOTHING else:
+  # never the Anthropic key, the starter key or a relay key. The key is
+  # optional (a local endpoint may need none), so no key is `%{}`. Read in
+  # both login modes, because operator mode is about Claude's own login,
+  # which this harness does not have. The endpoint's URL and model travel
+  # in the start command's `endpoint` map, never here and never in `files`.
+  defp endpoint_env(agent) do
+    case Vault.get(@endpoint_slug, scope: {:agent, agent.id}, accessor: {:agent, agent.id}) do
+      {:ok, key} when is_binary(key) and key != "" -> %{@endpoint_env_name => key}
+      _ -> %{}
     end
   end
 
