@@ -82,16 +82,23 @@ GOLDEN_CASES = {
 
     # Meetings on the droplet (task 01a19505); test_droplet.py covers the rest.
     "do-droplet-meetings": os.path.join(RENDER_FIXTURES, "do-droplet-meetings.toml"),
+    # A hosted install on core's STT relay (task 01a22918 stage 1);
+    # test_meetings_relay_render.py covers the rest.
+    "do-droplet-meetings-relay": os.path.join(RENDER_FIXTURES, "do-droplet-meetings-relay.toml"),
 }
 # images.source = "registry" cases need a (fake) pull credential to render.
 GOLDEN_REGISTRY_AUTH = {
     "do-droplet": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
     "do-droplet-8gb": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
     "do-droplet-meetings": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
+    "do-droplet-meetings-relay": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
 }
 # Cases whose manifest names a customer secret ref (FAKE values).
 GOLDEN_CUSTOMER_SECRETS = {
     "do-droplet-meetings": os.path.join(RENDER_FIXTURES, "do-droplet-meetings-customer.env"),
+    "do-droplet-meetings-relay": os.path.join(
+        RENDER_FIXTURES, "do-droplet-meetings-relay-customer.env"
+    ),
 }
 
 # Host literals and agent-harness settings of ours that must never be rendered
@@ -237,6 +244,9 @@ class GoldenTest(PositiveControlMixin, unittest.TestCase):
 
     def test_golden_do_droplet_meetings(self):
         self.check_golden("do-droplet-meetings")
+
+    def test_golden_do_droplet_meetings_relay(self):
+        self.check_golden("do-droplet-meetings-relay")
 
     def test_do_droplet_8gb_fixture_differs_only_in_size_tier(self):
         small, medium = load(GOLDEN_CASES["do-droplet"]), load(GOLDEN_CASES["do-droplet-8gb"])
@@ -1442,7 +1452,10 @@ class FeedbackRenderTest(PositiveControlMixin, unittest.TestCase):
 
     def test_no_fixture_ever_renders_a_broker_credential_or_server_name(self):
         for case, path in GOLDEN_CASES.items():
-            for hosted in (False, True):
+            # The relay case is hosted by definition (core task 01a22918):
+            # a self-hosted relay manifest is refused by validate.
+            hosted_values = (True,) if case == "do-droplet-meetings-relay" else (False, True)
+            for hosted in hosted_values:
                 for feedback in (None, {"enabled": True}, {"enabled": False}):
                     with self.subTest(case=case, hosted=hosted, feedback=feedback):
                         text = all_text(self.render(hosted, feedback, path))

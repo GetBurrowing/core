@@ -37,6 +37,9 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   alias Platform.Agents.{Agent, Burrow, NativeAgents}
   alias Platform.Chat.ReplyFailure
   alias Platform.Repo
+  alias PlatformWeb.AgentUsageCopy
+
+  @usage_causes Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1)
 
   attr :msg, :map, required: true
   # The viewing user's id; decides whether the action or the hand-off line
@@ -45,6 +48,80 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   attr :viewer_user_id, :string, default: nil
 
   def row(assigns) do
+    metadata = assigns.msg.metadata || %{}
+
+    if metadata["cause"] in @usage_causes,
+      do: usage_row(assigns),
+      else: failure_row(assigns)
+  end
+
+  # A metered usage refusal (task 01a22e24 stage 4): ONE line, rendered for
+  # the VIEWER's role from canvas 01a22e27 rev 9 ("Refusals in chat"). Only
+  # root-org admins see amounts and the one action; members get the
+  # ask-an-admin line. The posted content is the role-neutral record.
+  defp usage_row(assigns) do
+    metadata = assigns.msg.metadata || %{}
+    agent = load_agent(metadata["agent_id"])
+    name = (agent && agent.name) || "This agent"
+    cause = Enum.find(ReplyFailure.usage_causes(), &(Atom.to_string(&1) == metadata["cause"]))
+    admin? = admin?(assigns.viewer_user_id)
+
+    copy =
+      AgentUsageCopy.refusal(
+        cause,
+        name,
+        if(admin?, do: :admin, else: :member),
+        metadata["usage"] || %{}
+      )
+
+    assigns =
+      assigns
+      |> assign(:agent, agent)
+      |> assign(:name, name)
+      |> assign(:cause, metadata["cause"])
+      |> assign(:copy, copy)
+      |> assign(:admin?, admin?)
+      |> assign(:action_label, AgentUsageCopy.action_label(copy.action))
+
+    ~H"""
+    <div
+      data-role="reply-failure"
+      data-cause={@cause}
+      data-usage-role={if @admin?, do: "admin", else: "member"}
+      role="status"
+      class="my-1 flex items-start gap-3 rounded-box bg-error/10 px-3 py-3"
+    >
+      <div class="shrink-0 opacity-50">
+        <.agent_avatar name={@name} avatar_url={@agent && @agent.avatar_url} size="md" />
+      </div>
+      <span class="hero-x-circle mt-0.5 size-5 shrink-0 text-error" aria-hidden="true" />
+      <div class="min-w-0 flex-1 text-sm leading-5 text-base-content">
+        <p class="font-semibold" data-role="usage-refusal-line">{@copy.text}</p>
+        <p :if={@copy.note} data-role="usage-refusal-note">{@copy.note}</p>
+        <p
+          :if={@admin? && @copy.action == :add_credits}
+          data-role="usage-refusal-contact"
+          class="mt-1 text-xs leading-4 text-subtle"
+        >
+          {AgentUsageCopy.add_credits_line()}
+        </p>
+        <.link
+          :if={@admin? && @copy.action in [:raise_limit, :resume]}
+          navigate="/admin#agent-usage"
+          data-role="usage-refusal-action"
+          class="btn btn-sm btn-outline mt-2"
+        >
+          {@action_label}
+        </.link>
+      </div>
+    </div>
+    """
+  end
+
+  defp admin?(user_id) when is_binary(user_id), do: Platform.Tenancy.root_admin?(%{id: user_id})
+  defp admin?(_), do: false
+
+  defp failure_row(assigns) do
     metadata = assigns.msg.metadata || %{}
     agent = load_agent(metadata["agent_id"])
     name = (agent && agent.name) || "This agent"
@@ -150,6 +227,10 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   def action_label(cause, name, true) when cause in ["needs_login", "stopped", "crashed"],
     do: action_label(cause, name)
 
+  # A metered usage refusal (task 01a22e24 stage 3) is not fixed by a
+  # restart; stage 4 renders its own action. Until then: Open <Name>.
+  def action_label(cause, name, true) when cause in @usage_causes, do: action_label(cause, name)
+
   def action_label(_unknown, name, true), do: "Restart #{name}"
   def action_label(cause, name, _native?), do: action_label(cause, name)
 
@@ -167,7 +248,8 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     end
   end
 
-  defp restart_cause?(cause), do: cause not in ["needs_login", "stopped", "chat_declined"]
+  defp restart_cause?(cause),
+    do: cause not in ["needs_login", "stopped", "chat_declined" | @usage_causes]
 
   # The posted text is the record of what was true when it was posted; fall
   # back to the canvas copy when the body is not the two-line shape.

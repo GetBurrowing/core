@@ -378,4 +378,53 @@ defmodule Platform.Chat.ReplyFailureTest do
                "Something went wrong before Ada could reply."
     end
   end
+
+  describe "metered usage causes (task 01a22e24 stage 3)" do
+    alias Platform.Chat.ReplyFailure.Dedupe
+
+    test "each usage cause has a line; none names an amount" do
+      for cause <- ReplyFailure.usage_causes() do
+        assert cause in ReplyFailure.causes()
+        line = ReplyFailure.cause_line(cause, "Ada")
+        assert line != ""
+        refute line =~ "$"
+        refute line == ReplyFailure.cause_line(:unknown, "Ada"), inspect(cause)
+      end
+
+      assert Enum.sort(ReplyFailure.usage_causes()) ==
+               Enum.sort(~w(monthly_cap_reached out_of_credits price_not_configured
+                            gateway_provider_unavailable agent_paused agent_usage_off)a)
+    end
+
+    test "notify_pending/2 posts ONE line for the pending delivery, whatever the host observes" do
+      {space, user} = channel_with_user()
+
+      {:ok, ada, _rt} =
+        NativeAgents.create(create_user().id, %{name: "Ada", harness: "claude_code"})
+
+      _ = seat_agent(space, ada)
+      message = say(space, user, "hello")
+      Dedupe.reset()
+
+      assert ReplyFailure.notify_pending(ada.id, :monthly_cap_reached) == :none
+
+      :ok = Dedupe.put_pending(ada.id, %{message_id: message.id, agent_participant_id: nil})
+      assert {:ok, notice} = ReplyFailure.notify_pending(ada.id, :monthly_cap_reached)
+      assert notice.metadata["cause"] == "monthly_cap_reached"
+      assert notice.metadata["detail"] == "llm_relay"
+      assert notice.metadata["message_id"] == message.id
+
+      assert notice.content ==
+               "Ada couldn't reply to this message.\n" <>
+                 ReplyFailure.cause_line(:monthly_cap_reached, "Ada")
+
+      # The delivery was consumed: the harness's retries post nothing more.
+      assert ReplyFailure.notify_pending(ada.id, :monthly_cap_reached) == :none
+      assert [_] = notices(space)
+
+      # An unknown cause is never posted.
+      :ok = Dedupe.put_pending(ada.id, %{message_id: message.id, agent_participant_id: nil})
+      assert ReplyFailure.notify_pending(ada.id, :something_else) == :none
+    end
+  end
 end

@@ -181,6 +181,17 @@ defmodule Platform.Meetings.ServiceState do
     end
   end
 
+  @doc """
+  The usage gateway refused this install's transcription (task 01a22918
+  stage 1, `PlatformWeb.MeetingSttRelayController`): every room this node
+  holds moves to the device tier with the refusal's code as the reason, and
+  broadcasts it (stage 4 renders the notice). A room already there with the
+  same code is unchanged. The next server segment (`segment_source/2`)
+  brings a room back. `code` is one of `GatewayRoute.refusal_codes/0`.
+  """
+  @spec stt_refused(atom()) :: :ok | {:error, :unavailable}
+  def stt_refused(code) when is_atom(code), do: call({:stt_refused, code})
+
   @doc "Test seam: drop a room's state."
   def reset(room_id), do: call({:reset, room_id})
 
@@ -307,6 +318,25 @@ defmodule Platform.Meetings.ServiceState do
       end
 
     _ = put_state(room.id, current, next)
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:stt_refused, code}, _from, state) do
+    now = DateTime.utc_now()
+
+    for {room_id, current} <- :ets.tab2list(@table) do
+      t = current.transcription
+
+      unless t.tier == :reduced and t.source == "device" and t.reason == code do
+        transcription =
+          t
+          |> Map.delete(:absent_since)
+          |> Map.merge(%{tier: :reduced, since: now, source: "device", reason: code})
+
+        put_state(room_id, current, %{current | transcription: transcription})
+      end
+    end
+
     {:reply, :ok, state}
   end
 

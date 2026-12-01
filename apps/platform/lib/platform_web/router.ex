@@ -1388,9 +1388,22 @@ defmodule PlatformWeb.Router do
     post("/spaces/:space_id/read", AppMessagesController, :read)
   end
 
+  # Metered native agents' LLM relay (task 01a22e24 stage 3): Anthropic
+  # Messages API shape, authenticated by the agent's own brk_ relay key in
+  # the controller. No `accepts` plug: Claude Code asks for SSE.
+  scope "/api/agents/llm/v1", PlatformWeb do
+    post("/messages", AgentLlmRelayController, :messages)
+    post("/messages/count_tokens", AgentLlmRelayController, :count_tokens)
+    get("/models", AgentLlmRelayController, :models)
+  end
+
   scope "/api/meetings", PlatformWeb do
     pipe_through(:api)
     post("/segments", MeetingAgentController, :segments)
+    # The transcriber's STT relay (task 01a22918 stage 1): an OpenAI-shaped
+    # /audio/transcriptions that core routes to the usage gateway, the
+    # install's own key, or nowhere (Platform.Hosting.GatewayRoute).
+    post("/stt/v1/audio/transcriptions", MeetingSttRelayController, :transcribe)
   end
 
   scope "/api/webhooks", PlatformWeb do

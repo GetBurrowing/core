@@ -1,0 +1,224 @@
+defmodule PlatformWeb.AdminAgentUsageTest do
+  @moduledoc """
+  The Agent usage panel in install admin (task 01a22e24 stage 4; canvas
+  01a22e21 rev 11 "INSTALL ADMIN › Agent usage", ruling of 30 Nov 21:33Z:
+  root-org admins raise the LIMIT up to the owner's CEILING).
+
+  Mutant this names:
+
+    * render a cached usage figure on fetch failure -> "usage unavailable
+      shows no figure" goes red.
+  """
+  use PlatformWeb.ConnCase, async: false
+
+  import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest
+
+  import Platform.AgentUsageFixtures,
+    only: [link!: 2, unlink!: 0, fp: 1, user!: 1, metered_agent!: 2]
+
+  alias Platform.Hosting.{AgentGuard, AgentUsage}
+  alias Platform.Repo
+
+  @postpaid %{
+    "mode" => "postpaid",
+    "used_pct" => 24,
+    "spent_millicredits" => 12_400,
+    "monthly_limit_millicredits" => 50_000,
+    "ceiling_millicredits" => 100_000,
+    "period_start" => "2026-11-01"
+  }
+
+  @usage %{
+    "by_agent" => [
+      %{"agent_ref" => nil, "millicredits" => 1, "calls" => 1}
+    ]
+  }
+
+  defp authed(user), do: build_conn() |> init_test_session(current_user_id: user.id)
+
+  # The gateway: GETs answer `balance` / `usage`; PUT /limit records its body.
+  defp gateway!(state, balance, usage \\ @usage) do
+    test_pid = self()
+
+    Req.Test.stub(AgentUsage, fn conn ->
+      case {conn.method, conn.request_path} do
+        {"GET", "/api/gateway/v1/balance"} ->
+          Req.Test.json(conn, balance)
+
+        {"GET", "/api/gateway/v1/usage"} ->
+          Req.Test.json(conn, usage)
+
+        {"GET", "/api/gateway/v1/models"} ->
+          Req.Test.json(conn, Platform.AgentUsageFixtures.models_body())
+
+        {"PUT", "/api/gateway/v1/limit"} ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+          send(
+            test_pid,
+            {:put_limit, Jason.decode!(body), Platform.AgentUsageFixtures.auth_fp(conn)}
+          )
+
+          Req.Test.json(conn, %{"ok" => true})
+      end
+    end)
+
+    state
+  end
+
+  setup do
+    admin = Platform.TenancyFixtures.root_admin!()
+    %{admin: admin}
+  end
+
+  test "no panel while metered usage is off", %{admin: admin} do
+    unlink!()
+    {:ok, view, html} = live(authed(admin), "/admin")
+    refute has_element?(view, "[data-role=agent-usage-panel]")
+    refute html =~ "Agent usage"
+  end
+
+  test "postpaid: the spend figure, the limit, Raise limit, the by-agent list", %{admin: admin} do
+    state = link!(%{}, @postpaid)
+    owner = user!("owner")
+    {ada, _} = metered_agent!(owner, "Ada")
+
+    gateway!(state, @postpaid, %{
+      "by_agent" => [%{"agent_ref" => ada.id, "millicredits" => 12_400, "calls" => 31}]
+    })
+
+    {:ok, view, _html} = live(authed(admin), "/admin")
+    panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+    assert panel =~ "Agent usage"
+    assert panel =~ "$12.40"
+    assert panel =~ "used this month, of your $50 monthly limit"
+    assert panel =~ "Resets on 1 December"
+    assert panel =~ "When usage stops, these stop: Agents and transcription"
+    assert has_element?(view, "[data-role=agent-usage-raise-limit]", "Raise limit")
+    refute panel =~ "ceiling set by the install"
+    assert view |> element("[data-role=agent-usage-by-agent]") |> render() =~ "Ada"
+    assert view |> element("[data-role=agent-usage-by-agent]") |> render() =~ "31 calls"
+  end
+
+  test "Raise limit sets the limit up to the ceiling, with the held token", %{admin: admin} do
+    state = link!(%{}, @postpaid)
+    gateway!(state, @postpaid)
+    {:ok, view, _html} = live(authed(admin), "/admin")
+
+    view |> element("[data-role=agent-usage-raise-limit]") |> render_click()
+    assert render(view) =~ "You can set up to $100, the ceiling set by the install&#39;s owner."
+
+    # Above the ceiling: refused here, no request.
+    view |> form("#agent-usage-limit-form", %{limit: "150"}) |> render_submit()
+    assert has_element?(view, "[data-role=agent-usage-limit-error]", "above the ceiling")
+    refute_received {:put_limit, _, _}
+
+    view |> form("#agent-usage-limit-form", %{limit: "80"}) |> render_submit()
+    assert_received {:put_limit, %{"monthly_limit_millicredits" => 80_000}, auth}
+    assert auth == fp(state.token)
+
+    assert [event] =
+             Repo.all(
+               from(e in Platform.Audit.Event, where: e.event_type == "agent_usage.limit_changed")
+             )
+
+    assert event.actor_id == admin.id
+    assert event.metadata["to_millicredits"] == 80_000
+  end
+
+  test "a non-admin cannot set the limit" do
+    state = link!(%{}, @postpaid)
+    gateway!(state, @postpaid)
+    assert AgentUsage.set_limit(user!("member"), 60_000) == {:error, :forbidden}
+    refute_received {:put_limit, _, _}
+  end
+
+  test "at the ceiling: the ceiling line, no Raise limit", %{admin: admin} do
+    balance = %{@postpaid | "ceiling_millicredits" => 50_000}
+    state = link!(%{}, balance)
+    gateway!(state, balance)
+    {:ok, view, _html} = live(authed(admin), "/admin")
+
+    refute has_element?(view, "[data-role=agent-usage-raise-limit]")
+
+    assert view |> element("[data-role=agent-usage-ceiling-line]") |> render() =~
+             "Your limit is at the $50 ceiling set by the install&#39;s owner. Ask the owner to raise it on the install-status page"
+  end
+
+  test "90%: the warning strap; 100%: the stopped line", %{admin: admin} do
+    balance = %{@postpaid | "used_pct" => 92, "spent_millicredits" => 46_000}
+    state = link!(%{}, balance)
+    gateway!(state, balance)
+    {:ok, view, _html} = live(authed(admin), "/admin")
+
+    assert view |> element("[data-role=agent-usage-strap]") |> render() =~
+             "This install has used 90% of its $50 monthly limit. Agents stop at $50."
+
+    balance = %{@postpaid | "used_pct" => 100, "spent_millicredits" => 50_000}
+    gateway!(state, balance)
+    {:ok, view, _html} = live(authed(admin), "/admin")
+    refute has_element?(view, "[data-role=agent-usage-strap]")
+
+    assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
+             "Monthly limit reached. Agents are stopped until 1 December, or until you raise the limit."
+  end
+
+  test "usage unavailable shows no figure", %{admin: admin} do
+    state = link!(%{}, @postpaid)
+    gateway!(state, @postpaid)
+    {:ok, view, _html} = live(authed(admin), "/admin")
+    assert view |> element("[data-role=agent-usage-panel]") |> render() =~ "$12.40"
+
+    Req.Test.stub(AgentUsage, fn conn -> Plug.Conn.send_resp(conn, 503, "{}") end)
+    {:ok, view, _html} = live(authed(admin), "/admin")
+    panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+    assert panel =~ "This month&#39;s usage can&#39;t be loaded right now."
+    refute panel =~ "$"
+    refute panel =~ "used this month"
+    assert has_element?(view, "[data-role=agent-usage-unavailable] button", "Retry")
+  end
+
+  test "a paused agent is listed with Resume, which clears the pause", %{admin: admin} do
+    state = link!(%{}, @postpaid)
+    gateway!(state, @postpaid)
+    {ada, _} = metered_agent!(user!("owner"), "Ada")
+    {:ok, _} = AgentGuard.trip(ada, "spend")
+
+    {:ok, view, _html} = live(authed(admin), "/admin")
+
+    assert view |> element("[data-role=agent-usage-paused]") |> render() =~
+             "Ada is paused: it spent more than $5 in 10 minutes."
+
+    view |> element("[data-role=agent-usage-paused] button", "Resume") |> render_click()
+    refute AgentGuard.paused?(Repo.reload!(ada))
+    refute has_element?(view, "[data-role=agent-usage-paused]")
+  end
+
+  describe "stage 5: the figure is spent_millicredits" do
+    test "ledger spend 4770 of 50000 shows $4.77", %{admin: admin} do
+      balance = %{@postpaid | "spent_millicredits" => 4_770, "used_pct" => 9}
+      state = link!(%{}, balance)
+      gateway!(state, balance)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+      assert panel =~ "$4.77"
+      refute panel =~ "$4.50"
+    end
+
+    test "no spent_millicredits: no figure, the unavailable line", %{admin: admin} do
+      balance = Map.delete(@postpaid, "spent_millicredits")
+      state = link!(%{}, balance)
+      gateway!(state, balance)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+      assert panel =~ "This month&#39;s usage can&#39;t be loaded right now."
+      refute panel =~ "used this month"
+      refute panel =~ "$12"
+    end
+  end
+end

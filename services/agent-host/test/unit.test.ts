@@ -682,6 +682,26 @@ describe("the API key check (stage 7 round 2, case 7009)", () => {
     expect(seen).toHaveLength(0);
   });
 
+  test("a metered agent's ANTHROPIC_AUTH_TOKEN is checked as a Bearer against the relay's /v1/models", async () => {
+    for (const [status, want] of [[401, "rejected"], [200, "ok"], [503, "unknown"]] as const) {
+      const { f, seen } = recording(status);
+      const env = { ANTHROPIC_AUTH_TOKEN: "brk_RELAYKEY", ANTHROPIC_BASE_URL: "http://core.invalid/api/agents/llm" };
+      expect(await checkApiKey(env, f)).toBe(want);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.url).toBe("http://core.invalid/api/agents/llm/v1/models?limit=1");
+      expect(seen[0]!.url).not.toContain("RELAYKEY");
+      expect(seen[0]!.headers.authorization).toBe("Bearer brk_RELAYKEY");
+      expect(seen[0]!.headers["x-api-key"]).toBeUndefined();
+    }
+  });
+
+  test("an ANTHROPIC_API_KEY wins over ANTHROPIC_AUTH_TOKEN, as in Claude Code", async () => {
+    const { f, seen } = recording(200);
+    expect(await checkApiKey({ ANTHROPIC_API_KEY: "sk-ant-api03-K", ANTHROPIC_AUTH_TOKEN: "brk_T" }, f)).toBe("ok");
+    expect(seen[0]!.headers["x-api-key"]).toBe("sk-ant-api03-K");
+    expect(seen[0]!.headers.authorization).toBeUndefined();
+  });
+
   test("ANTHROPIC_BASE_URL is honoured, as Claude Code honours it", async () => {
     const { f, seen } = recording(401);
     expect(await checkApiKey({ ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "http://proxy.invalid/" }, f)).toBe("rejected");

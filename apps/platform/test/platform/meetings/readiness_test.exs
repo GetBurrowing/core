@@ -589,4 +589,85 @@ defmodule Platform.Meetings.ReadinessTest do
       assert log =~ "[meetings] livekit missing livekit_not_rendered"
     end
   end
+
+  # Task 01a22918 stage 1: MEETINGS_STT_PRIMARY=relay reads the live route
+  # from Platform.Hosting.GatewayRoute (cache only, no network).
+  describe "relay rows" do
+    alias Platform.Hosting.GatewayRoute
+
+    setup do
+      saved = Application.fetch_env(:platform, :meetings_stt_customer)
+      Application.delete_env(:platform, :meetings_stt_customer)
+      GatewayRoute.reset_cache()
+
+      rendered!(%{
+        transcription: "on",
+        stt_primary: "relay",
+        stt_backup: "none",
+        turn: "off"
+      })
+
+      on_exit(fn ->
+        case saved do
+          {:ok, value} -> Application.put_env(:platform, :meetings_stt_customer, value)
+          :error -> Application.delete_env(:platform, :meetings_stt_customer)
+        end
+
+        GatewayRoute.reset_cache()
+      end)
+
+      :ok
+    end
+
+    test "no route: reduced, no_stt_route (the device tier)" do
+      assert Readiness.pieces().transcription_primary == %{state: :reduced, reason: :no_stt_route}
+    end
+
+    test "the gateway route: ok" do
+      relay_gateway_on!()
+      assert Readiness.pieces().transcription_primary == %{state: :ok, reason: nil}
+    end
+
+    test "the install's own key with credits off: ok" do
+      Application.put_env(:platform, :meetings_stt_customer, %{
+        base_url: "https://own.readiness.test/v1",
+        api_key: @stt_key
+      })
+
+      assert Readiness.pieces().transcription_primary == %{state: :ok, reason: nil}
+    end
+
+    test "a standing gateway refusal: down with its code" do
+      relay_gateway_on!()
+      :ok = GatewayRoute.record_refusal(:monthly_cap_reached)
+
+      assert Readiness.pieces().transcription_primary ==
+               %{state: :down, reason: :monthly_cap_reached}
+
+      detailed = Readiness.detailed_view(Readiness.summary())
+      assert detailed.pieces["transcription_primary"].reason == "monthly_cap_reached"
+      refute inspect(detailed) =~ "bgw_"
+    end
+
+    test "the relay has no transcriber-side backup" do
+      assert Readiness.pieces().transcription_backup == %{
+               state: :missing,
+               reason: :stt_backup_none
+             }
+    end
+
+    test "the probe does not call out for the relay" do
+      relay_gateway_on!()
+      Req.Test.stub(@stub, fn _conn -> flunk("the relay must not be probed") end)
+      assert Readiness.probe().pieces.transcription_primary.state == :ok
+    end
+  end
+
+  defp relay_gateway_on! do
+    {:ok, _} =
+      Platform.Hosting.GatewayRoute.apply_link(%{
+        "agent_credits" => true,
+        "gateway" => %{"base_url" => "https://gw.readiness.test/v1", "token" => "bgw_readiness-1"}
+      })
+  end
 end

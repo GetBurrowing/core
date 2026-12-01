@@ -40,7 +40,10 @@ defmodule Platform.Meetings.Readiness do
   `MEETINGS_TRANSCRIPTION=on|device|off` (device: no server route, each
   participant's device transcribes, reported `:reduced` with
   `MEETINGS_TRANSCRIPTION_REDUCED_REASON`), `MEETINGS_TRANSCRIPTION_OFF_REASON=<code>`,
-  `MEETINGS_STT_PRIMARY=hosted|local|none`, `MEETINGS_STT_BACKUP=...`, and
+  `MEETINGS_STT_PRIMARY=hosted|local|relay|none` (`relay`: core's STT relay,
+  task 01a22918, read from `Platform.Hosting.GatewayRoute`: ok on a route,
+  `:reduced` `:no_stt_route` with none, `:down` with a standing gateway
+  refusal's code), `MEETINGS_STT_BACKUP=...`, and
   optionally `MEETINGS_STT_PRIMARY_BASE_URL`, `MEETINGS_STT_BACKUP_BASE_URL`
   and `MEETINGS_TURN=on|off`. An absent name means the install was rendered
   before stage 2 and the piece reads `:missing` with `:stt_not_rendered`
@@ -59,6 +62,7 @@ defmodule Platform.Meetings.Readiness do
   require Logger
 
   alias Platform.Agents.SlugLookup
+  alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings
   alias Platform.Meetings.IntentModel
   alias Platform.Meetings.Readiness.Cache
@@ -304,6 +308,13 @@ defmodule Platform.Meetings.Readiness do
       source when source in ["hosted", "local"] ->
         entry(:ok)
 
+      # A hosted install whose transcriber talks to core's STT relay (task
+      # 01a22918 stage 1): the route is whatever Burrow Cloud and the
+      # install's own key say right now, read from GatewayRoute's cache
+      # (never a network call).
+      "relay" ->
+        relay_piece()
+
       "none" ->
         entry(:missing, :stt_primary_none)
 
@@ -324,6 +335,26 @@ defmodule Platform.Meetings.Readiness do
     do: entry(:missing, Map.get(@off_reasons, reason, :transcription_off))
 
   defp primary_piece(_rendered), do: entry(:missing, :stt_not_rendered)
+
+  # Gateway route: ok, or down with the standing refusal's code (a closed
+  # list, `GatewayRoute.refusal_codes/0`; never atomized from HTTP text).
+  # The install's own key: ok. No route: the device tier, as a hosted
+  # install with no key has always started.
+  defp relay_piece do
+    case GatewayRoute.current() do
+      {:gateway, _base_url} ->
+        case GatewayRoute.last_refusal() do
+          %{code: code} -> entry(:down, code)
+          nil -> entry(:ok)
+        end
+
+      {:customer, _base_url} ->
+        entry(:ok)
+
+      :none ->
+        entry(:reduced, :no_stt_route)
+    end
+  end
 
   # The transcriber reads ONE endpoint today; a rendered backup is real only
   # once the transcriber's fallback adapter ships

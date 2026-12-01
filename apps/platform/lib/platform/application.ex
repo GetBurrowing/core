@@ -300,6 +300,14 @@ defmodule Platform.Application do
          # owner whose only timer is a presence check armed by a webhook
          # request on this node, acting on the room that request named.
          Platform.Meetings.ServiceState,
+         # Burrow Cloud link (task 01a22918 stage 1): `:ignore` unless both
+         # BURROW_CLOUD_URL and BURROW_CLOUD_LINK_TOKEN are set, so a
+         # self-hosted or team install never starts it. Polls the cloud; no
+         # request path waits on it.
+         Platform.Hosting.CloudLink,
+         # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
+         # ETS counters the LLM relay admits and records calls against.
+         Platform.Hosting.AgentGuard,
          # Per-ask answer accumulators for the `voice_ask` tools (task
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).

@@ -534,7 +534,9 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
             |> assign(:show_create_agent, true)
 
           "native" ->
-            assign(socket, :onboarding_flow, :native)
+            socket
+            |> assign(:onboarding_flow, :native)
+            |> PlatformWeb.ControlCenter.NativeAgentEvents.open_metered_picker()
 
           "external" ->
             socket

@@ -172,6 +172,8 @@ def _customer_refs(m):
     for key in ("access_key_ref", "secret_key_ref"):
         if m["backup"][key]:
             refs[m["backup"][key]] = f"backup.{key}"
+    if m["hosting"]["link_token_ref"]:
+        refs[m["hosting"]["link_token_ref"]] = "hosting.link_token_ref"
     sm = m["system_mail"]
     if sm["smtp_host"] and sm["smtp_password_ref"]:
         refs[sm["smtp_password_ref"]] = "system_mail.smtp_password_ref"

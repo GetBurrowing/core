@@ -327,6 +327,10 @@
           </div>
         </.link>
 
+        <%!-- Task 01a22e24 stage 4: the Agent usage panel, only while metered
+             agent usage is on (PlatformWeb.Components.AgentUsagePanel). --%>
+        <AgentUsagePanel.panel :if={@agent_usage} panel={@agent_usage} />
+
         <%!-- Task 01a223a2 stage 4: one Meetings status row, linking to the
              latest readiness check (`/health`, meetings object). --%>
         <.link

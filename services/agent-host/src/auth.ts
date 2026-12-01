@@ -14,6 +14,13 @@
  * with that key, which is where Claude Code itself sends it. 401 is
  * `rejected`; a 2xx is `ok`; anything else, including no key, is `unknown`.
  *
+ * A metered agent (task 01a22e24 stage 3) carries no `ANTHROPIC_API_KEY`:
+ * core gives it `ANTHROPIC_AUTH_TOKEN` (its per-agent `brk_` relay key) and
+ * `ANTHROPIC_BASE_URL` pointing at core's LLM relay, and Claude Code sends
+ * that token as `authorization: Bearer`. The check does the same, against
+ * the relay's `/v1/models`. An `ANTHROPIC_API_KEY` wins when both are set,
+ * as it does in Claude Code.
+ *
  * Scope, stated as scope: this checks the Burrow-mediated API-key path and
  * nothing else. A subscription login (Claude Code's own OAuth credentials)
  * is never read, sent or checked here: that login is the person's, through
@@ -59,10 +66,23 @@ export function readAgentEnv(agentId: string): Record<string, string> | null {
 
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; signal: AbortSignal }) => Promise<{ status: number }>;
 
+/**
+ * The credential header Claude Code would send for this env, or null for
+ * none: `x-api-key` for `ANTHROPIC_API_KEY`, else `authorization: Bearer`
+ * for `ANTHROPIC_AUTH_TOKEN`. Pure.
+ */
+export function authHeaders(env: Record<string, string> | null): Record<string, string> | null {
+  const key = env?.ANTHROPIC_API_KEY;
+  if (key !== undefined && key !== "") return { "x-api-key": key };
+  const token = env?.ANTHROPIC_AUTH_TOKEN;
+  if (token !== undefined && token !== "") return { authorization: `Bearer ${token}` };
+  return null;
+}
+
 /** Classify one key, with one request. Never throws. */
 export async function checkApiKey(env: Record<string, string> | null, fetchImpl: Fetch, timeoutMs = CHECK_TIMEOUT_MS): Promise<AuthResult> {
-  const key = env?.ANTHROPIC_API_KEY;
-  if (key === undefined || key === "") return "unknown";
+  const credential = authHeaders(env);
+  if (credential === null) return "unknown";
   const base = (env?.ANTHROPIC_BASE_URL || DEFAULT_API_BASE).replace(/\/+$/, "");
   if (!/^https?:\/\//.test(base)) return "unknown";
   const controller = new AbortController();
@@ -70,7 +90,7 @@ export async function checkApiKey(env: Record<string, string> | null, fetchImpl:
   try {
     const res = await fetchImpl(`${base}/v1/models?limit=1`, {
       method: "GET",
-      headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
+      headers: { ...credential, "anthropic-version": "2023-06-01" },
       signal: controller.signal,
     });
     if (res.status === 401) return "rejected";
