@@ -293,6 +293,7 @@ class FullMachineTest(unittest.TestCase):
                 "CLAUDE_CODE_VERSION",
                 "CODEX_VERSION",
                 "NODE_VERSION",
+                "PI_CODING_AGENT_VERSION",
             ],
         )
         perms, text = self.files[agents.VERSIONS_PATH]
@@ -360,6 +361,19 @@ class FullMachineTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-agent-host-setup"
         ]
         self.assertNotIn("update-ca-certificates", acme[1])
+
+    def test_the_setup_script_lets_bwrap_create_user_namespaces_only_where_apparmor_restricts_them(
+        self,
+    ):
+        # core task 01a2337d stage 3: the sandboxed harness runs its engine
+        # under bwrap. The profile is installed only when the sysctl is on.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertIn("apparmor_restrict_unprivileged_userns", script)
+        self.assertIn(agents.BWRAP_APPARMOR, script)
+        self.assertIn("profile burrow-bwrap /usr/bin/bwrap flags=(unconfined)", agents.BWRAP_APPARMOR)
+        self.assertIn("  userns,\n", agents.BWRAP_APPARMOR)
+        self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
+        self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
 
     def test_host_packages_are_added_only_for_full_machine(self):
         for pkg in agents.FULL_MACHINE_PACKAGES:

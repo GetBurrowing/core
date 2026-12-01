@@ -51,8 +51,10 @@ NODE_VERSION=22.23.3
 BUN_VERSION=1.4.2
 CLAUDE_CODE_VERSION=2.1.295
 CODEX_VERSION=0.162.0
-# burrow-cli v0.21.0 (GetBurrowing/burrow-cli f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
-BURROW_CLI_REF=f2a2a22a8bfc43c43c45caf4ee79bd1214d4464a
+# The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
+PI_CODING_AGENT_VERSION=1.7.0
+# burrow-cli v0.24.0 (GetBurrowing/burrow-cli 6893eea): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
+BURROW_CLI_REF=6893eea4aab2e36060c7657b868612a6b9e76f7f
 """
 
 # services/agent-host/packaging/sudoers-burrow-agents, verbatim.
@@ -147,8 +149,35 @@ EXEC_MODE = 0o755
 # Claude Code 2.x needs node >= 22 and Ubuntu noble ships 18, so
 # install-tools.sh installs the pinned node from nodejs.org. Chromium is a
 # snap on noble (its apt package is a transitional wrapper), installed by the
-# setup script.
-FULL_MACHINE_PACKAGES = ["tmux", "git", "curl", "ca-certificates", "xz-utils", "unzip", "cron"]
+# setup script. bubblewrap is the sandbox an openai_compatible agent's engine
+# runs in (core task 01a2337d; services/agent-host/src/sandbox.ts).
+FULL_MACHINE_PACKAGES = [
+    "tmux",
+    "git",
+    "curl",
+    "ca-certificates",
+    "xz-utils",
+    "unzip",
+    "cron",
+    "bubblewrap",
+]
+
+# Ubuntu (23.10 and later) lets an unconfined program create a user namespace
+# but gives it no capabilities inside unless an AppArmor profile grants
+# `userns`, so bwrap fails to set up its uid map. This profile grants it to
+# /usr/bin/bwrap only, and only where that restriction is on. The sandboxed
+# agent's own self-test still decides whether it may start.
+BWRAP_APPARMOR_PATH = "/etc/apparmor.d/burrow-bwrap"
+BWRAP_APPARMOR = """\
+abi <abi/4.0>,
+include <tunables/global>
+
+profile burrow-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/burrow-bwrap>
+}
+"""
 
 
 def _header(plan):
@@ -248,6 +277,12 @@ chown -R root:root "$dest.incoming"
 chmod -R go-w,a+rX "$dest.incoming"
 rm -rf "$dest"
 mv "$dest.incoming" "$dest"
+# The sandboxed harness's bwrap needs user namespaces (core task 01a2337d).
+if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
+  cat > {BWRAP_APPARMOR_PATH} <<'APPARMOR'
+{BWRAP_APPARMOR}APPARMOR
+  apparmor_parser -r {BWRAP_APPARMOR_PATH}
+fi
 if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
   snap install chromium
 fi

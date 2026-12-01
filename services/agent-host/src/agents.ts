@@ -28,6 +28,8 @@ import { dirname } from "node:path";
 import type { Runner, SecretRegistry } from "./exec.ts";
 import {
   ENV_DIR,
+  SANDBOX_GROUP,
+  SANDBOXED_HARNESS,
   UNIT_DIR,
   UNIT_TEMPLATE,
   connectionKey,
@@ -36,6 +38,7 @@ import {
   isAgentEnvName,
   isAgentId,
   isRuntimeId,
+  piStatusFile,
   statusFile,
   unitName,
   userName,
@@ -57,6 +60,8 @@ import {
 } from "./files.ts";
 import { loadBurrowConventions, renderUserMemory, writeUserMemory } from "./conventions.ts";
 import { DEVICE_CODE } from "./codex_login.ts";
+import { readAgentEnv } from "./auth.ts";
+import { scrubEndpointText } from "./pane.ts";
 
 export type ObservedState = "starting" | "running" | "stopped" | "crashed" | "needs_login";
 
@@ -93,6 +98,46 @@ export interface StartCommand {
   files: AgentFile[] | null;
   /** Drifted keys core says to overwrite (the owner resolved them). */
   force_keys: string[];
+  /** `openai_compatible` only: the endpoint the engine runs against. Null for every other harness. */
+  endpoint: Endpoint | null;
+}
+
+/** An OpenAI-compatible endpoint: an http(s) base URL with no userinfo, and a model id. Never a key. */
+export interface Endpoint {
+  base_url: string;
+  model: string;
+}
+
+/** The env names core may send an `openai_compatible` agent: its endpoint key, and nothing else. */
+export const PI_KEY_ENV = "OPENAI_COMPATIBLE_API_KEY";
+export const PI_BASE_URL_ENV = "OPENAI_COMPATIBLE_BASE_URL";
+export const PI_MODEL_ENV = "OPENAI_COMPATIBLE_MODEL";
+export const PI_CORE_ENV = new Set([PI_KEY_ENV]);
+/**
+ * Every name an `openai_compatible` agent's env file may hold (core task
+ * 01a2337d stage 3). The unit starts from a clean systemd environment
+ * (EnvironmentFile + drop-in), so this file is all it inherits.
+ */
+export const PI_ENV_FILE_NAMES = ["BURROW_AGENT_ID", "BURROW_AGENT_HARNESS", "BURROW_MCP_URL", PI_BASE_URL_ENV, PI_MODEL_ENV, PI_KEY_ENV] as const;
+
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
+
+/** The `endpoint` map of an `openai_compatible` start, or a reason it is refused. Pure. */
+export function parseEndpoint(raw: unknown): Endpoint | string {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "endpoint is not an object";
+  const { base_url, model } = raw as Record<string, unknown>;
+  if (typeof base_url !== "string") return "endpoint.base_url missing";
+  let u: URL;
+  try {
+    u = new URL(base_url.trim());
+  } catch {
+    return "endpoint.base_url is not an http(s) URL";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "endpoint.base_url is not an http(s) URL";
+  if (u.username !== "" || u.password !== "") return "endpoint.base_url must not carry a user or password";
+  if (/[\n\r\0']/.test(base_url)) return "endpoint.base_url is not a single-line string";
+  if (typeof model !== "string" || !MODEL_ID.test(model)) return "endpoint.model is not a model id";
+  return { base_url: base_url.trim().replace(/\/+$/, ""), model };
 }
 
 export interface AgentsDeps {
@@ -106,10 +151,10 @@ export interface AgentsDeps {
 }
 
 /** Harnesses this host can run. Codex logs in with its own device login (runner.ts, codex_login.ts). */
-export const SUPPORTED_HARNESSES = new Set(["claude_code", "codex"]);
+export const SUPPORTED_HARNESSES = new Set(["claude_code", "codex", SANDBOXED_HARNESS]);
 
 export function parseStart(payload: Record<string, unknown>): StartCommand | string {
-  const { agent_id, runtime_id, runtime_token, harness, core_url, env, files, force_keys } = payload;
+  const { agent_id, runtime_id, runtime_token, harness, core_url, env, files, force_keys, endpoint } = payload;
   if (!isAgentId(agent_id)) return "agent_id is not an agent id";
   if (!isRuntimeId(runtime_id)) return "runtime_id is not a runtime id";
   if (typeof runtime_token !== "string" || runtime_token.length < 16) return "runtime_token missing";
@@ -120,6 +165,7 @@ export function parseStart(payload: Record<string, unknown>): StartCommand | str
     if (typeof env !== "object" || Array.isArray(env)) return "env is not an object";
     for (const [k, v] of Object.entries(env as Record<string, unknown>)) {
       if (!isAgentEnvName(k)) return `env name ${k} is not allowed`;
+      if (harness === SANDBOXED_HARNESS && !PI_CORE_ENV.has(k)) return `env name ${k} is not allowed for ${SANDBOXED_HARNESS}`;
       if (typeof v !== "string" || /[\n\r\0]/.test(v)) return `env ${k} is not a single-line string`;
       cleanEnv[k] = v;
     }
@@ -131,7 +177,23 @@ export function parseStart(payload: Record<string, unknown>): StartCommand | str
     if (!Array.isArray(force_keys) || !force_keys.every(isFileKey)) return "force_keys is not a list of file keys";
     forceKeys = force_keys as string[];
   }
-  return { agent_id, runtime_id, runtime_token, harness, core_url, env: cleanEnv, files: parsedFiles, force_keys: forceKeys };
+  let parsedEndpoint: Endpoint | null = null;
+  if (harness === SANDBOXED_HARNESS) {
+    const e = parseEndpoint(endpoint);
+    if (typeof e === "string") return e;
+    parsedEndpoint = e;
+  }
+  return {
+    agent_id,
+    runtime_id,
+    runtime_token,
+    harness,
+    core_url,
+    env: cleanEnv,
+    files: parsedFiles,
+    force_keys: forceKeys,
+    endpoint: parsedEndpoint,
+  };
 }
 
 /** Write `content` to `path` as `user`, via a temp file and a rename. Content travels on stdin. */
@@ -154,6 +216,34 @@ export function renderEnvFile(agentId: string, env: Record<string, string>, harn
   for (const [k, v] of Object.entries(env)) {
     lines.push(`${k}='${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`);
   }
+  return `${lines.join("\n")}\n`;
+}
+
+/** This install's MCP endpoint, from the core URL core sent (burrow-cli's `toolsHttpUrl`). */
+export function installMcpUrl(coreUrl: string): string {
+  const u = new URL(coreUrl);
+  u.pathname = "/mcp";
+  u.search = "";
+  u.hash = "";
+  return u.toString();
+}
+
+const quote = (v: string): string => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+/**
+ * The `openai_compatible` env file: exactly {@link PI_ENV_FILE_NAMES}, in that
+ * order, and never anything else. `BURROW_MCP_URL` is this install's own MCP
+ * URL, so nothing the bridge or its children read can point elsewhere.
+ */
+export function renderPiEnvFile(cmd: Pick<StartCommand, "agent_id" | "core_url" | "env"> & { endpoint: Endpoint }): string {
+  const lines = ["# Managed by Burrow's agent host. This agent's values only (sandboxed harness)."];
+  lines.push(`BURROW_AGENT_ID=${cmd.agent_id}`);
+  lines.push(`BURROW_AGENT_HARNESS=${SANDBOXED_HARNESS}`);
+  lines.push(`BURROW_MCP_URL=${quote(installMcpUrl(cmd.core_url))}`);
+  lines.push(`${PI_BASE_URL_ENV}=${quote(cmd.endpoint.base_url)}`);
+  lines.push(`${PI_MODEL_ENV}=${quote(cmd.endpoint.model)}`);
+  const key = cmd.env[PI_KEY_ENV];
+  if (key !== undefined && key !== "") lines.push(`${PI_KEY_ENV}=${quote(key)}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -180,9 +270,9 @@ function writeIfChanged(path: string, content: string, mode: number): boolean {
   return true;
 }
 
-export async function installUnits(deps: AgentsDeps, agentId: string): Promise<void> {
+export async function installUnits(deps: AgentsDeps, agentId: string, harness?: string): Promise<void> {
   const changedTemplate = writeIfChanged(`${UNIT_DIR}/${UNIT_TEMPLATE}`, templateUnit(deps.runnerCommand), 0o644);
-  const changedDropIn = writeIfChanged(`${dropInDir(agentId)}/10-agent.conf`, dropIn(agentId), 0o644);
+  const changedDropIn = writeIfChanged(`${dropInDir(agentId)}/10-agent.conf`, dropIn(agentId, harness), 0o644);
   if (changedTemplate || changedDropIn) {
     const r = await deps.runner.run(["systemctl", "daemon-reload"]);
     if (r.exitCode !== 0) throw new Error(`systemctl daemon-reload failed: ${r.stderr.trim()}`);
@@ -345,10 +435,25 @@ export async function prepareAgent(deps: AgentsDeps, cmd: StartCommand): Promise
   deps.secrets.add(cmd.runtime_token);
   for (const v of Object.values(cmd.env)) deps.secrets.add(v);
 
+  if (cmd.harness === SANDBOXED_HARNESS) return await prepareSandboxedAgent(deps, cmd);
   const user = await ensureAgentUser(deps.runner, cmd.agent_id);
   await writeConnection(deps, user, cmd);
   writeEnvFile(user, cmd.agent_id, renderEnvFile(cmd.agent_id, cmd.env, cmd.harness));
   await installUnits(deps, cmd.agent_id);
+  return user;
+}
+
+/**
+ * {@link prepareAgent} for `openai_compatible` (core task 01a2337d stage 3):
+ * the user in {@link SANDBOX_GROUP}, the env file from the allow-list, and the
+ * sandboxed drop-in. The connection record is the same one burrow-cli reads.
+ */
+async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promise<AgentUser> {
+  if (cmd.endpoint === null) throw new Error(`${SANDBOXED_HARNESS} start without an endpoint`);
+  const user = await ensureAgentUser(deps.runner, cmd.agent_id, SANDBOX_GROUP);
+  await writeConnection(deps, user, cmd);
+  writeEnvFile(user, cmd.agent_id, renderPiEnvFile({ ...cmd, endpoint: cmd.endpoint }));
+  await installUnits(deps, cmd.agent_id, cmd.harness);
   return user;
 }
 
@@ -379,7 +484,8 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
     recordApplied(cmd.agent_id, keptApplied);
     recordShas(cmd.agent_id, keptShas);
   }
-  await writeConventions(deps, user, cmd.agent_id);
+  // Claude Code's user memory; the sandboxed engine never sees the real home.
+  if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
   // restart, not start: a start command for a running agent carries a new
   // token, which only a fresh process picks up.
   const r = await deps.runner.run(["systemctl", "restart", unitName(cmd.agent_id)]);
@@ -524,9 +630,69 @@ export function deviceLogin(raw: PaneStatus["login"]): { url: string; code: stri
   return { url, code };
 }
 
+/** `burrow pi`'s status file (and the runner's sandbox_unavailable), as written by the bridge. */
+export interface PiStatus {
+  state?: unknown;
+  detail?: unknown;
+}
+
+/** The sandboxed agent's status file, a plain file only, or null. */
+export function readPiStatus(agentId: string): PiStatus | null {
+  try {
+    if (!lstatSync(piStatusFile(agentId)).isFile()) return null;
+    const v = JSON.parse(readFileSync(piStatusFile(agentId), "utf8")) as unknown;
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as PiStatus) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The values in a sandboxed agent's env file that must never leave this host: its endpoint key. */
+export function knownSecrets(env: Record<string, string> | null): string[] {
+  const key = env?.[PI_KEY_ENV];
+  return typeof key === "string" && key !== "" ? [key] : [];
+}
+
+/** The states the bridge and the runner write that stop the agent: the unit is not restarted on them. */
+const PI_TERMINAL = new Set(["config_invalid", "sandbox_unavailable"]);
+
+/**
+ * The observed state of an `openai_compatible` agent, from its unit and the
+ * bridge's status file:
+ *
+ *   status config_invalid / sandbox_unavailable  crashed, "<state>: <reason>"
+ *   unit failed                                  crashed ("the agent kept exiting")
+ *   unit inactive                                stopped
+ *   unit activating / auto-restart               starting
+ *   unit active, status ok                       running
+ *   unit active, status endpoint_unreachable     running, detail "endpoint_unreachable" (it answers, honestly)
+ *   unit active, anything else                   starting
+ *
+ * Details are scrubbed of credential shapes and the agent's key (pane.ts).
+ */
+export function observePi(agentId: string, unit: UnitState, status: PiStatus | null, known: string[] = [], filesApplied: Record<string, number> | null = null): Observation {
+  const base = { agent_id: agentId, detail: null, files_applied: filesApplied };
+  const state = typeof status?.state === "string" ? status.state : null;
+  const why = typeof status?.detail === "string" && status.detail !== "" ? `: ${status.detail}` : "";
+  const detail = (text: string) => scrubEndpointText(text, known).slice(0, 300);
+  if (state !== null && PI_TERMINAL.has(state) && (unit.active === "failed" || unit.active === "active")) {
+    return { ...base, state: "crashed", detail: detail(`${state}${why}`) };
+  }
+  if (unit.active === "failed") return { ...base, state: "crashed", detail: "the agent kept exiting" };
+  if (unit.active === "inactive" || unit.active === "unknown") return { ...base, state: "stopped" };
+  if (unit.active !== "active") return { ...base, state: "starting", detail: unit.sub || null };
+  if (state === "ok") return { ...base, state: "running" };
+  if (state === "endpoint_unreachable") return { ...base, state: "running", detail: detail(`endpoint_unreachable${why}`) };
+  return { ...base, state: "starting", detail: state };
+}
+
 export async function observeAgent(deps: AgentsDeps, agentId: string): Promise<Observation> {
   const r = await deps.runner.run(["systemctl", "show", unitName(agentId), "--property=ActiveState,SubState"]);
-  const obs = observe(agentId, parseShow(r.stdout), readStatus(agentId), readApplied(agentId));
+  const env = readAgentEnv(agentId);
+  const obs =
+    env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
+      ? observePi(agentId, parseShow(r.stdout), readPiStatus(agentId), knownSecrets(env), readApplied(agentId))
+      : observe(agentId, parseShow(r.stdout), readStatus(agentId), readApplied(agentId));
   const shas = readShas(agentId);
   if (shas === null) return obs;
   const files_drifted = await detectDrift(deps.runner, { name: userName(agentId), work: workDir(agentId) }, shas);
