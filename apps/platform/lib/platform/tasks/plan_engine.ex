@@ -55,6 +55,7 @@ defmodule Platform.Tasks.PlanEngine do
   alias Platform.Tasks.PostCommit
   alias Platform.Tasks.ReviewDisposition
   alias Platform.Tasks.ReviewFailureSettlement
+  alias Platform.Tasks.SafetyNetBlockClear
   alias Platform.Orchestration.ExecutionSpace
 
   alias Platform.Tasks.{DeployStageBuilder, Plan, Stacks, Stage, StackDeployer, Task, Validation}
@@ -1519,6 +1520,7 @@ defmodule Platform.Tasks.PlanEngine do
     case transition_stage(stage, "passed", completed_by) do
       {:ok, passed} ->
         Repo.query!("RELEASE SAVEPOINT #{@pass_savepoint}")
+        note_passed_stage(passed)
         {:ok, passed}
 
       {:error, {:unsatisfied_validations, _rows}} = refused ->
@@ -2671,6 +2673,40 @@ defmodule Platform.Tasks.PlanEngine do
     e ->
       Logger.error(
         "[PlanEngine] settling failed gate #{stage_id} raised: " <>
+          Exception.format(:error, e, __STACKTRACE__)
+      )
+
+      :ok
+  end
+
+  # ── Passed-stage seam (task 01a19f54 stage 2) ───────────────────────────
+  #
+  # A stage that has just been moved to `passed` may be the one a safety-net
+  # block was waiting on. A `blocked` task has no router, so nothing else
+  # reacts to the pass. `SafetyNetBlockClear.maybe_clear/1` decides; it writes
+  # nothing unless the task is safety-net blocked on exactly this stage.
+  #
+  # Queued as a post-commit thunk, so it runs after the pass has committed
+  # AND after the stage broadcasts have flushed (`deferring_broadcasts/1`
+  # flushes inside the `PostCommit` scope; thunks run when it closes). That
+  # order matters: the clear's `{:task_updated, _}` makes the watcher start a
+  # router, and that router must boot onto the finished state and after the
+  # `{:stage_transitioned, running}` for the next stage has already gone out,
+  # or it would dispatch that stage twice. Discarded on rollback.
+  defp note_passed_stage(%Stage{id: stage_id}) do
+    PostCommit.run_after_commit(fn -> clear_safety_net_block(stage_id) end)
+    :ok
+  end
+
+  # The pass has committed. A clear that raises must not undo the caller's
+  # committed result.
+  defp clear_safety_net_block(stage_id) do
+    SafetyNetBlockClear.maybe_clear(stage_id)
+    :ok
+  rescue
+    e ->
+      Logger.error(
+        "[PlanEngine] clearing the safety-net block for passed stage #{stage_id} raised: " <>
           Exception.format(:error, e, __STACKTRACE__)
       )
 

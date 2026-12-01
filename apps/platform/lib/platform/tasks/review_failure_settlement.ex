@@ -65,11 +65,10 @@ defmodule Platform.Tasks.ReviewFailureSettlement do
   alias Platform.Orchestration.{ExecutionSpace, RuntimeSupervision}
   alias Platform.Repo
   alias Platform.Tasks
-  alias Platform.Tasks.{Plan, PlanEngine, PostCommit, ReviewDisposition, ReviewRoundRouting}
-  alias Platform.Tasks.{Stage, Task, TransitionActor, Validation}
+  alias Platform.Tasks.{BlockKind, Plan, PlanEngine, PostCommit, ReviewDisposition}
+  alias Platform.Tasks.{ReviewRoundRouting, Stage, Task, TransitionActor, Validation}
 
   @via "review_failure_settled"
-  @safety_net_kind "execution.safety_net_fired"
   @open_stage_statuses ~w(pending running)
 
   @type noop_reason ::
@@ -215,18 +214,14 @@ defmodule Platform.Tasks.ReviewFailureSettlement do
 
   defp check_status(%Task{status: "in_progress"}), do: :ok
 
-  defp check_status(%Task{
-         status: "blocked",
-         metadata: %{"blocked_cause" => %{"kind" => @safety_net_kind}}
-       }),
-       do: :ok
-
-  defp check_status(%Task{status: status}), do: {:noop, {:held, status}}
+  # The block-kind reads are `Platform.Tasks.BlockKind`'s, shared with
+  # `Platform.Tasks.SafetyNetBlockClear`.
+  defp check_status(%Task{status: status} = task) do
+    if BlockKind.safety_net_block?(task), do: :ok, else: {:noop, {:held, status}}
+  end
 
   defp check_no_hold(%Task{id: task_id}, %Stage{id: gate_id}) do
-    lease = RuntimeSupervision.current_lease_for_stage(task_id, gate_id)
-
-    if RuntimeSupervision.needs_human_hold?(lease),
+    if BlockKind.needs_human_hold?(task_id, gate_id),
       do: {:noop, :needs_human_hold},
       else: :ok
   end

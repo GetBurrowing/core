@@ -105,8 +105,7 @@ defmodule Platform.Orchestration.SafetyNetBlockClearTriggerTest do
   # ── S1 ─────────────────────────────────────────────────────────────────
 
   describe "S1: safety-net block naming the running stage, and the stage passes" do
-    test "task back at prior_status, cause gone, system move, next stage dispatched once",
-         ctx do
+    test "task back at prior_status, cause gone, system move, next stage dispatched once", ctx do
       f = build!(ctx, block: :safety_net)
       start_supervised!(TaskRouterWatcher)
       TaskRouterWatcher.sync()
