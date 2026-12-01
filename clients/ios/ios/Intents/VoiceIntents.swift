@@ -6,12 +6,20 @@ import Foundation
 //
 // | Surface                         | Does                     | Why (trace line)                                   |
 // |---------------------------------|--------------------------|----------------------------------------------------|
-// | Home Screen Voice widget button | background turn          | step=voice.perform process=app hook=true           |
+// | Home Screen Voice widget button | opens Voice listening    | step=voice.open process=app (device, see below)    |
 // | Action button / Shortcuts       | background turn          | step=voice.perform process=app hook=true           |
 // | Live Activity Send / Cancel     | acts on the running turn | step=voice.send|voice.cancel process=app hook=true |
 //
-// Both start surfaces run StartVoiceTurnIntent, a LiveActivityIntent, so
-// iOS runs `perform` in the app's process, where IntentAppHooks installed
+// Device trace 2026-12-01 (stage 4): four widget presses each ran
+// `voice.perform process=app hook=true`, then iOS refused the audio session
+// from the background ('!pla', 561015905) and the runner's `.openApp`
+// returned from a widget button never brought the app forward: the bar
+// showed and went. So the widget's mic and rows now run OpenVoiceIntent
+// (`openAppWhenRun`), which opens Voice already listening on every iOS.
+//
+// The Action button and Shortcuts run StartVoiceTurnIntent, a
+// LiveActivityIntent, so iOS runs `perform` in the app's process, where
+// IntentAppHooks installed
 // `VoiceLauncher.start`. The turn then runs in the background with its Live
 // Activity. When it cannot (speech not ready, Live Activities off, no mic
 // permission, a call on the mic, no partner yet) the runner opens Voice
@@ -45,12 +53,14 @@ enum VoiceLauncher {
     static var send: (@MainActor () async -> VoiceLaunchOutcome)?
     static var cancel: (@MainActor () async -> Void)?
 
-    /// `/voice` on the partner's install (else the selected one), with the
-    /// one-shot autoStart flag armed. Nil with no install.
-    static func fallback(installs: InstallStore = .shared, partners: VoicePartnerCache = VoicePartnerCache(), autoStart: VoiceAutoStart = VoiceAutoStart())
-        -> DeepLink?
-    {
-        guard let host = partners.partner?.host ?? installs.selectedHost else { return nil }
+    /// `/voice` on the chosen agent's install (else the last partner's,
+    /// else the selected one), with the one-shot autoStart flag armed. Nil
+    /// with no install.
+    static func fallback(
+        chosen: VoicePartnerChoice? = nil, installs: InstallStore = .shared, partners: VoicePartnerCache = VoicePartnerCache(),
+        autoStart: VoiceAutoStart = VoiceAutoStart()
+    ) -> DeepLink? {
+        guard let host = chosen?.host ?? partners.partner?.host ?? installs.selectedHost else { return nil }
         autoStart.arm()
         return DeepLink(host: host, path: "/voice")
     }
@@ -155,18 +165,34 @@ struct CancelVoiceTurnIntent: LiveActivityIntent {
     }
 }
 
-/// The iOS 17 tile, and any surface where the background turn cannot run:
-/// opens Voice already listening (the one-shot autoStart flag).
+/// The intent behind the Voice widget's mic and its recent-agent rows.
+typealias VoiceWidgetTapIntent = OpenVoiceIntent
+
+/// The Voice widget's mic and rows, on every iOS version: opens Voice
+/// already listening (the one-shot autoStart flag) on the chosen agent's
+/// install. Device trace 2026-12-01: a background start from the widget was
+/// refused by iOS with '!pla' on 4 of 4 presses, and the app the runner then
+/// asked to open never came to the front, so the turn ended at once.
 struct OpenVoiceIntent: AppIntent {
     static var title: LocalizedStringResource = "Open Voice"
     static var description = IntentDescription("Opens Voice, already listening.")
     static var openAppWhenRun = true
     static var isDiscoverable = false
 
+    @Parameter(title: "Agent")
+    var agent: VoiceAgentEntity?
+
+    init() {}
+
+    init(agent: VoiceAgentEntity?) {
+        self.agent = agent
+    }
+
     @MainActor
     func perform() async throws -> some IntentResult {
-        IntentLog.step("voice.open", "process=\(InstallQuery.isAppExtension ? "extension" : "app")")
-        if let link = VoiceLauncher.fallback() { IntentNavigator.open(link) }
+        let chosen = agent?.choice
+        IntentLog.step("voice.open", "process=\(InstallQuery.isAppExtension ? "extension" : "app") agent=\(chosen == nil ? "last" : "chosen")")
+        if let link = VoiceLauncher.fallback(chosen: chosen) { IntentNavigator.open(link) }
         return .result()
     }
 }

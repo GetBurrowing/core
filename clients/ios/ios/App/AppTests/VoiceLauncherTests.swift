@@ -46,6 +46,29 @@ final class VoiceLauncherTests: XCTestCase {
         XCTAssertFalse(flag.take(), "consumed once: a second Voice load does not start the mic")
     }
 
+    /// Device trace 2026-12-01: four Voice widget presses each ran
+    /// `voice.perform process=app hook=true`, iOS refused the mic from the
+    /// background ('!pla'), and the app the runner asked to open never came
+    /// to the front, so the listening bar showed and went. The widget's tap
+    /// therefore opens the app itself, before anything runs.
+    func testTheVoiceWidgetTapOpensTheAppWhenRun() {
+        XCTAssertTrue(VoiceWidgetTapIntent.openAppWhenRun, "the widget mic must bring Burrow to the front, not try a background turn")
+    }
+
+    /// The row the person tapped picks the install Voice opens on, ahead of
+    /// the last partner; autoStart is armed so the mic is already on.
+    func testTheWidgetOpenUsesTheChosenAgentsInstallAndArmsAutoStart() {
+        let partners = VoicePartnerCache(defaults: defaults)
+        partners.partner = partner
+        let flag = autoStart
+        let chosen = VoicePartnerChoice(host: "beta.example.test", agentID: "agent-2", name: "Beta", lastUsedAt: nil)
+        let link = VoiceLauncher.fallback(chosen: chosen, installs: emptyInstalls(), partners: partners, autoStart: flag)
+        XCTAssertEqual(link, DeepLink(host: "beta.example.test", path: "/voice"))
+        XCTAssertTrue(flag.take())
+        let lastUsed = VoiceLauncher.fallback(chosen: nil, installs: emptyInstalls(), partners: partners, autoStart: flag)
+        XCTAssertEqual(lastUsed, DeepLink(host: "app.example.test", path: "/voice"))
+    }
+
     func testWithTheHookTheTurnRunsInTheBackgroundAndNothingIsArmed() async {
         let flag = autoStart
         var asked: [VoicePartnerChoice?] = []

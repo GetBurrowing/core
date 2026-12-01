@@ -124,13 +124,11 @@ struct VoiceTileView: View {
             .accessibilityAddTraits(.isButton)
     }
 
-    /// A button that starts a turn with `agent`.
-    @ViewBuilder private func start<Label: View>(_ agent: VoiceAgentEntity?, @ViewBuilder label: () -> Label) -> some View {
-        if #available(iOS 18, *) {
-            Button(intent: StartVoiceTurnIntent(agent: agent), label: label).buttonStyle(.plain)
-        } else {
-            Button(intent: OpenVoiceIntent(), label: label).buttonStyle(.plain)
-        }
+    /// A button that opens Voice already listening with `agent`
+    /// (`VoiceWidgetTapIntent`; the device trace in VoiceIntents.swift says
+    /// why it no longer tries a background turn).
+    private func start<Label: View>(_ agent: VoiceAgentEntity?, @ViewBuilder label: () -> Label) -> some View {
+        Button(intent: VoiceWidgetTapIntent(agent: agent), label: label).buttonStyle(.plain)
     }
 }
 
