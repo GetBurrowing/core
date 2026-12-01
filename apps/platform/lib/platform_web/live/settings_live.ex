@@ -134,6 +134,7 @@ defmodule PlatformWeb.SettingsLive do
       view: PlatformWeb.AdminFederationLive
     },
     %{label: "Branding", path: "/admin/branding", view: PlatformWeb.AdminBrandingLive},
+    %{label: "Cohost", path: "/admin/meeting-cohost", view: PlatformWeb.AdminMeetingCohostLive},
     %{label: "Custom roles", path: "/access/roles", view: PlatformWeb.AccessRolesLive},
     %{
       label: "External logins",

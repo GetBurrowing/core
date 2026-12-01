@@ -374,6 +374,7 @@ defmodule Platform.Application do
     |> maybe_add_canvas_search_backfill(flag)
     |> maybe_add_burrow_docs_seed(flag)
     |> maybe_add_default_space_seed(flag)
+    |> maybe_add_cohost_profile_import(flag)
     |> maybe_add_pocket_id_email_login_code(flag)
     |> ensure_task_router_watcher_after_endpoint()
     |> maybe_add_web_boot_gate(role)
@@ -616,6 +617,26 @@ defmodule Platform.Application do
           Supervisor.child_spec(
             {Task, fn -> Platform.SignInAdmin.EmailLoginCodeBoot.run_at_boot() end},
             id: :pocket_id_email_login_code,
+            restart: :transient
+          )
+        ]
+    else
+      children
+    end
+  end
+
+  # The meeting cohost profile import (task 01a22de1 stage 2). Same shape as
+  # the seeds above: a one-shot `Task`, appended so it runs after
+  # `Platform.Repo`, `restart: :transient`. `import_from_env/0` never raises
+  # and is a no-op unless `COHOST_PROFILE_IMPORT_PATH` is set and no profile
+  # exists yet. Disabled in config/test.exs; tests call it directly.
+  defp maybe_add_cohost_profile_import(children, flag) do
+    if flag.(:platform, :start_cohost_profile_import, true) do
+      children ++
+        [
+          Supervisor.child_spec(
+            {Task, fn -> Platform.Meetings.CohostProfiles.import_from_env() end},
+            id: :cohost_profile_import,
             restart: :transient
           )
         ]

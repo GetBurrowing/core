@@ -12,7 +12,7 @@ defmodule Platform.SuperAgents do
 
   `escalate_user_id` in the role's config row's `trigger_config`, stamped
   `"operator_set" => true` so the boot-time re-registration keeps it (the
-  `Platform.Designer` / `Platform.Showrunner.Config` pattern). Ids are written
+  `Platform.Designer` pattern). Ids are written
   at run time by `provision/3`, never committed.
 
   ## How a decision reaches the human

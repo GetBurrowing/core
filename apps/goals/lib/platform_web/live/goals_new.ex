@@ -66,9 +66,9 @@ defmodule PlatformWeb.GoalsNew do
 
   @examples [
     %{
-      key: "yt",
-      label: "Grow How to Computer",
-      text: "I want How to Computer to be a big channel. Really big."
+      key: "nl",
+      label: "Grow the newsletter",
+      text: "I want our newsletter to be big. Really big."
     },
     %{key: "es", label: "Learn Spanish", text: "I want to learn Spanish."}
   ]

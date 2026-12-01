@@ -221,6 +221,7 @@ defmodule Platform.RoleTest do
                :canvas_search_backfill,
                :burrow_docs_seed,
                :default_space_seed,
+               :cohost_profile_import,
                :pocket_id_email_login_code
              ]
     end

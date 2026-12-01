@@ -128,7 +128,7 @@ defmodule Platform.Mail.Ownership do
   admitted to (reply, quote, thread, edit, reaction and version hooks,
   `Platform.Chat.ContextSummary`, `ReplyContext`, `ThreadActivity`), write
   messages (`Chat.post_message`, `Messages.Edit`, `MentionBackfill`, deploy
-  and orchestration notices, onboarding, showrunner), or read metadata only
+  and orchestration notices, onboarding), or read metadata only
   (`Platform.Inbox.mention_authors/1` on rows already reachable,
   `Platform.Mobile.AppPeople` activity timestamps,
   `Platform.Memory.Insights.Grounding` existence checks,

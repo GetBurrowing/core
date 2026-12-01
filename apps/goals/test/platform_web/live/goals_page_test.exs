@@ -121,7 +121,7 @@ defmodule PlatformWeb.GoalsPageTest do
 
     goal =
       goal!(owner, org_id, %{
-        title: "Grow How to Computer",
+        title: "Grow the newsletter",
         why: "Plain-language computer help.",
         agent_mode: "do",
         source_key: "self_reported",
@@ -209,7 +209,7 @@ defmodule PlatformWeb.GoalsPageTest do
                "‹ Goals"
              )
 
-      assert text(child, "[data-role='goal-title']") == "Grow How to Computer"
+      assert text(child, "[data-role='goal-title']") == "Grow the newsletter"
       assert text(child, "[data-role='goal-why']") == "Plain-language computer help."
 
       # Meta line: owner, coach in the agent's colour slot, source label.

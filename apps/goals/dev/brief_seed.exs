@@ -114,7 +114,7 @@ defmodule Platform.Goals.DevBriefSeed do
 
     report =
       goal(user, org_id, coach, %{
-        title: "Grow How to Computer to 1M subscribers",
+        title: "Grow the newsletter to 1M subscribers",
         agent_mode: "do",
         unit: "subscribers",
         target_value: 1_000_000

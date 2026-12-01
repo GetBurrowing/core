@@ -22,14 +22,43 @@ defmodule Platform.Extension do
 
   ## Optional callbacks with no reader yet
 
-  `telemetry_handlers/0`, `responsibility_providers/0` and
-  `prompt_templates/0` are declared so a module may implement them, but NO
-  reader exists in core for any of them: no module has an entry to put in
-  them yet. Implementing one has no effect until its first consumer builds
-  the reader, with a fixture as its positive control. This is a deliberate
-  deferral (ADR 0055, "Optional callbacks, deferred to their first
-  consumer"), not an omission. `rail_items/0` is optional and
+  `telemetry_handlers/0` is declared so a module may implement it, but NO
+  reader exists in core for it yet. Implementing it has no effect until its
+  first consumer builds the reader, with a fixture as its positive control.
+  This is a deliberate deferral (ADR 0055, "Optional callbacks, deferred to
+  their first consumer"), not an omission. `rail_items/0` is optional and
   DOES have a reader (`PlatformWeb.Components.IconRail`).
+
+  ## roles/0, responsibility_providers/0 and prompt_templates/0 have readers
+
+  Together they let a module contribute an agent role (task 01a22de1
+  stage 4). With the module registered, its role is in
+  `Platform.Roles.Role.valid_keys/0` and the role list, it can be assigned,
+  and its responsibilities register and fire. With the module removed, none
+  of that exists, although its rows stay in the database.
+
+    * `roles/0` — `[%{key, name, description, icon, responsibilities}]`.
+      `responsibilities` is the role's bundle of responsibility keys.
+      `Platform.Roles.ExtensionSync.sync/0` inserts the role row and its
+      bundle at boot (insert-if-missing, never deletes).
+    * `responsibility_providers/0` — `[%{feature, provider, handlers}]`.
+      `handlers` are `Platform.Responsibilities.Provider` modules whose
+      `register/0` rows the Registry upserts at boot, stamped
+      `metadata["contributed_by"] = inspect(extension)`. `provider` is the
+      feature's dispatch shim, resolved by
+      `Platform.Responsibilities.Providers.feature_provider/1` after the
+      override seam and before core's compiled map.
+    * `prompt_templates/0` — descriptors in the shape of
+      `Platform.Orchestration.PromptTemplates.default_templates/0`.
+      `ExtensionSync.sync/0` inserts each one whose slug has no row.
+
+  The Router skips any responsibility whose `contributed_by` names a module
+  that is no longer registered. `contributed_by` is the extension module's
+  name, so the Registry re-stamps a row by its responsibility key at every
+  boot: renaming the module re-stamps its rows on the next boot, and until
+  that boot the rows do not fire. `Platform.Extensions.validate/0` refuses a
+  role key, feature or prompt slug that core or another extension already
+  owns.
 
   `permissions/0` is optional and DOES have a reader:
   `Platform.Extensions.permissions/0`, which `Platform.Access.Registry` merges
@@ -263,11 +292,43 @@ defmodule Platform.Extension do
   @doc "Deferred: no reader yet (see the moduledoc)."
   @callback telemetry_handlers() :: [term()]
 
-  @doc "Deferred: no reader yet (see the moduledoc)."
-  @callback responsibility_providers() :: [module()]
+  @typedoc "One role a module contributes (see `c:roles/0`)."
+  @type role :: %{
+          required(:key) => String.t(),
+          required(:name) => String.t(),
+          required(:description) => String.t(),
+          required(:icon) => String.t(),
+          required(:responsibilities) => [String.t()]
+        }
 
-  @doc "Deferred: no reader yet (see the moduledoc)."
-  @callback prompt_templates() :: [term()]
+  @doc """
+  Agent roles this module contributes, each with its bundle of
+  responsibility keys. Optional. Read per call by
+  `Platform.Extensions.roles/0` (see the moduledoc).
+  """
+  @callback roles() :: [role()]
+
+  @typedoc "One responsibility feature a module contributes."
+  @type responsibility_provider :: %{
+          required(:feature) => String.t(),
+          required(:provider) => module(),
+          required(:handlers) => [module()]
+        }
+
+  @doc """
+  Responsibility features this module contributes: the feature's dispatch
+  shim (`provider`) and the `Platform.Responsibilities.Provider` modules
+  that declare its rows (`handlers`). Optional. Read per call by
+  `Platform.Extensions.responsibility_providers/0` (see the moduledoc).
+  """
+  @callback responsibility_providers() :: [responsibility_provider()]
+
+  @doc """
+  Prompt template descriptors, in the shape of
+  `Platform.Orchestration.PromptTemplates.default_templates/0`. Optional.
+  Inserted at boot when their slug has no row (see the moduledoc).
+  """
+  @callback prompt_templates() :: [map()]
 
   @type briefing_section :: %{
           required(:key) => String.t(),
@@ -334,6 +395,7 @@ defmodule Platform.Extension do
                       live_pages: 0,
                       inbox_kinds: 0,
                       telemetry_handlers: 0,
+                      roles: 0,
                       responsibility_providers: 0,
                       prompt_templates: 0
 end

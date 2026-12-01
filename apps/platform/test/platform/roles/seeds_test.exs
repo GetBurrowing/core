@@ -97,15 +97,16 @@ defmodule Platform.Roles.SeedsTest do
   end
 
   describe "seed_defaults/0" do
-    test "inserts twelve roles and forty-two bundle rows on a fresh DB" do
+    test "inserts eleven roles and thirty-seven bundle rows on a fresh DB" do
       assert :ok = Seeds.seed_defaults()
 
       # 10 roles: designer, historian, meeting_producer, meeting_scribe,
       # triage_officer, security_guard, architect (ADR-0044 stage 1),
       # agents_leader (task 01a0b491 stage 1), scientist (task 01a0d415
-      # stage 3), janitor (task 019fa1ac-6685 stage 1), showrunner (task
-      # 01a1eaf6 stage 3), doctor and relationship_steward (super agents).
-      assert Repo.aggregate(Role, :count, :key) == 12
+      # stage 3), janitor (task 019fa1ac-6685 stage 1), doctor and
+      # relationship_steward (super agents). showrunner (task 01a1eaf6
+      # stage 3) left core in task 01a22de1 stage 5.
+      assert Repo.aggregate(Role, :count, :key) == 11
 
       # 26 bundle rows = 6 (designer) + 4 (historian) + 1 (meeting_producer)
       #                + 4 (meeting_scribe) + 4 (triage_officer)
@@ -182,20 +183,22 @@ defmodule Platform.Roles.SeedsTest do
       # mail content for the steward.
       # 42 -> 43 with task 01a1f426 stage 1: `mail.triage` joined the
       # `relationship_steward` bundle (roster unchanged).
-      assert Repo.aggregate(RoleResponsibility, :count, :id) == 43
+      # 43 -> 37 in task 01a22de1 stage 5: the `showrunner` role and its six
+      # keys left core (roster 12 -> 11).
+      assert Repo.aggregate(RoleResponsibility, :count, :id) == 37
     end
 
     test "is idempotent — calling twice does not duplicate rows" do
       assert :ok = Seeds.seed_defaults()
       assert :ok = Seeds.seed_defaults()
 
-      assert Repo.aggregate(Role, :count, :key) == 12
+      assert Repo.aggregate(Role, :count, :key) == 11
 
-      # Same 43 as the fresh-DB case above — the point of this test is
+      # Same 37 as the fresh-DB case above — the point of this test is
       # that the SECOND `seed_defaults/0` adds nothing, so the number
       # must be read off the same breakdown rather than drifting into
       # an independent literal.
-      assert Repo.aggregate(RoleResponsibility, :count, :id) == 43
+      assert Repo.aggregate(RoleResponsibility, :count, :id) == 37
     end
 
     test "each role's bundle round-trips via Platform.Roles.bundle_for/1" do

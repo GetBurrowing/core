@@ -2144,7 +2144,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     case ensure_agent_in_space(room, agent, actor) do
       {:ok, membership} ->
         options =
-          Platform.Meetings.CohostProfile.invitation_options(socket.assigns[:show_cohost?])
+          Platform.Meetings.CohostProfile.invitation_options(
+            socket.assigns[:show_cohost?],
+            socket.assigns[:cohost_profile]
+          )
 
         case Meetings.invite_agent(room, agent, actor, options) do
           {:ok, _participant} ->

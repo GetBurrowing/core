@@ -61,8 +61,17 @@ defmodule Platform.Responsibilities.Providers do
   still returns `:error`, so the distinguishability this module exists to
   create survives the seam.
 
-  `all/0` and `retired/0` expose the compiled maps only — overrides are
-  runtime state and must not leak into drift detection.
+  ## Extension features (task 01a22de1 stage 4)
+
+  After the override seam, `feature_provider/1` asks
+  `Platform.Extensions.feature_provider/1`: a registered
+  `Platform.Extension` may contribute a feature through
+  `responsibility_providers/0`. Order: overrides, extension features,
+  compiled `@feature_providers`, `@retired`.
+
+  `all/0` and `retired/0` expose the compiled maps only — overrides and
+  extension features are runtime state and must not leak into drift
+  detection.
   """
 
   alias Platform.Responsibilities.Providers.Agents
@@ -77,7 +86,6 @@ defmodule Platform.Responsibilities.Providers do
   alias Platform.Responsibilities.Providers.Meetings
   alias Platform.Responsibilities.Providers.Memory
   alias Platform.Responsibilities.Providers.Relationships
-  alias Platform.Responsibilities.Providers.Showrunner
   alias Platform.Responsibilities.Providers.Tasks
   alias Platform.Responsibilities.Providers.Ux
 
@@ -100,14 +108,18 @@ defmodule Platform.Responsibilities.Providers do
     "memory" => Memory,
     # Super agents: `relationships.follow_up_sweep` (relationship_steward role).
     "relationships" => Relationships,
-    # Task 01a1eaf6 stage 3: the How to Computer showrunner's three keys.
-    "showrunner" => Showrunner,
     "tasks" => Tasks,
     # Task 01a1af00 stage 2: `ux.friction_watch` (designer bundle).
     "ux" => Ux
   }
 
   @retired %{
+    # Task 01a22de1 stage 5: the showrunner left the open-source repo. An
+    # install that configured it keeps its rows; they resolve here and never
+    # dispatch, until an extension contributes the feature again (extension
+    # features resolve before `@retired`).
+    "showrunner" =>
+      "moved out of core (task 01a22de1); rows kept only on installs that configured it",
     "security" =>
       "superseded by Platform.Security.Sweeper's own scanner dispatch table " <>
         "(@default_scanner_modules in lib/platform/security/sweeper.ex); the security.* " <>
@@ -139,7 +151,7 @@ defmodule Platform.Responsibilities.Providers do
   def feature_provider(feature) when is_binary(feature) and feature != "" do
     case Map.fetch(overrides(), feature) do
       {:ok, module} when is_atom(module) and not is_nil(module) -> {:ok, module}
-      _ -> compiled_resolution(feature)
+      _ -> extension_resolution(feature)
     end
   end
 
@@ -157,6 +169,17 @@ defmodule Platform.Responsibilities.Providers do
   """
   @spec retired() :: %{optional(String.t()) => String.t()}
   def retired, do: @retired
+
+  # A registered extension's feature (task 01a22de1 stage 4), read per
+  # call. It comes before the compiled map and before `@retired`, so a
+  # module can take back a feature core retired. `Extensions.validate/0`
+  # refuses one that collides with a compiled feature.
+  defp extension_resolution(feature) do
+    case Platform.Extensions.feature_provider(feature) do
+      module when is_atom(module) and not is_nil(module) -> {:ok, module}
+      _ -> compiled_resolution(feature)
+    end
+  end
 
   defp compiled_resolution(feature) do
     case Map.fetch(@feature_providers, feature) do

@@ -5,14 +5,14 @@ defmodule Platform.Designer do
 
   `provision/1` is the one way to switch it on for an install. It is a plain
   function so it runs on a release node through `bin/platform rpc`; there is
-  deliberately no mix task (Mix is not in a release, which is what broke the
-  showrunner's mix task). Ids are given at run time and never committed.
+  deliberately no mix task (Mix is not in a release, so a mix task cannot
+  run there). Ids are given at run time and never committed.
 
   ## Where the designer's own configuration lives
 
   The escalation human is `escalate_user_id` in the `ux.friction_watch` row's
   `trigger_config`, stamped `"operator_set" => true` so the boot-time
-  re-registration keeps it (the `Platform.Showrunner.Config` pattern). Read it
+  re-registration keeps it. Read it
   with `escalate_user_id/0`. The friction watch files its `decision` findings
   to that user; unset, it falls back to the install owner, as before.
 

@@ -35,7 +35,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
   alias Platform.Repo
   alias PlatformWeb.Components.IconRail
 
-  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype production_rail needs_you run_sheet)
+  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype)
 
   setup do
     previous_flag = Application.fetch_env(:game_stream, :enabled)
@@ -458,14 +458,20 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # report omits it), so all six tool-definition digests move (flag off and
     # on). Names, bundles, kinds and metrics are unchanged. Measured by CI
     # 46255832960 on the PR #304 merge ref.
-    @previous_tool_digest_off "465d2adc8e4b4df7bfd5578a8488a3991fd745763c62e54991d35f001abd45d8"
-    @previous_tool_digest_on "1912536587af8796b865f9eaa8d534babd2d6a4c30c184e6ce696faf48dce8ee"
-    @main_tool_digest_off "a220093416cabc746382a16ba16c4e71b4c6d353216ff4a6f39135e5548d7fdb"
-    @main_tool_digest_on "9fd3896ee24c9a056d545864c31e7ecee49090838b833f4f6de237db80044b16"
-    @main_kinds_summaries_digest_off "5c9857dfe4ee0ea14d427072988cb574b74aba8bf8fe458030961cd96fd85564"
-    @main_kinds_summaries_digest_on "2fc4005890d690f0d25da590378066518bf925ce91a7b865065d02fc8ab2163f"
-    @main_kinds_tool_schemas_digest_off "cebd9c6810c617499002b615a3e0bdf9e058cd1ca9d5b2bcaa471b2b04e20b82"
-    @main_kinds_tool_schemas_digest_on "aeef1d944c7cc1bc060460c43918b92e58420c91feaa11c59216b66a15732011"
+    # Re-pinned by task 01a22de1 stage 5: the core canvas kinds
+    # `production_rail`, `needs_you` and `run_sheet` left core, so every
+    # tool-definition and kind digest moves (flag off and on); the kind
+    # digests return to their pre-01a1eaf6 values. The surface
+    # `showrunner.run_sheet` leaves both surface lists. Names, bundles and
+    # metrics are unchanged. Measured on the test host at the stage's branch.
+    @previous_tool_digest_off "3a1f5268b952a0bb0f97c64d34664258faa0ed8c761994bf172e381d8d9d07b8"
+    @previous_tool_digest_on "4ee0008495a20c3b9c1bff68718e125ea3f1cf2f3ecaaebd54621eb79c7e4fe1"
+    @main_tool_digest_off "067905692af039cd2ab807c484bd6ef6034bfa32d2afaab1923136b2f2018906"
+    @main_tool_digest_on "6422657ccb90bb1d589fb5cbfab2e0ae4cfcf6f0366923c94ec4ce642192de65"
+    @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
+    @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
+    @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
+    @main_kinds_tool_schemas_digest_on "d5525de283443869efe51122adc1649e78e95da27bab2b2adc1deee59855878d"
     # Task 01a13867 adds the core metric insight_acceptance_rate to the catalog.
     # Task 01a16974 stage 3 adds meeting_synthesis_resolution_rate. Removing
     # only that catalog entry recovers the previous 3a5e4c9b... pin exactly.
@@ -528,8 +534,8 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # Task 01a1b6a1 stage 1 adds habits.learned_defaults, a core surface
     # appended after hr.profile, so it precedes the Play keys as well; it
     # also adds the core metric habits.prefill_accept_rate.
-    @main_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis game_stream.encoder_preset game_stream.roster meetings.open_question_classifier game_stream.touch dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults showrunner.run_sheet)
-    @branch_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis meetings.open_question_classifier dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults showrunner.run_sheet game_stream.encoder_preset game_stream.roster game_stream.touch)
+    @main_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis game_stream.encoder_preset game_stream.roster meetings.open_question_classifier game_stream.touch dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults)
+    @branch_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis meetings.open_question_classifier dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults game_stream.encoder_preset game_stream.roster game_stream.touch)
 
     defp without_triage_item_schema(definitions) do
       Enum.map(definitions, fn
@@ -687,7 +693,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "b058a8db612d3ac26fc761f4a59852fbe7200555b45b51eda84a6b62111944f2"
+               "cb00643884f04e18319270a362c3ea38910a60e5aa9ed9a38ac5a7879045f0c1"
              ]
     end
 
@@ -710,7 +716,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "65cff64c445098bdb374e365bcc6301b55589ad5b0623d3a573633be3c500b9f"
+               "5d84ae9274ab574c11a0d7e222b37079a48e9d5ad2a0915be7f8ba30396a94d8"
              ]
     end
 
@@ -736,13 +742,15 @@ defmodule Platform.GameStream.ExtensionParityTest do
 
       Application.delete_env(:game_stream, :enabled)
       assert Kinds.names() == @core_kinds
-      assert digest(Kinds.summaries()) == @main_kinds_summaries_digest_off
-      assert digest(Kinds.tool_schemas()) == @main_kinds_tool_schemas_digest_off
+
+      assert {digest(Kinds.summaries()), digest(Kinds.tool_schemas())} ==
+               {@main_kinds_summaries_digest_off, @main_kinds_tool_schemas_digest_off}
 
       Application.put_env(:game_stream, :enabled, true)
       assert Kinds.names() == @core_kinds ++ ["game_stream"]
-      assert digest(Kinds.summaries()) == @main_kinds_summaries_digest_on
-      assert digest(Kinds.tool_schemas()) == @main_kinds_tool_schemas_digest_on
+
+      assert {digest(Kinds.summaries()), digest(Kinds.tool_schemas())} ==
+               {@main_kinds_summaries_digest_on, @main_kinds_tool_schemas_digest_on}
     end
 
     test "surfaces: main's set plus game_stream.touch; the Play keys follow core's" do

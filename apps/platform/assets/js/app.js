@@ -26,9 +26,6 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import topbar from "../vendor/topbar"
 import Hooks from "./hooks"
-// Colocated hooks (`<script :type={Phoenix.LiveView.ColocatedHook}>`), extracted
-// at compile time into the build path; the episode board's kinds use them.
-import {hooks as colocatedHooks} from "phoenix-colocated/platform"
 import {installNativeDonations} from "./native_donations"
 import {installMeetingPresence} from "./meeting_presence"
 import {uploadManager} from "./hooks/large_upload"
@@ -109,7 +106,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     // calendar's week strip and month (canvas 01a2111c review E).
     week_start: weekStart(navigator.language),
   }),
-  hooks: {...Hooks, ...colocatedHooks},
+  hooks: Hooks,
 })
 
 // LiveView recovers from some failures by reloading the page

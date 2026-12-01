@@ -170,7 +170,8 @@ defmodule Platform.Social.ToolDefinitionsTest do
             "--apply",
             "clip project info --json",
             "picks JSON",
-            ~s(extends = "how-to-computer")
+            "extends = payload.base_profile",
+            "never edit the built-in base profile"
           ] do
         assert tool.description =~ phrase, "#{name} does not say #{phrase}"
       end

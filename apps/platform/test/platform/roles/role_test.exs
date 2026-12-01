@@ -89,7 +89,7 @@ defmodule Platform.Roles.RoleTest do
   end
 
   describe "valid_keys/0" do
-    test "exposes the twelve canonical roles in a stable order" do
+    test "exposes the eleven canonical roles in a stable order" do
       # `security_guard` added in task `019f3e8e-4406` stage 1 (ADR-0043).
       # `architect` added in task `019f3da3` stage 1 (ADR-0044). Order is
       # meaningful: the four legacy roles come first, then meeting_producer
@@ -100,8 +100,9 @@ defmodule Platform.Roles.RoleTest do
       # Down-migrations rely on this append-only shape. `meeting_producer`
       # was merged into `meeting_scribe` in the super agents restructure;
       # `doctor` and `relationship_steward` (super agents) appended last.
+      # `showrunner` left core in task 01a22de1 stage 5.
       assert Role.valid_keys() ==
-               ~w(designer historian meeting_scribe triage_officer security_guard architect agents_leader scientist janitor showrunner doctor relationship_steward)
+               ~w(designer historian meeting_scribe triage_officer security_guard architect agents_leader scientist janitor doctor relationship_steward)
     end
   end
 
@@ -148,33 +149,38 @@ defmodule Platform.Roles.RoleTest do
       end
     end
 
-    test "DB-side CHECK constraint rejects a non-roster key on raw SQL insert" do
-      assert_raise Postgrex.Error, ~r/roles_key_check/, fn ->
-        SQL.query!(
-          Repo,
-          """
-          INSERT INTO roles (key, name, description, icon, inserted_at, updated_at)
-          VALUES ('wizard', 'Wizard', 'd', 'i', now(), now())
-          """,
-          []
-        )
+    # Task 01a22de1 stage 4 dropped `roles_key_check` (an extension may
+    # contribute a role), so the roster is the changeset's alone. These two
+    # pin both halves: the DB now accepts a non-roster key, and the changeset
+    # still refuses it.
+    test "roles_key_check is gone: the DB accepts a non-roster key on raw SQL insert" do
+      assert %{rows: []} =
+               SQL.query!(
+                 Repo,
+                 "SELECT 1 FROM pg_constraint WHERE conname = 'roles_key_check'",
+                 []
+               )
+
+      assert %{num_rows: 1} =
+               SQL.query!(
+                 Repo,
+                 """
+                 INSERT INTO roles (key, name, description, icon, inserted_at, updated_at)
+                 VALUES ('wizard', 'Wizard', 'd', 'i', now(), now())
+                 """,
+                 []
+               )
+    end
+
+    test "the changeset still refuses a non-roster key and the retired meeting_producer" do
+      for key <- ["wizard", "meeting_producer"] do
+        cs = Role.changeset(%Role{}, %{key: key, name: "n", description: "d", icon: "i"})
+        refute cs.valid?, key
+        assert {_, [validation: :inclusion, enum: _]} = cs.errors[:key]
       end
     end
 
-    test "DB-side CHECK constraint rejects the retired meeting_producer key on raw SQL insert" do
-      assert_raise Postgrex.Error, ~r/roles_key_check/, fn ->
-        SQL.query!(
-          Repo,
-          """
-          INSERT INTO roles (key, name, description, icon, inserted_at, updated_at)
-          VALUES ('meeting_producer', 'Meeting Producer', 'placeholder', 'hero-video-camera', now(), now())
-          """,
-          []
-        )
-      end
-    end
-
-    test "DB-side CHECK constraint admits architect on raw SQL insert (ADR-0044 stage 1, task 019f3da3)" do
+    test "the DB admits architect on raw SQL insert (ADR-0044 stage 1, task 019f3da3)" do
       assert %{num_rows: 1} =
                SQL.query!(
                  Repo,

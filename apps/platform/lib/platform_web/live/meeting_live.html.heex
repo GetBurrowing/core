@@ -2223,6 +2223,7 @@
                             avatar_url={Map.get(p, :avatar_url)}
                             speaking?={true}
                             voice?={voice_present_agent?(p)}
+                            cohost_face?={!!assigns[:cohost_profile]}
                           />
                         <% else %>
                           <%!-- v2 (task 019e42f6): for the LOCAL participant the
@@ -3062,21 +3063,31 @@
               </button>
             </div>
 
-            <div :if={is_binary(assigns[:user_id])} class="border-b border-edge p-3">
+            <%!-- The install's cohost (task 01a22de1 stage 2). The name is
+               install data and core supplies only the word "cohost"; with no
+               profile nothing renders, no disabled button and no teaser.
+               `h-auto min-h-7 py-1` lets a long name (up to 40 characters)
+               wrap inside the button instead of overflowing its fixed
+               btn-sm height. --%>
+            <div
+              :if={is_binary(assigns[:user_id]) and assigns[:cohost_profile]}
+              class="border-b border-edge p-3"
+            >
               <button
                 type="button"
                 phx-click="meeting_toggle_show_cohost"
                 aria-pressed={to_string(!!assigns[:show_cohost?])}
+                aria-label={"#{@cohost_profile.name} cohost"}
                 class={[
-                  "btn btn-sm",
+                  "btn btn-sm h-auto min-h-7 py-1",
                   if(assigns[:show_cohost?], do: "btn-primary", else: "btn-outline")
                 ]}
                 data-role="show-cohost-mode"
               >
-                How To Computer cohost {if assigns[:show_cohost?], do: "on", else: "off"}
+                {@cohost_profile.name} cohost {if assigns[:show_cohost?], do: "on", else: "off"}
               </button>
               <p class="mt-1 text-xs text-subtle">
-                Applies the show personality and episode brief to the next agent you invite.
+                Applies the {@cohost_profile.name} persona and briefing to the next agent you invite.
               </p>
             </div>
             <%!-- `captions_available` is mount-time, like the quickmeet

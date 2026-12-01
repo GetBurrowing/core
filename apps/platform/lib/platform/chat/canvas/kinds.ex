@@ -45,10 +45,7 @@ defmodule Platform.Chat.Canvas.Kinds do
     Checklist,
     ChecklistItem,
     Table,
-    Prototype,
-    ProductionRail,
-    NeedsYou,
-    RunSheet
+    Prototype
   }
 
   @modules [
@@ -68,11 +65,7 @@ defmodule Platform.Chat.Canvas.Kinds do
     Checklist,
     ChecklistItem,
     Table,
-    Prototype,
-    # The episode board's kinds (task 01a1eaf6 stage 2).
-    ProductionRail,
-    NeedsYou,
-    RunSheet
+    Prototype
   ]
 
   @doc "Returns all registered kind modules, including every extension kind."
@@ -169,21 +162,6 @@ defmodule Platform.Chat.Canvas.Kinds do
       "Published, versioned prototype bundle (from `prototype_publish`) in a sealed iframe " <>
         "(`sandbox=\"allow-scripts\"`, no network, no Burrow access). `prototype_id` required; " <>
         "`version` pins one, absent follows latest. Same org as this space only."
-
-  defp describe("production_rail"),
-    do:
-      "Episode header and production rail: the title, the records line and seven stages " <>
-        "(pitch → retro) as small state dots. Props are an episode's rail state."
-
-  defp describe("needs_you"),
-    do:
-      "Human decisions only: `items` of {id, question, options}, each option a quiet button " <>
-        "emitting an `action` event (\"<id>:<option>\"). Empty reads \"Nothing needs you this week.\""
-
-  defp describe("run_sheet"),
-    do:
-      "Episode run sheet: contiguous `segments` from 00:00 (at most 45:00) with talking " <>
-        "points, callbacks and stat cards; every stat card needs a `source_url`. Has a show mode."
 
   defp describe(_), do: ""
 

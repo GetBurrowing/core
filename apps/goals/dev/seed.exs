@@ -64,13 +64,13 @@ coach =
     name: "Dalton"
   })
 
-# 1. How to Computer
+# 1. The newsletter
 yt =
   ok!.(
     Goals.create_goal(user, %{
       org_id: org_id,
-      title: "Grow How to Computer to 1M subscribers",
-      why: "Plain-language computer help for people nobody ever taught.",
+      title: "Grow the newsletter to 1M subscribers",
+      why: "A weekly plain-language letter for people nobody ever taught.",
       agent_mode: "do",
       source_key: "self_reported",
       unit: "subscribers",

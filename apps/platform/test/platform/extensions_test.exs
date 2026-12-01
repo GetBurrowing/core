@@ -40,7 +40,7 @@ defmodule Platform.ExtensionsTest do
   alias Platform.Repo
   alias PlatformWeb.Components.IconRail
 
-  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype production_rail needs_you run_sheet)
+  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype)
 
   setup do
     on_exit(fn -> Application.delete_env(:platform, :fixture_extension_test_pid) end)
@@ -243,15 +243,17 @@ defmodule Platform.ExtensionsTest do
       end
     end
 
-    test "the deferred optional callbacks have no reader: implementing one changes nothing" do
-      # ADR 0055 section 2: telemetry handlers, responsibility providers and
-      # prompt templates are declared, and deliberately read by nobody yet.
-      # routes/0 got its reader in task 01a140a9 (see the routes/0 case).
+    test "telemetry_handlers/0 is the one deferred optional callback; the role trio has readers" do
+      # ADR 0055 section 2: telemetry handlers are declared and deliberately
+      # read by nobody yet. routes/0 got its reader in task 01a140a9; roles/0,
+      # responsibility_providers/0 and prompt_templates/0 got theirs in task
+      # 01a22de1 stage 4 (test/platform/roles/extension_roles_test.exs).
       optional = Platform.Extension.behaviour_info(:optional_callbacks)
 
       for callback <- [
             routes: 0,
             telemetry_handlers: 0,
+            roles: 0,
             responsibility_providers: 0,
             prompt_templates: 0
           ] do
@@ -259,8 +261,9 @@ defmodule Platform.ExtensionsTest do
       end
 
       refute function_exported?(Extensions, :telemetry_handlers, 0)
-      refute function_exported?(Extensions, :responsibility_providers, 0)
-      refute function_exported?(Extensions, :prompt_templates, 0)
+      assert function_exported?(Extensions, :roles, 0)
+      assert function_exported?(Extensions, :responsibility_providers, 0)
+      assert function_exported?(Extensions, :prompt_templates, 0)
     end
 
     test "canvas kind: the inline chat-message path passes the renderer's viewer through" do
@@ -1046,9 +1049,15 @@ defmodule Platform.ExtensionsTest do
     # (refused in the handler unless `service` is given), so both
     # tool-definition digests move. Names, bundles and the kind digests are
     # unchanged. Measured on the test host at the stage's branch.
-    @main_tool_digest_off "1d41e15ef2bf5520f78bc91eb5e923d99c64d7a3fd71ebdb32b8bc3b7b0be67e"
-    @main_kinds_summaries_digest_off "cdfa332e00934d0fc7ab3288d73b2506f57abde6d47848626dd090f7c948a66f"
-    @main_kinds_tool_schemas_digest_off "7200834a166530d83aecfb8c4b5c0a37d23035b91da696f78dc4c4a04e092797"
+    #
+    # Re-pinned by task 01a22de1 stage 5: the core canvas kinds
+    # `production_rail`, `needs_you` and `run_sheet` left core, so they leave
+    # canvas_create/patch's document schema, the kind summaries and the tool
+    # schemas, and every tool-definition and kind digest moves. Names and
+    # bundles are unchanged. Measured on the test host at the stage's branch.
+    @main_tool_digest_off "8aef9065f49b214a2ef9c8b2da133e3df84a0eea4b8f034f7b4076d729fc455c"
+    @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
+    @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
     @core_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
     @core_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
@@ -1077,7 +1086,7 @@ defmodule Platform.ExtensionsTest do
     # main's lists minus exactly Play's two metric slugs and two surface keys,
     # in main's order.
     @core_metrics ~w(cycle_time habits.prefill_accept_rate insight_acceptance_rate manual_gate_rejection_rate meeting_synthesis_resolution_rate overscoped_gate_count plan_revision_count stages_per_plan time_in_phase ux_finding_keep_rate ux_friction_drop validation_failure_rate)
-    @core_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis meetings.open_question_classifier dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults showrunner.run_sheet)
+    @core_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis meetings.open_question_classifier dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults)
 
     defp canon(%_{} = s), do: canon(Map.from_struct(s))
 
@@ -1282,7 +1291,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(legacy)))
              ] == [
                @main_tool_digest_off,
-               "4d98e2dbc3422a2d1322846a75593ac57913b9763596af85b778991cb5c9d061"
+               "94b9b4b45db9f91985b2eb09eee2f9ea95c718c9e80831503a30ff94577c17b2"
              ]
     end
 
@@ -1323,8 +1332,8 @@ defmodule Platform.ExtensionsTest do
         |> update_in(text_path, &Map.delete(&1, "principal_id"))
         |> update_in(action_path, &Map.delete(&1, "disabled"))
 
-      assert digest(summaries) == @main_kinds_summaries_digest_off
-      assert digest(legacy_schemas) == @main_kinds_tool_schemas_digest_off
+      assert {digest(summaries), digest(legacy_schemas)} ==
+               {@main_kinds_summaries_digest_off, @main_kinds_tool_schemas_digest_off}
     end
   end
 

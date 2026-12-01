@@ -286,7 +286,7 @@ defmodule Platform.Social.ClipJobsTest do
       p = job.payload
       assert p["clip_user_profile"] == "burrow-" <> w.profile.id
       assert String.length(p["clip_user_profile"]) == String.length("burrow-") + 36
-      assert p["base_profile"] == "how-to-computer"
+      assert p["base_profile"] == "podcast"
       assert p["kind"] == "rerender"
       assert p["clip_id"] == clip.id
       assert p["profile_name"] == w.profile.name
@@ -309,12 +309,31 @@ defmodule Platform.Social.ClipJobsTest do
       assert old_look["cap"]["size"] == 5.8
     end
 
+    test "the base profile is install config, read on each enqueue", w do
+      previous = Application.fetch_env(:social, :clip_base_profile)
+      Application.put_env(:social, :clip_base_profile, "studio")
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:social, :clip_base_profile, value)
+          :error -> Application.delete_env(:social, :clip_base_profile)
+        end
+      end)
+
+      {_clip, job} = new_clip!(w)
+      assert job.payload["base_profile"] == "studio"
+      assert ClipJobs.base_profile() == "studio"
+
+      Application.delete_env(:social, :clip_base_profile)
+      assert ClipJobs.base_profile() == "podcast"
+    end
+
     test "a new clip's payload: full profile id, base profile, empty delta, episode source", w do
       {clip, job} = new_clip!(w)
       p = job.payload
 
       assert p["clip_user_profile"] == "burrow-" <> w.profile.id
-      assert p["base_profile"] == "how-to-computer"
+      assert p["base_profile"] == "podcast"
       assert {p["in_s"], p["out_s"]} == {120.0, 162.0}
       assert p["look_delta"] == %{}
       assert p["clip_overrides"] == %{"mapped" => %{}, "unmapped" => []}
@@ -363,6 +382,104 @@ defmodule Platform.Social.ClipJobsTest do
       assert {:error, :already_claimed} = ClipJobs.claim(w.scope, job.id, w.agent2.id)
       assert {:error, :already_claimed} = ClipJobs.claim(w.scope, job.id, w.agent.id)
       assert Repo.get!(ClipJob, job.id).claimed_by_agent_id == w.agent.id
+    end
+  end
+
+  describe "claim: base profile preflight (01a22de1)" do
+    # The runner reports the names its own `clip profile list` prints; the
+    # claim compares the job's payload.base_profile against them before any
+    # render. Core holds no copy of that list.
+    setup do
+      previous = Application.fetch_env(:social, :clip_base_profile)
+      Application.put_env(:social, :clip_base_profile, "studio")
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:social, :clip_base_profile, value)
+          :error -> Application.delete_env(:social, :clip_base_profile)
+        end
+      end)
+
+      :ok
+    end
+
+    test "a base profile the runner lists passes: the job is claimed", w do
+      {clip, job} = new_clip!(w)
+      assert job.payload["base_profile"] == "studio"
+
+      assert {:ok, %ClipJob{status: "claimed", error: nil} = claimed} =
+               ClipJobs.claim(w.scope, job.id, w.agent.id,
+                 runner_profiles: ["podcast", "studio", "burrow-" <> w.profile.id]
+               )
+
+      assert claimed.claimed_by_agent_id == w.agent.id
+
+      # still open: the runner can go on to render
+      assert {:ok, %ClipJob{status: "running"}} =
+               ClipJobs.progress(w.scope, job.id, w.agent.id, 0.2)
+
+      assert %Clip{status: "candidate"} = Repo.get!(Clip, clip.id)
+    end
+
+    test "a base profile the runner does not list fails the job before any render, naming it",
+         w do
+      {clip, job} = new_clip!(w)
+
+      assert {:error, {:base_profile_unknown, "studio"}} =
+               ClipJobs.claim(w.scope, job.id, w.agent.id,
+                 runner_profiles: ["podcast", "podcast-local", "another-show"]
+               )
+
+      failed = Repo.get!(ClipJob, job.id)
+      assert failed.status == "failed"
+      assert failed.claimed_by_agent_id == w.agent.id
+      assert failed.error =~ ~r/^BASE_PROFILE_UNKNOWN: /
+      assert failed.error =~ ~s(base profile "studio")
+      assert %DateTime{} = failed.finished_at
+
+      # nothing can be rendered or completed against it any more
+      assert {:error, :job_closed} = ClipJobs.progress(w.scope, job.id, w.agent.id, 0.2)
+
+      assert {:error, :job_closed} =
+               ClipJobs.complete(w.scope, job.id, w.agent.id, %{"file_id" => w.f1.id})
+
+      assert %Clip{status: "candidate", render_file_id: nil} = Repo.get!(Clip, clip.id)
+      assert renders(clip.id) == []
+    end
+
+    test "matching is exact: case and a prefix do not count", w do
+      {_clip, job} = new_clip!(w)
+
+      assert {:error, {:base_profile_unknown, "studio"}} =
+               ClipJobs.claim(w.scope, job.id, w.agent.id,
+                 runner_profiles: ["Studio", "studio-local"]
+               )
+    end
+
+    test "an empty runner list fails the job too", w do
+      {_clip, job} = new_clip!(w)
+
+      assert {:error, {:base_profile_unknown, "studio"}} =
+               ClipJobs.claim(w.scope, job.id, w.agent.id, runner_profiles: [])
+
+      assert Repo.get!(ClipJob, job.id).status == "failed"
+    end
+
+    test "a malformed runner list claims nothing", w do
+      {_clip, job} = new_clip!(w)
+
+      for bad <- ["studio", [1, 2], %{"studio" => true}, ["studio", nil]] do
+        assert {:error, :invalid_runner_profiles} =
+                 ClipJobs.claim(w.scope, job.id, w.agent.id, runner_profiles: bad)
+      end
+
+      assert %ClipJob{status: "queued", claimed_by_agent_id: nil} = Repo.get!(ClipJob, job.id)
+    end
+
+    test "without a runner list no comparison is made", w do
+      {_clip, job} = new_clip!(w)
+
+      assert {:ok, %ClipJob{status: "claimed"}} = ClipJobs.claim(w.scope, job.id, w.agent.id)
     end
   end
 
