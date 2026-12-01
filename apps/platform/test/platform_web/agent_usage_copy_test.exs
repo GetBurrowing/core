@@ -241,4 +241,18 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       refute stripped =~ "$", path
     end
   end
+
+  test "spend is spent_millicredits only, never floor(used_pct) math" do
+    assert Copy.spent(%{
+             "spent_millicredits" => 4_770,
+             "used_pct" => 9,
+             "monthly_limit_millicredits" => 50_000
+           }) ==
+             4_770
+
+    assert Copy.spent(%{"used_pct" => 9, "monthly_limit_millicredits" => 50_000}) == nil
+
+    assert Copy.limit_sentence(Map.delete(@postpaid, "spent_millicredits"), :admin).text ==
+             "Agents and transcription stop at your $50 monthly limit."
+  end
 end

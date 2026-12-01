@@ -118,7 +118,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     >
       <h3 class="text-base font-semibold text-base-content">Agent usage</h3>
 
-      <%= if @panel.status == :unavailable do %>
+      <%= if @panel.status == :unavailable or (@mode == :postpaid and is_nil(Copy.spent(@balance))) do %>
         <p class="mt-2 text-sm text-base-content" data-role="agent-usage-unavailable">
           This month's usage can't be loaded right now.
           <button type="button" phx-click="agent_usage_retry" class="btn btn-ghost btn-xs">
@@ -128,7 +128,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       <% else %>
         <div :if={@mode == :postpaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
-            {Copy.money(Copy.spent(@balance) || 0)}
+            {Copy.money(Copy.spent(@balance))}
           </p>
           <p class="text-sm text-subtle">
             used this month, of your {Copy.money(@balance["monthly_limit_millicredits"])} monthly limit

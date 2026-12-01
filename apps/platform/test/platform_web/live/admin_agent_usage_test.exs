@@ -196,4 +196,29 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     refute AgentGuard.paused?(Repo.reload!(ada))
     refute has_element?(view, "[data-role=agent-usage-paused]")
   end
+
+  describe "stage 5: the figure is spent_millicredits" do
+    test "ledger spend 4770 of 50000 shows $4.77", %{admin: admin} do
+      balance = %{@postpaid | "spent_millicredits" => 4_770, "used_pct" => 9}
+      state = link!(%{}, balance)
+      gateway!(state, balance)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+      assert panel =~ "$4.77"
+      refute panel =~ "$4.50"
+    end
+
+    test "no spent_millicredits: no figure, the unavailable line", %{admin: admin} do
+      balance = Map.delete(@postpaid, "spent_millicredits")
+      state = link!(%{}, balance)
+      gateway!(state, balance)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+      assert panel =~ "This month&#39;s usage can&#39;t be loaded right now."
+      refute panel =~ "used this month"
+      refute panel =~ "$12"
+    end
+  end
 end

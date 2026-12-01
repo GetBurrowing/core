@@ -94,14 +94,14 @@ defmodule PlatformWeb.AgentUsageCopy do
   def mode(%{"monthly_limit_millicredits" => limit}) when is_integer(limit), do: :postpaid
   def mode(_), do: :prepaid
 
-  @doc "This month's spend in millicredits (from `spent_millicredits`, else `used_pct`)."
+  @doc """
+  This month's spend in millicredits, from the gateway's
+  `spent_millicredits` (its ledger) and nothing else. Nil when the answer
+  does not carry it: the caller then shows NO figure. Never derived from
+  `used_pct`, which is floored and would understate the spend (stage 5).
+  """
   @spec spent(map()) :: integer() | nil
   def spent(%{"spent_millicredits" => spent}) when is_integer(spent), do: spent
-
-  def spent(%{"used_pct" => pct, "monthly_limit_millicredits" => limit})
-      when is_integer(pct) and is_integer(limit),
-      do: div(limit * pct, 100)
-
   def spent(_), do: nil
 
   @doc """
@@ -248,9 +248,14 @@ defmodule PlatformWeb.AgentUsageCopy do
   def stopped_line(_reason, _usage, :member),
     do: "New agents can't reply right now. Ask an admin."
 
+  # At the owner's ceiling the admin cannot raise the limit: the line ends
+  # with the ceiling ask instead of offering Raise limit (stage 5).
   def stopped_line(:monthly_cap_reached, usage, :admin) do
-    "Monthly limit reached. Agents and transcription are stopped until #{reset_date(usage)}, " <>
-      "or until you raise the limit."
+    line =
+      "Monthly limit reached. Agents and transcription are stopped until #{reset_date(usage)}, " <>
+        "or until you raise the limit."
+
+    if at_ceiling?(usage), do: line <> " " <> @ceiling_ask, else: line
   end
 
   def stopped_line(:out_of_credits, _usage, :admin),

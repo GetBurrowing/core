@@ -389,4 +389,43 @@ defmodule PlatformWeb.AgentLlmRelayTest do
              |> json_response(401)
     end
   end
+
+  describe "stage 5" do
+    test "a gateway error not in Anthropic's shape reaches the harness in it", %{
+      conn: conn,
+      key: key
+    } do
+      gateway_answers(fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(502, ~s({"error":{"code":"provider_error"}}))
+      end)
+
+      assert %{"type" => "error", "error" => %{"type" => "api_error", "message" => _}} =
+               conn |> post_messages(key) |> json_response(502)
+    end
+
+    test "the guard prices spend at the model's own micros_per_credit", %{
+      conn: conn,
+      agent: agent,
+      key: key
+    } do
+      models =
+        update_in(models_body(), ["models"], fn [first | rest] ->
+          [Map.put(first, "micros_per_credit", 100_000) | rest]
+        end)
+
+      Req.Test.stub(Platform.Hosting.AgentUsage, fn conn ->
+        case conn.request_path do
+          "/api/gateway/v1/models" -> Req.Test.json(conn, models)
+          _ -> Req.Test.json(conn, %{"used_pct" => 0})
+        end
+      end)
+
+      Platform.Hosting.AgentUsage.reset_cache()
+      assert post_messages(conn, key).status == 200
+      # 41_250 micros at 100_000 micros a credit = 412.5 -> 413 millicredits.
+      assert AgentGuard.window_spend(agent.id) == 413
+    end
+  end
 end

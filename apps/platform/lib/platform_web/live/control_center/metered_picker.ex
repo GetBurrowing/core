@@ -78,6 +78,15 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
     end
   end
 
+  # The stopped line's one action for an admin: Raise limit below the
+  # owner's ceiling; at it the line itself carries the ceiling ask.
+  defp stop_action(usage) do
+    case Copy.stopped(usage) do
+      :monthly_cap_reached -> Copy.raise_or_ceiling(usage)
+      _ -> nil
+    end
+  end
+
   @doc "The price hint for one model: \"about <cur>X a short reply\"."
   @spec price_hint(map()) :: String.t() | nil
   def price_hint(%{"short_reply_charged_micros" => micros}) when not is_nil(micros),
@@ -96,6 +105,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       |> assign(:blocked, blocked_reason(picker))
       |> assign(:sentence, Copy.limit_sentence(picker.usage, role))
       |> assign(:stopped?, Copy.stopped(picker.usage) != nil)
+      |> assign(:stop_action, stop_action(picker.usage))
 
     ~H"""
     <form
@@ -205,7 +215,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       </details>
 
       <p
-        :if={!@stopped?}
+        :if={!@stopped? && @picker.status != :loading}
         data-role="limit-sentence"
         class="text-sm font-medium text-base-content"
       >
@@ -239,7 +249,17 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         class="flex items-start gap-2 text-sm font-semibold text-base-content"
       >
         <span class="hero-x-circle mt-0.5 size-5 shrink-0 text-error" aria-hidden="true" />
-        <span>{@blocked}</span>
+        <span>
+          {@blocked}
+          <a
+            :if={@picker.admin? && @stop_action == :raise_limit}
+            href="/admin#agent-usage"
+            data-role="limit-reached-raise"
+            class="link font-medium"
+          >
+            Raise limit
+          </a>
+        </span>
       </p>
       <p :if={!@stopped? && @blocked} id="metered-blocked" class="sr-only">{@blocked}</p>
 

@@ -307,4 +307,80 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       assert form_html(view) =~ "Harness"
     end
   end
+
+  describe "stage 5: spend from the ledger, the ceiling split when stopped" do
+    # Mutant: derive spend from floor(used_pct) -> "$4.77" goes red ($4.50).
+    test "the spend figure is spent_millicredits, never used_pct math", %{
+      conn: conn,
+      admin: admin
+    } do
+      link!(%{}, %{@postpaid | "spent_millicredits" => 4_770, "used_pct" => 9})
+      html = conn |> open_native(admin) |> form_html()
+
+      assert html =~ "$4.77 used this month."
+      refute html =~ "$4.50"
+    end
+
+    test "without spent_millicredits the sentence has no spend figure", %{
+      conn: conn,
+      admin: admin
+    } do
+      link!(%{}, Map.delete(@postpaid, "spent_millicredits"))
+      html = conn |> open_native(admin) |> element("[data-role=limit-sentence]") |> render()
+
+      assert html =~ "Agents and transcription stop at your $50 monthly limit."
+      refute html =~ "used this month"
+      refute html =~ "$12"
+    end
+
+    test "limit reached below the ceiling: the stopped line and Raise limit", %{
+      conn: conn,
+      admin: admin
+    } do
+      link!(%{}, %{@postpaid | "used_pct" => 100, "spent_millicredits" => 50_000})
+      view = open_native(conn, admin)
+
+      assert has_element?(view, "[data-role=limit-reached-raise]", "Raise limit")
+      refute view |> element("#metered-blocked") |> render() =~ "raise the ceiling"
+    end
+
+    # Mutant: always show Raise limit -> this goes red.
+    test "limit reached at the ceiling: the ceiling ask, no Raise limit", %{
+      conn: conn,
+      admin: admin,
+      member: member
+    } do
+      balance = %{
+        @postpaid
+        | "used_pct" => 100,
+          "spent_millicredits" => 50_000,
+          "ceiling_millicredits" => 50_000
+      }
+
+      link!(%{}, balance)
+      view = open_native(conn, admin)
+
+      refute has_element?(view, "[data-role=limit-reached-raise]")
+
+      assert view |> element("#metered-blocked") |> render() =~
+               "or until you raise the limit. Ask the install&#39;s owner to raise the ceiling."
+
+      member_view = open_native(build_conn(), member)
+      blocked = member_view |> element("#metered-blocked") |> render()
+      assert blocked =~ "New agents can&#39;t reply right now. Ask an admin."
+      refute blocked =~ "$"
+      refute blocked =~ "ceiling"
+      refute has_element?(member_view, "[data-role=limit-reached-raise]")
+    end
+
+    test "while models load no limit sentence shows (not even 'unavailable')", %{admin: admin} do
+      picker = PlatformWeb.ControlCenter.MeteredPicker.loading(true)
+      html = render_component(&PlatformWeb.ControlCenter.MeteredPicker.form/1, picker: picker)
+
+      assert html =~ "Loading models"
+      refute html =~ "unavailable"
+      refute html =~ "data-role=\"limit-sentence\""
+      assert admin
+    end
+  end
 end

@@ -16,7 +16,9 @@ defmodule Platform.AgentHost.FakeHost do
       `POST /dev/fake-agent-host/<agent_id>/complete`) marks it logged in;
       after that it reports `running`;
     * a `claude_code` agent reports `running` when its start carried an API
-      key (`env["ANTHROPIC_API_KEY"]`, which is never kept or logged here) or
+      key (`env["ANTHROPIC_API_KEY"]`, which is never kept or logged here), a
+      metered relay credential (`ANTHROPIC_AUTH_TOKEN` with
+      `ANTHROPIC_BASE_URL`, task 01a22e24), or
       a fake Claude login has succeeded for it, and otherwise `needs_login`
       at step `login`. Never a Claude login URL or code in an observation
       (task 01a17b10). As on a real host, `agent.claude_logout` does NOT
@@ -181,7 +183,13 @@ defmodule Platform.AgentHost.FakeHost do
 
     agent = %{
       harness: payload["harness"],
-      api_key?: is_binary(env["ANTHROPIC_API_KEY"]),
+      # A metered agent (task 01a22e24) carries no API key: Claude Code
+      # authenticates to core's LLM relay with ANTHROPIC_AUTH_TOKEN (its brk_
+      # key) at ANTHROPIC_BASE_URL, exactly as it would to any LLM gateway,
+      # and needs no Claude login. Either credential reads as logged in.
+      api_key?:
+        is_binary(env["ANTHROPIC_API_KEY"]) or
+          (is_binary(env["ANTHROPIC_AUTH_TOKEN"]) and is_binary(env["ANTHROPIC_BASE_URL"])),
       started?: true
     }
 

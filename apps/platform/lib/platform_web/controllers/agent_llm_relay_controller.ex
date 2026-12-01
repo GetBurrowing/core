@@ -343,12 +343,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
     usage = final_usage(state)
     model = AgentUsage.model(get_in(agent.metadata, ["usage", "model"]))
 
-    millicredits =
-      AgentUsage.estimate_millicredits(usage, model, AgentGuard.config()[:micros_per_credit])
+    millicredits = AgentUsage.estimate_millicredits(usage, model, micros_per_credit(model))
 
     _ = AgentGuard.record(agent, millicredits)
     :ok
   end
+
+  # The rate the ledger uses for this model's prices, from the gateway's
+  # /models (stage 5); the guard's config is only the fallback.
+  defp micros_per_credit(%{"micros_per_credit" => n}) when is_integer(n) and n > 0, do: n
+  defp micros_per_credit(_model), do: AgentGuard.config()[:micros_per_credit]
 
   defp gateway_error(conn, agent, resp, body) do
     code = refusal_code(body)
@@ -358,9 +362,34 @@ defmodule PlatformWeb.AgentLlmRelayController do
       refuse(conn, agent, code)
     else
       Logger.warning("[agent_llm_relay] gateway status=#{resp.status} agent=#{agent.id}")
-      passthrough(conn, resp.status, resp, body)
+
+      # The provider's own Anthropic-shaped errors pass through as they are;
+      # anything else from the gateway (e.g. its `{"error": {"code":
+      # "provider_error"}}`) is put in Anthropic's shape for the harness.
+      if anthropic_error?(body),
+        do: passthrough(conn, resp.status, resp, body),
+        else:
+          anthropic_error(
+            conn,
+            resp.status,
+            error_type(resp.status),
+            "The model service returned an error."
+          )
     end
   end
+
+  defp anthropic_error?(body) do
+    match?({:ok, %{"type" => "error", "error" => %{"type" => _}}}, Jason.decode(body))
+  end
+
+  defp error_type(400), do: "invalid_request_error"
+  defp error_type(401), do: "authentication_error"
+  defp error_type(403), do: "permission_error"
+  defp error_type(404), do: "not_found_error"
+  defp error_type(413), do: "request_too_large"
+  defp error_type(429), do: "rate_limit_error"
+  defp error_type(529), do: "overloaded_error"
+  defp error_type(_), do: "api_error"
 
   defp passthrough(conn, status, resp, body) do
     conn =
