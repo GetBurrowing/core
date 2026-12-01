@@ -348,6 +348,13 @@ defmodule PlatformWeb.AgentUsageCopy do
   def refusal(:agent_usage_off, _name, :member, _ctx),
     do: line("Agent usage is off for this install. Ask an admin.", nil)
 
+  # Canvas 01a22e47: name the provider when the gateway's refusal did
+  # (`provider_label`; "OpenRouter" for its models). No Retry: a retry
+  # cannot be shown to succeed.
+  def refusal(:gateway_provider_unavailable, name, _role, %{"provider_label" => label})
+      when is_binary(label) and label != "",
+      do: line("#{name} can't reply right now: #{label}'s model service is down.", nil)
+
   def refusal(:gateway_provider_unavailable, name, _role, _ctx),
     do: line("#{name} can't reply right now: the model service is down.", nil)
 

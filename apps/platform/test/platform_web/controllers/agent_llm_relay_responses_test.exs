@@ -385,6 +385,8 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       assert notice.metadata["cause"] == "gateway_provider_unavailable"
       assert notice.metadata["usage"]["provider_label"] == "OpenRouter"
       assert notice.metadata["usage"]["provider"] == "openrouter"
+      # Stage 4: the posted record names the provider.
+      assert notice.content =~ "can't reply right now: OpenRouter's model service is down."
 
       Dedupe.reset()
       {space, _} = pending_message!(agent)
@@ -393,6 +395,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       assert [notice] = notices(space)
       assert notice.metadata["cause"] == "gateway_provider_unavailable"
       refute Map.has_key?(notice.metadata["usage"] || %{}, "provider_label")
+      assert notice.content =~ "can't reply right now: the model service is down."
     end
 
     test "every gateway refusal code maps to its chat cause", %{agent: agent, key: key} do

@@ -140,6 +140,35 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
     end
   end
 
+  # Provider groups (task 01a22e45 stage 4; canvas 01a22e47): "Show all"
+  # expands one over-cap group and moves focus to its first newly shown
+  # model.
+  def handle("metered_show_all", %{"provider" => provider}, socket) when is_binary(provider) do
+    case socket.assigns[:metered_picker] do
+      %{status: :ready} = picker ->
+        {:noreply, assign(socket, :metered_picker, MeteredPicker.show_all(picker, provider))}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle("metered_show_all", _params, socket), do: {:noreply, socket}
+
+  # The grouped picker re-renders on Show all; the chosen model and the
+  # typed name are kept server-side so that re-render keeps them.
+  def handle("metered_change", %{"native" => %{} = params}, socket) do
+    case socket.assigns[:metered_picker] do
+      %{status: :ready} = picker ->
+        {:noreply, assign(socket, :metered_picker, MeteredPicker.change(picker, params))}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle("metered_change", _params, socket), do: {:noreply, socket}
+
   def handle("submit_native", %{"native" => %{"usage" => "metered"} = params}, socket) do
     picker = socket.assigns[:metered_picker]
     name = String.trim(params["name"] || "")
