@@ -1180,6 +1180,8 @@ defmodule PlatformWeb.Router do
       # `:ensure_admin` gate + `:shell` chrome from this live_session.
       live("/admin/external-logins", ExternalRecoveryLive, :index)
       live("/admin/users", UserAccessLive, :index)
+      # Task 01a1934d stage 3: reported chat messages, resolved by an admin.
+      live("/admin/reports", AdminReportsLive, :index)
       # Task 019ffe9d stage 4: the human-reachable caller for
       # `Tenancy.create_org/2`. It is an admin list-plus-write surface of
       # exactly the same shape as `/admin/users`, so it takes the same gate

@@ -216,7 +216,9 @@ defmodule Platform.Inbox do
   # before: the row was the only signal. `chat_mention` is deliberately NOT
   # here: `Platform.Chat.AttentionRouter` already pushes every mention, so
   # pushing it again from its inbox row would double-notify.
-  @push_kinds ~w(task_plan_review review_request_pending)
+  # `content_report` (task 01a1934d stage 3): a report reaches the admins as
+  # a row AND a notification.
+  @push_kinds ~w(task_plan_review review_request_pending content_report)
 
   @doc "The inbox kinds `emit/1` also pushes (both transports, one notification)."
   @spec push_kinds() :: [String.t()]

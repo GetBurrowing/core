@@ -1301,7 +1301,7 @@ defmodule PlatformWeb.ChatLive do
         if tid == msg.thread_id, do: pmid
       end)
 
-    thread_msgs = MessagesHooks.load_thread_messages(msg.space_id, msg.thread_id)
+    thread_msgs = MessagesHooks.thread_messages(socket, msg.space_id, msg.thread_id)
 
     if parent_msg_id do
       socket
@@ -2055,7 +2055,7 @@ defmodule PlatformWeb.ChatLive do
             if tid == thread_id, do: pmid
           end)
 
-        thread_msgs = MessagesHooks.load_thread_messages(message.space_id, thread_id)
+        thread_msgs = MessagesHooks.thread_messages(socket, message.space_id, thread_id)
 
         socket =
           if parent_msg_id do

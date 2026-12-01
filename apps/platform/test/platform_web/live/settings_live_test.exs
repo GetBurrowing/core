@@ -1594,4 +1594,67 @@ defmodule PlatformWeb.SettingsLiveTest do
                ~r/\b(?:bg|text|border)-(?:white|black|gray|slate|zinc|neutral|red|blue|green|amber|yellow|indigo)-?/
     end
   end
+
+  describe "blocked people (task 01a1934d stage 3)" do
+    test "the row lists blocks and mutes; Unblock and Unmute restore them, mine only" do
+      viewer = member!()
+      blocked = member!()
+      bystander = member!()
+      n = System.unique_integer([:positive])
+
+      agent =
+        Repo.insert!(%Platform.Agents.Agent{
+          slug: "settings-mute-#{n}",
+          name: "Muted #{n}",
+          status: "active"
+        })
+
+      {:ok, _} = Platform.Chat.Moderation.block(viewer.id, blocked.id)
+      {:ok, _} = Platform.Chat.Moderation.mute_agent(viewer.id, agent.id)
+      # Someone else's block is never listed or touchable here.
+      {:ok, _} = Platform.Chat.Moderation.block(bystander.id, blocked.id)
+
+      {:ok, view, _html} = live(authed(viewer), "/settings")
+      view |> element("[data-role=settings-blocked-people]") |> render_click()
+      assert has_element?(view, "#settings-blocked-people-sheet[data-open=true]")
+
+      assert has_element?(
+               view,
+               "[data-role=settings-blocked-person][data-kind=user]",
+               blocked.name
+             )
+
+      assert has_element?(
+               view,
+               "[data-role=settings-blocked-person][data-kind=agent]",
+               agent.name
+             )
+
+      view
+      |> element(~s([data-role=settings-unblock][phx-value-id="#{blocked.id}"]))
+      |> render_click()
+
+      assert Platform.Chat.Moderation.blocked_user_ids(viewer.id) == []
+      assert Platform.Chat.Moderation.blocked_user_ids(bystander.id) == [blocked.id]
+      refute has_element?(view, "[data-role=settings-blocked-person][data-kind=user]")
+
+      view
+      |> element(~s([data-role=settings-unblock][phx-value-id="#{agent.id}"]))
+      |> render_click()
+
+      assert Platform.Chat.Moderation.muted_agent_ids(viewer.id) == []
+
+      assert has_element?(
+               view,
+               "[data-role=settings-blocked-people-empty]",
+               "You haven't blocked anyone."
+             )
+    end
+
+    test "?sheet=blocked_people opens it" do
+      {:ok, view, _html} = live(authed(member!()), "/settings?sheet=blocked_people")
+      assert has_element?(view, "#settings-blocked-people-sheet[data-open=true]")
+      assert has_element?(view, "[data-role=settings-blocked-people-empty]")
+    end
+  end
 end

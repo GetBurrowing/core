@@ -108,6 +108,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
   alias Platform.Chat.AttachmentStorage
   alias Platform.Chat.ClosedDms
   alias Platform.Chat.LinkCards
+  alias Platform.Chat.Moderation
   alias PlatformWeb.ChatLive
   alias PlatformWeb.ChatLive.ChatListData
   alias PlatformWeb.ChatLive.FirstFrame
@@ -176,6 +177,12 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     |> assign(:mounted_inline_canvas_ids, MapSet.new())
     |> assign(:load_older_failed?, false)
     |> assign(:history_backfill, nil)
+    # What this reader has blocked, muted or reported (task 01a1934d stage
+    # 3): the history reads pass `hide_blocked_for:` (a subquery, no extra
+    # read) and the live insert drops a hidden author's message against this
+    # set. Read lazily on the first live message, never at join: the join is
+    # held to a query budget (chat_live_first_frame_backfill_test.exs).
+    |> assign(:moderation_hidden, nil)
     |> stream(:messages, [])
     |> attach_hook(:messages_events, :handle_event, &handle_event/3)
     |> attach_hook(:messages_info, :handle_info, &handle_info/2)
@@ -195,7 +202,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     # and the connected mount backfills the rest of the `@message_limit`
     # window right after it. See `start_history_backfill/3`.
     first = min(FirstFrame.initial_message_count(), @message_limit)
-    messages = load_channel_messages(space.id, first)
+    messages = load_channel_messages(space.id, first, viewer_user_id(socket))
 
     mark_read_at_channel_tip(participant, messages)
 
@@ -220,6 +227,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
   # labels, cursors, attachments, previews and the stream cap stay one copy.
   defp start_history_backfill(socket, space_id, count) when count > 0 do
     cursor = socket.assigns.earliest_message_id
+    viewer = viewer_user_id(socket)
 
     if connected?(socket) and cursor != nil and socket.assigns.has_more_older do
       ref = make_ref()
@@ -228,7 +236,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
       |> assign(:history_backfill, {space_id, cursor, ref})
       |> assign(:loading_older, true)
       |> start_async({:history_backfill, space_id}, fn ->
-        {ref, fetch_history_backfill(space_id, cursor, count)}
+        {ref, fetch_history_backfill(space_id, cursor, count, viewer)}
       end)
     else
       socket
@@ -248,9 +256,9 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
   #     task_pid}`), so a test can act while the backfill is in flight.
   @fault_injection Application.compile_env(:platform, :chat_async_fault_injection, false)
 
-  defp fetch_history_backfill(space_id, cursor, count) do
+  defp fetch_history_backfill(space_id, cursor, count, viewer) do
     injected_fault(:history_backfill)
-    fetch_older_batch(space_id, cursor, count)
+    fetch_older_batch(space_id, cursor, count, viewer)
   end
 
   if @fault_injection do
@@ -351,7 +359,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
         enter_space(socket, space, participant)
 
       anchor ->
-        messages = load_anchored_messages(space.id, anchor)
+        messages = load_anchored_messages(space.id, anchor, viewer_user_id(socket))
 
         # NOT `List.last(messages)` — see the unread note above.
         mark_read_at_channel_tip(participant, newest_channel_message(space.id))
@@ -405,10 +413,15 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
   # `order: :asc` or the limit lands on the newest messages in the space
   # instead, leaving a hole between the anchor and the rest of the
   # window. Both come back needing to end up ASC.
-  defp load_anchored_messages(space_id, anchor) do
+  defp load_anchored_messages(space_id, anchor, viewer) do
     older =
       space_id
-      |> Chat.list_messages(limit: @anchor_half, before_id: anchor.id, top_level_only: true)
+      |> Chat.list_messages(
+        limit: @anchor_half,
+        before_id: anchor.id,
+        top_level_only: true,
+        hide_blocked_for: viewer
+      )
       |> Enum.reverse()
 
     newer =
@@ -416,7 +429,8 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
         limit: @anchor_half,
         after_id: anchor.id,
         top_level_only: true,
-        order: :asc
+        order: :asc,
+        hide_blocked_for: viewer
       )
 
     older ++ [anchor] ++ newer
@@ -558,15 +572,24 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
         assign(socket, :loading_older, false)
 
       cursor ->
-        prepend_older_batch(socket, space_id, fetch_older_batch(space_id, cursor, limit))
+        prepend_older_batch(
+          socket,
+          space_id,
+          fetch_older_batch(space_id, cursor, limit, viewer_user_id(socket))
+        )
     end
   end
 
   # The `limit` top-level messages before `cursor`, oldest first. Pure data
   # (no socket), so the first-frame backfill can run it in a task.
-  defp fetch_older_batch(space_id, cursor, limit) do
+  defp fetch_older_batch(space_id, cursor, limit, viewer) do
     space_id
-    |> Chat.list_messages(limit: limit, before_id: cursor, top_level_only: true)
+    |> Chat.list_messages(
+      limit: limit,
+      before_id: cursor,
+      top_level_only: true,
+      hide_blocked_for: viewer
+    )
     |> Enum.reverse()
   end
 
@@ -691,7 +714,8 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
           |> Chat.list_messages(
             limit: @message_limit,
             after_id: cursor,
-            top_level_only: true
+            top_level_only: true,
+            hide_blocked_for: viewer_user_id(socket)
           )
           # `list_messages` returns DESC (newest first). Reverse to ASC
           # so we append the oldest-of-the-batch first and the newest
@@ -908,11 +932,19 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
   defp latest_id([]), do: nil
   defp latest_id(thread_msgs), do: List.last(thread_msgs).id
 
+  @doc """
+  `load_thread_messages/3` for the socket's reader: what they blocked, muted
+  or reported is left out (task 01a1934d stage 3).
+  """
+  @spec thread_messages(Phoenix.LiveView.Socket.t(), binary(), binary()) :: [map()]
+  def thread_messages(socket, space_id, thread_id),
+    do: load_thread_messages(space_id, thread_id, viewer_user_id(socket))
+
   @doc "Parent-visible helper to load thread messages for a thread id."
-  @spec load_thread_messages(binary(), binary()) :: [map()]
-  def load_thread_messages(space_id, thread_id) do
+  @spec load_thread_messages(binary(), binary(), binary() | nil) :: [map()]
+  def load_thread_messages(space_id, thread_id, viewer_user_id \\ nil) do
     space_id
-    |> Chat.list_messages(thread_id: thread_id, limit: 100)
+    |> Chat.list_messages(thread_id: thread_id, limit: 100, hide_blocked_for: viewer_user_id)
     |> Enum.reverse()
   end
 
@@ -943,7 +975,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
         put_flash(socket, :error, "Could not open thread.")
 
       thread ->
-        thread_msgs = load_thread_messages(space.id, thread.id)
+        thread_msgs = load_thread_messages(space.id, thread.id, viewer_user_id(socket))
 
         socket
         |> update(:expanded_threads, &MapSet.put(&1, msg_id))
@@ -1222,92 +1254,19 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
 
   # ── Info callbacks ────────────────────────────────────────────────────
 
+  # A message by someone this reader blocked (or an agent they muted) is
+  # dropped whole (task 01a1934d stage 3): not streamed, not counted unread,
+  # and it does not bring a closed DM back. That is what stops their DMs.
   defp handle_info({:new_message, msg}, socket) do
-    active_space = socket.assigns[:active_space]
-    current_participant = socket.assigns[:current_participant]
-
-    is_background_dm =
-      is_nil(active_space) or msg.space_id != active_space.id
-
-    # Kept boolean at the point of assignment: `x && y` yields `nil` (not `false`)
-    # when `x` is nil, and `not/1` accepts only booleans.
-    #
-    # Stage 3 swept the whole chat surface (chat_live.ex, live/chat/*.ex,
-    # components/chat_message.ex) for the same `name = expr && expr` shape.
-    # Sixteen assignments carry an `&&` on the right; seven are the bare
-    # two-operand form; every one of the seven flows only into a context that
-    # tolerates nil (an explicit `nil ->` case clause, a catch-all function
-    # clause, `in`, or a class list Phoenix drops nil from). This site was the
-    # only one whose result reached a strict boolean operator, so there is no
-    # sibling defect to fix and no follow-up ticket to file.
-    is_own_message =
-      not is_nil(current_participant) and msg.participant_id == current_participant.id
-
-    # The phone Chat list's excerpt for this space (task 01a1557a-8562
-    # stage 2), patched from the message in hand: no query. Every arrival,
-    # background or not, so the list is current when the reader patches
-    # back to it. `ChatListData.put_message/2` ignores thread replies and
-    # spaces the list does not show.
-    socket = ChatListData.put_message(socket, msg)
-
     socket =
-      if is_background_dm and not is_own_message do
-        socket
-        |> increment_unread(msg)
-        |> maybe_return_closed_dm(msg)
-      else
-        streaming =
-          socket.assigns.streaming_replies
-          |> Enum.reject(fn {_k, v} -> v.participant_id == msg.participant_id end)
-          |> Map.new()
+      if is_nil(socket.assigns[:moderation_hidden]),
+        do: refresh_moderation_hidden(socket),
+        else: socket
 
-        assign(socket, :streaming_replies, streaming)
-      end
-
-    if is_nil(active_space) or msg.space_id != active_space.id do
+    if Moderation.hidden?(socket.assigns.moderation_hidden, msg) do
       {:halt, socket}
     else
-      streaming =
-        socket.assigns.streaming_replies
-        |> Enum.reject(fn {_k, v} -> v.participant_id == msg.participant_id end)
-        |> Map.new()
-
-      socket = assign(socket, :streaming_replies, streaming)
-
-      attachments = attachments_with_links(msg, socket)
-
-      if is_nil(msg.thread_id) && current_participant do
-        Chat.mark_space_read(current_participant.id, msg.id)
-      end
-
-      if is_nil(msg.thread_id) do
-        enriched = enrich_with_reactions(msg, socket)
-
-        # Jump-to-latest count (task 01a03c76 stage 1). Only counts what the
-        # reader would actually miss: a top-level message (this branch —
-        # thread replies never reach it), from someone else, arriving while
-        # they are scrolled away from the tip. Sending a message of your own
-        # snaps you to the bottom, so counting it would show a pill for a
-        # message already on screen.
-        socket =
-          if socket.assigns[:jump_away_from_bottom] == true and not is_own_message do
-            update(socket, :jump_new_message_count, &((&1 || 0) + 1))
-          else
-            socket
-          end
-
-        {:halt,
-         socket
-         |> mount_live_canvas(enriched)
-         |> stream_insert_with_day_label(enriched)
-         |> put_attachment_map_entry(msg.id, attachments)
-         |> restamp_voice_session(msg)
-         |> SearchHooks.maybe_refresh()}
-      else
-        socket = maybe_update_inline_thread(socket, msg)
-
-        {:halt, SearchHooks.maybe_refresh(socket)}
-      end
+      handle_new_message(msg, socket)
     end
   end
 
@@ -1590,6 +1549,95 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
 
   defp handle_info(_msg, socket), do: {:cont, socket}
 
+  defp handle_new_message(msg, socket) do
+    active_space = socket.assigns[:active_space]
+    current_participant = socket.assigns[:current_participant]
+
+    is_background_dm =
+      is_nil(active_space) or msg.space_id != active_space.id
+
+    # Kept boolean at the point of assignment: `x && y` yields `nil` (not `false`)
+    # when `x` is nil, and `not/1` accepts only booleans.
+    #
+    # Stage 3 swept the whole chat surface (chat_live.ex, live/chat/*.ex,
+    # components/chat_message.ex) for the same `name = expr && expr` shape.
+    # Sixteen assignments carry an `&&` on the right; seven are the bare
+    # two-operand form; every one of the seven flows only into a context that
+    # tolerates nil (an explicit `nil ->` case clause, a catch-all function
+    # clause, `in`, or a class list Phoenix drops nil from). This site was the
+    # only one whose result reached a strict boolean operator, so there is no
+    # sibling defect to fix and no follow-up ticket to file.
+    is_own_message =
+      not is_nil(current_participant) and msg.participant_id == current_participant.id
+
+    # The phone Chat list's excerpt for this space (task 01a1557a-8562
+    # stage 2), patched from the message in hand: no query. Every arrival,
+    # background or not, so the list is current when the reader patches
+    # back to it. `ChatListData.put_message/2` ignores thread replies and
+    # spaces the list does not show.
+    socket = ChatListData.put_message(socket, msg)
+
+    socket =
+      if is_background_dm and not is_own_message do
+        socket
+        |> increment_unread(msg)
+        |> maybe_return_closed_dm(msg)
+      else
+        streaming =
+          socket.assigns.streaming_replies
+          |> Enum.reject(fn {_k, v} -> v.participant_id == msg.participant_id end)
+          |> Map.new()
+
+        assign(socket, :streaming_replies, streaming)
+      end
+
+    if is_nil(active_space) or msg.space_id != active_space.id do
+      {:halt, socket}
+    else
+      streaming =
+        socket.assigns.streaming_replies
+        |> Enum.reject(fn {_k, v} -> v.participant_id == msg.participant_id end)
+        |> Map.new()
+
+      socket = assign(socket, :streaming_replies, streaming)
+
+      attachments = attachments_with_links(msg, socket)
+
+      if is_nil(msg.thread_id) && current_participant do
+        Chat.mark_space_read(current_participant.id, msg.id)
+      end
+
+      if is_nil(msg.thread_id) do
+        enriched = enrich_with_reactions(msg, socket)
+
+        # Jump-to-latest count (task 01a03c76 stage 1). Only counts what the
+        # reader would actually miss: a top-level message (this branch —
+        # thread replies never reach it), from someone else, arriving while
+        # they are scrolled away from the tip. Sending a message of your own
+        # snaps you to the bottom, so counting it would show a pill for a
+        # message already on screen.
+        socket =
+          if socket.assigns[:jump_away_from_bottom] == true and not is_own_message do
+            update(socket, :jump_new_message_count, &((&1 || 0) + 1))
+          else
+            socket
+          end
+
+        {:halt,
+         socket
+         |> mount_live_canvas(enriched)
+         |> stream_insert_with_day_label(enriched)
+         |> put_attachment_map_entry(msg.id, attachments)
+         |> restamp_voice_session(msg)
+         |> SearchHooks.maybe_refresh()}
+      else
+        socket = maybe_update_inline_thread(socket, msg)
+
+        {:halt, SearchHooks.maybe_refresh(socket)}
+      end
+    end
+  end
+
   # The notice for a top-level message renders inside its own stream row; the
   # notice for an inline-thread reply renders inside the PARENT's row (the
   # reply is not a stream item), so that is the row to re-render.
@@ -1663,9 +1711,9 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     assign_compose(socket, draft)
   end
 
-  defp load_channel_messages(space_id, limit) do
+  defp load_channel_messages(space_id, limit, viewer) do
     space_id
-    |> Chat.list_messages(limit: limit, top_level_only: true)
+    |> Chat.list_messages(limit: limit, top_level_only: true, hide_blocked_for: viewer)
     |> Enum.reverse()
   end
 
@@ -1991,8 +2039,12 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
   end
 
   # Rung 13 stage 1: link cards are resolved for the viewing user, at the
-  # same two enrichment points every stream insert passes through.
-  defp viewer_user_id(socket) do
+  # same two enrichment points every stream insert passes through. Public
+  # since task 01a1934d stage 3: `ModerationHooks` and the reads that pass
+  # `hide_blocked_for:` use the same reader.
+  @doc "The signed-in reader's user id, or nil."
+  @spec viewer_user_id(Phoenix.LiveView.Socket.t()) :: binary() | nil
+  def viewer_user_id(socket) do
     case viewer_principal(socket) do
       {:user, id} -> id
       _ -> nil
@@ -2276,6 +2328,16 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     %{msg.id => real}
     |> AttachmentLinks.merge(linked)
     |> Map.fetch!(msg.id)
+  end
+
+  @doc """
+  Re-read what this reader has blocked, muted or reported into
+  `:moderation_hidden` (task 01a1934d stage 3). `ModerationHooks` calls it
+  after a block or a report, before it reloads the window.
+  """
+  @spec refresh_moderation_hidden(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh_moderation_hidden(socket) do
+    assign(socket, :moderation_hidden, Moderation.hidden_for(viewer_user_id(socket)))
   end
 
   defp viewer_principal(socket) do

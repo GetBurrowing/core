@@ -768,6 +768,10 @@
      and a desktop popover from one assign (MessageAttentionHooks). --%>
 <.message_attention_sheet open_message_attention={@open_message_attention} />
 
+<%!-- Report and Block (task 01a1934d stage 3): one sheet from one assign
+     (ModerationHooks). --%>
+<.moderation_sheet moderation_sheet={@moderation_sheet} />
+
 <%!-- The 'Answering' context panel (task 01a0d8de stage 3): popover on
      desktop, bottom sheet on mobile; state in MessageContextHooks. --%>
 <.message_context_overlay

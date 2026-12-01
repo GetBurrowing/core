@@ -130,6 +130,12 @@ defmodule Platform.RepoLookupBoundaryTest do
      "Development-space references originate in operator game metadata or project config and are UUID-validated before Chat.get_space"},
     {"platform/sign_in/email_setup.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "complete/2 checks the browser challenge id before the locked query; malformed ids are refused"},
+    {"platform/chat/moderation.ex", :get, "ContentReport", 1, :must_cast,
+     "task 01a1934d stage 3: `get_report/1` takes the report id from the /admin/reports LiveView `resolve` event params; it is checked with Platform.UUID.valid?/1 first and a malformed id is nil, so `resolve_report/3` answers {:error, :not_found}"},
+    {"platform/chat/moderation.ex", :get, "Participant", 1, :safe_internal,
+     "task 01a1934d stage 3: `author/1` reads `chat_messages.participant_id` off a loaded %Message{} (a binary_id column), and the call is also behind Platform.UUID.valid?/1; nothing from a boundary reaches it"},
+    {"platform/chat/moderation.ex", :platform_uuid_guard, "-", 15, :must_cast,
+     "task 01a1934d stage 3: every public entry point (`block/2`, `unblock/2`, `mute_agent/2`, `unmute_agent/2`, `blocked_user_ids/1`, `muted_agent_ids/1`, `list_blocks/1`, `exclude_hidden/2`, `hidden_for/1`, `get_report/1`) takes ids from LiveView event params (Settings `unblock`, chat moderation events) or the socket's viewer, and checks each with Platform.UUID.valid?/1 before any `where: x.id == ^id`; a malformed id is {:error, :not_found}, :ok, [] or an unchanged query, never a raise. Pinned by moderation_test.exs \"an unknown or malformed id is not found\""},
     {"platform/instruction_packs/check.ex", :get, "Check", 1, :safe_internal,
      "Check has a boolean singleton primary key; the only Repo.get argument is the literal true, never a caller-supplied value"},
     {"platform/instruction_packs/owner.ex", :get, "State", 1, :safe_internal,
@@ -1278,6 +1284,11 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a1934d stage 3: `insert_once/2` (twice) pins blocker/blocked
+    # ids that `block/2` and `mute_agent/2` already checked with
+    # Platform.UUID.valid?/1; `apply_action/3` pins a report's own space and
+    # reported ids, read from the loaded %ContentReport{}.
+    "platform/chat/moderation.ex" => 3,
     # goal/1 pins a module-attribute metric slug and status; no id from a boundary.
     "platform/designer.ex" => 1,
     # tokens_between/3 pins agent_usage_events.agent_id to the caller's

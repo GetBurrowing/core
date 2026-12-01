@@ -3446,8 +3446,10 @@ defmodule Platform.Chat do
 
   Every filter is shared through one private builder (`messages_query/2`):
   `deleted_at` nil, `:thread_id` / `:top_level_only`, the `:before_id` /
-  `:after_id` keyset cursors, the `:as_participant` history grant and the
-  external `:scope`. The count therefore cannot see a row the page could not
+  `:after_id` keyset cursors, the `:as_participant` history grant, the
+  external `:scope` and the reader's blocks (`:hide_blocked_for`, a user id:
+  messages by people they blocked, agents they muted, and messages they
+  reported; `Platform.Chat.Moderation`). The count therefore cannot see a row the page could not
   — in particular it never counts history from before a participant's
   `history_visible_from`, which would leak its size.
   """
@@ -3476,7 +3478,16 @@ defmodule Platform.Chat do
     |> keyset_after(Keyword.get(opts, :after_id))
     |> bound_by_history_grant(Keyword.get(opts, :as_participant))
     |> ExternalScope.scope_by_space_id(Keyword.get(opts, :scope))
+    |> hide_blocked_for(Keyword.get(opts, :hide_blocked_for))
   end
+
+  # `:hide_blocked_for` (a user id; task 01a1934d stage 3): drop what that
+  # reader has blocked, muted or reported (`Platform.Chat.Moderation`). Here,
+  # in the ONE builder, so `list_messages/2` and `count_messages/2` agree.
+  defp hide_blocked_for(query, nil), do: query
+
+  defp hide_blocked_for(query, user_id),
+    do: Platform.Chat.Moderation.exclude_hidden(query, user_id)
 
   # NULL `history_visible_from`, an unknown id, or no `:as_participant` at all
   # all mean "unbounded" — the pre-01a0ac64 behaviour. Only a real timestamp
@@ -6931,6 +6942,8 @@ defmodule Platform.Chat do
   # attention (task 01a1557a-a30a stage 1), so the `chat.read` check, the body
   # and the deep link cannot drift between the two.
   defp emit_chat_mention_inbox(participants, %Message{} = msg, %Space{} = space, title) do
+    hiders = mention_hiders(msg)
+
     participants
     |> Enum.uniq_by(& &1.participant_id)
     |> Enum.filter(fn p ->
@@ -6943,6 +6956,9 @@ defmodule Platform.Chat do
           {:space, space.id}
         ) == :ok
     end)
+    # A recipient who blocked the author (or muted the agent) gets no row
+    # (task 01a1934d stage 3).
+    |> Enum.reject(&MapSet.member?(hiders, &1.participant_id))
     |> Enum.each(fn p ->
       Platform.Inbox.emit(%{
         user_id: p.participant_id,
@@ -6954,6 +6970,30 @@ defmodule Platform.Chat do
         url: "/chat/#{space_path_segment(space)}?message=#{msg.id}"
       })
     end)
+  end
+
+  # Who hides `msg`'s author: the participant row first, the snapshot
+  # columns once it is gone.
+  defp mention_hiders(%Message{} = msg) do
+    author =
+      case msg.participant_id && get_participant(msg.participant_id) do
+        %Participant{} = p ->
+          p
+
+        _ ->
+          cond do
+            is_binary(msg.author_user_id) ->
+              %Participant{participant_type: "user", participant_id: msg.author_user_id}
+
+            is_binary(msg.author_agent_id) ->
+              %Participant{participant_type: "agent", participant_id: msg.author_agent_id}
+
+            true ->
+              nil
+          end
+      end
+
+    Platform.Chat.Moderation.user_ids_hiding(author)
   end
 
   # Inbox title for a chat mention. For DM spaces the space has no meaningful
