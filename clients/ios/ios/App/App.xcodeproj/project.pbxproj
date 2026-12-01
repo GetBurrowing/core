@@ -91,6 +91,7 @@
 		30AB6FF535FEBD4140A35B1B /* AgentsNowRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CAEA917EBAA83A825AFE1A8 /* AgentsNowRefresh.swift */; };
 		3236F91765FD8551EDDF94A0 /* PersonalContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC7C5DC2BC35F7484C1EF57 /* PersonalContextTests.swift */; };
 		3264E6145086C032A8C51A47 /* Controls.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4964016B262558D0C51AE13 /* Controls.swift */; };
+		331E4FD7C9224FA98142776D /* VoiceIntentTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9F3D34985F069DEF4C06AF /* VoiceIntentTrace.swift */; };
 		33894972445A547C53525D94 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 42299223C1270749CDB36540 /* PrivacyInfo.xcprivacy */; };
 		33F23E4022EB01FB989AE46D /* AvatarNotificationDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 618BCA2EB96F819023727101 /* AvatarNotificationDelivery.swift */; };
 		35DB3FCB2E7B341A34F47A45 /* WaitingSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = F002A7B532553DD366E09F0F /* WaitingSummary.swift */; };
@@ -129,6 +130,7 @@
 		45D48C96A52AE8CE339A50D4 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48421D60D2C81BD6F37E64D2 /* Theme.swift */; };
 		46C09A5414802C6736DF7A5D /* DonationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CB880C6D4F67075F9EED68 /* DonationPolicy.swift */; };
 		46E3202CDCDE081675DE46B8 /* WidgetDiagnosis.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECFFED439C5540E6C38796E3 /* WidgetDiagnosis.swift */; };
+		47D6A65614CBD5B58936A18B /* VoiceIntentTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9F3D34985F069DEF4C06AF /* VoiceIntentTrace.swift */; };
 		4A2192EF2CF9CED5EE5EE03A /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95476033D891E158ED21FA8F /* Intents.swift */; };
 		4A52D4162E6FC8A53A13E98A /* VoiceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C50B91EA150A46A564890DC /* VoiceWidget.swift */; };
 		4A98900E884BACF79905B688 /* WidgetApprovalIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FF8E4E0D1FFE8E18A9853D1 /* WidgetApprovalIntents.swift */; };
@@ -184,6 +186,7 @@
 		6E10B17CE0395C27D3882D82 /* CountsCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D27347C121D5A67129627D1 /* CountsCache.swift */; };
 		6ED2DBBBF522BB252F4D8E1C /* AvatarFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AB8408BA3210EBFAA88D427 /* AvatarFetcher.swift */; };
 		7022E2E1D5D1BC14E84EF64E /* InstallPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CAF730251520CCFD80696C8 /* InstallPickerView.swift */; };
+		706358B7D4DE76DF510FDCA1 /* VoiceIntentTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9F3D34985F069DEF4C06AF /* VoiceIntentTrace.swift */; };
 		707C8B72E67C85DB94D99BF2 /* MessagingIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A209DF9B0ACB4D8CE63E6C /* MessagingIntents.swift */; };
 		70911964303A313E1BCF644E /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95476033D891E158ED21FA8F /* Intents.swift */; };
 		70BBE5BF7C1185E814F9ACD0 /* DuoShellController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BBBD286FE12062F6F18176A /* DuoShellController.swift */; };
@@ -241,6 +244,7 @@
 		90D15CB08305100B666613D1 /* MessagingIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A209DF9B0ACB4D8CE63E6C /* MessagingIntents.swift */; };
 		912C9FA2979719FBB165D705 /* HubStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100ED23BCDCF3FFFD00D2D2 /* HubStore.swift */; };
 		930B5B3C38D1FC6BD1A630C8 /* AvatarNotificationDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 618BCA2EB96F819023727101 /* AvatarNotificationDelivery.swift */; };
+		93AEEDC4390AE0DE09D0AEB5 /* VoiceIntentTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9F3D34985F069DEF4C06AF /* VoiceIntentTrace.swift */; };
 		943A7553FC3C38D9F9B9CE8A /* UnreadReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8977151DDDD6E10A4A3C3C8 /* UnreadReconciler.swift */; };
 		9508551A1F8E7B60F508CF84 /* AvatarFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AB8408BA3210EBFAA88D427 /* AvatarFetcher.swift */; };
 		95B772122D10FAF8FE71BF9E /* WebMediaCaptureTraceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E26507FF9131EAF4510A3148 /* WebMediaCaptureTraceTests.swift */; };
@@ -359,6 +363,7 @@
 		DE81518CAA86ABE0EEDB3134 /* BurrowWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F7830124F021CAEDFCAA39EB /* BurrowWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		DF166339680F810CEB18E089 /* PushContentPreparer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBB8006C64908FD4EA1BA7E3 /* PushContentPreparer.swift */; };
 		DF7A4214CA5E54AE4C653589 /* IntentCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 061669E0BB04D24A1853F001 /* IntentCopy.swift */; };
+		DFC15E5C4EB9C255D8385E41 /* VoiceLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA4F53A3DC1461FF0450A96C /* VoiceLauncherTests.swift */; };
 		DFC8F0A5B598C047321C36F7 /* AuthSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C502C80B1C599EA47F7B501E /* AuthSession.swift */; };
 		DFE48C6B0ACC825A009AECC4 /* DebugPushKeySeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62AAE05CE5E511E314C55BA7 /* DebugPushKeySeam.swift */; };
 		E06A3A001D6B5BA9967414CC /* PKCETests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E146E1C002664F63C25DB344 /* PKCETests.swift */; };
@@ -632,9 +637,11 @@
 		A7D5A486542C67B5092120DA /* WidgetInstallScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetInstallScope.swift; sourceTree = "<group>"; };
 		A996D53743DDB9A1F8129771 /* BackgroundUploader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundUploader.swift; sourceTree = "<group>"; };
 		A9DC08ECFA84095D28184D7E /* IntentSourceScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntentSourceScanTests.swift; sourceTree = "<group>"; };
+		AA4F53A3DC1461FF0450A96C /* VoiceLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceLauncherTests.swift; sourceTree = "<group>"; };
 		AC96500C251272FC26DC89DB /* NotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationTests.swift; sourceTree = "<group>"; };
 		ACBED8EDACDD79A361322E49 /* BurrowWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurrowWidgetBundle.swift; sourceTree = "<group>"; };
 		AE6B1508588C5B15D2ECFA96 /* ReplyVoiceChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyVoiceChoice.swift; sourceTree = "<group>"; };
+		AE9F3D34985F069DEF4C06AF /* VoiceIntentTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceIntentTrace.swift; sourceTree = "<group>"; };
 		AEA2B3BC253F91FAD530FA0A /* IntentSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntentSupport.swift; sourceTree = "<group>"; };
 		B100ED23BCDCF3FFFD00D2D2 /* HubStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubStore.swift; sourceTree = "<group>"; };
 		B2FB56777367B2E4A4FC4C11 /* AppIntentsTesting.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntentsTesting.framework; path = System/Library/Frameworks/AppIntentsTesting.framework; sourceTree = DEVELOPER_DIR; };
@@ -794,6 +801,7 @@
 				E57966046A28E1F498A2D28E /* TerminalCopyTextTests.swift */,
 				1BCA4F7949BCEADF89CA73DD /* TestSupport.swift */,
 				7F65F0C4F9A353203122D818 /* ThemeTests.swift */,
+				AA4F53A3DC1461FF0450A96C /* VoiceLauncherTests.swift */,
 				CE5A02F28034C176EC9FFFDA /* VoiceTurnRunnerTests.swift */,
 				8238860C98E6B71B908E7B98 /* VoIPHandlingTests.swift */,
 				C9ECA1CD164036E349C9C825 /* WebLoadRecoveryTests.swift */,
@@ -1035,6 +1043,7 @@
 				E207F14F676AA0A3745860A5 /* StartCallIntent.swift */,
 				9CAD421181524C41F26D5056 /* TaskReminderTrial.swift */,
 				8E8F45806A153BF0A93EBE08 /* VoiceIntents.swift */,
+				AE9F3D34985F069DEF4C06AF /* VoiceIntentTrace.swift */,
 				F002A7B532553DD366E09F0F /* WaitingSummary.swift */,
 				9FF8E4E0D1FFE8E18A9853D1 /* WidgetApprovalIntents.swift */,
 				A7D5A486542C67B5092120DA /* WidgetInstallScope.swift */,
@@ -1551,6 +1560,7 @@
 				70D76C9480534B123D540D1A /* TaskSummaryCache.swift in Sources */,
 				B48A21ADE5E41B337659024B /* Theme.swift in Sources */,
 				0F17BE25B2CAE38C3304BC00 /* VoiceActivity.swift in Sources */,
+				93AEEDC4390AE0DE09D0AEB5 /* VoiceIntentTrace.swift in Sources */,
 				F53E01ED1EB02D62DB4B6280 /* VoiceIntents.swift in Sources */,
 				AA57C0DEBA59F53608B859D6 /* VoiceTurnAPI.swift in Sources */,
 				35DB3FCB2E7B341A34F47A45 /* WaitingSummary.swift in Sources */,
@@ -1621,6 +1631,7 @@
 				3BA4E968E2852325CEAECB63 /* TaskSummaryCache.swift in Sources */,
 				36EA4763F4D5755A4DBADE53 /* Theme.swift in Sources */,
 				C8F0F5A1FFF12069C8B630CF /* VoiceActivity.swift in Sources */,
+				331E4FD7C9224FA98142776D /* VoiceIntentTrace.swift in Sources */,
 				C6D4505F9E2E9BC6C774A7E6 /* VoiceIntents.swift in Sources */,
 				CBF47225574C6DF2C1DFEAE3 /* VoiceLiveActivity.swift in Sources */,
 				18DADF97A1DF13F54D0F0196 /* VoiceTurnAPI.swift in Sources */,
@@ -1700,6 +1711,7 @@
 				DC53E174D1510991B937BC84 /* TaskSummaryCache.swift in Sources */,
 				45D48C96A52AE8CE339A50D4 /* Theme.swift in Sources */,
 				B7D7DF4BF7EE6D0AB36C17D0 /* VoiceActivity.swift in Sources */,
+				706358B7D4DE76DF510FDCA1 /* VoiceIntentTrace.swift in Sources */,
 				4C33FBEDB3BB3ECD6044DC12 /* VoiceIntents.swift in Sources */,
 				9054D73B332984E21A81699E /* VoiceLiveActivity.swift in Sources */,
 				1814154D7A34205E3BB1F39C /* VoiceTurnAPI.swift in Sources */,
@@ -1847,6 +1859,7 @@
 				DB85697BEEEACA5831087520 /* VoIPRegistrar.swift in Sources */,
 				3A9E65A65ACF4840F2DC6D77 /* VoiceActivity.swift in Sources */,
 				FB0BF19DE22C9A0EE7D79DB7 /* VoiceAudioSession.swift in Sources */,
+				47D6A65614CBD5B58936A18B /* VoiceIntentTrace.swift in Sources */,
 				25AB9A894073649D95D85582 /* VoiceIntents.swift in Sources */,
 				19BF7B598C93771A67A80D0B /* VoiceTrace.swift in Sources */,
 				C9F1F7C6F07625DF40EC0DD1 /* VoiceTurnAPI.swift in Sources */,
@@ -1916,6 +1929,7 @@
 				9746794DCAD03A86C6F9B107 /* TestSupport.swift in Sources */,
 				391B97A1B20A9B5853267828 /* ThemeTests.swift in Sources */,
 				7E3065BDEF8AF61D3DD306B7 /* VoIPHandlingTests.swift in Sources */,
+				DFC15E5C4EB9C255D8385E41 /* VoiceLauncherTests.swift in Sources */,
 				9A1EF8A221619FB1BF58D3E0 /* VoiceTurnRunnerTests.swift in Sources */,
 				205E1B547EE4A334C63EF7FB /* WebLoadRecoveryTests.swift in Sources */,
 				95B772122D10FAF8FE71BF9E /* WebMediaCaptureTraceTests.swift in Sources */,

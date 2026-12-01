@@ -1173,6 +1173,35 @@ describe("autoStart (task 01a21e75 stage 5)", () => {
     expect(t.sent("voice_native_mic")).toContainEqual({ state: "toggled" })
   })
 
+  it("the flag is one-shot: the next Voice load, told autoStart false, waits for a press (plan v2 stage 3)", async () => {
+    // The app clears the flag when capabilities reports it, so the second
+    // load sees false; the hook must not remember the first.
+    const reported = [true, false]
+    const plugin = fakePlugin({
+      caps: () =>
+        Promise.resolve({
+          onDeviceSpeech: true,
+          reason: null,
+          locale: "en-US",
+          testBuild: false,
+          micPermission: "granted",
+          autoStart: reported.shift(),
+        }),
+    })
+    install({ plugin })
+    const first = await mount()
+    await settle()
+    expect(plugin.start).toHaveBeenCalledTimes(1)
+    expect(first.sent("voice_native_mic")).toContainEqual({ state: "toggled" })
+    first.hook._disconnect()
+    await settle()
+    const second = await mount()
+    await settle()
+    expect(plugin.capabilities).toHaveBeenCalledTimes(2)
+    expect(plugin.start).toHaveBeenCalledTimes(1)
+    expect(second.hook._toggled).not.toBe(true)
+  })
+
   it("without autoStart nothing starts until a press", async () => {
     const plugin = fakePlugin()
     install({ plugin })

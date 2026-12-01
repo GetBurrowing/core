@@ -29,6 +29,21 @@ enum VoiceLauncher {
         autoStart.arm()
         return DeepLink(host: host, path: "/voice")
     }
+
+    /// What one Voice surface's tap does (plan v2 stage 3). With `start`
+    /// installed (the app's process) the runner decides: a background turn,
+    /// or the app opening on Voice. Without it (a process where the app's
+    /// hooks are not installed) the tap takes the fallback: the app opens on
+    /// Voice with the one-shot autoStart flag armed. Nil only when no install
+    /// is saved.
+    @MainActor
+    static func launch(
+        _ chosen: VoicePartnerChoice?, start: (@MainActor (VoicePartnerChoice?) async -> VoiceLaunchOutcome)?,
+        fallback: () -> DeepLink?
+    ) async -> VoiceLaunchOutcome? {
+        if let start { return await start(chosen) }
+        return fallback().map { .openApp($0) }
+    }
 }
 
 /// Starts a Voice turn with the last partner without bringing the app to
@@ -61,14 +76,10 @@ struct StartVoiceTurnIntent: AudioRecordingIntent, LiveActivityIntent {
         let process = InstallQuery.isAppExtension ? "extension" : "app"
         let agentKind = chosen == nil ? "last" : "chosen"
         IntentLog.step("voice.perform", "process=\(process) hook=\(VoiceLauncher.start != nil) agent=\(agentKind)")
-        if let start = VoiceLauncher.start {
-            switch await start(chosen) {
-            case .background: return .result()
-            case .openApp(let link): return open(link)
-            }
+        switch await VoiceLauncher.launch(chosen, start: VoiceLauncher.start, fallback: { VoiceLauncher.fallback() }) {
+        case .openApp(let link)?: return open(link)
+        case .background?, nil: return .result()
         }
-        guard let link = VoiceLauncher.fallback() else { return .result() }
-        return open(link)
     }
 
     /// Opens the app at `link` (iOS 18.2: in the result; 18.0-18.1: parked
