@@ -21,7 +21,8 @@ defmodule Platform.Config.MeetingsRenderEnvTest do
   @names ~w(MEETINGS_TRANSCRIPTION MEETINGS_TRANSCRIPTION_OFF_REASON
             MEETINGS_TRANSCRIPTION_REDUCED_REASON MEETINGS_STT_PRIMARY MEETINGS_STT_BACKUP
             MEETINGS_STT_PRIMARY_BASE_URL MEETINGS_STT_BACKUP_BASE_URL MEETINGS_STT_PRIMARY_KEY
-            MEETINGS_TURN)
+            MEETINGS_TURN BURROW_CLOUD_URL BURROW_CLOUD_LINK_TOKEN
+            MEETINGS_STT_CUSTOMER_BASE_URL MEETINGS_STT_CUSTOMER_API_KEY)
 
   setup do
     saved = Map.new(@names, &{&1, System.get_env(&1)})
@@ -102,5 +103,35 @@ defmodule Platform.Config.MeetingsRenderEnvTest do
         :error -> Application.delete_env(:platform, :meetings_rendered)
       end
     end
+  end
+
+  # Task 01a22918 stage 1: the Burrow Cloud link and the relay's own key.
+  test "nothing hosted set: no link and no own key" do
+    platform = read_platform(%{})
+    refute Keyword.has_key?(platform, :burrow_cloud_link)
+    refute Keyword.has_key?(platform, :meetings_stt_customer)
+  end
+
+  test "the link needs both names" do
+    refute Keyword.has_key?(
+             read_platform(%{"BURROW_CLOUD_URL" => "https://cloud.env.test"}),
+             :burrow_cloud_link
+           )
+  end
+
+  test "the link and the own key are read" do
+    platform =
+      read_platform(%{
+        "BURROW_CLOUD_URL" => "https://cloud.env.test",
+        "BURROW_CLOUD_LINK_TOKEN" => "link-env-test",
+        "MEETINGS_STT_CUSTOMER_BASE_URL" => "https://own.env.test/v1",
+        "MEETINGS_STT_CUSTOMER_API_KEY" => "own-env-test"
+      })
+
+    assert Keyword.fetch!(platform, :burrow_cloud_link) ==
+             [url: "https://cloud.env.test", token: "link-env-test"]
+
+    assert Keyword.fetch!(platform, :meetings_stt_customer) ==
+             %{base_url: "https://own.env.test/v1", api_key: "own-env-test"}
   end
 end

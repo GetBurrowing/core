@@ -232,6 +232,10 @@ defmodule Platform.Role do
     # ETS owner: per-room meeting service tiers. Its timer is armed only by a
     # LiveKit webhook request on this node, for the room it named (01a223a2).
     Platform.Meetings.ServiceState,
+    # ETS owner: metered agents' per-agent guard counters, read and written on
+    # the LLM relay's request path; its only timer prunes old minute keys and
+    # never touches the DB (task 01a22e24 stage 3).
+    Platform.Hosting.AgentGuard,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
@@ -297,6 +301,9 @@ defmodule Platform.Role do
     Platform.Tasks.DeployMergeReconciler,
     # Hourly outbound POST of usage counts (task 01a1b678 stage 2).
     Platform.Sharing.UsageBatcher,
+    # Polls Burrow Cloud's install link on a timer and applies it (task
+    # 01a22918 stage 1): it acts. `:ignore` unless the link env is set.
+    Platform.Hosting.CloudLink,
     # Scheduled pack application belongs to the full node only.
     Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
@@ -336,6 +343,13 @@ defmodule Platform.Role do
 
   @effects [
     # :push. Notifications fan-out and direct Push sends.
+    %{
+      kind: :push,
+      file: "lib/platform/hosting/usage_notices.ex",
+      class: :follows_caller,
+      note:
+        "50%/90% agent usage push to install admins, once per period; runs in a TaskSupervisor child after a relay request or a CloudLink poll (task 01a22e24)"
+    },
     %{
       kind: :push,
       file: "lib/platform/inbox.ex",
@@ -578,6 +592,20 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
+      file: "lib/platform/hosting/cloud_link.ex",
+      class: :background,
+      note:
+        "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/meeting_stt_relay_controller.ex",
+      class: :request,
+      note:
+        "the transcriber's STT relay forwards each request to the usage gateway or the install's own key, in the request (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
       file: "lib/platform/meetings.ex",
       class: :request,
       note:
@@ -621,6 +649,20 @@ defmodule Platform.Role do
       file: "lib/platform/vault/oauth.ex",
       class: :both,
       note: "OAuth callback is request; token refresh is Vault.RefreshWorker, full only"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/hosting/agent_usage.ex",
+      class: :follows_caller,
+      note:
+        "usage gateway GETs (/models, /usage, /balance) with the held bgw_; callers are the LLM relay request, NativeAgents.create and UsageNotices (task 01a22e24)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/agent_llm_relay_controller.ex",
+      class: :request,
+      note:
+        "metered agents' LLM relay: streams one agent request to the usage gateway (task 01a22e24)"
     }
   ]
 

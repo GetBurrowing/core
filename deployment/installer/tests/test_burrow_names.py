@@ -169,6 +169,7 @@ ALLOWLIST = (
     Allow("tests/golden/do-droplet/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
     Allow("tests/golden/do-droplet-8gb/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
     Allow("tests/golden/do-droplet-meetings/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
+    Allow("tests/golden/do-droplet-meetings-relay/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
     # The pre-rename upgrade (stage 4). The scripts define each legacy name once,
     # on a line carrying MIGRATE_MARK. Every render embeds the script, but gz+b64
     # (templates.COMPRESSED_FILES), so the goldens carry none of those lines.

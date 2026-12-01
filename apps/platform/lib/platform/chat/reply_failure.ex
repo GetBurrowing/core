@@ -102,14 +102,34 @@ defmodule Platform.Chat.ReplyFailure do
   # "Something went wrong before Butter could reply" sat under a message
   # nobody had addressed to Butter).
   @addressed_reasons [:mention, :directed, :multi_mention, :reply]
-  @causes ~w(needs_login stopped crashed unknown)a
+  # Metered agent usage refusals (task 01a22e24 stage 3): the relay
+  # (`PlatformWeb.AgentLlmRelayController`) reports these through
+  # `notify_pending/2`. `ai_usage_suspended` and credits switched off both
+  # read as `agent_usage_off`.
+  @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
+                   gateway_provider_unavailable agent_paused agent_usage_off)a
+  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
   @default_dedupe_s 300
 
-  @type cause :: :needs_login | :stopped | :crashed | :unknown
+  @type cause ::
+          :needs_login
+          | :stopped
+          | :crashed
+          | :unknown
+          | :monthly_cap_reached
+          | :out_of_credits
+          | :price_not_configured
+          | :gateway_provider_unavailable
+          | :agent_paused
+          | :agent_usage_off
 
   @doc "The causes a notice can carry."
   @spec causes() :: [cause()]
   def causes, do: @causes
+
+  @doc "The metered usage causes (`notify_pending/2`)."
+  @spec usage_causes() :: [cause()]
+  def usage_causes, do: @usage_causes
 
   @doc """
   Post the reply-failure notice for `agent` and the unanswered `message`,
@@ -132,7 +152,7 @@ defmodule Platform.Chat.ReplyFailure do
         cause = cause_for(agent, reason)
 
         case claim(agent, message) do
-          :ok -> post(agent, message, cause, detail(reason))
+          :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
           :duplicate -> :deduped
         end
       end
@@ -308,6 +328,55 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify_pending(_agent_id), do: :none
+
+  @doc """
+  Post the notice for the message last delivered to `agent_id`'s runtime
+  because core's LLM relay refused the agent's model call with a metered
+  usage `cause` (`usage_causes/0`, task 01a22e24 stage 3). Unlike
+  `notify_pending/1` it does not ask the agent host: the relay itself saw
+  the refusal. The pending delivery is consumed, so the agent's retries
+  post nothing more; dedupe is `notify/2`'s. The message is not re-sent.
+
+  `details` (string keys; or a zero-arity function returning them, read
+  only when a notice is posted) is stored on the notice as `metadata["usage"]`,
+  so the line each viewer reads is rendered for THEIR role later
+  (`PlatformWeb.AgentUsageCopy.refusal/4`): the gateway `code`, and for
+  `monthly_cap_reached` the `limit_millicredits` and `at_ceiling` read when
+  it was posted. Never a secret.
+
+  Returns what `notify/2` returns, or `:none` (no pending delivery, the
+  agent already answered, or an unknown cause).
+  """
+  @spec notify_pending(binary(), cause(), map()) ::
+          {:ok, Message.t()} | :deduped | :skipped | :none | {:error, term()}
+  def notify_pending(agent_id, cause, details \\ %{})
+
+  def notify_pending(agent_id, cause, details)
+      when is_binary(agent_id) and cause in @usage_causes and
+             (is_map(details) or is_function(details, 0)) do
+    with %{message_id: message_id} = pending <- Dedupe.take_pending(agent_id),
+         {:ok, agent, message} <- unanswered(agent_id, message_id) do
+      # A function is read only now, once a notice will really be posted, so
+      # an agent's retries do not each pay for it.
+      details = if is_function(details, 0), do: details.(), else: details
+
+      notify(
+        %{agent: agent, message: message, agent_participant_id: pending[:agent_participant_id]},
+        {:usage, cause, details}
+      )
+    else
+      _ -> :none
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] notify_pending usage failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      {:error, error}
+  end
+
+  def notify_pending(_agent_id, _cause, _details), do: :none
 
   @doc """
   The no-reply watchdog's verdict for one delivered message
@@ -581,6 +650,10 @@ defmodule Platform.Chat.ReplyFailure do
   # that is the cause, whatever state it last reported.
   def cause_for(%Agent{}, :auth_rejected), do: :needs_login
 
+  # The relay saw a metered usage refusal: that is the cause, whatever the
+  # host observes (the agent itself is running fine).
+  def cause_for(%Agent{}, {:usage, cause, _details}) when cause in @usage_causes, do: cause
+
   def cause_for(%Agent{} = agent, reason) do
     case observed_cause(agent) do
       nil -> fallback_cause(agent, reason)
@@ -615,6 +688,27 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:needs_login, name), do: "#{name}'s Claude login has expired."
   def cause_line(:stopped, name), do: "#{name} is stopped."
   def cause_line(:crashed, name), do: "#{name} stopped unexpectedly while replying."
+
+  # Metered usage (task 01a22e24 stage 3). Role-neutral lines, no amounts;
+  # stage 4 renders the canvas's role-split copy.
+  def cause_line(:monthly_cap_reached, name),
+    do: "#{name} can't reply: this install reached its monthly limit. Ask an admin to raise it."
+
+  def cause_line(:out_of_credits, name),
+    do: "#{name} can't reply: this install has no agent credits left. Ask an admin."
+
+  def cause_line(:price_not_configured, name),
+    do: "#{name} can't reply: its model isn't available right now."
+
+  def cause_line(:gateway_provider_unavailable, name),
+    do: "#{name} can't reply right now: the model service is down."
+
+  def cause_line(:agent_paused, name),
+    do: "#{name} is paused for spending too fast. Ask an admin to resume it."
+
+  def cause_line(:agent_usage_off, _name),
+    do: "Agent usage is off for this install. Ask an admin."
+
   def cause_line(_unknown, name), do: "Something went wrong before #{name} could reply."
 
   @doc "True for a reply-failure notice. `AttentionRouter` never routes one."
@@ -644,9 +738,15 @@ defmodule Platform.Chat.ReplyFailure do
   # metadata later. Only the watchdog's verdicts carry one.
   defp detail(:no_response), do: "no_response"
   defp detail(:auth_rejected), do: "auth_rejected"
+  defp detail({:usage, _cause, _details}), do: "llm_relay"
   defp detail(_reason), do: nil
 
-  defp post(%Agent{} = agent, %Message{} = message, cause, detail) do
+  defp usage_details({:usage, _cause, details}) when is_map(details) and details != %{},
+    do: details
+
+  defp usage_details(_reason), do: nil
+
+  defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
       headline(agent.name) <> "\n" <> cause_line(cause, agent.name),
@@ -657,6 +757,7 @@ defmodule Platform.Chat.ReplyFailure do
         "cause" => Atom.to_string(cause)
       }
       |> maybe_put("detail", detail)
+      |> maybe_put("usage", usage)
     )
   end
 

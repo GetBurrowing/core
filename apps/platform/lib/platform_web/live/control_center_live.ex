@@ -58,6 +58,7 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign(:restarting_agent_id, nil)
      |> assign(:manageable_agent_ids, MapSet.new())
      |> assign(:native_header, nil)
+     |> assign(:metered_picker, nil)
      |> assign(:agents, [])
      |> assign(:selected_agent, nil)
      |> assign(:runtime, %{status: :unknown, running?: false, pid: nil, active_session_ids: []})
@@ -219,6 +220,9 @@ defmodule PlatformWeb.ControlCenterLive do
   @impl true
   def handle_async(:session_restart, result, socket), do: Session.handle_async(result, socket)
 
+  def handle_async(:metered_picker, result, socket),
+    do: NativeAgentEvents.handle_async(:metered_picker, result, socket)
+
   @doc """
   Re-read the directory and every native-agent view (rows, the managed
   header, who may manage what) after an agent-host event or a control.
@@ -378,6 +382,10 @@ defmodule PlatformWeb.ControlCenterLive do
     "native_stop" => :ui,
     "native_restart" => :ui,
     "submit_native" => :federate,
+    # The metered Model picker (task 01a22e24 stage 4): reads only; the
+    # create itself is submit_native.
+    "metered_retry" => :ui,
+    "metered_own_login" => :ui,
     "native_api_key_save" => :ui,
     "native_api_key_remove" => :ui,
     "native_recent_output" => :ui,
@@ -863,6 +871,12 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("submit_native", params, socket),
     do: NativeAgentEvents.handle("submit_native", params, socket)
 
+  defp handle_control_event("metered_retry", params, socket),
+    do: NativeAgentEvents.handle("metered_retry", params, socket)
+
+  defp handle_control_event("metered_own_login", params, socket),
+    do: NativeAgentEvents.handle("metered_own_login", params, socket)
+
   defp handle_control_event("native_api_key_save", params, socket),
     do: NativeAgentEvents.handle("native_api_key_save", params, socket)
 
@@ -1035,6 +1049,7 @@ defmodule PlatformWeb.ControlCenterLive do
         agent_host_connected?={@agent_host_connected?}
         can_create_ownerless?={@can_create_ownerless?}
         sheet_refusal={@sheet_refusal}
+        metered_picker={@metered_picker}
       />
 
       <.live_component

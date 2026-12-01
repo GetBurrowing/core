@@ -209,12 +209,27 @@ SCHEMA = {
         # running makes the local server the primary.
         "stt_fallback_endpoint": _str(),
         "stt_fallback_model": _str(),
+        # Core task 01a22918 stage 1: with stt_endpoint = "install-relay" (a
+        # hosted install), the install's OWN [[models.endpoints]] STT entry,
+        # which core's relay uses while Burrow Cloud credits are off. Rendered
+        # into core-platform only (MEETINGS_STT_CUSTOMER_*), never the
+        # transcriber, which talks to core alone on a relay install.
+        "stt_own_endpoint": _str(),
         # Meeting intent model (core task 01a1e5da stage 4): rendered into
         # core-platform's env as MEETINGS_INTENT_* (registry.meetings_intent_env).
         # intent_endpoint names a [[models.endpoints]] entry, like stt_endpoint.
         "intent_provider": _enum(INTENT_PROVIDERS),
         "intent_endpoint": _str(),
         "intent_model": _str(),
+    },
+    # Burrow Cloud link (core task 01a22918 stage 1), hosted installs only.
+    # cloud_url is non-secret (core-platform's BURROW_CLOUD_URL);
+    # link_token_ref names a customer secret rendered into core-platform's
+    # secrets.env as BURROW_CLOUD_LINK_TOKEN. Both or neither: with both set
+    # core's Platform.Hosting.CloudLink polls the cloud for its credit state.
+    "hosting": {
+        "cloud_url": _str(),
+        "link_token_ref": _str(),
     },
     # Day-2 operations (ADR 0053). upgrade_channel is acted on: the host
     # updater's CHANNEL (templates.updater_settings; pinned when

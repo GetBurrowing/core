@@ -112,6 +112,16 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform_web/live/admin_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "`handle_event(\"agent_usage_resume\")` guards the LiveView `agent_id` param before it reaches Agent's UUIDv7 primary key; a malformed id is a flash, not a raise"},
+    {"platform_web/components/agent_usage_panel.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "`by_agent/1` keeps only `agent_ref` labels from the usage gateway's /usage that pass the guard before they reach an `a.id in ^ids` query; any other label is shown as a removed agent"},
+    {"platform_web/live/admin_live.ex", :get, "Platform.Agents.Agent", 1, :safe_internal,
+     "`handle_event(\"agent_usage_resume\")` looks the agent up only after `Platform.UUID.valid?/1` accepted the LiveView param; a malformed id is a flash, not a raise"},
+    {"platform/hosting/agent_guard.ex", :get, "Agent", 1, :safe_internal,
+     "`update_usage/2` re-reads `agent.id` from the %Agent{} struct its caller already loaded (the relay's RelayKey.verify/1 result or an admin's loaded agent), a UUIDv7 primary key that cannot be malformed"},
+    {"platform/hosting/agent_usage/relay_key.ex", :get, "Agent", 1, :safe_internal,
+     "`put_key_id/2` re-reads `agent.id` from the %Agent{} struct `mint/1` was handed (created by NativeAgents.create/3 or listed by the reconciler), a UUIDv7 primary key that cannot be malformed"},
     {"platform/gaming/new_game.ex", :get_by!, "Chat.Participant", 1, :safe_internal,
      "Space ID comes from Chat.create_channel in the committed provisioning transaction; user ID comes from the authenticated Accounts.User struct"},
     {"platform/gaming/studio.ex", :get_by, "Chat.Participant", 1, :safe_internal,

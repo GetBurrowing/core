@@ -106,6 +106,18 @@ defmodule Platform.Agents.NativeAgents do
   The event name lives in the `platform.agents` namespace on purpose; the
   owner-transfer event (`platform.federation.runtime_owner_changed`) keeps
   the name a hand-written production row already uses. Do not "fix" either one.
+
+  ## Metered usage (task 01a22e24 stage 3)
+
+  `attrs` may carry `usage: :metered` and `model: <id>`: the agent runs
+  Claude Code on the install's Burrow Cloud agent credits, through core's
+  LLM relay. Refused unless `Platform.Hosting.AgentUsage.metered_available?/0`
+  (`{:error, :metered_unavailable}`) and `model` is in the gateway's offer
+  (`{:error, :unknown_model}`); the harness is Claude Code (any other is
+  `{:error, :unsupported_harness}`). The agent's metadata carries
+  `"usage" => %{"mode" => "metered", "model" => id, "key_id" => ...}` and a
+  per-agent relay key is minted (`Platform.Hosting.AgentUsage.RelayKey`),
+  in the same transaction. No usage key means today's create, unchanged.
   """
   @spec create(binary(), map(), keyword()) ::
           {:ok, Agent.t(), AgentRuntime.t()} | {:error, Ecto.Changeset.t() | atom()}
@@ -116,40 +128,79 @@ defmodule Platform.Agents.NativeAgents do
     actor = Keyword.get(opts, :actor, :system)
     path = opts |> Keyword.get(:path, "unspecified") |> to_string()
 
-    if name == "" do
-      {:error, :name_required}
-    else
-      slug = slugify(name)
+    with :ok <- if(name == "", do: {:error, :name_required}, else: :ok),
+         {:ok, harness, usage} <- metered_usage(attrs, harness) do
+      do_create(owner_user_id, name, harness, usage, actor, path)
+    end
+  end
 
-      agent_attrs = %{slug: slug, name: name, status: "active"}
+  # `{:ok, harness, usage_metadata | nil}`: the metered checks, or today's
+  # create when no usage is asked for.
+  defp metered_usage(attrs, harness) do
+    case fetch(attrs, :usage) do
+      usage when usage in [:metered, "metered"] ->
+        model = fetch(attrs, :model)
 
-      runtime_attrs = %{
-        runtime_id: "#{slug}-native-#{short_suffix()}",
-        display_name: name,
-        transport: "websocket",
-        managed_by: @managed_by,
-        harness: harness,
-        desired_state: "stopped"
-      }
-
-      Repo.transaction(fn ->
-        with {:ok, agent, runtime, _raw_token} <-
-               Federation.provision_agent_runtime(
-                 Platform.Access.Scope.for_user(%{id: owner_user_id}),
-                 agent_attrs,
-                 runtime_attrs
-               ),
-             :ok <- seed_files(agent, harness),
-             {:ok, _event} <- record_created(agent, runtime, actor, path) do
-          {agent, runtime}
-        else
-          {:error, reason} -> Repo.rollback(reason)
+        cond do
+          harness not in [nil, "claude_code"] -> {:error, :unsupported_harness}
+          not Platform.Hosting.AgentUsage.metered_available?() -> {:error, :metered_unavailable}
+          is_nil(Platform.Hosting.AgentUsage.model(model)) -> {:error, :unknown_model}
+          true -> {:ok, "claude_code", %{"mode" => "metered", "model" => model}}
         end
+
+      _ ->
+        {:ok, harness, nil}
+    end
+  end
+
+  defp do_create(owner_user_id, name, harness, usage, actor, path) do
+    slug = slugify(name)
+
+    agent_attrs =
+      %{slug: slug, name: name, status: "active"}
+      |> then(fn attrs ->
+        if usage, do: Map.put(attrs, :metadata, %{"usage" => usage}), else: attrs
       end)
-      |> case do
-        {:ok, {agent, runtime}} -> {:ok, agent, runtime}
-        {:error, reason} -> {:error, reason}
+
+    runtime_attrs = %{
+      runtime_id: "#{slug}-native-#{short_suffix()}",
+      display_name: name,
+      transport: "websocket",
+      managed_by: @managed_by,
+      harness: harness,
+      desired_state: "stopped"
+    }
+
+    Repo.transaction(fn ->
+      with {:ok, agent, runtime, _raw_token} <-
+             Federation.provision_agent_runtime(
+               Platform.Access.Scope.for_user(%{id: owner_user_id}),
+               agent_attrs,
+               runtime_attrs
+             ),
+           :ok <- seed_files(agent, harness),
+           {:ok, agent} <- mint_relay_key(agent, usage),
+           {:ok, _event} <- record_created(agent, runtime, actor, path) do
+        {agent, runtime}
+      else
+        {:error, reason} -> Repo.rollback(reason)
       end
+    end)
+    |> case do
+      {:ok, {agent, runtime}} -> {:ok, agent, runtime}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A metered agent's first relay key. The key itself is dropped here: the
+  # agent is created stopped, and every start mints a fresh one
+  # (`NativeLogin.start_env/1`), as the runtime token is.
+  defp mint_relay_key(agent, nil), do: {:ok, agent}
+
+  defp mint_relay_key(agent, _usage) do
+    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+      {:ok, _key, agent} -> {:ok, agent}
+      {:error, reason} -> {:error, reason}
     end
   end
 
