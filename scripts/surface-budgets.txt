@@ -20,3 +20,12 @@
 apps/platform/lib/platform_web/live/tasks_live.ex 653
 apps/platform/lib/platform_web/live/tasks_live.html.heex 398
 SUM:tasks_live 1051
+# ADDED 2026-12-01 (task 01a1934d stage 4). Settings grew 1,475 -> 1,592 lines
+# with stage 3's Blocked people sheet; that sheet moved to
+# PlatformWeb.ChatLive.BlockedPeopleComponent and these pin the post-extraction
+# sizes. MessagesHooks carries stage 3's :hide_blocked_for threading and live
+# filter; it is pinned as it stands so it can only shrink from here.
+apps/platform/lib/platform_web/live/settings_live.ex 1512
+SUM:settings_live 1512
+apps/platform/lib/platform_web/live/chat/messages_hooks.ex 2691
+SUM:chat_messages_hooks 2691

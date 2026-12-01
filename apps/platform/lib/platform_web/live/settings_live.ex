@@ -106,8 +106,10 @@ defmodule PlatformWeb.SettingsLive do
 
   Task 01a1934d stage 3 (App Store guideline 1.2). The row opens the
   `:blocked_people` sheet, which lists the people this person blocked and the
-  agents they muted (`Platform.Chat.Moderation.list_blocks/1`), each with
-  Unblock or Unmute. `?sheet=blocked_people` opens it.
+  agents they muted, each with Unblock or Unmute. The sheet, its list and its
+  Unblock event live in `PlatformWeb.ChatLive.BlockedPeopleComponent`; this
+  module owns only the row and the `@sheet` state. `?sheet=blocked_people`
+  opens it.
 
   ## Sheet state
 
@@ -126,7 +128,6 @@ defmodule PlatformWeb.SettingsLive do
 
   alias Platform.Accounts
   alias Platform.Accounts.ThemePreference
-  alias Platform.Chat.Moderation
   alias Platform.Feedback.PersonForm
   alias Platform.Feedback.Policy
   alias Platform.Feedback.Submission
@@ -215,7 +216,6 @@ defmodule PlatformWeb.SettingsLive do
      |> assign(:delete_confirm, "")
      |> assign(:delete_sole_admin?, false)
      |> assign(:delete_failed?, false)
-     |> assign(:blocks, [])
      |> assign(:passkey_add?, false)
      |> assign(:time_zone, zone)
      |> assign(:mask_error, nil)
@@ -284,7 +284,7 @@ defmodule PlatformWeb.SettingsLive do
     do: socket |> open_delete_account() |> assign(:delete_failed?, params["error"] == "failed")
 
   defp open_from_params(socket, %{"sheet" => "blocked_people"}),
-    do: open_blocked_people(socket)
+    do: assign(socket, :sheet, :blocked_people)
 
   defp open_from_params(socket, %{"sheet" => "appearance"}),
     do: assign(socket, :theme_picker_open, true)
@@ -468,26 +468,7 @@ defmodule PlatformWeb.SettingsLive do
     do: {:noreply, open_delete_account(socket)}
 
   def handle_event("open_blocked_people_sheet", _params, socket),
-    do: {:noreply, open_blocked_people(socket)}
-
-  # Unblock a person or unmute an agent. Only ever the viewer's own row: the
-  # blocker id is the signed-in user, never a param.
-  def handle_event("unblock", %{"kind" => kind, "id" => id}, socket)
-      when kind in ["user", "agent"] and is_binary(id) do
-    case blocker_id(socket) do
-      nil ->
-        {:noreply, socket}
-
-      user_id ->
-        if kind == "user",
-          do: Moderation.unblock(user_id, id),
-          else: Moderation.unmute_agent(user_id, id)
-
-        {:noreply, assign(socket, :blocks, Moderation.list_blocks(user_id))}
-    end
-  end
-
-  def handle_event("unblock", _params, socket), do: {:noreply, socket}
+    do: {:noreply, assign(socket, :sheet, :blocked_people)}
 
   def handle_event("delete_account_typed", params, socket),
     do: {:noreply, assign(socket, :delete_confirm, to_string(params["confirm"] || ""))}
@@ -1136,60 +1117,12 @@ defmodule PlatformWeb.SettingsLive do
         </button>
       </.sheet>
 
-      <.sheet
-        id="settings-blocked-people-sheet"
+      <.live_component
+        module={PlatformWeb.ChatLive.BlockedPeopleComponent}
+        id="settings-blocked-people"
         open={@sheet == :blocked_people}
-        placement={:bottom}
-        on_close="close_settings_sheet"
-        swipe_dismiss
-        handle_close
-      >
-        <:title>Blocked people</:title>
-        <p class={sheet_title_class()} aria-hidden="true" data-role="settings-blocked-people-title">
-          Blocked people
-        </p>
-        <p class="px-[18px] pb-2 text-[13px] text-subtle">
-          You don't see their messages or get their DMs and notifications on this install.
-        </p>
-        <p
-          :if={@blocks == []}
-          data-role="settings-blocked-people-empty"
-          class="px-[18px] pb-4 text-[15px] text-base-content"
-        >
-          You haven't blocked anyone.
-        </p>
-        <ul :if={@blocks != []} data-role="settings-blocked-people-list" class="pb-2">
-          <li
-            :for={block <- @blocks}
-            data-role="settings-blocked-person"
-            data-kind={block.kind}
-            class={sheet_row_class()}
-          >
-            <span class="min-w-0">
-              <span class="block truncate">{block.name}</span>
-              <span :if={block.kind == :agent} class="block text-xs text-subtle">Agent, muted</span>
-            </span>
-            <button
-              type="button"
-              phx-click="unblock"
-              phx-value-kind={block.kind}
-              phx-value-id={block.id}
-              data-role="settings-unblock"
-              class="btn btn-sm min-h-11 shrink-0 rounded-[var(--radius-field)]"
-            >
-              {if block.kind == :agent, do: "Unmute", else: "Unblock"}
-            </button>
-          </li>
-        </ul>
-        <button
-          type="button"
-          phx-click="close_settings_sheet"
-          data-role="settings-blocked-people-done"
-          class={[sheet_row_class(), "min-h-[52px]"]}
-        >
-          Done
-        </button>
-      </.sheet>
+        user_id={@viewer_user_id}
+      />
 
       <.sheet
         id="settings-delete-account-sheet"
@@ -1428,19 +1361,6 @@ defmodule PlatformWeb.SettingsLive do
 
   # Rows sit on the base-200 ground; a pressed row is base-100. No dividers
   # and no hover (the phone list ruling).
-  defp open_blocked_people(socket) do
-    socket
-    |> assign(:sheet, :blocked_people)
-    |> assign(:blocks, Moderation.list_blocks(blocker_id(socket)))
-  end
-
-  defp blocker_id(socket) do
-    case socket.assigns[:current_user_record] do
-      %Accounts.User{id: id} -> id
-      _ -> nil
-    end
-  end
-
   defp open_delete_account(socket) do
     sole_admin? =
       case socket.assigns[:current_user_record] do

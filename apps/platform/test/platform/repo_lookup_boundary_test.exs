@@ -1289,6 +1289,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Platform.UUID.valid?/1; `apply_action/3` pins a report's own space and
     # reported ids, read from the loaded %ContentReport{}.
     "platform/chat/moderation.ex" => 3,
+    # Task 01a1934d stage 4: `Platform.DemoSeed` pins only module-attribute
+    # literals (the teammate's oidc_sub, the agent's slug) and ids read off
+    # rows it just loaded (the org, its spaces, its projects); it is run by
+    # an operator from `bin/platform eval`, never from a request.
+    "platform/demo_seed.ex" => 4,
     # goal/1 pins a module-attribute metric slug and status; no id from a boundary.
     "platform/designer.ex" => 1,
     # tokens_between/3 pins agent_usage_events.agent_id to the caller's
