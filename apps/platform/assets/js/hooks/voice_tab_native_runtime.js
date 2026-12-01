@@ -635,14 +635,19 @@ const VoiceTabNative = {
   },
 
   // `voice {chosen, speaking, reason}` -> `voice_native_speaking_voice`.
+  // A refusal is remembered by the phone against that voice: the voices are
+  // fetched again so its row carries `refused` after another is picked
+  // (task 01a22e7c stage 5).
   _nativeVoice(d) {
     if (!d || typeof d !== "object") return
     const id = (v) => (typeof v === "string" && v ? v : null)
+    const reason = id(d.reason)
     this.pushEvent("voice_native_speaking_voice", {
       chosen: id(d.chosen),
       speaking: id(d.speaking),
-      reason: id(d.reason),
+      reason,
     })
+    if (reason === "refused") this._loadVoices()
   },
 
   // ── reply voices ──────────────────────────────────────────────────────

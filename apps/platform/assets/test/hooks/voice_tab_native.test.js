@@ -993,6 +993,23 @@ describe("Pocket TTS and streamed replies on the device (task 01a20fdd stage 3)"
     ])
   })
 
+  it("a refused voice event fetches the voices again so the refused row says so; other reasons do not", async () => {
+    const plugin = withParts({ voices: POCKET })
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    const before = plugin.voices.mock.calls.length
+    const pushed = t.sent("voice_native_voices").length
+    plugin.emit("voice", { chosen: "pocket-tts:marius", speaking: "v-premium", reason: "model_not_ready" })
+    plugin.emit("voice", { chosen: "pocket-tts:marius", speaking: "pocket-tts:marius", reason: null })
+    await settle()
+    expect(plugin.voices.mock.calls.length).toBe(before)
+    plugin.emit("voice", { chosen: "pocket-tts:marius", speaking: "v-premium", reason: "refused" })
+    await settle()
+    expect(plugin.voices.mock.calls.length).toBe(before + 1)
+    expect(t.sent("voice_native_voices").length).toBe(pushed + 1)
+  })
+
   it("an Android Pocket row's size and refused reach the picker; an iOS row without them is unchanged", async () => {
     const plugin = withParts({
       voices: {

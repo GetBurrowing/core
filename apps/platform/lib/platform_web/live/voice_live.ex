@@ -862,6 +862,7 @@ defmodule PlatformWeb.VoiceLive do
        |> assign(:native_voice, id)
        |> assign(:native_voice_missing?, false)
        |> assign(:native_pocket_missing?, false)
+       |> assign_fallback_notice()
        |> push_event("voice_native_voice", %{id: id})}
     else
       {:noreply, socket}
@@ -1640,13 +1641,27 @@ defmodule PlatformWeb.VoiceLive do
 
   def fallback_notice(_reason, _voice, _partner), do: nil
 
-  defp assign_fallback_notice(%{assigns: %{native_fallback_reason: reason}} = socket) do
+  # The plugin's reason stays as it reported it (Speaking now still follows
+  # it), but the line under the partner name is only about the voice chosen
+  # now: a pick of another voice clears it until the plugin reports on that
+  # one (task 01a22e7c stage 5).
+  defp assign_fallback_notice(socket) do
     assign(
       socket,
       :service_notice,
-      fallback_notice(reason, chosen_voice_name(socket), partner_name(socket))
+      fallback_notice(
+        current_fallback(socket),
+        chosen_voice_name(socket),
+        partner_name(socket)
+      )
     )
   end
+
+  defp current_fallback(%{assigns: %{native_chosen_voice: chosen, native_voice: voice}})
+       when is_binary(chosen) and chosen != voice,
+       do: nil
+
+  defp current_fallback(%{assigns: %{native_fallback_reason: reason}}), do: reason
 
   defp chosen_voice_name(%{assigns: %{native_chosen_voice: id, native_voices: voices}}) do
     case Enum.find(voices, &(&1.id == id)) do

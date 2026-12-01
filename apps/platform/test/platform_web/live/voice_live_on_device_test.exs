@@ -1076,6 +1076,74 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
     assert speaking_row(d) == "v-premium"
   end
 
+  # Stage 5 (review case 01a22e82-e12b-7003): Alba refused, then another
+  # Pocket voice picked before the plugin has read a reply in it.
+  test "a pick after a refusal: the new row is clean, the notice goes, Speaking now waits for the plugin",
+       %{conn: conn} do
+    view = ready!(conn)
+    mary = pocket("ready", 1000, 1000, "mary")
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready"), mary | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    assert notice(view) =~ "Pocket TTS (Alba) didn't sound right"
+
+    pick(view, "pocket-tts:mary")
+    assert_push_event(view, "voice_native_voice", %{id: "pocket-tts:mary"})
+
+    d = doc(view)
+    assert state_of(d, "pocket-tts:mary") == "Ready"
+    refute row_html(d, "pocket-tts:mary") =~ "Can't play"
+    refute attr(d, ~s|button[data-voice="pocket-tts:mary"]|, "aria-label") =~ "can't play"
+    assert row_html(d, "pocket-tts:mary") =~ ~s(data-role="voice-chosen")
+    refute has_element?(view, "[data-role=voice-service-notice]")
+    assert assigns(view).service_notice == nil
+    # Speaking now stays where the plugin last put it until it reads in Mary.
+    assert speaking_row(d) == "v-premium"
+    # Alba is still the voice that was refused.
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+
+    # The phone's voices again (the hook re-fetches them after a refusal):
+    # Alba's own flag keeps its row, whatever the plugin reports next.
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready", %{"refused" => true}), mary | @voices],
+      "selected" => "pocket-tts:mary"
+    })
+
+    speaking_voice(view, "pocket-tts:mary", "pocket-tts:mary", nil)
+    d = doc(view)
+    assert speaking_row(d) == "pocket-tts:mary"
+    assert state_of(d, "pocket-tts:mary") == "Ready"
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+    refute has_element?(view, "[data-role=voice-service-notice]")
+
+    # Back to Alba: the plugin is asked again before it says anything; the
+    # row reads its refusal and the system voice is shown reading for it.
+    pick(view, "pocket-tts:alba")
+    d = doc(view)
+    assert state_of(d, "pocket-tts:alba") == "Can't play on this phone"
+    assert speaking_row(d) == "v-premium"
+  end
+
+  test "a pick back to the refused voice before the plugin speaks again shows its notice again",
+       %{conn: conn} do
+    view = ready!(conn)
+
+    hook(view, "voice_native_voices", %{
+      "voices" => [alba("ready"), pocket("ready", 1000, 1000, "mary") | @voices],
+      "selected" => "pocket-tts:alba"
+    })
+
+    speaking_voice(view, "pocket-tts:alba", "v-premium", "refused")
+    pick(view, "pocket-tts:mary")
+    refute has_element?(view, "[data-role=voice-service-notice]")
+    pick(view, "pocket-tts:alba")
+    assert notice(view) =~ "Pocket TTS (Alba) didn't sound right"
+  end
+
   test "retry_has_44px_target", %{conn: conn} do
     view = ready!(conn)
 

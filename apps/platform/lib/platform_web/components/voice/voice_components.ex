@@ -1151,7 +1151,9 @@ defmodule PlatformWeb.Components.Voice do
     rows =
       Enum.map(assigns.voices, fn v ->
         chosen? = v.id == assigns.voice
-        state = voice_state(v, chosen?, assigns.fallback)
+        # The plugin's reason is about the voice it was asked for, which a
+        # newer pick need not be (task 01a22e7c stage 5).
+        state = voice_state(v, v.id == assigns.speaking_for, assigns.fallback)
 
         %{
           voice: v,
@@ -1262,17 +1264,20 @@ defmodule PlatformWeb.Components.Voice do
 
   @doc """
   The voice really producing sound (task 01a22e7c): the plugin's `speaking`
-  while it reports a fallback for the voice chosen now; else the chosen voice
-  when it can read (a system voice, or a Pocket voice that is ready and not
-  refused); else the best system voice, which reads in its place. nil when
-  the plugin says none can.
+  while it reports a fallback, for the voice chosen now or for an earlier
+  pick it has not read a reply in since (stage 5: a new pick moves "Speaking
+  now" only once the plugin speaks in it); else the chosen voice when it can
+  read (a system voice, or a Pocket voice that is ready and not refused);
+  else the best system voice, which reads in its place. nil when the plugin
+  says none can.
   """
   def speaking_voice(voices, current, speaking, speaking_for, fallback)
 
   def speaking_voice(_voices, nil, _speaking, _for, _fallback), do: nil
 
-  def speaking_voice(_voices, %{id: id}, speaking, id, fallback) when is_binary(fallback),
-    do: speaking
+  def speaking_voice(_voices, _current, speaking, speaking_for, fallback)
+      when is_binary(speaking_for) and is_binary(fallback),
+      do: speaking
 
   def speaking_voice(voices, %{quality: "neural"} = current, _speaking, _for, _fallback) do
     ready? = match?(%{model: %{state: "ready"}}, current) and Map.get(current, :refused) != true
@@ -1291,7 +1296,9 @@ defmodule PlatformWeb.Components.Voice do
 
   @doc """
   A row's state label and its text button (P4/P5, canvas 01a22e7e), as
-  `%{text, action}`; `action` is nil, `:retry` or `:download`.
+  `%{text, action}`; `action` is nil, `:retry` or `:download`. `reported?`
+  is whether the plugin's `fallback` reason is about this row's voice: the
+  voice it was last asked to read in, not necessarily the one chosen now.
 
       iex> PlatformWeb.Components.Voice.voice_state(%{quality: "neural", model: %{state: "downloading", received: 40, total: 100}}, true, nil)
       %{text: "Downloading… 40%", action: nil}
@@ -1299,13 +1306,13 @@ defmodule PlatformWeb.Components.Voice do
       iex> PlatformWeb.Components.Voice.voice_state(%{quality: "premium"}, false, "no_tts")
       %{text: "Not available on this phone", action: nil}
   """
-  def voice_state(voice, chosen?, fallback)
+  def voice_state(voice, reported?, fallback)
 
-  def voice_state(%{quality: "neural"} = v, chosen?, fallback) do
+  def voice_state(%{quality: "neural"} = v, reported?, fallback) do
     model = Map.get(v, :model) || %{state: "absent", received: 0, total: 0}
 
     cond do
-      Map.get(v, :refused) == true or (chosen? and fallback == "refused") ->
+      Map.get(v, :refused) == true or (reported? and fallback == "refused") ->
         %{text: "Can't play on this phone", action: nil}
 
       model.state == "ready" ->
@@ -1314,7 +1321,7 @@ defmodule PlatformWeb.Components.Voice do
       model.state in ~w(downloading compiling) ->
         %{text: "Downloading… #{percent(model)}%", action: nil}
 
-      model.state == "failed" or (chosen? and fallback == "download_failed") ->
+      model.state == "failed" or (reported? and fallback == "download_failed") ->
         %{text: "Couldn't download.", action: :retry}
 
       true ->
@@ -1322,10 +1329,10 @@ defmodule PlatformWeb.Components.Voice do
     end
   end
 
-  def voice_state(_system, _chosen?, "no_tts"),
+  def voice_state(_system, _reported?, "no_tts"),
     do: %{text: "Not available on this phone", action: nil}
 
-  def voice_state(_system, _chosen?, _fallback), do: %{text: "Built into this phone", action: nil}
+  def voice_state(_system, _reported?, _fallback), do: %{text: "Built into this phone", action: nil}
 
   # "Download · 3.1 MB" (decimal megabytes, one decimal); "Download" without a size.
   defp download_label(%{size: size}) when is_integer(size) and size > 0,
