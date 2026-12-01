@@ -108,21 +108,21 @@ final class PrivacyManifestTests: XCTestCase {
         }
     }
 
-    /// The single list App Store Connect's nutrition labels copy: everything
-    /// linked to the user, for app functionality only, never for tracking.
+    /// The single list App Store Connect's nutrition labels copy (option (b),
+    /// chosen 2026-12-01): only the Device ID (the push token the push relay
+    /// receives), for app functionality, not linked to the user, never for
+    /// tracking. Everything else lives on the user's own server, which is not
+    /// collection by the developer.
     func testAppDeclaresWhatItCollects() {
         guard let plist = manifest(in: appBundle.bundleURL) else { return }
         let types = plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]] ?? []
         let names = Set(types.compactMap { $0["NSPrivacyCollectedDataType"] as? String })
-        let want: Set<String> = [
-            "NSPrivacyCollectedDataTypeName", "NSPrivacyCollectedDataTypeEmailAddress", "NSPrivacyCollectedDataTypeEmailsOrTextMessages",
-            "NSPrivacyCollectedDataTypePhotosorVideos", "NSPrivacyCollectedDataTypeAudioData", "NSPrivacyCollectedDataTypeDeviceID",
-        ]
+        let want: Set<String> = ["NSPrivacyCollectedDataTypeDeviceID"]
         XCTAssertEqual(names, want)
         XCTAssertEqual(types.count, want.count, "each collected type is listed once")
         for type in types {
             let name = type["NSPrivacyCollectedDataType"] as? String ?? "?"
-            XCTAssertEqual(type["NSPrivacyCollectedDataTypeLinked"] as? Bool, true, "\(name) is linked to the user")
+            XCTAssertEqual(type["NSPrivacyCollectedDataTypeLinked"] as? Bool, false, "\(name) is not linked to the user")
             XCTAssertEqual(type["NSPrivacyCollectedDataTypeTracking"] as? Bool, false, "\(name) is not used for tracking")
             let purposes = type["NSPrivacyCollectedDataTypePurposes"] as? [String]
             XCTAssertEqual(purposes, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"], "\(name) is for app functionality")
