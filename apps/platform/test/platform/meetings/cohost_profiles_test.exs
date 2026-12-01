@@ -166,5 +166,33 @@ defmodule Platform.Meetings.CohostProfilesTest do
       System.put_env(@env, path <> ".missing")
       assert {:error, :enoent} = CohostProfiles.import_from_env()
     end
+
+    # Boot behaviour (Dalton's question before #318 merges): the boot task
+    # calls import_from_env/0 and nothing else, so each refusal here is a
+    # boot that carries on with no profile, and only a log line says why.
+    test "a missing file is refused without raising and writes nothing", %{path: path} do
+      File.rm!(path)
+      System.put_env(@env, path)
+
+      assert {:error, :enoent} = CohostProfiles.import_from_env()
+      assert CohostProfiles.get() == nil
+    end
+
+    test "a file that is not JSON is refused without raising and writes nothing", %{path: path} do
+      File.write!(path, ~s({"name": "Studio", "persona": ))
+      System.put_env(@env, path)
+
+      assert {:error, %Jason.DecodeError{}} = CohostProfiles.import_from_env()
+      assert CohostProfiles.get() == nil
+    end
+
+    test "JSON that is not an object is refused without raising and writes nothing",
+         %{path: path} do
+      File.write!(path, ~s(["Studio", "persona", "briefing"]))
+      System.put_env(@env, path)
+
+      assert {:error, :not_a_json_object} = CohostProfiles.import_from_env()
+      assert CohostProfiles.get() == nil
+    end
   end
 end
