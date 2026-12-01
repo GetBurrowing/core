@@ -25,6 +25,11 @@ def main():
     parser.add_argument("--clip", required=True, type=Path)
     parser.add_argument("--tool-source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--base-profile",
+        default="podcast",
+        help="built-in clip profile the fixture profile extends (payload.base_profile)",
+    )
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -193,7 +198,7 @@ def main():
     assets["music"] = song
     profile = output / "fixture-profile.toml"
     profile.write_text(
-        'extends = "how-to-computer"\n[brain]\nbackend="ollama"\n[privacy]\nmode="local"\n'
+        f'extends = "{args.base_profile}"\n[brain]\nbackend="ollama"\n[privacy]\nmode="local"\n'
         '[reframe]\nmode="off"\nwidth=360\nheight=640\n'
         '[selection]\naudio_features=false\n[speakers]\nenabled=false\n[editing]\npunch="off"\n[captions]\nstyle="plain"\nhook_title=true\n'
         "size_frac=0.05\n[output]\nrequire_approval=true\n"

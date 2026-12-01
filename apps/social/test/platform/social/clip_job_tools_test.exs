@@ -109,7 +109,7 @@ defmodule Platform.Social.ClipJobToolsTest do
     assert listed.id == job.id
     assert {listed.kind, listed.status} == {"new_clip", "queued"}
     assert listed.payload["clip_user_profile"] == "burrow-" <> w.profile.id
-    assert listed.payload["base_profile"] == "how-to-computer"
+    assert listed.payload["base_profile"] == "podcast"
     assert {listed.payload["in_s"], listed.payload["out_s"]} == {120.0, 162.0}
     assert listed.payload["look_delta"] == %{}
 

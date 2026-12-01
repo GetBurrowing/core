@@ -23,9 +23,9 @@ defmodule PlatformWeb.GoalsCreateEndToEndTest do
   import Ecto.Query
 
   @examples %{
-    yt: %{
-      opening: "I want How to Computer to be a big channel. Really big.",
-      title: "Grow How to Computer to 1M subscribers"
+    nl: %{
+      opening: "I want our newsletter to be big. Really big.",
+      title: "Grow the newsletter to 1M subscribers"
     },
     es: %{opening: "I want to learn Spanish.", title: "Get by in Spanish by June"}
   }
@@ -247,12 +247,12 @@ defmodule PlatformWeb.GoalsCreateEndToEndTest do
 
   # ── tests ─────────────────────────────────────────────────────────────────
 
-  test "How to Computer end to end: create, research, cited goal_do", c do
-    child = converse!(c.conn, c.user, c.lead, :yt)
-    {goal, takeaways} = create_and_research!(child, c.user, c.lead, :yt)
+  test "Newsletter end to end: create, research, cited goal_do", c do
+    child = converse!(c.conn, c.user, c.lead, :nl)
+    {goal, takeaways} = create_and_research!(child, c.user, c.lead, :nl)
 
     goal = Repo.one!(from(g in Goals.Goal, where: g.id == ^goal.id))
-    assert goal.title == "Grow How to Computer to 1M subscribers"
+    assert goal.title == "Grow the newsletter to 1M subscribers"
     assert goal.unit == "subscribers"
     assert goal.source_key == "self_reported"
     assert goal.agent_mode == "do"
@@ -277,7 +277,7 @@ defmodule PlatformWeb.GoalsCreateEndToEndTest do
                "goal_do",
                predicted(%{
                  "wake_up_id" => wake.id,
-                 "title" => "Scheduled Monday's video",
+                 "title" => "Scheduled Monday's issue",
                  "takeaway_id" => cited.id
                }),
                c.lead
@@ -360,8 +360,8 @@ defmodule PlatformWeb.GoalsCreateEndToEndTest do
   end
 
   test "a takeaway with no source is refused and the page keeps three rows", c do
-    child = converse!(c.conn, c.user, c.lead, :yt)
-    {goal, _} = create_and_research!(child, c.user, c.lead, :yt)
+    child = converse!(c.conn, c.user, c.lead, :nl)
+    {goal, _} = create_and_research!(child, c.user, c.lead, :nl)
     before = Repo.aggregate(Goals.Entry, :count)
 
     args = %{"title" => "Unsourced", "body" => "No source given."}

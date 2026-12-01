@@ -286,7 +286,7 @@ defmodule Platform.Social.ClipJobsTest do
       p = job.payload
       assert p["clip_user_profile"] == "burrow-" <> w.profile.id
       assert String.length(p["clip_user_profile"]) == String.length("burrow-") + 36
-      assert p["base_profile"] == "how-to-computer"
+      assert p["base_profile"] == "podcast"
       assert p["kind"] == "rerender"
       assert p["clip_id"] == clip.id
       assert p["profile_name"] == w.profile.name
@@ -309,12 +309,31 @@ defmodule Platform.Social.ClipJobsTest do
       assert old_look["cap"]["size"] == 5.8
     end
 
+    test "the base profile is install config, read on each enqueue", w do
+      previous = Application.fetch_env(:social, :clip_base_profile)
+      Application.put_env(:social, :clip_base_profile, "studio")
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:social, :clip_base_profile, value)
+          :error -> Application.delete_env(:social, :clip_base_profile)
+        end
+      end)
+
+      {_clip, job} = new_clip!(w)
+      assert job.payload["base_profile"] == "studio"
+      assert ClipJobs.base_profile() == "studio"
+
+      Application.delete_env(:social, :clip_base_profile)
+      assert ClipJobs.base_profile() == "podcast"
+    end
+
     test "a new clip's payload: full profile id, base profile, empty delta, episode source", w do
       {clip, job} = new_clip!(w)
       p = job.payload
 
       assert p["clip_user_profile"] == "burrow-" <> w.profile.id
-      assert p["base_profile"] == "how-to-computer"
+      assert p["base_profile"] == "podcast"
       assert {p["in_s"], p["out_s"]} == {120.0, 162.0}
       assert p["look_delta"] == %{}
       assert p["clip_overrides"] == %{"mapped" => %{}, "unmapped" => []}

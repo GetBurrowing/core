@@ -64,7 +64,7 @@ defmodule Platform.Goals.DevRetroSeed do
 
     try do
       slowdown(user, org, coach, day)
-      video = review(user, org, coach, day, "How to Computer", "do", -5, false)
+      video = review(user, org, coach, day, "Grow the newsletter", "do", -5, false)
       spanish = review(user, org, coach, day, "Get by in Spanish by June", "coach", -5, false)
       flat = review(user, org, coach, day, "Build a steady writing habit", "do", -7, true)
 

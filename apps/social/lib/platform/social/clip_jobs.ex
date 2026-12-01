@@ -62,12 +62,19 @@ defmodule Platform.Social.ClipJobs do
     ClipClosingVideo
   }
 
-  @base_profile "how-to-computer"
   @result_keys ~w(file_id title caption speaker episode_code platforms duration_s width height
                   source_label actual_in_s actual_out_s caption_fixes candidate_id alternate_id headline_applied)
   @meta_keys ~w(title caption speaker episode_code)
 
   @type error :: {:error, atom() | tuple() | Ecto.Changeset.t()}
+
+  @doc """
+  The built-in clip profile every user profile extends, sent to the runner as
+  `payload.base_profile`. Install config (`:social, :clip_base_profile`, set
+  from `SOCIAL_CLIP_BASE_PROFILE`), read on each call; defaults to `"podcast"`.
+  """
+  @spec base_profile() :: String.t()
+  def base_profile, do: Application.get_env(:social, :clip_base_profile, "podcast")
 
   @doc "The keys `complete/4` takes from a result; everything else is dropped."
   @spec result_keys() :: [String.t()]
@@ -624,7 +631,7 @@ defmodule Platform.Social.ClipJobs do
       "profile_id" => profile.id,
       "profile_name" => profile.name,
       "clip_user_profile" => clip_user_profile(profile),
-      "base_profile" => @base_profile,
+      "base_profile" => base_profile(),
       "title" => clip && clip.title,
       "episode" => %{
         "source_url" => clip && clip.source_url,

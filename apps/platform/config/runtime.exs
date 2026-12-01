@@ -1254,3 +1254,16 @@ config :platform,
 if manifest = System.get_env("GAME_PUBLICATIONS_JSON") do
   config :platform, :game_publications, Jason.decode!(manifest)
 end
+
+# Social clips: the built-in clip profile every clip user profile extends,
+# sent to the clip runner as payload.base_profile. An install whose clip tool
+# ships its own show profile names it here. Tests set it per test.
+if config_env() != :test do
+  clip_base_profile =
+    case System.get_env("SOCIAL_CLIP_BASE_PROFILE") do
+      value when value in [nil, ""] -> "podcast"
+      value -> String.trim(value)
+    end
+
+  config :social, :clip_base_profile, clip_base_profile
+end

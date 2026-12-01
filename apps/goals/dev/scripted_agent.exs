@@ -2,7 +2,7 @@
 # stage 3). For screenshots and review ONLY: it lives outside priv and lib,
 # so it never ships. Run inside the dev container, from apps/goals:
 #
-#     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com yt
+#     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com nl
 #     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com es
 #
 # The user must have started a New goal conversation on /m/goals?new=1 (or
@@ -19,13 +19,13 @@
 #
 # Stage 4, after the person pressed Create goal:
 #
-#     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com yt research
-#     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com yt cite
+#     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com nl research
+#     GOALS_ENABLED=true mix run dev/scripted_agent.exs you@example.com nl cite
 #
 # `research` plays the coach's answer to the confirmed signal on the
 # person's latest confirmed conversation: the researching message in its space
 # and three takeaways through `goal_takeaway_add`. `cite` runs the goal's
-# clock to its first slot and closes that wake-up with `goal_do` (yt) or a
+# clock to its first slot and closes that wake-up with `goal_do` (nl) or a
 # practice `goal_ask` (es) citing the first takeaway.
 Code.require_file("../test/support/scripted_agent.ex", __DIR__)
 
@@ -57,7 +57,7 @@ case System.argv() do
         IO.puts("agents_leader already held by #{id}")
     end
 
-  [email, example, action] when example in ["yt", "es"] and action in ["research", "cite"] ->
+  [email, example, action] when example in ["nl", "es"] and action in ["research", "cite"] ->
     import Ecto.Query, only: [from: 2]
     user = user_for.(email)
     {:ok, lead} = Goals.lead_agent(user)
@@ -110,8 +110,8 @@ case System.argv() do
 
         {tool, args} =
           case example do
-            :yt ->
-              {"goal_do", Map.put(base, "title", "Scheduled Monday's video")}
+            :nl ->
+              {"goal_do", Map.put(base, "title", "Scheduled Monday's issue")}
 
             :es ->
               {"goal_ask",
@@ -131,7 +131,7 @@ case System.argv() do
         IO.puts("#{tool} closed the first check-in citing #{inspect(takeaway.title)}")
     end
 
-  [email, example | rest] when example in ["yt", "es"] ->
+  [email, example | rest] when example in ["nl", "es"] ->
     user = user_for.(email)
     {:ok, lead} = Goals.lead_agent(user)
 
@@ -149,5 +149,5 @@ case System.argv() do
     end
 
   _ ->
-    raise "usage: mix run dev/scripted_agent.exs <email> yt|es [start <text> | research | cite] | <email> lead"
+    raise "usage: mix run dev/scripted_agent.exs <email> nl|es [start <text> | research | cite] | <email> lead"
 end

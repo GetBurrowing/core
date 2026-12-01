@@ -5,7 +5,7 @@ defmodule Platform.Goals.ScriptedAgent do
   (`apps/goals/dev/scripted_agent.exs`) only; never under lib.
 
   It plays the two example conversations of canvas 01a15ef6 node `p`
-  (screen `create`): `:yt` (How to Computer) and `:es` (Spanish). It can do
+  (screen `create`): `:nl` (a newsletter) and `:es` (Spanish). It can do
   nothing a real agent could not: it records the proposal through
   `Platform.Goals.Tools.execute("goal_propose", ...)` with the agent's id in
   the context, reads the proposal's conversation space with
@@ -37,10 +37,10 @@ defmodule Platform.Goals.ScriptedAgent do
   @summary "Here's your goal. Have a look before I set it up."
 
   @doc "The example's turns: `{settle(answer), sentence, replies}` each."
-  def script(:yt) do
+  def script(:nl) do
     [
       {fn _ -> %{} end,
-       "Good one. “Big” is easiest to steer by with one number, and for a YouTube channel that's subscribers. How big is big?",
+       "Good one. “Big” is easiest to steer by with one number, and for a newsletter that's subscribers. How big is big?",
        ["1 million", "100,000", "Not sure, you pick"]},
       {fn answer ->
          target = if answer == "100,000", do: "100000", else: "1000000"
@@ -60,13 +60,13 @@ defmodule Platform.Goals.ScriptedAgent do
            ]
          }
        end,
-       "1 million is a long road, so let's break it into stops. Most channels learn what works on the way to their first 1,000, so that stop is about learning, not numbers.",
+       "1 million is a long road, so let's break it into stops. Most newsletters learn what works on the way to their first 1,000, so that stop is about learning, not numbers.",
        ["Sounds good", "Change the stops"]},
       {fn _ -> %{} end,
-       "Where should the number come from? There is nothing to connect for a channel yet, so the subscriber count comes from you.",
+       "Where should the number come from? There is nothing to connect for a newsletter yet, so the subscriber count comes from you.",
        ["I'll enter it by hand"]},
       {fn _ -> %{"source_key" => "self_reported"} end,
-       "For a channel I can do a lot of the work myself: pick topics from your comments, draft scripts, edit and schedule. I'll ask before anything goes public, and you film. Should I work that way, or just advise?",
+       "For a newsletter I can do a lot of the work myself: pick topics from your readers' replies, draft issues, edit and schedule. I'll ask before anything goes out, and you have the last word. Should I work that way, or just advise?",
        ["Yes, do the work", "Just advise me"]},
       {fn answer ->
          %{"agent_mode" => if(answer == "Just advise me", do: "advise", else: "do")}
@@ -80,7 +80,7 @@ defmodule Platform.Goals.ScriptedAgent do
       {fn answer ->
          %{
            "outreach" => Map.get(@nudge_values, answer, "gentle"),
-           "title" => "Grow How to Computer to 1M subscribers",
+           "title" => "Grow the newsletter to 1M subscribers",
            "ready" => true
          }
        end, @summary, []}
@@ -134,7 +134,7 @@ defmodule Platform.Goals.ScriptedAgent do
   end
 
   @doc "Plays the agent's next turn in `proposal`'s conversation."
-  def next_turn(agent, proposal, example) when example in [:yt, :es] do
+  def next_turn(agent, proposal, example) when example in [:nl, :es] do
     messages =
       Chat.list_messages(proposal.space_id,
         after_id: proposal.first_message_id,
@@ -166,7 +166,7 @@ defmodule Platform.Goals.ScriptedAgent do
   @researching_start "I'm researching how people reach goals like this one."
   @researching_end "I'll put a short read in tomorrow's briefing, and every suggestion I make will say which finding it came from."
   @researching_middle %{
-    yt: "For How to Computer, that means what made small help channels grow.",
+    nl: "For a newsletter, that means what made small newsletters grow.",
     es: "For Spanish, that means how adults learn a language in their spare time."
   }
 
@@ -175,34 +175,34 @@ defmodule Platform.Goals.ScriptedAgent do
     do: Enum.join([@researching_start, @researching_middle[example], @researching_end], " ")
 
   @doc "The example's three takeaways: `goal_takeaway_add` arguments, minus the goal id."
-  def takeaways(:yt) do
+  def takeaways(:nl) do
     [
       %{
-        "title" => "Small help channels grow from search, not the feed",
+        "title" => "Small newsletters grow from forwards, not ads",
         "body" =>
-          "Channels that answer one exact question per video get found for years through search. Their first 1,000 subscribers mostly arrive from a handful of evergreen answers.",
+          "Newsletters that answer one reader question per issue get forwarded for months. Their first 1,000 subscribers mostly arrive from a handful of forwarded issues.",
         "sources" => [
-          %{"name" => "YouTube Creator Academy", "url" => "https://www.youtube.com/creators/"},
-          %{"name" => "Think Media, small channel growth"}
+          %{"name" => "Newsletter growth guide", "url" => "https://example.com/newsletter-growth"},
+          %{"name" => "Notes from small newsletter writers"}
         ],
-        "doing" => "Each week I pick one question from your comments and draft the answer video."
+        "doing" => "Each week I pick one question from your readers' replies and draft the answer issue."
       },
       %{
         "title" => "A steady schedule beats a burst",
         "body" =>
-          "Channels that kept one upload a week for six months grew more than ones that posted daily and then stopped.",
-        "sources" => [%{"name" => "vidIQ upload frequency study"}],
-        "doing" => "I schedule one video a week and warn you two days before a gap."
+          "Newsletters that kept one issue a week for six months grew more than ones that sent daily and then stopped.",
+        "sources" => [%{"name" => "A send frequency study"}],
+        "doing" => "I schedule one issue a week and warn you two days before a gap."
       },
       %{
-        "title" => "Titles that name the problem get clicked",
+        "title" => "Subject lines that name the problem get opened",
         "body" =>
-          "Help videos titled with the viewer's own words (\"printer says offline\") outperform clever titles.",
+          "Issues whose subject uses the reader's own words (\"printer says offline\") outperform clever subjects.",
         "sources" => [
-          %{"name" => "TubeBuddy title tests"},
-          %{"name" => "Paddy Galloway, packaging notes"}
+          %{"name" => "Subject line tests"},
+          %{"name" => "Notes on newsletter packaging"}
         ],
-        "doing" => "I draft three titles per video from the words people use in comments."
+        "doing" => "I draft three subject lines per issue from the words readers use in replies."
       }
     ]
   end
@@ -244,7 +244,7 @@ defmodule Platform.Goals.ScriptedAgent do
   Plays the agent's response to the confirmed signal `prompt` (the
   `goals.research` prompt). Returns `{:ok, [takeaway entry]}`.
   """
-  def research(agent, prompt, example) when is_binary(prompt) and example in [:yt, :es] do
+  def research(agent, prompt, example) when is_binary(prompt) and example in [:nl, :es] do
     [_, proposal_id] = Regex.run(~r/conversation ([0-9a-f-]{36})/, prompt)
     [_, goal_id] = Regex.run(~r/Goal id: ([0-9a-f-]{36})/, prompt)
     research(agent, proposal_id, goal_id, example)

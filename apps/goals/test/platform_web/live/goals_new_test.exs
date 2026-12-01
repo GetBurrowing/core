@@ -16,7 +16,7 @@ defmodule PlatformWeb.GoalsNewTest do
   alias Platform.Goals.Tools
   alias Platform.Repo
 
-  @yt "I want How to Computer to be a big channel. Really big."
+  @nl "I want our newsletter to be big. Really big."
   @greeting "Hi Alex. What do you want to achieve? It can be anything. Say it however it comes to mind, and I'll help turn it into something we can steer by."
   @placeholder "For example: start a small woodworking business, run a half marathon by spring, or get our first 10 paying customers"
 
@@ -224,18 +224,18 @@ defmodule PlatformWeb.GoalsNewTest do
     assert has_element?(child, "[data-role='goals-new-examples']", "Try an example:")
 
     assert texts(child, "[data-role='goals-new-example']") == [
-             "Grow How to Computer",
+             "Grow the newsletter",
              "Learn Spanish"
            ]
 
-    child |> element("[data-example='yt']") |> render_click()
+    child |> element("[data-example='nl']") |> render_click()
 
     assert child
            |> render()
            |> Floki.parse_fragment!()
            |> Floki.find("input[name='text']")
            |> Floki.attribute("value") ==
-             [@yt]
+             [@nl]
 
     child |> element("[data-example='es']") |> render_click()
 
@@ -270,14 +270,14 @@ defmodule PlatformWeb.GoalsNewTest do
     child = open(conn, user)
     before = message_count()
 
-    send_text(child, @yt)
+    send_text(child, @nl)
 
     proposal = proposal!(user)
     assert message_count() == before + 1
-    assert {:ok, [%{from: :person, content: @yt}]} = Goals.conversation(user, proposal.id)
+    assert {:ok, [%{from: :person, content: @nl}]} = Goals.conversation(user, proposal.id)
 
     assert texts(child, "[data-role='goals-new-message'][data-from='person'] .chat-markdown") == [
-             @yt
+             @nl
            ]
 
     refute has_element?(child, "[data-role='goals-new-examples']")
@@ -286,18 +286,18 @@ defmodule PlatformWeb.GoalsNewTest do
     assert_received {:signal, _}
   end
 
-  test "How to Computer: live turns, replies, journey, settled lines, summary and Create goal", %{
+  test "Newsletter: live turns, replies, journey, settled lines, summary and Create goal", %{
     conn: conn,
     user: user
   } do
     lead = lead!(user)
     child = open(conn, user)
-    send_text(child, @yt)
+    send_text(child, @nl)
 
-    turn!(lead, user, :yt)
+    turn!(lead, user, :nl)
 
     assert texts(child, "[data-role='goals-new-message'][data-from='agent'] .chat-markdown") == [
-             "Good one. “Big” is easiest to steer by with one number, and for a YouTube channel that's subscribers. How big is big?"
+             "Good one. “Big” is easiest to steer by with one number, and for a newsletter that's subscribers. How big is big?"
            ]
 
     assert texts(child, "[data-role='goals-new-reply']") == [
@@ -312,7 +312,7 @@ defmodule PlatformWeb.GoalsNewTest do
     assert {:ok, msgs} = Goals.conversation(user, proposal!(user).id)
     assert List.last(msgs).content == "1 million"
 
-    turn!(lead, user, :yt)
+    turn!(lead, user, :nl)
     assert has_element?(child, "[data-role='goals-new-journey'] [data-role='goal-stop']")
 
     assert stop_texts(child) == [
@@ -334,7 +334,7 @@ defmodule PlatformWeb.GoalsNewTest do
     tap_first!(child)
 
     for _ <- 3..6 do
-      turn!(lead, user, :yt)
+      turn!(lead, user, :nl)
       tap_first!(child)
     end
 
@@ -349,11 +349,11 @@ defmodule PlatformWeb.GoalsNewTest do
     refute has_element?(child, "[data-role='goals-new-summary']")
     refute has_element?(child, "[data-role='goals-new-create']")
 
-    turn!(lead, user, :yt)
+    turn!(lead, user, :nl)
     assert settled(child, "outreach") == ["Nudges: gentle, one line in your briefing"]
 
     assert texts(child, "[data-role='goals-new-summary-title']") == [
-             "Grow How to Computer to 1M subscribers"
+             "Grow the newsletter to 1M subscribers"
            ]
 
     assert texts(child, "[data-role='goals-new-first-stop']") == [
@@ -382,7 +382,7 @@ defmodule PlatformWeb.GoalsNewTest do
     {:ok, [card]} = Goals.describe_goals(user)
     assert card.goal.owner_user_id == user.id
     assert card.goal.coach_agent_id == lead.id
-    assert card.goal.title == "Grow How to Computer to 1M subscribers"
+    assert card.goal.title == "Grow the newsletter to 1M subscribers"
 
     assert has_element?(
              child,
@@ -599,8 +599,8 @@ defmodule PlatformWeb.GoalsNewTest do
   } do
     lead = lead!(user)
     child = open(conn, user)
-    send_text(child, @yt)
-    turn!(lead, user, :yt)
+    send_text(child, @nl)
+    turn!(lead, user, :nl)
 
     render_click(child, "new_reply", %{"index" => "1", "label" => "CRAFTED-LABEL"})
     {:ok, messages} = Goals.conversation(user, proposal!(user).id)
@@ -619,8 +619,8 @@ defmodule PlatformWeb.GoalsNewTest do
   } do
     lead = lead!(user)
     child = open(conn, user)
-    send_text(child, @yt)
-    turn!(lead, user, :yt)
+    send_text(child, @nl)
+    turn!(lead, user, :nl)
     proposal = proposal!(user)
 
     {:ok, system} =
@@ -678,7 +678,7 @@ defmodule PlatformWeb.GoalsNewTest do
     refute has_element?(child, "[data-role='goals-coach-card']")
     assert texts(child, "[data-role='goals-new-send']") == ["Send"]
 
-    send_text(child, @yt)
+    send_text(child, @nl)
 
     assert has_element?(
              child,
@@ -696,7 +696,7 @@ defmodule PlatformWeb.GoalsNewTest do
            |> render()
            |> Floki.parse_fragment!()
            |> Floki.find("[data-role='goals-new-box'] input[name='text']")
-           |> Floki.attribute("value") == [@yt]
+           |> Floki.attribute("value") == [@nl]
 
     refute has_element?(child, "[data-role='goals-new-message']")
     assert message_count() == before
@@ -705,10 +705,10 @@ defmodule PlatformWeb.GoalsNewTest do
 
     # After the grant the next send starts the conversation and the block goes.
     grant_goals_tools!(lead)
-    send_text(child, @yt)
+    send_text(child, @nl)
 
     refute has_element?(child, "[data-role='goals-new-refused']")
-    assert {:ok, [%{from: :person, content: @yt}]} = Goals.conversation(user, proposal!(user).id)
+    assert {:ok, [%{from: :person, content: @nl}]} = Goals.conversation(user, proposal!(user).id)
     assert_received {:signal, _}
   end
 
@@ -716,7 +716,7 @@ defmodule PlatformWeb.GoalsNewTest do
     lead!(user)
     Application.put_env(:goals, :wake_up_dispatcher, fn _ -> {:error, :runtime_offline} end)
     child = open(conn, user)
-    send_text(child, @yt)
+    send_text(child, @nl)
 
     assert proposal!(user).delivery == "offline"
 
@@ -731,7 +731,7 @@ defmodule PlatformWeb.GoalsNewTest do
     agent = agent!() |> Ecto.Changeset.change(name: "Dalton") |> Repo.update!()
     {:ok, _} = Platform.Roles.assign_role(Chat.Sidebar.agents_leader_role(), agent.id)
     child = open(conn, user)
-    send_text(child, @yt)
+    send_text(child, @nl)
 
     assert proposal!(user).delivery == "no_runtime"
     assert has_element?(child, "[data-role='goals-new-offline']")
@@ -740,7 +740,7 @@ defmodule PlatformWeb.GoalsNewTest do
   test "Start over cancels the open conversation", %{conn: conn, user: user} do
     lead!(user)
     child = open(conn, user)
-    send_text(child, @yt)
+    send_text(child, @nl)
     proposal = proposal!(user)
 
     child |> element("[data-role='goals-new-start-over']") |> render_click()
@@ -767,18 +767,18 @@ defmodule PlatformWeb.GoalsNewTest do
     for view <- [one, two, theirs],
         do: assert(has_element?(view, "[data-role='goals-new-examples']"))
 
-    send_text(one, @yt)
+    send_text(one, @nl)
 
     # No remount: the same view process re-reads on the person's topic.
-    assert texts(two, person) == [@yt]
+    assert texts(two, person) == [@nl]
     refute has_element?(two, "[data-role='goals-new-examples']")
     assert has_element?(two, "[data-role='goals-new-start-over']", "Start over")
 
     send_text(one, "AMBER-KESTREL second turn")
-    turn!(lead, user, :yt)
+    turn!(lead, user, :nl)
 
     for view <- [one, two] do
-      assert texts(view, person) == [@yt, "AMBER-KESTREL second turn"]
+      assert texts(view, person) == [@nl, "AMBER-KESTREL second turn"]
       assert [reply] = texts(view, agent)
       assert reply =~ "How big is big?"
     end
@@ -799,19 +799,19 @@ defmodule PlatformWeb.GoalsNewTest do
     :ok = Goals.subscribe_proposals(user)
 
     # The lead lacks the Goals tools: the transaction writes nothing.
-    assert Goals.start_goal_conversation(user, @yt) == {:error, :lead_missing_goals_tools}
+    assert Goals.start_goal_conversation(user, @nl) == {:error, :lead_missing_goals_tools}
     refute_received {:goal_proposal_changed, _}
     assert has_element?(two, "[data-role='goals-new-examples']")
-    refute render(two) =~ @yt
+    refute render(two) =~ @nl
 
     # Positive control: the same subscription hears a start that commits.
     grant_goals_tools!(lead)
-    {:ok, started} = Goals.start_goal_conversation(user, @yt)
+    {:ok, started} = Goals.start_goal_conversation(user, @nl)
     id = started.id
     assert_received {:goal_proposal_changed, ^id}
 
     assert texts(two, "[data-role='goals-new-message'][data-from='person'] .chat-markdown") == [
-             @yt
+             @nl
            ]
 
     # A second start rolls back (one open proposal per person): nothing more.
@@ -895,7 +895,7 @@ defmodule PlatformWeb.GoalsNewTest do
       assert has_element?(child, "[data-agent-id='#{brosnan.id}'][data-selected='true']")
       assert texts(child, "[data-role='goals-new-meta'] [data-role='agent-name']") == ["Brosnan"]
 
-      send_text(child, @yt)
+      send_text(child, @nl)
 
       proposal = proposal!(user)
       assert proposal.agent_id == brosnan.id
@@ -931,7 +931,7 @@ defmodule PlatformWeb.GoalsNewTest do
 
         render_click(child, "new_pick_coach", %{"agent_id" => forged})
         refute has_element?(child, "[data-role='goals-new-coach-refused']")
-        send_text(child, @yt)
+        send_text(child, @nl)
 
         assert has_element?(
                  child,
@@ -952,7 +952,7 @@ defmodule PlatformWeb.GoalsNewTest do
                |> render()
                |> Floki.parse_fragment!()
                |> Floki.find("[data-role='goals-new-box'] input[name='text']")
-               |> Floki.attribute("value") == [@yt]
+               |> Floki.attribute("value") == [@nl]
 
         html = render(child)
         {note_at, _} = :binary.match(html, "data-role=\"goals-new-coach-refused\"")
@@ -961,7 +961,7 @@ defmodule PlatformWeb.GoalsNewTest do
       end
 
       # The default then starts normally and the note goes.
-      send_text(child, @yt)
+      send_text(child, @nl)
       assert proposal!(user).agent_id == lead.id
       refute has_element?(child, "[data-role='goals-new-coach-refused']")
     end
