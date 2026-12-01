@@ -72,7 +72,7 @@ defmodule Platform.Mobile.VoiceTurnsPushTest do
       :persistent_term.erase({PushRecorder, :owner})
     end)
 
-    user = create_user!()
+    user = consented_user!()
     n = System.unique_integer([:positive])
 
     agent =
@@ -147,7 +147,7 @@ defmodule Platform.Mobile.VoiceTurnsPushTest do
   end
 
   test "another user's turn id is refused and creates no DM for the caller", %{id: id} do
-    stranger = create_user!()
+    stranger = consented_user!()
     before = Repo.aggregate(Chat.Space, :count)
 
     assert {:error, :not_found} = VoiceTurns.await_reply(stranger, id, 0, 10)

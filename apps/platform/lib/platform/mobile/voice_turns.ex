@@ -30,7 +30,7 @@ defmodule Platform.Mobile.VoiceTurns do
 
   alias Platform.Agents.Agent
   alias Platform.Chat
-  alias Platform.Chat.{Message, Participant, Presence, Space}
+  alias Platform.Chat.{AiDisclosure, Message, Participant, Presence, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Repo
@@ -133,17 +133,20 @@ defmodule Platform.Mobile.VoiceTurns do
   is posted. Returns the DM's id and path segment.
 
   Errors: `:blank` (no words), `:invalid` (no `client_turn_id`),
-  `:not_found` (no such agent), `:forbidden` (not one the user may DM).
+  `:not_found` (no such agent), `:forbidden` (not one the user may DM),
+  `:ai_disclosure_required` (the person has not seen the AI disclosure,
+  `Platform.Chat.AiDisclosure.check/3`; nothing is posted).
   """
   @spec send_turn(map(), term(), term(), term()) ::
           {:ok, %{space_id: binary(), path_segment: String.t(), message_id: binary()}}
-          | {:error, :blank | :invalid | :not_found | :forbidden}
+          | {:error, :blank | :invalid | :not_found | :forbidden | :ai_disclosure_required}
   def send_turn(user, agent_id, text, client_turn_id) do
     with :ok <- check_text(text),
          :ok <- check_turn_id(client_turn_id),
          {:ok, agent} <- fetch_agent(agent_id),
          :ok <- if(dm_able?(user, agent.id), do: :ok, else: {:error, :forbidden}),
          {:ok, conn} <- open(user, agent),
+         :ok <- AiDisclosure.check(user, conn.space_id, text),
          {:ok, message} <- post_once(conn, text, client_turn_id) do
       space = Repo.get!(Space, conn.space_id)
 

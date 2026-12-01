@@ -289,7 +289,9 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     Repo.insert!(%User{
       name: "Voice viewer #{n}",
       email: "voice_front_door_#{n}@example.com",
-      oidc_sub: "oidc-voice-front-door-#{n}"
+      oidc_sub: "oidc-voice-front-door-#{n}",
+      # Past the AI disclosure (task 01a1934d): this file is not about it.
+      preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
     })
   end
 

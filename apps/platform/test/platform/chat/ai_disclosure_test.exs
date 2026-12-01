@@ -119,4 +119,51 @@ defmodule Platform.Chat.AiDisclosureTest do
       refute AiDisclosure.reaches_agent?(nil, "hi")
     end
   end
+
+  # The one gate every surface calls (task 01a1934d, Moore's finding: the
+  # Voice tab and the app API were ungated).
+  describe "check/3" do
+    test "a human posting to an agent without consent is refused; with consent allowed" do
+      user = user!("gate")
+      space = space!()
+      join_agent!(space, agent!("Gate Agent"))
+
+      assert AiDisclosure.check(user, space, "hi") == {:error, :ai_disclosure_required}
+      assert AiDisclosure.check(user.id, space.id, "hi") == {:error, :ai_disclosure_required}
+
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
+
+      # The stale struct still passes: consent given since it was loaded.
+      assert AiDisclosure.check(user, space, "hi") == :ok
+      assert AiDisclosure.check(user.id, space.id, "hi") == :ok
+    end
+
+    test "a human in a space with no agent is allowed without consent" do
+      user = user!("people")
+      space = space!()
+      assert AiDisclosure.check(user, space, "hi") == :ok
+      assert AiDisclosure.check(user.id, space.id, "hi") == :ok
+    end
+
+    test "an @-mention of a summonable agent in a people-only space is refused" do
+      user = user!("mention")
+      name = "Summon #{System.unique_integer([:positive])}"
+      _agent = agent!(name)
+
+      assert AiDisclosure.check(user, space!(), "@[#{name}] hi") ==
+               {:error, :ai_disclosure_required}
+    end
+
+    test "words spoken straight to an agent need consent" do
+      user = user!("voice")
+      agent = agent!("Voice Agent")
+      assert AiDisclosure.check(user, agent, nil) == {:error, :ai_disclosure_required}
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
+      assert AiDisclosure.check(user.id, agent, nil) == :ok
+    end
+
+    test "no person, no gate" do
+      assert AiDisclosure.check(nil, agent!("Nobody"), "hi") == :ok
+    end
+  end
 end

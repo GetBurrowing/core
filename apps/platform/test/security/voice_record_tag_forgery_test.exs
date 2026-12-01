@@ -147,6 +147,8 @@ defmodule Platform.Security.VoiceRecordTagForgeryTest do
 
   test "the app API drops a client-supplied voice tag", ctx do
     %{conn: conn, user: user, dm: dm, agent_p: agent_p} = ctx
+    # The app API checks the AI disclosure too (task 01a1934d).
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
     {verifier, challenge} = pkce()
     {:ok, code} = Mobile.issue_exchange_code(user, challenge)
     {:ok, %{token: token}} = Mobile.exchange_code(code, verifier, %{app_install_id: "install-1"})

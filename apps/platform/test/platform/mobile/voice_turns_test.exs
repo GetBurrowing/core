@@ -92,7 +92,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     # Task 01a2239d stage 3: with no on-device turn the default partner (the
     # front door the migration inserted) comes back at the epoch.
     test "the default partner at the 1970 epoch with no on-device turn" do
-      user = create_user!()
+      user = consented_user!()
       [front_door] = Repo.all(from(a in Agent, where: a.slug == "meeting-assistant"))
 
       assert VoiceTurns.last_partner(user) == %{
@@ -105,7 +105,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
     # Stage 6 (review finding 1): talking to the default is not a pick.
     test "turns to the front door keep it the default at the epoch; a picked agent still wins" do
-      user = create_user!()
+      user = consented_user!()
       [front_door] = Repo.all(from(a in Agent, where: a.slug == "meeting-assistant"))
 
       default = %{
@@ -130,7 +130,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "nil with no on-device turn and no default partner" do
-      user = create_user!()
+      user = consented_user!()
 
       Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
         set: [status: "paused"]
@@ -140,7 +140,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "real use wins over the default, and carries no default flag" do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
       {:ok, _} = VoiceTurns.send_turn(user, agent.id, "Hello", turn_id())
       partner = VoiceTurns.last_partner(user)
@@ -149,7 +149,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "the agent of the one turn" do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
       {:ok, turn} = VoiceTurns.send_turn(user, agent.id, "Hello", turn_id())
 
@@ -161,7 +161,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "the newest turn wins across two agents" do
-      user = create_user!()
+      user = consented_user!()
       older = agent!()
       newer = agent!()
       {:ok, a} = VoiceTurns.send_turn(user, newer.id, "First", turn_id())
@@ -173,15 +173,15 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "another user's turns never count" do
-      user = create_user!()
-      other = create_user!()
+      user = consented_user!()
+      other = consented_user!()
       {:ok, _} = VoiceTurns.send_turn(other, agent!().id, "Not mine", turn_id())
 
       assert %{default: true} = VoiceTurns.last_partner(user)
     end
 
     test "a typed DM message is not a Voice turn" do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
       {:ok, _space, _msg} = Chat.post_to_agent_dm(user.id, agent.id, "typed")
 
@@ -189,7 +189,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "an archived agent is skipped for the next newest" do
-      user = create_user!()
+      user = consented_user!()
       kept = agent!()
       gone = agent!()
       {:ok, old} = VoiceTurns.send_turn(user, kept.id, "Older", turn_id())
@@ -205,7 +205,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
   describe "send_turn/4" do
     test "posts ONE plain DM message holding exactly the words" do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
       id = turn_id()
 
@@ -223,7 +223,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "the same client_turn_id twice posts once" do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
       id = turn_id()
 
@@ -235,7 +235,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "blank text, a missing turn id, an unknown or inactive agent are refused" do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
 
       assert {:error, :blank} = VoiceTurns.send_turn(user, agent.id, "   ", turn_id())
@@ -252,7 +252,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
 
   describe "await_reply/4" do
     setup do
-      user = create_user!()
+      user = consented_user!()
       agent = agent!()
       id = turn_id()
       {:ok, _} = VoiceTurns.send_turn(user, agent.id, "Tell me the plan", id)
@@ -338,7 +338,7 @@ defmodule Platform.Mobile.VoiceTurnsTest do
       id: id,
       conn: conn
     } do
-      other = create_user!()
+      other = consented_user!()
       other_id = turn_id()
       {:ok, _} = VoiceTurns.send_turn(other, agent.id, "And mine", other_id)
       {:ok, other_conn} = OnDeviceVoice.open(other, agent)
@@ -474,8 +474,8 @@ defmodule Platform.Mobile.VoiceTurnsTest do
     end
 
     test "another user's client_turn_id is not_found", %{id: id} do
-      assert {:error, :not_found} = VoiceTurns.await_reply(create_user!(), id, 0, 50)
-      assert {:error, :not_found} = VoiceTurns.await_reply(create_user!(), "missing", 0, 50)
+      assert {:error, :not_found} = VoiceTurns.await_reply(consented_user!(), id, 0, 50)
+      assert {:error, :not_found} = VoiceTurns.await_reply(consented_user!(), "missing", 0, 50)
     end
   end
 end

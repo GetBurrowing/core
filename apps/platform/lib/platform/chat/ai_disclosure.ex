@@ -30,6 +30,7 @@ defmodule Platform.Chat.AiDisclosure do
   import Ecto.Query
 
   alias Platform.Accounts.User
+  alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.AttentionRouter
   alias Platform.Chat.Participant
@@ -105,6 +106,61 @@ defmodule Platform.Chat.AiDisclosure do
   end
 
   def acknowledge(_user_id), do: {:error, :not_found}
+
+  @doc """
+  The gate every surface that sends a person's words calls before posting
+  them (task 01a1934d): ChatLive's composer
+  (`PlatformWeb.ChatLive.AiDisclosureHooks`), the Voice tab
+  (`PlatformWeb.VoiceLive`: a server voice session, a typed turn, an
+  on-device turn), and the app API's sends (`POST /api/app/spaces/:id/messages`
+  and `/uploads`, which the share sheet and Siri use, and
+  `POST /api/app/voice/turns`).
+
+  `:ok` when the words cannot reach an agent (`reaches_agent?/2`), when the
+  person has already pressed Continue on this install, or when there is no
+  person (`user` nil). Otherwise `{:error, :ai_disclosure_required}`: an
+  interactive surface shows the notice, an API answers 403
+  `ai_disclosure_required`, and nothing is posted.
+
+  `user` is a loaded `%User{}`, a map with its `:id`, or a user id. The
+  target is a `%Space{}` or a space id, or an `%Agent{}` for words spoken
+  straight to that agent (the Voice tab). Agents posting never come here.
+  """
+  @spec check(
+          User.t() | map() | binary() | nil,
+          Space.t() | Agent.t() | binary() | nil,
+          String.t() | nil
+        ) ::
+          :ok | {:error, :ai_disclosure_required}
+  def check(nil, _target, _content), do: :ok
+
+  def check(user, target, content) do
+    cond do
+      user_ack?(user) -> :ok
+      not reaches?(target, content) -> :ok
+      true -> {:error, :ai_disclosure_required}
+    end
+  end
+
+  # Words addressed to an agent itself (the Voice tab's partner) always
+  # reach it.
+  defp reaches?(%Agent{}, _content), do: true
+  defp reaches?(target, content), do: reaches_agent?(load_space(target), content)
+
+  # A loaded user whose record already says yes costs no query; one that
+  # says no is re-read, since consent may have been given on another device
+  # after it was loaded.
+  defp user_ack?(%User{id: id} = user), do: acknowledged?(user) or acknowledged?(id)
+  defp user_ack?(%{id: id}), do: acknowledged?(id)
+  defp user_ack?(user_id), do: acknowledged?(user_id)
+
+  defp load_space(%Space{} = space), do: space
+
+  defp load_space(space_id) when is_binary(space_id) do
+    if Platform.UUID.valid?(space_id), do: Repo.get(Space, space_id), else: nil
+  end
+
+  defp load_space(_space), do: nil
 
   @doc """
   True when a message with `content` posted in `space` can reach an agent.

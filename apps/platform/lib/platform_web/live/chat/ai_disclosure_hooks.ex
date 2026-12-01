@@ -82,14 +82,15 @@ defmodule PlatformWeb.ChatLive.AiDisclosureHooks do
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
 
+  # The shared gate, `AiDisclosure.check/3`, decides; `:ai_disclosure_ok?`
+  # only saves its queries once consent is known.
   defp hold?(socket, content) do
+    user_id = MessagesHooks.viewer_user_id(socket)
+
     cond do
       socket.assigns[:ai_disclosure_ok?] -> false
-      not is_binary(MessagesHooks.viewer_user_id(socket)) -> false
-      not AiDisclosure.reaches_agent?(socket.assigns[:active_space], content) -> false
-      # Consent given on another device of the same person on this install.
-      AiDisclosure.acknowledged?(MessagesHooks.viewer_user_id(socket)) -> false
-      true -> true
+      not is_binary(user_id) -> false
+      true -> AiDisclosure.check(user_id, socket.assigns[:active_space], content) != :ok
     end
   end
 

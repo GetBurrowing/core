@@ -61,6 +61,10 @@ defmodule PlatformWeb.AppVoiceController do
 
       {:error, :forbidden} ->
         error(conn, :forbidden, "forbidden")
+
+      # Task 01a1934d: the person has not seen the AI disclosure.
+      {:error, :ai_disclosure_required} ->
+        error(conn, :forbidden, "ai_disclosure_required")
     end
   end
 

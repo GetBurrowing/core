@@ -135,6 +135,23 @@ defmodule PlatformWeb.VoiceLive do
       announced `polite` (present when the tab opened); any other change is
       `assertive`.
 
+  ## The AI disclosure (task 01a1934d, App Store guideline 5.1.2(i))
+
+  Every turn here goes to an agent, so before a person who has not pressed
+  Continue on this install talks, `Platform.Chat.AiDisclosure.check/3` (the
+  gate ChatLive and the app API call too) refuses and the tab shows ChatLive's
+  sheet, "Before you message an agent", and posts nothing:
+
+    * `voice_start` replies `%{ok: false, error: "ai_disclosure_required"}`
+      before `VoiceSession.start/3`, so the agent never hears the person;
+    * `voice_type`, a final `voice_turn` from `me`, and `voice_native_turn`
+      (which replies `%{ok: false, error: "ai_disclosure_required"}`) are
+      held in `:ai_disclosure`.
+
+  `ai_disclosure_continue` records consent (`AiDisclosure.acknowledge/1`)
+  and sends the held turn; a held `voice_start` has no words yet, so the mic
+  is handed back for the next press. `ai_disclosure_cancel` drops it.
+
   A browser's `voice_start` logs `[VoiceLive] server voice start agent=<slug>`
   just before `VoiceSession.start/3`: the evidence line the Mac e2e counts.
   The iOS and Android payloads carry no `host`, and their clauses are
@@ -226,6 +243,7 @@ defmodule PlatformWeb.VoiceLive do
 
   alias Platform.Agents.ColorPalette
   alias Platform.Chat
+  alias Platform.Chat.AiDisclosure
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Meetings.VoiceSession
   alias PlatformWeb.SpaceTopics
@@ -323,6 +341,8 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:desktop_notice, nil)
       |> assign(:desktop_percent, nil)
       |> assign(:desktop_live, "polite")
+      |> assign(:ai_disclosure_ok?, AiDisclosure.acknowledged?(user))
+      |> assign(:ai_disclosure, nil)
       |> SpaceTopics.ensure_holders()
       |> stream(:turns, [])
 
@@ -415,6 +435,7 @@ defmodule PlatformWeb.VoiceLive do
           fallback={@native_fallback_reason}
         />
       </div>
+      <PlatformWeb.ChatLive.Partials.Overlays.ai_disclosure_sheet ai_disclosure={@ai_disclosure} />
     </Layouts.app>
     """
   end
@@ -520,6 +541,11 @@ defmodule PlatformWeb.VoiceLive do
       session && session.agent_id == partner.agent.id ->
         {:reply, session_reply(session), socket}
 
+      # The agent would hear the person live: the disclosure first.
+      not disclosure_ok?(socket) ->
+        {:reply, %{ok: false, error: "ai_disclosure_required"},
+         hold_for_disclosure(socket, %{event: "voice_start"})}
+
       true ->
         Logger.info("[VoiceLive] server voice start agent=#{partner.agent.slug}")
 
@@ -581,9 +607,19 @@ defmodule PlatformWeb.VoiceLive do
     caption = %{final: params["final"] != false, segment_id: params["segment_id"]}
 
     case String.trim(text) do
-      "" -> {:noreply, socket}
-      text when who == "me" -> {:noreply, my_turn(socket, text, :voice, params["at"], caption)}
-      text -> {:noreply, agent_turn(socket, text, caption)}
+      "" ->
+        {:noreply, socket}
+
+      text when who == "me" ->
+        if caption.final == false or disclosure_ok?(socket) do
+          {:noreply, my_turn(socket, text, :voice, params["at"], caption)}
+        else
+          held = %{event: "voice_turn", text: text, at: params["at"], caption: caption}
+          {:noreply, hold_for_disclosure(socket, held)}
+        end
+
+      text ->
+        {:noreply, agent_turn(socket, text, caption)}
     end
   end
 
@@ -617,12 +653,40 @@ defmodule PlatformWeb.VoiceLive do
         {:noreply, socket}
 
       text ->
-        {:noreply,
-         socket |> my_turn(text, :typed, nil, %{final: true}) |> assign(:type_form, type_form())}
+        if disclosure_ok?(socket) do
+          {:noreply,
+           socket |> my_turn(text, :typed, nil, %{final: true}) |> assign(:type_form, type_form())}
+        else
+          {:noreply, hold_for_disclosure(socket, %{event: "voice_type", text: text})}
+        end
     end
   end
 
   def handle_event("voice_type", _params, socket), do: {:noreply, socket}
+
+  # ── the AI disclosure (task 01a1934d) ─────────────────────────────────
+
+  # Continue: consent is recorded for this person on this install, then the
+  # held turn is sent. A held `voice_start` has no words yet: the mic is
+  # handed back and the next press talks.
+  def handle_event("ai_disclosure_continue", _params, socket) do
+    held = socket.assigns.ai_disclosure
+
+    with %{id: user_id} <- socket.assigns[:current_user_record],
+         {:ok, _user} <- AiDisclosure.acknowledge(user_id) do
+      socket =
+        socket
+        |> assign(:ai_disclosure_ok?, true)
+        |> assign(:ai_disclosure, nil)
+
+      {:noreply, release_held(socket, held)}
+    else
+      _ -> {:noreply, assign(socket, :ai_disclosure, nil)}
+    end
+  end
+
+  def handle_event("ai_disclosure_cancel", _params, socket),
+    do: {:noreply, assign(socket, :ai_disclosure, nil)}
 
   # ── on device (task 01a20dc5 stage 2) ─────────────────────────────────
 
@@ -695,8 +759,15 @@ defmodule PlatformWeb.VoiceLive do
         {:reply, %{ok: true, message_id: message_id}, socket}
 
       :error ->
-        socket = if socket.assigns.native_conn, do: socket, else: open_native(socket)
-        native_turn(socket, socket.assigns.native_conn, text, turn_id, params["at"])
+        if disclosure_ok?(socket) do
+          socket = if socket.assigns.native_conn, do: socket, else: open_native(socket)
+          native_turn(socket, socket.assigns.native_conn, text, turn_id, params["at"])
+        else
+          held = %{event: "voice_native_turn", text: text, turn_id: turn_id, at: params["at"]}
+
+          {:reply, %{ok: false, error: "ai_disclosure_required"},
+           socket |> assign(:mic_state, :idle) |> hold_for_disclosure(held)}
+        end
     end
   end
 
@@ -1013,6 +1084,43 @@ defmodule PlatformWeb.VoiceLive do
   end
 
   defp finish_session(_socket), do: :ok
+
+  # The AI disclosure gate for the Voice tab: every turn goes to the
+  # partner agent, so `AiDisclosure.check/3` is asked about the agent.
+  # `:ai_disclosure_ok?` only saves the query once consent is known.
+  defp disclosure_ok?(%{assigns: %{ai_disclosure_ok?: true}}), do: true
+
+  defp disclosure_ok?(socket) do
+    agent = socket.assigns.partner && socket.assigns.partner.agent
+
+    case AiDisclosure.check(socket.assigns[:current_user_record], agent, nil) do
+      :ok -> true
+      {:error, :ai_disclosure_required} -> false
+    end
+  end
+
+  defp hold_for_disclosure(socket, held) do
+    socket
+    |> assign(:ai_disclosure, held)
+    |> assign(:sheet, nil)
+  end
+
+  defp release_held(socket, %{event: "voice_start"}),
+    do: socket |> assign(:mic_state, :idle) |> push_event("voice_focus_mic", %{})
+
+  defp release_held(socket, %{event: "voice_type", text: text}),
+    do: socket |> my_turn(text, :typed, nil, %{final: true}) |> assign(:type_form, type_form())
+
+  defp release_held(socket, %{event: "voice_turn", text: text, at: at, caption: caption}),
+    do: my_turn(socket, text, :voice, at, caption)
+
+  defp release_held(socket, %{event: "voice_native_turn", text: text, turn_id: turn_id, at: at}) do
+    socket = if socket.assigns.native_conn, do: socket, else: open_native(socket)
+    {:reply, _reply, socket} = native_turn(socket, socket.assigns.native_conn, text, turn_id, at)
+    socket
+  end
+
+  defp release_held(socket, _held), do: socket
 
   # The user's own final turn, recorded through `VoiceSession.record_turn/5`
   # (DM, or the context with a pointer in the DM). A skipped caption (not
