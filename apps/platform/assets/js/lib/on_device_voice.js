@@ -12,6 +12,15 @@
 // phone whose on-device recognizer is unavailable, and on ANY throw or hang.
 // The follow-up that shows Voice only on compatible phones calls this same
 // function; this ticket hides Voice for nobody.
+//
+// The Burrow Mac app (task 01a22e19) is not Capacitor: it defines its own
+// marker, `window.BurrowDesktop = {host: "macos", voiceBridge: 1, Plugins:
+// {BurrowVoice}}`, with the same methods and events. It never forges
+// `window.Capacitor`, because ~15 other modules key on isNativePlatform()
+// and would switch to iPhone behaviour inside the Mac window. Inside the Mac
+// app a missing plugin, a throw or a hang answers `bridge_missing` (never
+// `no_plugin`, which means "a browser": the browser's server path), and the
+// result carries `desktop: true`.
 
 export const CAPABILITY_TIMEOUT_MS = 3000
 
@@ -21,6 +30,10 @@ const REASONS = [
   "locale_unsupported",
   "speech_permission_denied",
   "assets_missing",
+  // Mac only (task 01a22e19)
+  "speech_permission_restricted",
+  "mic_restricted",
+  "no_input_device",
 ]
 
 function capacitor(win) {
@@ -28,8 +41,22 @@ function capacitor(win) {
   return w && w.Capacitor
 }
 
-// The `BurrowVoice` plugin inside the native app, or null.
-export function nativeVoice(win) {
+function desktop(win) {
+  const w = win || (typeof window !== "undefined" ? window : undefined)
+  return w && w.BurrowDesktop
+}
+
+// True inside the Burrow Mac app, with or without a working plugin.
+export function desktopHost(win) {
+  const d = desktop(win)
+  return !!d && typeof d === "object"
+}
+
+function usable(plugin) {
+  return plugin && typeof plugin.capabilities === "function" ? plugin : null
+}
+
+function capacitorVoice(win) {
   const cap = capacitor(win)
   if (!cap || typeof cap.isNativePlatform !== "function") return null
   try {
@@ -37,8 +64,23 @@ export function nativeVoice(win) {
   } catch (_e) {
     return null
   }
-  const plugin = cap.Plugins && cap.Plugins.BurrowVoice
-  return plugin && typeof plugin.capabilities === "function" ? plugin : null
+  return usable(cap.Plugins && cap.Plugins.BurrowVoice)
+}
+
+function desktopVoice(win) {
+  if (!desktopHost(win)) return null
+  try {
+    const d = desktop(win)
+    return usable(d.Plugins && d.Plugins.BurrowVoice)
+  } catch (_e) {
+    return null
+  }
+}
+
+// The `BurrowVoice` plugin inside the native app (Capacitor on iPhone and
+// Android, `window.BurrowDesktop` in the Mac app), or null.
+export function nativeVoice(win) {
+  return capacitorVoice(win) || desktopVoice(win)
 }
 
 function timeout(promise, ms) {
@@ -65,12 +107,17 @@ export function capabilityOf(caps, plugin) {
   }
 }
 
+const BRIDGE_MISSING = Object.freeze({ available: false, reason: "bridge_missing", desktop: true, plugin: null })
+
 export async function onDeviceVoiceCapability(win, ms = CAPABILITY_TIMEOUT_MS) {
+  const capacitorPlugin = capacitorVoice(win)
+  const onDesktop = !capacitorPlugin && desktopHost(win)
   try {
     const plugin = nativeVoice(win)
-    if (!plugin) return { available: false, reason: "no_plugin", plugin: null }
-    return capabilityOf(await timeout(Promise.resolve(plugin.capabilities()), ms), plugin)
+    if (!plugin) return onDesktop ? { ...BRIDGE_MISSING } : { available: false, reason: "no_plugin", plugin: null }
+    const cap = capabilityOf(await timeout(Promise.resolve(plugin.capabilities()), ms), plugin)
+    return onDesktop ? { ...cap, desktop: true } : cap
   } catch (_e) {
-    return { available: false, reason: "error", plugin: null }
+    return onDesktop ? { ...BRIDGE_MISSING } : { available: false, reason: "error", plugin: null }
   }
 }

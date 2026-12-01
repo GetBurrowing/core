@@ -48,6 +48,12 @@ defmodule PlatformWeb.Components.Voice do
   remembered voice is no longer installed). With `@on_device?` false
   every component renders exactly what it rendered before.
 
+  The Mac app (task 01a22e19 stage 2): `desktop_notice/1` is the one notice
+  line (copy from `PlatformWeb.Voice.DesktopNotice`), and `voice_area/1`'s
+  `desktop_mic` hides #mic (`:hidden`) or marks it `aria-disabled`
+  (`:disabled`), drops the listen line, offers "Type instead", and never
+  renders the LiveKit device control. With `desktop?` false nothing changes.
+
   No `hover:` classes: these are phone surfaces. The one exception is
   `lg:hover:bg-base-200` on the popover variant's rows, which only exist as
   popovers at lg. The pills' focus-visible ring is a primary outline.
@@ -59,6 +65,7 @@ defmodule PlatformWeb.Components.Voice do
 
   alias Phoenix.LiveView.JS
   alias PlatformWeb.Components.Meetings.DevicePanel
+  alias PlatformWeb.Voice.DesktopNotice
 
   @idle_line "hold to talk · tap to toggle"
 
@@ -175,6 +182,85 @@ defmodule PlatformWeb.Components.Voice do
     </p>
     """
   end
+
+  attr :desktop?, :boolean, default: false, doc: "inside the Burrow Mac app"
+  attr :reason, :atom, default: nil, doc: "a `PlatformWeb.Voice.DesktopNotice` reason, or nil"
+  attr :agent_name, :string, default: nil, doc: "the Voice partner's name, for the typing suffix"
+  attr :percent, :integer, default: nil, doc: ":assets_missing: the download's whole percent"
+  attr :live, :string, default: "polite", doc: "\"polite\" (present on open) or \"assertive\""
+
+  @doc """
+  The Mac app's notice line (task 01a22e19 stage 2), under the partner name
+  and above the transcript, where `service_notice/1` sits. Down tier: the
+  `error` x-in-disc, a 4px leading `error` bar and a 1px `error` edge, 600
+  `base-content` text on `base-100`, and a `base-content` text button (Open
+  System Settings, Retry); no orange. The download line is `secondary`, 400,
+  small, tabular figures, with no mark, and only its start is announced.
+
+  #voice-desktop-notice-text is the live region and stays in the DOM for the
+  whole Mac session (VoiceTab clears and re-sets it to re-announce). Nothing
+  renders outside the Mac app.
+  """
+  def desktop_notice(assigns) do
+    assigns =
+      assigns
+      |> assign(:tier, assigns.reason && DesktopNotice.tier(assigns.reason))
+      |> assign(:action, assigns.reason && DesktopNotice.action(assigns.reason))
+
+    ~H"""
+    <div
+      :if={@desktop?}
+      id="voice-desktop-notice"
+      data-role="voice-desktop-notice"
+      data-reason={@reason}
+      data-tier={@tier}
+      class={["mx-auto w-full max-w-2xl flex-none px-4 pb-1", is_nil(@reason) && "hidden"]}
+    >
+      <div class={[
+        "flex flex-wrap items-center gap-x-2 gap-y-1 rounded-field bg-base-100 py-1.5 pr-1 pl-3",
+        @tier == :down && "border border-l-4 border-error text-base font-semibold text-base-content",
+        @tier == :progress && "text-sm font-normal text-secondary"
+      ]}>
+        <span
+          :if={@tier == :down}
+          class="hero-x-circle size-5 shrink-0 text-error"
+          data-role="voice-desktop-notice-mark"
+          aria-hidden="true"
+        >
+        </span>
+        <span
+          id="voice-desktop-notice-text"
+          data-role="voice-desktop-notice-text"
+          class="min-w-0 break-words"
+          aria-live={@live}
+          aria-atomic="true"
+        >
+          {if @reason, do: DesktopNotice.line(@reason, @agent_name)}
+        </span>
+        <span
+          :if={@tier == :progress and is_integer(@percent)}
+          data-role="voice-desktop-notice-percent"
+          class="tabular-nums"
+          aria-hidden="true"
+        >
+          {@percent}%
+        </span>
+        <button
+          :if={@action}
+          type="button"
+          data-role="voice-desktop-notice-action"
+          data-desktop-action={action_value(@action)}
+          class="btn btn-ghost btn-sm min-h-11 px-2 font-semibold text-base-content underline"
+        >
+          {elem(@action, 1)}
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  defp action_value({:open_settings, _label}), do: "open-settings"
+  defp action_value({:retry, _label}), do: "retry"
 
   attr :partner, :map, default: nil
   attr :context, :map, default: nil
@@ -361,9 +447,17 @@ defmodule PlatformWeb.Components.Voice do
     doc: "on-device: Pocket TTS was chosen but is not offered"
 
   attr :voice_sheet?, :boolean, default: false, doc: "on-device: the reply-voice sheet is open"
+  attr :desktop?, :boolean, default: false, doc: "inside the Burrow Mac app (task 01a22e19)"
+
+  attr :desktop_mic, :atom,
+    default: nil,
+    doc: "Mac notice up: :hidden or :disabled (aria-disabled); nil otherwise"
 
   def voice_area(assigns) do
-    assigns = assign(assigns, :card?, assigns.on_device? and assigns.mic_permission == :denied)
+    assigns =
+      assigns
+      |> assign(:card?, assigns.on_device? and assigns.mic_permission == :denied)
+      |> assign(:desktop_type?, not is_nil(assigns.desktop_mic) and not assigns.typing?)
 
     ~H"""
     <%= if @on_device? do %>
@@ -401,7 +495,7 @@ defmodule PlatformWeb.Components.Voice do
       </div>
       <div id="voice-native-announce" class="sr-only" aria-live="polite">{@announce}</div>
       <div
-        :if={not @card?}
+        :if={not @card? and is_nil(@desktop_mic)}
         id="listen-line"
         class={[
           "flex min-h-[18px] flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm text-subtle",
@@ -444,7 +538,7 @@ defmodule PlatformWeb.Components.Voice do
         </button>
       </div>
       <button
-        :if={@card? and not @typing?}
+        :if={(@card? and not @typing?) or @desktop_type?}
         type="button"
         id="voice-type-instead"
         class="rounded-full border border-edge bg-base-100 px-2.5 py-0.5 text-sm font-semibold text-base-content active:bg-base-200"
@@ -461,12 +555,16 @@ defmodule PlatformWeb.Components.Voice do
       >
         <i :for={_ <- 1..14} data-meter-bar></i>
       </div>
-      <div :if={not @card?} class="relative flex items-center justify-center">
+      <div
+        :if={not @card? and @desktop_mic != :hidden}
+        class="relative flex items-center justify-center"
+      >
         <button
           type="button"
           id="mic"
+          aria-disabled={@desktop_mic == :disabled && "true"}
           class={[
-            "voice-mic flex size-24 items-center justify-center rounded-full disabled:opacity-60",
+            "voice-mic flex size-24 items-center justify-center rounded-full disabled:opacity-60 aria-disabled:opacity-60",
             cond do
               live?(@state) -> "on scale-[1.06] bg-primary text-primary-content"
               @native_mic == :in_use -> "bg-base-100 text-secondary"
@@ -554,6 +652,7 @@ defmodule PlatformWeb.Components.Voice do
         {@toast}
       </div>
       <div
+        :if={is_nil(@desktop_mic)}
         id="listen-line"
         class={[
           "flex min-h-[18px] flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm text-subtle",
@@ -587,6 +686,15 @@ defmodule PlatformWeb.Components.Voice do
           Type instead
         </button>
       </div>
+      <button
+        :if={@desktop_type?}
+        type="button"
+        id="voice-type-instead"
+        class="rounded-full border border-edge bg-base-100 px-2.5 py-0.5 text-sm font-semibold text-base-content active:bg-base-200"
+        phx-click="voice_type_open"
+      >
+        Type instead
+      </button>
       <.form
         :if={@typing? and @type_form}
         for={@type_form}
@@ -624,12 +732,13 @@ defmodule PlatformWeb.Components.Voice do
            for a pointerdown whose target is #mic or inside it, so a press on
            the caret can never start a turn or steal the hold gesture. It
            sits to the right of the centred mic without moving it. --%>
-      <div class="relative flex items-center justify-center">
+      <div :if={@desktop_mic != :hidden} class="relative flex items-center justify-center">
         <button
           type="button"
           id="mic"
+          aria-disabled={@desktop_mic == :disabled && "true"}
           class={[
-            "voice-mic flex size-24 items-center justify-center rounded-full disabled:opacity-60",
+            "voice-mic flex size-24 items-center justify-center rounded-full disabled:opacity-60 aria-disabled:opacity-60",
             if(live?(@state),
               do: "on scale-[1.06] bg-primary text-primary-content",
               else: "bg-base-100 text-base-content"
@@ -641,9 +750,9 @@ defmodule PlatformWeb.Components.Voice do
         >
           <.icon name="hero-microphone" class="size-10" />
         </button>
-        <.voice_devices_triggers />
+        <.voice_devices_triggers :if={not @desktop?} />
       </div>
-      <.voice_devices />
+      <.voice_devices :if={not @desktop?} />
       <div id="voice-audio" class="hidden" phx-update="ignore"></div>
     </div>
     """

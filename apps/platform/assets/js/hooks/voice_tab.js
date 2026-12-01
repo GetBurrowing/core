@@ -93,6 +93,19 @@
 // the page going hidden (visibilitychange, pagehide) does the same. Nothing
 // here touches the meetings plugin. Transcript and reply text are never
 // logged.
+//
+// ## In the Burrow Mac app (task 01a22e19)
+//
+// The Mac app marks its window with `window.BurrowDesktop` (never a forged
+// `window.Capacitor`). Inside it this hook NEVER calls getUserMedia, pushes
+// `voice_start` or builds a LiveKit Room, whatever the bridge says: a bridge
+// that is missing, throws, hangs or whose island fails to load is
+// `voice_native_ready {available: false, reason: "bridge_missing", host:
+// "macos"}`, and VoiceLive draws "Voice isn't available in this version of
+// the app." A press on an `aria-disabled` mic (a Mac notice is up) only
+// re-announces the notice: the live region is cleared, then its text is set
+// again on the next animation frame, because a live region does not
+// re-announce identical text.
 
 import { Room, RoomEvent, Track } from "livekit-client"
 import { paintBars } from "./lib/ptt_waveform"
@@ -129,8 +142,8 @@ export const VOICE_NATIVE_ISLAND = "/assets/js/voice_native_island.js"
 function loadVoiceNative() {
   return new Promise((resolve, reject) => {
     const cap = window.Capacitor
-    if (!(cap && cap.isNativePlatform && cap.isNativePlatform() === true && cap.Plugins && cap.Plugins.BurrowVoice))
-      return resolve(null)
+    const capacitor = cap && cap.isNativePlatform && cap.isNativePlatform() === true && cap.Plugins && cap.Plugins.BurrowVoice
+    if (!capacitor && !desktopHost()) return resolve(null)
     const ready = () => window.__burrowVoiceNative && resolve(window.__burrowVoiceNative)
     if (ready()) return
     const script = document.createElement("script")
@@ -139,6 +152,17 @@ function loadVoiceNative() {
     script.onerror = reject
     document.head.appendChild(script)
   })
+}
+
+// Inside the Burrow Mac app's window (with or without a working bridge).
+function desktopHost() {
+  return typeof window !== "undefined" && !!window.BurrowDesktop && typeof window.BurrowDesktop === "object"
+}
+
+export const DESKTOP_NOTICE_TEXT = "voice-desktop-notice-text"
+
+function ariaDisabled(mic) {
+  return !!mic && typeof mic.getAttribute === "function" && mic.getAttribute("aria-disabled") === "true"
 }
 
 const LEFT = Symbol("left during connect")
@@ -177,6 +201,7 @@ const VoiceTab = {
     this._meterTimer = null
     this._analyser = null
     this._downAt = null
+    this._desktop = desktopHost()
 
     this._onPointerDown = (e) => this._pointerDown(e)
     this._onPointerUp = (e) => this._pointerUp(e)
@@ -214,6 +239,7 @@ const VoiceTab = {
     this._destroyed = true
     this._disconnect()
     if (this._native) this._unlistenNative()
+    if (typeof this._desktopTeardown === "function") this._desktopTeardown()
   },
 
   // ── state ─────────────────────────────────────────────────────────────
@@ -234,6 +260,7 @@ const VoiceTab = {
 
   _pointerDown(e) {
     const mic = micOf(e)
+    if (ariaDisabled(mic)) return this._reannounce()
     if (!mic || mic.disabled) return
     if (typeof e.button === "number" && e.button !== 0) return
     if (typeof e.preventDefault === "function") e.preventDefault()
@@ -292,6 +319,11 @@ const VoiceTab = {
 
   _keyDown(e) {
     const mic = micOf(e)
+    if (ariaDisabled(mic) && (e.key === " " || e.key === "Enter")) {
+      if (typeof e.preventDefault === "function") e.preventDefault()
+      if (!e.repeat) this._reannounce()
+      return
+    }
     if (!mic || mic.disabled) return
     if (e.key === " ") {
       if (typeof e.preventDefault === "function") e.preventDefault()
@@ -330,6 +362,8 @@ const VoiceTab = {
   },
 
   async _begin() {
+    // The Mac app never takes the server path (task 01a22e19).
+    if (this._desktop) return this._reannounce()
     const seq = ++this._seq
     const attempt = ++this._attempt
     this._phase = "arming"
@@ -455,6 +489,7 @@ const VoiceTab = {
 
   // The voice_start reply, or TIMED_OUT after MIC_TIMEOUT_MS.
   _start() {
+    if (this._desktop) return Promise.resolve({ ok: false })
     const reply = new Promise((resolve) => {
       this.pushEvent("voice_start", {}, (r) => resolve(r))
     })
@@ -586,14 +621,41 @@ const VoiceTab = {
   // Only inside the iOS app with a BurrowVoice plugin is the island fetched;
   // a browser, Android or an older app build never downloads it and keeps
   // today's path. Any failure to load it is the same as "not available".
+  //
+  // Inside the Mac app a missing island is `bridge_missing`, never today's
+  // path.
   _probeNative() {
     return loadVoiceNative()
       .then((runtime) => {
-        if (!runtime || this._destroyed) return
+        if (this._destroyed) return
+        if (!runtime) return this._desktop ? this._desktopBridgeMissing() : undefined
         Object.assign(this, runtime)
         return this._probeOnDevice()
       })
-      .catch(() => {})
+      .catch(() => {
+        if (this._desktop && !this._destroyed) this._desktopBridgeMissing()
+      })
+  },
+
+  _desktopBridgeMissing() {
+    this._desktopNotice = "bridge_missing"
+    this.pushEvent("voice_native_ready", { available: false, reason: "bridge_missing", host: "macos", initial: true })
+  },
+
+  // A press on an aria-disabled mic: the notice is read again.
+  _reannounce() {
+    const node =
+      typeof document !== "undefined" && typeof document.getElementById === "function"
+        ? document.getElementById(DESKTOP_NOTICE_TEXT)
+        : null
+    if (!node) return
+    const text = node.textContent
+    node.textContent = ""
+    const again = () => {
+      node.textContent = text
+    }
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(again)
+    else setTimeout(again, 16)
   },
 
   // ── captions ──────────────────────────────────────────────────────────

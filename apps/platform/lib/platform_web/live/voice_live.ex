@@ -113,6 +113,33 @@ defmodule PlatformWeb.VoiceLive do
       downloads. `voice_native_ttfs %{id, ms}` (test builds only) is logged
       with no reply text.
 
+  ### The Burrow Mac app (task 01a22e19 stage 2)
+
+  The Mac app marks its window with `window.BurrowDesktop` and the hook adds
+  `host: "macos"` to what it pushes. Inside it Voice runs on the Mac or not
+  at all; there is no server fallback:
+
+    * `voice_native_ready` `%{available: false, reason, host: "macos"}`:
+      `:desktop?` true and `:desktop_notice` (a
+      `PlatformWeb.Voice.DesktopNotice` reason) renders the one notice line
+      (`desktop_notice/1`). `available: true` with the host is the same
+      device path as a phone, and clears the line.
+    * `voice_native_permission` on the Mac: `denied` is the
+      "Burrow can't use the microphone." line, `granted` clears it (no iOS
+      permission card).
+    * `voice_desktop_progress` `%{percent}`: the first-use download's
+      "Getting speech ready on this Mac… N%".
+    * With `:desktop?` true, `voice_start` replies `%{ok: false}` and never
+      reaches `VoiceSession.start/3`.
+    * A notice from the hook's first probe carries `initial: true` and is
+      announced `polite` (present when the tab opened); any other change is
+      `assertive`.
+
+  A browser's `voice_start` logs `[VoiceLive] server voice start agent=<slug>`
+  just before `VoiceSession.start/3`: the evidence line the Mac e2e counts.
+  The iOS and Android payloads carry no `host`, and their clauses are
+  unchanged.
+
   The words still forming, "Sending", "Not sent" and Retry are drawn by the
   hook inside `#voice-native-pending` (`phx-update="ignore"`), so they still
   show with the socket down; the server renders only confirmed turns.
@@ -202,6 +229,7 @@ defmodule PlatformWeb.VoiceLive do
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Meetings.VoiceSession
   alias PlatformWeb.SpaceTopics
+  alias PlatformWeb.Voice.DesktopNotice
   alias PlatformWeb.VoiceLive.Listening
 
   @default_slug "meeting-assistant"
@@ -284,6 +312,10 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:native_retired, [])
       |> assign(:voice_visible?, true)
       |> assign(:voice_listening_space_id, nil)
+      |> assign(:desktop?, false)
+      |> assign(:desktop_notice, nil)
+      |> assign(:desktop_percent, nil)
+      |> assign(:desktop_live, "polite")
       |> SpaceTopics.ensure_holders()
       |> stream(:turns, [])
 
@@ -326,6 +358,13 @@ defmodule PlatformWeb.VoiceLive do
         </header>
         <.thread_line partner={@partner} context={@context} />
         <.service_notice text={@service_notice} />
+        <.desktop_notice
+          desktop?={@desktop?}
+          reason={@desktop_notice}
+          agent_name={@partner && @partner.agent.name}
+          percent={@desktop_percent}
+          live={@desktop_live}
+        />
 
         <div id="voice-scroll" class="min-h-0 flex-1 overflow-y-auto">
           <div id="convo" class="mx-auto flex max-w-2xl flex-col gap-2 px-3.5 pb-3">
@@ -361,6 +400,8 @@ defmodule PlatformWeb.VoiceLive do
           voice_missing?={@native_voice_missing?}
           pocket_missing?={@native_pocket_missing?}
           voice_sheet?={@sheet == :voice}
+          desktop?={@desktop?}
+          desktop_mic={@desktop_notice && DesktopNotice.mic(@desktop_notice)}
         />
       </div>
     </Layouts.app>
@@ -453,6 +494,10 @@ defmodule PlatformWeb.VoiceLive do
 
   # ── talking (the VoiceTab hook) ───────────────────────────────────────
 
+  # Inside the Mac app Voice never takes the server path (task 01a22e19).
+  def handle_event("voice_start", _params, %{assigns: %{desktop?: true}} = socket),
+    do: {:reply, %{ok: false}, socket}
+
   def handle_event("voice_start", _params, socket) do
     %{partner: partner, session: session, context: context} = socket.assigns
     user = socket.assigns[:current_user_record]
@@ -465,6 +510,8 @@ defmodule PlatformWeb.VoiceLive do
         {:reply, session_reply(session), socket}
 
       true ->
+        Logger.info("[VoiceLive] server voice start agent=#{partner.agent.slug}")
+
         case VoiceSession.start(user, partner.agent, context) do
           {:ok, session} ->
             {:reply, session_reply(session), assign(socket, :session, session)}
@@ -568,11 +615,23 @@ defmodule PlatformWeb.VoiceLive do
 
   # ── on device (task 01a20dc5 stage 2) ─────────────────────────────────
 
+  # The Mac app can't run Voice: one notice line, never the server path.
+  def handle_event(
+        "voice_native_ready",
+        %{"available" => false, "host" => "macos"} = params,
+        socket
+      ) do
+    reason = DesktopNotice.reason(params["reason"])
+    Logger.info("[VoiceLive] Mac voice unavailable: #{reason}")
+    {:noreply, socket |> assign(:desktop?, true) |> desktop_notice(reason, params)}
+  end
+
   def handle_event("voice_native_ready", %{"available" => true} = params, socket) do
     test_build? = params["test_build"] == true
 
     socket =
       socket
+      |> desktop_ready(params)
       |> assign(:native_test_build?, test_build?)
       |> assign(:native_route, route_label(params["route"]))
       |> assign(:on_device?, true)
@@ -653,6 +712,19 @@ defmodule PlatformWeb.VoiceLive do
 
   def handle_event("voice_native_mic", _params, socket), do: {:noreply, socket}
 
+  # On the Mac a refusal is the notice line, not the iPhone's card.
+  def handle_event(
+        "voice_native_permission",
+        %{"mic" => mic} = params,
+        %{assigns: %{desktop?: true}} = socket
+      ) do
+    case {mic, socket.assigns.desktop_notice} do
+      {"denied", _} -> {:noreply, desktop_notice(socket, :mic_permission_denied, params)}
+      {_, :mic_permission_denied} -> {:noreply, desktop_notice(socket, nil, params)}
+      _ -> {:noreply, socket}
+    end
+  end
+
   def handle_event(
         "voice_native_permission",
         %{"mic" => mic},
@@ -663,6 +735,18 @@ defmodule PlatformWeb.VoiceLive do
   end
 
   def handle_event("voice_native_permission", _params, socket), do: {:noreply, socket}
+
+  # The Mac's first-use speech download (stage 1 M2: macOS reports progress).
+  def handle_event(
+        "voice_desktop_progress",
+        %{"percent" => percent},
+        %{assigns: %{desktop?: true, desktop_notice: :assets_missing}} = socket
+      )
+      when is_integer(percent) do
+    {:noreply, assign(socket, :desktop_percent, percent |> max(0) |> min(100))}
+  end
+
+  def handle_event("voice_desktop_progress", _params, socket), do: {:noreply, socket}
 
   def handle_event("voice_native_route", params, %{assigns: %{on_device?: true}} = socket) do
     {:noreply, socket |> assign(:native_route, route_label(params["label"])) |> assign_caption()}
@@ -1028,6 +1112,27 @@ defmodule PlatformWeb.VoiceLive do
   end
 
   # ── on-device helpers ─────────────────────────────────────────────────
+
+  # ── the Mac app (task 01a22e19) ───────────────────────────────────────
+
+  defp desktop_ready(socket, %{"host" => "macos"} = params),
+    do: socket |> assign(:desktop?, true) |> desktop_notice(nil, params)
+
+  defp desktop_ready(socket, _params), do: socket
+
+  # A notice from the hook's first probe (`initial: true`) was there when the
+  # tab opened: polite. Any other change happened while it was open:
+  # assertive. The same reason again changes nothing.
+  defp desktop_notice(%{assigns: %{desktop_notice: same}} = socket, same, _params), do: socket
+
+  defp desktop_notice(socket, reason, params) do
+    live = if params["initial"] == true, do: "polite", else: "assertive"
+
+    socket
+    |> assign(:desktop_notice, reason)
+    |> assign(:desktop_percent, nil)
+    |> assign(:desktop_live, live)
+  end
 
   defp native_reason(%{"reason" => reason}) when reason in @native_reasons, do: reason
   defp native_reason(_params), do: "unknown"
