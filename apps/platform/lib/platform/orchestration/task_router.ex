@@ -173,7 +173,8 @@ defmodule Platform.Orchestration.TaskRouter do
   alias Platform.Lifecycle.Executor
   alias Platform.Tasks
   alias Platform.Tasks.BranchProvisioner
-  alias Platform.Tasks.{DeployResolver, Plan, ReviewDisposition, ReviewRequests, Stage}
+  alias Platform.Tasks.{DeployResolver, Plan, ReviewDisposition, ReviewFailureSettlement}
+  alias Platform.Tasks.{ReviewRequests, ReviewRoundRouting, Stage}
 
   # Task 01a00587. Dispatch coalescing window. Behind `Application.get_env/3`
   # so a test can inject a window instead of sleeping on the real one.
@@ -1693,8 +1694,12 @@ defmodule Platform.Orchestration.TaskRouter do
             task && task.status == "in_review" ->
               handle_review_stage_failure(state, task, stage)
 
+            # Anything else (task 01a19f54 stage 1): a gate that failed while
+            # the task was `in_progress` or safety-net-blocked. This arm used
+            # to open nothing. The engine's stage-failed seam has normally
+            # settled it already, in which case this is a no-op.
             true ->
-              :bounced
+              settle_failed_gate_outside_review(state, stage)
           end
 
         # Re-dispatch so the agent picks up the in_progress prompt. The
@@ -5988,80 +5993,14 @@ defmodule Platform.Orchestration.TaskRouter do
     end
   end
 
-  defp spend_round_and_route(%State{} = state, task, gate_stage) do
-    case Tasks.spend_review_round(task) do
-      {:ok, updated, count} ->
-        if count >= Tasks.max_review_rounds() do
-          # `gate_stage` is deliberately NOT forwarded — see
-          # `replan_after_exhausted_rounds/3`.
-          replan_after_exhausted_rounds(state, updated, count)
-        else
-          # ARM DECISION: the normal bounce DOES open a remediation stage.
-          # This is the instance the task exists for — a genuine behavioural
-          # verdict, a round spent, and an executor expected to land a fix.
-          bounce_to_in_progress(
-            state,
-            task,
-            "review round #{count}/#{Tasks.max_review_rounds()}",
-            gate_stage
-          )
-        end
-
-      {:error, reason} ->
-        # The counter is bookkeeping; failing to write it must never strand
-        # a failed review. Bounce anyway and say so.
-        Logger.warning(
-          "[TaskRouter] could not spend a review round for task #{state.task_id}: #{inspect(reason)}"
-        )
-
-        # ARM DECISION: treated exactly as the normal bounce. The counter is
-        # bookkeeping; a failed write must never cost the task its stage.
-        bounce_to_in_progress(state, task, "review round counter unwritten", gate_stage)
-    end
-  end
-
-  # Arity 3, not 4 (task 01a01041 stage 2). This function used to take the
-  # failed `gate_stage` and ignore it, which the compiler flagged as an unused
-  # parameter. The ignoring is INTENTIONAL, not a guard failing open: BOTH arms
-  # below deliberately open no remediation stage, and the fallback arm's ARM
-  # DECISION comment says so explicitly and extends the same reasoning to the
-  # `:replanned` success path — on the success path the task goes to
-  # `planning` and a planner is dispatched, so the "must have an open stage"
-  # invariant does not apply; on the failure path the plan is already dying and
-  # stacking a synthesized stage onto it would hand the next planner an
-  # executable stage it never wrote. Neither arm has anywhere to put a
-  # `gate_stage`, so the parameter was vestigial and the arity shrank rather
-  # than the body growing a use for it. The review-round BOUND itself
-  # (`count >= Tasks.max_review_rounds()`, decided in
-  # `spend_round_and_route/3`) is untouched: nothing about the bound consults
-  # the gate stage.
-  defp replan_after_exhausted_rounds(%State{} = state, task, count) do
-    reason =
-      "Behavioural review failed #{count} times (bound: #{Tasks.max_review_rounds()}). " <>
-        "Returning the task to planning rather than bouncing it to implementation again."
-
-    case Tasks.supersede_current_plan(task.id, reason, "task_router") do
-      {:ok, _replanning_task} ->
-        Logger.warning(
-          "[TaskRouter] review-round bound exhausted for task #{state.task_id} " <>
-            "(#{count}/#{Tasks.max_review_rounds()}) — plan superseded, task returned to planning"
-        )
-
-        :replanned
-
-      {:error, err} ->
-        Logger.warning(
-          "[TaskRouter] review-round bound exhausted for task #{state.task_id} but " <>
-            "re-planning failed (#{inspect(err)}) — falling back to in_progress"
-        )
-
-        # ARM DECISION: NO remediation stage. The plan here is either already
-        # superseded or on its way out; stacking a synthesized stage onto a
-        # dying plan hands the next planner an executable stage it never
-        # wrote. The `:replanned` success path above is untouched for the same
-        # reason — the task goes to `planning` and a planner is dispatched, so
-        # the "must have an open stage" invariant does not apply to it.
-        bounce_to_in_progress(state, task, "re-plan failed", nil)
+  # The round spend, the bound and the fix stage live in
+  # `Platform.Tasks.ReviewRoundRouting` (task 01a19f54 stage 1), shared with
+  # `Platform.Tasks.ReviewFailureSettlement` so the bound is applied in one
+  # place. This arm's part is only how the task reaches `in_progress`.
+  defp spend_round_and_route(%State{}, task, gate_stage) do
+    case ReviewRoundRouting.spend_and_route(task, stage_id_of(gate_stage), review_bounce_opts()) do
+      {:replanned, _count} -> :replanned
+      _bounced -> :bounced
     end
   end
 
@@ -6074,53 +6013,48 @@ defmodule Platform.Orchestration.TaskRouter do
   # back to `in_progress`; stage 2's suppressed-dispatch guard covers its
   # silence, and giving it a behavioural remediation stage would misdescribe
   # what failed.
-  defp bounce_to_in_progress(%State{} = state, task, why, gate_stage) do
-    case Tasks.transition_task(task, "in_progress") do
-      {:ok, _updated} ->
-        Logger.info(
-          "[TaskRouter] review stage failed — bounced task #{state.task_id} back to in_progress (#{why})"
-        )
-
-        # AFTER the transition, so a failed transition never leaves a
-        # synthesized stage on a task that did not actually bounce. The
-        # newly `pending` stage is what makes the task a nameable dispatch
-        # subject: `unresolved_stage_dispatch?/3` withholds only when there
-        # is no running stage AND `first_pending_stage/1` is nil.
-        maybe_open_remediation_stage(state, gate_stage)
-
-      {:error, reason} ->
-        Logger.warning(
-          "[TaskRouter] failed to bounce task #{state.task_id} to in_progress: #{inspect(reason)}"
-        )
-    end
-
+  defp bounce_to_in_progress(%State{}, task, why, gate_stage) do
+    ReviewRoundRouting.bounce(task, why, stage_id_of(gate_stage), review_bounce_opts())
     :bounced
   end
 
-  defp maybe_open_remediation_stage(_state, nil), do: :ok
+  defp review_bounce_opts do
+    [
+      to_in_progress: &Tasks.transition_task(&1, "in_progress"),
+      by: "task_router",
+      log_tag: "TaskRouter"
+    ]
+  end
 
-  defp maybe_open_remediation_stage(%State{} = state, gate_stage) do
-    stage_id = Map.get(gate_stage, :id) || Map.get(gate_stage, "id")
+  defp stage_id_of(nil), do: nil
 
-    if is_binary(stage_id) do
-      case Platform.Tasks.PlanEngine.open_remediation_stage(stage_id) do
-        {:ok, stage} ->
-          Logger.info(
-            "[TaskRouter] opened remediation stage #{stage.id} (position #{stage.position}) " <>
-              "for bounced task #{state.task_id}"
-          )
-
-        {:error, reason} ->
-          # Never crash the router on the failure path. `stage_needs_opening?/1`
-          # plus stage 2's suppressed-dispatch guard remain the backstop.
-          Logger.warning(
-            "[TaskRouter] could not open a remediation stage for task #{state.task_id}: " <>
-              inspect(reason)
-          )
-      end
+  defp stage_id_of(stage) do
+    case Map.get(stage, :id) || Map.get(stage, "id") do
+      id when is_binary(id) -> id
+      _ -> nil
     end
+  end
 
-    :ok
+  # A failed stage on a task that is neither `deploying` nor `in_review`.
+  # `ReviewFailureSettlement.settle/2` decides whether anything is owed (it
+  # is a no-op for a stage that hosts no failed e2e_behavior row) and is
+  # idempotent against the engine seam that usually ran first. Never crashes
+  # the router on the failure path.
+  defp settle_failed_gate_outside_review(%State{} = state, stage) do
+    with id when is_binary(id) <- stage_id_of(stage),
+         {:replanned, _count} <- ReviewFailureSettlement.settle(id, trigger: :gate_failure) do
+      :replanned
+    else
+      _ -> :bounced
+    end
+  rescue
+    e ->
+      Logger.warning(
+        "[TaskRouter] settling failed stage for task #{state.task_id} raised: " <>
+          Exception.message(e)
+      )
+
+      :bounced
   end
 
   # Read the stage's failed validations FROM THE DATABASE rather than off the

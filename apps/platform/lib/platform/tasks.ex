@@ -893,7 +893,7 @@ defmodule Platform.Tasks do
 
           if status do
             TransitionActor.with_actor(actor, "mcp_task_update", fn ->
-              after_status_transition(updated, status, pointer_attrs)
+              after_status_transition(task, updated, status, pointer_attrs)
             end)
           else
             {:ok, updated}
@@ -2039,7 +2039,7 @@ defmodule Platform.Tasks do
          :ok <- require_stack_not_shipped_for(task, new_status),
          {:ok, changeset, pointer_attrs} <- status_transition_changeset(task, new_status) do
       case Repo.update(changeset) do
-        {:ok, updated} -> after_status_transition(updated, new_status, pointer_attrs)
+        {:ok, updated} -> after_status_transition(task, updated, new_status, pointer_attrs)
         error -> error
       end
     end
@@ -2089,7 +2089,7 @@ defmodule Platform.Tasks do
       changeset
       |> update_if_unmodified(task.id, base_updated_at)
       |> case do
-        {:ok, updated} -> after_status_transition(updated, new_status, pointer_attrs)
+        {:ok, updated} -> after_status_transition(task, updated, new_status, pointer_attrs)
         error -> error
       end
     end
@@ -2162,7 +2162,10 @@ defmodule Platform.Tasks do
   # The single post-write path for a status transition, shared by the guarded
   # and unguarded entry points so a successful guarded write emits exactly what
   # an unguarded one does.
-  defp after_status_transition(%Task{} = updated, new_status, pointer_attrs) do
+  #
+  # `previous` is the task as it was BEFORE the write; only its status is read
+  # (task 01a19f54 stage 3, `catch_up_owed_fix_stage_on_exit/2`).
+  defp after_status_transition(previous, %Task{} = updated, new_status, pointer_attrs) do
     if new_status == "done", do: broadcast_board({:dependency_completed, updated.id})
     maybe_dispatch_teardown(updated, new_status)
     # `maybe_apply_phase_assignee/1` is what used to broadcast on a
@@ -2173,8 +2176,35 @@ defmodule Platform.Tasks do
     # every `tasks:board` subscriber, the watcher included.
     maybe_broadcast_pointer_move(updated, pointer_attrs)
     maybe_append_timeline(updated, new_status)
+    catch_up_owed_fix_stage_on_exit(previous, new_status)
     {:ok, updated}
   end
+
+  # Task 01a19f54 stage 3. A behavioural gate that failed while its task was
+  # `blocked` by a person, or behind a `needs_human` hold, got no fix stage:
+  # `ReviewFailureSettlement` holds for both on purpose. When the task then
+  # LEAVES `blocked` for a working status, nothing else opens the owed stage
+  # (a router only starts a stage that is already pending), so the exit does.
+  #
+  # Both writers of that exit call this: `after_status_transition/4` (every
+  # caller of `transition_task_status/2`, its guarded twin and
+  # `apply_task_update/3`) and the board drag, which writes its own
+  # changeset. Exits to backlog, planning, cancelled or done open nothing.
+  #
+  # Queued post-commit: inside a `PostCommit` scope (the `in_progress` freeze
+  # transaction, the engine's own commit scope, the settlement's own move out
+  # of a safety-net block) it runs once that scope commits, and is dropped on
+  # rollback. `OwedFixStages.catch_up_task/1` never raises.
+  defp catch_up_owed_fix_stage_on_exit(%Task{status: "blocked", id: task_id}, new_status)
+       when new_status in ~w(in_progress in_review) do
+    Platform.Tasks.PostCommit.run_after_commit(fn ->
+      Platform.Tasks.OwedFixStages.catch_up_task(task_id)
+    end)
+
+    :ok
+  end
+
+  defp catch_up_owed_fix_stage_on_exit(%Task{}, _new_status), do: :ok
 
   # ADR-0044 stage 5: append a line to `docs/architecture/timeline.md` when
   # a task with `metadata.adr_flag` transitions to `done`. Wrapped through
@@ -8113,24 +8143,30 @@ defmodule Platform.Tasks do
   # transaction rollback value so the LiveView / MCP caller sees the
   # structured payload, not just the reason atom.
   defp transition_with_policy2_freeze(%Task{} = task, "in_progress") do
+    # The `PostCommit` scope (task 01a19f54 stage 3) holds the owed-fix-stage
+    # catch-up that `after_status_transition/4` queues on an exit from
+    # `blocked` until this transaction has committed, and drops it on
+    # rollback.
     result =
-      Repo.transaction(fn ->
-        case transition_task_status(task, "in_progress") do
-          {:ok, updated} ->
-            case Platform.Chat.FreezePolicy.freeze_messages_for_task(updated) do
-              {:ok, frozen_messages} ->
-                %{updated: updated, frozen: frozen_messages}
+      Platform.Tasks.PostCommit.scope(fn ->
+        Repo.transaction(fn ->
+          case transition_task_status(task, "in_progress") do
+            {:ok, updated} ->
+              case Platform.Chat.FreezePolicy.freeze_messages_for_task(updated) do
+                {:ok, frozen_messages} ->
+                  %{updated: updated, frozen: frozen_messages}
 
-              {:error, reason} ->
-                Repo.rollback({:error, reason})
-            end
+                {:error, reason} ->
+                  Repo.rollback({:error, reason})
+              end
 
-          {:error, _reason} = error ->
-            Repo.rollback(error)
+            {:error, _reason} = error ->
+              Repo.rollback(error)
 
-          {:error, _reason, _details} = error ->
-            Repo.rollback(error)
-        end
+            {:error, _reason, _details} = error ->
+              Repo.rollback(error)
+          end
+        end)
       end)
 
     case result do
@@ -8252,6 +8288,11 @@ defmodule Platform.Tasks do
 
             case task |> Task.changeset(attrs) |> Repo.update() do
               {:ok, updated} ->
+                # Task 01a19f54 stage 3: this path does not reach
+                # `after_status_transition/4`, so the owed-fix-stage catch-up
+                # on an exit from `blocked` is mirrored here too.
+                catch_up_owed_fix_stage_on_exit(task, target_status)
+
                 # The board drag is the human release the router's
                 # `needs_human` hold waits for (task 01a0665e stage 2). This
                 # path writes its own changeset instead of calling
@@ -8310,7 +8351,15 @@ defmodule Platform.Tasks do
       released =
         RuntimeSupervision.release_needs_human_holds(task.id, released_by_user_id: user_id)
 
-      if released > 0, do: TaskRouterWatcher.force_dispatch(task.id)
+      if released > 0 do
+        # Task 01a19f54 stage 3: `ReviewFailureSettlement` held the owed fix
+        # stage while this hold was open, and the status exit above ran its
+        # catch-up BEFORE the release, so it held again. The release is the
+        # event that ends the wait; settle now, before the wake, so the
+        # dispatch below has a stage to name.
+        Platform.Tasks.OwedFixStages.catch_up_task(task.id)
+        TaskRouterWatcher.force_dispatch(task.id)
+      end
 
       released
     else
