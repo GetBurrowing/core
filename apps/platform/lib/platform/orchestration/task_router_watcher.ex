@@ -139,11 +139,13 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   def init(_opts) do
     Tasks.subscribe_board()
 
+    # BEFORE the routers start (task 01a19f54 stage 3): see
+    # `boot_catch_up_owed_fix_stages/0` for why the order matters.
+    boot_catch_up_owed_fix_stages()
+
     started = boot_reconcile()
 
     Logger.info("[TaskRouterWatcher] boot: started #{started} routers")
-
-    boot_catch_up_owed_fix_stages()
 
     schedule_reconcile()
 
@@ -191,11 +193,18 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
       0
   end
 
-  # Task 01a19f54 stage 3. Once per boot, AFTER the routers are up: open the
-  # fix stage for every task whose current plan ends in a failed behavioural
-  # gate with nothing pending (`Platform.Tasks.OwedFixStages`, which owns the
-  # selection and its bounds). Rows stranded before that fix shipped never see
-  # another event, so nothing else would reach them.
+  # Task 01a19f54 stage 3. Once per boot: open the fix stage for every task
+  # whose current plan ends in a failed behavioural gate with nothing pending
+  # (`Platform.Tasks.OwedFixStages`, which owns the selection and its bounds).
+  # Rows stranded before that fix shipped never see another event, so nothing
+  # else would reach them.
+  #
+  # BEFORE `boot_reconcile/0` starts the routers. The settlement starts the
+  # fix stage itself, and a router that is still booting when that happens
+  # dispatches the stage twice: once off its own boot and once off the
+  # `{:stage_transitioned, running}` it then receives (measured on the rig as
+  # an intermittent second dispatch). Settled first, each task's router boots
+  # onto a stage that is already running and dispatches it once.
   #
   # Boot, not the 5-minute tick: the stranded set is finite and predates the
   # fix; every new case is caught at its edge. A recurring sweep would hide a
