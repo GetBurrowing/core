@@ -27,7 +27,7 @@ struct NoTaskSummaryModel: TaskSummaryModel {
     func summarize(title: String, brief: String?) async throws -> String { "" }
 }
 
-/// Agents now's 2 to 4 word labels (device rev 5): Ryan's "widgets" for a
+/// Agents now's 2 to 4 word labels (device rev 5): the sponsor's "widgets" for a
 /// long iOS widgets title. Runs in the APP (never the widget extension) on
 /// launch, on a background refresh, and whenever the app reads the feed;
 /// writes `TaskSummaryCache`, which the widget reads. Logs counts only.

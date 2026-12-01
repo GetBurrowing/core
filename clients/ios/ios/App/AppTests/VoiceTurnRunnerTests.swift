@@ -705,7 +705,7 @@ final class VoiceTurnRunnerTests: XCTestCase {
         XCTAssertFalse(VoiceTileModel.make(signedIn: true, partner: "Test Agent", install: nil, phase: .idle).showsCancel)
     }
 
-    /// Ryan: "use the last stored voice". The reply of a turn started from
+    /// The sponsor: "use the last stored voice". The reply of a turn started from
     /// the control or widget is read in the voice the Voice tab last picked.
     func testTheReplyIsReadInTheStoredVoice() async {
         replyPick = NativeReplyVoice.Pick(pocket: false, voiceID: "en-enhanced", reason: nil)
