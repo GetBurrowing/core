@@ -19,7 +19,7 @@
 // `model {asset: "speech"}` events (stage 1 M2: macOS reports progress).
 
 import ClientState from "../client_state.js"
-import { onDeviceVoiceCapability } from "../lib/on_device_voice"
+import { capabilityOf, onDeviceVoiceCapability } from "../lib/on_device_voice"
 import {
   DRAG_CANCEL_PX,
   MIC_TIMEOUT_MS,
