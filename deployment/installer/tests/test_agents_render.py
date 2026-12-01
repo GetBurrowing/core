@@ -370,7 +370,9 @@ class FullMachineTest(unittest.TestCase):
         script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
         self.assertIn("apparmor_restrict_unprivileged_userns", script)
         self.assertIn(agents.BWRAP_APPARMOR, script)
-        self.assertIn("profile burrow-bwrap /usr/bin/bwrap flags=(unconfined)", agents.BWRAP_APPARMOR)
+        self.assertIn(
+            "profile burrow-bwrap /usr/bin/bwrap flags=(unconfined)", agents.BWRAP_APPARMOR
+        )
         self.assertIn("  userns,\n", agents.BWRAP_APPARMOR)
         self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
         self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
