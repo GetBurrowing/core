@@ -43,6 +43,45 @@ defmodule PlatformWeb.SocialClipRevisionIntegrationTest do
     assert has_element?(first, "[data-role='clip-note-hint']", "Used when you choose Reject")
   end
 
+  test "the empty review bay keeps its original copy when nothing is awaiting edit",
+       %{conn: conn} do
+    w2 = render_world!()
+    review = open(conn, w2, "review")
+    assert has_element?(review, "[data-role='clips-empty']", "All caught up")
+    assert has_element?(review, "[data-role='clips-empty']", "Chosen clips are saved as drafts.")
+    refute has_element?(review, "[data-role='clips-empty-sent-back']")
+    refute has_element?(review, "[data-role='clips-awaiting-edit-link']")
+  end
+
+  test "the empty review bay says a sent-back clip is waiting, not drafted",
+       %{conn: conn} = ctx do
+    assert {:ok, _} =
+             ClipRevisions.request_edit(ctx.w.scope, ctx.clip.id, ctx.w.approver.id, %{
+               request_id: Ecto.UUID.generate(),
+               base_render_id: ctx.base.id,
+               assignee: :self,
+               note: "Tighten this"
+             })
+
+    review = open(conn, ctx.w, "review")
+    assert has_element?(review, "[data-role='clips-empty']", "All caught up")
+    refute has_element?(review, "[data-role='clips-empty']", "saved as drafts")
+
+    assert has_element?(
+             review,
+             "[data-role='clips-empty-sent-back']",
+             "1 clip was sent back for edits and is waiting on the editor."
+           )
+
+    assert has_element?(
+             review,
+             "[data-role='clips-empty'] a[data-role='clips-empty-awaiting-link'][href='#clips-awaiting-edit']",
+             "See Awaiting edit (1)"
+           )
+
+    assert has_element?(review, "#clips-awaiting-edit #awaiting-revision-#{ctx.clip.id}")
+  end
+
   test "Review and Library distinguish Awaiting edit from pending and bare rejection",
        %{conn: conn} = ctx do
     first = open(conn, ctx.w, "review")
