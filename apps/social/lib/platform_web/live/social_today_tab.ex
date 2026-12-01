@@ -1095,13 +1095,16 @@ defmodule PlatformWeb.SocialTodayTab do
             class="text-sm"
           >
             <span :if={@scope == :all} class="font-medium">{row.profile.name}: </span>
-            {row.text} ·
-            <a
-              href={"/m/social?" <> URI.encode_query(%{"profile" => row.profile.id, "tab" => "queue"})}
-              class="link inline-flex min-h-[44px] items-center"
-            >
-              Open Queue
-            </a>
+            {row.text}
+            <span data-role="today-queue-open" class="whitespace-nowrap">
+              ·
+              <a
+                href={"/m/social?" <> URI.encode_query(%{"profile" => row.profile.id, "tab" => "queue"})}
+                class="link inline-flex min-h-[44px] items-center"
+              >
+                Open Queue
+              </a>
+            </span>
           </p>
           <button
             :if={match?({:profile, %{id: _}}, @scope)}
