@@ -219,4 +219,80 @@ defmodule Platform.Agents.HarnessTest do
       other -> Map.put(blank, other, Map.fetch!(full, other))
     end
   end
+
+  describe "openai_compatible (task 01a2337d stage 1)" do
+    alias Platform.Agents.AgentRuntime
+    alias Platform.Agents.Harness.OpenaiCompatible
+
+    test "is registered, and a vendor name is not" do
+      assert {:ok, OpenaiCompatible} = Harness.adapter_for("openai_compatible")
+      assert OpenaiCompatible.harness() == "openai_compatible"
+      assert Harness.supported() == ~w(claude_code codex openai_compatible)
+      assert Harness.adapter_for("deepseek") == :unsupported
+      assert Harness.adapter_for("pi") == :unsupported
+    end
+
+    test "every valid managed harness has an adapter, and nothing else does" do
+      assert Harness.supported() == Enum.sort(AgentRuntime.valid_harnesses())
+    end
+
+    test "default tools are exactly read, bash, edit and write, named explicitly" do
+      assert OpenaiCompatible.default_tools() == ~w(read bash edit write)
+      assert OpenaiCompatible.tool_args() == ["--tools", "read,bash,edit,write"]
+    end
+
+    test "no web, sub-agent, jobs or pwsh tool is in the default set" do
+      tools = OpenaiCompatible.default_tools()
+
+      for forbidden <- ~w(web_fetch web_search fetch browser subagent sub_agent task agent jobs job
+                          pwsh powershell codemode tool_search) do
+        refute forbidden in tools, forbidden
+      end
+
+      refute Enum.any?(tools, &String.contains?(&1, "*"))
+      refute Enum.any?(tools, &String.starts_with?(&1, ["+", "-", "mcp__"]))
+    end
+
+    test "its MCP module profile is the default tool profile" do
+      assert OpenaiCompatible.mcp_tool_profile() == AgentRuntime.default_tool_profile()
+    end
+
+    test "instructions and settings round-trip; nothing unsupported is rendered" do
+      c = %Config{
+        instructions: "# Pia\n",
+        settings: %{known: %{}, raw: %{"quietStartup" => true}}
+      }
+
+      rendered = OpenaiCompatible.render(c)
+
+      assert Enum.map(rendered, &elem(&1, 0)) ==
+               Enum.sort([OpenaiCompatible.instructions_path(), OpenaiCompatible.settings_path()])
+
+      assert {:ok, ^c} = OpenaiCompatible.parse(rendered)
+
+      full = HarnessFixture.full(:claude_code)
+
+      assert Harness.unsupported_concepts(OpenaiCompatible, full) ==
+               Config.concepts() -- OpenaiCompatible.concepts()
+
+      for {path, bin} <- OpenaiCompatible.render(full) do
+        assert bin != ""
+        assert Harness.path_tag(OpenaiCompatible, path) in [:plain, :secret_bearing]
+      end
+
+      assert OpenaiCompatible.render(%Config{}) == []
+    end
+
+    test "redact hides env values in the settings file" do
+      {out, names} =
+        OpenaiCompatible.redact(
+          OpenaiCompatible.settings_path(),
+          ~s({"env":{"K":"sekret-value"},"quietStartup":true})
+        )
+
+      refute out =~ "sekret-value"
+      assert names == ["K"]
+      assert {"body", []} = OpenaiCompatible.redact("AGENTS.md", "body")
+    end
+  end
 end
