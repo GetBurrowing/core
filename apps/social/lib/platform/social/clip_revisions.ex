@@ -330,7 +330,7 @@ defmodule Platform.Social.ClipRevisions do
             ok!(current_base(clip, input.base))
             ok!(requestable(clip, input))
             {kind, id} = input.assignee
-            if kind == :agent, do: ok!(recipient(profile, id))
+            if kind == :agent, do: ok!(disclosed(profile, user_id, id, input.note))
 
             decision_at = DateTime.utc_now()
 
@@ -548,6 +548,20 @@ defmodule Platform.Social.ClipRevisions do
     case ClipRevisionAccess.recipient(profile, id) do
       {:ok, _} -> :ok
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A person's instructions to an agent need the one-time AI disclosure
+  # acknowledgement (`Platform.Chat.AiDisclosure`, the Chat/Voice/API gate).
+  # Runs after the actor and recipient authorization and before any request
+  # write or notification reservation. `user_id` is the human already
+  # authorized by `human/2`; `check/3` passes a nil user, so never reach it with
+  # one. Acknowledgement only ever goes from absent to present, so a re-read
+  # under the locks cannot flip an earlier "yes".
+  defp disclosed(profile, user_id, agent_id, note) do
+    with {:ok, agent} <- ClipRevisionAccess.recipient(profile, agent_id),
+         true <- is_binary(user_id) || {:error, :unauthorized} do
+      Platform.Chat.AiDisclosure.check(user_id, agent, note)
     end
   end
 
