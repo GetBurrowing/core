@@ -23,7 +23,7 @@ import kotlin.math.sqrt
  *
  * Calibration: real Pocket output on the CPU path, the warm-up sentence
  * ([PocketWarmUp.SENTENCE]) in all six voices, RAW PCM captured with the
- * debug `pocket_dump` on moon's API 35 x86_64 emulator, 2026-11-30 (3.5-5.8 s
+ * debug `pocket_dump` on an API 35 x86_64 emulator, 2026-11-30 (3.5-5.8 s
  * each; the test fixture `pocket/marius_cpu_24k_f32le.bin` is the first 2 s of
  * marius). Measured, whole sentence:
  *

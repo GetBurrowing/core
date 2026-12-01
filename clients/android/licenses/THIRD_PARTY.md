@@ -169,7 +169,7 @@ output, not a recording of a person: the first 2.000 s (48,000 samples,
 (`PocketWarmUp.SENTENCE`) in the `marius` voice, 24 kHz mono float32
 little-endian, before `PocketSpeaker.shaped`.
 
-- Captured 2026-11-30 on moon's API 35 x86_64 emulator (AVD
+- Captured 2026-11-30 on an API 35 x86_64 emulator (AVD
   `burrow_01a22e7c_api35`), debug build of the task branch, with the debug-only
   `pocket_dump` action (`src/debug/.../DebugVoiceReceiver.kt`; absent from
   release builds). Every graph on CPU (`lm:CPU dectx:CPU dec:CPU`); graphs and
