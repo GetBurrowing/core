@@ -989,7 +989,11 @@ defmodule PlatformWeb.SocialClipsReview do
               myself={@myself}
             />
           <% else %>
-            <.empty jobs={@jobs} myself={@myself} />
+            <.empty
+              jobs={@jobs}
+              myself={@myself}
+              sent_back={if @view == "review", do: length(@awaiting_edits), else: 0}
+            />
             <aside class="border-base-300 max-[760px]:hidden min-[761px]:border-l"></aside>
           <% end %>
         </div>
@@ -2007,6 +2011,7 @@ defmodule PlatformWeb.SocialClipsReview do
   # [reviewHTML empty branch]
   attr :jobs, :list, required: true
   attr :myself, :any, required: true
+  attr :sent_back, :integer, default: 0
 
   defp empty(assigns) do
     ~H"""
@@ -2016,7 +2021,22 @@ defmodule PlatformWeb.SocialClipsReview do
     >
       <.icon name="hero-check-badge" class="size-10 text-subtle" />
       <h3 class="text-base font-semibold text-base-content">All caught up</h3>
-      <p class="text-sm text-base-content">
+      <p :if={@sent_back > 0} data-role="clips-empty-sent-back" class="text-sm text-base-content">
+        {if @sent_back == 1,
+          do: "1 clip was sent back for edits and is waiting on the editor.",
+          else: "#{@sent_back} clips were sent back for edits and are waiting on the editor."}<span :if={
+          @jobs != []
+        }> More are rendering on the clip tool.</span>
+      </p>
+      <a
+        :if={@sent_back > 0}
+        href="#clips-awaiting-edit"
+        data-role="clips-empty-awaiting-link"
+        class="link link-primary text-sm"
+      >
+        See Awaiting edit ({@sent_back})
+      </a>
+      <p :if={@sent_back == 0} class="text-sm text-base-content">
         Chosen clips are saved as drafts.<span :if={@jobs != []}> More are rendering on the clip tool.</span>
       </p>
       <button

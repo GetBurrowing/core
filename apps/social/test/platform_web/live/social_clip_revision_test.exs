@@ -370,6 +370,73 @@ defmodule PlatformWeb.SocialClipRevisionTest do
     refute has_element?(view, upload_form(ctx))
   end
 
+  test "the request-posted notice shows while open and goes once a version is returned",
+       %{conn: conn} = ctx do
+    runtime = eligible_agent!(ctx.w)
+    request = request!(ctx, %{assignee: {:agent, ctx.w.agent.id}})
+    assert request.notification_status == "sent"
+    notice = "Request posted for #{ctx.w.agent.name}. Receipt is not confirmed."
+
+    open_view = open(conn, ctx)
+    assert has_element?(open_view, "[data-role='clip-edit-state']", "Awaiting edit")
+    assert has_element?(open_view, "[data-role='clip-edit-notification']", notice)
+
+    output =
+      stored_file!(
+        ctx.w.project,
+        File.read!(Path.expand("../../support/fixtures/episode_pipeline/one.mp4", __DIR__)),
+        "returned.mp4",
+        "video/mp4"
+      )
+
+    {:ok, submission_id} =
+      Social.ClipRevisionContract.submission_id(
+        request.id,
+        ctx.clip.id,
+        ctx.base.id,
+        output.content_hash
+      )
+
+    {:ok, %{render: returned}} =
+      ClipRevisions.append_version(
+        ctx.w.scope,
+        ctx.clip.id,
+        {:agent, ctx.w.agent.id, runtime.runtime_id},
+        %{
+          file_id: output.id,
+          request_id: request.id,
+          base_render_id: ctx.base.id,
+          submission_id: submission_id,
+          sha256: output.content_hash,
+          byte_size: output.byte_size,
+          duration_s: 29.0,
+          width: 1080,
+          height: 1920
+        }
+      )
+
+    assert Repo.get!(ClipEditRequest, request.id).returned_render_id == returned.id
+    view = open(conn, ctx)
+    assert has_element?(view, "[data-role='clip-edit-state']", "Returned for review")
+    refute has_element?(view, "[data-role='clip-edit-notification']")
+    refute render(view) =~ "Receipt is not confirmed"
+
+    # Deciding the returned version must not bring the stale notice back (the
+    # Library keeps showing decided clips with their latest request).
+    ctx.clip
+    |> Repo.reload!()
+    |> Ecto.Changeset.change(
+      review_status: "approved",
+      reviewed_by_user_id: ctx.w.approver.id,
+      reviewed_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+
+    decided = open(conn, ctx)
+    refute has_element?(decided, "[data-role='clip-edit-notification']")
+    refute render(decided) =~ "Receipt is not confirmed"
+  end
+
   test "a newer unrelated render keeps request history without labelling itself a returned edit",
        %{conn: conn} = ctx do
     request = request!(ctx)

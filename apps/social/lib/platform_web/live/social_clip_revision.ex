@@ -351,7 +351,11 @@ defmodule PlatformWeb.SocialClipRevision do
             end}
           </p>
           <p data-role="clip-edit-latest-note" class="whitespace-pre-wrap">{@state.request.note}</p>
-          <p data-role="clip-edit-notification" class="text-subtle">
+          <p
+            :if={is_nil(@state.request.returned_render_id)}
+            data-role="clip-edit-notification"
+            class="text-subtle"
+          >
             {notification(@state.request)}
           </p>
         </div>
@@ -459,9 +463,9 @@ defmodule PlatformWeb.SocialClipRevision do
               </p>
               <p data-role="clip-edit-history-note" class="whitespace-pre-wrap">{request.note}</p>
               <p class="text-subtle">
-                {if request.returned_render_id, do: "Returned", else: "Requested"} · {notification(
-                  request
-                )}
+                {if request.returned_render_id,
+                  do: "Returned",
+                  else: "Requested · #{notification(request)}"}
               </p>
             </li>
           </ol>
