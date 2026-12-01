@@ -476,14 +476,27 @@ defmodule Platform.Orchestration.ReviewFailureSettlementTriggerTest do
 
   # ── drivers ────────────────────────────────────────────────────────────
 
+  # One case fails with `evidence`, the other passes. The gate stage only
+  # moves to `failed` once EVERY case has a ruling (the engine holds an e2e
+  # host's verdict until the round is settled), so failing one case alone
+  # leaves the gate `running` and proves nothing. `assert_nothing_opened!/1`
+  # asserts the gate IS `failed`, so each "nothing was opened" case means "a
+  # failed gate opened nothing".
   defp fail_gate!(f, evidence) do
-    [failing | _] = f.validations
+    [failing, passing] = f.validations
 
     {:ok, _failed} =
       PlanEngine.evaluate_validation(failing.id, %{
         status: "failed",
         evaluated_by: "test",
         evidence: evidence
+      })
+
+    {:ok, _passed} =
+      PlanEngine.evaluate_validation(passing.id, %{
+        status: "passed",
+        evaluated_by: "test",
+        evidence: %{"observed" => "this case held"}
       })
 
     :ok
@@ -581,9 +594,13 @@ defmodule Platform.Orchestration.ReviewFailureSettlementTriggerTest do
   defp assert_fix_stage_opened!(f, contents) do
     stages = ordered_stages(f)
 
-    assert [fix] = Enum.filter(stages, &(&1.name == PlanEngine.remediation_stage_name())),
+    fixes = Enum.filter(stages, &(&1.name == PlanEngine.remediation_stage_name()))
+
+    assert length(fixes) == 1,
            "expected exactly one fix stage, got stages: " <>
              inspect(Enum.map(stages, &{&1.position, &1.name, &1.status}))
+
+    [fix] = fixes
 
     gate = Enum.find(stages, &(&1.id == f.gate.id))
     assert fix.position == gate.position - 1, "the fix stage must sit immediately before the gate"
