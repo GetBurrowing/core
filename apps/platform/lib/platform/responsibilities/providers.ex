@@ -86,7 +86,6 @@ defmodule Platform.Responsibilities.Providers do
   alias Platform.Responsibilities.Providers.Meetings
   alias Platform.Responsibilities.Providers.Memory
   alias Platform.Responsibilities.Providers.Relationships
-  alias Platform.Responsibilities.Providers.Showrunner
   alias Platform.Responsibilities.Providers.Tasks
   alias Platform.Responsibilities.Providers.Ux
 
@@ -109,14 +108,18 @@ defmodule Platform.Responsibilities.Providers do
     "memory" => Memory,
     # Super agents: `relationships.follow_up_sweep` (relationship_steward role).
     "relationships" => Relationships,
-    # Task 01a1eaf6 stage 3: the How to Computer showrunner's three keys.
-    "showrunner" => Showrunner,
     "tasks" => Tasks,
     # Task 01a1af00 stage 2: `ux.friction_watch` (designer bundle).
     "ux" => Ux
   }
 
   @retired %{
+    # Task 01a22de1 stage 5: the showrunner left the open-source repo. An
+    # install that configured it keeps its rows; they resolve here and never
+    # dispatch, until an extension contributes the feature again (extension
+    # features resolve before `@retired`).
+    "showrunner" =>
+      "moved out of core (task 01a22de1); rows kept only on installs that configured it",
     "security" =>
       "superseded by Platform.Security.Sweeper's own scanner dispatch table " <>
         "(@default_scanner_modules in lib/platform/security/sweeper.ex); the security.* " <>

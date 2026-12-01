@@ -3808,7 +3808,7 @@ defmodule Platform.Responsibilities.RouterTest do
       refute log =~ "is retired by design"
     end
 
-    test "retired feature logs the retirement reason and never resolves a module" do
+    test "retired feature is not dispatched, logs the retirement reason and never resolves a module" do
       key = "security.registry_probe_#{System.unique_integer([:positive])}"
 
       row =
@@ -3825,11 +3825,15 @@ defmodule Platform.Responsibilities.RouterTest do
 
       log =
         capture_log([level: :debug], fn ->
-          assert {:ok, :dispatched} =
+          # Task 01a22de1 stage 5: a retired feature is skipped before
+          # assignee resolution, though an assignee exists. It used to
+          # dispatch with no provider and discard the answer.
+          assert {:ok, :retired} =
                    Router.fire_trigger(row, %{kind: :cron, fired_at: DateTime.utc_now()}, %{})
         end)
 
-      assert log =~ "[ResponsibilityRouter] no output handler for #{key}"
+      assert log =~ "[ResponsibilityRouter] not dispatching responsibility=#{key}"
+      refute log =~ "external dispatch ok key=#{key}"
       assert log =~ "is retired by design"
       assert log =~ "Platform.Security.Sweeper"
 

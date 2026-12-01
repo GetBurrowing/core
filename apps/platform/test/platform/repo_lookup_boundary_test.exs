@@ -1249,17 +1249,10 @@ defmodule Platform.RepoLookupBoundaryTest do
      "(1) validate_key/2 guards the `canvas_id` every public CanvasRoom function takes (stage 2 passes it from a LiveView event's params) before the room's Registry key, its Repo.one on chat_canvas_rooms.canvas_id and Chat.get_canvas/1; a malformed id is {:error, :invalid_canvas_id}. (2) event_row/2 uses it as a BOOLEAN on the actor id before it becomes chat_canvas_room_events.actor_id (a uuid column); a non-UUID actor id is recorded as NULL rather than raising inside the flush transaction"},
     {"platform_web/live/chat/canvas_hooks.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "room_canvas/2 (task 01a1316b-84fa stage 2) guards the `canvas_id` a `canvas_room_*` LiveView event carries in its params before CanvasAccess.fetch_for_viewer/3; a malformed id folds into {:error, :not_found}, the reply an unknown canvas already gets"},
-    # ── Showrunner (task 01a1eaf6) ─────────────────────────────────────
-    {"platform/showrunner.ex", :get, "Agent", 1, :must_cast,
-     "agent/1 takes the operator-supplied `agent_id` of provision/1 (the mix task flag or an rpc map); it checks Platform.UUID.valid?/1 before Repo.get(Agent, id), and a malformed id is {:error, {:not_found, :agent_id}}"},
-    {"platform/showrunner.ex", :platform_uuid_guard, "-", 2, :must_cast,
-     "agent/1 and space/1 guard provision/1's operator-supplied `agent_id` and `space_id` before Repo.get(Agent, _) and Chat.get_space/1; a malformed id is {:error, {:not_found, field}}"},
     {"platform/designer.ex", :get, "Agent", 1, :must_cast,
      "agent/1 takes the operator-supplied `agent_id` of provision/1 and install_files/3 (an rpc map); it checks Platform.UUID.valid?/1 before Repo.get(Agent, id), and a malformed id is {:error, {:not_found, :agent_id}}"},
     {"platform/designer.ex", :platform_uuid_guard, "-", 4, :must_cast,
      "agent/1, user/1 and spaces/2 guard provision/1's operator-supplied agent, escalation-user and space ids before Repo.get/Accounts.get_user/Chat.get_space (malformed = {:error, {:not_found, field}}); escalate_user_id/1 reads the operator-written trigger_config and turns a malformed value into nil"},
-    {"platform/showrunner/config.ex", :platform_uuid_guard, "-", 1, :must_cast,
-     "uuid/1 reads id fields out of a responsibility's operator-written `trigger_config` JSON; a malformed value becomes nil (the unconfigured path) before any lookup uses it"},
     {"platform/responsibilities/handlers/design_prototype_eval.ex", :get, "Agent", 1,
      :flagged_sibling_owned,
      "assignee/0 takes the id of the %Agent{} that Roles.assignee_for/1 loads through role_assignments.agent_id or responsibility_overrides.agent_id (:binary_id FKs to agents); no params, MCP payload or URL segment reaches it"},
@@ -1269,9 +1262,6 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/responsibilities/handlers/design_scout.ex", :get, "Agent", 1,
      :flagged_sibling_owned,
      "assignee/0 takes the id of the %Agent{} that Roles.assignee_for/1 loads through role_assignments.agent_id or responsibility_overrides.agent_id (:binary_id FKs to agents); no params, MCP payload or URL segment reaches it"},
-    {"platform/responsibilities/handlers/showrunner_recording_prep.ex", :get, "Agent", 1,
-     :flagged_sibling_owned,
-     "under the responsibilities/ sibling prefix, so flagged rather than classified; the id is internal regardless: runtime_scope/1 takes ctx.agent_id, built by Showrunner.Board.context/3 from the %Agent{} that Roles.assignee_for/1 loads through role_assignments.agent_id (a :binary_id FK to agents); no params, MCP payload or URL segment reaches it"},
     # ── Super agents: doctor + relationship steward ─────────────────────
     {"platform/super_agents.ex", :get, "Agent", 1, :must_cast,
      "agent/1 takes the operator-supplied `agent_id` of provision/3 (an rpc map); it checks Platform.UUID.valid?/1 before Repo.get(Agent, id), and a malformed id is {:error, {:not_found, :agent_id}}"},
@@ -1280,9 +1270,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/doctor.ex", :get, "Platform.Agents.Agent", 1, :safe_internal,
      "heal_agent/4 reads agent_id off the checkup, which unwell_agents/0 builds from the %Agent{} rows NativeAgents.list/0 selects (agents.id, a :binary_id primary key); no params, MCP payload or URL segment reaches it"},
     {"platform/doctor.ex", :platform_uuid_guard, "-", 1, :must_cast,
-     "audit/4 guards the acting agent id before it becomes audit_events.actor_id (a UUID column); a malformed or absent id is written as nil"},
-    {"platform/showrunner/social_bundle.ex", :get, "Agent", 1, :safe_internal,
-     "guard/4 takes ctx.agent_id, built by Showrunner.Board.context/3 from the %Agent{} that Roles.assignee_for/1 loads through role_assignments.agent_id (a :binary_id FK to agents); no params, MCP payload or URL segment reaches it"}
+     "audit/4 guards the acting agent id before it becomes audit_events.actor_id (a UUID column); a malformed or absent id is written as nil"}
   ]
 
   # `Repo.one/1` per file. Counted, not classified: its ids live inside

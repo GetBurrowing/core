@@ -1,18 +1,15 @@
 defmodule Platform.Repo.Migrations.AddShowrunnerLoopKeys do
   @moduledoc """
-  Append the second half of the How to Computer weekly loop to the
-  `showrunner` bundle (`showrunner.recording_prep`, `showrunner.post_show`,
-  `showrunner.retro`) and seed their three prompt templates (task
-  `01a1eaf6-604e-7000-a018-3163ad6909b1` stage 4). The role and its first
-  three keys came from `20261117214509_add_showrunner_role.exs`.
+  Originally appended three keys (`showrunner.recording_prep`,
+  `showrunner.post_show`, `showrunner.retro`) to the `showrunner` bundle and
+  seeded their three prompt templates (task
+  `01a1eaf6-604e-7000-a018-3163ad6909b1` stage 4).
 
-  No CHECK change: the roster is unchanged (still eleven roles). The bundle
-  rows go in through `seed_defaults(only_keys: ["showrunner"])`, which is
-  `on_conflict: :nothing` per row, so the three existing rows are untouched
-  and only the new three are inserted.
-
-  NO ASSIGNMENT, space, project or person is seeded: those are written at
-  run time by `mix platform.showrunner.provision`.
+  Task 01a22de1 stage 5 moved the showrunner out of core and deleted the
+  role's seed entry and the template descriptors, so on a fresh install the
+  seeding would raise (and the bundle seed was already a no-op). `up/0` now
+  does nothing. An install that ran the original version keeps its rows; see
+  `20261201022000_remove_unconfigured_showrunner.exs`.
 
   `down/0` deletes the three bundle rows and the three template rows.
   """
@@ -28,9 +25,8 @@ defmodule Platform.Repo.Migrations.AddShowrunnerLoopKeys do
   ]
 
   def up do
-    Platform.Roles.Seeds.seed_defaults(only_keys: ["showrunner"])
-
-    Enum.each(@slugs, &seed_prompt_template!/1)
+    # Deliberately empty since task 01a22de1 stage 5; see the moduledoc.
+    :ok
   end
 
   def down do
@@ -47,53 +43,9 @@ defmodule Platform.Repo.Migrations.AddShowrunnerLoopKeys do
     )
   end
 
-  @doc "The template slugs this migration seeds."
+  @doc "The template slugs this migration seeded before task 01a22de1 stage 5."
   def slugs, do: @slugs
 
-  @doc "The bundle keys this migration appends."
+  @doc "The bundle keys this migration appended before task 01a22de1 stage 5."
   def keys, do: @keys
-
-  # Descriptor positions, so the closed-roster ownership scan credits this file:
-  #   slug: "showrunner.recording_prep.v1"
-  #   slug: "showrunner.post_show.v1"
-  #   slug: "showrunner.retro.v1"
-  defp seed_prompt_template!(slug) do
-    alias Platform.Orchestration.{PromptTemplate, PromptTemplates}
-
-    content = PromptTemplates.default_content_for_slug(slug)
-    descriptor = Enum.find(PromptTemplates.default_templates(), &(&1.slug == slug))
-
-    unless descriptor do
-      raise "[AddShowrunnerLoopKeys] no default descriptor for slug=#{slug} — " <>
-              "did do_default_templates/0 lose the entry?"
-    end
-
-    attrs = %{
-      slug: slug,
-      name: descriptor.name,
-      description: descriptor.description,
-      content: content,
-      variables: descriptor.variables
-    }
-
-    case PromptTemplates.get_template_by_slug(slug) do
-      nil ->
-        case PromptTemplates.create_template(attrs) do
-          {:ok, _} -> :ok
-          {:error, changeset} -> raise Ecto.InvalidChangesetError, changeset: changeset
-        end
-
-      %PromptTemplate{} = template ->
-        case PromptTemplates.update_template(template, %{
-               content: content,
-               description: descriptor.description,
-               variables: descriptor.variables
-             }) do
-          {:ok, _} -> :ok
-          {:error, changeset} -> raise Ecto.InvalidChangesetError, changeset: changeset
-        end
-    end
-
-    :ok
-  end
 end

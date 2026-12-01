@@ -89,7 +89,7 @@ defmodule Platform.Roles.RoleTest do
   end
 
   describe "valid_keys/0" do
-    test "exposes the twelve canonical roles in a stable order" do
+    test "exposes the eleven canonical roles in a stable order" do
       # `security_guard` added in task `019f3e8e-4406` stage 1 (ADR-0043).
       # `architect` added in task `019f3da3` stage 1 (ADR-0044). Order is
       # meaningful: the four legacy roles come first, then meeting_producer
@@ -100,8 +100,9 @@ defmodule Platform.Roles.RoleTest do
       # Down-migrations rely on this append-only shape. `meeting_producer`
       # was merged into `meeting_scribe` in the super agents restructure;
       # `doctor` and `relationship_steward` (super agents) appended last.
+      # `showrunner` left core in task 01a22de1 stage 5.
       assert Role.valid_keys() ==
-               ~w(designer historian meeting_scribe triage_officer security_guard architect agents_leader scientist janitor showrunner doctor relationship_steward)
+               ~w(designer historian meeting_scribe triage_officer security_guard architect agents_leader scientist janitor doctor relationship_steward)
     end
   end
 

@@ -103,7 +103,8 @@ defmodule Platform.Roles.ResolverNamespaceTest do
       # 10 -> 11: `showrunner` (task 01a1eaf6 stage 3).
       # 11 -> 10: `meeting_producer` merged into `meeting_scribe`.
       # 10 -> 12: `doctor` and `relationship_steward` (super agents).
-      assert MapSet.size(role_keys) == 12
+      # 12 -> 11: `showrunner` moved out of core (task 01a22de1 stage 5).
+      assert MapSet.size(role_keys) == 11
       refute Enum.empty?(bundled_keys)
 
       assert MapSet.disjoint?(role_keys, bundled_keys),

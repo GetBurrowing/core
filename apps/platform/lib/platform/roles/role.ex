@@ -10,7 +10,7 @@ defmodule Platform.Roles.Role do
     * `key` — the natural primary key. One of the closed enum
       `designer | historian | meeting_scribe |
       triage_officer | security_guard | architect | agents_leader |
-      scientist | janitor | showrunner | doctor | relationship_steward`
+      scientist | janitor | doctor | relationship_steward`
       (stack decision #2:
       role roster is fixed by the platform, not user-extensible).
       Enforced by the changeset. Until task 01a22de1 stage 4 a DB CHECK
@@ -24,8 +24,9 @@ defmodule Platform.Roles.Role do
       stage 3 (the experimentation-layer ADR-0052) as the owner of
       `experiments.label_signal`. `janitor` was added in task `019fa1ac-6685`
       stage 1 as the owner of `janitor.cron_drain`, the weekly chore drain.
-      `showrunner` was added in task `01a1eaf6` stage 3 as the owner of the
-      How to Computer `showrunner.*` keys. `meeting_producer` was merged
+      `showrunner` was removed from core in task `01a22de1` stage 5; an
+      extension may contribute it again (see "Extension roles" below).
+      `meeting_producer` was merged
       into `meeting_scribe` in the super agents restructure; see
       `retired_keys/0`. `doctor` (`doctor.checkup`) and
       `relationship_steward` (`relationships.follow_up_sweep`) are the two
@@ -59,7 +60,7 @@ defmodule Platform.Roles.Role do
   @derive {Phoenix.Param, key: :key}
   @foreign_key_type :string
 
-  @core_keys ~w(designer historian meeting_scribe triage_officer security_guard architect agents_leader scientist janitor showrunner doctor relationship_steward)
+  @core_keys ~w(designer historian meeting_scribe triage_officer security_guard architect agents_leader scientist janitor doctor relationship_steward)
 
   # Role keys that no longer exist, mapped to the role that absorbed them.
   # Read paths (`Platform.Roles.get_role/1`, `bundle_for/1`,

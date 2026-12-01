@@ -90,7 +90,8 @@ defmodule Platform.Roles.CoverageTest do
       # `scientist`, 8→9; task 019fa1ac-6685 stage 1 added `janitor`, 9→10;
       # task 01a1eaf6 stage 3 added `showrunner`, 10→11; the super agents
       # restructure merged `meeting_producer` into `meeting_scribe`, 11→10; the super agents
-      # `doctor` and `relationship_steward`, 10→12.
+      # `doctor` and `relationship_steward`, 10→12; task 01a22de1 stage 5
+      # moved `showrunner` out of core, 12→11.
       assert keys == [
                "agents_leader",
                "architect",
@@ -102,7 +103,6 @@ defmodule Platform.Roles.CoverageTest do
                "relationship_steward",
                "scientist",
                "security_guard",
-               "showrunner",
                "triage_officer"
              ]
     end

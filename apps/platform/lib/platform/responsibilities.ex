@@ -728,6 +728,8 @@ defmodule Platform.Responsibilities do
   # A row whose contributing extension is no longer registered (task
   # 01a22de1 stage 4): skipped before any dispatch, nothing to do.
   def outcome({:ok, :contributor_absent}), do: :not_applicable
+  # A row whose feature is retired (task 01a22de1 stage 5): never dispatched.
+  def outcome({:ok, :retired}), do: :not_applicable
   # A native provider refusal that means "nothing to do" (currently only
   # `AgentsGoalHeartbeat`'s `:no_measurement`) skipped the dispatch
   # entirely — not a failure, and distinct from `:unfilled` because an

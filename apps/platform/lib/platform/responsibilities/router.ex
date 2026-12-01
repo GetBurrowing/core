@@ -95,7 +95,7 @@ defmodule Platform.Responsibilities.Router do
   ## Fire outcomes (ADR-0046)
 
   `fire_trigger/2,3` returns `t:fire_outcome/0` —
-  `{:ok, :dispatched} | {:ok, :unfilled} | {:ok, :placeholder} | {:ok, :contributor_absent} | {:ok, :no_measurement} | {:ok, :handled} | {:error, term()}`
+  `{:ok, :dispatched} | {:ok, :unfilled} | {:ok, :placeholder} | {:ok, :contributor_absent} | {:ok, :retired} | {:ok, :no_measurement} | {:ok, :handled} | {:error, term()}`
   — so a caller can tell "nobody holds this responsibility" apart from
   "the dispatch died". ADR-0046 requires a per-step
   `not_applicable | complete | failed` and those two states used to be the
@@ -147,6 +147,13 @@ defmodule Platform.Responsibilities.Router do
       `Platform.Extension` (`metadata["contributed_by"]`) that is no longer
       registered, so it is skipped before assignee resolution (task
       01a22de1 stage 4). Nothing was attempted: `not_applicable`.
+    * `{:ok, :retired}` — the row's feature resolves to `{:retired, _}` in
+      `Platform.Responsibilities.Providers` (e.g. `security.*`, owned by the
+      Sweeper, and `showrunner.*`, moved out of core in task 01a22de1 stage
+      5). A retired feature has no Router provider by design, so the row is
+      skipped before assignee resolution: `not_applicable`. Until task
+      01a22de1 stage 5 such a row still dispatched with no provider and its
+      answer was discarded.
     * `{:ok, :no_measurement}` — the assignee is a native/federated agent
       and the provider's `build_prompt/1` refused with
       `{:no_measurement, reason}` (currently only
@@ -173,6 +180,7 @@ defmodule Platform.Responsibilities.Router do
           | {:ok, :unfilled}
           | {:ok, :placeholder}
           | {:ok, :contributor_absent}
+          | {:ok, :retired}
           | {:ok, :no_measurement}
           | {:ok, :handled}
           | {:error, term()}
@@ -499,9 +507,8 @@ defmodule Platform.Responsibilities.Router do
   #
   # Every reload re-reads the `event_topics` bucket too (task 01a1eaf6 stage 4
   # review): a writer that changes an event_topic row's `trigger_config`
-  # (`Platform.Showrunner.provision/1` writing `space_id` onto
-  # `showrunner.post_show`) used to leave this process firing its boot-time
-  # copy until a restart. `:all` is the explicit spelling for such writers.
+  # (a provisioning function writing a `space_id` onto an event_topic row)
+  # used to leave this process firing its boot-time copy until a restart. `:all` is the explicit spelling for such writers.
   def handle_info({:responsibilities_changed, kind}, state) when kind in [:cron, :all] do
     {:noreply, state |> reload_cron_bucket() |> reload_event_topic_bucket()}
   end
@@ -1282,6 +1289,16 @@ defmodule Platform.Responsibilities.Router do
         )
 
         {:ok, :contributor_absent}
+
+      match?({:retired, _}, Providers.feature_provider(responsibility.feature)) ->
+        {:retired, reason} = Providers.feature_provider(responsibility.feature)
+
+        Logger.debug(
+          "[ResponsibilityRouter] not dispatching responsibility=#{responsibility.key} — " <>
+            "feature=#{inspect(responsibility.feature)} is retired by design: #{reason}"
+        )
+
+        {:ok, :retired}
 
       dispatch_inert?(responsibility) ->
         Logger.info(

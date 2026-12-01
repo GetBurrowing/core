@@ -8,7 +8,7 @@ defmodule Platform.Responsibilities.RouterEventReloadTest do
     (b) every reload rebuilds the `event_topics` bucket, subscribing newly
         declared topics and unsubscribing topics no row declares any more.
 
-  These use generic throwaway responsibilities, not showrunner ones, so they
+  These use generic throwaway responsibilities, so they
   pin Router behaviour for every event_topic caller (architecture, tasks,
   meetings, ...).
 
@@ -163,7 +163,7 @@ defmodule Platform.Responsibilities.RouterEventReloadTest do
     row
   end
 
-  # Writes straight through the context, which (unlike Showrunner.provision/1)
+  # Writes straight through the context, which (unlike a provisioning function)
   # broadcasts nothing: the Router learns of the change only by re-reading.
   defp update!(row, attrs) do
     {:ok, updated} = Responsibilities.update_responsibility(Repo.reload!(row), attrs)

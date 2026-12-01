@@ -266,18 +266,6 @@ defmodule Platform.Responsibilities.ArchitectureContextBridgeTest do
         "express that fallback, and the slot is an INVENTORY the recipient " <>
         "reads further with its own canvas tools rather than a typed " <>
         "artifact the platform reconciles",
-    "brief" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 3) serve this themselves in " <>
-        "gather_context/2 from the episode board, the show journal and the row's " <>
-        "trigger_config; it is per-show state, not a row a shared resolver could read",
-    "clip_ids" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 4) serve this themselves in " <>
-        "gather_context/2 from the episode board and the row's trigger_config; it is " <>
-        "per-show state, not a row a shared resolver could read",
-    "draft_ids" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 4) serve this themselves in " <>
-        "gather_context/2 from the episode board and the row's trigger_config; it is " <>
-        "per-show state, not a row a shared resolver could read",
     "findings" =>
       "doctor.checkup serves this itself in gather_context/3: Platform.Doctor's " <>
         "checkup and heal results, rendered after the server healed and escalated",
@@ -289,43 +277,7 @@ defmodule Platform.Responsibilities.ArchitectureContextBridgeTest do
         "escalation human can see; there is no install-wide meeting resolver to share",
     "window_days" =>
       "relationships.follow_up_sweep serves this itself: a constant of the handler",
-    "quiet_days" => "relationships.follow_up_sweep serves this itself: a constant of the handler",
-    "host_calendars" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 4) serve this themselves in " <>
-        "gather_context/2 from the episode board and the row's trigger_config; it is " <>
-        "per-show state, not a row a shared resolver could read",
-    "meeting_id" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 4) serve this themselves in " <>
-        "gather_context/2 from the episode board and the row's trigger_config; it is " <>
-        "per-show state, not a row a shared resolver could read",
-    "run_sheet" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 4) serve this themselves in " <>
-        "gather_context/2 from the episode board and the row's trigger_config; it is " <>
-        "per-show state, not a row a shared resolver could read",
-    "transcript_id" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 4) serve this themselves in " <>
-        "gather_context/2 from the episode board and the row's trigger_config; it is " <>
-        "per-show state, not a row a shared resolver could read",
-    "host_roles" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 3) serve this themselves in " <>
-        "gather_context/2 from the episode board, the show journal and the row's " <>
-        "trigger_config; it is per-show state, not a row a shared resolver could read",
-    "recent_episodes" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 3) serve this themselves in " <>
-        "gather_context/2 from the episode board, the show journal and the row's " <>
-        "trigger_config; it is per-show state, not a row a shared resolver could read",
-    "recent_messages" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 3) serve this themselves in " <>
-        "gather_context/2 from the episode board, the show journal and the row's " <>
-        "trigger_config; it is per-show state, not a row a shared resolver could read",
-    "redraft_note" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 3) serve this themselves in " <>
-        "gather_context/2 from the episode board, the show journal and the row's " <>
-        "trigger_config; it is per-show state, not a row a shared resolver could read",
-    "topic" =>
-      "the showrunner.* handlers (task 01a1eaf6 stage 3) serve this themselves in " <>
-        "gather_context/2 from the episode board, the show journal and the row's " <>
-        "trigger_config; it is per-show state, not a row a shared resolver could read"
+    "quiet_days" => "relationships.follow_up_sweep serves this itself: a constant of the handler"
   }
 
   setup do

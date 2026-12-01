@@ -523,50 +523,15 @@ defmodule Platform.RolesTest do
     end
   end
 
-  # ── showrunner (task 01a1eaf6 stage 3) ──────────────────────────────
+  # ── showrunner (task 01a1eaf6 stage 3; out of core since 01a22de1 stage 5)
 
-  describe "the showrunner role" do
-    test "the roles table accepts showrunner and the changeset still rejects a non-roster key" do
-      # `setup` emptied `roles`, so this is a fresh insert of the key.
-      now = DateTime.utc_now()
-
-      assert {1, _} =
-               Repo.insert_all("roles", [
-                 %{
-                   key: "showrunner",
-                   name: "Showrunner",
-                   description: "d",
-                   icon: "hero-video-camera",
-                   inserted_at: now,
-                   updated_at: now
-                 }
-               ])
-
-      # `roles_key_check` is gone (task 01a22de1 stage 4); the roster is the
-      # changeset's alone, so the negative control is the changeset.
-      cs =
-        Role.changeset(%Role{}, %{
-          key: "show_runner",
-          name: "X",
-          description: "d",
-          icon: "hero-video-camera"
-        })
-
-      refute cs.valid?
-      assert {_, [validation: :inclusion, enum: _]} = cs.errors[:key]
-    end
-
-    test "the seed bundles the six showrunner keys (three from stage 3, three from stage 4)" do
+  describe "the showrunner role, after it left core" do
+    test "the seed inserts no showrunner role and no showrunner bundle row" do
       :ok = Platform.Roles.Seeds.seed_defaults()
 
-      assert Roles.bundle_for("showrunner") == [
-               "showrunner.post_show",
-               "showrunner.recording_prep",
-               "showrunner.research_brief",
-               "showrunner.retro",
-               "showrunner.run_sheet",
-               "showrunner.weekly_pitch"
-             ]
+      refute Repo.get(Role, "showrunner")
+      assert Roles.bundle_for("showrunner") == []
+      refute "showrunner" in Role.valid_keys()
     end
   end
 end
