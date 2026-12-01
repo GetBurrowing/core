@@ -97,6 +97,19 @@ final class VoiceLauncherTests: XCTestCase {
         XCTAssertEqual(lines.filter { $0.hasPrefix("step=voice.perform") }, ["step=voice.perform process=app hook=true agent=last"])
     }
 
+    /// Where the hook is not installed (as in the widget extension), the
+    /// trace says so. The fallback it then takes is covered above with
+    /// injected stores; any flag it armed in the App Group is cleared here.
+    func testPerformWithoutTheHookTracesHookFalse() async throws {
+        guard #available(iOS 18, *) else { throw XCTSkip("StartVoiceTurnIntent is iOS 18+") }
+        defer { _ = VoiceAutoStart().take() }
+        var lines: [String] = []
+        IntentLog.observer = { lines.append($0) }
+        VoiceLauncher.start = nil
+        _ = try await StartVoiceTurnIntent(agent: VoiceAgentEntity(partner)).perform()
+        XCTAssertEqual(lines.filter { $0.hasPrefix("step=voice.perform") }, ["step=voice.perform process=app hook=false agent=chosen"])
+    }
+
     #if DEBUG
         private func traceURL() -> URL {
             FileManager.default.temporaryDirectory.appendingPathComponent("voice-intent-trace-\(UUID().uuidString).log")
