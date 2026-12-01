@@ -51,6 +51,7 @@ defmodule PlatformWeb.Inbox.InboxList do
   | `meeting_briefing`       | Meeting        |
   | `mailbox_reassigned`     | Mailbox        |
   | `mail_priority`          | Email          |
+  | `content_report`         | Report         |
   | an extension's kind      | its declared `label` (`Platform.Extension` `inbox_kinds/0`) |
   | anything else            | the humanized key |
 

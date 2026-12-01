@@ -66,6 +66,10 @@ defmodule PlatformWeb.ChatLiveRefusedSummonTest do
   end
 
   defp live_as(conn, user, space) do
+    # Past the first-use AI disclosure: an `@[<slug>]` reaches an agent, and
+    # this file is about the refused-summon notice, not the disclosure
+    # (`AiDisclosureUITest`; task 01a1934d stage 7).
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
     conn = init_test_session(conn, current_user_id: user.id)
     {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
     view

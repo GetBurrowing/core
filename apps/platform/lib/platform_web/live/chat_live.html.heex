@@ -768,6 +768,14 @@
      and a desktop popover from one assign (MessageAttentionHooks). --%>
 <.message_attention_sheet open_message_attention={@open_message_attention} />
 
+<%!-- Report and Block (task 01a1934d stage 3): one sheet from one assign
+     (ModerationHooks). --%>
+<.moderation_sheet moderation_sheet={@moderation_sheet} />
+
+<%!-- The first-use AI disclosure (task 01a1934d stage 5): opened by
+     AiDisclosureHooks when a first message could reach an agent. --%>
+<.ai_disclosure_sheet ai_disclosure={@ai_disclosure} />
+
 <%!-- The 'Answering' context panel (task 01a0d8de stage 3): popover on
      desktop, bottom sheet on mobile; state in MessageContextHooks. --%>
 <.message_context_overlay

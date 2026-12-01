@@ -89,6 +89,15 @@ final class WebLoadTracingDelegate: NSObject, WKNavigationDelegate {
 
     private func finishOne() { inFlight = max(0, inFlight - 1) }
 
+    /// A main-frame server redirect, with the URL it redirected to.
+    var onServerRedirect: ((URL?) -> Void)?
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        WebLoadLog.logger.notice("didReceiveServerRedirect url=\(WebLoadLog.describe(webView.url), privacy: .public) inFlight=\(self.inFlight)")
+        target?.webView?(webView, didReceiveServerRedirectForProvisionalNavigation: navigation)
+        onServerRedirect?(webView.url)
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         inFlight += 1
         WebLoadLog.logger.notice("didStartProvisional url=\(WebLoadLog.describe(webView.url), privacy: .public) inFlight=\(self.inFlight)")

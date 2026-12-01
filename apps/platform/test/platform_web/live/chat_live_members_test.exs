@@ -488,6 +488,9 @@ defmodule PlatformWeb.ChatLiveMembersTest do
     space = owned_channel!(admin)
     agent = agent!("Refused")
     member = user!("member")
+    # Past the first-use AI disclosure, which an `@[<slug>]` now raises
+    # (task 01a1934d stage 7); this test is about the notice's link.
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(member.id)
     view = live_as(conn, member, ~p"/chat/#{space.slug}")
 
     view

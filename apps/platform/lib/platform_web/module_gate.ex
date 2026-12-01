@@ -41,6 +41,7 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.RecoveryLive => {:admin, nil},
     PlatformWeb.ExternalRecoveryLive => {:admin, nil},
     PlatformWeb.UserAccessLive => {:admin, nil},
+    PlatformWeb.AdminReportsLive => {:admin, nil},
     PlatformWeb.AccessLive => {:admin, "access.manage"},
     PlatformWeb.AccessViewAsLive => {:admin, "access.manage"},
     # Custom roles (task 01a1a2e4-9265 stage 4). access.manage held anywhere

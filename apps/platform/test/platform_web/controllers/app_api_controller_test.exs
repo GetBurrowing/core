@@ -12,6 +12,7 @@ defmodule PlatformWeb.AppApiControllerTest do
   alias Platform.Accounts
   alias Platform.Agents.Agent
   alias Platform.Chat
+  alias Platform.Chat.AiDisclosure
   alias Platform.Chat.Message
   alias Platform.Mobile
   alias Platform.Mobile.ApnsDevice
@@ -713,9 +714,15 @@ defmodule PlatformWeb.AppApiControllerTest do
       end
     end
 
-    test "agent_id renders an @-mention of that agent", %{conn: conn, token: token, space: space} do
+    test "agent_id renders an @-mention of that agent", %{
+      conn: conn,
+      token: token,
+      space: space,
+      user: user
+    } do
       agent = agent!("Mentioned")
       add_agent!(space.id, agent.id)
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
 
       conn =
         conn
@@ -840,6 +847,78 @@ defmodule PlatformWeb.AppApiControllerTest do
     test "an empty message is refused", %{conn: conn, token: token, space: space} do
       conn = conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{})
       assert json_response(conn, 422) == %{"error" => "empty_message"}
+    end
+  end
+
+  # Task 01a1934d (App Store guideline 5.1.2(i)): the share sheet and Siri
+  # post here, and only the app shows the AI disclosure, so a send that can
+  # reach an agent before the person pressed Continue is refused.
+  describe "the AI disclosure on the app API sends" do
+    defp count_in(space_id),
+      do: Repo.aggregate(from(m in Message, where: m.space_id == ^space_id), :count)
+
+    test "without consent a message to an agent is 403 ai_disclosure_required and posts nothing; with consent it posts",
+         %{conn: conn, token: token, space: space, user: user} do
+      agent = agent!("Gated")
+      add_agent!(space.id, agent.id)
+
+      refused =
+        conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert json_response(refused, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
+
+      sent =
+        build_conn()
+        |> bearer(token)
+        |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert %{"message" => %{"id" => _}} = json_response(sent, 201)
+      assert count_in(space.id) == 1
+    end
+
+    test "an agent_id mention into a people-only space is gated too",
+         %{conn: conn, token: token, space: space} do
+      # A people channel the agent is in only through this send's mention
+      # still needs the agent to be a participant to be named; so this is
+      # the participant case through `agent_id`.
+      agent = agent!("Named")
+      add_agent!(space.id, agent.id)
+
+      conn =
+        conn
+        |> bearer(token)
+        |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "x", "agent_id" => agent.id})
+
+      assert json_response(conn, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+    end
+
+    test "a large-file reservation to an agent is refused before anything is stored",
+         %{conn: conn, token: token, space: space} do
+      add_agent!(space.id, agent!("Upload").id)
+
+      conn =
+        conn
+        |> bearer(token)
+        |> post("/api/app/spaces/#{space.id}/uploads", %{
+          "filename" => "a.bin",
+          "content_type" => "application/octet-stream",
+          "byte_size" => 10
+        })
+
+      assert json_response(conn, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+    end
+
+    test "a people-only space needs no consent", %{conn: conn, token: token, space: space} do
+      conn =
+        conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert json_response(conn, 201)
+      assert count_in(space.id) == 1
     end
   end
 

@@ -242,6 +242,7 @@ defmodule PlatformWeb.AppApiController do
          {:ok, mention} <- agent_mention(space.id, params["agent_id"]),
          {:ok, thread_id} <- resolve_thread(space.id, params["reply_to"]),
          content = compose_content(mention, params["text"]),
+         :ok <- ai_disclosure(user, space, content),
          {:ok, uploads} <- persist_file(params["file"]),
          :ok <- require_body(content, uploads) do
       attrs = %{
@@ -308,7 +309,8 @@ defmodule PlatformWeb.AppApiController do
     with {:ok, space, participant} <- authorize_space(user, space_id),
          {:ok, mention} <- agent_mention(space.id, params["agent_id"]),
          {:ok, thread_id} <- resolve_thread(space.id, params["reply_to"]),
-         {:ok, byte_size} <- reservation_size(params["byte_size"]) do
+         {:ok, byte_size} <- reservation_size(params["byte_size"]),
+         :ok <- ai_disclosure(user, space, compose_content(mention, params["text"])) do
       poster = %{
         space_id: space.id,
         participant_id: participant.id,
@@ -463,6 +465,17 @@ defmodule PlatformWeb.AppApiController do
 
   defp require_body("", []), do: {:error, :unprocessable_entity, "empty_message"}
   defp require_body(_content, _uploads), do: :ok
+
+  # The AI disclosure (task 01a1934d, App Store guideline 5.1.2(i)): a person
+  # who has not seen the notice cannot reach an agent from outside the app
+  # (share sheet, Siri). 403 `ai_disclosure_required`, nothing stored or
+  # posted; the iOS client says "Open Burrow to continue".
+  defp ai_disclosure(user, space, content) do
+    case Chat.AiDisclosure.check(user, space, content) do
+      :ok -> :ok
+      {:error, :ai_disclosure_required} -> {:error, :forbidden, "ai_disclosure_required"}
+    end
+  end
 
   defp post_error(conn, reason) when reason in [:dm_not_allowed, :out_of_external_scope] do
     conn |> put_status(:forbidden) |> json(%{error: "forbidden"})

@@ -501,6 +501,26 @@ defmodule Platform.SignInAdmin do
     end
   end
 
+  @doc """
+  Delete the bundled pocket-id identity of a user who deleted their own
+  account (`Platform.Accounts.delete_own_account/2`, task 01a1934d stage 2).
+  `sub` is the user's `oidc_sub` from BEFORE the scrub. Same
+  not-found-tolerant delete as `remove/2`.
+
+  Returns `:skipped`, with no request, when this install does not manage
+  pocket-id (`Config.enabled?/0` false) or `sub` is pocket-id's static API
+  user. There is no actor check: the caller is the person themselves, and the
+  Burrow row is already deleted.
+  """
+  @spec delete_identity_of_deleted_account(String.t()) :: :ok | :skipped | {:error, term()}
+  def delete_identity_of_deleted_account(sub) when is_binary(sub) do
+    if Config.enabled?() and sub != PocketId.static_api_user_id() do
+      delete_identity(sub)
+    else
+      :skipped
+    end
+  end
+
   # pocket-id's 404 surfaces as `:no_identity`, never as `:not_found`, which
   # is the gate's answer and must keep meaning "this feature is off".
   defp set_disabled(user, disabled) do

@@ -1072,7 +1072,10 @@ defmodule Platform.InboxTest do
                "mailbox_reassigned",
                # Task 01a1f426 stage 3: the between-briefings email notice
                # points at the briefing, so opening it acknowledges it.
-               "mail_priority"
+               "mail_priority",
+               # Task 01a1934d stage 3: the report notice points at
+               # /admin/reports, where it is resolved; opening acknowledges it.
+               "content_report"
              ]
 
       assert Inbox.action_kinds() == [
@@ -2000,7 +2003,8 @@ defmodule Platform.InboxPushTest do
   end
 
   test "push_kinds excludes chat_mention" do
-    assert Inbox.push_kinds() == ~w(task_plan_review review_request_pending)
+    # Task 01a1934d stage 3: a content report is a row AND a push to admins.
+    assert Inbox.push_kinds() == ~w(task_plan_review review_request_pending content_report)
   end
 
   describe "briefing_summary/1 (task 01a161f9)" do

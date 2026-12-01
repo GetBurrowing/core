@@ -91,6 +91,26 @@ defmodule PlatformWeb.SettingsLive do
   itself. The sheet's confirm is a plain GET link to `/auth/logout` (the only
   logout route; there is no DELETE route), so it carries no phx-click.
 
+  ## Delete account
+
+  Task 01a1934d stage 2 (App Store guideline 5.1.1(v)). The row opens the
+  `:delete_account` sheet, which says what is removed and that it can't be
+  undone. Its form is a plain CSRF-protected `POST /account/delete`
+  (`PlatformWeb.AccountDeletionController`), not a LiveView event; the submit
+  stays disabled until the person types DELETE (`delete_account_typed`). A sole
+  root admin sees the refusal inline and the submit stays disabled.
+  `?sheet=delete_account` (where the controller sends a refused request)
+  reopens it.
+
+  ## Blocked people
+
+  Task 01a1934d stage 3 (App Store guideline 1.2). The row opens the
+  `:blocked_people` sheet, which lists the people this person blocked and the
+  agents they muted, each with Unblock or Unmute. The sheet, its list and its
+  Unblock event live in `PlatformWeb.ChatLive.BlockedPeopleComponent`; this
+  module owns only the row and the `@sheet` state. `?sheet=blocked_people`
+  opens it.
+
   ## Sheet state
 
   One `@sheet` assign (`nil | :notifications | :admin | :sign_out |
@@ -193,6 +213,9 @@ defmodule PlatformWeb.SettingsLive do
        )
      )
      |> assign(:sheet, nil)
+     |> assign(:delete_confirm, "")
+     |> assign(:delete_sole_admin?, false)
+     |> assign(:delete_failed?, false)
      |> assign(:passkey_add?, false)
      |> assign(:time_zone, zone)
      |> assign(:mask_error, nil)
@@ -256,6 +279,12 @@ defmodule PlatformWeb.SettingsLive do
 
   defp open_from_params(%{assigns: %{install_owner?: true}} = socket, %{"sheet" => "sharing"}),
     do: assign(socket, :sheet, :sharing)
+
+  defp open_from_params(socket, %{"sheet" => "delete_account"} = params),
+    do: socket |> open_delete_account() |> assign(:delete_failed?, params["error"] == "failed")
+
+  defp open_from_params(socket, %{"sheet" => "blocked_people"}),
+    do: assign(socket, :sheet, :blocked_people)
 
   defp open_from_params(socket, %{"sheet" => "appearance"}),
     do: assign(socket, :theme_picker_open, true)
@@ -434,6 +463,15 @@ defmodule PlatformWeb.SettingsLive do
 
   def handle_event("open_sign_out_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, :sign_out)}
+
+  def handle_event("open_delete_account_sheet", _params, socket),
+    do: {:noreply, open_delete_account(socket)}
+
+  def handle_event("open_blocked_people_sheet", _params, socket),
+    do: {:noreply, assign(socket, :sheet, :blocked_people)}
+
+  def handle_event("delete_account_typed", params, socket),
+    do: {:noreply, assign(socket, :delete_confirm, to_string(params["confirm"] || ""))}
 
   def handle_event("close_settings_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, nil)}
@@ -786,11 +824,35 @@ defmodule PlatformWeb.SettingsLive do
 
         <button
           type="button"
+          phx-click="open_blocked_people_sheet"
+          data-role="settings-blocked-people"
+          class={["mt-4", row_class()]}
+        >
+          <span class="min-w-0">
+            <span class="block">Blocked people</span>
+            <span class="block text-xs text-subtle">
+              People you blocked and agents you muted.
+            </span>
+          </span>
+          <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
+        </button>
+
+        <button
+          type="button"
           phx-click="open_sign_out_sheet"
           data-role="settings-sign-out"
           class={["mt-4", row_class()]}
         >
           <span class="shrink-0">Sign out</span>
+        </button>
+
+        <button
+          type="button"
+          phx-click="open_delete_account_sheet"
+          data-role="settings-delete-account"
+          class={["mt-4", row_class()]}
+        >
+          <span class="shrink-0">Delete account</span>
         </button>
       </div>
 
@@ -1054,6 +1116,103 @@ defmodule PlatformWeb.SettingsLive do
           Cancel
         </button>
       </.sheet>
+
+      <.live_component
+        module={PlatformWeb.ChatLive.BlockedPeopleComponent}
+        id="settings-blocked-people"
+        open={@sheet == :blocked_people}
+        user_id={@viewer_user_id}
+      />
+
+      <.sheet
+        id="settings-delete-account-sheet"
+        open={@sheet == :delete_account}
+        placement={:bottom}
+        on_close="close_settings_sheet"
+        swipe_dismiss
+        handle_close
+      >
+        <:title>Delete your {@app_name} account?</:title>
+        <p
+          class={sheet_title_class()}
+          aria-hidden="true"
+          data-role="settings-delete-account-title"
+        >
+          Delete your {@app_name} account?
+        </p>
+        <div class="flex flex-col gap-3 px-[18px] pb-2 text-[15px] text-base-content">
+          <ul class="flex list-disc flex-col gap-1 pl-5" data-role="settings-delete-account-removed">
+            <li>Your name, email address and photo are removed.</li>
+            <li>You're signed out everywhere, and push notifications to your devices stop.</li>
+            <li>
+              Messages you sent stay in their spaces, shown as from "{Accounts.deleted_name()}".
+            </li>
+          </ul>
+          <p class="font-semibold" data-role="settings-delete-account-irreversible">
+            This can't be undone.
+          </p>
+          <p
+            :if={@delete_sole_admin?}
+            data-role="settings-delete-account-sole-admin"
+            role="alert"
+            class="flex items-start gap-2 text-[13px] text-base-content"
+          >
+            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
+            <span>
+              You're the only admin of this {@app_name}. Make someone else an admin before you delete your account.
+            </span>
+          </p>
+          <p
+            :if={@delete_failed?}
+            data-role="settings-delete-account-failed"
+            role="alert"
+            class="flex items-start gap-2 text-[13px] text-base-content"
+          >
+            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
+            <span>Couldn't delete your account. Nothing was changed. Try again later.</span>
+          </p>
+          <.form
+            for={%{}}
+            id="settings-delete-account-form"
+            action={~p"/account/delete"}
+            method="post"
+            phx-change="delete_account_typed"
+            class="flex flex-col gap-2"
+          >
+            <label for="settings-delete-account-confirm" class="text-[13px] font-semibold">
+              Type DELETE to confirm
+            </label>
+            <input
+              id="settings-delete-account-confirm"
+              type="text"
+              name="confirm"
+              value={@delete_confirm}
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              disabled={@delete_sole_admin?}
+              data-role="settings-delete-account-input"
+              class="input w-full rounded-[var(--radius-field)] bg-base-100 text-[15px] text-base-content focus-visible-ring"
+            />
+            <button
+              type="submit"
+              data-role="settings-delete-account-confirm"
+              disabled={@delete_sole_admin? or not delete_confirmed?(@delete_confirm)}
+              class="btn btn-error min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+            >
+              Delete account
+            </button>
+          </.form>
+        </div>
+        <button
+          type="button"
+          phx-click="close_settings_sheet"
+          data-role="settings-delete-account-cancel"
+          class={[sheet_row_class(), "min-h-[52px]"]}
+        >
+          Cancel
+        </button>
+      </.sheet>
     </div>
     """
   end
@@ -1202,6 +1361,22 @@ defmodule PlatformWeb.SettingsLive do
 
   # Rows sit on the base-200 ground; a pressed row is base-100. No dividers
   # and no hover (the phone list ruling).
+  defp open_delete_account(socket) do
+    sole_admin? =
+      case socket.assigns[:current_user_record] do
+        %Accounts.User{} = user -> Accounts.sole_admin?(user)
+        _ -> false
+      end
+
+    socket
+    |> assign(:sheet, :delete_account)
+    |> assign(:delete_confirm, "")
+    |> assign(:delete_sole_admin?, sole_admin?)
+    |> assign(:delete_failed?, false)
+  end
+
+  defp delete_confirmed?(typed), do: typed == PlatformWeb.AccountDeletionController.confirm_word()
+
   defp row_class do
     "flex w-full min-h-[52px] items-center justify-between gap-3 px-[18px] py-3.5 " <>
       "text-left text-[15px] text-base-content active:bg-base-100 focus-visible-ring"

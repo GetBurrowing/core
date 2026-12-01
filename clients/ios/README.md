@@ -529,6 +529,43 @@ App Groups capability` (and Push Notifications on App). The ASC API returns 403
 `FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED` on `/v1/apps` and
 `/v1/bundleIds`. Nothing reached Apple; the counter was reset to 0.
 
+## Export compliance
+
+`ITSAppUsesNonExemptEncryption` is `false` in `ios/App/App/Info.plist`. The
+reasoning, recorded by task 01a1934d stage 1 (the attestation itself belongs to
+the account holder, in App Store Connect):
+
+- **TLS through the OS.** Every request to a Burrow server, from the app, the
+  web view and the extensions, goes through `URLSession` or `WKWebView`, so the
+  TLS is Apple's.
+- **DTLS-SRTP inside LiveKit's WebRTC.** Meeting and call media is encrypted by
+  the WebRTC build bundled with the LiveKit SDK (`webrtc-xcframework`), not by
+  the OS. It is the standard DTLS-SRTP of the WebRTC specification, used only to
+  protect the call, and is mass-market.
+- **CryptoKit HPKE for sealed push previews.** `Shared/PushSeal.swift` opens a
+  push preview with HPKE (RFC 9180; X25519, HKDF-SHA256, AES-128-GCM) through
+  CryptoKit, which is the OS's crypto. SHA-256 elsewhere is hashing only
+  (PKCE, cache keys, model checksums).
+
+All of it is standard, published algorithms; none is proprietary. The one
+part that is not the OS's own crypto is WebRTC's DTLS-SRTP, so in App Store
+Connect's encryption questions the accurate answer is "standard encryption
+algorithms in addition to the encryption within Apple's operating system", and
+distribution in France needs Apple's French encryption declaration.
+
+## Privacy manifests
+
+Each bundle carries a `PrivacyInfo.xcprivacy` next to its sources (`App/`,
+`../ShareExtension/`, `../BurrowWidgets/`, `../NotificationService/`), picked
+up as a resource by XcodeGen. A target declares the required-reason APIs its
+own compiled sources call, which includes `../Shared` (all four) and
+`../Intents` (App, widgets, notifications): UserDefaults `CA92.1` and `1C8F.1`
+(the App Group suite), file timestamp `C617.1` and `3B52.1` (`attributesOfItem`
+on a shared file), and, in the App only, system boot time `35F9.1`
+(`App/WebLoadTrace.swift`). The App manifest's `NSPrivacyCollectedDataTypes`
+is the list the App Store privacy labels copy. `PrivacyManifestTests` in
+`AppTests` pins all of it; add a reason code there when a new call lands.
+
 ## Colour slots
 
 Named colour assets only (Any + Dark); no hex or RGB literal in Swift.

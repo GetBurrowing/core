@@ -224,7 +224,9 @@ defmodule PlatformWeb.Components.InboxItem do
     # Task 01a1ea5b stage 4: an admin moved the viewer's personal mailbox.
     "mailbox_reassigned" => %{long: "Mailbox reassigned", short: "Mailbox"},
     # Task 01a1f426 stage 3: a top-tier email landed between briefings.
-    "mail_priority" => %{long: "Email needs you", short: "Email"}
+    "mail_priority" => %{long: "Email needs you", short: "Email"},
+    # Task 01a1934d stage 3: a person reported a chat message to the admins.
+    "content_report" => %{long: "Message reported", short: "Report"}
   }
 
   @doc "The core kinds `kind_label/2` has an explicit entry for."
@@ -269,6 +271,8 @@ defmodule PlatformWeb.Components.InboxItem do
   def kind_icon("meeting_briefing"), do: "hero-video-camera"
   # The UX role's question. Above the catch-all.
   def kind_icon("ux_decision"), do: "hero-light-bulb"
+  # Task 01a1934d stage 3: a reported chat message. Above the catch-all.
+  def kind_icon("content_report"), do: "hero-flag"
 
   def kind_icon(other) do
     case Platform.Extensions.inbox_kind(other) do

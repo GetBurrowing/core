@@ -128,6 +128,25 @@
         </.link>
 
         <.link
+          navigate="/admin/reports"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-admin-card="reports"
+        >
+          <h3 class="text-base font-semibold text-base-content">Reports</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Messages people reported. Delete them, or remove the person from a space or this install.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
           :if={@sign_in_admin?}
           navigate="/admin/sign-in-users"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"

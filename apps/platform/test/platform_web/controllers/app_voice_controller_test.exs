@@ -12,6 +12,7 @@ defmodule PlatformWeb.AppVoiceControllerTest do
 
   alias Platform.Agents.Agent
   alias Platform.Chat
+  alias Platform.Chat.AiDisclosure
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Mobile
   alias Platform.Repo
@@ -56,10 +57,34 @@ defmodule PlatformWeb.AppVoiceControllerTest do
     |> Enum.join()
   end
 
+  # The person has already seen the AI disclosure (task 01a1934d); the
+  # describe "the AI disclosure" below starts from one who has not.
   setup %{conn: conn} do
     user = create_user!()
+    {:ok, _} = AiDisclosure.acknowledge(user.id)
     %{token: token} = app_session!(user)
     %{conn: conn, user: user, token: token}
+  end
+
+  describe "the AI disclosure (task 01a1934d)" do
+    test "without consent a turn is 403 ai_disclosure_required and posts nothing; with consent it posts",
+         %{conn: conn} do
+      user = create_user!()
+      %{token: token} = app_session!(user)
+      agent = agent!()
+      before = Repo.aggregate(Platform.Chat.Message, :count)
+      params = %{"agent_id" => agent.id, "text" => "Hi", "client_turn_id" => turn_id()}
+
+      refused = conn |> bearer(token) |> post("/api/app/voice/turns", params)
+      assert json_response(refused, 403) == %{"error" => "ai_disclosure_required"}
+      assert Repo.aggregate(Platform.Chat.Message, :count) == before
+
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
+
+      sent = build_conn() |> bearer(token) |> post("/api/app/voice/turns", params)
+      assert %{"space_id" => _} = json_response(sent, 201)
+      assert Repo.aggregate(Platform.Chat.Message, :count) == before + 1
+    end
   end
 
   test "every route is 401 without a bearer", %{conn: conn} do

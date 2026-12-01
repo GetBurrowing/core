@@ -233,6 +233,22 @@ final class IntentsTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.first?.httpMethod, "POST")
     }
 
+    /// Task 01a1934d: a Siri send to an agent before the person has seen the
+    /// AI disclosure is refused by the server; Siri says to open the app.
+    func testASendRefusedForTheAIDisclosureSaysOpenTheApp() async throws {
+        let actions = IntentActions(env: env(tokens: [a: "token-for-a"], hosts: [a]))
+        StubURLProtocol.respond = { _ in (403, self.json(#"{"error":"ai_disclosure_required"}"#)) }
+        do {
+            _ = try await actions.send(space(a), message: "On my way") { _ in }
+            XCTFail("a refused send must throw")
+        } catch let failure as IntentFailure {
+            XCTAssertEqual(failure, .openAppFirst)
+            XCTAssertEqual(
+                failure.message,
+                "Open Burrow to continue. Before your first message to an agent, Burrow shows how agents use what you send.")
+        }
+    }
+
     // MARK: Already handled
 
     func testConflictMapsToAlreadyHandled() async throws {

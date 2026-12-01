@@ -87,7 +87,11 @@ defmodule PlatformWeb.VoiceDmEndToEndTest do
         name: "Test User",
         email: "voice-e2e-#{n}@example.com",
         oidc_sub: "oidc-voice-e2e-#{n}",
-        preferences: %{"first_run_goal" => "existing"}
+        # Past the AI disclosure (task 01a1934d): this file is not about it.
+        preferences: %{
+          "first_run_goal" => "existing",
+          "ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"
+        }
       })
 
     # A member of the install's root org, as every signed-in internal user is.

@@ -32,7 +32,9 @@ defmodule PlatformWeb.Components.InboxItemKindLabelTest do
     # Task 01a1ea5b stage 4: a new kind, the previous-owner notice.
     "mailbox_reassigned" => "Mailbox reassigned",
     # Task 01a1f426 stage 3: a new kind, a top-tier email between briefings.
-    "mail_priority" => "Email needs you"
+    "mail_priority" => "Email needs you",
+    # Task 01a1934d stage 3: a new kind, a chat message reported to admins.
+    "content_report" => "Message reported"
   }
 
   describe "desktop labels are unchanged" do

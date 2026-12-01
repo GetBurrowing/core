@@ -746,6 +746,54 @@ defmodule Platform.SignInAdminTest do
 
   # -- restore / remove / disable / self ------------------------------------
 
+  describe "Accounts.delete_own_account/2 and the bundled pocket-id (task 01a1934d stage 2)" do
+    test "deletes the identity under the OLD sub after the row is scrubbed" do
+      person = suite_user!("self-delete")
+      old_sub = person.oidc_sub
+      agent = fake!(users: [pid_user(old_sub, person.email)])
+
+      assert {:ok, deleted} = Accounts.delete_own_account(person)
+      assert deleted.oidc_sub == "deleted:#{person.id}"
+
+      refute Map.has_key?(Agent.get(agent, & &1.users), old_sub)
+      assert [%{path: path}] = Enum.filter(requests(), &(&1.kind == :delete))
+      assert path == "/api/users/" <> old_sub
+    end
+
+    test "an identity pocket-id no longer has does not stop the deletion" do
+      person = suite_user!("self-delete-gone")
+      fake!(users: [])
+
+      assert {:ok, deleted} = Accounts.delete_own_account(person)
+      assert %DateTime{} = deleted.deleted_at
+      assert [_] = Enum.filter(requests(), &(&1.kind == :delete))
+    end
+
+    test "a pocket-id failure is logged and the deletion stands" do
+      person = suite_user!("self-delete-fail")
+      agent = fake!(users: [pid_user(person.oidc_sub, person.email)])
+      fail!(agent, :delete, 500)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, deleted} = Accounts.delete_own_account(person)
+          assert %DateTime{} = deleted.deleted_at
+        end)
+
+      assert log =~ "accounts.delete_own_account.identity_delete_failed"
+      refute log =~ person.oidc_sub
+    end
+
+    test "makes no pocket-id request when this install does not manage it" do
+      Application.put_env(:platform, :sign_in_admin_enabled, false)
+      person = suite_user!("self-delete-off")
+      fake!(users: [pid_user(person.oidc_sub, person.email)])
+
+      assert {:ok, _} = Accounts.delete_own_account(person)
+      assert requests() == []
+    end
+  end
+
   describe "remove/2 and the restore path" do
     test "remove is soft; a re-invite relinks a new identity onto the same Suite user",
          %{admin: admin} do

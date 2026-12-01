@@ -29,7 +29,9 @@ defmodule PlatformWeb.VoiceLiveTest do
     Repo.insert!(%User{
       name: name || "Voice viewer #{n}",
       email: "voice_live_#{n}@example.com",
-      oidc_sub: "oidc-voice-live-#{n}"
+      oidc_sub: "oidc-voice-live-#{n}",
+      # Past the AI disclosure (task 01a1934d): this file is not about it.
+      preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
     })
   end
 

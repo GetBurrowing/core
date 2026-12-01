@@ -26,6 +26,8 @@ defmodule PlatformWeb.AdminLiveTest do
     {"federation", "/admin/federation"},
     {"usage", "/control/usage"},
     {"users", "/admin/users"},
+    # Task 01a1934d stage 3: reported chat messages.
+    {"reports", "/admin/reports"},
     {"games", "/admin/games"},
     {"orgs", "/admin/orgs"},
     {"vault", "/admin/vault"},

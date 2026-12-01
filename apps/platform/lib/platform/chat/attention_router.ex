@@ -583,6 +583,10 @@ defmodule Platform.Chat.AttentionRouter do
     # Build a lookup from participant record ID → participant for online checks
     participant_by_id = Map.new(participants, fn p -> {p.id, p} end)
 
+    # The users who blocked this author (or muted this agent) get no push for
+    # it (task 01a1934d stage 3). One read per message, for every recipient.
+    hiders = Platform.Chat.Moderation.user_ids_hiding(author)
+
     Enum.each(decisions, fn %{participant_id: pid, reason: reason} ->
       signal =
         put_attention_added_by(
@@ -610,7 +614,12 @@ defmodule Platform.Chat.AttentionRouter do
           online? = MapSet.member?(online_user_ids, user_id)
           voice_listening? = agent_authored? and MapSet.member?(voice_listener_ids, user_id)
 
+          blocked_author? = MapSet.member?(hiders, user_id)
+
           cond do
+            blocked_author? ->
+              :ok
+
             send_push?(reason, online?, voice_listening?) ->
               maybe_send_push(participant || pid, sender, message, reason, space)
 
