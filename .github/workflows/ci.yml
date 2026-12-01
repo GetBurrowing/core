@@ -230,14 +230,19 @@ jobs:
           key: build-${{ steps.toolchain.outputs.key }}-dev-test-${{ hashFiles('apps/platform/mix.lock') }}
           restore-keys: build-${{ steps.toolchain.outputs.key }}-dev-test-
 
+      - name: Install dependencies
+        run: mix deps.get
+
       # The precompiled NIFs (wasmex, vix, lazy_html) come from GitHub
       # release URLs, which OTP 28's httpc can no longer download
       # (header_too_long); the script fetches them with curl into the cache
-      # the deps compile reads first. See the script's header.
-      - name: Install dependencies
-        run: |
-          mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+      # the deps compile reads first. See the script's header. The action
+      # keeps the tarballs between runs (actions/cache, keyed by the script's
+      # `cache-key`), so a warm run downloads nothing.
+      - name: Fetch precompiled NIFs (cached)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/platform
 
       # The JS suites had NO CI gate at all until this.
       #
@@ -575,14 +580,19 @@ jobs:
           key: build-${{ steps.toolchain.outputs.key }}-test-${{ hashFiles('apps/platform/mix.lock') }}
           restore-keys: build-${{ steps.toolchain.outputs.key }}-test-
 
+      - name: Install dependencies
+        run: mix deps.get
+
       # The precompiled NIFs (wasmex, vix, lazy_html) come from GitHub
       # release URLs, which OTP 28's httpc can no longer download
       # (header_too_long); the script fetches them with curl into the cache
-      # the deps compile reads first. See the script's header.
-      - name: Install dependencies
-        run: |
-          mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+      # the deps compile reads first. See the script's header. The action
+      # keeps the tarballs between runs (actions/cache, keyed by the script's
+      # `cache-key`), so a warm run downloads nothing.
+      - name: Fetch precompiled NIFs (cached)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/platform
 
       # Node and the assets' node_modules, as in `test-checks`: the
       # unsharded job had both in place before `mix test`, so a test that
@@ -1040,7 +1050,12 @@ jobs:
         run: |
           MIX_ENV=dev mix deps.get
           MIX_ENV=test mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Play)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/game_stream
 
       - name: Compile the module with warnings as errors (dev + test)
         run: |
@@ -1297,7 +1312,12 @@ jobs:
         run: |
           MIX_ENV=dev mix deps.get
           MIX_ENV=test mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Social)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/social
 
       - name: Compile the module with warnings as errors (dev + test)
         run: |
@@ -1485,7 +1505,12 @@ jobs:
         run: |
           MIX_ENV=dev mix deps.get
           MIX_ENV=test mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Goals)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/goals
 
       - name: Compile the module with warnings as errors (dev + test)
         run: |
@@ -2053,3 +2078,31 @@ jobs:
           PYTHONPATH: deployment/release
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s deployment/release -v
+
+  # The self-test of scripts/fetch-github-release-binaries.sh (task 01a230e4):
+  # shellcheck, then the harness, which runs the real script against a stub
+  # of the release host on 127.0.0.1 (retry, checksum and cache-key behaviour)
+  # and the static guards on this workflow's use of the NIF tarball cache.
+  # No container, no Mix, no network beyond loopback.
+  #
+  # Deliberately in NO job's `needs`: it is not a gate for the build, and a
+  # red run here must not hide or delay the `Test` result.
+  fetch-script-tests:
+    name: Fetch script (shellcheck + harness)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Preinstalled on the GitHub-hosted image. Absent is a failure, never a
+      # skip: a skipped lint reads as a clean one.
+      - name: Shellcheck the fetch script and its harness
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            echo "::error::shellcheck is not on this runner image; the fetch script is unlinted."
+            exit 1
+          fi
+          shellcheck --version
+          shellcheck scripts/fetch-github-release-binaries.sh scripts/test/fetch_github_release_binaries_test.sh
+
+      - name: Run the fetch script harness
+        run: sh scripts/test/fetch_github_release_binaries_test.sh

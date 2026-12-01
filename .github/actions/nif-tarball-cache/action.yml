@@ -1,0 +1,133 @@
+# The precompiled-NIF tarballs (wasmex, vix, lazy_html), kept between CI runs.
+#
+# Why: scripts/fetch-github-release-binaries.sh downloads them from GitHub
+# release URLs in every job that compiles deps, and that download failed
+# "Install dependencies" several times a night (HTTP 618 on 2026-12-01, task
+# 01a230e4). The script now retries; this action makes the warm path send no
+# request at all.
+#
+# This file holds NO download logic and no version. The script is the only
+# implementation: its `cache-key` names what belongs in the cache (from
+# mix.lock), its `nifs` fills the cache and checks every file, restored or
+# downloaded, against the dep's own sha256.
+#
+# Contract (pinned by scripts/test/fetch_github_release_binaries_test.sh):
+#   - the key is the script's `cache-key` output, exactly, with no
+#     `restore-keys`: an entry is only ever restored for the versions it was
+#     saved for;
+#   - restore and save name the same two directories, written the same way in
+#     every job, so every job shares one entry;
+#   - the entry is saved straight after the download, on a miss only, so a
+#     later test failure does not lose it. Sibling jobs that miss at the same
+#     time all try to save; one wins and the others log "Unable to reserve
+#     cache" and carry on, which actions/cache/save does not treat as a
+#     failure;
+#   - a project that locks no table dep (key ends `-none`) restores and saves
+#     nothing; `nifs` still runs;
+#   - a `cache-key` or `nifs` failure fails the step.
+#
+# Measured on the first run with this action (CI run 46619301949, PR #315):
+#   - in the container jobs HOME is /github/home, and `~` in the cache paths
+#     resolves there too: the script wrote to /github/home/.cache/elixir_make
+#     and /github/home/.cache/rustler_precompiled/precompiled_nifs, and jobs
+#     that restored the entry then reported `reused=4 downloaded=0
+#     requests=0`;
+#   - one job saved the entry; four siblings logged "Failed to save: Unable
+#     to reserve cache with key ..., another job may be creating this cache"
+#     and went on green;
+#   - a job that starts after a sibling saved gets a hit within the SAME run,
+#     so a cold run is a mix of misses and hits, not all misses.
+#
+# Must run after `mix deps.get` for the project (`nifs` reads deps/).
+name: NIF tarball cache
+description: Restore the precompiled-NIF tarballs, fetch what is missing with the shared script, save on a miss.
+
+inputs:
+  working-directory:
+    description: Directory the script runs in, relative to the workspace (a `uses:` step ignores the job's `defaults.run`).
+    required: true
+  project:
+    description: The Mix project directory, relative to working-directory. Its mix.lock gives the key; its deps/ is what `nifs` reads.
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: NIF tarball cache key
+      id: key
+      shell: sh
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        NIF_PROJECT: ${{ inputs.project }}
+      run: |
+        key=$(sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" cache-key "$NIF_PROJECT") || {
+          echo "::error::nif-tarball-cache: could not compute the cache key for $NIF_PROJECT (see the script's error above)"
+          exit 1
+        }
+        case $key in
+          nif-tarballs-*-none) cacheable=false ;;
+          nif-tarballs-*) cacheable=true ;;
+          *)
+            echo "::error::nif-tarball-cache: unexpected cache key '$key'"
+            exit 1
+            ;;
+        esac
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+        echo "cacheable=$cacheable" >> "$GITHUB_OUTPUT"
+        echo "nif-tarball-cache: key=$key cacheable=$cacheable"
+
+    - name: Restore the NIF tarballs
+      id: restore
+      if: steps.key.outputs.cacheable == 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/.cache/elixir_make
+          ~/.cache/rustler_precompiled/precompiled_nifs
+        key: ${{ steps.key.outputs.key }}
+
+    # `nifs` verifies every restored file and downloads whatever is missing,
+    # so a miss, a partial entry and a corrupt entry all end in a full, checked
+    # cache or a failed step.
+    - name: Fetch the NIF tarballs
+      id: fetch
+      shell: sh
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        NIF_PROJECT: ${{ inputs.project }}
+        NIF_CACHE_KEY: ${{ steps.key.outputs.key }}
+        NIF_CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        if [ "$NIF_CACHE_HIT" = true ]; then restore=hit; else restore=miss; fi
+        echo "nif-tarball-cache: key=$NIF_CACHE_KEY restore=$restore"
+        log=$(mktemp)
+        status=0
+        sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs "$NIF_PROJECT" > "$log" 2>&1 || status=$?
+        cat "$log"
+        summary=$(grep '^fetch-github-release-binaries: nifs summary: ' "$log" | tail -n 1)
+        rm -f "$log"
+        if [ "$status" -ne 0 ]; then
+          exit "$status"
+        fi
+        files=$(printf '%s\n' "$summary" | sed -n 's/.* files=\([0-9][0-9]*\) .*/\1/p')
+        downloaded=$(printf '%s\n' "$summary" | sed -n 's/.* downloaded=\([0-9][0-9]*\) .*/\1/p')
+        if [ -z "$files" ] || [ -z "$downloaded" ]; then
+          echo "::error::nif-tarball-cache: the script printed no nifs summary line"
+          exit 1
+        fi
+        if [ "$restore" = hit ] && [ "$downloaded" -ne 0 ]; then
+          echo "::warning::nif-tarball-cache: cache entry $NIF_CACHE_KEY was restored but $downloaded file(s) still had to be downloaded; the entry is incomplete or stale and cannot be overwritten. Bump the key prefix in the script's cache-key."
+        fi
+        # Never save an entry with nothing in it under a key that names deps.
+        if [ "$files" -gt 0 ]; then savable=true; else savable=false; fi
+        echo "savable=$savable" >> "$GITHUB_OUTPUT"
+
+    - name: Save the NIF tarballs
+      if: steps.key.outputs.cacheable == 'true' && steps.restore.outputs.cache-hit != 'true' && steps.fetch.outputs.savable == 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          ~/.cache/elixir_make
+          ~/.cache/rustler_precompiled/precompiled_nifs
+        key: ${{ steps.key.outputs.key }}
