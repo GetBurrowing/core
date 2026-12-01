@@ -70,7 +70,11 @@ defmodule Platform.Chat.RecentElsewhereTest do
     n = System.unique_integer([:positive])
 
     %Org{}
-    |> Org.changeset(%{name: "#{label} #{n}", slug: "elsewhere_#{label}_#{n}", parent_org_id: acme.id})
+    |> Org.changeset(%{
+      name: "#{label} #{n}",
+      slug: "elsewhere_#{label}_#{n}",
+      parent_org_id: acme.id
+    })
     |> Repo.insert!()
   end
 
@@ -312,7 +316,10 @@ defmodule Platform.Chat.RecentElsewhereTest do
 
     destination = channel!("questions")
     agent_in_dest = join_agent!(destination, agent)
-    ask = post!(destination, human!(destination, "Asker"), "how does the kubernetes rollout work?")
+
+    ask =
+      post!(destination, human!(destination, "Asker"), "how does the kubernetes rollout work?")
+
     sync(index)
 
     assert %{text: lexical, spaces: [first | _]} =

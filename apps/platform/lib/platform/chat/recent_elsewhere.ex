@@ -83,7 +83,13 @@ defmodule Platform.Chat.RecentElsewhere do
   @spec build(term(), term(), term(), term(), keyword()) :: block() | nil
   def build(agent, agent_participant, destination_space, incoming_message, opts \\ [])
 
-  def build(%{id: agent_id} = agent, _agent_participant, %{id: dest_id} = destination, incoming, opts)
+  def build(
+        %{id: agent_id} = agent,
+        _agent_participant,
+        %{id: dest_id} = destination,
+        incoming,
+        opts
+      )
       when is_binary(agent_id) and is_binary(dest_id) do
     config = Config.resolve(agent)
     now = Keyword.get(opts, :now) || DateTime.utc_now()
@@ -262,7 +268,11 @@ defmodule Platform.Chat.RecentElsewhere do
   # Lines are kept oldest to newest whatever order they are picked in.
   defp add_entry(section, entry, now) do
     order =
-      Enum.sort_by([{entry.inserted_at, line(entry, now)} | section.order], &elem(&1, 0), DateTime)
+      Enum.sort_by(
+        [{entry.inserted_at, line(entry, now)} | section.order],
+        &elem(&1, 0),
+        DateTime
+      )
 
     %{section | order: order, lines: Enum.map(order, &elem(&1, 1))}
   end
