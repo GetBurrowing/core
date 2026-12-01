@@ -1,6 +1,26 @@
 import AppIntents
 import Foundation
 
+// What each Voice surface does (task 01a21e75 plan v2 stage 3). The Lock
+// Screen Voice control was removed in device rev 5 and is not here.
+//
+// | Surface                         | Does                     | Why (trace line)                                   |
+// |---------------------------------|--------------------------|----------------------------------------------------|
+// | Home Screen Voice widget button | background turn          | step=voice.perform process=app hook=true           |
+// | Action button / Shortcuts       | background turn          | step=voice.perform process=app hook=true           |
+// | Live Activity Send / Cancel     | acts on the running turn | step=voice.send|voice.cancel process=app hook=true |
+//
+// Both start surfaces run StartVoiceTurnIntent, a LiveActivityIntent, so
+// iOS runs `perform` in the app's process, where IntentAppHooks installed
+// `VoiceLauncher.start`. The turn then runs in the background with its Live
+// Activity. When it cannot (speech not ready, Live Activities off, no mic
+// permission, a call on the mic, no partner yet) the runner opens Voice
+// with the one-shot autoStart flag armed, so the Voice tab listens with no
+// second tap. When iOS refuses the mic from the background, the app opens
+// on Voice and the runner starts the turn the moment it is in front.
+// A perform with no hook (`hook=false`, a process without the app's hooks)
+// takes that same open-listening fallback (`VoiceLauncher.launch`).
+
 /// How a Voice surface's tap ended.
 enum VoiceLaunchOutcome: Equatable {
     /// The turn runs in the background with its Live Activity.
