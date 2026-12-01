@@ -96,8 +96,11 @@ cmd_push() {
   [ -n "${RIG_HOST:-}" ] || die "RIG_HOST is required for push (no default): the rig's ssh target, user@host"
   local src
   src="$(cd "${here}/../.." && pwd)"
-  ssh "${RIG_HOST}" "mkdir -p '${WORK}/clients/android'"
-  rsync -a --delete \
+  # Its own connection, never a shared master (as scripts/release.sh SSH_OPTS).
+  local ssh_opts="-o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+  # shellcheck disable=SC2086 # ssh_opts is a word list on purpose
+  ssh ${ssh_opts} "${RIG_HOST}" "mkdir -p '${WORK}/clients/android'"
+  rsync -a --delete -e "ssh ${ssh_opts}" \
     --exclude node_modules/ --exclude '.gradle/' --exclude 'build/' \
     --exclude '.idea/' --exclude 'local.properties' --exclude '*.iml' \
     "${src}/" "${RIG_HOST}:${WORK}/clients/android/"
