@@ -20,6 +20,8 @@ struct CountsProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WidgetScopeIntent, in context: Context) async -> Timeline<CountsEntry> {
+        // Once per App Group: build-23 values under the old suite.* keys.
+        AppGroupKeyMigration.run()
         let entry = await refreshedEntry(scope: configuration.widgetScope)
         return CountsEntry.timeline(from: entry, now: entry.date)
     }
@@ -32,19 +34,27 @@ struct CountsProvider: AppIntentTimelineProvider {
         let cache = cache
         let diagnosis = WidgetDiagnosisStore()
         let covered = scope.installs(from: saved)
-        let results = await InstallFanout.fetch(
-            installs: covered, client: client,
-            lastKnown: { host in cache.counts(for: host).map { ($0, $0.fetchedAt) } },
-            fetch: { host in
-                do {
-                    let counts = try await client.fetchCounts(host: host)
-                    diagnosis.record(nil, for: Self.key(host))
-                    return counts
-                } catch {
-                    diagnosis.record(WidgetDiagnosis.code(for: error), for: Self.key(host))
-                    throw error
-                }
-            })
+        let fetchAll = {
+            await InstallFanout.fetch(
+                installs: covered, client: client,
+                lastKnown: { host in cache.counts(for: host).map { ($0, $0.fetchedAt) } },
+                fetch: { host in
+                    do {
+                        let counts = try await client.fetchCounts(host: host)
+                        diagnosis.record(nil, for: Self.key(host))
+                        return counts
+                    } catch {
+                        diagnosis.record(WidgetDiagnosis.code(for: error), for: Self.key(host))
+                        throw error
+                    }
+                })
+        }
+        #if DEBUG
+            let results = await WidgetTrace.measure(
+                kind: "counts", saved: saved, covered: covered, client: client, cached: { cache.counts(for: $0) != nil }, fetchAll)
+        #else
+            let results = await fetchAll()
+        #endif
         for case (let install, .ok(let counts)) in results {
             cache.write(counts, for: install.host)
         }

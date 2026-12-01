@@ -21,6 +21,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             PocketTTSProbeLauncher.startIfRequested()
             VoiceTrace.resetPocketIfRequested()
         #endif
+        // Before anything reads the widget feed or Voice keys: values a
+        // build-23 app wrote under the old suite.* App Group keys.
+        AppGroupKeyMigration.run()
         // Set before launch finishes so a notification that launched the app
         // is delivered to the router.
         let center = UNUserNotificationCenter.current()

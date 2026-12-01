@@ -22,10 +22,19 @@ struct FeedProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WidgetScopeIntent, in context: Context) async -> Timeline<FeedEntry> {
+        // Once per App Group: build-23 values under the old suite.* keys.
+        AppGroupKeyMigration.run()
         let scope = configuration.widgetScope
         let saved = installs.installs
         let covered = scope.installs(from: saved)
-        let results = await WidgetFeedLoader.load(installs: covered, client: client, cache: cache)
+        #if DEBUG
+            let cache = cache
+            let results = await WidgetTrace.measure(
+                kind: "feed", saved: saved, covered: covered, client: client, cached: { cache.feed(for: $0) != nil }
+            ) { await WidgetFeedLoader.load(installs: covered, client: client, cache: cache) }
+        #else
+            let results = await WidgetFeedLoader.load(installs: covered, client: client, cache: cache)
+        #endif
         let now = Date()
         var entry = FeedEntry.merged(date: now, results: results, saved: saved, scope: scope)
         entry.diagnosis = Self.diagnosis(saved: saved, covered: covered, client: client)

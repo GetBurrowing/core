@@ -40,6 +40,8 @@ struct VoiceTileProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: VoiceWidgetIntent, in context: Context) async -> Timeline<VoiceTileEntry> {
+        // Once per App Group: build-23 values under the old suite.* keys.
+        AppGroupKeyMigration.run()
         let entry = Self.current(agent: configuration.agent)
         // A turn state clears itself when it goes stale (VoiceTurnStatusStore).
         let next = VoiceTurnStatusStore().expiry() ?? Date().addingTimeInterval(3600)

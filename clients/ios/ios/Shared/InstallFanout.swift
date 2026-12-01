@@ -53,7 +53,7 @@ enum InstallFanout {
             func startNext() -> Bool {
                 guard let install = pending.next() else { return false }
                 let host = install.host
-                group.addTask { (host, try? await withTimeout(timeout) { try await fetch(host) }) }
+                group.addTask { (host, try? await withTimeout(timeout) { try await traced(host, fetch) }) }
                 return true
             }
             for _ in 0..<max(1, maxConcurrent) {
@@ -78,6 +78,15 @@ enum InstallFanout {
     }
 
     struct TimedOut: Error {}
+
+    /// `fetch(host)`, its outcome recorded for the Debug widget trace when a
+    /// provider is measuring this fan-out (`WidgetTrace.measure`).
+    private static func traced<T>(_ host: String, _ fetch: @Sendable (String) async throws -> T) async throws -> T {
+        #if DEBUG
+            if let outcomes = WidgetTrace.outcomes { return try await outcomes.run(host: host) { try await fetch(host) } }
+        #endif
+        return try await fetch(host)
+    }
 
     /// `operation`, or `TimedOut` after `seconds`.
     static func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {

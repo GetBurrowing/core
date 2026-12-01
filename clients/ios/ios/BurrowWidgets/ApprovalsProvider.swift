@@ -66,6 +66,8 @@ struct ApprovalsProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: ApprovalsWidgetIntent, in context: Context) async -> Timeline<ApprovalsEntry> {
+        // Once per App Group: build-23 values under the old suite.* keys.
+        AppGroupKeyMigration.run()
         let saved = installs.installs
         let scope = configuration.widgetScope(saved: saved)
         let covered = scope.installs(from: saved)
@@ -75,8 +77,14 @@ struct ApprovalsProvider: AppIntentTimelineProvider {
             sender.startSending(host: install.host)
         }
         let client = client
-        let results = await InstallFanout.fetch(
-            installs: covered, client: client, fetch: { host in try await client.approvals(host: host) })
+        let fetchAll = { await InstallFanout.fetch(installs: covered, client: client, fetch: { host in try await client.approvals(host: host) }) }
+        #if DEBUG
+            let cache = cache
+            let results = await WidgetTrace.measure(
+                kind: "approvals", saved: saved, covered: covered, client: client, cached: { cache.approvals(for: $0) != nil }, fetchAll)
+        #else
+            let results = await fetchAll()
+        #endif
         var unreachable: Set<String> = []
         for (install, result) in results {
             let host = install.host
