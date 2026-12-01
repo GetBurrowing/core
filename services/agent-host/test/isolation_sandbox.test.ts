@@ -66,6 +66,22 @@ const inside = (line: string) => {
   return { exitCode: r.exitCode, out: text(r.stdout), err: text(r.stderr) };
 };
 
+/** {@link inside}, without blocking this process: the stub and the listener answer from its event loop. */
+async function insideAsync(line: string): Promise<{ exitCode: number; out: string; err: string }> {
+  const p = Bun.spawn(["runuser", "-u", userName(P), "--", "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", `${runDir(P)}/sandbox-exec`, "/bin/bash", "-c", line], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { exitCode, out, err };
+}
+
+async function hostAsync(line: string): Promise<{ exitCode: number; out: string; err: string }> {
+  const p = Bun.spawn(["bash", "-c", line], { stdout: "pipe", stderr: "pipe" });
+  const [out, err, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { exitCode, out, err };
+}
+
 async function until(what: string, fn: () => boolean, ms = 120_000): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -150,27 +166,35 @@ d("the sandboxed openai_compatible harness", () => {
 
   test("the engine runs inside: pi as P's uid, with neither the key nor the token in its env or argv", () => {
     const uid = text(sh(["id", "-u", userName(P)]).stdout).trim();
-    const pis = readdirSync("/proc").filter((n) => /^\d+$/.test(n)).filter((pid) => {
+    const cmdline = (pid: string) => {
       try {
-        const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-        return cmd.some((a) => a.endsWith("/pi") || a === "pi") && cmd.includes("--mode");
+        return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
       } catch {
-        return false;
+        return [];
       }
-    });
+    };
+    const pids = readdirSync("/proc").filter((n) => /^\d+$/.test(n));
+    const pis = pids.filter((pid) => cmdline(pid).includes("--mode") && cmdline(pid).some((a) => a.endsWith("/pi") || a === "pi"));
+    // Every process's argv is readable here: neither secret is in the
+    // engine's, the shim's or bwrap's. Their ENVIRONMENTS are not readable
+    // from container root (bwrap makes them non-dumpable and rootless podman
+    // grants no CAP_SYS_PTRACE); the bridge refuses to spawn an engine whose
+    // env holds a secret (burrow-cli assertEngineHoldsNoSecret, stage 2 tests).
+    const sandboxed = pids.filter((pid) => cmdline(pid).includes("--engine-exec") || pis.includes(pid));
     expect(pis.length).toBeGreaterThan(0);
     for (const pid of pis) {
       const status = readFileSync(`/proc/${pid}/status`, "utf8");
       expect(status.split("\n").find((l) => l.startsWith("Uid:"))!.split(/\s+/)[1]).toBe(uid);
       expect(status).toMatch(/^NoNewPrivs:\s*1$/m);
-      const env = readFileSync(`/proc/${pid}/environ`, "utf8");
-      const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-      for (const s of [KEY, TOK_P]) {
-        expect(env).not.toContain(s);
-        expect(argv).not.toContain(s);
-      }
     }
-    record("engine", true, `${pis.length} pi process(es) as uid ${uid}, NoNewPrivs 1, no key or token in env/argv`);
+    for (const pid of sandboxed) for (const s of [KEY, TOK_P]) expect(cmdline(pid).join(" ")).not.toContain(s);
+    let environ = "readable";
+    try {
+      readFileSync(`/proc/${pis[0]}/environ`, "utf8");
+    } catch (e) {
+      environ = (e as Error).message.split(",")[0] ?? "unreadable";
+    }
+    record("engine", true, `${pis.length} pi process(es) as uid ${uid}, NoNewPrivs 1; no key or token in the argv of ${sandboxed.length} sandboxed process(es); engine environ from container root: ${environ}`);
   });
 
   test("POSITIVE CONTROL: `echo ok` runs inside, and a /workspace file reads inside", () => {
@@ -195,10 +219,11 @@ d("the sandboxed openai_compatible harness", () => {
 
   test("reading the other agent's home fails inside; root reads it (control)", () => {
     expect(existsSync(`${homeDir(C)}/.config/burrow/agents`)).toBe(true);
-    const r = inside(`ls -a ${homeDir(C)}; echo "exit=$?"; ls /home`);
+    const r = inside(`ls -a ${homeDir(C)} 2>&1; echo "exit=$?"; ls /home`);
     record("read_other_home", !r.out.includes(".config"), r.out.trim().replace(/\n/g, " | "));
     expect(r.out).not.toContain(".config");
     expect(r.out).toContain("No such file or directory");
+    expect(r.out.trim().split("\n").pop()).toBe(userName(P));
   });
 
   test("sudo fails inside; C, in burrow-agents, runs it (control)", () => {
@@ -211,32 +236,32 @@ d("the sandboxed openai_compatible harness", () => {
     expect(r.out).not.toContain("exit=0");
   });
 
-  test("TCP to a private address fails inside; root connects to the same address (control)", () => {
+  test("TCP to a private address fails inside; root connects to the same address (control)", async () => {
     const addr = privateAddress();
-    const control = sh(["bash", "-c", `exec 3<>/dev/tcp/${addr}/${PRIVATE_PORT} && head -1 <&3`]);
-    const r = inside(`timeout 5 bash -c 'exec 3<>/dev/tcp/${addr}/${PRIVATE_PORT} && head -1 <&3'; echo exit=$?`);
-    const ep = inside(`timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/${STUB_PORT}'; echo exit=$?`);
-    const ifaces = inside("tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '");
+    const control = await hostAsync(`timeout 5 bash -c 'exec 3<>/dev/tcp/${addr}/${PRIVATE_PORT} && head -1 <&3'`);
+    const r = await insideAsync(`timeout 5 bash -c 'exec 3<>/dev/tcp/${addr}/${PRIVATE_PORT} && head -1 <&3'; echo exit=$?`);
+    const ep = await insideAsync(`timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/${STUB_PORT}'; echo exit=$?`);
+    const ifaces = await insideAsync("tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '");
     record(
       "tcp_private",
-      text(control.stdout).trim() === "hello" && !r.out.includes("hello"),
-      `control ${addr}:${PRIVATE_PORT} -> ${JSON.stringify(text(control.stdout).trim())}; inside -> ${r.out.trim()} ${r.err.trim().split("\n").pop()}; endpoint port inside -> ${ep.out.trim()}; interfaces inside: ${ifaces.out.trim()}`,
+      control.out.trim() === "hello" && !r.out.includes("hello"),
+      `control ${addr}:${PRIVATE_PORT} -> ${JSON.stringify(control.out.trim())}; inside -> ${r.out.trim()} ${r.err.trim().split("\n").pop()}; endpoint port inside -> ${ep.out.trim()}; interfaces inside: ${ifaces.out.trim()}`,
     );
-    expect(text(control.stdout).trim()).toBe("hello");
+    expect(control.out.trim()).toBe("hello");
     expect(r.out).not.toContain("hello");
     expect(r.out).not.toContain("exit=0");
     expect(ep.out).not.toContain("exit=0");
     expect(ifaces.out.trim()).toBe("lo");
-  });
+  }, 30_000);
 
-  test("POSITIVE CONTROL: a request through model.sock reaches the stub", () => {
+  test("POSITIVE CONTROL: a request through model.sock reaches the stub", async () => {
     const before = stubHits;
-    const r = inside("curl -s --max-time 10 --unix-socket /run/burrow-pi/model.sock http://model/v1/models");
+    const r = await insideAsync("curl -s --max-time 10 --unix-socket /run/burrow-pi/model.sock http://model/v1/models");
     record("model_sock", r.out.includes("stub-model") && stubHits > before, `exit ${r.exitCode} body ${r.out.trim().slice(0, 80)} stub hits +${stubHits - before}`);
     expect(r.out).toContain("stub-model");
     expect(stubHits).toBeGreaterThan(before);
     expect(existsSync(`${piSocketDir(P)}/model.sock`)).toBe(true);
-  });
+  }, 30_000);
 
   test("the bridge's own journal never carries the key or the token", () => {
     const journal = text(sh(["journalctl", "--unit", unitName(P), "--no-pager", "--output", "cat"]).stdout);

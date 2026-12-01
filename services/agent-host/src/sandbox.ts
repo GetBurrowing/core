@@ -9,7 +9,7 @@
  *
  *   USER     `agent-<short id>` in `burrow-sandboxed`: no sudoers entry, never in
  *            `burrow-agents` (users.ts, units.ts).
- *   PROCESS  bwrap with --unshare-all (user, pid, ipc, uts, cgroup, net),
+ *   PROCESS  bwrap with --unshare-all and --unshare-user (user, pid, ipc, uts, cgroup, net),
  *            --disable-userns (no nested namespaces from inside), --die-with-parent,
  *            --new-session, --cap-drop ALL; bwrap sets no_new_privs, so sudo
  *            cannot work even where it exists.
@@ -72,7 +72,8 @@ export interface SandboxMutation {
  * path looks on this host.
  */
 export function sandboxArgv(spec: SandboxSpec, probe: (path: string) => PathKind, mutation: SandboxMutation = {}): string[] {
-  const argv = [BWRAP, "--unshare-all"];
+  // --unshare-all only TRIES the user namespace; --disable-userns needs it for real.
+  const argv = [BWRAP, "--unshare-all", "--unshare-user"];
   if (mutation.shareNet === true) argv.push("--share-net");
   argv.push("--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL");
   for (const p of SYSTEM_PATHS) {

@@ -206,7 +206,7 @@ describe("the bwrap argv", () => {
 
   test("every namespace is unshared, network included, and nothing can nest or outlive the bridge", () => {
     expect(argv[0]).toBe("/usr/bin/bwrap");
-    for (const f of ["--unshare-all", "--disable-userns", "--die-with-parent", "--new-session"]) expect(argv).toContain(f);
+    for (const f of ["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session"]) expect(argv).toContain(f);
     expect(argv).not.toContain("--share-net");
     expect(argv.join(" ")).toContain("--cap-drop ALL");
   });
