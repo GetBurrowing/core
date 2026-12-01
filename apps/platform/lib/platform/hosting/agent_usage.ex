@@ -93,6 +93,20 @@ defmodule Platform.Hosting.AgentUsage do
     end
   end
 
+  @doc """
+  The install's billing mode as the link last applied it, without any
+  request: `:prepaid`, `:postpaid`, or `:unknown` when the entitlement does
+  not say (task 01a22918 stage 5: the panel's fetch-failure line).
+  """
+  @spec billing_mode() :: :prepaid | :postpaid | :unknown
+  def billing_mode do
+    case Gateway.impl().entitlement() do
+      %{billing_mode: "prepaid"} -> :prepaid
+      %{billing_mode: "postpaid"} -> :postpaid
+      _ -> :unknown
+    end
+  end
+
   @doc "The standing gateway refusal (`GatewayRoute.last_refusal/0`), or nil."
   @spec last_refusal() :: map() | nil
   def last_refusal, do: Gateway.impl().last_refusal()

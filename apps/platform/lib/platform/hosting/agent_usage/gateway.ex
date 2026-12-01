@@ -16,9 +16,10 @@ defmodule Platform.Hosting.AgentUsage.Gateway do
 
   @typedoc "What the link last applied, without the token."
   @type entitlement :: %{
-          agent_credits: boolean(),
-          ai_usage_suspended: boolean(),
-          token_held: boolean()
+          required(:agent_credits) => boolean(),
+          required(:ai_usage_suspended) => boolean(),
+          required(:token_held) => boolean(),
+          optional(:billing_mode) => String.t() | nil
         }
 
   @doc "Whether this install is linked to Burrow Cloud (both link env names set)."
@@ -80,7 +81,12 @@ defmodule Platform.Hosting.AgentUsage.Gateway.Live do
 
   @impl true
   def entitlement do
-    Map.take(GatewayRoute.entitlement(), [:agent_credits, :ai_usage_suspended, :token_held])
+    Map.take(GatewayRoute.entitlement(), [
+      :agent_credits,
+      :ai_usage_suspended,
+      :token_held,
+      :billing_mode
+    ])
   end
 
   @impl true

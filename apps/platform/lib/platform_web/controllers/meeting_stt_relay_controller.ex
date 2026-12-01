@@ -10,7 +10,8 @@ defmodule PlatformWeb.MeetingSttRelayController do
       with the install's `bgw_` token;
     * `{:customer, base_url}` - forwarded to the install's own endpoint with
       its own key, exactly as the transcriber used to call it directly;
-    * `:none` - `503 {"error": {"code": "no_stt_route"}}`.
+    * `:none` - `503 {"error": {"code": "no_stt_route"}}`, and every live
+      room moves to the device tier (`ServiceState.stt_route_gone/0`).
 
   Authenticated exactly like `/segments`: `Bearer <MEETING_AGENT_TOKEN>`,
   compared in constant time; unset token, 401.
@@ -47,6 +48,7 @@ defmodule PlatformWeb.MeetingSttRelayController do
          {:ok, body, conn} <- read_all(conn, []) do
       case GatewayRoute.resolve() do
         :none ->
+          route_gone()
           error(conn, 503, "no_stt_route")
 
         {kind, base_url, credential} ->
@@ -117,6 +119,15 @@ defmodule PlatformWeb.MeetingSttRelayController do
       _ = ServiceState.stt_recovered()
     end
 
+    :ok
+  end
+
+  # No route (agent credits turned off, or the link answered none): live
+  # rooms move to the device tier and say so, never a stale "Transcription
+  # is back." (task 01a22918 stage 5).
+  defp route_gone do
+    Readiness.Cache.clear()
+    _ = ServiceState.stt_route_gone()
     :ok
   end
 

@@ -17,8 +17,13 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     * a by-agent list for this month (NOT in the canvas; flagged for
       approval);
     * paused agents with Resume;
-    * a failed read: "This month's usage can't be loaded right now." and
-      Retry, with NO figure (never a stale number).
+    * a failed read: "Your balance can't be loaded right now." (prepaid, or
+      the mode unknown) or "This month's usage can't be loaded right now."
+      (postpaid), by the link's `billing_mode`, and Retry, with NO figure
+      (never a stale number);
+    * the quiet lines (the figure's caption, the reset date, the contact
+      lines) use the `secondary` slot (canvas 01a22e21 rev 11; task 01a22918
+      stage 5).
 
   Task 01a22918 stage 4 extends this panel rather than adding a second one,
   so agent usage has one place and one figure (`spent_millicredits` from
@@ -88,7 +93,8 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           limit_open?: false,
           limit_error: nil,
           suspended?: suspended?,
-          refusal: refusal
+          refusal: refusal,
+          billing_mode: AgentUsage.billing_mode()
         }
     end
   end
@@ -178,7 +184,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
 
       <%= if @panel.status == :unavailable or (@mode == :postpaid and is_nil(Copy.spent(@balance))) do %>
         <p class="mt-2 text-sm text-base-content" data-role="agent-usage-unavailable">
-          This month's usage can't be loaded right now.
+          {Copy.unavailable_line(@mode || Map.get(@panel, :billing_mode, :unknown))}
           <button type="button" phx-click="agent_usage_retry" class="btn btn-ghost btn-xs">
             Retry
           </button>
@@ -188,10 +194,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
             {Copy.money(Copy.spent(@balance))}
           </p>
-          <p class="text-sm text-subtle">
+          <p class="text-sm text-secondary" data-role="agent-usage-quiet">
             used this month, of your {Copy.money(@balance["monthly_limit_millicredits"])} monthly limit
           </p>
-          <p class="text-sm text-subtle">
+          <p class="text-sm text-secondary" data-role="agent-usage-quiet">
             Resets on {Copy.reset_date(@balance)} · updated {Calendar.strftime(@panel.at, "%H:%M")}
           </p>
         </div>
@@ -199,7 +205,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
             {Copy.money(max(@balance["balance_millicredits"] || 0, 0))}
           </p>
-          <p class="text-sm text-subtle">
+          <p class="text-sm text-secondary" data-role="agent-usage-quiet">
             in agent credits · updated {Calendar.strftime(@panel.at, "%H:%M")}
           </p>
           <p class="text-sm text-base-content">Agents and transcription stop when credits run out.</p>
@@ -216,7 +222,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         <p
           :if={@stop_action in [:update_card, :pay_invoice]}
           data-role="agent-usage-stop-contact"
-          class="mt-1 text-sm text-subtle"
+          class="mt-1 text-sm text-secondary"
         >
           {Copy.contact_line(@stop_action)}
         </p>
@@ -290,7 +296,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
 
         <p
           :if={(@mode == :prepaid or @stop_action == :add_credits) and !@suspended?}
-          class="mt-3 text-sm text-subtle"
+          class="mt-3 text-sm text-secondary"
           data-role="agent-usage-contact"
         >
           {Copy.add_credits_line()}

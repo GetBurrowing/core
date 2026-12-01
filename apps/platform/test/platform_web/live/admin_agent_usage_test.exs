@@ -4,10 +4,14 @@ defmodule PlatformWeb.AdminAgentUsageTest do
   01a22e21 rev 11 "INSTALL ADMIN › Agent usage", ruling of 30 Nov 21:33Z:
   root-org admins raise the LIMIT up to the owner's CEILING).
 
-  Mutant this names:
+  Mutants this names:
 
     * render a cached usage figure on fetch failure -> "usage unavailable
-      shows no figure" goes red.
+      shows no figure" goes red;
+    * the postpaid fetch-failure line for every mode -> "prepaid: the
+      balance line, Retry, no figure" goes red (task 01a22918 stage 5);
+    * the quiet lines back on `text-subtle` -> "the quiet lines use the
+      secondary slot" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -166,7 +170,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
   end
 
   test "usage unavailable shows no figure", %{admin: admin} do
-    state = link!(%{}, @postpaid)
+    state = link!(%{billing_mode: "postpaid"}, @postpaid)
     gateway!(state, @postpaid)
     {:ok, view, _html} = live(authed(admin), "/admin")
     assert view |> element("[data-role=agent-usage-panel]") |> render() =~ "$12.40"
@@ -340,6 +344,94 @@ defmodule PlatformWeb.AdminAgentUsageTest do
       {:ok, view, _html} = live(authed(admin), "/admin")
       button = view |> element("[data-role=agent-usage-raise-limit]") |> render()
       refute button =~ "btn-primary"
+    end
+  end
+
+  describe "task 01a22918 stage 5: the fetch-failure line by billing mode, the quiet slot" do
+    @prepaid %{"mode" => "prepaid", "balance_millicredits" => 18_200}
+
+    defp unavailable_panel(admin, overrides, balance) do
+      state = link!(overrides, balance)
+      gateway!(state, balance)
+      Req.Test.stub(AgentUsage, fn conn -> Plug.Conn.send_resp(conn, 503, "{}") end)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      {view, view |> element("[data-role=agent-usage-panel]") |> render()}
+    end
+
+    test "prepaid: the balance line, Retry, no figure", %{admin: admin} do
+      {view, panel} = unavailable_panel(admin, %{billing_mode: "prepaid"}, @prepaid)
+
+      assert view |> element("[data-role=agent-usage-unavailable]") |> render() =~
+               "Your balance can&#39;t be loaded right now."
+
+      refute panel =~ "This month&#39;s usage"
+      refute panel =~ "$"
+      refute has_element?(view, "[data-role=agent-usage-figure]")
+      assert has_element?(view, "[data-role=agent-usage-unavailable] button", "Retry")
+    end
+
+    test "postpaid: this month's usage line, Retry, no figure", %{admin: admin} do
+      {view, panel} = unavailable_panel(admin, %{billing_mode: "postpaid"}, @postpaid)
+
+      assert view |> element("[data-role=agent-usage-unavailable]") |> render() =~
+               "This month&#39;s usage can&#39;t be loaded right now."
+
+      refute panel =~ "Your balance"
+      refute panel =~ "$"
+      refute has_element?(view, "[data-role=agent-usage-figure]")
+      assert has_element?(view, "[data-role=agent-usage-unavailable] button", "Retry")
+    end
+
+    test "an unknown billing mode reads as prepaid (the default every install starts in)",
+         %{admin: admin} do
+      {view, panel} = unavailable_panel(admin, %{billing_mode: nil}, @prepaid)
+
+      assert view |> element("[data-role=agent-usage-unavailable]") |> render() =~
+               "Your balance can&#39;t be loaded right now."
+
+      refute panel =~ "$"
+      assert AgentUsage.billing_mode() == :unknown
+    end
+
+    test "the quiet lines use the secondary slot", %{admin: admin} do
+      state = link!(%{billing_mode: "prepaid"}, @prepaid)
+      gateway!(state, @prepaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+
+      caption = view |> element("[data-role=agent-usage-quiet]") |> render()
+      assert caption =~ "in agent credits · updated"
+      assert caption =~ "text-secondary"
+      refute caption =~ "text-subtle"
+
+      contact = view |> element("[data-role=agent-usage-contact]") |> render()
+      assert contact =~ "text-secondary"
+      refute contact =~ "text-subtle"
+
+      state = link!(%{billing_mode: "postpaid"}, @postpaid)
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+
+      quiet =
+        view |> render() |> Floki.parse_document!() |> Floki.find("[data-role=agent-usage-quiet]")
+
+      texts = Enum.map(quiet, &Floki.text/1)
+      assert Enum.any?(texts, &(&1 =~ "used this month, of your $50 monthly limit"))
+      assert Enum.any?(texts, &(&1 =~ "Resets on 1 December"))
+
+      for node <- quiet do
+        assert Floki.attribute(node, "class") |> hd() =~ "text-secondary"
+      end
+    end
+
+    test "a standing invoice stop's contact line uses the secondary slot", %{admin: admin} do
+      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
+      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
+      state = link!(%{ai_usage_suspended: true, billing_mode: "postpaid"}, @postpaid)
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      line = view |> element("[data-role=agent-usage-stop-contact]") |> render()
+      assert line =~ "text-secondary"
+      refute line =~ "text-subtle"
     end
   end
 end

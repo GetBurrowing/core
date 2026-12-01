@@ -17,6 +17,7 @@ defmodule Platform.Hosting.AgentUsage.GatewayStub do
     linked: false,
     agent_credits: false,
     ai_usage_suspended: false,
+    billing_mode: nil,
     base_url: nil,
     token: nil,
     refusals: [],
@@ -60,7 +61,8 @@ defmodule Platform.Hosting.AgentUsage.GatewayStub do
     %{
       agent_credits: s.agent_credits == true,
       ai_usage_suspended: s.ai_usage_suspended == true,
-      token_held: is_binary(s.token) and s.token != ""
+      token_held: is_binary(s.token) and s.token != "",
+      billing_mode: s[:billing_mode]
     }
   end
 

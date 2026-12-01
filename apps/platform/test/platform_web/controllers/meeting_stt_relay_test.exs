@@ -458,4 +458,90 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     assert GatewayRoute.last_refusal() == nil
     assert ServiceState.get(room.id).transcription == before
   end
+
+  # ── Credits turned off live (task 01a22918 stage 5) ─────────────────────
+
+  describe "credits on, then off while a room is live" do
+    alias PlatformWeb.Components.Meetings.ServiceNotice
+
+    defp texts(room_id),
+      do:
+        room_id
+        |> ServiceState.get()
+        |> ServiceNotice.notices(role: :admin)
+        |> Enum.map(& &1.text)
+
+    # A refusal, then a success: the room reads "Transcription is back.".
+    defp back!(conn, room) do
+      _ = ServiceState.open(room)
+      gateway_on!()
+      upstream!(refuse(402, "out_of_credits"))
+      capture_log(fn -> assert relay(conn).status == 402 end)
+      upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
+      assert relay(build_conn()).status == 200
+      assert "Transcription is back." in texts(room.id)
+    end
+
+    test "no route: the stale back line clears and the device line shows", %{conn: conn} do
+      room = %Room{id: Ecto.UUID.generate()}
+      on_exit(fn -> ServiceState.reset(room.id) end)
+      back!(conn, room)
+
+      gateway_off!()
+      _ = calls()
+      resp = relay(build_conn())
+      assert resp.status == 503
+      assert Jason.decode!(resp.resp_body) == %{"error" => %{"code" => "no_stt_route"}}
+      assert calls() == []
+
+      t = ServiceState.get(room.id).transcription
+
+      assert {t.tier, t.source, t.reason, t.recovered_at} ==
+               {:reduced, "device", :no_stt_route, nil}
+
+      assert PlatformWeb.ChatLive.MeetingServiceHooks.device_mode?(ServiceState.get(room.id))
+
+      texts = texts(room.id)
+      refute "Transcription is back." in texts
+      assert "Transcription is running on your device. Accuracy may be lower." in texts
+
+      # A browser with no recognizer: the stopped line, never the back line.
+      :ok = ServiceState.device_unavailable(room)
+      texts = texts(room.id)
+      refute "Transcription is back." in texts
+      assert "Transcription stopped. Audio and video continue." in texts
+    end
+
+    test "a standing refusal with credits then turned off moves to the device tier",
+         %{conn: conn} do
+      room = %Room{id: Ecto.UUID.generate()}
+      _ = ServiceState.open(room)
+      on_exit(fn -> ServiceState.reset(room.id) end)
+      gateway_on!()
+      upstream!(refuse(402, "out_of_credits"))
+      capture_log(fn -> assert relay(conn).status == 402 end)
+      assert ServiceState.get(room.id).transcription.tier == :down
+
+      gateway_off!()
+      assert relay(build_conn()).status == 503
+
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.source, t.reason} == {:reduced, "device", :no_stt_route}
+      refute Map.has_key?(t, :refusal)
+      assert ServiceState.get(room.id).gap == nil
+    end
+
+    test "a room whose devices already failed keeps the stopped line", %{conn: conn} do
+      room = %Room{id: Ecto.UUID.generate()}
+      on_exit(fn -> ServiceState.reset(room.id) end)
+      _ = ServiceState.open(room)
+      assert relay(conn).status == 503
+      :ok = ServiceState.device_unavailable(room)
+      before = ServiceState.get(room.id)
+
+      assert relay(build_conn()).status == 503
+      assert ServiceState.get(room.id) == before
+      assert "Transcription stopped. Audio and video continue." in texts(room.id)
+    end
+  end
 end

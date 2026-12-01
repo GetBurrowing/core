@@ -99,6 +99,17 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   defp to_number(_), do: 0
 
+  @doc """
+  The panel's line when the figure can't be loaded (canvas 01a22e21 rev 11,
+  "figure can't be loaded"), by the install's billing mode: the balance when
+  prepaid, this month's usage when postpaid. Both sit with Retry and NO
+  figure. An unknown mode reads as prepaid, the mode every install starts in
+  and `Platform.Hosting.GatewayRoute`'s own default (task 01a22918 stage 5).
+  """
+  @spec unavailable_line(:prepaid | :postpaid | :unknown) :: String.t()
+  def unavailable_line(:postpaid), do: "This month's usage can't be loaded right now."
+  def unavailable_line(_mode), do: "Your balance can't be loaded right now."
+
   @doc "The usage mode of a balance answer."
   @spec mode(map()) :: :prepaid | :postpaid
   def mode(%{"mode" => "prepaid"}), do: :prepaid
