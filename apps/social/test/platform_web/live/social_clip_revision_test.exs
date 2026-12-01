@@ -420,6 +420,21 @@ defmodule PlatformWeb.SocialClipRevisionTest do
     assert has_element?(view, "[data-role='clip-edit-state']", "Returned for review")
     refute has_element?(view, "[data-role='clip-edit-notification']")
     refute render(view) =~ "Receipt is not confirmed"
+
+    # Deciding the returned version must not bring the stale notice back (the
+    # Library keeps showing decided clips with their latest request).
+    ctx.clip
+    |> Repo.reload!()
+    |> Ecto.Changeset.change(
+      review_status: "approved",
+      reviewed_by_user_id: ctx.w.approver.id,
+      reviewed_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+
+    decided = open(conn, ctx)
+    refute has_element?(decided, "[data-role='clip-edit-notification']")
+    refute render(decided) =~ "Receipt is not confirmed"
   end
 
   test "a newer unrelated render keeps request history without labelling itself a returned edit",
