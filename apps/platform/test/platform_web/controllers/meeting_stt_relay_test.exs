@@ -287,7 +287,7 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     refute Enum.any?(calls, fn {:upstream, _, auth, _, _} -> auth =~ @own_key end)
   end
 
-  test "each refusal code passes through, is recorded, moves live rooms to the device tier, and makes no further call",
+  test "each refusal code passes through, is recorded, stops live rooms, and makes no further call",
        %{conn: conn} do
     room = %Room{id: Ecto.UUID.generate()}
     _ = ServiceState.open(room)
@@ -325,14 +325,85 @@ defmodule PlatformWeb.MeetingSttRelayTest do
       assert log =~ "[meetings] stt_relay gateway refused #{code}"
       refute log =~ @token
 
+      # Stopped with the code, never the device tier: no fallback hides a
+      # refusal (canvas 01a22e21 rev 11, task 01a22918 stage 4).
       t = ServiceState.get(room.id).transcription
-      assert {t.tier, t.source, t.reason} == {:reduced, "device", atom}
+      assert {t.tier, t.reason} == {:down, atom}
     end
 
-    # A later gateway success clears the standing refusal.
+    # A later gateway success clears the standing refusal and brings the
+    # room back ("Transcription is back.").
     upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
     assert relay(conn).status == 200
     assert GatewayRoute.last_refusal() == nil
+    t = ServiceState.get(room.id).transcription
+    assert t.tier == :normal
+    assert %DateTime{} = t.recovered_at
+  end
+
+  test "a cap refusal carries limit, raised_by and the cap to the rooms", %{conn: conn} do
+    room = %Room{id: Ecto.UUID.generate()}
+    _ = ServiceState.open(room)
+    on_exit(fn -> ServiceState.reset(room.id) end)
+    gateway_on!()
+
+    upstream!(fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        402,
+        Jason.encode!(%{
+          error: %{
+            code: "monthly_cap_reached",
+            mode: "postpaid",
+            limit: "dictation",
+            raised_by: "owner",
+            cap_millicredits: 20_000,
+            spent_millicredits: 20_000,
+            available_millicredits: 0,
+            estimate_millicredits: 25
+          }
+        })
+      )
+    end)
+
+    capture_log(fn -> assert relay(conn).status == 402 end)
+
+    assert %{
+             code: :monthly_cap_reached,
+             mode: "postpaid",
+             limit: "dictation",
+             raised_by: "owner",
+             cap_millicredits: 20_000
+           } = GatewayRoute.last_refusal()
+
+    t = ServiceState.get(room.id).transcription
+    assert t.tier == :down
+    assert %{limit: "dictation", raised_by: "owner", cap_millicredits: 20_000} = t.refusal
+  end
+
+  test "an empty agent pool's buy_agent_credits action is kept", %{conn: conn} do
+    gateway_on!()
+
+    upstream!(fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        402,
+        Jason.encode!(%{
+          error: %{
+            code: "out_of_credits",
+            pool: "agent",
+            action: "buy_agent_credits",
+            balance_millicredits: 0,
+            available_millicredits: 0
+          }
+        })
+      )
+    end)
+
+    capture_log(fn -> assert relay(conn).status == 402 end)
+    assert %{code: :out_of_credits, action: "buy_agent_credits"} = GatewayRoute.last_refusal()
   end
 
   test "an unknown gateway error passes through and is not recorded", %{conn: conn} do

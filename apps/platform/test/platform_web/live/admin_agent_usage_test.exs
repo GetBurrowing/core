@@ -221,4 +221,125 @@ defmodule PlatformWeb.AdminAgentUsageTest do
       refute panel =~ "$12"
     end
   end
+
+  describe "task 01a22918 stage 4: transcription refusals, suspension, credits off" do
+    test "credits off on a hosted install: the device-only lines, no figure", %{admin: admin} do
+      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
+      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
+      link!(%{agent_credits: false, token: nil}, @postpaid)
+
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+
+      assert panel =~ "Transcription runs on each person&#39;s device."
+
+      assert panel =~
+               "Agent credits turn on server transcription. To turn them on, contact help@example.test."
+
+      refute panel =~ "$"
+      refute panel =~ "own key"
+      refute_received {:gateway_get, _, _}
+    end
+
+    test "credits off with no contact configured drops the contact sentence", %{admin: admin} do
+      Application.delete_env(:platform, :agent_credits_contact)
+      link!(%{agent_credits: false, token: nil}, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+      assert panel =~ "Agent credits turn on server transcription."
+      refute panel =~ "contact"
+    end
+
+    test "a self-hosted install shows no credits-off lines", %{admin: admin} do
+      unlink!()
+      {:ok, _view, html} = live(authed(admin), "/admin")
+      refute html =~ "Transcription runs on each person"
+      refute html =~ "Agent credits turn on server transcription"
+    end
+
+    test "suspended: the figure stays, the invoice line, no Raise limit", %{admin: admin} do
+      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
+      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
+      state = link!(%{ai_usage_suspended: true}, @postpaid)
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+
+      panel = view |> element("[data-role=agent-usage-panel]") |> render()
+      assert panel =~ "$12.40"
+
+      assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
+               "Agent usage is off for this install because an invoice is unpaid. " <>
+                 "Agents and transcription are stopped."
+
+      assert view |> element("[data-role=agent-usage-stop-contact]") |> render() =~
+               "To pay the invoice, contact"
+
+      refute has_element?(view, "[data-role=agent-usage-raise-limit]")
+      refute has_element?(view, "[data-role=agent-usage-contact]")
+    end
+
+    test "a standing out_of_credits refusal reads as out of agent credits", %{admin: admin} do
+      state =
+        link!(
+          %{refusal: %{code: :out_of_credits, action: "buy_agent_credits", notice: nil}},
+          @postpaid
+        )
+
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+
+      assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
+               "Out of agent credits. Agents and transcription are stopped until credits are added."
+
+      assert has_element?(view, "[data-role=agent-usage-contact]")
+    end
+
+    test "the dictation cap: the proposed line, owner-raised", %{admin: admin} do
+      refusal = %{
+        code: :monthly_cap_reached,
+        limit: "dictation",
+        raised_by: "owner",
+        cap_millicredits: 20_000
+      }
+
+      state = link!(%{refusal: refusal}, @postpaid)
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+
+      assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
+               "Monthly transcription limit $20 reached. Transcription is stopped until 1 December. " <>
+                 "Ask the install&#39;s owner to raise it on the install-status page"
+
+      # One action per stop: the agent limit's Raise limit does not help here.
+      refute has_element?(view, "[data-role=agent-usage-raise-limit]")
+    end
+
+    test "at the ceiling the stop line never offers to raise the limit", %{admin: admin} do
+      balance = %{
+        @postpaid
+        | "used_pct" => 100,
+          "spent_millicredits" => 50_000,
+          "ceiling_millicredits" => 50_000
+      }
+
+      state = link!(%{}, balance)
+      gateway!(state, balance)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      line = view |> element("[data-role=agent-usage-stopped]") |> render()
+
+      assert line =~
+               "Monthly limit reached. Agents are stopped until 1 December. " <>
+                 "Ask the install&#39;s owner to raise the ceiling."
+
+      refute line =~ "or until you raise the limit"
+    end
+
+    test "Raise limit is not the orange primary button", %{admin: admin} do
+      state = link!(%{}, @postpaid)
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      button = view |> element("[data-role=agent-usage-raise-limit]") |> render()
+      refute button =~ "btn-primary"
+    end
+  end
 end

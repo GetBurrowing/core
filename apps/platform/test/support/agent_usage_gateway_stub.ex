@@ -19,7 +19,8 @@ defmodule Platform.Hosting.AgentUsage.GatewayStub do
     ai_usage_suspended: false,
     base_url: nil,
     token: nil,
-    refusals: []
+    refusals: [],
+    refusal: nil
   }
 
   @doc "A linked install with credits on and a token held (overridable)."
@@ -82,6 +83,10 @@ defmodule Platform.Hosting.AgentUsage.GatewayStub do
 
   @impl true
   def clear_refusal, do: :ok
+
+  @doc "The standing refusal a test set (`set(%{refusal: ...})`), or nil."
+  @impl true
+  def last_refusal, do: state()[:refusal]
 
   @impl true
   def refusal_codes, do: Platform.Hosting.GatewayRoute.refusal_codes()

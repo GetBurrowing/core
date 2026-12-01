@@ -42,6 +42,9 @@ defmodule Platform.Hosting.AgentUsage.Gateway do
   @doc "Clear a standing refusal after a gateway success."
   @callback clear_refusal() :: :ok
 
+  @doc "The standing refusal (`GatewayRoute.last_refusal/0`'s shape), or nil."
+  @callback last_refusal() :: map() | nil
+
   @doc "The gateway's refusal codes, string to atom (closed list)."
   @callback refusal_codes() :: %{String.t() => atom()}
 
@@ -93,6 +96,9 @@ defmodule Platform.Hosting.AgentUsage.Gateway.Live do
 
   @impl true
   def clear_refusal, do: GatewayRoute.clear_refusal()
+
+  @impl true
+  def last_refusal, do: GatewayRoute.last_refusal()
 
   @impl true
   def refusal_codes, do: GatewayRoute.refusal_codes()

@@ -27,8 +27,10 @@ defmodule PlatformWeb.AdminLive do
      |> assign(:sign_in_admin?, Platform.SignInAdmin.Config.enabled?())
      # Task 01a223a2 stage 4: the one Meetings status row.
      |> assign(:meetings_line, meetings_line())
-     # Task 01a22e24 stage 4: the Agent usage panel, nil (no panel) unless
-     # metered agent usage is on for this install.
+     # Task 01a22e24 stage 4: the Agent usage panel, nil (no panel) on a
+     # self-hosted install. Task 01a22918 stage 4: a hosted install with
+     # agent credits off gets the device-only lines; a suspended one keeps
+     # its figures.
      |> assign(:agent_usage, AgentUsagePanel.load())
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
      # agent is connected, for root admins (the only ones who can open it). It

@@ -19,6 +19,24 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     * paused agents with Resume;
     * a failed read: "This month's usage can't be loaded right now." and
       Retry, with NO figure (never a stale number).
+
+  Task 01a22918 stage 4 extends this panel rather than adding a second one,
+  so agent usage has one place and one figure (`spent_millicredits` from
+  `/balance`):
+
+    * the stop line also reads the standing TRANSCRIPTION refusal the meeting
+      relay recorded (`AgentUsage.last_refusal/0`) and suspension (an unpaid
+      invoice), through `PlatformWeb.AgentUsageCopy.panel_stop/3`; a
+      suspended install keeps its figures (Burrow Cloud keeps them readable)
+      and hides Raise limit;
+    * a purchase fix (Add credits, Update card, Pay invoice) reads as its
+      contact line, since nothing can charge a card yet;
+    * a HOSTED install with agent credits off shows two lines (not in
+      canvas, proposed): transcription runs on each person's device, and
+      agent credits turn on server transcription. A self-hosted install shows
+      nothing;
+    * Raise limit and Save limit are outline buttons: orange is spent once,
+      on Create agent (canvas 01a22e27 rev 9).
   """
   use Phoenix.Component
 
@@ -35,32 +53,43 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   """
   @spec load() :: map() | nil
   def load do
-    if AgentUsage.metered_available?() do
-      paused = paused_agents()
+    case AgentUsage.hosting_state() do
+      :credits_off -> %{status: :credits_off}
+      state when state in [:on, :suspended] -> load_usage(state == :suspended)
+      _ -> nil
+    end
+  end
 
-      case AgentUsage.usage() do
-        {:ok, %{usage: usage, balance: balance}} ->
-          %{
-            status: :ok,
-            balance: balance,
-            by_agent: by_agent(usage),
-            paused: paused,
-            at: DateTime.utc_now(),
-            limit_open?: false,
-            limit_error: nil
-          }
+  defp load_usage(suspended?) do
+    paused = paused_agents()
+    refusal = AgentUsage.last_refusal()
 
-        {:error, _} ->
-          %{
-            status: :unavailable,
-            balance: nil,
-            by_agent: [],
-            paused: paused,
-            at: nil,
-            limit_open?: false,
-            limit_error: nil
-          }
-      end
+    case AgentUsage.usage() do
+      {:ok, %{usage: usage, balance: balance}} ->
+        %{
+          status: :ok,
+          balance: balance,
+          by_agent: by_agent(usage),
+          paused: paused,
+          at: DateTime.utc_now(),
+          limit_open?: false,
+          limit_error: nil,
+          suspended?: suspended? or balance["ai_usage_suspended"] == true,
+          refusal: refusal
+        }
+
+      {:error, _} ->
+        %{
+          status: :unavailable,
+          balance: nil,
+          by_agent: [],
+          paused: paused,
+          at: nil,
+          limit_open?: false,
+          limit_error: nil,
+          suspended?: suspended?,
+          refusal: refusal
+        }
     end
   end
 
@@ -99,14 +128,43 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
 
   attr :panel, :map, required: true
 
+  def panel(%{panel: %{status: :credits_off}} = assigns) do
+    assigns = assign(assigns, :lines, Copy.credits_off_lines())
+
+    ~H"""
+    <section
+      id="agent-usage"
+      data-role="agent-usage-panel"
+      data-state="credits-off"
+      class="rounded-box border border-edge bg-base-200 p-4"
+    >
+      <h3 class="text-base font-semibold text-base-content">Agent usage</h3>
+      <p
+        :for={line <- @lines}
+        class="mt-2 text-sm text-base-content"
+        data-role="agent-usage-credits-off"
+      >
+        {line}
+      </p>
+    </section>
+    """
+  end
+
   def panel(assigns) do
     balance = assigns.panel.balance
+    suspended? = Map.get(assigns.panel, :suspended?, false)
+    stop = Copy.panel_stop(balance || :unavailable, Map.get(assigns.panel, :refusal), suspended?)
 
     assigns =
       assigns
       |> assign(:balance, balance)
       |> assign(:mode, balance && Copy.mode(balance))
-      |> assign(:stopped, Copy.stopped(balance || :unavailable))
+      |> assign(:stopped, stop && elem(stop, 0))
+      |> assign(:stop_action, stop && elem(stop, 1))
+      |> assign(:suspended?, suspended?)
+      # One action per stop: a dictation cap is the owner's to raise, so the
+      # agent limit's Raise limit does not sit under it.
+      |> assign(:owner_stop?, match?(%{limit: "dictation"}, Map.get(assigns.panel, :refusal)))
       |> assign(:strap, Copy.strap(balance || :unavailable))
       |> assign(:at_ceiling?, Copy.at_ceiling?(balance || :unavailable))
 
@@ -153,7 +211,14 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           class="mt-3 flex items-start gap-2 text-sm font-semibold text-base-content"
         >
           <span class="hero-x-circle mt-0.5 size-5 shrink-0 text-error" aria-hidden="true" />
-          <span>{Copy.stopped_line(@stopped, @balance, :admin)}</span>
+          <span>{@stopped}</span>
+        </p>
+        <p
+          :if={@stop_action in [:update_card, :pay_invoice]}
+          data-role="agent-usage-stop-contact"
+          class="mt-1 text-sm text-subtle"
+        >
+          {Copy.contact_line(@stop_action)}
         </p>
 
         <p
@@ -172,7 +237,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           When usage stops, these stop: Agents and transcription
         </p>
 
-        <div :if={@mode == :postpaid} class="mt-3">
+        <div :if={@mode == :postpaid and !@suspended? and !@owner_stop?} class="mt-3">
           <p :if={@at_ceiling?} data-role="agent-usage-ceiling-line" class="text-sm text-subtle">
             {Copy.ceiling_line(@balance)}
           </p>
@@ -181,7 +246,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             type="button"
             phx-click="agent_usage_open_limit"
             data-role="agent-usage-raise-limit"
-            class="btn btn-primary btn-sm"
+            class="btn btn-outline btn-sm"
           >
             Raise limit
           </button>
@@ -219,11 +284,15 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             >
               {@panel.limit_error}
             </p>
-            <button type="submit" class="btn btn-primary btn-sm">Save limit</button>
+            <button type="submit" class="btn btn-outline btn-sm">Save limit</button>
           </form>
         </div>
 
-        <p :if={@mode == :prepaid} class="mt-3 text-sm text-subtle" data-role="agent-usage-contact">
+        <p
+          :if={(@mode == :prepaid or @stop_action == :add_credits) and !@suspended?}
+          class="mt-3 text-sm text-subtle"
+          data-role="agent-usage-contact"
+        >
           {Copy.add_credits_line()}
         </p>
 

@@ -53,6 +53,51 @@ defmodule Platform.Hosting.AgentUsage do
   end
 
   @doc """
+  True when the install's usage figures can be READ: linked, agent credits
+  on and a token held, suspended or not. Burrow Cloud keeps `/balance` and
+  `/usage` readable while usage is suspended (task 01a22918 stage 3), so
+  the admin panel still shows figures under "invoice unpaid". Never makes a
+  request.
+  """
+  @spec readable?() :: boolean()
+  def readable? do
+    gateway = Gateway.impl()
+
+    with true <- gateway.linked?(),
+         %{agent_credits: true, token_held: true} <- gateway.entitlement() do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  @doc """
+  The install's AI state for the admin panel, without any request:
+  `:self_hosted` (not linked to Burrow Cloud), `:credits_off` (hosted,
+  agent credits off: transcription runs on each person's device),
+  `:suspended`, `:on`, or `:pending` (credits on, no token delivered yet).
+  """
+  @spec hosting_state() :: :self_hosted | :credits_off | :suspended | :on | :pending
+  def hosting_state do
+    gateway = Gateway.impl()
+
+    if gateway.linked?() do
+      case gateway.entitlement() do
+        %{agent_credits: false} -> :credits_off
+        %{token_held: false} -> :pending
+        %{ai_usage_suspended: true} -> :suspended
+        _ -> :on
+      end
+    else
+      :self_hosted
+    end
+  end
+
+  @doc "The standing gateway refusal (`GatewayRoute.last_refusal/0`), or nil."
+  @spec last_refusal() :: map() | nil
+  def last_refusal, do: Gateway.impl().last_refusal()
+
+  @doc """
   The gateway's offer, `{:ok, [model]}` with each model as the gateway
   answers it (string keys: `model`, `label`, `good_for`, `is_default`,
   `price_per_million_micros`, `short_reply_charged_micros`, ...), or
@@ -331,7 +376,7 @@ defmodule Platform.Hosting.AgentUsage do
   end
 
   defp get_json(path) do
-    with true <- metered_available?() || {:error, :unavailable},
+    with true <- readable?() || {:error, :unavailable},
          {:gateway, base_url, token} <- Gateway.impl().resolve() do
       request(base_url, token, path)
     else

@@ -21,8 +21,9 @@ defmodule PlatformWeb.MeetingSttRelayController do
   The provider's status and body come back unchanged.
 
   A usage gateway refusal (a code in `GatewayRoute.refusal_codes/0`) is
-  recorded on GatewayRoute, moves every live room to the device tier through
-  `Platform.Meetings.ServiceState.stt_refused/1`, and goes back to the
+  recorded on GatewayRoute, stops transcription in every live room through
+  `Platform.Meetings.ServiceState.stt_refused/2` (the notice says why, by
+  role; the next success brings the rooms back), and goes back to the
   transcriber with the gateway's own status and body. It NEVER tries another
   route: the hosting operator never pays for a customer's usage, and there is no operator key in
   core to fall back to.
@@ -101,24 +102,29 @@ defmodule PlatformWeb.MeetingSttRelayController do
         Logger.warning("[meetings] stt_relay gateway refused #{code}")
         GatewayRoute.record_refusal(code, details)
         Readiness.Cache.clear()
-        _ = ServiceState.stt_refused(code)
+        _ = ServiceState.stt_refused(code, GatewayRoute.last_refusal() || %{})
     end
 
     :ok
   end
 
+  # The next success after a refusal: the refusal clears and every refused
+  # room comes back ("Transcription is back.", task 01a22918 stage 4).
   defp cleared do
     if GatewayRoute.last_refusal() do
       GatewayRoute.clear_refusal()
       Readiness.Cache.clear()
+      _ = ServiceState.stt_recovered()
     end
 
     :ok
   end
 
   # The gateway's error body, read through the closed code lists only:
-  # `{code_atom, details}` for a refusal (details carry `mode`, which
-  # `monthly_cap_reached` reports), `{:notice, code_atom}` for a notice.
+  # `{code_atom, details}` for a refusal (the error object; GatewayRoute
+  # keeps only its closed-list fields: `mode`, `limit`, `raised_by`,
+  # `action`, `notice`, `cap_millicredits`), `{:notice, code_atom}` for a
+  # notice.
   defp refusal_code(body) when is_binary(body) do
     case Jason.decode(body) do
       {:ok, decoded} -> refusal_code(decoded)
@@ -134,7 +140,7 @@ defmodule PlatformWeb.MeetingSttRelayController do
   defp known(code, error) when is_binary(code) do
     case Map.fetch(GatewayRoute.refusal_codes(), code) do
       {:ok, atom} ->
-        {atom, Map.take(error, ["mode"])}
+        {atom, Map.take(error, ~w(mode limit raised_by action notice cap_millicredits))}
 
       :error ->
         case Map.fetch(GatewayRoute.notice_codes(), code) do

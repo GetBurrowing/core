@@ -21,6 +21,20 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   Room notices are about a shared service and everyone sees them; local
   notices are about the viewer's own device or connection.
+
+  ## Usage gateway refusals (task 01a22918 stage 4)
+
+  When the install's usage gateway refuses transcription
+  (`Platform.Meetings.ServiceState.stt_refused/2`), the down notice says why
+  BY ROLE (`notices/2`'s `role:` option): an admin (a root-org admin) gets
+  the exact reason and its one action, which opens the install admin's Agent
+  usage panel in a new tab; a member gets that transcription stopped and
+  who to ask, never an amount; a guest gets "Transcription stopped. Audio
+  and video continue." with no button. Copy is canvas 01a22e21 rev 11 ("Why
+  it stopped, and the fix") verbatim, except the lines marked
+  `not in canvas, proposed` in `refusal_line/4`, which wait on a canvas
+  revision. A refusal is never a Retry: retrying cannot succeed until the
+  reason is fixed.
   """
   use Phoenix.Component
 
@@ -72,11 +86,25 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     reconnect_failed: {:down, :local, :connection, "Can't reconnect.", "Rejoin"}
   }
 
+  # The admin status row for a refusal. "agent credits too low" is the plan's
+  # inventory (canvas 01a22e21, earlier revision); the rest are rev 11.
+  @refusal_phrases %{
+    out_of_credits: "transcription stopped, out of agent credits",
+    insufficient_credits_for_estimate: "transcription stopped, agent credits too low",
+    monthly_cap_reached: "transcription stopped, monthly limit reached",
+    ai_usage_suspended: "transcription stopped, agent usage off (invoice unpaid)"
+  }
+
   # Transcription first: a transcription degradation is always stated (task
   # 01a223a2 stage 6, review finding F4); the row names up to two pieces.
   @admin_order ~w(transcription_primary livekit transcription_device assistant_runtime assistant_backup media_reach transcription_backup spoken_replies intent_model)a
 
   @actions %{"Retry" => "retry", "Turn back on" => "turn_back_on", "Rejoin" => "rejoin"}
+
+  # Every refusal action opens the Agent usage panel in install admin (canvas
+  # 01a22e21 rev 11: "the strap's action opens the admin panel in a new
+  # browser tab"). Admins only.
+  @refusal_href "/admin#agent-usage"
 
   @type notice :: %{
           id: atom(),
@@ -86,7 +114,8 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
           area: atom(),
           text: String.t(),
           action: String.t() | nil,
-          action_value: String.t() | nil
+          action_value: String.t() | nil,
+          href: String.t() | nil
         }
 
   @doc "Every notice id with its line, the action word appended (the canvas form)."
@@ -110,14 +139,131 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       area: area,
       text: text,
       action: action,
-      action_value: action && Map.fetch!(@actions, action)
+      action_value: action && Map.fetch!(@actions, action),
+      href: nil
     }
   end
 
   @doc """
+  The down notice for a usage gateway refusal `code` (one of
+  `Platform.Hosting.GatewayRoute.refusal_codes/0`), with the refusal's
+  `details` (`limit`, `raised_by`, `action`, `notice`, `cap_millicredits`),
+  for `role`. Its action, when there is one, is a link to the Agent usage
+  panel.
+  """
+  @spec refusal_notice(atom(), map(), :admin | :member | :guest, boolean(), DateTime.t() | nil) ::
+          notice()
+  def refusal_notice(code, details, role, recording?, since \\ nil) do
+    {text, action} = refusal_line(code, details, role, recording?)
+
+    %{
+      id: :transcription_refused,
+      key: "transcription_refused:#{code}:#{since && DateTime.to_unix(since, :millisecond)}",
+      tier: :down,
+      scope: :room,
+      area: :transcription,
+      text: text,
+      action: action,
+      action_value: action && "open_agent_usage",
+      href: action && @refusal_href
+    }
+  end
+
+  @doc """
+  The strap line for a usage gateway refusal, by role, as `{text, action
+  label | nil}`. `recording?` turns "Audio and video continue." into
+  "Audio, video and recording continue.". The Voice tab shows the same line
+  for the same role.
+
+  Only `:admin` lines carry a reason with an amount or a billing fact;
+  `:member` lines name who to ask; `:guest` lines never name a reason.
+  """
+  @spec refusal_line(atom(), map() | nil, :admin | :member | :guest, boolean()) ::
+          {String.t(), String.t() | nil}
+  def refusal_line(code, details, role, recording?) do
+    details = details || %{}
+    continue = continue_line(recording?)
+    do_refusal_line(code, details, role, continue)
+  end
+
+  defp continue_line(true), do: "Audio, video and recording continue."
+  defp continue_line(_), do: "Audio and video continue."
+
+  # Guests: never a reason, never a button (canvas 01a22e21 rev 11, "Who
+  # sees what").
+  defp do_refusal_line(_code, _details, :guest, c), do: {"Transcription stopped. #{c}", nil}
+
+  # ── Admins ──
+
+  defp do_refusal_line(:out_of_credits, %{notice: "reload_card_declined"}, :admin, c),
+    do: {"Transcription stopped: auto-reload couldn't charge your card. #{c}", "Update card"}
+
+  # Burrow Cloud sends `action: "buy_agent_credits"` on every empty agent
+  # pool (a plan's support credits never pay for AI usage): Add credits.
+  defp do_refusal_line(:out_of_credits, _details, :admin, c),
+    do: {"Transcription stopped: this install is out of agent credits. #{c}", "Add credits"}
+
+  defp do_refusal_line(:insufficient_credits_for_estimate, _details, :admin, c),
+    do: {"Transcription stopped: not enough agent credits left to continue. #{c}", "Add credits"}
+
+  # not in canvas, proposed (task 01a22918 stage 4): the postpaid dictation
+  # cap, which only the install's owner raises (the hand-over page).
+  defp do_refusal_line(:monthly_cap_reached, %{limit: "dictation"} = d, :admin, c),
+    do:
+      {"Transcription stopped: this install reached its #{amount(d)}monthly transcription limit. " <>
+         "#{c} Ask the install's owner to raise it.", nil}
+
+  defp do_refusal_line(:monthly_cap_reached, d, :admin, c) do
+    line = "Transcription stopped: this install reached its #{amount(d)}monthly limit. #{c}"
+
+    if Map.get(d, :raised_by) == "install_admin",
+      do: {line, "Raise limit"},
+      else: {line <> " " <> PlatformWeb.AgentUsageCopy.ceiling_ask(), nil}
+  end
+
+  defp do_refusal_line(:ai_usage_suspended, _details, :admin, c),
+    do:
+      {"Transcription stopped: agent usage is off for this install because an invoice is unpaid. #{c}",
+       "Pay invoice"}
+
+  defp do_refusal_line(:price_not_configured, _details, :admin, c),
+    do:
+      {"Transcription isn't set up for this install yet. #{c} Contact " <>
+         "#{PlatformWeb.AgentUsageCopy.provider()} to finish setting it up.", nil}
+
+  # ── Members: who to ask, never an amount ──
+
+  defp do_refusal_line(code, _details, :member, c)
+       when code in [:out_of_credits, :insufficient_credits_for_estimate],
+       do: {"Transcription stopped. #{c} Ask an admin about agent credits.", nil}
+
+  # not in canvas, proposed (task 01a22918 stage 4).
+  defp do_refusal_line(:monthly_cap_reached, %{limit: "dictation"}, :member, c),
+    do: {"Transcription stopped. #{c} Ask an admin about the monthly transcription limit.", nil}
+
+  defp do_refusal_line(:monthly_cap_reached, _details, :member, c),
+    do: {"Transcription stopped. #{c} Ask an admin about the monthly limit.", nil}
+
+  defp do_refusal_line(:ai_usage_suspended, _details, :member, c),
+    do: {"Transcription stopped. #{c} Ask an admin.", nil}
+
+  defp do_refusal_line(:price_not_configured, _details, :member, c),
+    do: {"Transcription isn't available yet. #{c}", nil}
+
+  # The model service is down (no Retry: it cannot succeed until the
+  # provider is configured), an invalid token, anything else.
+  defp do_refusal_line(_code, _details, _role, c), do: {"Transcription stopped. #{c}", nil}
+
+  defp amount(%{cap_millicredits: cap}) when is_integer(cap),
+    do: PlatformWeb.AgentUsageCopy.money(cap) <> " "
+
+  defp amount(_), do: ""
+
+  @doc """
   The notices a room's `Platform.Meetings.ServiceState` reads as, most
   severe first. `opts`: `recording: true` picks the recording wording of
-  the transcription-down line.
+  the transcription-down line; `role:` (`:admin`, `:member` or `:guest`,
+  default `:guest`, the most reticent) picks a refusal's wording.
   """
   @spec notices(map() | nil, keyword()) :: [notice()]
   def notices(state, opts \\ [])
@@ -125,9 +271,10 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   def notices(state, opts) when is_map(state) do
     recording? = Keyword.get(opts, :recording, false)
+    role = Keyword.get(opts, :role, :guest)
 
     [
-      transcription_notice(Map.get(state, :transcription), recording?),
+      transcription_notice(Map.get(state, :transcription), recording?, role),
       spoken_notice(Map.get(state, :spoken_replies)),
       assistant_notice(Map.get(state, :assistant))
     ]
@@ -135,6 +282,17 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     |> Enum.uniq_by(& &1.id)
     |> order()
   end
+
+  # A usage gateway refusal: stopped, with the reason by role.
+  defp transcription_notice(%{tier: :down, reason: reason} = t, rec, role)
+       when is_atom(reason) and not is_nil(reason) and
+              reason not in [:transcriber_absent, :device_transcription_unavailable] do
+    if Platform.Meetings.ServiceState.refusal_reason?(reason),
+      do: refusal_notice(reason, Map.get(t, :refusal) || %{}, role, rec, t[:since]),
+      else: transcription_notice(t, rec)
+  end
+
+  defp transcription_notice(t, rec, _role), do: transcription_notice(t, rec)
 
   defp transcription_notice(%{tier: :switched} = t, _rec) do
     id =
@@ -236,7 +394,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       @admin_order
       |> Enum.flat_map(fn piece ->
         case Map.get(pieces, piece) do
-          %{state: state} when state != :ok -> [admin_phrase(piece, state, pieces)]
+          %{state: state} = entry when state != :ok -> [admin_phrase(piece, entry, pieces)]
           _ -> []
         end
       end)
@@ -259,7 +417,13 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     end
   end
 
-  defp admin_phrase(piece, state, _pieces), do: admin_phrase(piece, state)
+  # A usage gateway refusal (task 01a22918 stage 4; canvas 01a22e21 rev 11,
+  # "01a223a2's admin status row gains ...").
+  defp admin_phrase(:transcription_primary, %{state: :down, reason: reason}, _pieces)
+       when is_map_key(@refusal_phrases, reason),
+       do: Map.fetch!(@refusal_phrases, reason)
+
+  defp admin_phrase(piece, %{state: state}, _pieces), do: admin_phrase(piece, state)
 
   defp admin_phrase(:livekit, _), do: "calls are not set up"
   defp admin_phrase(:media_reach, _), do: "some networks cannot reach calls"
@@ -339,8 +503,18 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
       <.tier_icon tier={@lead.tier} />
       <span data-notice-text class="min-w-0 flex-1 break-words">{@lead.text}</span>
       <span class="flex shrink-0 items-center gap-1">
+        <a
+          :if={@lead.action && @lead[:href]}
+          href={@lead.href}
+          target="_blank"
+          rel="noopener"
+          data-role="meeting-service-notice-action"
+          class="btn btn-ghost btn-sm min-h-11 px-2 font-semibold text-base-content underline"
+        >
+          {@lead.action}
+        </a>
         <button
-          :if={@lead.action}
+          :if={@lead.action && !@lead[:href]}
           type="button"
           phx-click="meeting_service_action"
           phx-value-action={@lead.action_value}

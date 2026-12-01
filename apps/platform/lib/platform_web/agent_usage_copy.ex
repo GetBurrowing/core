@@ -260,18 +260,136 @@ defmodule PlatformWeb.AgentUsageCopy do
   def stopped_line(_reason, _usage, :member),
     do: "New agents can't reply right now. Ask an admin."
 
-  # At the owner's ceiling the admin cannot raise the limit: the line ends
-  # with the ceiling ask instead of offering Raise limit (stage 5).
-  def stopped_line(:monthly_cap_reached, usage, :admin) do
-    line =
-      "Monthly limit reached. Agents are stopped until #{reset_date(usage)}, " <>
-        "or until you raise the limit."
-
-    if at_ceiling?(usage), do: line <> " " <> @ceiling_ask, else: line
-  end
+  # At the owner's ceiling the admin cannot raise the limit: the line drops
+  # "or until you raise the limit" and ends with the ceiling ask instead
+  # (step 3 review, fixed in task 01a22918 stage 4).
+  def stopped_line(:monthly_cap_reached, usage, :admin),
+    do: cap_line(usage, at_ceiling?(usage))
 
   def stopped_line(:out_of_credits, _usage, :admin),
     do: "Out of agent credits. Agents and transcription are stopped until credits are added."
+
+  # ── The panel's stop line (task 01a22918 stage 4) ──────────────────────
+
+  @doc """
+  The Agent usage panel's stop line for admins, from (in order) suspension,
+  the standing transcription refusal (`Platform.Hosting.GatewayRoute.
+  last_refusal/0`) and the balance, as `{text, action}` or nil. Canvas
+  01a22e21 rev 11 ("Why it stopped, and the fix", Panel column) verbatim
+  with the step-3 `<stopped phrase>`, except the dictation cap line, which
+  is `not in canvas, proposed`. `gateway_provider_unavailable` and
+  `price_not_configured` change nothing on the panel.
+  """
+  @spec panel_stop(map() | :unavailable, map() | nil, boolean()) ::
+          {String.t(), atom() | nil} | nil
+  def panel_stop(usage, refusal, suspended?)
+
+  def panel_stop(_usage, refusal, suspended?)
+      when suspended? == true or
+             (is_map(refusal) and :erlang.map_get(:code, refusal) == :ai_usage_suspended) do
+    {"Agent usage is off for this install because an invoice is unpaid. " <>
+       "Agents and transcription are stopped.", :pay_invoice}
+  end
+
+  def panel_stop(_usage, %{code: :out_of_credits, notice: "reload_card_declined"}, _s),
+    do:
+      {"Out of agent credits: auto-reload couldn't charge your card. " <>
+         "Agents and transcription are stopped until the card is updated.", :update_card}
+
+  def panel_stop(usage, %{code: :out_of_credits}, _s),
+    do: {stopped_line(:out_of_credits, usage, :admin), :add_credits}
+
+  def panel_stop(_usage, %{code: :insufficient_credits_for_estimate}, _s),
+    do:
+      {"Not enough agent credits to continue. " <>
+         "Agents and transcription are stopped until credits are added.", :add_credits}
+
+  # not in canvas, proposed: the postpaid dictation cap, owner-raised only.
+  def panel_stop(usage, %{code: :monthly_cap_reached, limit: "dictation"} = r, _s) do
+    {"Monthly transcription limit#{limit_amount(r)} reached. Transcription is stopped until " <>
+       "#{reset_date(usage_map(usage))}. Ask the install's owner to raise it on the " <>
+       "install-status page; the link is in the email they got when the install was set up.", nil}
+  end
+
+  def panel_stop(usage, %{code: :monthly_cap_reached, limit: "auto_reload"} = r, _s) do
+    base =
+      "Auto-reload has reached your#{limit_amount(r)} monthly limit. " <>
+        "Agents and transcription are stopped until #{reset_date(usage_map(usage))}"
+
+    if Map.get(r, :raised_by) == "install_admin",
+      do: {base <> ", or until you raise the limit.", :raise_limit},
+      else: {base <> ". " <> @ceiling_ask, nil}
+  end
+
+  # The agent limit: the gateway's `raised_by` decides (the owner past the
+  # ceiling), else the balance's own ceiling figures.
+  def panel_stop(usage, %{code: :monthly_cap_reached} = r, _s) do
+    usage = usage_map(usage)
+    owner? = Map.get(r, :raised_by) == "owner" or at_ceiling?(usage)
+    {cap_line(usage, owner?), if(owner?, do: nil, else: :raise_limit)}
+  end
+
+  def panel_stop(usage, _refusal, _s) do
+    case stopped(usage) do
+      nil -> nil
+      :out_of_credits = reason -> {stopped_line(reason, usage, :admin), :add_credits}
+      reason -> {stopped_line(reason, usage, :admin), nil}
+    end
+  end
+
+  defp usage_map(%{} = usage), do: usage
+  defp usage_map(_), do: %{}
+
+  defp cap_line(usage, true),
+    do: "Monthly limit reached. Agents are stopped until #{reset_date(usage)}. #{@ceiling_ask}"
+
+  defp cap_line(usage, false),
+    do:
+      "Monthly limit reached. Agents are stopped until #{reset_date(usage)}, " <>
+        "or until you raise the limit."
+
+  defp limit_amount(%{cap_millicredits: cap}) when is_integer(cap), do: " " <> money(cap)
+  defp limit_amount(_), do: ""
+
+  @doc """
+  The contact line under a stop whose fix is a purchase (before purchases
+  exist nothing can charge a card). `:add_credits` is canvas 01a22e21 rev
+  11; `:pay_invoice` and `:update_card` are `not in canvas, proposed`.
+  """
+  @spec contact_line(atom()) :: String.t()
+  def contact_line(:pay_invoice), do: contact("To pay the invoice")
+  def contact_line(:update_card), do: contact("To update the card")
+  def contact_line(_), do: add_credits_line()
+
+  defp contact(lead) do
+    case Application.get_env(:platform, :agent_credits_contact) do
+      contact when is_binary(contact) and contact != "" ->
+        "#{lead}, contact #{provider()}: #{contact}"
+
+      _ ->
+        "#{lead}, contact #{provider()}."
+    end
+  end
+
+  @doc """
+  A hosted install with agent credits OFF (Dalton's ruling, 1 Dec:
+  transcription then runs on each person's device). `not in canvas,
+  proposed`. No amount, no vendor name; the contact comes from config and
+  the sentence naming it is dropped when none is set.
+  """
+  @spec credits_off_lines() :: [String.t()]
+  def credits_off_lines do
+    contact =
+      case Application.get_env(:platform, :agent_credits_contact) do
+        c when is_binary(c) and c != "" -> " To turn them on, contact #{c}."
+        _ -> ""
+      end
+
+    [
+      "Transcription runs on each person's device.",
+      "Agent credits turn on server transcription." <> contact
+    ]
+  end
 
   @doc "When this month's limit resets: the first of next month, as \"1 December\"."
   @spec reset_date(map()) :: String.t()
