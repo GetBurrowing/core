@@ -226,9 +226,18 @@ defmodule Platform.Role do
     Platform.Meetings.SayRegistry,
     Platform.Meetings.VoiceSeatCache,
     Platform.Meetings.AgentActivity.Store,
+    # ETS owner: the meetings readiness cache. Its one timer fires once at
+    # boot to log the not-ok pieces; it reads, never writes (task 01a223a2).
+    Platform.Meetings.Readiness.Cache,
+    # ETS owner: per-room meeting service tiers. Its timer is armed only by a
+    # LiveKit webhook request on this node, for the room it named (01a223a2).
+    Platform.Meetings.ServiceState,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
+    # Inert: an empty Task.Supervisor; a task starts only when a person's
+    # text turn reaches the Voice front door on this node (task 01a2239d).
+    Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
     # Inert: seeded from its own @built_in_steps in init/1, and the task
     # transition request path reads it (lifecycle/executor.ex).
     Platform.Lifecycle.StepRegistry,
@@ -559,6 +568,13 @@ defmodule Platform.Role do
       class: :request,
       note:
         "Lifecycle edge on a task transition, in the transition's process; StepRegistry is web"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/meetings/readiness.ex",
+      class: :request,
+      note:
+        "probe/0: one ListRooms POST and one GET per speech endpoint, only from the keyed /health?deep=meetings request (task 01a223a2)"
     },
     %{
       kind: :http,

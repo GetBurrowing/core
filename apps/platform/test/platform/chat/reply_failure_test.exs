@@ -292,6 +292,79 @@ defmodule Platform.Chat.ReplyFailureTest do
     end
   end
 
+  # Task 01a2239d stage 6 (review finding 2): a Voice turn ends only on its
+  # notice, so it is claimed per message; other chat keeps the agent window.
+  describe "voice turns" do
+    setup do
+      # The dispatch runs inside the router's drain, so the notice (or its
+      # absence) is settled when the drain returns.
+      previous_mode = Application.get_env(:platform, :chat_agent_dispatch_mode)
+      Application.put_env(:platform, :chat_agent_dispatch_mode, :sync)
+
+      # Pin the failing chat module rather than inheriting it: a key another
+      # suite left set to nil beats the QuickAgent default, and the dispatch
+      # then raises `nil.chat/2` before any notice (CI run 46219301686, the
+      # typed-DM case failed [0, 0] on the first pass). The file's setup
+      # restores it.
+      Application.put_env(:platform, :chat_agent_module, CodexAuthMissingChat)
+
+      on_exit(fn ->
+        if previous_mode,
+          do: Application.put_env(:platform, :chat_agent_dispatch_mode, previous_mode),
+          else: Application.delete_env(:platform, :chat_agent_dispatch_mode)
+      end)
+
+      agent =
+        %Agent{}
+        |> Agent.changeset(%{
+          slug: "rf-voice-#{System.unique_integer([:positive])}",
+          name: "Ada",
+          status: "active"
+        })
+        |> Repo.insert!()
+
+      {:ok, agent: agent}
+    end
+
+    # Through the real dispatch: AttentionRouter -> AgentResponder -> the
+    # built-in path fails (no provider credentials) -> notify/2.
+    test "two people's Voice turns to one agent inside the window each get a notice",
+         %{agent: agent} do
+      spaces =
+        for n <- 1..2 do
+          {:ok, conn} = Platform.Meetings.OnDeviceVoice.open(create_user(), agent)
+          {:ok, _conn, turn} = Platform.Meetings.OnDeviceVoice.send_turn(conn, "hello", "rf-#{n}")
+          assert ReplyFailure.voice_turn?(turn)
+          :ok = GenServer.call(AttentionRouter, :__drain__)
+          conn.space_id
+        end
+
+      for space_id <- spaces do
+        assert [notice] = dm_notices(space_id)
+        assert notice.metadata["agent_id"] == agent.id
+      end
+    end
+
+    test "typed DMs keep the agent window: the second person's failure posts no notice",
+         %{agent: agent} do
+      spaces =
+        for _ <- 1..2 do
+          {:ok, space, message} = Chat.post_to_agent_dm(create_user().id, agent.id, "typed")
+          refute ReplyFailure.voice_turn?(message)
+          :ok = GenServer.call(AttentionRouter, :__drain__)
+          space.id
+        end
+
+      assert spaces |> Enum.map(&length(dm_notices(&1))) == [1, 0]
+    end
+  end
+
+  defp dm_notices(space_id) do
+    space_id
+    |> Chat.list_messages(limit: 100)
+    |> Enum.filter(&ReplyFailure.notice?/1)
+  end
+
   describe "copy" do
     test "line 2 matches the design canvas for every cause" do
       assert ReplyFailure.headline("Ada") == "Ada couldn't reply to this message."

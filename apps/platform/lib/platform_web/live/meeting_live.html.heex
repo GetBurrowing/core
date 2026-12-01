@@ -1664,6 +1664,7 @@
             <div>
               <ParticipantRail.participant_rail
                 participants={assigns[:participants] || []}
+                assistant_service={assigns[:meeting_service] && @meeting_service.assistant}
                 agents_by_id={assigns[:agents_by_id] || %{}}
                 meeting={@meeting}
                 agent_activity={assigns[:agent_activity]}
@@ -2454,6 +2455,14 @@
              off; the preference persists through the always-mounted
              `#meeting-captions-persist-host`). Turning captions off never
              touches transcription: the CC pulse keeps breathing. --%>
+          <%!-- The fallback notices (task 01a223a2 stage 4): one strap, in
+               flow above the captions strip and the control row, and Meeting status. --%>
+          <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+            id="meeting-service-stage"
+            notices={assigns[:meeting_service_notices] || []}
+            all={assigns[:meeting_service_all] || []}
+            open={assigns[:meeting_status_open] || false}
+          />
           <div
             :if={@captions_visible}
             data-role="meeting-captions-shell"
@@ -2568,9 +2577,21 @@
               <button
                 type="button"
                 phx-click="toggle_captions_meeting"
-                aria-label={captions_toggle_label(@captions_visible, @transcriber_present?)}
+                aria-label={
+                  captions_toggle_label(
+                    @captions_visible,
+                    @transcriber_present?,
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )
+                }
                 aria-pressed={to_string(@captions_visible)}
-                title={captions_toggle_label(@captions_visible, @transcriber_present?)}
+                title={
+                  captions_toggle_label(
+                    @captions_visible,
+                    @transcriber_present?,
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )
+                }
                 data-role="meeting-captions-toggle"
                 data-active={to_string(@captions_visible)}
                 class={[
@@ -2589,6 +2610,20 @@
                 >
                   <path d="M2 5a2 2 0 012-2h16a2 2 0 012 2v10a2 2 0 01-2 2H6l-4 4V5zm5 3a1 1 0 00-1 1v1a1 1 0 001 1h2a1 1 0 001-1V9a1 1 0 00-1-1H7zm7 0a1 1 0 00-1 1v1a1 1 0 001 1h2a1 1 0 001-1V9a1 1 0 00-1-1h-2z" />
                 </svg>
+                <PlatformWeb.Components.Meetings.ServiceNotice.tier_mark tier={
+                  PlatformWeb.Components.Meetings.ServiceNotice.mark_tier(
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )
+                } />
+                <%!-- The condition, also kept as text (task 01a223a2 stage 4).
+                     Since v3 stage 5 the control's own name states it, so it
+                     is no longer referenced by aria-describedby (that would
+                     read it twice). --%>
+                <span id="meeting-transcription-condition" class="sr-only">
+                  {PlatformWeb.Components.Meetings.ServiceNotice.transcription_label(
+                    assigns[:meeting_service] && @meeting_service.transcription
+                  )}
+                </span>
                 <span
                   :if={@transcriber_present?}
                   data-role="meeting-captions-pulse"

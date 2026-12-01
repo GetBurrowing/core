@@ -327,6 +327,28 @@
           </div>
         </.link>
 
+        <%!-- Task 01a223a2 stage 4: one Meetings status row, linking to the
+             latest readiness check (`/health`, meetings object). --%>
+        <.link
+          href="/health"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-meetings-link"
+          data-admin-card="meetings"
+        >
+          <h3 class="text-base font-semibold text-base-content">Meetings</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle" data-role="admin-meetings-status">
+            {@meetings_line}
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
         <.link
           navigate="/admin/external-logins"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"

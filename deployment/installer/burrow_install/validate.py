@@ -743,15 +743,34 @@ def _single_host_meetings(m, bad, add):
 
 
 def _stt_endpoint_rule(m, bad, add):
+    """``[meetings]`` STT endpoint names (core task 01a223a2 stage 2).
+
+    An unset ``stt_endpoint`` is valid: the local speech server is the
+    primary where it runs, and otherwise meetings transcribe on each
+    participant's device (``warnings`` names the fix). A SET name must name a
+    [[models.endpoints]] entry, as must ``stt_fallback_endpoint``.
+    """
     meetings = m["meetings"]
-    if meetings["transcription"]:
-        names = {e["name"] for e in m["models"]["endpoints"]}
-        if meetings["stt_endpoint"] not in names and not _is_bad("meetings.stt_endpoint", bad):
+    if not meetings["transcription"]:
+        return
+    names = {e["name"] for e in m["models"]["endpoints"]}
+    for key in ("stt_endpoint", "stt_fallback_endpoint"):
+        name = meetings[key]
+        if name is not None and name not in names and not _is_bad(f"meetings.{key}", bad):
             add(
                 "stt_endpoint_unknown",
-                "meetings.stt_endpoint",
-                f"{meetings['stt_endpoint']!r} names no [[models.endpoints]] entry",
+                f"meetings.{key}",
+                f"{name!r} names no [[models.endpoints]] entry",
             )
+    if (
+        meetings["stt_fallback_endpoint"] is not None
+        and meetings["stt_fallback_endpoint"] == meetings["stt_endpoint"]
+    ):
+        add(
+            "invalid_value",
+            "meetings.stt_fallback_endpoint",
+            "the backup must be a different endpoint from stt_endpoint",
+        )
 
 
 INTENT_KEYS = ("intent_provider", "intent_endpoint", "intent_model")
@@ -791,7 +810,14 @@ def _intent_endpoint_rule(m, bad, add):
 def _runs(m, container):
     """Whether a manifest that passed the rules above runs ``container``."""
     if container == registry.TRANSCRIBER:
-        return bool(m["services"]["meetings"] and m["meetings"]["transcription"])
+        # Same rule as registry.stt_route, readable before the name checks
+        # pass: a named endpoint, or the local speech server, is a primary.
+        meetings = m["meetings"]
+        return bool(
+            m["services"]["meetings"]
+            and meetings["transcription"]
+            and (meetings["stt_endpoint"] is not None or registry._runs_local_speech(m))
+        )
     # A new UNPUBLISHED_IN_REGISTRY entry must say here when it runs.
     raise AssertionError(f"_runs does not know {container}")
 
@@ -814,6 +840,23 @@ class ValidationWarning:
 def warnings(normalized):
     """Deprecation warnings for a VALID, normalized manifest (never errors)."""
     out = []
+    if normalized["services"]["meetings"]:
+        route = registry.stt_route(normalized)
+        if route["mode"] == "device":
+            out.append(
+                ValidationWarning(
+                    "stt_endpoint_required",
+                    "meetings.stt_endpoint",
+                    f"no speech-to-text server ({route['reason']}): meetings transcribe on "
+                    "each participant's device, at lower accuracy. Declare a "
+                    "[[models.endpoints]] entry and set [meetings] stt_endpoint"
+                    + (
+                        ""
+                        if normalized["install"]["target"] == "mac"
+                        else ", or turn services.voice on where the size tier fits it"
+                    ),
+                )
+            )
     if normalized["images"]["image_namespace"] is not None:
         out.append(
             ValidationWarning(

@@ -140,6 +140,10 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     {"meeting:transcript_chunk:<id>", :space},
     {"meetings:presence:<id>", :space},
     {"meetings:room:<id>", :space},
+    # Task 01a223a2 stage 4: a room's service tiers and gap entries only
+    # (ids, tiers, reason codes, times; no speech). Taken by a joined call's
+    # socket for the room it joined, so the same audience as the room topic.
+    {"meetings:service:<id>", :space},
     {"space_agents:<id>", :space},
 
     # ── user ──

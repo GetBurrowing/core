@@ -8225,6 +8225,27 @@ defmodule PlatformWeb.MeetingLiveTest do
 
       on_exit(fn -> Application.put_env(:platform, :livekit, original) end)
 
+      # A server transcription route, so the room seeds the normal tier and
+      # the control says what a click does (v3 stage 5, F5a: on the device
+      # tier its name states that condition instead).
+      saved_rendered = Application.fetch_env(:platform, :meetings_rendered)
+
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "on",
+        stt_primary: "local"
+      })
+
+      Platform.Meetings.Readiness.Cache.clear()
+
+      on_exit(fn ->
+        case saved_rendered do
+          {:ok, v} -> Application.put_env(:platform, :meetings_rendered, v)
+          :error -> Application.delete_env(:platform, :meetings_rendered)
+        end
+
+        Platform.Meetings.Readiness.Cache.clear()
+      end)
+
       {meeting, space} = create_meeting(%{slug: "cc-stage-1", name: "CC Stage 1"})
       {conn, user} = authenticated_conn(conn)
 
@@ -8273,8 +8294,8 @@ defmodule PlatformWeb.MeetingLiveTest do
       # need the wildcard to cross the leading edge of the attribute.
       assert html =~ ~s(data-role="meeting-captions-toggle")
       assert html =~ ~s(data-active="false" class=)
-      assert html =~ ~s(aria-pressed="false" title="Show captions")
-      assert html =~ ~s(aria-label="Show captions")
+      assert html =~ ~s(aria-pressed="false" title="Show transcription")
+      assert html =~ ~s(aria-label="Show transcription")
     end
 
     test "clicking the CC toggle flips :captions_visible and mounts the overlay",
@@ -8291,7 +8312,7 @@ defmodule PlatformWeb.MeetingLiveTest do
       # Button flipped to pressed, overlay + hook now in the DOM.
       assert html =~ ~s(data-role="meeting-captions-toggle")
       assert html =~ ~s(data-active="true" class=)
-      assert html =~ ~s(aria-pressed="true" title="Hide captions")
+      assert html =~ ~s(aria-pressed="true" title="Hide transcription")
       assert html =~ ~s(id="meeting-captions")
       assert html =~ ~s(phx-hook="MeetingCaptions")
       assert html =~ ~s(data-role="meeting-captions")
@@ -8392,7 +8413,7 @@ defmodule PlatformWeb.MeetingLiveTest do
 
       # Overlay withdrawn, button back to unpressed.
       refute html =~ ~s(data-role="meeting-captions")
-      assert html =~ ~s(aria-pressed="false" title="Show captions")
+      assert html =~ ~s(aria-pressed="false" title="Show transcription")
       assert_push_event(view, "meeting_captions_persist", %{visible: false})
     end
 
@@ -8410,7 +8431,7 @@ defmodule PlatformWeb.MeetingLiveTest do
       html = render_hook(view, "meeting_captions_hydrate", %{"visible" => true})
 
       assert html =~ ~s(id="meeting-captions")
-      assert html =~ ~s(aria-pressed="true" title="Hide captions")
+      assert html =~ ~s(aria-pressed="true" title="Hide transcription")
 
       # Idempotent: firing hydrate again with the same value is a no-op.
       html = render_hook(view, "meeting_captions_hydrate", %{"visible" => true})

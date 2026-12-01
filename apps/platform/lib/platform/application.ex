@@ -292,10 +292,21 @@ defmodule Platform.Application do
          # value module with no `init/1` — see that module's
          # `pushed_table/0` and the store's own moduledoc.
          Platform.Meetings.AgentActivity.Store,
+         # The meetings readiness summary's 60 s cache and its one-shot boot
+         # log (task 01a223a2 stage 1): an ETS owner with no sweep; the boot
+         # log reads, never writes, and is off in the test env.
+         Platform.Meetings.Readiness.Cache,
+         # Per-room meeting service tiers (task 01a223a2 stage 3): an ETS
+         # owner whose only timer is a presence check armed by a webhook
+         # request on this node, acting on the room that request named.
+         Platform.Meetings.ServiceState,
          # Per-ask answer accumulators for the `voice_ask` tools (task
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).
          Platform.Meetings.VoiceAsk.Supervisor,
+         # The Voice front door's answers (task 01a2239d stage 2): one
+         # temporary task per text turn to `meeting-assistant`.
+         {Task.Supervisor, name: Platform.Meetings.VoiceFrontDoor.TaskSupervisor},
          # Per-MEETING intent queues (task 019f70b8 stage 2) — one
          # on-demand GenServer per meeting, each owning an unnamed
          # ETS table that dies with it. No sweeper: cleanup is

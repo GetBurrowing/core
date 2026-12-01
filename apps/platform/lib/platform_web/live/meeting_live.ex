@@ -6638,14 +6638,15 @@ defmodule PlatformWeb.MeetingLive do
   # room holds more than one row. The broadcast is the wake-up, the read is
   # the answer.
   #
-  # KNOWN INTERACTION, reported in stage 1 and unchanged here: `start_recording/2`
-  # sets `meeting_rooms.status` to `"recording"`, and `get_active_room/1` matches
-  # `"active"` only. So on the real write path this read finds no active room and
-  # answers false — and the green live pill above disappears on the same tick,
-  # for the same reason. That is backend lifecycle, outside this ticket, and it
-  # is why nothing in production lights this pill today.
+  # KNOWN INTERACTION, fixed for this pill in task 01a223a2 v3 stage 3:
+  # `start_recording/2` sets `meeting_rooms.status` to `"recording"`, and
+  # `get_active_room/1` matches `"active"` only, so this read used to find no
+  # room and answer false on the real write path. It now reads
+  # `Meetings.get_live_room/1` (`"active"` or `"recording"`). The green live
+  # pill (`room_live?/1`) still reads `get_active_room/1` and still goes dark
+  # while a recording runs; that is outside this ticket.
   defp room_recording?(space_id) when is_binary(space_id) do
-    case Meetings.get_active_room(space_id) do
+    case Meetings.get_live_room(space_id) do
       %Room{id: room_id} -> Meetings.live_recording_for_room(room_id) != nil
       _ -> false
     end
@@ -7013,12 +7014,23 @@ defmodule PlatformWeb.MeetingLive do
     {participants, transcriber_present?}
   end
 
-  # The CC button's aria-label/title (task 01a1eb27 stage 1). The pulse dot
-  # is aria-hidden, so the transcription state reaches screen readers here.
+  # The Transcription control's accessible name and tooltip (task 01a1eb27
+  # stage 1; renamed in task 01a223a2 v3 stage 5, review F5a). The feature
+  # has one name, Transcription, never "captions" (canvas 01a223a8). When
+  # transcription is reduced or down, the name IS the condition ("Transcription,
+  # running on your device, accuracy may be lower"); `aria-pressed` carries
+  # whether the text is shown. Otherwise it says what a click does. The pulse
+  # dot is aria-hidden, so "being transcribed" reaches screen readers here.
   @doc false
-  def captions_toggle_label(captions_visible?, transcriber_present?) do
-    base = if captions_visible?, do: "Hide captions", else: "Show captions"
-    if transcriber_present?, do: base <> " (meeting is being transcribed)", else: base
+  def captions_toggle_label(captions_visible?, transcriber_present?, transcription \\ nil) do
+    case PlatformWeb.Components.Meetings.ServiceNotice.transcription_label(transcription) do
+      condition when is_binary(condition) ->
+        condition
+
+      nil ->
+        base = if captions_visible?, do: "Hide transcription", else: "Show transcription"
+        if transcriber_present?, do: base <> " (meeting is being transcribed)", else: base
+    end
   end
 
   # The CC menu's rows (task 01a1eb27 stage 2). ONE private component that
@@ -7106,6 +7118,16 @@ defmodule PlatformWeb.MeetingLive do
           Visible to: everyone who can open this meeting
         </p>
       </div>
+      <%!-- Meeting status (task 01a223a2 stage 4): every active fallback
+           notice, in severity order. --%>
+      <button
+        type="button"
+        phx-click="meeting_status_toggle"
+        data-role="meeting-status-open"
+        class="btn btn-ghost btn-sm min-h-11 justify-start border-t border-edge px-3 font-medium text-base-content"
+      >
+        Meeting status
+      </button>
     </div>
     """
   end

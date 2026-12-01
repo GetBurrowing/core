@@ -397,6 +397,36 @@ describe("the device-switched strap", () => {
     expect(strap.querySelector("[data-notice-dismiss]").getAttribute("aria-label")).toBe("Dismiss")
   })
 
+  it("uses the switched tier of the shared strap: base-100, an info bar, never an info fill", () => {
+    mount()
+    fallback()
+    const strap = body.querySelector('[data-role="meeting-device-notice"]')
+    const cls = strap.getAttribute("class")
+    expect(strap.getAttribute("data-tier")).toBe("switched")
+    expect(cls).toContain("bg-base-100")
+    expect(cls).toContain("border-l-info")
+    expect(cls).toContain("font-medium")
+    expect(cls).not.toContain("bg-info")
+    expect(cls).not.toMatch(/primary/)
+  })
+
+  it("yields to a more severe service notice and counts toward its +N more", () => {
+    mount()
+    const more = h("button", { "data-role": "meeting-service-notice-more" })
+    const service = h("div", { "data-role": "meeting-service-notice", "data-tier": "down", "data-more": "1" }, [more])
+    body.appendChild(service)
+    doc.querySelector = (sel) => body.querySelector(sel)
+    fallback()
+    const strap = body.querySelector('[data-role="meeting-device-notice"]')
+    expect(strap.getAttribute("hidden")).not.toBeNull()
+    expect(more.textContent).toBe("+2 more")
+
+    // A switched service notice does not outrank the device strap.
+    service.setAttribute("data-tier", "switched")
+    fallback()
+    expect(body.querySelector('[data-role="meeting-device-notice"]').getAttribute("hidden")).toBeNull()
+  })
+
   it("is NOT removed by a timer: still there after 60s", async () => {
     vi.useFakeTimers()
     mount()

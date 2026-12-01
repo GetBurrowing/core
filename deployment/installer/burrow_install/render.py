@@ -201,7 +201,7 @@ def plan(manifest):
         svc.secret_files = dict(entry.secret_files(ctx))
         svc.ports = entry.ports_for(ctx)
         svc.gpu = entry.gpu(ctx)
-        svc.healthcheck = entry.healthcheck
+        svc.healthcheck = entry.healthcheck_for(ctx)
         svc.networks = tuple(entry.networks(ctx))
         svc.systemd_init = entry.systemd_init
         svc.own_env_file = entry.own_env_file

@@ -4603,6 +4603,23 @@ defmodule Platform.Meetings do
     |> Repo.one()
   end
 
+  @doc """
+  The live room for a space: status `"active"` OR `"recording"`, newest
+  first, or nil (task 01a223a2 v3 stage 2). `start_recording/2` moves a
+  live room to `"recording"`, which `get_active_room/1` does not match; a
+  caller that must keep working while a recording runs (the assistant's
+  text backup, a voice runtime's service report) reads this one.
+  `get_active_room/1` keeps its meaning for its other callers.
+  """
+  @spec get_live_room(binary()) :: Room.t() | nil
+  def get_live_room(space_id) do
+    Room
+    |> where([r], r.space_id == ^space_id and r.status in ["active", "recording"])
+    |> order_by([r], desc: r.inserted_at)
+    |> limit(1)
+    |> Repo.one()
+  end
+
   @doc "Update room status to active."
   @spec activate_room(Room.t()) :: {:ok, Room.t()} | {:error, Ecto.Changeset.t()}
   def activate_room(%Room{} = room) do
@@ -6476,8 +6493,22 @@ defmodule Platform.Meetings do
   #
   # It carries the whole `%Recording{}` rather than the status alone so a
   # subscriber can tell WHICH recording changed without a re-read.
+  #
+  # It also wakes the call's fallback notices on the room's SERVICE topic
+  # (task 01a223a2 v3 stage 3): `{:meeting_service_recording, room_id}`, so
+  # the down strap's recording wording follows a recording on both call
+  # surfaces, including the chat quick-meet, which never takes the room
+  # topic. The message carries no state; the hooks re-read
+  # `live_recording_for_room/1`.
   defp broadcast_recording_updated({:ok, %Recording{} = recording} = result) do
     MeetingsPubSub.broadcast_room(recording.room_id, {:recording_updated, recording})
+
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      MeetingsPubSub.service_topic(recording.room_id),
+      {:meeting_service_recording, recording.room_id}
+    )
+
     result
   end
 
@@ -7544,7 +7575,7 @@ defmodule Platform.Meetings do
             Repo.rollback(:not_found)
 
           transcript ->
-            segment = enrich_speaker_name(segment, transcript)
+            segment = maybe_enrich_speaker_name(segment, transcript)
             segments = transcript.segments || []
             index = Enum.find_index(segments, &(&1["id"] == segment["id"]))
             previous = if index, do: Enum.at(segments, index)
@@ -7598,15 +7629,24 @@ defmodule Platform.Meetings do
         {:ok, updated}
 
       {:ok, {updated, segment, refresh?}} ->
-        Platform.Meetings.PubSub.broadcast_transcript_chunk(updated.room_id, %{
+        chunk = %{
           room_id: updated.room_id,
           transcript_id: updated.id,
           space_id: updated.space_id,
           segment: segment,
           meeting_id: meeting_id_for_space(updated.space_id, updated.started_at)
-        })
+        }
 
-        _ = deliver_transcript_segment(updated, segment)
+        if Transcript.entry_kind(segment) == "gap" do
+          # A gap marker (task 01a223a2 stage 3) is nobody's speech: it goes
+          # to the room's own feed (the transcript pane) only, never to the
+          # global classifier topic or to the agents' segment delivery.
+          Platform.Meetings.PubSub.broadcast_transcript_gap(updated.room_id, chunk)
+        else
+          Platform.Meetings.PubSub.broadcast_transcript_chunk(updated.room_id, chunk)
+          _ = deliver_transcript_segment(updated, segment)
+        end
+
         Platform.Meetings.Completion.transcript_changed(updated)
         if refresh?, do: Platform.Meetings.Summarizer.summarize_async(updated)
         {:ok, updated}
@@ -7630,6 +7670,13 @@ defmodule Platform.Meetings do
   # directly; otherwise the room's participant row stamped with this exact
   # identity and carrying an agent FK (an `agent-AJ_…` worker folded onto
   # its invite row by `voice_worker_row/4`, or an `agent:<slug>` joiner).
+  # A gap marker carries no speaker by design (`Platform.Meetings.TranscriptGap`).
+  defp maybe_enrich_speaker_name(segment, transcript) do
+    if Transcript.entry_kind(segment) == "gap",
+      do: segment,
+      else: enrich_speaker_name(segment, transcript)
+  end
+
   defp enrich_speaker_name(segment, %Transcript{} = transcript) do
     identity = segment["participant_identity"]
     speaker_name = segment["speaker_name"]

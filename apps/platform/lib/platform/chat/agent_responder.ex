@@ -197,6 +197,14 @@ defmodule Platform.Chat.AgentResponder do
 
           dispatch_to_built_in(signal, context, &external_http_chat/2)
 
+        # The Voice front door (task 01a2239d stage 2): a person's turn to
+        # `meeting-assistant` is answered by asking the agent who knows,
+        # never by QuickAgent. Runs under its own Task.Supervisor.
+        Platform.Meetings.VoiceFrontDoor.front_door?(context.agent) and
+            reason in @addressed_reasons ->
+          _ = Platform.Meetings.VoiceFrontDoor.answer(context)
+          :ok
+
         true ->
           dispatch_to_built_in(signal, context)
       end
@@ -640,7 +648,10 @@ defmodule Platform.Chat.AgentResponder do
          # and `dispatch_to_built_in/2` needs it to render a body for an
          # attachment-only message. One query, one source (task 019ff107).
          attachments: message_attachments(message),
-         user_message: String.trim(message.content || ""),
+         # An on-device Voice turn also asks the agent for short, streamed
+         # sentences; only the body handed over carries that, never the
+         # stored message (task 01a20fdd stage 4).
+         user_message: String.trim(Platform.Meetings.OnDeviceVoice.agent_content(message) || ""),
          reply_to: reply_to(message, active_agent_participant.id),
          history: history
        }}
@@ -1067,12 +1078,16 @@ defmodule Platform.Chat.AgentResponder do
       participant_id: context.agent_participant.id,
       content_type: "text",
       content: String.trim(reply),
-      metadata: %{
-        "source" => "agent_responder",
-        "trigger" => trigger,
-        "reply_to_message_id" => context.message.id,
-        "agent_id" => context.agent.id
-      }
+      metadata:
+        context.signal
+        |> Map.get(:reply_metadata)
+        |> Platform.Chat.ReplyContext.reply_metadata()
+        |> Map.merge(%{
+          "source" => "agent_responder",
+          "trigger" => trigger,
+          "reply_to_message_id" => context.message.id,
+          "agent_id" => context.agent.id
+        })
     })
   end
 

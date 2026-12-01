@@ -350,6 +350,13 @@ config :platform, :start_meeting_intent_dispatcher, false
 # it on flip it per-test with `Application.put_env` + `on_exit` restore.
 config :platform, :meetings_enabled, false
 
+# Meetings readiness (task 01a223a2 stage 1). The boot log would read the
+# Repo from the cache's own process outside every sandbox, so it is off; and
+# the render names are injected empty so the suite never reads the host's
+# MEETINGS_* environment. Tests that need either set it per-test.
+config :platform, :meetings_readiness_boot_log, false
+config :platform, :meetings_rendered, %{}
+
 # Email module master switch (task 01a0cf21 stage 1). Same reasoning as
 # :meetings_enabled above: without the injected key `Mail.Config.enabled?/0`
 # reads `MAIL_ENABLED` from the host. Tests that need the module on flip it

@@ -3095,4 +3095,37 @@ defmodule Platform.MeetingsTest do
       assert failure_audit_count(transcript.id) == 2
     end
   end
+
+  describe "get_live_room/1 (task 01a223a2 v3 stage 2)" do
+    setup do
+      n = System.unique_integer([:positive])
+      {:ok, space} = Chat.create_space(%{name: "Live #{n}", slug: "live-#{n}", kind: "channel"})
+      {:ok, room} = Meetings.ensure_room(space.id)
+      %{space: space, room: room}
+    end
+
+    defp set_status!(room, status) do
+      {:ok, room} = room |> Meetings.Room.changeset(%{status: status}) |> Repo.update()
+      room
+    end
+
+    test "an idle room is not live", %{space: space, room: room} do
+      set_status!(room, "idle")
+      assert Meetings.get_live_room(space.id) == nil
+    end
+
+    test "an active room is live", %{space: space, room: room} do
+      set_status!(room, "active")
+      assert %Meetings.Room{id: id} = Meetings.get_live_room(space.id)
+      assert id == room.id
+    end
+
+    test "a recording room is live, and get_active_room/1 keeps its meaning",
+         %{space: space, room: room} do
+      set_status!(room, "recording")
+      assert %Meetings.Room{id: id} = Meetings.get_live_room(space.id)
+      assert id == room.id
+      assert Meetings.get_active_room(space.id) == nil
+    end
+  end
 end

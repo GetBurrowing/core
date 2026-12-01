@@ -130,6 +130,46 @@ class MeetingsProfileTest(unittest.TestCase):
             (registry.MEETINGS_LIMITS_LINE, registry.MEETINGS_PEAKS_LINE), (0.90, 0.85)
         )
 
+    def test_local_speech_server_budget_per_tier(self):
+        # Core task 01a223a2 stage 3: speaches added to the single-host
+        # siblings at each tier, from the budgeted model footprints (Dalton
+        # measurement, 2026-11-28, int8: tiny.en peak 617 MB -> 700, base.en
+        # peak 775 MB -> 860). The lines are never raised to make it fit; a tier that fits no
+        # model runs no local server by default (its meetings transcribe on
+        # the device).
+        self.assertEqual(
+            registry.LOCAL_STT_MODELS,
+            (("Systran/faster-whisper-base.en", 860), ("Systran/faster-whisper-tiny.en", 700)),
+        )
+        self.assertNotIn("distil", " ".join(m for m, _ in registry.LOCAL_STT_MODELS))
+        for tier in ("small", "medium", "large"):
+            for model, peak in registry.LOCAL_STT_MODELS:
+                with self.subTest(tier=tier, model=model):
+                    base_limits, base_peaks, host = registry.meetings_budget(tier)
+                    limits, peaks, _ = registry.meetings_budget(tier, peak)
+                    self.assertEqual(limits - base_limits, math.ceil(1.2 * peak))
+                    self.assertEqual(peaks - base_peaks, peak)
+            fits = [
+                model
+                for model, peak in registry.LOCAL_STT_MODELS
+                if registry.meetings_budget(tier, peak)[0]
+                <= registry.MEETINGS_LIMITS_LINE * registry.meetings_budget(tier)[2]
+                and registry.meetings_budget(tier, peak)[1]
+                < registry.MEETINGS_PEAKS_LINE * registry.meetings_budget(tier)[2]
+            ]
+            self.assertEqual(registry.local_speech_model(tier), fits[0] if fits else None)
+        # Measured: small is 3479 of 3524 MiB before speaches, so tiny.en's
+        # 840 MiB limit does not fit; no measured tier fits today.
+        self.assertEqual(registry.meetings_budget("small"), (3479, 3133, 3915))
+        self.assertEqual(registry.meetings_budget("small", 700), (4319, 3833, 3915))
+        self.assertFalse(registry.local_speech_fits("small"))
+        self.assertEqual(registry.MEETINGS_LIMITS_LINE, 0.90)
+
+    def test_budget_helper_matches_this_files_sums(self):
+        for tier in ("small", "medium"):
+            with self.subTest(tier=tier):
+                self.assertEqual(registry.meetings_budget(tier), budget(tier))
+
     def test_medium_tier_unchanged(self):
         # The do-droplet-8gb golden (test_render.GoldenTest) pins the whole
         # render; here, its embeddings row is today's, not the small tier's.

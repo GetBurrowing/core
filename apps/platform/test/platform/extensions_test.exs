@@ -1040,7 +1040,13 @@ defmodule Platform.ExtensionsTest do
     # parameter text and limitations say so, so both tool-definition digests
     # move. Names, bundles and the kind digests are unchanged.
     # Measured by CI 44620991816 on the PR #235 merge ref.
-    @main_tool_digest_off "1efb7cef9b0cccc1c6c57b8b13d698317116fd638ff0287563728ed0915708ed"
+    #
+    # Re-pinned by task 01a223a2 stage 3: `meeting_activity_push` gains an
+    # optional `service` parameter and its `state` is no longer `required`
+    # (refused in the handler unless `service` is given), so both
+    # tool-definition digests move. Names, bundles and the kind digests are
+    # unchanged. Measured on the test host at the stage's branch.
+    @main_tool_digest_off "1d41e15ef2bf5520f78bc91eb5e923d99c64d7a3fd71ebdb32b8bc3b7b0be67e"
     @main_kinds_summaries_digest_off "cdfa332e00934d0fc7ab3288d73b2506f57abde6d47848626dd090f7c948a66f"
     @main_kinds_tool_schemas_digest_off "7200834a166530d83aecfb8c4b5c0a37d23035b91da696f78dc4c4a04e092797"
     # main's lists minus exactly `play`.
@@ -1276,7 +1282,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(legacy)))
              ] == [
                @main_tool_digest_off,
-               "1e235cb9b9224447f501333515a63618c460886add9140a0c96fafc5cf6053ae"
+               "4d98e2dbc3422a2d1322846a75593ac57913b9763596af85b778991cb5c9d061"
              ]
     end
 

@@ -88,8 +88,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   alias Platform.Chat.SpaceAccess
   alias Platform.Meetings
   alias Platform.Meetings.AgentActivity
+  alias Platform.Meetings.DeviceTranscription
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Room
+  alias Platform.Meetings.ServiceState
   alias Platform.Meetings.State, as: MeetingState
   alias PlatformWeb.Components.Meetings.CallShell
   alias PlatformWeb.Components.Meetings.CandidateRail
@@ -132,6 +134,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       |> TranscriberMarkersHook.attach()
       |> attach_hook(:meeting_events, :handle_event, &handle_event/3)
       |> attach_hook(:meeting_info, :handle_info, &handle_info/2)
+      # Task 01a223a2 stage 4: the fallback notices.
+      |> PlatformWeb.ChatLive.MeetingServiceHooks.attach()
 
     socket = assign(socket, :meeting_reconnect?, reconnect_mount?(socket))
 
@@ -331,6 +335,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     # pass, for the same halt-order reason as in `attach/2`.
     |> TranscriberMarkersHook.attach()
     |> attach_hook(:meeting_events, :handle_event, &handle_guest_event/3)
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.assign_defaults()
   end
 
   @doc """
@@ -1335,7 +1340,60 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     MeetingHumanInvite.handle_event(event, params, socket)
   end
 
+  # On-device transcription (task 01a223a2 stage 3). The client posts a
+  # segment its OWN recognizer heard from its OWN mic; the speaker is always
+  # this socket's user, never a participant the client names.
+  defp handle_event("meeting_device_segment", params, socket) when is_map(params) do
+    reply =
+      case DeviceTranscription.accept(device_caller(socket), params) do
+        {:ok, _} -> %{ok: true}
+        {:error, reason} -> %{ok: false, reason: Atom.to_string(reason)}
+      end
+
+    {:halt, reply, socket}
+  end
+
+  # The client has no recognizer, or the system voice failed: the room's
+  # state says so rather than going quiet (task 01a223a2 stage 3).
+  defp handle_event("device_transcription_unavailable", _params, socket) do
+    with %Room{} = room <- call_room(socket),
+         do: ServiceState.device_unavailable(room)
+
+    {:halt, socket}
+  end
+
+  # One browser's speech synthesis failing is that viewer's problem, not the
+  # room's (task 01a223a2 stage 6): the notice goes to this viewer only.
+  defp handle_event("system_voice_unavailable", _params, socket) do
+    {:halt, PlatformWeb.ChatLive.MeetingServiceHooks.local_notice(socket, :assistant_cant_speak)}
+  end
+
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  defp device_caller(socket) do
+    assigns = socket.assigns
+
+    if assigns[:in_meeting] do
+      participant = assigns[:current_participant]
+
+      %{
+        user_id: assigns[:user_id],
+        space_id: assigns[:call_space_id],
+        room_name: assigns[:call_room_name],
+        participant_id: participant && Map.get(participant, :id),
+        display_name: participant && Map.get(participant, :display_name)
+      }
+    else
+      %{}
+    end
+  end
+
+  defp call_room(socket) do
+    case socket.assigns[:in_meeting] && socket.assigns[:call_room_name] do
+      name when is_binary(name) -> Meetings.get_room_by_name(name)
+      _ -> nil
+    end
+  end
 
   # ── Guest-flavored event surface (task 019f498d stage 3) ────────────────
   #
@@ -2304,7 +2362,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           _ -> space.slug
         end
 
-      socket = join_call_shell(socket, live_meeting)
+      socket =
+        socket
+        |> join_call_shell(live_meeting)
+        |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
       MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
 
@@ -2587,6 +2648,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     socket
     |> leave_call_shell()
     |> release_roster_topic()
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
     |> assign(:call_space_id, nil)
     |> assign(:call_room_name, nil)

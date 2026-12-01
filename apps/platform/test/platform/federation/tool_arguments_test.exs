@@ -255,7 +255,12 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # cancel_honored, optional for rejected), which the gate cannot state, so
   # it is `required: false` and the handler enforces it with the same
   # :missing_subagent_id code. No alias and no exemption to add.
-  @surveyed_required_count 237
+  # -1 demotes meeting_activity_push's `state` (task 01a223a2 stage 3): the
+  # voice runtime may send `service` alone. Like intent_ack's subagent_id,
+  # the requirement became CONDITIONAL (required unless `service` is given),
+  # which the gate cannot state, so it is `required: false` and the handler
+  # refuses an absent state with the same :missing_state code.
+  @surveyed_required_count 236
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather
