@@ -5,9 +5,21 @@
 // plugin present, then copies these methods onto the hook and calls
 // `_probeOnDevice()`. The capability seam (lib/on_device_voice.js) ships
 // here too. See voice_tab.js's header for the behaviour.
+//
+// The Mac app (task 01a22e19): inside `window.BurrowDesktop` every result
+// carries `desktop: true` and goes through `_desktopProbed`. Available is the
+// same device path as the phone (announced with `host: "macos"`). Anything
+// else pushes `voice_native_ready {available: false, reason, host: "macos"}`
+// and VoiceLive draws the Mac notice line; nothing here ever falls back to
+// the server path. While a notice is up the window's `focus` re-probes (a
+// permission turned back on in System Settings clears the line), and
+// `no_input_device` is also re-probed every DESKTOP_POLL_MS so the line
+// clears when a microphone is connected. `assets_missing` runs `prepare()`
+// and pushes `voice_desktop_progress {percent}` from the bridge's
+// `model {asset: "speech"}` events (stage 1 M2: macOS reports progress).
 
 import ClientState from "../client_state.js"
-import { onDeviceVoiceCapability } from "../lib/on_device_voice"
+import { capabilityOf, onDeviceVoiceCapability } from "../lib/on_device_voice"
 import {
   DRAG_CANCEL_PX,
   MIC_TIMEOUT_MS,
@@ -33,6 +45,9 @@ const QUALITIES = ["neural", "premium", "enhanced", "default"]
 const POCKET_PREFIX = "pocket-tts:"
 const MODEL_STATES = ["absent", "downloading", "compiling", "ready", "failed"]
 const isPocket = (id) => typeof id === "string" && id.startsWith(POCKET_PREFIX)
+// The Mac app (task 01a22e19).
+export const DESKTOP_HOST = "macos"
+export const DESKTOP_POLL_MS = 3000
 
 const VoiceTabNative = {
   // On the device only: while held, the pointer leaving the mic or a
@@ -56,6 +71,7 @@ const VoiceTabNative = {
   async _probeOnDevice() {
     const cap = await onDeviceVoiceCapability()
     if (this._destroyed) return
+    if (cap.desktop) return this._desktopProbed(cap)
     if (cap.available) return this._goNative(cap)
     if (cap.reason !== "assets_missing" || !cap.plugin || typeof cap.plugin.prepare !== "function") return
     // "Preparing speech" (canvas state 13): iOS is fetching
@@ -85,6 +101,163 @@ const VoiceTabNative = {
     } else {
       this._nativeCap = null
       this.pushEvent("voice_native_ready", { available: false, reason: (caps && caps.reason) || "assets_missing" })
+    }
+  },
+
+  // ── the Mac app (task 01a22e19) ─────────────────────────────────────
+
+  // `host` on every Mac push; `initial` on the first probe's pushes only, so
+  // VoiceLive reads a state present when the tab opened politely and a later
+  // change assertively. Nothing on a phone.
+  _desktopTags() {
+    if (!this._desktop) return {}
+    return this._desktopProbedOnce ? { host: DESKTOP_HOST } : { host: DESKTOP_HOST, initial: true }
+  },
+
+  _desktopProbed(cap) {
+    this._desktop = true
+    try {
+      return this._desktopApply(cap)
+    } finally {
+      this._desktopProbedOnce = true
+    }
+  },
+
+  _desktopApply(cap) {
+    this._desktopPlugin = cap.plugin || this._desktopPlugin || null
+    this._listenDesktop()
+    if (cap.available) {
+      const notice = cap.micPermission === "denied" ? "mic_permission_denied" : null
+      if (!this._native) {
+        this._goNative(cap)
+      } else if (notice !== this._desktopNotice) {
+        // A re-probe that changed something (a grant in System Settings, a
+        // microphone connected): told once; an unchanged one says nothing.
+        this._nativeCap = cap
+        this._announceNative()
+      }
+      this._desktopNotice = notice
+      return this._desktopPoll()
+    }
+    if (cap.reason === "assets_missing" && cap.plugin && typeof cap.plugin.prepare === "function") {
+      // Not awaited: the probe settles while macOS downloads.
+      this._desktopPrepared = this._desktopPrepare(cap)
+      return
+    }
+    return this._desktopDown(cap.reason || "unknown")
+  },
+
+  // The Mac can't run Voice: VoiceLive draws the line. Never the server path.
+  _desktopDown(reason) {
+    this._desktopNotice = reason
+    this.pushEvent("voice_native_ready", { available: false, reason, ...this._desktopTags() })
+    this._desktopPoll()
+  },
+
+  // First use: macOS fetches its speech files. The line reads "Getting
+  // speech ready on this Mac… N%"; a failure reads "Couldn't get speech
+  // ready." with Retry, which probes again.
+  async _desktopPrepare(cap) {
+    if (this._desktopPreparing) return
+    this._desktopPreparing = true
+    this._desktopPct = null
+    this._desktopNotice = "assets_missing"
+    this.pushEvent("voice_native_ready", { available: false, reason: "assets_missing", ...this._desktopTags() })
+    let handle = null
+    try {
+      if (typeof cap.plugin.addListener === "function") {
+        handle = cap.plugin.addListener("model", (d) => this._desktopProgress(d))
+      }
+    } catch (_e) {
+      handle = null
+    }
+    let caps = null
+    try {
+      caps = await cap.plugin.prepare()
+    } catch (_e) {
+      caps = null
+    }
+    if (handle) {
+      Promise.resolve(handle)
+        .then((h) => h && typeof h.remove === "function" && h.remove())
+        .catch(() => {})
+    }
+    this._desktopPreparing = false
+    if (this._destroyed) return
+    if (caps && caps.onDeviceSpeech === true) {
+      return this._desktopProbed({ ...capabilityOf(caps, cap.plugin), desktop: true })
+    }
+    const reason = caps && typeof caps.reason === "string" && caps.reason !== "assets_missing" ? caps.reason : null
+    this._desktopDown(reason || "prepare_failed")
+  },
+
+  // `model {asset: "speech", received, total}` -> `voice_desktop_progress
+  // {percent}`, on each new whole percent only.
+  _desktopProgress(d) {
+    if (!d || d.asset !== "speech") return
+    const received = Number(d.received) || 0
+    const total = Number(d.total) || 0
+    if (total <= 0) return
+    const percent = Math.max(0, Math.min(100, Math.floor((received * 100) / total)))
+    if (percent === this._desktopPct) return
+    this._desktopPct = percent
+    this.pushEvent("voice_desktop_progress", { percent })
+  },
+
+  // Focus re-probes while a line is up; the notice's buttons act on the Mac.
+  _listenDesktop() {
+    if (this._desktopListening) return
+    this._desktopListening = true
+    this._onDesktopFocus = () => {
+      if (this._desktopNotice && !this._desktopPreparing && !this._destroyed) this._probeOnDevice()
+    }
+    this._onDesktopClick = (e) => this._desktopClick(e)
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("focus", this._onDesktopFocus)
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("click", this._onDesktopClick)
+    }
+  },
+
+  _desktopPoll() {
+    clearTimeout(this._desktopTimer)
+    this._desktopTimer = null
+    if (this._desktopNotice !== "no_input_device" || this._destroyed) return
+    this._desktopTimer = setTimeout(() => {
+      this._desktopTimer = null
+      if (this._desktopNotice === "no_input_device" && !this._destroyed) this._probeOnDevice()
+    }, DESKTOP_POLL_MS)
+  },
+
+  _desktopClick(e) {
+    const t = e && e.target
+    if (!t || typeof t.closest !== "function") return
+    const action = t.closest("[data-desktop-action]")
+    if (!action) return
+    const what = action.getAttribute("data-desktop-action")
+    if (what === "retry") return this._probeOnDevice()
+    if (what === "open-settings") {
+      const plugin = this._native || this._desktopPlugin
+      if (!plugin || typeof plugin.openSettings !== "function") return
+      try {
+        Promise.resolve(plugin.openSettings({ pane: "microphone" })).catch(() => {})
+      } catch (_e) {
+        // the bridge refused; the line stays
+      }
+    }
+  },
+
+  _desktopTeardown() {
+    clearTimeout(this._desktopTimer)
+    this._desktopTimer = null
+    if (!this._desktopListening) return
+    this._desktopListening = false
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("focus", this._onDesktopFocus)
+    }
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("click", this._onDesktopClick)
     }
   },
 
@@ -173,8 +346,9 @@ const VoiceTabNative = {
       test_build: cap.testBuild === true,
       route: this._nativeRoute || null,
       ...(visible ? {} : { visible: false }),
+      ...this._desktopTags(),
     })
-    if (cap.micPermission === "denied") this.pushEvent("voice_native_permission", { mic: "denied" })
+    if (cap.micPermission === "denied") this.pushEvent("voice_native_permission", { mic: "denied", ...this._desktopTags() })
   },
 
   // `voice_native_visible`, never the same value twice in a row.
@@ -317,7 +491,13 @@ const VoiceTabNative = {
         this._nativeMicState("in_use")
         return
       case "mic_permission_denied":
+        if (this._desktop) this._desktopNotice = "mic_permission_denied"
         this.pushEvent("voice_native_permission", { mic: "denied" })
+        return
+      case "no_input_device":
+      case "mic_restricted":
+        if (this._desktop) return this._desktopDown(reason)
+        this.pushEvent("voice_mic_failed", { reason: "native_start_failed" })
         return
       case "timeout":
         this.pushEvent("voice_mic_failed", { reason: "timeout" })
@@ -440,7 +620,8 @@ const VoiceTabNative = {
 
   // Pocket TTS's model: pushed on a state change and on each whole percent.
   _nativeModel(d) {
-    if (!d || !MODEL_STATES.includes(d.state)) return
+    // The Mac's speech-asset download is not Pocket TTS (see _desktopProgress).
+    if (!d || d.asset === "speech" || !MODEL_STATES.includes(d.state)) return
     const received = Number(d.received) || 0
     const total = Number(d.total) || 0
     const pct = total > 0 ? Math.floor((received * 100) / total) : 0
