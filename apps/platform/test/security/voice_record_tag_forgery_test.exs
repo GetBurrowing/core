@@ -131,6 +131,9 @@ defmodule Platform.Security.VoiceRecordTagForgeryTest do
 
   test "the chat composer drops a client-supplied voice tag", ctx do
     %{conn: conn, user: user, dm: dm, agent_p: agent_p} = ctx
+    # Past the first-use AI disclosure (task 01a1934d stage 5), which would
+    # otherwise hold this first message to an agent.
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
     conn = init_test_session(conn, current_user_id: user.id)
     {:ok, view, _html} = live(conn, ~p"/chat/#{dm.id}")
 
