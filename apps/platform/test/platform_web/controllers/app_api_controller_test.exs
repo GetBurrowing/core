@@ -1038,7 +1038,12 @@ defmodule PlatformWeb.AppApiControllerTest do
       assert %{"count" => 1, "rows" => [row]} = body["waiting"]
 
       assert Map.keys(row) |> Enum.sort() ==
-               ~w(asker at item_id space_path_segment summary)
+               ~w(asker at item_id kind space_path_segment summary task_id title)
+
+      assert row["kind"] == "mention"
+      assert row["task_id"] == nil
+      assert row["title"] == nil
+      assert body["waiting"]["counted"] == ~w(mention plan review sign_off)
 
       assert row["asker"] == "Build agent"
       assert row["summary"] == "Can you approve?"
@@ -1077,8 +1082,57 @@ defmodule PlatformWeb.AppApiControllerTest do
 
       body = conn |> bearer(other_token) |> get("/api/app/widgets") |> json_response(200)
 
-      assert body["waiting"] == %{"count" => 0, "rows" => []}
+      assert body["waiting"] == %{
+               "count" => 0,
+               "rows" => [],
+               "counted" => ~w(mention plan review sign_off)
+             }
+
       assert body["recent"] == %{"rows" => []}
+    end
+
+    # Task 01a23870 stage 1: a plan waiting on the sponsor is a row.
+    test "a pending plan the user sponsors is a 'plan' row with kind, task_id and title", %{
+      conn: conn,
+      token: token,
+      user: user
+    } do
+      {:ok, project} =
+        Platform.Tasks.create_project(%{name: "Widgets #{System.unique_integer([:positive])}"})
+
+      task =
+        Repo.insert!(%Platform.Tasks.Task{
+          project_id: project.id,
+          title: "Plan waiting on you",
+          status: "planning",
+          sponsor_user_id: user.id
+        })
+
+      Repo.insert!(%Platform.Tasks.Plan{task_id: task.id, version: 1, status: "pending_review"})
+
+      {:ok, item} =
+        Platform.Inbox.emit(%{
+          user_id: user.id,
+          kind: "task_plan_review",
+          source_type: "task",
+          source_id: task.id,
+          title: "Plan ready for review",
+          url: "/tasks/#{task.id}"
+        })
+
+      body = conn |> bearer(token) |> get("/api/app/widgets") |> json_response(200)
+
+      assert %{"count" => 1, "rows" => [row], "counted" => counted} = body["waiting"]
+      assert counted == ~w(mention plan review sign_off)
+
+      assert row["kind"] == "plan"
+      assert row["task_id"] == task.id
+      assert row["title"] == "Plan waiting on you"
+      assert row["item_id"] == item.id
+      assert row["asker"] == "Plan to approve"
+      assert row["summary"] == "Plan waiting on you"
+      assert row["space_path_segment"] == ""
+      assert {:ok, _, 0} = DateTime.from_iso8601(row["at"])
     end
 
     test "a long mention's full content never appears in the body", %{

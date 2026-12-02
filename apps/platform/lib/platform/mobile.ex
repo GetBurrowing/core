@@ -586,7 +586,9 @@ defmodule Platform.Mobile do
       `review_request_pending` in `Inbox.reachable_badge_scope/1`, the same
       scope the web Inbox badge counts: undismissed and not yet opened. An
       approval the user has opened stays in `AppEntities.list_approvals/1` and
-      leaves this count.
+      leaves this count. It is the unopened subset of
+      `AppEntities.approvals_scope/1`, the query the app's list and the
+      widget's Waiting on you read.
     * `tasks`: tasks assigned to the user (`assignee_type: "user"`) that are
       open: not `done`, not `cancelled`, not soft-deleted.
     * `unread` (task 01a1261e): the Chat unread total,
