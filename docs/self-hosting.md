@@ -193,10 +193,35 @@ SSL_CERT_FILE=/opt/burrow/tls/root.crt PYTHONPATH=/root/burrow-installer \
 EOF
 ```
 
-To open the sign-in link in a browser, that machine needs hosts entries sending both
-`.test` names to the VM on port 443, and `root.crt` trusted. With the proof scripts' port
-forward, the `curl` checks above are the test. When you are done, remove the VM and
-everything the scripts created:
+The sign-in link is in the VM at `/root/burrow-owner/sign-in-link`. To open it, copy it into
+the workdir, then start Chrome or Chromium with a throwaway profile that sends both `.test` names
+to `$addr:$port` (a hosts entry cannot carry the port) and trusts only the certificates that
+`openssl` has just verified against the install's root. Run this on the machine that runs the VM:
+the port forward listens on 127.0.0.1 there.
+
+```bash
+(umask 077; guest sudo cat /root/burrow-owner/sign-in-link > $wd/sign-in-link)
+spki=$(for name in burrow-try.test auth.burrow-try.test; do
+  openssl s_client -connect $addr:$port -servername $name \
+    -CAfile $wd/root.crt -verify_return_error </dev/null 2>/dev/null \
+  | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der \
+  | openssl dgst -sha256 -binary | base64
+done | paste -sd, -)
+echo "$spki"    # 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= means a certificate did not verify
+browser=google-chrome    # or chromium
+$browser --user-data-dir="$(mktemp -d)" \
+  --host-resolver-rules="MAP burrow-try.test $addr:$port, MAP auth.burrow-try.test $addr:$port" \
+  --ignore-certificate-errors-spki-list="$spki" \
+  "$(cat $wd/sign-in-link)"
+```
+
+Click **Sign in** on the "Sign in to Burrow" page. You land on Burrow's first-run setup
+(`/setup/connect-ai`). The link works once; run the bootstrap block again for a fresh one. The
+pins name the certificates the install serves now, which it renews about every 12 hours, so
+recompute `spki` if the browser later shows a certificate error.
+
+When you are done, remove the VM and everything the scripts created, the workdir with the
+sign-in link included:
 
 ```bash
 deployment/installer/proof/vm-down.sh --name $id --workdir $wd
