@@ -262,6 +262,10 @@ struct FeedInstall: Equatable {
     let label: String
     let status: InstallCounts.Status
     let cached: CachedWidgetFeed?
+    /// The label is a host label: this install shares its display name
+    /// with another signed-in one (task 01a23870). Host labels are redacted
+    /// when locked and protected on a Waiting on you row.
+    var hostLabeled: Bool = false
 }
 
 /// Which section of the feed a widget shows.
@@ -289,6 +293,8 @@ struct FeedEntry: TimelineEntry {
         /// Install label, only with several installs signed in.
         let installLabel: String?
         let row: WidgetFeed.WaitingRow
+        /// `installLabel` is a host label (`FeedInstall.hostLabeled`).
+        var hostLabeled: Bool = false
         var id: String { "\(host)|\(row.itemID)" }
         /// A plan, review or sign-off opens its task on its own install (the
         /// plan review with Approve, and every review lives on the task
@@ -320,6 +326,9 @@ struct FeedEntry: TimelineEntry {
     var signedInInstalls: [FeedInstall] { installs.filter { $0.status != .signedOut } }
     var signedIn: Bool { !signedInInstalls.isEmpty }
     var isMultiInstall: Bool { signedInInstalls.count > 1 }
+    /// Some install is labelled by its host (same display names): those
+    /// labels are redacted when locked (canvas 01a23874).
+    var hasHostLabels: Bool { isMultiInstall && signedInInstalls.contains(where: \.hostLabeled) }
 
     /// Feeds to show: fresh or last-known, in saved order.
     private var feeds: [(FeedInstall, WidgetFeed)] { signedInInstalls.compactMap { install in install.cached.map { (install, $0.feed) } } }
@@ -362,7 +371,11 @@ struct FeedEntry: TimelineEntry {
     /// Approvals before mentions (they hold up work for others); approvals
     /// oldest-waiting first, mentions newest first, across installs.
     var waitingRows: [Waiting] {
-        let all = feeds.flatMap { install, feed in feed.waiting.rows.map { Waiting(host: install.host, installLabel: label(install), row: $0) } }
+        let all = feeds.flatMap { install, feed in
+            feed.waiting.rows.map {
+                Waiting(host: install.host, installLabel: label(install), row: $0, hostLabeled: isMultiInstall && install.hostLabeled)
+            }
+        }
         let approvals = all.filter(\.row.isApproval).sorted { ($0.row.date ?? .distantFuture) < ($1.row.date ?? .distantFuture) }
         let mentions = all.filter { !$0.row.isApproval }.sorted { ($0.row.date ?? .distantPast) > ($1.row.date ?? .distantPast) }
         return approvals + mentions
@@ -599,10 +612,12 @@ struct FeedEntry: TimelineEntry {
         let signedIn = Set(results.filter { if case .signedOut = $0.result { return false } else { return true } }.map(\.install.host))
         let parts = results.map { (install, result) -> FeedInstall in
             let label = InstallLabel.name(for: install.host, installs: saved, signedIn: signedIn)
+            let hostLabeled = label != InstallLabel.name(for: install.host, installs: saved, signedIn: [install.host])
             switch result {
-            case .ok(let cached): return FeedInstall(host: install.host, label: label, status: .ok, cached: cached)
-            case .unreachable(let known, _): return FeedInstall(host: install.host, label: label, status: .unreachable, cached: known)
-            case .signedOut: return FeedInstall(host: install.host, label: label, status: .signedOut, cached: nil)
+            case .ok(let cached): return FeedInstall(host: install.host, label: label, status: .ok, cached: cached, hostLabeled: hostLabeled)
+            case .unreachable(let known, _):
+                return FeedInstall(host: install.host, label: label, status: .unreachable, cached: known, hostLabeled: hostLabeled)
+            case .signedOut: return FeedInstall(host: install.host, label: label, status: .signedOut, cached: nil, hostLabeled: hostLabeled)
             }
         }
         let pinned = scope.resolved(saved: saved).pinnedHost.flatMap { host in

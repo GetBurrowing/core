@@ -526,8 +526,8 @@ final class ExtensionRenderTests: XCTestCase {
                     .init(
                         itemID: "\(prefix)w\(i)", spacePathSegment: "seg\(prefix)\(i)", asker: askers[i % askers.count],
                         summary: summaries[i % summaries.count],
-                        at: formatter.string(from: now.addingTimeInterval(TimeInterval(-60 * (4 + 18 * i)))))
-                }),
+                        at: formatter.string(from: now.addingTimeInterval(TimeInterval(-60 * (4 + 18 * i)))), kind: "mention")
+                }, counted: ["mention", "plan", "review", "sign_off"]),
             blocked: .init(
                 count: blocked,
                 rows: (0..<min(blocked, 3)).map { i in
@@ -634,6 +634,119 @@ final class ExtensionRenderTests: XCTestCase {
         let short = CGSize(width: 322, height: 148)
         try framed("feed-waiting-medium-many-short", WaitingWidgetView(entry: feedStates()[2].1, family: .systemMedium), short)
         try framed("feed-recent-medium-several-short", RecentWidgetView(entry: several), short)
+    }
+
+    // MARK: Waiting on you inventory (task 01a23870 stage 3, canvas 01a23874 rev 3)
+
+    private let invSaved = [
+        Install(host: "app.one.example.test", name: "Burrow"), Install(host: "app.two.example.test", name: "Burrow"),
+        Install(host: "lab.example.test", name: "Lab"),
+    ]
+
+    private func invRow(_ kind: String, _ text: String, task: Int, minutesAgo: Double) -> WidgetFeed.WaitingRow {
+        let at = ISO8601DateFormatter().string(from: now.addingTimeInterval(-minutesAgo * 60))
+        if kind == "mention" {
+            return .init(itemID: "m\(task)", spacePathSegment: "agents", asker: "Build agent", summary: text, at: at, kind: "mention")
+        }
+        return .init(
+            itemID: "\(kind)\(task)", spacePathSegment: "", asker: WidgetFeed.WaitingKind(rawValue: kind)?.words, summary: text, at: at, kind: kind,
+            taskID: String(format: "0a000000-0000-4000-8000-%012d", task), title: text)
+    }
+
+    private func invFeed(_ count: Int, _ rows: [WidgetFeed.WaitingRow] = [], counted: Bool = true) -> WidgetFeed {
+        WidgetFeed(
+            asOf: nil, waiting: .init(count: count, rows: rows, counted: counted ? ["mention", "plan", "review", "sign_off"] : nil),
+            blocked: .init(count: 0, rows: []), recent: .init(rows: []), shipped: .init(count: 0, newestTitle: nil))
+    }
+
+    private func invEntry(_ results: [InstallResult<CachedWidgetFeed>]) -> FeedEntry {
+        FeedEntry.merged(date: now, results: zip(invSaved, results).map { (install: $0.0, result: $0.1) }, saved: invSaved, scope: .all)
+    }
+
+    /// The canvas inventory, one entry per row (the accessories and the
+    /// locked frame reuse row 1's data).
+    private func waitingInventory() -> [(String, FeedEntry)] {
+        func ok(_ f: WidgetFeed) -> InstallResult<CachedWidgetFeed> { .ok(CachedWidgetFeed(feed: f, fetchedAt: now.addingTimeInterval(-60))) }
+        func failed(_ f: WidgetFeed?) -> InstallResult<CachedWidgetFeed> {
+            .unreachable(lastKnown: f.map { CachedWidgetFeed(feed: $0, fetchedAt: now.addingTimeInterval(-7200)) }, fetchedAt: nil)
+        }
+        let fourPlans = invFeed(
+            4,
+            [
+                invRow("plan", "Mac app: Start hides the window when the setup sheet is open", task: 1, minutesAgo: 180),
+                invRow("plan", "iOS widget counts approvals", task: 2, minutesAgo: 60),
+            ])
+        return [
+            ("01-four-plans", invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])),
+            (
+                "02-approvals-and-mentions",
+                invEntry([
+                    ok(
+                        invFeed(
+                            2,
+                            [
+                                invRow("mention", "Can you check the test inbox?", task: 9, minutesAgo: 10),
+                                invRow("plan", "Ship the fix", task: 3, minutesAgo: 300),
+                            ])),
+                    ok(invFeed(0)), ok(invFeed(1, [invRow("sign_off", "UI stage for the calendar", task: 4, minutesAgo: 120)])),
+                ])
+            ),
+            ("03-nothing-waiting", invEntry([ok(invFeed(0)), ok(invFeed(0)), ok(invFeed(0))])),
+            ("04-one-unreachable", invEntry([ok(invFeed(0)), ok(invFeed(0)), failed(invFeed(0))])),
+            ("05-partial-count", invEntry([ok(fourPlans), ok(invFeed(0, counted: false)), failed(nil)])),
+            ("06-couldnt-refresh-empty", invEntry([failed(invFeed(0)), failed(invFeed(0)), failed(invFeed(0))])),
+            ("07-larger-text", invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])),
+            ("08-locked", invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])),
+            ("09-circular", invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])),
+            ("10-rectangular", invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])),
+        ]
+    }
+
+    /// Every canvas inventory row drawn, light and dark, at the default size
+    /// and an accessibility size. The fit probes (kind words and the time
+    /// never truncate, rows stay inside) fail the test on a miss.
+    func testWaitingOnYouInventory() throws {
+        let medium = CGSize(width: 338, height: 158)
+        func framed<V: View>(_ name: String, _ view: V, dark: Bool, type: DynamicTypeSize) throws {
+            try save(
+                name, widgetFrame(view.environment(\.dynamicTypeSize, type).frame(width: medium.width, height: medium.height)),
+                size: CGSize(width: medium.width + 24, height: medium.height + 24), dark: dark)
+        }
+        func lockScreen<V: View>(_ name: String, _ view: V, size: CGSize, dark: Bool, type: DynamicTypeSize) throws {
+            try save(
+                name,
+                view.environment(\.dynamicTypeSize, type).foregroundStyle(.white).frame(width: size.width, height: size.height)
+                    .padding(12).background(Color(white: 0.2)),
+                size: CGSize(width: size.width + 24, height: size.height + 24), dark: dark)
+        }
+        for (name, entry) in waitingInventory() {
+            for dark in [false, true] {
+                for (typeName, type) in [("", DynamicTypeSize.large), ("-ax2", DynamicTypeSize.accessibility2)] {
+                    let file = "waiting-inv-\(name)\(typeName)\(dark ? "-dark" : "")"
+                    switch name {
+                    case "07-larger-text":
+                        try framed(
+                            file, WaitingWidgetView(entry: entry, family: .systemMedium), dark: dark, type: typeName.isEmpty ? .xxxLarge : .accessibility1)
+                    case "08-locked":
+                        try framed(file, WaitingWidgetView(entry: entry, family: .systemMedium).redacted(reason: .privacy), dark: dark, type: type)
+                    case "09-circular":
+                        try lockScreen(
+                            file,
+                            WaitingCircular(model: WaitingWidgetModel(entry: entry)).frame(width: 72, height: 72).background(
+                                Circle().fill(.white.opacity(0.18))),
+                            size: CGSize(width: 72, height: 72), dark: dark, type: type)
+                    case "10-rectangular":
+                        try lockScreen(
+                            file, WaitingRectangular(model: WaitingWidgetModel(entry: entry)), size: CGSize(width: 172, height: 76), dark: dark, type: type)
+                        try lockScreen(
+                            file + "-locked", WaitingRectangular(model: WaitingWidgetModel(entry: entry)).redacted(reason: .privacy),
+                            size: CGSize(width: 172, height: 76), dark: dark, type: type)
+                    default:
+                        try framed(file, WaitingWidgetView(entry: entry, family: .systemMedium), dark: dark, type: type)
+                    }
+                }
+            }
+        }
     }
 
     /// Agents now (device rev 5): medium and large, every state, the

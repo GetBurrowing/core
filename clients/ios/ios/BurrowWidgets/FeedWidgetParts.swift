@@ -93,6 +93,11 @@ struct FeedHeader: View {
     let section: FeedSection
     /// Nil hides the count (the empty state shows none).
     let count: Int?
+    /// The second line's candidates, each shown whole or dropped whole, in
+    /// place of `FeedHeaderDetail` (Waiting on you, task 01a23870).
+    var detailLines: [String]? = nil
+    /// The header's spoken line, in place of the one built here.
+    var spokenOverride: String? = nil
 
     var body: some View {
         // Top-aligned, so the 28pt count sits beside the two header lines
@@ -101,7 +106,16 @@ struct FeedHeader: View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(FeedType.header).foregroundStyle(BurrowColor.onSurface.color).lineLimit(1)
-                FeedHeaderDetail(entry: entry, section: section)
+                if let detailLines {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(Array(detailLines.enumerated()), id: \.offset) { _, text in
+                            Secondary(text: text).lineLimit(1).fixedSize(horizontal: true, vertical: false).privacySensitive(entry.hasHostLabels)
+                        }
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                } else {
+                    FeedHeaderDetail(entry: entry, section: section)
+                }
             }
             .layoutPriority(0)
             Spacer(minLength: 4)
@@ -115,6 +129,7 @@ struct FeedHeader: View {
     }
 
     private var spoken: String {
+        if let spokenOverride { return spokenOverride }
         guard let count else { return title }
         var line = "\(title), \(count)"
         if let breakdown = entry.spokenBreakdown(section) { line += ": \(breakdown)" }
