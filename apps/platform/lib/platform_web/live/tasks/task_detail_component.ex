@@ -1870,7 +1870,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                   data-phase={row.phase}
                   data-source={row.source}
                   aria-label={row.aria_label}
-                  class="flex w-full flex-col gap-1 px-2 py-2 text-left hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary sm:flex-row sm:items-start sm:gap-3"
+                  class="flex w-full flex-col gap-1 px-2 py-2 text-left hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring sm:flex-row sm:items-start sm:gap-3"
                 >
                   <span
                     data-role="phase-assignee-label"
