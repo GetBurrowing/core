@@ -91,10 +91,14 @@ defmodule Platform.AgentHost.OpenaiCompatibleStartTest do
   end
 
   # The payload with every per-run value replaced, as deterministic JSON.
+  # `files` is sorted by key here because start_files/1 orders by file_key in
+  # SQL, and that order follows the database collation: a C-collated database
+  # puts ".claude/settings.json" before "CLAUDE.md", an en_US one after it.
   defp canonical(agent, payload) do
     runtime = NativeAgents.get_managed_runtime(agent)
 
     payload
+    |> Map.update!("files", fn files -> Enum.sort_by(files, & &1["key"]) end)
     |> Map.replace!("agent_id", "<agent_id>")
     |> Map.replace!("runtime_id", "<runtime_id>")
     |> Map.replace!("runtime_token", "<runtime_token>")
