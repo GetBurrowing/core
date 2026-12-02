@@ -745,6 +745,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
         pre_calendar_tool_definitions()
         |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
         |> with_main_code_mode()
+
       assert Enum.map(defs, &{&1.name, &1.bundle}) == @main_tool_names_off
 
       assert [
@@ -760,6 +761,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
 
     test "flag on: tool_definitions/0 is main's, byte for byte" do
       Application.put_env(:game_stream, :enabled, true)
+
       defs =
         pre_calendar_tool_definitions()
         |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
