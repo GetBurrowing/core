@@ -647,7 +647,13 @@ defmodule Platform.Chat.RecentElsewhereTest do
     assert text =~ "quartz-7740", "a root DM flows into a root channel (no rule)"
     assert r_dm.id in spaces
 
-    {other, agent_in_other, other_ask} = dm_with!(ctx, member!([root_org!()]), "Remy")
+    # The ask names the vault word, so the root DM ranks inside max_spaces
+    # (3) ahead of the two org channels and the root channel.
+    other = direct!("dm")
+    agent_in_other = join_agent!(other, ctx.agent)
+    remy = human!(other, "Remy", member!([root_org!()]).id)
+    other_ask = post!(other, remy, "what is the vault word?")
+    sync(ctx.index)
     assert other.org_id == nil
 
     assert %{text: other_text, spaces: other_spaces} =
