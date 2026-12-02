@@ -607,4 +607,48 @@ defmodule Platform.Agents.BurrowTest do
   defp from_membership(user_id) do
     from(m in OrgMembership, where: m.user_id == ^user_id)
   end
+
+  describe "the openai_compatible harness (task 01a2337d stage 1)" do
+    test "harness_for(:openai_compatible) is the neutral harness name" do
+      assert Burrow.harness_for(:openai_compatible) == "openai_compatible"
+    end
+
+    test "ensure/2 creates Burrow on openai_compatible, and get/0 and burrow?/1 return it" do
+      owner = admin!()
+      assert {:ok, agent} = Burrow.ensure(owner.id, "openai_compatible")
+
+      assert [%{agent: a, runtime: rt}] = native_entries()
+      assert a.id == agent.id
+      assert rt.harness == "openai_compatible"
+      assert Burrow.harness(agent) == "openai_compatible"
+
+      assert %Platform.Agents.Agent{id: id} = Burrow.get()
+      assert id == agent.id
+      assert Burrow.burrow?(Burrow.get())
+      assert Burrow.burrow?(agent)
+
+      # It is seeded with the same Burrow role and setup guide as the others.
+      assert file_content(agent, "AGENTS.md") =~ "## Your role"
+    end
+
+    test "a stopped claude_code Burrow is switched to openai_compatible, one row, one harness" do
+      owner = admin!()
+      assert {:ok, agent} = Burrow.ensure(owner.id, "claude_code")
+
+      assert {:ok, second} = Burrow.ensure(owner.id, "openai_compatible")
+      assert second.id == agent.id
+      assert burrow_count() == 1
+      assert Burrow.harness(Burrow.get()) == "openai_compatible"
+    end
+
+    test "ensure/2 refuses a harness outside AgentRuntime.valid_harnesses/0" do
+      owner = admin!()
+
+      for harness <- ~w(deepseek bogus) do
+        assert_raise FunctionClauseError, fn -> Burrow.ensure(owner.id, harness) end
+      end
+
+      assert Burrow.get() == nil
+    end
+  end
 end

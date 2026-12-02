@@ -50,6 +50,48 @@ Runs a Burrow install's native agents (core task 01a10322). TypeScript on bun.
   terminal is core's decision alone (TerminalViewChannel, on the runtime's
   current owner).
 
+## The sandboxed harness: `openai_compatible` (core task 01a2337d)
+
+An `openai_compatible` agent runs the pi coding agent (pinned in
+`versions.env`, installed with `--ignore-scripts`, its third-party notices in
+`/usr/local/share/doc/burrow-agent-host/`) against an OpenAI-compatible
+endpoint the owner chose. It is the one native agent with a real boundary:
+
+- **User**: `agent-<short id>` in group `burrow-sandboxed`, which has no
+  sudoers entry; never in `burrow-agents`. The drop-in sets
+  `NoNewPrivileges=yes` and stops (no restart loop) on exits 2, 3, 4 and 5.
+- **Two processes** (`src/pi_runner.ts`): burrow-cli's bridge, `burrow pi
+  --no-session`, runs OUTSIDE and holds the runtime token and the endpoint
+  key; the engine runs INSIDE `bwrap` (`src/sandbox.ts`) with every namespace
+  unshared (network included), `--disable-userns`, `--die-with-parent`,
+  `--new-session`, no capabilities and no_new_privs.
+- **Mounts**: read-only `/usr`, `/lib*`, `/bin`, `/sbin`, the CA bundle and a
+  generated `/etc/passwd` + `/etc/group`; tmpfs `/tmp` and `$HOME`; the work
+  dir read-write at `/workspace`; the bridge's socket dir at `/run/burrow-pi`.
+  `/etc/burrow-agents`, `/home`, the host's `/run` and `/proc` and every other
+  agent are not there.
+- **Network**: only `lo`. The engine reaches its model and this install's MCP
+  through the bridge's `model.sock` and `mcp.sock` only.
+- **Fail closed**: before the bridge starts, the runner runs a self-test in
+  the same sandbox (bwrap starts, `/etc/burrow-agents` absent, only `lo`,
+  no_new_privs set, a TCP connect to the endpoint's own address fails). A
+  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`
+  and the agent is not started.
+- Its env file holds only `BURROW_AGENT_ID`, `BURROW_AGENT_HARNESS`,
+  `BURROW_MCP_URL` (this install's own), the endpoint's URL and model, and
+  the key. `agent.check_auth` answers from the bridge's status file; "Recent
+  output" is the bridge's journal, scrubbed with the endpoint rules (`src/pane.ts`).
+
+bwrap needs user namespaces. In the `contained` profile that means the
+agent-host container must be able to create nested ones (see
+`test/isolation/` for what was measured); on a `full_machine` Ubuntu host
+with `kernel.apparmor_restrict_unprivileged_userns=1` the agent host grants
+`userns` to `/usr/bin/bwrap` with an AppArmor profile (`src/apparmor.ts`).
+That profile lets every local user create user namespaces through bwrap, so
+it exists only while an `openai_compatible` agent is enabled on the host: it
+is written and loaded on the start that enables one, and unloaded and removed
+at boot or on the start that leaves none. The installer does not write it.
+
 Environment: `BURROW_CORE_URL`, `AGENT_HOST_TOKEN`, and `AGENT_HOST_PROFILE`
 (`full_machine` or `contained`). The profile is reported to core as is, and
 core does not branch on it.

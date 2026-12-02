@@ -54,9 +54,16 @@
  *    unit supervises the bridge directly, with systemd's restart.
  * 3. Ready (status `ready`) is: the unit is active and `codex login status`
  *    exits 0. `burrow pane-status` reads a Claude pane and is not used.
+ *
+ * HARNESS `openai_compatible` (core task 01a2337d stage 3): pi_runner.ts.
+ * The bridge (`burrow pi --no-session`) runs here, outside; the engine runs
+ * in a per-agent bwrap sandbox (sandbox.ts) after a self-test that fails
+ * closed.
  */
 import { mkdirSync } from "node:fs";
 import { SESSION, statusFile } from "./ids.ts";
+import { SANDBOXED_HARNESS } from "./ids.ts";
+import { livePiRunnerIo, runPiAgent } from "./pi_runner.ts";
 import { userInfo } from "node:os";
 import { assertCodexTerminal, superviseTerminalHost, type CodexTerminal, type TerminalHostIo } from "./terminal_host.ts";
 import {
@@ -190,6 +197,10 @@ if (import.meta.main) {
     log: io.log,
     stopping: io.stopping,
   };
+  if (process.env.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
+    // core task 01a2337d stage 3: the bridge outside, the engine in a sandbox (pi_runner.ts).
+    process.exit(await runPiAgent(livePiRunnerIo(agentId, io.log)));
+  }
   if (process.env.BURROW_AGENT_HARNESS === "codex") {
     const codexHome = codexHomeFor(process.cwd());
     mkdirSync(codexHome, { recursive: true, mode: 0o700 });

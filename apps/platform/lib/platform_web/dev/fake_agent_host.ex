@@ -10,7 +10,11 @@ defmodule PlatformWeb.Dev.FakeAgentHost do
     * `POST /dev/fake-agent-host/claude-login/<mode>` switches the fake Claude
       subscription login (task 01a1b365): `ok` (the default; the one good
       code signs in as `owner@example.com` on `max`), `no_subscription` or
-      `timeout` (the fake host answers nothing).
+      `timeout` (the fake host answers nothing);
+    * `POST /dev/fake-agent-host/<agent_id>/condition/<name>` makes that
+      `openai_compatible` agent report a condition (task 01a2337d):
+      `endpoint_unreachable`, `sandbox_unavailable`, `config_invalid`, or
+      `ok` again.
 
   Answers JSON. 404 for an agent the fake host never started, 409 for a
   non-codex agent, 503 when the fake host is not running.
@@ -45,7 +49,23 @@ defmodule PlatformWeb.Dev.FakeAgentHost do
     end
   end
 
+  def call(%Plug.Conn{method: "POST", path_info: [agent_id, "condition", name]} = conn, _opts) do
+    condition = Enum.find(FakeHost.conditions(), &(Atom.to_string(&1) == name))
+
+    case FakeHost.set_condition(agent_id, condition) do
+      :ok ->
+        json(conn, 200, %{"ok" => true, "condition" => name})
+
+      {:error, reason} ->
+        json(conn, condition_status(reason), %{"error" => Atom.to_string(reason)})
+    end
+  end
+
   def call(conn, _opts), do: json(conn, 404, %{"error" => "not_found"})
+
+  defp condition_status(:not_running), do: 503
+  defp condition_status(:not_openai_compatible), do: 409
+  defp condition_status(_unknown), do: 404
 
   defp json(conn, status, body) do
     conn

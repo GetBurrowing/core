@@ -521,6 +521,71 @@ defmodule Platform.Agents.NativeAgentsTest do
     |> Task.await(30_000)
   end
 
+  describe "the openai_compatible harness (task 01a2337d stage 1)" do
+    alias Platform.Agents.Harness.OpenaiCompatible
+
+    defp start_file_keys(agent),
+      do: agent |> NativeAgents.start_files() |> Enum.map(& &1["key"]) |> Enum.sort()
+
+    defp start_file(agent, key),
+      do: agent |> NativeAgents.start_files() |> Enum.find(&(&1["key"] == key))
+
+    test "create/3 runs it and seeds its instructions and settings files" do
+      owner = create_user()
+
+      assert {:ok, agent, %AgentRuntime{harness: "openai_compatible"}} =
+               NativeAgents.create(owner.id, %{name: "Pia", harness: "openai_compatible"})
+
+      assert start_file_keys(agent) ==
+               Enum.sort([OpenaiCompatible.instructions_path(), OpenaiCompatible.settings_path()])
+
+      assert start_file(agent, OpenaiCompatible.settings_path())["content"] ==
+               OpenaiCompatible.settings_seed()
+
+      instructions = start_file(agent, OpenaiCompatible.instructions_path())["content"]
+      assert instructions =~ "You run an OpenAI-compatible agent harness"
+      refute instructions =~ "Claude Code"
+      refute instructions =~ "Codex CLI"
+    end
+
+    test "set_harness/2 switches a claude_code agent to it and seeds its files" do
+      owner = create_user()
+      {:ok, agent, _} = NativeAgents.create(owner.id, %{name: "Swap", harness: "claude_code"})
+
+      assert {:ok, %AgentRuntime{harness: "openai_compatible"}} =
+               NativeAgents.set_harness(agent, "openai_compatible")
+
+      assert NativeAgents.get_managed_runtime(agent).harness == "openai_compatible"
+      assert OpenaiCompatible.instructions_path() in start_file_keys(agent)
+      assert OpenaiCompatible.settings_path() in start_file_keys(agent)
+
+      assert {:ok, %AgentRuntime{harness: "openai_compatible"}} =
+               NativeAgents.set_harness(agent, "openai_compatible")
+    end
+
+    test "set_harness/2 still refuses a harness that is not valid" do
+      owner = create_user()
+      {:ok, agent, _} = NativeAgents.create(owner.id, %{name: "Keep", harness: "codex"})
+
+      for harness <- ~w(deepseek bogus) do
+        assert {:error, {:unsupported_harness, ^harness}} =
+                 NativeAgents.set_harness(agent, harness)
+      end
+
+      assert NativeAgents.get_managed_runtime(agent).harness == "codex"
+    end
+
+    test "identity_template/2 names each harness; claude_code and codex are unchanged" do
+      assert NativeAgents.identity_template("A", "openai_compatible") =~
+               "You run an OpenAI-compatible agent harness on this\nserver"
+
+      assert NativeAgents.identity_template("A", "codex") =~ "You run Codex CLI on this\nserver"
+
+      assert NativeAgents.identity_template("A", "claude_code") =~
+               "You run Claude Code on this\nserver"
+    end
+  end
+
   defp restore_env(key, nil), do: Application.delete_env(:platform, key)
   defp restore_env(key, value), do: Application.put_env(:platform, key, value)
 end

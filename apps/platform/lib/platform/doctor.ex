@@ -11,7 +11,12 @@ defmodule Platform.Doctor do
   ## The checkup (`checkup/1`): reads only
 
     * **agents** — every native agent whose host last reported `crashed` or
-      `needs_login` (`Platform.AgentHost.status/1`), with its desired state;
+      `needs_login` (`Platform.AgentHost.status/1`), with its desired state,
+      plus an `openai_compatible` agent that runs but reports its endpoint
+      unreachable. Such an agent's condition (`Platform.AgentHost.Condition`:
+      `sandbox_unavailable`, `config_invalid`, `endpoint_unreachable`) rides
+      on its finding, and it is listed like the others with the condition and
+      its fix (task 01a2337d stage 4);
     * **stuck dispatches** — `blocked` execution leases, split into
       dependency waits and human waits (`ExecutionLease.wait_kind/1`), and
       `active` leases already past `expires_at`;
@@ -42,7 +47,9 @@ defmodule Platform.Doctor do
 
   ## Never healed, always escalated
 
-  A login (`needs_login` needs a human's credential), a held update (a human
+  An agent with a condition (restarting cannot create a sandbox, fix a
+  refused setting or bring an endpoint back: the escalation names the
+  reason and the fix), a login (`needs_login` needs a human's credential), a held update (a human
   chooses whether an irreversible release goes out), a crash that came back
   after a restart, a failed restart, and an agent host that is not connected.
   The doctor never stops, deletes, rolls back, deploys, migrates, clears a
@@ -55,6 +62,7 @@ defmodule Platform.Doctor do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.AgentHost
+  alias Platform.AgentHost.Condition
   alias Platform.Agents.NativeAgents
   alias Platform.Audit
   alias Platform.Orchestration.BlockerReassessment
@@ -73,9 +81,10 @@ defmodule Platform.Doctor do
   @type agent_finding :: %{
           agent_id: String.t(),
           name: String.t(),
-          state: :crashed | :needs_login,
+          state: :crashed | :needs_login | :running,
           desired_state: String.t() | nil,
-          detail: String.t() | nil
+          detail: String.t() | nil,
+          condition: Condition.t() | nil
         }
 
   @typedoc "The checkup snapshot."
@@ -185,11 +194,7 @@ defmodule Platform.Doctor do
     [
       {"Healed this run", healed},
       {"Escalated to the human this run", Enum.map(escalations, & &1.question)},
-      {"Unwell agents",
-       Enum.map(checkup.agents, fn a ->
-         "#{a.name} (#{a.agent_id}): #{a.state}, meant to be #{a.desired_state || "unknown"}" <>
-           detail_suffix(a.detail)
-       end)},
+      {"Unwell agents", Enum.map(checkup.agents, &agent_line/1)},
       {"Dependency waits", Enum.map(checkup.dependency_waits, &lease_line/1)},
       {"Human waits", Enum.map(checkup.human_waits, &lease_line/1)},
       {"Active leases past expiry", Enum.map(checkup.expired_leases, &lease_line/1)},
@@ -221,13 +226,15 @@ defmodule Platform.Doctor do
   defp unwell_agents do
     for %{agent: agent, runtime: runtime} <- NativeAgents.list(),
         %{state: state} = status <- [AgentHost.status(agent)],
-        state in [:crashed, :needs_login] do
+        condition <- [Condition.of(status)],
+        state in [:crashed, :needs_login] or not is_nil(condition) do
       %{
         agent_id: agent.id,
         name: agent.name,
         state: state,
         desired_state: runtime.desired_state,
-        detail: Map.get(status, :detail)
+        detail: Map.get(status, :detail),
+        condition: condition
       }
     end
     |> Enum.take(@list_cap)
@@ -285,6 +292,25 @@ defmodule Platform.Doctor do
   end
 
   # ── heals ──
+
+  # A condition is not healed by a restart: the sandbox still cannot be
+  # created, the setting is still refused, the endpoint is still down. Say
+  # which, with the reason the host gave and what would change it. An agent
+  # meant to be stopped is left alone, as a crash is.
+  defp heal_agent(
+         %{condition: {kind, reason}, desired_state: "running"} = agent,
+         _actor_id,
+         _restart,
+         _now
+       ) do
+    {:escalate,
+     %{
+       question: "#{agent.name}: #{String.downcase(Condition.label(kind))}",
+       detail: Condition.explanation(kind, reason, agent.name) <> " " <> Condition.fix(kind)
+     }}
+  end
+
+  defp heal_agent(%{condition: {_kind, _reason}}, _actor_id, _restart, _now), do: :noop
 
   defp heal_agent(%{state: :needs_login} = agent, _actor_id, _restart, _now) do
     {:escalate,
@@ -446,6 +472,17 @@ defmodule Platform.Doctor do
         reason when is_binary(reason) and reason != "" -> ": " <> String.slice(reason, 0, 160)
         _ -> ""
       end
+  end
+
+  defp agent_line(%{condition: {kind, reason}} = a) do
+    "#{a.name} (#{a.agent_id}): #{Condition.label(kind)}, #{a.state}, meant to be " <>
+      "#{a.desired_state || "unknown"}. " <>
+      Condition.explanation(kind, reason, a.name) <> " Fix: " <> Condition.fix(kind)
+  end
+
+  defp agent_line(a) do
+    "#{a.name} (#{a.agent_id}): #{a.state}, meant to be #{a.desired_state || "unknown"}" <>
+      detail_suffix(a.detail)
   end
 
   defp detail_suffix(detail) when is_binary(detail) and detail != "", do: " (#{detail})"

@@ -32,7 +32,19 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { envFile } from "./ids.ts";
 
-export type AuthResult = "ok" | "rejected" | "unknown";
+export type AuthResult = "ok" | "rejected" | "unknown" | "endpoint_unreachable";
+
+/**
+ * `agent.check_auth` for the sandboxed `openai_compatible` harness (core task
+ * 01a2337d stage 3): no request from here (this host never holds a route the
+ * sandbox lacks, and the key is the bridge's). The bridge's own status file
+ * answers: `ok`, `endpoint_unreachable`, anything else `unknown`. Pure.
+ */
+export function piAuthResult(status: { state?: unknown } | null): AuthResult {
+  if (status?.state === "ok") return "ok";
+  if (status?.state === "endpoint_unreachable") return "endpoint_unreachable";
+  return "unknown";
+}
 
 export const DEFAULT_API_BASE = "https://api.anthropic.com";
 export const CHECK_TIMEOUT_MS = 8_000;

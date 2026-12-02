@@ -293,6 +293,7 @@ class FullMachineTest(unittest.TestCase):
                 "CLAUDE_CODE_VERSION",
                 "CODEX_VERSION",
                 "NODE_VERSION",
+                "PI_CODING_AGENT_VERSION",
             ],
         )
         perms, text = self.files[agents.VERSIONS_PATH]
@@ -360,6 +361,19 @@ class FullMachineTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-agent-host-setup"
         ]
         self.assertNotIn("update-ca-certificates", acme[1])
+
+    def test_the_setup_script_never_writes_the_bwrap_apparmor_profile(self):
+        # core task 01a2337d stage 4: the profile grants every local user user
+        # namespaces through /usr/bin/bwrap, so the agent host writes it only
+        # while an openai_compatible agent is enabled (src/apparmor.ts). A
+        # machine with no such agent is left as it was.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertNotIn("apparmor", script.lower())
+        self.assertNotIn("burrow-bwrap", script)
+        self.assertNotIn("userns", script)
+        self.assertFalse(hasattr(agents, "BWRAP_APPARMOR"))
+        self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
+        self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
 
     def test_host_packages_are_added_only_for_full_machine(self):
         for pkg in agents.FULL_MACHINE_PACKAGES:

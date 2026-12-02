@@ -131,6 +131,10 @@ defmodule Platform.Design.PlaceholderContrastTest do
     "platform_web/live/meeting_live/list_components.ex" => :global_default,
     "platform_web/components/action_patterns.ex" => :global_default,
     "platform_web/live/agent_config/agent_config_live.ex" => :global_default,
+    # Connect your AI's OpenAI-compatible endpoint fields, base URL and model
+    # id (task 01a2337d stage 4): no placeholder: utility, so the base
+    # ::placeholder rule.
+    "platform_web/live/connect_ai_live.ex" => :global_default,
     "platform_web/components/chat_message.ex" => :rule_painted,
     "platform_web/components/meetings/intents_collapse.ex" => :global_default,
     "platform_web/components/meetings/invite_control.ex" => :global_default,

@@ -1,6 +1,6 @@
 /**
  * VENDORED, VERBATIM: burrow-cli's own agent-record reader and writer at
- * BURROW_CLI_REF f2a2a22a8bfc43c43c45caf4ee79bd1214d4464a (0.21.0), so
+ * BURROW_CLI_REF 6f905f149d98d6a65b3764b157d3d993816f2b77 (0.24.0), so
  * test/runner_terminal.test.ts can read the record agent-host writes back the
  * way burrow-cli does. agent-host's tests run without a burrow-cli checkout
  * (CI's bun:1 container), so the reader cannot be imported; it is copied.
@@ -10,9 +10,9 @@
  * BURROW_CLI_REF: a test fails on a bump until this file is re-vendored from
  * the new ref, so the two formats cannot drift unnoticed.
  *
- *   src/agent_connections.ts  49-70    AgentRecord
- *   src/agent_connections.ts  93-106   canonicalDir, agentKey
- *   src/agent_connections.ts  156-220  isEnvName, isRefString, serializeAgentRecord, parseAgentRecord
+ *   src/agent_connections.ts  49-72    AgentRecord
+ *   src/agent_connections.ts  95-108   canonicalDir, agentKey
+ *   src/agent_connections.ts  158-222  isEnvName, isRefString, serializeAgentRecord, parseAgentRecord
  *   src/legacy_names.ts       60-61    URL_KEY, LEGACY_URL_KEY
  *   src/legacy_names.ts       80-100   LegacyNameConflict, Json, isObject, has
  *   src/legacy_names.ts       105-116  configUrl
@@ -22,7 +22,7 @@ import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 
-export const VENDORED_REF = "f2a2a22a8bfc43c43c45caf4ee79bd1214d4464a";
+export const VENDORED_REF = "6f905f149d98d6a65b3764b157d3d993816f2b77";
 
 // src/tmux.ts 47-52
 const SAFE_NAME = /[^A-Za-z0-9_-]+/g;
@@ -73,7 +73,7 @@ export function configUrl(raw: Json, where = "the config"): unknown {
   return fresh ? raw[URL_KEY] : raw[LEGACY_URL_KEY];
 }
 
-// src/agent_connections.ts 49-70
+// src/agent_connections.ts 49-72
 export interface AgentRecord {
   /** The canonical folder this record belongs to. */
   dir: string;
@@ -90,14 +90,16 @@ export interface AgentRecord {
   configAccess?: "owner_only" | "admins";
   /**
    * The agent session this folder's remote terminal is switched on for
-   * (src/terminal/host.ts). Set by `burrow claude --remote-terminal`, cleared
-   * when that session ends or the next launch has no flag. Absent is off. Not a
+   * (src/terminal/host.ts). Set by `burrow claude|hermes --remote-terminal`,
+   * cleared by the next launch with no flag, and when that session ends unless
+   * the launch asked for it (the roster's `remoteTerminal`); set again by a
+   * `burrow restore` replay of a launch that asked for it. Absent is off. Not a
    * secret.
    */
   remoteTerminal?: string;
 }
 
-// src/agent_connections.ts 93-106
+// src/agent_connections.ts 95-108
 /** The folder as the store keys it: symlinks resolved when it exists, else just absolute. */
 export function canonicalDir(dir: string): string {
   const abs = resolve(dir);
@@ -113,7 +115,7 @@ export function agentKey(dir: string): string {
   return `${sanitizeSessionName(basename(canon))}-${createHash("sha256").update(canon).digest("hex").slice(0, 16)}`;
 }
 
-// src/agent_connections.ts 156-220
+// src/agent_connections.ts 158-222
 const isEnvName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v);
 const isRefString = (v: unknown): v is string =>
   typeof v === "string" && (v.startsWith("file:") || v.startsWith("keychain:"));

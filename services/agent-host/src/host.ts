@@ -59,16 +59,19 @@ import {
   parseStart,
   statusSaysLogin,
   startAgent,
+  knownSecrets,
+  readPiStatus,
+  type PiStatus,
   stopAgent,
   type AgentsDeps,
   type Observation,
   type StartCommand,
 } from "./agents.ts";
-import { checkApiKey, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
+import { checkApiKey, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
 import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.ts";
-import { homeDir, isAgentId, userName, workDir } from "./ids.ts";
+import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
-import { agentPane } from "./pane.ts";
+import { agentPane, redactSandboxedOutput } from "./pane.ts";
 import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
 import { assertNoSecretsInArgv } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
@@ -317,6 +320,15 @@ export class Host {
   async handlePane(payload: Payload, pane: PaneDeps = { statusSaysLogin }): Promise<void> {
     const { agent_id: agentId, lines, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return;
+    const env = this.auth.readEnv(agentId);
+    if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
+      // No pane: the bridge's own journal lines, scrubbed again with the
+      // endpoint rules and every secret this host holds (pane.ts).
+      const raw = await agentLogs(this.deps, agentId, typeof lines === "number" ? lines : 80);
+      const out = redactSandboxedOutput(raw, [...knownSecrets(env), ...this.deps.secrets.values()]);
+      await this.transport.push("agent.pane", { ref, agent_id: agentId, lines: out.lines, hidden: out.hidden, harness: SANDBOXED_HARNESS });
+      return;
+    }
     const out = await agentPane(this.deps.runner, agentId, typeof lines === "number" ? lines : 80, pane.statusSaysLogin(agentId));
     await this.transport.push("agent.pane", { ref, agent_id: agentId, lines: out.lines, hidden: out.hidden });
   }
@@ -350,7 +362,11 @@ export class Host {
     const { agent_id: agentId, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return Promise.resolve();
     return this.enqueue(agentId, async () => {
-      const result = await checkApiKey(this.auth.readEnv(agentId), this.auth.fetch);
+      const env = this.auth.readEnv(agentId);
+      const result =
+        env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
+          ? piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId))
+          : await checkApiKey(env, this.auth.fetch);
       this.deps.log(`agent ${agentId}: API key check: ${result}`);
       await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
       if (result === "rejected") {
@@ -426,6 +442,8 @@ export interface RestartDeps {
 export interface AuthDeps {
   readEnv(agentId: string): Record<string, string> | null;
   fetch: Fetch;
+  /** The sandboxed harness's status file (agents.ts readPiStatus). */
+  readPiStatus?(agentId: string): PiStatus | null;
 }
 
 export const liveAuthDeps: AuthDeps = {

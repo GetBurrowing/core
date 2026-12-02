@@ -51,8 +51,10 @@ NODE_VERSION=22.23.3
 BUN_VERSION=1.4.2
 CLAUDE_CODE_VERSION=2.1.295
 CODEX_VERSION=0.162.0
-# burrow-cli v0.21.0 (GetBurrowing/burrow-cli f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
-BURROW_CLI_REF=f2a2a22a8bfc43c43c45caf4ee79bd1214d4464a
+# The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
+PI_CODING_AGENT_VERSION=1.7.0
+# burrow-cli v0.24.0 (GetBurrowing/burrow-cli 6f905f1, PR #67): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
+BURROW_CLI_REF=6f905f149d98d6a65b3764b157d3d993816f2b77
 """
 
 # services/agent-host/packaging/sudoers-burrow-agents, verbatim.
@@ -147,8 +149,24 @@ EXEC_MODE = 0o755
 # Claude Code 2.x needs node >= 22 and Ubuntu noble ships 18, so
 # install-tools.sh installs the pinned node from nodejs.org. Chromium is a
 # snap on noble (its apt package is a transitional wrapper), installed by the
-# setup script.
-FULL_MACHINE_PACKAGES = ["tmux", "git", "curl", "ca-certificates", "xz-utils", "unzip", "cron"]
+# setup script. bubblewrap is the sandbox an openai_compatible agent's engine
+# runs in (core task 01a2337d; services/agent-host/src/sandbox.ts).
+FULL_MACHINE_PACKAGES = [
+    "tmux",
+    "git",
+    "curl",
+    "ca-certificates",
+    "xz-utils",
+    "unzip",
+    "cron",
+    "bubblewrap",
+]
+
+# The bwrap AppArmor profile (Ubuntu's restriction on unprivileged user
+# namespaces) is NOT written here: it grants every local user user namespaces
+# through /usr/bin/bwrap, so the agent host writes it only while an
+# openai_compatible agent is enabled and removes it after (core task
+# 01a2337d stage 4, services/agent-host/src/apparmor.ts).
 
 
 def _header(plan):
