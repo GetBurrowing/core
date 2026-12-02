@@ -464,10 +464,16 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # digests return to their pre-01a1eaf6 values. The surface
     # `showrunner.run_sheet` leaves both surface lists. Names, bundles and
     # metrics are unchanged. Measured on the test host at the stage's branch.
-    @previous_tool_digest_off "3a1f5268b952a0bb0f97c64d34664258faa0ed8c761994bf172e381d8d9d07b8"
-    @previous_tool_digest_on "4ee0008495a20c3b9c1bff68718e125ea3f1cf2f3ecaaebd54621eb79c7e4fe1"
-    @main_tool_digest_off "067905692af039cd2ab807c484bd6ef6034bfa32d2afaab1923136b2f2018906"
-    @main_tool_digest_on "6422657ccb90bb1d589fb5cbfab2e0ae4cfcf6f0366923c94ec4ce642192de65"
+    # Re-pinned by task 01a2350b: the `task_create` and `task_update`
+    # descriptions (and their `auto_approve_plan` parameter text) now say an
+    # agent-typed flat assignee fills every absent phase slot with or without
+    # the flag, so all six tool-definition digests move (flag off and on).
+    # Names, bundles, kinds and metrics are unchanged. Measured by CI
+    # 46842790319 on the PR #326 merge ref.
+    @previous_tool_digest_off "780628a4ff554b7e2d4b2f25c94a0eff23d5c957e140c0d904700c55339bc560"
+    @previous_tool_digest_on "cb1c9eae1d9f5e14a747ec0d6acdc9245415951ea988a221372cf7ea692745d9"
+    @main_tool_digest_off "11a4dd168d2bb4bc51b2eddcbe5c5671dbc5b31e50b7195715be05dee9e5f234"
+    @main_tool_digest_on "7ae2944c4f6abd8195176cfbf6d0723802c12fe6a26cdbdd192be4bebae44d0d"
     @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
     @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
     @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
@@ -693,7 +699,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "cb00643884f04e18319270a362c3ea38910a60e5aa9ed9a38ac5a7879045f0c1"
+               "8df6840c722745fdad305b7b83157362e6c212905b6d660e12e73ee9d1aa8ec3"
              ]
     end
 
@@ -716,7 +722,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "5d84ae9274ab574c11a0d7e222b37079a48e9d5ad2a0915be7f8ba30396a94d8"
+               "62b844a7d349a0b80cc3dbf19a74ade61c0e76398d61b7f3498be8752cf6bbb0"
              ]
     end
 
