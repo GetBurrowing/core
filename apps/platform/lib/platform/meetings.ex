@@ -8558,7 +8558,12 @@ defmodule Platform.Meetings do
             offline_error
         end
 
-      {:error, _reason} = error ->
+      {:error, :no_runtime} = error ->
+        Logger.error(
+          "[Meetings] meeting dispatch NOT possible: agent=#{agent.slug} id=#{agent.id} " <>
+            "has no linked AgentRuntime, so no runtime can receive it"
+        )
+
         error
     end
   end
@@ -8813,10 +8818,11 @@ defmodule Platform.Meetings do
         {:ok, target}
 
       {:error, _reason} ->
-        Logger.error(
-          "[Meetings] meeting dispatch NOT possible: agent=#{agent.slug} id=#{agent.id} " <>
-            "has no linked AgentRuntime, so no runtime can receive it"
-        )
+        # Info, not error: this resolver is also a READ (`voice_reachable?/1`,
+        # `VoiceSeatCache`, and `Meetings.Readiness` behind `/health` once a
+        # minute). The error belongs to a dispatch that was actually refused,
+        # so `dispatch_meeting_join/3` logs it.
+        Logger.info("[Meetings] voice target for agent=#{agent.slug}: no linked AgentRuntime")
 
         {:error, :no_runtime}
     end
