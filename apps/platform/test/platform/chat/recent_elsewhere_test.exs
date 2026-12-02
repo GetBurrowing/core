@@ -18,18 +18,24 @@ defmodule Platform.Chat.RecentElsewhereTest do
     5. A source space of another tenant is excluded.
     6. An entry older than the agent's `history_visible_from` in its source
        space is excluded.
+    7. A destination with no org of its own (a DM or group) admits an org
+       space only when every human in it belongs to that org (stage 3,
+       orchestrator ruling): an org-A channel reaches a DM with an org-A
+       person and never a DM with an org-B-only person, while an org-B
+       channel does reach that DM (positive control).
 
   Each test runs its own index under its own name and table.
   """
   use Platform.DataCase, async: false
 
+  alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.{Participant, RecentElsewhere}
   alias Platform.Chat.RecentElsewhere.Index
   alias Platform.Repo
   alias Platform.Tenancy
-  alias Platform.Tenancy.Org
+  alias Platform.Tenancy.{Org, OrgMembership}
 
   @header "[Recently, elsewhere: context from your other conversations. Not part of the message you are answering.]"
   @footer "[End of recently, elsewhere]"
@@ -76,6 +82,25 @@ defmodule Platform.Chat.RecentElsewhereTest do
       parent_org_id: acme.id
     })
     |> Repo.insert!()
+  end
+
+  # A real user with a membership in each of `orgs`: a destination with no
+  # org resolves its audience from its humans' memberships.
+  defp member!(orgs) do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%User{
+        email: "elsewhere-#{n}@example.com",
+        name: "Elsewhere Member #{n}",
+        oidc_sub: "oidc-elsewhere-#{n}"
+      })
+
+    for org <- orgs do
+      Repo.insert!(%OrgMembership{user_id: user.id, org_id: org.id, role: "member"})
+    end
+
+    user
   end
 
   defp channel!(name, attrs \\ %{}) do
@@ -152,7 +177,9 @@ defmodule Platform.Chat.RecentElsewhereTest do
     index = start_index()
     agent = agent!()
     org = org!("acme-team")
-    a_user = Ecto.UUID.generate()
+    # Avery belongs to the channels' org, so the org's channel content may
+    # reach Avery's conversations that have no org of their own.
+    a_user = member!([org]).id
 
     dm_a = direct!("dm")
     agent_in_dm = join_agent!(dm_a, agent)
@@ -401,5 +428,57 @@ defmodule Platform.Chat.RecentElsewhereTest do
     assert %{text: text} = build(index, agent, agent_in_dest, destination, ask)
     assert text =~ "said after the agent was granted"
     refute text =~ "said before the agent was granted"
+  end
+
+  # ── (7) a destination with no org: its humans' orgs ───────────────────
+
+  defp two_tenants do
+    index = start_index()
+    agent = agent!()
+    org_a = org!("tenant-a")
+    org_b = org!("tenant-b")
+
+    a_notes = channel!("a-notes", %{org_id: org_a.id})
+    join_agent!(a_notes, agent)
+    post!(a_notes, human!(a_notes, "Ana"), "org a deploy checklist lives in the wiki")
+
+    b_notes = channel!("b-notes", %{org_id: org_b.id})
+    join_agent!(b_notes, agent)
+    post!(b_notes, human!(b_notes, "Ben"), "org b release train leaves friday")
+
+    %{index: index, agent: agent, org_a: org_a, org_b: org_b, a_notes: a_notes, b_notes: b_notes}
+  end
+
+  defp dm_with!(ctx, user, name) do
+    dm = direct!("dm")
+    agent_in_dm = join_agent!(dm, ctx.agent)
+    person = human!(dm, name, user.id)
+    ask = post!(dm, person, "what is new with the deploy and the release?")
+    sync(ctx.index)
+    {dm, agent_in_dm, ask}
+  end
+
+  test "(7a) an org-A channel reaches a DM with an org-A person" do
+    ctx = two_tenants()
+    {dm, agent_in_dm, ask} = dm_with!(ctx, member!([ctx.org_a]), "Avery")
+
+    assert dm.org_id == nil
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_dm, dm, ask)
+    assert text =~ "org a deploy checklist"
+    assert ctx.a_notes.id in spaces
+    refute text =~ "org b release train"
+  end
+
+  test "(7b) an org-A channel never reaches a DM with an org-B-only person" do
+    ctx = two_tenants()
+    {dm, agent_in_dm, ask} = dm_with!(ctx, member!([ctx.org_b]), "Blair")
+
+    assert dm.org_id == nil
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_dm, dm, ask)
+    # Positive control: the block was built, from the org-B channel.
+    assert text =~ "org b release train"
+    assert ctx.b_notes.id in spaces
+    refute text =~ "org a deploy checklist"
+    refute ctx.a_notes.id in spaces
   end
 end
