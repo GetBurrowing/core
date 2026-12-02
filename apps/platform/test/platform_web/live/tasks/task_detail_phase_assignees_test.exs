@@ -14,6 +14,7 @@ defmodule PlatformWeb.Tasks.TaskDetailPhaseAssigneesTest do
 
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
+  alias Platform.Federation.ToolSurface
   alias Platform.{Repo, Tasks}
 
   defp authenticated_conn(conn) do
@@ -82,6 +83,18 @@ defmodule PlatformWeb.Tasks.TaskDetailPhaseAssigneesTest do
   defp row_text(node) do
     text(LazyHTML.query(node, "[data-role=phase-assignee-label]")) <>
       " " <> text(LazyHTML.query(node, "[data-role=phase-assignee-copy]"))
+  end
+
+  defp open_phase(view, phase) do
+    view
+    |> element(~s(#tasks-detail [data-role=phase-assignee-row][data-phase="#{phase}"]))
+    |> render_click()
+  end
+
+  defp submit(view, assignees) do
+    view
+    |> form("form[phx-submit=\"save_assignees\"]", %{"assignees" => assignees})
+    |> render_submit()
   end
 
   defp attr(node, name), do: node |> LazyHTML.attribute(name) |> List.first()
@@ -301,5 +314,96 @@ defmodule PlatformWeb.Tasks.TaskDetailPhaseAssigneesTest do
     send(view.pid, {:assignees_saved, task.id})
 
     assert row_text(row(render(view), "review")) == "Validation Ardent (Phase Rows)"
+  end
+  # ── An untouched blank select leaves an absent slot absent (stage 4) ──
+  #
+  # Review round 1 found the Advanced save writing every phase: a select
+  # left blank because no slot was ever stored became `%{}`, a deliberate
+  # "same as task assignee" clear the flat fill never overwrites.
+  describe "Advanced save over never-stored slots (task 01a2350b stage 4)" do
+    test "changing only Review keeps the absent execution slot absent, so a later flat write fills it",
+         %{conn: conn} do
+      project = create_project()
+      a = create_agent("Ardent (Phase Rows)")
+      b = create_agent("Brisk (Phase Rows)")
+
+      task =
+        create_task(project, %{
+          assignee_id: a.id,
+          assignee_type: "agent",
+          phase_assignees: %{"planning" => entry(a), "review" => entry(b)}
+        })
+
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks/#{task.id}")
+      open_phase(view, "review")
+
+      # Execution's select is blank only because no slot was stored.
+      submit(view, %{"planning" => a.id, "execution" => "", "review" => ""})
+
+      saved = Tasks.get_task_record(task.id).phase_assignees
+      refute Map.has_key?(saved, "execution")
+      assert saved["review"] == %{}
+      assert saved["planning"] == entry(a)
+
+      {:ok, _} =
+        ToolSurface.execute(
+          "task_update",
+          %{"task_id" => task.id, "assignee_id" => b.id, "assignee_type" => "agent"},
+          %{}
+        )
+
+      assert Tasks.get_task_record(task.id).phase_assignees["execution"] == entry(b)
+
+      {:ok, _view, html} = live(authenticated_conn(conn), ~p"/tasks/#{task.id}")
+      assert row_text(row(html, "execution")) == "Implementation Brisk (Phase Rows)"
+      assert attr(row(html, "execution"), "data-source") == "phase"
+    end
+
+    test "choosing blank over a STORED execution assignee still writes the %{} clear",
+         %{conn: conn} do
+      project = create_project()
+      a = create_agent("Ardent (Phase Rows)")
+      b = create_agent("Brisk (Phase Rows)")
+
+      task =
+        create_task(project, %{
+          assignee_id: a.id,
+          assignee_type: "agent",
+          phase_assignees: %{"planning" => entry(a), "execution" => entry(b)}
+        })
+
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks/#{task.id}")
+      open_phase(view, "execution")
+      submit(view, %{"planning" => a.id, "execution" => "", "review" => ""})
+
+      saved = Tasks.get_task_record(task.id).phase_assignees
+      assert saved["execution"] == %{}
+      refute Map.has_key?(saved, "review")
+    end
+
+    test "a blank Simple save clears stored slots and leaves absent ones absent",
+         %{conn: conn} do
+      project = create_project()
+      a = create_agent("Ardent (Phase Rows)")
+
+      task =
+        create_task(project, %{
+          assignee_id: a.id,
+          assignee_type: "agent",
+          phase_assignees: %{"planning" => entry(a)}
+        })
+
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks/#{task.id}")
+      open_phase(view, "planning")
+
+      view
+      |> element(~s(#assignee-modal button[phx-value-mode="simple"]))
+      |> render_click()
+
+      submit(view, %{"all" => ""})
+
+      saved = Tasks.get_task_record(task.id).phase_assignees
+      assert saved == %{"planning" => %{}}
+    end
   end
 end
