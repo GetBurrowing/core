@@ -21,6 +21,20 @@ defmodule PlatformWeb.CalendarEditorTest do
   @editor "#calendar-editor"
   @form "#calendar-event-form"
 
+  # Every date in this file derives from @base: the first Tuesday at least
+  # four weeks after today (UTC), so @base and @base + 1 are weekdays. A
+  # literal date expires: a call-backed event whose scheduled end has passed
+  # is no longer editable (`Meetings.can_edit_meeting?/3`), so the Edit
+  # tests fail from the moment it ends. Test modules compile on every run,
+  # so @base is computed when the suite runs.
+  @zone "America/Chicago"
+  @base (fn ->
+           d = Date.add(Date.utc_today(), 28)
+           Date.add(d, Integer.mod(2 - Date.day_of_week(d), 7))
+         end).()
+  @base_iso Date.to_iso8601(@base)
+  @next_iso Date.to_iso8601(Date.add(@base, 1))
+
   defmodule Quiet do
     @moduledoc "Inbox and notifications stand-in."
     def emit(attrs), do: {:ok, attrs}
@@ -53,7 +67,7 @@ defmodule PlatformWeb.CalendarEditorTest do
       conn: conn,
       org_id: org_id,
       owner: owner,
-      zone: "America/Chicago"
+      zone: @zone
     }
   end
 
@@ -118,10 +132,16 @@ defmodule PlatformWeb.CalendarEditorTest do
 
   defp timed(extra \\ %{}) do
     Map.merge(
-      %{title: "Design review", date: "2026-12-02", start: "10:00 AM", end: "11:00 AM"},
+      %{title: "Design review", date: @base_iso, start: "10:00 AM", end: "11:00 AM"},
       extra
     )
   end
+
+  # Wall-clock `time` on `date` in @zone, as UTC, through the tz database
+  # the app uses (`DateTime.new/3` + `shift_zone!/2`, as the editor does),
+  # so a DST change between now and @base moves the expected instant too.
+  defp utc_at(%Date{} = date, %Time{} = time),
+    do: date |> DateTime.new!(time, @zone) |> DateTime.shift_zone!("Etc/UTC")
 
   defp deny_meetings!(user) do
     {:ok, _} =
@@ -350,7 +370,7 @@ defmodule PlatformWeb.CalendarEditorTest do
       assert meeting.call_enabled
       assert meeting.project_id == project.id
       assert meeting.name == "Design review"
-      assert event.starts_at == ~U[2026-12-02 16:00:00.000000Z]
+      assert event.starts_at == utc_at(@base, ~T[10:00:00.000000])
       assert render(view) =~ "Event created"
     end
 
@@ -394,12 +414,12 @@ defmodule PlatformWeb.CalendarEditorTest do
       {:ok, event} =
         Platform.Calendar.create_event(Platform.Access.Scope.for_user(ctx.owner), %{
           title: "Old plain",
-          starts_at: ~U[2026-12-03 15:00:00Z],
-          ends_at: ~U[2026-12-03 16:00:00Z],
+          starts_at: utc_at(Date.add(@base, 1), ~T[09:00:00]),
+          ends_at: utc_at(Date.add(@base, 1), ~T[10:00:00]),
           time_zone: ctx.zone
         })
 
-      view = open!(ctx, "/calendar?date=2026-12-03&select=#{event.id}")
+      view = open!(ctx, "/calendar?date=#{@next_iso}&select=#{event.id}")
       view |> element("[data-role=calendar-details] button", "Edit") |> render_click()
 
       refute has_element?(view, "#{@editor} input[data-role=f-call][checked]")
@@ -495,7 +515,7 @@ defmodule PlatformWeb.CalendarEditorTest do
          ctx do
       project!(ctx)
       view = open!(ctx)
-      render_hook(view, "select_range", %{"date" => "2026-12-02", "start" => 600, "end" => 690})
+      render_hook(view, "select_range", %{"date" => @base_iso, "start" => 600, "end" => 690})
       before = counts()
 
       submit(view, %{title: "  "})
@@ -537,10 +557,10 @@ defmodule PlatformWeb.CalendarEditorTest do
       view = open!(ctx)
       before = counts()
 
-      render_hook(view, "select_range", %{"date" => "2026-12-02", "start" => 555, "end" => 645})
+      render_hook(view, "select_range", %{"date" => @base_iso, "start" => 555, "end" => 645})
 
       assert has_element?(view, "#{@editor} h2", "New event")
-      assert has_element?(view, "#{@editor} input[data-role=f-date][value='2026-12-02']")
+      assert has_element?(view, "#{@editor} input[data-role=f-date][value='#{@base_iso}']")
       assert has_element?(view, "#{@editor} input[data-role=f-s][value='9:15 AM']")
       assert has_element?(view, "#{@editor} input[data-role=f-e][value='10:45 AM']")
       assert has_element?(view, "#{@editor} input[data-role=f-call][checked]")
@@ -550,14 +570,14 @@ defmodule PlatformWeb.CalendarEditorTest do
     test "a reversed range is normalized; garbage opens nothing", ctx do
       view = open!(ctx)
 
-      render_hook(view, "select_range", %{"date" => "2026-12-02", "start" => 720, "end" => 660})
+      render_hook(view, "select_range", %{"date" => @base_iso, "start" => 720, "end" => 660})
       assert has_element?(view, "#{@editor} input[data-role=f-s][value='11:00 AM']")
       assert has_element?(view, "#{@editor} input[data-role=f-e][value='12:00 PM']")
       render_click(view, "close_editor", %{})
 
       render_hook(view, "select_range", %{"date" => "not-a-day", "start" => 600, "end" => 660})
       refute has_element?(view, @editor)
-      render_hook(view, "select_range", %{"date" => "2026-12-02", "start" => "x", "end" => 660})
+      render_hook(view, "select_range", %{"date" => @base_iso, "start" => "x", "end" => 660})
       refute has_element?(view, @editor)
     end
 
