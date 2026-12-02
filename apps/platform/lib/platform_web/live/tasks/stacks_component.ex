@@ -2166,7 +2166,7 @@ defmodule PlatformWeb.Tasks.StacksComponent do
   defp member_assignment_badge(member),
     do: (Stacks.member_overridden?(member) && "override") || "inherited"
 
-  # Stack-level analogue of the per-task `phase_assignee_id/2` — reads the
+  # Stack-level analogue of the per-task `stored_phase_assignee_id/2` — reads the
   # stack's `metadata["phase_assignees"]` default for the assignee modal.
   defp stack_phase_assignee_id(%Stack{} = stack, phase) do
     case Stacks.stack_phase_assignees(stack) |> Map.get(phase) do

@@ -7379,30 +7379,70 @@ defmodule Platform.Tasks do
   def current_phase(status) when is_binary(status),
     do: Map.get(@status_to_phase, status, "planning")
 
+  @typedoc "Where `resolve_phase_assignee/3` found the assignee."
+  @type phase_assignee_source :: :phase | :task | :stack | :none
+
+  @type resolved_phase_assignee :: %{
+          assignee_id: String.t() | nil,
+          assignee_type: String.t() | nil,
+          source: phase_assignee_source()
+        }
+
   @doc """
-  Returns `{assignee_id, assignee_type}` for the given task in the given
-  phase.
+  The ONE resolution of who owns `phase` of `task`. Dispatch reads it
+  through `assignee_for_phase/2`, the stack fan-out through
+  `Platform.Tasks.Stacks.resolve_planning_assignee/2`, and the task page
+  through `PlatformWeb.Tasks.TaskDisplay.effective_phase_assignee/3`, so the
+  page can never name an assignee the router will not use (task 01a2350b
+  stage 2). Nothing else may restate this order.
 
-  Resolution order (task 019f25f2 corrective patch):
+  Resolution order:
 
-    1. `phase_assignees[phase]` — per-phase override (granular assignment)
-    2. Top-level `assignee_id` / `assignee_type` — the coarse "task owner"
-       who owns every phase by default
-    3. `{nil, nil}` — no assignee configured
+    1. `phase_assignees[phase]` with a binary `"assignee_id"` (type
+       defaults to `"agent"`) — `source: :phase`, a chosen assignee
+    2. the top-level `assignee_id` / `assignee_type` — `source: :task`,
+       the phase follows the task assignee. A `%{}` slot (a cleared
+       override) is absent here and falls through to this step.
+    3. only when `opts[:stack]` is given AND `phase == "planning"`:
+       `Platform.Tasks.Stacks.stack_assignee_for_phase/2` — `source: :stack`
+    4. `%{assignee_id: nil, assignee_type: nil, source: :none}`
 
-  This makes the field name honest: callers asking for the current owner
-  of a phase get the right answer regardless of whether the task uses
-  granular per-phase assignment or the simpler top-level assignment.
+  The stack lookup is a pure read of the stack's metadata, so the call
+  into `Stacks` (which calls back into this function) is a call, never a
+  dependency on state.
   """
-  @spec assignee_for_phase(%Task{}, String.t()) :: {String.t() | nil, String.t() | nil}
-  def assignee_for_phase(%Task{} = task, phase) when is_binary(phase) do
-    case per_phase_assignee(task.phase_assignees, phase) do
-      {nil, nil} -> top_level_assignee(task)
-      pair -> pair
+  @spec resolve_phase_assignee(%Task{} | term(), String.t() | term(), keyword()) ::
+          resolved_phase_assignee()
+  def resolve_phase_assignee(task, phase, opts \\ [])
+
+  def resolve_phase_assignee(%Task{} = task, phase, opts) when is_binary(phase) do
+    with {:phase, {nil, nil}} <- {:phase, per_phase_assignee(task.phase_assignees, phase)},
+         {:task, {nil, nil}} <- {:task, top_level_assignee(task)},
+         {:stack, {nil, nil}} <- {:stack, stack_phase_fallback(phase, opts[:stack])} do
+      %{assignee_id: nil, assignee_type: nil, source: :none}
+    else
+      {source, {id, type}} -> %{assignee_id: id, assignee_type: type, source: source}
     end
   end
 
-  def assignee_for_phase(_, _), do: {nil, nil}
+  def resolve_phase_assignee(_, _, _), do: %{assignee_id: nil, assignee_type: nil, source: :none}
+
+  defp stack_phase_fallback("planning", stack) when not is_nil(stack),
+    do: Platform.Tasks.Stacks.stack_assignee_for_phase(stack, "planning")
+
+  defp stack_phase_fallback(_phase, _stack), do: {nil, nil}
+
+  @doc """
+  Returns `{assignee_id, assignee_type}` for the given task in the given
+  phase: the projection of `resolve_phase_assignee/3` (no stack), which
+  owns the resolution order (per-phase slot, then the top-level assignee,
+  then `{nil, nil}`; task 019f25f2 corrective patch). Dispatch reads this.
+  """
+  @spec assignee_for_phase(%Task{}, String.t()) :: {String.t() | nil, String.t() | nil}
+  def assignee_for_phase(task, phase) do
+    %{assignee_id: id, assignee_type: type} = resolve_phase_assignee(task, phase)
+    {id, type}
+  end
 
   defp per_phase_assignee(pa, phase) when is_map(pa) do
     case Map.get(pa, phase) do
