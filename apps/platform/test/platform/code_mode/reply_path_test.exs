@@ -116,8 +116,8 @@ defmodule Platform.CodeMode.ReplyPathTest do
   test "a non-posting tool inside burrow_run still works on that runtime", %{agent: agent} do
     token = openai_compatible!(agent)
 
-    assert %{"ok" => true, "result" => true} =
-             run(token, "Array.isArray(burrow.federation_status({}))", %{})
+    assert %{"ok" => true, "result" => "object"} =
+             run(token, "typeof burrow.federation_status({})", %{})
   end
 
   test "the same script on a claude_channel runtime posts", %{agent: agent, space: space} do
@@ -146,5 +146,54 @@ defmodule Platform.CodeMode.ReplyPathTest do
     assert %{"message_id" => message_id} = result_json(body)
     assert is_binary(message_id)
     assert message_count(space) == 1
+  end
+
+  describe "the predicate and the posting set" do
+    alias Platform.Agents.AgentRuntime
+    alias Platform.CodeMode.ReplyPath
+
+    # The posting names the openai_compatible bridge filters by MCP tool name.
+    @bridge_posting ~w(burrow_reply burrow_reply_with_media burrow_reply_chunk burrow_typing
+                       suite_reply suite_reply_with_media suite_reply_chunk suite_typing
+                       send_media meeting_say)
+
+    test "every bridge posting name that is a core tool is in the posting set" do
+      core = MapSet.new(Platform.Federation.ToolSurface.tool_definitions(), & &1.name)
+      core_posting = Enum.filter(@bridge_posting, &MapSet.member?(core, &1))
+
+      assert core_posting == ["send_media", "meeting_say"]
+      assert Enum.all?(core_posting, &(&1 in ReplyPath.posting_tools()))
+    end
+
+    test "only an install-managed openai_compatible runtime owns its reply path" do
+      assert ReplyPath.harness_owns_reply?(%AgentRuntime{
+               managed_by: "install",
+               harness: "openai_compatible"
+             })
+
+      refute ReplyPath.harness_owns_reply?(%AgentRuntime{
+               managed_by: nil,
+               harness: "openai_compatible"
+             })
+
+      refute ReplyPath.harness_owns_reply?(%AgentRuntime{
+               managed_by: "install",
+               harness: "claude_code"
+             })
+
+      refute ReplyPath.harness_owns_reply?(%AgentRuntime{managed_by: "install", harness: "codex"})
+      refute ReplyPath.harness_owns_reply?(%AgentRuntime{})
+      refute ReplyPath.harness_owns_reply?(nil)
+    end
+
+    test "a posting refusal is ledgered as denied under the name the script used",
+         %{agent: agent, space: space} do
+      token = openai_compatible!(agent)
+
+      assert %{"ok" => true, "run_id" => run_id} =
+               run(token, @post_script, %{"space_id" => space.id})
+
+      assert [%{tool: "send_media", status: "denied"}] = inner_rows(run_id)
+    end
   end
 end

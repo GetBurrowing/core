@@ -351,21 +351,25 @@ defmodule Platform.Federation.ToolSurface do
     [
       %{
         name: "burrow_run",
-        # Task 01a114a8 stage 3: a ten-line primer, one fact per line, so a
-        # model reads the contract before it writes its first script.
+        # Task 01a23500 stage 3: written for a small local model that, with
+        # the compact listing, sees only this text and burrow_run_describe.
+        # Limits live in `limitations` (ToolDoc folds it into the MCP
+        # description), so they are not repeated here. The worked example is
+        # pinned verbatim, and run, by burrow_run_test.exs.
         description:
           Enum.join(
             [
-              "Run a short JavaScript program (QuickJS, ES2023) that calls your Burrow tools and returns one JSON result, instead of making many tool calls one by one.",
-              "1. Bindings: every tool you can call is a function on `burrow` (also bound as `suite`, the same object): `burrow.task_get({task_id})`; `burrow.canvas_create({...})`; `burrow.call(name, args)` takes any name.",
-              "2. Calls are synchronous: each returns the tool's data (the same JSON a direct call returns) or throws an Error with `kind`, `code` and `message`.",
-              "3. Thrown kinds: forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error.",
-              "4. The last expression is the result (top-level `await` is allowed; a script that uses `return` runs as a function body). `inputs` is the JSON you pass.",
-              "5. `console.log` is captured (8 KB). There is no fetch, require, import(), timer or filesystem.",
-              "6. `store.get(key)`, `store.set(key, value, {ttl: seconds})`, `store.delete(key)`: JSON kept across runs of the same `session` (or runtime), 30 min by default, 6 h at most, ephemeral.",
-              "7. Limits: 50 tool calls, 64 MB memory, a CPU budget, 10 s wall (timeout_ms up to 30 s), a 100 KB result, 1 MB per inner result, 2 concurrent runs per runtime.",
-              "8. A failed run returns {ok: false, error: {kind, message}} with kind timeout | memory | fuel | call_limit | output_limit | script_error | forbidden.",
-              "9. Call burrow_run_describe first: with no arguments it lists your tools; with {tools: [names]} it returns their TypeScript argument and return types."
+              "Run a short JavaScript program that calls Burrow tools and returns one JSON result.",
+              "Every Burrow tool you may call is reached through burrow_run, including tools that are not in your tool list. Each one is a function on `burrow`: `burrow.task_get({task_id})`, or `burrow.call(name, args)` for any name.",
+              "Find a tool first: burrow_run_describe({query: \"task\"}) lists matching tools, then burrow_run_describe({tools: [\"task_get\"]}) gives its argument and return types.",
+              "Example call:",
+              "  script: const t = burrow.task_get({task_id: inputs.id}); ({title: t.title, status: t.status})",
+              "  inputs: {id: \"...\"}",
+              "  returns: {ok: true, result: {title: \"...\", status: \"...\"}}",
+              "The value of the last expression is the result. `inputs` is the JSON you pass.",
+              "Calls are synchronous: no await, no promises. Each call returns the tool's data or throws.",
+              "A failed call throws an Error with `kind`, `code` and `message`; kind is forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error. Catch it with try/catch.",
+              "A failed run returns {ok: false, error: {kind, message}} with kind timeout | memory | fuel | call_limit | output_limit | script_error | forbidden."
             ],
             "\n"
           ),
@@ -392,14 +396,14 @@ defmodule Platform.Federation.ToolSurface do
         returns:
           "{ok: true, result, logs, logs_truncated, calls, run_id, elapsed_ms} or {ok: false, error: {kind, message}, calls, run_id, elapsed_ms}; kind is timeout | memory | fuel | call_limit | output_limit | script_error | forbidden",
         limitations:
-          "No network, filesystem, modules, timers or setTimeout: `fetch`, `require` and `import()` fail with script_error. 50 tool calls per run (past that the run ends call_limit), 64 MB of memory, a CPU (fuel) budget and a 10 s wall limit (timeout_ms up to 30 s), a result of at most 100 KB of JSON, 1 MB per inner result. At most 2 concurrent runs per runtime and 8 per node; a run over the cap is refused with code concurrency_limit, not queued. A script can only call the tools your runtime may call; burrow_run cannot call itself. The script, inputs and result are never stored; the ledger keeps the script's sha256 and length.",
+          "No network, filesystem, modules, timers or setTimeout: `fetch`, `require` and `import()` fail with script_error. 50 tool calls per run (past that the run ends call_limit), 64 MB of memory, a CPU (fuel) budget and a 10 s wall limit (timeout_ms up to 30 s), a result of at most 100 KB of JSON, 1 MB per inner result. At most 2 concurrent runs per runtime and 8 per node; a run over the cap is refused with code concurrency_limit, not queued. A script can only call the tools your runtime may call; burrow_run cannot call itself. On a runtime whose agent harness posts its replies itself, posting tools (send_media, meeting_say) are refused inside a script with kind forbidden: reply through the harness. The script, inputs and result are never stored; the ledger keeps the script's sha256 and length. `console.log` is captured (8 KB) into `logs`. `store.get(key)`, `store.set(key, value, {ttl: seconds})` and `store.delete(key)` keep JSON across runs of the same `session` (or runtime): 30 min by default, 6 h at most, ephemeral.",
         when_to_use:
           "When an answer needs several dependent tool calls (list, then read each, then filter): one script returns the filtered result instead of every intermediate payload."
       },
       %{
         name: "burrow_run_describe",
         description:
-          "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose.",
+          "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `query`, only the tools whose name, bundle or summary contains every word of it, e.g. {query: \"task get\"}. With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose.",
         parameters: %{
           tools: %{
             type: "array",
@@ -412,6 +416,12 @@ defmodule Platform.Federation.ToolSurface do
             required: false,
             description: "Declare every tool of this bundle (see `bundles` in the result)"
           },
+          query: %{
+            type: "string",
+            required: false,
+            description:
+              "Search words, case-insensitive; a tool matches when its name, bundle or summary contains every word. Alone it filters the index; with `bundle` it narrows that bundle"
+          },
           detail: %{
             type: "string",
             required: false,
@@ -422,11 +432,11 @@ defmodule Platform.Federation.ToolSurface do
         },
         returns_schema: ReturnSchemas.for_tool("burrow_run_describe"),
         returns:
-          "{docs, tools, not_available, bundles}: `docs` is the declaration text; `tools` the names it covers; `not_available` the requested names you cannot call; `bundles` your bundles.",
+          "{docs, tools, matched, not_available, bundles, hint?}: `docs` is the declaration text; `tools` the names it covers and `matched` how many; `not_available` the requested names you cannot call; `bundles` your bundles; `hint` what to try when a query matched nothing (an empty result, not an error).",
         limitations:
           "A tool without a declared return schema is typed `unknown`, with its prose `Returns` in the doc comment. A name you cannot call is listed under `not_available` whether or not it exists. burrow_run itself is never declared (a script cannot call it).",
         when_to_use:
-          "Before writing a burrow_run script: read the index once, then fetch types for the few tools the script will call."
+          "Before writing a burrow_run script: search with `query` (or read the index once), then fetch types for the few tools the script will call."
       }
     ]
   end
