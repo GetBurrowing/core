@@ -81,4 +81,29 @@ defmodule Platform.Tasks.CreateFromRequestTest do
 
     assert Tasks.list_tasks_by_project(project.id) == []
   end
+
+  # Task 01a2350b: the web sheet and the native app file with a flat agent
+  # pair and no auto_approve_plan; every phase slot must name that agent so
+  # the task page shows the assignee dispatch will use.
+  test "a flat agent assignee fills planning, execution and review" do
+    project = project!()
+    agent = agent!()
+
+    assert {:ok, task} =
+             Tasks.create_from_request(%{
+               "project_id" => project.id,
+               "title" => "Three slots",
+               "status" => "backlog",
+               "assignee_id" => agent.id,
+               "assignee_type" => "agent"
+             })
+
+    entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+
+    assert Tasks.get_task_record(task.id).phase_assignees == %{
+             "planning" => entry,
+             "execution" => entry,
+             "review" => entry
+           }
+  end
 end
