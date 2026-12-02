@@ -30,11 +30,22 @@ defmodule Platform.Chat.RecentElsewhereTest do
        the positive control, while a same-org DM still reaches a same-org
        channel and the person's other conversation (no flow rule inside one
        company).
+    9. Root membership widens what a READER sees, never where a member's DM
+       goes (round 2 of the behavioural gate). On a real install every human
+       is a root-org member, so a root member's DM is resolved to the orgs
+       they belong to (root plus any others), not to "every org": it never
+       reaches an org-Y channel nor a DM with an org-Y-only person (each with
+       an org-Y excerpt as the control), it does reach a root channel and a
+       DM with another root member (the no-rules guard), an org-Y channel
+       excerpt still reaches the root member's DM (root reads), and on the
+       normal-install shape, users signed in through OIDC, a DM flows into a
+       root channel.
 
   Each test runs its own index under its own name and table.
   """
   use Platform.DataCase, async: false
 
+  alias Platform.Accounts
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
@@ -566,5 +577,159 @@ defmodule Platform.Chat.RecentElsewhereTest do
     assert other_text =~ "5521", "same-org DM content flows into the other conversation"
     assert a_dm.id in other_spaces
     refute other_text =~ "org b release train"
+  end
+
+  # ── (9) root membership widens reading, never a DM's reach ────────────
+
+  @root_marker "my root vault word is quartz-7740"
+
+  defp root_org!, do: Tenancy.get_root_org()
+
+  # A root-org-only person's DM with the agent, holding the root marker.
+  defp root_dm!(ctx) do
+    r_user = member!([root_org!()])
+    assert Tenancy.visibility(r_user) == :root_all
+    dm = direct!("dm")
+    join_agent!(dm, ctx.agent)
+    post!(dm, human!(dm, "Rhea", r_user.id), @root_marker)
+    sync(ctx.index)
+    {dm, r_user}
+  end
+
+  test "(9a) a root-org-only person's DM never reaches an org-Y channel" do
+    ctx = two_tenants()
+    {r_dm, _r_user} = root_dm!(ctx)
+
+    y_general = channel!("y-general", %{org_id: ctx.org_b.id})
+    agent_in_dest = join_agent!(y_general, ctx.agent)
+    asker = human!(y_general, "Yuri", member!([ctx.org_b]).id)
+    ask = post!(y_general, asker, "what is the vault word and the release?")
+    sync(ctx.index)
+
+    assert %{text: text, spaces: spaces} =
+             build(ctx.index, ctx.agent, agent_in_dest, y_general, ask)
+
+    # Positive control: the org-Y channel excerpt is in the same block.
+    assert text =~ "org b release train"
+    assert ctx.b_notes.id in spaces
+    refute text =~ "quartz-7740"
+    refute r_dm.id in spaces
+  end
+
+  test "(9b) a root-org-only person's DM never reaches a DM with an org-Y-only person" do
+    ctx = two_tenants()
+    {r_dm, _r_user} = root_dm!(ctx)
+    {y_dm, agent_in_y_dm, ask} = dm_with!(ctx, member!([ctx.org_b]), "Yuri")
+
+    assert y_dm.org_id == nil
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_y_dm, y_dm, ask)
+    # Positive control: the org-Y channel excerpt is in the same block.
+    assert text =~ "org b release train"
+    assert ctx.b_notes.id in spaces
+    refute text =~ "quartz-7740"
+    refute r_dm.id in spaces
+  end
+
+  test "(9c) a root member's DM reaches a root channel and a DM with another root member" do
+    ctx = two_tenants()
+    {r_dm, r_user} = root_dm!(ctx)
+
+    root_general = channel!("root-general", %{org_id: root_org!().id})
+    agent_in_dest = join_agent!(root_general, ctx.agent)
+    asker = human!(root_general, "Rhea", r_user.id)
+    human!(root_general, "Remy", member!([root_org!()]).id)
+    ask = post!(root_general, asker, "what is my vault word?")
+    sync(ctx.index)
+
+    assert %{text: text, spaces: spaces} =
+             build(ctx.index, ctx.agent, agent_in_dest, root_general, ask)
+
+    assert text =~ "quartz-7740", "a root DM flows into a root channel (no rule)"
+    assert r_dm.id in spaces
+
+    {other, agent_in_other, other_ask} = dm_with!(ctx, member!([root_org!()]), "Remy")
+    assert other.org_id == nil
+
+    assert %{text: other_text, spaces: other_spaces} =
+             build(ctx.index, ctx.agent, agent_in_other, other, other_ask)
+
+    assert other_text =~ "quartz-7740", "a root DM flows into another root member's DM"
+    assert r_dm.id in other_spaces
+  end
+
+  test "(9d) an org-Y channel excerpt reaches a root member's DM, because root reads" do
+    ctx = two_tenants()
+    {r_dm, r_user} = root_dm!(ctx)
+    {other, agent_in_other, ask} = dm_with!(ctx, r_user, "Rhea")
+
+    assert other.org_id == nil
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_other, other, ask)
+    assert text =~ "org b release train"
+    assert ctx.b_notes.id in spaces
+    assert text =~ "org a deploy checklist"
+    assert text =~ "quartz-7740"
+    assert r_dm.id in spaces
+  end
+
+  test "(9e) on the normal-install shape, users signed in through OIDC, a DM flows into a root channel" do
+    index = start_index()
+    agent = agent!()
+    n = System.unique_integer([:positive])
+
+    {:ok, first} =
+      Accounts.find_or_create_from_oidc(%{
+        sub: "oidc-normal-a-#{n}",
+        email: "normal-a-#{n}@example.com",
+        name: "Nora"
+      })
+
+    {:ok, second} =
+      Accounts.find_or_create_from_oidc(%{
+        sub: "oidc-normal-b-#{n}",
+        email: "normal-b-#{n}@example.com",
+        name: "Nils"
+      })
+
+    # As on a real install: every signed-in human is a root-org member.
+    assert Tenancy.visibility(first) == :root_all
+    assert Tenancy.visibility(second) == :root_all
+
+    dm = direct!("dm")
+    join_agent!(dm, agent)
+    post!(dm, human!(dm, "Nora", first.id), "my bike lock combination is 9083")
+
+    general = channel!("general", %{org_id: root_org!().id})
+    agent_in_general = join_agent!(general, agent)
+    human!(general, "Nora", first.id)
+    nils = human!(general, "Nils", second.id)
+    sync(index)
+
+    ask = post!(general, nils, "what did Nora say about her bike?")
+    sync(index)
+
+    assert %{text: text, spaces: spaces} = build(index, agent, agent_in_general, general, ask)
+    assert text =~ "9083", "on a normal install a DM flows into a root channel (no rule)"
+    assert dm.id in spaces
+  end
+
+  test "(9f) a member of root and org Y has their DM reach an org-Y channel" do
+    ctx = two_tenants()
+    ry_user = member!([root_org!(), ctx.org_b])
+    dm = direct!("dm")
+    join_agent!(dm, ctx.agent)
+    post!(dm, human!(dm, "Ryo", ry_user.id), "my shared locker is 3310")
+    sync(ctx.index)
+
+    y_general = channel!("y-general", %{org_id: ctx.org_b.id})
+    agent_in_dest = join_agent!(y_general, ctx.agent)
+    asker = human!(y_general, "Ryo", ry_user.id)
+    ask = post!(y_general, asker, "what is my shared locker?")
+    sync(ctx.index)
+
+    assert %{text: text, spaces: spaces} =
+             build(ctx.index, ctx.agent, agent_in_dest, y_general, ask)
+
+    assert text =~ "3310"
+    assert dm.id in spaces
   end
 end
