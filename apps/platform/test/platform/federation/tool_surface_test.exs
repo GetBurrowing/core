@@ -1858,12 +1858,14 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
       reloaded = Tasks.get_task_record(created.id)
 
-      # phase_assignees now carries the planning slot ─ the fix.
+      # phase_assignees now carries the planning slot ─ the fix. Since
+      # task 01a2350b an agent-typed flat pair fills every absent slot.
+      entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+
       assert reloaded.phase_assignees == %{
-               "planning" => %{
-                 "assignee_id" => agent.id,
-                 "assignee_type" => "agent"
-               }
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
              }
 
       # Flat pointer is re-derived by `set_phase_assignees/2` from the
@@ -2087,12 +2089,15 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
       reloaded = Tasks.get_task_record(task.id)
 
-      # Executor lifted into the execution slot (matches current_phase).
+      # Executor lifted into the execution slot (matches current_phase);
+      # the absent planning and review slots fill from the same agent
+      # (task 01a2350b).
+      entry = %{"assignee_id" => executor.id, "assignee_type" => "agent"}
+
       assert reloaded.phase_assignees == %{
-               "execution" => %{
-                 "assignee_id" => executor.id,
-                 "assignee_type" => "agent"
-               }
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
              }
 
       # Derived flat pointer picks up the execution slot.
@@ -2100,10 +2105,11 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert reloaded.assignee_type == "agent"
     end
 
-    test "task_update with both flat and phase_assignees — phase_assignees wins" do
-      # ADR 0044 tie-breaker: structured wins, flat is silently dropped.
-      # Same contract as build_task_attrs (verified by TaskAttrsTest);
-      # this pins the same contract at the MCP boundary.
+    test "task_update with both flat and phase_assignees — phase_assignees wins per slot" do
+      # ADR 0044 tie-breaker (task 01a2350b): structured wins PER SLOT and
+      # an agent-typed flat pair fills only the slots the caller did not
+      # name. Same contract as build_task_attrs (verified by
+      # TaskAttrsTest); this pins it at the MCP boundary.
       project = create_project()
       flat_agent = create_agent()
       granular_agent = create_agent()
@@ -2129,12 +2135,16 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
       reloaded = Tasks.get_task_record(task.id)
 
-      # Structured input wins; the flat pair was silently dropped.
+      # Structured input wins its slot; the flat agent fills the rest.
+      flat_entry = %{"assignee_id" => flat_agent.id, "assignee_type" => "agent"}
+
       assert reloaded.phase_assignees == %{
                "planning" => %{
                  "assignee_id" => granular_agent.id,
                  "assignee_type" => "agent"
-               }
+               },
+               "execution" => flat_entry,
+               "review" => flat_entry
              }
 
       assert reloaded.assignee_id == granular_agent.id
@@ -2391,8 +2401,10 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert task_update.description =~ "absent phase slots"
       assert task_update.description =~ "with or without auto_approve_plan"
       assert task_update.description =~ "present slots are never overwritten"
+
       assert task_update.description =~
                "A user-typed flat assignee sets only the current-phase slot"
+
       assert task_update.description =~ "still need explicit agent-typed phase_assignees"
     end
 
