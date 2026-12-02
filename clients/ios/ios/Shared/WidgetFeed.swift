@@ -6,6 +6,26 @@ import WidgetKit
 /// response. `summary` is the server's one-line cut of a message, never the
 /// body. Nothing here is logged.
 struct WidgetFeed: Codable, Equatable {
+    /// What a Waiting on you row is (task 01a23870). An older core sends
+    /// no `kind`: its rows are all mentions.
+    enum WaitingKind: String, Equatable, CaseIterable {
+        case plan
+        case review
+        case signOff = "sign_off"
+        case mention
+
+        /// Line 1 of an approval row: "Plan to approve". Nil for a mention,
+        /// whose line 1 is the agent's name.
+        var words: String? {
+            switch self {
+            case .plan: return "Plan to approve"
+            case .review: return "Review requested"
+            case .signOff: return "Sign-off needed"
+            case .mention: return nil
+            }
+        }
+    }
+
     struct WaitingRow: Codable, Equatable {
         let itemID: String
         let spacePathSegment: String
@@ -13,19 +33,41 @@ struct WidgetFeed: Codable, Equatable {
         let summary: String
         /// ISO-8601 with microseconds, as the server sends it.
         let at: String?
+        /// `plan`, `review`, `sign_off` or `mention`; nil from an older core.
+        var kind: String? = nil
+        /// The task a plan, review or sign-off row is about; nil for a mention.
+        var taskID: String? = nil
+        /// The task title of an approval row; nil for a mention.
+        var title: String? = nil
 
         var date: Date? { InstallUnreadStore.parseDate(at) }
+
+        /// The row's kind; absent (an older core) or unknown reads as a mention.
+        var rowKind: WaitingKind { kind.flatMap(WaitingKind.init(rawValue:)) ?? .mention }
+
+        var isApproval: Bool { rowKind != .mention }
 
         enum CodingKeys: String, CodingKey {
             case itemID = "item_id"
             case spacePathSegment = "space_path_segment"
-            case asker, summary, at
+            case asker, summary, at, kind, title
+            case taskID = "task_id"
         }
     }
 
     struct Waiting: Codable, Equatable {
         let count: Int
         let rows: [WaitingRow]
+        /// The kinds the server counted (task 01a23870). Absent from an older
+        /// core, which counted mentions only.
+        var counted: [String]? = nil
+
+        /// Every kind this build shows was counted: only then is `count` a
+        /// fact rather than a lower bound.
+        var countsEveryKind: Bool {
+            guard let counted else { return false }
+            return Set(WaitingKind.allCases.map(\.rawValue)).isSubset(of: Set(counted))
+        }
     }
 
     struct BlockedRow: Codable, Equatable {
@@ -215,7 +257,8 @@ enum WidgetFeedLoader {
 /// One install's part of a feed widget.
 struct FeedInstall: Equatable {
     let host: String
-    /// `InstallLabel.name(for:installs:)`: a display name, never the host.
+    /// `InstallLabel.name(for:installs:signedIn:)`: the display name, or a
+    /// host label when two signed-in installs share it.
     let label: String
     let status: InstallCounts.Status
     let cached: CachedWidgetFeed?
@@ -247,7 +290,13 @@ struct FeedEntry: TimelineEntry {
         let installLabel: String?
         let row: WidgetFeed.WaitingRow
         var id: String { "\(host)|\(row.itemID)" }
-        var link: URL { DeepLink.space(host: host, pathSegment: row.spacePathSegment)?.url ?? DeepLink(host: host, path: "/").url }
+        /// A plan, review or sign-off opens its task on its own install (the
+        /// plan review with Approve, and every review lives on the task
+        /// page); a mention opens its thread.
+        var link: URL {
+            if row.isApproval, let taskID = row.taskID, let task = DeepLink.task(host: host, id: taskID) { return task.url }
+            return DeepLink.space(host: host, pathSegment: row.spacePathSegment)?.url ?? DeepLink(host: host, path: "/").url
+        }
     }
 
     struct Blocked: Equatable, Identifiable {
@@ -310,10 +359,13 @@ struct FeedEntry: TimelineEntry {
         }.reduce(0, +)
     }
 
-    /// Newest first across installs.
+    /// Approvals before mentions (they hold up work for others); approvals
+    /// oldest-waiting first, mentions newest first, across installs.
     var waitingRows: [Waiting] {
-        feeds.flatMap { install, feed in feed.waiting.rows.map { Waiting(host: install.host, installLabel: label(install), row: $0) } }
-            .sorted { ($0.row.date ?? .distantPast) > ($1.row.date ?? .distantPast) }
+        let all = feeds.flatMap { install, feed in feed.waiting.rows.map { Waiting(host: install.host, installLabel: label(install), row: $0) } }
+        let approvals = all.filter(\.row.isApproval).sorted { ($0.row.date ?? .distantFuture) < ($1.row.date ?? .distantFuture) }
+        let mentions = all.filter { !$0.row.isApproval }.sorted { ($0.row.date ?? .distantPast) > ($1.row.date ?? .distantPast) }
+        return approvals + mentions
     }
 
     /// Each install's own order (most recently updated first), interleaved.
@@ -378,6 +430,7 @@ struct FeedEntry: TimelineEntry {
 
     /// "Alpha 5 · Lab 2 (2h ago)", or "Lab —" for an install with no data.
     func breakdown(_ section: FeedSection) -> String? {
+        if section == .waiting { return waitingSummary.breakdown }
         guard isMultiInstall else { return nil }
         return signedInInstalls.map { install in
             guard let cached = install.cached else { return "\(install.label) —" }
@@ -388,6 +441,7 @@ struct FeedEntry: TimelineEntry {
 
     /// "Waiting on you, 7: Alpha 5, Lab 2, last updated 2 hours ago."
     func spokenBreakdown(_ section: FeedSection) -> String? {
+        if section == .waiting { return waitingSummary.spokenBreakdown }
         guard isMultiInstall else { return nil }
         return signedInInstalls.map { install in
             guard let cached = install.cached else { return "\(install.label), no count yet" }
@@ -415,6 +469,103 @@ struct FeedEntry: TimelineEntry {
         case .blocked: return feed.blocked.count
         case .shipped: return feed.shipped.count
         }
+    }
+
+    // MARK: Waiting on you: never a zero it didn't count (task 01a23870)
+
+    /// One install's Waiting on you count as this entry knows it.
+    enum WaitingCount: Equatable {
+        /// Answered, and counted every kind.
+        case known(Int)
+        /// No answer this round: the fetch failed.
+        case unreachable
+        /// Answered, but an older core that did not count every kind.
+        case partial
+    }
+
+    /// Waiting on you, as the widget, the Lock Screen accessories and
+    /// VoiceOver all read it (canvas 01a23874 "States"). A count is drawn
+    /// only when it is a fact.
+    struct WaitingSummary: Equatable {
+        struct Part: Equatable {
+            let host: String
+            let label: String
+            let count: WaitingCount
+        }
+
+        /// Signed-in installs, saved order.
+        let parts: [Part]
+        /// Drawn only when every install is known (or, when every install
+        /// failed, the last data was complete and not empty); never 0 beside
+        /// a dash.
+        let total: Int?
+        /// "Nothing waiting on you": only when every signed-in install
+        /// answered and counted every kind, and the total is 0.
+        let nothingWaiting: Bool
+        /// "Couldn't refresh · Updated 2h ago": every install failed and the
+        /// last data was empty or incomplete. A cached zero is never redrawn
+        /// as a fact.
+        let couldNotRefreshLine: String?
+        /// "one 4 · two 0 · Lab —", with several installs signed in.
+        let breakdown: String?
+        /// "one 4, two 0, Lab, not counted".
+        let spokenBreakdown: String?
+        /// "Some items on <install> weren't counted", one per partial install.
+        let partialLines: [String]
+
+        /// "Waiting on you, 4: one 4, two 0, Lab 0"; an unknown count is
+        /// read as not counted, never as zero.
+        var spokenHeader: String {
+            var line = "Waiting on you"
+            if let total { line += ", \(total)" }
+            if let spokenBreakdown { line += ": \(spokenBreakdown)" }
+            return line
+        }
+    }
+
+    var waitingSummary: WaitingSummary {
+        let signed = signedInInstalls
+        let complete: (FeedInstall) -> Int? = { install in
+            guard let waiting = install.cached?.feed.waiting, waiting.countsEveryKind else { return nil }
+            return waiting.count
+        }
+        let allFailed = !signed.isEmpty && !signed.contains { $0.status == .ok }
+        let staleTotal = signed.map(complete).reduce(Optional(0)) { sum, next in sum.flatMap { s in next.map { s + $0 } } }
+
+        var parts: [WaitingSummary.Part]
+        var total: Int?
+        var couldNotRefreshLine: String?
+        if allFailed, let stale = staleTotal, stale > 0 {
+            // Every install failed: the last data, marked "Updated 2h ago".
+            parts = signed.map { .init(host: $0.host, label: $0.label, count: .known(complete($0) ?? 0)) }
+            total = stale
+        } else {
+            parts = signed.map { install in
+                guard install.status == .ok, let waiting = install.cached?.feed.waiting else {
+                    return .init(host: install.host, label: install.label, count: .unreachable)
+                }
+                return .init(host: install.host, label: install.label, count: waiting.countsEveryKind ? .known(waiting.count) : .partial)
+            }
+            let known = parts.compactMap { part -> Int? in if case .known(let n) = part.count { return n } else { return nil } }
+            total = !parts.isEmpty && known.count == parts.count ? known.reduce(0, +) : nil
+            if allFailed, let newest = newestFetch {
+                couldNotRefreshLine = "Couldn't refresh · Updated \(CountsEntry.ago(newest, now: date))"
+            }
+        }
+        let nothingWaiting = !allFailed && total == 0
+        let multi = signed.count > 1
+        let shown = parts.map { part -> (String, String) in
+            switch part.count {
+            case .known(let n): return ("\(part.label) \(n)", "\(part.label) \(n)")
+            case .unreachable, .partial: return ("\(part.label) —", "\(part.label), not counted")
+            }
+        }
+        let partialLines = parts.filter { $0.count == .partial }.map { "Some items on \($0.label) weren't counted" }
+        return WaitingSummary(
+            parts: parts, total: total, nothingWaiting: nothingWaiting, couldNotRefreshLine: couldNotRefreshLine,
+            breakdown: multi ? shown.map(\.0).joined(separator: " · ") : nil,
+            spokenBreakdown: multi ? shown.map(\.1).joined(separator: ", ") : (total == nil && !parts.isEmpty ? shown.first?.1 : nil),
+            partialLines: partialLines)
     }
 
     // MARK: Links
@@ -445,8 +596,9 @@ struct FeedEntry: TimelineEntry {
     static func merged(
         date: Date, results: [(install: Install, result: InstallResult<CachedWidgetFeed>)], saved: [Install], scope: WidgetScope
     ) -> FeedEntry {
+        let signedIn = Set(results.filter { if case .signedOut = $0.result { return false } else { return true } }.map(\.install.host))
         let parts = results.map { (install, result) -> FeedInstall in
-            let label = InstallLabel.name(for: install.host, installs: saved)
+            let label = InstallLabel.name(for: install.host, installs: saved, signedIn: signedIn)
             switch result {
             case .ok(let cached): return FeedInstall(host: install.host, label: label, status: .ok, cached: cached)
             case .unreachable(let known, _): return FeedInstall(host: install.host, label: label, status: .unreachable, cached: known)
@@ -454,7 +606,7 @@ struct FeedEntry: TimelineEntry {
             }
         }
         let pinned = scope.resolved(saved: saved).pinnedHost.flatMap { host in
-            saved.count > 1 ? "\(InstallLabel.name(for: host, installs: saved)) only" : nil
+            saved.count > 1 ? "\(InstallLabel.name(for: host, installs: saved, signedIn: signedIn)) only" : nil
         }
         return FeedEntry(date: date, installs: parts, pinnedLabel: pinned)
     }

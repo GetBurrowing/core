@@ -237,6 +237,43 @@ final class InstallFanoutTests: XCTestCase {
         XCTAssertEqual(DeepLink(url: entry.link(.approvals))?.host, b, "the slab opens the install holding the approvals")
         XCTAssertEqual(DeepLink(url: entry.link(.tasks))?.host, a)
     }
+
+    /// Task 01a23870: two installs that share a display name ("Burrow") on
+    /// different hosts. Every widget feed request to a host carries that
+    /// host's own Authorization value and never the other's. Compared by
+    /// equality only; no token value is printed.
+    func testSameNameInstallsEachGetOnlyTheirOwnBearer() async {
+        let one = "app.one.example.test"
+        let two = "app.two.example.test"
+        let saved = [Install(host: one, name: "Burrow"), Install(host: two, name: "Burrow")]
+        let tokens = [one: "fixture-bearer-one", two: "fixture-bearer-two"]
+        StubURLProtocol.respond = { _ in
+            (
+                200,
+                Data(
+                    #"{"as_of":null,"waiting":{"count":0,"rows":[],"counted":["mention","plan","review","sign_off"]},"blocked":{"count":0,"rows":[]},"recent":{"rows":[]},"shipped":{"count":0,"newest_title":null}}"#
+                        .utf8)
+            )
+        }
+        let cache = WidgetFeedCache(defaults: UserDefaults(suiteName: defaultsName))
+        let client = client(tokens)
+
+        for _ in 0..<2 {
+            _ = await WidgetFeedLoader.load(installs: saved, client: client, cache: cache, reuseAfter: 0)
+        }
+
+        let requests = StubURLProtocol.requests
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(Set(requests.compactMap(\.url?.host)), [one, two])
+        for request in requests {
+            let host = request.url?.host ?? ""
+            let sent = request.value(forHTTPHeaderField: "Authorization")
+            XCTAssertTrue(sent == "Bearer \(tokens[host] ?? "?")", "\(host) did not carry its own bearer")
+            for (other, token) in tokens where other != host {
+                XCTAssertFalse(sent == "Bearer \(token)", "\(host) carried \(other)'s bearer")
+            }
+        }
+    }
 }
 
 /// `InstallLabel`: nil with one install; a name, or "Install <n>"; never a host.
