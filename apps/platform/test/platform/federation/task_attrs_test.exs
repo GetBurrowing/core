@@ -105,9 +105,12 @@ defmodule Platform.Federation.TaskAttrsTest do
       refute Map.has_key?(flat, :assignee_id)
       refute Map.has_key?(flat, :assignee_type)
 
-      # And lifted into phase_attrs at the current-phase slot.
+      # An agent-typed pair fills every absent slot on :create (task
+      # 01a2350b); the current-phase slot is one of them.
       assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
              }
     end
 
@@ -402,7 +405,7 @@ defmodule Platform.Federation.TaskAttrsTest do
              }
     end
 
-    test "flag false routes planning-only (mutation probe: fan-out is flag-gated)" do
+    test "flag false still fills every absent slot (task 01a2350b: the fill is not flag-gated)" do
       args = %{
         "title" => "t",
         "project_id" => "p",
@@ -414,22 +417,9 @@ defmodule Platform.Federation.TaskAttrsTest do
       assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fanout_opts)
 
       assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
-             }
-    end
-
-    test "flag absent routes planning-only (mutation probe: fan-out is flag-gated)" do
-      args = %{
-        "title" => "t",
-        "project_id" => "p",
-        "assignee_id" => @agent_id,
-        "assignee_type" => "agent"
-      }
-
-      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fanout_opts)
-
-      assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
              }
     end
 
@@ -617,7 +607,7 @@ defmodule Platform.Federation.TaskAttrsTest do
              }
     end
 
-    test "flag false + the opt supplied routes planning-only (mutation probe: fan-out is flag-gated on :update)" do
+    test "flag false + the opt supplied still fills every absent slot (task 01a2350b)" do
       args = %{
         "title" => "t",
         "project_id" => "p",
@@ -630,23 +620,9 @@ defmodule Platform.Federation.TaskAttrsTest do
       assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :update, opts)
 
       assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
-             }
-    end
-
-    test "flag absent + the opt supplied routes planning-only (mutation probe: fan-out is flag-gated on :update)" do
-      args = %{
-        "title" => "t",
-        "project_id" => "p",
-        "assignee_id" => @agent_id
-      }
-
-      opts = @fanout_opts ++ [existing_phase_assignees: %{}]
-
-      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :update, opts)
-
-      assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
              }
     end
 

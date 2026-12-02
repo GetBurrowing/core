@@ -2346,19 +2346,25 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert task_create.parameters.auto_approve_plan.type == "boolean"
       assert task_create.parameters.auto_approve_plan.required == false
 
-      # Task 01a05877: the schema text must tell the caller that a flat
-      # agent-typed assignee under the flag fans into all three phase
-      # slots, that explicit phase_assignees win over the fan-out, and
-      # that user-typed or missing assignees still need explicit
-      # phase_assignees. Pin both the parameter description and the tool
+      # Tasks 01a05877 + 01a2350b: the schema text must tell the caller
+      # that a flat agent-typed assignee fills every absent phase slot
+      # with or without the flag, that explicit phase_assignees win per
+      # slot and present slots are never overwritten, that a user-typed
+      # flat assignee sets only the planning slot, and that user-typed or
+      # missing assignees still need explicit phase_assignees for
+      # auto-approve. Pin both the parameter description and the tool
       # description (the MCP transport forwards the latter).
       param_description = task_create.parameters.auto_approve_plan.description
-      assert param_description =~ "fans that agent into all three phase slots"
-      assert param_description =~ "explicit phase_assignees entries win"
+      assert param_description =~ "fills every absent phase slot"
+      assert param_description =~ "with or without this flag"
+      assert param_description =~ "explicit phase_assignees entries win per slot"
       assert param_description =~ "still need explicit phase_assignees"
 
-      assert task_create.description =~ "fans into all three phase slots"
-      assert task_create.description =~ "explicit phase_assignees entries win"
+      assert task_create.description =~ "fills every absent phase slot"
+      assert task_create.description =~ "with or without auto_approve_plan"
+      assert task_create.description =~ "explicit phase_assignees entries win per slot"
+      assert task_create.description =~ "present slots are never overwritten"
+      assert task_create.description =~ "A user-typed flat assignee sets only the planning slot"
       assert task_create.description =~ "still need explicit phase_assignees"
     end
 
@@ -2383,7 +2389,10 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert param_description =~ "still need explicit agent-typed phase_assignees"
 
       assert task_update.description =~ "absent phase slots"
+      assert task_update.description =~ "with or without auto_approve_plan"
       assert task_update.description =~ "present slots are never overwritten"
+      assert task_update.description =~
+               "A user-typed flat assignee sets only the current-phase slot"
       assert task_update.description =~ "still need explicit agent-typed phase_assignees"
     end
 
@@ -2536,21 +2545,21 @@ defmodule Platform.Federation.ToolSurfaceTest do
              }
     end
 
-    test "task_create with flat agent assignee and NO auto_approve_plan key routes planning-only (mutation probe)" do
-      # Mutation probe — fails if the fan-out is made unconditional.
-      # Without the flag the persisted map must stay the planning-only
-      # ADR 0044 shape.
+    test "task_create with a USER-typed flat assignee and no flag routes planning-only (task 01a2350b)" do
+      # Task 01a2350b made the agent fill unconditional; a user-typed flat
+      # pair still sets only the planning slot (the router dispatches
+      # agents only).
       project = create_project()
-      agent = create_agent()
+      user = insert_user_for_sponsor()
 
       {:ok, result} =
         ToolSurface.execute(
           "task_create",
           %{
             "project_id" => project.id,
-            "title" => "No flag, planning only",
-            "assignee_id" => agent.id,
-            "assignee_type" => "agent"
+            "title" => "No flag, user planning only",
+            "assignee_id" => user.id,
+            "assignee_type" => "user"
           },
           %{}
         )
@@ -2559,7 +2568,7 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert reloaded.auto_approve_plan == false
 
       assert reloaded.phase_assignees == %{
-               "planning" => %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => user.id, "assignee_type" => "user"}
              }
     end
 

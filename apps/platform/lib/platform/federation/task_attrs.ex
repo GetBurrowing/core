@@ -31,24 +31,29 @@ defmodule Platform.Federation.TaskAttrs do
       `auto_route_flat_assignee_current_phase: true` AND supplies
       `current_phase: "<phase>"`. In that case they are REMOVED from
       `flat_attrs`.
-    * On `:create` with a truthy `auto_approve_plan` arg and an
-      agent-typed flat pair, the flat agent FANS OUT into every ABSENT
-      one of the three phase slots (`planning`, `execution`, `review`)
-      instead of only the current-phase slot — the auto-approve
-      precondition requires agent-resolved execution + review, which
-      planning-only routing can never satisfy. Explicit
-      `phase_assignees` entries (including an explicitly-nil slot) are
-      never overwritten. On `:update` the same fill runs only when the
-      caller passes the task's persisted slots via
+    * On `:create` an AGENT-typed flat pair (`assignee_id` a non-empty
+      binary, `assignee_type` absent or `"agent"`) fills every ABSENT one
+      of the three phase slots (`planning`, `execution`, `review`), with
+      or without `auto_approve_plan` (task 01a2350b: before, only the
+      current-phase slot was written unless the flag was set, so the task
+      page showed execution and review unassigned while dispatch fell
+      back to the top-level assignee). On `:update` the flat pair still
+      reassigns the current-phase slot, and the same fill runs only when
+      the caller passes the task's persisted slots via
       `existing_phase_assignees: map`: the fill is then keyed off the
-      MERGED map (persisted slots overlaid by this call's routed
-      slots), so a present slot is never a fill candidate — the clobber
-      an update-mode fill was once feared to cause cannot occur, because
-      `set_phase_assignees/2` merges per-slot and a merged-keyed fill
-      never names an assigned slot. Without that opt, `:update` routing
-      is byte-for-byte unchanged (planning-only).
-    * When BOTH structured `phase_assignees` AND flat `assignee_*` are
-      supplied, structured wins — flat is dropped.
+      MERGED map (persisted slots overlaid by this call's routed slots),
+      so a present slot (including a persisted `%{}` "same as task
+      assignee" slot) is never a fill candidate. Without that opt,
+      `:update` routing is byte-for-byte unchanged (current phase only).
+    * When BOTH structured `phase_assignees` AND an agent-typed flat pair
+      are supplied, explicit slots win PER SLOT: the structured entries
+      are kept as given (an explicit nil included) and the flat agent
+      fills only the slots the caller did not name. The flat pair is
+      still removed from `flat_attrs`.
+    * A USER-typed flat pair fills nothing beyond the current-phase slot
+      (and is dropped when structured `phase_assignees` is supplied):
+      the router only dispatches agents, so a person filled into
+      execution or review would claim a dispatch nobody makes.
     * Every other field: `nil` means "untouched" and is dropped from
       the emitted attrs map.
     * Unknown keys are silently dropped (safety — matches the existing
@@ -134,27 +139,30 @@ defmodule Platform.Federation.TaskAttrs do
           when `auto_route_flat_assignee_current_phase: true`.
         * `:existing_phase_assignees` — the task's persisted per-phase
           slots (string- or atom-keyed map), or `nil`. Consulted ONLY by
-          the `:update` auto-approve fill; `:create` ignores it.
+          the `:update` flat-agent fill; `:create` ignores it.
 
-  ## Auto-approve fan-out (ADR 0044 §5, tasks 01a05877 + 01a0589b)
+  ## Flat-agent fill (ADR 0044 §5, tasks 01a05877, 01a0589b, 01a2350b)
 
-  When the auto-route opts are on, the args carry a truthy
-  `auto_approve_plan`, and the flat pair is agent-typed (`assignee_id` a
-  non-empty binary; `assignee_type` absent or exactly `"agent"`), the
-  emitted `phase_attrs` fills every ABSENT one of `"planning"`,
-  `"execution"`, `"review"` with the flat agent entry. The fill is
-  keyed off the MERGED map — the task's persisted slots overlaid by
-  this call's routed slots — so a present slot (including an
-  explicitly-nil one) is never overwritten.
+  When the auto-route opts are on and the flat pair is agent-typed
+  (`assignee_id` a non-empty binary; `assignee_type` absent or exactly
+  `"agent"`), the emitted `phase_attrs` fills every ABSENT one of
+  `"planning"`, `"execution"`, `"review"` with the flat agent entry,
+  with or without `auto_approve_plan`. Structured `phase_attrs`
+  entries the caller supplied win per slot. The fill is keyed off the
+  MERGED map — the task's persisted slots overlaid by this call's
+  routed slots — so a present slot (an assignment, an explicit nil, or
+  a persisted `%{}`) is never overwritten. A user-typed flat pair
+  fills nothing beyond the current-phase slot. The rule is written in
+  `0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee
+  auto-routing (the load-bearing rule)`.
 
   The two modes differ only in what that merge sees. On `:create`
-  there are no persisted slots, so the fill runs on the routed map
-  exactly as before. On `:update` the merge runs only when the caller
+  there are no persisted slots, so the fill runs on the routed map. On `:update` the merge runs only when the caller
   supplies the persisted slots via `:existing_phase_assignees` (a map);
   the merged-with-fills map is then the emitted `phase_attrs`, and
   re-emitting the persisted slots through it is harmless because
   `Tasks.set_phase_assignees/2` merges per-slot. With the opt absent,
-  `:update` routing is byte-for-byte unchanged (planning-only) — the
+  `:update` routing is byte-for-byte unchanged (current phase only) — the
   opt gate is the mutation-probe surface for that contract. The fill
   does no DB access — agent liveness stays the precondition's job: an
   unknown agent id filled into `execution` or `review` still refuses
@@ -185,7 +193,7 @@ defmodule Platform.Federation.TaskAttrs do
       merged_phase_attrs = merge_phase_attrs(phase_attrs_from_struct, phase_attrs_from_flat)
 
       {:ok, flat_attrs,
-       maybe_fanout_auto_approve(
+       maybe_fill_flat_agent(
          merged_phase_attrs,
          args,
          mode,
@@ -270,9 +278,10 @@ defmodule Platform.Federation.TaskAttrs do
   # ── Flat attrs builder ──────────────────────────────────────────────────
 
   defp build_flat_attrs(args, mode, auto_route, current_phase, phase_attrs_from_struct) do
-    # Structured phase_assignees wins over flat assignee_*. If the caller
-    # supplied both, we strip the flat pair before it can influence
-    # anything downstream.
+    # When the caller supplied structured phase_assignees, the flat pair
+    # is stripped from flat_attrs. Structured slots win per slot; an
+    # agent-typed flat pair still fills the slots the caller did not name
+    # (`maybe_fill_flat_agent/5`).
     strip_flat_assignee? = auto_route or not is_nil(phase_attrs_from_struct)
 
     taken =
@@ -321,8 +330,8 @@ defmodule Platform.Federation.TaskAttrs do
           end
 
         strip_flat_assignee? ->
-          # Structured phase_assignees was supplied — drop the flat pair
-          # silently (they lose the tie).
+          # Structured phase_assignees was supplied without auto-route —
+          # drop the flat pair silently (they lose the tie).
           {flat_attrs, nil}
 
         true ->
@@ -357,49 +366,52 @@ defmodule Platform.Federation.TaskAttrs do
   defp merge_phase_attrs(nil, from_flat), do: from_flat
 
   defp merge_phase_attrs(struct, _from_flat) do
-    # Structured phase_assignees wins; the auto-route branch never fires
-    # in this case (see `strip_flat_assignee? and auto_route` guard) but
-    # keep the merge defensive.
+    # Structured phase_assignees is kept as given. An agent-typed flat
+    # pair reaches the slots the caller did not name through the fill in
+    # `maybe_fill_flat_agent/5`; a user-typed one is dropped here.
     struct
   end
 
-  # ── Auto-approve fan-out (ADR 0044 §5, tasks 01a05877 + 01a0589b) ───────
+  # ── Flat-agent fill (ADR 0044 §5, tasks 01a05877, 01a0589b, 01a2350b) ─
   #
-  # An agent-typed flat pair under `auto_approve_plan: true` fans out
-  # into every ABSENT one of the planning / execution / review slots,
-  # because the auto-approve precondition (below) requires agent-resolved
-  # execution AND review slots that planning-only auto-routing can never
-  # satisfy — task_create with the flag and a flat agent pair refused
-  # unconditionally before this fill existed.
+  # An agent-typed flat pair fills every ABSENT one of the planning /
+  # execution / review slots, with or without `auto_approve_plan`. Before
+  # task 01a2350b the fill required the flag, so a plain "assign this
+  # agent" wrote only the current-phase slot: the task page then showed
+  # execution and review as unassigned while `Tasks.assignee_for_phase/2`
+  # sent them to the top-level assignee. Page and router disagreed; the
+  # fill makes the stored slots say what dispatch does.
+  #
+  # Rule: docs/decisions/0044-task-assignment-single-source-of-truth.md
+  # § 5. Flat-assignee auto-routing (the load-bearing rule).
   #
   # The fill is keyed off the MERGED map — the task's persisted slots
   # overlaid by this call's routed slots — so a slot that is already
-  # assigned is never a fill candidate. That is what makes the `:update`
-  # fill safe: `Tasks.set_phase_assignees/2` merges per-slot over the
-  # persisted map, so a fill keyed off the routed map alone would overlay
-  # (clobber) live assignments, while a merged-keyed fill cannot name
-  # one. On `:create` there are no persisted slots, so merged == routed
-  # and the two are the same fill. Both modes share
-  # `fill_absent_fanout_slots/2` — which phases count as "missing" IS the
-  # whole precondition, so the slot-filling core must not drift between
-  # them.
+  # present (an assignment, an explicit nil, or a persisted `%{}` "same as
+  # task assignee" slot) is never a fill candidate. That is what makes the
+  # `:update` fill safe: `Tasks.set_phase_assignees/2` merges per-slot over
+  # the persisted map, so a fill keyed off the routed map alone would
+  # overlay (clobber) live assignments, while a merged-keyed fill cannot
+  # name one. On `:create` there are no persisted slots, so merged ==
+  # routed. Both modes share `fill_absent_fanout_slots/2`, which the
+  # auto-approve precondition's mechanical repair uses too.
   #
   # The `:update` fill fires ONLY when the caller passes the persisted
   # slots via the `:existing_phase_assignees` opt; callers that do not
-  # (every one of them until the task_update surface supplies it) keep
-  # today's planning-only routing, byte-for-byte. The opt gate is the
+  # keep current-phase-only routing, byte-for-byte. The opt gate is the
   # mutation-probe surface for that contract.
   #
-  # The fill does no DB access — agent liveness is the precondition's
-  # job, so an unknown agent id filled into `execution` or `review`
-  # still refuses with `:agent_not_found` there. Without the flag the
-  # routing is byte-for-byte unchanged (planning-only) in BOTH modes.
+  # A user-typed flat pair never fills: the router dispatches agents only,
+  # so a person in execution or review would claim a dispatch nobody
+  # makes. The fill does no DB access — agent liveness is the auto-approve
+  # precondition's job, so an unknown agent id filled into `execution` or
+  # `review` still refuses with `:agent_not_found` there.
 
   @auto_approve_fanout_phases ~w(planning execution review)
 
-  defp maybe_fanout_auto_approve(phase_attrs, args, mode, auto_route, existing_phase_assignees) do
+  defp maybe_fill_flat_agent(phase_attrs, args, mode, auto_route, existing_phase_assignees) do
     cond do
-      not auto_approve_fanout?(args, mode, auto_route, existing_phase_assignees) ->
+      not flat_agent_fill?(args, mode, auto_route, existing_phase_assignees) ->
         phase_attrs
 
       mode == :create ->
@@ -411,7 +423,7 @@ defmodule Platform.Federation.TaskAttrs do
         # :update: fill the merged map. Persisted slots re-emitted
         # through it are harmless — set_phase_assignees/2 merges
         # per-slot — and an explicitly-nil routed slot still overlays
-        # its persisted slot, stays nil, and trips the precondition.
+        # its persisted slot and stays nil.
         persisted = stringify_keys(existing_phase_assignees || %{})
         merged = Map.merge(persisted, phase_attrs || %{})
 
@@ -419,9 +431,8 @@ defmodule Platform.Federation.TaskAttrs do
     end
   end
 
-  defp auto_approve_fanout?(args, mode, auto_route, existing_phase_assignees) do
+  defp flat_agent_fill?(args, mode, auto_route, existing_phase_assignees) do
     auto_route == true and
-      auto_approve_flag_on?(args) and
       agent_typed_flat_pair?(args) and
       mode_gate_open?(mode, existing_phase_assignees)
   end
@@ -433,7 +444,8 @@ defmodule Platform.Federation.TaskAttrs do
   defp mode_gate_open?(:create, _existing), do: true
   defp mode_gate_open?(:update, existing), do: is_map(existing)
 
-  # Truthy means the key is present and neither nil nor false.
+  # Truthy means the key is present and neither nil nor false. Read only
+  # by `auto_approve_corrected_args/3`; the fill does not consult it.
   defp auto_approve_flag_on?(args) do
     case Map.get(args, "auto_approve_plan") do
       value when value in [nil, false] -> false
@@ -444,8 +456,8 @@ defmodule Platform.Federation.TaskAttrs do
   # Agent-typed flat pair: `assignee_id` a non-empty binary;
   # `assignee_type` absent or exactly "agent" (absent means agent,
   # mirroring `build_phase_entry_from_flat/1`). Any other value means no
-  # fan-out — a user-typed flat assignee never satisfies the
-  # auto-approve precondition.
+  # fill — a user-typed flat assignee is never dispatched to and never
+  # satisfies the auto-approve precondition.
   defp agent_typed_flat_pair?(%{"assignee_id" => id} = args)
        when is_binary(id) and id != "",
        do: Map.get(args, "assignee_type") in [nil, "agent"]
@@ -458,9 +470,8 @@ defmodule Platform.Federation.TaskAttrs do
   defp fill_absent_fanout_slots(phase_attrs, entry) do
     Enum.reduce(@auto_approve_fanout_phases, phase_attrs, fn phase, acc ->
       # A key the caller supplied is never overwritten — including an
-      # explicitly-nil slot, which stays nil and then trips the
-      # precondition (the caller deliberately cleared a slot the flag
-      # requires).
+      # explicitly-nil slot, which stays nil (and trips the auto-approve
+      # precondition when the flag is set).
       if Map.has_key?(acc, phase), do: acc, else: Map.put(acc, phase, entry)
     end)
   end
@@ -494,10 +505,10 @@ defmodule Platform.Federation.TaskAttrs do
   Called by `Platform.Federation.ToolSurface` from both `task_create`
   and `task_update` after `build_task_attrs/3` has routed the flat
   `assignee_id + assignee_type` pair into `phase_attrs` per ADR 0044 —
-  planning-only without the flag, every absent one of the three slots
-  under the auto-approve fan-out (`:create` on the routed slots;
-  `:update` only behind the `:existing_phase_assignees` opt, keyed off
-  the merged map). The precondition inspects
+  an agent-typed pair fills every absent one of the three slots
+  (`:create` on the routed slots; `:update` only behind the
+  `:existing_phase_assignees` opt, keyed off the merged map), a
+  user-typed pair sets only the current-phase slot. The precondition inspects
   the execution + review slots
   (never planning) because auto-approve exists to save the operator the click on
   the plan-review gate that runs immediately AFTER planning, and the
@@ -647,7 +658,7 @@ defmodule Platform.Federation.TaskAttrs do
 
     * the submitted args carry a flat agent-typed assignee:
       `assignee_id` a non-empty binary with `assignee_type` absent or
-      exactly `"agent"` (the same predicate the `:create` fan-out uses);
+      exactly `"agent"` (the same predicate the flat-agent fill uses);
     * `auto_approve_plan` is truthy in the submitted args;
     * every failing phase is ABSENT in `merged_phase_assignees` — the
       same merge the precondition read (existing task slots overlaid
@@ -661,11 +672,11 @@ defmodule Platform.Federation.TaskAttrs do
     * starts from the submitted `phase_assignees` (string-keyed);
     * fills every ABSENT one of `planning` / `execution` / `review`
       with the flat agent entry — explicit submitted keys are never
-      overwritten (same posture as the `:create` fan-out);
+      overwritten (same posture as the flat-agent fill);
     * returns the submitted args with `phase_assignees` replaced by the
       completed map, string-keyed.
 
-  After the `:create` fan-out landed (task 01a05877 stage 1), a
+  After the `:create` fill landed (task 01a05877 stage 1), a
   task_create refusal this repair could fix already succeeds. The
   `:update` fill (task 01a0589b, keyed off the merged map behind
   `:existing_phase_assignees`) pre-empts every mechanical repair the
