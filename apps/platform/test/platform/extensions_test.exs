@@ -1055,7 +1055,14 @@ defmodule Platform.ExtensionsTest do
     # canvas_create/patch's document schema, the kind summaries and the tool
     # schemas, and every tool-definition and kind digest moves. Names and
     # bundles are unchanged. Measured on the test host at the stage's branch.
-    @main_tool_digest_off "8aef9065f49b214a2ef9c8b2da133e3df84a0eea4b8f034f7b4076d729fc455c"
+    #
+    # Re-pinned by task 01a2350b stage 1: `task_create` and `task_update`
+    # (descriptions and their `auto_approve_plan` parameter text) now say an
+    # agent-typed flat assignee fills every absent phase slot with or
+    # without the flag, so both tool-definition digests move. Names,
+    # bundles and the kind digests are unchanged. Measured on the test host
+    # at the stage's branch.
+    @main_tool_digest_off "65190ddaf7f3b1b0c4aa5d883631597c85c0a5260653f4171bb35ff0ebb6748d"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
@@ -1291,7 +1298,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(legacy)))
              ] == [
                @main_tool_digest_off,
-               "94b9b4b45db9f91985b2eb09eee2f9ea95c718c9e80831503a30ff94577c17b2"
+               "692f8567dbebc64d72e5cf5315035c1ed923dccc2ea8f4d50659d8c8fa8b733b"
              ]
     end
 
