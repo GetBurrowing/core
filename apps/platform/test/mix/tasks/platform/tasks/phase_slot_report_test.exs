@@ -60,6 +60,7 @@ defmodule Mix.Tasks.Platform.Tasks.PhaseSlotReportTest do
              "source" => "task"
            }
   end
+
   # Review case 4 (task 01a2350b stage 4): `app.start` booted the whole
   # tree next to a running dev server and its task routers rewrote rows.
   test "starts only the Repo and its OTP deps, never the :platform application",
@@ -84,9 +85,9 @@ defmodule Mix.Tasks.Platform.Tasks.PhaseSlotReportTest do
 
   test "the module source names no app.start (the full-tree boot it replaced)" do
     source = File.read!(ReportTask.module_info(:compile)[:source] |> to_string())
-    refute source =~ ~s(Mix.Task.run("app.start"))
+    refute source =~ ~s|Mix.Task.run("app.start")|
     refute source =~ "ensure_all_started(:platform)"
-    refute source =~ ~s(@requirements ["app.start"])
+    refute source =~ ~s|@requirements ["app.start"]|
   end
 
   defp collect_started(acc) do

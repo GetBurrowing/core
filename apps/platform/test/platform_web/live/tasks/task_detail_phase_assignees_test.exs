@@ -315,6 +315,7 @@ defmodule PlatformWeb.Tasks.TaskDetailPhaseAssigneesTest do
 
     assert row_text(row(render(view), "review")) == "Validation Ardent (Phase Rows)"
   end
+
   # ── An untouched blank select leaves an absent slot absent (stage 4) ──
   #
   # Review round 1 found the Advanced save writing every phase: a select
