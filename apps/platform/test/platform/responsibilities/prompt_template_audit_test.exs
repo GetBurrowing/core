@@ -40,7 +40,7 @@ defmodule Platform.Responsibilities.PromptTemplateAuditTest do
   """
   use Platform.DataCase, async: false
 
-  import ExUnit.CaptureLog, only: [capture_log: 1, with_log: 1]
+  import ExUnit.CaptureLog, only: [capture_log: 1, capture_log: 2, with_log: 1]
 
   alias Platform.Responsibilities
   alias Platform.Responsibilities.Registry
@@ -63,6 +63,34 @@ defmodule Platform.Responsibilities.PromptTemplateAuditTest do
           context_provided: [],
           output_contract: %{"summary" => "string"},
           default_prompt_template: "definitely.not.a.real.slug.v1",
+          cost_profile: "low_freq_capable"
+        }
+      ]
+    end
+
+    @impl true
+    def gather_context(_resp, _ctx), do: {:ok, %{}}
+
+    @impl true
+    def handle_output(_resp, _output), do: :ok
+  end
+
+  defmodule EventAbsentSlugProvider do
+    @moduledoc false
+    @behaviour Platform.Responsibilities.Provider
+
+    @impl true
+    def register do
+      [
+        %{
+          key: "prompttemplateaudittest.event_absent",
+          feature: "prompt_template_audit_test",
+          trigger_kind: "event_topic",
+          trigger_config: %{"topic" => "prompttemplateaudittest.happened"},
+          scope: "global",
+          context_provided: [],
+          output_contract: %{"summary" => "string"},
+          default_prompt_template: "definitely.not.a.real.event.slug.v1",
           cost_profile: "low_freq_capable"
         }
       ]
@@ -187,6 +215,40 @@ defmodule Platform.Responsibilities.PromptTemplateAuditTest do
       # put the row on a live install. A reader who does only that half
       # gets a green test suite and an unchanged production install.
       assert log =~ "seed_defaults/0 is INSERT-only"
+    end
+
+    test "an EVENT-triggered key with a missing template is a warning, not an error" do
+      # The same rule `mix responsibilities.prompt_audit` applies: only a key
+      # that fires unattended (cron) fails. An event key fires behind a
+      # human and `meetings.summarize` (event_topic) owns its prompt through
+      # a provider builder, so an error line at every boot of a fresh
+      # install was a false alarm an operator cannot act on.
+      ref = attach_orphan_handler()
+
+      # One registry start (start_supervised! refuses a second child with
+      # the same id), captured at warning so both levels are visible and the
+      # level of the line itself is what is asserted.
+      log =
+        capture_log([level: :warning], fn ->
+          {_pid, _name} = start_registry(providers: [EventAbsentSlugProvider])
+        end)
+
+      assert log =~ "[warning] [ResponsibilityRegistry] prompt_template_missing"
+      refute log =~ "[error] [ResponsibilityRegistry] prompt_template_missing"
+      assert log =~ "definitely.not.a.real.event.slug.v1"
+      assert log =~ "seed_defaults/0 is INSERT-only"
+
+      # Still an orphan: telemetry and status/0 are unchanged by the level.
+      assert_received {:orphan_event, ^ref, %{count: 1}, %{trigger_kind: "event_topic"}}
+    end
+
+    test "a CRON-triggered key with a missing template stays at error level" do
+      log =
+        capture_log([level: :error], fn ->
+          {_pid, _name} = start_registry(providers: [AbsentSlugProvider])
+        end)
+
+      assert log =~ "[error] [ResponsibilityRegistry] prompt_template_missing"
     end
   end
 
