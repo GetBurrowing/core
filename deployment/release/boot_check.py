@@ -70,6 +70,20 @@ def docker(*args, check=True):
         raise DockerError(f"docker {name} timed out after {TIMEOUT}s") from None
 
 
+def pull_database(image=POSTGRES, delay=5):
+    """Pull the database image as its own step, retrying exactly once."""
+    try:
+        docker("pull", image)
+        return
+    except DockerError:
+        print(f"database image pull failed, retrying once in {delay}s")
+    time.sleep(delay)
+    try:
+        docker("pull", image)
+    except DockerError as err:
+        raise RuntimeError(f"database image pull failed twice: {err}") from None
+
+
 def healthy(text, revision):
     try:
         body = json.loads(text)
@@ -107,11 +121,13 @@ def boot(image, revision):
         "PORT": "4000",
         "FEEDBACK_POLICY": "trusted",
     }
+    # Pull first: a registry failure then names itself and leaves nothing to clean up.
+    pull_database()
     _SECRETS.extend([password, *(env[key] for key in SECRET_ENV)])
     try:
         docker("network", "create", "--internal", network)
         docker(
-            "run", "-d", "--name", db, "--network", network,
+            "run", "--pull", "never", "-d", "--name", db, "--network", network,
             "-e", f"POSTGRES_PASSWORD={password}", "-e", "POSTGRES_DB=release_boot", POSTGRES,
         )
         wait_for(

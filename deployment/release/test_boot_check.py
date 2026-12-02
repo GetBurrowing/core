@@ -41,7 +41,8 @@ class BootCheckTest(unittest.TestCase):
         self.assertIn("FEEDBACK_POLICY=trusted", app)
         self.assertNotIn("eval", app)
         self.assertNotIn("-p", app)
-        self.assertEqual(calls[0][:3], ("network", "create", "--internal"))
+        self.assertEqual(calls[0], ("pull", boot_check.POSTGRES))
+        self.assertEqual(calls[1][:3], ("network", "create", "--internal"))
         self.assertEqual(calls[-2][:2], ("rm", "-fv"))
         self.assertEqual(calls[-1][:2], ("network", "rm"))
 
@@ -131,7 +132,8 @@ class DockerFailureOutputTest(unittest.TestCase):
 
     def test_non_secret_config_stays_readable(self):
         out, exc, calls = self.boot_with_failing_database()
-        db = next(cmd for cmd in calls if cmd[1] == "run")[4]
+        db_run = next(cmd for cmd in calls if cmd[1] == "run")
+        db = db_run[db_run.index("--name") + 1]
         self.assertTrue(db.startswith("release-boot-") and db.endswith("-db"))
         self.assertIn(db, out)
         self.assertIn(db, str(exc))
@@ -159,6 +161,58 @@ class DockerFailureOutputTest(unittest.TestCase):
         with patch.object(boot_check.subprocess, "run", side_effect=run):
             result = boot_check.docker("exec", "db", "pg_isready", check=False)
         self.assertEqual((result.returncode, result.stderr), (1, "not ready"))
+
+
+class DatabasePullTest(unittest.TestCase):
+    def setUp(self):
+        boot_check._SECRETS.clear()
+
+    def boot(self, pull_failures):
+        pulls = []
+
+        def handler(cmd):
+            if cmd[1] == "pull":
+                pulls.append(cmd)
+                if len(pulls) <= pull_failures:
+                    return 1, "", "Error response from daemon: manifest unknown\n"
+            if cmd[1] == "inspect":
+                return 0, "true\n", ""
+            if "curl" in cmd:
+                return 0, '{"status":"ok","commit":"abc"}', ""
+            return 0, "", ""
+
+        run, calls = fake_run(handler)
+        out = io.StringIO()
+        with patch.object(boot_check.subprocess, "run", side_effect=run), \
+             patch.object(boot_check.time, "sleep") as sleep, \
+             contextlib.redirect_stdout(out):
+            if pull_failures >= 2:
+                with self.assertRaisesRegex(RuntimeError, "database image pull failed twice"):
+                    boot_check.boot("registry/image@sha256:abc", "abc")
+            else:
+                boot_check.boot("registry/image@sha256:abc", "abc")
+        return out.getvalue(), calls, pulls, sleep
+
+    def test_one_failed_pull_is_retried_once_then_boot_proceeds(self):
+        out, calls, pulls, sleep = self.boot(pull_failures=1)
+        self.assertEqual(len(pulls), 2)
+        sleep.assert_called_once_with(5)
+        self.assertIn("manifest unknown", out)
+        self.assertIn("database image pull failed, retrying once in 5s", out)
+        self.assertIn("RELEASE_BOOT_PASS: abc", out)
+
+    def test_second_failed_pull_stops_before_creating_anything(self):
+        out, calls, pulls, sleep = self.boot(pull_failures=2)
+        self.assertEqual(len(pulls), 2)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual([cmd[1] for cmd in calls], ["pull", "pull"])
+
+    def test_database_run_never_pulls_on_its_own(self):
+        out, calls, pulls, sleep = self.boot(pull_failures=0)
+        self.assertEqual(len(pulls), 1)
+        sleep.assert_not_called()
+        db_run = next(cmd for cmd in calls if cmd[1] == "run" and boot_check.POSTGRES in cmd)
+        self.assertEqual(db_run[2:4], ["--pull", "never"])
 
 
 if __name__ == "__main__":
