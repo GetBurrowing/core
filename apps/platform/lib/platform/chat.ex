@@ -510,6 +510,8 @@ defmodule Platform.Chat do
   ## Options
 
     * `:workspace_id` — filter by workspace
+    * `:org_id`       — filter by organisation; `nil` matches only spaces
+      with no org (task 01a23366)
     * `:kind`         — filter by kind ("channel", "dm", "group")
     * `:archived`     — `true` for archived only, `false` (default) for active only
     * `:scope`        — optional `%Platform.Chat.ExternalScope{}` or `%Platform.Access.Scope{}`. For an
@@ -526,6 +528,26 @@ defmodule Platform.Chat do
   """
   @spec list_spaces(keyword()) :: [Space.t()]
   def list_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> Repo.all()
+  end
+
+  @doc """
+  Count the spaces `list_spaces/1` would return for the same options. Both
+  build on `spaces_query/1`, so a count and a list taken with the same
+  options cannot disagree (task 01a23366).
+  """
+  @spec count_spaces(keyword()) :: non_neg_integer()
+  def count_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> exclude(:order_by)
+    |> Repo.aggregate(:count)
+  end
+
+  # The one base query behind `list_spaces/1` and `count_spaces/1`.
+  defp spaces_query(opts) do
     {archived, opts} = Keyword.pop(opts, :archived, false)
     {include_execution, opts} = Keyword.pop(opts, :include_execution, false)
     {scope, opts} = Keyword.pop(opts, :scope)
@@ -555,11 +577,13 @@ defmodule Platform.Chat do
       # to compare against nil so we must branch to `is_nil/1`.
       {:workspace_id, nil}, q -> where(q, [s], is_nil(s.workspace_id))
       {:workspace_id, wid}, q -> where(q, [s], s.workspace_id == ^wid)
+      # Same nil semantics for the org: `org_id: nil` is the no-org spaces.
+      {:org_id, nil}, q -> where(q, [s], is_nil(s.org_id))
+      {:org_id, org_id}, q -> where(q, [s], s.org_id == ^org_id)
       {:kind, kind}, q -> where(q, [s], s.kind == ^kind)
       _other, q -> q
     end)
     |> ExternalScope.scope_spaces(scope)
-    |> Repo.all()
   end
 
   @doc """
