@@ -132,10 +132,12 @@ defmodule PlatformWeb.ControlCenter.RuntimeEvents do
 
     case Federation.get_runtime(rid) do
       %{} = runtime ->
-        case RuntimeProfiles.set_tool_profile(socket.assigns.access_scope, runtime, modules) do
-          {:ok, _} ->
-            {:noreply, socket |> put_flash(:info, "Tool profile updated.") |> reload(socket)}
+        scope = socket.assigns.access_scope
 
+        with {:ok, _} <- RuntimeProfiles.set_tool_profile(scope, runtime, modules),
+             {:ok, _} <- save_tool_listing(scope, runtime, params["tool_listing"]) do
+          {:noreply, socket |> put_flash(:info, "Tool profile updated.") |> reload(socket)}
+        else
           {:error, _changeset} ->
             {:noreply,
              put_flash(
@@ -271,6 +273,13 @@ defmodule PlatformWeb.ControlCenter.RuntimeEvents do
   end
 
   # Delegate reload back to the main LiveView module
+  # A submit without the radio (it renders checked, so only a hand-built
+  # submit omits it) leaves the stored listing untouched.
+  defp save_tool_listing(_scope, _runtime, nil), do: {:ok, :unchanged}
+
+  defp save_tool_listing(scope, runtime, listing),
+    do: RuntimeProfiles.set_tool_listing(scope, runtime, listing)
+
   defp reload(socket, _original_socket) do
     PlatformWeb.ControlCenterLive.reload_selected_agent(socket)
   end

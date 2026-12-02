@@ -236,6 +236,15 @@ defmodule PlatformWeb.RuntimeChannel do
     {:noreply, assign(socket, :runtime, runtime)}
   end
 
+  # A tool listing change (RuntimeProfiles.set_tool_listing/2) arrives on the
+  # same owner topic. Re-read the row and re-push, so the advertised surface
+  # follows the setting without a reconnect.
+  def handle_info({:runtime_listing_changed, _change}, socket) do
+    runtime = Federation.get_runtime(socket.assigns.runtime_pk)
+    send(self(), :send_capabilities)
+    {:noreply, assign(socket, :runtime, runtime)}
+  end
+
   def handle_info(:send_spaces_manifest, socket) do
     agent_id = socket.assigns[:agent_id]
 
