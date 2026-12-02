@@ -258,7 +258,10 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
   end
 
   defp save(socket, task, params) do
-    attrs_by_phase = attrs_by_phase(socket.assigns.assignee_modal_mode, params)
+    attrs_by_phase =
+      socket.assigns.assignee_modal_mode
+      |> attrs_by_phase(params)
+      |> keep_absent_slots_absent(task)
 
     # An individual assignment from this modal protects the task from
     # stack-level fan-out — stamp `metadata["assignee_override"] = true`
@@ -299,6 +302,22 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
       "execution" => phase_entry(Map.get(params, "execution", "")),
       "review" => phase_entry(Map.get(params, "review", ""))
     }
+  end
+
+  # A blank select over a slot that was never stored is "no choice made",
+  # not a deliberate "same as task assignee" clear (task 01a2350b stage 4).
+  # Writing `%{}` there would turn an ABSENT slot into a clear that the flat
+  # fill (ADR 0044 section 5) never overwrites, so one Advanced save that
+  # changed only Review would freeze Implementation. A key absent before the
+  # save stays absent. Blank over a STORED slot is a real choice and still
+  # writes `%{}`. Compared against the task re-read at save time, not a
+  # client-rendered value, so the rule is exactly "absent stays absent".
+  defp keep_absent_slots_absent(attrs_by_phase, task) do
+    stored = task.phase_assignees || %{}
+
+    attrs_by_phase
+    |> Enum.reject(fn {phase, entry} -> entry == %{} and not Map.has_key?(stored, phase) end)
+    |> Map.new()
   end
 
   defp open_modal(socket, mode, focus_phase) do
