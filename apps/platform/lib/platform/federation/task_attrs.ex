@@ -152,9 +152,8 @@ defmodule Platform.Federation.TaskAttrs do
   MERGED map — the task's persisted slots overlaid by this call's
   routed slots — so a present slot (an assignment, an explicit nil, or
   a persisted `%{}`) is never overwritten. A user-typed flat pair
-  fills nothing beyond the current-phase slot. The rule is written in
-  `0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee
-  auto-routing (the load-bearing rule)`.
+  fills nothing beyond the current-phase slot. The rule is written in:
+  `0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)`.
 
   The two modes differ only in what that merge sees. On `:create`
   there are no persisted slots, so the fill runs on the routed map. On `:update` the merge runs only when the caller
@@ -382,8 +381,8 @@ defmodule Platform.Federation.TaskAttrs do
   # sent them to the top-level assignee. Page and router disagreed; the
   # fill makes the stored slots say what dispatch does.
   #
-  # Rule: docs/decisions/0044-task-assignment-single-source-of-truth.md
-  # § 5. Flat-assignee auto-routing (the load-bearing rule).
+  # Rule:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
   #
   # The fill is keyed off the MERGED map — the task's persisted slots
   # overlaid by this call's routed slots — so a slot that is already

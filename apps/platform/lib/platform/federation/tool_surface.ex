@@ -5552,9 +5552,8 @@ defmodule Platform.Federation.ToolSurface do
   # start at the planning phase), so the write survives the next phase
   # transition — this fixes the historical silent-clobber where a
   # `task_create` flat assignee was overwritten when the task moved out
-  # of planning. The fill rule (task 01a2350b) is in
-  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee
-  # auto-routing (the load-bearing rule).
+  # of planning. The fill rule (task 01a2350b) is in:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
   def execute("task_create", args, context) do
     # Legacy defaults preserved for wire compatibility: title, status,
     # priority, and auto_approve_plan drop to their historical defaults

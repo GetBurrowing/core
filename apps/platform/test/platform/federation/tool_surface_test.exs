@@ -10274,8 +10274,9 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
   # ── Flat agent fills every absent phase slot (task 01a2350b) ─────────
   #
-  # ADR 0044 § 5: an agent-typed flat pair fills every ABSENT phase slot on
-  # task_create and task_update, with or without auto_approve_plan.
+  # An agent-typed flat pair fills every ABSENT phase slot on task_create
+  # and task_update, with or without auto_approve_plan. Rule:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
   # Explicit slots win per slot and present slots are never overwritten.
   describe "flat agent assignee fills absent phase slots (task 01a2350b)" do
     test "task_create with a flat agent pair and no flag stores all three slots" do

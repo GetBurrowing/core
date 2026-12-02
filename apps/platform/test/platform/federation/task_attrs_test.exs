@@ -1050,7 +1050,10 @@ defmodule Platform.Federation.TaskAttrsTest do
     end
   end
 
-  # ── Flat agent fills every absent slot (task 01a2350b, ADR 0044 §5) ─────
+  # ── Flat agent fills every absent slot (task 01a2350b) ────────────────
+  #
+  # Rule:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
   #
   # Assigning an agent through a flat pair used to fill only the
   # current-phase slot unless `auto_approve_plan` was set, so the task page
