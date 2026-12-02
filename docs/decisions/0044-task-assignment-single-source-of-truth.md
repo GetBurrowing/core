@@ -135,44 +135,61 @@ final task row has both `phase_assignees["<current_phase>"]` populated
 AND the derived flat `assignee_id` — the two are consistent and
 survive the next phase transition.
 
-When both `phase_assignees` AND flat `assignee_id/type` are supplied
-by the caller, `phase_assignees` wins — the flat pair is dropped.
+**An agent flat pair fills every absent slot (task 01a2350b).** The
+routing above is the floor. When the flat pair is AGENT-typed
+(`assignee_id` a non-empty binary; `assignee_type` absent or exactly
+`agent` — absent means agent), the builder also fills every ABSENT one
+of the three slots — `planning`, `execution`, `review` — with the flat
+agent entry, with or without `auto_approve_plan`:
 
-**Conditional fan-out on create (task 01a05877).** On `:create` (the
-`task_create` surface) with `auto_approve_plan: true` and an
-agent-typed flat pair (`assignee_id` a non-empty binary; `assignee_type`
-absent or exactly `agent` — absent means agent), the builder instead
-fills every ABSENT one of the three slots — `planning`, `execution`,
-`review` — with the flat agent entry, then strips the flat pair exactly
-as above. Explicit `phase_assignees` entries win over the fill; an
-explicitly-nil slot stays nil and then trips the auto-approve
-precondition (the caller deliberately cleared a slot the flag
-requires). The fill does no DB access: agent liveness is the
-precondition's job, so an unknown agent id filled into `execution` or
-`review` still refuses with `:agent_not_found`. Without the flag the
-rule above is unchanged: planning-only.
+- **On `:create`** every absent slot fills.
+- **Explicit slots win per slot.** When the caller supplies structured
+  `phase_assignees` as well, those entries are kept as given and the
+  flat agent fills only the slots the caller did not name. A key the
+  caller supplied — including an explicit `nil` or `%{}` — is never
+  overwritten. The flat pair is still removed from `flat_attrs`;
+  `set_phase_assignees/2` re-derives the top-level pointer.
+- **On `:update`** the flat pair still goes into the CURRENT phase's
+  slot (the intended reassign), and every other slot whose key is
+  ABSENT from the MERGED map — the task's persisted `phase_assignees`
+  overlaid by this call's routed slots — fills from the flat agent. A
+  present slot is never overwritten, and a persisted `%{}` slot (a
+  deliberate "same as task assignee" clear) counts as present. The fill
+  runs only when the caller supplies the persisted slots via the
+  `:existing_phase_assignees` opt (the `task_update` tool surface does);
+  a caller that omits it keeps current-phase-only routing,
+  byte-for-byte. A merged-keyed fill never names an assigned slot as a
+  candidate, and `set_phase_assignees/2` merges per-slot over the
+  persisted map besides, so the fill cannot clobber a live assignment.
+- **A USER-typed flat pair fills nothing** beyond the current-phase slot,
+  and is dropped when structured `phase_assignees` is also supplied.
+  `TaskRouterWatcher.should_run?/1` runs only for agent assignees, so a
+  person filled into execution or review would claim a dispatch the
+  router never makes; the top-level fallback still names that person
+  for those phases, which is what dispatch resolves.
 
-**Conditional fan-out on update (task 01a0589b).** On `:update` the
-same fill runs behind a gate. With `auto_approve_plan: true` and an
-agent-typed flat pair, every slot ABSENT in the MERGED map — the task's
-persisted `phase_assignees` overlaid by this call's routed slots —
-fills from the flat agent, and the merged-with-fills map is what the
-caller hands to `set_phase_assignees/2`. Present slots are never
-overwritten: the clobber that motivated the create-only scoping cannot
-occur, because a fill keyed off the merged map never names an assigned
-slot as a candidate, and `set_phase_assignees/2` merges per-slot over
-the persisted map besides. The fill fires only when the caller supplies
-the persisted slots via the `:existing_phase_assignees` opt — the
-`task_update` tool surface does so as of stage 2 of task 01a0589b — and
-a caller that omits it keeps the planning-only routing above,
-byte-for-byte. The fill shares `fill_absent_fanout_slots/2` with the
-create path: which phases count as "missing" is the whole precondition,
-so the two modes must not drift.
+Both modes share `fill_absent_fanout_slots/2`. The fill does no DB
+access: agent liveness is the auto-approve precondition's job, so an
+unknown agent id filled into `execution` or `review` still refuses with
+`:agent_not_found` when the flag is set. An explicitly-nil slot stays
+nil and, under the flag, trips the precondition with `:absent`.
+
+*Why.* Before this rule the fill required `auto_approve_plan` (tasks
+01a05877 on create, 01a0589b on update). A plain "assign this agent"
+wrote only the current-phase slot, so the task page showed execution
+and review as unassigned while `Tasks.assignee_for_phase/2` fell back to
+the top-level assignee and dispatched those phases to the same agent.
+The page and the router disagreed about who owned a phase. Filling the
+absent slots on write makes the stored slots say what dispatch already
+does. Existing rows are not backfilled; `assignee_for_phase/2`'s
+top-level fallback is unchanged, so no existing task changes recipient.
 
 The auto-approve refusal suggestion ("Flat assignee_id only sets
-planning per ADR 0044") predates the fan-out: on `task_create` with the
-flag and an agent-typed flat pair, a refusal now means the agent id did
-not resolve or an explicit slot is user-typed or nil — pass explicit
+planning per ADR 0044") predates the fill and is gone. A refusal on
+`task_create` now means the flat assignee was user-typed or missing, an
+explicit slot is user-typed or nil, or an agent id does not resolve; on
+`task_update` it additionally covers a present-but-invalid persisted
+slot. The suggestion says so and asks for explicit agent-typed
 `phase_assignees` or a resolvable agent id.
 
 ## Consequences

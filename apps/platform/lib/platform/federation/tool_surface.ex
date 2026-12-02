@@ -2267,7 +2267,7 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "task_create",
         description:
-          "Create a new task in a project. Tasks track work items on the kanban board. Optionally set a Sponsor (human shepherd, ADR 0042) distinct from the current-phase technical assignee. Set auto_approve_plan: true to skip human review when the plan is submitted (requires an assigned agent). Canonical shape is documented in ADR 0044 and shared with task_update via `Platform.Federation.TaskAttrs.build_task_attrs/3` — flat assignee_id + assignee_type writes auto-route into `phase_assignees[\"planning\"]` (new tasks start at planning phase), so the write survives future phase transitions. With auto_approve_plan: true and an agent-typed flat assignee, the flat agent instead fans into all three phase slots (planning, execution, review) wherever an entry is absent; explicit phase_assignees entries win over the fan-out. User-typed or missing assignees still need explicit phase_assignees covering execution and review for auto-approve. OPEN the `description` body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show this ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier; a stale ticket without one silently misdirects whoever fixes it.",
+          "Create a new task in a project. Tasks track work items on the kanban board. Optionally set a Sponsor (human shepherd, ADR 0042) distinct from the current-phase technical assignee. Set auto_approve_plan: true to skip human review when the plan is submitted (requires an assigned agent). Canonical shape is documented in ADR 0044 and shared with task_update via `Platform.Federation.TaskAttrs.build_task_attrs/3` — an agent-typed flat assignee_id (assignee_type omitted or \"agent\") fills every absent phase slot (planning, execution, review) with that agent, with or without auto_approve_plan, so the task page and dispatch name the same agent for every phase. When phase_assignees is also supplied, explicit phase_assignees entries win per slot (an explicit null slot stays null) and the flat agent fills only the slots you did not name; present slots are never overwritten. A user-typed flat assignee sets only the planning slot (new tasks start at planning phase). User-typed or missing assignees still need explicit phase_assignees covering execution and review for auto-approve. OPEN the `description` body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show this ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier; a stale ticket without one silently misdirects whoever fixes it.",
         parameters: %{
           project_id: %{
             type: "string",
@@ -2346,7 +2346,7 @@ defmodule Platform.Federation.ToolSurface do
             type: "boolean",
             required: false,
             description:
-              "When true, auto-approve the plan the planner submits and skip the human review step. With an agent-typed flat assignee_id (assignee_type omitted or \"agent\"), the flag fans that agent into all three phase slots (planning, execution, review) wherever an entry is absent; explicit phase_assignees entries win over the fan-out. User-typed or missing assignees still need explicit phase_assignees covering execution and review. Precondition: both the execution-phase and review-phase assignees must resolve to an agent (via assignee_id + assignee_type OR phase_assignees); if either is missing or user-typed, the create is refused with code auto_approve_precondition_missing and nothing is written. Defaults to false."
+              "When true, auto-approve the plan the planner submits and skip the human review step. An agent-typed flat assignee_id (assignee_type omitted or \"agent\") already fills every absent phase slot (planning, execution, review) with or without this flag; explicit phase_assignees entries win per slot. User-typed or missing assignees still need explicit phase_assignees covering execution and review. Precondition: both the execution-phase and review-phase assignees must resolve to an agent (via assignee_id + assignee_type OR phase_assignees); if either is missing or user-typed, the create is refused with code auto_approve_precondition_missing and nothing is written. Defaults to false."
           },
           deploy_target: %{
             type: "string",
@@ -2636,7 +2636,7 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "task_update",
         description:
-          "Update a task's fields (title, description, status, priority, assignee, sponsor, etc.). Omitted fields are left untouched; sponsor_user_id explicitly accepts null to unset (clears the Sponsor per ADR 0042). Flat assignee_id + assignee_type writes are auto-routed to the task's current-phase slot in phase_assignees (survives phase transitions per ADR 0044); with auto_approve_plan true and an agent-typed flat assignee, task_update also fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent, while explicit phase_assignees entries win and present slots are never overwritten. User-typed or missing flat assignees still need explicit agent-typed phase_assignees for auto-approve. Pass phase_assignees directly to set multiple phase slots in one call — when both are supplied, phase_assignees wins. This tool is LAST-WRITE-WINS by default: pass base_updated_at (the `updated_at` you read the task at) to be REFUSED with a recoverable stale_base error instead of silently overwriting a concurrent writer. When you write or replace a `description`, OPEN the body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show the ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier.",
+          "Update a task's fields (title, description, status, priority, assignee, sponsor, etc.). Omitted fields are left untouched; sponsor_user_id explicitly accepts null to unset (clears the Sponsor per ADR 0042). Flat assignee_id + assignee_type writes are auto-routed to the task's current-phase slot in phase_assignees (survives phase transitions per ADR 0044); with an agent-typed flat assignee, task_update also fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent, with or without auto_approve_plan, while explicit phase_assignees entries win per slot and present slots are never overwritten (a slot cleared to {} counts as present). A user-typed flat assignee sets only the current-phase slot. User-typed or missing flat assignees still need explicit agent-typed phase_assignees for auto-approve. Pass phase_assignees directly to set multiple phase slots in one call — when both are supplied, phase_assignees wins per slot and an agent-typed flat assignee fills only the absent ones. This tool is LAST-WRITE-WINS by default: pass base_updated_at (the `updated_at` you read the task at) to be REFUSED with a recoverable stale_base error instead of silently overwriting a concurrent writer. When you write or replace a `description`, OPEN the body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show the ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier.",
         parameters: %{
           task_id: %{
             type: "string",
@@ -2701,7 +2701,7 @@ defmodule Platform.Federation.ToolSurface do
             type: "boolean",
             required: false,
             description:
-              "When true, the engine auto-approves the task's submitted plan without waiting for a human approval — the task moves straight from plan_submit to in_progress. With an agent-typed flat assignee_id + assignee_type, task_update fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent; explicit phase_assignees entries win and present slots are never overwritten. User-typed or missing flat assignees still need explicit agent-typed phase_assignees. Useful for well-scoped low-risk tasks where plan review is procedural. Defaults to false on new tasks."
+              "When true, the engine auto-approves the task's submitted plan without waiting for a human approval — the task moves straight from plan_submit to in_progress. An agent-typed flat assignee_id + assignee_type fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent, with or without this flag; explicit phase_assignees entries win and present slots are never overwritten. User-typed or missing flat assignees still need explicit agent-typed phase_assignees. Useful for well-scoped low-risk tasks where plan review is procedural. Defaults to false on new tasks."
           },
           phase_assignees: %{
             type: "object",
@@ -5557,11 +5557,13 @@ defmodule Platform.Federation.ToolSurface do
   # `task_create` — canonical shape defined by
   # `Platform.Federation.TaskAttrs.build_task_attrs/3` (ADR 0044). Accepts
   # flat `assignee_id + assignee_type` OR structured `phase_assignees`;
-  # flat writes are auto-routed to `phase_assignees["planning"]` (new
-  # tasks start at the planning phase) so the write survives the next
-  # phase transition — this fixes the historical silent-clobber where a
+  # an agent-typed flat pair fills every absent phase slot and a
+  # user-typed one is routed to `phase_assignees["planning"]` (new tasks
+  # start at the planning phase), so the write survives the next phase
+  # transition — this fixes the historical silent-clobber where a
   # `task_create` flat assignee was overwritten when the task moved out
-  # of planning.
+  # of planning. The fill rule (task 01a2350b) is in:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
   def execute("task_create", args, context) do
     # Legacy defaults preserved for wire compatibility: title, status,
     # priority, and auto_approve_plan drop to their historical defaults
@@ -9057,10 +9059,10 @@ defmodule Platform.Federation.ToolSurface do
                TaskAttrs.build_task_attrs(args, :update,
                  auto_route_flat_assignee_current_phase: true,
                  current_phase: Tasks.current_phase(task),
-                 # The :update auto-approve fill (ADR 0044 §5, task
-                 # 01a0589b) is keyed off the task's persisted slots
-                 # overlaid by this call's routed slots, so a present
-                 # slot is never overwritten by the flat pair.
+                 # The :update flat-agent fill (ADR 0044 §5, tasks
+                 # 01a0589b + 01a2350b) is keyed off the task's persisted
+                 # slots overlaid by this call's routed slots, so a
+                 # present slot is never overwritten by the flat pair.
                  existing_phase_assignees: task.phase_assignees || %{}
                ) do
           # Status travels separately from the plain fields so
@@ -10935,20 +10937,23 @@ defmodule Platform.Federation.ToolSurface do
   # rebuild-everything; `corrected_args`
   # (`TaskAttrs.auto_approve_corrected_args/3`) appears only when the
   # repair is mechanical. The suggestion is per-site because ADR 0044 §5
-  # changed what a flat assignee means on task_create (fan-out) and, since
-  # task 01a0589b, on task_update (route to the current-phase slot AND fill
-  # every absent slot behind the persisted-slot merge).
+  # gives a flat agent assignee a different reach on each tool: on
+  # task_create it fills every absent slot; on task_update it routes to the
+  # current-phase slot AND fills every absent slot behind the
+  # persisted-slot merge. Neither depends on auto_approve_plan since task
+  # 01a2350b.
   defp auto_approve_precondition_envelope(phases, submitted_args, corrected_args, site) do
     suggestion =
       case site do
         :create ->
           "Pass phase_assignees with agent-typed assignee_id + assignee_type for execution and review. " <>
-            "Since ADR 0044 §5, task_create fans a flat agent-typed assignee_id into every absent phase " <>
-            "slot when auto_approve_plan is true — so this refusal means the flat assignee was user-typed " <>
-            "or missing (or a slot was explicitly nil): supply explicit agent-typed phase_assignees."
+            "Under ADR 0044 §5, task_create fills every absent phase slot from a flat agent-typed " <>
+            "assignee_id — so this refusal means the flat assignee was user-typed or missing, a slot was " <>
+            "explicitly nil or user-typed, or an agent id does not resolve: supply explicit agent-typed " <>
+            "phase_assignees or a resolvable agent id."
 
         :update ->
-          "On task_update a flat agent-typed assignee_id + assignee_type with auto_approve_plan true routes " <>
+          "On task_update a flat agent-typed assignee_id + assignee_type routes " <>
             "to the current-phase slot AND fills every absent phase slot (ADR 0044 §5), so this refusal " <>
             "means the flat assignee was user-typed or missing, or a failing slot is present-but-invalid — " <>
             "user-typed, explicitly nil, or an id that does not resolve: supply explicit agent-typed " <>

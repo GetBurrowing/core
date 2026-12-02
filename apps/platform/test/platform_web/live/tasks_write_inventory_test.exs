@@ -102,6 +102,8 @@ defmodule PlatformWeb.TasksWriteInventoryTest do
     {"tasks_live", "toggle_create_menu"},
     {"tasks_live", "toggle_settings_menu"},
     {"assignees_component", "open_assignee_modal"},
+    {"assignees_component", "open_phase_assignee"},
+    {"assignees_component", "open_phase_assignee"},
     {"assignees_component", "close_assignee_modal"},
     {"assignees_component", "set_assignee_modal_mode"},
     {"board_component", "board_open_task_actions"},
