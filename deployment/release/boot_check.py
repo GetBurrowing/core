@@ -14,13 +14,60 @@ import subprocess
 import time
 import uuid
 
+SECRET_ENV = (
+    "DATABASE_URL", "SECRET_KEY_BASE", "VAULT_MASTER_KEY", "ATTACHMENT_SIGNING_KEY",
+    "MEETING_GUEST_SIGNING_KEY", "MEETING_CALENDAR_SIGNING_KEY", "OIDC_CLIENT_SECRET",
+)
 POSTGRES = "ghcr.io/getburrowing/postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab"
 
 
+TIMEOUT = 120
+
+# Generated secret values for the boot in progress. Anything printed or raised
+# goes through redact() so a failure never echoes them; non-secret config
+# (container names, ports, flags) stays readable.
+_SECRETS: list[str] = []
+
+
+def redact(text):
+    for value in sorted(_SECRETS, key=len, reverse=True):
+        if value:
+            text = text.replace(value, "<redacted>")
+    return text
+
+
+class DockerError(RuntimeError):
+    """A docker command failed. The message names the subcommand, never the argv."""
+
+
+def _subcommand(args):
+    # The argv carries secrets via -e, so only the docker subcommand is named.
+    if len(args) > 1 and args[0] in ("network", "container", "image", "volume"):
+        return f"{args[0]} {args[1]}"
+    return args[0] if args else ""
+
+
 def docker(*args, check=True):
-    return subprocess.run(
-        ["docker", *args], capture_output=True, text=True, check=check, timeout=120
-    )
+    name = _subcommand(args)
+    try:
+        return subprocess.run(
+            ["docker", *args], capture_output=True, text=True, check=check, timeout=TIMEOUT
+        )
+    except subprocess.CalledProcessError as err:
+        stdout, stderr = redact(err.stdout or ""), redact(err.stderr or "")
+        print(f"docker {name} failed (exit {err.returncode})")
+        if stdout.strip():
+            print(stdout.rstrip())
+        if stderr.strip():
+            print(stderr.rstrip())
+        lines = stderr.strip().splitlines()
+        detail = f": {lines[-1]}" if lines else ""
+        # from None: a chained CalledProcessError would render the argv again.
+        raise DockerError(f"docker {name} exited {err.returncode}{detail}") from None
+    except subprocess.TimeoutExpired:
+        print(f"docker {name} timed out after {TIMEOUT}s")
+        # from None: TimeoutExpired.cmd is the full argv.
+        raise DockerError(f"docker {name} timed out after {TIMEOUT}s") from None
 
 
 def healthy(text, revision):
@@ -60,6 +107,7 @@ def boot(image, revision):
         "PORT": "4000",
         "FEEDBACK_POLICY": "trusted",
     }
+    _SECRETS.extend([password, *(env[key] for key in SECRET_ENV)])
     try:
         docker("network", "create", "--internal", network)
         docker(
@@ -91,14 +139,14 @@ def boot(image, revision):
     except Exception:
         # The generated values are not useful credentials, but redact them anyway.
         logs = docker("logs", "--tail", "100", app, check=False)
-        text = logs.stdout + logs.stderr
-        for value in [password, *env.values()]:
-            text = text.replace(value, "<redacted>")
-        print(text)
+        print(redact(logs.stdout + logs.stderr))
         raise
     finally:
-        docker("rm", "-fv", app, db, check=False)
-        docker("network", "rm", network, check=False)
+        try:
+            docker("rm", "-fv", app, db, check=False)
+            docker("network", "rm", network, check=False)
+        finally:
+            _SECRETS.clear()
 
 
 if __name__ == "__main__":
