@@ -1389,6 +1389,48 @@ defmodule PlatformWeb.ControlCenterLiveTest do
     assert RuntimeProfiles.tool_profile(runtime) == new_modules
   end
 
+  # Task 01a23500 stage 1: the tool listing radio inside the tool profile form.
+  test "submitting the tool profile form with compact persists the listing", %{conn: conn} do
+    user =
+      Repo.insert!(%User{
+        email: "fed_listing_#{System.unique_integer([:positive])}@example.com",
+        name: "Fed Listing User",
+        oidc_sub: "oidc-fed-listing-#{System.unique_integer([:positive])}"
+      })
+
+    {:ok, runtime} =
+      Federation.register_runtime(user.id, %{
+        runtime_id: "listing-runtime-#{System.unique_integer([:positive])}",
+        display_name: "Listing Test"
+      })
+
+    {:ok, runtime, _token} = Federation.activate_runtime(runtime)
+
+    agent =
+      create_agent(%{name: "Listing Agent", runtime_type: "external", runtime_id: runtime.id})
+
+    conn = init_test_session(conn, current_user_id: user.id)
+    {:ok, view, _html} = live(conn, ~p"/control/#{agent.slug}")
+
+    assert has_element?(view, ~s(input[type="radio"][name="tool_listing"][value="full"][checked]))
+    assert has_element?(view, ~s(input[type="radio"][name="tool_listing"][value="compact"]))
+    modules = RuntimeProfiles.tool_profile(runtime)
+
+    html =
+      view
+      |> form("form[phx-submit=\"save_tool_profile\"]", %{"tool_listing" => "compact"})
+      |> render_submit()
+
+    assert html =~ "Tool profile updated"
+    assert RuntimeProfiles.tool_listing(runtime) == :compact
+    assert RuntimeProfiles.tool_profile(runtime) == modules
+
+    assert has_element?(
+             view,
+             ~s(input[type="radio"][name="tool_listing"][value="compact"][checked])
+           )
+  end
+
   # ADR 0055 section 7 (task 01a0ee08 stage 2): a profile module not
   # in this build renders checked and read-only, and a save keeps it.
   test "an absent profile module renders read-only and survives a save",

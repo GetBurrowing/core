@@ -165,6 +165,23 @@ defmodule Platform.Security.RuntimeChannelCapabilityTest do
     end
   end
 
+  # ── Tool listing change re-pushes capabilities (task 01a23500 stage 1) ──
+
+  describe "a tool listing change on a connected runtime" do
+    # Mutant: delete the broadcast in RuntimeProfiles.set_tool_listing/2, or
+    # the `{:runtime_listing_changed, _}` clause -> no second push, red.
+    test "pushes capabilities again without a reconnect", ctx do
+      {socket, before} = join_runtime(ctx, ctx.int.id, @broad_bundles)
+      runtime = Platform.Federation.get_runtime(socket.assigns.runtime_pk)
+
+      {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_listing(runtime, :compact)
+
+      assert_push("capabilities", after_change)
+      # This stage stores the setting only; the listing itself is unchanged.
+      assert tool_names(after_change) == tool_names(before)
+    end
+  end
+
   # ── EXTERNAL owner, fail-closed intersection ───────────────────────────
 
   describe "external-owned runtime with only [task] (fail-closed)" do

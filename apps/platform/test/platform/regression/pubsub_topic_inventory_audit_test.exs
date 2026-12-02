@@ -210,6 +210,9 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # and re-pushes capabilities) and TerminalViewChannel (a viewer already
     # authorized for that runtime's terminal; it closes unless it is the new
     # owner). A receiver learns only that this runtime's owner changed.
+    # Task 01a23500 stage 1 adds `{:runtime_listing_changed, %{runtime_id}}`
+    # on the same topic (RuntimeProfiles.set_tool_listing/2): RuntimeChannel
+    # re-pushes capabilities; TerminalViewChannel ignores it.
     {"runtime_owner:<id>", :runtime},
 
     # ── resource ──
