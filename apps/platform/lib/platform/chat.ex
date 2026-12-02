@@ -487,6 +487,24 @@ defmodule Platform.Chat do
   def get_orgless_space_by_slug(_), do: nil
 
   @doc """
+  Whether an agent of org `agent_org_id` may be in a space of org
+  `space_org_id`. The single agent-to-space org rule; see
+  `Platform.Chat.AgentOrgRule` for its nil table.
+  """
+  defdelegate agent_org_admissible?(agent_org_id, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :admissible?
+
+  @doc """
+  Narrow an agents query to the agents admissible in a space of org
+  `space_org_id`. Query form of `agent_org_admissible?/2`; see
+  `Platform.Chat.AgentOrgRule`.
+  """
+  defdelegate scope_agents_to_space_org(query, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :scope_agents
+
+  @doc """
   List spaces with optional filters.
 
   ## Options
