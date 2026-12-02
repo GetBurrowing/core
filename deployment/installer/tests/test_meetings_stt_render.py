@@ -54,8 +54,8 @@ from burrow_install.validate import validate, warnings
 # no-brand rule), so its two pins are the f6f89c99 bytes with only that host
 # substituted. Its user-data pin also carries core task 01a2337d's
 # full_machine agent-host lines (the bubblewrap package, the
-# PI_CODING_AGENT_VERSION pin and the BURROW_CLI_REF bump in versions.env),
-# none of them a meetings name.
+# PI_CODING_AGENT_VERSION pin and the BURROW_CLI_REF bump in versions.env, later
+# re-pinned to the burrow-cli main sha of 0.24.0), none of them a meetings name.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
     (
@@ -65,7 +65,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "bb9fffb3033bc3905b05ebe07c2e46a66680fab0f5a386726bad4d52dd0412d8",
+    ): "9d1c18aebe47e927dc5934eed318ca3dfda70eec2fcf261a5f9e308a052661d1",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",
