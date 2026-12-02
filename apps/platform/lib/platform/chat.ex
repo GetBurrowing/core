@@ -6853,16 +6853,22 @@ defmodule Platform.Chat do
   @doc """
   The agents eligible to be brought into `space` by name: every non-archived
   agent, scoped to the space's workspace when it has one (agents with no
-  workspace stay eligible everywhere).
+  workspace stay eligible everywhere), and to the agents the agent/space org
+  rule admits in the space's org (`scope_agents_to_space_org/2`, task
+  01a23366): in an org-X space, legacy agents with no org and X's agents; in
+  a no-org space, legacy agents only.
 
   This is the set the mention-summon path matches `@[…]` tokens against, and
   the one any member picker must offer, so the two cannot disagree about who
-  can be summoned (task 01a0fd62).
+  can be summoned (task 01a0fd62). An agent outside it is simply not a
+  candidate: a mention of it summons nothing and raises no refusal, so the
+  reply does not confirm that the agent exists.
   """
   @spec summonable_agents_query(Space.t()) :: Ecto.Query.t()
   def summonable_agents_query(%Space{} = space) do
     from(a in Platform.Agents.Agent, where: a.status != "archived")
     |> maybe_scope_to_workspace(space.workspace_id)
+    |> scope_agents_to_space_org(space.org_id)
   end
 
   @doc """
