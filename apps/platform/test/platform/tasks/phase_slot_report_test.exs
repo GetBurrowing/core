@@ -78,9 +78,19 @@ defmodule Platform.Tasks.PhaseSlotReportTest do
         }
       })
 
+    deleted_only_planning =
+      task!(project, %{
+        status: "in_progress",
+        assignee_id: @a,
+        assignee_type: "agent",
+        phase_assignees: %{"planning" => entry(@a)},
+        deleted_at: DateTime.utc_now()
+      })
+
     %{
       project: project,
       only_planning: only_planning,
+      deleted_only_planning: deleted_only_planning,
       all_three: all_three,
       done_only_planning: done_only_planning,
       cleared_review: cleared_review
@@ -115,6 +125,11 @@ defmodule Platform.Tasks.PhaseSlotReportTest do
 
   test "done task with only planning is not listed",
        %{project: project, done_only_planning: task} do
+    refute report(project) |> row_for(task)
+  end
+
+  test "soft-deleted open task with only planning is not listed",
+       %{project: project, deleted_only_planning: task} do
     refute report(project) |> row_for(task)
   end
 
