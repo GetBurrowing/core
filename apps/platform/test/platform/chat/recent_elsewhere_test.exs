@@ -110,7 +110,7 @@ defmodule Platform.Chat.RecentElsewhereTest do
     user
   end
 
-  defp channel!(name, attrs \\ %{}) do
+  defp channel!(name, attrs) do
     n = System.unique_integer([:positive])
 
     {:ok, space} =

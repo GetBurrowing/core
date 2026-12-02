@@ -19,6 +19,13 @@ defmodule Platform.Chat.RecentElsewhere.Rules do
   `Platform.Tenancy.visibility/1`, the single answer to "which orgs may this
   person see". It is resolved at build time, once per dispatch, so a
   membership change applies to the next dispatch.
+
+  ## A source's audience
+
+  A source is resolved the same way (stage 4): a DM or group belongs to the
+  orgs of the humans in it, so an org-A-only person's DM never reaches an
+  org-B room or a conversation with an org-B-only person, while within one
+  company DM content flows freely.
   """
 
   import Ecto.Query
@@ -56,25 +63,42 @@ defmodule Platform.Chat.RecentElsewhere.Rules do
   @doc """
   May `source` content appear in a destination with this `audience`?
 
-    * A source with no org belongs to no tenant: always admitted.
-    * A destination with an org admits a source of the same org only.
-    * A destination with no org admits an org source only when EVERY human
-      in it may see that org (a root-org member sees every org). A
-      destination with no humans admits no org source.
-  """
-  @spec same_tenant?(%{org_id: term()}, audience()) :: boolean()
-  def same_tenant?(%{org_id: nil}, _audience), do: true
+  `source` is a space (`%{id, org_id}`); its own audience is resolved with
+  `audience/1`, so a source with no org (a DM or group) belongs to the orgs
+  of the humans in it, exactly as a destination with no org does. Each side
+  is then a list of visibilities (an org space is the one visibility
+  `{:orgs, [org_id]}`), and the source is admitted only when every pair of
+  a source visibility and a destination visibility is compatible:
 
-  def same_tenant?(%{org_id: source_org}, {:org, destination_org}),
+    * the two share an org, or
+    * either is a root-org member (`:root_all`, who may see every org).
+
+  A side with no humans (an empty list) or a human with no org (`:none`)
+  admits nothing: a space nobody of any company is in belongs to no
+  company that could be shown to be the same.
+  """
+  @spec same_tenant?(%{id: Ecto.UUID.t(), org_id: term()}, audience()) :: boolean()
+  def same_tenant?(%{org_id: source_org}, {:org, destination_org}) when is_binary(source_org),
     do: source_org == destination_org
 
-  def same_tenant?(_source, {:humans, []}), do: false
+  def same_tenant?(source, audience) do
+    case {visibilities(audience(source)), visibilities(audience)} do
+      {[], _} ->
+        false
 
-  def same_tenant?(%{org_id: source_org}, {:humans, visibilities}) do
-    Enum.all?(visibilities, fn
-      :root_all -> true
-      {:orgs, org_ids} -> source_org in org_ids
-      :none -> false
-    end)
+      {_, []} ->
+        false
+
+      {sources, destinations} ->
+        Enum.all?(sources, fn s -> Enum.all?(destinations, &share?(s, &1)) end)
+    end
   end
+
+  defp visibilities({:org, org_id}), do: [{:orgs, [org_id]}]
+  defp visibilities({:humans, visibilities}), do: visibilities
+
+  defp share?(:root_all, _), do: true
+  defp share?(_, :root_all), do: true
+  defp share?({:orgs, a}, {:orgs, b}), do: Enum.any?(a, &(&1 in b))
+  defp share?(_, _), do: false
 end
