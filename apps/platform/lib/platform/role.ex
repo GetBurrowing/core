@@ -495,6 +495,13 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
+      file: "lib/platform/agents/endpoint_check.ex",
+      class: :request,
+      note:
+        "Connect your AI's Test connection: one POST <base_url>/chat/completions from the LiveView's start_async task, admin-only (task 01a2337d stage 4)"
+    },
+    %{
+      kind: :http,
       file: "lib/platform/agents/providers/anthropic.ex",
       class: :follows_caller,
       note: "model call; native agent turns run under prod's AttentionRouter dispatch"

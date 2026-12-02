@@ -13,6 +13,13 @@ defmodule Platform.Agents.EndpointCheck do
   for each: nothing the endpoint sent back (body, headers, error text) and
   nothing the person typed is ever echoed, so the text is redacted by
   construction. Neither function logs.
+
+  It does not go through `Platform.Net.GuardedFetch`: that guard is for URLs
+  chosen outside the install and refuses private and loopback addresses,
+  while this URL is chosen by the install's own root admin and is most often
+  a model server on the same machine or network. The request is admin-only
+  (the route and `ConnectAiLive`'s mount), sends nothing but the test prompt
+  and the key the admin typed, and returns only a closed reason.
   """
 
   @type endpoint :: %{String.t() => String.t()}
