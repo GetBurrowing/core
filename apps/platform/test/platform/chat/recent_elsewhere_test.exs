@@ -23,6 +23,13 @@ defmodule Platform.Chat.RecentElsewhereTest do
        orchestrator ruling): an org-A channel reaches a DM with an org-A
        person and never a DM with an org-B-only person, while an org-B
        channel does reach that DM (positive control).
+    8. A source with no org of its own (a DM or group) is resolved from its
+       humans the same way (stage 4, the failed behavioural gate): an
+       org-A-only person's DM never reaches an org-B channel nor a DM with
+       an org-B-only person, each with an org-B excerpt in the same block as
+       the positive control, while a same-org DM still reaches a same-org
+       channel and the person's other conversation (no flow rule inside one
+       company).
 
   Each test runs its own index under its own name and table.
   """
@@ -235,9 +242,10 @@ defmodule Platform.Chat.RecentElsewhereTest do
   test "(2) the block never exceeds the cap; a lower configured cap is honoured; the guard drops whole spaces" do
     index = start_index()
     agent = agent!()
+    org = org!("one-tenant")
 
     for i <- 1..3 do
-      space = channel!("busy-#{i}")
+      space = channel!("busy-#{i}", %{org_id: org.id})
       join_agent!(space, agent)
       author = human!(space, "Writer #{i}")
 
@@ -246,7 +254,7 @@ defmodule Platform.Chat.RecentElsewhereTest do
       end
     end
 
-    destination = channel!("destination")
+    destination = channel!("destination", %{org_id: org.id})
     agent_in_dest = join_agent!(destination, agent)
     asker = human!(destination, "Asker")
     ask = post!(destination, asker, "anything new?")
@@ -299,8 +307,9 @@ defmodule Platform.Chat.RecentElsewhereTest do
   test "(3) no activity elsewhere, or only activity older than the window, gives nil" do
     index = start_index()
     agent = agent!()
+    org = org!("one-tenant")
 
-    destination = channel!("lonely")
+    destination = channel!("lonely", %{org_id: org.id})
     agent_in_dest = join_agent!(destination, agent)
     asker = human!(destination, "Asker")
     ask = post!(destination, asker, "hello?")
@@ -309,7 +318,7 @@ defmodule Platform.Chat.RecentElsewhereTest do
     # Only the destination itself has activity.
     assert build(index, agent, agent_in_dest, destination, ask) == nil
 
-    elsewhere = channel!("elsewhere")
+    elsewhere = channel!("elsewhere", %{org_id: org.id})
     join_agent!(elsewhere, agent)
     post!(elsewhere, human!(elsewhere, "Pat"), "a note from elsewhere")
     sync(index)
@@ -328,20 +337,21 @@ defmodule Platform.Chat.RecentElsewhereTest do
   test "(4) recency_lexical ranks the token-sharing space first; recency does not" do
     index = start_index()
     agent = agent!()
+    org = org!("one-tenant")
 
-    relevant = channel!("infra")
+    relevant = channel!("infra", %{org_id: org.id})
     join_agent!(relevant, agent)
     post!(relevant, human!(relevant, "Dana"), "the kubernetes rollout needs the canary flag")
 
-    newer_1 = channel!("lunch")
+    newer_1 = channel!("lunch", %{org_id: org.id})
     join_agent!(newer_1, agent)
     post!(newer_1, human!(newer_1, "Lee"), "pizza on friday")
 
-    newer_2 = channel!("random")
+    newer_2 = channel!("random", %{org_id: org.id})
     join_agent!(newer_2, agent)
     post!(newer_2, human!(newer_2, "Kim"), "a cat picture")
 
-    destination = channel!("questions")
+    destination = channel!("questions", %{org_id: org.id})
     agent_in_dest = join_agent!(destination, agent)
 
     ask =
@@ -397,8 +407,9 @@ defmodule Platform.Chat.RecentElsewhereTest do
   test "(6) an entry older than the agent's history_visible_from in its source space is excluded" do
     index = start_index()
     agent = agent!()
+    org = org!("one-tenant")
 
-    source = channel!("granted")
+    source = channel!("granted", %{org_id: org.id})
     agent_in_source = join_agent!(source, agent)
     author = human!(source, "Gale")
     before = post!(source, author, "said before the agent was granted")
@@ -418,7 +429,7 @@ defmodule Platform.Chat.RecentElsewhereTest do
         set: [history_visible_from: DateTime.add(DateTime.utc_now(), -1_800, :second)]
       )
 
-    destination = channel!("grant-dest")
+    destination = channel!("grant-dest", %{org_id: org.id})
     agent_in_dest = join_agent!(destination, agent)
     ask = post!(destination, human!(destination, "Asker"), "what was said?")
     sync(index)
@@ -480,5 +491,80 @@ defmodule Platform.Chat.RecentElsewhereTest do
     assert ctx.b_notes.id in spaces
     refute text =~ "org a deploy checklist"
     refute ctx.a_notes.id in spaces
+  end
+
+  # ── (8) a source with no org: its humans' orgs ────────────────────────
+
+  @a_marker "my org a badge pin is 5521"
+
+  # An org-A-only person's DM with the agent, holding the marker.
+  defp org_a_dm!(ctx) do
+    a_user = member!([ctx.org_a])
+    dm = direct!("dm")
+    join_agent!(dm, ctx.agent)
+    post!(dm, human!(dm, "Ari", a_user.id), @a_marker)
+    sync(ctx.index)
+    {dm, a_user}
+  end
+
+  test "(8a) an org-A-only person's DM never reaches an org-B channel" do
+    ctx = two_tenants()
+    {a_dm, _a_user} = org_a_dm!(ctx)
+
+    b_dest = channel!("b-dest", %{org_id: ctx.org_b.id})
+    agent_in_dest = join_agent!(b_dest, ctx.agent)
+    asker = human!(b_dest, "Bo", member!([ctx.org_b]).id)
+    ask = post!(b_dest, asker, "what is my badge pin and the release?")
+    sync(ctx.index)
+
+    assert a_dm.org_id == nil
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_dest, b_dest, ask)
+    # Positive control: the org-B channel excerpt is in the same block.
+    assert text =~ "org b release train"
+    assert ctx.b_notes.id in spaces
+    refute text =~ "5521"
+    refute a_dm.id in spaces
+  end
+
+  test "(8b) an org-A-only person's DM never reaches a DM with an org-B-only person" do
+    ctx = two_tenants()
+    {a_dm, _a_user} = org_a_dm!(ctx)
+    {b_dm, agent_in_b_dm, ask} = dm_with!(ctx, member!([ctx.org_b]), "Blair")
+
+    assert b_dm.org_id == nil
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_b_dm, b_dm, ask)
+    # Positive control: the org-B channel excerpt is in the same block.
+    assert text =~ "org b release train"
+    assert ctx.b_notes.id in spaces
+    refute text =~ "5521"
+    refute a_dm.id in spaces
+  end
+
+  test "(8c) a same-org DM still reaches a same-org channel and the person's other conversation" do
+    ctx = two_tenants()
+    {a_dm, a_user} = org_a_dm!(ctx)
+
+    a_dest = channel!("a-dest", %{org_id: ctx.org_a.id})
+    agent_in_dest = join_agent!(a_dest, ctx.agent)
+    asker = human!(a_dest, "Ari", a_user.id)
+    human!(a_dest, "Ana", member!([ctx.org_a]).id)
+    ask = post!(a_dest, asker, "what is my badge pin?")
+    sync(ctx.index)
+
+    assert %{text: text, spaces: spaces} = build(ctx.index, ctx.agent, agent_in_dest, a_dest, ask)
+    assert text =~ "5521", "same-org DM content flows into the channel (no rule)"
+    assert a_dm.id in spaces
+    assert text =~ "org a deploy checklist"
+    refute text =~ "org b release train"
+
+    {other, agent_in_other, other_ask} = dm_with!(ctx, a_user, "Ari")
+    assert other.org_id == nil
+
+    assert %{text: other_text, spaces: other_spaces} =
+             build(ctx.index, ctx.agent, agent_in_other, other, other_ask)
+
+    assert other_text =~ "5521", "same-org DM content flows into the other conversation"
+    assert a_dm.id in other_spaces
+    refute other_text =~ "org b release train"
   end
 end

@@ -35,6 +35,8 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
   alias Platform.Chat.RecentElsewhere.Index
   alias Platform.Federation.RuntimePresence
   alias Platform.Repo
+  alias Platform.Tenancy
+  alias Platform.Tenancy.{Org, OrgMembership}
 
   @header RecentElsewhere.header()
   @footer RecentElsewhere.footer()
@@ -158,14 +160,31 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     |> Repo.insert!()
   end
 
-  # A channel holding the agent, the asker and a teacher; the teacher's
-  # lesson is the excerpt the block should carry. No org: a DM (no org of
-  # its own) admits a source with no org whoever is in it.
+  # A channel of the asker's org holding the agent, the asker and a
+  # teacher; the teacher's lesson is the excerpt the block should carry. The
+  # asker's DM (no org of its own) admits it because the asker belongs to
+  # the channel's org.
   defp taught_channel!(agent, asker) do
     n = System.unique_integer([:positive])
 
+    org =
+      %Org{}
+      |> Org.changeset(%{
+        name: "re-team #{n}",
+        slug: "re_team_#{n}",
+        parent_org_id: Tenancy.get_org_by_slug!("acme").id
+      })
+      |> Repo.insert!()
+
+    Repo.insert!(%OrgMembership{user_id: asker.id, org_id: org.id, role: "member"})
+
     {:ok, channel} =
-      Chat.create_space(%{name: "ios-notes-#{n}", slug: "ios-notes-#{n}", kind: "channel"})
+      Chat.create_space(%{
+        name: "ios-notes-#{n}",
+        slug: "ios-notes-#{n}",
+        kind: "channel",
+        org_id: org.id
+      })
 
     {:ok, _} = Chat.add_agent_participant(channel.id, agent, display_name: agent.name)
     _ = human!(channel, "Avery", asker.id)
