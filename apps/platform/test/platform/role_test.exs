@@ -160,6 +160,7 @@ defmodule Platform.RoleTest do
                Platform.Feedback.BrokerRateLimit,
                Platform.Push.APNsFinch,
                Platform.Chat.ContextPlane,
+               Platform.Chat.RecentElsewhere.Index,
                Platform.Chat.ContextSummaryCache,
                Platform.Chat.ReplyFailure.Dedupe,
                Platform.Chat.ReplyFailure.Watchdog,

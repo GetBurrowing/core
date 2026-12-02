@@ -2157,6 +2157,13 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Platform.UUID.valid?/1 guard before the room process was started (the
     # only path into `init/1`), and node_id is a text column, so no cast.
     "platform/chat/canvas_room.ex" => 1,
+    # Task 01a233b6 stage 1: 0 -> 1, triaged by hand. `index_message/2` pins
+    # `m.id` to the `message_id` of a `[:platform, :chat, :message_posted]`
+    # event, which `Chat.publish_message_posted/2` builds from the id of the row it
+    # just inserted (on this node, or on a web peer for the relay twin). No
+    # request parameter reaches it, and the call runs inside the index's
+    # rescue, so even a malformed twin costs one skipped event, not a crash.
+    "platform/chat/recent_elsewhere/index.ex" => 1,
     # Task 01a10882 stage 1: 0 -> 2, triaged by hand. `user_participant/2`
     # pins `p.space_id` and `p.participant_id` to ids read off the `%Space{}`
     # `Chat.get_space/1` returned and the bearer's loaded `%User{}`, so

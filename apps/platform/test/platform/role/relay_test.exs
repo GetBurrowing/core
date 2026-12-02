@@ -339,6 +339,9 @@ defmodule Platform.Role.RelayTest do
     setup do
       unless Process.whereis(ContextPlane), do: start_supervised!({ContextPlane, []})
 
+      unless Process.whereis(Platform.Chat.RecentElsewhere.Index),
+        do: start_supervised!({Platform.Chat.RecentElsewhere.Index, []})
+
       tag = System.unique_integer([:positive])
       router = start_supervised!({Router, name: Module.concat(Router, "Relay#{tag}")})
       Sandbox.allow(Repo, self(), router)

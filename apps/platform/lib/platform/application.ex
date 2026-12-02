@@ -219,6 +219,10 @@ defmodule Platform.Application do
           pools: %{default: [protocols: [:http2], count: 1]}},
          # Context plane — shared ETS context for federation (after Repo, before AttentionRouter)
          Platform.Chat.ContextPlane,
+         # Per-agent recent-activity index for the "Recently, elsewhere"
+         # dispatch block (task 01a233b6). ETS, rebuilt from the last
+         # window of stored messages in handle_continue on every boot.
+         Platform.Chat.RecentElsewhere.Index,
          # On-demand agent-message context summaries (task 01a0d8de) —
          # owns the :chat_context_summary_cache ETS table. No Repo, no
          # PubSub: a lifecycle owner only, lost on restart by design.

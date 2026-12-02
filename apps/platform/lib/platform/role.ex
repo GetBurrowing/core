@@ -264,6 +264,9 @@ defmodule Platform.Role do
     Platform.Federation.Peers.Supervisor,
     Platform.Federation.Peers.Boot,
     Platform.Chat.ContextPlane,
+    # Telemetry consumer that reads the DB on every post and on boot
+    # (task 01a233b6): it goes where ContextPlane goes.
+    Platform.Chat.RecentElsewhere.Index,
     Platform.Chat.ReplyFailure.Watchdog,
     Platform.AgentHost.Reconciler,
     # Dev only (BURROW_FAKE_AGENT_HOST=1, task 01a10315 stage 4): joins the
@@ -709,6 +712,12 @@ defmodule Platform.Role do
       target: "Platform.Chat.ContextPlane: get_*/1, build_context_bundle/1, update_agent_state/3",
       handling: :peer,
       note: "MCP tool surface; with no table and no peer, reads answer the empty default"
+    },
+    %{
+      target: "Platform.Chat.RecentElsewhere.Index: space/2, agent_spaces/2",
+      handling: :peer,
+      note:
+        "dispatch's recent-elsewhere block (task 01a233b6); with no table and no peer, reads answer nil and []"
     },
     %{
       target: "Platform.Chat.ReplyFailure.Watchdog: activity/1, arm/1",

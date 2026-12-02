@@ -21,6 +21,7 @@ defmodule Platform.Chat.AgentResponder do
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.{ContextPlane, Message, Participant, ReplyContext, ReplyFailure}
+  alias Platform.Chat.{RecentElsewhere, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.ExternalAgents.Dispatcher, as: ExternalDispatcher
 
@@ -284,6 +285,7 @@ defmodule Platform.Chat.AgentResponder do
       |> agent_body(context.attachments)
       |> reply_preamble(context[:reply_to])
       |> attention_preamble(signal)
+      |> with_elsewhere(context[:elsewhere])
 
     result =
       with {:ok, response} <- chat_fun.(body, context),
@@ -568,7 +570,12 @@ defmodule Platform.Chat.AgentResponder do
       # built-in path has no such second channel — the provider sees
       # `content` and nothing else — which is why THAT path renders
       # and this one does not (task 019ff107).
-      content: context.user_message,
+      #
+      # The ONE thing put ahead of it is the "Recently, elsewhere"
+      # block (task 01a233b6), when `load_context/1` built one: fenced,
+      # never stored, and placed here because `content` is the one
+      # field every harness renders.
+      content: with_elsewhere(context.user_message, Map.get(context, :elsewhere)),
       author: author_name,
       author_type: author_type,
       author_user_id: user_id,
@@ -636,6 +643,8 @@ defmodule Platform.Chat.AgentResponder do
          %Participant{} = active_agent_participant <-
            Chat.get_agent_participant(space_id, agent),
          history <- build_history(space_id, message, active_agent_participant.id) do
+      elsewhere = recent_elsewhere(agent, active_agent_participant, author, message, history)
+
       {:ok,
        %{
          signal: signal,
@@ -653,7 +662,10 @@ defmodule Platform.Chat.AgentResponder do
          # stored message (task 01a20fdd stage 4).
          user_message: String.trim(Platform.Meetings.OnDeviceVoice.agent_content(message) || ""),
          reply_to: reply_to(message, active_agent_participant.id),
-         history: history
+         history: history,
+         # Built from the agent's OTHER conversations, prepended to the
+         # body handed over on both paths, never to the stored message.
+         elsewhere: elsewhere
        }}
     else
       nil -> {:error, :ignore}
@@ -686,6 +698,7 @@ defmodule Platform.Chat.AgentResponder do
            attachments: [],
            user_message: nil,
            history: [],
+           elsewhere: nil,
            responsibility_key: Map.get(metadata, :responsibility_key),
            metadata: metadata
          }}
@@ -1146,6 +1159,71 @@ defmodule Platform.Chat.AgentResponder do
   # history window is "the last N messages", not "the last N human turns".
   defp task_router_post?(%Message{metadata: %{"source" => "task_router"}}), do: true
   defp task_router_post?(_message), do: false
+
+  # ── Recently, elsewhere (task 01a233b6 stage 3) ────────────────────────
+  #
+  # The agent's recent activity in its OTHER conversations, as one fenced
+  # block ahead of the body handed over. Skipped for a TaskRouter post, a
+  # message the agent wrote itself, and a space that is not a channel, dm or
+  # group. DROPPED, never trimmed into, when the space's own history plus the
+  # block would pass `history_total_max_bytes/0`: the space's own turns come
+  # first. A raise or exit while building is logged without content and
+  # answers nil, so a broken block never fails a dispatch.
+  @elsewhere_kinds ["channel", "dm", "group"]
+
+  defp recent_elsewhere(agent, agent_participant, author, message, history) do
+    if skip_elsewhere?(agent, author, message) do
+      nil
+    else
+      build_elsewhere(agent, agent_participant, message, history)
+    end
+  end
+
+  defp skip_elsewhere?(%Agent{id: agent_id}, author, message) do
+    task_router_post?(message) or
+      match?(%Participant{participant_type: "agent", participant_id: ^agent_id}, author)
+  end
+
+  defp build_elsewhere(agent, agent_participant, message, history) do
+    with %Space{kind: kind} = space when kind in @elsewhere_kinds <-
+           Chat.get_space(message.space_id),
+         %{text: text, bytes: bytes} = block when is_binary(text) and is_integer(bytes) <-
+           elsewhere_builder().build(agent, agent_participant, space, message) do
+      fit_elsewhere(block, history)
+    else
+      _ -> nil
+    end
+  rescue
+    error ->
+      warn_elsewhere(agent, message, inspect(error.__struct__))
+      nil
+  catch
+    kind, _reason ->
+      warn_elsewhere(agent, message, inspect(kind))
+      nil
+  end
+
+  # Content never reaches the log: only the failure's type and the ids.
+  defp warn_elsewhere(agent, message, what) do
+    Logger.warning(
+      "[AgentResponder] recent_elsewhere skipped: build failed (#{what}) " <>
+        "agent=#{agent.slug} message=#{message.id}"
+    )
+  end
+
+  defp fit_elsewhere(%{bytes: bytes} = block, history) do
+    history_bytes = history |> Enum.map(&byte_size(&1.content || "")) |> Enum.sum()
+
+    if history_bytes + bytes > history_total_max_bytes(), do: nil, else: block
+  end
+
+  defp elsewhere_builder,
+    do: Application.get_env(:platform, :recent_elsewhere_builder, RecentElsewhere)
+
+  defp with_elsewhere(body, %{text: text}) when is_binary(text),
+    do: text <> "\n\n" <> (body || "")
+
+  defp with_elsewhere(body, _elsewhere), do: body
 
   @history_entry_max_bytes 4_096
   @history_total_max_bytes 32_768
