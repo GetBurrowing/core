@@ -492,6 +492,8 @@ defmodule PlatformWeb.RuntimeChannelTest do
       assert_receive {:capabilities_pushed, %{tool_count: 5}, metadata}
       assert metadata.runtime_id == runtime.runtime_id
       assert metadata.external == false
+      # Task 01a23500 stage 2: which listing produced the count.
+      assert metadata.listing == :full
     end
   end
 

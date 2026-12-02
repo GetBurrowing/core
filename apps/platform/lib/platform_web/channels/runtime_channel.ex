@@ -184,9 +184,14 @@ defmodule PlatformWeb.RuntimeChannel do
     # Advertise only what this runtime may actually call. Previously this
     # pushed the entire catalogue regardless of `tool_profile`, so the
     # advertised surface and the (HTTP-side) authorized surface disagreed.
-    # `ToolAuthorization.effective_tools/1` is the same function
+    # `ToolAuthorization.listed_tools/1` is the same function
     # `MCPController`'s `tools/list` maps over, so for a given runtime the two
-    # transports advertise the same tool NAMES.
+    # transports still advertise the same tool NAMES, under either
+    # `tool_listing` setting. Under `:compact` (task 01a23500) both list only
+    # `burrow_run`, `burrow_run_describe` and `send_media`
+    # (`Platform.Federation.ToolListing`). That narrows the ADVERTISEMENT
+    # only: an unlisted, held tool is still authorized on both transports,
+    # because `authorize/2` reads the unfiltered `effective_tools/1`.
     #
     # NAMES, not CONTENT — and that distinction cost a ticket. The `push/3`
     # below ships each definition map WHOLE, so a WS runtime reads all four
@@ -206,14 +211,15 @@ defmodule PlatformWeb.RuntimeChannel do
     #
     # Fail closed on a missing row: an absent runtime gets an empty set,
     # never the full surface.
-    {tools, external?} =
+    {tools, external?, listing} =
       case socket.assigns[:runtime] do
         nil ->
-          {[], false}
+          {[], false, :full}
 
         runtime ->
-          {ToolAuthorization.effective_tools(runtime),
-           ToolAuthorization.external_principal?(runtime)}
+          {ToolAuthorization.listed_tools(runtime),
+           ToolAuthorization.external_principal?(runtime),
+           Platform.Access.RuntimeProfiles.tool_listing(runtime)}
       end
 
     push(socket, "capabilities", %{tools: tools, tool_count: length(tools)})
@@ -223,7 +229,7 @@ defmodule PlatformWeb.RuntimeChannel do
     :telemetry.execute(
       [:platform, :federation, :capabilities_pushed],
       %{tool_count: length(tools)},
-      %{runtime_id: socket.assigns.runtime_id, external: external?}
+      %{runtime_id: socket.assigns.runtime_id, external: external?, listing: listing}
     )
 
     send(self(), :send_spaces_manifest)
