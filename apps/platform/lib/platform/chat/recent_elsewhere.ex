@@ -8,7 +8,8 @@ defmodule Platform.Chat.RecentElsewhere do
 
   The agent's spaces with indexed activity (`Platform.Chat.RecentElsewhere.Index`)
   inside `window_hours`, minus the destination. A source is a channel, dm or
-  group space of the same tenant (`Rules.same_tenant?/2`) that the agent
+  group space of the destination's tenant (`Rules.same_tenant?/2` against
+  `Rules.audience/1`, the destination's org or, with none, its humans' orgs) that the agent
   still participates in. There is no flow rule: the block is not filtered
   by who is asking. Each source's entries are bounded by the agent's own
   `history_visible_from` in THAT space, the bound `Chat.list_messages/2`
@@ -95,6 +96,7 @@ defmodule Platform.Chat.RecentElsewhere do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
     cutoff = DateTime.add(now, -config.window_hours * 3_600, :second)
     index_opts = Keyword.take(opts, [:table])
+    audience = Rules.audience(destination)
 
     agent_id
     |> Index.agent_spaces(index_opts)
@@ -102,7 +104,7 @@ defmodule Platform.Chat.RecentElsewhere do
     |> Enum.flat_map(fn %{space_id: id} ->
       case Index.space(id, index_opts) do
         %{kind: kind} = ring when kind in @source_kinds ->
-          if Rules.same_tenant?(ring, destination), do: [{id, ring}], else: []
+          if Rules.same_tenant?(ring, audience), do: [{id, ring}], else: []
 
         _ ->
           []

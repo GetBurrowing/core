@@ -231,7 +231,7 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     flush()
     message = post!(space, participant, content, attrs)
     settle()
-    {message, capture!(content)}
+    {message, capture!(String.trim(content))}
   end
 
   defp capture!(marker) do
@@ -361,9 +361,8 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     _channel = taught_channel!(agent, asker)
     {dm, human} = dm!(agent, asker)
 
-    routed = post!(dm, human, "ROUTER-POST please work the stage", %{
-      metadata: %{"source" => "task_router"}
-    })
+    router_attrs = %{metadata: %{"source" => "task_router"}}
+    routed = post!(dm, human, "ROUTER-POST please work the stage", router_attrs)
 
     settle()
     flush()
