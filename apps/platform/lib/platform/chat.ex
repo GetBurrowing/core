@@ -505,6 +505,31 @@ defmodule Platform.Chat do
     as: :scope_agents
 
   @doc """
+  Every agent participant row in a non-archived `channel` or `group` space,
+  as `%{agent: %Agent{}, space: %Space{}, joined_at: DateTime.t() | nil}`,
+  ordered by agent name, then space name (task 01a23366). Read-only; the
+  cross-organisation report (`Platform.Agents.CrossOrgReport`) reads
+  participations through this instead of querying Chat's tables itself.
+  """
+  @spec list_agent_participations() :: [
+          %{agent: Agent.t(), space: Space.t(), joined_at: DateTime.t() | nil}
+        ]
+  def list_agent_participations do
+    from(p in Participant,
+      join: s in Space,
+      on: s.id == p.space_id,
+      join: a in Agent,
+      on: a.id == p.participant_id,
+      where:
+        p.participant_type == "agent" and s.kind in ["channel", "group"] and
+          is_nil(s.archived_at),
+      order_by: [asc: a.name, asc: a.id, asc: s.name, asc: s.id],
+      select: %{agent: a, space: s, joined_at: p.joined_at}
+    )
+    |> Repo.all()
+  end
+
+  @doc """
   List spaces with optional filters.
 
   ## Options
