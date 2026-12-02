@@ -87,7 +87,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   alias PlatformWeb.Tasks.Selection
   alias PlatformWeb.Tasks.TaskDisplay
 
-  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1, phase_label: 1]
+  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1]
 
   import PlatformWeb.Tasks.TaskDisplay,
     only: [
