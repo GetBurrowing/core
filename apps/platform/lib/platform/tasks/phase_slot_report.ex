@@ -14,7 +14,8 @@ defmodule Platform.Tasks.PhaseSlotReport do
 
   ## Definitions
 
-    * **Open** — `status` in #{inspect(~w(planning in_progress in_review deploying blocked))}.
+    * **Open** — `status` in #{inspect(~w(planning in_progress in_review deploying blocked))}
+      and not soft-deleted (`deleted_at` is nil).
     * **Absent** — for each of `planning`, `execution`, `review`: the key
       is missing from `phase_assignees`, or its value carries no binary
       `"assignee_id"` (a `nil` or a cleared `%{}` slot counts as absent).
@@ -160,6 +161,7 @@ defmodule Platform.Tasks.PhaseSlotReport do
     query =
       from(t in Task,
         where: t.status in ^@open_statuses,
+        where: is_nil(t.deleted_at),
         order_by: [asc: t.inserted_at, asc: t.id]
       )
 
