@@ -13,7 +13,10 @@ defmodule PlatformWeb.MCPController do
   `tools/call` delegate to `Platform.Federation.ToolAuthorization`, the single
   enforcement point shared with the WebSocket transport
   (`PlatformWeb.RuntimeChannel`), so the two transports cannot answer
-  differently.
+  differently. `tools/list` advertises `ToolAuthorization.listed_tools/1`,
+  which a runtime's `tool_listing: :compact` narrows; `tools/call` is
+  authorized against the unfiltered `effective_tools/1`
+  (`Platform.Federation.ToolListing`).
   """
 
   use PlatformWeb, :controller
@@ -78,7 +81,7 @@ defmodule PlatformWeb.MCPController do
   defp dispatch("tools/list", _params, runtime) do
     tools =
       runtime
-      |> ToolAuthorization.effective_tools()
+      |> ToolAuthorization.listed_tools()
       |> Enum.map(&to_mcp_tool/1)
 
     {:ok, %{tools: tools}}

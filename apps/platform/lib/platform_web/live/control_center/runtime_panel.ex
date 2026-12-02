@@ -79,6 +79,7 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
     runtime = assigns.federation_runtime || Federation.get_runtime(assigns.agent.runtime_id)
     profile = runtime && RuntimeProfiles.get(runtime)
     modules = if runtime, do: RuntimeProfiles.tool_profile(runtime, profile), else: []
+    listing = if runtime, do: RuntimeProfiles.tool_listing(runtime, profile), else: :full
     restrictions = if runtime, do: RuntimeProfiles.restrictions(runtime, profile), else: nil
     owner_scope = if runtime, do: Scope.for_user(%{id: runtime.owner_user_id}), else: nil
 
@@ -102,6 +103,7 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
       assigns
       |> assign(:fed_runtime, runtime)
       |> assign(:tool_modules, modules)
+      |> assign(:tool_listing, listing)
       |> assign(:module_choices, module_choices)
       |> assign(:restrictions, restrictions)
       |> assign(:owner_permissions, owner_permissions)
@@ -222,6 +224,32 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
               />
             </div>
           </div>
+          <fieldset class="space-y-1" data-role="tool-listing">
+            <legend class="text-xs font-semibold">Tool listing</legend>
+            <div class="flex flex-wrap gap-x-4 gap-y-1">
+              <label class="flex items-center gap-2 text-xs">
+                <input
+                  type="radio"
+                  name="tool_listing"
+                  value="full"
+                  checked={@tool_listing == :full}
+                  class="radio radio-xs"
+                /> Full
+              </label>
+              <label class="flex items-center gap-2 text-xs">
+                <input
+                  type="radio"
+                  name="tool_listing"
+                  value="compact"
+                  checked={@tool_listing == :compact}
+                  class="radio radio-xs"
+                /> Compact (code mode)
+              </label>
+            </div>
+            <p class="text-xs text-subtle">
+              Compact lists only the code-mode tools; every other tool stays callable through them.
+            </p>
+          </fieldset>
           <button type="submit" class="btn btn-primary btn-sm">Save tool profile</button>
         </form>
         <div :if={!@can_manage?} class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">

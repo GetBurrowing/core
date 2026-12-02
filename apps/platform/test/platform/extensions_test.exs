@@ -1147,6 +1147,63 @@ defmodule Platform.ExtensionsTest do
       end)
     end
 
+    # Task 01a23500 stage 3 rewrote burrow_run's description for small local
+    # models (store and logs moved into its limitations, plus the reply-path
+    # sentence) and gave burrow_run_describe a `query` and a `matched` /
+    # `hint` result. The new contract is pinned in burrow_run_test.exs and
+    # docs_test.exs; restore main's values of ONLY those fields here so the
+    # byte oracle still covers every other field of every tool.
+    @main_burrow_run_description Enum.join(
+                                   [
+                                     "Run a short JavaScript program (QuickJS, ES2023) that calls your Burrow tools and returns one JSON result, instead of making many tool calls one by one.",
+                                     "1. Bindings: every tool you can call is a function on `burrow` (also bound as `suite`, the same object): `burrow.task_get({task_id})`; `burrow.canvas_create({...})`; `burrow.call(name, args)` takes any name.",
+                                     "2. Calls are synchronous: each returns the tool's data (the same JSON a direct call returns) or throws an Error with `kind`, `code` and `message`.",
+                                     "3. Thrown kinds: forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error.",
+                                     "4. The last expression is the result (top-level `await` is allowed; a script that uses `return` runs as a function body). `inputs` is the JSON you pass.",
+                                     "5. `console.log` is captured (8 KB). There is no fetch, require, import(), timer or filesystem.",
+                                     "6. `store.get(key)`, `store.set(key, value, {ttl: seconds})`, `store.delete(key)`: JSON kept across runs of the same `session` (or runtime), 30 min by default, 6 h at most, ephemeral.",
+                                     "7. Limits: 50 tool calls, 64 MB memory, a CPU budget, 10 s wall (timeout_ms up to 30 s), a 100 KB result, 1 MB per inner result, 2 concurrent runs per runtime.",
+                                     "8. A failed run returns {ok: false, error: {kind, message}} with kind timeout | memory | fuel | call_limit | output_limit | script_error | forbidden.",
+                                     "9. Call burrow_run_describe first: with no arguments it lists your tools; with {tools: [names]} it returns their TypeScript argument and return types."
+                                   ],
+                                   "\n"
+                                 )
+    @main_burrow_run_limitations "No network, filesystem, modules, timers or setTimeout: `fetch`, `require` and `import()` fail with script_error. 50 tool calls per run (past that the run ends call_limit), 64 MB of memory, a CPU (fuel) budget and a 10 s wall limit (timeout_ms up to 30 s), a result of at most 100 KB of JSON, 1 MB per inner result. At most 2 concurrent runs per runtime and 8 per node; a run over the cap is refused with code concurrency_limit, not queued. A script can only call the tools your runtime may call; burrow_run cannot call itself. The script, inputs and result are never stored; the ledger keeps the script's sha256 and length."
+    @main_describe_description "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose."
+    @main_describe_returns "{docs, tools, not_available, bundles}: `docs` is the declaration text; `tools` the names it covers; `not_available` the requested names you cannot call; `bundles` your bundles."
+    @main_describe_when_to_use "Before writing a burrow_run script: read the index once, then fetch types for the few tools the script will call."
+
+    defp with_main_code_mode(definitions) do
+      Enum.map(definitions, fn
+        %{name: "burrow_run"} = tool ->
+          %{
+            tool
+            | description: @main_burrow_run_description,
+              limitations: @main_burrow_run_limitations
+          }
+
+        %{name: "burrow_run_describe"} = tool ->
+          assert %{type: "string", required: false} = tool.parameters.query
+
+          schema =
+            tool.returns_schema
+            |> update_in(["properties"], &Map.drop(&1, ["matched", "hint"]))
+            |> update_in(["required"], &List.delete(&1, "matched"))
+
+          %{
+            tool
+            | description: @main_describe_description,
+              parameters: Map.delete(tool.parameters, :query),
+              returns: @main_describe_returns,
+              when_to_use: @main_describe_when_to_use,
+              returns_schema: schema
+          }
+
+        tool ->
+          tool
+      end)
+    end
+
     defp digest(term),
       do:
         :crypto.hash(:sha256, :erlang.term_to_binary(canon(term))) |> Base.encode16(case: :lower)
@@ -1287,8 +1344,8 @@ defmodule Platform.ExtensionsTest do
       # canvas_create embeds the kind union. Strip only the two additive
       # consent-card properties, preserving the legacy definition oracle.
       assert [
-               digest(without_learned_shapes(legacy_kind_props(legacy))),
-               digest(without_instruction_updates(legacy_kind_props(legacy)))
+               digest(without_learned_shapes(legacy_kind_props(with_main_code_mode(legacy)))),
+               digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
              ] == [
                @main_tool_digest_off,
                "94b9b4b45db9f91985b2eb09eee2f9ea95c718c9e80831503a30ff94577c17b2"

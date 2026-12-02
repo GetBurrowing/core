@@ -36,6 +36,22 @@ defmodule Platform.Access.RuntimeProfiles do
     end
   end
 
+  @doc """
+  How this runtime's tools are listed: `:full` (every effective tool) or
+  `:compact` (only the code-mode entry points). A runtime with no profile row
+  reads `:full`. Listing is advertising only; it never changes what the
+  runtime may call.
+  """
+  @spec tool_listing(AgentRuntime.t()) :: :full | :compact
+  def tool_listing(%AgentRuntime{} = runtime), do: tool_listing(runtime, get(runtime))
+
+  def tool_listing(%AgentRuntime{} = _runtime, profile) do
+    case profile do
+      %RuntimeProfile{tool_listing: listing} when listing in [:full, :compact] -> listing
+      _ -> :full
+    end
+  end
+
   @doc "Every currently loaded module name: core modules plus installed extensions."
   def valid_modules, do: @core_valid_modules ++ Platform.Extensions.tool_bundle_names()
 
@@ -106,6 +122,60 @@ defmodule Platform.Access.RuntimeProfiles do
         do: restrict(runtime, permissions),
         else: {:error, :unauthorized}
       )
+
+  @doc """
+  Sets the runtime's tool listing (`:full` / `:compact`, or the same as
+  strings). On success the runtime's live channel is asked to re-push its
+  capabilities, so the change takes effect without a reconnect or deploy.
+  """
+  @spec set_tool_listing(AgentRuntime.t(), atom() | String.t()) ::
+          {:ok, RuntimeProfile.t()} | {:error, :invalid_tool_listing | Ecto.Changeset.t()}
+  def set_tool_listing(%AgentRuntime{} = runtime, listing) do
+    case normalize_listing(listing) do
+      nil ->
+        {:error, :invalid_tool_listing}
+
+      value ->
+        with {:ok, profile} <- upsert(runtime, %{tool_listing: value}) do
+          notify_listing_changed(runtime)
+          {:ok, profile}
+        end
+    end
+  end
+
+  def set_tool_listing(_, _), do: {:error, :invalid_tool_listing}
+
+  def set_tool_listing(%Scope{} = scope, %AgentRuntime{} = runtime, listing),
+    do:
+      if(Agents.manage?(scope, runtime),
+        do: set_tool_listing(runtime, listing),
+        else: {:error, :unauthorized}
+      )
+
+  @doc """
+  The message `set_tool_listing/2` broadcasts on the runtime's owner topic
+  (`Platform.Agents.NativeAgents.owner_topic/1`), which
+  `PlatformWeb.RuntimeChannel` subscribes to and answers by re-pushing its
+  capabilities.
+  """
+  def listing_changed_message(%AgentRuntime{runtime_id: runtime_id}),
+    do: {:runtime_listing_changed, %{runtime_id: runtime_id}}
+
+  defp notify_listing_changed(%AgentRuntime{runtime_id: runtime_id} = runtime)
+       when is_binary(runtime_id) do
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      Platform.Agents.NativeAgents.owner_topic(runtime_id),
+      listing_changed_message(runtime)
+    )
+  end
+
+  defp notify_listing_changed(_runtime), do: :ok
+
+  defp normalize_listing(listing) when listing in [:full, :compact], do: listing
+  defp normalize_listing("full"), do: :full
+  defp normalize_listing("compact"), do: :compact
+  defp normalize_listing(_), do: nil
 
   defp upsert(%AgentRuntime{} = runtime, attrs) do
     profile = get(runtime) || %RuntimeProfile{runtime_id: runtime.id}

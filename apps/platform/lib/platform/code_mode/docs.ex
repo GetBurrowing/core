@@ -41,6 +41,22 @@ defmodule Platform.CodeMode.Docs do
 
   An agent reads the index once, then fetches types for the handful of
   tools its script will use, instead of all of them.
+
+  ## Query (task 01a23500 stage 3)
+
+  `query` is a keyword search for a model that only sees the compact
+  listing and should not read the whole index to find one tool. Every
+  whitespace-separated term must appear (case-insensitive) in a tool's name,
+  bundle or the first sentence of its description:
+
+    * with no `tools` / `bundle`, the index is filtered to the matches;
+    * with `bundle`, it narrows that bundle's declarations; names in `tools`
+      are always declared, whatever the query;
+    * the result carries `matched`, the number of tools it covers, and on
+      zero matches a `hint` naming `bundles`: an empty answer, never an error.
+
+  It filters the same `callable/1` set as everything else here, so a query
+  can never reveal a tool the runtime cannot call.
   """
 
   alias Platform.Federation.ToolAuthorization
@@ -76,24 +92,38 @@ defmodule Platform.CodeMode.Docs do
   def describe(runtime, args) when is_map(args) do
     with {:ok, tools} <- string_list(args, "tools"),
          {:ok, bundle} <- optional_string(args, "bundle"),
+         {:ok, query} <- optional_string(args, "query", "a string of search terms"),
          {:ok, detail} <- detail(Map.get(args, "detail")) do
       available = callable(runtime)
-      {selected, not_available} = select(available, tools, bundle)
+      {selected, not_available} = select(available, tools, bundle, query)
+      covered = selected_or_index(selected, filter(available, query), tools, bundle)
 
       docs =
         if is_nil(tools) and is_nil(bundle),
-          do: render_index(available),
+          do: render_index(covered, query),
           else: render_declarations(selected, detail)
 
       {:ok,
        %{
          docs: docs,
-         tools: Enum.map(selected_or_index(selected, available, tools, bundle), & &1.name),
+         tools: Enum.map(covered, & &1.name),
+         matched: length(covered),
          not_available: not_available,
          bundles: available |> Enum.map(& &1.bundle) |> Enum.uniq() |> Enum.sort()
-       }}
+       }
+       |> put_hint(query, covered)}
     end
   end
+
+  defp put_hint(result, query, []) when is_binary(query) do
+    Map.put(
+      result,
+      :hint,
+      "No tool matches #{inspect(query)}. Try one shorter word, or pick a name from `bundles` and call burrow_run_describe({bundle: name})."
+    )
+  end
+
+  defp put_hint(result, _query, _covered), do: result
 
   @doc """
   The declaration text for `runtime`. Options: `:tools` (names),
@@ -113,9 +143,9 @@ defmodule Platform.CodeMode.Docs do
       end
 
     if is_nil(tools) and is_nil(bundle) do
-      render_index(available)
+      render_index(available, nil)
     else
-      {selected, _not_available} = select(available, tools, bundle)
+      {selected, _not_available} = select(available, tools, bundle, nil)
       render_declarations(selected, detail)
     end
   end
@@ -127,12 +157,16 @@ defmodule Platform.CodeMode.Docs do
     |> Enum.reject(&(&1.name in @self_tools))
   end
 
-  defp select(available, tools, bundle) do
+  defp select(available, tools, bundle, query) do
     by_name = Map.new(available, &{&1.name, &1})
     requested = tools || []
 
     named = requested |> Enum.uniq() |> Enum.flat_map(&List.wrap(Map.get(by_name, &1)))
-    in_bundle = if bundle, do: Enum.filter(available, &(&1.bundle == bundle)), else: []
+
+    in_bundle =
+      if bundle,
+        do: available |> Enum.filter(&(&1.bundle == bundle)) |> filter(query),
+        else: []
 
     selected = Enum.uniq_by(named ++ in_bundle, & &1.name)
     not_available = requested |> Enum.uniq() |> Enum.reject(&Map.has_key?(by_name, &1))
@@ -142,11 +176,26 @@ defmodule Platform.CodeMode.Docs do
   defp selected_or_index(_selected, available, nil, nil), do: available
   defp selected_or_index(selected, _available, _tools, _bundle), do: selected
 
+  # Every whitespace-separated term of `query`, case-insensitive, must occur
+  # in the tool's name, bundle or first description sentence.
+  defp filter(tools, nil), do: tools
+
+  defp filter(tools, query) do
+    terms = query |> String.downcase() |> String.split()
+
+    Enum.filter(tools, fn tool ->
+      haystack =
+        String.downcase("#{tool.name} #{tool.bundle} #{first_sentence(tool[:description])}")
+
+      Enum.all?(terms, &String.contains?(haystack, &1))
+    end)
+  end
+
   # ── Index ───────────────────────────────────────────────────────────────
 
-  defp render_index(available) do
+  defp render_index(available, query) do
     header = [
-      "// #{length(available)} tools are bound on `burrow` for this runtime.",
+      index_count(length(available), query),
       "// Call burrow_run_describe({tools: [\"name\", ...]}) for their argument and return types."
     ]
 
@@ -163,6 +212,11 @@ defmodule Platform.CodeMode.Docs do
 
     Enum.join(header ++ groups, "\n")
   end
+
+  defp index_count(count, nil), do: "// #{count} tools are bound on `burrow` for this runtime."
+
+  defp index_count(count, query),
+    do: "// #{count} tools bound on `burrow` match #{inspect(query)}."
 
   defp first_sentence(text) when is_binary(text) do
     text
@@ -445,11 +499,11 @@ defmodule Platform.CodeMode.Docs do
     end
   end
 
-  defp optional_string(args, key) do
+  defp optional_string(args, key, expected \\ "a bundle name") do
     case Map.get(args, key) do
       nil -> {:ok, nil}
       value when is_binary(value) -> {:ok, value}
-      _ -> invalid(key, "a bundle name")
+      _ -> invalid(key, expected)
     end
   end
 
