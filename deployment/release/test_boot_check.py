@@ -214,6 +214,13 @@ class DatabasePullTest(unittest.TestCase):
         db_run = next(cmd for cmd in calls if cmd[1] == "run" and boot_check.POSTGRES in cmd)
         self.assertEqual(db_run[2:4], ["--pull", "never"])
 
+    def test_pull_and_run_use_the_same_database_image(self):
+        with patch.object(boot_check, "POSTGRES", "registry/postgres:other"):
+            out, calls, pulls, sleep = self.boot(pull_failures=0)
+        db_run = next(cmd for cmd in calls if "POSTGRES_DB=release_boot" in cmd)
+        self.assertEqual(pulls, [["docker", "pull", "registry/postgres:other"]])
+        self.assertEqual(db_run[-1], "registry/postgres:other")
+
 
 if __name__ == "__main__":
     unittest.main()

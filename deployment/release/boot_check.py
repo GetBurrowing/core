@@ -70,8 +70,10 @@ def docker(*args, check=True):
         raise DockerError(f"docker {name} timed out after {TIMEOUT}s") from None
 
 
-def pull_database(image=POSTGRES, delay=5):
+def pull_database(image=None, delay=5):
     """Pull the database image as its own step, retrying exactly once."""
+    # Resolved at call time so the image the run uses is the image pulled.
+    image = image or POSTGRES
     try:
         docker("pull", image)
         return
