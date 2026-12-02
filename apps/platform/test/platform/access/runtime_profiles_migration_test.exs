@@ -12,6 +12,10 @@ defmodule Platform.Access.RuntimeProfilesMigrationTest do
   @migration Platform.Repo.Migrations.CreateAccessRuntimeProfiles
   @drop_version 20_261_016_030_000
   @drop_migration Platform.Repo.Migrations.DropAgentRuntimesAllowedBundles
+  # Task 01a23500 stage 1 adds a column to the table this test recreates, and
+  # the schema reads it, so it is rolled down and up around every recreation.
+  @listing_version 20_261_202_050_000
+  @listing_migration Platform.Repo.Migrations.AddToolListingToAccessRuntimeProfiles
   @opts [log: false, log_migrations_sql: false, migration_lock: false]
 
   setup_all do
@@ -26,10 +30,18 @@ defmodule Platform.Access.RuntimeProfilesMigrationTest do
       )
 
     unless Code.ensure_loaded?(@drop_migration), do: Code.require_file(drop_path)
+
+    [listing_path] =
+      Path.wildcard(
+        Path.join(:code.priv_dir(:platform), "repo/migrations/#{@listing_version}_*.exs")
+      )
+
+    unless Code.ensure_loaded?(@listing_migration), do: Code.require_file(listing_path)
     :ok
   end
 
   test "up copies every snapshot array in order and down leaves runtime bytes unchanged" do
+    :ok = Ecto.Migrator.down(Repo, @listing_version, @listing_migration, @opts)
     :ok = Ecto.Migrator.down(Repo, @drop_version, @drop_migration, @opts)
     :ok = Ecto.Migrator.down(Repo, @version, @migration, @opts)
     owner = root_admin!()
@@ -52,6 +64,7 @@ defmodule Platform.Access.RuntimeProfilesMigrationTest do
 
     before = runtime_hashes()
     :ok = Ecto.Migrator.up(Repo, @version, @migration, @opts)
+    :ok = Ecto.Migrator.up(Repo, @listing_version, @listing_migration, @opts)
 
     for {id, bundles} <- runtimes do
       %{rows: [[copied, restricted]]} =
@@ -75,9 +88,11 @@ defmodule Platform.Access.RuntimeProfilesMigrationTest do
     end
 
     assert runtime_hashes() == before
+    :ok = Ecto.Migrator.down(Repo, @listing_version, @listing_migration, @opts)
     :ok = Ecto.Migrator.down(Repo, @version, @migration, @opts)
     assert runtime_hashes() == before
     :ok = Ecto.Migrator.up(Repo, @version, @migration, @opts)
+    :ok = Ecto.Migrator.up(Repo, @listing_version, @listing_migration, @opts)
     assert runtime_hashes() == before
 
     {id, _} = hd(runtimes)
