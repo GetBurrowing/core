@@ -295,20 +295,6 @@ write_files:
       chmod -R go-w,a+rX "$dest.incoming"
       rm -rf "$dest"
       mv "$dest.incoming" "$dest"
-      # The sandboxed harness's bwrap needs user namespaces (core task 01a2337d).
-      if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
-        cat > /etc/apparmor.d/burrow-bwrap <<'APPARMOR'
-      abi <abi/4.0>,
-      include <tunables/global>
-
-      profile burrow-bwrap /usr/bin/bwrap flags=(unconfined) {
-        userns,
-
-        include if exists <local/burrow-bwrap>
-      }
-      APPARMOR
-        apparmor_parser -r /etc/apparmor.d/burrow-bwrap
-      fi
       if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
         snap install chromium
       fi

@@ -362,18 +362,16 @@ class FullMachineTest(unittest.TestCase):
         ]
         self.assertNotIn("update-ca-certificates", acme[1])
 
-    def test_the_setup_script_lets_bwrap_create_user_namespaces_only_where_apparmor_restricts_them(
-        self,
-    ):
-        # core task 01a2337d stage 3: the sandboxed harness runs its engine
-        # under bwrap. The profile is installed only when the sysctl is on.
+    def test_the_setup_script_never_writes_the_bwrap_apparmor_profile(self):
+        # core task 01a2337d stage 4: the profile grants every local user user
+        # namespaces through /usr/bin/bwrap, so the agent host writes it only
+        # while an openai_compatible agent is enabled (src/apparmor.ts). A
+        # machine with no such agent is left as it was.
         script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
-        self.assertIn("apparmor_restrict_unprivileged_userns", script)
-        self.assertIn(agents.BWRAP_APPARMOR, script)
-        self.assertIn(
-            "profile burrow-bwrap /usr/bin/bwrap flags=(unconfined)", agents.BWRAP_APPARMOR
-        )
-        self.assertIn("  userns,\n", agents.BWRAP_APPARMOR)
+        self.assertNotIn("apparmor", script.lower())
+        self.assertNotIn("burrow-bwrap", script)
+        self.assertNotIn("userns", script)
+        self.assertFalse(hasattr(agents, "BWRAP_APPARMOR"))
         self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
         self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
 

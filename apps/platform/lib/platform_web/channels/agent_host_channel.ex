@@ -52,7 +52,10 @@ defmodule PlatformWeb.AgentHostChannel do
     Phoenix.PubSub.broadcast(
       Platform.PubSub,
       AgentHost.pane_topic(ref),
-      {:agent_host_pane, ref, Map.take(payload, ["lines", "hidden"])}
+      # `harness` is how the host marks an openai_compatible agent's output,
+      # which `Redact.pane/1` then scrubs with the endpoint rules (task
+      # 01a2337d stage 4: dropping it here skipped them).
+      {:agent_host_pane, ref, Map.take(payload, ["lines", "hidden", "harness"])}
     )
 
     {:reply, :ok, socket}

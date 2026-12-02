@@ -11,6 +11,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
 
   import PlatformWeb.ControlCenter.Helpers
 
+  alias Platform.AgentHost.Condition
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
   alias PlatformWeb.ControlCenter.AgentCard
   alias PlatformWeb.ControlCenter.NativeStatus
@@ -138,6 +139,11 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
           >
             {native_meta_line(@native)}
           </p>
+          <.native_condition
+            :if={@native && @native[:condition]}
+            condition={@native.condition}
+            name={@agent.name}
+          />
           <div class="mt-3 flex flex-wrap gap-2 text-xs text-subtle">
             <span
               :if={@agent.runtime_type == "external" and is_nil(@native)}
@@ -306,6 +312,41 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
         </button>
       </div>
     </section>
+    """
+  end
+
+  attr(:condition, :any, required: true)
+  attr(:name, :string, required: true)
+
+  # An openai_compatible agent's sandbox / endpoint condition in words, with
+  # what would change it (task 01a2337d; `Platform.AgentHost.Condition`).
+  defp native_condition(%{condition: {kind, reason}} = assigns) do
+    assigns =
+      assigns
+      |> assign(:kind, kind)
+      |> assign(:explanation, Condition.explanation(kind, reason, assigns.name))
+      |> assign(:fix, Condition.fix(kind))
+
+    ~H"""
+    <div
+      id="native-agent-condition"
+      data-condition={@kind}
+      class={[
+        "mt-2 max-w-prose space-y-1 rounded-box border p-3 text-sm text-base-content",
+        @kind == :endpoint_unreachable && "border-warning/40 bg-warning/10",
+        @kind != :endpoint_unreachable && "border-error/40 bg-error/10"
+      ]}
+    >
+      <p class="flex items-start gap-2">
+        <span class={[
+          "mt-0.5 size-4 shrink-0",
+          @kind == :endpoint_unreachable && "hero-exclamation-triangle text-warning",
+          @kind != :endpoint_unreachable && "hero-exclamation-circle text-error"
+        ]} />
+        <span id="native-agent-condition-explanation">{@explanation}</span>
+      </p>
+      <p id="native-agent-condition-fix" class="pl-6 text-subtle">{@fix}</p>
+    </div>
     """
   end
 

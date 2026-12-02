@@ -283,6 +283,8 @@ defmodule PlatformWeb.ControlCenterLive do
       harness: entry.harness,
       host: AgentHost.host(),
       observed_at: entry.observed && entry.observed.observed_at,
+      # An openai_compatible agent's sandbox / endpoint condition (task 01a2337d).
+      condition: Platform.AgentHost.Condition.of(entry.observed),
       restarting?: restarting?,
       can_manage?: MapSet.member?(socket.assigns.manageable_agent_ids, entry.agent.id),
       # Agent files (stage 5): is the process up, which saved files has it

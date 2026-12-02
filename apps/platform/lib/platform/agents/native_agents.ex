@@ -343,6 +343,36 @@ defmodule Platform.Agents.NativeAgents do
   def set_harness(%Agent{}, harness), do: {:error, {:unsupported_harness, harness}}
 
   @doc """
+  Set the model endpoint an `openai_compatible` agent runs against,
+  `%{"base_url" => url, "model" => id}`, in its runtime's
+  `metadata["endpoint"]` (`AgentRuntime.endpoint/1`; the changeset validates
+  it). Never the key: that goes to the Vault
+  (`Platform.Agents.NativeLogin.put_endpoint_key/3`). The next start carries
+  it (task 01a2337d stage 4).
+  """
+  @spec set_endpoint(Agent.t(), %{String.t() => String.t()}) ::
+          {:ok, AgentRuntime.t()}
+          | {:error, :not_managed | :unsupported_harness | Ecto.Changeset.t()}
+  def set_endpoint(%Agent{} = agent, %{"base_url" => base_url, "model" => model})
+      when is_binary(base_url) and is_binary(model) do
+    case get_managed_runtime(agent) do
+      nil ->
+        {:error, :not_managed}
+
+      %AgentRuntime{harness: "openai_compatible", metadata: metadata} = runtime ->
+        metadata =
+          Map.put(metadata || %{}, "endpoint", %{"base_url" => base_url, "model" => model})
+
+        runtime
+        |> AgentRuntime.changeset(%{metadata: metadata})
+        |> Repo.update()
+
+      %AgentRuntime{} ->
+        {:error, :unsupported_harness}
+    end
+  end
+
+  @doc """
   May `user` manage `agent` (start, stop, restart, edit its files, log it in)?
 
   True for the owner of the agent's runtime and for an install admin

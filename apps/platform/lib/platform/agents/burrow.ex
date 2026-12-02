@@ -61,7 +61,7 @@ defmodule Platform.Agents.Burrow do
   require Logger
 
   alias Platform.AgentHost
-  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
+  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents, NativeLogin}
   alias Platform.Agents.Burrow.Starter
   alias Platform.Roles
 
@@ -131,6 +131,74 @@ defmodule Platform.Agents.Burrow do
     |> assign_default_roles()
     |> ensure_front_door()
   end
+
+  @doc """
+  Put Burrow on an OpenAI-compatible endpoint (task 01a2337d stage 4), for
+  `owner_id` as the actor: the "Save" of Connect your AI, called only after
+  the connection test passed (`Platform.Agents.EndpointCheck`).
+
+  Unlike `ensure/2` it never starts Burrow before the endpoint is stored (an
+  `openai_compatible` start without one is refused by the agent host), and
+  it moves a Burrow already running on another harness, because the owner
+  chose this endpoint explicitly. In order: create Burrow without starting
+  it, or retire it from the starter allowance, or stop it and switch its
+  harness; store the endpoint on its runtime
+  (`NativeAgents.set_endpoint/2`); store the key in the Vault
+  (`NativeLogin.put_endpoint_key/3`), or remove a saved one when `key` is
+  nil; then `AgentHost.restart_agent/1`. Default roles and the Voice front
+  door follow as for `ensure/2`.
+  """
+  @spec connect_endpoint(binary(), %{String.t() => String.t()}, String.t() | nil) ::
+          {:ok, Agent.t()} | {:error, term()}
+  def connect_endpoint(owner_id, endpoint, key) when is_binary(owner_id) do
+    harness = harness_for(:openai_compatible)
+
+    with {:ok, agent} <- endpoint_agent(owner_id, harness, get()),
+         {:ok, _runtime} <- NativeAgents.set_endpoint(agent, endpoint),
+         :ok <- put_or_remove_key(owner_id, agent, key) do
+      # Not connected to a host is not an error here, as in `start/1`.
+      _ = AgentHost.restart_agent(agent)
+      {:ok, agent} |> assign_default_roles() |> ensure_front_door()
+    end
+  end
+
+  defp endpoint_agent(owner_id, harness, nil) do
+    case NativeAgents.create(owner_id, %{name: @name, harness: harness},
+           actor: owner_id,
+           path: "connect_ai"
+         ) do
+      {:ok, agent, _runtime} ->
+        {:ok, agent}
+
+      {:error, reason} ->
+        # Lost a race with another tab: move the agent the winner made.
+        case get() do
+          %Agent{} = agent -> endpoint_agent(owner_id, harness, agent)
+          nil -> {:error, reason}
+        end
+    end
+  end
+
+  defp endpoint_agent(_owner_id, harness, %Agent{} = agent) do
+    if Starter.active?(agent), do: {:ok, _} = Starter.retire(agent)
+
+    if harness(agent) == harness do
+      {:ok, agent}
+    else
+      _ = AgentHost.stop_agent(agent)
+
+      case NativeAgents.set_harness(agent, harness) do
+        {:ok, _runtime} -> {:ok, agent}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp put_or_remove_key(owner_id, agent, nil),
+    do: NativeLogin.remove_endpoint_key(owner_id, agent)
+
+  defp put_or_remove_key(owner_id, agent, key),
+    do: NativeLogin.put_endpoint_key(owner_id, agent, key)
 
   # Every install that connects AI also gets the Voice front door (task
   # 01a2239d stage 3). Its failure never fails connecting Burrow.

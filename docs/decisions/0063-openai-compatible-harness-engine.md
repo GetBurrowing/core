@@ -127,3 +127,28 @@ The pick would have flipped to dsh if any of these had held for pi:
   payload stay.
 - dsh's floating prerelease tree is a maintenance risk for the burrow-cli `deepseek` verb too.
   Resolved today, it does not boot headless.
+
+## The bwrap AppArmor profile (stage 4)
+
+The per-agent sandbox runs the engine under bwrap, which needs user namespaces. Ubuntu 23.10
+and later (`kernel.apparmor_restrict_unprivileged_userns=1`) gives an unconfined program a user
+namespace without capabilities unless an AppArmor profile grants `userns`.
+
+- **What it grants.** The profile `burrow-bwrap` attaches to `/usr/bin/bwrap`, runs it
+  unconfined and adds `userns`.
+- **To whom.** Any local user can run `/usr/bin/bwrap`, so in effect it lets every local user,
+  not only the sandboxed agent, create user namespaces through bwrap.
+- **Why.** Without it, bwrap cannot set up its uid map on those hosts. The sandbox then fails
+  its self-test and the agent reports `sandbox_unavailable`.
+- **Scope.** The agent host writes and loads the profile (`services/agent-host/src/apparmor.ts`)
+  only on a `full_machine` host, and only while an `openai_compatible` agent is enabled. An agent
+  counts as enabled when an env file names that harness. The profile goes in on the start that
+  enables one. It is unloaded and removed at boot, or on the start that switches the last such
+  agent to another harness. A host that never runs one is left as it was, and the installer no
+  longer writes it.
+- **Where it is not written.** A host whose kernel does not restrict user namespaces never gets
+  it.
+
+A contained install (the agent host in a container) does not get this harness. Its default
+container flags make the sandbox self-test fail closed (`sandbox_unavailable`). Control Center
+and the doctor say so, with the reason, and the flags that would change it are not applied.

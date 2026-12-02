@@ -148,6 +148,13 @@ export interface AgentsDeps {
   log(line: string): void;
   /** suite-cli's conventions text, or null. Defaults to {@link loadBurrowConventions}. */
   conventions?: () => Promise<string | null>;
+  /**
+   * Bring the bwrap AppArmor profile in line with the agents now configured
+   * (apparmor.ts `reconcileBwrapProfile`), run on every start once the env
+   * file is written and before the unit restarts. Set by main.ts on a
+   * full_machine host only; absent, nothing is touched.
+   */
+  bwrapProfile?: () => Promise<unknown>;
 }
 
 /** Harnesses this host can run. Codex logs in with its own device login (runner.ts, codex_login.ts). */
@@ -459,6 +466,9 @@ async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promi
 
 export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<void> {
   const user = await prepareAgent(deps, cmd);
+  // This start may have enabled the sandboxed harness, or switched the last
+  // sandboxed agent away from it (core task 01a2337d stage 4).
+  if (deps.bwrapProfile !== undefined) await deps.bwrapProfile();
   // The agent's files, as the agent, BEFORE the unit (and `suite claude`)
   // starts: the stored copy wins, and suite-cli writes CLAUDE.md only when
   // it is absent.

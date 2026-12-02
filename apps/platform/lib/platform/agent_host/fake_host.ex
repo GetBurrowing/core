@@ -25,6 +25,15 @@ defmodule Platform.AgentHost.FakeHost do
       change what a later start reports: a logged-out Claude Code agent whose
       unit is up still reads `running` (the login prompt sits in its pane).
 
+  An `openai_compatible` agent (task 01a2337d) reports `running` when its
+  start carried an `endpoint`, and `crashed` with the real host's refusal
+  otherwise. `set_condition/2` (dev route
+  `POST /dev/fake-agent-host/<agent_id>/condition/<name>`) makes it report one
+  of the conditions the real host reports in its detail: `endpoint_unreachable`
+  (running), `sandbox_unavailable` or `config_invalid` (crashed), or `ok`
+  again. The reasons are fixed sample text; nothing of the endpoint or its key
+  is kept here.
+
   A stubbed Claude subscription login (task 01a1b365 stage 2,
   `claude_login_reply/3`): `agent.claude_login_start` is answered with a fake
   claude.com URL; `agent.claude_login_code` with `ok`, account
@@ -134,6 +143,35 @@ defmodule Platform.AgentHost.FakeHost do
       else: {:error, :not_running}
   end
 
+  @conditions %{
+    ok: nil,
+    endpoint_unreachable: {"running", "endpoint_unreachable: connect ECONNREFUSED"},
+    sandbox_unavailable:
+      {"crashed",
+       "sandbox_unavailable: bwrap: Can't mount proc on /newroot/proc: Permission denied"},
+    config_invalid: {"crashed", "config_invalid: the engine could not load the model settings"}
+  }
+
+  @doc "The conditions `set_condition/2` accepts."
+  def conditions, do: Map.keys(@conditions)
+
+  @doc """
+  Make the fake `openai_compatible` agent `agent_id` report `condition` (one
+  of `conditions/0`) now and on every later start, until set back to `:ok`.
+  `{:error, :unknown_condition | :unknown_agent | :not_openai_compatible |
+  :not_running}` otherwise.
+  """
+  @spec set_condition(binary(), atom(), GenServer.server()) ::
+          :ok
+          | {:error, :unknown_condition | :unknown_agent | :not_openai_compatible | :not_running}
+  def set_condition(agent_id, condition, server \\ __MODULE__) when is_binary(agent_id) do
+    cond do
+      not Map.has_key?(@conditions, condition) -> {:error, :unknown_condition}
+      GenServer.whereis(server) -> GenServer.call(server, {:condition, agent_id, condition})
+      true -> {:error, :not_running}
+    end
+  end
+
   # ── Server ─────────────────────────────────────────────────────────
 
   @impl true
@@ -143,6 +181,7 @@ defmodule Platform.AgentHost.FakeHost do
       completed: MapSet.new(),
       claude_logged_in: MapSet.new(),
       claude_login: :ok,
+      conditions: %{},
       report_after_ms: Keyword.get(opts, :report_after_ms, @report_after_ms),
       endpoint: Keyword.get(opts, :endpoint, PlatformWeb.Endpoint),
       # The hello's `features` (agent-host host.ts HOST_FEATURES); `[]` stands
@@ -160,6 +199,21 @@ defmodule Platform.AgentHost.FakeHost do
   @impl true
   def handle_call({:claude_login_mode, mode}, _from, state),
     do: {:reply, :ok, %{state | claude_login: mode}}
+
+  def handle_call({:condition, agent_id, condition}, _from, state) do
+    case Map.get(state.agents, agent_id) do
+      nil ->
+        {:reply, {:error, :unknown_agent}, state}
+
+      %{harness: "openai_compatible"} = agent ->
+        state = put_in(state.conditions[agent_id], condition)
+        if agent.started?, do: report(agent_id, observation(agent_id, agent, state))
+        {:reply, :ok, state}
+
+      _ ->
+        {:reply, {:error, :not_openai_compatible}, state}
+    end
+  end
 
   def handle_call({:complete, agent_id}, _from, state) do
     case Map.get(state.agents, agent_id) do
@@ -190,6 +244,7 @@ defmodule Platform.AgentHost.FakeHost do
       api_key?:
         is_binary(env["ANTHROPIC_API_KEY"]) or
           (is_binary(env["ANTHROPIC_AUTH_TOKEN"]) and is_binary(env["ANTHROPIC_BASE_URL"])),
+      endpoint?: is_map(payload["endpoint"]),
       started?: true
     }
 
@@ -267,6 +322,23 @@ defmodule Platform.AgentHost.FakeHost do
         "detail" => "device_code",
         "login" => %{"step" => "device_code", "url" => @device_url, "code" => @device_code}
       }
+    end
+  end
+
+  def observation(id, %{harness: "openai_compatible"} = agent, state) do
+    case {agent[:endpoint?], Map.get(@conditions, Map.get(state.conditions, id, :ok))} do
+      {true, nil} ->
+        %{"agent_id" => id, "state" => "running"}
+
+      {true, {observed, detail}} ->
+        %{"agent_id" => id, "state" => observed, "detail" => detail}
+
+      _no_endpoint ->
+        %{
+          "agent_id" => id,
+          "state" => "crashed",
+          "detail" => "openai_compatible start without an endpoint"
+        }
     end
   end
 

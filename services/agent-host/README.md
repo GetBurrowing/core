@@ -85,8 +85,12 @@ endpoint the owner chose. It is the one native agent with a real boundary:
 bwrap needs user namespaces. In the `contained` profile that means the
 agent-host container must be able to create nested ones (see
 `test/isolation/` for what was measured); on a `full_machine` Ubuntu host
-with `kernel.apparmor_restrict_unprivileged_userns=1` the installer's setup
-script grants `userns` to `/usr/bin/bwrap` with an AppArmor profile.
+with `kernel.apparmor_restrict_unprivileged_userns=1` the agent host grants
+`userns` to `/usr/bin/bwrap` with an AppArmor profile (`src/apparmor.ts`).
+That profile lets every local user create user namespaces through bwrap, so
+it exists only while an `openai_compatible` agent is enabled on the host: it
+is written and loaded on the start that enables one, and unloaded and removed
+at boot or on the start that leaves none. The installer does not write it.
 
 Environment: `BURROW_CORE_URL`, `AGENT_HOST_TOKEN`, and `AGENT_HOST_PROFILE`
 (`full_machine` or `contained`). The profile is reported to core as is, and

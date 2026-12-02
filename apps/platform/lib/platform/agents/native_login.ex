@@ -349,6 +349,97 @@ defmodule Platform.Agents.NativeLogin do
   @spec endpoint_key_env() :: String.t()
   def endpoint_key_env, do: @endpoint_env_name
 
+  @doc """
+  Save `key` as `agent`'s `openai_compatible` endpoint key, as `actor`,
+  mirroring `put_api_key/3`: replaces a key already saved. Refused, storing
+  nothing, with:
+
+    * `{:error, :not_managed}` for an agent this install does not run;
+    * `{:error, :forbidden}` unless `NativeAgents.can_manage?(actor, agent)`,
+      checked before anything about the key;
+    * `{:error, :unsupported_harness}` for a harness other than
+      `openai_compatible`;
+    * `{:error, :invalid_endpoint_key}` unless `endpoint_key_shape/1` accepts
+      it.
+
+  Returns `:ok`; the key is never returned, logged or echoed.
+  """
+  @spec put_endpoint_key(map() | binary() | nil, Agent.t(), term()) ::
+          :ok
+          | {:error,
+             :not_managed | :forbidden | :unsupported_harness | :invalid_endpoint_key | term()}
+  def put_endpoint_key(actor, %Agent{} = agent, key) do
+    key = if is_binary(key), do: String.trim(key), else: key
+
+    with {:ok, runtime} <- managed_runtime(agent),
+         true <- NativeAgents.can_manage?(actor, agent) || {:error, :forbidden},
+         true <- runtime.harness == "openai_compatible" || {:error, :unsupported_harness},
+         :ok <- endpoint_key_shape(key) do
+      store_endpoint_key(agent, key)
+    end
+  end
+
+  @doc """
+  Remove `agent`'s endpoint key, as `actor`: an endpoint that needs no key.
+  `:ok` when there was none. Refused like `put_endpoint_key/3`.
+  """
+  @spec remove_endpoint_key(map() | binary() | nil, Agent.t()) ::
+          :ok | {:error, :not_managed | :forbidden | term()}
+  def remove_endpoint_key(actor, %Agent{} = agent) do
+    with {:ok, _runtime} <- managed_runtime(agent),
+         true <- NativeAgents.can_manage?(actor, agent) || {:error, :forbidden} do
+      case Vault.delete(@endpoint_slug, scope: {:agent, agent.id}, accessor: {:agent, agent.id}) do
+        {:ok, _} -> :ok
+        {:error, :not_found} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc "True when `agent` has an endpoint key saved. Reads metadata only."
+  @spec endpoint_key_set?(Agent.t()) :: boolean()
+  def endpoint_key_set?(%Agent{id: id}) do
+    [scope: {:agent, id}]
+    |> Vault.list()
+    |> Enum.any?(&(&1.slug == @endpoint_slug))
+  end
+
+  @doc """
+  `:ok` when `value` can be an endpoint key: one token of 1 to 4096
+  printable characters with no whitespace. Any provider's key shape passes
+  (the endpoint is the judge, through the connection test); a multi-line
+  paste does not.
+  """
+  @spec endpoint_key_shape(term()) :: :ok | {:error, :invalid_endpoint_key}
+  def endpoint_key_shape(value) when is_binary(value) do
+    if byte_size(value) in 1..4096 and Regex.match?(~r/\A[\x21-\x7E]+\z/, value),
+      do: :ok,
+      else: {:error, :invalid_endpoint_key}
+  end
+
+  def endpoint_key_shape(_), do: {:error, :invalid_endpoint_key}
+
+  defp store_endpoint_key(agent, key) do
+    opts = [scope: {:agent, agent.id}, accessor: {:agent, agent.id}]
+
+    result =
+      if endpoint_key_set?(agent) do
+        Vault.rotate(@endpoint_slug, key, opts)
+      else
+        Vault.put(@endpoint_slug, :api_key, key,
+          scope: {:agent, agent.id},
+          provider: "openai_compatible",
+          name: "OpenAI-compatible endpoint key"
+        )
+      end
+
+    case result do
+      {:ok, _credential} -> :ok
+      {:error, %Ecto.Changeset{}} -> {:error, :not_saved}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp endpoint_harness?(agent) do
     match?(
       %AgentRuntime{harness: "openai_compatible"},

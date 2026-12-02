@@ -162,22 +162,11 @@ FULL_MACHINE_PACKAGES = [
     "bubblewrap",
 ]
 
-# Ubuntu (23.10 and later) lets an unconfined program create a user namespace
-# but gives it no capabilities inside unless an AppArmor profile grants
-# `userns`, so bwrap fails to set up its uid map. This profile grants it to
-# /usr/bin/bwrap only, and only where that restriction is on. The sandboxed
-# agent's own self-test still decides whether it may start.
-BWRAP_APPARMOR_PATH = "/etc/apparmor.d/burrow-bwrap"
-BWRAP_APPARMOR = """\
-abi <abi/4.0>,
-include <tunables/global>
-
-profile burrow-bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-
-  include if exists <local/burrow-bwrap>
-}
-"""
+# The bwrap AppArmor profile (Ubuntu's restriction on unprivileged user
+# namespaces) is NOT written here: it grants every local user user namespaces
+# through /usr/bin/bwrap, so the agent host writes it only while an
+# openai_compatible agent is enabled and removes it after (core task
+# 01a2337d stage 4, services/agent-host/src/apparmor.ts).
 
 
 def _header(plan):
@@ -277,12 +266,6 @@ chown -R root:root "$dest.incoming"
 chmod -R go-w,a+rX "$dest.incoming"
 rm -rf "$dest"
 mv "$dest.incoming" "$dest"
-# The sandboxed harness's bwrap needs user namespaces (core task 01a2337d).
-if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
-  cat > {BWRAP_APPARMOR_PATH} <<'APPARMOR'
-{BWRAP_APPARMOR}APPARMOR
-  apparmor_parser -r {BWRAP_APPARMOR_PATH}
-fi
 if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
   snap install chromium
 fi
