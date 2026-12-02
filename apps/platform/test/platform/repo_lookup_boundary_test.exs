@@ -479,6 +479,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`Federation.get_runtime/1` is called with `socket.assigns.runtime_pk` (set at channel join from an authenticated row) or `agent.runtime_id` off a loaded struct"},
     {"platform/federation.ex", :get_by, "AgentRuntime", 1, :safe_internal,
      "keyed `runtime_id:`, a string column carrying the runtime's self-reported slug"},
+    {"platform/federation.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a23366 stage 2: `member_org?/2` checks the owner id and the caller-supplied `:org_id` of `provision_agent_runtime/4` (the connect-agent form's organisation select) with Platform.UUID.valid?/1 before the membership query; a malformed id is `{:error, :org_not_permitted}`. Pinned by agent_org_roster_test.exs \"an explicit org the actor is not a member of is refused and leaves no rows\""},
     {"platform/federation/dead_letter_policy.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "both freshness predicates guard `dead_letter.subject_id` with Platform.UUID.valid?/1 before their subject lookup. The column is a :binary_id, but classify/1 takes a STRUCT rather than an id, so a hand-built row would otherwise raise Ecto.Query.CastError out of stage 3's drain loop — which aborts the drain for that runtime, making one malformed row withhold every good one"},
     {"platform/federation/dead_letter_policy.ex", :get, "Stage", 1, :safe_internal,

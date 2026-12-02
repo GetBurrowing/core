@@ -87,6 +87,14 @@ defmodule Platform.Federation.AgentOrgRosterTest do
     assert Repo.all(from(r in AgentRuntime, where: r.runtime_id == ^runtime.runtime_id)) == []
     refute Repo.get_by(Agent, slug: attrs.slug)
 
+    # A malformed org id is refused the same way, not raised on.
+    assert {:error, :org_not_permitted} =
+             Federation.provision_agent_runtime(scope_for(ctx.member_a), attrs, runtime,
+               org_id: "not-a-uuid"
+             )
+
+    assert Repo.all(from(r in AgentRuntime, where: r.runtime_id == ^runtime.runtime_id)) == []
+
     # Positive control: the same call naming the actor's own org succeeds.
     assert {:ok, agent, _runtime, _token} =
              Federation.provision_agent_runtime(

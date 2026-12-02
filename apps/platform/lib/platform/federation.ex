@@ -579,13 +579,13 @@ defmodule Platform.Federation do
           else: {:error, :org_not_permitted}
 
       {:ok, nil} ->
-        {:ok, scope_org_id(scope)}
+        {:ok, default_provision_org_id(scope)}
 
       {:ok, _other} ->
         {:error, :org_not_permitted}
 
       :error ->
-        {:ok, scope_org_id(scope)}
+        {:ok, default_provision_org_id(scope)}
     end
   end
 
@@ -599,8 +599,8 @@ defmodule Platform.Federation do
 
   defp member_org?(_owner_user_id, _org_id), do: false
 
-  defp scope_org_id(%Scope{org: %{id: org_id}}) when is_binary(org_id), do: org_id
-  defp scope_org_id(_scope), do: nil
+  defp default_provision_org_id(%Scope{org: %{id: org_id}}) when is_binary(org_id), do: org_id
+  defp default_provision_org_id(_scope), do: nil
 
   defp put_provision_org(agent_attrs, org_id) do
     agent_attrs
