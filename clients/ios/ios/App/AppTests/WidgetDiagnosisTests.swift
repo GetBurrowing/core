@@ -45,7 +45,12 @@ final class WidgetDiagnosisTests: XCTestCase {
         XCTAssertEqual(store.failures[a.host], "HTTP 404")
 
         StubURLProtocol.respond = { _ in
-            (200, Data(#"{"as_of":null,"waiting":{"count":0,"rows":[]},"blocked":{"count":0,"rows":[]},"recent":{"rows":[]},"shipped":{"count":0,"newest_title":null}}"#.utf8))
+            (
+                200,
+                Data(
+                    #"{"as_of":null,"waiting":{"count":0,"rows":[]},"blocked":{"count":0,"rows":[]},"recent":{"rows":[]},"shipped":{"count":0,"newest_title":null}}"#
+                        .utf8)
+            )
         }
         _ = await WidgetFeedLoader.load(installs: [a], client: client, cache: cache, diagnosis: store)
         XCTAssertNil(store.failures[a.host])
