@@ -135,6 +135,7 @@ defmodule Platform.Meetings.MeetingContextTest do
 
     test "rolls back the chat space when the meeting insert fails" do
       project = create_project()
+
       {:ok, _existing} =
         Meetings.create_meeting(%{project_id: project.id, name: "Dup", slug: "dup"})
 
