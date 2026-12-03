@@ -340,6 +340,12 @@ class RenderTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-support-shell": SHELL,
             "/opt/burrow/bin/burrow-support-setup": SETUP,
         }
+        # Small enough that it ships as is (templates.SMALLER_BY).
+        self.assertIn(
+            '"/opt/burrow/bin/burrow-support-agent-shell"\n    owner: "root:root"\n'
+            '    permissions: "0755"\n    content: |',
+            self.with_.files["user-data"][0],
+        )
         self.assertEqual(sorted(entries), sorted(expected))
         for path, source in expected.items():
             with open(source, encoding="utf-8") as handle:
@@ -354,6 +360,7 @@ class RenderTest(unittest.TestCase):
         for path, mode in (
             ("/opt/burrow/bin/burrow-support-principals", "0755"),
             ("/opt/burrow/bin/burrow-support-shell", "0755"),
+            ("/opt/burrow/bin/burrow-support-agent-shell", "0755"),
             ("/opt/burrow/bin/burrow-support-setup", "0755"),
             ("/opt/burrow/support/60-burrow-support.conf", "0644"),
             ("/etc/ssh/burrow-support-ca.pub", "0644"),
@@ -409,30 +416,44 @@ class DropinTest(unittest.TestCase):
         self.text = support.dropin("/opt/burrow")
         self.lines = self.text.splitlines()
 
-    def test_every_directive_sits_in_the_burrow_support_match(self):
+    def test_every_directive_sits_in_a_support_user_match(self):
+        # One block for the repair user (ADR 0059) and one for the support
+        # agent (core task 01a232d8 stage 4, ADR 0064), then "Match all".
         body = [line for line in self.lines if line and not line.startswith("#")]
-        self.assertEqual(body[0], "Match User burrow-support")
         self.assertEqual(body[-1], "Match all")
-        inside = [line.strip() for line in body[1:-1]]
-        self.assertTrue(all(line.startswith("    ") for line in body[1:-1]), body)
-        self.assertEqual(
-            inside,
-            [
-                "TrustedUserCAKeys /etc/ssh/burrow-support-ca.pub",
-                "AuthorizedPrincipalsCommand /opt/burrow/bin/burrow-support-principals %u %i",
-                "AuthorizedPrincipalsCommandUser burrow-support-check",
-                "AuthorizedKeysFile none",
-                "PasswordAuthentication no",
-                "KbdInteractiveAuthentication no",
-                "AllowAgentForwarding no",
-                "AllowTcpForwarding no",
-                "AllowStreamLocalForwarding no",
-                "X11Forwarding no",
-                "PermitTTY yes",
-                "ExposeAuthInfo yes",
-                "ForceCommand /opt/burrow/bin/burrow-support-shell",
-            ],
-        )
+        self.assertTrue(all(line.startswith("    ") for line in body[1:-1] if "Match" not in line))
+        blocks = [b.strip("\n") for b in "\n".join(body[:-1]).split("Match User ")[1:]]
+        self.assertEqual(len(blocks), 2, body)
+        for block, (user, shell) in zip(
+            blocks,
+            (
+                ("burrow-support", "burrow-support-shell"),
+                ("burrow-support-agent", "burrow-support-agent-shell"),
+            ),
+            strict=True,
+        ):
+            first, *inside = block.split("\n")
+            with self.subTest(user=user):
+                self.assertEqual(first, user)
+                self.assertEqual(
+                    [line.strip() for line in inside],
+                    [
+                        "TrustedUserCAKeys /etc/ssh/burrow-support-ca.pub",
+                        "AuthorizedPrincipalsCommand /opt/burrow/bin/burrow-support-principals"
+                        " %u %i",
+                        "AuthorizedPrincipalsCommandUser burrow-support-check",
+                        "AuthorizedKeysFile none",
+                        "PasswordAuthentication no",
+                        "KbdInteractiveAuthentication no",
+                        "AllowAgentForwarding no",
+                        "AllowTcpForwarding no",
+                        "AllowStreamLocalForwarding no",
+                        "X11Forwarding no",
+                        "PermitTTY yes",
+                        "ExposeAuthInfo yes",
+                        f"ForceCommand /opt/burrow/bin/{shell}",
+                    ],
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -865,6 +886,7 @@ class EnableHostTest(unittest.TestCase):
             added,
             [
                 "/etc/ssh/burrow-support-ca.pub",
+                "/opt/burrow/bin/burrow-support-agent-shell",
                 "/opt/burrow/bin/burrow-support-principals",
                 "/opt/burrow/bin/burrow-support-setup",
                 "/opt/burrow/bin/burrow-support-shell",

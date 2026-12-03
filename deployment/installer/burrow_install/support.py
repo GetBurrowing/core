@@ -12,6 +12,13 @@ system (never rendered by default), turns on two things:
    state directory, and installs the drop-in only if ``sshd -t`` passes. The
    state directory is bind-mounted into core-platform (``CORE_MOUNT``).
 
+Core task 01a232d8 stage 4 (ADR 0064) adds the vendor's support agent to the
+host pieces: a second sshd Match block for ``burrow-support-agent`` (admitted
+only for a live agent session), ``bin/burrow-support-agent-shell`` (the
+support shell in agent mode: drift baseline and a silent ``burrow-backup``
+at the first login, a drift check and revert when the session ends), and the
+user, sudoers line and end-of-session units in ``bin/burrow-support-setup``.
+
 Absent, nothing here is rendered. Key custody: the installer handles PUBLIC
 keys only; it never generates, reads or stores either private key.
 
@@ -29,6 +36,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(HERE, "support")
 
 SUPPORT_USER = "burrow-support"
+AGENT_USER = "burrow-support-agent"
 CHECK_USER = "burrow-support-check"
 CA_PATH = "/etc/ssh/burrow-support-ca.pub"
 DROPIN_NAME = "60-burrow-support.conf"
@@ -38,9 +46,10 @@ DROPIN_PATH = f"/etc/ssh/sshd_config.d/{DROPIN_NAME}"
 DROPIN_STAGED = f"support/{DROPIN_NAME}"
 PRINCIPALS_BIN = "bin/burrow-support-principals"
 SHELL_BIN = "bin/burrow-support-shell"
+AGENT_SHELL_BIN = "bin/burrow-support-agent-shell"
 SETUP_BIN = "bin/burrow-support-setup"
 # Written gz+b64 in cloud-init user-data (templates.user_data), for the size cap.
-COMPRESSED_FILES = (PRINCIPALS_BIN, SHELL_BIN, SETUP_BIN)
+COMPRESSED_FILES = (PRINCIPALS_BIN, SHELL_BIN, SETUP_BIN, DROPIN_STAGED)
 STATE_DIR = "/var/lib/burrow-support"
 # Read-write, same path inside core-platform (core's defaults for
 # SUPPORT_ACCESS_STATE_PATH and SUPPORT_SHELL_EVENTS_PATH live under it).
@@ -172,35 +181,45 @@ def _read_script(name):
 
 
 def dropin(install_root):
-    """The sshd drop-in. Everything sits under ``Match User burrow-support``.
+    """The sshd drop-in: one Match block per support user, then ``Match all``.
 
-    TrustedUserCAKeys is INSIDE the Match block on purpose: trusted globally,
+    TrustedUserCAKeys is INSIDE each Match block on purpose: trusted globally,
     the CA would admit a certificate naming any other user (root included) as
     its principal, with no principals command and no switch in the way,
     because sshd's default for a user without AuthorizedPrincipals* is "the
     user name must be a certificate principal".
+
+    burrow-support is the repair user (ADR 0059); burrow-support-agent is the
+    vendor's support agent (core task 01a232d8 stage 4, ADR 0064). The
+    principals command admits each only for a live session of its own kind.
     """
     bin_dir = f"{install_root}/bin"
     lines = [
-        "# Vendor support repair access (ADR 0059). Rendered by burrow_install; do not edit.",
+        "# Vendor support access (ADR 0059, ADR 0064). Rendered by burrow_install; do not edit.",
         "# Installed by bin/burrow-support-setup only after `sshd -t` passes.",
-        f"Match User {SUPPORT_USER}",
-        f"    TrustedUserCAKeys {CA_PATH}",
-        f"    AuthorizedPrincipalsCommand {bin_dir}/burrow-support-principals %u %i",
-        f"    AuthorizedPrincipalsCommandUser {CHECK_USER}",
-        "    AuthorizedKeysFile none",
-        "    PasswordAuthentication no",
-        "    KbdInteractiveAuthentication no",
-        "    AllowAgentForwarding no",
-        "    AllowTcpForwarding no",
-        "    AllowStreamLocalForwarding no",
-        "    X11Forwarding no",
-        "    PermitTTY yes",
-        "    ExposeAuthInfo yes",
-        f"    ForceCommand {bin_dir}/burrow-support-shell",
-        # Back to global context for whatever sshd reads after this file.
-        "Match all",
     ]
+    for user, shell in (
+        (SUPPORT_USER, "burrow-support-shell"),
+        (AGENT_USER, "burrow-support-agent-shell"),
+    ):
+        lines += [
+            f"Match User {user}",
+            f"    TrustedUserCAKeys {CA_PATH}",
+            f"    AuthorizedPrincipalsCommand {bin_dir}/burrow-support-principals %u %i",
+            f"    AuthorizedPrincipalsCommandUser {CHECK_USER}",
+            "    AuthorizedKeysFile none",
+            "    PasswordAuthentication no",
+            "    KbdInteractiveAuthentication no",
+            "    AllowAgentForwarding no",
+            "    AllowTcpForwarding no",
+            "    AllowStreamLocalForwarding no",
+            "    X11Forwarding no",
+            "    PermitTTY yes",
+            "    ExposeAuthInfo yes",
+            f"    ForceCommand {bin_dir}/{shell}",
+        ]
+    # Back to global context for whatever sshd reads after this file.
+    lines.append("Match all")
     return "\n".join(lines) + "\n"
 
 
@@ -217,6 +236,7 @@ def host_files(manifest, install_root, file_mode, exec_mode):
         DROPIN_STAGED: (dropin(install_root), file_mode),
         PRINCIPALS_BIN: (_read_script("burrow-support-principals"), exec_mode),
         SHELL_BIN: (_read_script("burrow-support-shell"), exec_mode),
+        AGENT_SHELL_BIN: (_read_script("burrow-support-agent-shell"), exec_mode),
         SETUP_BIN: (_read_script("burrow-support-setup.sh"), exec_mode),
     }
 

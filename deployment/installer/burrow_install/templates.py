@@ -621,6 +621,11 @@ COMPRESSED_FILES = (
 )
 
 
+# A support render compresses any other entry whose gz+b64 form is at least
+# this many bytes smaller (the `encoding: "gz+b64"` line costs about that).
+SMALLER_BY = 32
+
+
 def gzip_b64(text):
     """Deterministic gzip (fixed header: no name, mtime 0, OS unknown), base64."""
     data = text.encode("utf-8")
@@ -853,10 +858,23 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     for rel in sorted(entries, key=lambda r: _abs(r)):
         text, mode = entries[rel]
         entry = {"path": _abs(rel), "owner": "root:root", "permissions": f"0{mode:o}"}
-        if rel in COMPRESSED_FILES or (rel in support.COMPRESSED_FILES and rel in support_files):
+        if (
+            rel in COMPRESSED_FILES
+            or (rel in support.COMPRESSED_FILES and rel in support_files)
+            or (
+                support_files
+                and mode != SECRET_MODE
+                and len(gzip_b64(text)) + SMALLER_BY < len(text)
+            )
+        ):
             # DigitalOcean caps user_data at 64 KiB; a hosted install with
             # backups and support access only fits with the support scripts
-            # compressed too (cloud-init write_files encoding gz+b64).
+            # compressed too (cloud-init write_files encoding gz+b64). With the
+            # support agent's host pieces (core task 01a232d8 stage 4) it fits
+            # only with every other entry compressed where that is smaller,
+            # except secret files (mode 0600), which stay plain so that
+            # Rendered.redacted() still finds their values. A render without
+            # the support host files is unchanged.
             entry["encoding"] = "gz+b64"
             entry["content"] = gzip_b64(text)
         else:

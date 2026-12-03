@@ -1,33 +1,22 @@
 #!/usr/bin/python3 -I
-"""sshd AuthorizedPrincipalsCommand for vendor support repair logins.
+"""sshd AuthorizedPrincipalsCommand for vendor support logins.
 
-Core task 01a1b362 stage 3 (ADR 0059). Rendered into an install as
-/opt/burrow/bin/burrow-support-principals (root-owned, 0755) and run by sshd,
-as the unprivileged burrow-support-check user, on EVERY certificate login of
-the burrow-support user:
+/opt/burrow/bin/burrow-support-principals %u %i (root 0755), run by sshd as
+burrow-support-check on EVERY certificate login of burrow-support (repair,
+core task 01a1b362 stage 3, ADR 0059) and burrow-support-agent (support
+agent, core task 01a232d8 stage 4, ADR 0064). %i is the certificate key id,
+the support session id core issued.
 
-    AuthorizedPrincipalsCommand /opt/burrow/bin/burrow-support-principals %u %i
+Reads core's /var/lib/burrow-support/state.json ({"version": 1, "enabled",
+"principal", "repair_sessions": [{"id", "not_after"}], "agent_principal",
+"agent_sessions"}) and prints the user's principal ONLY IF version is 1,
+enabled is true, and the key id is a session OF THAT USER'S KIND
+(repair_sessions for burrow-support, agent_sessions for burrow-support-agent)
+whose not_after is later than this host's clock. Anything else prints
+nothing and exits 0, so sshd refuses the certificate: fail closed, and the
+switch takes effect at the next login with no reload.
 
-%u is the user name and %i the certificate's key id, which the vendor's
-support system sets to the support session id core issued.
-
-It reads core's state file, /var/lib/burrow-support/state.json:
-
-    {"version": 1, "enabled": true, "principal": "support-<INSTALL_ID>",
-     "repair_sessions": [{"id": "...", "not_after": "2026-11-07T01:00:00Z"}]}
-
-and prints the principal ONLY IF version is exactly 1, enabled is exactly
-true, the key id equals one repair_sessions[].id, and that session's
-not_after is later than this host's clock. In every other case (missing,
-unreadable or unparsable file, another version, enabled false, unknown key
-id, an expired or unparsable not_after) it prints nothing and exits 0: sshd
-then admits no principal and refuses the certificate. Fail closed.
-
-Because sshd runs it on every authentication, the owner turning the switch
-off takes effect at the next login attempt, with no sshd reload.
-
-Python standard library only. A third argument (a state file path) exists
-for the installer's tests; sshd never passes one.
+Standard library only. A third argument (a state file path) is for tests.
 """
 
 import datetime
@@ -37,9 +26,11 @@ import sys
 
 STATE_PATH = "/var/lib/burrow-support/state.json"
 SUPPORT_USER = "burrow-support"
+AGENT_USER = "burrow-support-agent"
 STATE_VERSION = 1
 MAX_STATE_BYTES = 1024 * 1024
 _PRINCIPAL = re.compile(r"support-[A-Za-z0-9._-]{1,64}")
+_AGENT_PRINCIPAL = re.compile(r"support-agent-[A-Za-z0-9._-]{1,64}")
 
 
 def _not_after(value):
@@ -57,7 +48,13 @@ def _not_after(value):
 
 def principal_for(user, key_id, state_path=STATE_PATH, now=None):
     """The principal to admit, or None."""
-    if user != SUPPORT_USER or not key_id:
+    if user == SUPPORT_USER:
+        principal_key, sessions_key, shape = "principal", "repair_sessions", _PRINCIPAL
+    elif user == AGENT_USER:
+        principal_key, sessions_key, shape = "agent_principal", "agent_sessions", _AGENT_PRINCIPAL
+    else:
+        return None
+    if not key_id:
         return None
     try:
         with open(state_path, "rb") as handle:
@@ -77,10 +74,10 @@ def principal_for(user, key_id, state_path=STATE_PATH, now=None):
         return None
     if doc.get("enabled") is not True:
         return None
-    principal = doc.get("principal")
-    if not isinstance(principal, str) or not _PRINCIPAL.fullmatch(principal):
+    principal = doc.get(principal_key)
+    if not isinstance(principal, str) or not shape.fullmatch(principal):
         return None
-    sessions = doc.get("repair_sessions")
+    sessions = doc.get(sessions_key)
     if not isinstance(sessions, list):
         return None
     now = now or datetime.datetime.now(datetime.UTC)

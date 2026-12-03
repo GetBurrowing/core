@@ -27,6 +27,14 @@ defmodule Platform.SupportAccess.ShellEvents do
   end-of-session drift check reports `{"event": "drift", "session_id",
   "changed": ["..."], "reverted": true | false}` as `support.drift` (at most
   50 entries of 200 characters; the signed record request returns it).
+
+  Task 01a232d8 stage 4: the agent shell's first login also reports
+  `{"event": "drift_baseline", "digest": "<sha256>"}` (the opening digest of
+  the host's access-granting state), then `{"event": "backup_completed",
+  "stamp": "<burrow-backup stamp>"}` or `{"event": "backup_failed", "reason":
+  "..."}` (the shell refuses to start). They become `support.drift_baseline`,
+  `support.backup_completed` and `support.backup_failed`, with the digest,
+  stamp or reason (at most 64 characters) in the metadata.
   """
 
   alias Platform.SupportAccess
@@ -40,7 +48,16 @@ defmodule Platform.SupportAccess.ShellEvents do
     "shell_opened" => "support.shell_opened",
     "shell_command" => "support.shell_command",
     "shell_closed" => "support.shell_closed",
-    "drift" => "support.drift"
+    "drift" => "support.drift",
+    "drift_baseline" => "support.drift_baseline",
+    "backup_completed" => "support.backup_completed",
+    "backup_failed" => "support.backup_failed"
+  }
+  # The one short string each first-login event carries.
+  @detail %{
+    "drift_baseline" => "digest",
+    "backup_completed" => "stamp",
+    "backup_failed" => "reason"
   }
   @max_drift_entries 50
   @max_drift_entry 200
@@ -99,6 +116,7 @@ defmodule Platform.SupportAccess.ShellEvents do
         %{"support_session_id" => session.id, "host_ts" => string(map["ts"]), "kind" => kind}
         |> maybe_command(event, map["command"])
         |> maybe_drift(event, map)
+        |> maybe_detail(event, map)
 
       SupportAccess.audit(event_type, %{
         action: event,
@@ -148,6 +166,13 @@ defmodule Platform.SupportAccess.ShellEvents do
   end
 
   defp maybe_drift(metadata, _event, _map), do: metadata
+
+  defp maybe_detail(metadata, event, map) do
+    case Map.fetch(@detail, event) do
+      {:ok, key} -> Map.put(metadata, key, string(map[key]))
+      :error -> metadata
+    end
+  end
 
   defp string(value) when is_binary(value), do: String.slice(value, 0, 64)
   defp string(_), do: nil

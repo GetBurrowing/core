@@ -17,6 +17,22 @@ sent; the golden files show them decoded, so they are larger on disk):
 The limit is 63.5 KiB, not 60: the worst real hosted plan is already 62,920
 bytes, so 60 KiB would fail today. Getting it under 60 KiB means cutting about
 1.5 KB first.
+
+Core task 01a232d8 stage 4 added the support agent's host pieces (the agent
+mode of burrow-support-shell, its wrapper, a second sshd Match block). Before
+any change to the encoding they took the worst plan to 73,403 bytes, so a
+support render now ships every non-secret entry gz+b64 where that is smaller
+(templates.SMALLER_BY), and the support scripts' prose was cut. Measured at
+the stage 4 head:
+
+    plan                                                     bytes
+    do-droplet-support + hosted + s3-compatible backup      64,728  <- guarded
+    do-droplet-support + hosted + local-path backup         64,200
+    do-droplet + hosted + s3-compatible backup              52,999  (unchanged)
+    do-droplet-support golden as-is (not hosted, no backup) 57,255  <- guarded
+
+Headroom under the guard is now about 300 bytes. The next support addition
+has to move content out of user-data, not compress it.
 """
 
 import copy

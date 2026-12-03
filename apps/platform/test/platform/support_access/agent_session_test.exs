@@ -420,6 +420,53 @@ defmodule Platform.SupportAccess.AgentSessionTest do
       refute Enum.any?(record.events, &Map.has_key?(&1.metadata, "chain"))
     end
 
+    test "the agent shell's baseline and backup lines become support.* rows", ctx do
+      %{session: session} = agent!(ctx)
+      digest = String.duplicate("ab", 32)
+
+      File.write!(ctx.events_path, [
+        Jason.encode!(%{event: "drift_baseline", session_id: session.id, digest: digest}),
+        "\n",
+        Jason.encode!(%{event: "backup_failed", session_id: session.id, reason: "exit_3"}),
+        "\n",
+        Jason.encode!(%{
+          event: "backup_completed",
+          session_id: session.id,
+          stamp: "20261203T010203Z"
+        }),
+        "\n",
+        Jason.encode!(%{event: "backup_completed", session_id: Ecto.UUID.generate()}),
+        "\n"
+      ])
+
+      assert SupportAccess.ShellEvents.ingest() == 4
+
+      assert [%{metadata: %{"digest" => ^digest, "kind" => "agent"}}] =
+               events("support.drift_baseline")
+
+      assert [%{metadata: %{"reason" => "exit_3"}}] = events("support.backup_failed")
+
+      assert [%{resource_id: resource_id, metadata: %{"stamp" => "20261203T010203Z"}}] =
+               events("support.backup_completed")
+
+      assert resource_id == session.id
+      # A line for a session core does not know is not copied (positive
+      # control: the three above were).
+      assert [_] = events("support.shell_unmatched")
+
+      {raw, headers} = sign_action(:record, action_body(session.id), ctx)
+      assert {:ok, record} = SupportAccess.vendor_record(raw, headers)
+      types = Enum.map(record.events, & &1.event_type)
+
+      assert Enum.filter(types, &(&1 =~ ~r/backup|baseline/)) == [
+               "support.drift_baseline",
+               "support.backup_failed",
+               "support.backup_completed"
+             ]
+
+      assert record.chain_verified
+    end
+
     test "refusals: cross-prefix, unknown session, wrong install, replay", ctx do
       %{session: session} = agent!(ctx)
 

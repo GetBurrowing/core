@@ -124,10 +124,28 @@ paths need an invitation too, raised from the same status-page button.
   the same invitation as an agent visit before they can be used.
 - The state file grows two keys (`agent_principal`, `agent_sessions`) and
   stays version 1, so the repair principals reader is unaffected.
-- The host side of the agent (its server user, the silent backup at open,
-  the recorded shell, the drift revert) is the installer's, in a later stage
-  of the same task; core already ingests its `drift` event as
-  `support.drift`.
+- The host side of the agent is the installer's (stage 4 of the same task,
+  `deployment/installer/support/`):
+  - user `burrow-support-agent`, admitted by the same principals command only
+    for a live session in `agent_sessions` (never a repair session's id), with
+    NOPASSWD sudo (full access: the owner invited the visit, so nothing on the
+    server asks again);
+  - at a session's first login, before any prompt, the shell digests the
+    host's access-granting state (`support.drift_baseline`), then silently
+    runs the install's `burrow-backup` (`support.backup_completed` with its
+    stamp). A failed or unconfigured backup (`support.backup_failed`) refuses
+    the shell. Question E was decided for `burrow-backup` because every
+    hosted install has it and `bin/burrow-restore-drill` restores it; a
+    provider snapshot could replace it later;
+  - when core's end path rewrites the state file (and every minute), a
+    systemd unit finishes each agent session that is no longer live: it kills
+    what is left of it, reverts authorized_keys lines, sshd and sudoers files
+    and the users and groups the session added or changed to their opening
+    state (a user that cannot log in is kept and reported, so a package's
+    system user survives), reports crontab, unit, login-script and container
+    changes without reverting them, and writes one `support.drift` line that
+    the signed record request returns. `--end-check --dry-run` prints the
+    same report and changes nothing.
 - The host record is tamper-evident only against root. The authoritative
   record of what the agent did on the server is captured on the vendor side,
   where the agent cannot reach it.
