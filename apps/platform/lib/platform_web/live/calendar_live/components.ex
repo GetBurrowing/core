@@ -42,6 +42,31 @@ defmodule PlatformWeb.CalendarLive.Components do
   def ghost_btn, do: @ghost_btn
   def icon_btn, do: @icon_btn
 
+  # ── Meet now ───────────────────────────────────────────────────────────
+
+  attr(:id, :string, required: true)
+  attr(:class, :any, required: true)
+
+  @doc """
+  Meet now: one press starts an instant room and takes the viewer into it
+  (`CalendarLive`'s `meet_now`). Drawn beside each New event control, as the
+  secondary action. `phx-disable-with` keeps a double press to one room.
+  """
+  def meet_now_button(assigns) do
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      phx-click="meet_now"
+      phx-disable-with="Starting…"
+      data-role="calendar-meet-now"
+      class={@class}
+    >
+      <.icon name="hero-video-camera" class="size-3.5" /> Meet now
+    </button>
+    """
+  end
+
   # ── list pane (index.html `.list`, app.js `renderList`) ────────────────
 
   attr(:mini_month, Date, required: true)
@@ -54,6 +79,8 @@ defmodule PlatformWeb.CalendarLive.Components do
   attr(:calendars_shown, :map, default: %{})
   attr(:past_open, :boolean, default: false)
 
+  attr(:meetings_on, :boolean, default: false)
+
   @doc "The 270px desktop list pane: header, mini month, nav rows, calendar toggles."
   def list_pane(assigns) do
     ~H"""
@@ -64,6 +91,7 @@ defmodule PlatformWeb.CalendarLive.Components do
     >
       <div class="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-edge px-3">
         <h2 class="m-0 flex-1 text-[17px] font-[650]">Calendar</h2>
+        <.meet_now_button :if={@meetings_on} id="calendar-list-meet-now" class={ghost_btn()} />
         <button id="calendar-new" type="button" phx-click="new" class={primary_btn()}>
           + New
         </button>
@@ -490,6 +518,7 @@ defmodule PlatformWeb.CalendarLive.Components do
   attr(:cursor, Date, required: true)
   attr(:sel_day, Date, required: true)
   attr(:zone, :string, required: true)
+  attr(:meetings_on, :boolean, default: false)
 
   @doc "The main pane header at `lg`; below it the phone controls are `CalendarLive.Mobile.controls/1`."
   def cal_header(assigns) do
@@ -507,6 +536,7 @@ defmodule PlatformWeb.CalendarLive.Components do
       </span>
       <span class="flex-1"></span>
       <.view_switch view={@view} />
+      <.meet_now_button :if={@meetings_on} id="calendar-meet-now" class={ghost_btn()} />
       <button type="button" class={primary_btn()} phx-click="new" id="calendar-new-event">
         + New event
       </button>

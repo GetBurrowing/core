@@ -495,6 +495,24 @@ defmodule Platform.Mobile.AppEntities do
   end
 
   @doc """
+  The project an instant room defaults to when the user names none: the
+  project of their most recent meeting if they can still see it, else their
+  first project, or nil when they have no project. The same rule as
+  `start_meeting/2` without a space or a requested project, and as the
+  meetings list's "Start a room now" preselection. Calendar's Meet now
+  reads it.
+  """
+  @spec default_meeting_project_id(User.t() | nil) :: binary() | nil
+  def default_meeting_project_id(%User{} = user) do
+    case meeting_project_id(user, nil, nil) do
+      {:ok, project_id} -> project_id
+      {:error, :no_project} -> nil
+    end
+  end
+
+  def default_meeting_project_id(_user), do: nil
+
+  @doc """
   The project of the newest meeting `user` can see whose project is one of
   `project_ids`, or nil when there is none. It never falls back to another
   project: the app reads nil as "no prior meeting, ask which project".
