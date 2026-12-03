@@ -8395,6 +8395,11 @@ defmodule PlatformWeb.MeetingLive do
            []
          ) do
       {:ok, meeting, _undelivered} ->
+        # Seat the creator before navigating, so the meeting chat's composer
+        # is live on first render. A seating failure never fails the room:
+        # the creator can still join, which seats them.
+        _ = Platform.Meetings.Membership.seat_creator(meeting)
+
         # Burrow personal context (task 01a111bb): the meeting id only.
         # LiveView flushes pending events before a navigation.
         {:noreply,

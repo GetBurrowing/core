@@ -2043,7 +2043,12 @@ defmodule Platform.Chat do
 
   defp filter_agent_ids(agents, _ids), do: agents
 
-  defp user_display_name(user_id) do
+  @doc """
+  The name a user's chat participant row carries: their name, else their
+  email, else `"User"`.
+  """
+  @spec user_display_name(binary()) :: String.t()
+  def user_display_name(user_id) do
     case Platform.Accounts.get_user(user_id) do
       %{name: name} when is_binary(name) and name != "" -> name
       %{email: email} when is_binary(email) -> email
@@ -2664,6 +2669,7 @@ defmodule Platform.Chat do
     attrs =
       attrs
       |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2839,6 +2845,7 @@ defmodule Platform.Chat do
     attrs =
       attrs
       |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -3045,6 +3052,7 @@ defmodule Platform.Chat do
       attrs =
         attrs
         |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
 
       Multi.new()
@@ -3141,6 +3149,7 @@ defmodule Platform.Chat do
       attrs =
         attrs
         |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
         |> Map.update(
           :metadata,

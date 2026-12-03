@@ -196,11 +196,15 @@ defmodule Platform.Federation do
   def get_runtime_by_token(raw_token) when is_binary(raw_token) do
     hash = AgentRuntime.hash_token(raw_token)
 
-    Repo.one(
-      from(r in AgentRuntime,
-        where: r.auth_token_hash == ^hash and r.status == "active" and not is_nil(r.agent_id)
-      )
+    from(r in AgentRuntime,
+      where: r.auth_token_hash == ^hash and r.status == "active" and not is_nil(r.agent_id)
     )
+    |> Repo.one()
+    |> then(fn runtime ->
+      # A vendor support agent's runtime only while its session is active
+      # (task 01a232d8 stage 3, ADR 0064).
+      if runtime && Platform.SupportAccess.runtime_allowed?(runtime), do: runtime
+    end)
   end
 
   @doc "List all runtimes owned by a user."
