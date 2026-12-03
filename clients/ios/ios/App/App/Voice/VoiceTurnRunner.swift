@@ -68,7 +68,19 @@ final class VoiceTurnRunner {
     }
 
     /// The app's runner, built on first use in the app process only.
-    static let shared = VoiceTurnRunner()
+    static var shared: VoiceTurnRunner {
+        if let built { return built }
+        let made = VoiceTurnRunner()
+        built = made
+        return made
+    }
+
+    /// The shared runner if something already built it, else nil. Building
+    /// it makes the speech synthesizer, the transcriber and the audio
+    /// session, so a launch that never starts a turn does not pay for them;
+    /// a pending hand-off only exists on a runner that was built.
+    static var existing: VoiceTurnRunner? { built }
+    private static var built: VoiceTurnRunner?
 
     // Seams.
     var transcriber: any VoiceTranscribing
