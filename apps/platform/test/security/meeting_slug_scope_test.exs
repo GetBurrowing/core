@@ -469,10 +469,15 @@ defmodule Platform.Security.MeetingSlugScopeTest do
       initech_id = tenant_org_id("initech")
       vandelay_ind_id = tenant_org_id("vandelay_ind")
 
-      # Identical names in two projects yield an identical slug — legal,
-      # because the unique index is on (project_id, slug), not slug alone.
-      initech_meeting = meeting_in_org(initech_id, "Shared Slug Standup")
-      vandelay_ind_meeting = meeting_in_org(vandelay_ind_id, "Shared Slug Standup")
+      # One slug in two projects — legal, because the unique index is on
+      # (project_id, slug), not slug alone. New meetings get their id as
+      # their slug, so this LEGACY shape (name slugs minted before that
+      # change) is built through the fixture-only explicit `:slug`.
+      initech_meeting =
+        meeting_in_org(initech_id, "Shared Slug Standup", %{slug: "shared-slug-standup"})
+
+      vandelay_ind_meeting =
+        meeting_in_org(vandelay_ind_id, "Shared Slug Standup", %{slug: "shared-slug-standup"})
 
       assert initech_meeting.slug == vandelay_ind_meeting.slug
       refute initech_meeting.id == vandelay_ind_meeting.id

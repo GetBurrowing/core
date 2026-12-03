@@ -135,7 +135,8 @@ defmodule Platform.Meetings.MeetingContextTest do
 
     test "rolls back the chat space when the meeting insert fails" do
       project = create_project()
-      {:ok, _existing} = Meetings.create_meeting(%{project_id: project.id, name: "Dup"})
+      {:ok, _existing} =
+        Meetings.create_meeting(%{project_id: project.id, name: "Dup", slug: "dup"})
 
       spaces_before = Repo.aggregate(Chat.Space, :count)
 
@@ -291,12 +292,15 @@ defmodule Platform.Meetings.MeetingContextTest do
 
   describe "list_meetings_in_range/3" do
     # Every fixture meeting gets a 30-minute intended window; only
-    # `scheduled_start_at` is what the range query places rows by.
+    # `scheduled_start_at` is what the range query places rows by. Each gets
+    # an explicit, name-shaped slug purely as a readable label for the
+    # ordering assertions below (new meetings otherwise get their id).
     defp scheduled_meeting(project, name, start_at) do
       {:ok, meeting} =
         Meetings.create_meeting(%{
           project_id: project.id,
           name: name,
+          slug: name |> String.downcase() |> String.replace(" ", "-"),
           scheduled_start_at: start_at,
           scheduled_end_at: DateTime.add(start_at, 30 * 60, :second)
         })
