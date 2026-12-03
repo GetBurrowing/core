@@ -630,6 +630,66 @@ defmodule Platform.Meetings.ServiceStateTest do
       assert spoken_lines(transcript) == ["primary"]
     end
 
+    # The busiest install's whole path, step by step: no render settings, a
+    # working server transcriber. At every step the room is either the
+    # baseline device tier or on primary, never a fall. The notice render for
+    # the baseline steps (open, device segment before the join) is stage 3's
+    # change to ServiceNotice; from the join on, the room is on primary and no
+    # `transcription_device` notice renders today.
+    test "no render settings + working server transcriber: never a fall from open to primary segments",
+         %{room: room} do
+      alias PlatformWeb.Components.Meetings.ServiceNotice
+
+      quiet_or_baseline = fn ->
+        state = ServiceState.get(room.id)
+        t = state.transcription
+        assert ServiceState.baseline?(t) or (t.source == "primary" and t.tier == :normal)
+        state
+      end
+
+      device_notice? = fn state ->
+        state
+        |> ServiceNotice.notices(role: :member)
+        |> Enum.any?(&(&1.id == :transcription_device))
+      end
+
+      Application.put_env(:platform, :meetings_rendered, %{})
+      Readiness.Cache.clear()
+      ServiceState.reset(room.id)
+      caller = device_caller!(room)
+
+      # Room open: the baseline device tier.
+      assert ServiceState.baseline?(ServiceState.open(room).transcription)
+      quiet_or_baseline.()
+
+      # A device segment before the transcriber joins: the no-op branch, the
+      # flag stays.
+      assert {:ok, _} = DeviceTranscription.accept(caller, %{"text" => "before the join"})
+      assert ServiceState.baseline?(quiet_or_baseline.().transcription)
+
+      # The transcriber joins: primary, no flag, no device notice.
+      :ok = ServiceState.transcriber_present(room, true)
+      state = quiet_or_baseline.()
+      assert state.transcription.source == "primary"
+      refute Map.has_key?(state.transcription, :baseline)
+      refute device_notice?.(state)
+
+      # A device segment in between is refused and changes nothing.
+      assert {:error, :server_transcription_normal} =
+               DeviceTranscription.accept(caller, %{"text" => "in between"})
+
+      state = quiet_or_baseline.()
+      assert state.transcription.source == "primary"
+      refute device_notice?.(state)
+
+      # Primary segments arrive: still primary, still no device notice.
+      persist_primary!(room, "first primary line")
+      persist_primary!(room, "second primary line")
+      state = quiet_or_baseline.()
+      assert {state.transcription.tier, state.transcription.source} == {:normal, "primary"}
+      refute device_notice?.(state)
+    end
+
     test "the transcriber joining a relay install with no route stays on the device tier",
          %{room: room} do
       GatewayRoute.reset_cache()
