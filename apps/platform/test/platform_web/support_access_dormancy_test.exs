@@ -25,7 +25,10 @@ defmodule PlatformWeb.SupportAccessDormancyTest do
     * `Config.configured?()` dropped from `SettingsLive.Support.support_admin?/1`
       -> the Settings events test;
     * `ShellLive.assign_support_banner/2`'s `configured?` check dropped -> the
-      banner test.
+      banner test;
+    * `Sweeper.tick/1`'s `Config.configured?/0` check dropped -> the three
+      Sweeper tests (state file written, bookkeeping moved, shell event
+      audited).
   """
   # Not async: the support access config is global application env.
   use PlatformWeb.ConnCase, async: false
@@ -269,16 +272,42 @@ defmodule PlatformWeb.SupportAccessDormancyTest do
 
   # -- Boot processes ---------------------------------------------------------
 
-  test "Sweeper tick (SupportAccess.sweep/1): ends nothing, audits nothing, " <>
-         "and the state file admits no session" do
-    :ok = SupportAccess.sweep()
+  describe "Sweeper tick (started at boot, every 60 s)" do
+    test "does nothing: no state file, no settings bookkeeping, no audit row" do
+      path = SupportAccess.Config.state_path()
+      refute File.exists?(path)
+      before = Settings.get()
 
-    assert count(Session) == 0
-    assert support_rows() == []
+      assert SupportAccess.Sweeper.tick() == :not_configured
 
-    state = state(%{state_path: SupportAccess.Config.state_path()})
-    assert state["repair_sessions"] == []
-    assert state["agent_sessions"] == []
+      refute File.exists?(path)
+      assert Settings.get() == before
+      assert count(Session) == 0
+      assert support_rows() == []
+    end
+
+    test "records no state_file_error when the state path cannot be written", ctx do
+      env = Application.get_env(:platform, :support_access)
+      unwritable = Path.join([Path.dirname(ctx.state_path), "missing", "state.json"])
+      Application.put_env(:platform, :support_access, Keyword.put(env, :state_path, unwritable))
+      before = Settings.get()
+
+      assert SupportAccess.Sweeper.tick() == :not_configured
+
+      assert Settings.get().state_file_error == nil
+      assert Settings.get() == before
+    end
+
+    test "ingests no host shell event (no support.shell_unmatched row, offset unmoved)",
+         ctx do
+      File.write!(ctx.events_path, ~s({"event":"shell_command","session_id":"x"}\n))
+      offset = Settings.get().shell_events_offset
+
+      assert SupportAccess.Sweeper.tick() == :not_configured
+
+      assert support_rows() == []
+      assert Settings.get().shell_events_offset == offset
+    end
   end
 
   test "JunkLimit: started at boot as a bare ETS owner, nothing counted" do
@@ -304,32 +333,6 @@ defmodule PlatformWeb.SupportAccessDormancyTest do
     for file <- files do
       refute File.read!(file) =~ ~r/\b(Req|Finch|HTTPoison|Tesla|Mint\.HTTP)\b|:httpc\b/,
              "#{Path.relative_to(file, lib)} references an HTTP client"
-    end
-  end
-
-  # -- Not gated on the key: current behaviour, recorded ----------------------
-  #
-  # These pass today and describe what still happens with no key. Neither
-  # admits anyone; both are reported for the merger rather than changed here.
-
-  describe "not gated on the key (recorded)" do
-    test "the sweeper still rewrites the state file and the settings bookkeeping" do
-      path = SupportAccess.Config.state_path()
-      refute File.exists?(path)
-
-      :ok = SupportAccess.sweep()
-
-      assert File.exists?(path)
-      assert %DateTime{} = Settings.get().state_file_written_at
-    end
-
-    test "the sweeper still ingests host shell events, as support.shell_unmatched rows",
-         ctx do
-      File.write!(ctx.events_path, ~s({"event":"shell_command","session_id":"x"}\n))
-
-      :ok = SupportAccess.sweep()
-
-      assert support_rows() == ["support.shell_unmatched"]
     end
   end
 end
