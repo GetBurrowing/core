@@ -1,9 +1,11 @@
-# ADR 0064: Support agent sessions, and every vendor session by invitation
+# ADR 0064: Support Agent Sessions, and Every Vendor Session by Invitation
 
-- Status: Accepted (Question A pending the product owner; see below)
-- Date: 2026-12-03
-- Task: 01a232d8-79a9-7000-8d00-82b308978aea, stage 3
-- Extends: `0059-vendor-support-access-on-hosted-installs.md` (the owner's
+- **Status:** Proposed (Question A is pending the product owner; see below)
+- **Date:** 2026-12-03
+- **Owners:** Team
+- **Task:** 01a232d8-79a9-7000-8d00-82b308978aea (stage 3: core; stage 4: the
+  installer's host side)
+- **Extends:** `0059-vendor-support-access-on-hosted-installs.md` (the owner's
   switch, signed grants, sessions, the hash-chained `support.*` audit trail,
   host principals and the state file) and ADR 0056 (untrusted inbound
   sources, A.8).
