@@ -10,9 +10,10 @@ defmodule Platform.Repo.Migrations.WidenPushSubscriptionEndpoint do
   """
   use Ecto.Migration
 
+  # old-code-compatible: widening varchar(255) to text only; the previous release writes the same strings and NOT NULL is unchanged
   def change do
     alter table(:push_subscriptions) do
-      modify :endpoint, :text, from: :string
+      modify(:endpoint, :text, from: :string)
     end
   end
 end
