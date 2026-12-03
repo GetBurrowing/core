@@ -109,12 +109,12 @@ defmodule PlatformWeb.Components.RollupComponents do
       {@prefix}
       <ul class="inline" aria-label={"#{@prefix} locations"}>
         <li :for={{source, i} <- Enum.with_index(@sources)} class="inline">
-          <.link
-            navigate={source.href}
+          <a
+            href={source.href}
             class="underline text-base-content"
             aria-label={"From #{source.name}"}
             data-role="source-link"
-          >{source.name}</.link>{if i < length(@sources) - 1, do: ","}
+          >{source.name}</a>{if i < length(@sources) - 1, do: ","}
         </li>
       </ul>
       <span :if={@as_of} class="text-secondary">· as of {date(@as_of)}</span>
@@ -136,7 +136,7 @@ defmodule PlatformWeb.Components.RollupComponents do
 
     ~H"""
     <div class="space-y-1 text-sm text-base-content" data-role="coverage-line" id={@id}>
-      <p :for={line <- @lines} data-coverage-kind={line.kind}>
+      <div :for={line <- @lines} data-coverage-kind={line.kind}>
         <%= if line.show_which do %>
           <details class="inline">
             <summary class="inline cursor-pointer list-none">
@@ -151,7 +151,7 @@ defmodule PlatformWeb.Components.RollupComponents do
           <.mark :if={line.mark} kind={line.kind} glyph={line.mark} />
           {line.text}
         <% end %>
-      </p>
+      </div>
     </div>
     """
   end

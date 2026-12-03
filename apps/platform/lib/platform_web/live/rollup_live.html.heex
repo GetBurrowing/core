@@ -66,7 +66,7 @@
               <button type="submit" class="btn btn-ghost border border-edge">Search</button>
             </form>
 
-            <%= if results = search_results(@query) do %>
+            <%= if results = @results do %>
               <div class="space-y-3" data-role="search-answer">
                 <p :if={results.hits == []} class="text-sm text-base-content">
                   Nothing at headquarters matches "{@query}".

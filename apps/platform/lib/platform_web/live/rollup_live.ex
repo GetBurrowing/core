@@ -55,6 +55,7 @@ defmodule PlatformWeb.RollupLive do
     socket
     |> assign(:page_title, "Locations")
     |> assign(:query, query)
+    |> assign(:results, search_results(query))
     |> assign_async(:overview, fn -> {:ok, %{overview: overview()}} end)
   end
 
