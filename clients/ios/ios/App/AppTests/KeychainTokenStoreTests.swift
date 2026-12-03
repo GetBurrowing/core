@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import App
 
 final class KeychainTokenStoreTests: XCTestCase {
@@ -14,7 +15,10 @@ final class KeychainTokenStoreTests: XCTestCase {
         let store = KeychainTokenStore.shared
         let a = "a-\(UUID().uuidString.lowercased()).test.invalid"
         let b = "b-\(UUID().uuidString.lowercased()).test.invalid"
-        defer { store.remove(for: a); store.remove(for: b) }
+        defer {
+            store.remove(for: a)
+            store.remove(for: b)
+        }
 
         XCTAssertNil(store.token(for: a))
         XCTAssertTrue(store.store("token-a", for: a))
