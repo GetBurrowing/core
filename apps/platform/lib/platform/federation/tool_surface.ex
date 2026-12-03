@@ -5770,23 +5770,6 @@ defmodule Platform.Federation.ToolSurface do
     end
   end
 
-  defp refuse_meeting_create_slug(args) do
-    case Map.get(args, "slug") do
-      nil ->
-        :ok
-
-      _slug ->
-        {:error,
-         %{
-           error: "meeting_create: slug is not accepted; a meeting's link is its id",
-           code: :slug_not_accepted,
-           recoverable: true,
-           suggestion:
-             "Call again without slug; use the returned slug (the meeting id) to build /meetings/<slug>."
-         }}
-    end
-  end
-
   # ── meeting_say (task 01a06672 stage 2) ─────────────────────────────
   # Everything that matters happens in `Meetings.say/4`: the participant
   # guard, the text cap, the runtime broadcast and the ack rendezvous. This
@@ -18110,6 +18093,24 @@ defmodule Platform.Federation.ToolSurface do
       end)
     end)
     |> inspect()
+  end
+
+  # meeting_create's retired `slug` argument (task 01a23daf stage 2).
+  defp refuse_meeting_create_slug(args) do
+    case Map.get(args, "slug") do
+      nil ->
+        :ok
+
+      _slug ->
+        {:error,
+         %{
+           error: "meeting_create: slug is not accepted; a meeting's link is its id",
+           code: :slug_not_accepted,
+           recoverable: true,
+           suggestion:
+             "Call again without slug; use the returned slug (the meeting id) to build /meetings/<slug>."
+         }}
+    end
   end
 
   # Parse an optional ISO8601 timestamp argument by name.
