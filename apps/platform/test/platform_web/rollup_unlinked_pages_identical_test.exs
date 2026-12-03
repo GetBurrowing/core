@@ -43,12 +43,18 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
 
   setup context do
     Req.Test.set_req_test_to_shared(context)
+    # Node-wide caches /admin reads, emptied so every render computes from
+    # this test's own state as the base capture (an isolated run) did. The
+    # meetings readiness summary is cached for 60 s, so a test that ran just
+    # before could otherwise put its own meetings line on /admin.
     Platform.Rollup.Link.reset_cache()
     Platform.Hosting.GatewayRoute.reset_cache()
+    Platform.Meetings.Readiness.Cache.clear()
 
     on_exit(fn ->
       Platform.Rollup.Link.reset_cache()
       Platform.Hosting.GatewayRoute.reset_cache()
+      Platform.Meetings.Readiness.Cache.clear()
     end)
 
     # Every request a rollup push would make, counted.
@@ -65,6 +71,34 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
 
   defp compare(captures, goldens) do
     for {name, text} <- captures, Map.get(goldens, name) != text, do: name
+  end
+
+  # On a mismatch, name each differing route with its first changed lines
+  # (the texts are masked renders of a seeded test install).
+  defp assert_equal(captures, goldens) do
+    case compare(captures, goldens) do
+      [] ->
+        :ok
+
+      differing ->
+        detail =
+          Enum.map_join(differing, "\n", fn name ->
+            {_, got} = List.keyfind(captures, name, 0)
+            "#{name}:\n" <> first_changes(Map.get(goldens, name, ""), got)
+          end)
+
+        flunk("renders differ from the base goldens:\n" <> detail)
+    end
+  end
+
+  defp first_changes(want, got) do
+    String.split(want, "\n")
+    |> List.myers_difference(String.split(got, "\n"))
+    |> Enum.reject(fn {op, _} -> op == :eq end)
+    |> Enum.take(6)
+    |> Enum.map_join("\n", fn {op, lines} ->
+      "  #{op}: " <> (lines |> Enum.take(4) |> Enum.map_join(" | ", &String.slice(&1, 0, 240)))
+    end)
   end
 
   defp assert_no_rollup_footprint do
@@ -96,7 +130,7 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
     goldens = RollupGoldens.read!(:none)
     captures = RollupGoldens.with_config(:none, &RollupGoldens.capture/0)
 
-    assert compare(captures, goldens) == []
+    assert_equal(captures, goldens)
     assert_no_rollup_footprint()
   end
 
@@ -109,7 +143,7 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
     assert_received {:cloud, "/api/installs/v1/link", _}
     refute_received {:cloud, "/api/installs/v1/link/ack", _}
 
-    assert compare(captures, goldens) == []
+    assert_equal(captures, goldens)
     assert_no_rollup_footprint()
   end
 
