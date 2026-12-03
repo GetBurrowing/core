@@ -158,7 +158,8 @@ defmodule Platform.Meetings.MoveMeetingTest do
       event = linked_event!(ctx.meeting, ctx.creator, ctx.alpha.id)
 
       assert {:ok, _} = Meetings.move_meeting_for_user(ctx.meeting.id, ctx.beta.id, ctx.creator)
-      assert {:ok, back} = Meetings.move_meeting_for_user(ctx.meeting.id, ctx.alpha.id, ctx.creator)
+      assert {:ok, back} =
+               Meetings.move_meeting_for_user(ctx.meeting.id, ctx.alpha.id, ctx.creator)
 
       assert back.project_id == ctx.alpha.id
       assert back.slug == ctx.meeting.slug
@@ -218,7 +219,11 @@ defmodule Platform.Meetings.MoveMeetingTest do
       for tag <- [:old, :new] do
         assert_receive {^tag,
                         {:meeting_moved, %Meeting{id: ^meeting_id, project_id: ^beta_id},
-                         %{from_project_id: ^alpha_id, to_project_id: ^beta_id, by_user_id: ^creator_id}}}
+                         %{
+                           from_project_id: ^alpha_id,
+                           to_project_id: ^beta_id,
+                           by_user_id: ^creator_id
+                         }}}
       end
     end
 
@@ -402,7 +407,10 @@ defmodule Platform.Meetings.MoveMeetingTest do
     test "a nil-org project is never a target", ctx do
       loose = Repo.insert!(%Project{name: "Loose", slug: "loose-#{System.unique_integer()}"})
 
-      refute loose.id in Enum.map(Meetings.move_targets_for_user(ctx.meeting, ctx.creator), & &1.id)
+      refute loose.id in Enum.map(
+               Meetings.move_targets_for_user(ctx.meeting, ctx.creator),
+               & &1.id
+             )
 
       assert {:error, :not_a_target} =
                Meetings.move_meeting_for_user(ctx.meeting.id, loose.id, ctx.creator)
