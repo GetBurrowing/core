@@ -28,7 +28,12 @@ SUM:tasks_live 1051
 # Raised 2026-12-01 at the rebase onto main: settings_live +1 for main's Cohost
 # admin entry (#318); messages_hooks +11 for the public
 # send_inline_thread_message/2 (doc + spec) that AiDisclosureHooks replays.
-apps/platform/lib/platform_web/live/settings_live.ex 1513
-SUM:settings_live 1513
+# Raised 2026-12-03, 1513 -> 1770 (task 01a1b362, merge of main): main set
+# this budget at its own line count while this branch's Settings -> Support
+# card (+257: card, activity sheet, events, assigns) was unmerged. PR #335,
+# which carries this branch, moves the card into PlatformWeb.SettingsLive.Support
+# and sets this back to 1539.
+apps/platform/lib/platform_web/live/settings_live.ex 1770
+SUM:settings_live 1770
 apps/platform/lib/platform_web/live/chat/messages_hooks.ex 2702
 SUM:chat_messages_hooks 2702
