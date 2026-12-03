@@ -174,12 +174,17 @@ defmodule PlatformWeb.CalendarLive.Mobile do
           </button>
           <%!-- Meet now's one-press glyph (canvas 01a23c30, Phone): a room in
                the default project; the choice lives in the New sheet's row.
-               The visible circle is 32px and its target 44px. --%>
+               The visible circle is 32px and its target 44px. Below 400px
+               the Day view's date and Today leave it no room, so there it
+               gives way while Today shows; the New sheet's row remains. --%>
           <span
             :if={@meet_now_default}
             id="m-meet-now-group"
             data-meet-now-group
-            class="inline-flex shrink-0 [&.phx-click-loading]:pointer-events-none [&.phx-click-loading]:opacity-60"
+            class={[
+              "inline-flex shrink-0 [&.phx-click-loading]:pointer-events-none [&.phx-click-loading]:opacity-60",
+              @view == "day" && @show_today && "max-[399px]:hidden"
+            ]}
           >
             <button
               id="m-meet-now"
