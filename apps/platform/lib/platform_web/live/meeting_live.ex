@@ -8365,19 +8365,29 @@ defmodule PlatformWeb.MeetingLive do
   defp status_bucket("cancelled"), do: :ended
   defp status_bucket(_), do: :upcoming
 
-  # An instant room, started now for the default duration, and the viewer
-  # taken into it. The commit is `Meetings.Scheduling.create_with_invites/2`
-  # (task 01a1b8a5 stage 1), shared with `Platform.Calendar.Authoring`; with
-  # no staged invitees it is a plain create. The retired create sheet's
-  # `:stay`/`:calendar` modes and its form/invite assigns went with the sheet
-  # (task 01a1b8a5 stage 5).
-  defp start_instant_room(socket, name, project_id) do
+  @doc """
+  Starts an instant room now, for the default duration, and takes the
+  viewer into it. Returns a `handle_event/3` reply.
+
+  Two callers: the meetings list's "Start a room now" (`start_room`, with
+  the typed name and chosen project) and `PlatformWeb.CalendarLive`'s Meet
+  now (with `Platform.Mobile.AppEntities.meet_now_name/1` and the default
+  project). Both share this one create path.
+
+  The commit is `Meetings.Scheduling.create_with_invites/2` (task 01a1b8a5
+  stage 1), shared with `Platform.Calendar.Authoring`; with no staged
+  invitees it is a plain create. The creator is `:user_id` when the socket
+  carries it (MeetingLive), else `:current_user_record` (CalendarLive). On
+  failure the list's sheet stays open with its reason, and a flash carries
+  the failure for a caller without the sheet.
+  """
+  def start_instant_room(socket, name, project_id) do
     starts_at = DateTime.utc_now()
 
     case Platform.Meetings.Scheduling.create_with_invites(
            %{
              project_id: project_id,
-             created_by_user_id: socket.assigns.user_id,
+             created_by_user_id: instant_room_creator_id(socket),
              name: name,
              scheduled_start_at: starts_at,
              scheduled_end_at: DateTime.add(starts_at, @default_duration_minutes * 60, :second)
@@ -8394,10 +8404,17 @@ defmodule PlatformWeb.MeetingLive do
          |> push_navigate(to: ~p"/meetings/#{meeting.slug}")}
 
       {:error, _reason} ->
-        # The sheet stays open with a reason, so the viewer can retry.
+        # The sheet stays open with a reason, so the viewer can retry; the
+        # flash reaches a caller that has no sheet (Calendar's Meet now).
         {:noreply,
-         assign(socket, show_new_room: true, new_room_error: "Could not start the room.")}
+         socket
+         |> assign(show_new_room: true, new_room_error: "Could not start the room.")
+         |> put_flash(:error, "Couldn't start a room. Try again.")}
     end
+  end
+
+  defp instant_room_creator_id(socket) do
+    socket.assigns[:user_id] || socket.assigns.current_user_record.id
   end
 
   # Which project an instant room defaults to (the "Start a room now"

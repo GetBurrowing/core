@@ -558,6 +558,31 @@ defmodule PlatformWeb.CalendarLive do
   def handle_event("new_event", _, socket),
     do: {:noreply, new_event_at(socket, socket.assigns.today, 14 * 60)}
 
+  # Meet now: an instant room through the meetings list's own create path
+  # (`MeetingLive.start_instant_room/3`), in the viewer's default project.
+  # No calendar event is written here and nothing goes to an external
+  # calendar. A viewer without the meetings module, or with no project,
+  # gets a flash and no room.
+  def handle_event("meet_now", _, socket) do
+    project_id =
+      Platform.Mobile.AppEntities.default_meeting_project_id(socket.assigns.current_user_record)
+
+    cond do
+      not socket.assigns.meetings_on ->
+        {:noreply, put_flash(socket, :error, "You don't have access to meetings.")}
+
+      is_nil(project_id) ->
+        {:noreply, put_flash(socket, :error, "Create a project before starting a meeting.")}
+
+      true ->
+        PlatformWeb.MeetingLive.start_instant_room(
+          assign(socket, :m_create, false),
+          Platform.Mobile.AppEntities.meet_now_name(DateTime.utc_now()),
+          project_id
+        )
+    end
+  end
+
   # A range dragged on the week grid (calendar_selection.js): the editor
   # opens on it and NOTHING is saved; Create event is the only write. The
   # hook sends local minutes in the viewer's zone on one day; anything out

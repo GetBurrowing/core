@@ -19,6 +19,7 @@
     calendars={@calendars}
     calendars_shown={@calendars_shown}
     past_open={@past != nil}
+    meetings_on={@meetings_on}
   />
 
   <section
@@ -53,7 +54,13 @@
     class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-base-200"
     aria-live="polite"
   >
-    <.cal_header view={@view} cursor={@cursor} sel_day={@sel_day} zone={@zone} />
+    <.cal_header
+      view={@view}
+      cursor={@cursor}
+      sel_day={@sel_day}
+      zone={@zone}
+      meetings_on={@meetings_on}
+    />
     <%!-- Below lg (canvas 01a2111c): two rows of controls, the month pushed
          open under them, then the agenda or the Day view. --%>
     <Mobile.controls
@@ -128,6 +135,11 @@
           >
             <.icon name="hero-calendar" class="size-4" /> New event
           </button>
+          <.meet_now_button
+            :if={@meetings_on}
+            id="calendar-m-meet-now"
+            class="mt-2 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full border border-subtle text-sm font-semibold hover:bg-base-200"
+          />
           <p class="mt-3 pb-2 text-sm text-subtle" data-role="m-create-no-agent">
             No agent can draft events for you yet. Give one access in
             <.link patch={~p"/calendar/settings"} class="underline">Calendar settings</.link>
@@ -146,6 +158,11 @@
           >
             <.icon name="hero-calendar" class="size-4" /> New event
           </button>
+          <.meet_now_button
+            :if={@meetings_on}
+            id="calendar-m-meet-now"
+            class="mt-2 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full border border-subtle text-sm font-semibold hover:bg-base-200"
+          />
         </div>
       </div>
     </div>
