@@ -52,7 +52,9 @@ defmodule PlatformWeb.Plugs.RawBodyPaths do
     ["api", "agents", "llm"],
     # Vendor support grants (task 01a1b362 stage 1): the Ed25519 signature
     # covers the exact body bytes, read by `SupportGrantController` with a cap.
-    ["api", "support-access", "v1", "grants"]
+    ["api", "support-access", "v1", "grants"],
+    # Their signed end and record requests (task 01a232d8 stage 3).
+    ["api", "support-access", "v1", "sessions"]
   ]
 
   @impl true

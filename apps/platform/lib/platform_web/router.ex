@@ -1325,6 +1325,9 @@ defmodule PlatformWeb.Router do
   scope "/api/support-access/v1", PlatformWeb do
     pipe_through(:support_grant)
     post("/grants", SupportGrantController, :create)
+    # Task 01a232d8 stage 3 (ADR 0064): the vendor's signed end and record.
+    post("/sessions/end", SupportGrantController, :end_session)
+    post("/sessions/record", SupportGrantController, :record)
   end
 
   scope "/api/internal", PlatformWeb do

@@ -115,15 +115,16 @@ defmodule PlatformWeb.SupportAccessUITest do
       assert has_element?(view, "#support[data-state=idle]")
       assert sentence(view) == Copy.idle_sentence()
 
+      # Task 01a232d8 stage 3 (ADR 0064): every visit is invitation-based.
       assert sentence(view) ==
-               "#{@vendor} can sign in as an admin or open a repair session on your server " <>
-                 "for a few hours, to help you. Every visit is recorded below. Turn this off " <>
-                 "and #{@vendor} can't get in at all."
+               "#{@vendor} can visit only when you invite them, for that one visit and until " <>
+                 "the time you agreed. Every visit is recorded below. Turn this off and " <>
+                 "#{@vendor} can't get in at all, even with an invitation."
 
       refute has_element?(view, "[data-role=settings-support-end]")
     end
 
-    test "on, session active: who, until when, and End session", %{admin: admin} do
+    test "on, session active: who, until when, and End now", %{admin: admin} do
       s = session!("admin", operator: "Dalton")
       view = settings!(admin)
 
@@ -132,7 +133,7 @@ defmodule PlatformWeb.SupportAccessUITest do
 
       assert sentence(view) == "#{@vendor} (Dalton) is helping right now, until #{until}."
       assert has_element?(view, "[data-role=settings-support-until].font-mono", until)
-      assert has_element?(view, "[data-role=settings-support-end]", "End session")
+      assert has_element?(view, "[data-role=settings-support-end]", "End now")
     end
 
     test "off", %{admin: admin} do
@@ -142,7 +143,7 @@ defmodule PlatformWeb.SupportAccessUITest do
       assert has_element?(view, "#support[data-state=off]")
 
       assert sentence(view) ==
-               "Off. #{@vendor} can't sign in or open a repair session. " <>
+               "Off. #{@vendor} can't visit, even if you invite them. " <>
                  "Turn it back on any time if you need help."
     end
 
@@ -151,7 +152,12 @@ defmodule PlatformWeb.SupportAccessUITest do
       session!("admin")
       view = settings!(admin)
 
-      assert has_element?(view, "[data-role=settings-support-title]", "Vendor support access")
+      assert has_element?(
+               view,
+               "[data-role=settings-support-title]",
+               "Accept support visits you invite"
+             )
+
       assert sentence(view) =~ "Vendor support (Pat) is helping right now"
 
       assert view |> element("[data-role=support-banner]") |> render() =~
@@ -269,7 +275,9 @@ defmodule PlatformWeb.SupportAccessUITest do
         banner = view |> element("[data-role=support-banner]") |> render()
 
         assert text(banner) =~ "#{@vendor} support is signed in to help, until #{until}."
-        refute banner =~ "<button"
+        # Task 01a232d8 stage 3: an admin gets End now in the banner, a member
+        # gets no button at all; nobody can dismiss it.
+        if user == member, do: refute(banner =~ "<button")
         refute banner =~ ~r/dismiss|close/i
         refute banner =~ ~r/bg-(warning|primary)/
         assert banner =~ "bg-info"
@@ -439,6 +447,82 @@ defmodule PlatformWeb.SupportAccessUITest do
     end
   end
 
+  # -- agent sessions (task 01a232d8 stage 3, ADR 0064) ----------------------
+
+  describe "agent session" do
+    defp agent_session!(minutes \\ 90) do
+      now = DateTime.utc_now()
+
+      {:ok, session} =
+        Session.create_changeset(%{
+          kind: "agent",
+          operator_name: "Support agent",
+          operator_email: "support-agent@support.test",
+          invitation_id: "inv-1",
+          invited_by_email: "owner@install.test",
+          invited_at: DateTime.add(now, -120, :second),
+          not_before: now,
+          not_after: DateTime.add(now, minutes * 60, :second)
+        })
+        |> Repo.insert()
+
+      session
+    end
+
+    test "the card names an AI agent and who invited it, with End now", %{admin: admin} do
+      s = agent_session!()
+      view = settings!(admin)
+      until = PlatformWeb.Components.SupportAccessComponents.clock(s.not_after, nil)
+      invited = PlatformWeb.Components.SupportAccessComponents.stamp(s.invited_at, nil)
+
+      assert has_element?(view, "#support[data-state=active]")
+
+      assert sentence(view) ==
+               "An AI support agent from #{@vendor} is helping right now, until #{until}. " <>
+                 "Invited by owner@install.test at #{invited}"
+
+      assert has_element?(view, "[data-role=settings-support-end]", "End now")
+
+      assert view |> element("#support-visit-session-#{s.id}") |> render() |> text() =~
+               "Support agent · AI support agent · helping now Invited by owner@install.test at #{invited}"
+    end
+
+    test "the banner names the agent on every page; admins get End now, members do not",
+         %{admin: admin} do
+      s = agent_session!()
+      member = user!("member")
+      until = PlatformWeb.Components.SupportAccessComponents.clock(s.not_after, nil)
+
+      {:ok, view, _} = live(authed(member), "/tasks")
+      banner = view |> element("[data-role=support-banner]") |> render()
+      assert text(banner) =~ "An AI support agent from #{@vendor} is helping, until #{until}."
+      refute has_element?(view, "[data-role=support-banner-end]")
+
+      {:ok, view, _} = live(authed(admin), "/tasks")
+      assert has_element?(view, "[data-role=support-banner] [role=status]")
+      refute has_element?(view, "[data-role=support-banner-end][role=status]")
+
+      assert has_element?(
+               view,
+               ~s([data-role=support-banner-end][data-confirm="#{Copy.end_confirm()}"]),
+               "End now"
+             )
+
+      view |> element("[data-role=support-banner-end]") |> render_click()
+      assert %Session{end_reason: "ended_by_owner"} = Repo.get(Session, s.id)
+      refute banner?(view)
+    end
+
+    test "a forged End now from a member ends nothing", %{admin: _admin} do
+      s = agent_session!()
+      member = user!("member")
+      {:ok, view, _} = live(authed(member), "/tasks")
+
+      render_hook(view, "end_support_sessions", %{})
+      assert %Session{ended_at: nil} = Repo.get(Session, s.id)
+    end
+  end
+
   # -- copy -----------------------------------------------------------------
 
   describe "copy" do
@@ -447,12 +531,14 @@ defmodule PlatformWeb.SupportAccessUITest do
       assert excluded == ~w(ssh certificate grant impersonation)
 
       reasons = ~w(support_access_off grant_expired replayed_nonce duration_too_long
-                   wrong_install operator_email_taken malformed_grant bad_signature)
+                   wrong_install operator_email_taken malformed_grant bad_signature
+                   invitation_required)
 
       events =
         for type <- ~w(access_changed grant_requested grant_issued grant_refused session_ended
-                       action shell_opened shell_command shell_closed shell_unmatched other),
-            reason <- reasons ++ ~w(expired ended_by_owner access_turned_off) do
+                       action shell_opened shell_command shell_closed shell_unmatched
+                       tool_call drift other),
+            reason <- reasons ++ ~w(expired ended_by_owner access_turned_off ended_by_vendor) do
           %{
             event_type: "support." <> type,
             metadata: %{"kind" => "repair", "reason" => reason, "to" => true}
@@ -482,8 +568,15 @@ defmodule PlatformWeb.SupportAccessUITest do
           Tuple.to_list(Copy.active_sentence(["Pat"])) ++
           Tuple.to_list(Copy.banner_admin()) ++
           Tuple.to_list(Copy.banner_repair()) ++
-          Enum.map(~w(admin repair other), &Copy.kind_label/1) ++
-          Enum.map(~w(expired ended_by_owner access_turned_off other), &Copy.end_reason_label/1) ++
+          Tuple.to_list(Copy.banner_agent()) ++
+          Tuple.to_list(Copy.active_agent_sentence()) ++
+          Tuple.to_list(Copy.invited_by("owner@install.test")) ++
+          [Copy.end_confirm()] ++
+          Enum.map(~w(admin repair agent other), &Copy.kind_label/1) ++
+          Enum.map(
+            ~w(expired ended_by_owner access_turned_off ended_by_vendor other),
+            &Copy.end_reason_label/1
+          ) ++
           Enum.map(reasons, &Copy.refused_label/1) ++
           Enum.map(events, &Copy.activity_line/1)
 

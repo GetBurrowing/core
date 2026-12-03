@@ -291,6 +291,25 @@ defmodule PlatformWeb.ShellLive do
         _msg, socket ->
           {:cont, socket}
       end)
+      # The banner's End now (task 01a232d8 stage 3, ADR 0064): the owner or
+      # any install admin ends every live visit from whichever page they are
+      # on. `SupportAccess.end_session/2` re-checks who may.
+      |> attach_hook(:support_banner_end, :handle_event, fn
+        "end_support_sessions", _params, socket ->
+          user = socket.assigns[:current_user_record]
+
+          if PlatformWeb.SettingsLive.support_admin?(user) do
+            Enum.each(
+              Platform.SupportAccess.active_sessions_all(),
+              &Platform.SupportAccess.end_session(user, &1.id)
+            )
+          end
+
+          {:halt, assign_support_banner(socket, user)}
+
+        _event, _params, socket ->
+          {:cont, socket}
+      end)
       |> attach_hook(:track_path, :handle_params, fn params, url, socket ->
         uri = URI.parse(url)
 

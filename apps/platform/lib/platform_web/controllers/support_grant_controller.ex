@@ -9,7 +9,14 @@ defmodule PlatformWeb.SupportGrantController do
   A refusal answers `{"error": "<reason>"}` with `Grant.status_for/1` and
   never echoes the request. A success answers the session: for `admin`,
   `session_id`, `sign_in_url`, `not_after`; for `repair`, `session_id`,
-  `principal`, `not_after`. The sign-in URL appears only in this response.
+  `principal`, `not_after`; for `agent` (task 01a232d8 stage 3, ADR 0064),
+  `session_id`, `runtime_id`, `runtime_token`, `principal` (the agent's host
+  principal), `not_after`. The sign-in URL and the runtime token appear only
+  in this response.
+
+  `end_session/2` and `record/2` answer the vendor's signed end and record
+  requests (`POST /api/support-access/v1/sessions/end` and `/record`) the
+  same way: 200 with the result, or `{"error": "<reason>"}`.
   """
   use PlatformWeb, :controller
 
@@ -23,6 +30,29 @@ defmodule PlatformWeb.SupportGrantController do
         case SupportAccess.request_grant(raw, conn.req_headers) do
           {:ok, response} ->
             conn |> put_status(201) |> json(response)
+
+          {:error, reason} ->
+            unless Grant.signed?(reason), do: JunkLimit.count(conn.remote_ip)
+            refuse(conn, reason)
+        end
+
+      {:error, reason, conn} ->
+        JunkLimit.count(conn.remote_ip)
+        refuse(conn, reason)
+    end
+  end
+
+  def end_session(conn, _params), do: signed_action(conn, &SupportAccess.vendor_end/2)
+
+  def record(conn, _params), do: signed_action(conn, &SupportAccess.vendor_record/2)
+
+  # Not `action/2`: that is Phoenix.Controller's overridable dispatcher.
+  defp signed_action(conn, fun) do
+    case read_capped(conn) do
+      {:ok, raw, conn} ->
+        case fun.(raw, conn.req_headers) do
+          {:ok, response} ->
+            json(conn, response)
 
           {:error, reason} ->
             unless Grant.signed?(reason), do: JunkLimit.count(conn.remote_ip)

@@ -92,6 +92,33 @@ defmodule Platform.SupportAccess.Config do
     end
   end
 
+  @doc """
+  The support agent's SSH principal, `support-agent-<INSTALL_ID>`, or nil
+  (task 01a232d8 stage 3, ADR 0064). Distinct from `principal/0`, so a
+  repair certificate can never log in as the agent user, nor the reverse.
+  """
+  @spec agent_principal() :: String.t() | nil
+  def agent_principal do
+    case install_id() do
+      nil -> nil
+      id -> "support-agent-" <> id
+    end
+  end
+
+  @doc """
+  THE SWITCH for Question A (task 01a232d8 stage 3, ADR 0064; pending the
+  product owner's ruling): whether `admin` and `repair` sessions need the
+  owner's invitation too, as `agent` sessions always do.
+
+  Default `true`, the planner's recommendation: one consent rule for every
+  vendor session. To rule otherwise, set `operator_sessions_need_invitation:
+  false` under `config :platform, :support_access`; nothing else changes.
+  `Platform.SupportAccess.Grant` is the only reader.
+  """
+  @spec operator_sessions_need_invitation?() :: boolean()
+  def operator_sessions_need_invitation?,
+    do: get(:operator_sessions_need_invitation, true) != false
+
   @spec state_path() :: String.t()
   def state_path, do: get(:state_path, nil) || @default_state_path
 

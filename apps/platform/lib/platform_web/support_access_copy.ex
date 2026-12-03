@@ -20,6 +20,14 @@ defmodule PlatformWeb.SupportAccessCopy do
   No string here contains "SSH", "certificate", "grant" or "impersonation"
   (`excluded_words/0`; a test renders every surface and checks). Shell access
   is a "repair session".
+
+  ## Invitations and the support agent (task 01a232d8 stage 3, ADR 0064)
+
+  Every vendor visit now starts from the owner's invitation, given outside
+  the install, so the switch reads "accept support visits you invite" and
+  the idle and off sentences say so. The `agent` kind is always named an AI
+  agent (design canvas 01a232dc Rules). These strings need a human's
+  approval before they ship.
   """
 
   alias Platform.SupportAccess.Config
@@ -45,12 +53,12 @@ defmodule PlatformWeb.SupportAccessCopy do
 
   def section_label, do: "Support"
 
-  def card_title, do: support_noun() <> " access"
+  def card_title, do: "Accept support visits you invite"
 
   def idle_sentence do
-    "#{who()} can sign in as an admin or open a repair session on your server " <>
-      "for a few hours, to help you. Every visit is recorded below. Turn this off " <>
-      "and #{who()} can't get in at all."
+    "#{who()} can visit only when you invite them, for that one visit and until " <>
+      "the time you agreed. Every visit is recorded below. Turn this off and " <>
+      "#{who()} can't get in at all, even with an invitation."
   end
 
   @doc """
@@ -63,12 +71,27 @@ defmodule PlatformWeb.SupportAccessCopy do
     {"#{who()} (#{Enum.join(operators, ", ")}) is helping right now, until ", "."}
   end
 
+  @doc "The active sentence when an AI support agent is visiting, as `active_sentence/1`."
+  @spec active_agent_sentence() :: {String.t(), String.t()}
+  def active_agent_sentence do
+    {"An AI support agent from #{who()} is helping right now, until ", "."}
+  end
+
+  @doc """
+  "Invited by <owner> at <time>", split around the time: `{lead, trail}`.
+  """
+  @spec invited_by(String.t()) :: {String.t(), String.t()}
+  def invited_by(owner), do: {"Invited by #{owner} at ", ""}
+
   def off_sentence do
-    "Off. #{who()} can't sign in or open a repair session. " <>
+    "Off. #{who()} can't visit, even if you invite them. " <>
       "Turn it back on any time if you need help."
   end
 
-  def end_session, do: "End session"
+  def end_session, do: "End now"
+
+  @doc "The one confirmation End now asks."
+  def end_confirm, do: "End the support visit now? It stops immediately."
 
   def switch_label, do: card_title()
 
@@ -94,6 +117,7 @@ defmodule PlatformWeb.SupportAccessCopy do
 
   def kind_label("admin"), do: "admin sign-in"
   def kind_label("repair"), do: "repair session"
+  def kind_label("agent"), do: "AI support agent"
   def kind_label(_), do: "visit"
 
   def status_active, do: "helping now"
@@ -101,12 +125,14 @@ defmodule PlatformWeb.SupportAccessCopy do
   def end_reason_label("expired"), do: "ended"
   def end_reason_label("ended_by_owner"), do: "ended early"
   def end_reason_label("access_turned_off"), do: "ended when support access was turned off"
+  def end_reason_label("ended_by_vendor"), do: "ended by #{who()}"
   def end_reason_label(_), do: "ended"
 
   @doc "A refused request's status, with its reason in plain words."
   def refused_label(reason), do: "refused: " <> refusal_reason(reason)
 
   defp refusal_reason("support_access_off"), do: "support access was off"
+  defp refusal_reason("invitation_required"), do: "you hadn't invited them"
   defp refusal_reason("grant_expired"), do: "the request had expired"
   defp refusal_reason("replayed_nonce"), do: "the request was a repeat"
   defp refusal_reason("duration_too_long"), do: "asked for too long"
@@ -130,7 +156,8 @@ defmodule PlatformWeb.SupportAccessCopy do
         "#{operator(metadata)} asked to start a #{kind_label(metadata["kind"])}"
 
       "support.grant_issued" ->
-        "#{operator(metadata)} started a #{kind_label(metadata["kind"])}"
+        "#{operator(metadata)} started a #{kind_label(metadata["kind"])}" <>
+          invited_suffix(metadata)
 
       "support.grant_refused" ->
         "#{operator(metadata)} was " <> refused_label(metadata["reason"])
@@ -154,10 +181,23 @@ defmodule PlatformWeb.SupportAccessCopy do
       "support.shell_unmatched" ->
         "Unrecognised repair session record"
 
+      "support.tool_call" ->
+        "The AI support agent used a tool in the app"
+
+      "support.drift" ->
+        if metadata["changed"] in [nil, []],
+          do: "No changes to server access were left at the end of the visit",
+          else: "Changes to server access were found at the end of the visit"
+
       _ ->
         "Support activity"
     end
   end
+
+  defp invited_suffix(%{"invited_by_email" => email}) when is_binary(email),
+    do: ", invited by #{email}"
+
+  defp invited_suffix(_), do: ""
 
   defp operator(%{"operator_name" => name}) when is_binary(name) and name != "", do: name
   defp operator(%{"operator_email" => email}) when is_binary(email), do: email
@@ -169,6 +209,8 @@ defmodule PlatformWeb.SupportAccessCopy do
   def banner_admin, do: {support_noun() <> " is signed in to help, until ", "."}
 
   def banner_repair, do: {support_noun() <> " is working on your server to help, until ", "."}
+
+  def banner_agent, do: {"An AI support agent from #{who()} is helping, until ", "."}
 
   def banner_details, do: "Details"
 

@@ -1575,6 +1575,24 @@ defmodule PlatformWeb.SettingsLive do
       |> assign(:state, state)
       |> assign(:operators, assigns.active |> Enum.map(& &1.operator_name) |> Enum.uniq())
       |> assign(
+        :sentence,
+        if(Enum.any?(assigns.active, &(&1.kind == "agent")),
+          do: SupportAccessCopy.active_agent_sentence(),
+          else:
+            SupportAccessCopy.active_sentence(
+              assigns.active
+              |> Enum.map(& &1.operator_name)
+              |> Enum.uniq()
+            )
+        )
+      )
+      |> assign(
+        :invitations,
+        assigns.active
+        |> Enum.filter(&(&1.invited_by_email && &1.invited_at))
+        |> Enum.uniq_by(& &1.invitation_id)
+      )
+      |> assign(
         :until,
         if(assigns.active != [],
           do: assigns.active |> Enum.map(& &1.not_after) |> Enum.max(DateTime)
@@ -1611,14 +1629,21 @@ defmodule PlatformWeb.SettingsLive do
           class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2"
         >
           <p class="min-w-0" data-role="settings-support-sentence">
-            {elem(SupportAccessCopy.active_sentence(@operators), 0)}<span
+            {elem(@sentence, 0)}<span
               class="font-mono"
               data-role="settings-support-until"
-            >{clock(@until, @zone)}</span>{elem(SupportAccessCopy.active_sentence(@operators), 1)}
+            >{clock(@until, @zone)}</span>{elem(@sentence, 1)}
+            <.invited_line
+              :for={s <- @invitations}
+              owner={s.invited_by_email}
+              at={s.invited_at}
+              zone={@zone}
+            />
           </p>
           <button
             type="button"
             phx-click="end_support_session"
+            data-confirm={SupportAccessCopy.end_confirm()}
             data-role="settings-support-end"
             class="min-h-11 shrink-0 rounded-full border border-edge px-4 text-[13px] font-semibold text-base-content active:bg-base-100 focus-visible-ring"
           >

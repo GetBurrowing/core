@@ -13,7 +13,16 @@ defmodule Platform.SupportAccess.Grant do
       {"install_id": "...", "kind": "admin" | "repair",
        "operator": {"name": "...", "email": "..."},
        "duration_s": 3600, "nonce": "...",
-       "issued_at": 1794000000, "expires_at": 1794000120, "kid": "..."}
+       "issued_at": 1794000000, "expires_at": 1794000120, "kid": "...",
+       "invitation": {"id": "...", "owner_email": "...",
+                      "invited_at": "2026-12-03T01:00:00Z"}}
+
+  `kind` `agent` and the `invitation` object are task 01a232d8 stage 3 (ADR
+  0064): a vendor session starts only from the owner's invitation for that
+  visit, given outside the install. `invitation` is required for `agent`
+  always, and for `admin` and `repair` while
+  `Config.operator_sessions_need_invitation?/0` is true (the default).
+  `invited_at` is ISO 8601.
 
   `issued_at` and `expires_at` are unix seconds. Header
   `x-burrow-support-signature`: base64url (no padding) of the Ed25519
@@ -32,6 +41,20 @@ defmodule Platform.SupportAccess.Grant do
     5. nonce already used          -> `:replayed_nonce` 409
     6. `duration_s` over the cap   -> `:duration_too_long` 422
     7. the owner's switch is off   -> `:support_access_off` 403
+    8. no owner's invitation       -> `:invitation_required` 403
+
+  The switch keeps "off means off": off refuses even a signed, invited
+  grant, and it is checked before the invitation.
+
+  ## Signed end and record requests
+
+  `verify_action/4` checks the vendor's signed `end` and `record` requests
+  (`"burrow-support-end/1\\n"`, `"burrow-support-record/1\\n"`, one prefix
+  per action so a signature for one can never be replayed as the other).
+  Body: `{"install_id", "session_id", "nonce", "issued_at", "expires_at",
+  "kid"}` plus `"reason"` for `end`. Refusals 1 to 5 above apply, in that
+  order; the switch does not, because ending a session and reading its
+  record must work while access is off.
 
   Steps 3 onward run only for a validly signed request; `signed?/1` tells the
   caller which side of that line a refusal is on, because only signed
@@ -47,6 +70,10 @@ defmodule Platform.SupportAccess.Grant do
   alias Platform.SupportAccess.Settings
 
   @prefix "burrow-support-grant/1\n"
+  @action_prefixes %{
+    end: "burrow-support-end/1\n",
+    record: "burrow-support-record/1\n"
+  }
   @signature_header "x-burrow-support-signature"
   @max_bytes 16 * 1024
 
@@ -59,10 +86,16 @@ defmodule Platform.SupportAccess.Grant do
           nonce: String.t(),
           issued_at: integer(),
           expires_at: integer(),
-          kid: String.t()
+          kid: String.t(),
+          invitation: invitation() | nil
         }
 
+  @type invitation :: %{id: String.t(), owner_email: String.t(), invited_at: DateTime.t()}
+
   def prefix, do: @prefix
+
+  @doc "The signing prefix of a signed action (`:end` or `:record`)."
+  def action_prefix(action), do: Map.fetch!(@action_prefixes, action)
   def signature_header, do: @signature_header
   def max_bytes, do: @max_bytes
 
@@ -76,6 +109,8 @@ defmodule Platform.SupportAccess.Grant do
   def status_for(:replayed_nonce), do: 409
   def status_for(:duration_too_long), do: 422
   def status_for(:support_access_off), do: 403
+  def status_for(:invitation_required), do: 403
+  def status_for(:unknown_session), do: 404
   def status_for(:operator_email_taken), do: 400
   def status_for(:too_large), do: 413
   def status_for(:rate_limited), do: 429
@@ -111,8 +146,9 @@ defmodule Platform.SupportAccess.Grant do
     with :ok <- check_install(grant),
          :ok <- check_window(grant, now),
          :ok <- check_nonce(grant),
-         :ok <- check_duration(grant) do
-      check_enabled()
+         :ok <- check_duration(grant),
+         :ok <- check_enabled() do
+      check_invitation(grant)
     end
   end
 
@@ -120,12 +156,12 @@ defmodule Platform.SupportAccess.Grant do
     if Config.configured?(), do: :ok, else: {:error, :not_found}
   end
 
-  defp check_signature(raw, headers) do
+  defp check_signature(raw, headers, prefix \\ @prefix) do
     with {:ok, %{"kid" => kid} = map} when is_binary(kid) <- decode(raw),
          {:ok, public_key} <- Map.fetch(Config.vendor_keys(), kid),
          value when is_binary(value) <- header(headers, @signature_header),
          {:ok, signature} <- Base.url_decode64(String.trim_trailing(value, "="), padding: false),
-         true <- Ed25519.verify(@prefix <> raw, signature, public_key) do
+         true <- Ed25519.verify(prefix <> raw, signature, public_key) do
       {:ok, map}
     else
       _ -> {:error, :bad_signature}
@@ -139,17 +175,26 @@ defmodule Platform.SupportAccess.Grant do
     end
   end
 
-  defp check_shape(%{
-         "install_id" => install_id,
-         "kind" => kind,
-         "operator" => %{"name" => name, "email" => email},
-         "duration_s" => duration_s,
-         "nonce" => nonce,
-         "issued_at" => issued_at,
-         "expires_at" => expires_at,
-         "kid" => kid
-       })
-       when is_binary(install_id) and kind in ["admin", "repair"] and is_binary(name) and
+  defp check_shape(map) do
+    with {:ok, invitation} <- check_invitation_shape(Map.get(map, "invitation")) do
+      check_grant_shape(map, invitation)
+    end
+  end
+
+  defp check_grant_shape(
+         %{
+           "install_id" => install_id,
+           "kind" => kind,
+           "operator" => %{"name" => name, "email" => email},
+           "duration_s" => duration_s,
+           "nonce" => nonce,
+           "issued_at" => issued_at,
+           "expires_at" => expires_at,
+           "kid" => kid
+         },
+         invitation
+       )
+       when is_binary(install_id) and kind in ["admin", "repair", "agent"] and is_binary(name) and
               is_binary(email) and is_integer(duration_s) and duration_s > 0 and
               is_binary(nonce) and is_integer(issued_at) and is_integer(expires_at) do
     name = String.trim(name)
@@ -167,14 +212,36 @@ defmodule Platform.SupportAccess.Grant do
          nonce: nonce,
          issued_at: issued_at,
          expires_at: expires_at,
-         kid: kid
+         kid: kid,
+         invitation: invitation
        }}
     else
       {:error, :malformed_grant}
     end
   end
 
-  defp check_shape(_), do: {:error, :malformed_grant}
+  defp check_grant_shape(_, _), do: {:error, :malformed_grant}
+
+  # Absent is nil (refused later, as `invitation_required`, once the
+  # signature, install, window, nonce and switch have all passed). Present
+  # but malformed is a malformed grant.
+  defp check_invitation_shape(nil), do: {:ok, nil}
+
+  defp check_invitation_shape(%{"id" => id, "owner_email" => email, "invited_at" => at})
+       when is_binary(id) and is_binary(email) and is_binary(at) do
+    id = String.trim(id)
+    email = email |> String.trim() |> String.downcase()
+
+    with true <- id != "" and byte_size(id) <= 128,
+         true <- Regex.match?(~r/^[^\s@]+@[^\s@]+$/, email) and byte_size(email) <= 254,
+         {:ok, invited_at, _offset} <- DateTime.from_iso8601(at) do
+      {:ok, %{id: id, owner_email: email, invited_at: invited_at}}
+    else
+      _ -> {:error, :malformed_grant}
+    end
+  end
+
+  defp check_invitation_shape(_), do: {:error, :malformed_grant}
 
   defp check_install(%{install_id: install_id}) do
     case Config.install_id() do
@@ -215,6 +282,74 @@ defmodule Platform.SupportAccess.Grant do
   defp check_enabled do
     if Settings.enabled?(), do: :ok, else: {:error, :support_access_off}
   end
+
+  # The one consent rule (ADR 0064): an agent session always needs the
+  # owner's invitation; admin and repair need it while the Question A switch
+  # is on (`Config.operator_sessions_need_invitation?/0`).
+  defp check_invitation(%{invitation: %{}}), do: :ok
+
+  defp check_invitation(%{kind: kind}) do
+    if invitation_required?(kind), do: {:error, :invitation_required}, else: :ok
+  end
+
+  @doc "Whether a grant of `kind` must carry the owner's invitation."
+  @spec invitation_required?(String.t()) :: boolean()
+  def invitation_required?("agent"), do: true
+  def invitation_required?(_kind), do: Config.operator_sessions_need_invitation?()
+
+  # ── Signed actions (end, record) ─────────────────────────────────────
+
+  @doc """
+  Verifies a signed `action` request (`:end` or `:record`). Returns
+  `{:ok, %{session_id, reason, kid, ...}}` or `{:error, reason}`.
+  """
+  @spec verify_action(atom(), binary(), [{String.t(), String.t()}], DateTime.t()) ::
+          {:ok, map()} | {:error, atom()}
+  def verify_action(action, raw, headers, %DateTime{} = now)
+      when is_map_key(@action_prefixes, action) and is_binary(raw) do
+    with :ok <- check_configured(),
+         {:ok, map} <- check_signature(raw, headers, action_prefix(action)),
+         {:ok, request} <- check_action_shape(action, map),
+         :ok <- check_install(request),
+         :ok <- check_window(request, now),
+         :ok <- check_nonce(request) do
+      {:ok, request}
+    end
+  end
+
+  defp check_action_shape(
+         action,
+         %{
+           "install_id" => install_id,
+           "session_id" => session_id,
+           "nonce" => nonce,
+           "issued_at" => issued_at,
+           "expires_at" => expires_at,
+           "kid" => kid
+         } = map
+       )
+       when is_binary(install_id) and is_binary(session_id) and is_binary(nonce) and
+              is_integer(issued_at) and is_integer(expires_at) do
+    reason = Map.get(map, "reason")
+
+    if byte_size(nonce) in 16..128 and byte_size(session_id) <= 128 and
+         (action != :end or (is_binary(reason) and byte_size(reason) <= 64)) do
+      {:ok,
+       %{
+         install_id: install_id,
+         session_id: session_id,
+         nonce: nonce,
+         issued_at: issued_at,
+         expires_at: expires_at,
+         kid: kid,
+         reason: if(action == :end, do: reason)
+       }}
+    else
+      {:error, :malformed_grant}
+    end
+  end
+
+  defp check_action_shape(_action, _map), do: {:error, :malformed_grant}
 
   @doc "Deletes nonces whose grant has expired. Returns the count."
   @spec prune_nonces(DateTime.t()) :: non_neg_integer()

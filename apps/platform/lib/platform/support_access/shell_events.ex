@@ -21,6 +21,12 @@ defmodule Platform.SupportAccess.ShellEvents do
 
   The host writes this file as root, and a repair session is root: this
   record is what the host reported, not proof of what ran.
+
+  Task 01a232d8 stage 3 (ADR 0064): the support agent's host shell writes the
+  same lines for an `agent` session (rows tagged `"kind": "agent"`), and the
+  end-of-session drift check reports `{"event": "drift", "session_id",
+  "changed": ["..."], "reverted": true | false}` as `support.drift` (at most
+  50 entries of 200 characters; the signed record request returns it).
   """
 
   alias Platform.SupportAccess
@@ -33,8 +39,11 @@ defmodule Platform.SupportAccess.ShellEvents do
   @events %{
     "shell_opened" => "support.shell_opened",
     "shell_command" => "support.shell_command",
-    "shell_closed" => "support.shell_closed"
+    "shell_closed" => "support.shell_closed",
+    "drift" => "support.drift"
   }
+  @max_drift_entries 50
+  @max_drift_entry 200
 
   @doc "Reads new complete lines. Returns the number of lines ingested."
   @spec ingest() :: non_neg_integer()
@@ -84,10 +93,12 @@ defmodule Platform.SupportAccess.ShellEvents do
   defp record_line(line) do
     with {:ok, %{"event" => event, "session_id" => session_id} = map} <- Jason.decode(line),
          {:ok, event_type} <- Map.fetch(@events, event),
-         %Session{kind: "repair"} = session <- known_session(session_id) do
+         %Session{kind: kind} = session when kind in ["repair", "agent"] <-
+           known_session(session_id) do
       metadata =
-        %{"support_session_id" => session.id, "host_ts" => string(map["ts"])}
+        %{"support_session_id" => session.id, "host_ts" => string(map["ts"]), "kind" => kind}
         |> maybe_command(event, map["command"])
+        |> maybe_drift(event, map)
 
       SupportAccess.audit(event_type, %{
         action: event,
@@ -119,6 +130,24 @@ defmodule Platform.SupportAccess.ShellEvents do
     do: Map.put(metadata, "command", String.slice(command, 0, @max_command))
 
   defp maybe_command(metadata, _event, _command), do: metadata
+
+  defp maybe_drift(metadata, "drift", map) do
+    changed =
+      case map["changed"] do
+        list when is_list(list) ->
+          list
+          |> Enum.filter(&is_binary/1)
+          |> Enum.take(@max_drift_entries)
+          |> Enum.map(&String.slice(&1, 0, @max_drift_entry))
+
+        _ ->
+          []
+      end
+
+    Map.merge(metadata, %{"changed" => changed, "reverted" => map["reverted"] == true})
+  end
+
+  defp maybe_drift(metadata, _event, _map), do: metadata
 
   defp string(value) when is_binary(value), do: String.slice(value, 0, 64)
   defp string(_), do: nil

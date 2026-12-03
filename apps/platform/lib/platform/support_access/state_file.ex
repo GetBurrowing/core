@@ -6,10 +6,14 @@ defmodule Platform.SupportAccess.StateFile do
   principals command reads to decide whether a repair certificate may log in.
 
       {"version": 1, "enabled": true, "principal": "support-<INSTALL_ID>",
-       "repair_sessions": [{"id": "...", "not_after": "2026-11-07T01:00:00Z"}]}
+       "repair_sessions": [{"id": "...", "not_after": "2026-11-07T01:00:00Z"}],
+       "agent_principal": "support-agent-<INSTALL_ID>",
+       "agent_sessions": [{"id": "...", "not_after": "2026-11-07T01:00:00Z"}]}
 
-  It holds no secret. `repair_sessions` lists only ACTIVE repair sessions,
-  and is empty whenever `enabled` is false.
+  It holds no secret. `repair_sessions` and `agent_sessions` (task 01a232d8
+  stage 3, ADR 0064; the support agent's host user reads them) list only
+  ACTIVE sessions of their kind, and are empty whenever `enabled` is false.
+  The two keys are additive, so `version` stays 1 for the repair reader.
 
   ## Write discipline
 
@@ -37,24 +41,25 @@ defmodule Platform.SupportAccess.StateFile do
   def document(now \\ DateTime.utc_now()) do
     enabled = Settings.enabled?()
 
-    sessions =
-      if enabled do
-        Enum.map(SupportAccess.active_sessions("repair", now), fn s ->
-          %{
-            "id" => s.id,
-            "not_after" => DateTime.to_iso8601(DateTime.truncate(s.not_after, :second))
-          }
-        end)
-      else
-        []
-      end
-
     %{
       "version" => @version,
       "enabled" => enabled,
       "principal" => Config.principal(),
-      "repair_sessions" => sessions
+      "repair_sessions" => listed(enabled, "repair", now),
+      "agent_principal" => Config.agent_principal(),
+      "agent_sessions" => listed(enabled, "agent", now)
     }
+  end
+
+  defp listed(false, _kind, _now), do: []
+
+  defp listed(true, kind, now) do
+    Enum.map(SupportAccess.active_sessions(kind, now), fn s ->
+      %{
+        "id" => s.id,
+        "not_after" => DateTime.to_iso8601(DateTime.truncate(s.not_after, :second))
+      }
+    end)
   end
 
   @doc "Rewrites the file. Returns `:ok` or `{:error, reason}` (never raises)."

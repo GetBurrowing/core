@@ -61,6 +61,22 @@ defmodule Platform.SupportAccessFixtures do
     |> Repo.update_all(set: [enabled: enabled])
   end
 
+  @doc """
+  The owner's invitation a grant carries (task 01a232d8 stage 3, ADR 0064).
+  Every grant body carries one by default, since every vendor session now
+  needs it; pass `"invitation" => nil` and drop it to test the refusal.
+  """
+  def invitation(overrides \\ %{}) do
+    Map.merge(
+      %{
+        "id" => "inv-" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false),
+        "owner_email" => "owner@install.test",
+        "invited_at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      },
+      overrides
+    )
+  end
+
   @doc "A grant body map with sane defaults, overridable."
   def grant_body(overrides \\ %{}) do
     now = System.os_time(:second)
@@ -73,10 +89,42 @@ defmodule Platform.SupportAccessFixtures do
         "duration_s" => 3600,
         "nonce" => Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false),
         "issued_at" => now,
+        "expires_at" => now + 120,
+        "invitation" => invitation()
+      },
+      overrides
+    )
+    |> Map.reject(fn {k, v} -> k == "invitation" and is_nil(v) end)
+  end
+
+  @doc "A signed end or record request body (task 01a232d8 stage 3)."
+  def action_body(session_id, overrides \\ %{}) do
+    now = System.os_time(:second)
+
+    Map.merge(
+      %{
+        "install_id" => @install_id,
+        "session_id" => session_id,
+        "nonce" => Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false),
+        "issued_at" => now,
         "expires_at" => now + 120
       },
       overrides
     )
+  end
+
+  @doc "Encodes and signs an action body under `action`'s prefix."
+  def sign_action(action, body, %{private_key: private, kid: kid}) do
+    raw = body |> Map.put_new("kid", kid) |> Jason.encode!()
+
+    signature =
+      :crypto.sign(:eddsa, :none, Grant.action_prefix(action) <> raw, [private, :ed25519])
+
+    {raw,
+     [
+       {"content-type", "application/json"},
+       {Grant.signature_header(), Base.url_encode64(signature, padding: false)}
+     ]}
   end
 
   @doc "Encodes and signs `body` with `ctx`'s key. Returns `{raw, headers}`."

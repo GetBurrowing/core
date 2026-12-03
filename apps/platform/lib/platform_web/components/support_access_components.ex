@@ -75,9 +75,12 @@ defmodule PlatformWeb.Components.SupportAccessComponents do
   knows. "Details" goes to Settings → Support, for a viewer who can see that
   card (`details?`).
 
-  With an admin session live it says "signed in"; with only a repair session
-  it says "working on your server". The time is the latest end of any live
-  session.
+  With an admin session live it says "signed in"; with an AI support agent
+  (task 01a232d8 stage 3) it names the agent; with only a repair session it
+  says "working on your server". The time is the latest end of any live
+  session. A viewer who can end visits (`details?`, the owner and any
+  install admin) also gets End now, which asks once (`data-confirm`) and
+  sends `end_support_sessions`; the live region wraps only the sentence.
   """
   attr(:sessions, :list, required: true)
   attr(:zone, :string, default: nil)
@@ -91,9 +94,11 @@ defmodule PlatformWeb.Components.SupportAccessComponents do
 
         sessions ->
           {lead, trail} =
-            if Enum.any?(sessions, &(&1.kind == "admin")),
-              do: Copy.banner_admin(),
-              else: Copy.banner_repair()
+            cond do
+              Enum.any?(sessions, &(&1.kind == "admin")) -> Copy.banner_admin()
+              Enum.any?(sessions, &(&1.kind == "agent")) -> Copy.banner_agent()
+              true -> Copy.banner_repair()
+            end
 
           until = sessions |> Enum.map(& &1.not_after) |> Enum.max(DateTime)
 
@@ -107,14 +112,23 @@ defmodule PlatformWeb.Components.SupportAccessComponents do
     <div
       :if={@until}
       id="support-banner"
-      role="status"
       data-role="support-banner"
       class="flex shrink-0 items-center gap-2 bg-info px-4 py-1.5 text-[13px] text-info-content"
     >
       <span class="hero-information-circle size-4 shrink-0" aria-hidden="true"></span>
-      <p class="min-w-0 flex-1">
+      <p class="min-w-0 flex-1" role="status">
         {@lead}<span class="font-mono" data-role="support-banner-until">{clock(@until, @zone)}</span>{@trail}
       </p>
+      <button
+        :if={@details?}
+        type="button"
+        phx-click="end_support_sessions"
+        data-confirm={Copy.end_confirm()}
+        data-role="support-banner-end"
+        class="min-h-8 shrink-0 rounded-full border border-current px-3 font-semibold focus-visible-ring"
+      >
+        {Copy.end_session()}
+      </button>
       <.link
         :if={@details?}
         navigate="/settings#support"
@@ -180,6 +194,8 @@ defmodule PlatformWeb.Components.SupportAccessComponents do
           to: if(active?, do: s.not_after, else: s.ended_at || s.not_after),
           who: s.operator_name,
           kind: s.kind,
+          invited_by: s.invited_by_email,
+          invited_at: s.invited_at,
           state: if(active?, do: :active, else: :ended),
           status: if(active?, do: Copy.status_active(), else: Copy.end_reason_label(s.end_reason))
         }
@@ -196,6 +212,8 @@ defmodule PlatformWeb.Components.SupportAccessComponents do
           to: nil,
           who: m["operator_name"] || Copy.who(),
           kind: m["kind"],
+          invited_by: nil,
+          invited_at: nil,
           state: :refused,
           status: Copy.refused_label(m["reason"])
         }
@@ -231,8 +249,29 @@ defmodule PlatformWeb.Components.SupportAccessComponents do
         <span>
           {@visit.who} · {Copy.kind_label(@visit.kind)} · {@visit.status}
         </span>
+        <.invited_line
+          :if={@visit[:invited_by] && @visit[:invited_at]}
+          owner={@visit.invited_by}
+          at={@visit.invited_at}
+          zone={@zone}
+        />
       </span>
     </li>
+    """
+  end
+
+  @doc "\"Invited by <owner> at <time>\" (task 01a232d8 stage 3), muted."
+  attr(:owner, :string, required: true)
+  attr(:at, :any, required: true)
+  attr(:zone, :string, default: nil)
+
+  def invited_line(assigns) do
+    assigns = assign(assigns, :parts, Copy.invited_by(assigns.owner))
+
+    ~H"""
+    <span class="block text-subtle" data-role="support-invited-by">
+      {elem(@parts, 0)}<span class="font-mono">{stamp(@at, @zone)}</span>{elem(@parts, 1)}
+    </span>
     """
   end
 

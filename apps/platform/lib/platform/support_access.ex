@@ -12,6 +12,31 @@ defmodule Platform.SupportAccess do
     * **repair**: a root shell on the host. Core only records the session and
       publishes it in the host state file (`StateFile`); the host's sshd
       decides from that file.
+    * **agent** (task 01a232d8 stage 3, ADR 0064): an AI support agent. The
+      grant provisions a runtime and an agent for it (owned by the session's
+      support user, an install admin for the session), publishes the agent's
+      host principal in the state file, and answers the runtime token once.
+
+  ## One consent rule
+
+  Every vendor session starts from the owner's invitation for that visit,
+  given outside the install (`Grant`, refusal `invitation_required`). The
+  invitation is written into `support.grant_issued` and shown on the
+  Support card. The switch keeps "off means off": it now reads "accept
+  support visits I invite", and off refuses even an invited grant.
+
+  ## Agent sessions end outside the agent
+
+  A support runtime is refused by every runtime auth path once its session
+  has ended or passed `not_after` (`runtime_allowed?/2`), whether or not the
+  sweeper has run. Ending the session (expiry, the owner, the switch, the
+  vendor's signed end) revokes the runtime, archives its agent, drops its
+  socket and rewrites the state file, so the host principal goes too.
+  Messages it posts are stamped `source = support_inbound`
+  (`stamp_message_source/1`), which `Platform.Chat.AttentionRouter` treats
+  as untrusted: they never dispatch a customer agent. Its tool calls are
+  audited as `support.tool_call` (`record_tool_call/4`), and the tools that
+  would outlive the session are withheld (`Platform.SupportAccess.AgentTools`).
 
   ## Off means off, on the install
 
@@ -40,8 +65,11 @@ defmodule Platform.SupportAccess do
   alias Platform.Access
   alias Platform.Accounts
   alias Platform.Accounts.User
+  alias Platform.Agents.Agent
+  alias Platform.Agents.AgentRuntime
   alias Platform.Audit
   alias Platform.Audit.Event
+  alias Platform.Federation
   alias Platform.Repo
   alias Platform.SupportAccess.Config
   alias Platform.SupportAccess.Grant
@@ -183,11 +211,15 @@ defmodule Platform.SupportAccess do
               action: "grant_issued",
               resource_type: "support_session",
               resource_id: session.id,
-              metadata: %{
-                "kind" => session.kind,
-                "operator_email" => session.operator_email,
-                "not_after" => DateTime.to_iso8601(session.not_after)
-              }
+              metadata:
+                Map.merge(
+                  %{
+                    "kind" => session.kind,
+                    "operator_email" => session.operator_email,
+                    "not_after" => DateTime.to_iso8601(session.not_after)
+                  },
+                  invitation_metadata(grant)
+                )
             })
 
             StateFile.write(now)
@@ -240,7 +272,19 @@ defmodule Platform.SupportAccess do
       "issued_at" => grant.issued_at,
       "expires_at" => grant.expires_at
     }
+    |> Map.merge(invitation_metadata(grant))
   end
+
+  # The owner's invitation, as the audit rows and the Support card show it.
+  defp invitation_metadata(%{invitation: %{} = invitation}) do
+    %{
+      "invitation_id" => invitation.id,
+      "invited_by_email" => invitation.owner_email,
+      "invited_at" => DateTime.to_iso8601(invitation.invited_at)
+    }
+  end
+
+  defp invitation_metadata(_grant), do: %{}
 
   defp issue(%{kind: "repair"} = grant, now) do
     attrs = session_attrs(grant, now, nil)
@@ -282,12 +326,85 @@ defmodule Platform.SupportAccess do
     end
   end
 
+  # An agent session (ADR 0064), in ONE transaction: the support user (an
+  # install admin for the session, as for `admin`), the agent and its runtime
+  # through `Federation.provision_agent_runtime/3` (which registers the
+  # runtime with `register_runtime/2`), and the session row. The raw runtime
+  # token leaves only in the response; core keeps its hash.
+  defp issue(%{kind: "agent"} = grant, now) do
+    Repo.transaction(fn ->
+      with {:ok, user} <- support_user(grant),
+           {:ok, _} <- Tenancy.promote_to_admin(user, reason: "support_session"),
+           {:ok, _agent, runtime, raw_token} <-
+             Federation.provision_agent_runtime(
+               user.id,
+               agent_attrs(grant),
+               runtime_attrs(grant)
+             ),
+           {:ok, session} <-
+             Repo.insert(
+               Session.create_changeset(
+                 grant
+                 |> session_attrs(now, user.id)
+                 |> Map.put(:runtime_id, runtime.id)
+               )
+             ) do
+        {%{
+           session_id: session.id,
+           runtime_id: runtime.runtime_id,
+           runtime_token: raw_token,
+           principal: Config.agent_principal(),
+           not_after: DateTime.to_iso8601(session.not_after)
+         }, session}
+      else
+        {:error, reason} when is_atom(reason) -> Repo.rollback(reason)
+        {:error, _} -> Repo.rollback(:malformed_grant)
+      end
+    end)
+    |> case do
+      {:ok, {response, session}} -> {:ok, response, session}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp agent_attrs(_grant) do
+    suffix = :crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)
+    %{slug: "support-agent-" <> suffix, name: agent_display_name(), status: "active"}
+  end
+
+  # `tool_profile` is explicit, so the first-agent grant never applies; the
+  # tools that would outlive the session are withheld at call time
+  # (`AgentTools`), not here.
+  defp runtime_attrs(_grant) do
+    suffix = :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
+
+    %{
+      runtime_id: "support-agent-" <> suffix,
+      display_name: agent_display_name(),
+      transport: "websocket",
+      tool_profile: Platform.Access.RuntimeProfiles.valid_modules(),
+      metadata: %{"support_agent" => true}
+    }
+  end
+
+  defp agent_display_name do
+    case Config.vendor_name() do
+      nil -> "Vendor support agent"
+      vendor -> "#{vendor} support agent"
+    end
+  end
+
   defp session_attrs(grant, now, user_id) do
+    invitation = Map.get(grant, :invitation) || %{}
+
     %{
       kind: grant.kind,
       operator_name: grant.operator_name,
       operator_email: grant.operator_email,
       user_id: user_id,
+      invitation_id: invitation[:id],
+      invited_by_email: invitation[:owner_email],
+      invited_at: invitation[:invited_at],
       not_before: now,
       not_after: DateTime.add(now, grant.duration_s, :second)
     }
@@ -517,6 +634,7 @@ defmodule Platform.SupportAccess do
     if count == 1 do
       ended = %{session | ended_at: now, end_reason: reason}
       retire_support_user(ended, now)
+      revoke_support_runtime(ended)
 
       audit("support.session_ended", %{
         actor_id: actor_id(actor),
@@ -524,7 +642,7 @@ defmodule Platform.SupportAccess do
         action: "session_ended",
         resource_type: "support_session",
         resource_id: session.id,
-        metadata: %{"kind" => session.kind, "reason" => reason}
+        metadata: Map.merge(%{"kind" => session.kind, "reason" => reason}, end_metadata(actor))
       })
 
       {:ok, ended}
@@ -535,14 +653,46 @@ defmodule Platform.SupportAccess do
 
   defp end_in_transaction(_session, _reason, _now, _actor), do: {:error, :already_ended}
 
+  # The vendor's own word on why it ended (the signed end request) is kept
+  # beside the machinery's `ended_by_vendor`, never instead of it.
+  defp end_metadata({:vendor, vendor_reason}), do: %{"vendor_reason" => vendor_reason}
+  defp end_metadata(_actor), do: %{}
+
+  # An agent session's runtime dies with it: revoked (token hash cleared, so
+  # every auth path refuses it) and its agent archived, inside the ending
+  # transaction. The socket is dropped after the commit
+  # (`after_sessions_ended/1`).
+  defp revoke_support_runtime(%Session{kind: "agent", runtime_id: runtime_id})
+       when is_binary(runtime_id) do
+    case Repo.get(AgentRuntime, runtime_id) do
+      %AgentRuntime{status: "revoked"} ->
+        :ok
+
+      %AgentRuntime{} = runtime ->
+        {:ok, _} = Federation.revoke_runtime(runtime)
+
+        with agent_id when is_binary(agent_id) <- runtime.agent_id,
+             %Agent{} = agent <- Repo.get(Agent, agent_id) do
+          {:ok, _} = agent |> Agent.changeset(%{status: "archived"}) |> Repo.update()
+        end
+
+        :ok
+
+      nil ->
+        :ok
+    end
+  end
+
+  defp revoke_support_runtime(_session), do: :ok
+
   # The admin role and the account live only as long as the support user's
   # last active admin session.
-  defp retire_support_user(%Session{kind: "admin", user_id: user_id} = session, now)
-       when is_binary(user_id) do
+  defp retire_support_user(%Session{kind: kind, user_id: user_id} = session, now)
+       when kind in ["admin", "agent"] and is_binary(user_id) do
     others =
       from(s in Session,
         where:
-          s.user_id == ^user_id and s.kind == "admin" and s.id != ^session.id and
+          s.user_id == ^user_id and s.kind in ["admin", "agent"] and s.id != ^session.id and
             is_nil(s.ended_at) and s.not_after > ^now
       )
       |> Repo.exists?()
@@ -568,6 +718,15 @@ defmodule Platform.SupportAccess do
       %Session{kind: "admin", id: id} ->
         PlatformWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
 
+      %Session{kind: "agent", runtime_id: runtime_id} when is_binary(runtime_id) ->
+        case Repo.get(AgentRuntime, runtime_id) do
+          %AgentRuntime{runtime_id: rid} ->
+            PlatformWeb.Endpoint.broadcast("runtime:" <> rid, "disconnect", %{})
+
+          nil ->
+            :ok
+        end
+
       _ ->
         :ok
     end)
@@ -575,6 +734,247 @@ defmodule Platform.SupportAccess do
 
   defp actor_id(%{id: id}) when is_binary(id), do: id
   defp actor_id(_), do: nil
+
+  # ── Vendor's signed end and record (ADR 0064) ───────────────────────
+
+  @doc """
+  The vendor's signed `end` request (`POST
+  /api/support-access/v1/sessions/end`). Ends the session (reason
+  `ended_by_vendor`; the vendor's own reason goes in the audit row), revokes
+  its runtime, drops its socket and rewrites the state file, then answers the
+  revoke confirmation. Idempotent: ending an ended session answers the same
+  confirmation for its recorded end.
+  """
+  @spec vendor_end(binary(), [{String.t(), String.t()}], DateTime.t()) ::
+          {:ok, map()} | {:error, atom()}
+  def vendor_end(raw, headers, now \\ DateTime.utc_now()) do
+    with {:ok, request} <- Grant.verify_action(:end, raw, headers, now),
+         %Session{} = session <- get_session(request.session_id) || {:error, :unknown_session} do
+      result =
+        Repo.transaction(fn ->
+          locked = Repo.one!(from(s in Session, where: s.id == ^session.id, lock: "FOR UPDATE"))
+
+          case end_in_transaction(locked, :ended_by_vendor, now, {:vendor, request.reason}) do
+            {:ok, ended} -> {:ended, ended}
+            {:error, :already_ended} -> {:was_ended, locked}
+          end
+        end)
+
+      {:ok, {outcome, ended}} = result
+
+      if outcome == :ended do
+        after_sessions_ended([ended])
+        StateFile.write(now)
+      end
+
+      {:ok, end_confirmation(Repo.get!(Session, ended.id), now)}
+    end
+  end
+
+  # What the vendor waits for before tearing down: the session is ended, the
+  # runtime is revoked (or the session never had one), and the state file no
+  # longer lists the session, so the host principal is gone.
+  defp end_confirmation(%Session{} = session, now) do
+    runtime_revoked =
+      case session.runtime_id && Repo.get(AgentRuntime, session.runtime_id) do
+        nil -> true
+        %AgentRuntime{status: "revoked"} -> true
+        _ -> false
+      end
+
+    listed? =
+      now
+      |> StateFile.document()
+      |> Map.take(["repair_sessions", "agent_sessions"])
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.any?(&(&1["id"] == session.id))
+
+    %{
+      session_id: session.id,
+      kind: session.kind,
+      ended_at: DateTime.to_iso8601(session.ended_at),
+      end_reason: session.end_reason,
+      runtime_revoked: runtime_revoked,
+      principal_removed: not listed?,
+      revoke_confirmed: runtime_revoked and not listed?
+    }
+  end
+
+  @doc """
+  The vendor's signed `record` request (`POST
+  /api/support-access/v1/sessions/record`): the session and its `support.*`
+  rows (grant, tool calls, app actions, shell events, the drift result), in
+  order, with whether the audit chain verifies. Rows carry what the audit
+  rows carry: hashes, never argument values or responses.
+  """
+  @spec vendor_record(binary(), [{String.t(), String.t()}], DateTime.t()) ::
+          {:ok, map()} | {:error, atom()}
+  def vendor_record(raw, headers, now \\ DateTime.utc_now()) do
+    with {:ok, request} <- Grant.verify_action(:record, raw, headers, now),
+         %Session{} = session <- get_session(request.session_id) || {:error, :unknown_session} do
+      rows = session_rows(session.id)
+
+      drift =
+        rows
+        |> Enum.filter(&(&1.event_type == "support.drift"))
+        |> List.last()
+
+      {:ok,
+       %{
+         session_id: session.id,
+         kind: session.kind,
+         not_before: DateTime.to_iso8601(session.not_before),
+         not_after: DateTime.to_iso8601(session.not_after),
+         ended_at: session.ended_at && DateTime.to_iso8601(session.ended_at),
+         end_reason: session.end_reason,
+         invitation: %{
+           id: session.invitation_id,
+           owner_email: session.invited_by_email,
+           invited_at: session.invited_at && DateTime.to_iso8601(session.invited_at)
+         },
+         chain_verified: verify_audit_chain() == :ok,
+         drift: drift && Map.delete(drift.metadata, "chain"),
+         events: Enum.map(rows, &record_row/1)
+       }}
+    end
+  end
+
+  # A session's rows: those about it (`resource_id`) and those that name it
+  # (`metadata.support_session_id`).
+  defp session_rows(session_id) do
+    from(e in Event,
+      where:
+        like(e.event_type, "support.%") and
+          (e.resource_id == ^session_id or
+             fragment("?->>'support_session_id' = ?", e.metadata, ^session_id)),
+      order_by: [asc: e.id]
+    )
+    |> Repo.all()
+  end
+
+  defp record_row(%Event{} = e) do
+    %{
+      id: e.id,
+      event_type: e.event_type,
+      action: e.action,
+      actor_type: e.actor_type,
+      inserted_at: DateTime.to_iso8601(e.inserted_at),
+      metadata: Map.delete(e.metadata || %{}, "chain")
+    }
+  end
+
+  # ── Support runtimes (ADR 0064) ─────────────────────────────────────
+
+  @doc """
+  The agent session a runtime belongs to, or nil for any other runtime.
+  """
+  @spec runtime_session(term()) :: Session.t() | nil
+  def runtime_session(%AgentRuntime{id: id}) when is_binary(id),
+    do: Repo.one(from(s in Session, where: s.runtime_id == ^id, limit: 1))
+
+  def runtime_session(_), do: nil
+
+  @doc """
+  Whether a runtime may authenticate at `now`. True for every runtime that
+  is not a support agent's; a support agent's runtime needs its session
+  ACTIVE (not ended, before `not_after`), checked against the database on
+  every call, so expiry holds before the sweeper runs.
+  """
+  @spec runtime_allowed?(term(), DateTime.t()) :: boolean()
+  def runtime_allowed?(runtime, now \\ DateTime.utc_now()) do
+    case runtime_session(runtime) do
+      nil -> true
+      %Session{} = session -> Session.active?(session, now)
+    end
+  end
+
+  @doc """
+  `support_inbound` (ADR 0064): the `metadata["source"]` every message a
+  support agent posts carries, set AFTER any runtime-supplied keys so the
+  runtime cannot override it.
+  """
+  def support_inbound_source, do: "support_inbound"
+
+  @doc """
+  Stamps `source = support_inbound` on message attrs whose participant is a
+  support agent, overwriting whatever the caller put there. Called from
+  `Platform.Chat`'s post paths after the caller's metadata is merged.
+  Messages from anyone else are returned unchanged.
+  """
+  @spec stamp_message_source(map()) :: map()
+  def stamp_message_source(attrs) when is_map(attrs) do
+    participant_id = attrs[:participant_id] || attrs["participant_id"]
+
+    if support_participant?(participant_id) do
+      key =
+        cond do
+          Map.has_key?(attrs, :metadata) -> :metadata
+          Map.has_key?(attrs, "metadata") -> "metadata"
+          Enum.any?(Map.keys(attrs), &is_binary/1) -> "metadata"
+          true -> :metadata
+        end
+
+      metadata =
+        (Map.get(attrs, key) || %{})
+        |> Map.drop([:source])
+        |> Map.put("source", support_inbound_source())
+
+      Map.put(attrs, key, metadata)
+    else
+      attrs
+    end
+  end
+
+  defp support_participant?(participant_id) when is_binary(participant_id) do
+    if Platform.UUID.valid?(participant_id) do
+      from(p in Platform.Chat.Participant,
+        join: r in AgentRuntime,
+        on: r.agent_id == p.participant_id,
+        join: s in Session,
+        on: s.runtime_id == r.id,
+        where: p.id == ^participant_id and p.participant_type == "agent",
+        select: 1
+      )
+      |> Repo.exists?()
+    else
+      false
+    end
+  end
+
+  defp support_participant?(_), do: false
+
+  @doc """
+  Records `support.tool_call` for a support agent's tool call, before the
+  call returns: the tool name, the sha256 of its arguments and the outcome
+  (`ok`, `error`, `denied`). Never argument values or the response. A no-op
+  for any other runtime.
+  """
+  @spec record_tool_call(term(), String.t(), map(), String.t()) :: :ok
+  def record_tool_call(runtime, tool, args, outcome) do
+    case runtime_session(runtime) do
+      %Session{} = session ->
+        {:ok, _} =
+          audit("support.tool_call", %{
+            actor_id: runtime.agent_id,
+            actor_type: "agent",
+            action: "tool_call",
+            resource_type: "support_session",
+            resource_id: session.id,
+            metadata: %{
+              "support_session_id" => session.id,
+              "tool" => String.slice(tool, 0, 128),
+              "args_sha256" => params_hash(args),
+              "outcome" => outcome
+            }
+          })
+
+        :ok
+
+      nil ->
+        :ok
+    end
+  end
 
   # ── Owner-facing reads and change notices (stage 2) ─────────────────
 
@@ -651,7 +1051,7 @@ defmodule Platform.SupportAccess do
         where: u.id in ^ids and u.support_vendor == true,
         left_join: s in Session,
         on:
-          s.user_id == u.id and s.kind == "admin" and is_nil(s.ended_at) and
+          s.user_id == u.id and s.kind in ["admin", "agent"] and is_nil(s.ended_at) and
             s.not_after > ^now,
         group_by: u.id,
         select: {u.id, max(s.not_after)}

@@ -2571,6 +2571,7 @@ defmodule Platform.Chat do
     attrs =
       attrs
       |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2746,6 +2747,7 @@ defmodule Platform.Chat do
     attrs =
       attrs
       |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2952,6 +2954,7 @@ defmodule Platform.Chat do
       attrs =
         attrs
         |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
 
       Multi.new()
@@ -3048,6 +3051,7 @@ defmodule Platform.Chat do
       attrs =
         attrs
         |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
         |> Map.update(
           :metadata,
