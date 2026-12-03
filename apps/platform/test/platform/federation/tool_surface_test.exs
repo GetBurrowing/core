@@ -680,7 +680,7 @@ defmodule Platform.Federation.ToolSurfaceTest do
         )
 
       assert result.name == "Kickoff"
-      assert result.slug == "kickoff"
+      assert result.slug == result.id
       assert result.project_id == project.id
       assert result.status == "scheduled"
       assert is_binary(result.id)
