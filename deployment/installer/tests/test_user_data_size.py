@@ -26,12 +26,12 @@ support render now ships every non-secret entry gz+b64 where that is smaller
 the stage 4 head:
 
     plan                                                     bytes
-    do-droplet-support + hosted + s3-compatible backup      64,728  <- guarded
-    do-droplet-support + hosted + local-path backup         64,200
+    do-droplet-support + hosted + s3-compatible backup      64,800  <- guarded
+    do-droplet-support + hosted + local-path backup         64,272
     do-droplet + hosted + s3-compatible backup              52,999  (unchanged)
-    do-droplet-support golden as-is (not hosted, no backup) 57,255  <- guarded
+    do-droplet-support golden as-is (not hosted, no backup) 57,327  <- guarded
 
-Headroom under the guard is now about 300 bytes. The next support addition
+Headroom under the guard is now about 220 bytes. The next support addition
 has to move content out of user-data, not compress it.
 """
 
