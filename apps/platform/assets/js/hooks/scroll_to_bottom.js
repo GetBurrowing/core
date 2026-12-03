@@ -292,6 +292,11 @@ const ScrollToBottom = {
       });
     };
     this.scrollEl.addEventListener("scroll", this._onScroll, { passive: true });
+    this._onThreadFocus = () => this._keepThreadEntryVisible();
+    this.scrollEl.addEventListener("focusin", this._onThreadFocus);
+    this._threadViewport = typeof window !== "undefined" ? window.visualViewport : null;
+    this._threadViewport?.addEventListener("resize", this._onThreadFocus);
+    this._threadViewport?.addEventListener("scroll", this._onThreadFocus);
 
     // The phone chat dock (task 01a15f2e stage 3, `hooks/chat_dock.js`). Below
     // lg the composer, typing and streaming rows float OVER the timeline, so
@@ -315,6 +320,13 @@ const ScrollToBottom = {
     };
     if (typeof window !== "undefined" && window.addEventListener) {
       window.addEventListener("chat:dock-resized", this._onDockResized);
+    }
+
+    // A voice session's Show all / Collapse toggle (see `applyGrouping`).
+    // (Guarded like the window listener: some callers' elements have none.)
+    if (typeof this.el.addEventListener === "function") {
+      this._onRegroup = () => this.applyGrouping();
+      this.el.addEventListener("chat:regroup", this._onRegroup);
     }
 
     // Defined so the first `updated()` and every non-patch caller
@@ -680,6 +692,7 @@ const ScrollToBottom = {
     // The arrival phase already holds the reader at the live edge on every
     // resize and ends by its own rules. Two owners of `scrollTop` inside that
     // window is how earlier passes over this file undid each other.
+    if (this._keepThreadEntryVisible()) return;
     if (this._initialScroll) return;
 
     // A WIDTH change rewraps every message, so `scrollHeight` moved in the
@@ -710,6 +723,8 @@ const ScrollToBottom = {
       if (preDistance <= NEAR_BOTTOM_PX) {
         this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
         this._reportDistance();
+      } else {
+        this._holdAnchorAcrossWidthChange();
       }
       this._lastScrollHeight = this.scrollEl.scrollHeight;
       return;
@@ -1054,6 +1069,12 @@ const ScrollToBottom = {
     });
   },
   destroyed() {
+    if (this._onRegroup) {
+      if (typeof this.el.removeEventListener === "function") {
+        this.el.removeEventListener("chat:regroup", this._onRegroup);
+      }
+      this._onRegroup = null;
+    }
     if (this._onDockResized) {
       if (typeof window !== "undefined" && window.removeEventListener) {
         window.removeEventListener("chat:dock-resized", this._onDockResized);
@@ -1068,6 +1089,11 @@ const ScrollToBottom = {
     }
     this._clearSettleTimers();
     if (this._observer) this._observer.disconnect();
+    if (this._onThreadFocus) {
+      this.scrollEl.removeEventListener("focusin", this._onThreadFocus);
+      this._threadViewport?.removeEventListener("resize", this._onThreadFocus);
+      this._threadViewport?.removeEventListener("scroll", this._onThreadFocus);
+    }
     if (this._onScroll) {
       this.scrollEl.removeEventListener("scroll", this._onScroll);
       this._onScroll = null;
@@ -1124,7 +1150,70 @@ const ScrollToBottom = {
       ? distance > nominal - THRESHOLD_HYSTERESIS_PX
       : distance > nominal + THRESHOLD_HYSTERESIS_PX;
   },
+  // ── The reading anchor across a width change (task 01a20618 stage 2) ────
+  //
+  // A fold, unfold or rotation of the iPhone Duo changes the pane's width,
+  // so every body rewraps and the scrollTop pixel a reader was at no longer
+  // shows the same message. The width path above already snaps a reader who
+  // was following the bottom; a reader scrolled up into history must keep
+  // the message they were reading at the same place on screen instead of
+  // keeping a pixel offset that now points at different text.
+  //
+  // `_captureAnchor` records the first visible row and its offset from the
+  // scroller's top on every report (scroll, patch, resize). By the time the
+  // ResizeObserver delivers the width change the layout has rewrapped under
+  // an unchanged scrollTop, so the row's new offset minus the recorded one
+  // is exactly how far to move. It reads only rows with a layout box and
+  // does nothing without one, so environments with no geometry (and a
+  // reader at the bottom) are unchanged.
+  _anchorRows() {
+    if (typeof this.el.querySelectorAll !== "function") return [];
+    return Array.from(this.el.querySelectorAll("[data-participant-id]")).filter(
+      (row) =>
+        typeof row.getBoundingClientRect === "function" &&
+        !row.classList?.contains?.("hidden"),
+    );
+  },
+  _captureAnchor() {
+    this._readingAnchor = null;
+    if (typeof this.scrollEl.getBoundingClientRect !== "function") return;
+    const rows = this._anchorRows();
+    if (rows.length === 0) return;
+    const box = this.scrollEl.getBoundingClientRect();
+    const top = box.top;
+    // Rows are in document order, so the first one whose top is inside the
+    // viewport (the first message the reader sees whole) is found by
+    // bisection. When none starts inside it (one tall message fills the
+    // pane), the one before it, which spans the top edge, is the anchor.
+    let lo = 0;
+    let hi = rows.length - 1;
+    let found = rows.length;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().top >= top) {
+        found = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    if (found === rows.length || rows[found].getBoundingClientRect().top >= box.bottom) found -= 1;
+    if (found < 0) return;
+    const row = rows[found];
+    this._readingAnchor = { row, offset: row.getBoundingClientRect().top - top };
+  },
+  _holdAnchorAcrossWidthChange() {
+    const anchor = this._readingAnchor;
+    if (!anchor || typeof this.scrollEl.getBoundingClientRect !== "function") return;
+    if (anchor.row.isConnected === false) return;
+    const offset =
+      anchor.row.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top;
+    const shift = Math.round(offset - anchor.offset);
+    if (shift !== 0) this.scrollEl.scrollTop = this.scrollEl.scrollTop + shift;
+    this._captureAnchor();
+  },
   _reportDistance(preDistance) {
+    this._captureAnchor();
     // Keep the pre-resize scrollHeight fresh on EVERY report path — not
     // just patches. A rewrap can happen with no LiveView patch at all
     // (webfont swap reflows every body once, mid-conversation), and when
@@ -1201,7 +1290,30 @@ const ScrollToBottom = {
     this._endInitialPhase("anchored");
     return true;
   },
+  // While composing a reply, the active entry owns the visible position,
+  // rather than the latest message below it. Keep this in the scroll owner:
+  // a keyboard resize or mention patch must not pin the reply off-screen.
+  _keepThreadEntryVisible() {
+    const field = typeof document !== "undefined" ? document.activeElement : null;
+    if (!field?.matches?.(".thread-input") || !this.el.contains?.(field)) return false;
+    if (window.innerWidth >= 1024) return false;
+    const viewport = window.visualViewport;
+    const bounds = this.scrollEl.getBoundingClientRect();
+    const dock = this.el.closest?.("#chat-drop-zone")?.querySelector("#chat-dock");
+    const top = Math.max(bounds.top, viewport?.offsetTop || 0);
+    const bottom = Math.min(bounds.bottom, (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight),
+      dock?.getBoundingClientRect().top ?? Infinity) - 4;
+    const rect = field.getBoundingClientRect();
+    // Leave room for a result above the entry, even in a short landscape
+    // viewport. Longer lists scroll inside their own measured cap.
+    const entryTop = top + Math.max(0, Math.min(60, bottom - top - rect.height));
+    const delta = rect.top < entryTop ? rect.top - entryTop : Math.max(0, rect.bottom - bottom);
+    if (delta !== 0) this.scrollEl.scrollBy({ top: delta, behavior: "instant" });
+    this._lastScrollHeight = this.scrollEl.scrollHeight;
+    return true;
+  },
   scrollToBottom(preDistance) {
+    if (this._keepThreadEntryVisible()) return;
     if (this.honourAnchor()) return;
 
     if (this._initialScroll) {
@@ -1266,13 +1378,23 @@ const ScrollToBottom = {
   //
   // Anything that needs to reclaim layout — not just conceal it — belongs in
   // the stylesheet where the collapsed geometry is written down once.
+  //
+  // Voice chat bracket (task 01a1b6c3 stage 3): a row the server collapsed
+  // (`hidden`) is not on screen, so it neither continues a run nor is
+  // continued; and a row opening a voice session (`data-voice-head`) carries
+  // the session header above it, so it starts a fresh run with its avatar.
+  // Expanding or collapsing a session dispatches `chat:regroup` on this
+  // element (a `Phoenix.LiveView.JS` toggle, no patch), which re-runs this.
   applyGrouping() {
-    const rows = Array.from(this.el.querySelectorAll("[data-participant-id]"));
+    const rows = Array.from(
+      this.el.querySelectorAll("[data-participant-id]"),
+    ).filter((row) => !row.classList.contains("hidden"));
     let prevParticipantId = null;
 
     rows.forEach((row, i) => {
       const pid = row.dataset.participantId;
-      const grouped = Boolean(pid) && pid === prevParticipantId;
+      const grouped =
+        Boolean(pid) && pid === prevParticipantId && !row.dataset.voiceHead;
 
       // Look one row ahead rather than back-patching the previous row, so
       // this stays a single forward pass. A row with no participant id is
@@ -1280,7 +1402,11 @@ const ScrollToBottom = {
       // continues it, so it always ends a run.
       const next = rows[i + 1];
       const nextPid = next?.dataset.participantId;
-      const runEnd = !(Boolean(pid) && nextPid === pid);
+      const runEnd = !(
+        Boolean(pid) &&
+        nextPid === pid &&
+        !next?.dataset.voiceHead
+      );
 
       row.classList.toggle("message-row--grouped", grouped);
       row.classList.toggle("message-row--run-end", runEnd);

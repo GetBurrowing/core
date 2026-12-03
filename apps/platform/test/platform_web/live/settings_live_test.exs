@@ -135,6 +135,10 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert query(html, "[data-role=settings-back]") |> LazyHTML.attribute("phx-click") ==
                ["open_more_sheet"]
 
+      # Task 01a1fa7c stage 3: the iPhone Duo's native Back mirrors it.
+      assert query(html, "[data-role=settings-back]") |> LazyHTML.attribute("data-native-back") ==
+               ["back"]
+
       assert query(html, "[data-role=settings-profile] .size-\\[72px\\]") |> Enum.count() == 1
     end
 
@@ -355,6 +359,76 @@ defmodule PlatformWeb.SettingsLiveTest do
       invite = Repo.get!(Platform.Meetings.Invite, invite.id)
       assert invite.mail_delivery_id == nil
       assert invite.mail_error == nil
+    end
+  end
+
+  # Task 01a1b6fd stage 2: Settings -> Chat, "Move new messages to the top".
+  describe "chat: move new messages to the top" do
+    test "one switch under a Chat label, between Appearance and Account, on by default" do
+      {:ok, view, html} = live(authed(member!()), "/settings")
+
+      labels =
+        query(html, "#settings p")
+        |> Enum.map(&(LazyHTML.text(&1) |> String.trim()))
+        |> Enum.filter(&(&1 in ["Appearance", "Chat", "Account"]))
+
+      assert labels == ["Appearance", "Chat", "Account"]
+
+      assert [switch] = query(html, "[data-role=settings-float-new-messages]") |> Enum.to_list()
+      assert LazyHTML.attribute(switch, "role") == ["switch"]
+      assert LazyHTML.attribute(switch, "aria-checked") == ["true"]
+
+      assert has_element?(
+               view,
+               "[data-role=settings-float-new-messages] span.block:not(.text-xs)",
+               "Move new messages to the top"
+             )
+
+      assert html =~ "Off keeps your own order."
+      assert html =~ ~r/settings-chat-label.*settings-float-new-messages.*>Account</s
+    end
+
+    test "a click stores false, reads back off, and survives a remount" do
+      member = member!()
+      {:ok, view, _html} = live(authed(member), "/settings")
+
+      view |> element("[data-role=settings-float-new-messages]") |> render_click()
+
+      assert Accounts.get_user(member.id).preferences["chat_float_new_messages"] == false
+      refute Accounts.float_new_messages?(member.id)
+      assert has_element?(view, "[data-role=settings-float-new-messages][aria-checked=false]")
+
+      {:ok, fresh, _} = live(authed(member), "/settings")
+      assert has_element?(fresh, "[data-role=settings-float-new-messages][aria-checked=false]")
+
+      fresh |> element("[data-role=settings-float-new-messages]") |> render_click()
+      assert Accounts.float_new_messages?(member.id)
+      assert has_element?(fresh, "[data-role=settings-float-new-messages][aria-checked=true]")
+    end
+
+    test "a failed write keeps the stored state and says so" do
+      member = member!()
+      {:ok, view, _html} = live(authed(member), "/settings")
+
+      # The write targets a user row that does not exist, so
+      # `Accounts.put_float_new_messages/2` answers {:error, :not_found}.
+      :sys.replace_state(view.pid, fn state ->
+        socket = state.socket
+        ghost = %{socket.assigns.current_user_record | id: Ecto.UUID.generate()}
+        %{state | socket: Phoenix.Component.assign(socket, :current_user_record, ghost)}
+      end)
+
+      view |> element("[data-role=settings-float-new-messages]") |> render_click()
+
+      assert has_element?(view, "[data-role=settings-float-new-messages][aria-checked=true]")
+
+      assert has_element?(
+               view,
+               "[data-role=settings-float-new-messages-error]",
+               "Couldn't save. Your setting hasn't changed."
+             )
+
+      assert Accounts.float_new_messages?(member.id)
     end
   end
 
@@ -658,6 +732,109 @@ defmodule PlatformWeb.SettingsLiveTest do
       title = view |> element("#settings-sign-out-sheet-title") |> render()
       assert title =~ "Sign out of Kiwi Works on this device?"
       refute title =~ "Burrow"
+    end
+  end
+
+  # ── Delete account (task 01a1934d stage 2) ─────────────────────────────────
+
+  describe "delete account" do
+    defp confirm_button(view),
+      do:
+        view |> render() |> query("[data-role=settings-delete-account-confirm]") |> Enum.to_list()
+
+    defp confirm_disabled?(view) do
+      [button] = confirm_button(view)
+      LazyHTML.attribute(button, "disabled") != []
+    end
+
+    defp type_confirm(view, text),
+      do: view |> form("#settings-delete-account-form", %{"confirm" => text}) |> render_change()
+
+    test "the row opens the sheet, which says what is removed and that it can't be undone" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+
+      refute has_element?(view, "#settings-delete-account-sheet[data-open=true]")
+      view |> element("[data-role=settings-delete-account]") |> render_click()
+      assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
+
+      removed = view |> element("[data-role=settings-delete-account-removed]") |> render()
+      assert removed =~ "name, email address and photo are removed"
+      assert removed =~ "signed out everywhere"
+
+      assert has_element?(
+               view,
+               "[data-role=settings-delete-account-irreversible]",
+               "This can't be undone."
+             )
+
+      refute has_element?(view, "[data-role=settings-delete-account-sole-admin]")
+    end
+
+    test "confirm stays disabled until DELETE is typed" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      view |> element("[data-role=settings-delete-account]") |> render_click()
+
+      assert confirm_disabled?(view)
+
+      for text <- ["", "delete", "DELET", "DELETE NOW", " DELETE"] do
+        type_confirm(view, text)
+        assert confirm_disabled?(view), inspect(text)
+      end
+
+      type_confirm(view, "DELETE")
+      refute confirm_disabled?(view)
+    end
+
+    test "the form is a CSRF-carrying POST to /account/delete" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      html = view |> element("[data-role=settings-delete-account]") |> render_click()
+
+      [form] = html |> query("#settings-delete-account-form") |> Enum.to_list()
+      assert LazyHTML.attribute(form, "action") == ["/account/delete"]
+      assert LazyHTML.attribute(form, "method") == ["post"]
+
+      assert html
+             |> query("#settings-delete-account-form input[name=_csrf_token]")
+             |> Enum.count() == 1
+
+      assert %{plug: PlatformWeb.AccountDeletionController, plug_opts: :delete} =
+               Phoenix.Router.route_info(
+                 PlatformWeb.Router,
+                 "POST",
+                 "/account/delete",
+                 "localhost"
+               )
+    end
+
+    test "the sole admin sees the refusal inline and cannot confirm" do
+      sole = root!()
+      assert Accounts.sole_admin?(sole)
+      {:ok, view, _html} = live(authed(sole), "/settings")
+      view |> element("[data-role=settings-delete-account]") |> render_click()
+
+      assert has_element?(
+               view,
+               "[data-role=settings-delete-account-sole-admin]",
+               "You're the only admin"
+             )
+
+      assert confirm_disabled?(view)
+
+      [input] =
+        view |> render() |> query("[data-role=settings-delete-account-input]") |> Enum.to_list()
+
+      assert LazyHTML.attribute(input, "disabled") != []
+    end
+
+    test "?sheet=delete_account&error=sole_admin (the controller's refusal) reopens it with the message" do
+      sole = root!()
+      {:ok, view, _html} = live(authed(sole), "/settings?sheet=delete_account&error=sole_admin")
+
+      assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
+      assert has_element?(view, "[data-role=settings-delete-account-sole-admin]")
     end
   end
 
@@ -1328,6 +1505,156 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert source =~ "PersonForm.submit("
       refute source =~ "GithubPublisher"
       refute source =~ "Submission.submit("
+    end
+  end
+
+  test "bundled users can find passkey enrollment in Settings, external-provider users keep their provider flow" do
+    keys = [:sign_in_admin_enabled, :sign_in_admin_url, :sign_in_admin_api_key]
+    saved = for key <- keys, do: {key, Application.fetch_env(:platform, key)}
+
+    on_exit(fn ->
+      for {key, value} <- saved do
+        case value do
+          {:ok, v} -> Application.put_env(:platform, key, v)
+          :error -> Application.delete_env(:platform, key)
+        end
+      end
+    end)
+
+    Application.put_env(:platform, :sign_in_admin_enabled, true)
+    Application.put_env(:platform, :sign_in_admin_url, "http://pocket-id.test")
+    Application.put_env(:platform, :sign_in_admin_api_key, "test-key-not-secret")
+    user = member!()
+    {:ok, view, _} = live(authed(user), "/settings")
+
+    assert has_element?(
+             view,
+             "a[data-role=settings-passkeys][href='https://issuer.example.com/settings/account'][rel=noopener]"
+           )
+
+    Application.put_env(:platform, :sign_in_admin_enabled, false)
+    {:ok, other, _} = live(authed(user), "/settings")
+    refute has_element?(other, "[data-role=settings-passkeys]")
+  end
+
+  # Task 01a1e58b stage 3: an email-code sign-in lands on
+  # /settings?passkey=add, which prompts for a passkey on this device.
+  describe "the add-a-passkey prompt" do
+    setup do
+      keys = [:sign_in_admin_enabled, :sign_in_admin_url, :sign_in_admin_api_key]
+      saved = for key <- keys, do: {key, Application.fetch_env(:platform, key)}
+
+      on_exit(fn ->
+        for {key, value} <- saved do
+          case value do
+            {:ok, v} -> Application.put_env(:platform, key, v)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end
+      end)
+
+      Application.put_env(:platform, :sign_in_admin_enabled, true)
+      Application.put_env(:platform, :sign_in_admin_url, "http://pocket-id.test")
+      Application.put_env(:platform, :sign_in_admin_api_key, "test-key-not-secret")
+      %{user: member!()}
+    end
+
+    test "renders with passkey=add and a configured issuer", %{user: user} do
+      {:ok, view, html} = live(authed(user), "/settings?passkey=add")
+
+      assert has_element?(view, "#passkey-add-prompt[data-role=passkey-add-prompt]")
+
+      assert has_element?(
+               view,
+               "#passkey-add-prompt a.btn.btn-primary[href='https://issuer.example.com/settings/account'][target=_blank][rel=noopener]"
+             )
+
+      prompt = html |> query("#passkey-add-prompt") |> LazyHTML.text()
+      assert prompt =~ "Add a passkey for this device"
+      assert prompt =~ "You signed in with an email code. Add a passkey so next time is one tap."
+    end
+
+    test "plain /settings has no callout", %{user: user} do
+      {:ok, view, _html} = live(authed(user), "/settings")
+      refute has_element?(view, "#passkey-add-prompt")
+      assert has_element?(view, "[data-role=settings-passkeys]")
+    end
+
+    test "no callout without a configured issuer, even with passkey=add", %{user: user} do
+      Application.put_env(:platform, :sign_in_admin_enabled, false)
+      {:ok, view, _html} = live(authed(user), "/settings?passkey=add")
+      refute has_element?(view, "#passkey-add-prompt")
+    end
+
+    test "the callout uses semantic tokens only" do
+      source = File.read!(@settings_path)
+      [_, callout] = Regex.run(~r/id="passkey-add-prompt"(.*?)<\/div>/s, source)
+
+      refute callout =~
+               ~r/\b(?:bg|text|border)-(?:white|black|gray|slate|zinc|neutral|red|blue|green|amber|yellow|indigo)-?/
+    end
+  end
+
+  describe "blocked people (task 01a1934d stage 3)" do
+    test "the row lists blocks and mutes; Unblock and Unmute restore them, mine only" do
+      viewer = member!()
+      blocked = member!()
+      bystander = member!()
+      n = System.unique_integer([:positive])
+
+      agent =
+        Repo.insert!(%Platform.Agents.Agent{
+          slug: "settings-mute-#{n}",
+          name: "Muted #{n}",
+          status: "active"
+        })
+
+      {:ok, _} = Platform.Chat.Moderation.block(viewer.id, blocked.id)
+      {:ok, _} = Platform.Chat.Moderation.mute_agent(viewer.id, agent.id)
+      # Someone else's block is never listed or touchable here.
+      {:ok, _} = Platform.Chat.Moderation.block(bystander.id, blocked.id)
+
+      {:ok, view, _html} = live(authed(viewer), "/settings")
+      view |> element("[data-role=settings-blocked-people]") |> render_click()
+      assert has_element?(view, "#settings-blocked-people-sheet[data-open=true]")
+
+      assert has_element?(
+               view,
+               "[data-role=settings-blocked-person][data-kind=user]",
+               blocked.name
+             )
+
+      assert has_element?(
+               view,
+               "[data-role=settings-blocked-person][data-kind=agent]",
+               agent.name
+             )
+
+      view
+      |> element(~s([data-role=settings-unblock][phx-value-id="#{blocked.id}"]))
+      |> render_click()
+
+      assert Platform.Chat.Moderation.blocked_user_ids(viewer.id) == []
+      assert Platform.Chat.Moderation.blocked_user_ids(bystander.id) == [blocked.id]
+      refute has_element?(view, "[data-role=settings-blocked-person][data-kind=user]")
+
+      view
+      |> element(~s([data-role=settings-unblock][phx-value-id="#{agent.id}"]))
+      |> render_click()
+
+      assert Platform.Chat.Moderation.muted_agent_ids(viewer.id) == []
+
+      assert has_element?(
+               view,
+               "[data-role=settings-blocked-people-empty]",
+               "You haven't blocked anyone."
+             )
+    end
+
+    test "?sheet=blocked_people opens it" do
+      {:ok, view, _html} = live(authed(member!()), "/settings?sheet=blocked_people")
+      assert has_element?(view, "#settings-blocked-people-sheet[data-open=true]")
+      assert has_element?(view, "[data-role=settings-blocked-people-empty]")
     end
   end
 end

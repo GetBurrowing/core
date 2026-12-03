@@ -57,13 +57,14 @@ final class NativeTabBarContractTests: XCTestCase {
         XCTAssertTrue(source.contains("cap.Plugins?.SuiteNative"))
     }
 
-    /// The six keys the hook's `stateOf` sends are the ones `applying` reads:
+    /// The seven keys the hook's `stateOf` sends are the ones `applying` reads:
     /// each one, applied alone, changes the state. `ink` carries the two
     /// probe keys the hook reads (`INK_KEYS`).
     func testPayloadKeysMatchTheHook() throws {
         let source = try hook
         for field in [
-            "items: itemsOf(el)", "selected: active ? active : null", "inbox_dot: el.getAttribute(", "visible: barVisible(",
+            "items: itemsOf(el)", "selected: active ? active : null", "inbox_dot: el.getAttribute(", "inbox_badge: inboxBadgeOf(el)",
+            "el.getAttribute(\"data-inbox-badge\")", "visible: barVisible(",
             "ink: inksOf(el, win, normalise)", "scheme: schemeOf(win, doc)",
             "export const INK_KEYS = [\"selected\", \"unselected\"]",
         ] {
@@ -74,6 +75,7 @@ final class NativeTabBarContractTests: XCTestCase {
         XCTAssertEqual(start.applying(["items": ["chat", "more"]], log: quiet).items, ["chat", "more"])
         XCTAssertEqual(start.applying(["selected": "calendar"], log: quiet).selected, "calendar")
         XCTAssertTrue(start.applying(["inbox_dot": true], log: quiet).inboxDot)
+        XCTAssertEqual(start.applying(["inbox_badge": "9+"], log: quiet).inboxBadge, "9+")
         XCTAssertTrue(start.applying(["visible": true], log: quiet).visible)
         let ink = start.applying(["ink": ["selected": "#00000001", "unselected": "#00000002"]], log: quiet).ink
         XCTAssertEqual(ink, NativeTabInk(selected: "#00000001", unselected: "#00000002"))
@@ -118,17 +120,56 @@ final class NativeTabBarContractTests: XCTestCase {
         XCTAssertTrue(try hook.contains("export const DESKTOP_QUERY = \"(min-width: 1024px)\""))
     }
 
+    // MARK: The Back bridge (task 01a1fa7c stage 4)
+
+    private var backHook: String { get throws { try read("apps/platform/assets/js/hooks/native_back.js") } }
+
+    /// `navBarState` and `burrowNativeBack` are the hook's METHOD and EVENT;
+    /// the attribute native sets is the one app.css hides controls under.
+    func testNavBarStateAndBurrowNativeBackMatchTheBackHook() throws {
+        let source = try backHook
+        let method = NSStringFromSelector(#selector(BurrowNativePlugin.navBarState(_:)))
+        XCTAssertEqual(method, "\(NativeNavBarDocument.method):")
+        XCTAssertTrue(source.contains("export const METHOD = \"\(NativeNavBarDocument.method)\""))
+        XCTAssertTrue(source.contains("plugin.navBarState(state)"))
+        XCTAssertEqual(NativeNavBarDocument.tapEvent, "burrowNativeBack")
+        XCTAssertTrue(source.contains("export const EVENT = \"\(NativeNavBarDocument.tapEvent)\""))
+        XCTAssertEqual(NativeNavBarDocument.attribute, "data-native-vertical-bar")
+        XCTAssertTrue(source.contains("export const DRAWN_ATTR = \"\(NativeNavBarDocument.attribute)\""))
+        XCTAssertEqual(NativeNavBarDocument.duoAttribute, "data-native-duo")
+        XCTAssertTrue(source.contains("export const DUO_ATTR = \"\(NativeNavBarDocument.duoAttribute)\""))
+        XCTAssertEqual(NativeNavBarDocument.duoEvent, "burrowNativeDuo")
+        XCTAssertTrue(source.contains("export const DUO_EVENT = \"\(NativeNavBarDocument.duoEvent)\""))
+        XCTAssertEqual(NativeNavBarDocument.duoOpenAttribute, "data-native-duo-open")
+        XCTAssertTrue(source.contains("export const DUO_OPEN_ATTR = \"\(NativeNavBarDocument.duoOpenAttribute)\""))
+        XCTAssertEqual(NativeNavBarDocument.duoPostureEvent, "burrowNativeDuoPosture")
+        XCTAssertTrue(source.contains("export const DUO_POSTURE_EVENT = \"\(NativeNavBarDocument.duoPostureEvent)\""))
+        XCTAssertTrue(try read("apps/platform/assets/css/app.css").contains(":root[\(NativeNavBarDocument.attribute)] [data-native-back]"))
+        let plugin = try read("clients/ios/ios/App/App/Plugins/BurrowNativePlugin.swift")
+        XCTAssertTrue(plugin.contains("CAPPluginMethod(name: \"navBarState\", returnType: CAPPluginReturnPromise)"))
+    }
+
+    /// The hook's kinds and default labels are the ones `NativeNavBack` reads.
+    func testNavBarPayloadMatchesTheBackHook() throws {
+        let source = try backHook
+        XCTAssertTrue(source.contains("export const KINDS = [\"back\", \"close\"]"))
+        XCTAssertTrue(source.contains("export const DEFAULT_LABELS = { back: \"Back\", close: \"Close\" }"))
+        for kind in [NativeNavBack.Kind.back, .close] {
+            XCTAssertEqual(NativeNavBack.parse(["back": ["kind": kind.rawValue]])?.label, NativeNavBack.defaultLabel(kind))
+        }
+    }
+
     // MARK: The masters' glyphs (task 01a174e8 stage 2)
 
     /// master-mobile.html lines 704-708 (chat, meetings, more) and prototype
     /// 01a178d2 v4's `.tabbar` (calendar, inbox; task 01a18d9f stage 5),
-    /// verbatim: the five tab glyphs'
+    /// verbatim: the four tab glyphs' (the Meetings tab is retired, task
+    /// 01a1b8a5 stage 4)
     /// SVG bodies (viewBox 0 0 24 24, fill none, stroke-width 1.7, round
     /// caps and joins). The vitest mirror pins the same text.
     static let mastersGlyphs: [String: String] = [
         "tab-chat": #"<path d="M4 12a8 8 0 1 1 3.3 6.5L4 20l1.3-3.2A8 8 0 0 1 4 12z"/><path d="M9 11.5h.01M12 11.5h.01M15 11.5h.01"/>"#,
         "tab-calendar": #"<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>"#,
-        "tab-meetings": #"<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>"#,
         "tab-inbox": #"<path d="M3 4h18v16H3zM3 14h5l2 3h4l2-3h5"/>"#,
         "tab-more": #"<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>"#,
     ]
@@ -140,7 +181,7 @@ final class NativeTabBarContractTests: XCTestCase {
     func testCatalogIsTheMastersGlyphTable() {
         XCTAssertEqual(
             NativeTab.catalog.map { "\($0.key):\($0.image):\($0.title)" },
-            ["chat:tab-chat:Chat", "calendar:tab-calendar:Calendar", "meetings:tab-meetings:Meetings", "inbox:tab-inbox:Inbox", "more:tab-more:More"])
+            ["chat:tab-chat:Chat", "calendar:tab-calendar:Calendar", "inbox:tab-inbox:Inbox", "more:tab-more:More"])
     }
 
     /// The asset itself is a template (Contents.json), not only the image
@@ -233,9 +274,10 @@ final class NativeTabBarContractTests: XCTestCase {
         let dots = [9.0, 12.0, 15.0].map { peak(chat, at: CGPoint(x: $0, y: 11.5), radius: 0.5, scale: scale) }
         let gaps = [10.5, 13.5].map { peak(chat, at: CGPoint(x: $0, y: 11.5), radius: 0.1, scale: scale) }
         // Keep the raster so a failure can be looked at, not just read.
-        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(size: CGSize(width: 25, height: 25)).image { _ in
-            chatGlyph.draw(in: CGRect(x: 0, y: 0, width: 25, height: 25))
-        })
+        let attachment = XCTAttachment(
+            image: UIGraphicsImageRenderer(size: CGSize(width: 25, height: 25)).image { _ in
+                chatGlyph.draw(in: CGRect(x: 0, y: 0, width: 25, height: 25))
+            })
         attachment.name = "tab-chat dots \(dots) gaps \(gaps)"
         attachment.lifetime = .keepAlways
         add(attachment)

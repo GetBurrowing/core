@@ -61,8 +61,9 @@ defmodule Platform.Roles do
       override-aware: `responsibility_overrides` is consulted first.
     * `agent_id_for_role/1` takes a **role_key** — always undotted, from
       the closed 7-element roster in `Platform.Roles.Role.valid_keys/0`
-      (`designer`, `historian`, `meeting_scribe`, `meeting_producer`,
-      `triage_officer`, `security_guard`, `architect`). It is
+      (`designer`, `historian`, `meeting_scribe`, `triage_officer`,
+      `security_guard`, `architect`, ...). A retired key (`meeting_producer`)
+      reads as the role that absorbed it (`Role.canonical_key/1`). It is
       deliberately **not** override-aware.
 
   `agent_id_for_role/1` is the RAW ROLE ASSIGNMENT accessor;
@@ -121,7 +122,13 @@ defmodule Platform.Roles do
   """
   @spec list_roles() :: [Role.t()]
   def list_roles do
+    # Filtered to `Role.valid_keys/0` (task 01a22de1 stage 4): a role an
+    # extension contributed keeps its row after the extension leaves the
+    # config, and must then drop out of every list.
+    valid = Role.valid_keys()
+
     Role
+    |> where([r], r.key in ^valid)
     |> order_by([r], asc: r.key)
     |> Repo.all()
   end
@@ -141,7 +148,7 @@ defmodule Platform.Roles do
       :raised
   """
   @spec get_role!(String.t()) :: Role.t() | no_return()
-  def get_role!(key) when is_binary(key), do: Repo.get!(Role, key)
+  def get_role!(key) when is_binary(key), do: Repo.get!(Role, Role.canonical_key(key))
 
   @doc """
   Fetch a role by its natural key. Returns `nil` if not found — use
@@ -153,7 +160,7 @@ defmodule Platform.Roles do
       nil
   """
   @spec get_role(String.t()) :: Role.t() | nil
-  def get_role(key) when is_binary(key), do: Repo.get(Role, key)
+  def get_role(key) when is_binary(key), do: Repo.get(Role, Role.canonical_key(key))
 
   @doc """
   Return the bundle of responsibility keys for a role, in stable
@@ -168,6 +175,8 @@ defmodule Platform.Roles do
   """
   @spec bundle_for(String.t()) :: [String.t()]
   def bundle_for(role_key) when is_binary(role_key) do
+    role_key = Role.canonical_key(role_key)
+
     RoleResponsibility
     |> where([rr], rr.role_key == ^role_key)
     |> order_by([rr], asc: rr.responsibility_key)
@@ -249,9 +258,9 @@ defmodule Platform.Roles do
   PubSub topic carrying `{:role_assignment_changed, %{role_key: key,
   agent_id: id | nil}}` whenever a role is pinned or released.
 
-  Exists because the meeting-producer intents strip is DOM-absent when
-  `meeting_producer` is unassigned (AC13): without a notification, a
-  producer appointed mid-meeting would not see the panel until they
+  Exists because the meeting intents strip is DOM-absent when nobody
+  answers `meetings.intent_classify` (AC13): without a notification, a
+  classifier appointed mid-meeting would not see the panel until they
   reloaded, which for a live meeting surface is the same as never.
   """
   @spec assignments_topic() :: String.t()
@@ -304,10 +313,12 @@ defmodule Platform.Roles do
   """
   @spec roles_for(binary()) :: [Role.t()]
   def roles_for(agent_id) when is_binary(agent_id) do
+    valid = Role.valid_keys()
+
     from(r in Role,
       join: ra in RoleAssignment,
       on: ra.role_key == r.key,
-      where: ra.agent_id == ^agent_id,
+      where: ra.agent_id == ^agent_id and r.key in ^valid,
       order_by: [asc: r.key]
     )
     |> Repo.all()
@@ -331,11 +342,14 @@ defmodule Platform.Roles do
           %{role_key: String.t(), agent_slug: String.t(), agent_name: String.t()}
         ]
   def assigned_agents do
+    valid = Role.valid_keys()
+
     from(r in Role,
       join: ra in RoleAssignment,
       on: ra.role_key == r.key,
       join: a in Agent,
       on: a.id == ra.agent_id,
+      where: r.key in ^valid,
       order_by: [asc: r.key],
       select: %{role_key: r.key, agent_slug: a.slug, agent_name: a.name}
     )
@@ -586,6 +600,8 @@ defmodule Platform.Roles do
   """
   @spec agent_id_for_role(String.t()) :: binary() | nil
   def agent_id_for_role(role_key) when is_binary(role_key) do
+    role_key = Role.canonical_key(role_key)
+
     from(ra in RoleAssignment,
       where: ra.role_key == ^role_key,
       select: ra.agent_id

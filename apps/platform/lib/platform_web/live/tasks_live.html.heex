@@ -67,6 +67,7 @@
         <button
           type="button"
           data-role="tasks-show-mine"
+          data-native-back="back"
           aria-label="My tasks"
           phx-click={PlatformWeb.Tasks.MyTasksList.show_mine()}
           class="inline-flex size-11 shrink-0 items-center justify-center rounded-field text-base-content active:bg-base-100 focus-visible-ring lg:hidden"
@@ -359,6 +360,7 @@
     access_scope={@access_scope}
     selected_task={@selected_task}
     agents={@agents}
+    users_by_id={@users_by_id}
   />
 
   <.settings_sheet access_scope={@access_scope} open?={@settings_menu_open} />

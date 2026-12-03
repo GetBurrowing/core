@@ -55,7 +55,18 @@ defmodule Platform.Orchestration.HeartbeatSchedulerCodeModeTest do
     # `planning_parallel_ui_rule/0` plus its line break, computed from the
     # source; measured on the test rig at 97c7e037. in_progress / in_review
     # unchanged.
-    planning: {"bea0daec5f6be9285c81df807c096a019ec80717e55ad5fee0a5df35ef42da48", 29_695},
+    #
+    # Repinned by task 01a1b733 stage 1 (handoff rule appended to the
+    # federation preamble): +671 bytes, exactly "\n\n" plus the 669-byte
+    # trimmed `Manners.handoff_rule/0`, computed from the source before the run.
+    #
+    # Repinned by the burrow_* channel-tool rename (federation preamble's
+    # infra line and evidence line name `burrow_reply` /
+    # `burrow_reply_with_media` with the `suite_*` spelling for old plugins):
+    # +112 bytes, exactly 60 + 52, computed from the source before the run;
+    # measured by CI (core PR #241). Every phase renders the preamble once,
+    # so in_progress and in_review move by the same +112.
+    planning: {"f1d404a469b8c42fd54a971a65898cdcaaf9d5f45babbbeaa90072c39bc57062", 30_478},
     # Repinned by task 01a13ae7 stage 3 (design fidelity section in
     # dispatch.in_progress): +1_031 bytes, exactly the 1_030-byte section plus
     # one blank line before it, predicted before the run; in_review unchanged.
@@ -69,13 +80,27 @@ defmodule Platform.Orchestration.HeartbeatSchedulerCodeModeTest do
     #
     # Repinned by task 01a14b9e-c802 stage 3: -142 bytes, the preamble's two
     # neutral sentences, as for planning (predicted, then measured at 42e6c6ee).
-    in_progress: {"9789faf4015fcea775eea45039746aec6f0e441c5521b5fe25cecf6d538ab942", 17_122},
+    #
+    # Repinned by task 01a1b733 stage 1 (handoff rule appended to the
+    # federation preamble): +671 bytes, exactly "\n\n" plus the 669-byte
+    # trimmed `Manners.handoff_rule/0`, computed from the source before the run.
+    #
+    # Repinned by the burrow_* channel-tool rename: +112 bytes, as for
+    # planning (predicted, then measured by CI on core PR #241).
+    in_progress: {"9b1de460819988f594b5e29d1328f6fca7b90728c8fd14c1b815d7f55eedf99f", 17_905},
     # Repinned by task 01a14b9e-50a4-7000-996c-429bca872907 stage 3 (Burrow
     # preamble): +2 bytes, as for planning.
     #
     # Repinned by task 01a14b9e-c802 stage 3: -142 bytes, the preamble's two
     # neutral sentences, as for planning (predicted, then measured at the wip tip).
-    in_review: {"82c7b2bb69de50fcbefa02e05cbce681d0ce1f48f52ceb1055000abeb9a2923a", 19_000}
+    #
+    # Repinned by task 01a1b733 stage 1 (handoff rule appended to the
+    # federation preamble): +671 bytes, exactly "\n\n" plus the 669-byte
+    # trimmed `Manners.handoff_rule/0`, computed from the source before the run.
+    #
+    # Repinned by the burrow_* channel-tool rename: +112 bytes, as for
+    # planning (predicted, then measured by CI on core PR #241).
+    in_review: {"a815249282ca142bb954aec42730cd72c86868976d7622cb0dcade3a7ef61484", 19_783}
   }
 
   @treatment_block "\n\n## Experiment directive (dispatch.code_mode)\n\n" <>

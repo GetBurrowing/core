@@ -376,7 +376,7 @@ defmodule Platform.Social.Composer do
   end
 
   defp time_reason(nil, _profile),
-    do: "No posting slots are set for this account, so it goes out when it's approved."
+    do: "No posting slots are set. Publishing review needs an explicit publish time."
 
   defp time_reason(%DateTime{} = slot, profile) do
     tz = profile.timezone || "Etc/UTC"
@@ -405,7 +405,7 @@ defmodule Platform.Social.Composer do
     from(p in Post,
       join: a in Account,
       on: a.id == p.account_id,
-      where: a.profile_id == ^profile_id and not is_nil(p.body),
+      where: a.profile_id == ^profile_id and p.flow == "legacy" and not is_nil(p.body),
       order_by: [desc: p.inserted_at],
       limit: @recent_posts,
       select: p.body
@@ -448,8 +448,14 @@ defmodule Platform.Social.Composer do
 
   @doc "Whether `user` may compose on `profile` (a live human who can read its org)."
   @spec can_compose?(Profile.t(), term()) :: boolean()
-  def can_compose?(%Profile{} = profile, %Platform.Accounts.User{archived_at: nil} = user),
-    do: Social.approver_access?(user, profile)
+  def can_compose?(%Profile{} = profile, %Platform.Accounts.User{archived_at: nil} = user) do
+    Social.approver_access?(user, profile) and
+      (not quality_review?(profile) or
+         Enum.any?(Social.list_accounts(profile.org_id, profile_id: profile.id), fn account ->
+           is_nil(account.archived_at) and
+             Social.post_preparer_check(profile.org_id, profile, account, user.id) == :ok
+         end))
+  end
 
   def can_compose?(_profile, _user), do: false
 
@@ -463,6 +469,7 @@ defmodule Platform.Social.Composer do
   def approvable_account_ids(%Profile{} = profile, accounts, user_id) do
     for %Account{approval_mode: mode, archived_at: nil} = account <- accounts,
         mode != "draft_only",
+        not quality_review?(profile),
         Social.post_approver_check(profile.org_id, profile, account, user_id) == :ok,
         do: account.id
   end
@@ -480,14 +487,16 @@ defmodule Platform.Social.Composer do
   `opts`: `approve: true` is "Send and approve".
 
   Returns `{:ok, %{idea, posts, approved, waiting_owner, by_hand,
-  not_approved}}` (each a list of posts but `idea`; `waiting_owner` is
+  not_approved, quality_review}}` (each a list of posts but `idea`; `waiting_owner` is
   `[{post, owner}]`). With nothing written: `{:error, reason}` for
   `:not_a_human`, `:approver_no_access`, `:not_found`, `:no_drafts`,
   `{:invalid_draft, account_id}`, `{:no_account, account_id}`,
   `:schedule_in_past`, `:profile_has_no_channel`, `:not_an_approver` (with
   `approve: true` and no account this user may approve), or an idea
   changeset. A write failing after earlier writes is
-  `{:error, {:partial, reason, written_posts}}`.
+  `{:error, {:partial, {:version_failed, account_id, reason}, written_posts}}`.
+  The overlapping pre-validation pass reports `{:incomplete_versions, errors}`
+  before writing; errors maps account ids to their missing-field lines.
   """
   @spec send(Profile.t(), term(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def send(%Profile{} = profile, user_id, %{drafts: drafts} = compose, opts \\ [])
@@ -498,8 +507,11 @@ defmodule Platform.Social.Composer do
          {:ok, user} <- live_user(user_id),
          :ok <- may_compose(profile, user),
          {:ok, plan} <- plan_writes(profile, drafts),
+         :ok <- preparation_access(profile, plan, user),
          :ok <- require_channels(profile, plan),
          {:ok, approvable} <- approvable(profile, plan, user, approve?),
+         :ok <- draft_media_access(profile, user, plan),
+         :ok <- review_completeness(profile, plan),
          {:ok, idea} <- idea_for(profile, user, Map.get(compose, :idea)) do
       with {:ok, posts} <- write(profile.org_id, idea, plan, user) do
         {:ok, Map.put(after_send(posts, plan, approvable, user, approve?), :idea, idea)}
@@ -517,6 +529,38 @@ defmodule Platform.Social.Composer do
          {:ok, user} <- live_user(user_id),
          :ok <- may_compose(profile, user) do
       idea_for(profile, user, attrs)
+    end
+  end
+
+  @doc "Saves the selected versions as legacy drafts without submitting them for review."
+  def save_drafts(%Profile{} = profile, user_id, %{drafts: drafts} = compose)
+      when is_list(drafts) do
+    with {:ok, profile} <- reread(profile),
+         {:ok, user} <- live_user(user_id),
+         :ok <- may_compose(profile, user),
+         {:ok, plan} <- plan_writes(profile, drafts, :draft),
+         :ok <- preparation_access(profile, plan, user),
+         :ok <- draft_media_access(profile, user, plan) do
+      result =
+        Repo.transaction(fn ->
+          with {:ok, idea} <- idea_for(profile, user, Map.get(compose, :idea), broadcast: false),
+               {:ok, posts} <- write(profile.org_id, idea, plan, user, "draft") do
+            %{idea: idea, posts: posts}
+          else
+            {:error, {:partial, reason, _posts}} -> Repo.rollback(reason)
+            {:error, reason} -> Repo.rollback(reason)
+            {:error, reason, _posts} -> Repo.rollback(reason)
+          end
+        end)
+
+      case result do
+        {:ok, saved} ->
+          Ideas.broadcast_changed(profile.id)
+          {:ok, saved}
+
+        error ->
+          error
+      end
     end
   end
 
@@ -540,9 +584,11 @@ defmodule Platform.Social.Composer do
   defp may_compose(profile, user),
     do: if(can_compose?(profile, user), do: :ok, else: {:error, :approver_no_access})
 
-  defp plan_writes(_profile, []), do: {:error, :no_drafts}
+  defp plan_writes(profile, drafts), do: plan_writes(profile, drafts, :review)
 
-  defp plan_writes(profile, drafts) do
+  defp plan_writes(_profile, [], _mode), do: {:error, :no_drafts}
+
+  defp plan_writes(profile, drafts, mode) do
     accounts = Map.new(Social.list_accounts(profile.org_id, profile_id: profile.id), &{&1.id, &1})
     now = DateTime.utc_now()
 
@@ -551,7 +597,7 @@ defmodule Platform.Social.Composer do
 
       case Map.get(accounts, id) do
         %Account{archived_at: nil} = account ->
-          case valid_draft(draft, account, now) do
+          case valid_draft(draft, account, now, mode) do
             :ok -> {:cont, {:ok, acc ++ [{account, draft}]}}
             {:error, reason} -> {:halt, {:error, reason}}
           end
@@ -562,14 +608,19 @@ defmodule Platform.Social.Composer do
     end)
   end
 
-  defp valid_draft(draft, account, now) do
+  defp valid_draft(draft, account, now, mode) do
     text = Map.get(draft, :text)
 
     cond do
-      not (is_binary(text) and String.trim(text) != "") ->
+      not is_binary(text) or
+          (mode == :review and account.approval_mode == "draft_only" and String.trim(text) == "") ->
         {:error, {:invalid_draft, account.id}}
 
-      match?(%DateTime{}, draft[:scheduled_at]) and
+      not is_nil(draft[:scheduled_at]) and not match?(%DateTime{}, draft[:scheduled_at]) ->
+        {:error, :invalid_schedule}
+
+      (mode == :draft or account.approval_mode == "draft_only") and
+        match?(%DateTime{}, draft[:scheduled_at]) and
           DateTime.compare(draft.scheduled_at, now) != :gt ->
         {:error, :schedule_in_past}
 
@@ -578,9 +629,53 @@ defmodule Platform.Social.Composer do
     end
   end
 
+  defp draft_media_access(profile, user, plan) do
+    lists = Enum.map(plan, fn {_account, draft} -> Map.get(draft, :media_file_ids, []) end)
+
+    if Enum.all?(lists, &is_list/1) do
+      ids = List.flatten(lists)
+      check_draft_media(profile, user, ids)
+    else
+      {:error, :invalid_media}
+    end
+  end
+
+  defp check_draft_media(_profile, _user, []), do: :ok
+
+  defp check_draft_media(profile, user, ids) do
+    scope = Platform.Access.Scope.for_user(user)
+
+    with project_id when is_binary(project_id) <- profile.project_id,
+         :ok <- Platform.Access.check(scope, "files.read", {:project, project_id}),
+         true <-
+           Enum.all?(ids, fn id ->
+             case Ecto.UUID.cast(id) do
+               :error -> false
+               {:ok, file_id} -> check_draft_file(file_id, profile, project_id)
+             end
+           end) do
+      :ok
+    else
+      _ -> {:error, :invalid_media}
+    end
+  end
+
+  defp check_draft_file(id, profile, project_id) do
+    case Platform.Files.get_file(id) do
+      %{project_id: ^project_id} = file ->
+        Platform.Files.finalized_upload?(file) and
+          Platform.Social.OrgFiles.in_org?(file, profile.org_id)
+
+      _ ->
+        false
+    end
+  end
+
   defp require_channels(profile, plan) do
     Enum.reduce_while(plan, :ok, fn {account, _draft}, :ok ->
-      case Social.require_channel("needs_approval", profile, account) do
+      status = if quality_review?(profile), do: "quality_review", else: "needs_approval"
+
+      case Social.require_channel(status, profile, account) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
@@ -590,47 +685,52 @@ defmodule Platform.Social.Composer do
   defp approvable(_profile, _plan, _user, false), do: {:ok, []}
 
   defp approvable(profile, plan, user, true) do
-    case approvable_account_ids(profile, Enum.map(plan, &elem(&1, 0)), user.id) do
-      [] -> {:error, :not_an_approver}
-      ids -> {:ok, ids}
+    if quality_review?(profile) do
+      {:ok, []}
+    else
+      case approvable_account_ids(profile, Enum.map(plan, &elem(&1, 0)), user.id) do
+        [] -> {:error, :not_an_approver}
+        ids -> {:ok, ids}
+      end
     end
   end
 
-  defp idea_for(%Profile{id: profile_id}, _user, %Idea{profile_id: profile_id} = idea),
+  defp idea_for(profile, user, idea), do: idea_for(profile, user, idea, [])
+
+  defp idea_for(%Profile{id: profile_id}, _user, %Idea{profile_id: profile_id} = idea, _opts),
     do: {:ok, idea}
 
-  defp idea_for(_profile, _user, %Idea{}), do: {:error, :idea_profile_mismatch}
+  defp idea_for(_profile, _user, %Idea{}, _opts), do: {:error, :idea_profile_mismatch}
 
-  defp idea_for(profile, user, attrs) when is_map(attrs) do
+  defp idea_for(profile, user, attrs, opts) when is_map(attrs) do
     attrs =
       attrs
       |> Map.new(fn {k, v} -> {to_string(k), v} end)
       |> Map.put("source_kind", "human")
       |> Map.reject(fn {_k, v} -> is_nil(v) or v == "" end)
 
-    Ideas.create(profile.org_id, profile.id, attrs, {:user, user.id})
+    Ideas.create(profile.org_id, profile.id, attrs, {:user, user.id}, opts)
   end
 
-  defp idea_for(_profile, _user, _), do: {:error, :idea_required}
+  defp idea_for(_profile, _user, _, _opts), do: {:error, :idea_required}
 
-  defp write(org_id, idea, plan, user) do
+  defp write(org_id, idea, plan, user, status \\ "needs_approval") do
     plan
     |> Enum.reduce_while({:ok, []}, fn {%Account{} = account, draft}, {:ok, written} ->
-      attrs = %{
-        body: String.trim(draft.text),
-        status: "needs_approval",
-        scheduled_at: Map.get(draft, :scheduled_at),
-        schedule_reason: schedule_reason(draft),
-        composer_provenance: provenance(Map.put(draft, :platform, account.platform))
-      }
+      attrs = post_attrs(account, draft, status)
 
-      case Social.create_post(org_id, account, attrs, idea_id: idea.id) do
+      case write_version(org_id, account, attrs, idea, user) do
         {:ok, post} ->
           PostEvents.record!(post, "created", {:human, user.id})
-          PostEvents.record!(post, "submitted", {:human, user.id})
+
+          if status == "needs_approval",
+            do: PostEvents.record!(post, "submitted", {:human, user.id})
+
           {:cont, {:ok, [post | written]}}
 
         {:error, reason} ->
+          reason = {:version_failed, account.id, reason}
+
           {:halt, {:error, reason, written}}
       end
     end)
@@ -639,6 +739,97 @@ defmodule Platform.Social.Composer do
       {:error, reason, []} -> {:error, reason}
       {:error, reason, written} -> {:error, {:partial, reason, Enum.reverse(written)}}
     end
+  end
+
+  # Recheck preparation authority under the same profile-first lock as the
+  # writer. A composer opened before a reviewer is removed conveys no authority.
+  defp write_version(org_id, account, attrs, idea, user) do
+    Repo.transaction(fn ->
+      profile =
+        Social.lock_profile(org_id, account.profile_id, :share) || Repo.rollback(:not_found)
+
+      current = Social.lock_account(profile, account.id, :share)
+
+      with %Account{profile_id: profile_id, archived_at: nil} <- current,
+           true <- profile_id == profile.id,
+           :ok <- may_compose(profile, user),
+           :ok <- preparation_access(profile, [{current, attrs}], user),
+           {:ok, post} <- Social.create_post(org_id, current, attrs, idea_id: idea.id) do
+        post
+      else
+        {:error, reason} -> Repo.rollback(reason)
+        _ -> Repo.rollback(:not_found)
+      end
+    end)
+  end
+
+  defp quality_review?(profile), do: (profile.quality_reviewer_user_ids || []) != []
+
+  defp preparation_access(profile, plan, user) do
+    if quality_review?(profile) do
+      Enum.reduce_while(plan, :ok, fn {account, _draft}, :ok ->
+        case Social.post_preparer_check(profile.org_id, profile, account, user.id) do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+    else
+      :ok
+    end
+  end
+
+  # Overlapping pre-pass: avoid ordinary partial writes, using exactly the
+  # writer's candidate/media preparation. Current state can change afterwards;
+  # create_post and locked approval retain the authoritative checks.
+  defp review_completeness(profile, plan) do
+    if quality_review?(profile), do: :ok, else: review_completeness(plan)
+  end
+
+  defp review_completeness(plan) do
+    errors =
+      Enum.flat_map(plan, fn {account, draft} ->
+        cs = Social.prepare_post_changeset(account, post_attrs(account, draft, "needs_approval"))
+
+        result =
+          cond do
+            not cs.valid? ->
+              {:error,
+               {:incomplete_post,
+                Enum.map(cs.errors, fn {field, {message, _}} -> "#{field} #{message}" end)}}
+
+            account.approval_mode == "draft_only" ->
+              :ok
+
+            true ->
+              Platform.Social.PublishingCompleteness.check(
+                Ecto.Changeset.apply_changes(cs),
+                account
+              )
+          end
+
+        case result do
+          :ok -> []
+          {:error, {:incomplete_post, lines}} -> [{account.id, lines}]
+        end
+      end)
+
+    if errors == [], do: :ok, else: {:error, {:incomplete_versions, Map.new(errors)}}
+  end
+
+  defp post_attrs(account, draft, status) do
+    attrs = %{
+      body: String.trim(draft.text),
+      media_file_ids: Map.get(draft, :media_file_ids, []),
+      title: if(account.platform == "youtube", do: Map.get(draft, :title), else: nil),
+      status: status,
+      scheduled_at: Map.get(draft, :scheduled_at),
+      schedule_reason: schedule_reason(draft),
+      composer_provenance: provenance(Map.put(draft, :platform, account.platform))
+    }
+
+    attrs = if account.platform == "youtube", do: attrs, else: Map.delete(attrs, :title)
+
+    attrs
   end
 
   defp schedule_reason(draft) do
@@ -655,13 +846,24 @@ defmodule Platform.Social.Composer do
   # decision path as that user. Everything else stays needs_approval.
   defp after_send(posts, plan, approvable, user, approve?) do
     accounts = Map.new(plan, fn {account, _} -> {account.id, account} end)
-    empty = %{posts: posts, approved: [], waiting_owner: [], by_hand: [], not_approved: []}
+
+    empty = %{
+      posts: posts,
+      approved: [],
+      waiting_owner: [],
+      by_hand: [],
+      not_approved: [],
+      quality_review: Enum.filter(posts, &(&1.status == "quality_review"))
+    }
 
     if approve? do
       Enum.reduce(posts, empty, fn post, acc ->
         account = Map.fetch!(accounts, post.account_id)
 
         cond do
+          post.status == "quality_review" ->
+            acc
+
           account.approval_mode == "draft_only" ->
             Map.update!(acc, :by_hand, &(&1 ++ [post]))
 

@@ -4,11 +4,22 @@ defmodule PlatformWeb.TranscriptController do
 
   The download endpoint is linked from the meeting summary message posted
   to the space after a meeting ends.
+
+  ## Access
+
+  A transcript is served only to a viewer who could open its meeting
+  (`Platform.Meetings.get_transcript_for_user/2`, which reuses the meeting
+  viewer rule `get_meeting_for_user/2`; a meeting-less transcript falls back
+  to space participation). Everyone else gets the same 404 body as a
+  nonexistent id, so transcript ids are not probeable. External users are
+  already refused upstream by `PlatformWeb.Plugs.ExternalUserScope`; this
+  check is defense in depth behind it.
   """
 
   use PlatformWeb, :controller
 
   alias Platform.Meetings
+  alias Platform.Meetings.TranscriptGap
 
   @doc """
   Download a transcript as a formatted plain text file.
@@ -16,22 +27,24 @@ defmodule PlatformWeb.TranscriptController do
   Returns the transcript segments formatted as:
     [HH:MM:SS] Speaker: text
 
-  Responds with 404 if the transcript doesn't exist, or 422 if the
-  transcript has no segments yet (still recording).
+  Responds with 404 if the transcript doesn't exist OR the current user
+  could not open its meeting (the access check runs first, so a non-viewer
+  gets 404 even for a recording transcript), or 422 if a viewer asks for a
+  transcript that is still recording.
   """
   def show(conn, %{"id" => id}) do
-    case Meetings.get_transcript(id) do
-      nil ->
+    case Meetings.get_transcript_for_user(conn.assigns.current_user, id) do
+      {:error, :not_found} ->
         conn
         |> put_status(:not_found)
         |> json(%{error: "Transcript not found"})
 
-      %{status: "recording"} ->
+      {:ok, %{status: "recording"}} ->
         conn
         |> put_status(:unprocessable_entity)
         |> json(%{error: "Transcript is still being recorded"})
 
-      transcript ->
+      {:ok, transcript} ->
         formatted = format_transcript(transcript)
         filename = transcript_filename(transcript)
 
@@ -44,13 +57,19 @@ defmodule PlatformWeb.TranscriptController do
 
   # -- Private ---------------------------------------------------------------
 
-  defp format_transcript(%{segments: segments} = _transcript) when is_list(segments) do
+  @doc false
+  # Public for the gap-marker export test (task 01a223a2 stage 3).
+  def format_transcript(%{segments: segments} = _transcript) when is_list(segments) do
     segments
     |> Enum.map(&format_segment/1)
     |> Enum.join("\n")
   end
 
-  defp format_transcript(_), do: ""
+  def format_transcript(_), do: ""
+
+  # A gap marker (task 01a223a2 stage 3), in the design canvas wording.
+  defp format_segment(%{"kind" => "gap"} = segment),
+    do: "[#{format_timestamp(segment["start_time"])}] #{TranscriptGap.marker_line(segment)}"
 
   defp format_segment(segment) do
     speaker = segment["speaker_name"] || segment["participant_identity"] || "Unknown"

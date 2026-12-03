@@ -31,7 +31,7 @@ defmodule Platform.Chat.ReplyFailure do
   notice for that message if the agent has not answered it (stage 7).
 
   A native agent can also fail with NOTHING observable: a turn that ends
-  without `suite_reply`, or a key that went bad after the agent worked, so
+  without `burrow_reply`, or a key that went bad after the agent worked, so
   the dev channel drops the message and no turn runs (stage 7 round 2, gate
   cases 7008 and 7009). `remember_delivery/1` therefore also arms
   `Platform.Chat.ReplyFailure.Watchdog`, which calls `no_response/1` when the
@@ -55,7 +55,8 @@ defmodule Platform.Chat.ReplyFailure do
 
   At most one notice per `(agent_id, message_id)`, and at most one per agent
   inside the dedupe window (`REPLY_FAILURE_NOTICE_DEDUPE_S`, default 300 s,
-  read per call). The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`,
+  read per call). A Voice turn (`voice_turn?/1`) skips the agent window:
+  its waiters end the turn only on the notice (task 01a2239d stage 6). The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`,
   ETS, per node): a restart may let one extra notice through, which is the
   cheaper failure.
 
@@ -84,6 +85,7 @@ defmodule Platform.Chat.ReplyFailure do
   alias Platform.Chat.ReplyFailure.{Dedupe, Watchdog}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Federation
+  alias Platform.Federation.RuntimePresence
   alias Platform.Orchestration.ExecutionSpace
   alias Platform.Repo
 
@@ -91,14 +93,43 @@ defmodule Platform.Chat.ReplyFailure do
 
   @kind "reply_failure"
   @chat_declined_cause "chat_declined"
-  @causes ~w(needs_login stopped crashed unknown)a
+
+  # Routing reasons that mean a person addressed this agent (an @mention, a
+  # DM, a reply to its message). Only these are watched for a missing reply:
+  # an ambient delivery (`:active_agent`, `:watch`) reaches the agent because
+  # it holds the channel, and saying nothing to "Bingo" or a pasted link is
+  # the right answer, not a failure (legacy-pie, 2026-11-16..18: every
+  # "Something went wrong before Butter could reply" sat under a message
+  # nobody had addressed to Butter).
+  @addressed_reasons [:mention, :directed, :multi_mention, :reply]
+  # Metered agent usage refusals (task 01a22e24 stage 3): the relay
+  # (`PlatformWeb.AgentLlmRelayController`) reports these through
+  # `notify_pending/2`. `ai_usage_suspended` and credits switched off both
+  # read as `agent_usage_off`.
+  @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
+                   gateway_provider_unavailable agent_paused agent_usage_off)a
+  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
   @default_dedupe_s 300
 
-  @type cause :: :needs_login | :stopped | :crashed | :unknown
+  @type cause ::
+          :needs_login
+          | :stopped
+          | :crashed
+          | :unknown
+          | :monthly_cap_reached
+          | :out_of_credits
+          | :price_not_configured
+          | :gateway_provider_unavailable
+          | :agent_paused
+          | :agent_usage_off
 
   @doc "The causes a notice can carry."
   @spec causes() :: [cause()]
   def causes, do: @causes
+
+  @doc "The metered usage causes (`notify_pending/2`)."
+  @spec usage_causes() :: [cause()]
+  def usage_causes, do: @usage_causes
 
   @doc """
   Post the reply-failure notice for `agent` and the unanswered `message`,
@@ -120,8 +151,8 @@ defmodule Platform.Chat.ReplyFailure do
       else
         cause = cause_for(agent, reason)
 
-        case Dedupe.claim(agent.id, message.id, dedupe_window_ms()) do
-          :ok -> post(agent, message, cause, detail(reason))
+        case claim(agent, message) do
+          :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
           :duplicate -> :deduped
         end
       end
@@ -140,6 +171,27 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify(_context, _reason), do: {:error, :invalid_context}
+
+  # A Voice turn is claimed per message: the Voice tab, the native poll and
+  # the front door's hop waiter end a failed turn only on this notice, so the
+  # per-agent window would leave a second person's turn waiting 45-60 s, or
+  # forever on the native poll (task 01a2239d stage 6, review finding 2).
+  # Other chat keeps the window, which stops a down agent from posting a
+  # notice under every message in a busy channel.
+  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message) do
+    if voice_turn?(message),
+      do: Dedupe.claim_per_message(agent_id, message_id),
+      else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
+  end
+
+  @doc """
+  True for a Voice turn: a message spoken on the device (`input:
+  on_device`), which includes the front door's hops, or any front-door hop.
+  """
+  @spec voice_turn?(Message.t() | map()) :: boolean()
+  def voice_turn?(%{metadata: %{"input" => "on_device"}}), do: true
+  def voice_turn?(%{metadata: %{"front_door" => %{}}}), do: true
+  def voice_turn?(_), do: false
 
   @doc """
   Post the one-line notice that `context`'s agent does not take chat
@@ -210,11 +262,23 @@ defmodule Platform.Chat.ReplyFailure do
     })
   end
 
+  @doc "The routing reasons that mean a person addressed the agent."
+  @spec addressed_reasons() :: [atom()]
+  def addressed_reasons, do: @addressed_reasons
+
+  @doc "Whether `reason` means a person addressed the agent (`addressed_reasons/0`)."
+  @spec addressed_reason?(term()) :: boolean()
+  def addressed_reason?(reason), do: reason in @addressed_reasons
+
   @doc """
   Remember that `context`'s message was delivered to the agent's runtime, so
   a failure the agent host observes afterwards can still be reported for it
   (`notify_pending/1`). Only the last delivery per agent is kept, for
   `Dedupe.pending_ttl_ms/0`.
+
+  The no-reply watchdog is armed only when `context.reason` says a person
+  addressed the agent (`addressed_reason?/1`); an ambient delivery is
+  remembered for the host-observed path but never watched.
   """
   @spec remember_delivery(map()) :: :ok
   def remember_delivery(%{agent: %Agent{id: agent_id}, message: %Message{} = message} = context) do
@@ -266,6 +330,55 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_pending(_agent_id), do: :none
 
   @doc """
+  Post the notice for the message last delivered to `agent_id`'s runtime
+  because core's LLM relay refused the agent's model call with a metered
+  usage `cause` (`usage_causes/0`, task 01a22e24 stage 3). Unlike
+  `notify_pending/1` it does not ask the agent host: the relay itself saw
+  the refusal. The pending delivery is consumed, so the agent's retries
+  post nothing more; dedupe is `notify/2`'s. The message is not re-sent.
+
+  `details` (string keys; or a zero-arity function returning them, read
+  only when a notice is posted) is stored on the notice as `metadata["usage"]`,
+  so the line each viewer reads is rendered for THEIR role later
+  (`PlatformWeb.AgentUsageCopy.refusal/4`): the gateway `code`, and for
+  `monthly_cap_reached` the `limit_millicredits` and `at_ceiling` read when
+  it was posted. Never a secret.
+
+  Returns what `notify/2` returns, or `:none` (no pending delivery, the
+  agent already answered, or an unknown cause).
+  """
+  @spec notify_pending(binary(), cause(), map()) ::
+          {:ok, Message.t()} | :deduped | :skipped | :none | {:error, term()}
+  def notify_pending(agent_id, cause, details \\ %{})
+
+  def notify_pending(agent_id, cause, details)
+      when is_binary(agent_id) and cause in @usage_causes and
+             (is_map(details) or is_function(details, 0)) do
+    with %{message_id: message_id} = pending <- Dedupe.take_pending(agent_id),
+         {:ok, agent, message} <- unanswered(agent_id, message_id) do
+      # A function is read only now, once a notice will really be posted, so
+      # an agent's retries do not each pay for it.
+      details = if is_function(details, 0), do: details.(), else: details
+
+      notify(
+        %{agent: agent, message: message, agent_participant_id: pending[:agent_participant_id]},
+        {:usage, cause, details}
+      )
+    else
+      _ -> :none
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] notify_pending usage failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      {:error, error}
+  end
+
+  def notify_pending(_agent_id, _cause, _details), do: :none
+
+  @doc """
   The no-reply watchdog's verdict for one delivered message
   (`Platform.Chat.ReplyFailure.Watchdog`): the agent neither replied nor
   showed turn activity inside the window.
@@ -277,30 +390,52 @@ defmodule Platform.Chat.ReplyFailure do
   Exactly one notice per message and per agent window, through `notify/2`,
   which also clears "<Name> is thinking…".
 
-  Returns what `notify/2` returns, or `:none` when the message was answered
-  (or is gone).
+  BUSY IS NOT A FAILURE: when the key is not rejected and the agent's
+  runtime still has a heartbeat (`runtime_alive?/1`), no notice is posted.
+  The agent is in the middle of something else and Claude Code delivers the
+  message when that turn ends, so the space is told "<Agent> is busy"
+  (`{:busy, busy}`, see `busy_info/2`) and the watchdog keeps watching. A
+  watch with `final: true` (the busy cap) posts the notice regardless.
+
+  Returns what `notify/2` returns, `{:busy, busy}`, or `:none` when the
+  message was answered (or is gone).
   """
   @spec no_response(map()) ::
-          {:ok, Message.t()} | :deduped | :skipped | :none | {:error, term()}
+          {:ok, Message.t()}
+          | {:busy, map()}
+          | :deduped
+          | :skipped
+          | :none
+          | {:error, term()}
   def no_response(%{agent_id: agent_id, message_id: message_id} = watch) do
     case unanswered(agent_id, message_id) do
       {:ok, agent, message} ->
         reason =
-          case AgentHost.check_auth(agent) do
-            {:ok, :rejected} -> :auth_rejected
-            _ -> :no_response
+          cond do
+            # Asked once, at the first verdict; a busy re-check does not
+            # make the host test the key every window.
+            match?(%{}, watch[:busy]) -> :no_response
+            match?({:ok, :rejected}, AgentHost.check_auth(agent)) -> :auth_rejected
+            true -> :no_response
           end
 
-        Logger.warning(
-          "[ReplyFailure] no reply from native agent=#{agent_id} to message=#{message_id}: #{reason}"
-        )
+        if reason == :no_response and watch[:final] != true and runtime_alive?(agent) do
+          busy(agent, message, watch)
+        else
+          Logger.warning(
+            "[ReplyFailure] no reply from native agent=#{agent_id} to message=#{message_id}: #{reason}"
+          )
 
-        notify(
-          %{agent: agent, message: message, agent_participant_id: watch[:agent_participant_id]},
-          reason
-        )
+          notify(
+            %{agent: agent, message: message, agent_participant_id: watch[:agent_participant_id]},
+            reason
+          )
+        end
 
       _ ->
+        if match?(%{}, watch[:busy]),
+          do: clear_busy(watch[:agent_participant_id], watch[:space_id])
+
         :none
     end
   rescue
@@ -313,6 +448,137 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def no_response(_watch), do: :none
+
+  @doc """
+  True when `agent`'s runtime is connected and has a heartbeat
+  (`Platform.Federation.RuntimePresence.heartbeat?/1`). False for an agent
+  with no runtime.
+  """
+  @spec runtime_alive?(Agent.t() | nil) :: boolean()
+  def runtime_alive?(%Agent{} = agent) do
+    case Federation.get_runtime_for_agent(agent) do
+      %AgentRuntime{runtime_id: runtime_id} when is_binary(runtime_id) ->
+        RuntimePresence.heartbeat?(runtime_id)
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
+  def runtime_alive?(_agent), do: false
+
+  @doc """
+  The busy state for `agent`, which has had `message` (delivered at
+  `delivered_at`) waiting on it: `%{state: "busy", activity, since,
+  agent_name}`. `activity` is what the agent was last seen doing
+  (`Watchdog.current_activity/1`) as a phrase, or nil; `since` is when that
+  run of work started, else when the message was delivered.
+  """
+  @spec busy_info(Agent.t(), DateTime.t() | nil) :: map()
+  def busy_info(%Agent{} = agent, delivered_at \\ nil) do
+    activity = Watchdog.current_activity(agent.id)
+
+    since =
+      case activity do
+        %{since: %DateTime{} = since} -> since
+        _ -> delivered_at || DateTime.utc_now()
+      end
+
+    %{state: "busy", activity: activity_phrase(activity), since: since, agent_name: agent.name}
+  end
+
+  @doc "The phrase for an activity record, or nil. See `busy_info/2`."
+  @spec activity_phrase(map() | nil) :: String.t() | nil
+  def activity_phrase(%{task_id: task_id} = activity) when is_binary(task_id) do
+    case task_title(task_id) do
+      title when is_binary(title) -> "working on “#{title}”"
+      _ -> activity_phrase(%{activity | task_id: nil})
+    end
+  end
+
+  def activity_phrase(%{tool: tool}) when is_binary(tool), do: "using #{tool}"
+
+  def activity_phrase(%{space_id: space_id}) when is_binary(space_id) do
+    case Chat.get_space(space_id) do
+      # A channel's name is not private to its members' agents the way a DM's
+      # participants are; a DM is named generically.
+      %Space{kind: "channel", name: name} when is_binary(name) -> "replying in ##{name}"
+      %Space{} -> "replying in another conversation"
+      _ -> nil
+    end
+  end
+
+  def activity_phrase(_activity), do: nil
+
+  defp task_title(task_id) do
+    if Platform.UUID.valid?(task_id) do
+      case Repo.get(Platform.Tasks.Task, task_id) do
+        %{title: title} when is_binary(title) and title != "" -> title
+        _ -> nil
+      end
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp busy(%Agent{} = agent, %Message{} = message, watch) do
+    busy = busy_info(agent, watch[:delivered_at])
+    participant_id = watch[:agent_participant_id]
+
+    if is_binary(participant_id) do
+      # Busy replaces "thinking": the agent is not working on THIS message yet.
+      _ = ChatPubSub.broadcast_agent_typing(message.space_id, participant_id, false)
+      _ = ChatPubSub.broadcast_agent_busy(message.space_id, participant_id, busy)
+    end
+
+    Logger.info(
+      "[ReplyFailure] native agent=#{agent.id} is busy (runtime connected); message=#{message.id} waits"
+    )
+
+    {:busy, busy}
+  end
+
+  defp clear_busy(participant_id, space_id)
+       when is_binary(participant_id) and is_binary(space_id) do
+    _ = ChatPubSub.broadcast_agent_busy(space_id, participant_id, nil)
+    :ok
+  end
+
+  defp clear_busy(_participant_id, _space_id), do: :ok
+
+  @doc """
+  True when `agent_id` has not answered `message_id` (and both exist). For
+  the delivery queue, which skips a redelivery the agent no longer needs.
+  """
+  @spec unanswered?(binary(), binary()) :: boolean()
+  def unanswered?(agent_id, message_id), do: match?({:ok, _, _}, unanswered(agent_id, message_id))
+
+  @doc """
+  A message held for an offline runtime (`Platform.Federation.DeliveryQueue`)
+  that the runtime did not come back for inside the queue's TTL: the notice
+  it would have got at dispatch, cause `runtime_offline`. Nothing is posted
+  when the agent answered after all, or when its runtime is up again (the
+  watchdog owns a delivered message).
+  """
+  @spec undelivered(map()) ::
+          {:ok, Message.t()} | :deduped | :skipped | :none | {:error, term()}
+  def undelivered(%{agent_id: agent_id, message_id: message_id} = entry) do
+    with {:ok, agent, message} <- unanswered(agent_id, message_id),
+         false <- runtime_alive?(agent) do
+      notify(
+        %{agent: agent, message: message, agent_participant_id: entry[:agent_participant_id]},
+        :runtime_offline
+      )
+    else
+      _ -> :none
+    end
+  end
+
+  def undelivered(_entry), do: :none
 
   @doc """
   For a native agent the agent host observes as `needs_login`, the cause to
@@ -365,6 +631,8 @@ defmodule Platform.Chat.ReplyFailure do
 
   defp stop_typing(participant_id, %Message{space_id: space_id}) do
     _ = ChatPubSub.broadcast_agent_typing(space_id, participant_id, false)
+    # Nor busy, nor queued: the notice is the last word on this message.
+    _ = ChatPubSub.broadcast_agent_busy(space_id, participant_id, nil)
     :ok
   end
 
@@ -381,6 +649,10 @@ defmodule Platform.Chat.ReplyFailure do
   # The agent host just found the agent's API key rejected (stage 7 round 2):
   # that is the cause, whatever state it last reported.
   def cause_for(%Agent{}, :auth_rejected), do: :needs_login
+
+  # The relay saw a metered usage refusal: that is the cause, whatever the
+  # host observes (the agent itself is running fine).
+  def cause_for(%Agent{}, {:usage, cause, _details}) when cause in @usage_causes, do: cause
 
   def cause_for(%Agent{} = agent, reason) do
     case observed_cause(agent) do
@@ -416,7 +688,41 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:needs_login, name), do: "#{name}'s Claude login has expired."
   def cause_line(:stopped, name), do: "#{name} is stopped."
   def cause_line(:crashed, name), do: "#{name} stopped unexpectedly while replying."
+
+  # Metered usage (task 01a22e24 stage 3). Role-neutral lines, no amounts;
+  # stage 4 renders the canvas's role-split copy.
+  def cause_line(:monthly_cap_reached, name),
+    do: "#{name} can't reply: this install reached its monthly limit. Ask an admin to raise it."
+
+  def cause_line(:out_of_credits, name),
+    do: "#{name} can't reply: this install has no agent credits left. Ask an admin."
+
+  def cause_line(:price_not_configured, name),
+    do: "#{name} can't reply: its model isn't available right now."
+
+  def cause_line(:gateway_provider_unavailable, name),
+    do: "#{name} can't reply right now: the model service is down."
+
+  def cause_line(:agent_paused, name),
+    do: "#{name} is paused for spending too fast. Ask an admin to resume it."
+
+  def cause_line(:agent_usage_off, _name),
+    do: "Agent usage is off for this install. Ask an admin."
+
   def cause_line(_unknown, name), do: "Something went wrong before #{name} could reply."
+
+  @doc """
+  `cause_line/2` given also the refusal's stored `details` (string keys).
+  When the gateway named the provider (`provider_label`, task 01a22e45
+  stage 4; canvas 01a22e47), the outage line names it; otherwise the
+  generic line. An OpenRouter-served model's label is "OpenRouter".
+  """
+  @spec cause_line(cause(), String.t(), map() | nil) :: String.t()
+  def cause_line(:gateway_provider_unavailable, name, %{"provider_label" => label})
+      when is_binary(label) and label != "",
+      do: "#{name} can't reply right now: #{label}'s model service is down."
+
+  def cause_line(cause, name, _details), do: cause_line(cause, name)
 
   @doc "True for a reply-failure notice. `AttentionRouter` never routes one."
   @spec notice?(Message.t() | map()) :: boolean()
@@ -445,12 +751,18 @@ defmodule Platform.Chat.ReplyFailure do
   # metadata later. Only the watchdog's verdicts carry one.
   defp detail(:no_response), do: "no_response"
   defp detail(:auth_rejected), do: "auth_rejected"
+  defp detail({:usage, _cause, _details}), do: "llm_relay"
   defp detail(_reason), do: nil
 
-  defp post(%Agent{} = agent, %Message{} = message, cause, detail) do
+  defp usage_details({:usage, _cause, details}) when is_map(details) and details != %{},
+    do: details
+
+  defp usage_details(_reason), do: nil
+
+  defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
-      headline(agent.name) <> "\n" <> cause_line(cause, agent.name),
+      headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage),
       %{
         "kind" => @kind,
         "agent_id" => agent.id,
@@ -458,6 +770,7 @@ defmodule Platform.Chat.ReplyFailure do
         "cause" => Atom.to_string(cause)
       }
       |> maybe_put("detail", detail)
+      |> maybe_put("usage", usage)
     )
   end
 

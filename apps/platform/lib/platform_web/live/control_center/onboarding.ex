@@ -7,6 +7,8 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
 
   import PlatformWeb.ControlCenter.Helpers
 
+  alias PlatformWeb.ControlCenter.SheetRefusal
+
   attr :show, :boolean, required: true
   attr :onboarding_flow, :atom, default: nil
   attr :selected_template, :map, default: nil
@@ -24,11 +26,20 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   # "Run on this server" is offered only while an agent host is connected
   # (task 01a10322 stage 4).
   attr :agent_host_connected?, :boolean, default: false
+  # Fail closed: without the flag the create paths render locked (task 01a1ae4b).
+  attr :can_create_ownerless?, :boolean, default: false
+  # A policy refusal raised while this overlay is open (task 01a1ae4b stage 2).
+  attr :sheet_refusal, :string, default: nil
+  # Metered agent usage (task 01a22e24 stage 4): the Model picker's state,
+  # or nil when metered usage is off, which leaves the native flow exactly
+  # as it was.
+  attr :metered_picker, :map, default: nil
 
   def overlay(assigns) do
     ~H"""
     <div
       :if={@show}
+      id="onboarding-overlay"
       class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-base-300/80 backdrop-blur-sm"
     >
       <div class="w-full max-w-2xl px-4 py-8 sm:py-16">
@@ -43,6 +54,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
                 @onboarding_flow == :import -> "Import from Workspace"
                 @onboarding_flow == :create -> "Create Custom Agent"
                 @onboarding_flow == :external -> "External Agent"
+                @onboarding_flow == :native and metered?(@metered_picker) -> "New agent"
                 @onboarding_flow == :native -> "Run on this server"
                 true -> "Add Agent"
               end}
@@ -56,12 +68,21 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
             </button>
           </div>
 
+          <div :if={@sheet_refusal} class="mt-4">
+            <SheetRefusal.alert message={@sheet_refusal} />
+          </div>
+
           <.chooser_cards
             :if={is_nil(@onboarding_flow)}
             agent_host_connected?={@agent_host_connected?}
+            can_create_ownerless?={@can_create_ownerless?}
           />
 
-          <.native_flow :if={@onboarding_flow == :native} />
+          <PlatformWeb.ControlCenter.MeteredPicker.form
+            :if={@onboarding_flow == :native and metered?(@metered_picker)}
+            picker={@metered_picker}
+          />
+          <.native_flow :if={@onboarding_flow == :native and not metered?(@metered_picker)} />
 
           <.template_flow
             :if={@onboarding_flow == :template}
@@ -101,11 +122,20 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
     """
   end
 
+  @admin_line_title "Only org admins can add external agents."
+  @admin_line_body "Ask an admin to add it or to grant you agent management."
+
+  @doc """
+  The reason a member sees on the locked create paths (task 01a1ae4b).
+  """
+  def admin_line, do: @admin_line_title <> " " <> @admin_line_body
+
   attr :agent_host_connected?, :boolean, default: false
+  attr :can_create_ownerless?, :boolean, default: false
 
   defp chooser_cards(assigns) do
     ~H"""
-    <div class="mt-6 grid gap-4 sm:grid-cols-2">
+    <div id="add-agent-chooser" class="mt-6 grid gap-4 sm:grid-cols-2">
       <button
         :if={@agent_host_connected?}
         id="choose-native"
@@ -121,20 +151,11 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         </span>
       </button>
 
+      <%!-- "From a Template" is gone (task 01a1b6ad stage 2): the character
+           builder's classes replace it, and the builder is the Add entry.
+           These are the cards its Advanced link reveals. --%>
       <button
-        type="button"
-        phx-click="choose_onboarding"
-        phx-value-flow="template"
-        class="group flex flex-col items-center gap-3 rounded-2xl border border-edge bg-base-100 px-4 py-6 text-center transition hover:border-primary/40 hover:bg-primary/5"
-      >
-        <span class="hero-briefcase h-8 w-8 text-primary" />
-        <span class="text-sm font-semibold text-base-content">From a Template</span>
-        <span class="text-xs text-subtle">
-          Designer, Researcher, Architect, and more
-        </span>
-      </button>
-
-      <button
+        id="choose-federate"
         type="button"
         phx-click="choose_onboarding"
         phx-value-flow="federate"
@@ -148,6 +169,8 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
       </button>
 
       <button
+        :if={@can_create_ownerless?}
+        id="choose-import"
         type="button"
         phx-click="choose_onboarding"
         phx-value-flow="import"
@@ -157,8 +180,19 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         <span class="text-sm font-semibold text-base-content">Import</span>
         <span class="text-xs text-subtle">From an OpenClaw or Claude Code workspace</span>
       </button>
+      <.locked_card
+        :if={!@can_create_ownerless?}
+        id="choose-import"
+        icon="hero-arrow-down-tray"
+        title="Import"
+        subtitle="From an OpenClaw or Claude Code workspace"
+        line_id="add-chooser-admin-line"
+        show_line
+      />
 
       <button
+        :if={@can_create_ownerless?}
+        id="choose-create"
         type="button"
         phx-click="choose_onboarding"
         phx-value-flow="create"
@@ -168,8 +202,18 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         <span class="text-sm font-semibold text-base-content">Create Custom</span>
         <span class="text-xs text-subtle">Full manual setup</span>
       </button>
+      <.locked_card
+        :if={!@can_create_ownerless?}
+        id="choose-create"
+        icon="hero-wrench-screwdriver"
+        title="Create Custom"
+        subtitle="Full manual setup"
+        line_id="add-chooser-admin-line"
+      />
 
       <button
+        :if={@can_create_ownerless?}
+        id="choose-external"
         type="button"
         phx-click="choose_onboarding"
         phx-value-flow="external"
@@ -184,9 +228,109 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
           OpenAI-compatible (vLLM / llama.cpp / etc.) or Ollama-native — no Burrow-managed runtime.
         </span>
       </button>
+      <.locked_card
+        :if={!@can_create_ownerless?}
+        id="choose-external"
+        icon="hero-bolt"
+        title="External Agent"
+        subtitle="OpenAI-compatible (vLLM / llama.cpp / etc.) or Ollama-native — no Burrow-managed runtime."
+        line_id="add-chooser-admin-line"
+        class="sm:col-span-2"
+      />
     </div>
     """
   end
+
+  @doc """
+  A create path the user may not take (task 01a1ae4b). Visible so members
+  learn it exists and who to ask; `aria-disabled`, still focusable, and with
+  no `phx-click`, so tapping it sends nothing and nothing can be refused.
+  Readable at AA: base-200 surface with `text-subtle`, never an opacity
+  fade, never primary. The lock is the info slot. `show_line` writes the
+  admin line on this card; every locked card points at it with
+  `aria-describedby`, so it appears once.
+  """
+  attr :id, :string, required: true
+  attr :icon, :string, required: true
+  attr :title, :string, required: true
+  attr :subtitle, :string, default: nil
+  attr :line_id, :string, required: true
+  attr :show_line, :boolean, default: false
+  attr :compact, :boolean, default: false
+  attr :class, :string, default: nil
+
+  def locked_card(assigns) do
+    assigns =
+      assigns
+      |> assign(:line_title, @admin_line_title)
+      |> assign(:line_body, @admin_line_body)
+
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      aria-disabled="true"
+      aria-describedby={@line_id}
+      data-locked="true"
+      class={[
+        "flex cursor-not-allowed flex-col items-center rounded-2xl border border-edge bg-base-200 text-center",
+        if(@compact, do: "gap-2 px-3 py-4", else: "gap-3 px-4 py-6"),
+        @class
+      ]}
+    >
+      <span class={[@icon, if(@compact, do: "h-6 w-6", else: "h-8 w-8"), "text-subtle"]} />
+      <span class={[
+        "inline-flex items-center gap-1.5 font-semibold text-subtle",
+        if(@compact, do: "text-xs", else: "text-sm")
+      ]}>
+        <span class="hero-lock-closed h-4 w-4 shrink-0 text-info" aria-hidden="true" />
+        {@title}
+      </span>
+      <span :if={@subtitle} class="text-xs text-subtle">{@subtitle}</span>
+      <span
+        :if={@show_line}
+        id={@line_id}
+        data-role="admin-line"
+        class="flex flex-col text-[13px] font-normal leading-snug text-subtle"
+      >
+        <span>{@line_title}</span>
+        <span>{@line_body}</span>
+      </span>
+    </button>
+    """
+  end
+
+  @doc """
+  The admin line on its own, for a grid whose locked tiles are too small to
+  carry it (the empty-state grid). Rendered once; tiles reference `id`.
+  """
+  attr :id, :string, required: true
+
+  def admin_line_note(assigns) do
+    assigns =
+      assigns
+      |> assign(:line_title, @admin_line_title)
+      |> assign(:line_body, @admin_line_body)
+
+    ~H"""
+    <p
+      id={@id}
+      data-role="admin-line"
+      class="flex w-full max-w-sm items-start gap-2 rounded-2xl bg-base-200 px-3 py-2 text-left text-[13px] leading-snug text-subtle"
+    >
+      <span class="hero-lock-closed mt-0.5 h-4 w-4 shrink-0 text-info" aria-hidden="true" />
+      <span class="flex flex-col">
+        <span>{@line_title}</span>
+        <span>{@line_body}</span>
+      </span>
+    </p>
+    """
+  end
+
+  # The picker replaces the harness form while metered usage is on, unless
+  # the person chose their own model subscription instead.
+  defp metered?(%{status: status}) when status != :own_login, do: true
+  defp metered?(_), do: false
 
   # Name and harness, nothing else: the token, the user and the unit are the
   # install's job. Codex CLI stays disabled until suite-cli's `suite codex`
@@ -593,7 +737,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
           <div class="flex flex-wrap gap-2">
             <label
               :for={color <- Platform.Agents.ColorPalette.all()}
-              class="cursor-pointer"
+              class="relative cursor-pointer"
               title={color.label}
             >
               <input
@@ -770,7 +914,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
           <div class="flex flex-wrap gap-2">
             <label
               :for={behavior <- ~w(chat dispatch dispatch_and_chat)}
-              class="cursor-pointer"
+              class="relative cursor-pointer"
               title={behavior_label(behavior)}
             >
               <input

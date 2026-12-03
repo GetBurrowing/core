@@ -167,9 +167,16 @@ def _customer_refs(m):
         refs[access[key]] = f"access.{key}"
     if m["auth"]["client_secret_ref"]:
         refs[m["auth"]["client_secret_ref"]] = "auth.client_secret_ref"
+    if m["agents"]["profile"] != "off" and m["agents"]["starter_api_key_ref"]:
+        refs[m["agents"]["starter_api_key_ref"]] = "agents.starter_api_key_ref"
     for key in ("access_key_ref", "secret_key_ref"):
         if m["backup"][key]:
             refs[m["backup"][key]] = f"backup.{key}"
+    if m["hosting"]["link_token_ref"]:
+        refs[m["hosting"]["link_token_ref"]] = "hosting.link_token_ref"
+    sm = m["system_mail"]
+    if sm["smtp_host"] and sm["smtp_password_ref"]:
+        refs[sm["smtp_password_ref"]] = "system_mail.smtp_password_ref"
     return refs
 
 
@@ -196,7 +203,7 @@ def plan(manifest):
         svc.secret_files = dict(entry.secret_files(ctx))
         svc.ports = entry.ports_for(ctx)
         svc.gpu = entry.gpu(ctx)
-        svc.healthcheck = entry.healthcheck
+        svc.healthcheck = entry.healthcheck_for(ctx)
         svc.networks = tuple(entry.networks(ctx))
         svc.systemd_init = entry.systemd_init
         svc.own_env_file = entry.own_env_file

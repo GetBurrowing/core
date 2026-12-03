@@ -212,6 +212,7 @@ defmodule Platform.Role do
     Platform.CodeMode.Store,
     Platform.Push.RelayRateLimit,
     Platform.Calendar.BookingRateLimit,
+    Platform.SignIn.EmailSetupRateLimit,
     Platform.Feedback.BrokerRateLimit,
     # Grant-request junk counters (task 01a1b362): read by the grant
     # endpoint's gate, so it serves requests.
@@ -228,9 +229,22 @@ defmodule Platform.Role do
     Platform.Meetings.SayRegistry,
     Platform.Meetings.VoiceSeatCache,
     Platform.Meetings.AgentActivity.Store,
+    # ETS owner: the meetings readiness cache. Its one timer fires once at
+    # boot to log the not-ok pieces; it reads, never writes (task 01a223a2).
+    Platform.Meetings.Readiness.Cache,
+    # ETS owner: per-room meeting service tiers. Its timer is armed only by a
+    # LiveKit webhook request on this node, for the room it named (01a223a2).
+    Platform.Meetings.ServiceState,
+    # ETS owner: metered agents' per-agent guard counters, read and written on
+    # the LLM relay's request path; its only timer prunes old minute keys and
+    # never touches the DB (task 01a22e24 stage 3).
+    Platform.Hosting.AgentGuard,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
+    # Inert: an empty Task.Supervisor; a task starts only when a person's
+    # text turn reaches the Voice front door on this node (task 01a2239d).
+    Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
     # Inert: seeded from its own @built_in_steps in init/1, and the task
     # transition request path reads it (lifecycle/executor.ex).
     Platform.Lifecycle.StepRegistry,
@@ -248,9 +262,14 @@ defmodule Platform.Role do
     Platform.Orchestration.TaskRouterSupervisor,
     Platform.Chat.AttentionRouter,
     Platform.Federation.DeadLetterReplay,
+    # Holds and redelivers chat to runtimes on timers: it acts.
+    Platform.Federation.DeliveryQueue,
     Platform.Federation.Peers.Supervisor,
     Platform.Federation.Peers.Boot,
     Platform.Chat.ContextPlane,
+    # Telemetry consumer that reads the DB on every post and on boot
+    # (task 01a233b6): it goes where ContextPlane goes.
+    Platform.Chat.RecentElsewhere.Index,
     Platform.Chat.ReplyFailure.Watchdog,
     Platform.AgentHost.Reconciler,
     # Dev only (BURROW_FAKE_AGENT_HOST=1, task 01a10315 stage 4): joins the
@@ -274,6 +293,8 @@ defmodule Platform.Role do
     Platform.Responsibilities.StallRegistry,
     Platform.Meetings.SummarizerSweeper,
     Platform.Meetings.CandidateSweeper,
+    # Retries pending feedback intake records every 5 minutes (task 01a1e670).
+    Platform.Feedback.IntakeSweeper,
     Platform.Meetings.CompletionSweeper,
     Platform.Security.Sweeper,
     Platform.Chat.SpacePurger,
@@ -282,9 +303,18 @@ defmodule Platform.Role do
     Platform.Files.Purger,
     Platform.Prototypes.Purger,
     Platform.Memory.Insights.Purger,
+    Platform.Habits.Pruner,
+    Platform.Calendar.DraftPruner,
     Platform.Memory.Insights.Disseminator,
     Platform.Files.CatalogEmitter,
     Platform.Tasks.DeployMergeReconciler,
+    # Hourly outbound POST of usage counts (task 01a1b678 stage 2).
+    Platform.Sharing.UsageBatcher,
+    # Polls Burrow Cloud's install link on a timer and applies it (task
+    # 01a22918 stage 1): it acts. `:ignore` unless the link env is set.
+    Platform.Hosting.CloudLink,
+    # Scheduled pack application belongs to the full node only.
+    Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
     Platform.Federation.NodeClient,
     :meetings_sender_seed,
@@ -292,7 +322,11 @@ defmodule Platform.Role do
     Platform.Mail.Outbox,
     :canvas_search_backfill,
     :burrow_docs_seed,
-    :default_space_seed
+    :default_space_seed,
+    # Once-per-install meeting cohost profile import (task 01a22de1).
+    :cohost_profile_import,
+    # Once-per-install pocket-id email login code switch (task 01a1e65e).
+    :pocket_id_email_login_code
   ]
 
   # Web children that `Platform.Application.children/2` adds only under :web,
@@ -310,13 +344,23 @@ defmodule Platform.Role do
     Platform.Agents.SystemEventScheduler,
     Platform.Responsibilities.Router,
     Platform.Mail.Outbox,
-    Platform.Memory.Insights.Disseminator
+    Platform.Memory.Insights.Disseminator,
+    # Each node would send its own batch under one install id.
+    Platform.Sharing.UsageBatcher,
+    Platform.InstructionPacks.Poller
   ]
 
   # ── stage 4 tables ─────────────────────────────────────────────────────
 
   @effects [
     # :push. Notifications fan-out and direct Push sends.
+    %{
+      kind: :push,
+      file: "lib/platform/hosting/usage_notices.ex",
+      class: :follows_caller,
+      note:
+        "50%/90% agent usage push to install admins, once per period; runs in a TaskSupervisor child after a relay request or a CloudLink poll (task 01a22e24)"
+    },
     %{
       kind: :push,
       file: "lib/platform/inbox.ex",
@@ -371,6 +415,13 @@ defmodule Platform.Role do
     },
     %{
       kind: :push,
+      file: "lib/platform/mail/triage.ex",
+      class: :background,
+      note:
+        "notify_top/2 pushes a top-tier email (no subject, sender or body) from on_inbound/2, which only Mail.Triage.Subscriber calls; full only"
+    },
+    %{
+      kind: :push,
       file: "lib/platform/memory/insights/disseminator.ex",
       class: :both,
       note:
@@ -400,7 +451,13 @@ defmodule Platform.Role do
       kind: :mail,
       file: "lib/platform/mail/deliverer.ex",
       class: :wire,
-      note: "the one Swoosh call site"
+      note: "the Swoosh call site for agent mail accounts"
+    },
+    %{
+      kind: :mail,
+      file: "lib/platform/mail/system.ex",
+      class: :wire,
+      note: "the install-wide system sender (invites, sign-in mail): the other Swoosh call site"
     },
     # :agent_dispatch.
     %{
@@ -440,16 +497,17 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
-      file: "lib/platform/accounts/user_avatar_cache.ex",
-      class: :request,
-      note: "read-only avatar GET on render"
+      file: "lib/platform/net/guarded_fetch.ex",
+      class: :follows_caller,
+      note:
+        "the one SSRF-guarded Req.request site, shared by UserAvatarCache (avatar GET on render, request path) and LinkUnfurls fetch (supervised, follows caller)"
     },
     %{
       kind: :http,
-      file: "lib/platform/chat/link_unfurls/fetcher.ex",
-      class: :follows_caller,
+      file: "lib/platform/agents/endpoint_check.ex",
+      class: :request,
       note:
-        "SSRF-guarded GET of an outside link's page or fixed oEmbed endpoint; caller is LinkUnfurls.ensure/2's supervised fetch (task 01a1a944 stage 2)"
+        "Connect your AI's Test connection: one POST <base_url>/chat/completions from the LiveView's start_async task, admin-only (task 01a2337d stage 4)"
     },
     %{
       kind: :http,
@@ -513,6 +571,13 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
+      file: "lib/platform/instruction_packs/download.ex",
+      class: :follows_caller,
+      note:
+        "bounded signed-pack transport with no trigger of its own; runs only where its caller fetches a release"
+    },
+    %{
+      kind: :http,
       file: "lib/platform/feedback/github_publisher/broker.ex",
       class: :request,
       note: "feedback_submit through the broker"
@@ -535,6 +600,27 @@ defmodule Platform.Role do
       class: :request,
       note:
         "Lifecycle edge on a task transition, in the transition's process; StepRegistry is web"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/meetings/readiness.ex",
+      class: :request,
+      note:
+        "probe/0: one ListRooms POST and one GET per speech endpoint, only from the keyed /health?deep=meetings request (task 01a223a2)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/hosting/cloud_link.ex",
+      class: :background,
+      note:
+        "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/meeting_stt_relay_controller.ex",
+      class: :request,
+      note:
+        "the transcriber's STT relay forwards each request to the usage gateway or the install's own key, in the request (task 01a22918 stage 1)"
     },
     %{
       kind: :http,
@@ -581,6 +667,20 @@ defmodule Platform.Role do
       file: "lib/platform/vault/oauth.ex",
       class: :both,
       note: "OAuth callback is request; token refresh is Vault.RefreshWorker, full only"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/hosting/agent_usage.ex",
+      class: :follows_caller,
+      note:
+        "usage gateway GETs (/models, /usage, /balance) with the held bgw_; callers are the LLM relay request, NativeAgents.create and UsageNotices (task 01a22e24)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/agent_llm_relay_controller.ex",
+      class: :request,
+      note:
+        "metered agents' LLM relay: streams one agent request to the usage gateway (task 01a22e24)"
     }
   ]
 
@@ -620,6 +720,12 @@ defmodule Platform.Role do
       note: "MCP tool surface; with no table and no peer, reads answer the empty default"
     },
     %{
+      target: "Platform.Chat.RecentElsewhere.Index: space/2, agent_spaces/2",
+      handling: :peer,
+      note:
+        "dispatch's recent-elsewhere block (task 01a233b6); with no table and no peer, reads answer nil and []"
+    },
+    %{
       target: "Platform.Chat.ReplyFailure.Watchdog: activity/1, arm/1",
       handling: :tolerates,
       note: "whereis guard; runtime channel and MCP controller. The watch it feeds runs on prod"
@@ -645,6 +751,13 @@ defmodule Platform.Role do
       handling: :tolerates,
       note:
         "a cast to an unregistered name is a no-op; runtimes reconnect to prod, whose channel schedules it"
+    },
+    %{
+      target:
+        "Platform.Federation.DeliveryQueue (hold/3, sent/4, ack/2, runtime_joined/1, held_in_space/1)",
+      handling: :tolerates,
+      note:
+        "whereis guard; each returns its default (:disabled, :ok, :unknown, %{}), so a web node fails a held message the old way; runtimes connect to prod, whose channel and dispatcher reach the queue"
     },
     %{
       target: "Platform.Mail.Outbox.nudge/0",
@@ -674,7 +787,7 @@ defmodule Platform.Role do
     },
     %{
       target:
-        "Platform.Chat.AttentionRouter: mentioned?/2,3, extract_bracketed_tokens/1, untrusted_inbound?/1",
+        "Platform.Chat.AttentionRouter: mentioned?/2,3, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2, caller_suppressed?/1",
       handling: :pure,
       note: "Platform.Chat and Responsibilities.Router call them; no process state"
     },

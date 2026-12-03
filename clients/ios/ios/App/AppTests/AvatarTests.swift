@@ -87,10 +87,12 @@ final class AvatarTests: XCTestCase {
         super.tearDown()
     }
 
-    private func fetcher() -> AvatarFetcher {
+    private func fetcher(timeouts: (request: TimeInterval, resource: TimeInterval) = (AvatarFetcher.requestTimeout, AvatarFetcher.resourceTimeout))
+        -> AvatarFetcher
+    {
         AvatarFetcher(
             tokens: MemoryTokenStore(tokens: [host: bearer, "idp.example": "a-bearer-for-another-host"]), cacheDirectory: cache,
-            protocolClasses: [AvatarStubProtocol.self], now: { [unowned self] in self.now })
+            protocolClasses: [AvatarStubProtocol.self], now: { [unowned self] in self.now }, timeouts: timeouts)
     }
 
     private func png(_ color: UIColor, size: CGFloat = 64, opaque: Bool = true) -> Data {
@@ -195,14 +197,22 @@ final class AvatarTests: XCTestCase {
         XCTAssertEqual(AvatarStubProtocol.requests.count, 1)
     }
 
+    /// The ten minutes are the injected clock's, never the wall's. The
+    /// session's 2 s request bound is NOT under test here, and under a loaded
+    /// simulator it fired on the retry (a request timeout, so a nil the test
+    /// read as "not retried"). So this fetcher's bound is one a stub that
+    /// answers at once cannot reach, and the PNG is rendered before the stub
+    /// is armed rather than on the URL loading thread. The real bound has its
+    /// own test (testAHostThatHoldsTheResponseFor10SecondsIsAbandonedWithin3).
     func testAFailureIsRememberedForTenMinutesThenRetried() async {
         AvatarStubProtocol.answer = { _ in .init(status: 500) }
-        let f = fetcher()
+        let f = fetcher(timeouts: (request: 120, resource: 120))
         _ = await f.fetch(agentURL, installHost: host)
         now += 9 * 60
         _ = await f.fetch(agentURL, installHost: host)
         XCTAssertEqual(AvatarStubProtocol.requests.count, 1)
-        AvatarStubProtocol.answer = { _ in .init(body: self.png(.red)) }
+        let red = png(.red)
+        AvatarStubProtocol.answer = { _ in .init(body: red) }
         now += 2 * 60
         let retried = await f.fetch(agentURL, installHost: host)
         XCTAssertNotNil(retried)

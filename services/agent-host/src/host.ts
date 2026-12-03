@@ -8,8 +8,12 @@
  *        agent.pane                   {agent_id, lines, ref}              read only (pane.ts)
  *        agent.file_read              {agent_id, key, ref}                one file, redacted (files.ts)
  *        agent.check_auth             {agent_id, ref}                     does its API key work? (auth.ts)
+ *        agent.claude_login_start     {agent_id, ref}                     start its own `claude auth login` (claude_login.ts)
+ *        agent.claude_login_code      {agent_id, ref, code}               the owner's pasted code, to that login's stdin only
+ *        agent.claude_logout          {agent_id, ref}                     `claude auth logout` as the agent
  *        host.env_names               {agent_id?, ref}                    env NAMES only, never values
  *        host.admin                   {op, service, tag?, ref}            restart|deploy|rollback, full_root only
+ *   join hello                        {profile, full_root, features}      features: HOST_FEATURES
  *   out  host.inventory               {profile, agents: [observation]}   on every join
  *        agent.state                  observation                         on every change
  *        agent.log                    {ref, agent_id, lines}
@@ -17,6 +21,9 @@
  *        agent.file                   {ref, agent_id, content, sha256} | {ref, agent_id, error}
  *        agent.auth                   {ref, agent_id, result}             ok | rejected | unknown
  *        agent.restarted              {ref, agent_id, outcome, before, after}   tool snapshots, names only
+ *        agent.claude_login           {ref, agent_id, result, url?, account?, plan?}
+ *                                     url (start only) | ok (+ account, plan) | bad_code |
+ *                                     no_subscription | no_session | failed
  *        host.reply                   {ref, result}                       answer to host.env_names | host.admin
  *
  * An observation's `login` is `{step}`, except a Codex agent at its device
@@ -24,6 +31,15 @@
  * core shows the owner the auth.openai.com URL and the one-time code to
  * enter there (agents.ts `deviceLogin`, codex_login.ts). A new code is a
  * change, so it is reported like any other (`key` includes `login`).
+ *
+ * A Claude login (task 01a1b365; it reverses 01a17b10's "Burrow never relays
+ * a Claude login" for the owner's own agent on the same install): the
+ * claude.com sign-in URL goes ONLY into the ref'd `agent.claude_login` reply
+ * to the start that asked for it, never into an observation, `agent.state`
+ * or the inventory; the pasted code goes only to that login child's stdin
+ * and is never echoed, logged or put in an argv. `claude auth status --json`
+ * decides the reply, and an `ok` restarts the agent's unit so `burrow claude`
+ * starts logged in.
  *
  * An agent whose key a check found `rejected` reads `needs_login` (detail
  * `auth_error`) until its next start, which is the only thing that can give
@@ -43,16 +59,21 @@ import {
   parseStart,
   statusSaysLogin,
   startAgent,
+  knownSecrets,
+  readPiStatus,
+  type PiStatus,
   stopAgent,
   type AgentsDeps,
   type Observation,
   type StartCommand,
 } from "./agents.ts";
-import { checkApiKey, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
+import { checkApiKey, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
 import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.ts";
-import { homeDir, isAgentId, userName, workDir } from "./ids.ts";
+import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
-import { agentPane } from "./pane.ts";
+import { agentPane, redactSandboxedOutput } from "./pane.ts";
+import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
+import { assertNoSecretsInArgv } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
 import type { Payload } from "./phoenix.ts";
 
@@ -61,6 +82,18 @@ export interface Transport {
 }
 
 export const WATCH_MS = 5_000;
+
+/**
+ * Commands this host handles that a host built before them silently ignores.
+ * Core reads the list from the hello and refuses a command the connected host
+ * does not list, at once and by name, instead of pushing it into a host that
+ * will never answer. A full_machine host's daemon is installed at boot from the
+ * agent-host image and is not moved by core's updater, so it can be older than
+ * core: a hosted install's ran 31 Oct code with no Claude login while its
+ * core asked for one, and every "Connect AI" waited out core's 35 s for
+ * nothing and showed "Burrow didn't answer".
+ */
+export const HOST_FEATURES = ["claude_login"] as const;
 
 export class Host {
   private readonly last = new Map<string, string>();
@@ -77,7 +110,11 @@ export class Host {
     private readonly fullRoot: boolean = false,
     private readonly docker: DockerFetch | null = null,
     restart?: Partial<RestartDeps>,
+    claude?: ClaudeLogin,
   ) {
+    this.claude =
+      claude ??
+      new ClaudeLogin({ spawn: liveLoginSpawn(deps.secrets, assertNoSecretsInArgv), runner: deps.runner, secrets: deps.secrets, log: deps.log });
     this.restartDeps = {
       snapshot: (user) => snapshotTools({ runner: deps.runner }, user),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -89,10 +126,14 @@ export class Host {
   }
 
   private readonly restartDeps: RestartDeps;
+  private readonly claude: ClaudeLogin;
 
-  /** The host's hello: its profile, and whether full root is on. */
+  /**
+   * The host's hello: its profile, whether full root is on, and the commands
+   * it understands beyond the original set ({@link HOST_FEATURES}).
+   */
   hello(): Payload {
-    return { profile: this.profile, full_root: this.fullRoot };
+    return { profile: this.profile, full_root: this.fullRoot, features: [...HOST_FEATURES] };
   }
 
   /** Env names (never values) of one agent's env file. Answered as `host.reply`. */
@@ -279,6 +320,15 @@ export class Host {
   async handlePane(payload: Payload, pane: PaneDeps = { statusSaysLogin }): Promise<void> {
     const { agent_id: agentId, lines, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return;
+    const env = this.auth.readEnv(agentId);
+    if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
+      // No pane: the bridge's own journal lines, scrubbed again with the
+      // endpoint rules and every secret this host holds (pane.ts).
+      const raw = await agentLogs(this.deps, agentId, typeof lines === "number" ? lines : 80);
+      const out = redactSandboxedOutput(raw, [...knownSecrets(env), ...this.deps.secrets.values()]);
+      await this.transport.push("agent.pane", { ref, agent_id: agentId, lines: out.lines, hidden: out.hidden, harness: SANDBOXED_HARNESS });
+      return;
+    }
     const out = await agentPane(this.deps.runner, agentId, typeof lines === "number" ? lines : 80, pane.statusSaysLogin(agentId));
     await this.transport.push("agent.pane", { ref, agent_id: agentId, lines: out.lines, hidden: out.hidden });
   }
@@ -312,7 +362,11 @@ export class Host {
     const { agent_id: agentId, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return Promise.resolve();
     return this.enqueue(agentId, async () => {
-      const result = await checkApiKey(this.auth.readEnv(agentId), this.auth.fetch);
+      const env = this.auth.readEnv(agentId);
+      const result =
+        env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
+          ? piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId))
+          : await checkApiKey(env, this.auth.fetch);
       this.deps.log(`agent ${agentId}: API key check: ${result}`);
       await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
       if (result === "rejected") {
@@ -321,9 +375,60 @@ export class Host {
       }
     });
   }
+
+  /**
+   * `agent.claude_login_start` (claude_login.ts): a fresh `claude auth
+   * login` as the agent, answered `agent.claude_login {ref, agent_id,
+   * result: "url", url}`. The URL is in that reply and nowhere else.
+   */
+  handleClaudeLoginStart(payload: Payload): Promise<void> {
+    const t = loginTarget(payload);
+    if (t === null) return Promise.resolve();
+    return this.enqueue(t.agentId, async () => {
+      const reply = await this.claude.start(t.agentId);
+      await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, ...reply });
+    });
+  }
+
+  /**
+   * `agent.claude_login_code`: the code is taken out of the payload at once
+   * (nothing that later logs or inspects the payload can see it) and goes
+   * only to the waiting login's stdin. On `ok` the agent's unit restarts.
+   */
+  handleClaudeLoginCode(payload: Payload): Promise<void> {
+    const code = payload.code;
+    delete payload.code;
+    const t = loginTarget(payload);
+    if (t === null) return Promise.resolve();
+    return this.enqueue(t.agentId, async () => {
+      const reply = await this.claude.submit(t.agentId, code);
+      await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, ...reply });
+      if (reply.result !== "ok") return;
+      const r = await this.deps.runner.run(restartArgv(t.agentId));
+      if (r.exitCode !== 0) this.deps.log(`agent ${t.agentId}: restart after claude login failed: ${r.stderr.trim()}`);
+      await this.report(await this.observe(t.agentId), true);
+    });
+  }
+
+  /** `agent.claude_logout`: `claude auth logout` as the agent; `claude auth status` decides the reply. */
+  handleClaudeLogout(payload: Payload): Promise<void> {
+    const t = loginTarget(payload);
+    if (t === null) return Promise.resolve();
+    return this.enqueue(t.agentId, async () => {
+      const reply = await this.claude.logout(t.agentId);
+      await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, ...reply });
+    });
+  }
 }
 
 export const RESTART_WAIT_MS = 90_000;
+
+/** `{agent_id, ref}` of a Claude login command, or null when either is not there. */
+function loginTarget(payload: Payload): { agentId: string; ref: string } | null {
+  const { agent_id: agentId, ref } = payload;
+  if (!isAgentId(agentId) || typeof ref !== "string" || ref === "") return null;
+  return { agentId, ref };
+}
 
 export interface RestartDeps {
   snapshot(user: ProbeUser): Promise<ToolSnapshot>;
@@ -337,6 +442,8 @@ export interface RestartDeps {
 export interface AuthDeps {
   readEnv(agentId: string): Record<string, string> | null;
   fetch: Fetch;
+  /** The sandboxed harness's status file (agents.ts readPiStatus). */
+  readPiStatus?(agentId: string): PiStatus | null;
 }
 
 export const liveAuthDeps: AuthDeps = {

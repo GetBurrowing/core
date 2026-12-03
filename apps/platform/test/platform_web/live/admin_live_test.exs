@@ -26,13 +26,22 @@ defmodule PlatformWeb.AdminLiveTest do
     {"federation", "/admin/federation"},
     {"usage", "/control/usage"},
     {"users", "/admin/users"},
+    # Task 01a1934d stage 3: reported chat messages.
+    {"reports", "/admin/reports"},
+    {"games", "/admin/games"},
     {"orgs", "/admin/orgs"},
     {"vault", "/admin/vault"},
     {"branding", "/admin/branding"},
+    # Task 01a22de1 stage 3: the install's meeting cohost profile.
+    {"meeting-cohost", "/admin/meeting-cohost"},
     {"themes", "/admin/themes"},
     {"prototypes", "/admin/prototypes"},
     {"insights", "/admin/insights"},
     {"link-unfurls", "/admin/link-unfurls"},
+    {"updates", "/admin/updates"},
+    # Task 01a223a2 stage 4: the Meetings status row, linking to the latest
+    # readiness check.
+    {"meetings", "/health"},
     {"external-logins", "/admin/external-logins"},
     {"recovery", "/admin/recovery"}
   ]
@@ -80,7 +89,9 @@ defmodule PlatformWeb.AdminLiveTest do
       __changed__: nil,
       access_scope: scope,
       sign_in_admin?: sign_in?,
-      connect_ai?: false
+      connect_ai?: false,
+      meetings_line: "Meetings: all working",
+      agent_usage: nil
     })
     |> rendered_to_string()
   end
@@ -91,6 +102,7 @@ defmodule PlatformWeb.AdminLiveTest do
 
     assert cards(html) == @always
     assert has_element?(view, "h1[data-role=admin-heading]", "Admin")
+    assert has_element?(view, "[data-role=admin-meetings-status]", "Meetings:")
     refute html =~ "Admin · Operations"
 
     # Each card is the panel anatomy: an h3, a subtle p and an always-visible

@@ -95,7 +95,7 @@ defmodule Platform.Responsibilities.Router do
   ## Fire outcomes (ADR-0046)
 
   `fire_trigger/2,3` returns `t:fire_outcome/0` —
-  `{:ok, :dispatched} | {:ok, :unfilled} | {:ok, :placeholder} | {:ok, :no_measurement} | {:error, term()}`
+  `{:ok, :dispatched} | {:ok, :unfilled} | {:ok, :placeholder} | {:ok, :contributor_absent} | {:ok, :retired} | {:ok, :no_measurement} | {:ok, :handled} | {:error, term()}`
   — so a caller can tell "nobody holds this responsibility" apart from
   "the dispatch died". ADR-0046 requires a per-step
   `not_applicable | complete | failed` and those two states used to be the
@@ -143,6 +143,17 @@ defmodule Platform.Responsibilities.Router do
       is `not_applicable`, not `failed`; it gets its own tag rather than
       reusing `:unfilled` because an assignee may well exist — what is
       missing is the handler's downstream half, not a role holder.
+    * `{:ok, :contributor_absent}` — the row was contributed by a
+      `Platform.Extension` (`metadata["contributed_by"]`) that is no longer
+      registered, so it is skipped before assignee resolution (task
+      01a22de1 stage 4). Nothing was attempted: `not_applicable`.
+    * `{:ok, :retired}` — the row's feature resolves to `{:retired, _}` in
+      `Platform.Responsibilities.Providers` (e.g. `security.*`, owned by the
+      Sweeper, and `showrunner.*`, moved out of core in task 01a22de1 stage
+      5). A retired feature has no Router provider by design, so the row is
+      skipped before assignee resolution: `not_applicable`. Until task
+      01a22de1 stage 5 such a row still dispatched with no provider and its
+      answer was discarded.
     * `{:ok, :no_measurement}` — the assignee is a native/federated agent
       and the provider's `build_prompt/1` refused with
       `{:no_measurement, reason}` (currently only
@@ -152,6 +163,10 @@ defmodule Platform.Responsibilities.Router do
       statement than the `:no_work` envelopes `@no_work_refusals`
       dispatches. Native-only: `dispatch_external/5` already aborts on
       any `{:error, _}` refusal, `:no_measurement` included.
+    * `{:ok, :handled}` — an assignee was resolved and the provider's
+      `gather_context/2` did the whole job server-side, returning
+      `{:handled, summary}` (today only `Handlers.UxFrictionWatch`). No
+      prompt was built and nothing was dispatched. Maps to `complete`.
     * `{:error, term()}` — an assignee existed and the dispatch died.
       Maps to the ADR's `failed`.
 
@@ -164,7 +179,10 @@ defmodule Platform.Responsibilities.Router do
           {:ok, :dispatched}
           | {:ok, :unfilled}
           | {:ok, :placeholder}
+          | {:ok, :contributor_absent}
+          | {:ok, :retired}
           | {:ok, :no_measurement}
+          | {:ok, :handled}
           | {:error, term()}
 
   @default_check_interval_ms :timer.seconds(60)
@@ -208,7 +226,8 @@ defmodule Platform.Responsibilities.Router do
           subscribed_topics: MapSet.t(binary()),
           compiled_chat_patterns: [{Regex.t(), Responsibility.t()}],
           chat_telemetry_handler_id: binary(),
-          now_fn: (-> DateTime.t())
+          now_fn: (-> DateTime.t()),
+          event_row_reader: (binary() -> Responsibility.t() | nil)
         }
 
   # ── start_link / init ──────────────────────────────────────────────────────
@@ -234,6 +253,12 @@ defmodule Platform.Responsibilities.Router do
     # path goes through this fun, so a test can drive simulated time; see
     # the `{:tick_at, now}` clause.
     now_fn = Keyword.get(opts, :now_fn, &DateTime.utc_now/0)
+
+    # Fire-time re-read seam (task 01a1eaf6). `fire_matches/3` re-reads each
+    # event_topic match through this fun before firing; a test injects a
+    # raising reader to pin the fall-back-to-held-copy path. A start option,
+    # not an Application env hook.
+    event_row_reader = Keyword.get(opts, :event_row_reader, &Responsibilities.get_by_key/1)
 
     {snapshot, by_trigger} = walk_registry()
 
@@ -270,7 +295,8 @@ defmodule Platform.Responsibilities.Router do
       subscribed_topics: subscribed_topics,
       compiled_chat_patterns: compiled_chat_patterns,
       chat_telemetry_handler_id: chat_telemetry_handler_id,
-      now_fn: now_fn
+      now_fn: now_fn,
+      event_row_reader: event_row_reader
     }
 
     {:ok, state}
@@ -316,11 +342,16 @@ defmodule Platform.Responsibilities.Router do
   rescheduled from now; a row no longer returned (disabled, deleted,
   or moved off cron) leaves the bucket and the schedule. The per-row
   `cron_last_fire` debounce is carried forward untouched.
+
+  The `event_topics` bucket is re-read in the same pass (task 01a1eaf6
+  stage 4 review), subscribing to any newly declared topic, so an
+  event_topic row's `trigger_config` change takes effect without a restart
+  as well.
   """
   @spec reload_cron(GenServer.server()) :: :ok
   def reload_cron(server \\ __MODULE__), do: GenServer.call(server, :reload_cron)
 
-  @doc "PubSub topic that carries `{:responsibilities_changed, :cron}`."
+  @doc "PubSub topic that carries `{:responsibilities_changed, :cron | :all}`."
   @spec changed_topic() :: binary()
   def changed_topic, do: @changed_topic
 
@@ -449,7 +480,7 @@ defmodule Platform.Responsibilities.Router do
   end
 
   def handle_call(:reload_cron, _from, state) do
-    {:reply, :ok, reload_cron_bucket(state)}
+    {:reply, :ok, state |> reload_cron_bucket() |> reload_event_topic_bucket()}
   end
 
   @impl GenServer
@@ -473,8 +504,13 @@ defmodule Platform.Responsibilities.Router do
   # matches this message too, would hand it to `fire_event_match/3` as an
   # event named "responsibilities_changed", and the reload would silently
   # never happen.
-  def handle_info({:responsibilities_changed, :cron}, state) do
-    {:noreply, reload_cron_bucket(state)}
+  #
+  # Every reload re-reads the `event_topics` bucket too (task 01a1eaf6 stage 4
+  # review): a writer that changes an event_topic row's `trigger_config`
+  # (a provisioning function writing a `space_id` onto an event_topic row)
+  # used to leave this process firing its boot-time copy until a restart. `:all` is the explicit spelling for such writers.
+  def handle_info({:responsibilities_changed, kind}, state) when kind in [:cron, :all] do
+    {:noreply, state |> reload_cron_bucket() |> reload_event_topic_bucket()}
   end
 
   # Chat ingest fan-out: a sibling subscriber to AttentionRouter. The
@@ -629,14 +665,34 @@ defmodule Platform.Responsibilities.Router do
   # Shared fan-out for both delivery envelopes. `topic` in trigger_meta
   # is always the topic the responsibility DECLARED, which for the
   # topic-as-head path is by construction the delivery topic too.
+  #
+  # Each match is re-read before it fires, so a `trigger_config` written by a
+  # process whose `responsibilities:changed` broadcast never reached this node
+  # (a mix task in its own VM) still takes effect. A row since disabled or
+  # moved off event_topic does not fire; a failed read fires the held copy.
   defp fire_matches(matches, payload, state) when is_list(matches) do
-    Enum.each(matches, fn responsibility ->
+    matches
+    |> Enum.flat_map(&current_event_row(&1, Map.get(state, :event_row_reader)))
+    |> Enum.each(fn responsibility ->
       fire_trigger(
         responsibility,
         %{kind: :event_topic, topic: config_topic(responsibility), payload: payload},
         state
       )
     end)
+  end
+
+  defp current_event_row(%Responsibility{} = held, nil),
+    do: current_event_row(held, &Responsibilities.get_by_key/1)
+
+  defp current_event_row(%Responsibility{key: key} = held, reader) do
+    case reader.(key) do
+      %Responsibility{enabled: true, trigger_kind: "event_topic"} = row -> [row]
+      %Responsibility{} -> []
+      nil -> []
+    end
+  rescue
+    _ -> [held]
   end
 
   defp config_topic(%Responsibility{trigger_config: config}) do
@@ -740,6 +796,61 @@ defmodule Platform.Responsibilities.Router do
       {:ok, rows} -> apply_cron_reload(state, rows)
       :error -> state
     end
+  end
+
+  # Replaces the `event_topics` bucket with the enabled rows as they are now,
+  # subscribing to any topic a new or changed row declares and dropping
+  # topics no row declares any more. A failed read keeps the current bucket.
+  defp reload_event_topic_bucket(state) do
+    case safe_read_event_rows() do
+      {:ok, rows} -> apply_event_topic_reload(state, rows)
+      :error -> state
+    end
+  end
+
+  defp safe_read_event_rows do
+    {:ok, Responsibilities.get_by_trigger(:event_topic)}
+  rescue
+    error ->
+      Logger.warning(
+        "[ResponsibilityRouter] event_topic reload read failed, keeping current bucket: " <>
+          Exception.message(error)
+      )
+
+      :error
+  end
+
+  defp apply_event_topic_reload(state, rows) do
+    old_rows = state.by_trigger.event_topics
+    wanted = rows |> Enum.map(&config_topic/1) |> Enum.reject(&is_nil/1) |> MapSet.new()
+
+    added =
+      subscribe_event_topics(
+        Enum.reject(rows, &MapSet.member?(state.subscribed_topics, config_topic(&1)))
+      )
+
+    removed = MapSet.difference(state.subscribed_topics, wanted)
+
+    Enum.each(removed, fn topic ->
+      if topic != @changed_topic, do: Phoenix.PubSub.unsubscribe(@pubsub, topic)
+    end)
+
+    subscribed =
+      state.subscribed_topics
+      |> MapSet.difference(removed)
+      |> MapSet.union(added)
+
+    old_ids = MapSet.new(old_rows, & &1.id)
+
+    registry_snapshot =
+      Enum.reject(state.registry_snapshot, &MapSet.member?(old_ids, &1.id)) ++ rows
+
+    %{
+      state
+      | by_trigger: %{state.by_trigger | event_topics: rows},
+        registry_snapshot: registry_snapshot,
+        subscribed_topics: subscribed
+    }
   end
 
   defp read_cron_rows do
@@ -1041,6 +1152,12 @@ defmodule Platform.Responsibilities.Router do
         # any more than it may route an agent.
         :ok
 
+      Platform.Chat.AttentionRouter.dm_voice_record?(message, space_kind) ->
+        # A Voice tab record in a DM is a transcript of a spoken
+        # conversation, not a request: it must not fire a responsibility
+        # dispatch, any more than it routes the DM's agent.
+        :ok
+
       not is_binary(message.content) or message.content == "" ->
         :ok
 
@@ -1163,17 +1280,49 @@ defmodule Platform.Responsibilities.Router do
   @spec fire_trigger(Responsibility.t(), map(), map()) :: fire_outcome()
   def fire_trigger(%Responsibility{} = responsibility, trigger_meta, _state)
       when is_map(trigger_meta) do
-    if dispatch_inert?(responsibility) do
-      Logger.info(
-        "[ResponsibilityRouter] placeholder responsibility=#{responsibility.key} " <>
-          "— declared inert (metadata.dispatch=inert), not dispatching"
-      )
+    cond do
+      contributor_absent?(responsibility) ->
+        Logger.debug(
+          "[ResponsibilityRouter] skipping responsibility=#{responsibility.key} " <>
+            "— contributed by #{responsibility.metadata["contributed_by"]}, " <>
+            "which is not a registered extension"
+        )
 
-      {:ok, :placeholder}
-    else
-      do_fire_trigger(responsibility, trigger_meta)
+        {:ok, :contributor_absent}
+
+      match?({:retired, _}, Providers.feature_provider(responsibility.feature)) ->
+        {:retired, reason} = Providers.feature_provider(responsibility.feature)
+
+        Logger.debug(
+          "[ResponsibilityRouter] not dispatching responsibility=#{responsibility.key} — " <>
+            "feature=#{inspect(responsibility.feature)} is retired by design: #{reason}"
+        )
+
+        {:ok, :retired}
+
+      dispatch_inert?(responsibility) ->
+        Logger.info(
+          "[ResponsibilityRouter] placeholder responsibility=#{responsibility.key} " <>
+            "— declared inert (metadata.dispatch=inert), not dispatching"
+        )
+
+        {:ok, :placeholder}
+
+      true ->
+        do_fire_trigger(responsibility, trigger_meta)
     end
   end
+
+  # A row an extension contributed carries `metadata["contributed_by"]`, the
+  # `inspect/1` of that extension module (task 01a22de1 stage 4). When the
+  # extension leaves the config its rows stay, but they must not fire. This
+  # sits in the same single funnel as the inert gate, so every trigger kind
+  # honours it. A row with no stamp is core's and is never skipped here.
+  defp contributor_absent?(%Responsibility{metadata: %{"contributed_by" => by}})
+       when is_binary(by),
+       do: not Platform.Extensions.contributor_registered?(by)
+
+  defp contributor_absent?(%Responsibility{}), do: false
 
   # A row that declares `metadata["dispatch"] == "inert"` is registered
   # but deliberately not dispatchable: its handler's downstream half
@@ -1323,14 +1472,46 @@ defmodule Platform.Responsibilities.Router do
       {:refused, reason} ->
         refuse_dispatch(responsibility, agent, kind, reason, trigger_meta)
 
+      # The provider did the work in server code (task 01a1af00 stage 2,
+      # `Handlers.UxFrictionWatch`): nothing to render, nothing to send.
+      {:handled, _summary} ->
+        Logger.info(
+          "[ResponsibilityRouter] handled server-side key=#{responsibility.key} " <>
+            "agent=#{agent_slug(agent)}"
+        )
+
+        safe_stamp_last_fire(agent, Map.get(trigger_meta, :fired_at) || DateTime.utc_now())
+        emit_fired_telemetry(responsibility, agent, :server_side)
+        {:ok, :handled}
+
       {:ok, ctx} ->
-        context = Map.put(ctx, :__responsibility__, responsibility)
+        context =
+          ctx
+          |> Map.put(:__responsibility__, responsibility)
+          |> put_agent_kind(agent)
+
         rendered = build_prompt_via_provider(provider_module, context)
 
         case kind do
           "external" -> dispatch_external(responsibility, agent, trigger_meta, context, rendered)
           _ -> dispatch_native(responsibility, agent, trigger_meta, kind, context, rendered)
         end
+    end
+  end
+
+  # The prompt a provider renders can depend on HOW the answer comes back:
+  # an external agent's HTTP reply is read and handed to `handle_output/3`,
+  # while a native/federated agent gets a one-way signal and must return its
+  # work through a tool. `ExternalDispatcher` already classified the agent,
+  # but only AFTER `build_prompt/1` ran and only on the external path, so a
+  # native assignee's prompt was rendered with `agent_kind: nil` and told it
+  # to reply in plain text (`Handlers.MeetingSummarize`, the lost-summary
+  # bug). Classifying here, above the branch, gives both paths the same
+  # answer before rendering. A kind the gatherer already set wins.
+  defp put_agent_kind(context, agent) do
+    case Map.get(context, :agent_kind) do
+      nil -> Map.put(context, :agent_kind, Platform.Agents.Kind.classify(agent))
+      _ -> context
     end
   end
 
@@ -1557,6 +1738,7 @@ defmodule Platform.Responsibilities.Router do
          function_exported?(provider_module, :gather_context, 2) do
       case safe_provider_gather(provider_module, responsibility, meta) do
         {:ok, ctx} when is_map(ctx) -> {:ok, ctx}
+        {:handled, summary} when is_map(summary) -> {:handled, summary}
         {:error, reason} -> {:refused, reason}
         other -> {:refused, {:unexpected_gather_shape, other}}
       end

@@ -1,5 +1,8 @@
 import Config
 
+# Instruction pulls are explicit in tests; never start a background broker request.
+config :platform, :start_instruction_pack_poller, false
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :platform, PlatformWeb.Endpoint,
@@ -223,6 +226,15 @@ config :platform, :start_space_purger, false
 # every mail test's inbound row from outside every sandbox.
 config :platform, :start_experiments_mail_subscriber, false
 
+# Mail triage Subscriber (task 01a1f426 stage 3): tests start it with
+# start_supervised/1 inside their own sandbox.
+config :platform, :start_mail_triage_subscriber, false
+
+# Usage counts batcher (task 01a1b678 stage 2): tests start it with
+# start_supervised/1 and drive `flush/2`. Left on it would POST to the broker
+# stub from outside every test.
+config :platform, :start_usage_batcher, false
+
 # Canvas body search backfill (task 01a07402 stage 3): tests call `run/1`
 # directly inside the DataCase sandbox. Left on at boot it would run against
 # the real test database from outside every sandbox, indexing rows the suite
@@ -235,6 +247,10 @@ config :platform, :start_canvas_search_backfill, false
 config :platform, :start_burrow_docs_seed, false
 # Task 01a10322 stage 6: tests call Platform.Chat.DefaultSpace.ensure/0 directly.
 config :platform, :start_default_space_seed, false
+# Task 01a22de1 stage 2: tests call Platform.Meetings.CohostProfiles.import_from_env/0 directly.
+config :platform, :start_cohost_profile_import, false
+# Task 01a1e65e stage 2: tests call EmailLoginCodeBoot.run_at_boot/1 directly.
+config :platform, :start_pocket_id_email_login_code, false
 
 # ContainerPurger (task 019f4eaa stage 4): tests call `sweep/0` directly
 # inside the DataCase sandbox instead of racing a global daily ticker.
@@ -256,6 +272,14 @@ config :platform, :start_prototype_purger, false
 # InsightPurger (task 01a13867 stage 1): tests call `sweep/1` directly
 # inside the DataCase sandbox instead of racing a global hourly ticker.
 config :platform, :start_insight_purger, false
+
+# HabitsPruner (task 01a1b6a1 stage 2): tests call
+# `Platform.Habits.prune_signals/1` directly inside the DataCase sandbox.
+config :platform, :start_habits_pruner, false
+
+# Calendar DraftPruner (task 01a1b8a5 stage 5): tests call
+# `Platform.Calendar.Draft.prune_expired/1` directly inside the sandbox.
+config :platform, :start_calendar_draft_pruner, false
 
 # InsightDisseminator (task 01a13867 stage 3): tests call `run/1` directly
 # inside the DataCase sandbox instead of racing a global daily ticker.
@@ -327,6 +351,13 @@ config :platform, :start_meeting_intent_dispatcher, false
 # would otherwise insert outside any test's sandbox ownership. Tests that need
 # it on flip it per-test with `Application.put_env` + `on_exit` restore.
 config :platform, :meetings_enabled, false
+
+# Meetings readiness (task 01a223a2 stage 1). The boot log would read the
+# Repo from the cache's own process outside every sandbox, so it is off; and
+# the render names are injected empty so the suite never reads the host's
+# MEETINGS_* environment. Tests that need either set it per-test.
+config :platform, :meetings_readiness_boot_log, false
+config :platform, :meetings_rendered, %{}
 
 # Email module master switch (task 01a0cf21 stage 1). Same reasoning as
 # :meetings_enabled above: without the injected key `Mail.Config.enabled?/0`
@@ -462,6 +493,12 @@ config :platform, :start_support_access_sweeper, false
 # directly — the timing assertions need an injectable `now`, not a real
 # 30-second wait — or start their own named instance.
 config :platform, :start_candidate_sweeper, false
+
+# Feedback IntakeSweeper (task 01a1e670 stage 2). Off in test: an ambient
+# instance would claim other suites' pending intake records from outside
+# their DataCase sandbox. Tests call `Intake.retry_pending/1` directly or
+# start their own named instance.
+config :platform, :start_feedback_intake_sweeper, false
 
 # StallRegistry (task 019f2566 stage 6): tests start their own per-case
 # instance so registry state is isolated per test — otherwise a callback
@@ -638,6 +675,9 @@ config :platform, :intent_queue_mirror_fatal, true
 # Task 01a10322 stage 7: the native no-reply watchdog is off, so a watch armed
 # by one test never fires a verdict into a later one. Its tests turn it on.
 config :platform, :native_reply_watchdog_ms, false
+# The delivery queue holds and redelivers on timers; a test that wants it
+# turns it on (test/platform/federation/delivery_queue_test.exs).
+config :platform, :delivery_queue_enabled, false
 
 # Chat async fault seam (task 01a17bf4): compile-time gate for the dev/test-only
 # `:chat_async_fault` env (a list of segment atoms, e.g. [:history_backfill]).
@@ -652,3 +692,28 @@ config :platform, :start_calendar_refresh, false
 # mechanism is covered by a test-only reader with a fixed uuid.
 config :platform, Platform.Vault,
   system_principals: %{"test-reader" => "5b6195d9-a785-48ac-b3b5-619708e4130e"}
+
+# The designer's super agent loop (`Platform.Designer.Loop`) fires inline in
+# tests, so its responsibility dispatch runs inside the test's sandbox rather
+# than in an unowned task.
+config :platform, :designer_loop_mode, :sync
+
+# Burrow Cloud link and the meeting STT relay (task 01a22918 stage 1): every
+# outbound request goes to a `Req.Test` stub of the module's name; no host
+# ever resolves in a test.
+config :platform, :burrow_cloud_link_req_options, plug: {Req.Test, Platform.Hosting.CloudLink}
+
+config :platform, :meetings_stt_relay_req_options,
+  plug: {Req.Test, PlatformWeb.MeetingSttRelayController}
+
+# Metered agents (task 01a22e24 stage 3): the Burrow Cloud link and gateway
+# route are read through one seam, stubbed here (default: unlinked, a
+# self-hosted install); every gateway request goes to a `Req.Test` stub.
+config :platform, Platform.Hosting.AgentUsage, gateway: Platform.Hosting.AgentUsage.GatewayStub
+
+config :platform, :agent_usage_req_options, plug: {Req.Test, Platform.Hosting.AgentUsage}
+
+config :platform, :agent_llm_relay_req_options,
+  plug: {Req.Test, PlatformWeb.AgentLlmRelayController}
+
+config :platform, :usage_notices_async, false

@@ -43,7 +43,7 @@
  * its own.
  */
 
-// A badge prefix written by this hook: "(3) " or the capped "(99+) ".
+// A badge prefix written by this hook: "(3) " or the capped "(9+) ".
 const BADGE_PREFIX_RE = /^\(\d+\+?\)\s+/
 
 /**
@@ -56,6 +56,20 @@ export function stripBadgePrefix(title) {
   let out = title
   while (BADGE_PREFIX_RE.test(out)) out = out.replace(BADGE_PREFIX_RE, "")
   return out
+}
+
+/**
+ * The badge prefix a title currently carries ("(3) "), or "". Any other
+ * writer of `document.title` (the in-call title in meeting_media_session.js)
+ * keeps this in front of its own text instead of stripping it: one string,
+ * two contributors, so neither one's observer sees the other's write as
+ * something to undo (task 01a1e82a remediation round 2 — the two used to
+ * alternate forever and freeze the tab whenever Inbox unread was above 0).
+ */
+export function badgePrefix(title) {
+  if (typeof title !== "string") return ""
+  const m = title.match(BADGE_PREFIX_RE)
+  return m ? m[0] : ""
 }
 
 /**
@@ -103,8 +117,8 @@ const AppBadge = {
     const count = payload && payload.count
     this.badgeCount = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0
 
-    // `label` is the server's already-capped string ("99+" past 99), so the
-    // Dock badge, the title prefix and the sidebar Inbox pill share one cap.
+    // `label` is the server's already-capped string ("9+" past 9), so the
+    // title prefix and the Inbox badge share one cap.
     const label = payload && payload.label
     this.badgeLabel = typeof label === "string" && label.length > 0 ? label : null
 
@@ -130,7 +144,13 @@ const AppBadge = {
     // re-enters the observer that may have called us. The equality guard is
     // what terminates that loop: the second pass computes the same string,
     // writes nothing, and no further mutation is queued.
-    if (document.title !== next) document.title = next
+    if (document.title === next) return
+    document.title = next
+    // Our own write is not news: drop the records it queued for this
+    // observer so it never re-enters on itself.
+    if (this.titleObserver && typeof this.titleObserver.takeRecords === "function") {
+      this.titleObserver.takeRecords()
+    }
   },
 }
 

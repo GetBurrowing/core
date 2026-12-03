@@ -52,44 +52,122 @@
 // ## Captions: the `voice:caption` seam
 //
 // LiveKit TranscriptionReceived is re-dispatched as a DOM CustomEvent
-// `voice:caption` {identity, text, final}. The hook listens for that event
+// `voice:caption` {identity, text, final, id}. The hook listens for that event
 // whether or not a room is connected and pushes FINAL segments only, as
-// `voice_turn` {who, text, at}: who "me" for identity "user:<self>", "agent"
-// for "agent:<partner id>"; anything else is ignored. The seam is deliberate,
+// `voice_turn` {who, text, at, final: true, segment_id}: who "me" for identity
+// "user:<self>", "agent" for "agent:<partner id>"; anything else is ignored.
+// `segment_id` is the LiveKit segment id (null when the caption has none); the
+// server posts each turn into the DM and dedupes a re-delivered segment id. The seam is deliberate,
 // so a browser test can inject captions without a worker.
+//
+// ## On the device (task 01a20dc5 stage 3)
+//
+// In the iOS app, on an iPhone whose `BurrowVoice` plugin can transcribe on
+// the device (`onDeviceVoiceCapability()`, lib/on_device_voice.js), mounted()
+// pushes `voice_native_ready` and sets `this._native`. From then on a press
+// NEVER calls getUserMedia, `voice_start` or a LiveKit Room:
+//
+//   * press -> `plugin.start()` (which stops any reply first). `{started:
+//     true}` pushes `voice_native_mic {state: "held"}` (and "toggled" for a
+//     tap); a refusal pushes `voice_native_mic {state: "in_use"}`,
+//     `voice_native_permission {mic: "denied"}` or `voice_mic_failed`.
+//   * `partial` events write the words still forming into
+//     #voice-native-pending with textContent (never innerHTML).
+//   * release -> `plugin.stop()` -> "Sending" -> `voice_native_turn {text,
+//     client_turn_id}` with a reply, under MIC_TIMEOUT_MS. ok: the pending
+//     words go (the server's confirmed turn takes their place). Not ok, a
+//     timeout or the socket down: "Not sent" with Retry, which resends the
+//     SAME client_turn_id (the server posts it once). No words: "No words
+//     heard" for NO_WORDS_MS, nothing pushed.
+//   * The pointer leaving the mic, or a vertical drag from it, while held
+//     cancels the turn (`plugin.cancel()`); nothing is sent.
+//   * A turn is capped at TURN_CAP_MS: "10 seconds left" at TURN_WARN_MS,
+//     then it sends as if released.
+//   * `voice_native_speak` -> `plugin.speak`; `voice_native_stop` -> cancel
+//     and `stopSpeaking`; the plugin's `speech` and `route` events are pushed
+//     back as `voice_native_speaking` and `voice_native_route`.
+//
+// Mic release (the core #289 rule): `_disconnect()` (destroyed(), a
+// `voice_disconnect`) also cancels the native turn and stops speaking, a
+// `start()` that resolves after `_connGen` moved is cancelled at once, and
+// the page going hidden (visibilitychange, pagehide) does the same. Nothing
+// here touches the meetings plugin. Transcript and reply text are never
+// logged.
+//
+// ## In the Burrow Mac app (task 01a22e19)
+//
+// The Mac app marks its window with `window.BurrowDesktop` (never a forged
+// `window.Capacitor`). Inside it this hook NEVER calls getUserMedia, pushes
+// `voice_start` or builds a LiveKit Room, whatever the bridge says: a bridge
+// that is missing, throws, hangs or whose island fails to load is
+// `voice_native_ready {available: false, reason: "bridge_missing", host:
+// "macos"}`, and VoiceLive draws "Voice isn't available in this version of
+// the app." A press on an `aria-disabled` mic (a Mac notice is up) only
+// re-announces the notice: the live region is cleared, then its text is set
+// again on the next animation frame, because a live region does not
+// re-announce identical text.
 
 import { Room, RoomEvent, Track } from "livekit-client"
 import { paintBars } from "./lib/ptt_waveform"
+import {
+  announceActiveDevice,
+  handleDevicesChanged,
+  preferredDeviceId,
+  registerRoom,
+  roomDefaults,
+  seedInUse,
+  unregisterRoom,
+} from "../lib/media_devices"
+import {
+  CAPTION_EVENT,
+  HOLD_MS,
+  MIC_TIMEOUT_MS,
+  NO_WORDS_MS,
+  TIMED_OUT,
+  TURN_CAP_MS,
+  TURN_WARN_MS,
+  localClock,
+  now,
+  withTimeout,
+} from "./voice_tab_shared"
 
-export const HOLD_MS = 280
-export const CAPTION_EVENT = "voice:caption"
-export const MIC_TIMEOUT_MS = 10000
-const TIMED_OUT = Symbol("timed out")
+export { CAPTION_EVENT, HOLD_MS, MIC_TIMEOUT_MS, NO_WORDS_MS, TURN_CAP_MS, TURN_WARN_MS }
+
+export const VOICE_NATIVE_ISLAND = "/assets/js/voice_native_island.js"
+
+// Loads the voice_native island (its script sets window.__burrowVoiceNative),
+// only inside the native app with the BurrowVoice plugin registered; the real
+// question (can this phone transcribe?) is onDeviceVoiceCapability() there.
+// Off the app it resolves null; any throw or a failed load is "not available".
+function loadVoiceNative() {
+  return new Promise((resolve, reject) => {
+    const cap = window.Capacitor
+    const capacitor = cap && cap.isNativePlatform && cap.isNativePlatform() === true && cap.Plugins && cap.Plugins.BurrowVoice
+    if (!capacitor && !desktopHost()) return resolve(null)
+    const ready = () => window.__burrowVoiceNative && resolve(window.__burrowVoiceNative)
+    if (ready()) return
+    const script = document.createElement("script")
+    script.src = VOICE_NATIVE_ISLAND
+    script.onload = () => ready() || reject()
+    script.onerror = reject
+    document.head.appendChild(script)
+  })
+}
+
+// Inside the Burrow Mac app's window (with or without a working bridge).
+function desktopHost() {
+  return typeof window !== "undefined" && !!window.BurrowDesktop && typeof window.BurrowDesktop === "object"
+}
+
+export const DESKTOP_NOTICE_TEXT = "voice-desktop-notice-text"
+
+function ariaDisabled(mic) {
+  return !!mic && typeof mic.getAttribute === "function" && mic.getAttribute("aria-disabled") === "true"
+}
+
+const LEFT = Symbol("left during connect")
 const METER_MS = 90
 const SILENCE = 128
-
-function now() {
-  return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()
-}
-
-function localClock() {
-  try {
-    return new Date()
-      .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-      .replace(/\s+/gu, " ")
-  } catch (_e) {
-    return null
-  }
-}
-
-// Settles with the promise, or with TIMED_OUT after `ms`, whichever is first.
-function withTimeout(promise, ms) {
-  let timer
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(TIMED_OUT), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
 
 function stopTracks(stream) {
   if (stream && typeof stream.getTracks === "function") {
@@ -117,8 +195,13 @@ const VoiceTab = {
     this._permission = null
     this._room = null
     this._pub = null
+    // Bumped by every _disconnect(): a _connect still awaiting the server or
+    // LiveKit when the user leaves sees it changed and releases its room.
+    this._connGen = 0
     this._meterTimer = null
     this._analyser = null
+    this._downAt = null
+    this._desktop = desktopHost()
 
     this._onPointerDown = (e) => this._pointerDown(e)
     this._onPointerUp = (e) => this._pointerUp(e)
@@ -142,6 +225,7 @@ const VoiceTab = {
     })
 
     this._pinTranscript()
+    this._probe = this._probeNative()
   },
 
   destroyed() {
@@ -152,7 +236,10 @@ const VoiceTab = {
     this.el.removeEventListener("keyup", this._onKeyUp)
     document.removeEventListener(CAPTION_EVENT, this._onCaption)
     if (this._observer) this._observer.disconnect()
+    this._destroyed = true
     this._disconnect()
+    if (this._native) this._unlistenNative()
+    if (typeof this._desktopTeardown === "function") this._desktopTeardown()
   },
 
   // ── state ─────────────────────────────────────────────────────────────
@@ -173,6 +260,7 @@ const VoiceTab = {
 
   _pointerDown(e) {
     const mic = micOf(e)
+    if (ariaDisabled(mic)) return this._reannounce()
     if (!mic || mic.disabled) return
     if (typeof e.button === "number" && e.button !== 0) return
     if (typeof e.preventDefault === "function") e.preventDefault()
@@ -185,6 +273,7 @@ const VoiceTab = {
       return
     }
     this._pressAt = now()
+    this._downAt = { x: e.clientX, y: e.clientY }
     if (this.inTurn()) {
       // A press during a toggled turn: its release ends the turn.
       this._downInTurn = true
@@ -197,6 +286,7 @@ const VoiceTab = {
 
   _pointerUp(e) {
     const mic = micOf(e)
+    this._downAt = null
     if (!mic) return
     try {
       if (e.pointerId != null && typeof mic.releasePointerCapture === "function") {
@@ -218,15 +308,22 @@ const VoiceTab = {
 
   _pointerCancel(e) {
     if (!micOf(e)) return
+    this._downAt = null
     this._downInTurn = false
     this._toggled = false
-    this._end()
+    if (this._native) this._nativeCancel()
+    else this._end()
   },
 
   // ── keyboard (on #mic only) ───────────────────────────────────────────
 
   _keyDown(e) {
     const mic = micOf(e)
+    if (ariaDisabled(mic) && (e.key === " " || e.key === "Enter")) {
+      if (typeof e.preventDefault === "function") e.preventDefault()
+      if (!e.repeat) this._reannounce()
+      return
+    }
     if (!mic || mic.disabled) return
     if (e.key === " ") {
       if (typeof e.preventDefault === "function") e.preventDefault()
@@ -265,6 +362,8 @@ const VoiceTab = {
   },
 
   async _begin() {
+    // The Mac app never takes the server path (task 01a22e19).
+    if (this._desktop) return this._reannounce()
     const seq = ++this._seq
     const attempt = ++this._attempt
     this._phase = "arming"
@@ -356,7 +455,11 @@ const VoiceTab = {
 
     let request
     try {
-      request = Promise.resolve(md.getUserMedia({ audio: true }))
+      // The remembered microphone (task 01a1f4c5 stage 1), NON-exact: a
+      // device that is gone falls back to the browser's choice instead of
+      // failing the press.
+      const deviceId = preferredDeviceId("audioinput")
+      request = Promise.resolve(md.getUserMedia({ audio: deviceId ? { deviceId } : true }))
     } catch (_err) {
       this._permission = "denied"
       return "denied"
@@ -386,6 +489,7 @@ const VoiceTab = {
 
   // The voice_start reply, or TIMED_OUT after MIC_TIMEOUT_MS.
   _start() {
+    if (this._desktop) return Promise.resolve({ ok: false })
     const reply = new Promise((resolve) => {
       this.pushEvent("voice_start", {}, (r) => resolve(r))
     })
@@ -393,17 +497,44 @@ const VoiceTab = {
   },
 
   // true | false | "reply_timeout"
+  //
+  // A leave (destroyed() or voice_disconnect, both through _disconnect)
+  // can land while this awaits voice_start, room.connect or
+  // setMicrophoneEnabled. `_disconnect` then finds no room to release, so
+  // this checks `_connGen` after each await and, once superseded, disconnects
+  // the room it built (which stops the mic track) instead of adopting it.
   async _connect() {
+    const gen = this._connGen
+    const left = () => gen !== this._connGen
     const reply = await this._start()
+    if (left()) return false
     if (reply === TIMED_OUT) return "reply_timeout"
     if (!reply || reply.ok !== true || !reply.token || !reply.url) return false
 
-    const room = new Room({ adaptiveStream: true, dynacast: true })
+    // No camera here: the Voice tab never publishes video.
+    //
+    // stopMicTrackOnMute: a release mutes, and without it livekit-client
+    // only disables the MediaStreamTrack, so the capture (and the browser's
+    // mic-in-use indicator) stays on between turns. With it the track is
+    // stopped on mute and re-acquired by the next unmute.
+    const room = new Room({
+      adaptiveStream: true,
+      dynacast: true,
+      ...roomDefaults({ video: false }),
+      publishDefaults: { stopMicTrackOnMute: true },
+    })
     room.on(RoomEvent.TranscriptionReceived, (segments, participant) =>
       this._transcription(segments, participant),
     )
     room.on(RoomEvent.TrackSubscribed, (track) => this._attachAudio(track))
+    room.on(RoomEvent.MediaDevicesChanged, () => {
+      handleDevicesChanged(room, { kinds: ["audioinput", "audiooutput"] }).catch(() => {})
+    })
+    room.on(RoomEvent.ActiveDeviceChanged, (kind, deviceId) =>
+      announceActiveDevice(kind, deviceId),
+    )
     room.on(RoomEvent.Disconnected, () => {
+      unregisterRoom(room)
       if (this._room === room) {
         this._room = null
         this._pub = null
@@ -413,19 +544,26 @@ const VoiceTab = {
 
     try {
       await room.connect(reply.url, reply.token)
+      if (left()) throw LEFT
       await room.localParticipant.setMicrophoneEnabled(true)
+      if (left()) throw LEFT
       const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone)
       if (!pub) throw new Error("no microphone publication")
       this._room = room
       this._pub = pub
+      registerRoom(room, "voice")
+      // The mic published with no ActiveDeviceChanged: record the device it
+      // is on, so an unplug can say which one went (stage 5 round 2).
+      await seedInUse(room, { kinds: ["audioinput", "audiooutput"] }).catch(() => {})
       await this._mute()
       return true
-    } catch (_err) {
+    } catch (err) {
       try {
         await room.disconnect()
       } catch (_e) {
         // already gone
       }
+      if (err === LEFT) return false
       this.pushEvent("voice_connect_failed", {})
       return false
     }
@@ -454,11 +592,13 @@ const VoiceTab = {
   },
 
   _disconnect() {
+    this._connGen++
     this._abandon()
     const room = this._room
     this._room = null
     this._pub = null
     if (room) {
+      unregisterRoom(room)
       try {
         room.disconnect()
       } catch (_e) {
@@ -476,6 +616,48 @@ const VoiceTab = {
     audio.appendChild(track.attach())
   },
 
+  // ── on the device (task 01a20dc5 stage 3): the voice_native island ────
+
+  // Only inside the iOS app with a BurrowVoice plugin is the island fetched;
+  // a browser, Android or an older app build never downloads it and keeps
+  // today's path. Any failure to load it is the same as "not available".
+  //
+  // Inside the Mac app a missing island is `bridge_missing`, never today's
+  // path.
+  _probeNative() {
+    return loadVoiceNative()
+      .then((runtime) => {
+        if (this._destroyed) return
+        if (!runtime) return this._desktop ? this._desktopBridgeMissing() : undefined
+        Object.assign(this, runtime)
+        return this._probeOnDevice()
+      })
+      .catch(() => {
+        if (this._desktop && !this._destroyed) this._desktopBridgeMissing()
+      })
+  },
+
+  _desktopBridgeMissing() {
+    this._desktopNotice = "bridge_missing"
+    this.pushEvent("voice_native_ready", { available: false, reason: "bridge_missing", host: "macos", initial: true })
+  },
+
+  // A press on an aria-disabled mic: the notice is read again.
+  _reannounce() {
+    const node =
+      typeof document !== "undefined" && typeof document.getElementById === "function"
+        ? document.getElementById(DESKTOP_NOTICE_TEXT)
+        : null
+    if (!node) return
+    const text = node.textContent
+    node.textContent = ""
+    const again = () => {
+      node.textContent = text
+    }
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(again)
+    else setTimeout(again, 16)
+  },
+
   // ── captions ──────────────────────────────────────────────────────────
 
   _transcription(segments, participant) {
@@ -484,7 +666,12 @@ const VoiceTab = {
     for (const seg of segments) {
       document.dispatchEvent(
         new CustomEvent(CAPTION_EVENT, {
-          detail: { identity, text: seg.text || "", final: seg.final === true },
+          detail: {
+            identity,
+            text: seg.text || "",
+            final: seg.final === true,
+            id: typeof seg.id === "string" ? seg.id : null,
+          },
         }),
       )
     }
@@ -500,7 +687,8 @@ const VoiceTab = {
     if (userId && d.identity === `user:${userId}`) who = "me"
     else if (partnerId && d.identity === `agent:${partnerId}`) who = "agent"
     if (!who) return
-    this.pushEvent("voice_turn", { who, text, at: localClock() })
+    const segment_id = typeof d.id === "string" && d.id !== "" ? d.id : null
+    this.pushEvent("voice_turn", { who, text, at: localClock(), final: true, segment_id })
   },
 
   // ── meter ─────────────────────────────────────────────────────────────

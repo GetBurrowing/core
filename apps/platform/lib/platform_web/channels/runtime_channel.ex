@@ -28,7 +28,7 @@ defmodule PlatformWeb.RuntimeChannel do
   # clause matched is malformed, not unowned, so it is dropped silently rather
   # than logged as an event no extension serves. Guarded against the
   # `handle_in/3` clauses by `test/platform/extensions_test.exs`.
-  @core_events ~w(pong meeting_join_ack meeting_say_ack meeting_transcript_ack intent_delivered reply reply_chunk typing tool_call reply_with_media execution_event meeting_leave usage_event)
+  @core_events ~w(pong attention_ack meeting_join_ack meeting_say_ack meeting_transcript_ack intent_delivered reply reply_chunk typing tool_call reply_with_media execution_event meeting_leave usage_event)
 
   @doc false
   # Read by `Platform.Extensions.validate/0` (an extension may not claim one).
@@ -143,8 +143,23 @@ defmodule PlatformWeb.RuntimeChannel do
       # re-drain every connected runtime twice a minute, forever.
       Platform.Federation.DeadLetterReplay.schedule(runtime_id)
 
+      # Redeliver chat messages held while this runtime was away, and any
+      # it never acked (Platform.Federation.DeliveryQueue). Delayed inside
+      # the queue: a broadcast during join/3 would precede the subscription.
+      Platform.Federation.DeliveryQueue.runtime_joined(runtime_id)
+
       # Push capabilities after join completes (push/3 not allowed during join/3)
       send(self(), :send_capabilities)
+
+      # The capabilities above are computed from a Scope capped by the
+      # runtime's OWNER. An owner transfer (NativeAgents.transfer_owner/4)
+      # broadcasts here so the stashed row is re-read and the advertised
+      # surface recomputed against the new owner, without a reconnect.
+      :ok =
+        Phoenix.PubSub.subscribe(
+          Platform.PubSub,
+          Platform.Agents.NativeAgents.owner_topic(runtime_id)
+        )
 
       # Periodically re-affirm presence from this live channel process.
       # `track/1` only runs at join time; if the RuntimePresence Agent crashes
@@ -169,9 +184,14 @@ defmodule PlatformWeb.RuntimeChannel do
     # Advertise only what this runtime may actually call. Previously this
     # pushed the entire catalogue regardless of `tool_profile`, so the
     # advertised surface and the (HTTP-side) authorized surface disagreed.
-    # `ToolAuthorization.effective_tools/1` is the same function
+    # `ToolAuthorization.listed_tools/1` is the same function
     # `MCPController`'s `tools/list` maps over, so for a given runtime the two
-    # transports advertise the same tool NAMES.
+    # transports still advertise the same tool NAMES, under either
+    # `tool_listing` setting. Under `:compact` (task 01a23500) both list only
+    # `burrow_run`, `burrow_run_describe` and `send_media`
+    # (`Platform.Federation.ToolListing`). That narrows the ADVERTISEMENT
+    # only: an unlisted, held tool is still authorized on both transports,
+    # because `authorize/2` reads the unfiltered `effective_tools/1`.
     #
     # NAMES, not CONTENT — and that distinction cost a ticket. The `push/3`
     # below ships each definition map WHOLE, so a WS runtime reads all four
@@ -191,14 +211,15 @@ defmodule PlatformWeb.RuntimeChannel do
     #
     # Fail closed on a missing row: an absent runtime gets an empty set,
     # never the full surface.
-    {tools, external?} =
+    {tools, external?, listing} =
       case socket.assigns[:runtime] do
         nil ->
-          {[], false}
+          {[], false, :full}
 
         runtime ->
-          {ToolAuthorization.effective_tools(runtime),
-           ToolAuthorization.external_principal?(runtime)}
+          {ToolAuthorization.listed_tools(runtime),
+           ToolAuthorization.external_principal?(runtime),
+           Platform.Access.RuntimeProfiles.tool_listing(runtime)}
       end
 
     push(socket, "capabilities", %{tools: tools, tool_count: length(tools)})
@@ -208,11 +229,26 @@ defmodule PlatformWeb.RuntimeChannel do
     :telemetry.execute(
       [:platform, :federation, :capabilities_pushed],
       %{tool_count: length(tools)},
-      %{runtime_id: socket.assigns.runtime_id, external: external?}
+      %{runtime_id: socket.assigns.runtime_id, external: external?, listing: listing}
     )
 
     send(self(), :send_spaces_manifest)
     {:noreply, socket}
+  end
+
+  def handle_info({:runtime_owner_changed, _change}, socket) do
+    runtime = Federation.get_runtime(socket.assigns.runtime_pk)
+    send(self(), :send_capabilities)
+    {:noreply, assign(socket, :runtime, runtime)}
+  end
+
+  # A tool listing change (RuntimeProfiles.set_tool_listing/2) arrives on the
+  # same owner topic. Re-read the row and re-push, so the advertised surface
+  # follows the setting without a reconnect.
+  def handle_info({:runtime_listing_changed, _change}, socket) do
+    runtime = Federation.get_runtime(socket.assigns.runtime_pk)
+    send(self(), :send_capabilities)
+    {:noreply, assign(socket, :runtime, runtime)}
   end
 
   def handle_info(:send_spaces_manifest, socket) do
@@ -253,6 +289,19 @@ defmodule PlatformWeb.RuntimeChannel do
   def handle_in("pong", _payload, socket) do
     RuntimePresence.touch(socket.assigns.runtime_id)
     {:noreply, socket}
+  end
+
+  # The runtime got a chat attention (`Platform.Federation.DeliveryQueue`):
+  # the inbound receipt a broadcast never was. Sent by plugins that declare
+  # the `attention_ack` feature; for any other plugin core never waits on
+  # one. Proven only from this inbound frame, like every capability.
+  @impl true
+  def handle_in("attention_ack", %{"message_id" => message_id}, socket)
+      when is_binary(message_id) do
+    runtime_id = socket.assigns.runtime_id
+    RuntimePresence.prove(runtime_id, "attention_ack")
+    known? = Platform.Federation.DeliveryQueue.ack(runtime_id, message_id) == :ok
+    {:reply, {:ok, %{message_id: message_id, pending: known?}}, socket}
   end
 
   @impl true
@@ -479,7 +528,7 @@ defmodule PlatformWeb.RuntimeChannel do
       ) do
     RuntimePresence.touch(socket.assigns.runtime_id)
     # Turn activity for the no-reply watchdog (task 01a10322 stage 7).
-    ReplyFailure.Watchdog.activity(socket.assigns[:agent_id])
+    ReplyFailure.Watchdog.activity(socket.assigns[:agent_id], {:space, space_id})
 
     case authorize_space_write(socket, space_id) do
       {:error, error_map} ->
@@ -509,7 +558,7 @@ defmodule PlatformWeb.RuntimeChannel do
   def handle_in("typing", %{"space_id" => space_id, "typing" => typing}, socket) do
     RuntimePresence.touch(socket.assigns.runtime_id)
     # Turn activity for the no-reply watchdog (task 01a10322 stage 7).
-    ReplyFailure.Watchdog.activity(socket.assigns[:agent_id])
+    ReplyFailure.Watchdog.activity(socket.assigns[:agent_id], {:space, space_id})
 
     case authorize_space_write(socket, space_id) do
       {:error, error_map} ->
@@ -546,7 +595,7 @@ defmodule PlatformWeb.RuntimeChannel do
 
     RuntimePresence.touch(runtime_id)
     # Turn activity for the no-reply watchdog (task 01a10322 stage 7).
-    ReplyFailure.Watchdog.activity(socket.assigns[:agent_id])
+    ReplyFailure.Watchdog.activity(socket.assigns[:agent_id], {:tool, tool, args})
 
     case Federation.get_runtime(socket.assigns.runtime_pk) do
       # A vanished row denies. Fail closed, never fall through to execution.

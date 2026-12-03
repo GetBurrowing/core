@@ -661,4 +661,331 @@ defmodule Platform.AccountsTest do
       assert {:error, :not_found} = Accounts.note_sign_in_link_expiry(user, @later)
     end
   end
+
+  # Task 01a1f42d stage 3. The production shape that broke the old order:
+  # every root-org membership backfilled in one statement, so all share an
+  # `inserted_at`, with random v4 membership ids. Ordering by membership id
+  # then picked whichever admin's random id sorted first.
+  describe "install_admins/0 and install_owner/0 — backfilled memberships" do
+    defp backfilled_user!(label, inserted_at, archived? \\ false) do
+      n = System.unique_integer([:positive])
+
+      Repo.insert!(%Accounts.User{
+        email: "backfill-#{label}-#{n}@example.com",
+        name: "Backfill #{label} #{n}",
+        oidc_sub: "oidc-backfill-#{label}-#{n}",
+        inserted_at: inserted_at,
+        updated_at: inserted_at,
+        archived_at: if(archived?, do: DateTime.utc_now())
+      })
+    end
+
+    defp backfilled_membership!(user, role, id_suffix) do
+      id = "00000000-0000-4000-8000-" <> String.pad_leading("#{id_suffix}", 12, "0")
+
+      Repo.insert!(%OrgMembership{
+        id: id,
+        user_id: user.id,
+        org_id: Tenancy.get_org_by_slug!("acme").id,
+        role: role
+      })
+
+      id
+    end
+
+    setup do
+      # User insert times: the oldest admin is created first; the demoted
+      # member and the archived former admin are older still, so only the
+      # role and archive filters keep them out.
+      demoted = backfilled_user!("demoted", ~N[2019-01-01 00:00:00])
+      archived = backfilled_user!("archived-admin", ~N[2019-02-01 00:00:00], true)
+      oldest_admin = backfilled_user!("oldest-admin", ~N[2020-01-01 00:00:00])
+      middle_admin = backfilled_user!("middle-admin", ~N[2021-01-01 00:00:00])
+      newest_admin = backfilled_user!("newest-admin", ~N[2022-01-01 00:00:00])
+      member_a = backfilled_user!("member-a", ~N[2023-01-01 00:00:00])
+      member_b = backfilled_user!("member-b", ~N[2023-02-01 00:00:00])
+
+      # Membership ids: the archived former admin's sorts lowest overall, and
+      # among the live admins the NEWEST admin's sorts lowest and the oldest
+      # admin's highest — the reverse of the intended order.
+      ids = [
+        backfilled_membership!(archived, "admin", 1),
+        backfilled_membership!(newest_admin, "admin", 2),
+        # Demoted from admin: the row is a member row now.
+        backfilled_membership!(demoted, "member", 3),
+        backfilled_membership!(member_a, "member", 4),
+        backfilled_membership!(middle_admin, "admin", 5),
+        backfilled_membership!(member_b, "member", 6),
+        backfilled_membership!(oldest_admin, "admin", 7)
+      ]
+
+      # One instant for all seven memberships, earlier than any other row in
+      # the sandbox, so these memberships are the earliest in the root org.
+      {7, _} =
+        Repo.update_all(
+          from(m in OrgMembership,
+            where: m.id in type(^ids, {:array, Platform.Types.UUIDv7}),
+            update: [
+              set: [
+                inserted_at: fragment("'2000-01-01 00:00:00'::timestamp"),
+                updated_at: fragment("'2000-01-01 00:00:00'::timestamp")
+              ]
+            ]
+          ),
+          []
+        )
+
+      %{
+        ids: ids,
+        oldest_admin: oldest_admin,
+        middle_admin: middle_admin,
+        newest_admin: newest_admin,
+        archived: archived,
+        demoted: demoted
+      }
+    end
+
+    test "the shape holds: seven memberships share one inserted_at", %{ids: ids} do
+      stamps =
+        Repo.all(
+          from(m in OrgMembership,
+            where: m.id in type(^ids, {:array, Platform.Types.UUIDv7}),
+            select: m.inserted_at
+          )
+        )
+
+      assert length(stamps) == 7
+      assert stamps |> Enum.uniq() |> length() == 1
+    end
+
+    test "install_owner/0 is the oldest non-archived admin by user inserted_at", ctx do
+      assert Accounts.install_owner().id == ctx.oldest_admin.id
+
+      ordered = Accounts.install_admins() |> Enum.map(& &1.id) |> Enum.take(3)
+      assert ordered == [ctx.oldest_admin.id, ctx.middle_admin.id, ctx.newest_admin.id]
+
+      admin_ids = Enum.map(Accounts.install_admins(), & &1.id)
+      refute ctx.archived.id in admin_ids
+      refute ctx.demoted.id in admin_ids
+    end
+
+    test "the result is the same on every call", ctx do
+      for _ <- 1..5, do: assert(Accounts.install_owner().id == ctx.oldest_admin.id)
+    end
+  end
+
+  # ── Self-service deletion (task 01a1934d stage 2) ────────────────────
+
+  describe "delete_own_account/2" do
+    alias Platform.Chat
+    alias Platform.Chat.Message
+    alias Platform.Chat.Participant
+    alias Platform.Mobile
+    alias Platform.Mobile.ApnsDevice
+    alias Platform.Mobile.ApnsVoipDevice
+    alias Platform.Mobile.AppLoginCode
+    alias Platform.Mobile.AppSession
+    alias Platform.Mobile.FcmDevice
+
+    setup do
+      seed_bystander_acme_membership!()
+      {:ok, user} = Accounts.find_or_create_from_oidc(oidc_attrs(%{name: "Dana Delete"}))
+      %{user: user}
+    end
+
+    defp pkce_pair do
+      verifier = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+      {verifier, :crypto.hash(:sha256, verifier) |> Base.url_encode64(padding: false)}
+    end
+
+    defp app_session!(user) do
+      {verifier, challenge} = pkce_pair()
+      {:ok, code} = Mobile.issue_exchange_code(user, challenge)
+
+      {:ok, result} =
+        Mobile.exchange_code(code, verifier, %{
+          app_install_id: "install-del",
+          device_name: "Phone"
+        })
+
+      result
+    end
+
+    defp authored!(user) do
+      {:ok, space} =
+        Chat.create_space(%{
+          name: "Deletion",
+          slug: "deletion-#{System.unique_integer([:positive])}",
+          kind: "channel"
+        })
+
+      {:ok, participant} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: user.id,
+          display_name: user.name,
+          avatar_url: "https://avatars.example/dana.png",
+          joined_at: DateTime.utc_now()
+        })
+
+      message =
+        %Message{}
+        |> Message.changeset(%{
+          space_id: space.id,
+          participant_id: participant.id,
+          content_type: "text",
+          content: "kept after deletion",
+          author_user_id: user.id,
+          author_display_name: user.name,
+          author_avatar_url: "https://avatars.example/dana.png"
+        })
+        |> Repo.insert!()
+
+      {participant, message}
+    end
+
+    test "scrubs the row's PII, archives it and stamps deleted_at", %{user: user} do
+      {:ok, user} =
+        user
+        |> Accounts.User.changeset(%{avatar_url: "https://a.example/x.png", avatar_source: :oidc})
+        |> Repo.update()
+
+      assert {:ok, deleted} = Accounts.delete_own_account(user)
+
+      row = Repo.reload!(deleted)
+      assert row.id == user.id
+      assert row.name == "Deleted user"
+      assert row.email == "deleted+#{user.id}@deleted.invalid"
+      assert is_nil(row.avatar_url)
+      assert row.avatar_source == :generated
+      assert row.oidc_sub == "deleted:#{user.id}"
+      assert %DateTime{} = row.deleted_at
+      assert %DateTime{} = row.archived_at
+      assert row.archived_reason == "self-deleted"
+      assert row.archived_by_user_id == user.id
+      refute row.email =~ user.email
+    end
+
+    test "anonymises chat authorship and keeps message content", %{user: user} do
+      {participant, message} = authored!(user)
+
+      assert {:ok, _} = Accounts.delete_own_account(user)
+
+      kept = Repo.get!(Message, message.id)
+      assert kept.content == "kept after deletion"
+      assert kept.author_user_id == user.id
+      assert kept.author_display_name == "Deleted user"
+      assert is_nil(kept.author_avatar_url)
+
+      renamed = Repo.get!(Participant, participant.id)
+      assert renamed.display_name == "Deleted user"
+      assert is_nil(renamed.avatar_url)
+    end
+
+    test "revokes every app session and deletes devices and unconsumed codes", %{user: user} do
+      %{token: token, session: session, handoff_code: handoff} = app_session!(user)
+
+      {:ok, _} =
+        Mobile.register_device(session, %{
+          "token" => String.duplicate("de1e", 16),
+          "environment" => "sandbox",
+          "bundle_id" => "com.kobo-ai.burrow",
+          "app_install_id" => "install-del"
+        })
+
+      {:ok, _} =
+        Mobile.register_device(session, %{
+          "platform" => "android",
+          "token" => "fcmDel:APA91b" <> String.duplicate("Del_T0ken-", 12),
+          "package_name" => "com.koboai.burrow",
+          "app_install_id" => "install-del"
+        })
+
+      {:ok, _} =
+        Mobile.register_voip_device(session, %{
+          "token" => String.duplicate("401b", 16),
+          "environment" => "sandbox",
+          "bundle_id" => "com.kobo-ai.burrow",
+          "app_install_id" => "install-del"
+        })
+
+      {_verifier, challenge} = pkce_pair()
+      {:ok, _exchange} = Mobile.issue_exchange_code(user, challenge)
+      {:ok, handoff2} = Mobile.issue_handoff_code(session)
+
+      assert {:ok, %Accounts.User{id: live_id}, _} = Mobile.verify_bearer(token)
+      assert live_id == user.id
+
+      assert {:ok, _} = Accounts.delete_own_account(user)
+
+      assert %AppSession{revoked_at: %DateTime{}} = Repo.get_by!(AppSession, id: session.id)
+      assert :error = Mobile.verify_bearer(token)
+
+      for schema <- [ApnsDevice, FcmDevice, ApnsVoipDevice] do
+        assert Repo.aggregate(from(d in schema, where: d.user_id == ^user.id), :count) == 0
+      end
+
+      assert Repo.aggregate(
+               from(c in AppLoginCode, where: c.user_id == ^user.id and is_nil(c.consumed_at)),
+               :count
+             ) == 0
+
+      assert {:error, :invalid_code} = Mobile.consume_handoff_code(handoff)
+      assert {:error, :invalid_code} = Mobile.consume_handoff_code(handoff2)
+    end
+
+    test "is irreversible: unarchive and relink are refused", %{user: user} do
+      assert {:ok, deleted} = Accounts.delete_own_account(user)
+
+      assert {:error, :deleted} = Accounts.unarchive_user(deleted)
+      assert {:error, :deleted} = Accounts.relink_oidc_identity(deleted, "new-sub-#{user.id}")
+      assert {:error, :deleted} = Accounts.delete_own_account(deleted)
+
+      row = Repo.reload!(deleted)
+      assert %DateTime{} = row.archived_at
+      assert row.oidc_sub == "deleted:#{user.id}"
+    end
+
+    test "a later OIDC login with the old sub creates a new, empty user", %{user: user} do
+      old_sub = user.oidc_sub
+      old_email = user.email
+      assert {:ok, _} = Accounts.delete_own_account(user)
+
+      assert {:ok, fresh} =
+               Accounts.find_or_create_from_oidc(%{
+                 sub: old_sub,
+                 email: old_email,
+                 name: "Back Again"
+               })
+
+      refute fresh.id == user.id
+      assert is_nil(fresh.deleted_at)
+      assert Repo.reload!(user).name == "Deleted user"
+    end
+
+    test "refuses the install's sole admin and writes nothing", %{user: user} do
+      {:ok, _} = Tenancy.promote_to_admin(user)
+      assert [%{id: id}] = Accounts.install_admins()
+      assert id == user.id
+
+      assert Accounts.sole_admin?(user)
+      assert {:error, :sole_admin} = Accounts.delete_own_account(user)
+
+      row = Repo.reload!(user)
+      assert row.name == user.name
+      assert is_nil(row.deleted_at)
+      assert is_nil(row.archived_at)
+    end
+
+    test "an admin with another admin beside them can delete", %{user: user} do
+      {:ok, other} = Accounts.find_or_create_from_oidc(oidc_attrs(%{}))
+      {:ok, _} = Tenancy.promote_to_admin(user)
+      {:ok, _} = Tenancy.promote_to_admin(other)
+
+      refute Accounts.sole_admin?(user)
+      assert {:ok, _} = Accounts.delete_own_account(user)
+      assert [%{id: id}] = Accounts.install_admins()
+      assert id == other.id
+    end
+  end
 end

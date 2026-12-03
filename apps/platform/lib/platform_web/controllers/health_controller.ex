@@ -1,6 +1,7 @@
 defmodule PlatformWeb.HealthController do
   use PlatformWeb, :controller
 
+  alias Platform.Meetings.Readiness
   alias Platform.SignInAdmin.Config, as: KeyConfig
 
   # Status stays 200 so status-only probes (the production quadlet's
@@ -21,25 +22,66 @@ defmodule PlatformWeb.HealthController do
   # (POCKET_ID_API_KEY, `Platform.SignInAdmin.Config.api_key/0`), compared in
   # constant time with `Plug.Crypto.secure_compare/2` as the agent-host socket
   # compares its token. No other STATIC_API_KEY comparison exists in core.
+  #
+  # Host updater (task 01a1b7b6 stage 3): when the updater is installed, the
+  # body also carries `update: %{channel, auto_update, last_result,
+  # last_checked_at, last_rollback}` (`Platform.Updates.health_summary/0`), so
+  # a fleet dashboard can read update state without a key. It never carries
+  # an image digest, a path or a request id, and is absent when the updater
+  # is not installed. Status stays 200 and `status`/`commit` are unchanged.
+  #
+  # Meetings readiness (task 01a223a2 stage 1): the body also carries
+  # `meetings: %{status, pieces: %{name => state word}}` from the cached
+  # `Platform.Meetings.Readiness.summary/0`. State WORDS only: no reason
+  # codes, hosts or keys, so it is safe unauthenticated. With `?deep=meetings`
+  # and the same STATIC_API_KEY bearer as `?deep=memory`, `meetings` is
+  # replaced by the active `Readiness.probe/0` result, each piece carrying
+  # `%{state, reason}`. A wrong key gets the plain body. Status stays 200 and
+  # `status` stays "ok" whatever the meetings state: a broken meeting piece
+  # must never make a status-only probe restart a working core.
   def index(conn, params) do
-    body = %{status: "ok", commit: Platform.BuildInfo.commit()}
+    body = %{
+      status: "ok",
+      commit: Platform.BuildInfo.commit(),
+      meetings: meetings_public()
+    }
+
+    body =
+      case Platform.Updates.health_summary() do
+        %{} = update -> Map.put(body, :update, update)
+        nil -> body
+      end
 
     body =
       if params["deep"] == "memory" and key_matches?(conn),
         do: Map.put(body, :memory, memory_status()),
         else: body
 
+    body =
+      if params["deep"] == "meetings" and key_matches?(conn),
+        do:
+          Map.put(
+            body,
+            :meetings,
+            # Install-level pieces plus the live rooms' service tiers (task
+            # 01a223a2 stage 6): counts by tier and room ids, nothing else.
+            Readiness.probe()
+            |> Readiness.detailed_view()
+            |> Map.put(:rooms, Platform.Meetings.ServiceState.summary())
+          ),
+        else: body
+
     json(conn, body)
   end
 
-  defp key_matches?(conn) do
-    with ["Bearer " <> presented] <- get_req_header(conn, "authorization"),
-         %KeyConfig.Key{value: expected} <- KeyConfig.api_key() do
-      Plug.Crypto.secure_compare(presented, expected)
-    else
-      _ -> false
-    end
+  defp meetings_public do
+    Readiness.public_view(Readiness.summary())
+  rescue
+    _ -> %{status: "down", pieces: %{}}
   end
+
+  defp key_matches?(conn),
+    do: conn |> get_req_header("authorization") |> KeyConfig.bearer_matches?()
 
   # One word, so the embed itself is a fraction of a second even on the 4 GB
   # profile; the bound is for the wait behind work already queued on the

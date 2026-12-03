@@ -60,3 +60,101 @@ struct NavigationPolicy {
         !(path == "/chat" || path.hasPrefix("/chat/"))
     }
 }
+
+/// What the shell does with a navigation once its own sign-in and sign-out
+/// state is taken into account (`ShellSession.action(for:installHost:)`).
+enum ShellNavigationAction: Equatable {
+    case allow
+    case loadInMainView
+    case openExternally
+    case startNativeLogin
+    /// Cancel and sign out natively (`BurrowBridgeViewController.signOut(of:)`).
+    case signOut
+    /// Cancel: the sign-out this shell is running has reached its end (the
+    /// identity provider's end-session redirect, or the signed-out install
+    /// asking for a login). Show the install picker.
+    case finishSignOut
+    /// Cancel and do nothing. A `/auth/logout` that arrives while a sign-in
+    /// to the same install is in flight is stale (a re-issued load of the
+    /// last sign-out), never the person asking to sign out again.
+    case ignore
+}
+
+/// The shell's sign-in and sign-out bookkeeping, kept out of the view
+/// controller so the sign-out / sign-in race is unit tested (task 01a1934d
+/// stage 7).
+///
+/// The race it closes: after a sign-out, WebLoadRecovery's watchdog re-issued
+/// the cancelled `/auth/logout` load 25 s later; the shell read that as a new
+/// sign-out of the install the person was signing back in to, and tore the
+/// open sign-in sheet down. So:
+/// - the sign-out's own `/auth/logout` load is recorded as NOT recoverable;
+/// - finishing a sign-out drops whatever recovery still holds;
+/// - while a sign-in to an install is in flight, a `/auth/logout` of that
+///   install is ignored, never treated as a sign-out.
+final class ShellSession {
+    private(set) var signingOutHost: String?
+    private(set) var signingInHost: String?
+    private let recovery: () -> WebLoadRecovery?
+
+    init(recovery: @escaping () -> WebLoadRecovery?) {
+        self.recovery = recovery
+    }
+
+    /// An install was opened from the picker or a deep link.
+    func opened() {
+        signingOutHost = nil
+    }
+
+    func beginSignOut(host: String) {
+        signingOutHost = host
+    }
+
+    /// Records the sign-out's `/auth/logout` load. Recovery never re-issues it.
+    func recordSignOutLoad(_ request: URLRequest) {
+        recovery()?.shellLoad(request, recoverable: false)
+    }
+
+    func finishSignOut() {
+        signingOutHost = nil
+        recovery()?.abandon()
+    }
+
+    func beginSignIn(host: String) {
+        signingInHost = host
+    }
+
+    func endSignIn() {
+        signingInHost = nil
+    }
+
+    /// `decision` is `NavigationPolicy.decide` for a navigation action of the
+    /// install `installHost`.
+    func action(for decision: NavigationDecision, installHost: String) -> ShellNavigationAction {
+        if signingOutHost == installHost {
+            switch decision {
+            case .signOut, .allow: return .allow
+            case .openExternally, .startNativeLogin: return .finishSignOut
+            case .loadInMainView: return .loadInMainView
+            }
+        }
+        switch decision {
+        case .allow: return .allow
+        case .loadInMainView: return .loadInMainView
+        case .openExternally: return .openExternally
+        case .startNativeLogin: return .startNativeLogin
+        case .signOut: return signingInHost == installHost ? .ignore : .signOut
+        }
+    }
+
+    /// A main-frame server redirect (`didReceiveServerRedirectForProvisionalNavigation`)
+    /// to `decision`. The server ends a session by redirecting to
+    /// `/auth/logout` (account deletion's `POST /account/delete`). WebKit
+    /// normally puts that redirect through the navigation policy too, but
+    /// the App Review run saw it followed into the web view instead, so the
+    /// shell also takes it over here. Only `.signOut`, `.ignore` or `.allow`.
+    func redirectAction(for decision: NavigationDecision, installHost: String) -> ShellNavigationAction {
+        guard decision == .signOut, signingOutHost != installHost else { return .allow }
+        return signingInHost == installHost ? .ignore : .signOut
+    }
+}

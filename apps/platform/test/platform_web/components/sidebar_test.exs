@@ -103,9 +103,11 @@ defmodule PlatformWeb.Components.SidebarTest do
 
         # Positive control: both halves are populated, and the rail half is
         # exactly desktop_rail_keys/0.
-        assert Enum.take(expected, 5) == IconRail.desktop_rail_keys()
-        assert Enum.at(expected, 5) == :inbox
-        assert length(expected) > 6
+        assert Enum.take(expected, 4) == IconRail.desktop_rail_keys()
+        assert Enum.at(expected, 4) == :inbox
+        assert length(expected) > 5
+        # Task 01a1b8a5 stage 4: Meetings is on neither half.
+        refute :meetings in expected
 
         assert row_keys(render_sidebar(%{root_user: root_user})) == expected
         assert Sidebar.row_keys(nil, root_user) == expected
@@ -119,10 +121,13 @@ defmodule PlatformWeb.Components.SidebarTest do
       end
     end
 
-    test "the rail order is Chat, Voice, Tasks, Calendar, Meetings, then More with Inbox first" do
-      assert IconRail.desktop_rail_keys() == [:chat, :voice, :tasks, :calendar, :meetings]
+    # Task 01a1b8a5 stage 4: Meetings retired from the rail (prototype
+    # 01a178d2 v7 `#rail-meetings` absent); Calendar stays.
+    test "the rail order is Chat, Voice, Tasks, Calendar, then More with Inbox first" do
+      assert IconRail.desktop_rail_keys() == [:chat, :voice, :tasks, :calendar]
       keys = row_keys(render_sidebar(%{root_user: true}))
-      assert Enum.take(keys, 6) == [:chat, :voice, :tasks, :calendar, :meetings, :inbox]
+      assert Enum.take(keys, 5) == [:chat, :voice, :tasks, :calendar, :inbox]
+      refute :meetings in keys
     end
 
     test "equal desktop rail ++ desktop More rows for a root admin's Scope and a restricted one" do
@@ -153,7 +158,8 @@ defmodule PlatformWeb.Components.SidebarTest do
       html = render_sidebar(%{root_user: true})
       labels = html |> doc() |> q("#sidebar-nav .sidebar-row span.truncate") |> Enum.map(&text/1)
 
-      assert Enum.take(labels, 6) == ["Chat", "Voice", "Tasks", "Calendar", "Meetings", "Inbox"]
+      assert Enum.take(labels, 5) == ["Chat", "Voice", "Tasks", "Calendar", "Inbox"]
+      refute "Meetings" in labels
       assert "Inbox" in labels
       assert "Org memory" in labels
 
@@ -181,14 +187,16 @@ defmodule PlatformWeb.Components.SidebarTest do
       icon = fn key ->
         [class] =
           d
-          |> q(~s(#sidebar-nav .sidebar-row[data-destination="#{key}"] > span:first-child))
+          |> q(
+            ~s(#sidebar-nav .sidebar-row[data-destination="#{key}"] > .icon-badge-anchor > span:first-child)
+          )
           |> LazyHTML.attribute("class")
 
         class |> String.split() |> Enum.find(&String.starts_with?(&1, "hero-"))
       end
 
       assert icon.("chat") == IconRail.tab_icon(:chat, false)
-      assert icon.("meetings") == IconRail.tab_icon(:meetings, false)
+      assert icon.("calendar") == IconRail.tab_icon(:calendar, false)
 
       inbox = Enum.find(IconRail.desktop_more_rows(nil, true), &(&1.key == :inbox))
       assert icon.("inbox") == inbox.hero_icon
@@ -251,41 +259,75 @@ defmodule PlatformWeb.Components.SidebarTest do
                ["files"]
     end
 
-    test "Chat and Inbox badges: absent at 0, the capped label above, primary fill" do
+    test "Chat badge: absent at 0, the capped label above, primary fill" do
       d = render_sidebar(%{}) |> doc()
       assert d |> q("#chat-badge") |> Enum.count() == 0
-      assert d |> q("#inbox-badge") |> Enum.count() == 0
-      # Positive control: the rows themselves rendered.
-      assert d |> q(~s(.sidebar-row[data-destination="inbox"])) |> Enum.count() == 1
+      # Positive control: the row itself rendered.
+      assert d |> q(~s(.sidebar-row[data-destination="chat"])) |> Enum.count() == 1
 
-      d = render_sidebar(%{chat_unread_count: 150, inbox_unread_count: 3}) |> doc()
+      d = render_sidebar(%{chat_unread_count: 150}) |> doc()
 
       assert d |> q(~s(.sidebar-row[data-destination="chat"] #chat-badge)) |> Enum.map(&text/1) ==
                ["99+"]
 
-      assert d |> q(~s(.sidebar-row[data-destination="inbox"] #inbox-badge)) |> Enum.map(&text/1) ==
-               ["3"]
-
-      for id <- ~w(#chat-badge #inbox-badge) do
-        [class] = d |> q(id) |> LazyHTML.attribute("class")
-        assert class =~ "bg-primary"
-        assert class =~ "text-primary-content"
-        refute class =~ ~r/#[0-9a-fA-F]{3,6}/
-      end
+      [class] = d |> q("#chat-badge") |> LazyHTML.attribute("class")
+      assert class =~ "bg-primary"
+      assert class =~ "text-primary-content"
+      refute class =~ ~r/#[0-9a-fA-F]{3,6}/
 
       assert d |> q("#chat-badge") |> LazyHTML.attribute("aria-label") == ["150 unread messages"]
       # No email unread count exists in the shell, so no #email-badge.
       assert d |> q("#email-badge") |> Enum.count() == 0
     end
 
-    test "the live-call dot is on Meetings only while a meeting is active" do
+    # Task 01a1b673 stage 2 (canvas 01a1b674): the Inbox row carries the
+    # phone tab's badge on its icon, not the old inline primary pill.
+    test "Inbox badge: absent at 0, on the row's icon above, 1-9 then 9+" do
+      d = render_sidebar(%{inbox_unread_count: 0}) |> doc()
+      assert d |> q(~s([data-role="inbox-badge"])) |> Enum.count() == 0
+      inbox = q(d, ~s(.sidebar-row[data-destination="inbox"]))
+      assert Enum.count(inbox) == 1
+      assert LazyHTML.attribute(inbox, "aria-label") == ["Inbox"]
+
+      for {count, label} <- [{1, "1"}, {7, "7"}, {9, "9"}, {10, "9+"}, {12, "9+"}] do
+        d = render_sidebar(%{inbox_unread_count: count}) |> doc()
+
+        badge =
+          q(
+            d,
+            ~s(.sidebar-row[data-destination="inbox"] .icon-badge-anchor [data-role="inbox-badge"])
+          )
+
+        assert Enum.map(badge, &text/1) == [label], "count #{count}"
+        assert LazyHTML.attribute(badge, "class") == ["inbox-badge"]
+        assert LazyHTML.attribute(badge, "aria-hidden") == ["true"]
+
+        assert d
+               |> q(~s(.sidebar-row[data-destination="inbox"]))
+               |> LazyHTML.attribute("aria-label") ==
+                 ["Inbox, #{count} need you"]
+
+        # The old inline pill and its primary fill are gone.
+        assert d |> q("#inbox-badge") |> Enum.count() == 0
+
+        refute d |> q(~s([data-role="inbox-badge"])) |> LazyHTML.attribute("class") |> hd() =~
+                 "primary"
+      end
+
+      # Only the Inbox row is named for a count.
+      d = render_sidebar(%{inbox_unread_count: 3}) |> doc()
+      assert d |> q(~s(.sidebar-row[aria-label$="need you"])) |> Enum.count() == 1
+    end
+
+    # The dot rode Meetings until that row was retired (task 01a1b8a5 stage 4).
+    test "the live-call dot is on Calendar only while a meeting is active" do
       d = render_sidebar(%{meeting_active: false}) |> doc()
       assert d |> q(~s([data-role="live-call-dot"])) |> Enum.count() == 0
 
       d = render_sidebar(%{meeting_active: true}) |> doc()
 
       assert d
-             |> q(~s(.sidebar-row[data-destination="meetings"] [data-role="live-call-dot"]))
+             |> q(~s(.sidebar-row[data-destination="calendar"] [data-role="live-call-dot"]))
              |> LazyHTML.attribute("title") == ["live call"]
     end
   end
@@ -394,7 +436,7 @@ defmodule PlatformWeb.Components.SidebarTest do
 
     test "renders #sidebar and none of the icon rail, utility bar, account menu or collapse control",
          %{conn: conn} do
-      for path <- ~w(/chat /tasks /meetings /settings) do
+      for path <- ~w(/chat /tasks /calendar /settings) do
         {:ok, view, _html} = live(conn, path)
 
         assert has_element?(view, "aside#sidebar[data-sidebar]"), path

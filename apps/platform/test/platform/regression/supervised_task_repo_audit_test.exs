@@ -220,6 +220,7 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
   # `Application.get_env` assertion further down.
   @expected_disabled_flags [
     :start_support_access_sweeper,
+    :start_instruction_pack_poller,
     :start_calendar_refresh,
     :start_attention_router,
     :start_system_event_scheduler,
@@ -244,6 +245,10 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # which touch Repo from its own process and Task children. Tests
     # start_supervised/1 it inside their sandbox.
     :start_experiments_mail_subscriber,
+    # Task 01a1f426 stage 3 — the mail triage Subscriber. Same shape as the
+    # Experiments one: subscribes to "mail:inbound" and reconciles at start.
+    :start_mail_triage_subscriber,
+    :start_usage_batcher,
     # Task 01a07402 stage 3 — the canvas body search backfill's boot-time
     # one-shot. A `Task`, not a ticker, but the same hazard: left on it would
     # run `CanvasSearchBackfill.run/1` from its own process at suite boot,
@@ -261,6 +266,14 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # "#general" on an install with no channel, from its own process at boot.
     # Tests call `DefaultSpace.ensure/0` inside the sandbox instead.
     :start_default_space_seed,
+    # Task 01a22de1 stage 2: `CohostProfiles.import_from_env/0` may insert the
+    # install's cohost profile from its own process at boot. Tests call it
+    # inside the sandbox instead.
+    :start_cohost_profile_import,
+    # Task 01a1e65e stage 2: `EmailLoginCodeBoot.run_at_boot/0` reads and
+    # writes `install_boot_markers` from its own process at boot. Tests call
+    # `run_at_boot/1` inside the sandbox instead.
+    :start_pocket_id_email_login_code,
     # Task 019f4eaa — container retention purger. Sibling of
     # :start_space_purger (which is channel-specific by contract); this one
     # hard-deletes deletion-scheduled projects and the cascade-hidden
@@ -275,6 +288,10 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     :start_prototype_purger,
     # task 01a13867 stage 1: hourly hard-delete of expired memory_insights.
     :start_insight_purger,
+    # task 01a1b6a1 stage 2: daily prune of habit_signals past retention.
+    :start_habits_pruner,
+    # task 01a1b8a5 stage 5: daily prune of expired calendar_drafts.
+    :start_calendar_draft_pruner,
     # task 01a13867 stage 3: daily insight briefing delivery. Tests call
     # `Platform.Memory.Insights.Disseminator.run/1` directly.
     :start_insight_disseminator,
@@ -323,6 +340,11 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # timing assertions need an injectable `now`) or start their own
     # named instance with `start_supervised!/1`.
     :start_candidate_sweeper,
+
+    # Task 01a1e670 stage 2 — the feedback IntakeSweeper claims pending
+    # intake records from its own process. Tests call
+    # `Intake.retry_pending/1` directly or start their own named instance.
+    :start_feedback_intake_sweeper,
 
     # Completion retries belong to explicit lifecycle fixtures; the ambient
     # singleton must never query another DataCase sandbox.

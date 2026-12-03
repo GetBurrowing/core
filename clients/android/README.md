@@ -72,6 +72,9 @@ clients/android/scripts/rig/rig.sh emulator-down
   `system-images;android-35;google_apis;x86_64` and `...android-32...`) into
   the named volume `burrow-android-sdk`; Gradle's cache is the volume
   `burrow-android-gradle`.
+  Robolectric's android-all jars (150-200 MB each) live in the volume
+  `burrow-android-m2` (`~/.m2`), fetched once from Google's mirror of
+  Maven Central, so a run does not download them again.
 - Containers run `--device /dev/kvm --network host`. The emulator is
   headless (`-no-window -no-audio -no-boot-anim -gpu swiftshader_indirect`)
   on console port 5654 with the adb server on 5137, off the defaults so the
@@ -583,11 +586,41 @@ itself:
 |---|---|---|
 | `--local` | A debug-signed release AAB. Asserts the applicationId (`com.koboai.burrow`), versionName, versionCode, minSdk >= 26, targetSdk >= Play's floor (35), and that the release manifest has no debug-only component and no cleartext. | nothing secret |
 | `--signed` | Builds with `google-services.json` and signs with the UPLOAD key. Checks the AAB's signing-certificate SHA-256 against `upload.crt` and exits 4 on a mismatch. | the files below |
-| `--upload` | `--signed`, then `scripts/play_upload.py` to the internal track. `BURROW_PLAY_ARGS=--dry-run` runs every step except the commit, then deletes the edit. | plus the Play key |
+| `--upload` | `--signed`, then `scripts/play_upload.py` to the internal track, then a Play read-back decides the outcome (below). `BURROW_PLAY_ARGS=--dry-run` runs every step except the commit, then deletes the edit; it does no read-back and never moves the counter. | plus the Play key |
+
+**`--upload` outcomes.** The upload's ssh exit status is never trusted. After
+the upload returns (or is stopped at its deadline), a fresh connection runs
+`play_upload.py --read-track --track internal`, and the exit code comes from
+what Play says:
+
+| Exit | Meaning | Counter | What to do |
+|---|---|---|---|
+| 0 | Uploaded and confirmed: the versionCode is on the internal track. | advances | nothing |
+| 6 | Not uploaded, confirmed: the read-back succeeded, the version is absent, and the upload returned. | unchanged | Fix the cause; a retry is safe. |
+| 7 | Upload result unknown: the read-back failed, or the upload was stopped at its deadline and the version is not there yet. | unchanged | Do NOT retry. Read the internal track in the Play Console. Advance the counter by hand to that versionCode only if the version is there. |
+
+Other exit codes: 2 usage, 3 missing inputs, 4 signature mismatch, 5 a
+manifest/AAB assertion; anything else is the failing step's.
+
+- **Upload deadline.** The upload runs in the background under a watchdog,
+  `BURROW_UPLOAD_DEADLINE` seconds (default 1800). On the deadline its ssh
+  client is killed by its exact pid (never by a pattern), and the upload is
+  never re-run. `BURROW_READBACK_DEADLINE` (default 300) bounds the read-back
+  the same way.
+- **Own connections.** Every ssh and scp from `release.sh`, and the ssh and
+  `rsync -e` in `rig.sh push`, use `-o ControlMaster=no -o ControlPath=none
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4`: a release never rides
+  a shared ssh master, and a dead link is noticed in about a minute.
 
 - **Secrets.** The script copies them into a `mktemp -d` dir on test-host
-  (`~/android-rig/release-secrets.*`, mode 700). A trap on EXIT,
-  INT, TERM and HUP deletes that dir and the copied `google-services.json`.
+  (`~/android-rig/release-secrets.*`, mode 700). The LAST rig command that
+  uses them (the upload, or the build in `--signed` mode) runs under its own
+  rig-side `bash -c` whose trap on EXIT, INT, TERM and HUP deletes that dir
+  and the copied `google-services.json` when that process ends, whatever
+  happens to the connection. The read-back copies the Play key into a
+  separate `release-secrets.readback.*` dir with its own rig-side trap. The
+  script's own EXIT/INT/TERM/HUP trap on mac-host removes all of them again
+  over a fresh connection.
   - The build reads the keystore and its password by PATH (`rig.sh`
     `RIG_SECRETS`; `app/build.gradle` reads `BURROW_UPLOAD_KEYSTORE` and
     `BURROW_UPLOAD_PASSWORD_FILE`).
@@ -596,8 +629,9 @@ itself:
     upload key.
 - **versionCode.** It comes from the counter
   `~/.config/suite-android-build/versioncode` on test-host (the last
-  uploaded value, plus one). The counter advances ONLY after a committed
-  upload. Every other mode builds the next value without consuming it.
+  uploaded value, plus one). The counter advances ONLY on exit 0, an upload
+  the Play read-back confirmed. Every other mode and outcome builds the next
+  value without consuming it.
 - **AAB location.** `~/Dev/build/burrow-android/` on mac-host and
   `~/android-rig/01a10d8e/out/` on test-host.
 - **Local install test.** `rig.sh bundletool build-apks --local-testing ...`
@@ -620,12 +654,30 @@ Tests:
   - no secrets dir is left after success or a forced failure;
   - no secret string appears in the output;
   - no key-generation command and no key material are in the tree.
+- `scripts/test_release_upload.sh` runs WITHOUT a rig, podman, network or
+  Play, on mac-host or test-host. Stub `ssh`, `scp`, `rsync`, `podman` and
+  `hostname` on PATH run everything locally against a fake rig tree and a
+  fake `play_upload.py`. It checks:
+  - an upload whose channel never returns, with the read-back failing, exits
+    7 with one upload and the counter unchanged, and the rig-side trap alone
+    (client cleanup disabled by a test hook) has removed the secrets;
+  - an upload ssh that exits 255 while Play has the version exits 0 and
+    advances the counter once;
+  - a failed upload, and an upload ssh that exits 0 while Play lacks the
+    version, both exit 6 with the counter unchanged;
+  - every ssh, scp and rsync call carries the four own-connection options,
+    with a positive control that a bare `ssh` is flagged;
+  - a dry run does no read-back and keeps the counter;
+  - no secret string appears in the output.
+  `RELEASE_SH=<copy>` runs it against a mutated copy.
 - `python3 -m unittest scripts/test_play_upload.py` mocks the HTTP layer and
   covers the edit order, the draft fallback, that a dry run deletes the edit,
-  and that no credential is printed.
+  the read-only `--read-track` mode, and that no credential is printed.
 - Mutation-checked: dropping the trap's `rm`, never comparing the
   fingerprint, and echoing the password file are each caught by
-  `test_release.sh`.
+  `test_release.sh`. In `test_release_upload.sh`: deciding from the ssh exit
+  status instead of the read-back, advancing the counter on ssh exit 0, and
+  removing the rig-side trap are each caught by a named case.
 
 ## Human inputs
 
@@ -671,7 +723,8 @@ Two gaps for whoever builds it:
 `google-services.json` and the upload keystore are never committed
 (`.gitignore`). They live outside the repo on mac-host in
 `~/private_keys/burrow-android/`. `release.sh --signed/--upload` copies
-`google-services.json` into `android/app/` and its trap deletes it; without
+`google-services.json` into `android/app/`, and the rig-side trap (backed by
+the script's own trap) deletes it; without
 it the google-services plugin is not applied and there is no FirebaseApp.
 
 The file lists only `com.koboai.burrow`, so the debug variant

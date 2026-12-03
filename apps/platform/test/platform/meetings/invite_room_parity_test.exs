@@ -224,6 +224,11 @@ defmodule Platform.Meetings.InviteRoomParityTest do
   end
 
   setup do
+    # Every install now carries the Voice front door (task 01a2239d stage 3),
+    # and every active agent is an invitable outsider; these cases count only
+    # their own agent.
+    Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
     original = Application.get_env(:platform, :livekit, [])
 
     Application.put_env(:platform, :livekit,

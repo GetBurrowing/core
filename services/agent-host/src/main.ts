@@ -25,6 +25,9 @@ import { SecretRegistry, liveRunner } from "./exec.ts";
 import { Host, WATCH_MS } from "./host.ts";
 import { liveDockerFetch, socketPath } from "./docker.ts";
 import { adoptLegacy, liveLegacyFs } from "./legacy.ts";
+import { knownAgents } from "./agents.ts";
+import { readAgentEnv } from "./auth.ts";
+import { reconcileBwrapProfile, sandboxedAgentEnabled } from "./apparmor.ts";
 import { PhoenixChannel, agentHostUrl, bunSocket } from "./phoenix.ts";
 
 const PROFILES = new Set(["full_machine", "contained"]);
@@ -58,7 +61,16 @@ if (import.meta.main) {
     process.exit(2);
   }
 
-  const deps = { runner: liveRunner(secrets), secrets, runnerCommand, log };
+  const runner = liveRunner(secrets);
+  // The bwrap AppArmor profile exists only while a sandboxed agent is
+  // enabled, and only on a full_machine host (apparmor.ts, core task
+  // 01a2337d stage 4): checked at boot, then after every start.
+  const bwrapProfile =
+    profile === "full_machine"
+      ? () => reconcileBwrapProfile({ runner, log }, sandboxedAgentEnabled(knownAgents(), readAgentEnv))
+      : undefined;
+  const deps = { runner, secrets, runnerCommand, log, bwrapProfile };
+  await bwrapProfile?.().catch((e: unknown) => log(`apparmor reconcile failed: ${String(e)}`));
 
   // Agents a pre-rename host runs as suite-agent@<id> move to burrow-agent@<id>
   // before any command arrives (legacy.ts). A failure is logged, not fatal.
@@ -85,6 +97,12 @@ if (import.meta.main) {
   channel.on("agent.pane", (p) => void host.handlePane(p).catch((e: unknown) => log(`pane failed: ${String(e)}`)));
   channel.on("agent.file_read", (p) => void host.handleFileRead(p).catch((e: unknown) => log(`file read failed: ${String(e)}`)));
   channel.on("agent.check_auth", (p) => void host.handleCheckAuth(p));
+  // Claude subscription login (task 01a1b365, claude_login.ts). A failure is
+  // logged by its error NAME only: nothing from the payload or the child.
+  const named = (what: string) => (e: unknown) => log(`${what} failed: ${e instanceof Error ? e.name : "error"}`);
+  channel.on("agent.claude_login_start", (p) => void host.handleClaudeLoginStart(p).catch(named("claude login start")));
+  channel.on("agent.claude_login_code", (p) => void host.handleClaudeLoginCode(p).catch(named("claude login code")));
+  channel.on("agent.claude_logout", (p) => void host.handleClaudeLogout(p).catch(named("claude logout")));
   channel.on("host.env_names", (p) => void host.handleEnvNames(p).catch((e: unknown) => log(`env_names failed: ${String(e)}`)));
   channel.on("host.admin", (p) => void host.handleAdmin(p).catch((e: unknown) => log(`admin failed: ${String(e)}`)));
 

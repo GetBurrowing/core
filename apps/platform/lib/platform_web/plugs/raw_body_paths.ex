@@ -37,9 +37,19 @@ defmodule PlatformWeb.Plugs.RawBodyPaths do
   # WHILE the body is read: `PlatformWeb.Plugs.VerifyPeerEnvelope` reads at
   # most cap + 1 bytes itself, where `Plug.Parsers` would first buffer up to
   # its 8 MB default.
+  #
+  # The meeting STT relay (task 01a22918 stage 1) forwards the transcriber's
+  # multipart body to the chosen route byte for byte, boundary and all, so
+  # it must reach the controller unparsed.
+  #
+  # The metered agents' LLM relay (task 01a22e24 stage 3) rewrites only the
+  # JSON body's `model` and forwards the rest as the agent wrote it; it
+  # reads its own body, up to 32 MB.
   @raw_body_prefixes [
     ["chat", "attachments", "upload"],
     ["federation", "v1", "inbox"],
+    ["api", "meetings", "stt"],
+    ["api", "agents", "llm"],
     # Vendor support grants (task 01a1b362 stage 1): the Ed25519 signature
     # covers the exact body bytes, read by `SupportGrantController` with a cap.
     ["api", "support-access", "v1", "grants"]

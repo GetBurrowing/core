@@ -378,6 +378,16 @@ defmodule PlatformWeb.ShellLiveTest do
       assert bare == []
     end
 
+    # The More tab on the Burrow Play dead views (GamingShell) is a link to
+    # `<first tab>?more=1`; the shell arrives with the sheet up.
+    test "?more=1 arrives with the sheet open", %{conn: conn} do
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/chat?more=1")
+      assert more_open?(view)
+
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/chat")
+      refute more_open?(view)
+    end
+
     test "More tapped again closes the sheet", %{conn: conn} do
       {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks")
       more = ~s([data-bottom-rail] button[data-destination="more"])
@@ -425,17 +435,18 @@ defmodule PlatformWeb.ShellLiveTest do
     test "active-state marker tracks current_path on the mobile bottom-rail", %{conn: conn} do
       # Was /activity; Activity left the bar in task 01a1557a-7a71 stage 2.
       conn = authenticated_conn(conn)
-      {:ok, _view, html} = live(conn, ~p"/meetings")
+      # Meetings left the bar in task 01a1b8a5 stage 4; Calendar is a tab.
+      {:ok, _view, html} = live(conn, ~p"/calendar")
 
-      assert html =~ ~r/bottom-nav-tab--active[^"]*"[^>]*data-destination="meetings"/
+      assert html =~ ~r/bottom-nav-tab--active[^"]*"[^>]*data-destination="calendar"/
     end
 
     test "opening the More sheet lights More, and only More, in the rendered shell", %{
       conn: conn
     } do
       conn = authenticated_conn(conn)
-      {:ok, view, html} = live(conn, ~p"/meetings")
-      assert bar_active_keys(html) == ["meetings"]
+      {:ok, view, html} = live(conn, ~p"/calendar")
+      assert bar_active_keys(html) == ["calendar"]
 
       html =
         view
@@ -450,12 +461,15 @@ defmodule PlatformWeb.ShellLiveTest do
              |> LazyHTML.attribute("aria-expanded") == ["true"]
     end
 
-    test "the bar shows the Inbox dot when the viewer has an unread inbox item", %{conn: conn} do
+    test "the bar shows the Inbox count badge when the viewer has an unread inbox item", %{
+      conn: conn
+    } do
       conn = authenticated_conn(conn)
       user_id = conn.private.plug_session["current_user_id"]
 
       {:ok, _view, html} = live(conn, ~p"/tasks")
-      refute html =~ ~s(data-role="inbox-unread-dot")
+      refute html =~ ~s(data-role="inbox-badge")
+      refute html =~ "inbox-unread-dot"
 
       {:ok, _} =
         Platform.Inbox.emit(%{
@@ -470,12 +484,15 @@ defmodule PlatformWeb.ShellLiveTest do
 
       {:ok, _view, html} = live(conn, ~p"/tasks")
 
-      assert html
-             |> LazyHTML.from_fragment()
-             |> LazyHTML.query(
-               ~s([data-bottom-rail] [data-destination="inbox"] [data-role="inbox-unread-dot"])
-             )
-             |> Enum.count() == 1
+      badge =
+        html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(
+          ~s([data-bottom-rail] [data-destination="inbox"] [data-role="inbox-badge"])
+        )
+
+      assert badge |> LazyHTML.text() |> String.trim() == "1"
+      refute html =~ "inbox-unread-dot"
     end
 
     test "Admin is a Settings page, not a sidebar row, even for an admin", %{
@@ -572,10 +589,11 @@ defmodule PlatformWeb.ShellLiveTest do
       }
     end
 
+    # The desktop sidebar's badge; the phone bar renders the same node.
     defp inbox_badge_text(html) do
       html
       |> LazyHTML.from_fragment()
-      |> LazyHTML.query(~s([data-role="inbox-badge"]))
+      |> LazyHTML.query(~s(#sidebar [data-role="inbox-badge"]))
       |> LazyHTML.text()
       |> String.trim()
     end
@@ -745,11 +763,11 @@ defmodule PlatformWeb.ShellLiveTest do
 
     test "the pushed label uses the rail's cap, not a second one", %{conn: _conn} do
       # ShellLive builds the label with IconRail.badge_text/1 rather than its
-      # own formatting, so this is the only place the "99+" grammar is
-      # defined. Pinned here because the function had to become public for
-      # the push to reuse it.
-      assert PlatformWeb.Components.IconRail.badge_text(99) == "99"
-      assert PlatformWeb.Components.IconRail.badge_text(100) == "99+"
+      # own formatting, so this is the only place the "9+" grammar is
+      # defined (task 01a1b673). Pinned here because the function had to
+      # become public for the push to reuse it.
+      assert PlatformWeb.Components.IconRail.badge_text(9) == "9"
+      assert PlatformWeb.Components.IconRail.badge_text(10) == "9+"
       assert PlatformWeb.Components.IconRail.badge_text(0) == nil
     end
 
@@ -771,6 +789,249 @@ defmodule PlatformWeb.ShellLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
       assert :sys.get_state(view.pid).socket.assigns.inbox_unread_count == 1
+    end
+  end
+
+  # ---------------------------------------------------------------------
+  # Task 01a1b673: the Inbox badge clears live on every path that deals
+  # with a row, with no remount. Reading a mention in chat is a PATCH
+  # inside ChatLive, so the shell's `:inbox_count_refresh` hook is the only
+  # thing that can move the number; these tests watch the assign AND the
+  # rendered sidebar badge, tab-bar badge and native bridge go to 0 in the
+  # same LiveView process.
+  # ---------------------------------------------------------------------
+  describe "inbox badge clears live (task 01a1b673)" do
+    alias Platform.Inbox
+
+    defp badge_count(view), do: :sys.get_state(view.pid).socket.assigns.inbox_unread_count
+
+    defp rendered_badge(html) do
+      doc = LazyHTML.from_fragment(html)
+
+      %{
+        text:
+          doc
+          |> LazyHTML.query(~s(#sidebar [data-role="inbox-badge"]))
+          |> LazyHTML.text()
+          |> String.trim(),
+        tab:
+          doc
+          |> LazyHTML.query(~s(#bottom-nav [data-role="inbox-badge"]))
+          |> LazyHTML.text()
+          |> String.trim(),
+        native:
+          doc
+          |> LazyHTML.query("#native-tab-bridge")
+          |> LazyHTML.attribute("data-inbox-unread")
+          |> List.first()
+      }
+    end
+
+    defp mention_rows!(user, space, n) do
+      for i <- 1..n do
+        msg = chat_unread_post_from_a_stranger(space, "mention #{i}")
+
+        {:ok, row} =
+          Inbox.emit(%{
+            user_id: user.id,
+            kind: "chat_mention",
+            source_type: "chat_message",
+            source_id: msg.id,
+            title: "You were mentioned",
+            url: "/chat/#{Chat.space_path_segment(space)}?message=#{msg.id}"
+          })
+
+        row
+      end
+    end
+
+    defp plain_row!(user, kind \\ "chat_mention", source_type \\ "chat_message") do
+      {:ok, row} =
+        Inbox.emit(%{
+          user_id: user.id,
+          kind: kind,
+          source_type: source_type,
+          source_id: Ecto.UUID.generate(),
+          title: "Row",
+          url: "/inbox"
+        })
+
+      row
+    end
+
+    defp sponsored_task!(user) do
+      {:ok, project} =
+        Platform.Tasks.create_project(%{name: "Badge #{System.unique_integer([:positive])}"})
+
+      {:ok, task} = Platform.Tasks.create_task(%{project_id: project.id, title: "Badge task"})
+
+      # Stamped directly so the sponsor-assigned producer adds no row.
+      task |> Ecto.Changeset.change(sponsor_user_id: user.id) |> Repo.update!()
+    end
+
+    test "reading N mentions in chat takes the badge N -> 0 inside the same LiveView", %{
+      conn: conn
+    } do
+      {conn, user} = authenticated_conn_with_user(conn)
+
+      landing = chat_unread_channel!("landing")
+      chat_unread_join!(landing, user)
+      mentions = chat_unread_channel!("mentions")
+      chat_unread_join!(mentions, user)
+      _rows = mention_rows!(user, mentions, 3)
+
+      {:ok, view, _html} = live(conn, ~p"/chat/#{Chat.space_path_segment(landing)}")
+      chat_unread_settle(view)
+
+      assert badge_count(view) == 3
+      before = rendered_badge(render(view))
+      assert before.text == "3"
+      assert before.tab == "3"
+      assert before.native == "true"
+
+      :ok = Inbox.subscribe(user.id)
+      pid = view.pid
+
+      # A patch, not a remount: the same LiveView process enters the space,
+      # which is the read-cursor path (`mark_read_at_channel_tip/2`).
+      render_patch(view, ~p"/chat/#{Chat.space_path_segment(mentions)}")
+      assert_receive {:inbox_changed, _}
+      chat_unread_barrier(view)
+
+      assert view.pid == pid
+      assert badge_count(view) == 0
+      after_read = rendered_badge(render(view))
+      assert after_read.text == ""
+      assert after_read.tab == ""
+      assert after_read.native == "false"
+      assert Inbox.list_unread_for_user(user.id) == []
+    end
+
+    test "Mark all read in chat takes the badge to 0 without a remount", %{conn: conn} do
+      {conn, user} = authenticated_conn_with_user(conn)
+
+      landing = chat_unread_channel!("landing")
+      chat_unread_join!(landing, user)
+      a = chat_unread_channel!("alpha")
+      chat_unread_join!(a, user)
+      b = chat_unread_channel!("beta")
+      chat_unread_join!(b, user)
+      mention_rows!(user, a, 1)
+      mention_rows!(user, b, 2)
+
+      {:ok, view, _html} = live(conn, ~p"/chat/#{Chat.space_path_segment(landing)}")
+      chat_unread_settle(view)
+      assert badge_count(view) == 3
+
+      render_click(view, "mark_all_read", %{})
+      chat_unread_barrier(view)
+
+      assert badge_count(view) == 0
+      assert rendered_badge(render(view)).tab == ""
+    end
+
+    test "opening, dismissing and Clear all on /inbox each move the badge live", %{conn: conn} do
+      {conn, user} = authenticated_conn_with_user(conn)
+
+      to_open = plain_row!(user)
+      to_dismiss = plain_row!(user)
+      _rest = for _ <- 1..2, do: plain_row!(user)
+
+      {:ok, view, _html} = live(conn, ~p"/inbox")
+      assert badge_count(view) == 4
+
+      # Viewing the list marks nothing: every non-action row keeps its dot.
+      html = render(view)
+      assert badge_count(view) == 4
+
+      assert html
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query(~s([data-role="inbox-item-unread-dot"]))
+             |> Enum.count() >= 4
+
+      render_click(view, "open", %{"id" => to_open.id})
+      _ = render(view)
+      assert badge_count(view) == 3
+
+      render_click(view, "dismiss", %{"id" => to_dismiss.id})
+      _ = render(view)
+      assert badge_count(view) == 2
+
+      render_click(view, "clear_all", %{})
+      _ = render(view)
+      assert badge_count(view) == 0
+      assert rendered_badge(render(view)).text == ""
+    end
+
+    test "approving or rejecting a plan moves the badge live", %{conn: conn} do
+      {conn, user} = authenticated_conn_with_user(conn)
+
+      plans =
+        for _ <- 1..2 do
+          task = sponsored_task!(user)
+
+          plan =
+            %Platform.Tasks.Plan{}
+            |> Platform.Tasks.Plan.changeset(%{
+              task_id: task.id,
+              version: 1,
+              status: "pending_review"
+            })
+            |> Repo.insert!()
+
+          {:ok, _} =
+            Inbox.emit(%{
+              user_id: user.id,
+              kind: "task_plan_review",
+              source_type: "task",
+              source_id: task.id,
+              title: "Plan ready for review",
+              url: "/tasks/#{task.id}"
+            })
+
+          plan
+        end
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      assert badge_count(view) == 2
+
+      [to_approve, to_reject] = plans
+      assert {:ok, _} = Platform.Tasks.approve_plan(to_approve, user.id)
+      _ = render(view)
+      assert badge_count(view) == 1
+
+      assert {:ok, _} = Platform.Tasks.reject_plan(to_reject, user.id, "not yet")
+      _ = render(view)
+      assert badge_count(view) == 0
+    end
+
+    test "resolving the last review request moves the badge live", %{conn: conn} do
+      {conn, user} = authenticated_conn_with_user(conn)
+
+      task = sponsored_task!(user)
+      {:ok, plan} = Platform.Tasks.create_plan(%{task_id: task.id})
+      {:ok, stage} = Platform.Tasks.create_stage(%{plan_id: plan.id, position: 1, name: "Review"})
+      {:ok, _} = Platform.Tasks.PlanEngine.start_stage(stage.id)
+
+      {:ok, validation} =
+        Platform.Tasks.create_validation(%{stage_id: stage.id, kind: "manual_approval"})
+
+      {:ok, request} =
+        Platform.Tasks.ReviewRequests.create_review_request(%{
+          validation_id: validation.id,
+          task_id: task.id,
+          items: [%{label: "Desktop"}],
+          submitted_by: "some-agent"
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      assert badge_count(view) == 1
+
+      for item <- request.items,
+          do: {:ok, _} = Platform.Tasks.ReviewRequests.approve_item(item.id, user.id)
+
+      _ = render(view)
+      assert badge_count(view) == 0
     end
   end
 
@@ -1081,15 +1342,14 @@ defmodule PlatformWeb.ShellLiveTest do
       :ok = MeetingState.broadcast_left(user_id)
     end
 
-    test "on_meeting_page tracks both /chat/<space_slug> and /meetings/<meeting_slug>",
-         %{conn: conn} do
+    # Task 01a1e82a stage 1: the bar hides ONLY in the call room. The
+    # meeting's own chat used to hide it too; it now shows it.
+    test "in_call_room is true only on /meetings/<meeting_slug>", %{conn: conn} do
       conn = authenticated_conn(conn)
       user_id = conn.private.plug_session["current_user_id"]
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
 
-      # Simulate a mid-session join with both slugs populated so the
-      # :track_path hook has the assigns it needs for both branches.
       send(
         view.pid,
         {:meeting_joined,
@@ -1107,25 +1367,16 @@ defmodule PlatformWeb.ShellLiveTest do
 
       assigns = :sys.get_state(view.pid).socket.assigns
       assert assigns.meeting_slug == "tracked-meeting"
-      # On /tasks we are not on a meeting page.
-      assert assigns.on_meeting_page == false
+      assert assigns.in_call_room == false
+      refute Map.has_key?(assigns, :on_meeting_page)
 
-      # Mirror the :track_path hook's expression for both legal "meeting
-      # page" URLs so a regression that drops one branch is caught here.
-      space_slug = assigns.meeting_space_slug
-      meeting_slug = assigns.meeting_slug
-      chat_path = "/chat/#{space_slug}"
-      meeting_path = "/meetings/#{meeting_slug}"
-      tasks_path = "/tasks"
-
-      assert ((space_slug && chat_path == "/chat/#{space_slug}") ||
-                (meeting_slug && chat_path == "/meetings/#{meeting_slug}") || false) == true
-
-      assert ((space_slug && meeting_path == "/chat/#{space_slug}") ||
-                (meeting_slug && meeting_path == "/meetings/#{meeting_slug}") || false) == true
-
-      assert ((space_slug && tasks_path == "/chat/#{space_slug}") ||
-                (meeting_slug && tasks_path == "/meetings/#{meeting_slug}") || false) == false
+      alias PlatformWeb.MeetingBarPresence
+      assert MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", "tracked-meeting")
+      refute MeetingBarPresence.in_call_room?("/chat/tracked-space", "tracked-meeting")
+      refute MeetingBarPresence.in_call_room?("/chat/space-track-1", "tracked-meeting")
+      refute MeetingBarPresence.in_call_room?("/meetings/other", "tracked-meeting")
+      refute MeetingBarPresence.in_call_room?("/tasks", "tracked-meeting")
+      refute MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", nil)
 
       :ok = MeetingState.broadcast_left(user_id)
     end
@@ -1141,8 +1392,7 @@ defmodule PlatformWeb.ShellLiveTest do
       user_id = conn.private.plug_session["current_user_id"]
 
       # Bar must be visible for the assertion to be meaningful — seed an
-      # active meeting + navigate to a non-meeting route so `@on_meeting_page`
-      # is false and the bar renders without `hidden`.
+      # active meeting + navigate to a route that is not the call room.
       :ok =
         MeetingState.broadcast_joined(
           user_id,
@@ -1154,9 +1404,10 @@ defmodule PlatformWeb.ShellLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
 
-      # Default bar state: mic-on (hero-microphone, no -slash).
-      pre_html = render(view)
-      assert pre_html =~ "hero-microphone"
+      # Default bar state: Mic on.
+      render(view)
+      assert view |> element("[data-bar-mic]") |> render() =~ "on"
+      assert view |> element("[data-bar-mic]") |> render() =~ ~s(title="Mute mic")
 
       # Broadcast the authoritative post-toggle state. ShellLive's
       # `:roster_updates` hook intercepts via the new `:meeting_media_state`
@@ -1170,12 +1421,13 @@ defmodule PlatformWeb.ShellLiveTest do
       # Two flushes, not one: the bar's mic state is written by
       # `send_update/2`, which lands a turn after the broadcast. See
       # `render_settled/1`.
-      post_html = render_settled(view)
+      _ = render_settled(view)
 
-      assert post_html =~ "hero-microphone-slash"
-      assert post_html =~ "text-error"
-      # Camera flipped on too — verify the camera-on icon appears.
-      assert post_html =~ "hero-video-camera"
+      mic = view |> element("[data-bar-mic]") |> render()
+      assert mic =~ "off"
+      assert mic =~ ~s(title="Unmute mic")
+      # Camera flipped on too.
+      assert view |> element("[data-bar-camera]") |> render() =~ "Cam on"
 
       :ok = MeetingState.broadcast_left(user_id)
     end
@@ -1303,6 +1555,51 @@ defmodule PlatformWeb.ShellLiveTest do
       :ok = MeetingState.broadcast_left(user_id)
     end
 
+    # Task 01a1e82a remediation round 2: on a shell page the bar toggles the
+    # LiveKit room itself and then reports the CONFIRMED pair. The shell
+    # caches it and fans it out; it never flips anything optimistically and
+    # pushes no `toggle-mic` (no MeetingClient is mounted here to take it).
+    test "meeting_media_confirmed caches and broadcasts the room's real pair",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+
+      :ok = MeetingState.subscribe(user_id)
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-shell-confirmed",
+          "Shell Confirmed",
+          "shell-confirmed-slug",
+          "shell-confirmed-meeting-slug"
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/calendar")
+      assert_receive {:meeting_joined, %{user_id: ^user_id}}
+
+      render_hook(view, "meeting_media_confirmed", %{"mic" => false, "camera" => true})
+
+      assert_receive {:meeting_media_state,
+                      %{user_id: ^user_id, mic_enabled: false, camera_enabled: true}}
+
+      assigns = :sys.get_state(view.pid).socket.assigns
+      assert assigns.shell_bar_mic_on == false
+      assert assigns.shell_bar_camera_on == true
+      refute_push_event(view, "toggle-mic", %{})
+
+      # The loopback repaints the bar from the confirmed pair.
+      html = view |> element("[data-bar-mic]") |> render()
+      assert html =~ "off"
+      assert view |> element("[data-bar-camera]") |> render() =~ "Cam on"
+
+      # A malformed payload is ignored, not a crash.
+      render_hook(view, "meeting_media_confirmed", %{"mic" => "nope"})
+      assert Process.alive?(view.pid)
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
     test "shell fallback consecutive toggles alternate (cached state, not default)",
          %{conn: conn} do
       # Without the cache update inside shell_meeting_toggle/2 the second
@@ -1369,9 +1666,9 @@ defmodule PlatformWeb.ShellLiveTest do
       # `send_update/2`-written state — see `render_settled/1`. Same race as
       # the mic-button test above; this one had simply not been observed
       # losing it yet.
-      html = render_settled(view)
-      assert html =~ "hero-microphone-slash"
-      assert html =~ "hero-video-camera-slash"
+      _ = render_settled(view)
+      assert view |> element("[data-bar-mic]") |> render() =~ ~s(title="Unmute mic")
+      assert view |> element("[data-bar-camera]") |> render() =~ "Cam off"
 
       :ok = MeetingState.broadcast_left(user_id)
     end
@@ -1503,6 +1800,201 @@ defmodule PlatformWeb.ShellLiveTest do
   # tests pin both branches of the `:if={@meeting_active}` gate so an
   # accidental delete or class-name drift is caught.
   # ---------------------------------------------------------------------
+
+  # ---------------------------------------------------------------------
+  # Task 01a1e82a stage 1: the in-call top bar is on every shell page while
+  # in a call, the meeting's own chat included, and absent only in the call
+  # room. Real space, meeting row, active room and participant rows, so the
+  # roster ("<N> here") and the call-room route resolve for real.
+  # ---------------------------------------------------------------------
+  describe "in-call top bar placement" do
+    alias Platform.Meetings
+    alias Platform.Meetings.Meeting
+    alias Platform.Meetings.State, as: MeetingState
+    alias Platform.Tasks.Project
+
+    setup %{conn: conn} do
+      _ = start_supervised(MeetingState)
+
+      {conn, user} = authenticated_conn_with_user(conn)
+      acme = Tenancy.get_org_by_slug!("acme")
+
+      {:ok, project} =
+        %Project{}
+        |> Project.changeset(%{
+          name: "Bar Project #{System.unique_integer([:positive])}",
+          slug: "bar-project-#{System.unique_integer([:positive])}",
+          org_id: acme.id
+        })
+        |> Repo.insert()
+
+      meeting_space = bar_channel!("Weekly sync", user)
+      other_space = bar_channel!("Product", user)
+
+      meeting_id = Platform.Types.UUIDv7.generate()
+
+      {:ok, meeting} =
+        %Meeting{id: meeting_id}
+        |> Meeting.changeset(%{
+          project_id: project.id,
+          chat_space_id: meeting_space.id,
+          slug: "weekly-sync-#{System.unique_integer([:positive])}",
+          name: "Weekly sync",
+          livekit_room_name: "meeting-#{meeting_id}"
+        })
+        |> Repo.insert()
+
+      {:ok, room} = Meetings.ensure_room(meeting_space.id)
+      {:ok, room} = Meetings.activate_room(room)
+
+      {:ok, _} =
+        Meetings.upsert_live_participant(room, %{
+          identity: "user:#{user.id}",
+          name: "Shell Test User"
+        })
+
+      other = bar_user!("Sam Example")
+
+      {:ok, _} =
+        Meetings.upsert_live_participant(room, %{
+          identity: "user:#{other.id}",
+          name: "Sam Example"
+        })
+
+      on_exit(fn -> MeetingState.broadcast_left(user.id) end)
+
+      %{
+        conn: conn,
+        user: user,
+        meeting: meeting,
+        room: room,
+        meeting_space: meeting_space,
+        other_space: other_space
+      }
+    end
+
+    defp bar_channel!(name, user) do
+      {:ok, space} =
+        Chat.create_space(%{
+          name: name,
+          slug: "bar-#{System.unique_integer([:positive])}",
+          kind: "channel"
+        })
+
+      {:ok, _} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: user.id,
+          display_name: "Shell Test User",
+          joined_at: DateTime.utc_now()
+        })
+
+      space
+    end
+
+    defp bar_user!(name) do
+      Repo.insert!(%User{
+        email: "bar_#{System.unique_integer([:positive])}@example.com",
+        name: name,
+        oidc_sub: "oidc-bar-#{System.unique_integer([:positive])}"
+      })
+    end
+
+    defp join!(%{user: user, meeting_space: space, meeting: meeting}) do
+      :ok =
+        MeetingState.broadcast_joined(user.id, space.id, space.name, space.slug, meeting.slug)
+    end
+
+    test "shows on a non-meeting channel, /calendar, /inbox and the meeting's own chat", ctx do
+      join!(ctx)
+
+      for path <- [
+            ~p"/chat/#{Chat.space_path_segment(ctx.other_space)}",
+            ~p"/calendar",
+            ~p"/inbox",
+            ~p"/chat/#{Chat.space_path_segment(ctx.meeting_space)}"
+          ] do
+        {:ok, view, _html} = live(ctx.conn, path)
+        _ = render(view)
+
+        assert has_element?(view, "#meeting-top-bar"), "no top bar on #{path}"
+        assert has_element?(view, "#meeting-top-bar [data-role=meeting-name]", "Weekly sync")
+        assert has_element?(view, "#meeting-top-bar [data-role=meeting-here]", "2 here")
+
+        assert has_element?(
+                 view,
+                 ~s(#meeting-top-bar [data-role=meeting-return][href="/meetings/#{ctx.meeting.slug}"])
+               )
+
+        assert has_element?(view, "#meeting-top-bar [data-bar-mic]")
+        refute has_element?(view, "#meeting-mini-bar")
+      end
+    end
+
+    test "sits first in the main column, before the phone top strip", ctx do
+      join!(ctx)
+      {:ok, _view, html} = live(ctx.conn, ~p"/calendar")
+
+      {bar_at, _} = :binary.match(html, ~s(id="meeting-top-bar"))
+      {strip_at, _} = :binary.match(html, ~s(id="phone-top-bar"))
+      assert bar_at < strip_at
+
+      refute html =~ "--meeting-bar-height"
+    end
+
+    test "is absent in the call room /meetings/<slug>", ctx do
+      join!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/meetings/#{ctx.meeting.slug}")
+      _ = render(view)
+
+      refute has_element?(view, "#meeting-top-bar")
+      refute has_element?(view, "[data-bar-mic]")
+    end
+
+    test "is absent with no active meeting", ctx do
+      {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+
+      refute has_element?(view, "#meeting-top-bar")
+    end
+
+    test "the count follows meeting presence on a page the shell subscribes for", ctx do
+      join!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+      _ = render(view)
+      assert has_element?(view, "[data-role=meeting-here]", "2 here")
+
+      third = bar_user!("Alex Example")
+
+      {:ok, _} =
+        Meetings.upsert_live_participant(ctx.room, %{
+          identity: "user:#{third.id}",
+          name: "Alex Example"
+        })
+
+      :ok = Meetings.broadcast_presence_change(ctx.room.id, ctx.meeting_space.id)
+      _ = render(view)
+
+      assert has_element?(view, "[data-role=meeting-here]", "3 here")
+    end
+
+    # ChatLive's MeetingHooks already subscribes this process to the
+    # meeting space's presence topic. A second shell subscription would
+    # double every delivery to it.
+    test "never doubles the presence subscription ChatLive already holds", ctx do
+      join!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/chat/#{Chat.space_path_segment(ctx.meeting_space)}")
+      _ = render(view)
+
+      topic = Platform.Meetings.PubSub.presence_topic(ctx.meeting_space.id)
+      held = Platform.PubSub |> Registry.keys(view.pid) |> Enum.count(&(&1 == topic))
+      assert held == 1
+
+      {:ok, cal, _html} = live(ctx.conn, ~p"/calendar")
+      _ = render(cal)
+      held = Platform.PubSub |> Registry.keys(cal.pid) |> Enum.count(&(&1 == topic))
+      assert held == 1
+    end
+  end
 
   describe "meeting watchdog mount gate" do
     alias Platform.Meetings.State, as: MeetingState
@@ -1874,15 +2366,18 @@ defmodule PlatformWeb.ShellLiveTest do
       ch
     end
 
-    test "an external user's stale mention is cleared by the mount and the badge DECREASES",
+    test "an external user's stale mention is cleared by the mount and the list DECREASES",
          %{conn: conn} do
       %{user: ext, org: org} = reconcile_external_user!()
       %{read_row: read_row, unread_row: unread_row} = mention_pair!(ext, org.id)
       landing = landing_channel!(ext, org.id)
 
-      # Pre-state: both rows live, so any decrease below is caused by the
-      # mount and not by the fixture.
-      assert Inbox.unread_count(ext.id) == 2
+      # Pre-state: both rows live on the LIST, so any decrease below is caused
+      # by the mount and not by the fixture. Since task 01a1b673 the badge
+      # already excludes the mention behind the watermark (read in chat), so
+      # the badge pre-state is 1 and the reconcile is what clears the ROW.
+      assert length(Inbox.list_unread_for_user(ext.id)) == 2
+      assert Inbox.unread_count(ext.id) == 1
 
       {:ok, view, _html} = live(external_chat_conn(conn, ext), "/chat/#{landing.slug}")
 
@@ -1891,7 +2386,8 @@ defmodule PlatformWeb.ShellLiveTest do
       assigns = :sys.get_state(view.pid).socket.assigns
       assert assigns.current_user_id == ext.id
 
-      # THE NUMBER, not "a function was called". 2 -> 1.
+      # THE NUMBER, not "a function was called". List 2 -> 1.
+      assert length(Inbox.list_unread_for_user(ext.id)) == 1
       assert Inbox.unread_count(ext.id) == 1
       assert assigns.inbox_unread_count == 1
 
@@ -1931,7 +2427,10 @@ defmodule PlatformWeb.ShellLiveTest do
       org = Tenancy.get_org_by_slug!("acme")
       %{read_row: read_row, unread_row: unread_row} = mention_pair!(user, org.id)
 
-      assert Inbox.unread_count(user_id) == 2
+      # Badge already 1 (task 01a1b673 excludes a mention read in chat); the
+      # list still holds both rows until the mount reconciles.
+      assert length(Inbox.list_unread_for_user(user_id)) == 2
+      assert Inbox.unread_count(user_id) == 1
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
       assigns = :sys.get_state(view.pid).socket.assigns
@@ -2000,7 +2499,7 @@ defmodule PlatformWeb.ShellLiveTest do
     end
 
     defp badge_nodes(html) do
-      html |> LazyHTML.from_fragment() |> LazyHTML.query(~s([data-role="inbox-badge"]))
+      html |> LazyHTML.from_fragment() |> LazyHTML.query(~s(#sidebar [data-role="inbox-badge"]))
     end
 
     test "an external user whose ONLY row is unreachable gets count 0 and NO badge node",

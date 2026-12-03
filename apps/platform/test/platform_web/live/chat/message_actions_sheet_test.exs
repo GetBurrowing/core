@@ -173,7 +173,11 @@ defmodule PlatformWeb.ChatLive.MessageActionsSheetTest do
                "What this is answering",
                "Pin message",
                "Copy text",
-               "Copy link"
+               "Copy link",
+               # Task 01a1934d stage 3: Report, and Mute (never Block) on an
+               # agent's message.
+               "Report message",
+               "Mute #{agent.display_name}"
              ]
 
       assert has_element?(
@@ -198,7 +202,10 @@ defmodule PlatformWeb.ChatLive.MessageActionsSheetTest do
                  "Get someone's attention",
                  "Pin message",
                  "Copy text",
-                 "Copy link"
+                 "Copy link",
+                 # Task 01a1934d stage 3: Report and Block on a person's message.
+                 "Report message",
+                 "Block #{other.display_name}"
                ]
 
       refute has_element?(view, ~s([data-role="message-actions-edit"]))
@@ -362,7 +369,9 @@ defmodule PlatformWeb.ChatLive.MessageActionsSheetTest do
                "Get someone's attention",
                "Pin message",
                "Copy text",
-               "Copy link"
+               "Copy link",
+               "Report message",
+               "Block #{other.display_name}"
              ]
 
       render_click(view, "close_message_actions", %{})
@@ -376,7 +385,9 @@ defmodule PlatformWeb.ChatLive.MessageActionsSheetTest do
                "Get someone's attention",
                "Pin message",
                "Copy text",
-               "Copy link"
+               "Copy link",
+               "Report message",
+               "Block #{other.display_name}"
              ]
 
       refute has_element?(view, ~s(#message-actions-popover [data-role="message-actions-reply"]))

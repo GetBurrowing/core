@@ -4,6 +4,12 @@
 # agents use the same `sudo systemctl`, `systemctl --user` and `crontab` as on
 # full_machine, and stage 2's burrow-agent@ units run unchanged.
 #
+# An openai_compatible agent is the exception (core task 01a2337d): group
+# burrow-sandboxed, no sudo, and its engine runs under bubblewrap (src/sandbox.ts)
+# with only its own work dir and no network but two bridge sockets. bwrap
+# needs nested user namespaces; the runner's self-test refuses to start the
+# agent (sandbox_unavailable) when this container cannot create them.
+#
 # Agents get passwordless sudo INSIDE this container. Under rootless podman
 # container root is not host root: an agent is root over this container (every
 # agent's home) and not over the host or Postgres. An install is one trust
@@ -17,7 +23,7 @@ FROM ghcr.io/getburrowing/debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa0617
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        systemd systemd-sysv dbus libpam-systemd sudo passwd procps cron \
-       tmux git curl ca-certificates xz-utils unzip less chromium \
+       tmux git curl ca-certificates xz-utils unzip less chromium bubblewrap \
     && rm -rf /var/lib/apt/lists/* \
     && systemctl mask getty.target console-getty.service systemd-firstboot.service \
        systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket
@@ -26,7 +32,7 @@ WORKDIR /opt/burrow/agent-host
 
 # Tools first: the slowest layer changes only with versions.env.
 COPY versions.env ./versions.env
-COPY packaging/install-tools.sh ./packaging/install-tools.sh
+COPY packaging/install-tools.sh packaging/third-party-notices.mjs ./packaging/
 RUN sh ./packaging/install-tools.sh ./versions.env
 
 COPY package.json bun.lock tsconfig.json ./

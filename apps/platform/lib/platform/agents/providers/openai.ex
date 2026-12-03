@@ -65,7 +65,11 @@ defmodule Platform.Agents.Providers.OpenAI do
       |> maybe_put("temperature", Keyword.get(opts, :temperature))
       |> maybe_put("metadata", normalize_map(Keyword.get(opts, :metadata)))
 
-    case Req.post(req_client(), url: @api_url, json: body, headers: request_headers(resolved)) do
+    case Req.post(
+           req_client(),
+           [url: @api_url, json: body, headers: request_headers(resolved)] ++
+             per_call_timeout(opts)
+         ) do
       {:ok, %{status: 200, body: resp_body, headers: headers}} when is_map(resp_body) ->
         duration_ms = elapsed_ms(started_at)
         usage = Map.get(resp_body, "usage", %{})
@@ -384,5 +388,14 @@ defmodule Platform.Agents.Providers.OpenAI do
 
   defp emit_telemetry(event, measurements, metadata) do
     :telemetry.execute(event, measurements, metadata)
+  end
+
+  # A per-call `:receive_timeout` opt bounds one request without changing the
+  # client's default (task 01a223a2: the meeting intent classifier's 8 s).
+  defp per_call_timeout(opts) do
+    case Keyword.get(opts, :receive_timeout) do
+      ms when is_integer(ms) and ms > 0 -> [receive_timeout: ms]
+      _ -> []
+    end
   end
 end

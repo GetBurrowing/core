@@ -72,7 +72,7 @@ below are the whole vocabulary. Any other key gives `unknown_service`. Each targ
 | `memory` | bool | `false` | `memory-service` | Needs `embeddings = true` (`memory_requires_embeddings`). |
 | `voice` | bool | `false` | `speaches` | Speech-to-text and text-to-speech. See `[voice]`. |
 | `embeddings` | bool | `false` | `embeddings` (only in `mode = "local"`) | The embeddings capability. See `[embeddings]`. On `mac`: `mac_local_embeddings_unsupported`. |
-| `meetings` | bool | `false` | `livekit` (+ `meeting-transcriber` with `[meetings] transcription`) | `mac` only in v1 (`field_not_applicable` on `single-host`). See `[meetings]`. |
+| `meetings` | bool | `false` | `livekit` (+ `meeting-transcriber` with `[meetings] transcription`) | `mac` and `single-host` (single-host since task 01a19505: `media_reach = "public"` only). See `[meetings]`. |
 
 On `mac`, `voice = true` is `mac_voice_unsupported` (no local speech model), and memory needs a
 hosted embeddings endpoint (`hosted_embeddings_required`) instead of `services.embeddings`.
@@ -163,27 +163,75 @@ On `single-host` any `[access]` key is `field_not_applicable`.
 ## `[meetings]` (`services.meetings = true` only)
 
 Ignored while `services.meetings` is off, so flipping meetings back off is a one-field change.
+The exception is the `intent_*` keys: each is `field_not_applicable` while meetings are off, since
+an intent model there would read as configured and render nothing.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `media_reach` | `lan` \| `tailnet` \| `public` | none | Required (`meetings_media_reach_required`). Where LiveKit's single-port media listeners (7881/tcp, 7882/udp, the only host ports the `mac` target publishes) are reachable from. `lan`: `rtc.node_ip` is the machine's LAN address. `tailnet`: the host's Tailscale address. `public`: `use_external_ip` (STUN at boot; needs a router forward of both ports). |
-| `node_ip` | string | detected | IPv4. Pins `rtc.node_ip` for `lan`/`tailnet`; detected at render time when unset (a failed detection is `media_ip_undetected`, never a silent fall-back to public). `field_not_applicable` with `public`. |
+| `media_reach` | `lan` \| `tailnet` \| `public` | none | Required (`meetings_media_reach_required`). Where LiveKit's single-port media listeners (7881/tcp, 7882/udp, the only host ports the `mac` target publishes) are reachable from. `lan`: `rtc.node_ip` is the machine's LAN address. `tailnet`: the host's Tailscale address. `public`: `use_external_ip` (STUN at boot; needs a router forward of both ports on a Mac). On `single-host` only `public` is accepted (`lan`/`tailnet` are `field_not_applicable`): the server's own public IPv4 takes both ports, published next to Caddy's 80/443, and signalling stays behind Caddy on `livekit_host`. |
+| `node_ip` | string | detected | IPv4. Pins `rtc.node_ip` for `lan`/`tailnet`; detected at render time when unset (a failed detection is `media_ip_undetected`, never a silent fall-back to public). `field_not_applicable` with `public`, and on `single-host`. |
 | `media_host` | string | none | `public` only, optional. A DNS-only (grey-cloud) A record, e.g. `media.example.com`, that the setup CLI's `ddns` job (task 01a0d6ab stage 4) keeps pointed at this machine's public IP. LiveKit itself needs no hostname for media (ICE uses the STUN-learned IP). |
-| `transcription` | bool | `false` | Adds `meeting-transcriber`. |
-| `stt_endpoint` | string | none | With `transcription`: the `name` of a `[[models.endpoints]]` entry speaking OpenAI-compatible `/audio/transcriptions` (`stt_endpoint_unknown` otherwise). Its `base_url` ends at `/v1`. |
-| `stt_model` | string | `whisper-1` | The transcriber's `STT_MODEL`. |
+| `transcription` | bool | schema `false`; a NEW manifest from `setup init` writes `true` | Turns meeting transcription on. Adds `meeting-transcriber` when a server route exists (below). An explicit `false` is the owner's choice and renders `MEETINGS_TRANSCRIPTION=off` with `MEETINGS_TRANSCRIPTION_OFF_REASON=disabled_by_owner`, so the meeting says so. |
+| `stt_endpoint` | string | none | The primary: the `name` of a `[[models.endpoints]]` entry speaking the `/audio/transcriptions` protocol (`stt_endpoint_unknown` when it names none). Its `base_url` ends at `/v1`. Unset, on `single-host` with `services.voice`, the local speech server (`http://speaches:8000/v1`, model `Systran/faster-whisper-base.en` on a tier where it fits, else `Systran/faster-whisper-tiny.en`, always named explicitly and run with `WHISPER__COMPUTE_TYPE=int8`, downloaded by the `speaches` healthcheck the transcriber waits for) is the primary. Unset with no local server, there is no server route: transcription renders `MEETINGS_TRANSCRIPTION=device` (each participant's device transcribes, reduced) with a `MEETINGS_TRANSCRIPTION_REDUCED_REASON`, never off, and `validate` prints `warning stt_endpoint_required` naming the fix. |
+| `stt_model` | string | `whisper-1` | The transcriber's `STT_MODEL` for a declared endpoint. |
+| `stt_fallback_endpoint` | string | none | The backup: a second `[[models.endpoints]]` name (`stt_endpoint_unknown` when it names none, `invalid_value` when it is `stt_endpoint`). Rendered into the transcriber as `STT_FALLBACK_BASE_URL`, `STT_FALLBACK_MODEL` and, from its `api_key_ref` only, `STT_FALLBACK_API_KEY` in `secrets.env`. Unset, with a declared primary and the local speech server running, the local server is the implicit backup. The transcriber reads these names once its fallback adapter ships. |
+| `stt_fallback_model` | string | `whisper-1` | `STT_FALLBACK_MODEL` for a declared backup endpoint. |
+| `stt_endpoint = "install-relay"` | reserved name | | Core task 01a22918. A hosted install only (`install.hosted = true`, `target = "single-host"`; `invalid_value` otherwise, so a self-hosted, team or mac install never has a relay hop). Names no `[[models.endpoints]]` entry (an entry named `install-relay` is `invalid_value`) and needs no customer key: the transcriber's `STT_BASE_URL` is core's relay through the internal Caddy listener (`http://caddy:4080/api/meetings/stt/v1`) and its `STT_API_KEY` is the host-generated `MEETING_AGENT_TOKEN` it already holds as `PERSIST_TOKEN`. Core then decides per request where the audio goes: the Burrow Cloud usage gateway while the install's AI credits are on, the install's own key (`stt_own_endpoint`) while they are off, else no server route (each participant's device transcribes). Renders `MEETINGS_STT_PRIMARY=relay`. `stt_fallback_endpoint` is `field_not_applicable` with it. |
+| `stt_own_endpoint` | string | none | With `stt_endpoint = "install-relay"` only (`field_not_applicable` otherwise): the `name` of the install's own `[[models.endpoints]]` STT entry (`stt_endpoint_unknown` when it names none). Rendered into core-platform, never the transcriber: its `base_url` as `MEETINGS_STT_CUSTOMER_BASE_URL`, its `api_key_ref` as `MEETINGS_STT_CUSTOMER_API_KEY` in `secrets.env`. Core uses it while Burrow Cloud credits are off, including while Burrow Cloud is unreachable. |
+| `intent_provider` | `anthropic` \| `openai` \| `ollama` | none | The install-level model for core's meeting intent classifier (core task 01a1e5da). Rendered into core-platform's env as `MEETINGS_INTENT_PROVIDER`. Unset renders none of the `MEETINGS_INTENT_*` variables: meeting intent is then off unless the `meetings.intent_classify` agent brings its own `base_url` and model, and the meeting top bar shows an "Intent off" chip saying so. Needs `intent_endpoint` (`intent_endpoint_required`). |
+| `intent_endpoint` | string | none | With `intent_provider`: the `name` of a `[[models.endpoints]]` entry (`intent_endpoint_unknown` otherwise; `field_not_applicable` without `intent_provider`). There is no default endpoint: an install has no model endpoint unless its owner declares one. Its `api_key_ref`, when set, is rendered as `MEETINGS_INTENT_API_KEY` into core-platform's `secrets.env` (never `compose.yaml`) and never printed. Its `base_url` is rendered as `MEETINGS_INTENT_BASE_URL` for `ollama` only: the `anthropic` and `openai` adapters call their fixed API hosts and ignore it. |
+| `intent_model` | string | adapter default | Optional, with `intent_provider` only. Rendered as `MEETINGS_INTENT_MODEL`; unset leaves the adapter's default model. |
 
 TURN/TLS on 443 is not rendered (it needs its own hostname, certificate and a direct inbound 443).
-Agent voice in meetings (burrow-voice-worker) is not part of the `mac` target in v1.
+On `single-host`, `livekit.yaml` says why TURN is off: direct UDP 7882 with ICE-TCP 7881 as the
+fallback already reaches every network embedded TURN on UDP would; only 443-only egress needs
+TURN/TLS on 443 shared with Caddy by SNI, a named follow-up.
+Agent voice in meetings (burrow-voice-worker) is not part of either target in v1.
 
-## `[day2]` (reserved)
+**Pre-set on a new install (core task 01a223a2 stage 2).** `setup init` creating a NEW install
+writes `services.meetings = true`, `[meetings] transcription = true` and a default `media_reach`
+(`public` on `single-host`, `lan` on `mac`) for every key the `--from` manifest leaves unset. On
+`single-host` it also writes `services.voice`, `true` only where the size tier's measured memory
+budget fits the local speech server (`registry.local_speech_fits`; measured 2026-11-28, no tier
+fits yet, see `registry.SPEACHES_PEAK_MB`). An explicit value, `--meetings off`, and any existing
+install's manifest are kept as they are.
 
-These keys are validated but not yet acted on. ADR 0053 names the follow-up work that will use them.
+**What core is told.** With meetings on, core-platform's env carries non-secret names only, read
+by core's `config/runtime.exs` into its meetings readiness check: `MEETINGS_TRANSCRIPTION`
+(`on` | `device` | `off`), `MEETINGS_STT_PRIMARY` and `MEETINGS_STT_BACKUP` (`hosted` | `local`
+| `none`), `MEETINGS_STT_PRIMARY_BASE_URL` / `MEETINGS_STT_BACKUP_BASE_URL` for a declared
+endpoint, `MEETINGS_TRANSCRIPTION_OFF_REASON` or `MEETINGS_TRANSCRIPTION_REDUCED_REASON`
+(`stt_endpoint_required` on `mac`, `local_speech_tier_too_small` or `local_speech_off` on
+`single-host`), and `MEETINGS_TURN=off`. A relay install adds `MEETINGS_STT_PRIMARY=relay` and,
+with `stt_own_endpoint`, `MEETINGS_STT_CUSTOMER_BASE_URL`. A manifest with meetings off renders none of them.
+
+## `[hosting]` (Burrow Cloud link, hosted installs only)
+
+Core task 01a22918. Both keys or neither (`missing_required` names the absent one); either key
+on an install without `install.hosted = true` is `field_not_applicable`. A manifest without the
+table renders nothing, so every self-hosted install is unchanged.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `cloud_url` | string | none | An `https://` URL (`invalid_value` otherwise). Rendered into core-platform's env as `BURROW_CLOUD_URL`. Core's `Platform.Hosting.CloudLink` polls `GET <cloud_url>/api/installs/v1/link` for the install's credit state and the usage gateway token, and caches the last answer so a restart with Burrow Cloud down keeps it. |
+| `link_token_ref` | secret ref | none | The install's link token, from `--customer-secrets`. Rendered into core-platform's `secrets.env` as `BURROW_CLOUD_LINK_TOKEN`, never `compose.yaml`. |
+
+## `[day2]`
+
+`upgrade_channel` is acted on (core task 01a1b7b6): it becomes `CHANNEL` in the host updater's
+`/etc/burrow-updater/updater.env`, and the updater follows `<core repo>:<flavour>-<channel>`. Two
+inputs force `pinned` whatever the key says, with a comment in updater.env: a set
+`images.refs.core-platform` (an operator pin) and `images.source = "preloaded"` (nothing is
+pulled). `phone_home` is still reserved: validated, not acted on. The updater, its channels and
+the bootstrap command for an existing install are described in `docs/burrow/installs.md`
+("Updates").
 
 | Key | Type | Default |
 |---|---|---|
-| `upgrade_channel` | `stable` \| `edge` \| `pinned` | `stable` |
+| `upgrade_channel` | `stable` \| `edge` \| `candidate` \| `pinned` | `stable` |
 | `phone_home` | bool | `false` |
+
+`candidate` is a vendor-only rehearsal channel for delayed release batches. It holds the automatically cut batch while `edge` follows main. Customers stay on `stable`; see [delayed stable batches](../release/BATCHES.md).
 
 ## `[agents]` (native agents, target `single-host`)
 
@@ -196,6 +244,7 @@ agent host reports.
 | `profile` | `full_machine` \| `contained` \| `off` | `full_machine` when the table is present, `off` when it is absent | A manifest without `[agents]` renders exactly as it did before the table existed. On `target = "mac"` any profile other than `off` is `field_not_applicable`. |
 | `login` | `api_key` \| `operator` | `api_key` | How native agents log in to Claude (core task 01a17b10). Rendered into core-platform's env as `NATIVE_AGENT_LOGIN` whenever the profile is not `off`. `operator`: core sends no API key and a person attaches to the agent's pane to log in to Claude Code there (services/agent-host/README.md, "Operator login"). |
 | `full_root` | bool | `false` | Lets the `admin_restart`, `admin_deploy` and `admin_rollback` tools act (core task 01a17b10). Off: nothing is mounted and those tools return `requires_full_root` naming `agents.full_root`. On, `contained`: exactly one mount, the container runtime socket, into the agent-host container, plus `AGENT_HOST_FULL_ROOT=true`. On, `full_machine`: no mount (the host is already root); the host env file gets `AGENT_HOST_FULL_ROOT=true`. The host advertises `full_root` in its hello. Ignored when `profile = "off"`. Note: `admin_rpc` evaluates code in the running core release and is NOT gated by this key. |
+| `starter_api_key_ref` | secret ref | none | Optional. The name of an Anthropic API key in `--customer-secrets`, like `auth.client_secret_ref`. Rendered into core-platform's `secrets.env` (never `compose.yaml`) as `STARTER_ANTHROPIC_API_KEY`, and never printed. With it, core creates Burrow on the owner's first hand-over sign-in and lands them in the Getting started conversation instead of the subscription picker, until the owner connects their own plan or key, which retires the starter key for that install. `field_not_applicable` when `profile = "off"`. **The spend cap is NOT enforced by Burrow or this renderer.** Create the key as a dedicated key with a monthly spend limit in the Anthropic console; that limit is the only cap. |
 
 - **`full_machine`** (the default for a VM we provision): the agent host is a root systemd
   service on the HOST. The render adds to `user-data` the tools (tmux, git, curl, cron; node,
@@ -239,6 +288,23 @@ core's environment sets `FEEDBACK_POLICY` (core task 01a1a6a5). This table is th
   `FEEDBACK_BROKER_SERVER` or broker URL is ever written to an install.
 - **Without the installer:** a self-hoster who runs core some other way opts in by setting
   `FEEDBACK_POLICY=quarantined` in core's environment. See `docs/runbooks/feedback-broker.md`.
+
+## `[system_mail]` (install-wide sender, optional)
+
+The install's own transactional sender (core `Platform.Mail.System`): invite emails, and later
+sign-in mail. It is separate from agent mail accounts and is off until `smtp_host` is set. Absent
+table: nothing is rendered and a manifest renders byte-identically to before.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `smtp_host` | string | none | Switches the sender on. Renders `SYSTEM_SMTP_HOST` into core-platform's environment in `compose.yaml`. |
+| `from` | string | none | Required with `smtp_host`, e.g. `Burrow <noreply@example.com>`. Renders `SYSTEM_MAIL_FROM`. |
+| `smtp_port` | int | `465` for `tls`, `587` for `starttls`, `25` for `none` (core's default) | Renders `SYSTEM_SMTP_PORT`. |
+| `smtp_username` | string | none | Renders `SYSTEM_SMTP_USERNAME`. |
+| `smtp_password_ref` | secret ref | none | Needs `smtp_username`. The NAME of a customer secret supplied with `--customer-secrets`. The value is rendered as `SYSTEM_SMTP_PASSWORD` in the 0600 `secrets.env` (core reads it as an env var), never in `compose.yaml`. |
+| `smtp_tls` | `tls` \| `starttls` \| `none` | `starttls` | Renders `SYSTEM_SMTP_TLS`; the same vocabulary as a core mail account's `smtp_tls`. |
+
+Any key without `smtp_host` gives `field_not_applicable`.
 
 ## `[push]` (Web Push)
 
@@ -351,7 +417,9 @@ A valid manifest prints `ok` and exits `0`.
 | `invalid_ssh_user_ca` | `support.ssh_user_ca` is not one or two distinct `ssh-ed25519` public key lines |
 | `invalid_support_key` | a `support.vendor_grant_keys[]` `kid` is malformed or repeated, or its `public_key` is not a 32-byte Ed25519 key in base64 / base64url |
 | `vapid_requires_single_host` | `push.vapid = "generate-on-host"` with `target = "mac"` |
-| `stt_endpoint_unknown` | transcription on and `meetings.stt_endpoint` names no `[[models.endpoints]]` entry |
+| `stt_endpoint_unknown` | transcription on and a SET `meetings.stt_endpoint` or `meetings.stt_fallback_endpoint` names no `[[models.endpoints]]` entry (an unset `stt_endpoint` is valid: see `[meetings]`) |
+| `intent_endpoint_unknown` | meetings on and `meetings.intent_endpoint` names no `[[models.endpoints]]` entry |
+| `intent_endpoint_required` | meetings on and `meetings.intent_provider` set without `meetings.intent_endpoint` |
 | `invalid_toml` | the file does not parse as TOML (loader) |
 | `unreadable_manifest` | the file cannot be read (loader) |
 
@@ -376,7 +444,7 @@ does not raise a second error. So one wrong field produces exactly one error lin
 | `UPSTREAM_PORT` | Constant `4000`. |
 | `HEALTHCHECK_URL` | `https://<domain.primary>/health` |
 | `PLATFORM_IMAGE` | `images.refs.core-platform`, else the flavour of `install.modules` (`<registry>/core:core` or `<registry>/core:play`). |
-| `PROMOTION_CHANNEL` | `day2.upgrade_channel` (reserved; not yet acted on). |
+| `PROMOTION_CHANNEL` | `day2.upgrade_channel`, acted on by the host updater (see `[day2]`). |
 | `PROMOTION_REF` | Not produced: promotion state is private instance state (ADR 0003 §4). |
 
 The manifest also produces values that ADR 0003 predates, and that the renderer (stage 2 of task
@@ -466,3 +534,22 @@ registers core's OIDC client (`suite-core`, callback `https://<primary>/auth/oid
 PKCE) and the render's `OIDC_CLIENT_SECRET` as its only secret, as the Mac setup CLI's pocket-id
 step does: nothing else registers the client on a `single-host` install. The JSON then carries
 `"oidc_client": "created"|"exists"`; a re-run registers nothing new.
+
+With `--primary` and `--durable-link-file <path> [--core-base <url>]` it also asks core
+(`POST /api/install/handover-link`, bearer `STATIC_API_KEY`, body `{email, sub}`) for the owner's
+durable sign-in URL (`https://<primary>/auth/link?token=...`, valid 14 days, usable more than
+once) and writes it to that file with mode 0600, for the "ready" email. Core creates the owner's
+Burrow user from `sub` if it does not exist yet. A core that is not answering is not fatal: the
+JSON reports `"durable_link": "unavailable"` with `durable_link_error`, and the one-time link
+is still written.
+
+
+### Learned default shapes sharing
+
+`[sharing].learned_default_shapes` seeds `LEARNED_DEFAULT_SHAPES` on first boot.
+New setup-generated manifests write `true` explicitly under the new-install sharing policy.
+Absent/false values remain off; existing singleton rows are never re-enabled
+by manifest changes. This shares only five-person-or-larger anonymous aggregate
+buckets, through the existing usage broker request, and also requires
+`usage_counts`. Raw habit signals and identities never leave the install.
+Hosted renderers consume this same manifest/env key, not another channel.

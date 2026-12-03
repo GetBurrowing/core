@@ -65,7 +65,7 @@ describe("native tab bar contract: Swift sources vs the hook", () => {
     const doc = { documentElement: { matches: () => false }, querySelector: () => null }
     const sent = Object.keys(stateOf(span, win, doc)).sort()
     const read = [...tabBarSwift.matchAll(/payload\["(\w+)"\]/g)].map((m) => m[1])
-    expect(sent).toEqual(["inbox_dot", "ink", "items", "scheme", "selected", "visible"])
+    expect(sent).toEqual(["inbox_badge", "inbox_dot", "ink", "items", "scheme", "selected", "visible"])
     expect([...new Set(read)].sort()).toEqual(sent)
   })
 
@@ -90,6 +90,17 @@ describe("native tab bar contract: Swift sources vs the hook", () => {
     expect(appCss).toContain('.bottom-nav [data-native-ink="unselected"] {\n  color: var(--native-tab-unselected, var(--tab-ink));\n}')
   })
 
+  // Task 01a1b673 stage 3: the bridge span carries badge_text/1 of the count,
+  // the hook sends it as inbox_badge, and native reads it as a String.
+  it("data-inbox-badge is badge_text/1 on the bridge, sent as inbox_badge, read as a String", () => {
+    const bridge = iconRail.match(/<span\s+id="native-tab-bridge"[\s\S]*?<\/span>\s*<\/span>/)
+    expect(bridge).not.toBeNull()
+    expect(bridge[0]).toContain("data-inbox-badge={badge_text(@inbox_unread_count)}")
+    expect(bridge[0]).toContain("data-inbox-unread={to_string(@inbox_unread?)}")
+    expect(hookJs).toContain('el.getAttribute("data-inbox-badge")')
+    expect(tabBarSwift).toMatch(/payload\["inbox_badge"\] as\? String/)
+  })
+
   it("the tap detail native sends carries the key and reselect the hook reads", () => {
     expect(bridgeSwift).toContain('let detail: [String: Any] = ["key": key, "reselect": tabBarState.isReselect(key)]')
     expect(bridgeSwift).toContain('["detail": detail]')
@@ -103,7 +114,7 @@ describe("native tab bar contract: Swift sources vs the hook", () => {
     const webKeys = m[1].split(",").map((k) => k.trim().replace(/^:/, ""))
     expect(iconRail).toContain('<> ",more"')
     const nativeKeys = [...tabBarSwift.matchAll(/NativeTab\(key: "(\w+)"/g)].map((k) => k[1])
-    expect(webKeys).toEqual(["chat", "calendar", "meetings", "inbox"])
+    expect(webKeys).toEqual(["chat", "calendar", "inbox"])
     expect(nativeKeys).toEqual([...webKeys, "more"])
     expect(hookJs).toContain('detail.key === "more"')
   })
@@ -124,7 +135,6 @@ const MASTERS_GLYPHS = {
     '<path d="M4 12a8 8 0 1 1 3.3 6.5L4 20l1.3-3.2A8 8 0 0 1 4 12z"/><path d="M9 11.5h.01M12 11.5h.01M15 11.5h.01"/>',
   // Task 01a18d9f stage 5: prototype 01a178d2 v4's tabbar glyphs (index.html .tabbar).
   "tab-calendar": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
-  "tab-meetings": '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>',
   "tab-inbox": '<path d="M3 4h18v16H3zM3 14h5l2 3h4l2-3h5"/>',
   "tab-more": '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 }
@@ -134,14 +144,13 @@ const SVG_ATTRIBUTES =
 const assets = `${ios}/Assets.xcassets`
 
 describe("native tab bar glyphs: NativeTab.catalog vs the asset catalog", () => {
-  it("the catalog is chat:tab-chat:Chat, calendar, meetings, inbox, more, in order", () => {
+  it("the catalog is chat:tab-chat:Chat, calendar, inbox, more, in order (Meetings retired, task 01a1b8a5)", () => {
     const table = [...tabBarSwift.matchAll(/NativeTab\(key: "(\w+)", title: "(\w+)", image: "([\w-]+)"\)/g)].map(
       (m) => `${m[1]}:${m[3]}:${m[2]}`,
     )
     expect(table).toEqual([
       "chat:tab-chat:Chat",
       "calendar:tab-calendar:Calendar",
-      "meetings:tab-meetings:Meetings",
       "inbox:tab-inbox:Inbox",
       "more:tab-more:More",
     ])

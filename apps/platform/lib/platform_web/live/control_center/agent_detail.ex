@@ -11,10 +11,12 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
 
   import PlatformWeb.ControlCenter.Helpers
 
+  alias Platform.AgentHost.Condition
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
   alias PlatformWeb.ControlCenter.AgentCard
   alias PlatformWeb.ControlCenter.NativeStatus
   alias PlatformWeb.ControlCenter.RuntimePanel
+  alias PlatformWeb.ControlCenter.SheetRefusal
   alias PlatformWeb.ControlCenter.VaultEvents
 
   # ── Chat opt-out toggle (task 01a1b20f stage 3) ────────────────────
@@ -68,6 +70,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
   attr(:federation_online?, :boolean, required: true)
   attr(:selected_agent_directory_entry, :map, default: nil)
   attr(:pending_delete_slug, :string, default: nil)
+  attr(:pending_delete_runtimes, :list, default: [])
   attr(:can_manage?, :boolean, default: false)
   attr(:native, :map, default: nil)
 
@@ -136,6 +139,11 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
           >
             {native_meta_line(@native)}
           </p>
+          <.native_condition
+            :if={@native && @native[:condition]}
+            condition={@native.condition}
+            name={@agent.name}
+          />
           <div class="mt-3 flex flex-wrap gap-2 text-xs text-subtle">
             <span
               :if={@agent.runtime_type == "external" and is_nil(@native)}
@@ -270,12 +278,75 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
         </div>
       </div>
 
-      <div :if={@pending_delete_slug == @agent.slug} class="mt-3">
+      <div :if={@pending_delete_slug == @agent.slug} class="mt-3 space-y-3">
+        <div
+          :if={@pending_delete_runtimes != []}
+          id="delete-agent-runtime-warning"
+          role="alert"
+          class="rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm text-base-content"
+        >
+          <div class="flex items-start gap-2">
+            <span class="hero-exclamation-triangle mt-0.5 h-5 w-5 shrink-0 text-warning" />
+            <div class="min-w-0 flex-1 space-y-2">
+              <p class="font-semibold">
+                Deleting this agent revokes these runtimes:
+              </p>
+              <ul class="space-y-1">
+                <li
+                  :for={runtime <- @pending_delete_runtimes}
+                  id={"delete-agent-runtime-#{runtime.id}"}
+                  class="flex flex-wrap items-center gap-x-2 gap-y-1"
+                >
+                  <code class="break-all font-mono text-xs">{runtime.runtime_id}</code>
+                  <span class="badge badge-ghost badge-sm border-warning">{runtime.status}</span>
+                </li>
+              </ul>
+              <p class="text-xs text-subtle">
+                Their tokens stop working immediately, and connected gateways are disconnected.
+              </p>
+            </div>
+          </div>
+        </div>
         <button type="button" phx-click="cancel_delete_agent" class="btn btn-ghost btn-xs">
           Cancel delete
         </button>
       </div>
     </section>
+    """
+  end
+
+  attr(:condition, :any, required: true)
+  attr(:name, :string, required: true)
+
+  # An openai_compatible agent's sandbox / endpoint condition in words, with
+  # what would change it (task 01a2337d; `Platform.AgentHost.Condition`).
+  defp native_condition(%{condition: {kind, reason}} = assigns) do
+    assigns =
+      assigns
+      |> assign(:kind, kind)
+      |> assign(:explanation, Condition.explanation(kind, reason, assigns.name))
+      |> assign(:fix, Condition.fix(kind))
+
+    ~H"""
+    <div
+      id="native-agent-condition"
+      data-condition={@kind}
+      class={[
+        "mt-2 max-w-prose space-y-1 rounded-box border p-3 text-sm text-base-content",
+        @kind == :endpoint_unreachable && "border-warning/40 bg-warning/10",
+        @kind != :endpoint_unreachable && "border-error/40 bg-error/10"
+      ]}
+    >
+      <p class="flex items-start gap-2">
+        <span class={[
+          "mt-0.5 size-4 shrink-0",
+          @kind == :endpoint_unreachable && "hero-exclamation-triangle text-warning",
+          @kind != :endpoint_unreachable && "hero-exclamation-circle text-error"
+        ]} />
+        <span id="native-agent-condition-explanation">{@explanation}</span>
+      </p>
+      <p id="native-agent-condition-fix" class="pl-6 text-subtle">{@fix}</p>
+    </div>
     """
   end
 
@@ -375,6 +446,8 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
   attr(:current_user_id, :string, default: nil)
   attr(:can_grant?, :boolean, default: false)
   attr(:grant_panel, :map, default: nil)
+  attr(:sheet_refusal, :string, default: nil)
+  attr(:owner_transfer, :map, default: nil)
 
   def federation_panels(assigns) do
     ~H"""
@@ -405,6 +478,8 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
         managed?={@managed?}
         can_grant?={@can_grant?}
         grant_panel={@grant_panel}
+        current_user_id={@current_user_id}
+        owner_transfer={@owner_transfer}
       />
       <PlatformWeb.TerminalPanel.entry agent={@agent} user_id={@current_user_id} />
     </section>
@@ -474,7 +549,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
               <div class="flex flex-wrap gap-2">
                 <label
                   :for={color <- Platform.Agents.ColorPalette.all()}
-                  class="cursor-pointer"
+                  class="relative cursor-pointer"
                   title={color.label}
                 >
                   <input
@@ -551,11 +626,19 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
       </button>
     </section>
 
+    <%!-- Only the :manage_selected-gated show_add_space_modal handler opens
+         this, and selecting another agent closes it. It is deliberately not
+         also conditioned on @can_manage? (task 01a1ae4b stage 2): when the
+         agent stops being this user's while the modal is open, the refusal
+         renders in the modal (ControlCenterLive.refuse/2 suppresses the page
+         flash while it is open), so hiding the modal would hide the refusal. --%>
     <div
-      :if={@can_manage? and @show_add_space_modal}
+      :if={@show_add_space_modal}
+      id="add-space-modal"
       class="fixed inset-0 z-50 flex items-center justify-center bg-base-300/60"
     >
       <div class="w-full max-w-md rounded-2xl border border-edge bg-base-100 p-6 shadow-xl">
+        <SheetRefusal.alert message={@sheet_refusal} />
         <h3 class="mb-4 text-base font-semibold">Add Agent to Space</h3>
         <form phx-submit="add_agent_to_space">
           <div class="form-control mb-4">
@@ -876,7 +959,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
           <div class="flex flex-wrap gap-2">
             <label
               :for={color <- Platform.Agents.ColorPalette.all()}
-              class="cursor-pointer"
+              class="relative cursor-pointer"
               title={color.label}
             >
               <input

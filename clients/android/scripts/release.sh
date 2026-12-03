@@ -21,19 +21,33 @@
 #   google-services.json (--signed/--upload)
 #   BURROW_PLAY_KEY, default <keys>/burrow-e7850-6e4ab44521d9.json (--upload)
 #
-# Secrets: copied into a per-run `mktemp -d` dir on the rig (mode 700) that an
-# EXIT/INT/TERM/HUP trap deletes whatever happens; the build reads them by
-# PATH (rig.sh RIG_SECRETS). Nothing here prints a secret: no cat, no echo of
-# a value, no secret in argv. This script never creates a key.
+# Secrets: copied into a per-run `mktemp -d` dir on the rig (mode 700); the build
+# reads them by PATH (rig.sh RIG_SECRETS). The LAST rig command that uses them
+# (the upload, or the --signed build) runs under its own rig-side `bash -c`
+# whose EXIT/INT/TERM/HUP trap removes them when that process ends, whatever
+# the connection does; this script's own EXIT trap removes them again over a
+# fresh connection. Nothing here prints a secret: no cat, no echo of a value,
+# no secret in argv. This script never creates a key.
 #
-# Exit codes: 0 ok; 2 usage; 3 missing inputs; 4 signature mismatch;
-# 5 a manifest/AAB assertion failed; other: the failing step's.
+# Every ssh/scp opens its OWN connection (SSH_OPTS: no ControlMaster, plus
+# ServerAlive*). The upload runs in the background under a watchdog,
+# BURROW_UPLOAD_DEADLINE seconds (default 1800); on the deadline its ssh is
+# killed by exact pid. The upload is never re-run. Then a Play read-back
+# (play_upload.py --read-track, over a new connection, with its own key dir and
+# rig-side trap) decides the outcome; the ssh exit status never does.
+#
+# Exit codes: 0 ok (for --upload: uploaded AND confirmed by the read-back; the
+# versionCode counter advances only here); 2 usage; 3 missing inputs;
+# 4 signature mismatch; 5 a manifest/AAB assertion failed; 6 not uploaded,
+# confirmed by the read-back (counter unchanged; retry after fixing the cause);
+# 7 upload result unknown (counter unchanged; do NOT retry; read the internal
+# track in the Play Console); other: the failing step's.
 # The commands sent to the rig are built here on purpose (SC2029).
 # shellcheck disable=SC2029
 set -euo pipefail
 
 MODE="${1:-}"
-case "${MODE}" in --local|--signed|--upload) ;; *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+case "${MODE}" in --local|--signed|--upload) ;; *) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${RIG_PREFIX:-01a10d8e}"
@@ -50,6 +64,11 @@ VERSION_NAME="1.0"
 # Play's floor for new apps and updates (Aug 2025: target API 35).
 PLAY_MIN_TARGET_SDK=35
 OUT_DIR="${BURROW_OUT_DIR:-${HOME}/Dev/build/burrow-android}"
+UPLOAD_DEADLINE="${BURROW_UPLOAD_DEADLINE:-1800}"
+READBACK_DEADLINE="${BURROW_READBACK_DEADLINE:-300}"
+case "${UPLOAD_DEADLINE}${READBACK_DEADLINE}" in ''|*[!0-9]*) echo "release: deadlines must be whole seconds" >&2; exit 2 ;; esac
+# Every ssh/scp to the rig opens its own connection: never a shared master.
+SSH_OPTS=(-o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 
 log() { echo "release: $*" >&2; }
 die() { local code="$1"; shift; log "$*"; exit "${code}"; }
@@ -67,9 +86,9 @@ if [ "$(hostname -s)" = "${rig_name}" ]; then
   [ "$(cd "${here}/.." && pwd)" = "${WORK}/clients/android" ] || die 2 "on the rig host, run ${RIG%/rig/rig.sh}/release.sh"
 else
   ON_RIG=0
-  on_rig() { ssh "${RIG_SSH}" "$1"; }
-  to_rig() { scp -q -p "$1" "${RIG_SSH}:$2"; }
-  from_rig() { scp -q -p "${RIG_SSH}:$1" "$2"; }
+  on_rig() { ssh "${SSH_OPTS[@]}" "${RIG_SSH}" "$1"; }
+  to_rig() { scp -q -p "${SSH_OPTS[@]}" "$1" "${RIG_SSH}:$2"; }
+  from_rig() { scp -q -p "${SSH_OPTS[@]}" "${RIG_SSH}:$1" "$2"; }
   RIG="${WORK}/clients/android/scripts/rig/rig.sh"
 fi
 
@@ -96,12 +115,64 @@ if [ "${MODE}" != "--local" ]; then
   [ -n "${EXPECTED}" ] || die 3 "could not read the fingerprint of ${KEYS}/upload.crt"
 fi
 
+# Shell-quote one word for a command line the rig's shell parses.
+q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+
+# rig_trapped <command> <path...>: the rig-side form of <command>, run under its
+# own `bash -c` whose EXIT/INT/TERM/HUP trap removes <path...>, so the rig
+# deletes them when that process ends whatever happens to this client's
+# connection. The trailing `exit` keeps bash from exec-ing the last command.
+rig_trapped() {
+  local cmd="$1" paths="" p
+  shift
+  for p in "$@"; do paths="${paths} $(q "${p}")"; done
+  printf 'bash -c %s' "$(q "trap $(q "rm -rf${paths}") EXIT INT TERM HUP; ${cmd}; exit \$?")"
+}
+
+# run_bounded <deadline-s> <out-file|-> <rig command>: run the command over a
+# fresh connection in the background and wait at most <deadline-s>. On the
+# deadline the client is killed by its exact pid ($!), never by a pattern.
+# Sets BOUNDED_OUTCOME (RETURNED|KILLED) and BOUNDED_RC.
+run_bounded() {
+  local deadline="$1" out="$2" cmd="$3" pid start grace
+  if [ "${out}" = "-" ]; then
+    if [ "${ON_RIG}" = 1 ]; then bash -c "${cmd}" & else ssh "${SSH_OPTS[@]}" "${RIG_SSH}" "${cmd}" & fi
+  else
+    if [ "${ON_RIG}" = 1 ]; then bash -c "${cmd}" > "${out}" & else ssh "${SSH_OPTS[@]}" "${RIG_SSH}" "${cmd}" > "${out}" & fi
+  fi
+  pid=$!
+  start=${SECONDS}
+  BOUNDED_OUTCOME=RETURNED
+  while kill -0 "${pid}" 2>/dev/null; do
+    if [ $((SECONDS - start)) -ge "${deadline}" ]; then
+      BOUNDED_OUTCOME=KILLED
+      kill "${pid}" 2>/dev/null || true
+      grace=0
+      while kill -0 "${pid}" 2>/dev/null && [ "${grace}" -lt 10 ]; do sleep 1; grace=$((grace + 1)); done
+      kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null
+      break
+    fi
+    sleep 1
+  done
+  BOUNDED_RC=0
+  wait "${pid}" || BOUNDED_RC=$?
+}
+
 # ── Secrets dir on the rig, removed whatever happens ────────────────────
 SECRETS=""
+READBACK_DIR=""
+READBACK_OUT=""
+GS_RIG="${WORK}/clients/android/android/app/google-services.json"
 cleanup() {
   local rc=$?
-  if [ -n "${SECRETS}" ]; then
-    on_rig "rm -rf '${SECRETS}' '${WORK}/clients/android/android/app/google-services.json'" || true
+  [ -z "${READBACK_OUT}" ] || rm -f "${READBACK_OUT}"
+  # Second line behind the rig-side traps: idempotent, over a fresh connection.
+  # BURROW_RELEASE_SKIP_CLIENT_CLEANUP=1 is a test hook that proves the rig-side trap alone.
+  if [ -n "${SECRETS}${READBACK_DIR}" ] && [ "${BURROW_RELEASE_SKIP_CLIENT_CLEANUP:-}" != 1 ]; then
+    local paths="'${GS_RIG}'"
+    [ -z "${SECRETS}" ] || paths="${paths} '${SECRETS}'"
+    [ -z "${READBACK_DIR}" ] || paths="${paths} '${READBACK_DIR}'"
+    on_rig "rm -rf ${paths}" || true
   fi
   exit "${rc}"
 }
@@ -121,7 +192,7 @@ if [ "${MODE}" != "--local" ]; then
   if [ "${MODE}" = "--upload" ]; then to_rig "${PLAY_KEY}" "${SECRETS}/play-service-account.json"; fi
   on_rig "chmod 600 '${SECRETS}'/*"
   # Firebase config for the shipped build; removed by the trap.
-  on_rig "install -m 600 '${SECRETS}/google-services.json' '${WORK}/clients/android/android/app/google-services.json'"
+  on_rig "install -m 600 '${SECRETS}/google-services.json' '${GS_RIG}'"
 fi
 [ "${BURROW_RELEASE_FORCE_FAIL:-}" = "after-secrets" ] && die 1 "forced failure after the secrets were copied (test hook)"
 
@@ -140,7 +211,11 @@ secrets_env=""
 # prefix; ssh does not carry our environment, so pass both explicitly.
 rig_env="RIG_ROOT='${RIG_ROOT}' RIG_PREFIX='${PREFIX}'"
 [ -n "${SECRETS}" ] && secrets_env="RIG_SECRETS='${SECRETS}'"
-if ! on_rig "cd '${WORK}/clients/android' && ${rig_env} ${secrets_env} RIG_GRADLE_PROPS='${props}' '${RIG}' gradle bundleRelease > '${build_log}' 2>&1"; then
+build_cmd="cd '${WORK}/clients/android' && ${rig_env} ${secrets_env} RIG_GRADLE_PROPS='${props}' '${RIG}' gradle bundleRelease > '${build_log}' 2>&1"
+# --signed: the build is the last use of the secrets, so it carries the rig-side
+# trap. --upload must NOT: the upload still needs them.
+if [ "${MODE}" = "--signed" ]; then build_cmd="$(rig_trapped "${build_cmd}" "${SECRETS}" "${GS_RIG}")"; fi
+if ! on_rig "${build_cmd}"; then
   on_rig "grep -E 'FAILURE|What went wrong|error:' '${build_log}' | head -20" >&2 || true
   die 1 "bundleRelease failed (log on the rig: ${build_log})"
 fi
@@ -194,14 +269,49 @@ else
 fi
 
 # ── Upload ───────────────────────────────────────────────────────────────
+# readback: read the internal track over a NEW connection, with the Play key in
+# its own mode-700 dir that a rig-side trap removes. 0 when the read succeeded
+# (the JSON is in READBACK_OUT), 1 otherwise.
+readback() {
+  READBACK_OUT="$(mktemp "${TMPDIR:-/tmp}/release-readback.XXXXXXXX")" || return 1
+  READBACK_DIR="$(on_rig "umask 077; mktemp -d -p '${RIG_ROOT}' release-secrets.readback.XXXXXXXX")" || return 1
+  on_rig "chmod 700 '${READBACK_DIR}'" || return 1
+  to_rig "${PLAY_KEY}" "${READBACK_DIR}/play-service-account.json" || return 1
+  on_rig "chmod 600 '${READBACK_DIR}/play-service-account.json'" || return 1
+  run_bounded "${READBACK_DEADLINE}" "${READBACK_OUT}" "$(rig_trapped "cd '${WORK}/clients/android' && python3 scripts/play_upload.py \
+    --key '${READBACK_DIR}/play-service-account.json' --package '${PACKAGE}' --read-track --track internal" "${READBACK_DIR}")"
+  [ "${BOUNDED_OUTCOME}" = RETURNED ] && [ "${BOUNDED_RC}" = 0 ] && grep -q '"releases"' "${READBACK_OUT}"
+}
+
 if [ "${MODE}" = "--upload" ]; then
-  on_rig "cd '${WORK}/clients/android' && python3 scripts/play_upload.py \
+  # The upload is the last use of SECRETS: its rig-side trap removes them.
+  run_bounded "${UPLOAD_DEADLINE}" - "$(rig_trapped "cd '${WORK}/clients/android' && python3 scripts/play_upload.py \
     --key '${SECRETS}/play-service-account.json' --package '${PACKAGE}' \
-    --aab '${WORK}/out/${name}' --track internal --notes WHATSNEW.md ${BURROW_PLAY_ARGS:-}" \
-    || die 1 "play upload failed; versionCode counter NOT advanced"
-  if [ "${BURROW_PLAY_ARGS:-}" != "--dry-run" ]; then
-    on_rig "mkdir -p '$(dirname "${COUNTER}")' && echo ${VERSION_CODE} > '${COUNTER}.tmp' && mv '${COUNTER}.tmp' '${COUNTER}'"
-    log "uploaded versionCode ${VERSION_CODE}; counter advanced"
+    --aab '${WORK}/out/${name}' --track internal --notes WHATSNEW.md ${BURROW_PLAY_ARGS:-}" "${SECRETS}" "${GS_RIG}")"
+  upload_outcome="${BOUNDED_OUTCOME}"
+  upload_rc="${BOUNDED_RC}"
+  if [ "${upload_outcome}" = KILLED ]; then
+    log "the upload did not return within ${UPLOAD_DEADLINE}s; its ssh client was stopped (the upload is NOT re-run)"
+  else
+    log "the upload returned (exit ${upload_rc})"
+  fi
+  if [ "${BURROW_PLAY_ARGS:-}" = "--dry-run" ]; then
+    [ "${upload_outcome}" = RETURNED ] && [ "${upload_rc}" = 0 ] || die 1 "play dry run failed; versionCode counter NOT advanced"
+  else
+    read_ok=0
+    present=0
+    if readback; then
+      read_ok=1
+      if grep -o '"versionCodes": *\[[^]]*\]' "${READBACK_OUT}" | grep -q "\"${VERSION_CODE}\""; then present=1; fi
+    fi
+    if [ "${present}" = 1 ]; then
+      on_rig "mkdir -p '$(dirname "${COUNTER}")' && echo ${VERSION_CODE} > '${COUNTER}.tmp' && mv '${COUNTER}.tmp' '${COUNTER}'"
+      log "uploaded and confirmed: versionCode ${VERSION_CODE} is on the internal track; counter advanced"
+    elif [ "${read_ok}" = 1 ] && [ "${upload_outcome}" = RETURNED ]; then
+      die 6 "not uploaded and confirmed: versionCode ${VERSION_CODE} is not on the internal track; counter NOT advanced (retry after fixing the cause)"
+    else
+      die 7 "upload result unknown: do NOT retry; read the internal track in the Play Console for versionCode ${VERSION_CODE}; counter NOT advanced"
+    fi
   fi
 fi
 log "done"

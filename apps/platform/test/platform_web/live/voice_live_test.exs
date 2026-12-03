@@ -29,7 +29,9 @@ defmodule PlatformWeb.VoiceLiveTest do
     Repo.insert!(%User{
       name: name || "Voice viewer #{n}",
       email: "voice_live_#{n}@example.com",
-      oidc_sub: "oidc-voice-live-#{n}"
+      oidc_sub: "oidc-voice-live-#{n}",
+      # Past the AI disclosure (task 01a1934d): this file is not about it.
+      preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
     })
   end
 
@@ -126,7 +128,7 @@ defmodule PlatformWeb.VoiceLiveTest do
       keys =
         d |> q("[data-bottom-rail] [data-destination]") |> LazyHTML.attribute("data-destination")
 
-      assert keys == ["chat", "calendar", "meetings", "inbox", "more"]
+      assert keys == ["chat", "calendar", "inbox", "more"]
 
       # More is a sheet trigger, never aria-current; it carries the active class.
       assert attr(d, "[data-bottom-rail] [aria-current=page]", "data-destination") == []
@@ -135,6 +137,77 @@ defmodule PlatformWeb.VoiceLiveTest do
                view,
                ~s([data-bottom-rail] [data-destination="more"].bottom-nav-tab--active .hero-ellipsis-horizontal-solid)
              )
+    end
+  end
+
+  # ── Sound and video beside #mic (task 01a1f4c5 stage 4) ───────────────
+
+  describe "the mic's Sound and video control" do
+    setup do
+      %{burrow: burrow!()}
+    end
+
+    test "a desktop caret and a 44px phone trigger, both OUTSIDE #mic", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      d = doc(view)
+
+      caret = "#voice-area [data-role=voice-devices-caret]"
+      assert attr(d, caret, "aria-label") == ["Choose microphone"]
+      assert attr(d, caret, "data-devices-for") == ["voice-devices"]
+      assert attr(d, caret, "data-devices-container") == ["popover"]
+      assert attr(d, caret, "data-devices-section") == ["audioinput"]
+      assert attr(d, caret, "aria-haspopup") == ["dialog"]
+      [caret_class] = attr(d, caret, "class")
+      assert "sm:pointer-fine:inline-flex" in String.split(caret_class)
+      assert "hidden" in String.split(caret_class)
+
+      phone = "#voice-area [data-role=voice-devices]"
+      assert attr(d, phone, "aria-label") == ["Sound and video"]
+      assert attr(d, phone, "data-devices-container") == ["sheet"]
+      [phone_class] = attr(d, phone, "class")
+      assert "min-h-11" in String.split(phone_class)
+      assert "min-w-11" in String.split(phone_class)
+      assert "sm:pointer-fine:hidden" in String.split(phone_class)
+
+      for cls <- [caret_class, phone_class] do
+        assert "bg-base-100" in String.split(cls)
+        assert "border-edge" in String.split(cls)
+        assert "text-base-content" in String.split(cls)
+      end
+
+      # VoiceTab starts a turn only for a pointerdown on or inside #mic: the
+      # control must never be inside it.
+      assert q(d, "#mic [data-devices-for]") |> Enum.count() == 0
+      assert q(d, "#mic") |> Enum.count() == 1
+      # #mic keeps its own attributes.
+      assert attr(d, "#mic", "aria-pressed") == ["false"]
+    end
+
+    test "the panel has MICROPHONE and SPEAKER, no CAMERA, and drives the voice room", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      d = doc(view)
+
+      root = "#voice-area #voice-devices"
+      assert attr(d, root, "phx-hook") == ["MeetingDevicePanel"]
+      assert attr(d, root, "phx-update") == ["ignore"]
+      assert attr(d, root, "data-devices-surface") == ["voice"]
+
+      for panel <- ~w(voice-devices-popover voice-devices-sheet) do
+        kinds =
+          d |> q("##{panel} [data-device-section]") |> LazyHTML.attribute("data-device-section")
+
+        assert kinds == ["audioinput", "audiooutput"]
+        refute text(d, "##{panel}") =~ "Camera"
+        assert text(d, "##{panel} h2") == "Sound and video"
+      end
+
+      assert attr(d, "#voice-devices-sheet [data-device-card]", "class") |> hd() =~
+               "clears-tab-bar"
+
+      # The strap belongs to the meeting surfaces: no notice slot here.
+      assert q(d, "#voice-devices [data-role=meeting-device-notice-slot]") |> Enum.count() == 0
     end
   end
 
@@ -261,7 +334,20 @@ defmodule PlatformWeb.VoiceLiveTest do
       assert first == "partner-opt-#{burrow.id}"
 
       burrow_row = q(d, "#partner-opt-#{burrow.id}")
-      assert text(burrow_row, "small.block") == "your default · knows every space"
+      assert text(burrow_row, "small.block") == "Answers, or asks the right agent"
+
+      # The others sit under a quiet group label, after the front door
+      # (task 01a2239d stage 4). The label is not a row.
+      assert text(d, "#partner-group-label") == "Or talk to one agent"
+
+      order =
+        d
+        |> q("#partner-list > *")
+        |> Enum.map(&(&1 |> LazyHTML.attribute("id") |> List.first()))
+
+      assert Enum.take(order, 2) == ["partner-opt-#{burrow.id}", "partner-group-label"]
+      assert "partner-opt-#{pixel.id}" in Enum.drop(order, 2)
+      assert d |> q("#partner-list > .opt#partner-group-label") |> Enum.count() == 0
       assert LazyHTML.attribute(burrow_row, "data-current") == ["true"]
       assert LazyHTML.text(burrow_row) =~ "current"
 
@@ -438,7 +524,7 @@ defmodule PlatformWeb.VoiceLiveTest do
       view |> element("#ctx") |> render_click()
       view |> element("#ctx-opt-#{design.id}") |> render_click()
 
-      assert_push_event(view, "voice_ctx_saved", %{id: id})
+      assert_push_event(view, "voice_saved", %{key: "burrow-voice-ctx", id: id})
       assert id == design.id
       refute has_element?(view, "#ctx-sheet.sheet-open")
 
@@ -451,7 +537,7 @@ defmodule PlatformWeb.VoiceLiveTest do
 
       view |> element("#ctx") |> render_click()
       view |> element("#ctx-opt-none") |> render_click()
-      assert_push_event(view, "voice_ctx_saved", %{id: nil})
+      assert_push_event(view, "voice_saved", %{key: "burrow-voice-ctx", id: nil})
       assert List.last(turn_texts(view)) == "no context · transcript stays here"
       assert view |> doc() |> text("#ctx-name") == "No context"
     end
@@ -461,14 +547,14 @@ defmodule PlatformWeb.VoiceLiveTest do
       {:ok, view, _html} = live(conn, ~p"/voice")
       assert attr(doc(view), "#voice-screen", "phx-hook") == ["VoiceContext"]
 
-      render_hook(view, "voice_restore_context", %{"id" => design.id})
+      render_hook(view, "voice_restore", %{"burrow-voice-ctx" => design.id})
       assert view |> doc() |> text("#ctx-name") == "Design"
       # A restore adds no day note: only the greeting is in the stream.
       assert length(turn_texts(view)) == 1
 
       {:ok, view2, _html} = live(conn, ~p"/voice")
-      render_hook(view2, "voice_restore_context", %{"id" => other.id})
-      assert_push_event(view2, "voice_ctx_saved", %{id: nil})
+      render_hook(view2, "voice_restore", %{"burrow-voice-ctx" => other.id})
+      assert_push_event(view2, "voice_saved", %{key: "burrow-voice-ctx", id: nil})
       assert view2 |> doc() |> text("#ctx-name") == "No context"
     end
   end
@@ -739,7 +825,7 @@ defmodule PlatformWeb.VoiceLiveTest do
       %{burrow: burrow!(), space: channel!("Alpha", [viewer])}
     end
 
-    test "no context: your turn renders without posted to, and nothing is posted anywhere", %{
+    test "no session, no context: your turn renders without posted to, and posts nothing", %{
       conn: conn
     } do
       {:ok, view, _html} = live(conn, ~p"/voice")
@@ -770,7 +856,7 @@ defmodule PlatformWeb.VoiceLiveTest do
       assert {participant.participant_type, participant.participant_id} == {"user", viewer.id}
     end
 
-    test "an agent turn never posts, context or not", %{conn: conn, space: space} do
+    test "with no session an agent turn posts nothing", %{conn: conn, space: space} do
       {:ok, view, _html} = live(conn, ~p"/voice")
       pick_context!(view, space)
       before = message_count()
@@ -798,6 +884,174 @@ defmodule PlatformWeb.VoiceLiveTest do
 
       assert [{^room, "mva.context", payload}] = signals()
       assert Jason.decode!(payload) == %{"kind" => "space", "id" => space.id, "name" => "Alpha"}
+    end
+  end
+
+  describe "both sides land in the DM (task 01a1b6c3)" do
+    setup %{viewer: viewer} do
+      livekit_stub!()
+      %{burrow: burrow!(), space: channel!("Alpha", [viewer])}
+    end
+
+    defp dm_rows(viewer, agent) do
+      dm = dm_id(viewer, agent)
+
+      from(m in Platform.Chat.Message, where: m.space_id == ^dm, order_by: [asc: m.id])
+      |> Repo.all()
+    end
+
+    defp session_id(view), do: :sys.get_state(view.pid).socket.assigns.session.id
+
+    test "no context: your turn and the agent's land in the DM, tagged, in order", %{
+      conn: conn,
+      viewer: viewer,
+      burrow: burrow
+    } do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      started!(view)
+      id = session_id(view)
+
+      hook(view, "voice_turn", %{
+        "who" => "me",
+        "text" => "note one",
+        "at" => "9:41 AM",
+        "final" => true,
+        "segment_id" => "SG_me_1"
+      })
+
+      hook(view, "voice_turn", %{"who" => "agent", "text" => "reply one", "final" => true})
+
+      assert text(doc(view), ".bubble.me .meta") == "🎙️ transcribed · 9:41 AM"
+
+      assert [mine, theirs] = dm_rows(viewer, burrow)
+      assert {mine.content, theirs.content} == {"note one", "reply one"}
+
+      assert mine.metadata == %{
+               "source" => "voice",
+               "voice_session_id" => id,
+               "voice_turn" => 1,
+               "input" => "voice"
+             }
+
+      assert theirs.metadata["voice_turn"] == 2
+
+      assert Repo.get!(Platform.Chat.Participant, theirs.participant_id).participant_id ==
+               burrow.id
+    end
+
+    test "final false and a repeated segment id insert and post nothing", %{
+      conn: conn,
+      viewer: viewer,
+      burrow: burrow
+    } do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      started!(view)
+      before = turn_texts(view)
+
+      hook(view, "voice_turn", %{"who" => "me", "text" => "half", "final" => false})
+      hook(view, "voice_turn", %{"who" => "agent", "text" => "half", "final" => false})
+      assert turn_texts(view) == before
+      assert dm_rows(viewer, burrow) == []
+
+      for _ <- 1..2,
+          do:
+            hook(view, "voice_turn", %{
+              "who" => "agent",
+              "text" => "Once.",
+              "segment_id" => "SG_1"
+            })
+
+      assert length(turn_texts(view)) == length(before) + 1
+      assert [%{content: "Once."}] = dm_rows(viewer, burrow)
+    end
+
+    test "with a context: your turn posts there only, the DM gets one pointer", %{
+      conn: conn,
+      viewer: viewer,
+      burrow: burrow,
+      space: space
+    } do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      started!(view)
+      pick_context!(view, space)
+
+      hook(view, "voice_turn", %{"who" => "me", "text" => "ctx one", "at" => "9:42 AM"})
+      hook(view, "voice_turn", %{"who" => "agent", "text" => "ctx reply"})
+      hook(view, "voice_turn", %{"who" => "me", "text" => "ctx two", "at" => "9:43 AM"})
+
+      assert view |> doc() |> q(".bubble.me .meta") |> Enum.map(&LazyHTML.text/1) == [
+               "🎙️ transcribed · 9:42 AM · posted to Alpha",
+               "🎙️ transcribed · 9:43 AM · posted to Alpha"
+             ]
+
+      assert space.id |> Chat.list_messages() |> Enum.map(& &1.content) |> Enum.sort() ==
+               ["ctx one", "ctx two"]
+
+      assert Enum.map(dm_rows(viewer, burrow), & &1.content) ==
+               ["Your side was posted to #Alpha", "ctx reply"]
+    end
+
+    test "a typed turn is recorded with input typed", %{
+      conn: conn,
+      viewer: viewer,
+      burrow: burrow
+    } do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      started!(view)
+      hook(view, "voice_mic_blocked")
+      view |> element("#voice-type-instead") |> render_click()
+      view |> form("#voice-type-form", type: %{text: "typed note"}) |> render_submit()
+
+      assert [%{content: "typed note", metadata: %{"input" => "typed"}}] =
+               dm_rows(viewer, burrow)
+    end
+
+    test "end of session posts one summary; the room_finished fallback adds none", %{
+      conn: conn,
+      viewer: viewer,
+      burrow: burrow
+    } do
+      pixel = agent!("pixel-#{System.unique_integer([:positive])}", "Pixel", color: "teal")
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      started!(view)
+      id = session_id(view)
+      hook(view, "voice_turn", %{"who" => "me", "text" => "q"})
+      hook(view, "voice_turn", %{"who" => "agent", "text" => "a"})
+
+      view |> element("#partner") |> render_click()
+      view |> element("#partner-opt-#{pixel.id}") |> render_click()
+
+      summary = fn ->
+        viewer |> dm_rows(burrow) |> Enum.filter(&(&1.metadata["voice_kind"] == "summary"))
+      end
+
+      assert [%{content: "Voice chat · 2 turns · 1 min"} = row] = summary.()
+      assert row.metadata["voice_session_id"] == id
+
+      assert {:ok, 0} =
+               Platform.Meetings.VoiceSession.finish_unfinished(dm_id(viewer, burrow))
+
+      assert length(summary.()) == 1
+    end
+
+    test "terminate/2 posts the summary when the screen goes away", %{
+      conn: conn,
+      viewer: viewer,
+      burrow: burrow
+    } do
+      {:ok, view, _html} = live(conn, ~p"/voice")
+      started!(view)
+      hook(view, "voice_turn", %{"who" => "agent", "text" => "bye"})
+
+      Process.flag(:trap_exit, true)
+      ref = Process.monitor(view.pid)
+      GenServer.stop(view.pid, {:shutdown, :closed})
+      assert_receive {:DOWN, ^ref, :process, _, _}
+
+      assert [%{content: "Voice chat · 1 turn · 1 min"}] =
+               viewer
+               |> dm_rows(burrow)
+               |> Enum.filter(&(&1.metadata["voice_kind"] == "summary"))
     end
   end
 

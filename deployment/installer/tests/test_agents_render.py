@@ -23,6 +23,8 @@ property of podman/docker, not of this renderer, and is measured on test-host by
 services/agent-host/test/contained/reachability.sh.
 """
 
+import base64
+import gzip
 import os
 import re
 import shutil
@@ -77,6 +79,11 @@ def write_files(user_data):
         lines = entry.split("\n")
         path = lines[0].strip('"')
         perms = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE).group(1)
+        if '    encoding: "gz+b64"' in lines:
+            # A compressed entry (templates.COMPRESSED_FILES): one quoted base64 line.
+            b64 = next(ln for ln in lines if ln.startswith("    content: "))[13:].strip('"')
+            out[path] = (perms, gzip.decompress(base64.b64decode(b64)).decode("utf-8"))
+            continue
         start = lines.index("    content: |") + 1
         body = []
         for line in lines[start:]:
@@ -134,7 +141,11 @@ class YamlTest(unittest.TestCase):
                 # The reader this file uses agrees with a real YAML parser.
                 for wpath, (perms, content) in write_files(rendered.files["user-data"][0]).items():
                     self.assertEqual(by_path[wpath]["permissions"], perms, wpath)
-                    self.assertEqual(by_path[wpath]["content"], content, wpath)
+                    entry = by_path[wpath]
+                    parsed_content = entry["content"]
+                    if entry.get("encoding") == "gz+b64":
+                        parsed_content = gzip.decompress(base64.b64decode(parsed_content)).decode()
+                    self.assertEqual(parsed_content, content, wpath)
                 self.assertEqual(len(by_path), len(write_files(rendered.files["user-data"][0])))
                 if path == CONTAINED:
                     ah = compose["services"]["agent-host"]
@@ -282,6 +293,7 @@ class FullMachineTest(unittest.TestCase):
                 "CLAUDE_CODE_VERSION",
                 "CODEX_VERSION",
                 "NODE_VERSION",
+                "PI_CODING_AGENT_VERSION",
             ],
         )
         perms, text = self.files[agents.VERSIONS_PATH]
@@ -300,6 +312,18 @@ class FullMachineTest(unittest.TestCase):
         ids = read(os.path.join(AGENT_HOST_DIR, "src", "ids.ts"))
         self.assertIn(f'"{agents.AGENTS_GROUP}"', ids)
 
+    def test_setup_script_pulls_the_daemon_before_installing_it(self):
+        # Core's updater moves core only. With `--pull missing` alone a reboot
+        # reinstalled the boot-day daemon, which ignored core's newer commands
+        # (Claude login). The pull comes first and a failed one is not fatal.
+        pull = 'docker pull "$image" >/dev/null || echo'
+        # This fixture preloads its images (`--pull never`): nothing to pull.
+        self.assertNotIn(pull, self.files["/opt/burrow/bin/burrow-agent-host-setup"][1])
+        # A droplet pulls from the registry.
+        droplet = read(os.path.join(HERE, "golden", "do-droplet", "user-data"))
+        self.assertIn(pull, droplet)
+        self.assertLess(droplet.index(pull), droplet.index("docker create --pull missing"))
+
     def test_agent_host_env_is_0600_and_carries_the_same_token_as_core(self):
         perms, text = self.files[agents.HOST_ENV_PATH]
         self.assertEqual(perms, "0600")
@@ -308,7 +332,13 @@ class FullMachineTest(unittest.TestCase):
         self.assertIn(f"AGENT_HOST_TOKEN={token}\n", self.rendered.files["secrets.env"][0])
         self.assertIn("AGENT_HOST_PROFILE=full_machine\n", text)
         self.assertIn("BURROW_CORE_URL=https://burrow-01a0d69d.test\n", text)
-        self.assertNotIn("SUITE_", text)
+        # Generated values redacted: 'SUITE_' is six urlsafe characters and the
+        # file carries AGENT_HOST_TOKEN. Positive control: the same search finds
+        # the BURROW_ names the file does carry.
+        scan = write_files(self.rendered.redacted()["user-data"])[agents.HOST_ENV_PATH][1]
+        self.assertTrue("BURROW_CORE_URL=" in scan, "BURROW_CORE_URL absent")
+        self.assertTrue("AGENT_HOST_TOKEN=<secret:AGENT_HOST_TOKEN>\n" in scan, "not redacted")
+        self.assertNotIn("SUITE_", scan)
         # Only that: no other secret of the install reaches the host daemon.
         others = [v for k, v in self.rendered.generated.items() if k != "AGENT_HOST_TOKEN"]
         self.assertTrue(others)
@@ -331,6 +361,19 @@ class FullMachineTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-agent-host-setup"
         ]
         self.assertNotIn("update-ca-certificates", acme[1])
+
+    def test_the_setup_script_never_writes_the_bwrap_apparmor_profile(self):
+        # core task 01a2337d stage 4: the profile grants every local user user
+        # namespaces through /usr/bin/bwrap, so the agent host writes it only
+        # while an openai_compatible agent is enabled (src/apparmor.ts). A
+        # machine with no such agent is left as it was.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertNotIn("apparmor", script.lower())
+        self.assertNotIn("burrow-bwrap", script)
+        self.assertNotIn("userns", script)
+        self.assertFalse(hasattr(agents, "BWRAP_APPARMOR"))
+        self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
+        self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
 
     def test_host_packages_are_added_only_for_full_machine(self):
         for pkg in agents.FULL_MACHINE_PACKAGES:
@@ -455,6 +498,68 @@ class LoginModeTest(unittest.TestCase):
 
     def test_off_renders_no_login_mode(self):
         self.assertNotIn("NATIVE_AGENT_LOGIN", self.core_env({"profile": "off"}))
+
+
+class StarterKeyTest(unittest.TestCase):
+    """[agents] starter_api_key_ref (core Burrow.Starter): a customer-supplied
+    secret that lands in core-platform's secrets.env as
+    STARTER_ANTHROPIC_API_KEY, never in compose.yaml, and is optional."""
+
+    VALUE = "sk-ant-starter-fake-0123456789abcdef"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.supplied = os.path.join(self.tmp, "customer.env")
+        with open(self.supplied, "w", encoding="utf-8") as handle:
+            handle.write(f"BURROW_STARTER_KEY={self.VALUE}\n")
+
+    def table(self, **extra):
+        return {"profile": "full_machine", "starter_api_key_ref": "BURROW_STARTER_KEY", **extra}
+
+    def test_the_default_is_no_starter_key(self):
+        _e, m = validate(with_agents(EXAMPLE, {"profile": "full_machine"}))
+        self.assertIsNone(m["agents"]["starter_api_key_ref"])
+        rendered = build(m)
+        self.assertNotIn("STARTER_ANTHROPIC_API_KEY", rendered.files["secrets.env"][0])
+        self.assertNotIn("STARTER_ANTHROPIC_API_KEY", rendered.files["compose.yaml"][0])
+
+    def test_the_value_lands_in_secrets_env_only(self):
+        errors, m = validate(with_agents(EXAMPLE, self.table()))
+        self.assertEqual(errors, [])
+        rendered = build(m, customer_secrets=self.supplied)
+        self.assertIn(
+            f"STARTER_ANTHROPIC_API_KEY={self.VALUE}\n", rendered.files["secrets.env"][0]
+        )
+        for rel, (text, _mode) in rendered.files.items():
+            if rel != "secrets.env" and rel != "user-data":
+                self.assertNotIn(self.VALUE, text, rel)
+        # (user-data legitimately carries secrets.env, mode 0600.)
+        # A secret the container reads is not also parked in customer-secrets.env.
+        self.assertNotIn("customer-secrets.env", rendered.files)
+        self.assertNotIn("STARTER_ANTHROPIC_API_KEY: ", rendered.files["compose.yaml"][0])
+
+    def test_the_value_must_be_supplied(self):
+        _e, m = validate(with_agents(EXAMPLE, self.table()))
+        with self.assertRaises(RenderError) as ctx:
+            build(m)
+        self.assertEqual(ctx.exception.code, "customer_secret_missing")
+        self.assertEqual(ctx.exception.path, "agents.starter_api_key_ref")
+
+    def test_a_ref_is_a_name_not_a_value(self):
+        errors, _m = validate(
+            with_agents(EXAMPLE, self.table(starter_api_key_ref="sk-ant-real-value"))
+        )
+        self.assertEqual(
+            [(e.code, e.path) for e in errors], [("invalid_value", "agents.starter_api_key_ref")]
+        )
+
+    def test_profile_off_refuses_it(self):
+        errors, _m = validate(with_agents(EXAMPLE, self.table(profile="off")))
+        self.assertEqual(
+            [(e.code, e.path) for e in errors],
+            [("field_not_applicable", "agents.starter_api_key_ref")],
+        )
 
 
 class FullRootTest(unittest.TestCase):

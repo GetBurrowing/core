@@ -368,13 +368,23 @@ defmodule Platform.Responsibilities do
       map that failed validation;
     * `{:bad_return, term}` — `register/0` returned something other than
       a list.
+
+  `opts`:
+
+    * `:metadata` — a map merged into every declared row's `metadata`
+      before the upsert. The Registry passes
+      `%{"contributed_by" => inspect(extension)}` for an extension's
+      handlers (task 01a22de1 stage 4). `metadata` is replaced on conflict,
+      so the stamp follows the row's key at every boot.
   """
-  @spec register(module()) ::
+  @spec register(module(), keyword()) ::
           {:ok, [Responsibility.t()]} | {:error, {module(), term()}}
-  def register(provider_module) when is_atom(provider_module) do
+  def register(provider_module, opts \\ []) when is_atom(provider_module) do
+    stamp = Keyword.get(opts, :metadata, %{})
+
     with :ok <- ensure_provider(provider_module),
          attrs_list when is_list(attrs_list) <- safe_register(provider_module) do
-      upsert_each(provider_module, attrs_list, [])
+      upsert_each(provider_module, Enum.map(attrs_list, &stamp_metadata(&1, stamp)), [])
     else
       {:error, reason} -> {:error, {provider_module, reason}}
       other -> {:error, {provider_module, {:bad_return, other}}}
@@ -499,6 +509,23 @@ defmodule Platform.Responsibilities do
     _, _ -> []
   end
 
+  # `trigger_kind` values that fire with nobody watching. Kept as a list
+  # rather than `== "cron"` so a future unattended trigger is a one-word
+  # change at the place the rule is stated.
+  @unattended_triggers ~w(cron)
+
+  @doc """
+  Whether a responsibility with this `trigger_kind` fires with nobody
+  watching (a clock), as opposed to behind a human event.
+
+  The one rule both `mix responsibilities.prompt_audit` (which fails only on
+  an unattended key with a missing or blank template) and the Registry's
+  boot audit (which logs such a key at error level and any other at warning)
+  apply.
+  """
+  @spec unattended_trigger?(String.t() | nil) :: boolean()
+  def unattended_trigger?(trigger_kind), do: trigger_kind in @unattended_triggers
+
   @doc """
   The subset of `prompt_template_audit/1` whose verdict is a defect —
   `{:missing, slug}` or `{:blank, slug}`.
@@ -551,6 +578,15 @@ defmodule Platform.Responsibilities do
   defp safe_register(mod) do
     mod.register()
   end
+
+  defp stamp_metadata(attrs, stamp) when map_size(stamp) == 0, do: attrs
+
+  defp stamp_metadata(attrs, stamp) when is_map(attrs) do
+    key = if Map.has_key?(attrs, "metadata"), do: "metadata", else: :metadata
+    Map.update(attrs, key, stamp, &Map.merge(&1 || %{}, stamp))
+  end
+
+  defp stamp_metadata(attrs, _stamp), do: attrs
 
   defp upsert_each(_mod, [], acc), do: {:ok, Enum.reverse(acc)}
 
@@ -623,6 +659,9 @@ defmodule Platform.Responsibilities do
       `Platform.Responsibilities.Router.dispatch_native/6`); there was
       nothing to do, so the native hand-off was skipped entirely.
     * `{:ok, :unknown_responsibility}` — no row is seeded for the key.
+    * `{:ok, :handled}` — an assignee was resolved and the provider did
+      the whole job server-side in `gather_context/2` (today only
+      `ux.friction_watch`); nothing was dispatched.
     * `{:error, term}` — an assignee existed and the dispatch failed.
 
   The three middle values are progressive-enhancement states, NOT
@@ -655,6 +694,8 @@ defmodule Platform.Responsibilities do
   `failed` are never conflated:
 
       iex> Platform.Responsibilities.outcome({:ok, :dispatched})
+      :complete
+      iex> Platform.Responsibilities.outcome({:ok, :handled})
       :complete
       iex> Platform.Responsibilities.outcome({:ok, :unfilled})
       :not_applicable
@@ -692,12 +733,20 @@ defmodule Platform.Responsibilities do
   """
   @spec outcome(term()) :: :complete | :not_applicable | :failed
   def outcome({:ok, :dispatched}), do: :complete
+  # The provider did the whole job server-side (`{:handled, _}` from
+  # `gather_context/2`, task 01a1af00 stage 2): the step completed.
+  def outcome({:ok, :handled}), do: :complete
   def outcome({:ok, :unfilled}), do: :not_applicable
   # A declared-inert row (`metadata["dispatch"] == "inert"`) never
   # reached a dispatch, so the step did not fail — there was nothing
   # applicable to do. Mapping it to `:failed` would report a broken step
   # for a key the codebase deliberately has not finished.
   def outcome({:ok, :placeholder}), do: :not_applicable
+  # A row whose contributing extension is no longer registered (task
+  # 01a22de1 stage 4): skipped before any dispatch, nothing to do.
+  def outcome({:ok, :contributor_absent}), do: :not_applicable
+  # A row whose feature is retired (task 01a22de1 stage 5): never dispatched.
+  def outcome({:ok, :retired}), do: :not_applicable
   # A native provider refusal that means "nothing to do" (currently only
   # `AgentsGoalHeartbeat`'s `:no_measurement`) skipped the dispatch
   # entirely — not a failure, and distinct from `:unfilled` because an

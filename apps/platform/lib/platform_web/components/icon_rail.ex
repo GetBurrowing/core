@@ -5,13 +5,20 @@ defmodule PlatformWeb.Components.IconRail do
   One render function and the list every navigation surface reads:
 
     * `bottom_rail/1` — mobile tab bar (<`lg` breakpoint). Link tabs from
-                       `mobile_tab_keys/0` (Chat, Calendar, Meetings, Inbox,
+                       `mobile_tab_keys/0` (Chat, Calendar, Inbox,
                        filtered by Scope) plus a More button that fires
                        `phx-click="open_more_sheet"` (`close_more_sheet`
                        while the sheet is open). Voice and Tasks are the
                        More sheet's first rows (task 01a18d9f stage 5,
-                       the product lead's four-tab rule), and Inbox's unread signal is
-                       a dot on the Inbox tab.
+                       the product lead's four-tab rule). The Inbox tab carries
+                       the count badge, `inbox_badge/1`: 1-9, then 9+, and
+                       nothing at 0. The product lead's ask of 2026-11-07
+                       (the dot never cleared and showed no count)
+                       supersedes the no-count part of the four-tab rule;
+                       the four tabs themselves are unchanged.
+    * `inbox_badge/1` — the one Inbox count badge, drawn on the phone tab and
+                       on the desktop sidebar's Inbox row alike (design
+                       canvas 01a1b674).
     * `tab_destinations/1` and `more_sheet_rows/2` — the bar's link tabs and
       the More sheet's rows.
     * `desktop_rail_destinations/1` and `desktop_more_rows/2` — the desktop
@@ -51,7 +58,7 @@ defmodule PlatformWeb.Components.IconRail do
   @doc """
   Mobile tab bar. Hidden at the `lg` breakpoint and above.
 
-  Link tabs for `mobile_tab_keys/0` (Chat, Calendar, Meetings, Inbox; a Scope
+  Link tabs for `mobile_tab_keys/0` (Chat, Calendar, Inbox; a Scope
   that does not admit one drops its cell, and the rest stay equal width), then
   a More button. Admin and the long tail live in the More sheet, never in the bar.
 
@@ -65,9 +72,11 @@ defmodule PlatformWeb.Components.IconRail do
   (the `TabPill` hook, `assets/js/hooks/tab_pill.js`; prototype t1). Its
   layer is `phx-update="ignore"` so a patch keeps the hook's geometry.
 
-  When `inbox_unread_count` is above 0, the Inbox tab carries a dot
-  (`data-role="inbox-unread-dot"`, no count) and its aria-label reads
-  "Inbox, unread". At 0 the dot is absent from the DOM.
+  When `inbox_unread_count` is above 0, the Inbox tab's icon carries the
+  count badge (`inbox_badge/1`, `data-role="inbox-badge"`: "1".."9", then
+  "9+") and the tab's aria-label reads "Inbox, N need you" with the real
+  count. At 0 the badge is absent from the DOM and the label is "Inbox".
+  There is no bare dot: the badge is a count or nothing.
   """
   attr(:current_path, :string, default: "/")
   attr(:root_user, :boolean, default: false)
@@ -84,20 +93,50 @@ defmodule PlatformWeb.Components.IconRail do
 
   attr(:inbox_unread_count, :integer,
     default: 0,
-    doc: "the viewer's unread inbox count; above 0 puts the unread dot on the Inbox tab"
+    doc: "the viewer's unread inbox count; above 0 puts the count badge on the Inbox tab"
   )
 
-  def bottom_rail(assigns) do
-    current_path = Map.get(assigns, :current_path, "/")
-    scope = assigns[:access_scope]
-    primary = tab_destinations(scope)
-    link_winner = active_destination_key(primary, current_path)
+  attr(:more_href, :string,
+    default: nil,
+    doc:
+      "on a dead view (no ShellLive to take `open_more_sheet`), More is a link here " <>
+        "instead, e.g. `/chat?more=1`, which ShellLive opens with the sheet up"
+  )
 
+  attr(:gaming, :boolean, default: false)
+  attr(:project_id, :string, default: nil)
+
+  def bottom_rail(assigns) do
+    current_path = assigns |> Map.get(:current_path, "/") |> nav_path()
+    scope = assigns[:access_scope]
+
+    primary =
+      if assigns[:gaming],
+        do: gaming_destinations(scope, assigns[:project_id]),
+        else: tab_destinations(scope)
+
+    link_winner =
+      active_destination_key(
+        if(assigns[:gaming],
+          do: Enum.map(primary, &Map.update!(&1, :path, fn path -> URI.parse(path).path end)),
+          else: primary
+        ),
+        current_path
+      )
+
+    more_destinations =
+      if assigns[:gaming],
+        do:
+          gaming_more_sheet_rows(scope, Map.get(assigns, :root_user, false)) ++
+            settings_destinations(),
+        else: more_sheet_destinations(scope, Map.get(assigns, :root_user, false))
+
+    # `/more` is the More tab's own page (task 01a1fc7f stage 2, the open
+    # iPhone Duo), so More is selected there, here and in the native strip.
     more_active? =
-      assigns[:more_open] == true or
+      assigns[:more_open] == true or current_path == "/more" or
         (link_winner == nil and
-           more_sheet_destinations(scope, Map.get(assigns, :root_user, false))
-           |> active_destination_key(current_path) != nil)
+           more_destinations |> active_destination_key(current_path) != nil)
 
     unread? = is_integer(assigns[:inbox_unread_count]) and assigns[:inbox_unread_count] > 0
 
@@ -115,6 +154,7 @@ defmodule PlatformWeb.Components.IconRail do
       role="navigation"
       aria-label="Main navigation"
       data-bottom-rail
+      data-web-tabs={if @gaming, do: "true"}
       phx-hook="TabPill"
     >
       <div
@@ -130,25 +170,37 @@ defmodule PlatformWeb.Components.IconRail do
         navigate={dest.path}
         class={["bottom-nav-tab", mobile_active_class(dest, @active_key)]}
         data-destination={dest.key}
-        data-module-id={dest.key}
+        data-module-id={if !@gaming, do: dest.key}
         data-nav-label={dest.label}
-        aria-label={tab_aria_label(dest, @inbox_unread?)}
+        aria-label={tab_aria_label(dest, @inbox_unread_count)}
         aria-current={aria_current_for(dest, @active_key)}
       >
-        <.icon
-          name={tab_icon(dest.key, dest.key == @active_key)}
-          class="bottom-nav-icon size-5"
-        />
-        <span class="bottom-nav-label">{dest.label}</span>
-        <span
-          :if={dest.key == :inbox and @inbox_unread?}
-          class="bottom-nav-dot"
-          data-role="inbox-unread-dot"
-        >
+        <span class="icon-badge-anchor">
+          <.icon
+            name={tab_icon(dest.key, dest.key == @active_key)}
+            class="bottom-nav-icon size-5"
+          />
+          <.inbox_badge
+            :if={dest.key == :inbox}
+            id_prefix="bottom-nav-inbox-badge"
+            count={@inbox_unread_count}
+          />
         </span>
+        <span class="bottom-nav-label">{dest.label}</span>
       </.link>
 
+      <a
+        :if={@more_href}
+        href={@more_href}
+        class={["bottom-nav-tab", @more_active? && "bottom-nav-tab--active"]}
+        data-destination="more"
+        aria-label="More"
+      >
+        <.icon name={tab_icon(:more, @more_active?)} class="bottom-nav-icon size-5" />
+        <span class="bottom-nav-label">More</span>
+      </a>
       <button
+        :if={!@more_href}
         type="button"
         phx-click={if @more_open, do: "close_more_sheet", else: "open_more_sheet"}
         class={["bottom-nav-tab press-hold", @more_active? && "bottom-nav-tab--active"]}
@@ -167,14 +219,20 @@ defmodule PlatformWeb.Components.IconRail do
            draws exactly what this bar draws. The two ink probes (task
            01a174e8 stage 1) resolve the bar's selected and unselected inks
            through app.css, so the hook can send them as plain colours. They
-           are NOT .bottom-nav-tab: tab_pill.js and other selectors match that. --%>
+           are NOT .bottom-nav-tab: tab_pill.js and other selectors match that.
+           data-inbox-badge (task 01a1b673 stage 3) is badge_text/1 of the
+           count ("1".."9", then "9+"), so the native bar shows the same label
+           as the web badge; at 0 it is nil and the attribute is absent.
+           data-inbox-unread stays for app builds that only read the dot. --%>
       <span
         id="native-tab-bridge"
         phx-hook="NativeTabBar"
         hidden
+        data-web-tabs={if @gaming, do: "true"}
         data-items={Enum.map_join(@mobile_destinations, ",", &to_string(&1.key)) <> ",more"}
         data-active-key={@active_key}
         data-inbox-unread={to_string(@inbox_unread?)}
+        data-inbox-badge={badge_text(@inbox_unread_count)}
         data-more-open={to_string(@more_open)}
       >
         <span data-native-ink="selected"></span>
@@ -190,20 +248,84 @@ defmodule PlatformWeb.Components.IconRail do
   meetings, and inbox. We can move tasks and voice into the more menu";
   task 01a18d9f stage 5). More is not a key here; it is the button after
   the links.
+
+  Meetings left the bar, the desktop rail and the More sheet in task
+  01a1b8a5 stage 4 (calendar consolidation, prototype 01a178d2 v7
+  `#tab-meetings` absent): calls are Calendar events now, and a call room
+  is reached from its event's details or a direct `/meetings/:slug` link.
+  Calendar keeps its own `calendar.read` rail permission, so it stays
+  whether or not the video-call module is on. The `:meetings` destination
+  itself stays in `canonical_destinations/0` for Access labels and the
+  module gate; no navigation surface lists it.
   """
   @spec mobile_tab_keys() :: [atom()]
-  def mobile_tab_keys, do: [:chat, :calendar, :meetings, :inbox]
+  def mobile_tab_keys, do: [:chat, :calendar, :inbox]
 
   @doc """
   The desktop sidebar's module-row keys, in order: prototype 01a178d2 v4's
   rail (`index.html` `.side`). The More group follows (`desktop_more_rows/2`).
   """
   @spec desktop_rail_keys() :: [atom()]
-  def desktop_rail_keys, do: [:chat, :voice, :tasks, :calendar, :meetings]
+  def desktop_rail_keys, do: [:chat, :voice, :tasks, :calendar]
 
-  @aria_unread "Inbox, unread"
-  defp tab_aria_label(%{key: :inbox}, true), do: @aria_unread
+  @doc """
+  Keys no navigation surface lists (task 01a1b8a5 stage 4): Meetings is
+  retired from the bar, the desktop rail and both More lists. The More
+  rows filter on this too, so a later `@more_sheet_order` edit cannot bring
+  it back by accident.
+  """
+  @spec retired_nav_keys() :: [atom()]
+  def retired_nav_keys, do: [:meetings]
+
+  defp tab_aria_label(%{key: :inbox} = dest, count), do: inbox_aria_label(dest.label, count)
   defp tab_aria_label(dest, _), do: dest.label
+
+  @doc """
+  The Inbox destination's accessible name: "Inbox, N need you" with the real
+  count (12 reads "12", not the badge's "9+") when the count is above 0, and
+  the plain label at 0 or for a non-integer. The phone tab and the desktop
+  sidebar row both use it; the badge itself is `aria-hidden`.
+  """
+  @spec inbox_aria_label(String.t(), term()) :: String.t()
+  def inbox_aria_label(label, count) when is_integer(count) and count > 0,
+    do: "#{label}, #{count} need you"
+
+  def inbox_aria_label(label, _), do: label
+
+  @doc """
+  The Inbox count badge (design canvas 01a1b674): one node shape for the
+  phone tab bar and the desktop sidebar's Inbox row.
+
+  Renders `<span class="inbox-badge" data-role="inbox-badge"
+  aria-hidden="true">` holding `badge_text/1` of `count` ("1".."9", then
+  "9+"), and renders nothing at all when `badge_text/1` is nil (0 or less):
+  no dot, no "0". Place it inside an `.icon-badge-anchor` wrapper around the
+  icon; app.css anchors it on the icon's top-right corner and cuts it out of
+  the glyph with a 2px `--color-base-100` ring. Fill and number are the
+  `--color-error` / `--color-error-content` slot pair, never primary or info.
+
+  The id carries the label, so a changed label is a new node and its 120ms
+  scale-in runs again (none under reduced motion); a removed node vanishes
+  with no animation.
+  """
+  attr(:count, :any, default: 0, doc: "the viewer's unread inbox count")
+  attr(:id_prefix, :string, required: true, doc: "unique per surface; the label is appended")
+
+  def inbox_badge(assigns) do
+    assigns = assign(assigns, :label, badge_text(assigns.count))
+
+    ~H"""
+    <span
+      :if={@label}
+      id={"#{@id_prefix}-#{String.replace(@label, "+", "-plus")}"}
+      class="inbox-badge"
+      data-role="inbox-badge"
+      aria-hidden="true"
+    >
+      {@label}
+    </span>
+    """
+  end
 
   # Bar-only icon mapping (task 01a1557a-7a71 stage 2): outline at rest,
   # `-solid` when active (Saru rule 3). Chosen against the masters'
@@ -226,6 +348,9 @@ defmodule PlatformWeb.Components.IconRail do
     meetings: {"hero-video-camera", "hero-video-camera-solid"},
     calendar: {"hero-calendar", "hero-calendar-solid"},
     inbox: {"hero-inbox", "hero-inbox-solid"},
+    studio: {"hero-cube", "hero-cube-solid"},
+    playtest: {"hero-play", "hero-play-solid"},
+    discover: {"hero-squares-2x2", "hero-squares-2x2-solid"},
     more: {"hero-ellipsis-horizontal", "hero-ellipsis-horizontal-solid"}
   }
 
@@ -297,7 +422,7 @@ defmodule PlatformWeb.Components.IconRail do
   """
   @spec more_sheet_rows(Scope.t() | nil, boolean()) :: [map()]
   def more_sheet_rows(scope, root_user) do
-    visible = scope |> rail_filter(root_user) |> destinations()
+    visible = scope |> rail_filter(root_user) |> destinations() |> drop_retired()
     by_key = Map.new(visible, &{&1.key, &1})
     extension_keys = Enum.map(Platform.Extensions.rail_items(), & &1.key)
 
@@ -307,6 +432,17 @@ defmodule PlatformWeb.Components.IconRail do
       |> Enum.split_while(&(&1.key in [:voice, :tasks]))
 
     lead ++ Enum.filter(visible, &(&1.key in extension_keys)) ++ rest
+  end
+
+  @doc "The game dock keeps the workspace's original tabs and tools reachable in More."
+  def gaming_more_sheet_rows(scope, root_user) do
+    workspace_tabs =
+      Enum.map(tab_destinations(scope), fn
+        %{key: :chat} = destination -> %{destination | label: "All conversations"}
+        destination -> destination
+      end)
+
+    workspace_tabs ++ more_sheet_rows(scope, root_user)
   end
 
   @doc """
@@ -326,7 +462,7 @@ defmodule PlatformWeb.Components.IconRail do
   """
   @spec desktop_more_rows(Scope.t() | nil, boolean()) :: [map()]
   def desktop_more_rows(scope, root_user) do
-    visible = scope |> rail_filter(root_user) |> destinations()
+    visible = scope |> rail_filter(root_user) |> destinations() |> drop_retired()
     by_key = Map.new(visible, &{&1.key, &1})
     extension_keys = Enum.map(Platform.Extensions.rail_items(), & &1.key)
 
@@ -359,6 +495,9 @@ defmodule PlatformWeb.Components.IconRail do
     do: active_destination_key(rows ++ settings_destinations(), current_path)
 
   def more_sheet_current_key(_rows, _current_path), do: nil
+
+  defp drop_retired(destinations),
+    do: Enum.reject(destinations, &(&1.key in retired_nav_keys()))
 
   defp settings_destinations, do: Enum.map(@settings_paths, &%{key: :settings, path: &1})
 
@@ -438,6 +577,22 @@ defmodule PlatformWeb.Components.IconRail do
   # Internals
   # ------------------------------------------------------------------
 
+  @doc "Game navigation shares the shell's docked bar, safe areas and native bridge."
+  def gaming_destinations(scope, project_id \\ nil) do
+    suffix = if project_id, do: "?project=" <> URI.encode_www_form(project_id), else: ""
+
+    studio =
+      if Platform.Access.module_access?(scope, :chat),
+        do: [
+          %{key: :studio, label: "Studio", path: "/studio" <> suffix},
+          %{key: :chat, label: "Chat", path: "/studio/chat" <> suffix},
+          %{key: :playtest, label: "Playtest", path: "/studio/playtest" <> suffix}
+        ],
+        else: []
+
+    studio ++ [%{key: :discover, label: "Discover", path: "/play?mode=discover"}]
+  end
+
   @doc """
   The tab bar's link tabs for an actor, in `mobile_tab_keys/0` order (not the
   canonical list's order). With a Scope they are filtered through it (task
@@ -483,6 +638,20 @@ defmodule PlatformWeb.Components.IconRail do
     end
   end
 
+  @doc """
+  The path the navigation surfaces light their current row for (task
+  01a1b8a5 stage 4). A call room (`/meetings/:slug`) and the old listing
+  path light Calendar: the Meetings destination is retired and a call is a
+  Calendar event. Only that segment is rewritten (`/meetingsx` is left
+  alone), and only for highlighting: `TabSwitchCache` still files a room's
+  snapshot under its own key, so tapping Calendar never flashes a call room.
+  """
+  @spec nav_path(term()) :: term()
+  def nav_path("/meetings"), do: "/calendar"
+  def nav_path("/meetings/" <> _), do: "/calendar"
+  def nav_path("/meetings?" <> _), do: "/calendar"
+  def nav_path(path), do: path
+
   # A destination whose path carries a query (More > Canvases,
   # `/files?tab=browse&type=canvas`) matches only that exact URL; FilesLive
   # passes it through as `:current_path` in one canonical form. Every other
@@ -512,9 +681,10 @@ defmodule PlatformWeb.Components.IconRail do
   @doc """
   Inbox unread-badge label.
 
-  Returns nil at 0 (badge node omitted from the DOM), the integer as a
-  string for 1..99, and "99+" for anything above 99 (ADR-0022 DM-badge
-  overflow grammar). Non-integer inputs are treated as 0.
+  Returns nil at 0 or below (badge node omitted from the DOM), the integer
+  as a string for 1..9, and "9+" for anything above 9 (design canvas
+  01a1b674, the product lead's ask of 2026-11-07; it was "99+" under the
+  ADR-0022 DM-badge grammar until then). Non-integer inputs are treated as 0.
 
   Public because the rail is no longer the only surface showing this count:
   `PlatformWeb.ShellLive` pushes the same label to the `AppBadge` JS hook
@@ -525,7 +695,7 @@ defmodule PlatformWeb.Components.IconRail do
   def badge_text(count) when is_integer(count) do
     cond do
       count <= 0 -> nil
-      count > 99 -> "99+"
+      count > 9 -> "9+"
       true -> Integer.to_string(count)
     end
   end
@@ -536,8 +706,9 @@ defmodule PlatformWeb.Components.IconRail do
   Chat unread-badge label.
 
   Returns nil at or below 0 (badge node omitted from the DOM), the integer as
-  a string for 1..99, and "99+" above 99. Same overflow grammar as
-  `badge_text/1`, which is the point of task 01a02491 stage 2.
+  a string for 1..99, and "99+" above 99. Task 01a02491 stage 2 matched this
+  to `badge_text/1`'s grammar at the time; the Inbox badge moved to "9+" on
+  2026-11-07 (design canvas 01a1b674), and this one deliberately did not.
 
   The cap used to be 9+, matched to `ChatLive`'s `unread_label/1` on the
   reasoning that the rail total and a per-channel pill were one quantity seen
@@ -547,18 +718,21 @@ defmodule PlatformWeb.Components.IconRail do
   those three kinds, which makes the mismatch explicit. The badge's real
   sibling is the Inbox badge in the same sidebar column. Two badges in one
   column with two different overflow grammars read as a rendering fault
-  rather than as a distinction.
+  rather than as a distinction. That held while both were inline pills at the
+  row's right end; since 2026-11-07 the Inbox badge is a cut-out count on the
+  row's icon (canvas 01a1b674), a different shape, so the grammars may differ.
 
   `ChatLive.unread_label/1` deliberately stays at 9+. A per-channel pill
   counts a different thing from the rail total and is allowed its own
   grammar; changing it would be a change to the Chat sidebar, not to this
   rail.
 
-  Kept as its own function rather than delegating to `badge_text/1`, even
-  though the two bodies now agree. `badge_text/1` is public and also feeds
-  ShellLive's `AppBadge` document-title label, so a later change to the Chat
-  cap must not be able to move the Inbox pill and the browser tab with it.
-  The two caps agreeing is a design decision, not a shared implementation.
+  Kept as its own function rather than delegating to `badge_text/1`, which
+  is what let the Inbox cap move to "9+" without moving this one.
+  `badge_text/1` is public and also feeds ShellLive's `AppBadge`
+  document-title label, so a change to either cap must not be able to move
+  the other. The Chat badge is a different quantity (a sum over channels)
+  and keeps its own grammar.
   """
   @spec chat_badge_text(term()) :: String.t() | nil
   def chat_badge_text(count) when is_integer(count) do

@@ -18,7 +18,13 @@ from livekit.agents import AgentSession, JobContext, JobRequest, WorkerOptions, 
 from livekit.agents.types import NOT_GIVEN, NotGivenOr
 from livekit.agents.voice.room_io import RoomOptions
 
-from meeting_voice_agent import ask_floor_gate, mcp_tools, routing, tool_telemetry
+from meeting_voice_agent import (
+    ask_floor_gate,
+    mcp_tools,
+    routing,
+    service_state,
+    tool_telemetry,
+)
 from meeting_voice_agent.config import AgentConfig
 from meeting_voice_agent.persona import MeetingVoiceAgent, attach_voice_context_handler
 from meeting_voice_agent.session import VOICE_1TO1_MODE, build_agent_session
@@ -250,12 +256,21 @@ async def entrypoint(ctx: JobContext) -> None:
         space_id=space_id,
         agent_roster=agent_roster,
         voice_context=voice_context,
+        cohost_profile=job_metadata.get("cohost_profile") if mode == "show_cohost" else None,
         drop_empty_turns=mode == VOICE_1TO1_MODE,
         router=router,
     )
 
     if mode == VOICE_1TO1_MODE:
         attach_voice_context_handler(agent, ctx.room)
+
+    # Core task 01a223a2 stage 3: report STT/TTS fallback tiers to Core over
+    # the existing MCP toolset. A no-op without a backup or a meeting id.
+    reporter_call = routing.mcp_tool_caller(tools[0]) if tools else None
+    for kind in ("stt", "tts"):
+        service_state.attach(
+            getattr(session, kind, None), kind, reporter_call, job_metadata.get("meeting_id")
+        )
 
     # Task 01a0d4a0 stage 4 round 2: publish tool-call telemetry so an
     # external observer (the live latency harness) can see a tool call

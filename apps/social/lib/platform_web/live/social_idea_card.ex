@@ -59,7 +59,8 @@ defmodule PlatformWeb.SocialIdeaCard do
   alias PlatformWeb.SocialPreview
 
   @refusals %{
-    slot_passed: "That slot has passed. Pick the time again.",
+    slot_passed: "This post's time has passed, so it was not approved. Choose a new time first.",
+    invalid_approval_time: "Choose a valid future time in UTC.",
     slot_changed: "The next slot moved. Check the new time and approve again.",
     note_required: "Say what should change before asking for a revision.",
     note_too_long: "Keep the note under #{Ideas.max_note()} characters.",
@@ -97,12 +98,39 @@ defmodule PlatformWeb.SocialIdeaCard do
        notices: %{},
        confirm_all?: false,
        current: 0,
+       applied_target: nil,
        all_result: nil
      )}
   end
 
   @impl true
-  def update(assigns, socket) do
+  def update_many(updates) do
+    contexts =
+      updates
+      |> Enum.group_by(fn {assigns, socket} ->
+        Map.get(assigns, :viewer, socket.assigns[:viewer])
+      end)
+      |> Map.new(fn {viewer, entries} ->
+        ids =
+          Enum.flat_map(entries, fn {assigns, socket} ->
+            Map.keys(Map.get(assigns, :profiles, socket.assigns[:profiles] || %{}))
+          end)
+          |> Enum.uniq()
+
+        {viewer, Platform.Social.PostPresentation.authorize(viewer, ids)}
+      end)
+
+    Enum.map(updates, fn {assigns, socket} ->
+      viewer = Map.get(assigns, :viewer, socket.assigns[:viewer])
+      {:ok, socket} = update_with_context(assigns, socket, contexts[viewer])
+      socket
+    end)
+  end
+
+  @impl true
+  def update(assigns, socket), do: update_with_context(assigns, socket, nil)
+
+  defp update_with_context(assigns, socket, context) do
     socket =
       socket
       |> assign(
@@ -114,6 +142,8 @@ defmodule PlatformWeb.SocialIdeaCard do
           :show_brand?,
           :focused?,
           :deep_link?,
+          :target_post_id,
+          :read_only?,
           :cover_controls,
           :dom_prefix
         ])
@@ -121,17 +151,24 @@ defmodule PlatformWeb.SocialIdeaCard do
       |> assign_new(:show_brand?, fn -> false end)
       |> assign_new(:focused?, fn -> false end)
       |> assign_new(:deep_link?, fn -> false end)
+      |> assign_new(:target_post_id, fn -> nil end)
+      |> assign_new(:read_only?, fn -> false end)
       |> assign_new(:cover_controls, fn -> false end)
       |> assign_new(:dom_prefix, fn -> "queue" end)
-      |> refresh()
+      |> refresh(context)
 
     {:ok, socket}
   end
 
   # Every version re-read now: the post row, its account, its card and this
   # viewer's role on it. Nothing here is trusted at click time.
-  defp refresh(socket) do
+  defp refresh(socket, context \\ nil) do
     %{group: group, viewer: viewer} = socket.assigns
+
+    context =
+      context ||
+        Platform.Social.PostPresentation.authorize(viewer, Map.keys(socket.assigns.profiles))
+
     ids = Enum.map(group.posts, & &1.id)
 
     posts =
@@ -152,12 +189,24 @@ defmodule PlatformWeb.SocialIdeaCard do
           %Post{} = post <- [posts[id]],
           %Account{} = account <- [accounts[post.account_id]] do
         post
-        |> version(account, profile_for(socket, account), viewer)
+        |> version(account, profile_for(socket, account), viewer, context)
         |> Map.put(:dom, socket.assigns.dom_prefix)
       end
 
-    approvable = Enum.filter(versions, &(:approve in &1.actions))
-    current = socket.assigns.current |> max(0) |> min(max(length(versions) - 1, 0))
+    versions =
+      if socket.assigns.read_only?,
+        do: Enum.map(versions, &%{&1 | actions: [], next_slot: nil}),
+        else: versions
+
+    target_index =
+      if socket.assigns.target_post_id != socket.assigns.applied_target,
+        do: Enum.find_index(versions, &(&1.post.id == socket.assigns.target_post_id))
+
+    approvable = Enum.filter(versions, &(:approve in &1.actions and not &1.missed?))
+
+    current =
+      target_index ||
+        socket.assigns.current |> max(0) |> min(max(length(versions) - 1, 0))
 
     mode =
       if socket.assigns.mode &&
@@ -166,6 +215,7 @@ defmodule PlatformWeb.SocialIdeaCard do
 
     assign(socket,
       versions: versions,
+      applied_target: socket.assigns.target_post_id,
       approvable: approvable,
       current: current,
       mode: mode,
@@ -177,26 +227,50 @@ defmodule PlatformWeb.SocialIdeaCard do
 
   defp profile_for(socket, %Account{profile_id: id}), do: Map.get(socket.assigns.profiles, id)
 
-  defp version(post, account, profile, viewer) do
+  defp version(post, account, profile, viewer, context) do
     card = Approvals.live_card(post.id) || Approvals.latest_card(post.id)
-    view = if card, do: Approvals.card_view(card.id, viewer), else: %{role: :viewer}
+    view = if card, do: Approvals.card_view(card.id, viewer, context), else: %{role: :viewer}
     actions = Map.get(view, :actions, [])
+
+    presentation =
+      if card,
+        do: view,
+        else: Platform.Social.PostPresentation.describe(post, account, context) || %{}
+
     media = media(post)
 
+    review_fields? =
+      Map.has_key?(presentation, :title) or view.role in [:approver, :waiting, :rejecter]
+
+    publishing_title = if review_fields?, do: (post.platform_options || %{})["title"]
+
     {alt, flags} =
-      split_alt(PlatformLimits.flags(account.platform, flag_input(post, media, account, profile)))
+      split_alt(
+        PlatformLimits.flags(
+          account.platform,
+          flag_input(post, media, account, profile, publishing_title)
+        )
+      )
 
     %{
       post: post,
+      display_title: Map.get(presentation, :title),
+      readable?: Map.has_key?(presentation, :title),
+      review_fields?: review_fields?,
+      publishing_title: publishing_title,
+      missed?: Platform.Social.ApprovalDeadline.missed?(post),
       account: account,
       profile: profile,
       card: card,
       canvas_id: card && card.canvas_id,
       role: Map.get(view, :role, :viewer),
       actions: actions,
+      quality_required?: Map.get(view, :quality_required?, false),
+      quality_pass: Map.get(view, :quality_pass),
       state: Map.get(view, :state),
       status: Map.get(view, :status),
       owner_name: Map.get(view, :owner_name),
+      no_actions_note: Map.get(view, :no_actions_note),
       waiting?: Map.get(view, :waiting?, false),
       viewer_owner?: is_binary(Map.get(view, :posts_as)),
       edited_by: Map.get(view, :edited_by),
@@ -253,10 +327,10 @@ defmodule PlatformWeb.SocialIdeaCard do
   defp fragment(ms) when is_integer(ms), do: "#t=#{:erlang.float_to_binary(ms / 1000, [:short])}"
   defp fragment(_none), do: ""
 
-  defp flag_input(post, media, account, profile) do
+  defp flag_input(post, media, account, profile, title) do
     %{
       body: post.body || "",
-      title: nil,
+      title: title,
       link_url: post.link_url,
       media: media,
       account: %{approval_mode: account.approval_mode, status: account.status},
@@ -298,7 +372,7 @@ defmodule PlatformWeb.SocialIdeaCard do
 
   defp header_title(%{title: title}, _versions) when is_binary(title), do: title
 
-  defp header_title(nil, [v | _]), do: "#{v.label} post"
+  defp header_title(nil, [v | _]), do: v.display_title || "#{v.label} post"
   defp header_title(nil, []), do: "Post"
 
   defp post_source(nil), do: "human"
@@ -328,7 +402,13 @@ defmodule PlatformWeb.SocialIdeaCard do
   # ── Events ────────────────────────────────────────────────────────────
 
   @impl true
-  def handle_event("q_approve", params, socket) do
+  def handle_event(event, params, socket),
+    do: handle_current_event(event, params, refresh(socket))
+
+  defp handle_current_event(_event, _params, %{assigns: %{read_only?: true}} = socket),
+    do: {:noreply, refresh(socket)}
+
+  defp handle_current_event("q_approve", params, socket) do
     decide(socket, params["post-id"], fn user, v ->
       Approvals.decide_approve(v.canvas_id, user, params["fingerprint"])
     end)
@@ -336,7 +416,7 @@ defmodule PlatformWeb.SocialIdeaCard do
 
   # The slot the human was SHOWN is re-derived now; a different answer is
   # refused rather than approving a time nobody saw.
-  def handle_event("q_approve_slot", params, socket) do
+  defp handle_current_event("q_approve_slot", params, socket) do
     decide(socket, params["post-id"], fn user, v ->
       with {:ok, shown, _} <- DateTime.from_iso8601(params["slot"] || ""),
            %DateTime{} = now_slot <- v.next_slot || {:error, :slot_changed},
@@ -349,22 +429,55 @@ defmodule PlatformWeb.SocialIdeaCard do
     end)
   end
 
-  def handle_event("q_edit_open", %{"post-id" => id}, socket),
+  defp handle_current_event("q_approve_time", params, socket) do
+    decide(socket, params["post-id"], fn user, v ->
+      value = params["at"]
+      value = if is_binary(value) and byte_size(value) == 16, do: value <> ":00", else: value
+
+      with true <-
+             is_binary(value) and Regex.match?(~r/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\z/, value),
+           {:ok, naive} <- NaiveDateTime.from_iso8601(value),
+           {:ok, at} <- DateTime.from_naive(naive, "Etc/UTC") do
+        Approvals.decide_approve_at(v.canvas_id, user, params["fingerprint"], at)
+      else
+        _ -> {:error, :invalid_approval_time}
+      end
+    end)
+  end
+
+  defp handle_current_event("q_return_quality", %{"post-id" => id}, socket) do
+    decide(socket, id, fn user, v ->
+      if :return_to_quality_review in v.actions do
+        case Platform.Social.return_to_quality_review(v.profile.org_id, v.post.id, user.id) do
+          {:ok, post} = result ->
+            send(self(), {PlatformWeb.SocialDraftCard, :quality_sent, post.id})
+            result
+
+          error ->
+            error
+        end
+      else
+        {:error, :not_an_approver}
+      end
+    end)
+  end
+
+  defp handle_current_event("q_edit_open", %{"post-id" => id}, socket),
     do: {:noreply, open_mode(socket, :edit, id, :edit, fn v -> v.post.body || "" end)}
 
-  def handle_event("q_revise_open", %{"post-id" => id}, socket),
+  defp handle_current_event("q_revise_open", %{"post-id" => id}, socket),
     do: {:noreply, open_mode(socket, :revise, id, :edit, fn _ -> "" end)}
 
-  def handle_event("q_reject_open", %{"post-id" => id}, socket),
+  defp handle_current_event("q_reject_open", %{"post-id" => id}, socket),
     do: {:noreply, open_mode(socket, :reject, id, :reject, fn _ -> "" end)}
 
-  def handle_event("q_text", params, socket),
+  defp handle_current_event("q_text", params, socket),
     do: {:noreply, assign(socket, text: params["text"] || "")}
 
-  def handle_event("q_cancel", _params, socket),
+  defp handle_current_event("q_cancel", _params, socket),
     do: {:noreply, assign(socket, mode: nil, mode_post: nil, text: "")}
 
-  def handle_event("q_edit_save", params, socket) do
+  defp handle_current_event("q_edit_save", params, socket) do
     decide(socket, params["post-id"], fn user, v ->
       Approvals.decide_edit(
         v.canvas_id,
@@ -375,29 +488,29 @@ defmodule PlatformWeb.SocialIdeaCard do
     end)
   end
 
-  def handle_event("q_reject_submit", params, socket) do
+  defp handle_current_event("q_reject_submit", params, socket) do
     decide(socket, params["post-id"], fn user, v ->
       Approvals.decide_reject(v.canvas_id, user, params["text"], params["fingerprint"])
     end)
   end
 
-  def handle_event("q_revise_submit", params, socket) do
+  defp handle_current_event("q_revise_submit", params, socket) do
     decide(socket, params["post-id"], fn user, v ->
       org_id = v.profile && v.profile.org_id
       Ideas.request_revision(org_id, v.post.id, user.id, params["text"])
     end)
   end
 
-  def handle_event("q_all_open", _params, socket),
+  defp handle_current_event("q_all_open", _params, socket),
     do: {:noreply, assign(socket, confirm_all?: length(socket.assigns.approvable) > 1)}
 
-  def handle_event("q_all_cancel", _params, socket),
+  defp handle_current_event("q_all_cancel", _params, socket),
     do: {:noreply, assign(socket, confirm_all?: false)}
 
   # Each version through decide_approve/3 with the fingerprint THIS card
   # rendered for it (`fps`, "post_id:fingerprint" pairs). A version missing
   # from `fps` is not approved.
-  def handle_event("q_all_confirm", params, socket) do
+  defp handle_current_event("q_all_confirm", params, socket) do
     shown = parse_fps(params["fps"])
 
     case fresh_user(socket) do
@@ -425,7 +538,7 @@ defmodule PlatformWeb.SocialIdeaCard do
     end
   end
 
-  def handle_event("q_version", %{"index" => index}, socket) do
+  defp handle_current_event("q_version", %{"index" => index}, socket) do
     index =
       case index do
         i when is_integer(i) -> i
@@ -438,7 +551,7 @@ defmodule PlatformWeb.SocialIdeaCard do
     ArgumentError -> {:noreply, socket}
   end
 
-  def handle_event(_event, _params, socket), do: {:noreply, socket}
+  defp handle_current_event(_event, _params, socket), do: {:noreply, socket}
 
   defp open_mode(socket, mode, post_id, needed, initial) do
     case find(socket, post_id) do
@@ -474,6 +587,14 @@ defmodule PlatformWeb.SocialIdeaCard do
         true -> fun.(user, v)
       end
 
+    case result do
+      {:ok, %{post: %{status: "quality_review", id: id}}} ->
+        send(self(), {PlatformWeb.SocialDraftCard, :quality_sent, id})
+
+      _ ->
+        :ok
+    end
+
     socket =
       case result do
         {:ok, _} ->
@@ -497,6 +618,18 @@ defmodule PlatformWeb.SocialIdeaCard do
   end
 
   defp all_ids(socket), do: Enum.map(socket.assigns.approvable, & &1.post.id)
+
+  defp copy(:quality_review_required, socket, post_id) do
+    case find(socket, post_id) do
+      %{post: %{status: status, refused_reason: refused}}
+      when status == "failed" or
+             (status == "approved" and not is_nil(refused)) ->
+        "This older post has no valid quality pass. Its publishing outcome needs separate investigation before a new job can be started."
+
+      _ ->
+        PlatformWeb.SocialCardComponent.refusal_copy(:quality_review_required)
+    end
+  end
 
   defp copy(reason, _socket, _post_id) when is_atom(reason) and is_map_key(@refusals, reason),
     do: Map.fetch!(@refusals, reason)
@@ -572,11 +705,47 @@ defmodule PlatformWeb.SocialIdeaCard do
   def clock(%DateTime{} = at, tz),
     do: at |> DateTime.shift_zone!(tz) |> Calendar.strftime("%H:%M")
 
+  defp context_line(values),
+    do: values |> Enum.filter(&(is_binary(&1) and String.trim(&1) != "")) |> Enum.join(" · ")
+
   # ── Render ────────────────────────────────────────────────────────────
 
   @impl true
   def render(assigns) do
-    assigns = assign(assigns, :cur, Enum.at(assigns.versions, assigns.current))
+    read_refused? =
+      (assigns.read_only? or not is_nil(assigns.target_post_id)) and
+        Enum.any?(assigns.versions, fn version ->
+          not version.readable?
+        end)
+
+    if read_refused? do
+      ~H"""
+      <article id={@id} class="rounded-2xl border border-edge p-4">
+        <p role="status" data-role="queue-target-unavailable">
+          This post is unavailable or you no longer have access.
+        </p>
+      </article>
+      """
+    else
+      render_card(assigns)
+    end
+  end
+
+  defp render_card(assigns) do
+    versions =
+      Enum.map(assigns.versions, fn version ->
+        %{version | missed?: Platform.Social.ApprovalDeadline.missed?(version.post)}
+      end)
+
+    approvable = Enum.filter(versions, &(:approve in &1.actions and not &1.missed?))
+
+    assigns =
+      assign(assigns,
+        versions: versions,
+        approvable: approvable,
+        confirm_all?: assigns.confirm_all? and length(approvable) > 1,
+        cur: Enum.at(versions, assigns.current)
+      )
 
     ~H"""
     <article
@@ -608,7 +777,11 @@ defmodule PlatformWeb.SocialIdeaCard do
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h3 data-role="queue-title" class="min-w-0 flex-1 text-lg font-semibold leading-snug">
+          <h3
+            tabindex="-1"
+            data-role="queue-title"
+            class="min-w-0 flex-1 text-lg font-semibold leading-snug"
+          >
             {@header.title}
           </h3>
           <button
@@ -624,6 +797,9 @@ defmodule PlatformWeb.SocialIdeaCard do
         </div>
         <p class="text-[13px] text-subtle" data-role="queue-count">
           {versions_line(@versions)}
+        </p>
+        <p :if={@cur} data-role="queue-post-context" class="text-sm text-subtle">
+          {context_line([@cur.label, @cur.account.handle, @cur.profile && @cur.profile.name])}
         </p>
       </header>
 
@@ -768,11 +944,28 @@ defmodule PlatformWeb.SocialIdeaCard do
       >
         {@v.label} · {(@v.status && @v.status.text) || "Needs approval"}
       </p>
+      <p :if={@v.quality_required?} data-role="quality-required" class="text-sm text-base-content">
+        This needs a quality review before it can be approved.
+      </p>
+      <p :if={@v.quality_pass} data-role="quality-pass-badge" class="text-sm text-base-content">
+        Quality review: {@v.quality_pass.name},
+        <time datetime={DateTime.to_iso8601(@v.quality_pass.at)}>
+          {Calendar.strftime(@v.quality_pass.at, "%a %d %b, %H:%M UTC")}
+        </time>
+      </p>
+      <p
+        :if={@v.content? and @v.review_fields? and @v.account.platform == "youtube"}
+        data-role="publishing-title"
+        class="text-sm font-medium"
+      >
+        <span>Title (sent to YouTube)</span>: {@v.publishing_title || "Not set"}
+      </p>
       <SocialPreview.preview
         :if={@v.content?}
         id={"#{@v.dom}-preview-#{@v.post.id}"}
         platform={@v.account.platform}
         account={preview_account(@v)}
+        title={@v.publishing_title}
         body={if @mode == :edit, do: @text, else: @v.post.body || ""}
         media={@v.media}
         link_url={@v.post.link_url}
@@ -781,12 +974,60 @@ defmodule PlatformWeb.SocialIdeaCard do
         flags={@v.flags}
       />
 
+      <dl
+        :if={@v.content? and @v.review_fields?}
+        data-role="publishing-review-details"
+        class="space-y-1 text-sm"
+      >
+        <div :for={
+          {label, value} <- Platform.Social.PublishingReview.details(@v.post, @v.account, @v.tz)
+        }>
+          <dt class="font-medium">{label}</dt>
+          <dd class="whitespace-pre-wrap break-words">{value}</dd>
+        </div>
+      </dl>
       <.cover_control :if={@cover_controls and @v.cover} v={@v} />
 
       <p :if={@v.alt != []} data-role="queue-alt-note" class="text-xs text-subtle">
         {Enum.join(@v.alt, ", ")} (alt text comes later)
       </p>
 
+      <p
+        :if={@v.missed?}
+        role="status"
+        data-role="approval-missed"
+        class="text-sm font-medium text-error"
+      >
+        Missed: not approved in time. It was not posted.
+      </p>
+      <form
+        :if={@v.missed? and :approve in @v.actions}
+        id={"queue-approve-time-#{@v.post.id}"}
+        phx-submit="q_approve_time"
+        phx-target={@myself}
+        class="flex flex-col items-stretch gap-2 sm:flex-row sm:items-end"
+      >
+        <input type="hidden" name="post-id" value={@v.post.id} />
+        <input type="hidden" name="fingerprint" value={@v.fingerprint} />
+        <label class="min-w-0 w-full text-sm sm:flex-1" for={"queue-new-time-#{@v.post.id}"}>
+          New time (UTC)
+          <input
+            type="datetime-local"
+            id={"queue-new-time-#{@v.post.id}"}
+            name="at"
+            required
+            step="1"
+            class="input input-bordered min-h-11 w-full"
+          />
+        </label>
+        <button
+          type="submit"
+          class="btn btn-primary min-h-11 w-full sm:w-auto"
+          data-role="queue-approve-new-time"
+        >
+          Approve at new time
+        </button>
+      </form>
       <div data-role="queue-when" class="rounded-lg bg-base-200 px-3 py-2 text-sm">
         <p class="flex items-center gap-1.5 font-medium">
           <.icon name="hero-clock-mini" class="size-4 shrink-0 text-base-content" />
@@ -822,6 +1063,13 @@ defmodule PlatformWeb.SocialIdeaCard do
         >
           View post
         </a>
+      </p>
+      <p
+        :if={@v.content? and @v.role == :viewer and @v.actions == [] and @v.no_actions_note}
+        data-role="queue-no-actions"
+        class="text-sm text-base-content"
+      >
+        {@v.no_actions_note}
       </p>
       <p :if={@v.edited_by} data-role="queue-edited" class="text-[13px] text-subtle">
         Edited by {@v.edited_by}
@@ -901,7 +1149,26 @@ defmodule PlatformWeb.SocialIdeaCard do
     ~H"""
     <div data-role="queue-actions" class="flex flex-wrap items-center gap-2">
       <button
-        :if={:approve in @v.actions}
+        :if={:return_to_quality_review in @v.actions}
+        type="button"
+        phx-click="q_return_quality"
+        phx-value-post-id={@v.post.id}
+        phx-target={@myself}
+        data-role="queue-return-quality"
+        data-post-id={@v.post.id}
+        class="btn btn-primary min-h-11"
+      >
+        Send to quality review
+      </button>
+      <p
+        :if={:approve in @v.actions and not @v.missed? and @v.dom == "queue"}
+        data-role="queue-approval-consequence"
+        class="hidden w-full text-sm text-base-content sm:block"
+      >
+        Approval submits to the connected account immediately if no future time is set.
+      </p>
+      <button
+        :if={:approve in @v.actions and not @v.missed?}
         type="button"
         phx-click="q_approve"
         phx-value-post-id={@v.post.id}
@@ -1097,12 +1364,38 @@ defmodule PlatformWeb.SocialIdeaCard do
           {if @v.post.scheduled_at, do: when_text(@v.post.scheduled_at, @v.tz), else: "Now"}
         </span>
       </p>
+      <p
+        :if={@v.missed?}
+        data-role="queue-bar-missed"
+        role="status"
+        class="mb-2 text-sm font-medium text-error"
+      >
+        Missed: not approved in time
+      </p>
       <%= if @v.role == :waiting do %>
         <p class="pb-1 text-center">
           <span class="badge badge-info font-medium">Waiting for {@v.owner_name}</span>
         </p>
       <% else %>
+        <p
+          :if={:approve in @v.actions and not @v.missed? and @v.dom == "queue"}
+          data-role="queue-phone-consequence"
+          class="mb-2 text-sm text-base-content"
+        >
+          Approval submits to the connected account immediately if no future time is set.
+        </p>
         <div class="flex items-center gap-2">
+          <button
+            :if={:return_to_quality_review in @v.actions}
+            type="button"
+            phx-click="q_return_quality"
+            phx-value-post-id={@v.post.id}
+            phx-target={@myself}
+            data-role="queue-bar-return-quality"
+            class="btn btn-primary min-h-12 flex-1"
+          >
+            Send to quality review
+          </button>
           <button
             :if={:reject in @v.actions}
             type="button"
@@ -1127,7 +1420,7 @@ defmodule PlatformWeb.SocialIdeaCard do
             Revise
           </button>
           <button
-            :if={:approve in @v.actions}
+            :if={:approve in @v.actions and not @v.missed?}
             type="button"
             phx-click="q_approve"
             phx-value-post-id={@v.post.id}

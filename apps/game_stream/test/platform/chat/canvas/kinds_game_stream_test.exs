@@ -8,8 +8,8 @@ defmodule Platform.Chat.Canvas.KindsGameStreamTest do
 
   ## The literal-list GUARD
 
-  With the flag unset, `Kinds.names()` must equal the base's seventeen names,
-  typed out below — not derived from `@modules`, `Kinds.all/0` or anything
+  With the flag unset, `Kinds.names()` must equal the base's seventeen names
+  (twenty between tasks 01a1eaf6 stage 2 and 01a22de1 stage 5), typed out below — not derived from `@modules`, `Kinds.all/0` or anything
   else in the application, because a derived list would move with the
   defect it is meant to catch. The guard is shown to fire: the same
   comparison with the flag ON must fail, which is asserted in its own case

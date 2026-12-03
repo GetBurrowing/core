@@ -38,6 +38,11 @@ defmodule PlatformWeb.ChatLiveReplyQuoteTest do
         avatar_url: nil
       })
 
+    # This member has already seen the first-use AI disclosure (task
+    # 01a1934d stage 5); these tests are about what a send carries, not the
+    # disclosure, which `AiDisclosureUITest` covers.
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
+
     {:ok, space} =
       Chat.create_space(%{name: "Quote #{n}", slug: "quote-#{n}", kind: "channel"})
 

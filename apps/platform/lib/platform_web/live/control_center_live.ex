@@ -6,6 +6,7 @@ defmodule PlatformWeb.ControlCenterLive do
   alias Platform.Agents.{
     Agent,
     AgentServer,
+    Burrow,
     Config,
     MemoryContext
   }
@@ -19,6 +20,7 @@ defmodule PlatformWeb.ControlCenterLive do
   alias Platform.Repo
 
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
+  alias PlatformWeb.ControlCenter.CharacterBuilder
   alias PlatformWeb.ControlCenter.AgentCard
   alias PlatformWeb.ControlCenter.AgentCrudEvents
   alias PlatformWeb.ControlCenter.AgentData
@@ -51,10 +53,12 @@ defmodule PlatformWeb.ControlCenterLive do
      socket
      |> assign(:page_title, "Agents")
      |> assign(:current_user_id, current_user_id)
+     |> assign_create_permission(Platform.Access.Scope.for_user(%{id: current_user_id}))
      |> assign(:agent_host_connected?, AgentHost.connected?())
      |> assign(:restarting_agent_id, nil)
      |> assign(:manageable_agent_ids, MapSet.new())
      |> assign(:native_header, nil)
+     |> assign(:metered_picker, nil)
      |> assign(:agents, [])
      |> assign(:selected_agent, nil)
      |> assign(:runtime, %{status: :unknown, running?: false, pid: nil, active_session_ids: []})
@@ -89,9 +93,12 @@ defmodule PlatformWeb.ControlCenterLive do
      )
      |> assign(:show_create_agent, false)
      |> assign(:pending_delete_slug, nil)
+     |> assign(:pending_delete_runtimes, [])
      |> assign(:memory_form, to_form(AgentData.default_memory_entry(), as: :memory_entry))
      |> assign(:agent_status, :unknown)
      |> assign(:selected_agent_directory_entry, nil)
+     # Character builder (task 01a1b6ad stage 2): nil, or how it was opened.
+     |> assign(:builder, nil)
      # Onboarding flow assigns
      |> assign(:show_onboarding_chooser, false)
      |> assign(:onboarding_flow, nil)
@@ -107,11 +114,17 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign(:external_agent_form, AgentData.build_external_agent_form())
      |> assign(:probe_result, nil)
      |> assign(:regenerated_token, nil)
+     |> assign(:owner_transfer, nil)
      |> assign(:show_add_space_modal, false)
      |> assign(:available_spaces, [])
      |> assign(:available_meeting_spaces, [])
+     # A policy refusal raised while a sheet is open (task 01a1ae4b stage 2).
+     |> assign(:sheet_refusal, nil)
      # Roles panel assigns (M7 stage 5)
      |> assign(:active_tab, :roles)
+     # Below lg the main panel is hidden while no agent is selected, so the
+     # Roles panel needs its own way in on a phone (task 01a1e670 stage 3).
+     |> assign(:mobile_roles_open?, false)
      |> assign(:show_role_advanced, false)
      |> assign_roles_panel()
      # Avatar upload (task 01a00122 stage 2). `max_entries: 1` also buys the
@@ -140,9 +153,12 @@ defmodule PlatformWeb.ControlCenterLive do
 
     socket =
       socket
+      |> close_add_space_modal_on_switch(selected_agent)
       |> assign(:agents, agents)
       |> assign(:selected_agent, selected_agent)
       |> assign(:selected_agent_directory_entry, selected_entry)
+      |> assign(:mobile_roles_open?, socket.assigns.mobile_roles_open? and is_nil(selected_agent))
+      |> assign_builder_from_params(params)
 
     socket =
       if selected_agent do
@@ -164,6 +180,36 @@ defmodule PlatformWeb.ControlCenterLive do
     {:noreply, refresh_native(socket)}
   end
 
+  # ── Character builder (task 01a1b6ad stage 2) ─────────────────────
+
+  def handle_info({:character_builder, :closed}, socket) do
+    {:noreply, close_builder(socket)}
+  end
+
+  def handle_info({:character_builder, :advanced}, socket) do
+    {:noreply, socket} =
+      OnboardingEvents.handle("open_onboarding_chooser", %{}, close_builder(socket))
+
+    {:noreply, socket}
+  end
+
+  def handle_info({:character_builder, {:created, %Agent{} = agent}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:builder, nil)
+     |> put_flash(:info, "#{agent.name} is alive")
+     |> push_patch(to: ~p"/control/#{agent.slug}")}
+  end
+
+  def handle_info({:character_builder, {:error, reason}}, socket) do
+    {:noreply,
+     put_flash(
+       socket,
+       :error,
+       "Could not bring it to life (#{inspect(reason)}). Nothing was saved."
+     )}
+  end
+
   def handle_info(msg, socket) do
     case Session.handle_info(msg, socket) do
       :unhandled -> {:noreply, socket}
@@ -173,6 +219,9 @@ defmodule PlatformWeb.ControlCenterLive do
 
   @impl true
   def handle_async(:session_restart, result, socket), do: Session.handle_async(result, socket)
+
+  def handle_async(:metered_picker, result, socket),
+    do: NativeAgentEvents.handle_async(:metered_picker, result, socket)
 
   @doc """
   Re-read the directory and every native-agent view (rows, the managed
@@ -234,6 +283,8 @@ defmodule PlatformWeb.ControlCenterLive do
       harness: entry.harness,
       host: AgentHost.host(),
       observed_at: entry.observed && entry.observed.observed_at,
+      # An openai_compatible agent's sandbox / endpoint condition (task 01a2337d).
+      condition: Platform.AgentHost.Condition.of(entry.observed),
       restarting?: restarting?,
       can_manage?: MapSet.member?(socket.assigns.manageable_agent_ids, entry.agent.id),
       # Agent files (stage 5): is the process up, which saved files has it
@@ -263,10 +314,12 @@ defmodule PlatformWeb.ControlCenterLive do
   @event_policy %{
     "switch_control_tab" => :ui,
     "toggle_role_advanced" => :ui,
+    "toggle_mobile_roles" => :ui,
     "assign_role" => :responsibility,
     "clear_role_assignment" => :responsibility,
     "set_responsibility_override" => :responsibility,
     "clear_responsibility_override" => :responsibility,
+    "feedback_intake_retry" => :feedback_admin,
     "start_runtime" => :manage_selected,
     "stop_runtime" => :manage_selected,
     "refresh_runtime" => :manage_selected,
@@ -296,7 +349,10 @@ defmodule PlatformWeb.ControlCenterLive do
     "federate_done" => :ui,
     "toggle_import_agent" => :create_ownerless,
     "submit_import" => :create_ownerless,
-    "external_agent_change" => :create_ownerless,
+    # Field validation only (slug re-derivation, form round-trip; no DB or
+    # network), so it is :ui: refusing it fired a refusal on every keystroke
+    # (task 01a1ae4b). The create itself is submit_external, still gated.
+    "external_agent_change" => :ui,
     "submit_external" => :create_ownerless,
     "set_vault_mode" => :vault,
     "suspend_federated_runtime" => :manage_selected,
@@ -306,6 +362,13 @@ defmodule PlatformWeb.ControlCenterLive do
     "dismiss_regenerated_token" => :ui,
     "save_tool_profile" => :manage_selected,
     "save_agent_restrictions" => :manage_selected,
+    # Owner control (task 01a1f42d stage 4). :ui because the authority is
+    # `NativeAgents.transfer_owner/4` itself (owner or install admin), which
+    # `RuntimeEvents` calls; :manage_selected would add a second, different
+    # rule in front of it.
+    "owner_transfer_review" => :ui,
+    "owner_transfer_confirm" => :ui,
+    "owner_transfer_cancel" => :ui,
     "set_accepts_chat" => :manage_selected,
     # Grant panel (task 01a1a2e4-9265 stage 3): org admin of the selected
     # agent's owner org, never :manage_selected (a member owner manages
@@ -321,6 +384,14 @@ defmodule PlatformWeb.ControlCenterLive do
     "native_stop" => :ui,
     "native_restart" => :ui,
     "submit_native" => :federate,
+    # The metered Model picker (task 01a22e24 stage 4): reads only; the
+    # create itself is submit_native.
+    "metered_retry" => :ui,
+    "metered_own_login" => :ui,
+    # Provider groups (task 01a22e45 stage 4): expand one group, and keep
+    # the chosen model and name across that re-render. Reads only.
+    "metered_show_all" => :ui,
+    "metered_change" => :ui,
     "native_api_key_save" => :ui,
     "native_api_key_remove" => :ui,
     "native_recent_output" => :ui,
@@ -329,10 +400,12 @@ defmodule PlatformWeb.ControlCenterLive do
     "session_restart_cancel" => :ui
   }
 
+  @create_refused_message "You don't have permission to add agents to this org."
+
   @impl true
   def handle_event(name, params, socket) do
     scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
-    socket = assign(socket, :access_scope, scope)
+    socket = socket |> assign(:access_scope, scope) |> assign_create_permission(scope)
 
     permitted? =
       case Map.get(@event_policy, name) do
@@ -361,6 +434,11 @@ defmodule PlatformWeb.ControlCenterLive do
         :responsibility ->
           Platform.Access.Agents.may_federate?(scope)
 
+        # The override form's own check, on no particular agent: holders of
+        # agents.manage_all only (task 01a1e670 stage 3).
+        :feedback_admin ->
+          Platform.Access.Agents.may_release?(scope, nil)
+
         nil ->
           require Logger
           Logger.warning("[ControlCenterLive] refused unknown event #{inspect(name)}")
@@ -368,28 +446,54 @@ defmodule PlatformWeb.ControlCenterLive do
       end
 
     if permitted? do
-      handle_control_event(name, params, socket)
+      handle_control_event(name, params, assign(socket, :sheet_refusal, nil))
     else
       message =
-        cond do
-          Map.get(@event_policy, name) == :access_admin ->
+        case Map.get(@event_policy, name) do
+          :access_admin ->
             GrantEvents.forbidden_message()
 
-          NativeAgents.managed?(socket.assigns[:selected_agent]) ->
-            NativeAgentEvents.refused_message()
+          :create_ownerless ->
+            @create_refused_message
 
-          true ->
-            "You can only manage your own agents."
+          _ownership ->
+            if NativeAgents.managed?(socket.assigns[:selected_agent]),
+              do: NativeAgentEvents.refused_message(),
+              else: "You can only manage your own agents."
         end
 
-      {:noreply, put_flash(socket, :error, message)}
+      {:noreply, refuse(socket, message)}
     end
+  end
+
+  # Every policy refusal goes through here (task 01a1ae4b stage 2). The
+  # sheets on this page (the onboarding overlay, the Add-to-Space modal and
+  # the grant panel) are full-screen overlays above the layout's flash toast,
+  # so a flash raised while one is open would land behind it, unread. While a
+  # sheet is open the message goes to `:sheet_refusal`, which the sheet
+  # renders at the top of its body; the form assigns are left alone, so what
+  # was typed stays. With no sheet open it is the page flash, as before.
+  defp refuse(socket, message) do
+    if sheet_open?(socket.assigns) do
+      assign(socket, :sheet_refusal, message)
+    else
+      put_flash(socket, :error, message)
+    end
+  end
+
+  defp sheet_open?(assigns) do
+    assigns[:show_onboarding_chooser] == true or assigns[:show_add_space_modal] == true or
+      not is_nil(assigns[:grant_panel])
   end
 
   # ── Roles panel events (M7 stage 5) ───────────────────────────────
 
   defp handle_control_event("switch_control_tab", %{"tab" => tab}, socket) do
     {:noreply, assign(socket, :active_tab, normalize_tab(tab))}
+  end
+
+  defp handle_control_event("toggle_mobile_roles", _params, socket) do
+    {:noreply, assign(socket, :mobile_roles_open?, !socket.assigns.mobile_roles_open?)}
   end
 
   defp handle_control_event("toggle_role_advanced", _params, socket) do
@@ -400,6 +504,21 @@ defmodule PlatformWeb.ControlCenterLive do
   # External Agent onboarding flow with the role_key pre-bound so the
   # form's role <select> renders that role pre-selected and the submit
   # handler picks it up (stage 6 wiring, reused here).
+  defp handle_control_event(
+         "assign_role",
+         %{"role_key" => _role_key, "agent_id" => "__new_external__"},
+         %{assigns: %{can_create_ownerless?: false}} = socket
+       ) do
+    # A member cannot create an ownerless agent (task 01a1ae4b): the picker
+    # does not offer this sentinel to them, and a forged one lands on the
+    # chooser, where the create paths are shown disabled with the reason.
+    {:noreply,
+     socket
+     |> assign(:show_onboarding_chooser, true)
+     |> assign(:onboarding_flow, nil)
+     |> assign(:probe_result, nil)}
+  end
+
   defp handle_control_event(
          "assign_role",
          %{"role_key" => role_key, "agent_id" => "__new_external__"},
@@ -502,6 +621,26 @@ defmodule PlatformWeb.ControlCenterLive do
            "Could not set override: #{changeset_error_summary(changeset)}"
          )}
     end
+  end
+
+  # Task 01a1e670 stage 3: re-arm feedback intake records that stopped
+  # retrying, then run one sweep off the LiveView process.
+  defp handle_control_event("feedback_intake_retry", _params, socket) do
+    rearmed = Platform.Feedback.Intake.reset_exhausted()
+
+    Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
+      try do
+        Platform.Feedback.Intake.retry_pending()
+      rescue
+        # A test's sandbox owner can be gone by the time this runs.
+        _ in DBConnection.OwnershipError -> :ok
+      end
+    end)
+
+    {:noreply,
+     socket
+     |> assign_roles_panel()
+     |> put_flash(:info, "Retrying #{rearmed} stopped feedback record(s).")}
   end
 
   defp handle_control_event("clear_responsibility_override", %{"key" => key}, socket) do
@@ -683,14 +822,16 @@ defmodule PlatformWeb.ControlCenterLive do
 
   # ── Onboarding flow events (delegated) ────────────────────────────
 
-  defp handle_control_event("open_onboarding_chooser", params, socket),
-    do: OnboardingEvents.handle("open_onboarding_chooser", params, socket)
+  # The Add entry opens the character builder (task 01a1b6ad stage 2). The
+  # old chooser is one tap further, behind the builder's Advanced link.
+  defp handle_control_event("open_onboarding_chooser", _params, socket),
+    do: {:noreply, open_builder(socket, %{url?: false})}
 
   defp handle_control_event("close_onboarding", params, socket),
     do: OnboardingEvents.handle("close_onboarding", params, socket)
 
   defp handle_control_event("choose_onboarding", params, socket),
-    do: OnboardingEvents.handle("choose_onboarding", params, socket)
+    do: OnboardingEvents.handle("choose_onboarding", params, assign(socket, :builder, nil))
 
   defp handle_control_event("select_template", params, socket),
     do: OnboardingEvents.handle("select_template", params, socket)
@@ -736,6 +877,18 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("submit_native", params, socket),
     do: NativeAgentEvents.handle("submit_native", params, socket)
 
+  defp handle_control_event("metered_retry", params, socket),
+    do: NativeAgentEvents.handle("metered_retry", params, socket)
+
+  defp handle_control_event("metered_own_login", params, socket),
+    do: NativeAgentEvents.handle("metered_own_login", params, socket)
+
+  defp handle_control_event("metered_show_all", params, socket),
+    do: NativeAgentEvents.handle("metered_show_all", params, socket)
+
+  defp handle_control_event("metered_change", params, socket),
+    do: NativeAgentEvents.handle("metered_change", params, socket)
+
   defp handle_control_event("native_api_key_save", params, socket),
     do: NativeAgentEvents.handle("native_api_key_save", params, socket)
 
@@ -778,6 +931,15 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp handle_control_event("save_agent_restrictions", params, socket),
     do: RuntimeEvents.handle("save_agent_restrictions", params, socket)
+
+  defp handle_control_event("owner_transfer_review", params, socket),
+    do: RuntimeEvents.handle("owner_transfer_review", params, socket)
+
+  defp handle_control_event("owner_transfer_confirm", params, socket),
+    do: RuntimeEvents.handle("owner_transfer_confirm", params, socket)
+
+  defp handle_control_event("owner_transfer_cancel", params, socket),
+    do: RuntimeEvents.handle("owner_transfer_cancel", params, socket)
 
   defp handle_control_event(
          "set_accepts_chat",
@@ -897,6 +1059,20 @@ defmodule PlatformWeb.ControlCenterLive do
         roles={@roles}
         role_assignments_by_key={@role_assignments_by_key}
         agent_host_connected?={@agent_host_connected?}
+        can_create_ownerless?={@can_create_ownerless?}
+        sheet_refusal={@sheet_refusal}
+        metered_picker={@metered_picker}
+      />
+
+      <.live_component
+        :if={@builder}
+        module={CharacterBuilder}
+        id="character-builder"
+        current_user_id={@current_user_id}
+        agents={@agents}
+        step={@builder.step}
+        cls={@builder.cls}
+        can_create?={@builder.can_create?}
       />
 
       <%!-- ── Main content ───────────────────────────────────────────── --%>
@@ -906,7 +1082,7 @@ defmodule PlatformWeb.ControlCenterLive do
           id="agent-directory"
           class={[
             "flex min-h-0 w-full flex-col overflow-hidden border-edge bg-base-200/60 lg:w-80 lg:flex-shrink-0 lg:border-r",
-            @selected_agent && "hidden lg:flex"
+            (@selected_agent || @mobile_roles_open?) && "hidden lg:flex"
           ]}
         >
           <div class="border-b border-edge px-4 py-4 sm:px-5">
@@ -919,14 +1095,24 @@ defmodule PlatformWeb.ControlCenterLive do
                   Manage, federate, and monitor your agents.
                 </p>
               </div>
-              <button
-                id="add-agent-btn-sidebar"
-                type="button"
-                phx-click="open_onboarding_chooser"
-                class="btn btn-primary btn-sm gap-1"
-              >
-                <span class="hero-plus h-4 w-4" /> Add
-              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  id="mobile-roles-btn"
+                  type="button"
+                  phx-click="toggle_mobile_roles"
+                  class="btn btn-ghost btn-sm gap-1 lg:hidden"
+                >
+                  <span class="hero-user-group h-4 w-4" /> Roles
+                </button>
+                <button
+                  id="add-agent-btn-sidebar"
+                  type="button"
+                  phx-click="open_onboarding_chooser"
+                  class="btn btn-primary btn-sm gap-1"
+                >
+                  <span class="hero-plus h-4 w-4" /> Add
+                </button>
+              </div>
             </div>
           </div>
 
@@ -953,19 +1139,19 @@ defmodule PlatformWeb.ControlCenterLive do
                 <span class="hero-rectangle-stack mx-auto h-12 w-12 text-subtle" />
                 <p class="mt-3 text-lg font-semibold text-base-content">Add your first agent</p>
                 <p class="mt-1 text-sm text-subtle">
-                  Choose a template, federate from OpenClaw, import from a workspace, or build from scratch.
+                  Create a character, federate from OpenClaw, import from a workspace, or build from scratch.
                 </p>
               </div>
 
-              <div class="grid w-full max-w-sm grid-cols-2 gap-3">
+              <div id="empty-state-add-grid" class="grid w-full max-w-sm grid-cols-2 gap-3">
                 <button
+                  id="empty-state-create-agent"
                   type="button"
-                  phx-click="choose_onboarding"
-                  phx-value-flow="template"
+                  phx-click="open_onboarding_chooser"
                   class="flex flex-col items-center gap-2 rounded-2xl border border-edge bg-base-100 px-3 py-4 text-center transition hover:border-primary/40 hover:bg-primary/5"
                 >
-                  <span class="hero-briefcase h-6 w-6 text-primary" />
-                  <span class="text-xs font-semibold">Template</span>
+                  <span class="hero-sparkles h-6 w-6 text-primary" />
+                  <span class="text-xs font-semibold">Create</span>
                 </button>
                 <button
                   type="button"
@@ -977,6 +1163,7 @@ defmodule PlatformWeb.ControlCenterLive do
                   <span class="text-xs font-semibold">Federate</span>
                 </button>
                 <button
+                  :if={@can_create_ownerless?}
                   type="button"
                   phx-click="choose_onboarding"
                   phx-value-flow="import"
@@ -985,7 +1172,16 @@ defmodule PlatformWeb.ControlCenterLive do
                   <span class="hero-arrow-down-tray h-6 w-6 text-primary" />
                   <span class="text-xs font-semibold">Import</span>
                 </button>
+                <Onboarding.locked_card
+                  :if={!@can_create_ownerless?}
+                  id="empty-state-import"
+                  icon="hero-arrow-down-tray"
+                  title="Import"
+                  line_id="empty-state-admin-line"
+                  compact
+                />
                 <button
+                  :if={@can_create_ownerless?}
                   type="button"
                   phx-click="choose_onboarding"
                   phx-value-flow="create"
@@ -994,16 +1190,46 @@ defmodule PlatformWeb.ControlCenterLive do
                   <span class="hero-wrench-screwdriver h-6 w-6 text-primary" />
                   <span class="text-xs font-semibold">Custom</span>
                 </button>
+                <Onboarding.locked_card
+                  :if={!@can_create_ownerless?}
+                  id="empty-state-create"
+                  icon="hero-wrench-screwdriver"
+                  title="Custom"
+                  line_id="empty-state-admin-line"
+                  compact
+                />
               </div>
+              <Onboarding.admin_line_note
+                :if={!@can_create_ownerless?}
+                id="empty-state-admin-line"
+              />
             </div>
           </nav>
         </aside>
 
         <%!-- ── Main panel ─────────────────────────────────────────── --%>
-        <main class={[
-          "min-h-0 flex-1 overflow-y-auto",
-          is_nil(@selected_agent) && "hidden lg:block"
-        ]}>
+        <%!-- clears-tab-bar: below lg its last control (the Roles panel's
+             Show advanced) must scroll clear of the fixed bottom nav. --%>
+        <main
+          id="control-main-panel"
+          class={[
+            "min-h-0 flex-1 overflow-y-auto clears-tab-bar",
+            is_nil(@selected_agent) && !@mobile_roles_open? && "hidden lg:block"
+          ]}
+        >
+          <div
+            :if={is_nil(@selected_agent) and @mobile_roles_open?}
+            class="px-4 pt-4 sm:px-6 lg:hidden"
+          >
+            <button
+              id="mobile-roles-back"
+              type="button"
+              phx-click="toggle_mobile_roles"
+              class="btn btn-ghost btn-sm gap-1"
+            >
+              <span class="hero-arrow-left h-4 w-4" /> Agents
+            </button>
+          </div>
           <%!-- Agent detail view --%>
           <div
             :if={@selected_agent}
@@ -1016,6 +1242,7 @@ defmodule PlatformWeb.ControlCenterLive do
               federation_online?={@federation_online?}
               selected_agent_directory_entry={@selected_agent_directory_entry}
               pending_delete_slug={@pending_delete_slug}
+              pending_delete_runtimes={@pending_delete_runtimes}
               native={@native_header}
             />
 
@@ -1069,6 +1296,8 @@ defmodule PlatformWeb.ControlCenterLive do
                 managed?={not is_nil(@native_header)}
                 can_grant?={@can_grant?}
                 grant_panel={@grant_panel}
+                sheet_refusal={@sheet_refusal}
+                owner_transfer={@owner_transfer}
                 can_manage?={
                   Platform.Access.Agents.manage?(@access_scope, @selected_agent) and
                     (is_nil(@native_header) or @native_header.can_manage?)
@@ -1084,6 +1313,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 key_set?={@native_header.key_set?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
+                connect_ai?={Burrow.burrow?(@selected_agent)}
               />
 
               <NativeFiles.summary
@@ -1103,6 +1333,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 key_set?={@native_header.key_set?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
+                connect_ai?={Burrow.burrow?(@selected_agent)}
               />
 
               <NativeLoginPanel.logs
@@ -1169,15 +1400,20 @@ defmodule PlatformWeb.ControlCenterLive do
             role_assignments_by_key={@role_assignments_by_key}
             show_role_advanced={@show_role_advanced}
             responsibility_rows={@responsibility_rows}
+            role_bundle_health={@role_bundle_health}
             selectable_agents={@selectable_agents}
             access_scope={@access_scope}
+            can_create_ownerless?={@can_create_ownerless?}
           />
         </main>
       </div>
 
       <%!-- Floating add button (mobile, when agents exist and no agent selected) --%>
       <button
-        :if={@agents != [] && is_nil(@selected_agent) && !@show_onboarding_chooser}
+        :if={
+          @agents != [] && is_nil(@selected_agent) && !@mobile_roles_open? &&
+            !@show_onboarding_chooser
+        }
         type="button"
         phx-click="open_onboarding_chooser"
         class="fixed bottom-[calc(env(safe-area-inset-bottom)+1.5rem+var(--bottom-nav-height,0px))] right-6 z-40 btn btn-primary btn-circle shadow-lg lg:hidden"
@@ -1185,15 +1421,76 @@ defmodule PlatformWeb.ControlCenterLive do
         <span class="hero-plus h-6 w-6" />
       </button>
 
+      <%!-- Kept open while it holds a refusal, so the refusal is read where
+           the person is looking (task 01a1ae4b stage 2). --%>
       <PlatformWeb.ControlCenter.RuntimePanel.grant_panel
-        :if={@grant_panel && @can_grant?}
+        :if={@grant_panel && (@can_grant? or not is_nil(@sheet_refusal))}
         panel={@grant_panel}
+        sheet_refusal={@sheet_refusal}
       />
     </div>
     """
   end
 
+  # ── Private: character builder (task 01a1b6ad stage 2) ────────────
+
+  # ?create=1&step=<id>&cls=<id> opens the builder at that step and class.
+  # A builder the URL opened closes when the URL drops create; one opened
+  # from the Add button is left alone by unrelated patches.
+  defp assign_builder_from_params(socket, %{"create" => "1"} = params) do
+    case socket.assigns.builder do
+      nil -> open_builder(socket, %{url?: true, step: params["step"], cls: params["cls"]})
+      _open -> socket
+    end
+  end
+
+  defp assign_builder_from_params(socket, _params) do
+    case socket.assigns.builder do
+      %{url?: true} -> assign(socket, :builder, nil)
+      _ -> socket
+    end
+  end
+
+  defp open_builder(socket, opts) do
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+
+    socket
+    |> assign(:show_onboarding_chooser, false)
+    |> assign(:onboarding_flow, nil)
+    |> assign(
+      :builder,
+      Map.merge(%{step: nil, cls: nil}, opts)
+      |> Map.put(:can_create?, Platform.Access.Agents.may_create_ownerless?(scope))
+    )
+  end
+
+  # Closing discards the builder's state with the component. A builder the
+  # URL opened also drops the query, so a reload does not reopen it.
+  defp close_builder(socket) do
+    case socket.assigns.builder do
+      %{url?: true} ->
+        path =
+          case socket.assigns.selected_agent do
+            %Agent{slug: slug} -> ~p"/control/#{slug}"
+            _ -> ~p"/control"
+          end
+
+        socket |> assign(:builder, nil) |> push_patch(to: path)
+
+      _ ->
+        assign(socket, :builder, nil)
+    end
+  end
+
   # ── Private: panel assignment ─────────────────────────────────────
+
+  # Whether this user may create an ownerless agent (External Agent, Import,
+  # template, Create Custom). The chooser, the empty-state grid and the roles
+  # picker read it so a member sees those paths closed before typing
+  # (task 01a1ae4b); the event policy stays the enforcement.
+  defp assign_create_permission(socket, scope) do
+    assign(socket, :can_create_ownerless?, Platform.Access.Agents.may_create_ownerless?(scope))
+  end
 
   defp assign_roles_panel(socket) do
     socket
@@ -1201,6 +1498,7 @@ defmodule PlatformWeb.ControlCenterLive do
     |> assign(:role_bundles, AgentData.role_bundles())
     |> assign(:role_assignments_by_key, AgentData.role_assignments_by_key())
     |> assign(:responsibility_rows, AgentData.responsibility_rows())
+    |> assign(:role_bundle_health, AgentData.role_bundle_health())
     |> assign(
       :selectable_agents,
       Enum.filter(
@@ -1240,6 +1538,7 @@ defmodule PlatformWeb.ControlCenterLive do
     )
     |> assign(:show_create_agent, socket.assigns[:show_create_agent] || false)
     |> assign(:pending_delete_slug, nil)
+    |> assign(:pending_delete_runtimes, [])
     |> assign(:memory_form, to_form(AgentData.default_memory_entry(), as: :memory_entry))
     |> assign(:agent_status, PlatformWeb.ShellLive.default_agent_status())
     |> assign(:selected_agent_directory_entry, nil)
@@ -1254,6 +1553,18 @@ defmodule PlatformWeb.ControlCenterLive do
     |> assign(:available_meeting_spaces, [])
     |> assign_roles_panel()
     |> assign_native()
+  end
+
+  # The Add-to-Space modal belongs to the agent it was opened for. Its render
+  # condition is only `@show_add_space_modal` (so a refusal can render in it),
+  # so it is closed when another agent is selected (task 01a1ae4b stage 2).
+  # Called before `:selected_agent` is reassigned; a refresh of the same agent
+  # leaves it open.
+  defp close_add_space_modal_on_switch(socket, selected_agent) do
+    case {socket.assigns[:selected_agent], selected_agent} do
+      {%Agent{id: id}, %Agent{id: id}} -> socket
+      _switched -> assign(socket, :show_add_space_modal, false)
+    end
   end
 
   defp assign_agent_panel(socket, %Agent{} = agent, opts) do
@@ -1321,6 +1632,7 @@ defmodule PlatformWeb.ControlCenterLive do
       AgentData.find_agent_directory_entry(socket.assigns.agents, agent.slug)
     )
     |> assign(:pending_delete_slug, pending_delete_slug(socket, agent.slug))
+    |> assign_pending_delete_runtimes(agent)
     |> assign(:memory_form, AgentData.build_memory_form(Keyword.get(opts, :memory_params)))
     |> assign(:agent_status, PlatformWeb.ShellLive.default_agent_status())
     |> assign_federation_data(agent)
@@ -1389,6 +1701,16 @@ defmodule PlatformWeb.ControlCenterLive do
   def reload_selected_agent(socket, _opts), do: socket
 
   # ── Private: small helpers ────────────────────────────────────────
+
+  # Re-read on reload so the confirm state never shows a stale list.
+  defp assign_pending_delete_runtimes(socket, agent) do
+    runtimes =
+      if socket.assigns.pending_delete_slug == agent.slug,
+        do: Federation.list_runtimes_to_revoke(agent),
+        else: []
+
+    assign(socket, :pending_delete_runtimes, runtimes)
+  end
 
   defp pending_delete_slug(socket, selected_slug) do
     case socket.assigns[:pending_delete_slug] do

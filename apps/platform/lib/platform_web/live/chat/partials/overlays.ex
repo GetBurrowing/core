@@ -335,6 +335,10 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
       # than the reply's own thread (task 01a1a74e). Top-level only.
       |> assign(:thread_reply?, msg != nil and not is_nil(Map.get(msg, :thread_id)))
       |> assign(:own?, own?)
+      # Report on anyone else's message; Block on a person's, Mute on an
+      # agent's (task 01a1934d stage 3). `ModerationHooks` re-checks both.
+      |> assign(:reportable?, msg != nil and not own? and not is_nil(msg.participant_id))
+      |> assign(:author_name, (msg && author_name(msg)) || "Someone")
       |> assign(:editable?, own? and msg.content_type == "text")
       |> assign(
         :pinned?,
@@ -549,6 +553,51 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
           <.icon name="hero-pencil-square" class="size-5 shrink-0 text-subtle" />
           <span data-role="message-actions-label">Edit</span>
         </button>
+        <%!-- Task 01a1934d stage 3 (App Store guideline 1.2): Report on
+             anyone else's message, Block on a person's, Mute on an agent's.
+             Each closes this sheet and opens its own (ModerationHooks). --%>
+        <button
+          :if={@reportable?}
+          type="button"
+          data-role="message-actions-report"
+          phx-click={
+            Phoenix.LiveView.JS.push("open_report_message",
+              value: %{"message-id" => @open_message_actions_id}
+            )
+          }
+          class={@row_class}
+        >
+          <.icon name="hero-flag" class="size-5 shrink-0 text-subtle" />
+          <span data-role="message-actions-label">Report message</span>
+        </button>
+        <button
+          :if={@reportable? and not @agent?}
+          type="button"
+          data-role="message-actions-block"
+          phx-click={
+            Phoenix.LiveView.JS.push("open_block_author",
+              value: %{"message-id" => @open_message_actions_id}
+            )
+          }
+          class={@row_class}
+        >
+          <.icon name="hero-no-symbol" class="size-5 shrink-0 text-subtle" />
+          <span data-role="message-actions-label">Block {@author_name}</span>
+        </button>
+        <button
+          :if={@reportable? and @agent?}
+          type="button"
+          data-role="message-actions-mute"
+          phx-click={
+            Phoenix.LiveView.JS.push("open_mute_agent",
+              value: %{"message-id" => @open_message_actions_id}
+            )
+          }
+          class={@row_class}
+        >
+          <.icon name="hero-speaker-x-mark" class="size-5 shrink-0 text-subtle" />
+          <span data-role="message-actions-label">Mute {@author_name}</span>
+        </button>
         <%!-- Own messages only. The red is on the ICON, painted as its
              mask FILL (`bg-error`; a heroicon paints `currentColor`, which
              the utility overrides), so no `text-error` class exists at all
@@ -573,6 +622,235 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
     </div>
     """
   end
+
+  defp author_name(msg),
+    do: Platform.Chat.human_author_name(msg) || Map.get(msg, :author_display_name)
+
+  attr(:moderation_sheet, :any, required: true)
+
+  @doc """
+  Report and Block (task 01a1934d stage 3, App Store guideline 1.2): the one
+  bottom sheet `PlatformWeb.ChatLive.ModerationHooks` opens from a message's
+  Report message, Block <name> and Mute <name> rows. Its `kind` picks the
+  body: the reason picker, the "admins were told" confirmation, or the Block
+  or Mute confirm. The existing bottom-sheet pattern; no new design language.
+  """
+  def moderation_sheet(assigns) do
+    reasons =
+      for reason <- Platform.Chat.Moderation.ContentReport.reasons(),
+          do: {reason, Platform.Chat.Moderation.reason_label(reason)}
+
+    assigns = assign(assigns, :reasons, reasons)
+
+    ~H"""
+    <.sheet
+      :if={@moderation_sheet}
+      id="moderation-sheet"
+      data-role="moderation-sheet"
+      data-kind={@moderation_sheet.kind}
+      open={true}
+      placement={:bottom}
+      on_close="close_moderation_sheet"
+      handle_close
+      swipe_dismiss
+    >
+      <:title>{moderation_title(@moderation_sheet)}</:title>
+      <p
+        class="px-4 pb-2 text-base font-semibold text-base-content"
+        aria-hidden="true"
+        data-role="moderation-sheet-title"
+      >
+        {moderation_title(@moderation_sheet)}
+      </p>
+      <div class="flex flex-col gap-3 px-4 pb-4 text-[15px] text-base-content">
+        <%= case @moderation_sheet.kind do %>
+          <% :report -> %>
+            <.form
+              for={%{}}
+              id="moderation-report-form"
+              phx-submit="submit_report"
+              class="flex flex-col gap-3"
+            >
+              <input type="hidden" name="message-id" value={@moderation_sheet.message_id} />
+              <p class="text-subtle">
+                The admins of this install will see the message, your name and the reason.
+              </p>
+              <fieldset class="flex flex-col gap-1" data-role="moderation-report-reasons">
+                <legend class="pb-1 text-[13px] font-semibold">Why are you reporting it?</legend>
+                <label
+                  :for={{value, label} <- @reasons}
+                  class="flex min-h-12 items-center gap-3 rounded-box px-1 active:bg-base-200"
+                >
+                  <input
+                    type="radio"
+                    name="reason"
+                    value={value}
+                    required
+                    class="radio radio-sm"
+                    data-role="moderation-report-reason"
+                  />
+                  <span>{label}</span>
+                </label>
+              </fieldset>
+              <label for="moderation-report-note" class="text-[13px] font-semibold">
+                Add a note (optional)
+              </label>
+              <textarea
+                id="moderation-report-note"
+                name="note"
+                rows="2"
+                maxlength="1000"
+                class="textarea w-full rounded-[var(--radius-field)] bg-base-100 text-[15px]"
+              ></textarea>
+              <p :if={@moderation_sheet[:error]} role="alert" data-role="moderation-sheet-error">
+                Couldn't send the report. Pick a reason and try again.
+              </p>
+              <button
+                type="submit"
+                data-role="moderation-report-submit"
+                class="btn btn-primary min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+              >
+                Send report
+              </button>
+            </.form>
+          <% :report_sent -> %>
+            <p data-role="moderation-report-sent">
+              The admins of this install have been told. You won't see this message any more.
+            </p>
+            <button
+              type="button"
+              phx-click="close_moderation_sheet"
+              data-role="moderation-done"
+              class="btn min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+            >
+              Done
+            </button>
+          <% :block -> %>
+            <p data-role="moderation-block-copy">
+              You won't see their messages or get their DMs and notifications on this install. They aren't told. You can unblock them in Settings, under Blocked people.
+            </p>
+            <p :if={@moderation_sheet[:error]} role="alert" data-role="moderation-sheet-error">
+              Couldn't block them. Try again.
+            </p>
+            <button
+              type="button"
+              phx-click="confirm_block"
+              phx-value-message-id={@moderation_sheet.message_id}
+              data-role="moderation-block-confirm"
+              class="btn btn-error min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+            >
+              Block
+            </button>
+          <% :mute -> %>
+            <p data-role="moderation-mute-copy">
+              You won't see this agent's messages or get notifications from it. Nobody else is affected. You can unmute it in Settings, under Blocked people.
+            </p>
+            <p :if={@moderation_sheet[:error]} role="alert" data-role="moderation-sheet-error">
+              Couldn't mute it. Try again.
+            </p>
+            <button
+              type="button"
+              phx-click="confirm_mute"
+              phx-value-message-id={@moderation_sheet.message_id}
+              data-role="moderation-mute-confirm"
+              class="btn btn-error min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+            >
+              Mute
+            </button>
+        <% end %>
+        <button
+          :if={@moderation_sheet.kind != :report_sent}
+          type="button"
+          phx-click="close_moderation_sheet"
+          data-role="moderation-cancel"
+          class="btn btn-ghost min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px]"
+        >
+          Cancel
+        </button>
+      </div>
+    </.sheet>
+    """
+  end
+
+  attr(:ai_disclosure, :any, required: true)
+
+  attr(:target, :any,
+    default: nil,
+    doc:
+      "phx-target for the sheet's events. Pass a LiveComponent's `@myself` when the sheet is rendered inside one (Social's editing-request form); nil keeps Chat's events on its LiveView."
+  )
+
+  @doc """
+  The first-use AI disclosure (task 01a1934d stage 5, App Store guideline
+  5.1.2(i)): the bottom sheet `PlatformWeb.ChatLive.AiDisclosureHooks` opens
+  when a person's first message could reach an agent. Three statements, then
+  Continue (records consent for this install and sends) or Not now.
+  """
+  def ai_disclosure_sheet(assigns) do
+    ~H"""
+    <.sheet
+      :if={@ai_disclosure}
+      id="ai-disclosure-sheet"
+      data-role="ai-disclosure-sheet"
+      open={true}
+      placement={:bottom}
+      on_close="ai_disclosure_cancel"
+      on_close_target={@target}
+      handle_close
+      swipe_dismiss
+    >
+      <:title>Before you message an agent</:title>
+      <p
+        class="px-4 pb-2 text-base font-semibold text-base-content"
+        aria-hidden="true"
+        data-role="ai-disclosure-title"
+      >
+        Before you message an agent
+      </p>
+      <div class="flex flex-col gap-3 px-4 pb-4 text-[15px] text-base-content">
+        <ul class="flex flex-col gap-3" data-role="ai-disclosure-copy">
+          <li class="flex gap-3">
+            <.icon name="hero-cpu-chip" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>
+              Agents on this server may send what you write to them to AI providers chosen by the server's operator.
+            </span>
+          </li>
+          <li class="flex gap-3">
+            <.icon name="hero-shield-check" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>The app's publisher receives none of it.</span>
+          </li>
+          <li class="flex gap-3">
+            <.icon name="hero-chat-bubble-left-right" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>You can use the app without agents.</span>
+          </li>
+        </ul>
+        <button
+          type="button"
+          phx-click="ai_disclosure_continue"
+          phx-target={@target}
+          data-role="ai-disclosure-continue"
+          class="btn btn-primary min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+        >
+          Continue
+        </button>
+        <button
+          type="button"
+          phx-click="ai_disclosure_cancel"
+          phx-target={@target}
+          data-role="ai-disclosure-cancel"
+          class="btn btn-ghost min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px]"
+        >
+          Not now
+        </button>
+      </div>
+    </.sheet>
+    """
+  end
+
+  defp moderation_title(%{kind: :report}), do: "Report message"
+  defp moderation_title(%{kind: :report_sent}), do: "Report sent"
+  defp moderation_title(%{kind: :block, name: name}), do: "Block #{name}?"
+  defp moderation_title(%{kind: :mute, name: name}), do: "Mute #{name}?"
 
   # The meta line under "Get someone's attention": the phone master's own
   # copy (mobile 1370; desktop 810 shortens it to "notify an agent or person
@@ -608,7 +886,11 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
       swipe_dismiss
     >
       <:title>{@open_message_attention.title}</:title>
-      <p class="px-4 pb-2 text-base font-semibold text-base-content" aria-hidden="true">
+      <p
+        data-role="message-attention-title"
+        class="px-4 pb-2 text-base font-semibold text-base-content"
+        aria-hidden="true"
+      >
         {@open_message_attention.title}
       </p>
       <.message_attention_content id_prefix="message-attention" attention={@open_message_attention} />
@@ -626,7 +908,10 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
       data-anchor-message-id={@open_message_attention.message_id}
       class="fixed left-1/2 top-24 z-40 hidden w-80 max-w-[calc(100vw-1rem)] rounded-box border border-edge bg-base-100 p-1.5 shadow-lg focus:outline-none lg:block"
     >
-      <p class="px-2 pb-1.5 pt-1 text-[13px] font-semibold text-base-content">
+      <p
+        data-role="message-attention-title"
+        class="px-2 pb-1.5 pt-1 text-[13px] font-semibold text-base-content"
+      >
         {@open_message_attention.title}
       </p>
       <.message_attention_content
@@ -641,14 +926,105 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
   attr(:attention, :map, required: true)
 
   defp message_attention_content(assigns) do
+    prefill = assigns.attention[:prefill]
+
+    assigns =
+      assigns
+      |> assign(:prefill, prefill)
+      |> assign(:prefill_name, prefill && learned_name(prefill))
+      |> assign(:rows, list_rows(assigns.attention.suggestions, prefill))
+      |> assign(
+        :placeholder,
+        if(prefill, do: "Search for someone else…", else: "Search agents and people")
+      )
+
     ~H"""
-    <div id={"#{@id_prefix}-content"} class="flex flex-col" data-role="message-attention-picker">
+    <div
+      id={"#{@id_prefix}-content"}
+      class="flex flex-col"
+      data-role="message-attention-picker"
+      data-rung={@attention[:rung] || "none"}
+    >
       <p
         data-role="message-attention-preview"
         class="mx-1 mb-2 truncate rounded-box border border-edge bg-base-200 px-3 py-2 text-[13px] text-subtle"
       >
         {@attention.preview}
       </p>
+      <%!-- Rung 2, pre-filled (task 01a1b6a1 stage 4; direction canvas
+           01a1b6a2 node `layout`, mockup 01a1b6ad section B): the learned
+           person already chosen, one orange tap to confirm, "Not <name>" as a
+           quiet text button that clears the pre-fill (an override) and
+           focuses search. Search and the rest of the list stay below it. --%>
+      <div :if={@prefill} data-role="learned-prefill" class="mx-1 mb-2.5">
+        <div
+          data-role="learned-prefill-row"
+          aria-selected="true"
+          class="flex items-center gap-3 rounded-box border border-edge bg-base-200 px-3 py-2.5 lg:gap-2.5 lg:px-2.5 lg:py-2"
+        >
+          <PlatformWeb.AvatarComponents.human_avatar
+            :if={@prefill[:participant_type] != "agent"}
+            name={@prefill.name}
+            avatar_url={@prefill[:avatar_url]}
+            seed={@prefill[:avatar_seed]}
+            size="md"
+            class="flex-shrink-0"
+          />
+          <PlatformWeb.AvatarComponents.agent_avatar
+            :if={@prefill[:participant_type] == "agent"}
+            name={@prefill.name}
+            avatar_url={@prefill[:avatar_url]}
+            size="md"
+            class="flex-shrink-0"
+          />
+          <span class="mention-list-text">
+            <span class="mention-list-line">
+              <span class="mention-list-name">{@prefill.name}</span>
+              <span class="mention-list-kind">
+                {if @prefill[:participant_type] == "agent", do: "agent", else: "person"}
+              </span>
+            </span>
+            <PlatformWeb.ChatLive.Partials.MentionList.reason_line suggestion={
+              Map.put_new(@prefill, :reason, {:usually, @prefill_name})
+            } />
+          </span>
+          <span
+            class="ml-auto flex size-[22px] flex-none items-center justify-center rounded-full bg-base-content text-base-100"
+            aria-hidden="true"
+          >
+            <span class="hero-check size-3.5"></span>
+          </span>
+        </div>
+        <PlatformWeb.ChatLive.Partials.MentionList.why_line
+          :if={@attention[:why] == @prefill[:principal_id]}
+          suggestion={Map.put_new(@prefill, :reason, {:usually, @prefill_name})}
+        />
+        <div class="mt-2.5 flex items-center gap-2 lg:mt-2">
+          <button
+            type="button"
+            data-role="learned-prefill-confirm"
+            phx-click={
+              Phoenix.LiveView.JS.push("add_message_attention",
+                value: %{"message-id" => @attention.message_id, "ids" => [@prefill[:principal_id]]}
+              )
+            }
+            class="min-h-11 min-w-0 flex-1 rounded-[var(--radius-field)] bg-primary px-4 py-1.5 text-[15px] font-semibold leading-tight text-primary-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring lg:min-h-9 lg:px-3 lg:text-[13px]"
+          >
+            Get {@prefill_name}'s attention
+          </button>
+          <button
+            type="button"
+            data-role="learned-prefill-decline"
+            phx-click={
+              Phoenix.LiveView.JS.push("decline_attention_prefill")
+              |> Phoenix.LiveView.JS.focus(to: "##{@id_prefix}-search-input")
+            }
+            class="h-11 flex-none rounded-[var(--radius-field)] px-3 text-[15px] font-semibold text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring lg:h-9 lg:text-[13px]"
+          >
+            Not {@prefill_name}
+          </button>
+        </div>
+      </div>
       <form
         id={"#{@id_prefix}-search"}
         phx-change="attention_query"
@@ -656,11 +1032,12 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
         class="mx-1 mb-1"
       >
         <input
+          id={"#{@id_prefix}-search-input"}
           type="search"
           name="query"
           value={@attention.query}
-          placeholder="Search agents and people"
-          aria-label="Search agents and people"
+          placeholder={@placeholder}
+          aria-label={@placeholder}
           autocomplete="off"
           phx-debounce="100"
           data-role="message-attention-search"
@@ -669,14 +1046,26 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
       </form>
       <PlatformWeb.ChatLive.Partials.MentionList.mention_list
         id={"#{@id_prefix}-list"}
-        suggestions={@attention.suggestions}
+        suggestions={@rows}
         query={@attention.query}
         pick={@attention.message_id}
         added={@attention.added}
+        why={@attention[:why]}
       />
     </div>
     """
   end
+
+  # The name the learned copy uses: the reason's display name, else the row's.
+  defp learned_name(%{reason: {:usually, name}}) when is_binary(name), do: name
+  defp learned_name(row), do: row[:display_name] || row[:name]
+
+  # With a pre-fill up, its person sits in the card above, so the list below
+  # holds everyone else (mockup 01a1b6ad section B).
+  defp list_rows(suggestions, nil), do: suggestions
+
+  defp list_rows(suggestions, prefill),
+    do: Enum.reject(suggestions, &(&1[:principal_id] == prefill[:principal_id]))
 
   defp message_link(nil, _id), do: nil
   defp message_link(_space, nil), do: nil

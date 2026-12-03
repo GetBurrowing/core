@@ -20,7 +20,7 @@ defmodule Platform.Meetings.CompletionPrompt do
   task, so no experiment subject is fabricated.
   """
 
-  alias Platform.Meetings.{Meeting, SummaryPrompt}
+  alias Platform.Meetings.{Meeting, SummaryPrompt, Transcript, TranscriptGap}
   alias Platform.Orchestration.PromptTemplates
 
   @slugs %{scribe: "dispatch.scribe_completion", triage: "dispatch.triage_dispatch"}
@@ -78,10 +78,22 @@ defmodule Platform.Meetings.CompletionPrompt do
     segments
     |> List.wrap()
     |> Enum.map_join("\n", fn segment ->
-      speaker = segment["speaker_name"] || segment["participant_identity"] || "Unknown"
-      timestamp = SummaryPrompt.format_timestamp(segment["start_time"])
-      "#{str(segment["id"])} | #{timestamp} | #{speaker}: #{segment["text"] || ""}"
+      format_entry(Transcript.entry_kind(segment), segment)
     end)
+  end
+
+  # A gap marker (task 01a223a2 stage 3). The id column is EMPTY on purpose:
+  # `meeting_triage_file` cites `source_segment_ids` from this snapshot, and
+  # a gap is never something anybody said.
+  defp format_entry("gap", segment) do
+    timestamp = SummaryPrompt.format_timestamp(segment["start_time"])
+    " | #{timestamp} | (#{TranscriptGap.marker_words(segment)})"
+  end
+
+  defp format_entry("segment", segment) do
+    speaker = segment["speaker_name"] || segment["participant_identity"] || "Unknown"
+    timestamp = SummaryPrompt.format_timestamp(segment["start_time"])
+    "#{str(segment["id"])} | #{timestamp} | #{speaker}: #{segment["text"] || ""}"
   end
 
   defp str(nil), do: ""

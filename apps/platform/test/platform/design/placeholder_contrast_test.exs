@@ -68,12 +68,16 @@ defmodule Platform.Design.PlaceholderContrastTest do
   ]
 
   @template_sites [
+    # Console Glass catalog search uses the same accessible placeholder token.
+    "platform_web/controllers/gaming_html/home.html.heex",
     "platform_web/live/chat/partials/external_rail.ex",
     "platform_web/live/chat/partials/chat_list.ex",
     # The briefing detail's fields (task 01a15ee1 stage 6), from main.
     "platform_web/live/inbox_live/briefing_component.ex",
     # The meeting briefing detail's fields (task 01a1694a), from main.
     "platform_web/live/inbox_live/meeting_briefing_component.ex",
+    # The UX question's optional note (task 01a1af00 stage 3).
+    "platform_web/live/inbox_live/ux_decision_component.ex",
     # The space sheet's Search page field (task 01a1557a-8a6d stage 2).
     "platform_web/live/chat/partials/space_sheet.ex",
     # The "Get someone's attention" picker's search field (task
@@ -102,11 +106,22 @@ defmodule Platform.Design.PlaceholderContrastTest do
   # A file that gains a `placeholder:` utility cannot stay here: it moves to
   # `@template_sites`.
   @placeholder_exclusions %{
+    # Studio's idea field uses the shared input without a placeholder color override.
+    "platform_web/live/game_studio_live.ex" => :global_default,
+    # Empty-room agent search uses the shared input and no placeholder:
+    # utility; the guarded global ::placeholder rule paints its subtle text.
+    "platform_web/live/chat/partials/mention_list.ex" => :global_default,
+    # The character builder's Try-it field, "Ask <name> anything…" (task
+    # 01a1b6ad stage 2): no placeholder: utility, so the base ::placeholder rule.
+    "platform_web/live/control_center/character_builder.ex" => :global_default,
     # The agent page's Grant panel "Role name" field (task 01a1a2e4-9265
     # stage 3): no placeholder: utility, so the base ::placeholder rule.
     "platform_web/live/control_center/runtime_panel.ex" => :global_default,
     # The Custom roles editor's name field (task 01a1a2e4-9265 stage 4).
     "platform_web/live/access_roles_live.ex" => :global_default,
+    # The admin cohost page's Name field, "e.g. Studio" (task 01a22de1
+    # stage 3): no placeholder: utility, so the base ::placeholder rule.
+    "platform_web/live/admin_meeting_cohost_live.html.heex" => :global_default,
     # The v4 event editor's Title/Notes and the settings page's iCal URL
     # and Label fields (task 01a18d9f stages 2-3): `.cal-input::placeholder`
     # paints --color-subtle in app.css.
@@ -116,9 +131,16 @@ defmodule Platform.Design.PlaceholderContrastTest do
     "platform_web/live/meeting_live/list_components.ex" => :global_default,
     "platform_web/components/action_patterns.ex" => :global_default,
     "platform_web/live/agent_config/agent_config_live.ex" => :global_default,
+    # Connect your AI's OpenAI-compatible endpoint fields, base URL and model
+    # id (task 01a2337d stage 4): no placeholder: utility, so the base
+    # ::placeholder rule.
+    "platform_web/live/connect_ai_live.ex" => :global_default,
     "platform_web/components/chat_message.ex" => :rule_painted,
     "platform_web/components/meetings/intents_collapse.ex" => :global_default,
     "platform_web/components/meetings/invite_control.ex" => :global_default,
+    # The Edit meeting form's Start field (task 01a1b281 stage 3): no
+    # placeholder: utility, so the base ::placeholder rule.
+    "platform_web/components/meetings/edit_meeting.ex" => :global_default,
     "platform_web/live/admin_branding_live.html.heex" => :global_default,
     "platform_web/live/admin_orgs_live.html.heex" => :global_default,
     "platform_web/live/admin_prompts_live.html.heex" => :global_default,

@@ -27,10 +27,30 @@ config :platform, Platform.Mail.Inbound,
   initial_delay_ms: 1_000,
   client: Platform.Mail.Imap.WireClient
 
+# Access restriction providers (task 01a1ea5b stage 2): modules whose
+# `restricted_space_ids(scope, ids)` is merged into
+# `Platform.Access.restricted_space_ids/2`, so Access never names them.
+# `Platform.Mail.Ownership` gates mail-bound spaces on mailbox ownership.
+config :platform, Platform.Access, restriction_providers: [Platform.Mail.Ownership]
+
+# Core daily-briefing section providers (task 01a1ea5b stage 5): modules whose
+# `briefing_sections/0` joins the extensions' sections, so the briefing never
+# names them. The called-out email section
+# (`Platform.Mail.Triage.BriefingSection`, task 01a1f426 stage 2) is the only
+# core provider; it mounts above Needs your call, so the briefing opens with
+# the emails that need the reader. `Platform.Mail.Digest` is no longer a
+# briefing section (removed by task 01a1f931 at the owner's request): it is
+# only the `mail_digest` agent tool's metadata query.
+config :platform, Platform.Memory.Insights.BriefingSections,
+  providers: [Platform.Mail.Triage.BriefingSection]
+
 # Responsibilities Registry boot flag (ADR-0041 M1 stage 4) — default
 # on. Disabled in config/test.exs so DataCase-sandboxed tests own their
 # own per-case instance.
 config :platform, :start_responsibilities_registry, true
+
+# Usage counts (task 01a1b678 stage 2): how often the batcher flushes, as data.
+config :platform, Platform.Sharing.UsageBatcher, interval_ms: 3_600_000
 
 # Scheduled channel deletion (task 019e95ea stage 3): days a
 # deletion-flagged channel is retained (still cancellable) before
@@ -85,12 +105,11 @@ config :platform, Platform.Responsibilities,
     Platform.Responsibilities.Handlers.MeetingDecisionRecorded,
     Platform.Responsibilities.Handlers.MeetingOpenQuestion,
     Platform.Responsibilities.Handlers.DesignCritique,
-    Platform.Responsibilities.Handlers.DesignSpecWriter,
-    Platform.Responsibilities.Handlers.DesignBrandCheck,
     Platform.Responsibilities.Handlers.DesignTaskDirection,
+    Platform.Responsibilities.Handlers.DesignReflect,
+    Platform.Responsibilities.Handlers.DesignScout,
+    Platform.Responsibilities.Handlers.DesignPrototypeEval,
     Platform.Responsibilities.Handlers.TaskTriage,
-    Platform.Responsibilities.Handlers.TaskUnblock,
-    Platform.Responsibilities.Handlers.TaskWeeklyReview,
     Platform.Responsibilities.Handlers.SecurityCveScan,
     Platform.Responsibilities.Handlers.SecurityCodeAudit,
     Platform.Responsibilities.Handlers.SecurityDeployAudit,
@@ -101,12 +120,19 @@ config :platform, Platform.Responsibilities,
     Platform.Responsibilities.Handlers.AgentsGoalHeartbeat,
     Platform.Responsibilities.Handlers.ExperimentsLabelSignal,
     Platform.Responsibilities.Handlers.ExperimentsScientist,
+    # Task 01a1f426 stage 1: mail triage for the morning briefing (null topic).
+    Platform.Responsibilities.Handlers.MailTriage,
     # Task 01a11ec3 stage 3: external-feedback intake (never the janitor).
     Platform.Responsibilities.Handlers.FeedbackIntake,
     # Task 019fa1ac-6685 stage 1: the janitor's weekly chore drain.
     Platform.Responsibilities.Handlers.JanitorCronDrain,
     # Task 01a1aa47 stage 4: HR, the people-profile curator (historian bundle).
-    Platform.Responsibilities.Handlers.Hr
+    Platform.Responsibilities.Handlers.Hr,
+    # Task 01a1af00 stage 2: the UX friction watch (designer bundle).
+    Platform.Responsibilities.Handlers.UxFrictionWatch,
+    # Super agents: the doctor and the relationship steward.
+    Platform.Responsibilities.Handlers.DoctorCheckup,
+    Platform.Responsibilities.Handlers.RelationshipsFollowUpSweep
   ]
 
 # Meeting-triage guardrails (task 019f5e2b-8d29). Two independent caps:
@@ -411,6 +437,36 @@ config :esbuild,
     env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
   ]
 
+# The phone calendar's hooks (canvas 01a2111c): built only as a separate
+# entry, loaded by js/lib/load_calendar_mobile.js when a calendar hook mounts,
+# so the agenda, Day view and week strip code is not in every page's app.js.
+config :esbuild,
+  calendar_mobile: [
+    args:
+      ~w(js/calendar_mobile_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
+# Built only as a separate entry; the meeting hook loads it when a voice tile mounts.
+config :esbuild,
+  cohost_face: [
+    args: ~w(js/cohost_face_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
+# The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
+# bridge and its capability seam, built SEPARATELY from js/app.js and fetched
+# by js/hooks/voice_tab.js only inside the iOS app with the plugin present.
+# Same reasoning as the islands above: without --splitting a dynamic import()
+# would be inlined into app.js. test/no_excalidraw_in_app_bundle_test.mjs
+# asserts on the built bytes.
+config :esbuild,
+  voice_native: [
+    args:
+      ~w(js/voice_native_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # Fourth entry point: the remote terminal (task 01a17b17 stage 3). xterm.js and
 # its fit addon, plus the WebCrypto session, built SEPARATELY from js/app.js and
 # fetched on demand by js/lib/load_terminal.js when the terminal page mounts.
@@ -468,7 +524,8 @@ config :phoenix, :filter_parameters, [
   "secret",
   "api_key",
   "code",
-  "sealed"
+  "sealed",
+  "setup_link"
 ]
 
 # Timezone database — Tzdata (IANA rules) backs `DateTime.shift_zone!/2`
@@ -544,4 +601,16 @@ config :platform, :host_surface_enforcement, :on
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
+# Agent friction reports (task 01a1b678 stage 1): the knobs as data. An agent
+# files one report when it hits the same problem `threshold` times within
+# `window_days`, and an install files at most
+# `max_reports_per_install_per_week`. config/runtime.exs overrides each from
+# FRICTION_REPORT_THRESHOLD, FRICTION_REPORT_WINDOW_DAYS and
+# FRICTION_REPORTS_MAX_PER_WEEK outside :test. Read through
+# `Platform.Sharing.friction_settings/0`.
+config :platform, :friction_reports,
+  threshold: 3,
+  window_days: 7,
+  max_reports_per_install_per_week: 5
+
 import_config "#{config_env()}.exs"

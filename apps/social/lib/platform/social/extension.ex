@@ -24,6 +24,10 @@ defmodule Platform.Social.Extension do
   @behaviour Platform.Extension
 
   @impl true
+  def calendar_day_entries(user_id, from, to, zone),
+    do: Platform.Social.CalendarDayEntries.list(user_id, from, to, zone)
+
+  @impl true
   def canvas_kinds, do: [Platform.Social.CanvasKinds.SocialPostCard]
 
   @deny_publish_or_approve "There is no publish or approve tool: a human approves in Burrow and the platform publishes."
@@ -38,6 +42,11 @@ defmodule Platform.Social.Extension do
         name: "social",
         definitions: Platform.Social.ToolDefinitions.definitions(),
         tool_names: Platform.Social.ToolDefinitions.names(),
+        delegated_permissions:
+          Map.new(
+            ~w(social_idea_list social_idea_create social_idea_vote social_idea_unvote social_idea_note_add social_idea_archive),
+            &{&1, "social.ideas"}
+          ),
         execute: &Platform.Social.Tools.execute/3,
         deny_message: &deny_message/1,
         owns_tool?: &String.starts_with?(&1, "social_")
@@ -50,7 +59,7 @@ defmodule Platform.Social.Extension do
     [
       %{
         module: "social",
-        permissions: ["social.use"],
+        permissions: ["social.use", "social.ideas"],
         rail: [%{key: :social, permission: "social.use"}],
         bundles: %{"social" => "social.use"}
       }
@@ -160,6 +169,20 @@ defmodule Platform.Social.Extension do
   @impl true
   def inbox_kinds do
     [
+      %{
+        kind: "social_post_revision",
+        source_type: "social_post",
+        label: "Changes requested",
+        icon: "hero-pencil-square",
+        stays_listed_on_open: false
+      },
+      %{
+        kind: "social_quality_review",
+        source_type: "social_post",
+        label: "Post needs quality review",
+        icon: "hero-check-badge",
+        stays_listed_on_open: true
+      },
       %{
         kind: "social_post_approval",
         source_type: "social_post",

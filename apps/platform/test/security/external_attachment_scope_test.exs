@@ -37,6 +37,13 @@ defmodule Platform.Security.ExternalAttachmentScopeTest do
   alias Platform.ExternalUserFixtures, as: World
   alias Platform.Repo
 
+  # The supervised GenServers a post_message reaches that touch Repo.
+  @repo_singletons [
+    Platform.Chat.AttentionRouter,
+    Platform.Chat.ContextPlane,
+    Platform.Chat.RecentElsewhere.Index
+  ]
+
   setup %{conn: conn} do
     # Storage root for real downloadable bytes + the presign path.
     prev_root = Application.get_env(:platform, :chat_attachments_root)
@@ -51,12 +58,12 @@ defmodule Platform.Security.ExternalAttachmentScopeTest do
     # ConnCase does not drain the supervised AttentionRouter the way DataCase
     # does; post_message here would otherwise risk DBConnection-owner noise on
     # exit. Mirror DataCase's drain for the GenServers that touch Repo.
-    for name <- [Platform.Chat.AttentionRouter, Platform.Chat.ContextPlane] do
+    for name <- @repo_singletons do
       if pid = Process.whereis(name), do: Sandbox.allow(Repo, self(), pid)
     end
 
     on_exit(fn ->
-      for name <- [Platform.Chat.AttentionRouter, Platform.Chat.ContextPlane] do
+      for name <- @repo_singletons do
         if pid = Process.whereis(name) do
           try do
             GenServer.call(pid, :__drain__, 2_000)
