@@ -218,7 +218,7 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
         |> render_click()
       end
 
-      rows = view |> element(~s([data-role="hq-scope"] ul)) |> render()
+      rows = view |> element(~s([data-role="limit-rows"])) |> render()
       assert rows =~ "Limited: messages"
       assert rows =~ "Limited: journal"
       assert rows =~ "Limited: pages"

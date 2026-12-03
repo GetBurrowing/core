@@ -171,13 +171,13 @@ defmodule PlatformWeb.RollupLiveTest do
 
     test "the Locations rail item renders only on headquarters", %{conn: conn} do
       admin = root_admin!()
-      {:ok, _view, html} = conn |> conn_for(admin) |> live(~p"/chat")
+      {:ok, _view, html} = conn |> conn_for(admin) |> live(~p"/tasks")
       refute html =~ ~s(href="/rollup")
       refute html =~ "Locations"
 
       four_locations!()
       Link.reset_cache()
-      {:ok, _view, html} = conn |> conn_for(admin) |> live(~p"/chat")
+      {:ok, _view, html} = conn |> conn_for(admin) |> live(~p"/tasks")
       assert html =~ ~s(href="/rollup")
       assert html =~ "Locations"
     end

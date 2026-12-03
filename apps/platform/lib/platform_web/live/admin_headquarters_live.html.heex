@@ -59,7 +59,7 @@
         <p class="text-sm text-base-content">All channels, pages and journal</p>
         <p class="text-sm text-secondary" data-role="never-sent">Never sent: {@never_sent}</p>
 
-        <ul :if={@limits != []} class="space-y-1">
+        <ul :if={@limits != []} class="space-y-1" data-role="limit-rows">
           <li :for={l <- @limits} class="text-sm text-base-content" data-role="limit-row">
             <.mark kind={:limit} glyph="ⓘ" /> Limited: {category_words(l.category)}
             <span class="text-secondary">

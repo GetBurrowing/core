@@ -8,7 +8,7 @@
     <div class="mx-auto max-w-3xl">
       <h1 class="mb-3 text-xl font-bold text-base-content" data-role="admin-heading">Admin</h1>
 
-      <div class="flex flex-col gap-2" data-role="admin-card-list">
+      <div class="flex flex-col gap-2" data-role="admin-card-list" phx-no-format>
         <.link
           :if={@connect_ai?}
           navigate="/setup/connect-ai"
@@ -450,8 +450,7 @@
               Open
             </span>
           </div>
-        </.link>
-        <.link
+        </.link><.link
           :if={@rollup_child?}
           navigate="/admin/headquarters"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
@@ -464,9 +463,9 @@
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span
-            class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
-            data-role="admin-card-open"
-          >
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
               Open
             </span>
           </div>

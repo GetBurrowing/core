@@ -34,13 +34,16 @@ defmodule PlatformWeb.Components.RollupComponents do
   def mark(assigns) do
     assigns =
       assigns
-      |> assign(:tone, Map.get(@tones, assigns.kind, "text-info"))
+      |> assign(:tone, [
+        Map.get(@tones, assigns.kind, "text-info"),
+        assigns.kind == :failing && "font-semibold"
+      ])
       |> assign(:glyph, assigns.glyph || Map.get(Coverage.marks(), assigns.kind))
 
+    # One line, so the glyph sits flush in its span: the words beside it are
+    # asserted verbatim (`data-mark="failing">✕</span>`).
     ~H"""
-    <span class={[@tone, @kind == :failing && "font-semibold"]} aria-hidden="true" data-mark={@kind}>
-      {@glyph}
-    </span>
+    <span class={@tone} aria-hidden="true" data-mark={@kind}>{@glyph}</span>
     """
   end
 
