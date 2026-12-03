@@ -283,29 +283,41 @@ defmodule PlatformWeb.MeetingLiveTest do
 
     # Task 01a23daf stage 3: `/meetings/<id>` opens a legacy name-slug
     # meeting, and the URL is replaced with the canonical slug link, keeping
-    # the `?tab=` deep-link.
-    test "/meetings/<legacy id> patches to the canonical slug and keeps ?tab=",
+    # the `?tab=` deep-link. `handle_params/3` answers with a replacing
+    # `push_patch`; on the first (disconnected) render LiveView turns that
+    # patch into a redirect to the same URL, and on a connected socket (a
+    # live navigation from another meeting) it stays a patch. Both are
+    # pinned.
+    test "/meetings/<legacy id>?tab= opened cold lands on the canonical slug with the tab",
          %{conn: conn} do
       {meeting, _space} = create_meeting(%{slug: "legacy-id-route", name: "Legacy Id Route"})
       refute meeting.slug == meeting.id
       {conn, _user} = authenticated_conn(conn)
 
-      {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.id}?tab=transcript")
+      assert {:error, {:live_redirect, %{to: "/meetings/legacy-id-route?tab=transcript"}}} =
+               result = live(conn, ~p"/meetings/#{meeting.id}?tab=transcript")
 
-      assert_patch(view, "/meetings/legacy-id-route?tab=transcript")
-      html = render(view)
+      {:ok, view, html} = follow_redirect(result, conn)
       assert html =~ meeting.name
       assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
     end
 
-    test "/meetings/<legacy id> without a tab patches to the bare slug link", %{conn: conn} do
+    test "a live patch to /meetings/<legacy id> is replaced by the canonical slug patch",
+         %{conn: conn} do
+      {other, _} = create_meeting(%{slug: "legacy-id-other", name: "Legacy Id Other"})
       {meeting, _space} = create_meeting(%{slug: "legacy-id-bare", name: "Legacy Id Bare"})
       {conn, _user} = authenticated_conn(conn)
 
-      {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.id}")
+      {:ok, view, _html} = live(conn, ~p"/meetings/#{other.slug}")
 
-      assert_patch(view, "/meetings/legacy-id-bare")
+      render_patch(view, ~p"/meetings/#{meeting.id}?tab=transcript")
+      assert_patch(view, "/meetings/legacy-id-bare?tab=transcript")
       assert render(view) =~ meeting.name
+      assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
+
+      render_patch(view, ~p"/meetings/#{other.id}")
+      assert_patch(view, "/meetings/legacy-id-other")
+      assert :sys.get_state(view.pid).socket.assigns.meeting.id == other.id
     end
   end
 
