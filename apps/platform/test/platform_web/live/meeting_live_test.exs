@@ -280,6 +280,33 @@ defmodule PlatformWeb.MeetingLiveTest do
       assert {:error, {:live_redirect, %{to: "/meetings"}}} =
                live(conn, ~p"/meetings/does-not-exist")
     end
+
+    # Task 01a23daf stage 3: `/meetings/<id>` opens a legacy name-slug
+    # meeting, and the URL is replaced with the canonical slug link, keeping
+    # the `?tab=` deep-link.
+    test "/meetings/<legacy id> patches to the canonical slug and keeps ?tab=",
+         %{conn: conn} do
+      {meeting, _space} = create_meeting(%{slug: "legacy-id-route", name: "Legacy Id Route"})
+      refute meeting.slug == meeting.id
+      {conn, _user} = authenticated_conn(conn)
+
+      {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.id}?tab=transcript")
+
+      assert_patch(view, "/meetings/legacy-id-route?tab=transcript")
+      html = render(view)
+      assert html =~ meeting.name
+      assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
+    end
+
+    test "/meetings/<legacy id> without a tab patches to the bare slug link", %{conn: conn} do
+      {meeting, _space} = create_meeting(%{slug: "legacy-id-bare", name: "Legacy Id Bare"})
+      {conn, _user} = authenticated_conn(conn)
+
+      {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.id}")
+
+      assert_patch(view, "/meetings/legacy-id-bare")
+      assert render(view) =~ meeting.name
+    end
   end
 
   # Task 01a18d0a stage 1: "Going to Meetings opens the meetings top-level

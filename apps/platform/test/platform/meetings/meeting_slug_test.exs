@@ -182,4 +182,30 @@ defmodule Platform.Meetings.MeetingSlugTest do
       assert json.path == "/meetings/#{meeting.id}"
     end
   end
+
+  # Task 01a23daf stage 3 widened `/meetings/<segment>` to fall back to the
+  # meeting id. The guest ingress is deliberately NOT widened: a token for a
+  # legacy name-slug meeting resolves at its own slug and its short code, and
+  # the slug tamper guard still refuses the same token under the meeting id.
+  describe "guest links for a legacy name-slug meeting" do
+    test "resolve at /<slug>/<token> and /g/<code>, and are refused at /<id>/<token>" do
+      project = project!()
+
+      {:ok, legacy} =
+        Meetings.create_meeting(%{project_id: project.id, name: "Quick Sync", slug: "quick-sync"})
+
+      refute legacy.slug == legacy.id
+
+      assert {:ok, %{token: token, invite: invite}} =
+               Meetings.invite_guest(legacy, %{display_name: "Legacy Guest"})
+
+      assert {:ok, %{meeting: by_slug}} = Meetings.resolve_guest_invite(legacy.slug, token)
+      assert by_slug.id == legacy.id
+
+      assert {:ok, %{meeting: by_code}} = Meetings.resolve_guest_short_code(invite.short_code)
+      assert by_code.id == legacy.id
+
+      assert {:error, :invalid} = Meetings.resolve_guest_invite(legacy.id, token)
+    end
+  end
 end

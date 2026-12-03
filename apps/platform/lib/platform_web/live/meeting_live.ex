@@ -673,6 +673,13 @@ defmodule PlatformWeb.MeetingLive do
   # becomes dead code — but keeping it lets stage 3 land as a compilable,
   # renderable-without-crash unit even before stage 4 lands. Values are
   # empty defaults; no data leaks into the guest surface's DOM.
+  # `/meetings/<slug>` plus the `?tab=` deep-link when one was given, so an
+  # id link patched to its canonical slug keeps the rail tab it asked for.
+  defp canonical_meeting_path(slug, %{"tab" => tab}) when is_binary(tab),
+    do: ~p"/meetings/#{slug}?#{[tab: tab]}"
+
+  defp canonical_meeting_path(slug, _params), do: ~p"/meetings/#{slug}"
+
   defp seed_guest_index_fallback_assigns(socket) do
     socket
     # The single outbound action on every guest FAILURE card (expired,
@@ -1031,6 +1038,17 @@ defmodule PlatformWeb.MeetingLive do
       # sets up is already in place for this meeting; the tab was assigned
       # above, and access was re-checked by the fetch just made. The index
       # clause sets `:meeting` to nil, so index -> room still runs the setup.
+      # AN ID LINK BECOMES THE CANONICAL SLUG LINK (task 01a23daf stage 3).
+      # `fetch_meeting_for_user/2` falls back to the meeting id when the
+      # segment is not a slug, so `/meetings/<id>` opens a legacy name-slug
+      # meeting. Replace the URL with `/meetings/<slug>` (keeping `?tab=`)
+      # before any room setup: the patch re-enters this clause with the
+      # slug, which runs the setup once, and `MeetingBarPresence`, which
+      # matches the path against `/meetings/<slug>` exactly, keeps
+      # recognising the room. No visual change.
+      {:ok, %{slug: canonical}} when is_binary(canonical) and canonical != slug ->
+        {:noreply, push_patch(socket, to: canonical_meeting_path(canonical, params), replace: true)}
+
       {:ok, %{id: id}} when is_binary(id) and id == socket.assigns.meeting.id ->
         {:noreply, socket}
 

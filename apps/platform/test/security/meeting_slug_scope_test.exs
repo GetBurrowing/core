@@ -1155,4 +1155,120 @@ defmodule Platform.Security.MeetingSlugScopeTest do
       refute foreign.id in listed, "the refreshed list re-leaked a foreign meeting"
     end
   end
+
+  # ── 13. /meetings/<meeting id> resolves legacy meetings (01a23daf stage 3) ─
+  #
+  # `fetch_meeting_for_user/2` looks the segment up as a slug first and falls
+  # back to the meeting id only when the slug matches nothing and the segment
+  # is a UUID, under the same viewer rule. Legacy name-slug rows are built
+  # through the fixture-only explicit `:slug`; new meetings carry their id as
+  # their slug.
+
+  describe "the id fallback in fetch_meeting_for_user/2" do
+    setup do
+      initech_id = tenant_org_id("initech")
+      vandelay_ind_id = tenant_org_id("vandelay_ind")
+
+      initech_legacy =
+        meeting_in_org(initech_id, "Quick Sync", %{slug: "id-fallback-quick-sync"})
+
+      vandelay_ind_legacy =
+        meeting_in_org(vandelay_ind_id, "Quick Sync", %{slug: "id-fallback-quick-sync"})
+
+      %{
+        initech_id: initech_id,
+        vandelay_ind_id: vandelay_ind_id,
+        initech_legacy: initech_legacy,
+        vandelay_ind_legacy: vandelay_ind_legacy
+      }
+    end
+
+    # (a)
+    test "a legacy name-slug meeting resolves by its slug and by its id", ctx do
+      viewer = user_in_org(ctx.initech_id)
+      legacy = ctx.initech_legacy
+      refute legacy.slug == legacy.id
+
+      assert {:ok, by_slug} = Meetings.fetch_meeting_for_user(viewer, legacy.slug)
+      assert by_slug.id == legacy.id
+
+      assert {:ok, by_id} = Meetings.fetch_meeting_for_user(viewer, legacy.id)
+      assert by_id.id == legacy.id
+      assert by_id.slug == legacy.slug
+      # Same shape as the slug path: the bound chat space is preloaded.
+      assert %Chat.Space{} = by_id.chat_space
+    end
+
+    # (b)
+    test "a slug held in two of the viewer's orgs is still ambiguous, each id is unique",
+         ctx do
+      viewer = ctx.initech_id |> user_in_org() |> member!(ctx.vandelay_ind_id)
+
+      assert {:error, :ambiguous} =
+               Meetings.fetch_meeting_for_user(viewer, ctx.initech_legacy.slug)
+
+      for meeting <- [ctx.initech_legacy, ctx.vandelay_ind_legacy] do
+        assert {:ok, resolved} = Meetings.fetch_meeting_for_user(viewer, meeting.id)
+        assert resolved.id == meeting.id
+      end
+    end
+
+    # (c)
+    test "a meeting in an org the viewer is not in is not found by its id", ctx do
+      viewer = user_in_org(ctx.initech_id)
+
+      assert {:error, :not_found} =
+               Meetings.fetch_meeting_for_user(viewer, ctx.vandelay_ind_legacy.id)
+
+      # Positive control: a viewer of that org does reach it by the same id.
+      insider = user_in_org(ctx.vandelay_ind_id)
+
+      assert {:ok, %{id: id}} =
+               Meetings.fetch_meeting_for_user(insider, ctx.vandelay_ind_legacy.id)
+
+      assert id == ctx.vandelay_ind_legacy.id
+    end
+
+    # (d)
+    test "a soft-deleted meeting is not found by its id", ctx do
+      viewer = user_in_org(ctx.initech_id)
+      legacy = ctx.initech_legacy
+
+      # Positive control before the delete.
+      assert {:ok, _} = Meetings.fetch_meeting_for_user(viewer, legacy.id)
+
+      legacy
+      |> Ecto.Changeset.change(%{deleted_at: DateTime.utc_now()})
+      |> Repo.update!()
+
+      assert {:error, :not_found} = Meetings.fetch_meeting_for_user(viewer, legacy.id)
+      assert {:error, :not_found} = Meetings.fetch_meeting_for_user(viewer, legacy.slug)
+    end
+
+    # (e)
+    test "an unknown segment that is not a UUID is not found and does not raise", ctx do
+      viewer = user_in_org(ctx.initech_id)
+
+      for segment <- ["no-such-meeting", "higginshigginsxx", "", String.duplicate("x", 36)] do
+        assert {:error, :not_found} = Meetings.fetch_meeting_for_user(viewer, segment)
+      end
+
+      # A well-formed UUID that names no meeting is the same miss.
+      assert {:error, :not_found} =
+               Meetings.fetch_meeting_for_user(viewer, Ecto.UUID.generate())
+    end
+
+    # (f)
+    test "a new-shape meeting resolves through the slug path, its slug being its id", ctx do
+      viewer = user_in_org(ctx.initech_id)
+      meeting = meeting_in_org(ctx.initech_id, "New Shape")
+      assert meeting.slug == meeting.id
+
+      assert {:ok, resolved} = Meetings.fetch_meeting_for_user(viewer, meeting.slug)
+      assert resolved.id == meeting.id
+
+      assert {:error, :not_found} =
+               Meetings.fetch_meeting_for_user(user_in_org(ctx.vandelay_ind_id), meeting.slug)
+    end
+  end
 end
