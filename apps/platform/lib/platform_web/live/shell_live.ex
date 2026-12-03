@@ -529,6 +529,27 @@ defmodule PlatformWeb.ShellLive do
         {:meeting_updated, %Meetings.Meeting{}, _changes}, socket ->
           project_event_result(socket)
 
+        # Task 01a23c2b stage 2: the meeting this shell is in moved to another
+        # project. Its later lifecycle events (`{:meeting_ended, _}` above)
+        # are broadcast on the NEW project's topic, so follow it there:
+        # `subscribe/1` releases the old topic if the shell owned it. The
+        # halt/cont answer is the one for the subscription the message came in
+        # on, read before the switch.
+        {:meeting_moved, %Meetings.Meeting{} = meeting, _move}, socket ->
+          result = project_event_result(socket)
+
+          socket =
+            if MeetingPresenceEvents.current_meeting?(socket, meeting) and
+                 socket.assigns[:meeting_project_id] != meeting.project_id do
+              socket
+              |> assign(:meeting_project_id, meeting.project_id)
+              |> MeetingPresenceEvents.subscribe()
+            else
+              socket
+            end
+
+          put_elem(result, 1, socket)
+
         # The bar's avatars and "<N> here" follow the active meeting space's
         # presence. Halt only when the shell owns the subscription; when the
         # host (ChatLive / MeetingLive MeetingHooks) subscribed, it expects

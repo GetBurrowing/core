@@ -5446,6 +5446,25 @@ defmodule PlatformWeb.MeetingLive do
     end
   end
 
+  # A move to another project (task 01a23c2b stage 2). It is broadcast on
+  # both projects' topics, so a viewer subscribed to both hears it twice;
+  # both clauses are idempotent. The open meeting page takes the new
+  # `project_id` (only that column: the page's row carries preloads) and
+  # keeps the move in `:meeting_moved` for the Project row to name; the
+  # index re-lists as for any other lifecycle event.
+  def handle_info({:meeting_moved, %Meetings.Meeting{} = meeting, %{} = move}, socket) do
+    case socket.assigns[:meeting] do
+      %Meeting{id: id} = current when id == meeting.id ->
+        {:noreply,
+         socket
+         |> assign(:meeting, %{current | project_id: meeting.project_id})
+         |> assign(:meeting_moved, move)}
+
+      _ ->
+        handle_info({:meeting_rescheduled, meeting}, socket)
+    end
+  end
+
   # The minute tick that keeps the now-line honest. Re-arms itself so the
   # cadence survives as long as the index is mounted.
   #

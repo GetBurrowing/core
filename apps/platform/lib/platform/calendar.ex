@@ -377,6 +377,41 @@ defmodule Platform.Calendar do
 
   def cancel_linked_events(_meeting_id, _now), do: []
 
+  @doc """
+  Re-home every native event linked to `meeting_id` that sits in project
+  `from_project_id` into `to_project_id` (task 01a23c2b stage 2).
+  `Platform.Meetings.move_meeting_for_user/3` calls it in the same
+  transaction as the meeting's own move, so the Calendar entry follows its
+  call record.
+
+  Only `project_id` and `updated_at` change. `sequence` does NOT advance:
+  nothing an external calendar copy carries (title, window, attendees) is
+  different, so there is nothing to re-send. An event scoped to a space or
+  to nobody (`project_id` nil, as a legacy meeting's linked row is) is left
+  alone, so `calendar_events_one_scope` cannot be broken from here.
+
+  Returns the moved events; pass them to `broadcast_changed/1` after the
+  transaction commits. A malformed id moves nothing.
+  """
+  @spec move_linked_events(binary(), binary(), binary(), DateTime.t()) :: [Event.t()]
+  def move_linked_events(meeting_id, from_project_id, to_project_id, now \\ DateTime.utc_now())
+
+  def move_linked_events(meeting_id, from_project_id, to_project_id, now)
+      when is_binary(meeting_id) and is_binary(from_project_id) and is_binary(to_project_id) do
+    if Platform.UUID.valid?(meeting_id) do
+      {_count, events} =
+        from(e in Event, where: e.meeting_id == ^meeting_id and e.project_id == ^from_project_id)
+        |> select([e], e)
+        |> Repo.update_all(set: [project_id: to_project_id, updated_at: now])
+
+      events
+    else
+      []
+    end
+  end
+
+  def move_linked_events(_meeting_id, _from, _to, _now), do: []
+
   @doc "Tell each event owner's Calendar that the event changed."
   @spec broadcast_changed([Event.t()]) :: :ok
   def broadcast_changed(events) when is_list(events) do

@@ -2210,6 +2210,185 @@ defmodule Platform.Meetings do
     end
   end
 
+  # ── Move to another project (task 01a23c2b stage 2) ─────────────────────
+
+  @movable_statuses ~w(scheduled live ended)
+
+  @doc """
+  May `user` move `meeting` to another project?
+
+  The people half is `can_cancel_meeting?/2`'s: the creator, the host, an
+  admin of the meeting's org, or a root admin; external users never. The
+  meeting must be `scheduled`, `live` or `ended` and not deleted. This is
+  deliberately not `can_edit_meeting?/3`, which is scheduled-only: a Meet now
+  room is live from the press, and the point of a move is to fix a room's
+  project from inside it.
+  """
+  @spec can_move_meeting?(Meeting.t(), map() | nil) :: boolean()
+  def can_move_meeting?(%Meeting{deleted_at: nil, status: status} = meeting, user)
+      when status in @movable_statuses,
+      do: can_cancel_meeting?(meeting, user)
+
+  def can_move_meeting?(_meeting, _user), do: false
+
+  @doc """
+  The projects `user` could move `meeting` into: their visible projects
+  (`Platform.Tasks.list_projects_for_user/1`) in the SAME org as the
+  meeting's current project, minus that project. A meeting whose project
+  has no org has no targets.
+
+  Same org only, because visibility is org isolation, not project
+  isolation: a move inside one org changes nobody's access, while a move
+  across orgs would change the chat space's org, external scope and the
+  guest org checks.
+  """
+  @spec move_targets_for_user(Meeting.t(), map() | nil) :: [Platform.Tasks.Project.t()]
+  def move_targets_for_user(%Meeting{project_id: from_id} = meeting, %{id: user_id} = user)
+      when is_binary(from_id) and is_binary(user_id) do
+    case resolve_meeting_org_id(meeting) do
+      nil ->
+        []
+
+      org_id ->
+        user
+        |> Platform.Tasks.list_projects_for_user()
+        |> Enum.filter(&(&1.org_id == org_id and &1.id != from_id))
+    end
+  end
+
+  def move_targets_for_user(_meeting, _user), do: []
+
+  @doc """
+  Move a meeting to another project of the same org, on behalf of a
+  signed-in user. In this order:
+
+    1. Load through the viewer scope; unseen, deleted or malformed is
+       `{:error, :not_found}`.
+    2. `{:error, :forbidden}` unless `can_move_meeting?/2`.
+    3. `{:error, :not_a_target}` unless the target is in
+       `move_targets_for_user/2` (cross-org and nil-org projects never are).
+    4. `{:error, :project_archived}` when the target is not writable.
+    5. `{:error, :link_taken}` when the target already holds a meeting with
+       this slug, a soft-deleted one included (the unique index on
+       `[:project_id, :slug]` is not partial). The slug never changes on a
+       move: `/meetings/<slug>`, guest tokens and `/g/<code>` short links
+       all resolve by it, so a re-slug would break every one of them.
+    6. ONE transaction: an UPDATE of the meeting guarded on
+       `project_id == from` (0 rows is `{:error, :conflict}`, a concurrent
+       move won), the chat space's `metadata["project_id"]` through
+       `Platform.Chat.update_space/2`, and the linked Calendar event's
+       project through `Platform.Calendar.move_linked_events/4`. A unique
+       violation raised by a racing create is `{:error, :link_taken}`.
+
+  Nothing reaches an external calendar: no `ical_sequence` or event
+  `sequence` bump, and no email. The chat space, LiveKit room, transcript
+  and summary stay where they are (they hang off the meeting and space),
+  so a live call keeps going.
+
+  After commit `{:meeting_moved, meeting, %{from_project_id, to_project_id,
+  by_user_id}}` is broadcast on BOTH projects' `project_meetings_topic/1`,
+  so a subscriber of either side (including the meeting bar of someone in
+  the call, which holds the OLD topic) hears it, and
+  `{:project_meetings_topic_added, to}` on `project_meetings_meta_topic/0`
+  so long-lived subscribers pick the target topic up.
+  """
+  @spec move_meeting_for_user(binary(), binary(), map() | nil) ::
+          {:ok, Meeting.t()}
+          | {:error,
+             :not_found
+             | :forbidden
+             | :not_a_target
+             | :project_archived
+             | :link_taken
+             | :conflict
+             | term()}
+  def move_meeting_for_user(meeting_id, target_project_id, %{id: user_id} = user)
+      when is_binary(meeting_id) and is_binary(target_project_id) and is_binary(user_id) do
+    with {:ok, meeting} <- load_meeting_for_viewer(meeting_id, user),
+         true <- can_move_meeting?(meeting, user) || {:error, :forbidden},
+         true <- move_target?(meeting, target_project_id, user) || {:error, :not_a_target},
+         :ok <- Platform.Tenancy.Lifecycle.ensure_project_writable(target_project_id),
+         nil <- get_meeting_by_slug(target_project_id, meeting.slug) && {:error, :link_taken},
+         {:ok, %{meeting: moved, events: events}} <- commit_move(meeting, target_project_id) do
+      Platform.Calendar.broadcast_changed(events)
+
+      info = %{
+        from_project_id: meeting.project_id,
+        to_project_id: target_project_id,
+        by_user_id: user_id
+      }
+
+      for project_id <- [meeting.project_id, target_project_id] do
+        Phoenix.PubSub.broadcast(
+          Platform.PubSub,
+          project_meetings_topic(project_id),
+          {:meeting_moved, moved, info}
+        )
+      end
+
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        project_meetings_meta_topic(),
+        {:project_meetings_topic_added, target_project_id}
+      )
+
+      {:ok, moved}
+    end
+  end
+
+  def move_meeting_for_user(_meeting_id, _target_project_id, _user), do: {:error, :not_found}
+
+  defp move_target?(meeting, target_project_id, user),
+    do: Enum.any?(move_targets_for_user(meeting, user), &(&1.id == target_project_id))
+
+  # Public (undocumented) so the `:conflict` branch can be driven with a
+  # struct whose project was changed underneath it, the one interleaving a
+  # serial test cannot otherwise reach. Not an entry point: it checks nothing.
+  @doc false
+  def commit_move(%Meeting{id: id, project_id: from_id} = meeting, to) do
+    now = DateTime.utc_now()
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:meeting, fn repo, _ ->
+      # The meetings table is this context's own; the guard on `from_id` is what
+      # turns a concurrent move into `:conflict` instead of a double move.
+      from(m in Meeting, where: m.id == ^id and m.project_id == ^from_id, select: m)
+      |> repo.update_all(set: [project_id: to, updated_at: now])
+      |> case do
+        {1, [moved]} -> {:ok, moved}
+        {0, _} -> {:error, :conflict}
+      end
+    end)
+    |> Ecto.Multi.run(:space, fn _repo, _ -> move_meeting_space(meeting, to) end)
+    |> Ecto.Multi.run(:events, fn _repo, _ ->
+      {:ok, Platform.Calendar.move_linked_events(id, from_id, to, now)}
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, changes} -> {:ok, changes}
+      {:error, _step, reason, _changes} -> {:error, reason}
+    end
+  rescue
+    e in Postgrex.Error ->
+      if match?(%{postgres: %{constraint: "meetings_project_id_slug_index"}}, e),
+        do: {:error, :link_taken},
+        else: reraise(e, __STACKTRACE__)
+  end
+
+  # The space row stays (same id, same org under the same-org rule); only
+  # the project it names moves. `Platform.Deploy.ProjectFiles` reads it.
+  defp move_meeting_space(%Meeting{chat_space_id: nil}, _to), do: {:ok, nil}
+
+  defp move_meeting_space(%Meeting{chat_space_id: space_id}, to) do
+    case Chat.get_space(space_id) do
+      nil ->
+        {:ok, nil}
+
+      space ->
+        Chat.update_space(space, %{metadata: Map.put(space.metadata || %{}, "project_id", to)})
+    end
+  end
+
   # `include_deleted: true` is for `delete_meeting_for_user/2` alone, so a
   # repeated delete answers `{:ok, meeting}` instead of `:not_found`. The
   # viewer rule is the same `viewer_listing_base/1` either way.
