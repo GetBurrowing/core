@@ -182,10 +182,15 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
 
         # One transaction: register, link, activate (task 01a10322 stage 1).
         # A failed link or activation no longer leaves a pending runtime row.
+        # "Where it joins" (task 01a23366 stage 5): the roster choice is
+        # whitelisted, and an org is passed only when the form offered a
+        # picker; `provision_agent_runtime/4` refuses an org the actor is not
+        # a member of.
         case Federation.provision_agent_runtime(
                socket.assigns.access_scope,
                agent_attrs,
-               runtime_attrs
+               runtime_attrs,
+               provision_opts(params)
              ) do
           {:ok, agent, _runtime, raw_token} ->
             ws_url = "wss://#{PlatformWeb.Endpoint.host()}/runtime/ws"
@@ -200,6 +205,10 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
              })
              |> put_flash(:info, "Federated agent #{agent.name} created.")}
 
+          {:error, :org_not_permitted} ->
+            {:noreply,
+             put_flash(socket, :error, "You can't connect an agent in that organisation.")}
+
           {:error, %Ecto.Changeset{} = changeset} ->
             {:noreply, put_flash(socket, :error, federate_error_message(changeset, runtime_id))}
 
@@ -210,6 +219,17 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   end
 
   def handle("submit_federate", _params, socket), do: {:noreply, socket}
+
+  # The org select's phx-change (task 01a23366 stage 5): keep what was typed,
+  # and recompute the "Joins N channels now." count for the chosen org.
+  def handle("federate_change", %{"federate" => params}, socket) when is_map(params) do
+    {:noreply,
+     socket
+     |> assign(:federate_form, Phoenix.Component.to_form(params, as: :federate))
+     |> assign(:federate_join, federate_join(socket, params["org_id"]))}
+  end
+
+  def handle("federate_change", _params, socket), do: {:noreply, socket}
 
   def handle("federate_done", _params, socket) do
     agent = get_in(socket.assigns, [:federate_result, :agent])
@@ -510,6 +530,62 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   defp truthy?(nil), do: false
   defp truthy?(_), do: false
 
+  @doc """
+  The "Where it joins" data for the federate form (task 01a23366 stage 5):
+  the actor's membership orgs (the set `Federation.provision_agent_runtime/4`
+  accepts), the chosen one (a requested id only if it is among them, else the
+  actor's scope org, else the first), its name, and how many channels the
+  default roster would join now (`Federation.roster_channel_count/1`, the
+  roster's own options). With no membership there is no org and no count.
+  """
+  def federate_join(socket, requested_org_id) do
+    orgs =
+      case socket.assigns[:current_user_id] do
+        user_id when is_binary(user_id) ->
+          %{id: user_id}
+          |> Platform.Tenancy.list_user_memberships()
+          |> Enum.map(&%{id: &1.org.id, name: &1.org.name})
+          |> Enum.uniq_by(& &1.id)
+          |> Enum.sort_by(&String.downcase(&1.name || ""))
+
+        _ ->
+          []
+      end
+
+    ids = Enum.map(orgs, & &1.id)
+
+    scope_org_id =
+      case socket.assigns[:access_scope] do
+        %{org: %{id: id}} -> id
+        _ -> nil
+      end
+
+    org_id =
+      cond do
+        requested_org_id in ids -> requested_org_id
+        scope_org_id in ids -> scope_org_id
+        true -> List.first(ids)
+      end
+
+    %{
+      orgs: orgs,
+      org_id: org_id,
+      org_name: org_id && Enum.find_value(orgs, &(&1.id == org_id && &1.name)),
+      count: org_id && Federation.roster_channel_count(org_id)
+    }
+  end
+
+  # Only the two roster values are honoured; anything else is the default.
+  # The org goes through only when the form sent one (the multi-org picker).
+  defp provision_opts(params) do
+    roster = if params["roster"] == "none", do: :none, else: :org_channels
+
+    case params["org_id"] do
+      org_id when is_binary(org_id) and org_id != "" -> [roster: roster, org_id: org_id]
+      _ -> [roster: roster]
+    end
+  end
+
   defp choose_flow(flow, socket) do
     socket =
       socket
@@ -537,6 +613,11 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
             socket
             |> assign(:onboarding_flow, :native)
             |> PlatformWeb.ControlCenter.NativeAgentEvents.open_metered_picker()
+
+          "federate" ->
+            socket
+            |> assign(:onboarding_flow, :federate)
+            |> assign(:federate_join, federate_join(socket, nil))
 
           "external" ->
             socket

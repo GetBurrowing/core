@@ -42,6 +42,10 @@ COPY packaging ./packaging
 # Every agent's ~/.claude/CLAUDE.md carries suite-cli's own conventions
 # (src/conventions.ts); fail here if the pinned suite-cli no longer exports them.
 RUN bun run src/conventions.ts --check
+# The pinned burrow-cli must write a Claude channel entry an agent can spawn
+# (core task 01a2398a): 0.26.0 named a ~/.local/bin/burrow no agent home has.
+# Fails the build, so CI never pushes an image whose agents cannot hear Burrow.
+RUN sh packaging/check-channel-entry.sh
 
 RUN groupadd --system burrow-agents \
     && install -m 0440 packaging/sudoers-burrow-agents /etc/sudoers.d/burrow-agents \

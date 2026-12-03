@@ -1296,6 +1296,10 @@ defmodule PlatformWeb.ShellLive do
       PlatformWeb.AdminUpdatesLive ->
         "Updates"
 
+      # Task 01a23366 stage 4: the fallback would print "AdminAgentsAcrossOrgs".
+      PlatformWeb.AdminAgentsAcrossOrgsLive ->
+        "Agents across organisations"
+
       _ ->
         view
         |> Module.split()

@@ -28,6 +28,7 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   alias Platform.AgentHost
   alias Platform.Agents.NativeAgents
   alias Platform.Agents.AgentRuntime
+  alias Platform.Chat
   alias Platform.Chat.{ActiveAgentStore, Participant, Space}
   alias Platform.Feedback.ClassifierRoute
   alias Platform.Federation
@@ -81,6 +82,7 @@ defmodule PlatformWeb.ControlCenter.AgentData do
 
     (configured_items ++ persisted_items)
     |> Enum.map(&attach_runtime_status/1)
+    |> attach_channel_counts()
     |> Enum.sort_by(&{&1.name, &1.slug})
   end
 
@@ -171,6 +173,28 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   end
 
   defp attach_runtime_status(entry), do: entry
+
+  # Task 01a23366 stage 5: how many channels each persisted agent is in, so
+  # the row can say "In no channels" for an agent connected with "No
+  # channels". One query for the whole list; a configured-only entry with no
+  # agent row gets no count and no label.
+  defp attach_channel_counts(entries) do
+    counts =
+      entries
+      |> Enum.flat_map(fn
+        %{agent: %Agent{id: id}} when is_binary(id) -> [id]
+        _ -> []
+      end)
+      |> Chat.agent_channel_counts()
+
+    Enum.map(entries, fn
+      %{agent: %Agent{id: id}} = entry when is_binary(id) ->
+        Map.put(entry, :channel_count, Map.get(counts, id))
+
+      entry ->
+        entry
+    end)
+  end
 
   defp source_label(:workspace), do: "mounted workspace"
   defp source_label(:database), do: "control center"

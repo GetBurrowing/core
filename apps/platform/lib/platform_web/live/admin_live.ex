@@ -25,6 +25,9 @@ defmodule PlatformWeb.AdminLive do
      socket
      |> assign(:page_title, "Admin")
      |> assign(:sign_in_admin?, Platform.SignInAdmin.Config.enabled?())
+     # Task 01a23366 stage 4: the cross-organisation agent report is for the
+     # install's root admin only, so only they see its card.
+     |> assign(:root_admin?, Platform.Tenancy.root_admin?(socket.assigns[:current_user_record]))
      # Task 01a223a2 stage 4: the one Meetings status row.
      |> assign(:meetings_line, meetings_line())
      # Task 01a22e24 stage 4: the Agent usage panel, nil (no panel) on a

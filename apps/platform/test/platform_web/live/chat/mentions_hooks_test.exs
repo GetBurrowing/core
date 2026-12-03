@@ -324,6 +324,39 @@ defmodule PlatformWeb.ChatLive.MentionsHooksTest do
       refute present.id in ids
     end
 
+    # Task 01a23366 stage 3: the picker offers only agents the org rule
+    # admits in the space's org (rule pinned by "agent org rule nil table").
+    test "offers B's agents and not A's in an org-B channel" do
+      n = System.unique_integer([:positive])
+      org_a = Platform.TenancyFixtures.tenant_org_id("picker-org-a-#{n}")
+      org_b = Platform.TenancyFixtures.tenant_org_id("picker-org-b-#{n}")
+
+      {:ok, b_channel} =
+        Chat.create_space(%{
+          name: "Picker #{n}",
+          slug: "picker-#{n}",
+          kind: "channel",
+          org_id: org_b
+        })
+
+      {:ok, agent_a} = agent!("Alpha") |> Ecto.Changeset.change(org_id: org_a) |> Repo.update()
+      {:ok, agent_b} = agent!("Bravo") |> Ecto.Changeset.change(org_id: org_b) |> Repo.update()
+
+      listed = b_channel |> Chat.list_addable_agents() |> Enum.map(& &1.id)
+      refute agent_a.id in listed
+      assert agent_b.id in listed
+
+      picker =
+        %{active_space: b_channel, external?: false}
+        |> socket()
+        |> MentionsHooks.reset_for_space()
+        |> then(& &1.assigns.mention_addable_agents)
+        |> Enum.map(& &1.id)
+
+      refute agent_a.id in picker
+      assert agent_b.id in picker
+    end
+
     test "is empty for an external session" do
       space = channel!()
       _ = agent!("Cobalt")
