@@ -2065,17 +2065,6 @@ defmodule PlatformWeb.CalendarLive do
       else: "read-only · iCal · " <> skipped_text(sub.skipped_count)
   end
 
-  # Which project a Meet now press starts its room in. With a `project_id`
-  # the id must be one of the viewer's own projects; without one it is the
-  # default project.
-  defp meet_now_project_id(user, %{"project_id" => requested}) do
-    own? =
-      is_binary(requested) and
-        Enum.any?(Platform.Tasks.list_projects_for_user(user), &(&1.id == requested))
-
-    if own?, do: {:ok, requested}, else: {:error, :not_your_project}
-  end
-
   # The failure line names the project the press used. `attempt` gives
   # each failure its own line, so a second failure moves focus to Try
   # again again.
@@ -2110,6 +2099,17 @@ defmodule PlatformWeb.CalendarLive do
       )
 
   defp refresh_meet_now_default(socket), do: socket
+
+  # Which project a Meet now press starts its room in. With a `project_id`
+  # the id must be one of the viewer's own projects; without one it is the
+  # default project.
+  defp meet_now_project_id(user, %{"project_id" => requested}) do
+    own? =
+      is_binary(requested) and
+        Enum.any?(Platform.Tasks.list_projects_for_user(user), &(&1.id == requested))
+
+    if own?, do: {:ok, requested}, else: {:error, :not_your_project}
+  end
 
   defp meet_now_project_id(user, _params) do
     case Platform.Mobile.AppEntities.default_meeting_project_id(user) do
