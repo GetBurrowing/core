@@ -21,6 +21,8 @@ defmodule Platform.Repo.Migrations.CreateSupportAccess do
   """
   use Ecto.Migration
 
+  # old-code-compatible: new tables no earlier release reads or writes, and users.support_vendor is NOT NULL with a default of false, so the previous release's user inserts still pass (waiver added by task 01a232d8 stage 3, which merged main's guard into this branch).
+
   def up do
     alter table(:users) do
       add(:support_vendor, :boolean, null: false, default: false)

@@ -16,6 +16,8 @@ defmodule Platform.Repo.Migrations.AddAgentKindToSupportSessions do
   """
   use Ecto.Migration
 
+  # old-code-compatible: adds only nullable columns and an index, and widens the kind and end_reason checks (drops and recreates them with more values); every row the previous release writes still passes.
+
   def up do
     alter table(:support_sessions) do
       add(:runtime_id, references(:agent_runtimes, type: :binary_id, on_delete: :nilify_all))
