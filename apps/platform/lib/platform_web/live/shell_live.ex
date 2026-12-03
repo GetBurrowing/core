@@ -298,7 +298,7 @@ defmodule PlatformWeb.ShellLive do
         "end_support_sessions", _params, socket ->
           user = socket.assigns[:current_user_record]
 
-          if PlatformWeb.SettingsLive.support_admin?(user) do
+          if PlatformWeb.SettingsLive.Support.support_admin?(user) do
             Enum.each(
               Platform.SupportAccess.active_sessions_all(),
               &Platform.SupportAccess.end_session(user, &1.id)
@@ -1447,7 +1447,7 @@ defmodule PlatformWeb.ShellLive do
   defp assign_live_support_banner(socket, user) do
     socket
     |> assign(:support_sessions, Platform.SupportAccess.active_sessions_all())
-    |> assign(:support_details?, PlatformWeb.SettingsLive.support_admin?(user))
+    |> assign(:support_details?, PlatformWeb.SettingsLive.Support.support_admin?(user))
   end
 
   defp mask_zone(socket) do
