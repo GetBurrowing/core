@@ -113,21 +113,30 @@ defmodule Platform.Rollup.Coverage do
       end)
 
     failing =
-      for {loc, child, row} <- states, since = failing_since(child, row), do: {loc, since}
+      Enum.flat_map(states, fn {loc, child, row} ->
+        case failing_since(child, row) do
+          nil -> []
+          since -> [{loc, since}]
+        end
+      end)
 
     failing_ids = MapSet.new(failing, fn {loc, _} -> loc.install_id end)
 
     late =
-      for {loc, child, row} <- states,
-          not MapSet.member?(failing_ids, loc.install_id),
-          since = late_since(child, row, now),
-          do: {loc, since}
+      Enum.flat_map(states, fn {loc, child, row} ->
+        case {MapSet.member?(failing_ids, loc.install_id), late_since(child, row, now)} do
+          {false, %DateTime{} = since} -> [{loc, since}]
+          _ -> []
+        end
+      end)
 
     limited =
-      for loc <- locations,
-          categories = categories(Map.get(limits, loc.install_id, [])),
-          categories != [],
-          do: {loc, categories}
+      Enum.flat_map(locations, fn loc ->
+        case categories(Map.get(limits, loc.install_id, [])) do
+          [] -> []
+          categories -> [{loc, categories}]
+        end
+      end)
 
     %__MODULE__{
       total: length(locations),
