@@ -59,6 +59,12 @@ defmodule PlatformWeb.AdminAgentsAcrossOrgsLive do
   def org_label(org_names, org_id), do: Map.get(org_names, org_id, "an unknown organisation")
 
   @doc false
+  def owner_label(_org_names, nil), do: "owner has no organisation (derived)"
+
+  def owner_label(org_names, org_id),
+    do: "owner's organisation #{org_label(org_names, org_id)} (derived)"
+
+  @doc false
   def added_on(nil), do: nil
   def added_on(%DateTime{} = at), do: Calendar.strftime(at, "%-d %b %Y")
 

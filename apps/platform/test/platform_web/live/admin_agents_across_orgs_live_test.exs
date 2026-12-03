@@ -69,6 +69,16 @@ defmodule PlatformWeb.AdminAgentsAcrossOrgsLiveTest do
     end
   end
 
+  test "the owner label names the owner's organisation, or says there is none" do
+    names = %{"org-1" => "Org One"}
+
+    assert PlatformWeb.AdminAgentsAcrossOrgsLive.owner_label(names, "org-1") ==
+             "owner's organisation Org One (derived)"
+
+    assert PlatformWeb.AdminAgentsAcrossOrgsLive.owner_label(names, nil) ==
+             "owner has no organisation (derived)"
+  end
+
   test "an org admin is redirected", %{ids: ids} do
     assert {:error, {kind, %{to: to}}} = live(authed(ids.b_admin), @path)
     assert kind in [:redirect, :live_redirect]
