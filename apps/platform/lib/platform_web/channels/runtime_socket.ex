@@ -23,7 +23,10 @@ defmodule PlatformWeb.RuntimeSocket do
     with %AgentRuntime{status: "active", agent_id: agent_id} = runtime
          when is_binary(agent_id) <-
            Federation.get_runtime_by_runtime_id(runtime_id),
-         true <- AgentRuntime.verify_token(token, runtime.auth_token_hash) do
+         true <- AgentRuntime.verify_token(token, runtime.auth_token_hash),
+         # A vendor support agent's runtime only while its session is active
+         # (task 01a232d8 stage 3, ADR 0064).
+         true <- Platform.SupportAccess.runtime_allowed?(runtime) do
       socket =
         socket
         |> assign(:runtime_id, runtime.runtime_id)

@@ -835,7 +835,7 @@ defmodule Platform.Chat.AttentionRouterTest do
       drain()
     end
 
-    test "untrusted_inbound?/1 covers email and federation, and keys on source only" do
+    test "untrusted_inbound?/1 covers email, federation and support, and keys on source only" do
       assert AttentionRouter.untrusted_inbound?(%Message{
                metadata: %{"source" => "federation_inbound"}
              })
@@ -844,9 +844,16 @@ defmodule Platform.Chat.AttentionRouterTest do
                metadata: %{"source" => "email_inbound"}
              })
 
+      # Task 01a232d8 stage 3 (ADR 0064): a vendor support agent's messages.
+      assert AttentionRouter.untrusted_inbound?(%Message{
+               metadata: %{"source" => "support_inbound"}
+             })
+
       refute AttentionRouter.untrusted_inbound?(%Message{metadata: %{"source" => "federation"}})
       refute AttentionRouter.untrusted_inbound?(%Message{metadata: %{}})
-      assert AttentionRouter.untrusted_inbound_sources() == ~w(email_inbound federation_inbound)
+
+      assert AttentionRouter.untrusted_inbound_sources() ==
+               ~w(email_inbound federation_inbound support_inbound)
     end
   end
 
