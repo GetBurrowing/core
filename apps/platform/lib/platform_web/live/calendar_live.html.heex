@@ -22,6 +22,7 @@
     meetings_on={@meetings_on}
     meet_now_projects={@meet_now_projects}
     meet_now_default_id={@meet_now_default_id}
+    meet_now_filter={@meet_now_filter}
   />
 
   <section
@@ -64,6 +65,7 @@
       meetings_on={@meetings_on}
       meet_now_projects={@meet_now_projects}
       meet_now_default_id={@meet_now_default_id}
+      meet_now_filter={@meet_now_filter}
     />
     <%!-- Below lg (canvas 01a2111c): two rows of controls, the month pushed
          open under them, then the agenda or the Day view. --%>
@@ -78,6 +80,9 @@
       busy={@m_busy}
       ext={@m_ext_counts}
       week_start={@m_week_start}
+      meetings_on={@meetings_on}
+      meet_now_projects={@meet_now_projects}
+      meet_now_default_id={@meet_now_default_id}
     />
     <%!-- Static slots around everything that comes and goes: morphdom
          re-inserting a sibling would detach #m-agenda and drop its scroll. --%>
@@ -145,6 +150,7 @@
             variant={:sheet}
             projects={@meet_now_projects}
             default_project_id={@meet_now_default_id}
+            filter={@meet_now_filter}
           />
           <p class="mt-3 pb-2 text-sm text-subtle" data-role="m-create-no-agent">
             No agent can draft events for you yet. Give one access in
@@ -170,10 +176,25 @@
             variant={:sheet}
             projects={@meet_now_projects}
             default_project_id={@meet_now_default_id}
+            filter={@meet_now_filter}
           />
         </div>
       </div>
     </div>
+    <%!-- Meet now's failure line (canvas 01a23c30, state 4): at the top of
+         the scroll area at lg, at the top of the agenda below it. --%>
+    <.meet_now_failure
+      :if={@meetings_on}
+      id="calendar-meet-now-failure"
+      failure={@meet_now_failure}
+      class="shrink-0 max-lg:hidden"
+    />
+    <.meet_now_failure
+      :if={@meetings_on}
+      id="m-meet-now-failure"
+      failure={@meet_now_failure}
+      class="shrink-0 lg:hidden"
+    />
     <div
       id="calendar-body"
       phx-hook="CalendarScroll"

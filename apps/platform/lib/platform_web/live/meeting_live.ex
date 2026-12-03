@@ -8369,53 +8369,62 @@ defmodule PlatformWeb.MeetingLive do
   Starts an instant room now, for the default duration, and takes the
   viewer into it. Returns a `handle_event/3` reply.
 
-  Two callers: the meetings list's "Start a room now" (`start_room`, with
-  the typed name and chosen project) and `PlatformWeb.CalendarLive`'s Meet
-  now (with `Platform.Mobile.AppEntities.meet_now_name/1` and the default
-  project). Both share this one create path.
+  The meetings list's "Start a room now" (`start_room`, with the typed name
+  and chosen project) calls it. `PlatformWeb.CalendarLive`'s Meet now draws
+  its own failure line, so it calls `create_instant_room/3` and
+  `enter_instant_room/2` directly; both share the one create path.
 
-  The commit is `Meetings.Scheduling.create_with_invites/2` (task 01a1b8a5
-  stage 1), shared with `Platform.Calendar.Authoring`; with no staged
-  invitees it is a plain create. The creator is `:user_id` when the socket
-  carries it (MeetingLive), else `:current_user_record` (CalendarLive). On
-  failure the list's sheet stays open with its reason, and a flash carries
-  the failure for a caller without the sheet.
+  The commit is `Platform.Meetings.create_instant_room/1`, the one
+  instant-room create path (it also seats the creator in the room's chat).
+  The creator is `:user_id` when the socket carries it (MeetingLive), else
+  `:current_user_record` (CalendarLive). On failure the list's sheet stays
+  open with its reason, and a flash carries the failure for a caller
+  without the sheet. A caller that draws its own failure calls
+  `create_instant_room/3` and `enter_instant_room/2` instead.
   """
   def start_instant_room(socket, name, project_id) do
-    starts_at = DateTime.utc_now()
-
-    case Platform.Meetings.Scheduling.create_with_invites(
-           %{
-             project_id: project_id,
-             created_by_user_id: instant_room_creator_id(socket),
-             name: name,
-             scheduled_start_at: starts_at,
-             scheduled_end_at: DateTime.add(starts_at, @default_duration_minutes * 60, :second)
-           },
-           []
-         ) do
-      {:ok, meeting, _undelivered} ->
-        # Seat the creator before navigating, so the meeting chat's composer
-        # is live on first render. A seating failure never fails the room:
-        # the creator can still join, which seats them.
-        _ = Platform.Meetings.Membership.seat_creator(meeting)
-
-        # Burrow personal context (task 01a111bb): the meeting id only.
-        # LiveView flushes pending events before a navigation.
+    case create_instant_room(instant_room_creator_id(socket), name, project_id) do
+      {:ok, meeting} ->
         {:noreply,
          socket
          |> assign(show_new_room: false, new_room_error: nil)
-         |> PlatformWeb.NativeDonation.push("meeting_started", %{meeting_id: meeting.id})
-         |> push_navigate(to: ~p"/meetings/#{meeting.slug}")}
+         |> enter_instant_room(meeting)}
 
       {:error, _reason} ->
         # The sheet stays open with a reason, so the viewer can retry; the
-        # flash reaches a caller that has no sheet (Calendar's Meet now).
+        # flash reaches a caller that has no sheet.
         {:noreply,
          socket
          |> assign(show_new_room: true, new_room_error: "Could not start the room.")
          |> put_flash(:error, "Couldn't start a room. Try again.")}
     end
+  end
+
+  @doc """
+  Create an instant room named `name` in `project_id` for `creator_id`,
+  starting now for the default duration: `{:ok, meeting}` or
+  `{:error, reason}`, with nothing drawn. Through
+  `Platform.Meetings.create_instant_room/1`.
+  """
+  def create_instant_room(creator_id, name, project_id) do
+    starts_at = DateTime.utc_now()
+
+    Platform.Meetings.create_instant_room(%{
+      project_id: project_id,
+      created_by_user_id: creator_id,
+      name: name,
+      scheduled_start_at: starts_at,
+      scheduled_end_at: DateTime.add(starts_at, @default_duration_minutes * 60, :second)
+    })
+  end
+
+  @doc "Take the viewer into a room `create_instant_room/3` just made."
+  def enter_instant_room(socket, meeting) do
+    # Burrow personal context (task 01a111bb): the meeting id only.
+    # LiveView flushes pending events before a navigation.
+    socket
+    |> PlatformWeb.NativeDonation.push("meeting_started", %{meeting_id: meeting.id})
+    |> push_navigate(to: ~p"/meetings/#{meeting.slug}")
   end
 
   defp instant_room_creator_id(socket) do

@@ -10254,6 +10254,28 @@ defmodule Platform.Meetings do
   # ── Presence Broadcasting (private) ──────────────────────────────────────
 
   @doc """
+  Create an instant room (Meet now, "Start a room now") and seat its
+  creator in the room's chat. The one instant-room create path: Calendar's
+  Meet now and the meetings list's "Start a room now" (both through
+  `PlatformWeb.MeetingLive.start_instant_room/3`) and the app's Meet now
+  (`Platform.Mobile.AppEntities.create_meeting/2`) all call it, and each
+  keeps only its own success and error display.
+
+  `attrs` are `create_meeting/1`'s and must carry `:created_by_user_id`.
+  The create's error is returned unchanged (e.g. `{:error, :project_archived}`
+  for a project that is not writable). A seating failure never fails the
+  room: the creator can still join, which seats them
+  (`Platform.Meetings.Membership.seat_creator/1`).
+  """
+  @spec create_instant_room(map()) :: {:ok, Meeting.t()} | {:error, term()}
+  def create_instant_room(attrs) when is_map(attrs) do
+    with {:ok, meeting} <- create_meeting(attrs) do
+      _ = Platform.Meetings.Membership.seat_creator(meeting)
+      {:ok, meeting}
+    end
+  end
+
+  @doc """
   Broadcast a presence change for a room.
 
   Sends `{:meeting_presence, %{room_id, event}}` on the room topic AND

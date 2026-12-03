@@ -48,9 +48,20 @@ defmodule PlatformWeb.CalendarLive.Mobile do
   attr(:busy, :map, required: true, doc: "date => calendar entry count")
   attr(:ext, :map, default: %{}, doc: "date => %{count, label} of extension items")
   attr(:week_start, :integer, default: 1, doc: "1 = Monday … 7 = Sunday")
+  attr(:meetings_on, :boolean, default: false)
+  attr(:meet_now_projects, :list, default: [])
+  attr(:meet_now_default_id, :string, default: nil)
 
   def controls(assigns) do
     anchor = if assigns.view == "day", do: assigns.sel_day, else: assigns.focus
+
+    assigns =
+      assign(
+        assigns,
+        :meet_now_default,
+        assigns.meetings_on &&
+          Enum.find(assigns.meet_now_projects, &(&1.id == assigns.meet_now_default_id))
+      )
 
     assigns =
       assign(assigns,
@@ -159,6 +170,39 @@ defmodule PlatformWeb.CalendarLive.Mobile do
           >
             {@shown_count}<.icon name="hero-chevron-down" class="size-3.5" />
           </button>
+          <%!-- Meet now's one-press glyph (canvas 01a23c30, Phone): a room in
+               the default project; the choice lives in the New sheet's row.
+               The visible circle is 36px and its target 44px. --%>
+          <span
+            :if={@meet_now_default}
+            id="m-meet-now-group"
+            data-meet-now-group
+            class="inline-flex shrink-0 [&.phx-click-loading]:pointer-events-none [&.phx-click-loading]:opacity-60"
+          >
+            <button
+              id="m-meet-now"
+              type="button"
+              data-role="m-meet-now"
+              data-meet-now-half
+              aria-label={"Meet now in #{@meet_now_default.name}"}
+              title={"Meet now in #{@meet_now_default.name}"}
+              phx-click={Components.meet_now_start("m-meet-now", @meet_now_default.id, nil)}
+              class={[
+                round_btn(),
+                "relative border border-subtle text-base-content hover:bg-base-200 before:absolute before:-inset-1 before:content-['']"
+              ]}
+            >
+              <.icon name="hero-video-camera" class="size-5" />
+            </button>
+            <span class="sr-only" role="status">
+              <span
+                id={"m-meet-now-announce-#{@meet_now_default.id}"}
+                class="hidden [&.phx-click-loading]:inline"
+              >
+                Starting a room in {@meet_now_default.name}
+              </span>
+            </span>
+          </span>
           <button
             type="button"
             phx-click="m_create_open"

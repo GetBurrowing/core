@@ -1,8 +1,8 @@
 defmodule PlatformWeb.CalendarLiveMeetNowTest do
   @moduledoc """
   Task 01a23a8a: Calendar's Meet now. One press starts an instant room
-  through `PlatformWeb.MeetingLive.start_instant_room/3` and takes the
-  viewer into it; no event form opens and no calendar event is written.
+  through `Platform.Meetings.create_instant_room/1` and takes the viewer
+  into it; no event form opens and no calendar event is written.
 
   Every "creates" and "creates nothing" claim reads the `meetings` table,
   not the page.
@@ -73,7 +73,7 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
     assert has_element?(view, "[data-role=m-create] [data-role=m-new-event]")
 
     for id <- ~w(calendar-list-meet-now calendar-meet-now calendar-m-meet-now) do
-      assert has_element?(view, "##{id}[phx-click=meet_now][phx-disable-with]")
+      assert has_element?(view, "##{id}[data-role=calendar-meet-now][phx-click*=meet_now]")
     end
   end
 
@@ -146,15 +146,20 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
       for id <- @placements do
         assert has_element?(
                  view,
-                 "##{id}[phx-click=meet_now][title='Meet now in #{first.name}']" <>
+                 "##{id}[phx-click*=meet_now][title='Meet now in #{first.name}']" <>
                    "[aria-label='Meet now in #{first.name}']",
                  "Meet now"
                )
 
+        caret_label =
+          if id == "calendar-m-meet-now",
+            do: "Change project for Meet now",
+            else: "Choose a project for Meet now"
+
         assert has_element?(
                  view,
-                 "button##{id}-caret[aria-label='Choose a project for Meet now']" <>
-                   "[aria-expanded=false][aria-controls=#{id}-menu]"
+                 "button##{id}-caret[aria-label='#{caret_label}']" <>
+                   "[aria-haspopup=menu][aria-expanded=false][aria-controls=#{id}-menu]"
                )
 
         menu = "##{id}-menu[role=menu]"
@@ -335,6 +340,324 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
       refute html =~ "<script>alert(1)</script>"
       assert html =~ "A&lt;script&gt;alert(1)&lt;/script&gt;&quot;x"
       assert has_element?(view, "#calendar-meet-now-menu [data-project-id='#{risky.id}']")
+    end
+  end
+
+  describe "the project on the button, starting, failing and the phone (task 01a23c2b stage 1)" do
+    @placements ~w(calendar-list-meet-now calendar-meet-now calendar-m-meet-now)
+
+    defp root_admin! do
+      n = System.unique_integer([:positive])
+
+      admin =
+        Repo.insert!(%Platform.Accounts.User{
+          email: "calendar-meet-now-admin-#{n}@example.test",
+          name: "Meet Now Admin #{n}",
+          oidc_sub: "calendar-meet-now-admin-#{n}"
+        })
+
+      acme = Platform.TenancyFixtures.acme_org_id()
+
+      case Repo.get_by(Platform.Tenancy.OrgMembership, user_id: admin.id, org_id: acme) do
+        nil ->
+          Repo.insert!(%Platform.Tenancy.OrgMembership{
+            user_id: admin.id,
+            org_id: acme,
+            role: "admin"
+          })
+
+        row ->
+          row |> Ecto.Changeset.change(%{role: "admin"}) |> Repo.update!()
+      end
+
+      admin
+    end
+
+    test "two projects: the main half names the default on its face; one project does not",
+         %{conn: conn} do
+      default = project!()
+      _other = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for id <- ~w(calendar-list-meet-now calendar-meet-now) do
+        assert has_element?(
+                 view,
+                 "##{id} [data-role=calendar-meet-now-project]",
+                 "· #{default.name}"
+               )
+      end
+
+      assert has_element?(
+               view,
+               "#calendar-m-meet-now [data-role=calendar-meet-now-project]",
+               "In #{default.name}"
+             )
+
+      # The phone row's Change is its own visible sibling, not inside the row.
+      assert has_element?(view, "#calendar-m-meet-now-caret", "Change")
+      refute has_element?(view, "#calendar-m-meet-now #calendar-m-meet-now-caret")
+    end
+
+    test "one project: no name on the button's face", %{conn: conn} do
+      _only = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for id <- @placements do
+        assert has_element?(view, "##{id}", "Meet now")
+        refute has_element?(view, "##{id} [data-role=calendar-meet-now-project]")
+      end
+    end
+
+    test "the menu: labelled Meet now in, items Start in <project>, the default first",
+         %{conn: conn, user: user} do
+      first = project!()
+      recent = project!()
+
+      {:ok, _meeting} =
+        Platform.Meetings.create_meeting(%{
+          project_id: recent.id,
+          name: "Earlier meeting",
+          created_by_user_id: user.id
+        })
+
+      {:ok, view, html} = live(conn, "/calendar")
+
+      for id <- @placements do
+        assert has_element?(view, "##{id}-heading", "Meet now in")
+        assert has_element?(view, "##{id}-menu[role=menu][aria-labelledby=#{id}-heading]")
+
+        assert has_element?(
+                 view,
+                 "##{id}-menu [data-project-id='#{recent.id}'][aria-label='Start in #{recent.name}, default']"
+               )
+
+        assert has_element?(
+                 view,
+                 "##{id}-menu [data-project-id='#{first.id}'][aria-label='Start in #{first.name}']"
+               )
+
+        # Escape anywhere in the control closes the list and returns focus
+        # to the caret.
+        [keydown] =
+          Regex.run(~r/id="#{id}-group"[^>]*phx-keydown="([^"]*)"/, html, capture: :all_but_first)
+
+        assert keydown =~ "focus"
+        assert keydown =~ "##{id}-caret"
+      end
+
+      # The default is listed first even though it sorts second by name.
+      [first_item | _] =
+        Regex.scan(~r/id="calendar-meet-now-menu".*?data-project-id="([^"]+)"/s, html,
+          capture: :all_but_first
+        )
+
+      assert first_item == [recent.id]
+    end
+
+    test "each press names the project it uses in its Starting label", %{conn: conn} do
+      default = project!()
+      other = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for id <- @placements do
+        assert has_element?(view, "##{id}-starting-#{default.id}", "Starting in #{default.name}…")
+        assert has_element?(view, "##{id}-starting-#{other.id}", "Starting in #{other.name}…")
+
+        main = view |> element("##{id}") |> render()
+        assert main =~ "##{id}-starting-#{default.id}"
+        refute main =~ "##{id}-starting-#{other.id}"
+
+        item = view |> element("##{id}-menu [data-project-id='#{other.id}']") |> render()
+        assert item =~ "##{id}-starting-#{other.id}"
+        assert item =~ "##{id}-announce-#{other.id}"
+        refute item =~ "##{id}-starting-#{default.id}"
+      end
+
+      assert has_element?(
+               view,
+               "#calendar-meet-now-announce-#{other.id}",
+               "Starting a room in #{other.name}"
+             )
+    end
+
+    test "a room that cannot start draws a line naming its project; Try again starts it there",
+         %{conn: conn, user: user} do
+      default = project!()
+      other = project!()
+      admin = root_admin!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      {:ok, archived} = Platform.Tasks.archive_project(admin, other)
+
+      html = view |> element("#calendar-meet-now-menu [data-project-id='#{other.id}']") |> render_click()
+
+      assert meetings_by(user) == []
+
+      for line <- ~w(calendar-meet-now-failure m-meet-now-failure) do
+        assert has_element?(
+                 view,
+                 "##{line}[role=status] [data-role=calendar-meet-now-failure][data-project-id='#{other.id}']",
+                 "Couldn't start a room in #{other.name}."
+               )
+
+        assert has_element?(view, "##{line} [data-role=calendar-meet-now-retry]", "Try again")
+      end
+
+      # Not the generic flash.
+      refute html =~ "Couldn&#39;t start a room. Try again."
+
+      {:ok, _} = Platform.Tasks.unarchive_project(admin, archived)
+
+      assert {:error, {:live_redirect, %{to: to}}} =
+               view
+               |> element("#calendar-meet-now-failure [data-role=calendar-meet-now-retry]")
+               |> render_click()
+
+      assert [%Meeting{} = meeting] = meetings_by(user)
+      assert to == "/meetings/#{meeting.slug}"
+      assert meeting.project_id == other.id
+      refute meeting.project_id == default.id
+    end
+
+    test "a second failure is a new line, and the close clears it", %{conn: conn} do
+      _default = project!()
+      other = project!()
+      admin = root_admin!()
+      {:ok, view, _html} = live(conn, "/calendar")
+      {:ok, _} = Platform.Tasks.archive_project(admin, other)
+
+      view |> element("#calendar-meet-now-menu [data-project-id='#{other.id}']") |> render_click()
+      assert has_element?(view, "#calendar-meet-now-failure-line-1")
+
+      view
+      |> element("#calendar-meet-now-failure [data-role=calendar-meet-now-retry]")
+      |> render_click()
+
+      assert has_element?(view, "#calendar-meet-now-failure-line-2[phx-mounted]")
+      refute has_element?(view, "#calendar-meet-now-failure-line-1")
+
+      view |> element("#calendar-meet-now-failure [data-role=calendar-meet-now-dismiss]") |> render_click()
+      refute has_element?(view, "[data-role=calendar-meet-now-failure]")
+    end
+
+    test "the phone glyph: named for the default, one press starts the room there",
+         %{conn: conn, user: user} do
+      _first = project!()
+      recent = project!()
+
+      {:ok, earlier} =
+        Platform.Meetings.create_meeting(%{
+          project_id: recent.id,
+          name: "Earlier meeting",
+          created_by_user_id: user.id
+        })
+
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert has_element?(
+               view,
+               "[data-role=m-controls] button#m-meet-now[data-role=m-meet-now]" <>
+                 "[aria-label='Meet now in #{recent.name}']"
+             )
+
+      assert {:error, {:live_redirect, %{to: to}}} =
+               view |> element("#m-meet-now") |> render_click()
+
+      assert [%Meeting{} = meeting] = meetings_by(user) |> Enum.reject(&(&1.id == earlier.id))
+      assert to == "/meetings/#{meeting.slug}"
+      assert meeting.project_id == recent.id
+    end
+
+    test "no project: no phone glyph", %{conn: conn} do
+      {:ok, view, _html} = live(conn, "/calendar")
+      refute has_element?(view, "#m-meet-now")
+    end
+
+    test "more than 8 projects: the list is a dialog with a filter, the default first",
+         %{conn: conn, user: user} do
+      projects = for _ <- 1..9, do: project!()
+      default = List.last(projects)
+      wanted = Enum.at(projects, 3)
+
+      {:ok, _meeting} =
+        Platform.Meetings.create_meeting(%{
+          project_id: default.id,
+          name: "Earlier meeting",
+          created_by_user_id: user.id
+        })
+
+      {:ok, view, html} = live(conn, "/calendar")
+
+      assert has_element?(
+               view,
+               "#calendar-meet-now-caret[aria-haspopup=dialog][aria-controls=calendar-meet-now-popover]"
+             )
+
+      assert has_element?(view, "#calendar-meet-now-popover[role=dialog]")
+      assert has_element?(view, "#calendar-meet-now-filter-input[aria-controls=calendar-meet-now-menu]")
+
+      [first_item | _] =
+        Regex.scan(~r/id="calendar-meet-now-menu".*?data-project-id="([^"]+)"/s, html,
+          capture: :all_but_first
+        )
+
+      assert first_item == [default.id]
+
+      # The unique padded counter is the tail of the name; upcased to prove
+      # the match ignores case.
+      tail = wanted.name |> String.slice(-6, 6) |> String.upcase()
+
+      view |> element("#calendar-meet-now-filter") |> render_change(%{"q" => tail})
+
+      assert has_element?(view, "#calendar-meet-now-menu [data-project-id='#{wanted.id}']")
+
+      for p <- projects, p.id != wanted.id do
+        refute has_element?(view, "#calendar-meet-now-menu [data-project-id='#{p.id}']")
+      end
+
+      view |> element("#calendar-meet-now-filter") |> render_change(%{"q" => "no such project"})
+      assert has_element?(view, "#calendar-meet-now-menu", "No project matches.")
+
+    end
+
+    test "eight projects: a menu without a filter", %{conn: conn} do
+      for _ <- 1..8, do: project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert has_element?(view, "#calendar-meet-now-caret[aria-haspopup=menu]")
+      refute has_element?(view, "#calendar-meet-now-filter-input")
+      refute has_element?(view, "#calendar-meet-now-popover[role=dialog]")
+    end
+
+    test "the default follows a meeting created while the page is open", %{
+      conn: conn,
+      user: user
+    } do
+      first = project!()
+      second = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert has_element?(view, "#calendar-meet-now[title='Meet now in #{first.name}']")
+
+      {:ok, _meeting} =
+        Platform.Meetings.create_meeting(%{
+          project_id: second.id,
+          name: "Made elsewhere",
+          created_by_user_id: user.id
+        })
+
+      # The broadcast reaches the LiveView before this render.
+      _ = render(view)
+
+      assert has_element?(view, "#calendar-meet-now[title='Meet now in #{second.name}']")
+
+      assert has_element?(
+               view,
+               "#calendar-meet-now [data-role=calendar-meet-now-project]",
+               second.name
+             )
+
+      assert has_element?(view, "#m-meet-now[aria-label='Meet now in #{second.name}']")
     end
   end
 
