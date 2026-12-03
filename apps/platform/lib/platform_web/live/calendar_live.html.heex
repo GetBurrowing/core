@@ -20,6 +20,8 @@
     calendars_shown={@calendars_shown}
     past_open={@past != nil}
     meetings_on={@meetings_on}
+    meet_now_projects={@meet_now_projects}
+    meet_now_default_id={@meet_now_default_id}
   />
 
   <section
@@ -60,6 +62,8 @@
       sel_day={@sel_day}
       zone={@zone}
       meetings_on={@meetings_on}
+      meet_now_projects={@meet_now_projects}
+      meet_now_default_id={@meet_now_default_id}
     />
     <%!-- Below lg (canvas 01a2111c): two rows of controls, the month pushed
          open under them, then the agenda or the Day view. --%>
@@ -138,7 +142,9 @@
           <.meet_now_button
             :if={@meetings_on}
             id="calendar-m-meet-now"
-            class="mt-2 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full border border-subtle text-sm font-semibold hover:bg-base-200"
+            variant={:sheet}
+            projects={@meet_now_projects}
+            default_project_id={@meet_now_default_id}
           />
           <p class="mt-3 pb-2 text-sm text-subtle" data-role="m-create-no-agent">
             No agent can draft events for you yet. Give one access in
@@ -161,7 +167,9 @@
           <.meet_now_button
             :if={@meetings_on}
             id="calendar-m-meet-now"
-            class="mt-2 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full border border-subtle text-sm font-semibold hover:bg-base-200"
+            variant={:sheet}
+            projects={@meet_now_projects}
+            default_project_id={@meet_now_default_id}
           />
         </div>
       </div>

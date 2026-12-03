@@ -45,27 +45,154 @@ defmodule PlatformWeb.CalendarLive.Components do
   # ── Meet now ───────────────────────────────────────────────────────────
 
   attr(:id, :string, required: true)
-  attr(:class, :any, required: true)
+  attr(:variant, :atom, default: :ghost, values: [:ghost, :sheet])
+  attr(:projects, :list, default: [])
+  attr(:default_project_id, :string, default: nil)
 
   @doc """
-  Meet now: one press starts an instant room and takes the viewer into it
-  (`CalendarLive`'s `meet_now`). Drawn beside each New event control, as the
-  secondary action. `phx-disable-with` keeps a double press to one room.
+  Meet now: one press starts an instant room in the viewer's default project
+  and takes them into it (`CalendarLive`'s `meet_now`). Drawn beside each
+  New event control, as the secondary action. `phx-disable-with` keeps a
+  double press to one room.
+
+  `projects` is the viewer's own projects and `default_project_id` the one a
+  plain press lands in; the button's `title` and `aria-label` name it. With
+  two or more projects the button is split: a caret opens a menu of the
+  projects, and choosing one starts the room there (`meet_now` with
+  `project_id`). With one project, or none, it is the plain button.
+
+  `:ghost` is the desktop pill, its menu a popover under the button (the
+  split and menu of `MeetingBarLive`'s Leave control). `:sheet` is the phone
+  New sheet's full-width button; the sheet scrolls and would clip a popover,
+  so its menu opens in the flow under the button.
+
+  Click-away is bound on the whole control, not the menu, so a second press
+  on the caret closes the menu instead of closing and reopening it.
   """
   def meet_now_button(assigns) do
+    default = Enum.find(assigns.projects, &(&1.id == assigns.default_project_id))
+
+    assigns =
+      assigns
+      |> assign(:label, if(default, do: "Meet now in #{default.name}", else: "Meet now"))
+      |> assign(:split?, match?([_, _ | _], assigns.projects))
+      |> assign(:menu_id, assigns.id <> "-menu")
+      |> assign(:caret_id, assigns.id <> "-caret")
+
     ~H"""
     <button
+      :if={!@split?}
       id={@id}
       type="button"
       phx-click="meet_now"
       phx-disable-with="Starting…"
       data-role="calendar-meet-now"
-      class={@class}
+      title={@label}
+      aria-label={@label}
+      class={meet_now_class(@variant, :alone)}
     >
       <.icon name="hero-video-camera" class="size-3.5" /> Meet now
     </button>
+    <span
+      :if={@split?}
+      id={@id <> "-split"}
+      data-role="calendar-meet-now-split"
+      phx-click-away={meet_now_menu_close(@menu_id, @caret_id)}
+      class={meet_now_class(@variant, :wrap)}
+    >
+      <button
+        id={@id}
+        type="button"
+        phx-click="meet_now"
+        phx-disable-with="Starting…"
+        data-role="calendar-meet-now"
+        title={@label}
+        aria-label={@label}
+        class={meet_now_class(@variant, :main)}
+      >
+        <.icon name="hero-video-camera" class="size-3.5" /> Meet now
+      </button>
+      <button
+        id={@caret_id}
+        type="button"
+        data-role="calendar-meet-now-caret"
+        aria-label="Choose a project for Meet now"
+        title="Choose a project for Meet now"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        aria-controls={@menu_id}
+        phx-click={
+          JS.toggle(to: "##{@menu_id}") |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+        }
+        class={meet_now_class(@variant, :caret)}
+      >
+        <.icon name="hero-chevron-down" class="size-3.5" />
+      </button>
+      <span
+        id={@menu_id}
+        role="menu"
+        aria-label="Meet now in a project"
+        data-role="calendar-meet-now-menu"
+        phx-window-keydown={meet_now_menu_close(@menu_id, @caret_id)}
+        phx-key="Escape"
+        class={meet_now_class(@variant, :menu)}
+      >
+        <button
+          :for={project <- @projects}
+          type="button"
+          role="menuitem"
+          data-project-id={project.id}
+          data-default={to_string(project.id == @default_project_id)}
+          aria-current={project.id == @default_project_id && "true"}
+          phx-click={
+            meet_now_menu_close(@menu_id, @caret_id)
+            |> JS.push("meet_now", value: %{project_id: project.id})
+          }
+          class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold text-base-content hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          <span class="min-w-0 flex-1 truncate">{project.name}</span>
+          <span
+            :if={project.id == @default_project_id}
+            data-role="calendar-meet-now-default"
+            class="shrink-0 text-xs font-normal text-subtle"
+          >
+            Default
+          </span>
+        </button>
+      </span>
+    </span>
     """
   end
+
+  defp meet_now_menu_close(menu_id, caret_id) do
+    JS.hide(to: "##{menu_id}")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "##{caret_id}")
+  end
+
+  @sheet_btn "inline-flex h-11 items-center justify-center gap-1.5 border border-subtle text-sm font-semibold hover:bg-base-200"
+
+  defp meet_now_class(:ghost, :alone), do: @ghost_btn
+  defp meet_now_class(:ghost, :wrap), do: "relative inline-flex"
+  defp meet_now_class(:ghost, :main), do: [@ghost_btn, "rounded-r-none"]
+
+  defp meet_now_class(:ghost, :caret),
+    do:
+      "inline-flex h-8 items-center rounded-r-full border border-l-0 border-subtle pl-1.5 pr-2 text-base-content hover:bg-base-300"
+
+  defp meet_now_class(:ghost, :menu),
+    do:
+      "absolute right-0 top-full z-[60] mt-1.5 hidden max-h-72 w-max min-w-44 max-w-64 overflow-y-auto rounded-xl border border-edge bg-base-100 p-1 text-base-content shadow-lg"
+
+  defp meet_now_class(:sheet, :alone), do: [@sheet_btn, "mt-2 w-full rounded-full"]
+  defp meet_now_class(:sheet, :wrap), do: "mt-2 flex flex-wrap"
+  defp meet_now_class(:sheet, :main), do: [@sheet_btn, "min-w-0 flex-1 rounded-l-full"]
+
+  defp meet_now_class(:sheet, :caret),
+    do: [@sheet_btn, "w-12 shrink-0 rounded-r-full border-l-0"]
+
+  defp meet_now_class(:sheet, :menu),
+    do:
+      "mt-2 hidden max-h-60 w-full overflow-y-auto rounded-box border border-edge bg-base-100 p-1"
 
   # ── list pane (index.html `.list`, app.js `renderList`) ────────────────
 
@@ -80,6 +207,8 @@ defmodule PlatformWeb.CalendarLive.Components do
   attr(:past_open, :boolean, default: false)
 
   attr(:meetings_on, :boolean, default: false)
+  attr(:meet_now_projects, :list, default: [])
+  attr(:meet_now_default_id, :string, default: nil)
 
   @doc "The 270px desktop list pane: header, mini month, nav rows, calendar toggles."
   def list_pane(assigns) do
@@ -91,7 +220,12 @@ defmodule PlatformWeb.CalendarLive.Components do
     >
       <div class="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-edge px-3">
         <h2 class="m-0 flex-1 text-[17px] font-[650]">Calendar</h2>
-        <.meet_now_button :if={@meetings_on} id="calendar-list-meet-now" class={ghost_btn()} />
+        <.meet_now_button
+          :if={@meetings_on}
+          id="calendar-list-meet-now"
+          projects={@meet_now_projects}
+          default_project_id={@meet_now_default_id}
+        />
         <button id="calendar-new" type="button" phx-click="new" class={primary_btn()}>
           + New
         </button>
@@ -519,6 +653,8 @@ defmodule PlatformWeb.CalendarLive.Components do
   attr(:sel_day, Date, required: true)
   attr(:zone, :string, required: true)
   attr(:meetings_on, :boolean, default: false)
+  attr(:meet_now_projects, :list, default: [])
+  attr(:meet_now_default_id, :string, default: nil)
 
   @doc "The main pane header at `lg`; below it the phone controls are `CalendarLive.Mobile.controls/1`."
   def cal_header(assigns) do
@@ -536,7 +672,12 @@ defmodule PlatformWeb.CalendarLive.Components do
       </span>
       <span class="flex-1"></span>
       <.view_switch view={@view} />
-      <.meet_now_button :if={@meetings_on} id="calendar-meet-now" class={ghost_btn()} />
+      <.meet_now_button
+        :if={@meetings_on}
+        id="calendar-meet-now"
+        projects={@meet_now_projects}
+        default_project_id={@meet_now_default_id}
+      />
       <button type="button" class={primary_btn()} phx-click="new" id="calendar-new-event">
         + New event
       </button>

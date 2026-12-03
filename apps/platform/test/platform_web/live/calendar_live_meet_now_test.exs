@@ -127,6 +127,212 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
     assert meetings_by(user) == []
   end
 
+  describe "choosing the project (task 01a23c2b)" do
+    @placements ~w(calendar-list-meet-now calendar-meet-now calendar-m-meet-now)
+
+    test "two projects: each placement has a caret and a menu of both, the default marked",
+         %{conn: conn} do
+      # Projects list by name, so `first` is the default with no prior meeting.
+      first = project!()
+      second = project!()
+
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for id <- @placements do
+        assert has_element?(
+                 view,
+                 "##{id}[phx-click=meet_now][title='Meet now in #{first.name}']" <>
+                   "[aria-label='Meet now in #{first.name}']",
+                 "Meet now"
+               )
+
+        assert has_element?(
+                 view,
+                 "button##{id}-caret[aria-label='Choose a project for Meet now']" <>
+                   "[aria-expanded=false][aria-controls=#{id}-menu]"
+               )
+
+        menu = "##{id}-menu[role=menu]"
+
+        assert has_element?(
+                 view,
+                 "#{menu} [role=menuitem][data-project-id='#{first.id}']",
+                 first.name
+               )
+
+        assert has_element?(
+                 view,
+                 "#{menu} [role=menuitem][data-project-id='#{second.id}']",
+                 second.name
+               )
+
+        # Exactly one row is marked, and it is the default project's.
+        assert has_element?(
+                 view,
+                 "#{menu} [data-project-id='#{first.id}'][data-default=true][aria-current=true]",
+                 "Default"
+               )
+
+        assert has_element?(view, "#{menu} [data-project-id='#{second.id}'][data-default=false]")
+        refute has_element?(view, "#{menu} [data-project-id='#{second.id}'][aria-current]")
+        refute has_element?(view, "#{menu} [data-project-id='#{second.id}']", "Default")
+      end
+
+      # One element per id: the phone sheet draws one of its two layouts.
+      html = render(view)
+
+      for id <- @placements, suffix <- ["", "-caret", "-menu"] do
+        assert length(String.split(html, ~s(id="#{id}#{suffix}"))) == 2
+      end
+    end
+
+    test "the default mark follows the viewer's most recent meeting", %{conn: conn, user: user} do
+      first = project!()
+      recent = project!()
+
+      {:ok, _meeting} =
+        Platform.Meetings.create_meeting(%{
+          project_id: recent.id,
+          name: "Earlier meeting",
+          created_by_user_id: user.id
+        })
+
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert has_element?(view, "#calendar-meet-now[title='Meet now in #{recent.name}']")
+
+      assert has_element?(
+               view,
+               "#calendar-meet-now-menu [data-project-id='#{recent.id}'][data-default=true]"
+             )
+
+      assert has_element?(
+               view,
+               "#calendar-meet-now-menu [data-project-id='#{first.id}'][data-default=false]"
+             )
+    end
+
+    for id <- ~w(calendar-list-meet-now calendar-meet-now calendar-m-meet-now) do
+      test "#{id}: choosing the other project creates exactly one room there", %{
+        conn: conn,
+        user: user
+      } do
+        default = project!()
+        other = project!()
+        {:ok, view, _html} = live(conn, "/calendar")
+        events_before = event_count()
+
+        assert {:error, {:live_redirect, %{to: to}}} =
+                 view
+                 |> element("##{unquote(id)}-menu [data-project-id='#{other.id}']")
+                 |> render_click()
+
+        assert [%Meeting{} = meeting] = meetings_by(user)
+        assert to == "/meetings/#{meeting.slug}"
+        assert meeting.project_id == other.id
+        refute meeting.project_id == default.id
+        assert event_count() == events_before
+      end
+    end
+
+    test "the plain press still lands in the default project", %{conn: conn, user: user} do
+      default = project!()
+      _other = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert {:error, {:live_redirect, %{to: to}}} =
+               view |> element("#calendar-meet-now") |> render_click()
+
+      assert [%Meeting{} = meeting] = meetings_by(user)
+      assert to == "/meetings/#{meeting.slug}"
+      assert meeting.project_id == default.id
+    end
+
+    test "a project the viewer cannot see: flash and no meeting" do
+      # The shared user sits in the root org and sees every project, so this
+      # viewer belongs to one tenant org and the hidden project to another.
+      n = System.unique_integer([:positive])
+      mine_org = Platform.TenancyFixtures.tenant_org_id("meet-now-mine-#{n}")
+      other_org = Platform.TenancyFixtures.tenant_org_id("meet-now-other-#{n}")
+
+      user =
+        Repo.insert!(%Platform.Accounts.User{
+          email: "calendar-meet-now-tenant-#{n}@example.test",
+          name: "Meet Now Tenant User #{n}",
+          oidc_sub: "calendar-meet-now-tenant-#{n}"
+        })
+
+      Repo.insert!(%Platform.Tenancy.OrgMembership{
+        user_id: user.id,
+        org_id: mine_org,
+        role: "member"
+      })
+
+      {:ok, mine} = Platform.Tasks.create_project(%{name: "Mine #{n}", org_id: mine_org})
+      {:ok, hidden} = Platform.Tasks.create_project(%{name: "Hidden #{n}", org_id: other_org})
+
+      assert Enum.map(Platform.Tasks.list_projects_for_user(user), & &1.id) == [mine.id]
+      before = Repo.aggregate(Meeting, :count)
+
+      conn = init_test_session(Phoenix.ConnTest.build_conn(), current_user_id: user.id)
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for forged <- [hidden.id, Ecto.UUID.generate(), "", "not-a-uuid", %{"a" => "b"}] do
+        html = render_click(view, "meet_now", %{"project_id" => forged})
+        assert html =~ "You can&#39;t start a meeting in that project."
+      end
+
+      assert Repo.aggregate(Meeting, :count) == before
+      assert meetings_by(user) == []
+
+      # The same event with the viewer's own project does create a room, so
+      # the refusals above are about the project and not the event.
+      assert {:error, {:live_redirect, %{to: "/meetings/" <> slug}}} =
+               render_click(view, "meet_now", %{"project_id" => mine.id})
+
+      assert Repo.get_by!(Meeting, slug: slug).project_id == mine.id
+    end
+
+    test "one project: the plain button names it, with no caret and no menu", %{conn: conn} do
+      project = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for id <- @placements do
+        assert has_element?(view, "##{id}[title='Meet now in #{project.name}']", "Meet now")
+        refute has_element?(view, "##{id}-caret")
+        refute has_element?(view, "##{id}-menu")
+      end
+
+      refute has_element?(view, "[data-role=calendar-meet-now-caret]")
+      refute has_element?(view, "[data-role=calendar-meet-now-menu]")
+    end
+
+    test "no project: the plain button, no caret, no project in its label", %{conn: conn} do
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      for id <- @placements do
+        assert has_element?(view, "##{id}[title='Meet now']", "Meet now")
+        refute has_element?(view, "##{id}-caret")
+      end
+    end
+
+    test "a project name is escaped in the label and the menu", %{conn: conn} do
+      {:ok, risky} =
+        Platform.Tasks.create_project(%{
+          name: ~s|A<script>alert(1)</script>"x|,
+          org_id: Platform.TenancyFixtures.acme_org_id()
+        })
+
+      _other = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+      html = render(view)
+
+      refute html =~ "<script>alert(1)</script>"
+      assert html =~ "A&lt;script&gt;alert(1)&lt;/script&gt;&quot;x"
+      assert has_element?(view, "#calendar-meet-now-menu [data-project-id='#{risky.id}']")
+    end
+  end
+
   test "default_meeting_project_id/1 is nil for no user and for a user with no project", %{
     user: user
   } do
