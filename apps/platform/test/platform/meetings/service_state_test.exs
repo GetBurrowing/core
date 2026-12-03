@@ -605,7 +605,10 @@ defmodule Platform.Meetings.ServiceStateTest do
     # On origin/main 71de46f the same body observed the device segment
     # ACCEPTED after the join (the room stayed on the device tier until the
     # first primary segment), so both sources persisted the same speech.
-    test "the transcriber joining a no-env baseline room switches to the server at once",
+    # The busiest install runs a server transcriber with NO MEETINGS_* render
+    # settings: Readiness says :stt_not_rendered there, and the join must
+    # still switch, or the device and the server transcribe the same speech.
+    test "no render settings + transcriber joins: switches to primary, drops baseline, device segments refused",
          %{room: room} do
       Application.put_env(:platform, :meetings_rendered, %{})
       Readiness.Cache.clear()
