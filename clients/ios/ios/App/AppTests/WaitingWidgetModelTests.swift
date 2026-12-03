@@ -7,7 +7,10 @@ import XCTest
 /// test per canvas inventory row. Hosts are example.test only; two installs
 /// share the display name "Burrow" so their labels are host labels.
 final class WaitingWidgetModelTests: XCTestCase {
-    private let now = Date()
+    /// A whole second. `iso(_:)` writes whole seconds and ISO8601DateFormatter
+    /// rounds a time within ~0.3 ms of the next second UP, so with a raw
+    /// `Date()` a row 180 minutes old could read 179 minutes ("2h", not "3h").
+    private let now = Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down))
     private let one = "app.one.example.test"
     private let two = "app.two.example.test"
     private let lab = "lab.example.test"
