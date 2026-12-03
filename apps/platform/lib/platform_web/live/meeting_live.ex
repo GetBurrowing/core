@@ -1047,7 +1047,8 @@ defmodule PlatformWeb.MeetingLive do
       # matches the path against `/meetings/<slug>` exactly, keeps
       # recognising the room. No visual change.
       {:ok, %{slug: canonical}} when is_binary(canonical) and canonical != slug ->
-        {:noreply, push_patch(socket, to: canonical_meeting_path(canonical, params), replace: true)}
+        {:noreply,
+         push_patch(socket, to: canonical_meeting_path(canonical, params), replace: true)}
 
       {:ok, %{id: id}} when is_binary(id) and id == socket.assigns.meeting.id ->
         {:noreply, socket}
