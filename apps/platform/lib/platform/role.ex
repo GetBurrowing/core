@@ -307,6 +307,11 @@ defmodule Platform.Role do
     # Polls Burrow Cloud's install link on a timer and applies it (task
     # 01a22918 stage 1): it acts. `:ignore` unless the link env is set.
     Platform.Hosting.CloudLink,
+    # Franchise rollup (task 01a23287 stage 3): a location's timed push to
+    # its headquarters and headquarters' raw-item purge. Both act on a
+    # timer and `:ignore` unless the install holds that role.
+    Platform.Rollup.Pusher,
+    Platform.Rollup.Sweeper,
     # Scheduled pack application belongs to the full node only.
     Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
@@ -341,7 +346,9 @@ defmodule Platform.Role do
     Platform.Memory.Insights.Disseminator,
     # Each node would send its own batch under one install id.
     Platform.Sharing.UsageBatcher,
-    Platform.InstructionPacks.Poller
+    Platform.InstructionPacks.Poller,
+    # Each node would push the same rollup feed to headquarters.
+    Platform.Rollup.Pusher
   ]
 
   # ── stage 4 tables ─────────────────────────────────────────────────────
@@ -608,6 +615,13 @@ defmodule Platform.Role do
       class: :background,
       note:
         "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/rollup/pusher.ex",
+      class: :background,
+      note:
+        "a rollup location's feed push to its headquarters install on its own timer, full node only, `:ignore` unless the role is child (task 01a23287 stage 3)"
     },
     %{
       kind: :http,

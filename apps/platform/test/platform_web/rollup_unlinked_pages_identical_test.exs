@@ -8,7 +8,7 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
 
   The goldens under `test/support/rollup_goldens/<config>/` were captured
   at the BASE sha (the merge-base with main before stage 1) by the
-  committed `test/support/rollup_goldens/capture.exs`, on the moon test rig.
+  committed `test/support/rollup_goldens/capture.exs`, on the core test rig.
   This test requires the same file, so seeding, rendering and masking are
   the same code on both sides. Routes: the dead and connected renders of
   `/admin`, `/org_memory`, `/org_memory/<a seeded page>`, `/chat` and

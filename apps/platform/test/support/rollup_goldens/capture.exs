@@ -5,7 +5,7 @@
 #
 #   * CAPTURE, at the BASE sha (the merge-base with main before stage 1, where
 #     no rollup code exists). Copy this file into that checkout as
-#     `apps/platform/test/rollup_goldens_capture_test.exs` and run, on the moon
+#     `apps/platform/test/rollup_goldens_capture_test.exs` and run, on the core
 #     test rig, with an output directory:
 #
 #         ROLLUP_GOLDENS_OUT=/app/goldens_out \
