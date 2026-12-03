@@ -88,6 +88,14 @@ defmodule Platform.Meetings.ServiceState do
     :transcription_off
   ]
 
+  # Why an assistant seeded offline is the install's normal setup, not an
+  # outage (task 01a23a63): no meeting voice runtime was ever connected (or
+  # the assistant was never created) AND there is no text backup at all.
+  # Closed list. NOT here: `:voice_runtime_offline` (a runtime exists and is
+  # not answering), `:assistant_ambiguous`, and a backup that exists but
+  # cannot answer (`:backup_not_answerable`).
+  @assistant_baseline_runtime_reasons [:voice_runtime_missing, :assistant_not_seeded]
+
   @type tier :: :normal | :switched | :reduced | :down
 
   # ── Client API ────────────────────────────────────────────────────────
@@ -124,6 +132,17 @@ defmodule Platform.Meetings.ServiceState do
   @spec baseline?(map()) :: boolean()
   def baseline?(%{tier: :reduced, source: "device", baseline: true}), do: true
   def baseline?(_transcription), do: false
+
+  @doc """
+  True when an assistant map is offline as the install's baseline: seeded
+  there because the install has no meeting voice runtime and no text backup
+  at all (task 01a23a63). False for a runtime that exists and is not
+  answering, for a backup that cannot answer, and after any later report
+  about the assistant (a failed hand-off included), which drops the flag.
+  """
+  @spec assistant_baseline?(map()) :: boolean()
+  def assistant_baseline?(%{tier: :down, reason: :no_backup, baseline: true}), do: true
+  def assistant_baseline?(_assistant), do: false
 
   @doc "First sight of a room: seed it from Readiness, once."
   def open(%Room{id: room_id}), do: call({:open, room_id})
@@ -387,8 +406,13 @@ defmodule Platform.Meetings.ServiceState do
     current = ensure_opened(room_id)
     service = Map.fetch!(current, key)
 
+    # A report about a baseline service is a real event even when the tier
+    # and reason repeat (a hand-off that found no backup): it replaces the
+    # map, which drops `baseline` (task 01a23a63).
+    baseline? = Map.has_key?(service, :baseline)
+
     next =
-      if service.tier == tier and service.reason == reason,
+      if service.tier == tier and service.reason == reason and not baseline?,
         do: current,
         else: Map.put(current, key, %{tier: tier, since: DateTime.utc_now(), reason: reason})
 
@@ -694,8 +718,17 @@ defmodule Platform.Meetings.ServiceState do
       case {pieces[:assistant_runtime], pieces[:assistant_backup]} do
         {%{state: :ok}, _} -> base.assistant
         {_, %{state: :ok}} -> base.assistant
-        {%{}, %{}} -> %{base.assistant | tier: :down, reason: :no_backup}
-        _ -> base.assistant
+
+        # Never set up: no runtime, no backup. Offline, as the baseline.
+        {%{state: :missing, reason: runtime}, %{state: :missing, reason: :no_backup}}
+        when runtime in @assistant_baseline_runtime_reasons ->
+          Map.merge(base.assistant, %{tier: :down, reason: :no_backup, baseline: true})
+
+        {%{}, %{}} ->
+          %{base.assistant | tier: :down, reason: :no_backup}
+
+        _ ->
+          base.assistant
       end
 
     %{base | transcription: transcription, assistant: assistant}

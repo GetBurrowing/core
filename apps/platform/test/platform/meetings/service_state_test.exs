@@ -12,6 +12,7 @@ defmodule Platform.Meetings.ServiceStateTest do
   use Platform.DataCase, async: false
 
   alias Platform.Accounts.User
+  alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings
@@ -20,6 +21,7 @@ defmodule Platform.Meetings.ServiceStateTest do
   alias Platform.Meetings.Readiness
   alias Platform.Meetings.ServiceState
   alias Platform.Repo
+  alias PlatformWeb.Components.Meetings.ServiceNotice
 
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Repo, {:shared, self()})
@@ -715,6 +717,108 @@ defmodule Platform.Meetings.ServiceStateTest do
 
       assert {:ok, _} = DeviceTranscription.accept(caller, %{"text" => "we ship on Tuesday"})
       assert ServiceState.baseline?(ServiceState.get(room.id).transcription)
+    end
+  end
+
+  describe "the install's normal setup shows no notice (task 01a23a63)" do
+    setup do
+      saved = Application.fetch_env(:platform, :meeting_assistant_backup)
+
+      on_exit(fn ->
+        case saved do
+          {:ok, v} -> Application.put_env(:platform, :meeting_assistant_backup, v)
+          :error -> Application.delete_env(:platform, :meeting_assistant_backup)
+        end
+      end)
+
+      :ok
+    end
+
+    defp notice_ids(state), do: state |> ServiceNotice.notices() |> Enum.map(& &1.id)
+
+    test "no server route (:stt_not_rendered): no device notice, no mark; a real fall shows both",
+         %{room: room} do
+      state = seed!(room, %{})
+      assert state.transcription.reason == :stt_not_rendered
+      assert {state.transcription.tier, state.transcription.source} == {:reduced, "device"}
+
+      refute :transcription_device in notice_ids(state)
+      assert ServiceNotice.mark_tier(state.transcription) == nil
+      assert ServiceNotice.transcription_label(state.transcription) == nil
+
+      # Server transcription serves, then the device takes over: a fall.
+      :ok = ServiceState.segment_source(room, "primary")
+      :ok = ServiceState.segment_source(room, "device")
+      fallen = ServiceState.get(room.id)
+      assert fallen.transcription.reason == :no_server_transcription
+      refute Map.has_key?(fallen.transcription, :baseline)
+
+      assert :transcription_device in notice_ids(fallen)
+      assert ServiceNotice.mark_tier(fallen.transcription) == :reduced
+    end
+
+    test "a lost key seeds the device tier with its notice", %{room: room} do
+      state = seed!(room, %{transcription: "off", off_reason: "stt_key_source_missing"})
+      assert {state.transcription.tier, state.transcription.source} == {:reduced, "device"}
+      assert :transcription_device in notice_ids(state)
+      assert ServiceNotice.mark_tier(state.transcription) == :reduced
+    end
+
+    test "no assistant runtime and no backup: no offline notice until a hand-off finds none",
+         %{room: room} do
+      Application.put_env(:platform, :meeting_assistant_backup, :none)
+      pieces = Readiness.pieces()
+      assert pieces.assistant_runtime.state == :missing
+      assert pieces.assistant_backup == %{state: :missing, reason: :no_backup}
+
+      state = seed!(room, %{transcription: "on", stt_primary: "local"})
+      assert %{tier: :down, reason: :no_backup} = state.assistant
+      assert ServiceState.assistant_baseline?(state.assistant)
+      assert notice_ids(state) == []
+      assert ServiceNotice.mark_tier(state.assistant) == nil
+      assert ServiceNotice.assistant_label(state.assistant) == nil
+
+      # Someone asked the assistant and the hand-off found no backup: the
+      # same tier and reason, reported. Now it is said.
+      _ = drain_broadcasts()
+      :ok = ServiceState.assistant(room.id, :down, :no_backup)
+      asked = ServiceState.get(room.id)
+      refute Map.has_key?(asked.assistant, :baseline)
+      assert notice_ids(asked) == [:assistant_offline]
+      assert ServiceNotice.mark_tier(asked.assistant) == :down
+      assert [%{assistant: %{tier: :down}}] = drain_broadcasts()
+
+      # Repeating it is not a transition.
+      :ok = ServiceState.assistant(room.id, :down, :no_backup)
+      assert drain_broadcasts() == []
+    end
+
+    test "an assistant runtime that exists and is not answering still reads offline",
+         %{room: room} do
+      user = human!(room)
+
+      agent =
+        Repo.get_by(Agent, slug: "meeting-assistant") ||
+          %Agent{}
+          |> Agent.changeset(%{slug: "meeting-assistant", name: "Assistant", status: "active"})
+          |> Repo.insert!()
+
+      # A voice runtime with no socket: set up, not answering.
+      {:ok, _runtime, _token} =
+        Platform.Federation.register_voice_runtime(user.id, agent, %{
+          metadata: %{"client_info" => %{"features" => ["meeting_voice"]}}
+        })
+
+      Application.put_env(:platform, :meeting_assistant_backup, :none)
+      Readiness.Cache.clear()
+      runtime_piece = Readiness.pieces().assistant_runtime
+      assert runtime_piece == %{state: :down, reason: :voice_runtime_offline}
+
+      state = seed!(room, %{transcription: "on", stt_primary: "local"})
+      assert %{tier: :down, reason: :no_backup} = state.assistant
+      refute ServiceState.assistant_baseline?(state.assistant)
+      assert notice_ids(state) == [:assistant_offline]
+      assert ServiceNotice.mark_tier(state.assistant) == :down
     end
   end
 end
