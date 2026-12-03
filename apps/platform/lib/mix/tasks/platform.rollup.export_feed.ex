@@ -9,7 +9,7 @@ defmodule Mix.Tasks.Platform.Rollup.ExportFeed do
 
   Works on ANY install: no licence, no Burrow Cloud link and no network.
   The feed is the customer's own data in an open format; building a rollup
-  on it without Kobo is allowed.
+  on it without the vendor is allowed.
 
   `--since` is the lower cursor (exclusive, ISO 8601 with an offset);
   without it the whole history is exported. The task prints one line: the

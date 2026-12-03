@@ -112,6 +112,10 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/rollup/limits.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a23287 stage 1: (1) `check_target/2` casts a space limit's `target_id` (a LiveView event value from stage 5 on) with Platform.UUID.cast/1 before the `s.id == ^id` exists? query, and a malformed id is `{:error, :not_a_channel}`; (2) `fetch/1` casts `clear/2`'s limit id before `Repo.get(RollupLimit)`, and a malformed id is `{:error, :not_found}`. Pinned by limits_test.exs \"malformed ids are refused, not raised\""},
+    {"platform/rollup/limits.ex", :get, "RollupLimit", 1, :must_cast,
+     "task 01a23287 stage 1: `fetch/1` reaches `Repo.get(RollupLimit, id)` only with the id Platform.UUID.cast/1 returned; a malformed id is nil, so `clear/2` answers `{:error, :not_found}`"},
     {"platform_web/live/admin_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`handle_event(\"agent_usage_resume\")` guards the LiveView `agent_id` param before it reaches Agent's UUIDv7 primary key; a malformed id is a flash, not a raise"},
     {"platform_web/components/agent_usage_panel.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1288,6 +1292,11 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a23287 stage 1: `active_row/2` (two clauses) pins a limit's
+    # category and target id. `set/3` reaches it only after the changeset is
+    # valid and `check_target/2` cast a space target, so the target is nil or
+    # a canonical UUID.
+    "platform/rollup/limits.ex" => 2,
     # Task 01a1934d stage 5: `acknowledged?/1` pins the viewer's user id,
     # already checked with Platform.UUID.valid?/1 in the same function.
     "platform/chat/ai_disclosure.ex" => 1,

@@ -56,22 +56,27 @@ defmodule Platform.Rollup.Limits do
           {:ok, RollupLimit.t()} | {:error, :forbidden | :not_a_channel | Ecto.Changeset.t()}
   def set(actor, category, target_id \\ nil) do
     with :ok <- authorize(actor),
-         :ok <- check_target(category, target_id) do
+         {:ok, target_id} <- check_target(category, target_id),
+         %Ecto.Changeset{valid?: true} = changeset <- new_changeset(actor, category, target_id) do
+      # Only a valid changeset reaches the lookup, so its `where:` clauses
+      # see a known category and a nil or already-cast target id.
       case active_row(category, target_id) do
-        %RollupLimit{} = existing ->
-          {:ok, existing}
-
-        nil ->
-          %{
-            category: category,
-            target_id: target_id,
-            set_by_user_id: actor.id,
-            set_at: DateTime.utc_now()
-          }
-          |> RollupLimit.create_changeset()
-          |> Repo.insert()
+        %RollupLimit{} = existing -> {:ok, existing}
+        nil -> Repo.insert(changeset)
       end
+    else
+      %Ecto.Changeset{} = invalid -> {:error, invalid}
+      {:error, _} = error -> error
     end
+  end
+
+  defp new_changeset(actor, category, target_id) do
+    RollupLimit.create_changeset(%{
+      category: category,
+      target_id: target_id,
+      set_by_user_id: actor.id,
+      set_at: DateTime.utc_now()
+    })
   end
 
   @doc """
@@ -165,6 +170,8 @@ defmodule Platform.Rollup.Limits do
 
   defp authorize(_), do: {:error, :forbidden}
 
+  # A space target is cast here (it can arrive from a LiveView event) and
+  # must be a channel the feed carries; the cast id replaces the raw one.
   defp check_target("space", target_id) when is_binary(target_id) do
     case Platform.UUID.cast(target_id) do
       {:ok, id} ->
@@ -173,15 +180,15 @@ defmodule Platform.Rollup.Limits do
           |> where([s], s.id == ^id)
           |> Repo.exists?()
 
-        if eligible?, do: :ok, else: {:error, :not_a_channel}
+        if eligible?, do: {:ok, id}, else: {:error, :not_a_channel}
 
       :error ->
         {:error, :not_a_channel}
     end
   end
 
-  # Category validation (and a missing space target) is the changeset's job.
-  defp check_target(_category, _target_id), do: :ok
+  # Any other non-nil target is refused by the changeset before a lookup.
+  defp check_target(_category, target_id), do: {:ok, target_id}
 
   defp active_row(category, nil) do
     from(l in RollupLimit,

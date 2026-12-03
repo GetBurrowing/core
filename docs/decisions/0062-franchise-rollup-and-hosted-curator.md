@@ -20,11 +20,11 @@
 ## Context
 
 The founder's decision of 2026-12-01: franchise locations each run their own free install and roll
-up to a headquarters install. The cross-install curator is **hosted by Kobo**, the **franchisor
+up to a headquarters install. The cross-install curator is **hosted by the vendor**, the **franchisor
 pays**, and headquarters sees **everything by default, with knobs to limit**. Later the same day: this
 is an enterprise sale with a contract and white-glove deployment, and the curator must stay
 **inscrutable and private**. The founder accepted splitting the method from the data; the coordinator
-relayed that the infrastructure owner agreed to a Kobo-only curator.
+relayed that the infrastructure owner agreed to a vendor-only curator.
 
 Standing design goal: someone could build this again on the open format; our answer is "why would
 you". We win by being simpler and better curated, not by hiding a format.
@@ -47,20 +47,20 @@ you". We win by being simpler and better curated, not by hiding a format.
 
 ## Decision
 
-### Architecture: the method runs at Kobo, the data rests with the customer
+### Architecture: the method runs at the vendor, the data rests with the customer
 
-- The **curator** runs only in Kobo's infrastructure, never in a customer account. It is
+- The **curator** runs only in the vendor's infrastructure, never in a customer account. It is
   **stateless**: content in, curated entries out, no content kept.
 - **Location** (child) installs push their feed to the **headquarters** (parent) install. Both run in
   the customer's cloud.
 - Headquarters stores the raw feed and the rolled-up knowledge base in its own database, and calls the
   curator with a scoped, revocable token per batch.
 - **Burrow Cloud** issues the link and the licence over the existing CloudLink.
-- Enterprise: the opt-in is a contract and Kobo deploys the installs. Nothing is built on the
+- Enterprise: the opt-in is a contract and the vendor deploys the installs. Nothing is built on the
   self-serve request or checkout path. The in-app knobs, and headquarters seeing limits as limits, are
   still required.
 
-**Rejected:** keeping the knowledge base at rest with Kobo. It would put customer content in Kobo's
+**Rejected:** keeping the knowledge base at rest with the vendor. It would put customer content in the vendor's
 storage, the thing the split exists to avoid.
 
 ### Open and private split
@@ -99,7 +99,7 @@ in Burrow Cloud, not core). None of 0059's protocol additions over 0054 is built
 
 1. **Push, not a grant.** Children push to headquarters, so exclusions and limits apply before data
    leaves the location. Headquarters sends items to the curator per call; customer content crosses
-   Kobo in transit only. Kobo stores no content: no bodies, titles or names, in rows or logs. It keeps
+   the vendor in transit only. The vendor stores no content: no bodies, titles or names, in rows or logs. It keeps
    a metadata log (headquarters and child install ids, item count, bytes, duration, outcome,
    `curator_version`) for 30 days, for billing and debugging; the contract states this. "Everything" in
    feed v1 is org, project and channel-space wiki pages, journal entries, and messages in channel
@@ -122,8 +122,8 @@ in Burrow Cloud, not core). None of 0059's protocol additions over 0054 is built
    linked child whose items appeared in at least one curate call that month, read from the metadata
    log; headquarters is not counted. Open: a floor (recommend three locations) and whether model usage
    is included (recommend included). Nothing here creates a price or charges.
-5. **Retention, cancel and export.** Kobo holds no content, so cancel deletes nothing of the
-   customer's at Kobo: curate calls are refused, tokens are revoked, and the metadata log ages out. The
+5. **Retention, cancel and export.** The vendor holds no content, so cancel deletes nothing of the
+   customer's at the vendor: curate calls are refused, tokens are revoked, and the metadata log ages out. The
    knowledge base and raw feed live on headquarters' own install and stay readable and exportable
    there. Raw feed items at headquarters are purged after 90 days (a configuration value); entries stay
    until deleted. Formats: the feed as `burrow-rollup-feed` v1 and the knowledge base as
@@ -149,9 +149,9 @@ in Burrow Cloud, not core). None of 0059's protocol additions over 0054 is built
 ### Direction added after the plan
 
 The intent canvas gained three cards after this plan was approved: notable rollups pushed into
-headquarters inboxes, what the curator remembers (working memory at Kobo held only in memory for a
+headquarters inboxes, what the curator remembers (working memory at the vendor held only in memory for a
 run; long memory read from and written back to the customer's own org memory), and DigitalOcean only
-for enterprise for now. They refine "stateless" to mean no durable copy of customer content at Kobo,
+for enterprise for now. They refine "stateless" to mean no durable copy of customer content at the vendor,
 which this record keeps. They are not built by this task and need their own plan.
 
 ## Consequences

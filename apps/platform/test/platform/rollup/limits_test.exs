@@ -137,4 +137,12 @@ defmodule Platform.Rollup.LimitsTest do
     assert {:error, %Ecto.Changeset{}} = Limits.set(ctx.admin, "journal", ctx.space.id)
     assert {:error, %Ecto.Changeset{}} = Limits.set(ctx.admin, "everything")
   end
+
+  test "malformed ids are refused, not raised", ctx do
+    assert {:error, :not_a_channel} = Limits.set(ctx.admin, "space", "not-a-uuid")
+    assert {:error, %Ecto.Changeset{}} = Limits.set(ctx.admin, "journal", "not-a-uuid")
+    assert {:error, :not_found} = Limits.clear(ctx.admin, "not-a-uuid")
+    assert {:error, :not_found} = Limits.clear(ctx.admin, Ecto.UUID.generate())
+    assert Limits.active() == []
+  end
 end

@@ -189,7 +189,7 @@ The headquarters install replaces each upserted entry whole, deletes each listed
 headquarters install's licence has lapsed; `413` over the size limit. On any error or timeout the
 headquarters install keeps the items queued and retries; nothing is lost.
 
-**What a curator keeps.** Kobo's curator is stateless: it stores no item content, title or name, and
+**What a curator keeps.** The vendor's curator is stateless: it stores no item content, title or name, and
 keeps only a metadata log (install ids, counts, bytes, duration, outcome, `curator_version`) for 30
-days. This is a property of Kobo's service, stated in its contract, and not something the format can
+days. This is a property of the vendor's service, stated in its contract, and not something the format can
 enforce for other curators.
