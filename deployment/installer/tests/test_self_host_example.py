@@ -193,6 +193,34 @@ class GuideTest(unittest.TestCase):
         self.assertIn("git clone https://github.com/GetBurrowing/core.git", self.text)
 
 
+    def vm_section(self):
+        start = self.text.index("## No domain yet? Try it on a throwaway VM")
+        end = self.text.index("\n## ", start + 1)
+        return self.text[start:end]
+
+    def test_vm_section_says_how_to_open_the_sign_in_link(self):
+        # Task 01a23710 finding F1: the section ended with "hosts entries
+        # sending both .test names to the VM on port 443", but with the proof
+        # scripts the VM's 443 is only 127.0.0.1:<https-port> (a hosts entry
+        # cannot carry a port), and nothing said how to get the link out of
+        # the guest. Each step a stranger needs must be a command.
+        section = self.vm_section()
+        blocks = "\n".join(FENCE.findall(section))
+        self.assertNotIn("needs hosts entries", section)
+        # The link is read out of the guest into the workdir vm-down.sh removes.
+        self.assertRegex(blocks, r"guest sudo cat /root/burrow-owner/sign-in-link > \$wd/sign-in-link")
+        # Both names reach the forwarded port, port included.
+        self.assertIn("MAP burrow-try.test $addr:$port", blocks)
+        self.assertIn("MAP auth.burrow-try.test $addr:$port", blocks)
+        # Trust is pinned to keys verified against the install's root, never blanket.
+        self.assertIn("-CAfile $wd/root.crt -verify_return_error", blocks)
+        self.assertIn("--ignore-certificate-errors-spki-list", blocks)
+        self.assertNotRegex(blocks, r"--ignore-certificate-errors(\s|$)")
+        self.assertNotRegex(blocks, r"curl[^\n]*\s-k\b")
+        self.assertIn("--user-data-dir", blocks)
+        self.assertIn('"$(cat $wd/sign-in-link)"', blocks)
+
+
 class ReadmeTest(unittest.TestCase):
     """The repository README sends self-hosters to the guide and clones the public repo."""
 

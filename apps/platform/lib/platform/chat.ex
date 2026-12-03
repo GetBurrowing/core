@@ -1861,6 +1861,25 @@ defmodule Platform.Chat do
   end
 
   @doc """
+  Agents with the given ids, whatever their status, as `%{id => %Agent{}}`.
+
+  The task page resolves a phase assignee that is missing from
+  `list_agents_for_picker/0` (deactivated, or deleted) through this, so the
+  row can still name it at full strength (task 01a2350b stage 2). Ids that
+  are not well-formed UUIDs are dropped before the query: phase-assignee
+  ids are read out of a JSONB map whose id shape nothing checks, and a raw
+  string must not reach the UUID column. An unknown id is simply absent
+  from the result.
+  """
+  @spec agents_by_ids([term()]) :: %{optional(String.t()) => %Agent{}}
+  def agents_by_ids(ids) when is_list(ids) do
+    case ids |> Enum.filter(&Platform.UUID.valid?/1) |> Enum.uniq() do
+      [] -> %{}
+      valid -> from(a in Agent, where: a.id in ^valid) |> Repo.all() |> Map.new(&{&1.id, &1})
+    end
+  end
+
+  @doc """
   The people `user` may open a DM with, matching `query` (name or email,
   as `Platform.Accounts.list_users/1` searches; `""` lists everyone).
 

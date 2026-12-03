@@ -509,6 +509,23 @@ defmodule Platform.Responsibilities do
     _, _ -> []
   end
 
+  # `trigger_kind` values that fire with nobody watching. Kept as a list
+  # rather than `== "cron"` so a future unattended trigger is a one-word
+  # change at the place the rule is stated.
+  @unattended_triggers ~w(cron)
+
+  @doc """
+  Whether a responsibility with this `trigger_kind` fires with nobody
+  watching (a clock), as opposed to behind a human event.
+
+  The one rule both `mix responsibilities.prompt_audit` (which fails only on
+  an unattended key with a missing or blank template) and the Registry's
+  boot audit (which logs such a key at error level and any other at warning)
+  apply.
+  """
+  @spec unattended_trigger?(String.t() | nil) :: boolean()
+  def unattended_trigger?(trigger_kind), do: trigger_kind in @unattended_triggers
+
   @doc """
   The subset of `prompt_template_audit/1` whose verdict is a defect —
   `{:missing, slug}` or `{:blank, slug}`.

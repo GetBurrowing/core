@@ -39,9 +39,10 @@ defmodule Platform.Responsibilities.Registry do
   After registration the Registry resolves every registered
   responsibility's `default_prompt_template` against the
   `prompt_templates` table via `Responsibilities.prompt_template_audit/1`
-  and emits one `Logger.error/1` plus a
-  `[:platform, :responsibilities, :prompt_template_orphan]` telemetry event
-  per key whose slug is missing or blank. The orphan list is carried into
+  and emits one log line (error for an unattended cron key, warning for
+  a key fired behind an event, `Responsibilities.unattended_trigger?/1`)
+  plus a `[:platform, :responsibilities, :prompt_template_orphan]`
+  telemetry event per key whose slug is missing or blank. The orphan list is carried into
   state and returned by `status/0` under `:prompt_template_orphans`.
 
   Like the provider-coverage check above, this **never raises** — see the
@@ -425,11 +426,21 @@ defmodule Platform.Responsibilities.Registry do
         {:blank, slug} -> {"blank", slug}
       end
 
-    Logger.error(
+    # Error only for a key that fires unattended (cron): nobody is watching
+    # when it hands an agent an empty prompt. A key fired behind a human
+    # event is a warning, the same line `mix responsibilities.prompt_audit`
+    # draws (`Responsibilities.unattended_trigger?/1`). `meetings.summarize`
+    # (event_topic, prompt owned by its provider's `build_prompt/1`) logged
+    # this at error level on every boot of a fresh install.
+    level =
+      if Responsibilities.unattended_trigger?(entry.trigger_kind), do: :error, else: :warning
+
+    Logger.log(
+      level,
       "[ResponsibilityRegistry] prompt_template_#{verdict} key=#{key} " <>
         "slug=#{slug} trigger=#{entry.trigger_kind} — this responsibility registers and " <>
-        "fires, but the template it names is #{verdict}, so every dispatch renders with an " <>
-        "empty body and nothing errors. Fix: add a descriptor to " <>
+        "fires, but the template it names is #{verdict}, so a dispatch that reaches the " <>
+        "template render path renders with an empty body and nothing errors. Fix: add a descriptor to " <>
         "Platform.Orchestration.PromptTemplates.do_default_templates/0 AND a seeding " <>
         "migration — seed_defaults/0 is INSERT-only and skips an already-migrated " <>
         "environment, so editing the hardcoded default list alone does NOT put the row on " <>
