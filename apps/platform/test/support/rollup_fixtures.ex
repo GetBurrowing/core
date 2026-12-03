@@ -172,4 +172,88 @@ defmodule Platform.Rollup.RollupFixtures do
       user: user
     }
   end
+
+  # ── Headquarters (stage 4) ───────────────────────────────────────────────
+
+  @curator_base "http://curator.test/api/rollup/v1"
+
+  @doc "The curator base URL the parent link answers carry in tests."
+  def curator_base, do: @curator_base
+
+  @doc """
+  Make this install rollup headquarters with `children` (maps with at least
+  `"install_id"`; defaults fill name, base_url, status and a feed token
+  hash). Options: `:status` (`"linked"`), `:curator_token` (a fresh `brl_`
+  unless `nil` is passed explicitly). Returns the children as applied.
+  """
+  def parent!(children, opts \\ []) do
+    children =
+      Enum.map(children, fn child ->
+        id = child["install_id"]
+        suffix = String.slice(id, -4, 4)
+
+        Map.merge(
+          %{
+            "name" => "Location #{suffix}",
+            "base_url" => "http://loc-#{suffix}.test",
+            "status" => "linked",
+            "linked_by" => "An Operator",
+            "linked_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+            "feed_token_sha256" => String.duplicate("a", 64)
+          },
+          child
+        )
+      end)
+
+    token =
+      if Keyword.has_key?(opts, :curator_token),
+        do: opts[:curator_token],
+        else: "brl_" <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    {:ok, _} =
+      Platform.Rollup.Link.apply_link(%{
+        "rollup" => %{
+          "role" => "parent",
+          "status" => Keyword.get(opts, :status, "linked"),
+          "curator" => %{"base_url" => @curator_base, "token" => token},
+          "children" => children
+        }
+      })
+
+    children
+  end
+
+  @doc "One feed v1 item map (section 1.2) for intake tests."
+  def feed_item(kind, id, opts \\ []) do
+    %{
+      "kind" => kind,
+      "id" => id,
+      "source_path" => opts[:source_path] || "org/page/#{id}.md",
+      "space" => opts[:space] && %{"id" => opts[:space]},
+      "title" => opts[:title],
+      "body" => opts[:body] || "body-#{id}",
+      "author" => %{"display_name" => "Author"},
+      "created_at" => "2026-12-01T00:00:00.000000Z",
+      "updated_at" => opts[:updated_at] || "2026-12-01T00:00:00.000000Z",
+      "url" => opts[:url] || "http://loc.test/x/#{id}"
+    }
+  end
+
+  @doc "A feed v1 body: header with `limits`, then `items`."
+  def feed_body(items, limits \\ []) do
+    header = %{
+      "format" => "burrow-rollup-feed",
+      "version" => 1,
+      "install_id" => "loc",
+      "install_name" => "Location",
+      "base_url" => "http://loc.test",
+      "generated_at" => "2026-12-02T00:00:00Z",
+      "cursor_from" => nil,
+      "cursor_to" => "2026-12-02T00:00:00Z",
+      "limits" => limits,
+      "never_sent" => []
+    }
+
+    Enum.map_join([header | items], "", &(Jason.encode!(&1) <> "\n"))
+  end
 end

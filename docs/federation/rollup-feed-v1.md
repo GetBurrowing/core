@@ -189,7 +189,9 @@ at most 5 MB:
 - `items`: feed items (1.2), each with the `location` it came from. Tombstones are not sent; the
   headquarters install applies them itself.
 - `context_entries`: existing entries the items may touch, so the curator can merge instead of
-  duplicating.
+  duplicating. Core does not guess which ones: it sends the entries citing an item in the batch
+  first, then every other stored entry, newest first, while the request stays under its budget
+  (`Platform.Rollup.Curation`).
 
 **Response** `200`:
 

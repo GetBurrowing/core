@@ -312,6 +312,9 @@ defmodule Platform.Role do
     # timer and `:ignore` unless the install holds that role.
     Platform.Rollup.Pusher,
     Platform.Rollup.Sweeper,
+    # Stage 4: headquarters' timed curator calls, `:ignore` unless the
+    # role is parent.
+    Platform.Rollup.Curation,
     # Scheduled pack application belongs to the full node only.
     Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
@@ -348,7 +351,9 @@ defmodule Platform.Role do
     Platform.Sharing.UsageBatcher,
     Platform.InstructionPacks.Poller,
     # Each node would push the same rollup feed to headquarters.
-    Platform.Rollup.Pusher
+    Platform.Rollup.Pusher,
+    # Each node would send the same queued items to the curator.
+    Platform.Rollup.Curation
   ]
 
   # ── stage 4 tables ─────────────────────────────────────────────────────
@@ -622,6 +627,13 @@ defmodule Platform.Role do
       class: :background,
       note:
         "a rollup location's feed push to its headquarters install on its own timer, full node only, `:ignore` unless the role is child (task 01a23287 stage 3)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/rollup/curation.ex",
+      class: :background,
+      note:
+        "rollup headquarters' calls to the curator on its own timer, full node only, `:ignore` unless the role is parent (task 01a23287 stage 4)"
     },
     %{
       kind: :http,

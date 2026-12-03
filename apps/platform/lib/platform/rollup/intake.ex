@@ -26,6 +26,9 @@ defmodule Platform.Rollup.Intake do
     * every limit in the header DELETES the matching items at once (a space
       limit: that space's items; a category limit: every item of that kind)
       and the header's limits replace the child's `rollup_child_limits`;
+    * every rolled-up section that drew on a deleted item is deleted in the
+      same transaction (`Platform.Rollup.Entries.remove_items/2`, stage 4),
+      with no curator call;
     * the child's `last_received_at` and last three outcomes are recorded
       (`rollup_children`).
 
@@ -36,7 +39,7 @@ defmodule Platform.Rollup.Intake do
   import Ecto.Query
 
   alias Platform.Repo
-  alias Platform.Rollup.{Child, ChildLimit, FeedItem, Link}
+  alias Platform.Rollup.{Child, ChildLimit, Entries, FeedItem, Link}
 
   @item_kinds ~w(page journal_entry message)
   @limit_kinds %{"messages" => "message", "journal" => "journal_entry", "pages" => "page"}
@@ -95,8 +98,11 @@ defmodule Platform.Rollup.Intake do
             upserted = upsert_items(child_install_id, items, now)
             tombstoned = delete_tombstoned(child_install_id, items)
             limited = apply_limits(child_install_id, header["limits"] || [], now)
+            # Stage 4: what a location withdrew leaves the rolled-up entries
+            # here and now, without the curator.
+            _ = Entries.remove_items(child_install_id, Enum.uniq(tombstoned ++ limited))
             record_outcome!(child_install_id, "accepted", now, received?: true)
-            %{items: upserted, deleted: tombstoned + limited}
+            %{items: upserted, deleted: length(tombstoned) + length(limited)}
           end)
 
         {:ok, result}
@@ -242,30 +248,32 @@ defmodule Platform.Rollup.Intake do
   defp delete_tombstoned(child_install_id, items) do
     case for(%{"kind" => "tombstone", "id" => id} <- items, do: id) do
       [] ->
-        0
+        []
 
       ids ->
-        {count, _} =
+        {_count, deleted} =
           Repo.delete_all(
             from(f in FeedItem,
-              where: f.child_install_id == ^child_install_id and f.item_id in ^ids
+              where: f.child_install_id == ^child_install_id and f.item_id in ^ids,
+              select: f.item_id
             )
           )
 
-        count
+        deleted
     end
   end
 
   defp apply_limits(child_install_id, limits, now) do
     deleted =
-      Enum.reduce(limits, 0, fn limit, total ->
-        {count, _} =
+      Enum.flat_map(limits, fn limit ->
+        {_count, ids} =
           FeedItem
           |> where([f], f.child_install_id == ^child_install_id)
           |> limit_scope(limit)
+          |> select([f], f.item_id)
           |> Repo.delete_all()
 
-        total + count
+        ids
       end)
 
     Repo.delete_all(from(l in ChildLimit, where: l.child_install_id == ^child_install_id))

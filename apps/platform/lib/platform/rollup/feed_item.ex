@@ -25,5 +25,8 @@ defmodule Platform.Rollup.FeedItem do
     field(:item_created_at, :utc_datetime_usec)
     field(:updated_at, :utc_datetime_usec)
     field(:received_at, :utc_datetime_usec)
+    # Stage 4: the `received_at` of the version the curator last accepted;
+    # queued for curation while nil or older than `received_at`.
+    field(:curated_at, :utc_datetime_usec)
   end
 end

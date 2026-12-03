@@ -187,6 +187,8 @@ defmodule Platform.Federation.ToolSurface do
       "a status report whose lists are components of one snapshot, not a paged corpus",
     "canvas_template" =>
       "a static template catalogue returned whole from code, not a data corpus",
+    "rollup_search" =>
+      "ranked search hits over a headquarters install's rolled-up knowledge, listed only on headquarters; `total` and `has_more` are returned anyway",
     "sharing_list" =>
       "the fixed sharing registry (four entries today) returned whole from code with each switch's state, not a data corpus"
   }
@@ -208,7 +210,7 @@ defmodule Platform.Federation.ToolSurface do
 
   @doc """
   Every tool name core owns, including the tools listed only while their
-  capability is on (`feedback_submit`, the mail tools). A capability that is
+  capability is on (`feedback_submit`, the mail tools, `rollup_search`). A capability that is
   off today still owns its tool's name, so no extension may claim it.
 
   Reads no database: `Platform.Extensions.validate!/0` calls this at boot,
@@ -221,6 +223,7 @@ defmodule Platform.Federation.ToolSurface do
   def reserved_tool_names do
     gated =
       [feedback_submit_tool()] ++
+        Platform.Rollup.ToolHandlers.definitions() ++
         Platform.Federation.MailDraftTools.definitions() ++
         Platform.Federation.MailInboundTools.definitions()
 
@@ -303,7 +306,12 @@ defmodule Platform.Federation.ToolSurface do
   defp tools_for_bundle("federation"),
     do: tag(federation_tools() ++ feedback_tools() ++ sharing_tools(), "federation")
 
-  defp tools_for_bundle("memory"), do: tag(memory_tools(), "memory")
+  # `rollup_search` (task 01a23287 stage 4, ADR 0062) rides the `memory`
+  # bundle and is appended ONLY while this install is rollup headquarters
+  # (`Platform.Rollup.ToolHandlers.listed/0`); a never-linked install and a
+  # location list it nowhere, so `ToolAuthorization` denies it there.
+  defp tools_for_bundle("memory"),
+    do: tag(memory_tools() ++ Platform.Rollup.ToolHandlers.listed(), "memory")
   defp tools_for_bundle("skill"), do: tag(skill_tools(), "skill")
   defp tools_for_bundle("attachment"), do: tag(attachment_tools(), "attachment")
   defp tools_for_bundle("files"), do: tag(files_tools(), "files")
@@ -4978,6 +4986,11 @@ defmodule Platform.Federation.ToolSurface do
 
   def execute("skill_list", args, context),
     do: Platform.Skills.ToolHandlers.list(args, context)
+
+  # Franchise rollup (task 01a23287 stage 4): listed on headquarters only;
+  # the handler re-checks the role.
+  def execute("rollup_search", args, context),
+    do: Platform.Rollup.ToolHandlers.search(args, context)
 
   def execute("skill_get", args, context),
     do: Platform.Skills.ToolHandlers.get(args, context)

@@ -180,6 +180,7 @@ defmodule Platform.RoleTest do
                Platform.Hosting.CloudLink,
                Platform.Rollup.Pusher,
                Platform.Rollup.Sweeper,
+               Platform.Rollup.Curation,
                Platform.Hosting.AgentGuard,
                Platform.Meetings.VoiceAsk.Supervisor,
                Platform.Meetings.VoiceFrontDoor.TaskSupervisor,

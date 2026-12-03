@@ -703,6 +703,8 @@ config :platform, :burrow_cloud_link_req_options, plug: {Req.Test, Platform.Host
 # headquarters goes to a `Req.Test` stub, and linking does not start
 # processes under the application supervisor (tests start their own).
 config :platform, :rollup_req_options, plug: {Req.Test, Platform.Rollup.Pusher}
+# Stage 4: headquarters' curator calls go to a `Req.Test` stub too.
+config :platform, :rollup_curator_req_options, plug: {Req.Test, Platform.Rollup.Curation}
 config :platform, :rollup_supervise_on_link, false
 
 config :platform, :meetings_stt_relay_req_options,
