@@ -530,6 +530,32 @@ defmodule Platform.Chat do
   end
 
   @doc """
+  For each of `agent_ids`, how many non-archived `channel` spaces it is a
+  participant of, as `%{agent_id => count}`. Every requested id is present;
+  an agent in no channel maps to 0 (task 01a23366: the Agents list reads
+  "In no channels" for it).
+  """
+  @spec agent_channel_counts([binary()]) :: %{binary() => non_neg_integer()}
+  def agent_channel_counts([]), do: %{}
+
+  def agent_channel_counts(agent_ids) when is_list(agent_ids) do
+    counts =
+      from(p in Participant,
+        join: s in Space,
+        on: s.id == p.space_id,
+        where:
+          p.participant_type == "agent" and p.participant_id in ^agent_ids and
+            s.kind == "channel" and is_nil(s.archived_at),
+        group_by: p.participant_id,
+        select: {p.participant_id, count(p.id)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    Map.new(agent_ids, &{&1, Map.get(counts, &1, 0)})
+  end
+
+  @doc """
   List spaces with optional filters.
 
   ## Options
