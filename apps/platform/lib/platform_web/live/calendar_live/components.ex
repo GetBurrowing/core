@@ -82,7 +82,9 @@ defmodule PlatformWeb.CalendarLive.Components do
   sibling; the sheet scrolls and would clip a popover, so its list opens
   in the flow under the row and focus moves to its heading.
 
-  Escape closes the list and returns focus to the caret (or Change).
+  Escape on the caret or anywhere in the list closes it and returns focus to
+  the caret (or Change): LiveView matches `phx-keydown` on the focused
+  element only, so each focusable part carries it.
   Click-away is bound on the whole control, not the list, so a second press
   on the caret closes the list instead of closing and reopening it.
   """
@@ -115,8 +117,6 @@ defmodule PlatformWeb.CalendarLive.Components do
       data-role={if @split?, do: "calendar-meet-now-split", else: "calendar-meet-now-group"}
       data-meet-now-group
       phx-click-away={@split? && meet_now_menu_close(@popover_id, @caret_id)}
-      phx-keydown={@split? && meet_now_menu_close(@popover_id, @caret_id)}
-      phx-key={@split? && "Escape"}
       class={[
         meet_now_class(@variant, if(@split?, do: :wrap, else: :alone_wrap)),
         "[&.phx-click-loading]:pointer-events-none"
@@ -192,6 +192,8 @@ defmodule PlatformWeb.CalendarLive.Components do
         aria-haspopup={if @filter?, do: "dialog", else: "menu"}
         aria-expanded="false"
         aria-controls={if @filter?, do: @popover_id, else: @menu_id}
+        phx-keydown={meet_now_menu_close(@popover_id, @caret_id)}
+        phx-key="Escape"
         phx-click={meet_now_menu_toggle(@variant, @filter?, @id)}
         class={meet_now_class(@variant, :caret)}
       >
@@ -209,6 +211,8 @@ defmodule PlatformWeb.CalendarLive.Components do
         <span
           id={@heading_id}
           tabindex="-1"
+          phx-keydown={meet_now_menu_close(@popover_id, @caret_id)}
+          phx-key="Escape"
           data-role="calendar-meet-now-heading"
           class="block px-3 pb-1 pt-2 text-xs font-semibold text-secondary focus:outline-none"
         >
@@ -231,6 +235,8 @@ defmodule PlatformWeb.CalendarLive.Components do
             aria-controls={@menu_id}
             autocomplete="off"
             phx-debounce="150"
+            phx-keydown={meet_now_menu_close(@popover_id, @caret_id)}
+            phx-key="Escape"
             data-role="calendar-meet-now-filter"
             class="h-9 w-full rounded-[var(--radius-field)] border border-edge bg-base-100 px-2.5 text-sm text-base-content placeholder:text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           />
@@ -246,6 +252,8 @@ defmodule PlatformWeb.CalendarLive.Components do
             :for={project <- @listed}
             type="button"
             role="menuitem"
+            phx-keydown={meet_now_menu_close(@popover_id, @caret_id)}
+            phx-key="Escape"
             data-project-id={project.id}
             data-default={to_string(project.id == @default_project_id)}
             aria-current={project.id == @default_project_id && "true"}

@@ -436,13 +436,26 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
                  "##{id}-menu [data-project-id='#{first.id}'][aria-label='Start in #{first.name}']"
                )
 
-        # Escape anywhere in the control closes the list and returns focus
-        # to the caret.
-        [keydown] =
-          Regex.run(~r/id="#{id}-group"[^>]*phx-keydown="([^"]*)"/, html, capture: :all_but_first)
+        # Escape on the caret or on any item closes the list and returns
+        # focus to the caret.
+        for part <- ["##{id}-caret", "##{id}-heading", "##{id}-menu [role=menuitem]"] do
+          assert has_element?(view, "#{part}[phx-key=Escape]")
+        end
 
-        assert keydown =~ "focus"
-        assert keydown =~ "##{id}-caret"
+        keydowns =
+          Regex.scan(
+            ~r/<(?:button|span)[^>]*phx-keydown="([^"]*)"[^>]*phx-key="Escape"/,
+            view |> element("##{id}-group") |> render(),
+            capture: :all_but_first
+          )
+
+        # The caret, the heading and both items.
+        assert length(keydowns) == 4
+
+        for [keydown] <- keydowns do
+          assert keydown =~ "focus"
+          assert keydown =~ "##{id}-caret"
+        end
       end
 
       # The default is listed first even though it sorts second by name.
