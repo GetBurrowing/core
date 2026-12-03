@@ -31,15 +31,48 @@ defmodule PlatformWeb.AdminHeadquartersLive do
 
   alias Platform.Chat
   alias Platform.Repo
-  alias Platform.Rollup.{Limits, Status}
+  alias Platform.Rollup.{Feed, Limits, Status}
   alias Platform.Tenancy
 
   @categories [{"messages", "Messages"}, {"journal", "Journal"}, {"pages", "Pages"}]
 
-  @never_sent "direct messages, group messages, private notes, meeting transcripts, vault and credentials, mail and calendar, files"
+  # The ONE label map for the "Never sent:" line: every class
+  # `Platform.Rollup.Feed.never_sent/0` excludes, in plain words. The line
+  # is derived from Feed's list, so a class added there shows here; the
+  # test fails while it has no label here.
+  @never_sent_labels %{
+    "direct_messages" => "direct messages",
+    "group_messages" => "group messages",
+    "execution_spaces" => "task execution spaces",
+    "system_spaces" => "system spaces",
+    "meeting_spaces" => "meeting chats",
+    "meeting_transcripts" => "meeting transcripts",
+    "vault_and_credentials" => "vault and credentials",
+    "private_agent_notes" => "private agent notes",
+    "people_private_pages" => "private people pages",
+    "product_docs" => "product docs",
+    "attachments_and_files" => "files",
+    "mail_and_calendar" => "mail and calendar",
+    "user_emails_and_accounts" => "user emails and accounts"
+  }
 
-  @doc "The \"Never sent:\" classes, verbatim."
-  def never_sent, do: @never_sent
+  @doc "The label map: `Platform.Rollup.Feed.never_sent/0` class to plain words."
+  @spec never_sent_labels() :: %{String.t() => String.t()}
+  def never_sent_labels, do: @never_sent_labels
+
+  @doc """
+  The "Never sent:" line's text, derived from `Platform.Rollup.Feed.never_sent/0`
+  in Feed's order through `never_sent_labels/0`, deduplicated where two
+  classes share a label. A class without a label falls back to its own
+  words so the line never hides it.
+  """
+  @spec never_sent_line() :: String.t()
+  def never_sent_line do
+    Feed.never_sent()
+    |> Enum.map(&Map.get(@never_sent_labels, &1, String.replace(&1, "_", " ")))
+    |> Enum.uniq()
+    |> Enum.join(", ")
+  end
 
   @impl true
   def mount(_params, _session, socket) do
@@ -48,7 +81,7 @@ defmodule PlatformWeb.AdminHeadquartersLive do
        socket
        |> assign(:page_title, "Headquarters")
        |> assign(:categories, @categories)
-       |> assign(:never_sent, @never_sent)
+       |> assign(:never_sent_line, never_sent_line())
        |> load()}
     else
       {:ok,
@@ -118,6 +151,11 @@ defmodule PlatformWeb.AdminHeadquartersLive do
   @doc "A limit's category in words: a space limit is \"1 space\", never its name."
   def category_words("space"), do: "1 space"
   def category_words(category), do: category
+
+  @doc ~S|The ledger row's count: "1 item sent", "N items sent".|
+  @spec items_sent(integer()) :: String.t()
+  def items_sent(1), do: "1 item sent"
+  def items_sent(n), do: "#{n} items sent"
 
   defp root?(socket), do: Tenancy.root_admin?(socket.assigns[:current_user_record])
 end

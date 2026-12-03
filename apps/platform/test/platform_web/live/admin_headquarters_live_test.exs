@@ -137,10 +137,34 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
       assert html =~ "All channels, pages and journal"
 
       assert html =~
-               "Never sent: direct messages, group messages, private notes, meeting transcripts, vault and credentials, mail and calendar, files"
+               "Never sent: direct messages, group messages, task execution spaces, system spaces, " <>
+                 "meeting chats, meeting transcripts, vault and credentials, private agent notes, " <>
+                 "private people pages, product docs, files, mail and calendar, user emails and accounts"
 
       refute html =~ "Not sending to headquarters right now."
       refute has_element?(view, ~s([data-role="limit-row"]))
+    end
+
+    test "every class Feed never sends has a label, and its label is on the rendered line",
+         %{conn: conn} do
+      child!()
+      batch!("accepted", ago(600))
+
+      {:ok, view, _} = conn |> conn_for(root_admin!()) |> live(~p"/admin/headquarters")
+      line = view |> element(~s([data-role="never-sent"])) |> render()
+      labels = PlatformWeb.AdminHeadquartersLive.never_sent_labels()
+      classes = Platform.Rollup.Feed.never_sent()
+
+      # Positive control: Feed's list is the 13 classes, not an empty list.
+      assert length(classes) == 13
+
+      for class <- classes do
+        assert Map.has_key?(labels, class), "no \"Never sent:\" label for #{class}"
+        assert line =~ labels[class], "#{class} (#{labels[class]}) is not on the line"
+      end
+
+      # No label for a class Feed no longer excludes.
+      assert labels |> Map.keys() |> Enum.sort() == Enum.sort(classes)
     end
 
     test "late: the warning mark with words", %{conn: conn} do
@@ -272,7 +296,7 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
     test "rows, View, and the export: byte-equal to what was POSTed", %{conn: conn} do
       child!()
       admin = root_admin!()
-      b1 = batch!("accepted", ago(7200), 4)
+      b1 = batch!("accepted", ago(7200), 1)
       _refused = batch!("refused", ago(3600))
       b2 = batch!("accepted", ago(600), 2)
 
@@ -288,8 +312,10 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
         view |> render() |> Floki.parse_document!() |> Floki.find(~s([data-role="ledger-row"]))
 
       assert length(rows) == 2
+      # Both forms: the singular for one item, the plural otherwise.
+      assert Floki.text(rows) =~ "· 1 item sent"
       assert Floki.text(rows) =~ "· 2 items sent"
-      assert Floki.text(rows) =~ "· 4 items sent"
+      refute Floki.text(rows) =~ "1 items sent"
       assert ledger =~ ~s(href="/admin/headquarters/batches/#{b2.id}")
       assert ledger =~ "View"
 

@@ -57,7 +57,7 @@
       <section class="space-y-2" data-role="hq-scope">
         <h2 class="text-base font-semibold text-base-content">What headquarters receives</h2>
         <p class="text-sm text-base-content">All channels, pages and journal</p>
-        <p class="text-sm text-secondary" data-role="never-sent">Never sent: {@never_sent}</p>
+        <p class="text-sm text-secondary" data-role="never-sent">Never sent: {@never_sent_line}</p>
 
         <ul :if={@limits != []} class="space-y-1" data-role="limit-rows">
           <li :for={l <- @limits} class="text-sm text-base-content" data-role="limit-row">
@@ -158,7 +158,7 @@
               data-role="ledger-row"
             >
               <span class="text-sm text-secondary tabular-nums">
-                {Platform.Rollup.Coverage.time(b.sent_at)} · {b.item_count} items sent
+                {Platform.Rollup.Coverage.time(b.sent_at)} · {items_sent(b.item_count)}
               </span>
               <a
                 href={~p"/admin/headquarters/batches/#{b.id}"}
