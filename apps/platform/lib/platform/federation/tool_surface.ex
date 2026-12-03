@@ -217,7 +217,8 @@ defmodule Platform.Federation.ToolSurface do
   before `Platform.Repo` starts. `feedback_tools/0` reads the
   `install_sharing` row when the feedback mode is on, so the `federation`
   bundle is assembled here from its parts rather than through
-  `tools_for_bundle/1`.
+  `tools_for_bundle/1`. The `memory` bundle is too: its `rollup_search`
+  listing reads the rollup link's vault row (task 01a23287 stage 4).
   """
   @spec reserved_tool_names() :: [String.t()]
   def reserved_tool_names do
@@ -229,8 +230,9 @@ defmodule Platform.Federation.ToolSurface do
 
     @bundles
     |> List.delete("federation")
+    |> List.delete("memory")
     |> list_tools()
-    |> Kernel.++(federation_tools() ++ sharing_tools() ++ gated)
+    |> Kernel.++(federation_tools() ++ sharing_tools() ++ memory_tools() ++ gated)
     |> Enum.map(& &1.name)
     |> Enum.uniq()
   end
