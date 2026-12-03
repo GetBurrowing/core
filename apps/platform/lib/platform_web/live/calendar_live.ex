@@ -21,12 +21,20 @@ defmodule PlatformWeb.CalendarLive do
   def mount(_params, _session, socket) do
     zone = CalendarWindow.resolve_time_zone(get_connect_params(socket)["timezone"]) || "Etc/UTC"
 
+    meetings_on = Platform.Access.module_access?(socket.assigns.access_scope, :meetings)
+
+    # The viewer's projects, read once per connected mount: the meeting
+    # subscriptions below and Meet now's project menu both use them.
+    own_projects =
+      if connected?(socket),
+        do: Platform.Tasks.list_projects_for_user(socket.assigns.current_user_record),
+        else: []
+
     if connected?(socket) do
       Events.subscribe(socket.assigns.access_scope)
       Draft.subscribe(socket.assigns.access_scope)
 
-      Platform.Tasks.list_projects_for_user(socket.assigns.current_user_record)
-      |> Enum.each(&Platform.Meetings.subscribe_to_project_meetings(&1.id))
+      Enum.each(own_projects, &Platform.Meetings.subscribe_to_project_meetings(&1.id))
 
       Process.send_after(self(), :calendar_tick, 60_000)
     end
@@ -35,6 +43,16 @@ defmodule PlatformWeb.CalendarLive do
 
     {:ok,
      socket
+     |> assign(:meet_now_projects, if(meetings_on, do: own_projects, else: []))
+     |> assign(
+       :meet_now_default_id,
+       if(meetings_on and own_projects != [],
+         do:
+           Platform.Mobile.AppEntities.default_meeting_project_id(
+             socket.assigns.current_user_record
+           )
+       )
+     )
      |> assign(:page_title, "Calendar")
      |> assign(:zone, zone)
      |> assign(:today, today)
@@ -42,10 +60,7 @@ defmodule PlatformWeb.CalendarLive do
      |> assign(:sel_day, today)
      |> assign(:mini_month, Date.beginning_of_month(today))
      |> assign(:calendars_shown, %{})
-     |> assign(
-       :meetings_on,
-       Platform.Access.module_access?(socket.assigns.access_scope, :meetings)
-     )
+     |> assign(:meetings_on, meetings_on)
      |> assign(:view, "week")
      |> assign(
        :m_week_start,
@@ -557,6 +572,34 @@ defmodule PlatformWeb.CalendarLive do
 
   def handle_event("new_event", _, socket),
     do: {:noreply, new_event_at(socket, socket.assigns.today, 14 * 60)}
+
+  # Meet now: an instant room through the meetings list's own create path
+  # (`MeetingLive.start_instant_room/3`). A plain press lands in the viewer's
+  # default project; the button's menu sends `project_id`, which is checked
+  # here against the viewer's own projects, read fresh: a client can send
+  # any id. No calendar event is written here and nothing goes to an
+  # external calendar. A viewer without the meetings module, with no
+  # project, or naming a project that is not theirs gets a flash and no room.
+  def handle_event("meet_now", params, socket) do
+    if socket.assigns.meetings_on do
+      case meet_now_project_id(socket.assigns.current_user_record, params) do
+        {:ok, project_id} ->
+          PlatformWeb.MeetingLive.start_instant_room(
+            assign(socket, :m_create, false),
+            Platform.Mobile.AppEntities.meet_now_name(DateTime.utc_now()),
+            project_id
+          )
+
+        {:error, :no_project} ->
+          {:noreply, put_flash(socket, :error, "Create a project before starting a meeting.")}
+
+        {:error, :not_your_project} ->
+          {:noreply, put_flash(socket, :error, "You can't start a meeting in that project.")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "You don't have access to meetings.")}
+    end
+  end
 
   # A range dragged on the week grid (calendar_selection.js): the editor
   # opens on it and NOTHING is saved; Create event is the only write. The
@@ -1972,6 +2015,24 @@ defmodule PlatformWeb.CalendarLive do
     if Platform.Calendar.Subscriptions.complete?(sub),
       do: "read-only · iCal",
       else: "read-only · iCal · " <> skipped_text(sub.skipped_count)
+  end
+
+  # Which project a Meet now press starts its room in. With a `project_id`
+  # the id must be one of the viewer's own projects; without one it is the
+  # default project.
+  defp meet_now_project_id(user, %{"project_id" => requested}) do
+    own? =
+      is_binary(requested) and
+        Enum.any?(Platform.Tasks.list_projects_for_user(user), &(&1.id == requested))
+
+    if own?, do: {:ok, requested}, else: {:error, :not_your_project}
+  end
+
+  defp meet_now_project_id(user, _params) do
+    case Platform.Mobile.AppEntities.default_meeting_project_id(user) do
+      nil -> {:error, :no_project}
+      project_id -> {:ok, project_id}
+    end
   end
 
   def where_options(spaces, projects),

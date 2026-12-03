@@ -106,7 +106,10 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooksTest do
     assert ServiceState.get(room.id).spoken_replies.tier == :normal
   end
 
-  test "a no-server-STT room: every participant sees the device line", %{room: room} do
+  # The install's normal setup (task 01a23a63): the recognizer runs, and no
+  # one is told about it. The device line is for a fall (the test above).
+  test "a no-server-STT room: every participant's recognizer runs, with no device line",
+       %{room: room} do
     Application.put_env(:platform, :meetings_rendered, %{
       transcription: "device",
       reduced_reason: "local_speech_tier_too_small",
@@ -118,7 +121,7 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooksTest do
     b = MeetingServiceHooks.enter(socket(), room)
 
     for s <- [a, b] do
-      assert Enum.any?(s.assigns.meeting_service_notices, &(&1.id == :transcription_device))
+      refute Enum.any?(s.assigns.meeting_service_all, &(&1.id == :transcription_device))
       assert ["meeting:transcription-device", %{on: true}] in pushes(s)
     end
   end
