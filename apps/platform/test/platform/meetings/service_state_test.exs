@@ -13,7 +13,9 @@ defmodule Platform.Meetings.ServiceStateTest do
 
   alias Platform.Accounts.User
   alias Platform.Chat
+  alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings
+  alias Platform.Meetings.DeviceTranscription
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Readiness
   alias Platform.Meetings.ServiceState
@@ -76,6 +78,49 @@ defmodule Platform.Meetings.ServiceStateTest do
     end
   end
 
+  defp seed!(room, rendered) do
+    Application.put_env(:platform, :meetings_rendered, rendered)
+    Readiness.Cache.clear()
+    ServiceState.reset(room.id)
+    ServiceState.open(room)
+  end
+
+  defp device_caller!(room) do
+    user = human!(room)
+
+    %{
+      user_id: user.id,
+      space_id: room.space_id,
+      room_name: room.livekit_room_name,
+      participant_id: Ecto.UUID.generate(),
+      display_name: user.name
+    }
+  end
+
+  defp persist_primary!(room, text) do
+    {:ok, transcript} =
+      Meetings.ensure_transcript(%{room_id: room.livekit_room_name, space_id: room.space_id})
+
+    {:ok, _} =
+      Meetings.append_segment(transcript.id, %{
+        "id" => "primary-" <> Ecto.UUID.generate(),
+        "text" => text,
+        "speaker_name" => "Speaker",
+        "start_time" => 0,
+        "end_time" => 1_000,
+        "metadata" => %{"stt_source" => "primary"}
+      })
+
+    :ok = ServiceState.segment_source(room, "primary")
+    transcript
+  end
+
+  defp spoken_lines(transcript) do
+    Repo.get!(Meetings.Transcript, transcript.id).segments
+    |> Enum.reject(&(&1["kind"] == "gap"))
+    |> Enum.map(&get_in(&1, ["metadata", "stt_source"]))
+  end
+
   defp drain_broadcasts(acc \\ []) do
     receive do
       {:meeting_service_state, _room_id, state} -> drain_broadcasts([state | acc])
@@ -104,17 +149,22 @@ defmodule Platform.Meetings.ServiceStateTest do
     assert state.transcription.tier == :reduced
     assert state.transcription.source == "device"
     assert state.transcription.reason == :local_speech_tier_too_small
+    # Device-only by design: the install's baseline (task 01a23a63 stage 1).
+    assert ServiceState.baseline?(state.transcription)
     refute ServiceState.server_transcription_normal?(room.id)
   end
 
   test "every no-server-route reason seeds the device tier; only the owner's opt-out is down",
        %{room: room} do
-    for {rendered, tier} <- [
-          {%{transcription: "off", off_reason: "stt_key_source_missing"}, :reduced},
-          {%{transcription: "off", off_reason: "pending_key"}, :reduced},
-          {%{transcription: "on", stt_primary: "hosted", stt_primary_key: "absent"}, :reduced},
-          {%{transcription: "on", stt_primary: "none"}, :reduced},
-          {%{transcription: "off", off_reason: "disabled_by_owner"}, :down}
+    # The third column: whether the device tier is the install's baseline
+    # (task 01a23a63 stage 1). A lost key is configured-then-lost, not baseline.
+    for {rendered, tier, baseline?} <- [
+          {%{transcription: "off", off_reason: "stt_key_source_missing"}, :reduced, false},
+          {%{transcription: "off", off_reason: "pending_key"}, :reduced, true},
+          {%{transcription: "on", stt_primary: "hosted", stt_primary_key: "absent"}, :reduced,
+           false},
+          {%{transcription: "on", stt_primary: "none"}, :reduced, true},
+          {%{transcription: "off", off_reason: "disabled_by_owner"}, :down, false}
         ] do
       Application.put_env(:platform, :meetings_rendered, rendered)
       Readiness.Cache.clear()
@@ -122,6 +172,7 @@ defmodule Platform.Meetings.ServiceStateTest do
       state = ServiceState.open(room)
       assert state.transcription.tier == tier, inspect(rendered)
       if tier == :reduced, do: assert(state.transcription.source == "device")
+      assert ServiceState.baseline?(state.transcription) == baseline?, inspect(rendered)
     end
   end
 
@@ -441,6 +492,166 @@ defmodule Platform.Meetings.ServiceStateTest do
       state = ServiceState.open(room)
       assert {state.transcription.tier, state.transcription.source} == {:reduced, "device"}
       assert state.transcription.reason == :no_stt_route
+    end
+  end
+
+  describe "the device tier as the install baseline (task 01a23a63 stage 1)" do
+    test "no env: a room opens on the device tier as the install baseline", %{room: room} do
+      state = seed!(room, %{})
+      assert state.transcription.tier == :reduced
+      assert state.transcription.source == "device"
+      assert state.transcription.reason == :stt_not_rendered
+      assert ServiceState.baseline?(state.transcription)
+      # What transcribes is unchanged: device segments are accepted and each
+      # participant's recognizer starts.
+      refute ServiceState.server_transcription_normal?(room.id)
+      assert PlatformWeb.ChatLive.MeetingServiceHooks.device_mode?(state)
+    end
+
+    test "device-only by design is baseline", %{room: room} do
+      for reason <- ["stt_endpoint_required", "local_speech_tier_too_small", "local_speech_off"] do
+        state = seed!(room, %{transcription: "device", reduced_reason: reason})
+        assert {state.transcription.tier, state.transcription.source} == {:reduced, "device"}
+        assert state.transcription.reason == String.to_existing_atom(reason)
+        assert ServiceState.baseline?(state.transcription), reason
+      end
+
+      # An unknown reduced reason reads :no_server_transcription: still device-only.
+      state = seed!(room, %{transcription: "device", reduced_reason: "something_else"})
+      assert state.transcription.reason == :no_server_transcription
+      assert ServiceState.baseline?(state.transcription)
+
+      # Relay with no route (credits off): on-device by design.
+      GatewayRoute.reset_cache()
+      on_exit(fn -> GatewayRoute.reset_cache() end)
+      {:ok, :off} = GatewayRoute.apply_link(%{"agent_credits" => false})
+      state = seed!(room, %{transcription: "on", stt_primary: "relay"})
+      assert state.transcription.reason == :no_stt_route
+      assert ServiceState.baseline?(state.transcription)
+    end
+
+    test "server configured then lost is not baseline", %{room: room} do
+      configured = %{transcription: "on", stt_primary: "local"}
+
+      # (i) a device segment after the server was serving.
+      state = seed!(room, configured)
+      refute ServiceState.baseline?(state.transcription)
+      :ok = ServiceState.segment_source(room, "device")
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.source} == {:reduced, "device"}
+      refute ServiceState.baseline?(t)
+      refute Map.has_key?(t, :baseline)
+
+      # (ii) the server route goes away mid-meeting.
+      seed!(room, configured)
+      :ok = ServiceState.stt_route_gone()
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.source, t.reason} == {:reduced, "device", :no_stt_route}
+      refute ServiceState.baseline?(t)
+
+      # (iii) the transcriber absent past the threshold, then the device takes over.
+      Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+      human!(room)
+      seed!(room, configured)
+      :ok = ServiceState.transcriber_present(room, false)
+      Process.sleep(50)
+      _ = :sys.get_state(ServiceState)
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.reason} == {:down, :transcriber_absent}
+      refute ServiceState.baseline?(t)
+      :ok = ServiceState.segment_source(room, "device")
+      t = ServiceState.get(room.id).transcription
+      assert t.tier == :reduced
+      refute ServiceState.baseline?(t)
+
+      # A hosted route whose key went missing: configured, then lost.
+      state = seed!(room, %{transcription: "off", off_reason: "stt_key_source_missing"})
+      assert {state.transcription.tier, state.transcription.source} == {:reduced, "device"}
+      assert state.transcription.reason == :stt_key_source_missing
+      refute ServiceState.baseline?(state.transcription)
+    end
+
+    test "device unavailable in a baseline room is stopped, never baseline", %{room: room} do
+      state = seed!(room, %{})
+      assert ServiceState.baseline?(state.transcription)
+
+      # A device segment in a baseline room is not a transition: the flag stays.
+      :ok = ServiceState.segment_source(room, "device")
+      assert ServiceState.baseline?(ServiceState.get(room.id).transcription)
+
+      :ok = ServiceState.device_unavailable(room)
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.reason} == {:down, :device_transcription_unavailable}
+      refute ServiceState.baseline?(t)
+      refute Map.has_key?(t, :baseline)
+    end
+
+    test "baseline?/1 is true only for the flagged device tier" do
+      assert ServiceState.baseline?(%{tier: :reduced, source: "device", baseline: true})
+      refute ServiceState.baseline?(%{tier: :reduced, source: "device"})
+      refute ServiceState.baseline?(%{tier: :down, source: "device", baseline: true})
+      refute ServiceState.baseline?(%{tier: :normal, source: "primary", baseline: true})
+      refute ServiceState.baseline?(nil)
+    end
+  end
+
+  describe "switch-back measurement" do
+    setup do
+      DeviceTranscription.reset_rate_limits()
+      on_exit(fn -> DeviceTranscription.reset_rate_limits() end)
+      :ok
+    end
+
+    # On origin/main 71de46f the same body observed the device segment
+    # ACCEPTED after the join (the room stayed on the device tier until the
+    # first primary segment), so both sources persisted the same speech.
+    test "the transcriber joining a no-env baseline room switches to the server at once",
+         %{room: room} do
+      Application.put_env(:platform, :meetings_rendered, %{})
+      Readiness.Cache.clear()
+      ServiceState.reset(room.id)
+      assert ServiceState.baseline?(ServiceState.open(room).transcription)
+      caller = device_caller!(room)
+
+      :ok = ServiceState.transcriber_present(room, true)
+
+      assert {:error, :server_transcription_normal} =
+               DeviceTranscription.accept(caller, %{"text" => "we ship on Tuesday"})
+
+      transcript = persist_primary!(room, "we ship on Tuesday")
+
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.source} == {:normal, "primary"}
+      refute Map.has_key?(t, :baseline)
+      refute ServiceState.baseline?(t)
+      assert spoken_lines(transcript) == ["primary"]
+    end
+
+    test "the transcriber joining a relay install with no route stays on the device tier",
+         %{room: room} do
+      GatewayRoute.reset_cache()
+      on_exit(fn -> GatewayRoute.reset_cache() end)
+      {:ok, :off} = GatewayRoute.apply_link(%{"agent_credits" => false})
+      assert GatewayRoute.current() == :none
+
+      Application.put_env(:platform, :meetings_rendered, %{
+        transcription: "on",
+        stt_primary: "relay"
+      })
+
+      Readiness.Cache.clear()
+      ServiceState.reset(room.id)
+      assert ServiceState.open(room).transcription.reason == :no_stt_route
+      caller = device_caller!(room)
+
+      :ok = ServiceState.transcriber_present(room, true)
+
+      t = ServiceState.get(room.id).transcription
+      assert {t.tier, t.source, t.reason} == {:reduced, "device", :no_stt_route}
+      assert ServiceState.baseline?(t)
+
+      assert {:ok, _} = DeviceTranscription.accept(caller, %{"text" => "we ship on Tuesday"})
+      assert ServiceState.baseline?(ServiceState.get(room.id).transcription)
     end
   end
 end
