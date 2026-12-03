@@ -254,6 +254,16 @@ defmodule Platform.PushTest do
 
   # ── Tests ───────────────────────────────────────────────────────────────────
 
+  describe "subscribe/2 endpoint length" do
+    test "stores a Web Push endpoint longer than 255 characters" do
+      user = insert_user([])
+      participant = add_user_participant(create_space().id, user)
+      endpoint = "https://web.push.apple.com/" <> String.duplicate("a", 400)
+
+      assert %Subscription{endpoint: ^endpoint} = subscribe_endpoint(participant.id, endpoint)
+    end
+  end
+
   describe "send_notification/2 archived-user guard (Stage 4)" do
     test "archived-user participant: returns :ok, emits telemetry, does NOT dispatch push" do
       attach_suppressed_handler()
