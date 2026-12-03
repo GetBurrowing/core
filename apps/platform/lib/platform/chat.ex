@@ -487,11 +487,82 @@ defmodule Platform.Chat do
   def get_orgless_space_by_slug(_), do: nil
 
   @doc """
+  Whether an agent of org `agent_org_id` may be in a space of org
+  `space_org_id`. The single agent-to-space org rule; see
+  `Platform.Chat.AgentOrgRule` for its nil table.
+  """
+  defdelegate agent_org_admissible?(agent_org_id, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :admissible?
+
+  @doc """
+  Narrow an agents query to the agents admissible in a space of org
+  `space_org_id`. Query form of `agent_org_admissible?/2`; see
+  `Platform.Chat.AgentOrgRule`.
+  """
+  defdelegate scope_agents_to_space_org(query, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :scope_agents
+
+  @doc """
+  Every agent participant row in a non-archived `channel` or `group` space,
+  as `%{agent: %Agent{}, space: %Space{}, joined_at: DateTime.t() | nil}`,
+  ordered by agent name, then space name (task 01a23366). Read-only; the
+  cross-organisation report (`Platform.Agents.CrossOrgReport`) reads
+  participations through this instead of querying Chat's tables itself.
+  """
+  @spec list_agent_participations() :: [
+          %{agent: Agent.t(), space: Space.t(), joined_at: DateTime.t() | nil}
+        ]
+  def list_agent_participations do
+    from(p in Participant,
+      join: s in Space,
+      on: s.id == p.space_id,
+      join: a in Agent,
+      on: a.id == p.participant_id,
+      where:
+        p.participant_type == "agent" and s.kind in ["channel", "group"] and
+          is_nil(s.archived_at),
+      order_by: [asc: a.name, asc: a.id, asc: s.name, asc: s.id],
+      select: %{agent: a, space: s, joined_at: p.joined_at}
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  For each of `agent_ids`, how many non-archived `channel` spaces it is a
+  participant of, as `%{agent_id => count}`. Every requested id is present;
+  an agent in no channel maps to 0 (task 01a23366: the Agents list reads
+  "In no channels" for it).
+  """
+  @spec agent_channel_counts([binary()]) :: %{binary() => non_neg_integer()}
+  def agent_channel_counts([]), do: %{}
+
+  def agent_channel_counts(agent_ids) when is_list(agent_ids) do
+    counts =
+      from(p in Participant,
+        join: s in Space,
+        on: s.id == p.space_id,
+        where:
+          p.participant_type == "agent" and p.participant_id in ^agent_ids and
+            s.kind == "channel" and is_nil(s.archived_at),
+        group_by: p.participant_id,
+        select: {p.participant_id, count(p.id)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    Map.new(agent_ids, &{&1, Map.get(counts, &1, 0)})
+  end
+
+  @doc """
   List spaces with optional filters.
 
   ## Options
 
     * `:workspace_id` — filter by workspace
+    * `:org_id`       — filter by organisation; `nil` matches only spaces
+      with no org (task 01a23366)
     * `:kind`         — filter by kind ("channel", "dm", "group")
     * `:archived`     — `true` for archived only, `false` (default) for active only
     * `:scope`        — optional `%Platform.Chat.ExternalScope{}` or `%Platform.Access.Scope{}`. For an
@@ -508,6 +579,26 @@ defmodule Platform.Chat do
   """
   @spec list_spaces(keyword()) :: [Space.t()]
   def list_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> Repo.all()
+  end
+
+  @doc """
+  Count the spaces `list_spaces/1` would return for the same options. Both
+  build on `spaces_query/1`, so a count and a list taken with the same
+  options cannot disagree (task 01a23366).
+  """
+  @spec count_spaces(keyword()) :: non_neg_integer()
+  def count_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> exclude(:order_by)
+    |> Repo.aggregate(:count)
+  end
+
+  # The one base query behind `list_spaces/1` and `count_spaces/1`.
+  defp spaces_query(opts) do
     {archived, opts} = Keyword.pop(opts, :archived, false)
     {include_execution, opts} = Keyword.pop(opts, :include_execution, false)
     {scope, opts} = Keyword.pop(opts, :scope)
@@ -537,11 +628,13 @@ defmodule Platform.Chat do
       # to compare against nil so we must branch to `is_nil/1`.
       {:workspace_id, nil}, q -> where(q, [s], is_nil(s.workspace_id))
       {:workspace_id, wid}, q -> where(q, [s], s.workspace_id == ^wid)
+      # Same nil semantics for the org: `org_id: nil` is the no-org spaces.
+      {:org_id, nil}, q -> where(q, [s], is_nil(s.org_id))
+      {:org_id, org_id}, q -> where(q, [s], s.org_id == ^org_id)
       {:kind, kind}, q -> where(q, [s], s.kind == ^kind)
       _other, q -> q
     end)
     |> ExternalScope.scope_spaces(scope)
-    |> Repo.all()
   end
 
   @doc """
@@ -6871,16 +6964,22 @@ defmodule Platform.Chat do
   @doc """
   The agents eligible to be brought into `space` by name: every non-archived
   agent, scoped to the space's workspace when it has one (agents with no
-  workspace stay eligible everywhere).
+  workspace stay eligible everywhere), and to the agents the agent/space org
+  rule admits in the space's org (`scope_agents_to_space_org/2`, task
+  01a23366): in an org-X space, legacy agents with no org and X's agents; in
+  a no-org space, legacy agents only.
 
   This is the set the mention-summon path matches `@[…]` tokens against, and
   the one any member picker must offer, so the two cannot disagree about who
-  can be summoned (task 01a0fd62).
+  can be summoned (task 01a0fd62). An agent outside it is simply not a
+  candidate: a mention of it summons nothing and raises no refusal, so the
+  reply does not confirm that the agent exists.
   """
   @spec summonable_agents_query(Space.t()) :: Ecto.Query.t()
   def summonable_agents_query(%Space{} = space) do
     from(a in Platform.Agents.Agent, where: a.status != "archived")
     |> maybe_scope_to_workspace(space.workspace_id)
+    |> scope_agents_to_space_org(space.org_id)
   end
 
   @doc """

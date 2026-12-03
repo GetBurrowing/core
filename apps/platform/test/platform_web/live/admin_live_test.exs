@@ -38,6 +38,9 @@ defmodule PlatformWeb.AdminLiveTest do
     {"prototypes", "/admin/prototypes"},
     {"insights", "/admin/insights"},
     {"link-unfurls", "/admin/link-unfurls"},
+    # Task 01a23366 stage 4: the read-only cross-organisation agent report,
+    # root admin only.
+    {"agents-across-orgs", "/admin/agents-across-orgs"},
     {"updates", "/admin/updates"},
     # Task 01a223a2 stage 4: the Meetings status row, linking to the latest
     # readiness check.
@@ -89,6 +92,7 @@ defmodule PlatformWeb.AdminLiveTest do
       __changed__: nil,
       access_scope: scope,
       sign_in_admin?: sign_in?,
+      root_admin?: false,
       connect_ai?: false,
       meetings_line: "Meetings: all working",
       agent_usage: nil

@@ -347,6 +347,27 @@
         </.link>
 
         <.link
+          :if={@root_admin?}
+          navigate="/admin/agents-across-orgs"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-agents-across-orgs-link"
+          data-admin-card="agents-across-orgs"
+        >
+          <h3 class="text-base font-semibold text-base-content">Agents across organisations</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See which agents sit in another organisation's channels. Read-only.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
           navigate="/admin/updates"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
           data-role="admin-updates-link"

@@ -83,6 +83,10 @@ defmodule Platform.Agents.Agent do
 
   schema "agents" do
     field(:workspace_id, :binary_id)
+    # The organisation this agent belongs to (task 01a23366). Nil means a
+    # legacy agent that predates the column; `Platform.Chat.AgentOrgRule`
+    # defines what either value means for placement in a space.
+    field(:org_id, :binary_id)
     field(:slug, :string)
     field(:name, :string)
     field(:status, :string, default: "active")
@@ -121,6 +125,7 @@ defmodule Platform.Agents.Agent do
     agent
     |> cast(attrs, [
       :workspace_id,
+      :org_id,
       :slug,
       :name,
       :status,
@@ -153,6 +158,7 @@ defmodule Platform.Agents.Agent do
     |> validate_inclusion(:status, @valid_statuses)
     |> validate_inclusion(:kind, @valid_kinds)
     |> validate_external_fields()
+    |> foreign_key_constraint(:org_id)
     |> Platform.Agents.Voice.validate_config()
     |> unique_constraint(:slug,
       name: :agents_unique_slug,

@@ -109,6 +109,7 @@ defmodule PlatformWeb.ControlCenterLive do
        to_form(%{"runtime_id" => "", "display_name" => "", "agent_name" => ""}, as: :federate)
      )
      |> assign(:federate_result, nil)
+     |> assign(:federate_join, nil)
      |> assign(:import_agents, [])
      |> assign(:import_selected, MapSet.new())
      |> assign(:external_agent_form, AgentData.build_external_agent_form())
@@ -347,6 +348,8 @@ defmodule PlatformWeb.ControlCenterLive do
     "create_from_template" => :create_ownerless,
     "submit_federate" => :federate,
     "federate_done" => :ui,
+    # Task 01a23366 stage 5: the org select recomputes the channel count.
+    "federate_change" => :ui,
     "toggle_import_agent" => :create_ownerless,
     "submit_import" => :create_ownerless,
     # Field validation only (slug re-derivation, form round-trip; no DB or
@@ -845,6 +848,9 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("submit_federate", params, socket),
     do: OnboardingEvents.handle("submit_federate", params, socket)
 
+  defp handle_control_event("federate_change", params, socket),
+    do: OnboardingEvents.handle("federate_change", params, socket)
+
   defp handle_control_event("federate_done", params, socket),
     do: OnboardingEvents.handle("federate_done", params, socket)
 
@@ -1050,6 +1056,7 @@ defmodule PlatformWeb.ControlCenterLive do
         template_form={@template_form}
         federate_form={@federate_form}
         federate_result={@federate_result}
+        federate_join={@federate_join}
         import_agents={@import_agents}
         import_selected={@import_selected}
         create_agent_form={@create_agent_form}
