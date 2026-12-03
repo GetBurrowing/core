@@ -38,7 +38,9 @@ defmodule PlatformWeb.Components.RollupComponents do
       |> assign(:glyph, assigns.glyph || Map.get(Coverage.marks(), assigns.kind))
 
     ~H"""
-    <span class={[@tone, @kind == :failing && "font-semibold"]} aria-hidden="true" data-mark={@kind}>{@glyph}</span>
+    <span class={[@tone, @kind == :failing && "font-semibold"]} aria-hidden="true" data-mark={@kind}>
+      {@glyph}
+    </span>
     """
   end
 
@@ -62,7 +64,9 @@ defmodule PlatformWeb.Components.RollupComponents do
 
   defp location_status(%{row: %{state: :unlinked}} = assigns) do
     ~H"""
-    <span class="text-secondary">Unlinked by {@row.unlinked_by || "an operator"} on {date(@row.unlinked_at)}</span>
+    <span class="text-secondary">
+      Unlinked by {@row.unlinked_by || "an operator"} on {date(@row.unlinked_at)}
+    </span>
     """
   end
 

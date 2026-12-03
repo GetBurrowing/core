@@ -75,7 +75,11 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
       admin = root_admin!()
       unknown = conn |> conn_for(admin) |> get("/admin/no-such-route")
 
-      paths = ["/admin/headquarters", "/admin/headquarters/export", "/admin/headquarters/batches/x"]
+      paths = [
+        "/admin/headquarters",
+        "/admin/headquarters/export",
+        "/admin/headquarters/batches/x"
+      ]
 
       for path <- paths do
         res = conn |> conn_for(admin) |> get(path)
@@ -188,7 +192,10 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
 
       row = view |> element(~s([data-role="limit-row"])) |> render()
       assert row =~ ~s(data-mark="limit">ⓘ</span> Limited: 1 space)
-      assert row =~ "· set by #{admin.name} on #{Platform.Rollup.Coverage.date(DateTime.utc_now())}"
+
+      assert row =~
+               "· set by #{admin.name} on #{Platform.Rollup.Coverage.date(DateTime.utc_now())}"
+
       assert row =~ "text-info"
       refute row =~ "hr-notes-canary"
 
@@ -243,6 +250,7 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
       })
 
       {:ok, view, html} = conn |> conn_for(root_admin!()) |> live(~p"/admin/headquarters")
+
       assert view |> element(~s([data-role="unlinked-line"])) |> render() =~
                "Unlinked by An Operator on Nov 30, 2026"
 
@@ -275,7 +283,10 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
       assert ledger =~ "Export what headquarters received"
       assert ledger =~ "in the documented burrow-rollup-feed v1 format"
       assert length(Regex.scan(~r/btn-primary/, ledger)) == 1
-      rows = view |> render() |> Floki.parse_document!() |> Floki.find(~s([data-role="ledger-row"]))
+
+      rows =
+        view |> render() |> Floki.parse_document!() |> Floki.find(~s([data-role="ledger-row"]))
+
       assert length(rows) == 2
       assert Floki.text(rows) =~ "· 2 items sent"
       assert Floki.text(rows) =~ "· 4 items sent"
@@ -294,7 +305,10 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
       assert Enum.all?(lines, &match?({:ok, %{}}, Jason.decode(&1)))
       assert %{"format" => "burrow-rollup-feed", "version" => 1} = Jason.decode!(hd(lines))
 
-      assert conn |> conn_for(person!("member")) |> get("/admin/headquarters/export") |> Map.get(:status) ==
+      assert conn
+             |> conn_for(person!("member"))
+             |> get("/admin/headquarters/export")
+             |> Map.get(:status) ==
                403
     end
 

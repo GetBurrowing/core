@@ -98,7 +98,10 @@ defmodule PlatformWeb.AdminHeadquartersLive do
     |> assign(:hq, hq)
     |> assign(:limits, limits)
     |> assign(:channels, channels(limits))
-    |> assign(:category_limits, Map.new(Enum.filter(limits, &(&1.category != "space")), &{&1.category, &1}))
+    |> assign(
+      :category_limits,
+      Map.new(Enum.filter(limits, &(&1.category != "space")), &{&1.category, &1})
+    )
     |> assign_async(:ledger, fn -> {:ok, %{ledger: Status.received()}} end)
   end
 

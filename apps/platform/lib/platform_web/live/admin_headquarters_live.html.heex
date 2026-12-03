@@ -30,8 +30,11 @@
             <% :failing -> %>
               <.mark kind={:failing} />
               <span class="text-secondary">Last update to headquarters:</span>
-              {if @hq.last_update_at, do: Platform.Rollup.Coverage.time(@hq.last_update_at), else: "none yet"}
-              · updates failing since {Platform.Rollup.Coverage.time(@hq.failing_since)}
+              {if @hq.last_update_at,
+                do: Platform.Rollup.Coverage.time(@hq.last_update_at),
+                else: "none yet"} · updates failing since {Platform.Rollup.Coverage.time(
+                @hq.failing_since
+              )}
             <% :late -> %>
               <.mark kind={:late} />
               <span class="text-secondary">Last update to headquarters:</span>

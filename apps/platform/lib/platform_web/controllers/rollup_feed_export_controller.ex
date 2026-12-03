@@ -27,8 +27,11 @@ defmodule PlatformWeb.RollupFeedExportController do
     case authorize(conn) do
       :ok ->
         case Ledger.export(id) do
-          {:ok, body} -> send_feed(conn, body, "burrow-rollup-feed-batch-#{id}.jsonl")
-          {:error, :not_found} -> conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not Found")
+          {:ok, body} ->
+            send_feed(conn, body, "burrow-rollup-feed-batch-#{id}.jsonl")
+
+          {:error, :not_found} ->
+            conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not Found")
         end
 
       {:error, :forbidden} ->

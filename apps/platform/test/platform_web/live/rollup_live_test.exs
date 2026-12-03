@@ -33,13 +33,22 @@ defmodule PlatformWeb.RollupLiveTest do
 
   defp children do
     [
-      %{"install_id" => @a, "name" => "Location A", "linked_by" => "An Operator",
-        "linked_at" => "2026-11-20T10:00:00Z"},
+      %{
+        "install_id" => @a,
+        "name" => "Location A",
+        "linked_by" => "An Operator",
+        "linked_at" => "2026-11-20T10:00:00Z"
+      },
       %{"install_id" => @b, "name" => "Location B"},
       %{"install_id" => @c, "name" => "Location C"},
       %{"install_id" => @d, "name" => "Location D"},
-      %{"install_id" => @e, "name" => "Location E", "status" => "unlinked",
-        "unlinked_by" => "An Operator", "unlinked_at" => "2026-11-30T09:00:00Z"}
+      %{
+        "install_id" => @e,
+        "name" => "Location E",
+        "status" => "unlinked",
+        "unlinked_by" => "An Operator",
+        "unlinked_at" => "2026-11-30T09:00:00Z"
+      }
     ]
   end
 
@@ -198,7 +207,10 @@ defmodule PlatformWeb.RollupLiveTest do
       assert c =~ "text-warning"
 
       d = view |> element(~s([data-role="location-row"][data-state="failing"])) |> render()
-      assert d =~ ~r/data-mark="failing">✕<\/span> updates failing since \w{3} \d+, 2026 \d\d:\d\d UTC/
+
+      assert d =~
+               ~r/data-mark="failing">✕<\/span> updates failing since \w{3} \d+, 2026 \d\d:\d\d UTC/
+
       # The glyph alone is in the error token; its words are base-content.
       assert d =~ ~s(class="text-error font-semibold")
       assert d =~ ~s(<span class="text-sm text-base-content" data-role="location-status">)

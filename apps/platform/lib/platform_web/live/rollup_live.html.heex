@@ -73,7 +73,10 @@
                 </p>
                 <ul :if={results.hits != []} class="space-y-3">
                   <li :for={hit <- results.hits} data-role="search-hit">
-                    <.link navigate={hit_href(hit)} class="font-semibold text-base-content underline">
+                    <.link
+                      navigate={hit_href(hit)}
+                      class="font-semibold text-base-content underline"
+                    >
                       {hit.title || "Message"}
                     </.link>
                     <p class="text-sm text-base-content">{hit.snippet}</p>
@@ -144,7 +147,8 @@
               {@item.title}
             </h2>
             <p class="text-sm text-base-content" data-role="source-from">
-              From {@location_name} <span class="text-secondary">· as of {date(@item.updated_at)}</span>
+              From {@location_name}
+              <span class="text-secondary">· as of {date(@item.updated_at)}</span>
             </p>
             <p :if={@item.author_name} class="text-sm text-secondary">{@item.author_name}</p>
             <p class="text-base text-base-content whitespace-pre-line" data-role="source-body">
