@@ -53,7 +53,12 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
     {:ok, view, _html} = live(conn, "/calendar")
 
     # Desktop: the list pane's header and the main pane's header.
-    assert has_element?(view, "[data-role=calendar-list-pane] #calendar-list-meet-now", "Meet now")
+    assert has_element?(
+             view,
+             "[data-role=calendar-list-pane] #calendar-list-meet-now",
+             "Meet now"
+           )
+
     assert has_element?(view, "[data-role=calendar-list-pane] #calendar-new")
     assert has_element?(view, "[data-role=calendar-header] #calendar-meet-now", "Meet now")
     assert has_element?(view, "[data-role=calendar-header] #calendar-new-event")
