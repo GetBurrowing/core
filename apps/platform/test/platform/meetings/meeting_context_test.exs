@@ -27,7 +27,7 @@ defmodule Platform.Meetings.MeetingContextTest do
 
       assert meeting.project_id == project.id
       assert meeting.name == "Kickoff"
-      assert meeting.slug == "kickoff"
+      assert meeting.slug == meeting.id
       assert meeting.status == "scheduled"
       assert is_binary(meeting.chat_space_id)
       assert is_binary(meeting.livekit_room_name)
@@ -64,16 +64,17 @@ defmodule Platform.Meetings.MeetingContextTest do
       assert {:ok, meeting} =
                Meetings.create_meeting(%{"project_id" => project.id, "name" => "Planning"})
 
-      assert meeting.slug == "planning"
+      assert meeting.slug == meeting.id
     end
 
-    test "auto-generates a slug from the name when omitted" do
+    test "uses the meeting id as the slug when none is given, never the name" do
       project = create_project()
 
       assert {:ok, meeting} =
                Meetings.create_meeting(%{project_id: project.id, name: "Q3 Roadmap Review!"})
 
-      assert meeting.slug == "q3-roadmap-review"
+      assert meeting.slug == meeting.id
+      refute meeting.slug =~ "roadmap"
     end
 
     test "honors an explicit slug" do
@@ -89,28 +90,28 @@ defmodule Platform.Meetings.MeetingContextTest do
       assert meeting.slug == "custom-slug"
     end
 
-    test "deduplicates a colliding auto-generated slug within a project" do
+    test "same-named meetings in one project get distinct id slugs, no numeric suffix" do
       project = create_project()
 
       assert {:ok, m1} = Meetings.create_meeting(%{project_id: project.id, name: "Standup"})
       assert {:ok, m2} = Meetings.create_meeting(%{project_id: project.id, name: "Standup"})
       assert {:ok, m3} = Meetings.create_meeting(%{project_id: project.id, name: "Standup"})
 
-      assert m1.slug == "standup"
-      assert m2.slug == "standup-2"
-      assert m3.slug == "standup-3"
+      assert Enum.map([m1, m2, m3], & &1.slug) == Enum.map([m1, m2, m3], & &1.id)
+      assert [m1.slug, m2.slug, m3.slug] |> Enum.uniq() |> length() == 3
       assert m1.livekit_room_name != m2.livekit_room_name
     end
 
-    test "same name in two different projects both succeed (slug unique per project)" do
+    test "same name in two different projects gives two distinct slugs (no cross-project ambiguity)" do
       a = create_project()
       b = create_project()
 
       assert {:ok, ma} = Meetings.create_meeting(%{project_id: a.id, name: "Standup"})
       assert {:ok, mb} = Meetings.create_meeting(%{project_id: b.id, name: "Standup"})
 
-      assert ma.slug == "standup"
-      assert mb.slug == "standup"
+      assert ma.slug == ma.id
+      assert mb.slug == mb.id
+      assert ma.slug != mb.slug
       assert ma.livekit_room_name != mb.livekit_room_name
     end
 
@@ -262,7 +263,7 @@ defmodule Platform.Meetings.MeetingContextTest do
       {:ok, meeting} = Meetings.create_meeting(%{project_id: project.id, name: "Kickoff"})
 
       assert Meetings.get_meeting(meeting.id).id == meeting.id
-      assert Meetings.get_meeting_by_slug(project.id, "kickoff").id == meeting.id
+      assert Meetings.get_meeting_by_slug(project.id, meeting.slug).id == meeting.id
     end
 
     test "returns nil for unknown ids/slugs" do

@@ -66,8 +66,11 @@ defmodule Platform.Meetings do
   #     to the viewer's orgs in SQL and returns `{:error, :ambiguous}`
   #     rather than guessing when a slug matches in two of them.
   #   * `get_meeting_by_slug/2` — internal reads with an explicit
-  #     `project_id` in hand (e.g. `dedupe_slug/4`). Not an
-  #     authorization surface; the caller has already chosen the project.
+  #     `project_id` in hand (e.g. a project-scoped collision check
+  #     before moving a meeting). Not an authorization surface; the
+  #     caller has already chosen the project. `create_meeting/1` does
+  #     NOT read it: a new meeting's slug is its own id, so there is no
+  #     check-then-insert step to race.
   #   * `resolve_guest_invite/2` — the guest ingress. Authority is the
   #     signed token, whose payload now carries `meeting_id`; the
   #     slug-only fallback for legacy tokens refuses ambiguous matches
@@ -329,9 +332,18 @@ defmodule Platform.Meetings do
   Create a durable meeting.
 
   Required attrs: `:project_id`, `:name`.
-  Optional: `:slug` (auto-generated from `:name` when omitted, with a
-  numeric suffix appended if it collides within the project),
-  `:host_participant_id`, `:scheduled_start_at`, `:scheduled_end_at`.
+  Optional: `:host_participant_id`, `:scheduled_start_at`,
+  `:scheduled_end_at`.
+
+  The meeting's `slug` (its `/meetings/<slug>` URL segment) is the
+  meeting's own id, minted inside the transaction. It is never derived
+  from `:name`, so it is unique across projects by construction, a rename
+  never changes it, and creation does no pre-insert slug lookup.
+
+  `:slug` is accepted ONLY to build legacy-shape fixtures in tests (name
+  slugs, or one slug held by two projects). Production callers must not
+  pass it. An explicit slug is still checked by `Meeting.changeset/2`
+  (reserved slugs, per-project uniqueness).
 
   `:scheduled_start_at` / `:scheduled_end_at` are the meeting's INTENDED
   time, as opposed to the `started_at` / `ended_at` actuals that
@@ -362,8 +374,6 @@ defmodule Platform.Meetings do
     with :ok <- require_present(project_id, :project_id),
          :ok <- require_present(name, :name),
          :ok <- Platform.Tenancy.Lifecycle.ensure_project_writable(project_id) do
-      slug = resolve_slug(project_id, attrs[:slug], name)
-
       result =
         Repo.transaction(fn ->
           # Generate the meeting id up front so the backing chat space can be
@@ -379,6 +389,11 @@ defmodule Platform.Meetings do
           # meeting."
           meeting_id = Platform.Types.UUIDv7.generate()
           chat_space_slug = "meeting-#{meeting_id}"
+
+          # The meeting's URL slug is its own id: globally unique by
+          # construction, so no dedupe loop and no pre-insert read. An
+          # explicit `:slug` exists only for legacy-shape test fixtures.
+          slug = explicit_slug(attrs[:slug]) || meeting_id
 
           # Scope the backing chat space to the project's org, through the same
           # two helpers `create_guest_chat_space/2` uses at `:1232`/`:1245` —
@@ -4418,38 +4433,8 @@ defmodule Platform.Meetings do
   defp require_present(value, _field) when is_binary(value) and value != "", do: :ok
   defp require_present(_value, field), do: {:error, {:missing, field}}
 
-  # Resolves the slug for a new meeting: an explicit slug is used as-is
-  # (the changeset's unique constraint still guards collisions), otherwise
-  # the name is slugified and a numeric suffix appended until it is free
-  # within the project.
-  defp resolve_slug(_project_id, slug, _name) when is_binary(slug) and slug != "", do: slug
-
-  defp resolve_slug(project_id, _slug, name) do
-    base = slugify(name)
-    dedupe_slug(project_id, base, base, 1)
-  end
-
-  # A reserved slug (`Meeting.reserved_slugs/0`) is treated as taken, so a
-  # meeting named "G" gets `g-2` rather than a changeset error.
-  defp dedupe_slug(project_id, candidate, base, n) do
-    if candidate not in Meeting.reserved_slugs() and
-         is_nil(get_meeting_by_slug(project_id, candidate)) do
-      candidate
-    else
-      dedupe_slug(project_id, "#{base}-#{n + 1}", base, n + 1)
-    end
-  end
-
-  defp slugify(name) do
-    slug =
-      name
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9\s-]/u, "")
-      |> String.replace(~r/\s+/, "-")
-      |> String.trim("-")
-
-    if slug == "", do: "meeting", else: slug
-  end
+  defp explicit_slug(slug) when is_binary(slug) and slug != "", do: slug
+  defp explicit_slug(_slug), do: nil
 
   # ── Rooms ────────────────────────────────────────────────────────────────
 
