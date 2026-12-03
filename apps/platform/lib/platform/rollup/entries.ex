@@ -76,6 +76,71 @@ defmodule Platform.Rollup.Entries do
     Repo.all(from(e in Entry, order_by: [desc: e.updated_at, asc: e.key]))
   end
 
+  @doc """
+  One entry by id, or nil. The id may come straight from a URL path segment
+  (`/rollup/entries/:id`): it is cast with `Platform.UUID.cast/1` first, so a
+  malformed id is nil, never a raise.
+  """
+  @spec get_entry(term()) :: Entry.t() | nil
+  def get_entry(id) do
+    case Platform.UUID.cast(id) do
+      {:ok, uuid} -> Repo.get(Entry, uuid)
+      :error -> nil
+    end
+  end
+
+  @doc """
+  One feed item by its primary key, or nil. Callers pass the `id` of a
+  `Platform.Rollup.Search.search/1` hit of kind message, which that query
+  selects from `rollup_feed_items.id`; a purged item is nil.
+  """
+  @spec get_feed_item(String.t()) :: FeedItem.t() | nil
+  def get_feed_item(id), do: Repo.get(FeedItem, id)
+
+  @doc """
+  The feed item `item_id` from the location `from` (a lower-cased install
+  id), as headquarters received it. Nil when headquarters never held it or
+  purged it after the retention window.
+  """
+  @spec get_feed_item(String.t(), String.t()) :: FeedItem.t() | nil
+  def get_feed_item(from, item_id) do
+    Repo.one(
+      from(f in FeedItem,
+        where: fragment("lower(?)", f.child_install_id) == ^from and f.item_id == ^item_id,
+        limit: 1
+      )
+    )
+  end
+
+  @doc """
+  A section that drew on item `item_id` from the location `from` (a
+  lower-cased install id), or nil. Sections outlive a purged raw item, so
+  this still finds the item's URL and location after the purge.
+  """
+  @spec section_for_item(String.t(), String.t()) :: EntrySection.t() | nil
+  def section_for_item(from, item_id) do
+    Repo.one(
+      from(s in EntrySection,
+        where:
+          fragment("lower(?)", s.location_install_id) == ^from and
+            ^item_id in s.source_item_ids,
+        limit: 1
+      )
+    )
+  end
+
+  @doc "The location name a section recorded for the location `from` (lower-cased install id), or nil."
+  @spec section_location_name(String.t()) :: String.t() | nil
+  def section_location_name(from) do
+    Repo.one(
+      from(s in EntrySection,
+        where: fragment("lower(?)", s.location_install_id) == ^from,
+        select: s.location_name,
+        limit: 1
+      )
+    )
+  end
+
   @doc "The sections of `entries` (structs or ids), grouped by entry id, in position order."
   @spec sections_by_entry([Entry.t() | String.t()]) :: %{String.t() => [EntrySection.t()]}
   def sections_by_entry(entries) do

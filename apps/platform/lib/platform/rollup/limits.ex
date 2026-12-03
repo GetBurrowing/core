@@ -99,6 +99,10 @@ defmodule Platform.Rollup.Limits do
     end
   end
 
+  @doc "The spaces the feed may carry (`Platform.Chat.rollup_eligible_spaces_query/0`): the channels a space limit can target."
+  @spec eligible_spaces() :: [struct()]
+  def eligible_spaces, do: Repo.all(Chat.rollup_eligible_spaces_query())
+
   @doc "Every active limit, oldest first."
   @spec active() :: [RollupLimit.t()]
   def active do

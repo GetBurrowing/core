@@ -29,8 +29,6 @@ defmodule PlatformWeb.AdminHeadquartersLive do
 
   import PlatformWeb.Components.RollupComponents
 
-  alias Platform.Chat
-  alias Platform.Repo
   alias Platform.Rollup.{Feed, Limits, Status}
   alias Platform.Tenancy
 
@@ -142,8 +140,7 @@ defmodule PlatformWeb.AdminHeadquartersLive do
   defp channels(limits) do
     by_target = Map.new(Enum.filter(limits, &(&1.category == "space")), &{&1.target_id, &1})
 
-    Chat.rollup_eligible_spaces_query()
-    |> Repo.all()
+    Limits.eligible_spaces()
     |> Enum.sort_by(&String.downcase(&1.name || ""))
     |> Enum.map(&%{id: &1.id, name: &1.name, limit: Map.get(by_target, &1.id)})
   end

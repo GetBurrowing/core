@@ -29,10 +29,8 @@ defmodule PlatformWeb.RollupLive do
 
   use PlatformWeb, :live_view
 
-  import Ecto.Query
   import PlatformWeb.Components.RollupComponents
 
-  alias Platform.Repo
   alias Platform.Rollup.{Coverage, Entries, Entry, EntrySection, FeedItem, Intake, Search, Status}
 
   @impl true
@@ -60,19 +58,19 @@ defmodule PlatformWeb.RollupLive do
   end
 
   defp apply_action(socket, :entry, %{"id" => id}) do
-    with {:ok, uuid} <- Platform.UUID.cast(id),
-         %Entry{} = entry <- Repo.get(Entry, uuid) do
-      sections = Map.get(Entries.sections_by_entry([entry]), entry.id, [])
-      locations = Entries.locations()
+    case Entries.get_entry(id) do
+      %Entry{} = entry ->
+        sections = Map.get(Entries.sections_by_entry([entry]), entry.id, [])
+        locations = Entries.locations()
 
-      socket
-      |> assign(:page_title, entry.title || "Entry")
-      |> assign(:entry, entry)
-      |> assign(:sections, sections)
-      |> assign(:sources, entry_sources(sections, locations))
-      |> assign(:coverage, Coverage.compute())
-    else
-      _ ->
+        socket
+        |> assign(:page_title, entry.title || "Entry")
+        |> assign(:entry, entry)
+        |> assign(:sections, sections)
+        |> assign(:sources, entry_sources(sections, locations))
+        |> assign(:coverage, Coverage.compute())
+
+      nil ->
         socket
         |> assign(:page_title, "Entry")
         |> assign(:entry, nil)
@@ -87,20 +85,17 @@ defmodule PlatformWeb.RollupLive do
     locations = Entries.locations()
     location = Map.get(locations, from, %{})
 
-    item =
-      Repo.one(
-        from(f in FeedItem,
-          where: fragment("lower(?)", f.child_install_id) == ^from and f.item_id == ^item_id,
-          limit: 1
-        )
-      )
+    item = Entries.get_feed_item(from, item_id)
 
     url = (item && item.url) || section_url(from, item_id)
 
     socket
     |> assign(:page_title, (item && item.title) || "Source")
     |> assign(:item, item)
-    |> assign(:location_name, location["name"] || section_location_name(from) || "the location")
+    |> assign(
+      :location_name,
+      location["name"] || Entries.section_location_name(from) || "the location"
+    )
     |> assign(:outbound_url, url)
     |> assign(:retention_days, Intake.retention_days())
   end
@@ -182,7 +177,7 @@ defmodule PlatformWeb.RollupLive do
   def hit_href(%{kind: "entry", id: id}), do: ~p"/rollup/entries/#{id}"
 
   def hit_href(%{kind: "message", id: id}) do
-    case Repo.get(FeedItem, id) do
+    case Entries.get_feed_item(id) do
       %FeedItem{item_id: item_id, child_install_id: child} ->
         ~p"/rollup/sources/#{item_id}?#{[from: String.downcase(child)]}"
 
@@ -194,19 +189,8 @@ defmodule PlatformWeb.RollupLive do
   defp search_results(""), do: nil
   defp search_results(query), do: Search.search(query: query, limit: 20)
 
-  defp section_for(from, item_id) do
-    Repo.one(
-      from(s in EntrySection,
-        where:
-          fragment("lower(?)", s.location_install_id) == ^from and
-            ^item_id in s.source_item_ids,
-        limit: 1
-      )
-    )
-  end
-
   defp section_url(from, item_id) do
-    case section_for(from, item_id) do
+    case Entries.section_for_item(from, item_id) do
       %EntrySection{sources: sources} ->
         Enum.find_value(sources || [], fn
           %{"item_id" => ^item_id, "url" => u} when is_binary(u) -> u
@@ -216,15 +200,5 @@ defmodule PlatformWeb.RollupLive do
       nil ->
         nil
     end
-  end
-
-  defp section_location_name(from) do
-    Repo.one(
-      from(s in EntrySection,
-        where: fragment("lower(?)", s.location_install_id) == ^from,
-        select: s.location_name,
-        limit: 1
-      )
-    )
   end
 end
