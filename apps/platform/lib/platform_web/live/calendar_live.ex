@@ -2093,9 +2093,7 @@ defmodule PlatformWeb.CalendarLive do
       assign(
         socket,
         :meet_now_default_id,
-        Platform.Mobile.AppEntities.default_meeting_project_id(
-          socket.assigns.current_user_record
-        )
+        Platform.Mobile.AppEntities.default_meeting_project_id(socket.assigns.current_user_record)
       )
 
   defp refresh_meet_now_default(socket), do: socket

@@ -489,7 +489,10 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
 
       {:ok, archived} = Platform.Tasks.archive_project(admin, other)
 
-      html = view |> element("#calendar-meet-now-menu [data-project-id='#{other.id}']") |> render_click()
+      html =
+        view
+        |> element("#calendar-meet-now-menu [data-project-id='#{other.id}']")
+        |> render_click()
 
       assert meetings_by(user) == []
 
@@ -536,7 +539,10 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
       assert has_element?(view, "#calendar-meet-now-failure-line-2[phx-mounted]")
       refute has_element?(view, "#calendar-meet-now-failure-line-1")
 
-      view |> element("#calendar-meet-now-failure [data-role=calendar-meet-now-dismiss]") |> render_click()
+      view
+      |> element("#calendar-meet-now-failure [data-role=calendar-meet-now-dismiss]")
+      |> render_click()
+
       refute has_element?(view, "[data-role=calendar-meet-now-failure]")
     end
 
@@ -594,7 +600,11 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
              )
 
       assert has_element?(view, "#calendar-meet-now-popover[role=dialog]")
-      assert has_element?(view, "#calendar-meet-now-filter-input[aria-controls=calendar-meet-now-menu]")
+
+      assert has_element?(
+               view,
+               "#calendar-meet-now-filter-input[aria-controls=calendar-meet-now-menu]"
+             )
 
       [first_item | _] =
         Regex.scan(~r/id="calendar-meet-now-menu".*?data-project-id="([^"]+)"/s, html,
@@ -617,7 +627,6 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
 
       view |> element("#calendar-meet-now-filter") |> render_change(%{"q" => "no such project"})
       assert has_element?(view, "#calendar-meet-now-menu", "No project matches.")
-
     end
 
     test "eight projects: a menu without a filter", %{conn: conn} do

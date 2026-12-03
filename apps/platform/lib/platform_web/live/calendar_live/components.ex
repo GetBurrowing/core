@@ -117,7 +117,10 @@ defmodule PlatformWeb.CalendarLive.Components do
       phx-click-away={@split? && meet_now_menu_close(@popover_id, @caret_id)}
       phx-keydown={@split? && meet_now_menu_close(@popover_id, @caret_id)}
       phx-key={@split? && "Escape"}
-      class={[meet_now_class(@variant, if(@split?, do: :wrap, else: :alone_wrap)), "[&.phx-click-loading]:pointer-events-none"]}
+      class={[
+        meet_now_class(@variant, if(@split?, do: :wrap, else: :alone_wrap)),
+        "[&.phx-click-loading]:pointer-events-none"
+      ]}
     >
       <button
         id={@id}
@@ -315,7 +318,11 @@ defmodule PlatformWeb.CalendarLive.Components do
       if shown_id,
         do:
           Enum.join(
-            [group, "#" <> meet_now_starting_id(id, shown_id), "#" <> meet_now_announce_id(id, shown_id)],
+            [
+              group,
+              "#" <> meet_now_starting_id(id, shown_id),
+              "#" <> meet_now_announce_id(id, shown_id)
+            ],
             ", "
           ),
         else: group
