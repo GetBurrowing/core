@@ -11,7 +11,8 @@ burrow-clip-runner helper, verify its current skill digest, then run:
 
 python apps/social/priv/scripts/clip_closing_video_fixture.py \
   --helper /private/runner/clip_runner.py --clip /compatible/bin/clip \
-  --tool-source /compatible/htc-clip-tool --output /private/test-only-closing
+  --tool-source /compatible/htc-clip-tool --output /private/test-only-closing \
+  --base-profile <the install's clip base profile, default podcast>
 
 The harness seeds deterministic transcript/proposal data, then executes real
 process/resume, review/apply and helper finalize. No live model is required. The

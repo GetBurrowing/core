@@ -24,13 +24,14 @@ defmodule PlatformWeb.SocialClipsReview do
   controls vanish the moment an approver is removed.
 
   Stage 3 wires the decisions to `Platform.Social.ClipDecisions`:
-  "approve" (the clip's ticked platforms, resolved to THIS profile's live
-  accounts, never ids from params), "reject" (a trimmed, non-blank note)
-  and "undo". Each re-runs the approver check first and writes nothing when
-  it fails; `ClipDecisions` checks again inside. The undo window is
-  `ClipPublish`'s server-side job: the toast's deadline comes from its
-  return value and the component only schedules `send_update_after/4` to
-  drop the toast, never to commit or publish. A clips-topic event inserts a
+  "draft" (the clip's ticked platforms, resolved to THIS profile's live
+  accounts, never ids from params; it writes draft posts, not an approval),
+  "reject" (a trimmed, non-blank note) and "undo" (of a reject only: a draft
+  has no undo window, because nothing was approved or armed to publish). Each
+  re-runs the approver check first and writes nothing when it fails;
+  `ClipDecisions` checks again inside. A reject's undo window is server-side:
+  the toast's deadline comes from its return value and the component only
+  schedules `send_update_after/4` to drop the toast, never to commit. A clips-topic event inserts a
   newly pending clip ("New clip in Review"), removes one decided elsewhere
   and re-reads the render queue; while jobs are open the component
   re-reads them every 5s.
@@ -49,7 +50,7 @@ defmodule PlatformWeb.SocialClipsReview do
   layout from the prototype's `@media (max-width:760px)` block as
   `max-[760px]:` variants: Up next beside the player, platform chips in
   place of the switch rows, and the bottom bar (`.pbar`, approvers only)
-  firing the same approve/reject events.
+  firing the same draft/reject events.
   """
   use PlatformWeb, :live_component
 
@@ -71,6 +72,10 @@ defmodule PlatformWeb.SocialClipsReview do
 
   @views ~w(review library)
   @info_toast_ms 3_200
+  # The "N drafts created … Open drafts" confirmation carries a link a person has
+  # to read, reach and tap, so it outlives the 3.2 s info toasts. 10 s, not
+  # "until dismissed": it has no close button and clears itself like the rest.
+  @drafted_toast_ms 10_000
   @landed_ms 3_000
   @jobs_refresh_ms 5_000
   @toast_grace_ms 250
@@ -103,6 +108,8 @@ defmodule PlatformWeb.SocialClipsReview do
        headline_attempt: nil,
        headline_error: nil,
        appearance_dirty: false,
+       jobs_refresh_rev: 0,
+       awaiting_edits: [],
        jobs_timer?: false
      )}
   end
@@ -159,7 +166,9 @@ defmodule PlatformWeb.SocialClipsReview do
 
   defp refresh_job_state(socket) do
     previous = MapSet.new(socket.assigns.queue, & &1.id)
-    socket = load(socket)
+    # A fast job may finish before we ever observe it in the open-job list.
+    # Its event must still reload the appearance child's retained outcome.
+    socket = socket |> assign(:jobs_refresh_rev, socket.assigns.jobs_refresh_rev + 1) |> load()
 
     # A job's completion broadcast may arrive before its clip broadcast. Keep
     # the existing "New clip in Review" notification when polling loads it first.
@@ -329,40 +338,48 @@ defmodule PlatformWeb.SocialClipsReview do
 
   # approver check → fetch_clip → the clip's ticked platforms resolved to
   # this profile's live accounts (params never name an account) →
-  # ClipDecisions.approve_clip/5. An empty selection writes nothing.
-  def handle_event("approve", %{"id" => id, "render_id" => render_id}, socket) do
+  # ClipDecisions.draft_clip/5. An empty selection writes nothing. The result
+  # is DRAFT posts: nothing is approved or scheduled here, so the toast has no
+  # undo window and no publish time.
+  def handle_event("draft", %{"id" => id, "render_id" => render_id} = params, socket) do
     socket = authorize(socket)
 
     with true <- socket.assigns.can_decide? and not socket.assigns.appearance_dirty,
          %{profile: profile, user_id: user_id} = socket.assigns,
          {:ok, %Clip{} = clip} <- ClipReviewFeed.fetch_clip(profile.org_id, profile.id, id),
-         [_ | _] = accounts <- ticked_accounts(profile, clip),
-         {:ok, %{clip: decided, posts: posts}} <-
-           ClipDecisions.approve_clip(profile.org_id, clip.id, user_id, %{
+         [_ | _] = accounts <- ticked_accounts(profile, clip) do
+      case ClipDecisions.draft_clip(profile.org_id, clip.id, user_id, %{
              "account_ids" => Enum.map(accounts, & &1.id),
-             "render_id" => render_id
+             "render_id" => render_id,
+             # The copy the button was rendered with. The key is ALWAYS sent
+             # (nil when the event carries none), so a click that did not see
+             # the copy is refused as stale, never treated as unbound.
+             "copy_rev" => params["copy_rev"]
            }) do
-      platforms = accounts |> Enum.map(& &1.platform) |> Enum.uniq()
-      until = posts |> Enum.map(& &1.publish_after) |> Enum.reject(&is_nil/1) |> deadline()
+        {:ok, %{clip: drafted, posts: posts}} ->
+          toast =
+            posts
+            |> drafted_toast(profile.id)
+            |> Map.merge(%{clip_id: drafted.id, until: now_ms() + @drafted_toast_ms})
 
-      {:noreply,
-       socket
-       |> drop_clip(decided.id)
-       |> put_toast(%{
-         kind: :approved,
-         clip_id: decided.id,
-         render_id: decided.reviewed_render_id,
-         lead: "Approved",
-         text:
-           "publishing to #{platforms |> Enum.map(&Approvals.platform_label/1) |> join_and()}",
-         until: until
-       })}
+          {:noreply, socket |> drop_clip(drafted.id) |> put_toast(toast)}
+
+        {:error, reason} ->
+          {:noreply,
+           put_toast(socket, %{
+             kind: :info,
+             clip_id: clip.id,
+             lead: nil,
+             text: draft_refusal(reason),
+             until: now_ms() + @info_toast_ms
+           })}
+      end
     else
       _ -> {:noreply, socket}
     end
   end
 
-  def handle_event("approve", _params, socket), do: {:noreply, authorize(socket)}
+  def handle_event("draft", _params, socket), do: {:noreply, authorize(socket)}
 
   # approver check → a trimmed, non-blank note → ClipDecisions.reject_clip/5.
   def handle_event("reject", %{"id" => id} = params, socket) do
@@ -375,9 +392,6 @@ defmodule PlatformWeb.SocialClipsReview do
          {:ok, %Clip{} = clip} <- ClipReviewFeed.fetch_clip(profile.org_id, profile.id, id),
          {:ok, %Clip{} = decided} <-
            ClipDecisions.reject_clip(profile.org_id, clip.id, user_id, note) do
-      byline = ClipReviewFeed.byline(profile.org_id, decided)
-      reader = byline.agent_name || byline.source_label || "The clip tool"
-
       until =
         deadline([
           DateTime.add(decided.reviewed_at, ClipPublish.window_ms(), :millisecond)
@@ -390,7 +404,7 @@ defmodule PlatformWeb.SocialClipsReview do
          kind: :rejected,
          clip_id: decided.id,
          lead: "Rejected",
-         text: "#{reader} gets your note",
+         text: "Rejection note saved. No editing request was sent.",
          until: until
        })}
     else
@@ -490,10 +504,38 @@ defmodule PlatformWeb.SocialClipsReview do
     assign(socket, :toast, toast)
   end
 
-  defp deadline([]), do: now_ms() + ClipPublish.window_ms()
-
   defp deadline(times),
     do: times |> Enum.map(&DateTime.to_unix(&1, :millisecond)) |> Enum.min()
+
+  @doc false
+  # The toast after "Create drafts". It names the Queue's Drafts group and
+  # links there, but only when at least one draft was created.
+  def drafted_toast([], _profile_id), do: nil
+
+  def drafted_toast(posts, profile_id) when is_list(posts) do
+    count = length(posts)
+
+    %{
+      kind: :drafted,
+      lead: nil,
+      text:
+        "#{if count == 1, do: "1 draft", else: "#{count} drafts"} created. " <>
+          "Check their details and send them for review.",
+      drafts_path:
+        "/m/social?" <>
+          URI.encode_query(%{"profile" => profile_id, "tab" => "queue"}) <> "#queue-drafts"
+    }
+  end
+
+  # A refusal writes nothing; say so in plain words.
+  defp draft_refusal({:invalid_options, %{"title" => message}}), do: "Title: " <> message
+  defp draft_refusal(:not_the_owner), do: "Only the account's owner can draft to it"
+
+  defp draft_refusal(:stale_copy),
+    do:
+      "The title or caption changed after you opened this clip. Nothing was drafted. Check the new copy and try again"
+
+  defp draft_refusal(_reason), do: "Couldn't create the draft. Nothing was changed"
 
   defp now_ms, do: System.system_time(:millisecond)
 
@@ -514,6 +556,7 @@ defmodule PlatformWeb.SocialClipsReview do
       end
 
     socket
+    |> assign(:awaiting_edits, awaiting_edits(profile, socket.assigns.user_id))
     |> assign(:jobs, ClipReviewFeed.rendering(profile.org_id, profile.id))
     |> assign(:episode_jobs, ClipReviewFeed.episode_jobs(profile.org_id, profile.id))
   end
@@ -538,6 +581,7 @@ defmodule PlatformWeb.SocialClipsReview do
       socket =
         socket
         |> assign(:queue, queue)
+        |> assign(:awaiting_edits, awaiting_edits(profile, socket.assigns.user_id))
         |> assign(:landed, MapSet.put(socket.assigns.landed, clip.id))
 
       socket =
@@ -692,6 +736,7 @@ defmodule PlatformWeb.SocialClipsReview do
     socket
     |> assign(:profile, profile)
     |> assign(:queue, queue)
+    |> assign(:awaiting_edits, awaiting_edits(profile, socket.assigns.user_id))
     |> assign(:jobs, ClipReviewFeed.rendering(profile.org_id, profile.id))
     |> assign(:episode_jobs, ClipReviewFeed.episode_jobs(profile.org_id, profile.id))
     |> assign(:accounts, Social.list_accounts(profile.org_id, profile_id: profile.id))
@@ -711,12 +756,23 @@ defmodule PlatformWeb.SocialClipsReview do
     do:
       assign(socket,
         queue: [],
+        awaiting_edits: [],
         jobs: [],
         episode_jobs: [],
         accounts: [],
         clip: nil,
         can_decide?: false
       )
+
+  # Sent-back editing work is separate from undecided pending clips.
+  defp awaiting_edits(profile, user_id) do
+    if Social.ClipRevisionAccess.human(profile, user_id) == :ok do
+      Social.list_clips(profile.org_id, profile_id: profile.id)
+      |> Enum.filter(&Social.ClipRevisions.awaiting?(&1, Social.ClipRevisions.latest(&1.id)))
+    else
+      []
+    end
+  end
 
   # Shares the selected immutable version with the sibling version picker.
   # Re-read on promotion; queueing/failure never changes the playable clip.
@@ -841,7 +897,7 @@ defmodule PlatformWeb.SocialClipsReview do
   defp approver?(%Profile{org_id: org_id, id: id}, user_id) do
     with %{} <- user_id && Platform.Accounts.get_user(user_id),
          %Profile{} = profile <- Social.get_profile(org_id, id) do
-      Social.approver_check(org_id, profile, user_id) == :ok
+      Social.preparer_check(org_id, profile, user_id) == :ok
     else
       _ -> false
     end
@@ -869,6 +925,14 @@ defmodule PlatformWeb.SocialClipsReview do
     >
       <div id="social-clips-review-keys" phx-hook="ClipReview" data-role="clips-review-keys">
         <.subhead view={@view} count={length(@queue)} jobs={@jobs} myself={@myself} />
+        <a
+          :if={@view == "review" and @awaiting_edits != []}
+          href="#clips-awaiting-edit"
+          data-role="clips-awaiting-edit-link"
+          class="mb-3 inline-block link link-primary text-sm"
+        >
+          Awaiting edit ({length(@awaiting_edits)})
+        </a>
         <div
           :if={@closing_filter == "previous" and @view == "review"}
           class="alert alert-info mb-3"
@@ -905,6 +969,7 @@ defmodule PlatformWeb.SocialClipsReview do
               clip={@clip}
               profile={@profile}
               appearance_jobs={@jobs}
+              appearance_refresh_rev={@jobs_refresh_rev}
               review_id={@id}
               appearance_dirty={@appearance_dirty}
               user_id={@user_id}
@@ -924,10 +989,45 @@ defmodule PlatformWeb.SocialClipsReview do
               myself={@myself}
             />
           <% else %>
-            <.empty jobs={@jobs} myself={@myself} />
+            <.empty
+              jobs={@jobs}
+              myself={@myself}
+              sent_back={if @view == "review", do: length(@awaiting_edits), else: 0}
+            />
             <aside class="border-base-300 max-[760px]:hidden min-[761px]:border-l"></aside>
           <% end %>
         </div>
+
+        <section
+          :if={@view == "review" and @awaiting_edits != []}
+          id="clips-awaiting-edit"
+          data-role="clips-awaiting-edit"
+          class="mt-5 space-y-3"
+        >
+          <h2 class="text-base font-semibold">Awaiting edit</h2>
+          <p class="text-sm text-subtle">
+            These clips have editing requests. Returned versions will need a new review.
+          </p>
+          <article :for={editing_clip <- @awaiting_edits} class="space-y-2">
+            <h3 class="font-medium">{editing_clip.title || "Untitled clip"}</h3>
+            <.live_component
+              module={PlatformWeb.SocialClipRevision}
+              id={"awaiting-revision-#{editing_clip.id}"}
+              clip={editing_clip}
+              profile={@profile}
+              scope={@profile.org_id}
+              user_id={@user_id}
+            />
+          </article>
+          <div
+            :if={@can_decide? and @clip != nil}
+            aria-hidden="true"
+            data-role="clip-edit-action-clearance"
+            class="hidden max-[760px]:block"
+            style="height: calc(12rem + var(--bottom-nav-height, 0px) + env(safe-area-inset-bottom));"
+          >
+          </div>
+        </section>
 
         <.pbar
           :if={@view == "review" and @can_decide? and @clip != nil}
@@ -956,7 +1056,7 @@ defmodule PlatformWeb.SocialClipsReview do
 
     assigns =
       assigns
-      |> assign(:undo?, assigns.toast.kind in [:approved, :rejected])
+      |> assign(:undo?, assigns.toast.kind == :rejected)
       |> assign(:left_ms, left)
       |> assign(:secs, div(left + 999, 1000))
 
@@ -974,7 +1074,7 @@ defmodule PlatformWeb.SocialClipsReview do
       ]}
     >
       <.icon
-        :if={@toast.kind == :approved}
+        :if={@toast.kind == :drafted}
         name="hero-check-circle-solid"
         class="size-5 shrink-0 text-success"
       />
@@ -986,6 +1086,14 @@ defmodule PlatformWeb.SocialClipsReview do
       <span class="truncate text-base-content" data-role="clip-toast-text">
         <b :if={@toast.lead} class="font-semibold">{@toast.lead}</b><span :if={@toast.lead}> · </span>{@toast.text}
       </span>
+      <.link
+        :if={Map.get(@toast, :drafts_path)}
+        navigate={@toast.drafts_path}
+        class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-2 font-semibold text-primary"
+        data-role="clip-toast-drafts-link"
+      >
+        Open drafts
+      </.link>
       <button
         :if={@undo?}
         type="button"
@@ -1052,7 +1160,8 @@ defmodule PlatformWeb.SocialClipsReview do
         </button>
       </div>
       <span class="text-sm text-base-content max-[760px]:hidden" data-role="clips-count">
-        <b class="font-semibold text-base-content">{@count} to review</b> · one approval publishes
+        <b class="font-semibold text-base-content">{@count} to review</b>
+        · choosing a clip makes drafts; nothing is posted yet
       </span>
       <a
         :if={@jobs != []}
@@ -1472,6 +1581,7 @@ defmodule PlatformWeb.SocialClipsReview do
   attr :review_id, :string, required: true
   attr :appearance_dirty, :boolean, default: false
   attr :appearance_jobs, :list, default: []
+  attr :appearance_refresh_rev, :integer, default: 0
 
   attr :profile, :any, required: true
   attr :user_id, :any, required: true
@@ -1480,19 +1590,26 @@ defmodule PlatformWeb.SocialClipsReview do
     assigns =
       assigns
       |> assign(:agent, assigns.byline.agent_name)
+      # The copy Create drafts will use is the clip's CURRENT working title
+      # and caption, whichever media version is selected (`ClipDecisions.
+      # draft_clip/5` takes copy from the clip and media from the version).
+      # The selected version's burned-in headline is shown apart, never as the
+      # title. `copy_rev` is computed from these very values.
+      |> assign(:caption, assigns.clip.caption || "")
+      |> assign(:display_title, assigns.clip.title)
       |> assign(
-        :caption,
-        if(assigns.selected_render && assigns.selected_render.rev != assigns.clip.rev,
-          do: assigns.selected_render.caption || "",
-          else: assigns.clip.caption || ""
-        )
+        :copy_rev,
+        Platform.Social.ClipReviewFeed.copy_rev(%Clip{
+          title: assigns.clip.title,
+          caption: assigns.clip.caption
+        })
       )
       |> assign(
-        :display_title,
-        if(assigns.selected_render && assigns.selected_render.rev != assigns.clip.rev,
-          do: assigns.selected_render.headline,
-          else: assigns.clip.title
-        )
+        :video_headline,
+        case assigns.selected_render && assigns.selected_render.headline do
+          h when is_binary(h) and h != "" and h != assigns.clip.title -> h
+          _ -> nil
+        end
       )
       |> assign(
         :current_version?,
@@ -1548,6 +1665,13 @@ defmodule PlatformWeb.SocialClipsReview do
               data-role="clip-title-input"
             />
           </form>
+          <p
+            class="mb-1 text-xs font-semibold text-base-content"
+            data-role="clip-copy-label"
+            data-copy-rev={@copy_rev}
+          >
+            Copy that will be posted
+          </p>
           <button
             :if={!@editing_title?}
             type="button"
@@ -1557,8 +1681,15 @@ defmodule PlatformWeb.SocialClipsReview do
             disabled={!@can_decide?}
             data-role="clip-title"
           >
-            <span class="flex-1" data-role="clips-selected-title">
-              {@display_title || "Untitled clip"}
+            <span :if={@display_title} class="flex-1" data-role="clips-selected-title">
+              {@display_title}
+            </span>
+            <span
+              :if={!@display_title}
+              class="flex-1 font-normal italic text-subtle"
+              data-role="clip-title-missing"
+            >
+              No title
             </span>
             <.icon
               :if={@can_decide?}
@@ -1566,12 +1697,20 @@ defmodule PlatformWeb.SocialClipsReview do
               class="mt-0.5 size-4 shrink-0 text-subtle"
             />
           </button>
+          <p
+            :if={@video_headline}
+            class="mt-1 text-xs text-subtle"
+            data-role="clip-video-headline"
+          >
+            On the video: {@video_headline}
+          </p>
           <p class="mt-2 font-mono text-xs text-subtle" data-role="clip-meta">
             {join_dot([
               @clip.episode_code,
               mmss((@selected_render && @selected_render.duration_s) || @clip.duration_s),
               @clip.source_label,
-              "v#{(@selected_render && @selected_render.rev) || @clip.rev}"
+              "v#{(@selected_render && @selected_render.rev) || @clip.rev}",
+              added(@clip)
             ])}
           </p>
           <p class="mt-2 flex items-center gap-2 text-xs text-base-content" data-role="clip-byline">
@@ -1585,7 +1724,7 @@ defmodule PlatformWeb.SocialClipsReview do
             <span>
               <span :if={@byline.source_label} class="font-mono">{@byline.source_label}</span><span :if={
                 @agent
-              }> · rendered by <b class="font-semibold text-base-content">{@agent}</b></span>
+              }> · originally submitted by <b class="font-semibold text-base-content">{@agent}</b></span>
             </span>
           </p>
           <div class="mt-3 hidden flex-wrap gap-2 max-[760px]:flex" data-role="clip-platform-chips">
@@ -1624,10 +1763,23 @@ defmodule PlatformWeb.SocialClipsReview do
         />
 
         <.live_component
+          :if={
+            @current_version? and @clip.flow == "legacy" and
+              PlatformWeb.SocialClipRevision.visible?(@clip)
+          }
+          module={PlatformWeb.SocialClipRevision}
+          id={"review-revision-#{@clip.id}"}
+          clip={@clip}
+          profile={@profile}
+          scope={@profile.org_id}
+          user_id={@user_id}
+        />
+
+        <.live_component
           :if={@current_version?}
           module={PlatformWeb.SocialClipAppearance}
           id={"appearance-#{@clip.id}"}
-          refresh_key={Enum.map(@appearance_jobs, &{&1.id, &1.status})}
+          refresh_key={{@appearance_refresh_rev, Enum.map(@appearance_jobs, &{&1.id, &1.status})}}
           review_id={@review_id}
           clip={@clip}
           profile={@profile}
@@ -1718,7 +1870,7 @@ defmodule PlatformWeb.SocialClipsReview do
         <div class="max-[760px]:hidden" data-role="clip-post-to">
           <div class="mb-1 flex items-center justify-between text-xs">
             <span class="font-semibold text-base-content">Post to</span>
-            <span class="text-subtle">publishes on approve</span>
+            <span class="text-subtle">saved as a draft</span>
           </div>
           <ul class="flex flex-col divide-y divide-base-300 rounded-box border border-base-300">
             <li
@@ -1752,8 +1904,8 @@ defmodule PlatformWeb.SocialClipsReview do
 
         <form phx-change="note" phx-target={@myself}>
           <div class="mb-1 flex items-center justify-between text-xs">
-            <label for="clip-note" class="font-semibold text-base-content">Note</label>
-            <span class="text-subtle" data-role="clip-note-hint">needed to reject</span>
+            <label for="clip-note" class="font-semibold text-base-content">Rejection note</label>
+            <span class="text-subtle" data-role="clip-note-hint">Used when you choose Reject.</span>
           </div>
           <textarea
             id="clip-note"
@@ -1762,7 +1914,7 @@ defmodule PlatformWeb.SocialClipsReview do
             maxlength="2000"
             phx-debounce="200"
             disabled={!@can_decide?}
-            placeholder={"Why not? #{@agent || @byline.source_label || "the clip tool"} reads this for the next cut…"}
+            placeholder="Why should this clip be rejected?"
             class="textarea textarea-bordered w-full bg-base-100 text-sm"
             data-role="clip-note"
           >{@note}</textarea>
@@ -1859,6 +2011,7 @@ defmodule PlatformWeb.SocialClipsReview do
   # [reviewHTML empty branch]
   attr :jobs, :list, required: true
   attr :myself, :any, required: true
+  attr :sent_back, :integer, default: 0
 
   defp empty(assigns) do
     ~H"""
@@ -1868,8 +2021,23 @@ defmodule PlatformWeb.SocialClipsReview do
     >
       <.icon name="hero-check-badge" class="size-10 text-subtle" />
       <h3 class="text-base font-semibold text-base-content">All caught up</h3>
-      <p class="text-sm text-base-content">
-        Approved clips are publishing.<span :if={@jobs != []}> More are rendering on the clip tool.</span>
+      <p :if={@sent_back > 0} data-role="clips-empty-sent-back" class="text-sm text-base-content">
+        {if @sent_back == 1,
+          do: "1 clip was sent back for edits and is waiting on the editor.",
+          else: "#{@sent_back} clips were sent back for edits and are waiting on the editor."}<span :if={
+          @jobs != []
+        }> More are rendering on the clip tool.</span>
+      </p>
+      <a
+        :if={@sent_back > 0}
+        href="#clips-awaiting-edit"
+        data-role="clips-empty-awaiting-link"
+        class="link link-primary text-sm"
+      >
+        See Awaiting edit ({@sent_back})
+      </a>
+      <p :if={@sent_back == 0} class="text-sm text-base-content">
+        Chosen clips are saved as drafts.<span :if={@jobs != []}> More are rendering on the clip tool.</span>
       </p>
       <button
         type="button"
@@ -1899,14 +2067,18 @@ defmodule PlatformWeb.SocialClipsReview do
     accounts |> Enum.map(& &1.platform) |> Enum.uniq() |> Enum.filter(&(&1 in platforms))
   end
 
-  defp why_line([]), do: "Tick at least one platform to approve"
+  defp why_line([]), do: "First switch on where this should post, under Post to."
 
-  defp why_line(platforms) do
-    "Publishes to #{platforms |> Enum.map(&Approvals.platform_label/1) |> join_and()} now · no second approval"
+  defp why_line(_platforms) do
+    "Makes a draft for each platform you ticked. Nothing is published until a draft is reviewed and approved."
   end
 
-  defp join_and([one]), do: one
-  defp join_and(list), do: Enum.join(Enum.drop(list, -1), ", ") <> " and " <> List.last(list)
+  # When the clip row was written (the import, or the render job's clip), in
+  # UTC. It says nothing about review, scheduling or publication.
+  defp added(%Clip{inserted_at: %DateTime{} = at}),
+    do: "Added " <> Calendar.strftime(at, "%-d %b %Y, %H:%M UTC")
+
+  defp added(_clip), do: nil
 
   # The same Files route Social's cards and cover picker use for media.
   defp media_src(file_id), do: "/files/blob/#{file_id}"

@@ -7,6 +7,15 @@ defmodule Platform.SocialFixtures do
 
   alias Platform.Repo
 
+  @doc """
+  The `copy_rev` of the clip's title and caption as they are committed right
+  now, for a test that has just read or set up the copy it is drafting from.
+  Production code never does this: Create drafts needs the token its reviewer
+  saw (`Platform.Social.ClipDecisions.draft_clip/5`).
+  """
+  def clip_copy_rev!(%{id: id}),
+    do: Platform.Social.ClipReviewFeed.copy_rev(Repo.get!(Platform.Social.Clip, id))
+
   def render_id!(clip) do
     import Ecto.Query
 
@@ -185,6 +194,25 @@ defmodule Platform.SocialFixtures do
     post
   end
 
+  @doc """
+  Seeds an already-approved legacy post for historical data and downstream
+  dispatch/reporting tests. This is fixture setup, NOT evidence that a new
+  publishing approval succeeded. Use `approved_post!/4` to exercise the real
+  approval path; incomplete or unapproved production cards gain no exemption.
+
+  Normal draft creation still validates and populates post/media fields, and
+  a real human is installed as approver before the approval row is seeded.
+  """
+  def historical_approved_post!(org_id, account, attrs \\ %{}, approver \\ nil) do
+    approver = make_approver!(org_id, account, approver || user!())
+    draft_attrs = Map.merge(%{body: "hello"}, attrs) |> Map.put(:status, "draft")
+    {:ok, post} = Platform.Social.create_post(org_id, account, draft_attrs)
+
+    post
+    |> Platform.Social.Post.approval_changeset(approver.id)
+    |> Repo.update!()
+  end
+
   # ── Social 5/7: the clip pipeline ────────────────────────────────────
 
   @doc "Gives `user` a plain member row in `org_id`."
@@ -264,11 +292,19 @@ defmodule Platform.SocialFixtures do
   org; an outsider who is a member of ANOTHER org only; a tenant agent
   pinned to the org (scope `{:tenant, org_id}`); and a video plus a VTT
   transcript stored in Files under the profile's project.
+
+  The approver has already pressed Continue on the AI disclosure
+  (`Platform.Chat.AiDisclosure`), so an editing request to an agent is not
+  held. `ai_disclosure: :unacknowledged` leaves them as a new person.
   """
   def render_world!(opts \\ []) do
     org_id = org_id!()
     project = project!(org_id)
     approver = member!(user!(), org_id)
+
+    if Keyword.get(opts, :ai_disclosure) != :unacknowledged,
+      do: {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(approver.id)
+
     other_org_id = org_id!()
     outsider = member!(user!(), other_org_id)
 

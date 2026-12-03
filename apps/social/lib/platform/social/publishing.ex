@@ -93,11 +93,13 @@ defmodule Platform.Social.Publishing do
   value is the same `{:error, reason}`.
   """
   @spec publish_post(Ecto.UUID.t(), Ecto.UUID.t()) :: {:ok, Post.t()} | {:error, term()}
-  def publish_post(org_id, post_id) do
+  def publish_post(org_id, post_id, opts \\ []) do
     {:ok, result} =
       Repo.transaction(fn ->
         with {:ok, post} <- lock(org_id, post_id),
-             :ok <- guard(post) do
+             :ok <- refuse_studio(post),
+             :ok <- guard(post),
+             :ok <- expected_job(post, opts) do
           now_ms = System.system_time(:millisecond)
 
           post
@@ -134,16 +136,83 @@ defmodule Platform.Social.Publishing do
   """
   @spec retry_publish(Ecto.UUID.t(), Ecto.UUID.t(), term()) ::
           {:ok, Post.t()} | {:error, term()}
-  def retry_publish(org_id, post_id, actor_user_id) do
+  def retry_publish(org_id, post_id, actor_user_id, opts \\ []) do
     with %Post{} = post <- Social.get_post(org_id, post_id) || {:error, :not_found},
+         :ok <- refuse_studio(post),
          {:ok, account} <- account_any(org_id, post),
          %Social.Profile{} = profile <-
            Social.get_profile(org_id, account.profile_id) || {:error, :not_found},
          :ok <- Social.post_approver_check(org_id, profile, account, actor_user_id),
          :ok <- retryable(post, DateTime.utc_now()) do
-      result = publish_post(org_id, post.id)
+      # A rendered expectation is compared only; the adapter always uses the
+      # locked stored id. Non-UI callers may omit it and bind the pre-lock read.
+      expected_id = Keyword.get(opts, :expected_external_id, existing_job_id(post))
+      result = retry_checked(org_id, post.id, actor_user_id, opts, expected_id)
       Platform.Social.Approvals.rerender_latest(post.id)
       result
+    end
+  end
+
+  defp retry_checked(org_id, post_id, actor_user_id, opts, expected_id) do
+    # Lock profile -> account -> post, then hold them through the eligibility
+    # recheck and operation selection, including nested new-job reapproval.
+    # Missing external id does not prove no remote job exists: the existing
+    # idempotency key/uncertain-outcome behavior is deliberately unchanged.
+    Repo.transaction(fn ->
+      with {:ok, {post, account, profile}} <-
+             Platform.Social.QualityReview.lock_context(org_id, post_id),
+           :ok <- refuse_studio(post),
+           :ok <- Social.post_approver_check(org_id, profile, account, actor_user_id),
+           :ok <- retryable(post, DateTime.utc_now()),
+           :ok <- check_expected_job(post, expected_id) do
+        existing_job? = is_binary(post.external_id) and String.trim(post.external_id) != ""
+
+        ready =
+          cond do
+            existing_job? and Keyword.has_key?(opts, :scheduled_at) ->
+              {:error, :publish_job_changed}
+
+            existing_job? ->
+              :ok
+
+            not match?(%DateTime{}, opts[:scheduled_at]) ->
+              {:error, :publish_time_required}
+
+            true ->
+              case Social.reapprove_post(org_id, post.id, actor_user_id, opts) do
+                {:ok, _} -> :ok
+                error -> error
+              end
+          end
+
+        case ready do
+          :ok -> publish_post(org_id, post.id, expected_external_id: expected_id)
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end
+    end)
+    |> case do
+      {:ok, result} -> result
+      error -> error
+    end
+  end
+
+  @doc false
+  def existing_job_id(%Post{external_id: id}) when is_binary(id) do
+    if String.trim(id) == "", do: nil, else: id
+  end
+
+  def existing_job_id(%Post{}), do: nil
+
+  @doc false
+  def check_expected_job(post, expected_id) do
+    if existing_job_id(post) == expected_id, do: :ok, else: {:error, :publish_job_changed}
+  end
+
+  defp expected_job(post, opts) do
+    case Keyword.fetch(opts, :expected_external_id) do
+      :error -> :ok
+      {:ok, expected_id} -> check_expected_job(post, expected_id)
     end
   end
 
@@ -243,6 +312,8 @@ defmodule Platform.Social.Publishing do
   # re-read. An approver that is not a user (an agent id, a random id) or
   # whose user row is archived does not count.
   @spec publishable?(Post.t()) :: boolean()
+  def publishable?(%Post{flow: "studio"}), do: false
+
   def publishable?(%Post{status: "approved", approved_by_user_id: approver})
       when is_binary(approver) do
     match?(%{archived_at: nil}, Platform.Accounts.get_user(approver))
@@ -251,6 +322,12 @@ defmodule Platform.Social.Publishing do
   def publishable?(%Post{}), do: false
 
   defp guard(post), do: if(publishable?(post), do: :ok, else: {:error, :not_approved})
+
+  # Social Studio: a Studio post is planned inside Burrow and never sent. Every
+  # send-side entry point calls this BEFORE any external call (the DB boundary
+  # CHECK behind it cannot undo a send).
+  defp refuse_studio(%Post{flow: "studio"}), do: {:error, :studio_post}
+  defp refuse_studio(%Post{}), do: :ok
 
   defp lock(org_id, post_id) do
     case Social.lock_post(org_id, post_id) do
@@ -456,11 +533,11 @@ defmodule Platform.Social.Publishing do
     end
   end
 
-  defp disclosure(%Post{is_aigc: true, ai_disclosure: label}) do
+  def disclosure(%Post{is_aigc: true, ai_disclosure: label}) do
     if is_binary(label) and String.trim(label) != "", do: label, else: @default_ai_disclosure
   end
 
-  defp disclosure(%Post{ai_disclosure: label}), do: label
+  def disclosure(%Post{ai_disclosure: label}), do: label
 
   # Every clause is one adapter call's result, so every clause counts one
   # attempt (`counted/2`), success or failure.
@@ -538,7 +615,9 @@ defmodule Platform.Social.Publishing do
   def cancel_post(org_id, post_id) do
     {:ok, result} =
       Repo.transaction(fn ->
-        with {:ok, %Post{status: "scheduled"} = post} <- lock(org_id, post_id),
+        with {:ok, %Post{} = locked} <- lock(org_id, post_id),
+             :ok <- refuse_studio(locked),
+             {:ok, %Post{status: "scheduled"} = post} <- {:ok, locked},
              {:ok, account} <- account_any(org_id, post),
              adapter when is_atom(adapter) <- Publisher.impl(),
              :ok <- adapter.delete(account, post.external_id) do
@@ -559,8 +638,9 @@ defmodule Platform.Social.Publishing do
   @spec refresh_status(Ecto.UUID.t(), Ecto.UUID.t()) ::
           {:ok, Post.t() | :noop} | {:error, term()}
   def refresh_status(org_id, post_id) do
-    with %Post{external_id: external_id} = post when is_binary(external_id) <-
-           Social.get_post(org_id, post_id) || {:error, :not_found},
+    with %Post{} = found <- Social.get_post(org_id, post_id) || {:error, :not_found},
+         :ok <- refuse_studio(found),
+         %Post{external_id: external_id} = post when is_binary(external_id) <- found,
          {:ok, account} <- account_any(org_id, post),
          adapter when is_atom(adapter) <- Publisher.impl(),
          {:ok, %{status: status} = result} <- adapter.status(account, external_id) do
@@ -662,6 +742,7 @@ defmodule Platform.Social.Publishing do
   end
 
   defp transition(nil, _outcome), do: {:error, :not_found}
+  defp transition(%Post{flow: "studio"}, _outcome), do: {:error, :studio_post}
   defp transition(_post, %{kind: :ignored}), do: {:ok, :noop}
   defp transition(%Post{status: status}, _) when status in ~w(published failed), do: {:ok, :noop}
 

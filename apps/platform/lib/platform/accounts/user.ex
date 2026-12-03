@@ -26,6 +26,12 @@ defmodule Platform.Accounts.User do
     field(:archived_by_user_id, :binary_id)
     field(:archived_reason, :string)
 
+    # Self-service deletion (task 01a1934d stage 2). Stamped only by
+    # `Platform.Accounts.delete_own_account/2`, which scrubs the row and
+    # archives it in the same write. Never cast: no changeset clears it, and
+    # `unarchive_user/1` / `relink_oidc_identity/2` refuse a row that has it.
+    field(:deleted_at, :utc_datetime_usec)
+
     # Latest expiry of any sign-in link `Platform.SignInAdmin` minted for this
     # user (task 01a114c1). Written only by
     # `Platform.Accounts.note_sign_in_link_expiry/2`; the link itself is never

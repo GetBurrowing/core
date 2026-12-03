@@ -34,7 +34,7 @@ defmodule PlatformWeb.SocialQueueTab do
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Social
   alias Platform.Social.{Account, Approvals, QueueFeed}
-  alias PlatformWeb.{SocialIdeaCard, SocialPreview, SocialScope}
+  alias PlatformWeb.{SocialIdeaCard, SocialPreview, SocialScope, SocialTodayTab}
 
   # An uploaded cover's size cap (task 01a165ec stage 4).
   @cover_max_bytes 15_000_000
@@ -52,11 +52,13 @@ defmodule PlatformWeb.SocialQueueTab do
   def events, do: @events
 
   @impl true
-  def tab_label(%{scope: :all, counts: counts}),
-    do: "Queue (#{SocialScope.waiting_total(counts)})"
+  def tab_label(%{scope: :all, legacy_counts: counts} = assigns),
+    do:
+      "Queue (#{SocialScope.waiting_total(counts) + SocialScope.waiting_total(Map.get(assigns, :quality_counts, %{}))})"
 
-  def tab_label(%{counts: counts, profile: profile}),
-    do: "Queue (#{SocialScope.count(counts, profile)})"
+  def tab_label(%{legacy_counts: counts, profile: profile} = assigns),
+    do:
+      "Queue (#{SocialScope.count(counts, profile) + SocialScope.count(Map.get(assigns, :quality_counts, %{}), profile)})"
 
   @impl true
   def init(socket) do
@@ -66,6 +68,11 @@ defmodule PlatformWeb.SocialQueueTab do
     |> assign(:queue_keys, [])
     |> assign(:queue_focus, nil)
     |> assign(:queue_deep_link, nil)
+    |> assign(:queue_target_id, nil)
+    |> assign(:queue_target_selected, nil)
+    |> assign(:queue_target_profile_id, nil)
+    |> assign(:queue_target_notice, nil)
+    |> assign(:queue_target_group, nil)
     |> assign(:queue_profiles, %{})
     |> assign(:queue_empty?, true)
     |> assign(:queue_post_count, 0)
@@ -73,8 +80,17 @@ defmodule PlatformWeb.SocialQueueTab do
     |> assign(:queue_failed_empty?, true)
     |> assign(:queue_published_empty?, true)
     |> assign(:queue_clips_waiting, 0)
+    |> assign(:queue_quality_empty?, true)
+    |> assign(:queue_quality_count, 0)
+    |> assign(:queue_drafts_empty?, true)
+    |> assign(:queue_rejected_empty?, true)
+    |> assign(:queue_rejected_readable, MapSet.new())
+    |> assign(:queue_drafts_notice, nil)
     |> assign(:cover_picker, nil)
     |> Phoenix.LiveView.stream_configure(:queue, dom_id: &"queue-idea-#{&1.key}")
+    |> Phoenix.LiveView.stream_configure(:queue_quality, dom_id: &"queue-quality-#{&1.id}")
+    |> Phoenix.LiveView.stream_configure(:queue_drafts, dom_id: &"queue-draft-#{&1.id}")
+    |> Phoenix.LiveView.stream_configure(:queue_rejected, dom_id: &"queue-rejected-#{&1.id}")
     |> Phoenix.LiveView.stream_configure(:queue_scheduled, dom_id: &"queue-scheduled-#{&1.key}")
     |> Phoenix.LiveView.stream_configure(:queue_failed, dom_id: &"queue-#{&1.id}")
     |> Phoenix.LiveView.stream_configure(:queue_published, dom_id: &"queue-published-#{&1.id}")
@@ -95,24 +111,100 @@ defmodule PlatformWeb.SocialQueueTab do
     scope = queue_scope(scope, socket.assigns[:profile])
     now = DateTime.utc_now()
 
-    groups = QueueFeed.needs_you(user, scope)
-    scheduled = QueueFeed.scheduled(user, scope, now)
-    failed = QueueFeed.failed(user, scope, now)
-    published = QueueFeed.published(user, scope, now)
+    target =
+      target_post(
+        user,
+        scope,
+        socket.assigns.queue_target_id,
+        socket.assigns.queue_target_profile_id
+      )
+
+    unavailable? = not is_nil(socket.assigns.queue_target_id) and is_nil(target)
+    groups = if unavailable?, do: [], else: QueueFeed.needs_you(user, scope)
+    scheduled = if unavailable?, do: [], else: QueueFeed.scheduled(user, scope, now)
+    drafts = if unavailable?, do: [], else: QueueFeed.drafts(user, scope)
+    quality = if unavailable?, do: [], else: QueueFeed.quality_review(user, scope)
+    quality_target? = not is_nil(target) and Enum.any?(quality, &(&1.id == target.id))
+    rejected = if unavailable?, do: [], else: QueueFeed.rejected(user, scope)
+    failed = if unavailable?, do: [], else: QueueFeed.failed(user, scope, now)
+    published = if unavailable?, do: [], else: QueueFeed.published(user, scope, now)
+
+    target_group =
+      target && Enum.find(groups, fn g -> Enum.any?(g.posts, &(&1.id == target.id)) end)
+
+    target_notice =
+      cond do
+        is_nil(socket.assigns.queue_target_id) ->
+          nil
+
+        is_nil(target) ->
+          "This post is unavailable or you no longer have access."
+
+        is_nil(target_group) and not quality_target? ->
+          "This post is no longer awaiting approval. View its current details below."
+
+        true ->
+          nil
+      end
+
+    fallback =
+      if target && is_nil(target_group) && not quality_target?,
+        do: List.first(QueueFeed.group([target]))
+
+    # An out-of-Queue exact target is a single read-only detail, not a list
+    # headed by a misleading ordinary Queue/empty state.
+    {groups, scheduled, failed, published, drafts, quality, rejected} =
+      if fallback,
+        do: {[], [], [], [], [], [], []},
+        else: {groups, scheduled, failed, published, drafts, quality, rejected}
 
     all_posts =
       Enum.flat_map(groups, & &1.posts) ++
-        Enum.flat_map(scheduled, & &1.posts) ++ failed ++ published
+        Enum.flat_map(scheduled, & &1.posts) ++
+        failed ++
+        published ++ drafts ++ quality ++ rejected ++ if(fallback, do: [target], else: [])
 
     accounts = QueueFeed.accounts(all_posts)
     profiles = QueueFeed.profiles(accounts)
 
+    context =
+      if scheduled == [] and drafts == [] and rejected == [],
+        do: nil,
+        else: Social.PostPresentation.authorize({:user, user.id}, Map.keys(profiles))
+
+    titles =
+      Map.new(scheduled, fn group ->
+        title =
+          case group do
+            %{idea: %{title: title}} when is_binary(title) ->
+              title
+
+            %{posts: [post | _]} ->
+              case Social.PostPresentation.describe(post, accounts[post.account_id], context) do
+                %{title: title} -> title
+                _ -> "#{Approvals.platform_label(account_platform(accounts, post))} post"
+              end
+          end
+
+        {group.key, title}
+      end)
+
+    # The stored note is shown only for a post the viewer may read: the same
+    # read-authorized describe the draft card uses.
+    readable =
+      for post <- rejected,
+          Social.PostPresentation.describe(post, accounts[post.account_id], context) != nil,
+          into: MapSet.new(),
+          do: post.id
+
     keys = Enum.map(groups, & &1.key)
 
     focus =
-      if socket.assigns.queue_focus in keys,
-        do: socket.assigns.queue_focus,
-        else: List.first(keys)
+      cond do
+        target_group && socket.assigns.queue_target_selected != target.id -> target_group.key
+        socket.assigns.queue_focus in keys -> socket.assigns.queue_focus
+        true -> List.first(keys)
+      end
 
     idea_rows =
       Enum.map(groups, fn g -> %{key: g.key, group: g, focused?: g.key == focus} end)
@@ -149,15 +241,41 @@ defmodule PlatformWeb.SocialQueueTab do
     |> assign(:queue_canvases, canvases)
     |> assign(:queue_keys, keys)
     |> assign(:queue_focus, focus)
+    |> assign(:queue_target_notice, target_notice)
+    |> assign(
+      :queue_target_selected,
+      if(target_group, do: target.id, else: socket.assigns.queue_target_selected)
+    )
+    |> assign(:queue_target_group, fallback)
+    |> assign(
+      :queue_deep_link,
+      if(target_group, do: target_group.key, else: socket.assigns.queue_deep_link)
+    )
     |> assign(:queue_profiles, profiles)
     |> assign(:queue_accounts, accounts)
+    |> assign(
+      :queue_clip_titles,
+      QueueFeed.clip_titles(drafts ++ quality ++ rejected, accounts, profiles)
+    )
+    |> assign(:queue_scheduled_titles, titles)
     |> assign(:queue_empty?, groups == [])
     |> assign(:queue_post_count, groups |> Enum.map(&length(&1.posts)) |> Enum.sum())
+    |> assign(:queue_quality_empty?, quality == [])
+    |> assign(:queue_quality_count, length(quality))
+    |> assign(:queue_drafts_empty?, drafts == [])
+    |> assign(:queue_rejected_empty?, rejected == [])
+    |> assign(:queue_rejected_readable, readable)
     |> assign(:queue_scheduled_empty?, scheduled == [])
     |> assign(:queue_failed_empty?, failed == [])
     |> assign(:queue_published_empty?, published == [])
-    |> assign(:queue_clips_waiting, QueueFeed.clips_waiting(user, scope))
+    |> assign(
+      :queue_clips_waiting,
+      if(unavailable?, do: 0, else: QueueFeed.clips_waiting(user, scope))
+    )
     |> stream(:queue, idea_rows, reset: true)
+    |> stream(:queue_quality, quality, reset: true)
+    |> stream(:queue_drafts, drafts, reset: true)
+    |> stream(:queue_rejected, rejected, reset: true)
     |> stream(:queue_scheduled, scheduled, reset: true)
     |> stream(:queue_failed, failed_rows, reset: true)
     |> stream(:queue_published, published, reset: true)
@@ -169,13 +287,22 @@ defmodule PlatformWeb.SocialQueueTab do
   # Coming back to the Queue re-reads it, so a draft that arrived while
   # another tab was open is there.
   @impl true
-  def on_select(%{assigns: %{tab: "queue"}} = socket), do: load(socket)
+  def on_select(%{assigns: %{tab: "queue"}} = socket),
+    do:
+      socket
+      |> assign(:queue_drafts_notice, nil)
+      |> SocialTodayTab.refresh_authorization()
+      |> load()
+
   def on_select(socket), do: socket
 
   # `?tab=queue&idea=<idea id, or a lone post's id>`: that idea is the one
   # on screen (the phone shows one idea at a time). An id that is not in
   # the queue changes nothing.
   @impl true
+  def from_query(socket, %{"post" => id, "tab" => "queue"} = query) when is_binary(id),
+    do: socket |> seed_target(query) |> load()
+
   def from_query(socket, %{"idea" => key}) when is_binary(key) do
     if key in socket.assigns.queue_keys do
       socket |> assign(:queue_focus, key) |> assign(:queue_deep_link, key) |> load()
@@ -185,6 +312,43 @@ defmodule PlatformWeb.SocialQueueTab do
   end
 
   def from_query(socket, _query), do: socket
+
+  defp target_post(_user, _scope, nil, _profile_id), do: nil
+
+  defp target_post(user, scope, id, requested_profile_id) do
+    with {:ok, id} <- Ecto.UUID.cast(id) do
+      profiles =
+        case scope do
+          {:profile, %{} = profile} -> [profile]
+          :all -> Social.list_profiles_for_user(user)
+          _ -> []
+        end
+
+      profiles
+      |> Enum.filter(&(&1.id == requested_profile_id))
+      |> Enum.find_value(fn profile ->
+        with %Social.Post{flow: "legacy"} = post <- Social.get_post(profile.org_id, id),
+             %Account{profile_id: profile_id} when profile_id == profile.id <-
+               Social.get_account(profile.org_id, post.account_id),
+             %{} <- Social.PostPresentation.read(post, {:user, user.id}) do
+          post
+        else
+          _ -> nil
+        end
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  # Query values select a target; resolution below supplies authority.
+  def seed_target(socket, %{"post" => id, "tab" => "queue"} = query) when is_binary(id),
+    do:
+      socket
+      |> assign(:queue_target_id, id)
+      |> assign(:queue_target_profile_id, query["profile"] || query["profile_id"])
+
+  def seed_target(socket, _query), do: socket
 
   # Phone: Previous / Next idea, or a key.
   @impl true
@@ -287,6 +451,32 @@ defmodule PlatformWeb.SocialQueueTab do
     do:
       {:noreply,
        socket |> load() |> SocialScope.assign_profiles(SocialScope.visible_profiles(socket))}
+
+  # B3: a draft was sent for review from its card: re-read, so it leaves
+  # Drafts and appears through the ordinary review placement.
+  def handle_info({PlatformWeb.SocialDraftCard, :sent, _post_id}, socket),
+    do:
+      {:noreply,
+       socket
+       |> assign(:queue_drafts_notice, "Sent for review.")
+       |> load()
+       |> SocialScope.assign_profiles(SocialScope.visible_profiles(socket))}
+
+  def handle_info({PlatformWeb.SocialDraftCard, action, _post_id}, socket)
+      when action in [:quality_sent, :quality_passed, :quality_returned] do
+    notice =
+      case action do
+        :quality_sent -> "Sent for quality review."
+        :quality_passed -> "Passed to final review."
+        :quality_returned -> "Sent back to drafts."
+      end
+
+    {:noreply,
+     socket
+     |> assign(:queue_drafts_notice, notice)
+     |> load()
+     |> SocialScope.assign_profiles(SocialScope.visible_profiles(socket))}
+  end
 
   def handle_info(_message, _socket), do: :unhandled
 
@@ -458,18 +648,123 @@ defmodule PlatformWeb.SocialQueueTab do
 
   @impl true
   def pane(assigns) do
+    work = assigns.studio_work_items
+
     assigns =
       assign(assigns,
         focus_index: Enum.find_index(assigns.queue_keys, &(&1 == assigns.queue_focus)) || 0,
-        connect?: assigns.scope != :all and assigns[:accounts_empty?] == true
+        connect?: assigns.scope != :all and assigns[:accounts_empty?] == true,
+        studio_work_count: length(work.posts) + length(work.clips)
       )
 
     ~H"""
     <div data-role="social-queue-pane" class="mx-auto w-full max-w-6xl space-y-8 pb-56 sm:pb-8">
+      <p
+        :if={@queue_target_notice}
+        id="queue-target-notice"
+        data-role="queue-target-notice"
+        role="status"
+        tabindex="-1"
+        phx-mounted={JS.focus()}
+        class="rounded-xl border border-edge p-3 text-sm"
+      >
+        {@queue_target_notice}
+      </p>
+      <section :if={@queue_target_group} data-role="queue-target-details" aria-label="Post details">
+        <.live_component
+          module={SocialIdeaCard}
+          id={"notification-post-" <> @queue_target_group.key}
+          group={@queue_target_group}
+          viewer={{:user, @user.id}}
+          profiles={@queue_profiles}
+          dom_prefix="notification"
+          deep_link?={true}
+          focused?={true}
+          read_only?={true}
+        />
+      </section>
+
+      <a
+        :if={@queue_target_notice}
+        href={"/m/social?" <> URI.encode_query(%{"profile" => @queue_target_profile_id || "", "tab" => "queue"})}
+        data-role="queue-browse"
+        class="link inline-flex min-h-11 items-center"
+      >
+        Browse Queue
+      </a>
+      <p
+        :if={@queue_drafts_notice}
+        role="status"
+        data-role="drafts-notice"
+        class="rounded-xl border border-edge p-3 text-sm font-medium"
+      >
+        {@queue_drafts_notice}
+      </p>
+      <section
+        :if={not @queue_drafts_empty?}
+        id="queue-drafts"
+        aria-labelledby="queue-drafts-heading"
+        data-role="queue-drafts"
+        class="space-y-3"
+      >
+        <h2 id="queue-drafts-heading" class="text-xl font-semibold">Drafts</h2>
+        <p data-role="drafts-guidance" class="text-sm text-base-content">
+          Drafts and posts sent back. Check their details, then send them for review.
+        </p>
+        <ul id="social-queue-drafts" phx-update="stream" class="space-y-4">
+          <li
+            :for={{dom_id, post} <- @streams.queue_drafts}
+            id={dom_id}
+            data-role="queue-draft-row"
+          >
+            <.live_component
+              module={PlatformWeb.SocialDraftCard}
+              id={"queue-draft-" <> post.id}
+              post={post}
+              account={Map.fetch!(@queue_accounts, post.account_id)}
+              profile={
+                Map.fetch!(@queue_profiles, Map.fetch!(@queue_accounts, post.account_id).profile_id)
+              }
+              user={@user}
+              show_brand?={@scope == :all}
+              clip_title={Map.get(@queue_clip_titles, post.id)}
+            />
+          </li>
+        </ul>
+      </section>
+
+      <section
+        :if={not @queue_quality_empty?}
+        id="queue-quality-review"
+        aria-labelledby="queue-quality-heading"
+        class="space-y-3"
+      >
+        <h2 id="queue-quality-heading" class="text-xl font-semibold">Quality review</h2>
+        <p data-role="quality-review-count" class="text-sm text-base-content">
+          {@queue_quality_count} awaiting quality review
+        </p>
+        <ul id="social-queue-quality" phx-update="stream" class="space-y-4">
+          <li :for={{dom_id, post} <- @streams.queue_quality} id={dom_id}>
+            <.live_component
+              module={PlatformWeb.SocialDraftCard}
+              id={"queue-quality-" <> post.id}
+              post={post}
+              account={Map.fetch!(@queue_accounts, post.account_id)}
+              profile={
+                Map.fetch!(@queue_profiles, Map.fetch!(@queue_accounts, post.account_id).profile_id)
+              }
+              user={@user}
+              show_brand?={@scope == :all}
+              clip_title={Map.get(@queue_clip_titles, post.id)}
+            />
+          </li>
+        </ul>
+      </section>
+
       <section aria-labelledby="queue-needs-you" class="space-y-3">
-        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <div :if={is_nil(@queue_target_notice)} class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 id="queue-needs-you" class="text-xl font-semibold" data-role="queue-heading">
-            Needs you
+            Awaiting approval
           </h2>
           <span
             :if={not @queue_empty?}
@@ -479,6 +774,9 @@ defmodule PlatformWeb.SocialQueueTab do
             {plural(length(@queue_keys), "idea")} · {plural(@queue_post_count, "post")}
           </span>
         </div>
+        <p :if={is_nil(@queue_target_notice)} class="text-sm text-base-content">
+          This is the publishing queue for posts intended for connected accounts.
+        </p>
 
         <nav
           :if={length(@queue_keys) > 1}
@@ -512,10 +810,11 @@ defmodule PlatformWeb.SocialQueueTab do
         </nav>
 
         <div
-          :if={@queue_empty?}
+          :if={@queue_empty? and is_nil(@queue_target_notice)}
           data-role="social-empty"
           class="rounded-2xl border border-dashed border-edge px-4 py-8 text-center"
         >
+          <p class="mt-2 text-lg font-medium">Nothing is awaiting approval.</p>
           <%= if @connect? do %>
             <p class="font-medium">Connect an account to start.</p>
             <p class="mt-1 text-sm text-base-content">
@@ -531,14 +830,33 @@ defmodule PlatformWeb.SocialQueueTab do
               Go to Connections
             </button>
           <% else %>
-            <.icon name="hero-check-circle" class="mx-auto size-8 text-success" />
-            <p class="mt-2 text-lg font-medium">Nothing needs you.</p>
-            <p class="mt-1 text-sm text-base-content">
+            <.icon
+              :if={@studio_work_count == 0 and @queue_quality_empty?}
+              name="hero-check-circle"
+              class="mx-auto size-8 text-success"
+            />
+            <p
+              :if={@studio_work_count == 0 and @queue_quality_empty?}
+              class="mt-1 text-sm text-base-content"
+            >
               {if @scope == :all,
                 do: "Every brand is caught up.",
                 else: "#{@profile && @profile.name} is caught up."}
             </p>
           <% end %>
+          <p :if={@studio_work_count > 0} class="mt-1 text-sm text-base-content">
+            {@studio_work_count} {if @studio_work_count == 1, do: "item", else: "items"} to prepare or review on Today.
+          </p>
+          <button
+            :if={@studio_work_count > 0}
+            type="button"
+            class="btn btn-primary btn-sm mt-4"
+            phx-click="select_tab"
+            phx-value-tab="today"
+            data-role="queue-open-today"
+          >
+            Open Today
+          </button>
         </div>
 
         <ul id="social-queue" phx-update="stream" class="space-y-4" data-role="social-queue">
@@ -557,6 +875,7 @@ defmodule PlatformWeb.SocialQueueTab do
               show_brand?={@scope == :all}
               focused?={row.focused?}
               deep_link?={@queue_deep_link == row.key}
+              target_post_id={@queue_target_id}
               cover_controls={@scope != :all}
             />
           </li>
@@ -595,7 +914,7 @@ defmodule PlatformWeb.SocialQueueTab do
             data-role="queue-scheduled-row"
             class="space-y-1.5 px-4 py-3"
           >
-            <p class="text-sm font-medium">{group_title(g, @queue_accounts)}</p>
+            <p class="text-sm font-medium">{Map.fetch!(@queue_scheduled_titles, g.key)}</p>
             <ul class="flex flex-wrap gap-x-4 gap-y-1">
               <li
                 :for={p <- g.posts}
@@ -691,6 +1010,57 @@ defmodule PlatformWeb.SocialQueueTab do
           </li>
         </ul>
       </section>
+
+      <section
+        :if={not @queue_rejected_empty?}
+        id="queue-rejected"
+        aria-labelledby="queue-rejected-heading"
+        data-role="queue-rejected"
+        class="space-y-3"
+      >
+        <h2 id="queue-rejected-heading" class="text-base font-semibold">Rejected</h2>
+        <p class="text-sm text-base-content">
+          Rejected with a note.
+        </p>
+        <ul id="social-queue-rejected" phx-update="stream" class="space-y-4">
+          <li
+            :for={{dom_id, post} <- @streams.queue_rejected}
+            id={dom_id}
+            data-role="queue-rejected-row"
+          >
+            <div
+              :if={MapSet.member?(@queue_rejected_readable, post.id) and post.rejection_reason}
+              data-role="rejected-banner"
+              class="mb-2 rounded-xl border border-edge bg-base-200 px-4 py-3 text-sm"
+            >
+              <p class="font-medium">
+                Rejected
+                <time
+                  :if={post.rejected_at}
+                  data-role="rejected-at"
+                  datetime={DateTime.to_iso8601(post.rejected_at)}
+                  class="font-normal text-base-content"
+                >
+                  · {Calendar.strftime(post.rejected_at, "%b %-d")}
+                </time>
+              </p>
+              <p data-role="rejected-note" class="mt-1 whitespace-pre-wrap" phx-no-format>{post.rejection_reason}</p>
+            </div>
+            <.live_component
+              module={PlatformWeb.SocialDraftCard}
+              id={"queue-draft-" <> post.id}
+              post={post}
+              account={Map.fetch!(@queue_accounts, post.account_id)}
+              profile={
+                Map.fetch!(@queue_profiles, Map.fetch!(@queue_accounts, post.account_id).profile_id)
+              }
+              user={@user}
+              show_brand?={@scope == :all}
+              clip_title={Map.get(@queue_clip_titles, post.id)}
+            />
+          </li>
+        </ul>
+      </section>
     </div>
     <.cover_picker :if={@cover_picker} picker={@cover_picker} upload={@uploads.cover} />
     """
@@ -698,11 +1068,6 @@ defmodule PlatformWeb.SocialQueueTab do
 
   defp plural(1, word), do: "1 #{word}"
   defp plural(n, word), do: "#{n} #{word}s"
-
-  defp group_title(%{idea: %{title: title}}, _accounts) when is_binary(title), do: title
-
-  defp group_title(%{posts: [p | _]}, accounts),
-    do: "#{Approvals.platform_label(account_platform(accounts, p))} post"
 
   defp account_platform(accounts, %{account_id: id}),
     do: (Map.get(accounts, id) || %{platform: nil}).platform

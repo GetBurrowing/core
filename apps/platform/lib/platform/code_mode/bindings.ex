@@ -32,7 +32,10 @@ defmodule Platform.CodeMode.Bindings do
        path here to drift from the transports.
 
   A nested run is refused before `invoke/4` (and ledgered as denied), under
-  EITHER name: `burrow_run` or its legacy alias `suite_run`.
+  EITHER name: `burrow_run` or its legacy alias `suite_run`. So is a posting
+  tool on a runtime whose harness owns the reply path (task 01a23500 stage
+  3): `Platform.CodeMode.ReplyPath.refuse?/2`, checked on the reloaded
+  runtime, refuses it with kind `forbidden` before `invoke/4`.
   `$store.get / set / delete` go to `Platform.CodeMode.Store`, are not tool
   calls and are not ledgered.
 
@@ -41,6 +44,7 @@ defmodule Platform.CodeMode.Bindings do
   Nothing here logs a name's arguments or a result.
   """
 
+  alias Platform.CodeMode.ReplyPath
   alias Platform.CodeMode.Store
   alias Platform.Federation
   alias Platform.Federation.Jsonable
@@ -131,18 +135,27 @@ defmodule Platform.CodeMode.Bindings do
   defp invoke(name, args, run) do
     case Federation.get_runtime(run.runtime_pk) do
       %{status: "active"} = runtime ->
-        name
-        |> ToolCall.invoke(args, runtime,
-          parent_run_id: run.run_id,
-          attribution_hints: Map.get(run, :attribution_hints, %{})
-        )
-        |> respond(name, run)
+        if ReplyPath.refuse?(runtime, name) do
+          record_denied(name, run)
+          fail("forbidden", ReplyPath.message(name))
+        else
+          call(name, args, runtime, run)
+        end
 
       _gone ->
         fail("forbidden", "this runtime is no longer active")
     end
   rescue
     error -> fail("tool_error", "#{name} raised #{inspect(error.__struct__)}")
+  end
+
+  defp call(name, args, runtime, run) do
+    name
+    |> ToolCall.invoke(args, runtime,
+      parent_run_id: run.run_id,
+      attribution_hints: Map.get(run, :attribution_hints, %{})
+    )
+    |> respond(name, run)
   end
 
   defp respond({:ok, data}, name, run) do

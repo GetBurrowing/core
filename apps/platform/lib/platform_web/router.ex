@@ -42,6 +42,7 @@ defmodule PlatformWeb.Router do
     plug(:put_root_layout, html: {PlatformWeb.Layouts, :root})
     plug(:protect_from_forgery)
     plug(:put_secure_browser_headers)
+    plug(PlatformWeb.Plugs.GamingLanding)
   end
 
   # Task 01a09415: content-negotiation variant of `:browser` used by ONE
@@ -177,6 +178,15 @@ defmodule PlatformWeb.Router do
   pipeline :app_api do
     plug(:accepts, ["json"])
     plug(PlatformWeb.Plugs.AppBearerAuth)
+  end
+
+  # Web install switcher unread (task 01a1ccd4 stage 2). A badge key in the
+  # Authorization header, CORS bound to the key's origin. NO `fetch_session`
+  # and NO `:accepts` (a preflight's Accept is the browser's, and the only
+  # body is JSON): `SwitcherBadgeAuth` answers the preflight and refuses
+  # everything else without a key whose origin matches.
+  pipeline :switcher_api do
+    plug(PlatformWeb.Plugs.SwitcherBadgeAuth)
   end
 
   # Push relay (task 01a1261e stage 2): 404 unless relay mode is on, 401
@@ -328,6 +338,24 @@ defmodule PlatformWeb.Router do
     # install (or a hostile caller) sends may reach the broker's log.
     post("/issues", FeedbackBrokerController, :create, log: false)
     get("/issues/:fingerprint", FeedbackBrokerController, :show, log: false)
+    get("/instruction-packs", InstructionPackController, :index, log: false)
+    get("/instruction-packs/:pack_id/latest", InstructionPackController, :latest, log: false)
+    get("/instruction-packs/:pack_id/:version", InstructionPackController, :show, log: false)
+    # Anonymous usage counts (task 01a1b678 stage 2).
+    post("/usage", FeedbackBrokerController, :usage, log: false)
+  end
+
+  # HOST-AGNOSTIC (`/api/*` machine caller): another install's switcher page
+  # calls this cross-origin with a badge key, never a cookie.
+  scope "/api/switcher", PlatformWeb do
+    pipe_through(:switcher_api)
+
+    get("/unread", SwitcherUnreadController, :show)
+    options("/unread", SwitcherUnreadController, :show)
+    # Stage 3: "Remove" in A's Manage installs revokes the key it holds
+    # (best effort, from the browser, with that same key).
+    delete("/key", SwitcherKeyController, :delete)
+    options("/key", SwitcherKeyController, :delete)
   end
 
   scope "/api/app", PlatformWeb do
@@ -499,8 +527,27 @@ defmodule PlatformWeb.Router do
   scope "/", PlatformWeb do
     pipe_through(:browser)
 
+    # Published game pages deliberately answer on every host, like auth.
+    # Only operator-published manifests are exposed; downloads authenticate
+    # separately and never widen chat attachment permissions.
+    # Gaming home is public like the published game pages, and install-opt-in.
+    get("/play", GamingController, :home)
+    get("/games/:slug", GamePageController, :show)
+    get("/games/:slug/player", GamePageController, :player)
+    get("/games/:slug/updates", GamePageController, :updates)
+    get("/games/:slug/player/releases/:version", GamePageController, :player_release)
+    get("/games/:slug/sign-in", GamePageController, :sign_in)
+    get("/games/:slug/create-account", GamePageController, :create_account)
+    post("/games/:slug/community", GamePageController, :join_community)
+    get("/games/:slug/releases/:version/download", GamePageController, :download)
+
     get("/health", HealthController, :index)
     get("/auth/login", AuthController, :login)
+    get("/auth/sign-in", SignInSetupController, :show)
+    post("/auth/passkey", AuthController, :passkey)
+    post("/auth/email/setup", SignInSetupController, :request)
+    post("/auth/email/complete", SignInSetupController, :complete)
+    post("/auth/invitation", SignInSetupController, :invitation)
     get("/auth/oidc/callback", AuthController, :callback)
     get("/auth/logout", AuthController, :logout)
 
@@ -525,6 +572,12 @@ defmodule PlatformWeb.Router do
     # pocket-id, so the owner lands back in Burrow at /setup/connect-ai.
     # The code rides the query string for the same log-filter reason.
     get("/auth/handover", AuthController, :handover)
+
+    # Durable form of the same hand-over: a signed token that mints a fresh
+    # one-time code on each click (`Platform.SignIn.DurableLink`), so the
+    # "ready" and invite emails keep working for days. Token in the query
+    # string for the same log-filter reason (`token` is filtered).
+    get("/auth/link", AuthController, :link)
 
     # T7 stage 2 (task 019e41da-3610-7972-8573-54121ea1f3f5): retired
     # `/org-context[/:file_key]` paths 301-redirect to the new
@@ -563,6 +616,12 @@ defmodule PlatformWeb.Router do
       # Dev stand-in agent host (task 01a10315 stage 4, BURROW_FAKE_AGENT_HOST=1):
       # POST /dev/fake-agent-host/<agent_id>/complete finishes a fake Codex login.
       forward("/fake-agent-host", Dev.FakeAgentHost)
+
+      # Walkable UX role on an empty dev DB (task 01a1af00 stage 4): seed a
+      # friction chat, fire ux.friction_watch, read back what it filed.
+      post("/ux_fixture/seed", DevUxFixtureController, :seed)
+      post("/ux_fixture/fire", DevUxFixtureController, :fire)
+      get("/ux_fixture/status", DevUxFixtureController, :status)
     end
   end
 
@@ -753,6 +812,7 @@ defmodule PlatformWeb.Router do
       # Paired with the `{:meet, ["meetings"]} -> conn` admission clause in
       # `ExternalUserScope`; without the route that clause 404s here, which
       # is the bug this closes.
+      # parallel-ui: meet-member-meetings-index
       live("/meetings", MeetingLive, :index)
       live("/meetings/:slug", MeetingLive, :show)
     end
@@ -944,6 +1004,12 @@ defmodule PlatformWeb.Router do
 
     get("/artifacts/preview", ArtifactPreviewController, :show)
     get("/api/transcripts/:id/download", TranscriptController, :show)
+    # Task 01a1ccd4 stage 2: the web install switcher's consent hop.
+    get("/switcher/connect", SwitcherConnectController, :show)
+    post("/switcher/connect", SwitcherConnectController, :allow)
+    # Task 01a1934d stage 2: self-service account deletion (CSRF-protected
+    # POST from the Settings sheet; session users only).
+    post("/account/delete", AccountDeletionController, :delete)
 
     live_session :authenticated,
       on_mount: [
@@ -952,6 +1018,8 @@ defmodule PlatformWeb.Router do
         {PlatformWeb.ModuleGate, :default}
       ],
       layout: {PlatformWeb.Layouts, :shell} do
+      # Task 01a1ccd4 stage 3: where another install's consent hop lands.
+      live("/switcher/connected", SwitcherConnectedLive, :show)
       live("/access/view-as/role/:id/:key", AccessViewAsLive, :show)
       live("/access/view-as/:type/:id", AccessViewAsLive, :show)
       live("/access", AccessLive, :index)
@@ -960,12 +1028,16 @@ defmodule PlatformWeb.Router do
       live("/access/roles", AccessRolesLive, :index)
       live("/access/roles/:key", AccessRolesLive, :edit)
       live("/access/:type/:id", AccessLive, :show)
+      live("/studio", GameStudioLive, :studio)
+      live("/studio/chat", GameStudioLive, :chat)
+      live("/studio/playtest", GameStudioLive, :playtest)
       live("/chat", ChatLive, :index)
       live("/chat/:space_slug", ChatLive, :show)
       live("/inbox", InboxLive, :index)
       # The day's briefing, opened from its Inbox row (task 01a15ee1 stage 4).
       live("/inbox/briefing/:date", InboxLive, :briefing)
       live("/inbox/meeting/:meeting_id", InboxLive, :meeting_briefing)
+      live("/inbox/ux/:finding_id", InboxLive, :ux_decision)
       live("/tasks", TasksLive, :index)
       # Keep the static module-admin route above the task-id catch-all.
       live("/tasks/pipeline", PipelineLive, :index)
@@ -973,6 +1045,10 @@ defmodule PlatformWeb.Router do
       # ADR-0042 stage 5: project-scoped document store
       live("/files", FilesLive, :index)
       live("/files/:project_id", FilesLive, :show)
+      # The retired listing (task 01a1b8a5 stage 4): MeetingLive's `:index`
+      # redirects to Calendar on this surface (`MeetingLive.CalendarRedirect`).
+      # Kept as a route so old links land somewhere; `/meetings/:slug` below
+      # is the call room and is never redirected.
       live("/meetings", MeetingLive, :index)
       live("/meetings/:slug", MeetingLive, :show)
       # The Voice tab (task 01a1557a-eab7 stage 2).
@@ -999,6 +1075,10 @@ defmodule PlatformWeb.Router do
       # links to Usage / Admin / Prompts, sign out). Ungated in ModuleGate;
       # each row checks its own destination.
       live("/settings", SettingsLive, :index)
+      # Task 01a1fc7f stage 2: the More destinations as a page, the open
+      # iPhone Duo's More tab (assets/js/lib/duo_more_page.js routes there).
+      # Ungated in ModuleGate, like Settings.
+      live("/more", MoreLive, :index)
       # Task 01a19554-fd07 stage 2: the first-run "What do you want to do?"
       # box. A member who is not pending is sent on to /chat by its mount.
       live("/start", FirstRunLive, :index)
@@ -1117,6 +1197,8 @@ defmodule PlatformWeb.Router do
       # `:ensure_admin` gate + `:shell` chrome from this live_session.
       live("/admin/external-logins", ExternalRecoveryLive, :index)
       live("/admin/users", UserAccessLive, :index)
+      # Task 01a1934d stage 3: reported chat messages, resolved by an admin.
+      live("/admin/reports", AdminReportsLive, :index)
       # Task 019ffe9d stage 4: the human-reachable caller for
       # `Tenancy.create_org/2`. It is an admin list-plus-write surface of
       # exactly the same shape as `/admin/users`, so it takes the same gate
@@ -1124,6 +1206,7 @@ defmodule PlatformWeb.Router do
       # context function re-checks the actor itself
       # (`Lifecycle.with_root_admin_authz/2`) so neither half is load-bearing
       # alone.
+      live("/admin/games", AdminGamesLive, :index)
       live("/admin/orgs", AdminOrgsLive, :index)
       # Task 01a0879a stage 4: this install's PWA identity (name, colours,
       # icon source). Install-wide, NOT per-org — an org is a client, and
@@ -1132,6 +1215,10 @@ defmodule PlatformWeb.Router do
       # `/admin/orgs` does, and `Platform.Branding` re-checks the actor on
       # both writes.
       live("/admin/branding", AdminBrandingLive, :index)
+      # Task 01a22de1 stage 3: the install's meeting cohost profile.
+      # Install-wide for the same reason as branding; `CohostProfiles.put/2`
+      # and `remove/1` re-check root admin on every write.
+      live("/admin/meeting-cohost", AdminMeetingCohostLive, :index)
       # Task 01a1557a-fe9b stage 2: the org theme editor. Full-bleed: the view
       # mounts with the chrome-less `:holding` layout, overriding `:shell`.
       # `Platform.Theming` re-checks root admin on every write.
@@ -1148,6 +1235,12 @@ defmodule PlatformWeb.Router do
       # previews, install-wide for the same reason as insights.
       # `Platform.Chat.LinkUnfurls.Settings.update/2` re-checks root admin.
       live("/admin/link-unfurls", AdminLinkUnfurlsLive, :index)
+      # Task 01a1b7b6 stage 3: the host updater. The view re-checks root
+      # admin on mount and on every event.
+      live("/admin/updates", AdminUpdatesLive, :index)
+      # Task 01a23366 stage 4: the read-only cross-organisation agent report.
+      # The view re-checks root admin on mount; org admins are redirected.
+      live("/admin/agents-across-orgs", AdminAgentsAcrossOrgsLive, :index)
       # Task 01a131c5 stage 2: shared secrets an admin grants to agents.
       # `Platform.Vault.Shared` re-checks the actor on every call, so this
       # live_session's gate is not load-bearing alone.
@@ -1156,6 +1249,9 @@ defmodule PlatformWeb.Router do
       # Task 01a10315 stage 5: "Connect your AI", where a new install's
       # hand-over lands ("Open Burrow"). The view re-checks root admin.
       live("/setup/connect-ai", ConnectAiLive, :index)
+      # Starter hand-over: "Burrow is getting ready" while the starter key
+      # provisions Burrow in a task; navigates on by itself. Re-checks root admin.
+      live("/setup/getting-started", GettingStartedLive, :index)
       live("/admin/federation", AdminFederationLive, :index)
     end
   end
@@ -1239,6 +1335,15 @@ defmodule PlatformWeb.Router do
     post("/usage-events", UsageEventController, :create)
   end
 
+  # Installer bootstrap (durable sign-in link): returns the owner's
+  # `/auth/link` URL. HOST-AGNOSTIC and sessionless like the other `/api/*`
+  # machine callers; it authenticates on the install's STATIC_API_KEY bearer
+  # inside the controller and answers 404 to anyone else.
+  scope "/api/install", PlatformWeb do
+    pipe_through(:api)
+    post("/handover-link", InstallHandoverLinkController, :create, log: false)
+  end
+
   # Editable-messages API (task 019df568-97a4). PATCH for author-only
   # edits; GET versions for the Version History popover. Both require
   # an authenticated browser session via :require_auth_api.
@@ -1281,6 +1386,13 @@ defmodule PlatformWeb.Router do
     post("/spaces/:space_id/uploads", AppApiController, :create_upload)
     get("/upload_config", AppApiController, :upload_config)
     get("/counts", AppApiController, :counts)
+    get("/widgets", AppApiController, :widgets)
+    # Native Voice turns (task 01a21e75 stage 2). `log: false` on the turn
+    # routes: Phoenix's request log prints parameters, and the POST body
+    # carries the spoken words.
+    get("/voice/partner", AppVoiceController, :partner)
+    post("/voice/turns", AppVoiceController, :create_turn, log: false)
+    get("/voice/turns/:client_turn_id", AppVoiceController, :reply, log: false)
     # Today's briefing counts for the Android widget (task 01a161f9).
     get("/briefing", AppApiController, :briefing)
 
@@ -1313,9 +1425,28 @@ defmodule PlatformWeb.Router do
     post("/spaces/:space_id/read", AppMessagesController, :read)
   end
 
+  # Metered native agents' LLM relay (task 01a22e24 stage 3): Anthropic
+  # Messages API shape, authenticated by the agent's own brk_ relay key in
+  # the controller. No `accepts` plug: Claude Code asks for SSE.
+  scope "/api/agents/llm/v1", PlatformWeb do
+    post("/messages", AgentLlmRelayController, :messages)
+    post("/messages/count_tokens", AgentLlmRelayController, :count_tokens)
+    get("/models", AgentLlmRelayController, :models)
+  end
+
+  # Metered Codex agents (task 01a22e45 stage 3): the OpenAI Responses API
+  # shape, same controller and key check. Codex 0.162.0 calls no /models.
+  scope "/api/agents/llm/openai/v1", PlatformWeb do
+    post("/responses", AgentLlmRelayController, :responses)
+  end
+
   scope "/api/meetings", PlatformWeb do
     pipe_through(:api)
     post("/segments", MeetingAgentController, :segments)
+    # The transcriber's STT relay (task 01a22918 stage 1): an OpenAI-shaped
+    # /audio/transcriptions that core routes to the usage gateway, the
+    # install's own key, or nowhere (Platform.Hosting.GatewayRoute).
+    post("/stt/v1/audio/transcriptions", MeetingSttRelayController, :transcribe)
   end
 
   scope "/api/webhooks", PlatformWeb do

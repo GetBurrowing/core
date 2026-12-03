@@ -36,6 +36,7 @@ ARG GIT_SHA
 COPY apps/platform/mix.exs apps/platform/mix.lock platform/
 COPY apps/game_stream/mix.exs apps/game_stream/mix.lock game_stream/
 COPY apps/social/mix.exs apps/social/mix.lock social/
+COPY apps/goals/mix.exs apps/goals/mix.lock goals/
 COPY apps/burrow_release/mix.exs apps/burrow_release/mix.lock burrow_release/
 
 # tailwind and the precompiled NIFs (wasmex, vix) are GitHub release
@@ -62,6 +63,10 @@ COPY apps/social/config social/config
 COPY apps/social/assets social/assets
 COPY apps/social/priv social/priv
 COPY apps/social/lib social/lib
+# Goals has no assets directory.
+COPY apps/goals/config goals/config
+COPY apps/goals/priv goals/priv
+COPY apps/goals/lib goals/lib
 COPY apps/burrow_release/config burrow_release/config
 
 # The ADR corpus and the build commit go into CORE's priv/, where
@@ -217,6 +222,18 @@ VOLUME ["/data/platform/chat_uploads"]
 USER app
 
 COPY --from=build --chown=app:app /app/apps/burrow_release/_build/prod/rel/platform ./
+
+# Release-channel metadata (task 01a1b7b6 stage 2): the migrations this
+# release's PREVIOUS release cannot run against. The host updater reads it
+# from the image to hold an irreversible release for an explicit "Update now"
+# and to refuse an automatic rollback past it. Identical in every image.
+COPY deployment/release/irreversible-migrations.txt /app/release/irreversible-migrations.txt
+
+# The host updater's bootstrap for an install rendered before it (task
+# 01a1b7b6 stage 4): `docker run --rm --entrypoint cat <core image>
+# /app/updater/bootstrap.sh | sudo sh`. Core's repository is private and the
+# image is public, so the script ships here. Identical in every image.
+COPY deployment/installer/updater/bootstrap.sh /app/updater/bootstrap.sh
 
 EXPOSE 4000
 

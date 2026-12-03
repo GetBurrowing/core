@@ -165,6 +165,14 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
       # a lapsed row a new link. Live only: a draft row has no link yet.
       expiry: "meeting_invite_expiry",
       renew: "meeting_invite_renew"
+    },
+    # The Edit meeting form (task 01a1b281 stage 3): additions are STAGED
+    # like the create sheet's and written only on Save, through
+    # `Meetings.update_meeting_for_user/3`, so they get their own events.
+    edit: %{
+      search: "meeting_edit_invite_search",
+      stage: "meeting_edit_invite_stage",
+      commit: "meeting_edit_invite_commit"
     }
   }
 
@@ -243,6 +251,24 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
   end
 
   @doc """
+  The label of an invite row's RSVP chip (`meeting_invites.rsvp_status`),
+  or nil for a row with no RSVP (a staged draft, the producer row).
+  """
+  @spec rsvp_label(binary() | nil) :: binary() | nil
+  def rsvp_label("invited"), do: "Invited"
+  def rsvp_label("accepted"), do: "Accepted"
+  def rsvp_label("tentative"), do: "Maybe"
+  def rsvp_label("declined"), do: "Declined"
+  def rsvp_label(_rsvp), do: nil
+
+  @doc "The chip tone for `rsvp_label/1`."
+  @spec rsvp_tone(binary() | nil) :: binary()
+  def rsvp_tone("accepted"), do: "success"
+  def rsvp_tone("tentative"), do: "warning"
+  def rsvp_tone("declined"), do: "error"
+  def rsvp_tone(_rsvp), do: "neutral"
+
+  @doc """
   The `CoreComponents.chip/1` tone for a tag. See the moduledoc on why
   `external` is `info` rather than `secondary`.
   """
@@ -251,7 +277,7 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
 
   # ── invite_control/1 ───────────────────────────────────────────────────
 
-  attr(:mode, :atom, required: true, values: [:draft, :live])
+  attr(:mode, :atom, required: true, values: [:draft, :live, :edit])
   attr(:query, :string, default: "")
   attr(:candidates, :list, required: true)
   attr(:email_option, :string, default: nil)
@@ -263,6 +289,9 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
     default: nil,
     doc: "the search input's form name; the create sheet names it so submit sees the query"
   )
+
+  attr(:placeholder, :string, default: "Name or email")
+  attr(:aria_label, :string, default: "Invite someone")
 
   @doc """
   The search box plus its dropdown.
@@ -303,8 +332,8 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
           id={"#{@id}-search"}
           data-role="meeting-invite-search"
           class="w-full min-w-0 border-0 bg-transparent p-0 text-sm focus:outline-none focus:ring-0"
-          placeholder="Name or email"
-          aria-label="Invite someone"
+          placeholder={@placeholder}
+          aria-label={@aria_label}
           autocomplete="off"
           name={@name}
           phx-hook="InviteSearchEnter"
@@ -614,6 +643,16 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
         data-role="invite-ring-state"
       >
         {Map.get(@entry, :ring_state)}
+      </.chip>
+
+      <.chip
+        :if={rsvp_label(Map.get(@entry, :rsvp))}
+        tone={rsvp_tone(Map.get(@entry, :rsvp))}
+        class="shrink-0 text-[10px]"
+        data-role="meeting-invite-rsvp"
+        data-rsvp={Map.get(@entry, :rsvp)}
+      >
+        {rsvp_label(Map.get(@entry, :rsvp))}
       </.chip>
 
       <.chip

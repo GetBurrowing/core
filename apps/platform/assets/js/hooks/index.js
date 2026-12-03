@@ -9,6 +9,8 @@ import AttachSheet from "./attach_sheet"
 import { AttachFailedPreview } from "../attach_stage"
 import ButtonLoading from "./button_loading"
 import CalendarScroll from "./calendar_scroll"
+import {CalendarAgenda, CalendarDay, CalendarPhoneLayout, CalendarSwipe} from "../lib/load_calendar_mobile"
+import CalendarSelection, {CalendarEditorFocus} from "./calendar_selection"
 import CandidateClock, { SheetHandleClock } from "./candidate_clock"
 import CanvasRoomBridge from "./canvas_room_bridge"
 import CanvasSidebarResize from "./canvas_sidebar_resize"
@@ -21,6 +23,7 @@ import MessageContextPopover from "./message_context_popover"
 import CodeBlock from "./code_block"
 import CommandPalette from "./command_palette"
 import ComposeInput from "./compose_input"
+import ConnectAiCode from "./connect_ai_code"
 import CopyToClipboard from "./copy_to_clipboard"
 import DateEntryGuard from "./date_entry_guard"
 import DoneColumnState from "./done_column_state"
@@ -50,20 +53,25 @@ import MeetingBar from "./meeting_bar"
 import MeetingCaptions, { MeetingCaptionsPersist } from "./meeting_captions"
 import MeetingClient from "./meeting_client"
 import MeetingLobbyPreview from "./meeting_lobby_preview"
+import MeetingPresence from "./meeting_presence"
 import MeetingPushToTalk from "./meeting_push_to_talk"
 import MeetingRoom from "./meeting_room"
 import MeetingScreenShare from "./meeting_screen_share"
 import MeetingShareButton from "./meeting_share_button"
 import MeetingSoundboard from "./meeting_soundboard"
+import MeetingSpeakerButton from "./meeting_speaker_button"
+import MeetingDevicePanel from "./meeting_device_panel"
 import MeetingTimer from "./meeting_timer"
 import MeetingTranscript from "./meeting_transcript"
 import MeetingVideoTile from "./meeting_video_tile"
 import MeetingVoiceWaveform from "./meeting_voice_waveform"
+import MeetingCohostFace from "./meeting_cohost_face"
 import MeetingWatchdog from "./meeting_watchdog"
 import MeetingWhiteboard from "./meeting_whiteboard"
 import MermaidDiagram from "./mermaid_diagram"
 import MessageEditor from "./message_editor"
 import NativeInstallSwitch from "./native_install_switch"
+import SwitcherConnected from "./switcher_connected"
 import NativeTabBar from "./native_tab_bar"
 import PinnedReorder from "./pinned_reorder"
 import PushSubscribe from "./push_subscribe"
@@ -99,6 +107,12 @@ export default {
   AttachSheet,
   ButtonLoading,
   CalendarScroll,
+  CalendarAgenda,
+  CalendarDay,
+  CalendarPhoneLayout,
+  CalendarSwipe,
+  CalendarSelection,
+  CalendarEditorFocus,
   CandidateClock,
   CanvasRoomBridge,
   ChatClip,
@@ -111,6 +125,7 @@ export default {
   CodeBlock,
   CommandPalette,
   ComposeInput,
+  ConnectAiCode,
   CopyToClipboard,
   DateEntryGuard,
   DoneColumnState,
@@ -142,20 +157,25 @@ export default {
   MeetingCaptionsPersist,
   MeetingClient,
   MeetingLobbyPreview,
+  MeetingPresence,
   MeetingPushToTalk,
   MeetingRoom,
   MeetingScreenShare,
   MeetingShareButton,
   MeetingSoundboard,
+  MeetingSpeakerButton,
+  MeetingDevicePanel,
   MeetingTimer,
   MeetingTranscript,
   MeetingVideoTile,
   MeetingVoiceWaveform,
+  MeetingCohostFace,
   MeetingWatchdog,
   MeetingWhiteboard,
   MermaidDiagram,
   MessageEditor,
   NativeInstallSwitch,
+  SwitcherConnected,
   NativeTabBar,
   PinnedReorder,
   PushSubscribe,

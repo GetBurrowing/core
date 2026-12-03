@@ -168,6 +168,25 @@ const MeetingTranscript = {
     this._boundOnClick = this._onClick.bind(this)
     document.addEventListener("meeting:caption", this._boundOnCaption)
 
+    // Gap markers (task 01a223a2 stage 4): the server pushes the room's gap
+    // entries (`kind: "gap"`, from its one transcript row) on join and each
+    // new one as it is written. Received, never pushed back.
+    if (typeof this.handleEvent === "function") {
+      this.handleEvent("meeting:transcript-gaps", ({ entries } = {}) => {
+        ;(entries || []).forEach((entry) => this._commitGap(entry))
+        this._render()
+        if (this._followLive) this._scrollToBottom()
+      })
+
+      // Device transcription lines (v3 stage 5): a segment one participant's
+      // own recognizer heard never travels through the media server, so the
+      // server pushes each accepted one to every page, the speaker's own
+      // included. It is a final speaker line like any caption.
+      this.handleEvent("meeting:transcript-line", (line = {}) => {
+        this._onCaption({ detail: { ...line, final: true } })
+      })
+    }
+
     // The host is the scroll container. Guarded because the vitest
     // harness stubs the host with a plain object (no jsdom).
     if (typeof this.el.addEventListener === "function") {
@@ -299,6 +318,28 @@ const MeetingTranscript = {
     }
   },
 
+  // A gap entry is a marker, never a speaker line and never an interim: it
+  // takes its place in time order and is never grouped with speech.
+  _commitGap(entry) {
+    if (!entry || entry.kind !== "gap") return
+    const at = Date.parse(entry.started_at)
+    const line = {
+      kind: "gap",
+      id: entry.id,
+      at: Number.isFinite(at) ? at : Date.now(),
+      text: gapMarkerText(entry, (ms) => this._formatTime(ms)),
+      final: true,
+    }
+    const existing = this._lines.findIndex((l) => l.id === line.id)
+    if (existing !== -1) {
+      this._lines[existing] = line
+      return
+    }
+    const after = this._lines.findIndex((l) => l.at > line.at)
+    if (after === -1) this._lines.push(line)
+    else this._lines.splice(after, 0, line)
+  },
+
   _atBottom() {
     const { scrollTop, clientHeight, scrollHeight } = this.el
     // A pane shorter than its viewport has nothing to scroll and is
@@ -356,6 +397,10 @@ const MeetingTranscript = {
     // the display name otherwise.
     const groups = []
     for (const line of displayLines) {
+      if (line.kind === "gap") {
+        groups.push({ gap: line })
+        continue
+      }
       const key = line.identity || line.speaker
       const last = groups[groups.length - 1]
       if (last && last.key === key) {
@@ -366,6 +411,15 @@ const MeetingTranscript = {
     }
 
     groups.forEach((group, index) => {
+      if (group.gap) {
+        // The gap marker: small Public Sans 400, `base-content` on the
+        // pane's base-100 ground (the canvas's `secondary` was measured on
+        // base-200 only). Permanent; the summary and exports carry it too.
+        parts.push(
+          `<p class="flex items-center gap-2 px-3 py-1.5 text-[12px] leading-normal font-normal text-base-content" data-role="transcript-gap" data-kind="gap"><span class="h-px flex-1 bg-base-300" aria-hidden="true"></span><span class="shrink-0">${this._escapeHtml(group.gap.text)}</span><span class="h-px flex-1 bg-base-300" aria-hidden="true"></span></p>`
+        )
+        return
+      }
       // The hairline sits above each SPEAKER CHANGE, so the first group
       // has none: there is no change above it to mark.
       const rule = index === 0 ? "" : " border-t border-edge"
@@ -422,5 +476,34 @@ const MeetingTranscript = {
   },
 }
 
+/**
+ * The marker's words, exactly the canvas's two forms (and
+ * `Platform.Meetings.TranscriptGap.marker_line/1`'s), with the times from
+ * the entry in local time:
+ *   with a gap: "not transcribed 19:42–19:43 · a backup took over"
+ *   no gap:     "19:42 · a backup took over · nothing was missed"
+ * A gap no backup filled reads "not transcribed 19:42–19:45".
+ * The primary coming back with nothing lost reads
+ * "19:42 · transcription is back · nothing was missed".
+ */
+function gapMarkerText(entry, formatTime) {
+  const start = Date.parse(entry.started_at)
+  const end = Date.parse(entry.ended_at)
+  if (!Number.isFinite(start)) return entry.text || ""
+  const a = formatTime(start)
+  // The primary transcriber coming back (v3 stage 5): logged at the switch,
+  // never worded as a backup taking over.
+  if (entry.took_over === "primary") {
+    if (!Number.isFinite(end) || end <= start) return `${a} · transcription is back · nothing was missed`
+    return `not transcribed ${a}–${formatTime(end)}`
+  }
+  const took = entry.took_over === "backup" || entry.took_over === "device"
+  if (!Number.isFinite(end) || end <= start) {
+    return `${a} · a backup took over · nothing was missed`
+  }
+  const base = `not transcribed ${a}–${formatTime(end)}`
+  return took ? `${base} · a backup took over` : base
+}
+
 export default MeetingTranscript
-export { MAX_LINES, PIN_SLACK_PX, HAS_LINES_CLASS }
+export { MAX_LINES, PIN_SLACK_PX, HAS_LINES_CLASS, gapMarkerText }

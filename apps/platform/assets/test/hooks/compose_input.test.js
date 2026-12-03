@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import ComposeInput, {
   shouldResetViewportAfterBlur,
   shouldRestoreFocusAfterMove,
+  threadMentionPlacement,
 } from "../../js/hooks/compose_input.js"
 
 /**
@@ -162,6 +163,10 @@ function richComposer({ coarse = false, serverValue = "", staged = false, thread
   form.setAttribute("id", ids.form)
   form.requestSubmit = vi.fn()
 
+  const row = doc.createElement("div")
+  row.setAttribute("data-message-id", thread || "channel")
+  if (thread) row.appendChild(form)
+
   const hidden = doc.createElement("input")
   hidden.setAttribute("id", ids.value)
   hidden.value = serverValue
@@ -213,7 +218,7 @@ function richComposer({ coarse = false, serverValue = "", staged = false, thread
   hook.handleEvent = (name, fn) => (handlers[name] = fn)
   hook.mounted()
 
-  return { doc, form, hidden, hiddenInputs, el, at, send, hook, handlers, ctx, windowListeners, ids }
+  return { doc, row, form, hidden, hiddenInputs, el, at, send, hook, handlers, ctx, windowListeners, ids }
 }
 
 function type(c, text) {
@@ -231,16 +236,93 @@ describe("ComposeInput chip field: Enter", () => {
   beforeEach(() => store.clear())
   afterEach(() => vi.unstubAllGlobals())
 
+  // Task 01a1b671 supersedes coverage row 115 for touch: Enter sends on a
+  // fine pointer only; on a coarse pointer Return is a new line.
+  it("Enter sends with the list closed on a fine (desktop) pointer", () => {
+    const c = richComposer()
+    type(c, "hello @[Builder]")
+    const e = key(c, "Enter")
+    expect(e.preventDefault).toHaveBeenCalled()
+    expect(c.form.requestSubmit).toHaveBeenCalledTimes(1)
+    expect(c.hidden.value).toBe("hello @[Builder]")
+  })
+
+  it("Enter on a coarse (phone) pointer inserts a line break and does not send", () => {
+    const c = richComposer({ coarse: true })
+    type(c, "hello @[Builder]")
+    c.ctx.selection = caret(c.el, c.el.childNodes.length)
+    const e = key(c, "Enter")
+    expect(e.preventDefault).toHaveBeenCalled()
+    expect(c.form.requestSubmit).not.toHaveBeenCalled()
+    expect(c.hook.pushEvent).not.toHaveBeenCalledWith("mention_query", expect.anything())
+
+    // The break plus the placeholder that gives the new empty line height.
+    expect(c.el.innerHTML.endsWith("<br><br>")).toBe(true)
+    expect(serialize(c.el)).toBe("hello @[Builder]\n")
+    expect(c.hidden.value).toBe("hello @[Builder]\n")
+    expect(c.form.requestSubmit).not.toHaveBeenCalled()
+  })
+
+  it("coarse Enter mid-text splits the line at the caret and syncs value, draft and Send", () => {
+    const c = richComposer({ coarse: true })
+    type(c, "helloworld")
+    c.ctx.selection = caret(c.el.firstChild, 5)
+    key(c, "Enter")
+    expect(c.el.innerHTML).toBe("hello<br>world")
+    expect(serialize(c.el)).toBe("hello\nworld")
+    expect(c.hidden.value).toBe("hello\nworld")
+    expect(store.get("compose:chat-draft:space-1")).toBe("hello\nworld")
+    expect(c.send.disabled).toBe(false)
+    expect(c.form.requestSubmit).not.toHaveBeenCalled()
+  })
+
+  it("coarse Enter uses the browser's insertLineBreak when it has one, and never sends", () => {
+    const c = richComposer({ coarse: true })
+    type(c, "hello")
+    c.doc.execCommand = vi.fn((cmd) => {
+      if (cmd !== "insertLineBreak") return false
+      c.el.appendChild(c.doc.createElement("br"))
+      c.el.appendChild(c.doc.createElement("br"))
+      return true
+    })
+    const e = key(c, "Enter")
+    expect(e.preventDefault).toHaveBeenCalled()
+    expect(c.doc.execCommand).toHaveBeenCalledWith("insertLineBreak")
+    // No second, hand-made break on top of the browser's.
+    expect(c.el.innerHTML).toBe("hello<br><br>")
+    expect(c.form.requestSubmit).not.toHaveBeenCalled()
+  })
+
+  it("Cmd+Enter and Ctrl+Enter still send on a coarse pointer (a tablet's hardware keyboard)", () => {
+    const c = richComposer({ coarse: true })
+    type(c, "hello")
+    key(c, "Enter", { metaKey: true })
+    key(c, "Enter", { ctrlKey: true })
+    expect(c.form.requestSubmit).toHaveBeenCalledTimes(2)
+    expect(serialize(c.el)).toBe("hello")
+  })
+
   for (const coarse of [false, true]) {
     const pointer = coarse ? "coarse (phone)" : "fine (desktop)"
 
-    it(`Enter sends with the list closed on a ${pointer} pointer`, () => {
+    it(`Enter while composing (IME) does nothing on a ${pointer} pointer`, () => {
       const c = richComposer({ coarse })
-      type(c, "hello @[Builder]")
+      type(c, "hello")
+      const e = key(c, "Enter", { isComposing: true })
+      expect(e.preventDefault).not.toHaveBeenCalled()
+      expect(c.form.requestSubmit).not.toHaveBeenCalled()
+      expect(c.el.innerHTML).toBe("hello")
+    })
+
+    it(`Enter picks the open list's row on a ${pointer} pointer, with no send and no break`, () => {
+      const c = richComposer({ coarse })
+      queryAt(c, "ask @Da")
+      const rows = openList(c, ["Planner"])
       const e = key(c, "Enter")
       expect(e.preventDefault).toHaveBeenCalled()
-      expect(c.form.requestSubmit).toHaveBeenCalledTimes(1)
-      expect(c.hidden.value).toBe("hello @[Builder]")
+      expect(rows[0].click).toHaveBeenCalledTimes(1)
+      expect(c.form.requestSubmit).not.toHaveBeenCalled()
+      expect(c.el.innerHTML).toBe("ask @Da")
     })
 
     it(`Shift+Enter does not send on a ${pointer} pointer (the browser breaks the line)`, () => {
@@ -831,5 +913,155 @@ describe("ComposeInput: focus stays in the field after a send", () => {
     submit(c)
     vi.runAllTimers()
     expect(c.doc.activeElement).not.toBe(c.el)
+  })
+})
+
+
+describe("thread mention viewport and ancestor focus", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("observes the stream row and restores focus after the whole thread moves", () => {
+    const observers = []
+    vi.stubGlobal("MutationObserver", class {
+      constructor(fn) { this.fn = fn; this.observe = vi.fn(); this.disconnect = vi.fn(); observers.push(this) }
+    })
+    const c = richComposer({ thread: "root-1" })
+    const moved = c.doc.createElement("div")
+    moved.appendChild(c.form)
+    c.el.isConnected = true
+    c.el.focus()
+    c.el.fire("blur")
+    c.doc.activeElement = null
+    expect(c.hook._moveObserver.observe).toHaveBeenCalledWith(c.row, expect.objectContaining({ childList: true, subtree: true }))
+    c.hook._moveObserver.fn([{ removedNodes: [moved] }])
+    expect(c.doc.activeElement).toBe(c.el)
+    c.hook.destroyed()
+    expect(observers.every(o => o.disconnect.mock.calls.length === 1)).toBe(true)
+  })
+
+  it("restores focus after a move that fired no blur (WebKit)", () => {
+    vi.stubGlobal("MutationObserver", class {
+      constructor(fn) { this.fn = fn; this.observe = vi.fn(); this.disconnect = vi.fn() }
+    })
+    const c = richComposer({ thread: "root-1" })
+    c.doc.body = c.doc.createElement("body")
+    const moved = c.doc.createElement("div")
+    moved.appendChild(c.form)
+    c.el.isConnected = true
+    c.el.fire("focus")
+    c.el.focus()
+    // The patch moves the field; WebKit drops focus to <body> with no blur.
+    c.doc.activeElement = c.doc.body
+    c.hook._moveObserver.fn([{ removedNodes: [moved] }])
+    expect(c.doc.activeElement).toBe(c.el)
+    c.hook.destroyed()
+  })
+
+  it("does not steal focus back after a real blur, or when nothing moved the field", () => {
+    vi.stubGlobal("MutationObserver", class {
+      constructor(fn) { this.fn = fn; this.observe = vi.fn(); this.disconnect = vi.fn() }
+    })
+    const c = richComposer({ thread: "root-1" })
+    c.doc.body = c.doc.createElement("body")
+    const moved = c.doc.createElement("div")
+    moved.appendChild(c.form)
+    c.el.isConnected = true
+    c.el.fire("focus")
+    c.el.focus()
+
+    // Focus silently lost, but the patch did not touch the field: leave it.
+    c.doc.activeElement = c.doc.body
+    c.hook._moveObserver.fn([{ removedNodes: [] }])
+    expect(c.doc.activeElement).toBe(c.doc.body)
+
+    // A real blur (keyboard Done), then a later patch moves the field: leave it.
+    c.el.fire("blur")
+    return Promise.resolve().then(() => {
+      c.hook._moveObserver.fn([{ removedNodes: [moved] }])
+      expect(c.doc.activeElement).toBe(c.doc.body)
+      c.hook.destroyed()
+    })
+  })
+
+  it("clamps above the field after a viewport pan and cleans up every listener", () => {
+    const listeners = new Map()
+    const target = () => ({
+      addEventListener: vi.fn((n, f) => listeners.set(f, n)),
+      removeEventListener: vi.fn((n, f) => listeners.delete(f)),
+    })
+    const viewport = { ...target(), offsetTop: 20 }
+    const win = { ...target(), visualViewport: viewport }
+    vi.stubGlobal("window", win)
+    vi.stubGlobal("document", {})
+    vi.stubGlobal("requestAnimationFrame", vi.fn(f => { win.frame = f; return 7 }))
+    vi.stubGlobal("cancelAnimationFrame", vi.fn())
+    const values = new Map()
+    const box = { style: { setProperty: (k, v) => values.set(k, v), removeProperty: k => values.delete(k) } }
+    const scroller = target()
+    const field = { getBoundingClientRect: () => ({ top: 140, left: 30, width: 280 }), closest: s => ({ ".thread-field-box": box, "#chat-message-scroller": scroller, "#chat-drop-zone": { getBoundingClientRect: () => ({ top: 44 }) } })[s] }
+    const hook = Object.assign(Object.create(ComposeInput), { el: field })
+    hook._mountThreadMentionViewport()
+    // Capped to the VISIBLE viewport's top (20), not the drop zone's (44):
+    // 140 - 20 - 8 gutter - 10 panel chrome. The 280px field widens to 300.
+    expect(values.get("--thread-mention-max-h")).toBe("102px")
+    expect(values.get("--thread-mention-top")).toBe("140px")
+    expect(values.get("--thread-mention-left")).toBe("30px")
+    expect(values.get("--thread-mention-width")).toBe("300px")
+    viewport.offsetTop = 160
+    const resize = viewport.addEventListener.mock.calls.find(([n]) => n === "resize")[1]
+    resize(); win.frame()
+    expect(values.get("--thread-mention-max-h")).toBe("0px")
+    hook._threadMentionCleanup()
+    expect(listeners.size).toBe(0)
+    expect(values.size).toBe(0)
+  })
+})
+
+
+// Regression: "the cut off tagging" (2026-11-12). A reply on the first
+// message of a short channel sits right under the channel header. The list
+// was absolutely positioned inside #chat-message-scroller at >=1024px, so the
+// scroller clipped its top rows; below 1024px it was fixed but as narrow as
+// the reply field (~190px), so every name truncated.
+describe("threadMentionPlacement: the reply list opens above and is never clipped", () => {
+  const desktop = { top: 0, left: 0, width: 1440 }
+  const phone = { top: 0, left: 0, width: 390 }
+
+  it("anchors the panel's bottom to the field's top edge (opens above)", () => {
+    const p = threadMentionPlacement({ top: 500, left: 600, width: 700 }, desktop)
+    expect(p.top).toBe(500)
+    expect(p.left).toBe(600)
+    expect(p.width).toBe(700)
+  })
+
+  it("uses the space up to the viewport top, not the scroller's top", () => {
+    // Field 196px down: the scroller starts at 52px (under the header), which
+    // left 144px; the viewport leaves the full list's room.
+    const p = threadMentionPlacement({ top: 196, left: 600, width: 700 }, desktop)
+    expect(p.maxHeight).toBe(196 - 8 - 10)
+    // The panel (list + 10px chrome) ends 8px under the viewport top.
+    expect(p.top - (p.maxHeight + 10)).toBeGreaterThanOrEqual(desktop.top + 8)
+  })
+
+  it("follows a panned visual viewport (phone keyboard)", () => {
+    const p = threadMentionPlacement({ top: 400, left: 20, width: 300 }, { ...phone, top: 250 })
+    expect(p.maxHeight).toBe(400 - 250 - 8 - 10)
+  })
+
+  it("never goes negative when the field is at the viewport top", () => {
+    expect(threadMentionPlacement({ top: 5, left: 20, width: 300 }, phone).maxHeight).toBe(0)
+  })
+
+  it("widens a narrow phone reply field and keeps it inside the viewport", () => {
+    const p = threadMentionPlacement({ top: 236, left: 105, width: 192 }, phone)
+    expect(p.width).toBe(300)
+    expect(p.left).toBeGreaterThanOrEqual(8)
+    expect(p.left + p.width).toBeLessThanOrEqual(390 - 8)
+  })
+
+  it("never wider than the viewport minus its gutters", () => {
+    const p = threadMentionPlacement({ top: 236, left: 0, width: 192 }, { top: 0, left: 0, width: 280 })
+    expect(p.width).toBe(264)
+    expect(p.left).toBe(8)
   })
 })

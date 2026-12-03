@@ -7,7 +7,9 @@
 # Usage: install-tools.sh <versions.env>
 #
 # Installs node (nodejs.org tarball, sha256-checked), bun, Claude Code and the
-# Codex CLI (npm, global), and burrow-cli at a pinned commit. Everything lands
+# Codex CLI (npm, global), the pi coding agent (npm, global, no install
+# scripts; the engine of the openai_compatible harness) with its third-party
+# notices, and burrow-cli at a pinned commit. Everything lands
 # under /usr/local so every agent user can run it and none can modify it.
 # Idempotent: a tool already at its pinned version is left alone.
 set -eu
@@ -59,6 +61,23 @@ fi
 npm install --global --no-fund --no-audit --loglevel=error \
 	"@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@openai/codex@$CODEX_VERSION"
 
+# The pi coding agent, the openai_compatible harness's engine (core task
+# 01a2337d). --ignore-scripts: nothing in its tree runs at install time. Its
+# tree's licences and notices ship beside it (third-party-notices.mjs).
+# Optional: a full_machine host's versions.env from before the pin has none,
+# and its other tools must still install.
+pi_version="$(printf '%s' "${PI_CODING_AGENT_VERSION:-}" | tr -d '[:space:]')"
+if [ -n "$pi_version" ]; then
+	npm install --global --ignore-scripts --no-fund --no-audit --loglevel=error \
+		"@earendil-works/pi-coding-agent@$pi_version"
+	notices=/usr/local/share/doc/burrow-agent-host
+	mkdir -p "$notices"
+	/usr/local/bin/node "$(dirname "$0")/third-party-notices.mjs" \
+		"$(npm root --global)/@earendil-works/pi-coding-agent" "$notices/pi-coding-agent-THIRD_PARTY_NOTICES"
+else
+	echo "install-tools: PI_CODING_AGENT_VERSION is not set in $versions; openai_compatible agents cannot run here" >&2
+fi
+
 # burrow-cli, from the pinned commit. Its installer asks before replacing an
 # existing `burrow`, so remove it first; stdin is /dev/null so no prompt can
 # ever block a boot. The `suite` alias an older pin installed goes too: from
@@ -72,4 +91,4 @@ PATH="/usr/local/bin:$PATH" BURROW_CLI_REF="$cli_ref" XDG_BIN_HOME=/usr/local/bi
 chmod -R a+rX /usr/local/share/burrow
 
 echo "install-tools: node $(/usr/local/bin/node --version) bun $(/usr/local/bin/bun --version)" \
-	"claude $CLAUDE_CODE_VERSION codex $CODEX_VERSION burrow $(/usr/local/bin/burrow --version)"
+	"claude $CLAUDE_CODE_VERSION codex $CODEX_VERSION pi ${pi_version:-none} burrow $(/usr/local/bin/burrow --version)"

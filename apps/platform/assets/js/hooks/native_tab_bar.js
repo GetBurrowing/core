@@ -4,8 +4,9 @@
  *
  * Mounts on `#native-tab-bridge`, a hidden span inside `bottom_rail/1`
  * carrying `data-items` (the bar's tab keys, in order, More last),
- * `data-active-key`, `data-inbox-unread` and `data-more-open`. Those change on
- * every re-render, so `updated()` re-sends the state.
+ * `data-active-key`, `data-inbox-unread`, `data-inbox-badge` and
+ * `data-more-open`. Those change on every re-render, so `updated()` re-sends
+ * the state.
  *
  * ACTIVE ONLY IN A NATIVE BUILD THAT HAS THE BAR: `isNativePlatform()`, a
  * plugin (BurrowNative, else SuiteNative) with a `tabBarState` method, and
@@ -14,8 +15,15 @@
  * adds no listener and makes no call, so the web bar behaves as on main.
  *
  * CONTRACT (stage 2, NativeTabBar.swift):
- *   web to native  tabBarState({items, selected, inbox_dot, visible, ink, scheme})
+ *   web to native  tabBarState({items, selected, inbox_dot, inbox_badge, visible, ink, scheme})
  *   native to web  window event `burrowNativeTab`, detail {key, reselect}
+ *
+ * `inbox_badge` (task 01a1b673 stage 3) is the Inbox count label the web
+ * badge shows ("1".."9", then "9+"), read from `data-inbox-badge`, or null
+ * when the count is 0 (the attribute is absent or empty). The native bar
+ * shows it as the Inbox tab's badge value. `inbox_dot` stays, true exactly
+ * when the count is above 0, for app builds that predate `inbox_badge` and
+ * can only draw a bare dot.
  *
  * `ink` (task 01a174e8 stage 1) is `{selected, unselected}`, each a
  * '#rrggbbaa' string: the inks this bar paints, resolved by app.css onto two
@@ -32,8 +40,9 @@
  * `visible` is false wherever the web bar itself would be hidden (app.css:
  * a focused ComposeInput, a full-screen viewer, the in-call room), at the
  * desktop width (min-width 1024px, where the web shows its rail), and while
- * any sheet other than the More sheet is open: on the web those sheets cover
- * the bar, and a native bar cannot be covered, so it gets out of the way.
+ * any sheet other than the More sheet is open (a `.sheet-open` Sheet, or any
+ * element marked `data-covers-tab-bar`): on the web those sheets cover the
+ * bar, and a native bar cannot be covered, so it gets out of the way.
  *
  * A tap clicks the matching `#bottom-nav [data-destination]` element, so it
  * reuses the bar's navigate links and the More button's phx-click. A
@@ -48,8 +57,12 @@ export const EVENT = "burrowNativeTab"
 export const ATTR = "data-native-tab-bar"
 export const DESKTOP_QUERY = "(min-width: 1024px)"
 export const HIDE_SELECTOR =
-  ':root:has([phx-hook="ComposeInput"]:focus), :root:has([data-fullscreen-viewer]), :root:has([data-in-call])'
-export const OTHER_SHEET_SELECTOR = ".sheet-open:not(#more-sheet)"
+  ':root:has([phx-hook="ComposeInput"]:focus), :root:has([data-fullscreen-viewer]), :root:has([data-in-call]:not(.hidden))'
+// `.sheet-open` is the shared Sheet component. `[data-covers-tab-bar]` marks
+// hand-rolled bottom sheets that cover the web bar the same way (Calendar's
+// event details and its editor / feed / new-room modals). Without it the
+// native bar stayed up over the details sheet's footer and hid its Join.
+export const OTHER_SHEET_SELECTOR = ".sheet-open:not(#more-sheet), [data-covers-tab-bar]"
 // A tab change remounts the LiveView, and with it this span. The hide that
 // `destroyed()` sends waits this long, and a mount inside it cancels the
 // hide, so moving between tabs never blinks the native bar.
@@ -90,7 +103,9 @@ export function itemsOf(el) {
 }
 
 // Whether the bar should show, by the web bar's own hide rules.
-export function barVisible(win, doc) {
+export function barVisible(win, doc, el = null) {
+  // Shipped native apps cannot draw the new game destinations yet.
+  if (el?.getAttribute("data-web-tabs") === "true") return false
   if (win.matchMedia && win.matchMedia(DESKTOP_QUERY).matches) return false
   const root = doc.documentElement
   try {
@@ -200,13 +215,21 @@ export function schemeOf(win, doc) {
   return win?.matchMedia && win.matchMedia(SCHEME_QUERY).matches ? "dark" : "light"
 }
 
+// The Inbox count label for the native badge, or null at 0 (the attribute
+// is absent or empty). Whitespace-only reads as empty.
+export function inboxBadgeOf(el) {
+  const label = (el.getAttribute("data-inbox-badge") || "").trim()
+  return label === "" ? null : label
+}
+
 export function stateOf(el, win, doc, normalise = null) {
   const active = el.getAttribute("data-active-key")
   return {
     items: itemsOf(el),
     selected: active ? active : null,
     inbox_dot: el.getAttribute("data-inbox-unread") === "true",
-    visible: barVisible(win, doc),
+    inbox_badge: inboxBadgeOf(el),
+    visible: barVisible(win, doc, el),
     ink: inksOf(el, win, normalise),
     scheme: schemeOf(win, doc),
   }

@@ -8,16 +8,32 @@ defmodule Platform.Federation.ToolAuthorization do
   suggestions at the transport boundary.
   """
 
-  alias Platform.Access.{Scope, ToolPermissions, Tools}
+  alias Platform.Access.{RuntimeProfiles, Scope, ToolPermissions, Tools}
   alias Platform.Federation.ToolAliases
+  alias Platform.Federation.ToolListing
   alias Platform.Federation.ToolSurface
 
   @doc """
-  The tool set a runtime may see AND call.
+  The tool set a runtime may CALL.
 
-  Both `tools/list` and calls use `Platform.Access.Tools.effective_tools/1`.
+  Calls (`authorize/2`), code mode's bindings and its docs use
+  `Platform.Access.Tools.effective_tools/1`. What a runtime is ADVERTISED is
+  `listed_tools/1`, which may be narrower.
   """
   def effective_tools(runtime), do: Tools.effective_tools(runtime)
+
+  @doc """
+  The tool set a runtime is ADVERTISED: `effective_tools/1` narrowed by the
+  runtime's `tool_listing` setting (`Platform.Federation.ToolListing`).
+
+  `tools/list` over `/mcp` and the WebSocket `capabilities` push both use
+  this. It never decides a call: an unlisted, held tool is still authorized.
+  """
+  def listed_tools(runtime) do
+    runtime
+    |> effective_tools()
+    |> ToolListing.apply(RuntimeProfiles.tool_listing(runtime), runtime.runtime_id)
+  end
 
   @doc "Convenience projection of `effective_tools/1` for tests and telemetry."
   def tool_names(runtime), do: Tools.tool_names(runtime)
@@ -122,8 +138,13 @@ defmodule Platform.Federation.ToolAuthorization do
     case reason do
       :forbidden ->
         permission = ToolPermissions.for_tool(permission_name) || "undeclared"
+        delegated = ToolPermissions.delegated_for_tool(permission_name)
 
-        "tool '#{name}' requires permission '#{permission}', which this agent does not hold or is capped at its owner"
+        if is_binary(delegated) do
+          "tool '#{name}' requires permission '#{permission}' or '#{delegated}', which this agent does not hold or is capped at its owner"
+        else
+          "tool '#{name}' requires permission '#{permission}', which this agent does not hold or is capped at its owner"
+        end
 
       {:unknown_tool, nil} ->
         "unknown tool '#{name}' (no such tool in the catalogue — this is a name lookup miss, not a permissions problem)."

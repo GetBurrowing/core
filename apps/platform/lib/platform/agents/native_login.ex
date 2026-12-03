@@ -3,27 +3,46 @@ defmodule Platform.Agents.NativeLogin do
   How a native (install-managed) agent logs in to its model provider (task
   01a10322 stage 6).
 
-  ## What ships: an Anthropic API key, and nothing else
+  ## What ships: an Anthropic API key, or the owner's own Claude sign-in
 
   Claude Code 2.1.295 (the CLI the agent host pins) has no subscription login
   that finishes on its own. `claude auth login` prints a claude.com authorize
   URL whose redirect is Anthropic's code page, then waits at "Paste code here
   if prompted >". The only other variant redirects to `localhost:<port>`, so it
-  finishes only in a browser on the agent's own machine. (Measured on the test rig on
-  2026-10-09; see the org journal for that date.)
+  finishes only in a browser on the agent's own machine. (Measured on the test
+  rig on 2026-10-09 and again for task 01a1b365; see the org journal.)
 
-  Anthropic's Claude Code terms say developers "may not collect, store, or
-  intermediate Claude.ai credentials or session tokens", and that sign-in must
-  complete through Anthropic's own flow. A Burrow field that took the pasted
-  code and relayed it to the agent's pane would be exactly that. So Burrow
-  OFFERS NO SUBSCRIPTION LOGIN: the detail pane says it is not available yet,
-  and the way in is an Anthropic API key.
+  Anthropic's Claude Code terms
+  (code.claude.com/docs/en/legal-and-compliance) say developers "may not
+  collect, store, or intermediate Claude.ai credentials or session tokens",
+  and that sign-in must complete through Anthropic's own flow. Task 01a1b365
+  replaces task 01a17b10's "no Burrow surface accepts a Claude login code"
+  with this narrower rule, for an owner logging in THEIR OWN agent on the
+  same install:
 
-  **No Burrow surface accepts a Claude login code.** There is no paste field,
-  no event that takes one, and nothing in core, the agent host or suite-cli
-  that types into an agent's pane. `api_key_shape/1` refuses anything that is
-  not shaped like an Anthropic API key, so a login code cannot be stored as
-  one by mistake.
+    * sign-in itself happens on Anthropic's page, in the owner's browser. The
+      URL comes from the agent's own, unmodified `claude auth login` on the
+      agent host (`Platform.AgentHost.claude_login_start/3`), whose PKCE
+      verifier the code is bound to;
+    * the code that page shows is pasted once and passes through core's
+      process for ONE request, `agent.claude_login_code`, to the agent host on
+      the same install, over the install's agents network (core is reached as
+      `core-platform` only inside its container networks, config/prod.exs),
+      which writes it to that login's stdin
+      (`Platform.AgentHost.claude_login_submit/4`);
+    * it is held as a `Platform.AgentHost.LoginCode`, which never prints, and
+      is never persisted, logged, broadcast, audited, put in
+      `Platform.AgentHost.State` or returned by a tool. The reply carries the
+      account and plan only;
+    * only `NativeAgents.can_manage?/2` may start or finish one, checked in
+      core, and a code goes only into the login its own caller started.
+
+  `api_key_shape/1` still refuses anything that is not shaped like an
+  Anthropic API key, so a login code cannot be stored as one by mistake.
+
+  An API key saved for the agent wins over a subscription login (it is in the
+  agent's env file at its next start, and Claude Code prefers it), so an
+  agent with a saved key stays on `:api_key` in `login_view/1`.
 
   ## The API key
 
@@ -48,8 +67,8 @@ defmodule Platform.Agents.NativeLogin do
   unrecognised value means. `operator` is opt-in: the agent carries NO API key
   (`start_env/1` returns `%{}` without reading the Vault, even when a key is
   saved), its pane waits at Claude Code's own login, and a human operator
-  attaches to that pane and logs in there (README, "Operator login"). Burrow
-  never sees, relays or stores the login code or the login URL.
+  attaches to that pane and logs in there (README, "Operator login"). In this
+  mode Burrow never sees, relays or stores the login code or the login URL.
   """
 
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
@@ -57,6 +76,8 @@ defmodule Platform.Agents.NativeLogin do
 
   @slug "anthropic-api-key"
   @env_name "ANTHROPIC_API_KEY"
+  @endpoint_slug "openai-compatible-endpoint-key"
+  @endpoint_env_name "OPENAI_COMPATIBLE_API_KEY"
 
   @modes [:api_key, :operator]
 
@@ -113,8 +134,13 @@ defmodule Platform.Agents.NativeLogin do
   auth.openai.com URL and a one-time code, and finishes by itself once the
   person approves there. Burrow shows the code and relays nothing back.
 
-  Claude Code has no such login that finishes without a paste-back, and Burrow
-  never relays a Claude login (task 01a17b10): false.
+  Claude Code has no such login: its subscription login finishes only when
+  the code Anthropic's page shows is pasted back. Burrow takes that code from
+  the owner and passes it, for one request, to the agent's own login on the
+  agent host on the same install (task 01a1b365; the rule is in this
+  module's doc, under Anthropic's terms at
+  code.claude.com/docs/en/legal-and-compliance). That is not a device login:
+  false.
   """
   @spec device_login?(String.t() | nil) :: boolean()
   def device_login?("codex"), do: true
@@ -123,8 +149,8 @@ defmodule Platform.Agents.NativeLogin do
   @typedoc "What the owner is shown to log an agent in (`login_view/1`)."
   @type login_view ::
           %{kind: :device_code, url: String.t() | nil, code: String.t() | nil}
+          | %{kind: :claude_subscription, account: String.t() | nil, plan: String.t() | nil}
           | :api_key
-          | :subscription_terminal_only
           | :unsupported
 
   @doc """
@@ -134,28 +160,49 @@ defmodule Platform.Agents.NativeLogin do
       `code` are the ones the agent host last observed
       (`Platform.AgentHost.State`, kept only in the shapes the reconciler
       accepts), or nil until the host has printed one. Display only.
-    * `:api_key` for Claude Code in the default `:api_key` login mode: an
-      Anthropic API key, through `put_api_key/3`.
-    * `:subscription_terminal_only` for Claude Code in `:operator` mode: a
-      Claude Pro or Max login happens at a terminal on the agent's machine,
-      never through Burrow.
+    * `%{kind: :claude_subscription, account: account, plan: plan}` for Claude
+      Code when no API key is in play: the owner signs in on Anthropic's page
+      and pastes the code (`Platform.AgentHost.claude_login_start/3` and
+      `claude_login_submit/4`). `account` and `plan` come from the `login`
+      given, the `{:ok, %{account, plan}}` of a submit; nil until then.
+      Nothing about a Claude login is read from the host's observed state.
+      In `:operator` mode this is the view whatever key is saved: core sends
+      no key in that mode, and the sign-in is the agent's own `claude auth
+      login` on the host, not a code typed through Burrow. (Until 2026-11-11
+      operator mode answered `:subscription_terminal_only` here, a rule from
+      task 01a17b10 that predates the connect-ai sign-in of task 01a1b365;
+      on legacypie, an operator install, it left the owner with no way to
+      sign Burrow in from the browser at all.)
+    * `:api_key` for Claude Code in the `:api_key` login mode when an
+      Anthropic API key is saved (`put_api_key/3`): the key wins over a
+      subscription login.
     * `:unsupported` for an agent this install does not run or a harness it
       does not know.
   """
-  @spec login_view(Agent.t()) :: login_view()
-  def login_view(%Agent{} = agent) do
+  @spec login_view(Agent.t(), %{account: String.t(), plan: String.t()} | nil) :: login_view()
+  def login_view(%Agent{} = agent, login \\ nil) do
     case NativeAgents.get_managed_runtime(agent) do
       %AgentRuntime{harness: harness} ->
-        login_view(harness, Platform.AgentHost.status(agent.id), login_mode())
+        key_set? = api_key_harness?(harness) and api_key_set?(agent)
+
+        login_view(harness, Platform.AgentHost.status(agent.id), login_mode(),
+          key_set?: key_set?,
+          login: login
+        )
 
       nil ->
         :unsupported
     end
   end
 
-  @doc "`login_view/1` from a harness, an observed entry and a login mode. Pure."
-  @spec login_view(String.t() | nil, map() | nil, :api_key | :operator) :: login_view()
-  def login_view(harness, observed, mode) do
+  @doc """
+  `login_view/1` from a harness, an observed entry, a login mode and `opts`:
+  `key_set?` (an Anthropic API key is saved; default false) and `login` (a
+  submit's `%{account, plan}`, or nil). Pure.
+  """
+  @spec login_view(String.t() | nil, map() | nil, :api_key | :operator, keyword()) ::
+          login_view()
+  def login_view(harness, observed, mode, opts \\ []) do
     cond do
       device_login?(harness) ->
         observed = observed || %{}
@@ -166,11 +213,18 @@ defmodule Platform.Agents.NativeLogin do
           code: Map.get(observed, :login_code)
         }
 
-      api_key_harness?(harness) and mode == :operator ->
-        :subscription_terminal_only
+      api_key_harness?(harness) and mode != :operator and
+          Keyword.get(opts, :key_set?, false) ->
+        :api_key
 
       api_key_harness?(harness) ->
-        :api_key
+        login = Keyword.get(opts, :login) || %{}
+
+        %{
+          kind: :claude_subscription,
+          account: string_or_nil(Map.get(login, :account)),
+          plan: string_or_nil(Map.get(login, :plan))
+        }
 
       true ->
         :unsupported
@@ -249,9 +303,230 @@ defmodule Platform.Agents.NativeLogin do
   command and nowhere else.
 
   In `:operator` login mode it is always `%{}` and the Vault is not read.
+
+  One exception, in both modes: an agent marked as running on Burrow's starter
+  allowance (`Platform.Agents.Burrow.Starter`) gets the install's starter key
+  as `ANTHROPIC_API_KEY`, read from config, not the Vault. It stops the moment
+  the agent is retired from the starter.
+
+  ## Metered agents (task 01a22e24 stage 3)
+
+  An agent whose metadata says `"usage" => %{"mode" => "metered"}` runs on
+  the install's Burrow Cloud agent credits, through core's LLM relay. Its
+  env is `metered_env/1` and NOTHING else, in both login modes: the relay's
+  URL (`ANTHROPIC_BASE_URL`), a freshly minted per-agent `brk_` relay key
+  (`ANTHROPIC_AUTH_TOKEN`, minted at every start like the runtime token, so
+  the previous one stops working) and the chosen model. Never the Vault's
+  `ANTHROPIC_API_KEY`, never the starter key, never the install's `bgw_`
+  gateway token: the `bgw_` token is never exposed through any Burrow
+  surface; if an agent with root takes it, spend is bounded by the
+  per-install monthly limit.
   """
   @spec start_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def start_env(%Agent{} = agent) do
+    cond do
+      metered?(agent) ->
+        metered_env(agent)
+
+      endpoint_harness?(agent) ->
+        endpoint_env(agent)
+
+      true ->
+        case Platform.Agents.Burrow.Starter.key_for(agent) do
+          nil -> vault_env(agent)
+          key -> %{@env_name => key}
+        end
+    end
+  end
+
+  # ── The openai_compatible endpoint key (task 01a2337d) ──────────────
+
+  @doc "The Vault slug an `openai_compatible` agent's endpoint key is stored under."
+  @spec endpoint_key_slug() :: String.t()
+  def endpoint_key_slug, do: @endpoint_slug
+
+  @doc "The env name the endpoint key reaches the agent host under."
+  @spec endpoint_key_env() :: String.t()
+  def endpoint_key_env, do: @endpoint_env_name
+
+  @doc """
+  Save `key` as `agent`'s `openai_compatible` endpoint key, as `actor`,
+  mirroring `put_api_key/3`: replaces a key already saved. Refused, storing
+  nothing, with:
+
+    * `{:error, :not_managed}` for an agent this install does not run;
+    * `{:error, :forbidden}` unless `NativeAgents.can_manage?(actor, agent)`,
+      checked before anything about the key;
+    * `{:error, :unsupported_harness}` for a harness other than
+      `openai_compatible`;
+    * `{:error, :invalid_endpoint_key}` unless `endpoint_key_shape/1` accepts
+      it.
+
+  Returns `:ok`; the key is never returned, logged or echoed.
+  """
+  @spec put_endpoint_key(map() | binary() | nil, Agent.t(), term()) ::
+          :ok
+          | {:error,
+             :not_managed | :forbidden | :unsupported_harness | :invalid_endpoint_key | term()}
+  def put_endpoint_key(actor, %Agent{} = agent, key) do
+    key = if is_binary(key), do: String.trim(key), else: key
+
+    with {:ok, runtime} <- managed_runtime(agent),
+         true <- NativeAgents.can_manage?(actor, agent) || {:error, :forbidden},
+         true <- runtime.harness == "openai_compatible" || {:error, :unsupported_harness},
+         :ok <- endpoint_key_shape(key) do
+      store_endpoint_key(agent, key)
+    end
+  end
+
+  @doc """
+  Remove `agent`'s endpoint key, as `actor`: an endpoint that needs no key.
+  `:ok` when there was none. Refused like `put_endpoint_key/3`.
+  """
+  @spec remove_endpoint_key(map() | binary() | nil, Agent.t()) ::
+          :ok | {:error, :not_managed | :forbidden | term()}
+  def remove_endpoint_key(actor, %Agent{} = agent) do
+    with {:ok, _runtime} <- managed_runtime(agent),
+         true <- NativeAgents.can_manage?(actor, agent) || {:error, :forbidden} do
+      case Vault.delete(@endpoint_slug, scope: {:agent, agent.id}, accessor: {:agent, agent.id}) do
+        {:ok, _} -> :ok
+        {:error, :not_found} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc "True when `agent` has an endpoint key saved. Reads metadata only."
+  @spec endpoint_key_set?(Agent.t()) :: boolean()
+  def endpoint_key_set?(%Agent{id: id}) do
+    [scope: {:agent, id}]
+    |> Vault.list()
+    |> Enum.any?(&(&1.slug == @endpoint_slug))
+  end
+
+  @doc """
+  `:ok` when `value` can be an endpoint key: one token of 1 to 4096
+  printable characters with no whitespace. Any provider's key shape passes
+  (the endpoint is the judge, through the connection test); a multi-line
+  paste does not.
+  """
+  @spec endpoint_key_shape(term()) :: :ok | {:error, :invalid_endpoint_key}
+  def endpoint_key_shape(value) when is_binary(value) do
+    if byte_size(value) in 1..4096 and Regex.match?(~r/\A[\x21-\x7E]+\z/, value),
+      do: :ok,
+      else: {:error, :invalid_endpoint_key}
+  end
+
+  def endpoint_key_shape(_), do: {:error, :invalid_endpoint_key}
+
+  defp store_endpoint_key(agent, key) do
+    opts = [scope: {:agent, agent.id}, accessor: {:agent, agent.id}]
+
+    result =
+      if endpoint_key_set?(agent) do
+        Vault.rotate(@endpoint_slug, key, opts)
+      else
+        Vault.put(@endpoint_slug, :api_key, key,
+          scope: {:agent, agent.id},
+          provider: "openai_compatible",
+          name: "OpenAI-compatible endpoint key"
+        )
+      end
+
+    case result do
+      {:ok, _credential} -> :ok
+      {:error, %Ecto.Changeset{}} -> {:error, :not_saved}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp endpoint_harness?(agent) do
+    match?(
+      %AgentRuntime{harness: "openai_compatible"},
+      NativeAgents.get_managed_runtime(agent)
+    )
+  end
+
+  # An `openai_compatible` agent's env is its endpoint key and NOTHING else:
+  # never the Anthropic key, the starter key or a relay key. The key is
+  # optional (a local endpoint may need none), so no key is `%{}`. Read in
+  # both login modes, because operator mode is about Claude's own login,
+  # which this harness does not have. The endpoint's URL and model travel
+  # in the start command's `endpoint` map, never here and never in `files`.
+  defp endpoint_env(agent) do
+    case Vault.get(@endpoint_slug, scope: {:agent, agent.id}, accessor: {:agent, agent.id}) do
+      {:ok, key} when is_binary(key) and key != "" -> %{@endpoint_env_name => key}
+      _ -> %{}
+    end
+  end
+
+  @doc "True when `agent` runs on metered agent usage (its metadata says so)."
+  @spec metered?(Agent.t()) :: boolean()
+  def metered?(%Agent{metadata: %{"usage" => %{"mode" => "metered"}}}), do: true
+  def metered?(_agent), do: false
+
+  @doc """
+  A metered agent's start env: `ANTHROPIC_BASE_URL` (`<core_url>/api/agents/llm`),
+  `ANTHROPIC_AUTH_TOKEN` (a fresh `brk_` relay key), and the model as
+  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
+  `ANTHROPIC_SMALL_FAST_MODEL`, so Claude Code's background calls use the
+  same model the owner picked. A metered Codex agent gets `CODEX_RELAY_KEY`
+  (the brk_), `CODEX_RELAY_BASE_URL` (`<core_url>/api/agents/llm/openai/v1`)
+  and `CODEX_RELAY_MODEL` instead (task 01a22e45). `%{}` when no key can be minted (the agent
+  then waits at its login, and the relay refuses nothing it never gets).
+  """
+  @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
+  def metered_env(%Agent{} = agent) do
+    case NativeAgents.get_managed_runtime(agent) do
+      %AgentRuntime{harness: "codex"} -> codex_metered_env(agent)
+      _ -> claude_metered_env(agent)
+    end
+  end
+
+  # A metered CODEX agent (task 01a22e45 stage 3): its own brk_ key, core's
+  # OpenAI-shaped relay and the model, for the agent host's runner to log
+  # Codex in with (key on stdin, `codex login --with-api-key`) and write into
+  # `$CODEX_HOME/config.toml`. NEVER the install's bgw_ token, a Vault key or
+  # a provider key.
+  defp codex_metered_env(agent) do
+    model = get_in(agent.metadata, ["usage", "model"])
+
+    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+      {:ok, key, _agent} when is_binary(model) ->
+        %{
+          "CODEX_RELAY_KEY" => key,
+          "CODEX_RELAY_BASE_URL" =>
+            String.trim_trailing(Platform.AgentHost.core_url(), "/") <>
+              "/api/agents/llm/openai/v1",
+          "CODEX_RELAY_MODEL" => model
+        }
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp claude_metered_env(agent) do
+    model = get_in(agent.metadata, ["usage", "model"])
+
+    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+      {:ok, key, _agent} when is_binary(model) ->
+        base = String.trim_trailing(Platform.AgentHost.core_url(), "/") <> "/api/agents/llm"
+
+        %{
+          "ANTHROPIC_BASE_URL" => base,
+          "ANTHROPIC_AUTH_TOKEN" => key,
+          "ANTHROPIC_MODEL" => model,
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
+          "ANTHROPIC_SMALL_FAST_MODEL" => model
+        }
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp vault_env(agent) do
     with :api_key <- login_mode(),
          %AgentRuntime{harness: harness} <- NativeAgents.get_managed_runtime(agent),
          true <- api_key_harness?(harness),
@@ -298,6 +573,9 @@ defmodule Platform.Agents.NativeLogin do
   defp api_key_step(%{state: :starting}, true), do: :waiting
   defp api_key_step(%{state: :running}, true), do: :logged_in
   defp api_key_step(_observed, _key_set?), do: :idle
+
+  defp string_or_nil(value) when is_binary(value) and value != "", do: value
+  defp string_or_nil(_), do: nil
 
   defp managed_runtime(agent) do
     case NativeAgents.get_managed_runtime(agent) do

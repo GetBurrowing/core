@@ -8,9 +8,10 @@ defmodule PlatformWeb.Components.Sidebar do
   ## Rows: the v4 rail, then More
 
   The module rows are prototype 01a178d2 v4's rail
-  (`IconRail.desktop_rail_destinations/1`: Chat, Voice, Tasks, Calendar,
-  Meetings), then a "More" label, then `IconRail.desktop_more_rows/2`:
-  Inbox with its count badge, the extension rows, then the rest of the More
+  (`IconRail.desktop_rail_destinations/1`: Chat, Voice, Tasks, Calendar;
+  Meetings left in task 01a1b8a5 stage 4), then a "More" label, then `IconRail.desktop_more_rows/2`:
+  Inbox with its count badge (`IconRail.inbox_badge/1`, the phone tab's
+  badge on the row's icon: 1-9, then 9+, nothing at 0), the extension rows, then the rest of the More
   sheet's order. The phone bar keeps its own four tabs (the product lead's rule, task
   01a18d9f stage 5), so the two lists are split, but they go through the
   same Scope filter and cover the same destinations: a module the actor may
@@ -53,11 +54,13 @@ defmodule PlatformWeb.Components.Sidebar do
   import PlatformWeb.AvatarComponents, only: [human_avatar: 1]
   import PlatformWeb.Components.ThemePicker, only: [theme_picker: 1]
   import PlatformWeb.Components.MaskNamesChip, only: [mask_names_chip: 1]
+  import PlatformWeb.Components.InstallSwitch, only: [install_switch: 1]
 
   alias Phoenix.LiveView.JS
   alias Platform.Accounts
   alias PlatformWeb.Components.IconRail
 
+  attr :gaming, :boolean, default: false
   attr :current_path, :string, default: "/"
   attr :root_user, :boolean, default: false, doc: "legacy filter, used only without a Scope"
   attr :access_scope, :any, default: nil, doc: "the actor's `%Platform.Access.Scope{}`"
@@ -82,15 +85,25 @@ defmodule PlatformWeb.Components.Sidebar do
 
   def sidebar(assigns) do
     {tabs, more} = rows(assigns[:access_scope], Map.get(assigns, :root_user, false))
+
+    {tabs, more} =
+      if assigns.gaming do
+        Enum.split_with(tabs ++ more, &(&1.key in [:chat, :voice, :tasks, :meetings]))
+      else
+        {tabs, more}
+      end
+
     resolved = resolved_mode(assigns[:user])
 
     assigns =
       assigns
       |> assign(:tabs, tabs)
       |> assign(:more, more)
-      |> assign(:current_key, IconRail.more_sheet_current_key(tabs ++ more, assigns.current_path))
+      |> assign(
+        :current_key,
+        IconRail.more_sheet_current_key(tabs ++ more, IconRail.nav_path(assigns.current_path))
+      )
       |> assign(:chat_badge, IconRail.chat_badge_text(assigns.chat_unread_count))
-      |> assign(:inbox_badge, IconRail.badge_text(assigns.inbox_unread_count))
       |> assign(:resolved_mode, resolved)
       |> assign(:name, display_name(assigns[:current_user], assigns[:user]))
 
@@ -106,10 +119,15 @@ defmodule PlatformWeb.Components.Sidebar do
         class="flex h-9 shrink-0 items-center gap-2 px-2 pb-1"
         data-role="sidebar-brand"
       >
-        <img src={~p"/images/burrow-mark.svg"} alt={@brand_name} class="size-5 shrink-0" />
-        <span class="min-w-0 truncate text-sm font-semibold text-base-content">
-          {@brand_name}
-        </span>
+        <%!-- Task 01a1ccd4 stage 3: the install switcher replaces the bare
+             mark + name, the same component as the phone top bar's
+             #native-install-switch (canvas 01a1cd29-e313). --%>
+        <.install_switch
+          id="sidebar-install-switch"
+          variant={:sidebar}
+          brand_name={@brand_name}
+          current_unread={@chat_unread_count}
+        />
         <span class="flex-1"></span>
         <%!-- masters #cmdk-btn (L570, .icon-btn L65): opens the palette
              mounted once in the shell (CommandPaletteLive, #command-palette). --%>
@@ -124,6 +142,8 @@ defmodule PlatformWeb.Components.Sidebar do
           <.icon name="hero-magnifying-glass" class="size-4" />
         </button>
       </div>
+
+      <PlatformWeb.Components.GamingShell.modes :if={@gaming} mode="create" />
 
       <nav
         id="sidebar-nav"
@@ -145,8 +165,11 @@ defmodule PlatformWeb.Components.Sidebar do
           >
             {@chat_badge}
           </span>
+          <%!-- The live-call dot rode the Meetings row until that row was
+               retired (task 01a1b8a5 stage 4); calls are Calendar events
+               now, so it rides Calendar. --%>
           <span
-            :if={dest.key == :meetings and @meeting_active}
+            :if={dest.key == :calendar and @meeting_active}
             data-role="live-call-dot"
             class="ml-auto size-[7px] shrink-0 rounded-full bg-success"
             title="live call"
@@ -155,7 +178,7 @@ defmodule PlatformWeb.Components.Sidebar do
         </.row>
 
         <div
-          :if={@more != []}
+          :if={@more != [] && !@gaming}
           class="px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle"
           data-role="sidebar-more-label"
         >
@@ -164,20 +187,27 @@ defmodule PlatformWeb.Components.Sidebar do
 
         <.row
           :for={dest <- @more}
+          :if={!@gaming}
           dest={dest}
           icon={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
           current?={dest.key == @current_key}
+          inbox_count={if dest.key == :inbox, do: @inbox_unread_count}
+        />
+        <details
+          :if={@gaming && @more != []}
+          id="gaming-more-modules"
+          class="cg-module-more"
+          open={Enum.any?(@more, &(&1.key == @current_key))}
         >
-          <span
-            :if={dest.key == :inbox and @inbox_badge}
-            id="inbox-badge"
-            data-role="inbox-badge"
-            class="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-primary px-[5px] text-xs font-bold leading-none tabular-nums text-primary-content"
-            aria-label={"#{@inbox_unread_count} unread"}
-          >
-            {@inbox_badge}
-          </span>
-        </.row>
+          <summary>More<.icon name="hero-chevron-down" class="size-4" /></summary>
+          <.row
+            :for={dest <- @more}
+            dest={dest}
+            icon={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
+            current?={dest.key == @current_key}
+            inbox_count={if dest.key == :inbox, do: @inbox_unread_count}
+          />
+        </details>
       </nav>
 
       <div class="flex shrink-0 flex-col gap-0.5 pt-2">
@@ -187,7 +217,7 @@ defmodule PlatformWeb.Components.Sidebar do
           current?={@current_key == :settings}
         />
 
-        <div class="relative">
+        <div :if={!@gaming} class="relative">
           <button
             id="mode-toggle"
             type="button"
@@ -281,6 +311,11 @@ defmodule PlatformWeb.Components.Sidebar do
   attr :dest, :map, required: true
   attr :icon, :string, required: true
   attr :current?, :boolean, default: false
+
+  attr :inbox_count, :any,
+    default: nil,
+    doc: "set on the Inbox row only: its count badge and its 'Inbox, N need you' name"
+
   slot :inner_block
 
   defp row(assigns) do
@@ -297,9 +332,13 @@ defmodule PlatformWeb.Components.Sidebar do
       data-destination={@dest.key}
       data-module-id={@dest.key}
       data-nav-label={@dest.label}
+      aria-label={@inbox_count && IconRail.inbox_aria_label(@dest.label, @inbox_count)}
       aria-current={if @current?, do: "page"}
     >
-      <.icon name={@icon} class="size-[18px] shrink-0" />
+      <span class="icon-badge-anchor">
+        <.icon name={@icon} class="size-[18px] shrink-0" />
+        <IconRail.inbox_badge :if={@inbox_count} id_prefix="inbox-badge" count={@inbox_count} />
+      </span>
       <span class="min-w-0 truncate">{@dest.label}</span>
       {render_slot(@inner_block)}
     </.link>

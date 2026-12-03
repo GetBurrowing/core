@@ -12,6 +12,7 @@ defmodule PlatformWeb.AppApiControllerTest do
   alias Platform.Accounts
   alias Platform.Agents.Agent
   alias Platform.Chat
+  alias Platform.Chat.AiDisclosure
   alias Platform.Chat.Message
   alias Platform.Mobile
   alias Platform.Mobile.ApnsDevice
@@ -37,6 +38,7 @@ defmodule PlatformWeb.AppApiControllerTest do
     {:get, "/api/app/spaces", %{}},
     {:post, "/api/app/spaces/:space_id/messages", %{"text" => "hello"}},
     {:get, "/api/app/counts", %{}},
+    {:get, "/api/app/widgets", %{}},
     {:get, "/api/app/briefing", %{}},
     {:get, "/api/app/upload_config", %{}},
     {:post, "/api/app/spaces/:space_id/uploads",
@@ -649,6 +651,30 @@ defmodule PlatformWeb.AppApiControllerTest do
       assert agent_name == agent.name
     end
 
+    # Task 01a1eab6 stage 3: `Chat.rail_visible?/1`; the value is arbitrary.
+    test "leaves out a space owned by another surface", %{
+      conn: conn,
+      token: token,
+      user: user,
+      space: space
+    } do
+      {:ok, owned} =
+        Chat.create_space(%{kind: "dm", is_direct: false, metadata: %{"surface" => "x"}})
+
+      add_user!(owned.id, user.id)
+
+      ids =
+        conn
+        |> bearer(token)
+        |> get("/api/app/spaces")
+        |> json_response(200)
+        |> Map.fetch!("spaces")
+        |> Enum.map(& &1["id"])
+
+      assert space.id in ids
+      refute owned.id in ids
+    end
+
     test "an external user sees only their scoped spaces", %{conn: conn} do
       world = external_world()
       %{token: token} = app_session!(world.ext)
@@ -688,9 +714,15 @@ defmodule PlatformWeb.AppApiControllerTest do
       end
     end
 
-    test "agent_id renders an @-mention of that agent", %{conn: conn, token: token, space: space} do
+    test "agent_id renders an @-mention of that agent", %{
+      conn: conn,
+      token: token,
+      space: space,
+      user: user
+    } do
       agent = agent!("Mentioned")
       add_agent!(space.id, agent.id)
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
 
       conn =
         conn
@@ -818,6 +850,78 @@ defmodule PlatformWeb.AppApiControllerTest do
     end
   end
 
+  # Task 01a1934d (App Store guideline 5.1.2(i)): the share sheet and Siri
+  # post here, and only the app shows the AI disclosure, so a send that can
+  # reach an agent before the person pressed Continue is refused.
+  describe "the AI disclosure on the app API sends" do
+    defp count_in(space_id),
+      do: Repo.aggregate(from(m in Message, where: m.space_id == ^space_id), :count)
+
+    test "without consent a message to an agent is 403 ai_disclosure_required and posts nothing; with consent it posts",
+         %{conn: conn, token: token, space: space, user: user} do
+      agent = agent!("Gated")
+      add_agent!(space.id, agent.id)
+
+      refused =
+        conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert json_response(refused, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+
+      {:ok, _} = AiDisclosure.acknowledge(user.id)
+
+      sent =
+        build_conn()
+        |> bearer(token)
+        |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert %{"message" => %{"id" => _}} = json_response(sent, 201)
+      assert count_in(space.id) == 1
+    end
+
+    test "an agent_id mention into a people-only space is gated too",
+         %{conn: conn, token: token, space: space} do
+      # A people channel the agent is in only through this send's mention
+      # still needs the agent to be a participant to be named; so this is
+      # the participant case through `agent_id`.
+      agent = agent!("Named")
+      add_agent!(space.id, agent.id)
+
+      conn =
+        conn
+        |> bearer(token)
+        |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "x", "agent_id" => agent.id})
+
+      assert json_response(conn, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+    end
+
+    test "a large-file reservation to an agent is refused before anything is stored",
+         %{conn: conn, token: token, space: space} do
+      add_agent!(space.id, agent!("Upload").id)
+
+      conn =
+        conn
+        |> bearer(token)
+        |> post("/api/app/spaces/#{space.id}/uploads", %{
+          "filename" => "a.bin",
+          "content_type" => "application/octet-stream",
+          "byte_size" => 10
+        })
+
+      assert json_response(conn, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+    end
+
+    test "a people-only space needs no consent", %{conn: conn, token: token, space: space} do
+      conn =
+        conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert json_response(conn, 201)
+      assert count_in(space.id) == 1
+    end
+  end
+
   describe "secrets never reach the log" do
     test "register, exchange, 401 and 403 paths log neither sentinel", %{conn: conn} do
       previous = Logger.level()
@@ -863,6 +967,165 @@ defmodule PlatformWeb.AppApiControllerTest do
       assert log != "", "the capture saw nothing, so its refutations prove nothing"
       refute log =~ bearer_token
       refute log =~ @device_token
+    end
+  end
+
+  # ── widgets (task 01a21e75 stage 1) ────────────────────────────────────
+
+  # An agent message tagging `user` in `space`, with its inbox row. Inserted
+  # as a row so no posting side effect touches the read cursor.
+  defp widget_mention!(user, space, content) do
+    agent = agent!("Build agent")
+    bot = add_agent!(space.id, agent.id)
+
+    msg =
+      Repo.insert!(%Message{
+        space_id: space.id,
+        participant_id: bot.id,
+        content_type: "text",
+        content: content,
+        author_participant_type: "agent",
+        author_agent_id: agent.id,
+        author_display_name: "Build agent"
+      })
+
+    {:ok, _} =
+      Platform.Inbox.emit(%{
+        user_id: user.id,
+        kind: "chat_mention",
+        source_type: "chat_message",
+        source_id: msg.id,
+        title: "Mentioned",
+        url: "/chat"
+      })
+
+    msg
+  end
+
+  defp widget_blocked_task!(user, title) do
+    org = Platform.Tenancy.get_org_by_slug!("globex")
+    plain_member!(user, org)
+
+    {:ok, project} =
+      Platform.Tasks.create_project(%{
+        name: "Widgets #{System.unique_integer([:positive])}",
+        org_id: org.id
+      })
+
+    Repo.insert!(%Platform.Tasks.Task{
+      project_id: project.id,
+      title: title,
+      status: "blocked",
+      sponsor_user_id: user.id,
+      metadata: %{"blocked_reason" => "Needs a key"}
+    })
+  end
+
+  describe "GET /api/app/widgets" do
+    test "200 with the four sections and ISO-8601 times", %{
+      conn: conn,
+      token: token,
+      user: user,
+      space: space
+    } do
+      widget_mention!(user, space, "Can you approve?")
+      task = widget_blocked_task!(user, "Blocked task")
+
+      body = conn |> bearer(token) |> get("/api/app/widgets") |> json_response(200)
+
+      assert {:ok, _, 0} = DateTime.from_iso8601(body["as_of"])
+
+      assert %{"count" => 1, "rows" => [row]} = body["waiting"]
+
+      assert Map.keys(row) |> Enum.sort() ==
+               ~w(asker at item_id space_path_segment summary)
+
+      assert row["asker"] == "Build agent"
+      assert row["summary"] == "Can you approve?"
+      assert row["space_path_segment"] == Chat.space_path_segment(space)
+      assert {:ok, _, 0} = DateTime.from_iso8601(row["at"])
+
+      assert body["blocked"] == %{
+               "count" => 1,
+               "rows" => [
+                 %{"id" => task.id, "title" => "Blocked task", "reason" => "Needs a key"}
+               ]
+             }
+
+      assert %{"rows" => [recent]} = body["recent"]
+
+      assert recent == %{
+               "space_id" => space.id,
+               "path_segment" => Chat.space_path_segment(space),
+               "kind" => "channel",
+               "name" => space.name,
+               "counterpart" => nil,
+               "unread" => true
+             }
+
+      assert body["shipped"] == %{"count" => 0, "newest_title" => nil}
+      assert body["agents"] == %{"rows" => []}
+    end
+
+    test "another user's bearer sees none of this user's rows", %{
+      conn: conn,
+      user: user,
+      space: space
+    } do
+      widget_mention!(user, space, "Only for the first user")
+      %{token: other_token} = app_session!(create_user!())
+
+      body = conn |> bearer(other_token) |> get("/api/app/widgets") |> json_response(200)
+
+      assert body["waiting"] == %{"count" => 0, "rows" => []}
+      assert body["recent"] == %{"rows" => []}
+    end
+
+    test "a long mention's full content never appears in the body", %{
+      conn: conn,
+      token: token,
+      user: user,
+      space: space
+    } do
+      tail = "UNIQUE-TAIL-#{System.unique_integer([:positive])}"
+      long = String.duplicate("words that run on ", 12) <> "\n\nSecond paragraph " <> tail
+      widget_mention!(user, space, long)
+
+      raw = conn |> bearer(token) |> get("/api/app/widgets") |> response(200)
+
+      refute raw =~ tail
+      refute raw =~ "Second paragraph"
+      %{"waiting" => %{"rows" => [%{"summary" => summary}]}} = Jason.decode!(raw)
+      assert String.length(summary) <= 101
+      refute summary =~ "\n"
+    end
+
+    test "no mention content or task title reaches the log", %{
+      conn: conn,
+      token: token,
+      user: user,
+      space: space
+    } do
+      sentinel = "SENTINEL-#{System.unique_integer([:positive])}"
+      widget_mention!(user, space, "Mention carrying #{sentinel}-content")
+      widget_blocked_task!(user, "Task titled #{sentinel}-title")
+
+      # Debug from here on, so the request's own query logs are captured and
+      # the fixture inserts above (which carry the sentinel) are not printed.
+      previous = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      {body, log} =
+        with_log([level: :debug], fn ->
+          conn |> bearer(token) |> get("/api/app/widgets") |> response(200)
+        end)
+
+      # Precondition: the sentinels are in the response, so their absence
+      # from the log is not an empty feed's.
+      assert body =~ "#{sentinel}-content"
+      assert body =~ "#{sentinel}-title"
+      refute log =~ sentinel
     end
   end
 end

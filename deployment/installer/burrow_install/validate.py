@@ -72,6 +72,14 @@ MAC_ERROR_CODES = (
     "vapid_requires_single_host",
 )
 
+# [meetings] intent_* rules (core task 01a1e5da stage 4). Kept apart from
+# ERROR_CODES because their fixtures need meetings on, which good.toml is not;
+# tests/test_meetings_intent_render.py covers each one.
+MEETINGS_INTENT_ERROR_CODES = (
+    "intent_endpoint_unknown",
+    "intent_endpoint_required",
+)
+
 # The [agents] table is absent from every manifest written before task
 # 01a10322; absent means no native agents at all.
 AGENTS_ABSENT_PROFILE = "off"
@@ -347,12 +355,19 @@ def _rules(m, bad, errors, present=frozenset()):
                 "host.ssh_authorized_key",
                 'only used with target = "single-host" (cloud-config ssh_authorized_keys)',
             )
-    elif services["meetings"] and not _is_bad("services.meetings", bad):
-        add(
-            "field_not_applicable",
-            "services.meetings",
-            'meetings are rendered by target = "mac" only in v1',
-        )
+    elif services["meetings"]:
+        _single_host_meetings(m, bad, add)
+    if not services["meetings"] and not _is_bad("services.meetings", bad):
+        # The rest of [meetings] is silently ignored while meetings are off; an
+        # intent model there would read as configured and is not.
+        for key in INTENT_KEYS:
+            if m["meetings"][key] is not None:
+                add(
+                    "field_not_applicable",
+                    f"meetings.{key}",
+                    "only used with services.meetings = true",
+                )
+    _hosting_rules(m, add, check_url, check_ref, present)
     if not mac:
         for key in ("mode", "tunnel_token_ref", "tailscale_authkey_ref"):
             if f"access.{key}" in present:
@@ -505,6 +520,21 @@ def _rules(m, bad, errors, present=frozenset()):
         check_ref("backup.access_key_ref", backup["access_key_ref"])
         check_ref("backup.secret_key_ref", backup["secret_key_ref"])
 
+    # [system_mail]: optional; smtp_host switches it on.
+    sm = m["system_mail"]
+    if sm["smtp_host"] is not None:
+        if sm["from"] is None and not _is_bad("system_mail.from", bad):
+            add("missing_required", "system_mail.from", "smtp_host needs from, the sender address")
+        check_ref("system_mail.smtp_password_ref", sm["smtp_password_ref"])
+        if sm["smtp_password_ref"] is not None and sm["smtp_username"] is None:
+            add("invalid_value", "system_mail.smtp_username", "smtp_password_ref needs a username")
+        if type(sm["smtp_port"]) is int and not 1 <= sm["smtp_port"] <= 65535:
+            add("invalid_value", "system_mail.smtp_port", "must be 1-65535")
+    elif not _is_bad("system_mail.smtp_host", bad):
+        for key in ("from", "smtp_port", "smtp_username", "smtp_password_ref"):
+            if sm[key] is not None:
+                add("field_not_applicable", f"system_mail.{key}", "only used with smtp_host set")
+
     # [images]: exactly one of `registry` and the legacy `image_namespace`,
     # with no default (tasks 01a14b9e, 01a14dd8).
     images = m["images"]
@@ -556,6 +586,16 @@ def _rules(m, bad, errors, present=frozenset()):
     for container, ref in m["images"]["refs"].items():
         if ref is not None and not ref.strip():
             add("invalid_value", f"images.refs.{container}", "an image ref cannot be empty")
+
+    # [agents] starter_api_key_ref: a secret ref, and only with native agents on.
+    check_ref("agents.starter_api_key_ref", m["agents"]["starter_api_key_ref"])
+    if m["agents"]["profile"] == AGENTS_ABSENT_PROFILE:
+        not_applicable(
+            "agents",
+            "profile",
+            ["starter_api_key_ref"],
+            'only used when native agents are on (profile is not "off")',
+        )
 
     # [agents] (task 01a10322): packaged for single-host only in v1.
     # An [agents] table that omits `profile` means full_machine, so it counts.
@@ -735,20 +775,190 @@ def _mac_access_and_meetings(m, bad, present, add, check_ref):
         )
     if meetings["node_ip"] is not None and not _IPV4_RE.match(meetings["node_ip"]):
         add("invalid_value", "meetings.node_ip", "must be an IPv4 address")
-    if meetings["transcription"]:
-        names = {e["name"] for e in m["models"]["endpoints"]}
-        if meetings["stt_endpoint"] not in names and not _is_bad("meetings.stt_endpoint", bad):
+    _stt_endpoint_rule(m, bad, add)
+    _intent_endpoint_rule(m, bad, add)
+
+
+def _single_host_meetings(m, bad, add):
+    """``services.meetings`` on target single-host (task 01a19505).
+
+    A droplet has a public IPv4 and LiveKit learns it by STUN
+    (``use_external_ip: true``), so ``media_reach = "public"`` is the only
+    reach; lan/tailnet and a pinned node_ip are mac's.
+    """
+    meetings = m["meetings"]
+    reach = meetings["media_reach"]
+    if reach is None:
+        if not _is_bad("meetings.media_reach", bad):
+            add(
+                "meetings_media_reach_required",
+                "meetings.media_reach",
+                'meetings on target = "single-host" need media_reach = "public" '
+                "(LiveKit's 7881/tcp + 7882/udp on the host's public IP)",
+            )
+    elif reach != "public":
+        add(
+            "field_not_applicable",
+            "meetings.media_reach",
+            f'media_reach = "{reach}" is target = "mac" only; single-host is "public"',
+        )
+    if meetings["node_ip"] is not None:
+        add(
+            "field_not_applicable",
+            "meetings.node_ip",
+            'target = "single-host" discovers its public IP by STUN',
+        )
+    _stt_endpoint_rule(m, bad, add)
+    _intent_endpoint_rule(m, bad, add)
+
+
+def _stt_endpoint_rule(m, bad, add):
+    """``[meetings]`` STT endpoint names (core task 01a223a2 stage 2).
+
+    An unset ``stt_endpoint`` is valid: the local speech server is the
+    primary where it runs, and otherwise meetings transcribe on each
+    participant's device (``warnings`` names the fix). A SET name must name a
+    [[models.endpoints]] entry, as must ``stt_fallback_endpoint``.
+    """
+    meetings = m["meetings"]
+    if not meetings["transcription"]:
+        return
+    names = {e["name"] for e in m["models"]["endpoints"]}
+    relay = meetings["stt_endpoint"] == registry.RELAY_STT_ENDPOINT
+    if registry.RELAY_STT_ENDPOINT in names:
+        add(
+            "invalid_value",
+            "models.endpoints",
+            f"{registry.RELAY_STT_ENDPOINT!r} is reserved for core's STT relay; rename the entry",
+        )
+    if relay:
+        _relay_rule(m, bad, add, names)
+    elif meetings["stt_own_endpoint"] is not None:
+        add(
+            "field_not_applicable",
+            "meetings.stt_own_endpoint",
+            f'only used with stt_endpoint = "{registry.RELAY_STT_ENDPOINT}"',
+        )
+    for key in ("stt_endpoint", "stt_fallback_endpoint"):
+        name = meetings[key]
+        if key == "stt_endpoint" and relay:
+            continue
+        if name is not None and name not in names and not _is_bad(f"meetings.{key}", bad):
             add(
                 "stt_endpoint_unknown",
-                "meetings.stt_endpoint",
-                f"{meetings['stt_endpoint']!r} names no [[models.endpoints]] entry",
+                f"meetings.{key}",
+                f"{name!r} names no [[models.endpoints]] entry",
             )
+    if (
+        meetings["stt_fallback_endpoint"] is not None
+        and meetings["stt_fallback_endpoint"] == meetings["stt_endpoint"]
+    ):
+        add(
+            "invalid_value",
+            "meetings.stt_fallback_endpoint",
+            "the backup must be a different endpoint from stt_endpoint",
+        )
+
+
+def _relay_rule(m, bad, add, names):
+    """``stt_endpoint = "install-relay"`` (core task 01a22918 stage 1).
+
+    Hosted single-host installs only: a self-hosted or team install renders
+    its transcriber straight to its own endpoint and has no relay hop. The
+    relay has no transcriber-side backup (core decides every route), and
+    ``stt_own_endpoint``, when set, names the install's own key's entry.
+    """
+    meetings = m["meetings"]
+    if m["install"]["target"] != "single-host" or m["install"]["hosted"] is not True:
+        add(
+            "invalid_value",
+            "meetings.stt_endpoint",
+            f'"{registry.RELAY_STT_ENDPOINT}" is for a hosted install (install.hosted = true, '
+            'target = "single-host"); a self-hosted install names its own endpoint',
+        )
+    if meetings["stt_fallback_endpoint"] is not None:
+        add(
+            "field_not_applicable",
+            "meetings.stt_fallback_endpoint",
+            "core's relay decides every route; the transcriber has no backup",
+        )
+    own = meetings["stt_own_endpoint"]
+    if own is not None and own not in names and not _is_bad("meetings.stt_own_endpoint", bad):
+        add(
+            "stt_endpoint_unknown",
+            "meetings.stt_own_endpoint",
+            f"{own!r} names no [[models.endpoints]] entry",
+        )
+
+
+def _hosting_rules(m, add, check_url, check_ref, present):
+    """``[hosting]`` (core task 01a22918 stage 1): the Burrow Cloud link."""
+    hosting = m["hosting"]
+    check_url("hosting.cloud_url", hosting["cloud_url"], https_only=True)
+    check_ref("hosting.link_token_ref", hosting["link_token_ref"])
+    keys = [k for k in ("cloud_url", "link_token_ref") if f"hosting.{k}" in present]
+    if keys and m["install"]["hosted"] is not True:
+        for key in keys:
+            add(
+                "field_not_applicable",
+                f"hosting.{key}",
+                "only used by a hosted install (install.hosted = true)",
+            )
+        return
+    if len(keys) == 1:
+        missing = "link_token_ref" if keys == ["cloud_url"] else "cloud_url"
+        add(
+            "missing_required",
+            f"hosting.{missing}",
+            "the Burrow Cloud link needs both cloud_url and link_token_ref",
+        )
+
+
+INTENT_KEYS = ("intent_provider", "intent_endpoint", "intent_model")
+
+
+def _intent_endpoint_rule(m, bad, add):
+    """``[meetings] intent_*`` with meetings on (core task 01a1e5da stage 4)."""
+    meetings = m["meetings"]
+    if _is_bad("meetings.intent_provider", bad):
+        return  # one wrong field, one error line
+    if meetings["intent_provider"] is None:
+        for key in ("intent_endpoint", "intent_model"):
+            if meetings[key] is not None:
+                add(
+                    "field_not_applicable",
+                    f"meetings.{key}",
+                    "only used with intent_provider set",
+                )
+        return
+    endpoint = meetings["intent_endpoint"]
+    if _is_bad("meetings.intent_endpoint", bad):
+        return
+    if endpoint is None:
+        add(
+            "intent_endpoint_required",
+            "meetings.intent_endpoint",
+            "intent_provider needs intent_endpoint: the name of a [[models.endpoints]] entry",
+        )
+    elif endpoint not in {e["name"] for e in m["models"]["endpoints"]}:
+        add(
+            "intent_endpoint_unknown",
+            "meetings.intent_endpoint",
+            f"{endpoint!r} names no [[models.endpoints]] entry",
+        )
 
 
 def _runs(m, container):
     """Whether a manifest that passed the rules above runs ``container``."""
     if container == registry.TRANSCRIBER:
-        return bool(m["services"]["meetings"] and m["meetings"]["transcription"])
+        # Same rule as registry.stt_route, readable before the name checks
+        # pass: a named endpoint, or the local speech server, is a primary.
+        meetings = m["meetings"]
+        return bool(
+            m["services"]["meetings"]
+            and meetings["transcription"]
+            and (meetings["stt_endpoint"] is not None or registry._runs_local_speech(m))
+        )
     # A new UNPUBLISHED_IN_REGISTRY entry must say here when it runs.
     raise AssertionError(f"_runs does not know {container}")
 
@@ -771,6 +981,23 @@ class ValidationWarning:
 def warnings(normalized):
     """Deprecation warnings for a VALID, normalized manifest (never errors)."""
     out = []
+    if normalized["services"]["meetings"]:
+        route = registry.stt_route(normalized)
+        if route["mode"] == "device":
+            out.append(
+                ValidationWarning(
+                    "stt_endpoint_required",
+                    "meetings.stt_endpoint",
+                    f"no speech-to-text server ({route['reason']}): meetings transcribe on "
+                    "each participant's device, at lower accuracy. Declare a "
+                    "[[models.endpoints]] entry and set [meetings] stt_endpoint"
+                    + (
+                        ""
+                        if normalized["install"]["target"] == "mac"
+                        else ", or turn services.voice on where the size tier fits it"
+                    ),
+                )
+            )
     if normalized["images"]["image_namespace"] is not None:
         out.append(
             ValidationWarning(

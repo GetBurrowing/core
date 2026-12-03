@@ -474,8 +474,8 @@ defmodule Platform.RolesTest do
   # ── scientist (task 01a0d415 stage 3) ───────────────────────────────
 
   describe "the scientist role" do
-    test "roles_key_check accepts scientist and still rejects a non-roster key" do
-      # `setup` emptied `roles`, so this insert exercises the CHECK itself.
+    test "the roles table accepts scientist and the changeset still rejects a non-roster key" do
+      # `setup` emptied `roles`, so this is a fresh insert of the key.
       now = DateTime.utc_now()
 
       assert {1, _} =
@@ -490,22 +490,18 @@ defmodule Platform.RolesTest do
                  }
                ])
 
-      # Positive control: the CHECK still closes the roster.
-      error =
-        assert_raise Postgrex.Error, fn ->
-          Repo.insert_all("roles", [
-            %{
-              key: "not_a_real_role",
-              name: "X",
-              description: "d",
-              icon: "hero-beaker",
-              inserted_at: now,
-              updated_at: now
-            }
-          ])
-        end
+      # `roles_key_check` is gone (task 01a22de1 stage 4); the roster is the
+      # changeset's alone, so the negative control is the changeset.
+      cs =
+        Role.changeset(%Role{}, %{
+          key: "not_a_real_role",
+          name: "X",
+          description: "d",
+          icon: "hero-beaker"
+        })
 
-      assert error.postgres.constraint == "roles_key_check"
+      refute cs.valid?
+      assert {_, [validation: :inclusion, enum: _]} = cs.errors[:key]
     end
 
     test "the seed is idempotent and bundles both experiments keys" do
@@ -524,6 +520,18 @@ defmodule Platform.RolesTest do
                "experiments.label_signal",
                "experiments.scientist"
              ]
+    end
+  end
+
+  # ── showrunner (task 01a1eaf6 stage 3; out of core since 01a22de1 stage 5)
+
+  describe "the showrunner role, after it left core" do
+    test "the seed inserts no showrunner role and no showrunner bundle row" do
+      :ok = Platform.Roles.Seeds.seed_defaults()
+
+      refute Repo.get(Role, "showrunner")
+      assert Roles.bundle_for("showrunner") == []
+      refute "showrunner" in Role.valid_keys()
     end
   end
 end

@@ -185,7 +185,10 @@ defmodule Platform.Federation.ToolSurface do
       "feedback for one memory path; out of scope for task 01a04a7a",
     "federation_status" =>
       "a status report whose lists are components of one snapshot, not a paged corpus",
-    "canvas_template" => "a static template catalogue returned whole from code, not a data corpus"
+    "canvas_template" =>
+      "a static template catalogue returned whole from code, not a data corpus",
+    "sharing_list" =>
+      "the fixed sharing registry (four entries today) returned whole from code with each switch's state, not a data corpus"
   }
 
   @doc """
@@ -202,6 +205,32 @@ defmodule Platform.Federation.ToolSurface do
 
   @doc "Core's own capability bundle names, without any extension's."
   def core_bundles, do: @bundles
+
+  @doc """
+  Every tool name core owns, including the tools listed only while their
+  capability is on (`feedback_submit`, the mail tools). A capability that is
+  off today still owns its tool's name, so no extension may claim it.
+
+  Reads no database: `Platform.Extensions.validate!/0` calls this at boot,
+  before `Platform.Repo` starts. `feedback_tools/0` reads the
+  `install_sharing` row when the feedback mode is on, so the `federation`
+  bundle is assembled here from its parts rather than through
+  `tools_for_bundle/1`.
+  """
+  @spec reserved_tool_names() :: [String.t()]
+  def reserved_tool_names do
+    gated =
+      [feedback_submit_tool()] ++
+        Platform.Federation.MailDraftTools.definitions() ++
+        Platform.Federation.MailInboundTools.definitions()
+
+    @bundles
+    |> List.delete("federation")
+    |> list_tools()
+    |> Kernel.++(federation_tools() ++ sharing_tools() ++ gated)
+    |> Enum.map(& &1.name)
+    |> Enum.uniq()
+  end
 
   @doc """
   Returns the full tool surface.
@@ -267,8 +296,12 @@ defmodule Platform.Federation.ToolSurface do
   # runtime's `ToolAuthorization.effective_tools/1` — so `authorize/2` denies
   # it, and `execute/3` re-checks the same predicate for any caller that
   # reaches the handler without going through authorization.
+  #
+  # `sharing_list` and `sharing_set` (task 01a1b678 stage 3) ride the same
+  # bundle and are always listed; their handlers refuse anyone whose runtime
+  # owner is not an install admin.
   defp tools_for_bundle("federation"),
-    do: tag(federation_tools() ++ feedback_tools(), "federation")
+    do: tag(federation_tools() ++ feedback_tools() ++ sharing_tools(), "federation")
 
   defp tools_for_bundle("memory"), do: tag(memory_tools(), "memory")
   defp tools_for_bundle("skill"), do: tag(skill_tools(), "skill")
@@ -318,21 +351,25 @@ defmodule Platform.Federation.ToolSurface do
     [
       %{
         name: "burrow_run",
-        # Task 01a114a8 stage 3: a ten-line primer, one fact per line, so a
-        # model reads the contract before it writes its first script.
+        # Task 01a23500 stage 3: written for a small local model that, with
+        # the compact listing, sees only this text and burrow_run_describe.
+        # Limits live in `limitations` (ToolDoc folds it into the MCP
+        # description), so they are not repeated here. The worked example is
+        # pinned verbatim, and run, by burrow_run_test.exs.
         description:
           Enum.join(
             [
-              "Run a short JavaScript program (QuickJS, ES2023) that calls your Burrow tools and returns one JSON result, instead of making many tool calls one by one.",
-              "1. Bindings: every tool you can call is a function on `burrow` (also bound as `suite`, the same object): `burrow.task_get({task_id})`; `burrow.canvas_create({...})`; `burrow.call(name, args)` takes any name.",
-              "2. Calls are synchronous: each returns the tool's data (the same JSON a direct call returns) or throws an Error with `kind`, `code` and `message`.",
-              "3. Thrown kinds: forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error.",
-              "4. The last expression is the result (top-level `await` is allowed; a script that uses `return` runs as a function body). `inputs` is the JSON you pass.",
-              "5. `console.log` is captured (8 KB). There is no fetch, require, import(), timer or filesystem.",
-              "6. `store.get(key)`, `store.set(key, value, {ttl: seconds})`, `store.delete(key)`: JSON kept across runs of the same `session` (or runtime), 30 min by default, 6 h at most, ephemeral.",
-              "7. Limits: 50 tool calls, 64 MB memory, a CPU budget, 10 s wall (timeout_ms up to 30 s), a 100 KB result, 1 MB per inner result, 2 concurrent runs per runtime.",
-              "8. A failed run returns {ok: false, error: {kind, message}} with kind timeout | memory | fuel | call_limit | output_limit | script_error | forbidden.",
-              "9. Call burrow_run_describe first: with no arguments it lists your tools; with {tools: [names]} it returns their TypeScript argument and return types."
+              "Run a short JavaScript program that calls Burrow tools and returns one JSON result.",
+              "Every Burrow tool you may call is reached through burrow_run, including tools that are not in your tool list. Each one is a function on `burrow`: `burrow.task_get({task_id})`, or `burrow.call(name, args)` for any name.",
+              "Find a tool first: burrow_run_describe({query: \"task\"}) lists matching tools, then burrow_run_describe({tools: [\"task_get\"]}) gives its argument and return types.",
+              "Example call:",
+              "  script: const t = burrow.task_get({task_id: inputs.id}); ({title: t.title, status: t.status})",
+              "  inputs: {id: \"...\"}",
+              "  returns: {ok: true, result: {title: \"...\", status: \"...\"}}",
+              "The value of the last expression is the result. `inputs` is the JSON you pass.",
+              "Calls are synchronous: no await, no promises. Each call returns the tool's data or throws.",
+              "A failed call throws an Error with `kind`, `code` and `message`; kind is forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error. Catch it with try/catch.",
+              "A failed run returns {ok: false, error: {kind, message}} with kind timeout | memory | fuel | call_limit | output_limit | script_error | forbidden."
             ],
             "\n"
           ),
@@ -359,14 +396,14 @@ defmodule Platform.Federation.ToolSurface do
         returns:
           "{ok: true, result, logs, logs_truncated, calls, run_id, elapsed_ms} or {ok: false, error: {kind, message}, calls, run_id, elapsed_ms}; kind is timeout | memory | fuel | call_limit | output_limit | script_error | forbidden",
         limitations:
-          "No network, filesystem, modules, timers or setTimeout: `fetch`, `require` and `import()` fail with script_error. 50 tool calls per run (past that the run ends call_limit), 64 MB of memory, a CPU (fuel) budget and a 10 s wall limit (timeout_ms up to 30 s), a result of at most 100 KB of JSON, 1 MB per inner result. At most 2 concurrent runs per runtime and 8 per node; a run over the cap is refused with code concurrency_limit, not queued. A script can only call the tools your runtime may call; burrow_run cannot call itself. The script, inputs and result are never stored; the ledger keeps the script's sha256 and length.",
+          "No network, filesystem, modules, timers or setTimeout: `fetch`, `require` and `import()` fail with script_error. 50 tool calls per run (past that the run ends call_limit), 64 MB of memory, a CPU (fuel) budget and a 10 s wall limit (timeout_ms up to 30 s), a result of at most 100 KB of JSON, 1 MB per inner result. At most 2 concurrent runs per runtime and 8 per node; a run over the cap is refused with code concurrency_limit, not queued. A script can only call the tools your runtime may call; burrow_run cannot call itself. On a runtime whose agent harness posts its replies itself, posting tools (send_media, meeting_say) are refused inside a script with kind forbidden: reply through the harness. The script, inputs and result are never stored; the ledger keeps the script's sha256 and length. `console.log` is captured (8 KB) into `logs`. `store.get(key)`, `store.set(key, value, {ttl: seconds})` and `store.delete(key)` keep JSON across runs of the same `session` (or runtime): 30 min by default, 6 h at most, ephemeral.",
         when_to_use:
           "When an answer needs several dependent tool calls (list, then read each, then filter): one script returns the filtered result instead of every intermediate payload."
       },
       %{
         name: "burrow_run_describe",
         description:
-          "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose.",
+          "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `query`, only the tools whose name, bundle or summary contains every word of it, e.g. {query: \"task get\"}. With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose.",
         parameters: %{
           tools: %{
             type: "array",
@@ -379,6 +416,12 @@ defmodule Platform.Federation.ToolSurface do
             required: false,
             description: "Declare every tool of this bundle (see `bundles` in the result)"
           },
+          query: %{
+            type: "string",
+            required: false,
+            description:
+              "Search words, case-insensitive; a tool matches when its name, bundle or summary contains every word. Alone it filters the index; with `bundle` it narrows that bundle"
+          },
           detail: %{
             type: "string",
             required: false,
@@ -389,11 +432,11 @@ defmodule Platform.Federation.ToolSurface do
         },
         returns_schema: ReturnSchemas.for_tool("burrow_run_describe"),
         returns:
-          "{docs, tools, not_available, bundles}: `docs` is the declaration text; `tools` the names it covers; `not_available` the requested names you cannot call; `bundles` your bundles.",
+          "{docs, tools, matched, not_available, bundles, hint?}: `docs` is the declaration text; `tools` the names it covers and `matched` how many; `not_available` the requested names you cannot call; `bundles` your bundles; `hint` what to try when a query matched nothing (an empty result, not an error).",
         limitations:
           "A tool without a declared return schema is typed `unknown`, with its prose `Returns` in the doc comment. A name you cannot call is listed under `not_available` whether or not it exists. burrow_run itself is never declared (a script cannot call it).",
         when_to_use:
-          "Before writing a burrow_run script: read the index once, then fetch types for the few tools the script will call."
+          "Before writing a burrow_run script: search with `query` (or read the index once), then fetch types for the few tools the script will call."
       }
     ]
   end
@@ -1224,6 +1267,12 @@ defmodule Platform.Federation.ToolSurface do
           required: false,
           description:
             "OPT-IN and SCOPED only: {include: true, scope: one of #{Enum.join(Platform.Feedback.Submission.diagnostic_scopes(), " | ")}, content: string of at most #{Platform.Feedback.Submission.limits().diagnostics} characters}. Anything else is dropped. Never paste logs, session transcripts, environment dumps or customer data."
+        },
+        space_id: %{
+          type: "string",
+          required: false,
+          description:
+            "The space the report comes from. Set it when filing from the Help & feedback channel; it is not sent with the report."
         }
       },
       returns:
@@ -1233,6 +1282,47 @@ defmodule Platform.Federation.ToolSurface do
       when_to_use:
         "When you hit a reproducible defect in Burrow (not in the task's own code) or have a specific improvement to Burrow to propose. It never substitutes for finishing your stage."
     }
+  end
+
+  # What this install shares with Burrow (task 01a1b678 stage 3). Gated in the
+  # handler to install admins, never by a flag, so both are always listed.
+  defp sharing_tools do
+    [
+      %{
+        name: "sharing_list",
+        description:
+          "List what this install shares with Burrow: every part, what exactly is sent, and whether it is on. Only for an install admin.",
+        parameters: %{},
+        returns: "{entries: [{key, title, description, exactly_sent, on}], never_sent: [string]}",
+        limitations:
+          "Refused unless your runtime's owner is an admin of the root org. Read-only.",
+        when_to_use:
+          "When an install admin asks what the install shares with Burrow, before changing a part with sharing_set."
+      },
+      %{
+        name: "sharing_set",
+        description:
+          "Turn one part of what this install shares with Burrow on or off. Every change is audited with you as the actor. Only for an install admin.",
+        parameters: %{
+          key: %{
+            type: "string",
+            required: true,
+            schema: %{type: "string", enum: Enum.map(Platform.Sharing.keys(), &Atom.to_string/1)},
+            description:
+              "The part to change, one of: #{Enum.map_join(Platform.Sharing.keys(), ", ", &Atom.to_string/1)}"
+          },
+          on: %{
+            type: "boolean",
+            required: true,
+            description: "true to share this part, false to stop"
+          }
+        },
+        returns: "{key, on, previous}",
+        limitations:
+          "Refused unless your runtime's owner is an admin of the root org. Takes effect on the next use; no restart.",
+        when_to_use: "Only when an install admin asks you to change what the install shares."
+      }
+    ]
   end
 
   defp mail_draft_tools do
@@ -1413,7 +1503,7 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "design_critique_request",
         description:
-          "Obtain the Designer role's design critique (`design.critique`, held by Saru) of one evidence canvas, synchronously. Returns the verdict to you so you can inline it into your own review request; when `review_request_id` is supplied the verdict is ALSO appended to that pending request as an item the human reads.",
+          "Obtain the Designer role's design critique (`design.critique`) of one evidence canvas. With an external (HTTP) Designer the verdict comes back to you synchronously so you can inline it into your own review request; with a native or federated Designer the critique is dispatched and `pending` is true. Either way, when `review_request_id` is supplied the verdict is appended to that pending request as an item the human reads.",
         parameters: %{
           canvas_id: %{
             type: "string",
@@ -1441,13 +1531,47 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "A map with issues (a list of {severity, location, issue, suggestion} maps, possibly empty), raw (the critique text as returned), unparseable? (true when the reply carried no parseable JSON — the prose is still in raw and still lands), and review_item_id (the id of the appended review item, or null when none was appended).",
+          "A map with issues (a list of {severity, location, issue, suggestion} maps, possibly empty), raw (the critique text as returned), unparseable? (true when the reply carried no parseable JSON — the prose is still in raw and still lands), review_item_id (the id of the appended review item, or null when none was appended), and pending (true when the Designer runs natively: no verdict yet, it lands on the review request and in the task's execution space when the Designer returns it).",
         limitations:
-          "Requires `design.critique` to be assigned to an external agent — an unassigned Designer role returns a non-recoverable error rather than a critique. Critiques exactly one canvas per call. Advisory only: the verdict never disposes of a manual_approval gate, and appending an item does not resolve the request.",
+          "An unassigned Designer role returns a non-recoverable error rather than a critique. Critiques exactly one canvas per call. A pending critique arrives later, so pass `review_request_id` if you want it on your review request. Advisory only: the verdict never disposes of a manual_approval gate, and appending an item does not resolve the request.",
         when_to_use:
-          "Before creating the human review request on a UI change: it returns the verdict SYNCHRONOUSLY, so you can include Saru's issue list as a labelled item in the same review request rather than waiting on a channel post."
-      }
+          "Before creating the human review request on a UI change: with an external Designer it returns the verdict synchronously, so you can include the issue list as a labelled item in the same review request rather than waiting on a channel post."
+      },
+      design_critique_complete_tool()
     ]
+  end
+
+  # The return path for a `design.critique` job dispatched to a native or
+  # federated Designer (task 01a1eb2f). Such an assignee is sent a one-way
+  # signal, so its reply is never read; the verdict comes back through this
+  # tool and lands through the same `Critique.land_verdict/2` as the
+  # synchronous path. Where it lands is carried in the signed `critique_ref`
+  # the dispatch named, never in the caller's arguments.
+  defp design_critique_complete_tool do
+    %{
+      name: "design_critique_complete",
+      description:
+        "Return the design critique you were dispatched to write (a `design.critique` job). The verdict is appended to the review request and posted in the space the critique was requested for. A chat reply is NOT saved — this call is the only way the critique reaches the person who asked.",
+      parameters: %{
+        critique_ref: %{
+          type: "string",
+          required: true,
+          description: "The critique_ref named in the critique dispatch."
+        },
+        issues: %{
+          type: "array",
+          required: true,
+          items: %{type: "object"},
+          description:
+            "The issues, each {severity: blocker|major|minor, location, issue, suggestion}. An empty list means the canvas is sound."
+        }
+      },
+      returns:
+        "%{canvas_id, issues, review_item_id, landed: true}. `issues` is the count landed; `review_item_id` is null when the dispatch named no review request.",
+      limitations:
+        "Only the agent currently assigned `design.critique` may call it, with a critique_ref less than a week old. Errors: not_critique_assignee, invalid_critique_ref, invalid_issues.",
+      when_to_use: "When you finish a critique dispatch for a design canvas."
+    }
   end
 
   defp space_tools do
@@ -1663,7 +1787,7 @@ defmodule Platform.Federation.ToolSurface do
         },
         returns_schema: ReturnSchemas.for_tool("space_get_messages"),
         returns:
-          "%{messages: [...], total, limit, has_more} — an ENVELOPE, not a bare array. `messages` is newest first; each is a message object with id, participant_id, content_type, content, content_truncated, thread_id, inserted_at, attachments. Each attachments entry is %{url, content_type, byte_size, filename}; the array is empty when the message has no attachments. " <>
+          "%{messages: [...], total, limit, has_more} — an ENVELOPE, not a bare array. `messages` is newest first; each is a message object with id, participant_id, content_type, content, content_truncated, thread_id, inserted_at, attachments, voice. Each attachments entry is %{url, content_type, byte_size, filename}; the array is empty when the message has no attachments. `voice` is null except on a Voice tab record, where it is %{voice_session_id, voice_turn, voice_kind, input}: rows sharing a voice_session_id are one spoken conversation, voice_turn its 1-based turn order. " <>
             "`total` is the number of top-level messages this call could reach — same space, not deleted, older than `before_id` when one is given, and not earlier than your history grant — counted independent of `limit`; `has_more` is true exactly when such messages remain beyond the ones returned. " <>
             "Read `has_more` rather than comparing `messages` against `limit`; to page back, pass the OLDEST returned id as `before_id`.",
         limitations:
@@ -2143,7 +2267,7 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "task_create",
         description:
-          "Create a new task in a project. Tasks track work items on the kanban board. Optionally set a Sponsor (human shepherd, ADR 0042) distinct from the current-phase technical assignee. Set auto_approve_plan: true to skip human review when the plan is submitted (requires an assigned agent). Canonical shape is documented in ADR 0044 and shared with task_update via `Platform.Federation.TaskAttrs.build_task_attrs/3` — flat assignee_id + assignee_type writes auto-route into `phase_assignees[\"planning\"]` (new tasks start at planning phase), so the write survives future phase transitions. With auto_approve_plan: true and an agent-typed flat assignee, the flat agent instead fans into all three phase slots (planning, execution, review) wherever an entry is absent; explicit phase_assignees entries win over the fan-out. User-typed or missing assignees still need explicit phase_assignees covering execution and review for auto-approve. OPEN the `description` body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show this ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier; a stale ticket without one silently misdirects whoever fixes it.",
+          "Create a new task in a project. Tasks track work items on the kanban board. Optionally set a Sponsor (human shepherd, ADR 0042) distinct from the current-phase technical assignee. Set auto_approve_plan: true to skip human review when the plan is submitted (requires an assigned agent). Canonical shape is documented in ADR 0044 and shared with task_update via `Platform.Federation.TaskAttrs.build_task_attrs/3` — an agent-typed flat assignee_id (assignee_type omitted or \"agent\") fills every absent phase slot (planning, execution, review) with that agent, with or without auto_approve_plan, so the task page and dispatch name the same agent for every phase. When phase_assignees is also supplied, explicit phase_assignees entries win per slot (an explicit null slot stays null) and the flat agent fills only the slots you did not name; present slots are never overwritten. A user-typed flat assignee sets only the planning slot (new tasks start at planning phase). User-typed or missing assignees still need explicit phase_assignees covering execution and review for auto-approve. OPEN the `description` body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show this ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier; a stale ticket without one silently misdirects whoever fixes it.",
         parameters: %{
           project_id: %{
             type: "string",
@@ -2222,7 +2346,7 @@ defmodule Platform.Federation.ToolSurface do
             type: "boolean",
             required: false,
             description:
-              "When true, auto-approve the plan the planner submits and skip the human review step. With an agent-typed flat assignee_id (assignee_type omitted or \"agent\"), the flag fans that agent into all three phase slots (planning, execution, review) wherever an entry is absent; explicit phase_assignees entries win over the fan-out. User-typed or missing assignees still need explicit phase_assignees covering execution and review. Precondition: both the execution-phase and review-phase assignees must resolve to an agent (via assignee_id + assignee_type OR phase_assignees); if either is missing or user-typed, the create is refused with code auto_approve_precondition_missing and nothing is written. Defaults to false."
+              "When true, auto-approve the plan the planner submits and skip the human review step. An agent-typed flat assignee_id (assignee_type omitted or \"agent\") already fills every absent phase slot (planning, execution, review) with or without this flag; explicit phase_assignees entries win per slot. User-typed or missing assignees still need explicit phase_assignees covering execution and review. Precondition: both the execution-phase and review-phase assignees must resolve to an agent (via assignee_id + assignee_type OR phase_assignees); if either is missing or user-typed, the create is refused with code auto_approve_precondition_missing and nothing is written. Defaults to false."
           },
           deploy_target: %{
             type: "string",
@@ -2512,7 +2636,7 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "task_update",
         description:
-          "Update a task's fields (title, description, status, priority, assignee, sponsor, etc.). Omitted fields are left untouched; sponsor_user_id explicitly accepts null to unset (clears the Sponsor per ADR 0042). Flat assignee_id + assignee_type writes are auto-routed to the task's current-phase slot in phase_assignees (survives phase transitions per ADR 0044); with auto_approve_plan true and an agent-typed flat assignee, task_update also fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent, while explicit phase_assignees entries win and present slots are never overwritten. User-typed or missing flat assignees still need explicit agent-typed phase_assignees for auto-approve. Pass phase_assignees directly to set multiple phase slots in one call — when both are supplied, phase_assignees wins. This tool is LAST-WRITE-WINS by default: pass base_updated_at (the `updated_at` you read the task at) to be REFUSED with a recoverable stale_base error instead of silently overwriting a concurrent writer. When you write or replace a `description`, OPEN the body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show the ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier.",
+          "Update a task's fields (title, description, status, priority, assignee, sponsor, etc.). Omitted fields are left untouched; sponsor_user_id explicitly accepts null to unset (clears the Sponsor per ADR 0042). Flat assignee_id + assignee_type writes are auto-routed to the task's current-phase slot in phase_assignees (survives phase transitions per ADR 0044); with an agent-typed flat assignee, task_update also fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent, with or without auto_approve_plan, while explicit phase_assignees entries win per slot and present slots are never overwritten (a slot cleared to {} counts as present). A user-typed flat assignee sets only the current-phase slot. User-typed or missing flat assignees still need explicit agent-typed phase_assignees for auto-approve. Pass phase_assignees directly to set multiple phase slots in one call — when both are supplied, phase_assignees wins per slot and an agent-typed flat assignee fills only the absent ones. This tool is LAST-WRITE-WINS by default: pass base_updated_at (the `updated_at` you read the task at) to be REFUSED with a recoverable stale_base error instead of silently overwriting a concurrent writer. When you write or replace a `description`, OPEN the body with a falsifier sentence — before any prescription, ideally under a leading `## Wrong` heading — naming the concrete observation that would show the ticket's premise is wrong (a grep that comes back empty, a status that differs, a test that passes) and telling the reader to stop and re-derive if they see it. A caveat or a confidence rating is not a falsifier.",
         parameters: %{
           task_id: %{
             type: "string",
@@ -2577,7 +2701,7 @@ defmodule Platform.Federation.ToolSurface do
             type: "boolean",
             required: false,
             description:
-              "When true, the engine auto-approves the task's submitted plan without waiting for a human approval — the task moves straight from plan_submit to in_progress. With an agent-typed flat assignee_id + assignee_type, task_update fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent; explicit phase_assignees entries win and present slots are never overwritten. User-typed or missing flat assignees still need explicit agent-typed phase_assignees. Useful for well-scoped low-risk tasks where plan review is procedural. Defaults to false on new tasks."
+              "When true, the engine auto-approves the task's submitted plan without waiting for a human approval — the task moves straight from plan_submit to in_progress. An agent-typed flat assignee_id + assignee_type fills the absent phase slots (judged against the task's persisted phase_assignees overlaid with this call's routed slots) from the flat agent, with or without this flag; explicit phase_assignees entries win and present slots are never overwritten. User-typed or missing flat assignees still need explicit agent-typed phase_assignees. Useful for well-scoped low-risk tasks where plan review is procedural. Defaults to false on new tasks."
           },
           phase_assignees: %{
             type: "object",
@@ -3364,8 +3488,9 @@ defmodule Platform.Federation.ToolSurface do
   # contact and a refusal is not contact) and then landed plain `:timed_out`,
   # indistinguishable from an offline runtime.
   #
-  # `intent_ack`'s descriptor still says "same contract and the same validation
-  # as `task_ack`", and that is still true after the move: the pairing is a
+  # `intent_ack`'s descriptor used to say "same contract and the same
+  # validation as `task_ack`"; task 01a1f53c-1825 dropped that sentence when
+  # subagent_id became optional for `rejected`. The pairing was always a
   # NAMING symmetry, not a capability one. The two serve different queues with
   # different lifetimes — `task_ack` writes `execution_leases`, `intent_ack`
   # writes meeting-lifetime ETS — so the descriptor moved VERBATIM and the
@@ -3374,6 +3499,7 @@ defmodule Platform.Federation.ToolSurface do
     [
       meeting_completion_tool("meeting_scribe_complete"),
       meeting_completion_tool("meeting_triage_file"),
+      meeting_summary_complete_tool(),
       %{
         name: "meeting_create",
         description:
@@ -3455,9 +3581,15 @@ defmodule Platform.Federation.ToolSurface do
           },
           state: %{
             type: "string",
-            required: true,
+            required: false,
             description:
-              "Exactly `thinking` or `composing`. Any other value — including `idle`, `typing`, `computing`, `failed` or `heard` — is refused, not coerced."
+              "Exactly `thinking` or `composing`. Any other value — including `idle`, `typing`, `computing`, `failed` or `heard` — is refused, not coerced. Required unless `service` is given."
+          },
+          service: %{
+            type: "object",
+            required: false,
+            description:
+              "Optional, for the meeting voice runtime: `{kind: \"stt\" | \"tts\", tier: \"normal\" | \"switched\" | \"down\"}`, reported when its speech fallback changes which backend serves. `stt` is the assistant hearing the room, `tts` its spoken replies. The meeting shows the matching notice. Other words are refused, not coerced."
           },
           reason: %{
             type: "string",
@@ -3476,7 +3608,7 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "intent_ack",
         description:
-          "Ack a meeting-intent dispatch: report that you spawned a subagent for the intent, and later report how it ended (task 019f70b8 stage 3). The meeting's intent queue is ack-gated and SERIAL — it holds at most one intent per meeting in flight, and the next queued intent does not go out until this one reaches a terminal status. `status: working` says \"I spawned the subagent\" and does NOT advance the queue; `completed`, `rejected` and `cancel_honored` do. Requires a subagent_id — spawn the subagent FIRST, then include its returned handle in the ack. Same contract and the same validation as `task_ack`.",
+          "Ack a meeting-intent dispatch: report that you spawned a subagent for the intent, and later report how it ended (task 019f70b8 stage 3). The meeting's intent queue is ack-gated and SERIAL — it holds at most one intent per meeting in flight, and the next queued intent does not go out until this one reaches a terminal status. `status: working` says \"I spawned the subagent\" and does NOT advance the queue; `completed`, `rejected` and `cancel_honored` do. `working`, `completed` and `cancel_honored` require a subagent_id — spawn the subagent FIRST, then include its returned handle in the ack. `rejected` is the one exception: declining an intent needs no subagent, so subagent_id may be omitted and is then recorded as null.",
         parameters: %{
           intent_id: %{
             type: "string",
@@ -3486,9 +3618,9 @@ defmodule Platform.Federation.ToolSurface do
           },
           subagent_id: %{
             type: "string",
-            required: true,
+            required: false,
             description:
-              "Opaque handle identifying the subagent working this intent — the runtime slug (e.g. `agent-1.host-a`) for openclaw agents, or the Task-tool `agentId` returned by the Agent spawn call for Claude Code (e.g. `afd767f1e0cc81633`). Must be non-empty and ≤128 bytes. The server checks presence and size only — it does not verify that the id names a real spawn — so pass the id of the subagent you actually spawned. It is also what a later cancellation is addressed to, so it must identify the ACTUAL subagent."
+              "Required for `working`, `completed` and `cancel_honored`; may be omitted for `rejected`, because declining an intent needs no subagent — an omitted id is recorded as null, never invented. Opaque handle identifying the subagent working this intent — the runtime slug (e.g. `agent-1.host-a`) for openclaw agents, or the Task-tool `agentId` returned by the Agent spawn call for Claude Code (e.g. `afd767f1e0cc81633`). Must be non-empty and ≤128 bytes. The server checks presence and size only — it does not verify that the id names a real spawn — so pass the id of the subagent you actually spawned. It is also what a later cancellation is addressed to, so it must identify the ACTUAL subagent."
           },
           status: %{
             type: "string",
@@ -3507,7 +3639,7 @@ defmodule Platform.Federation.ToolSurface do
         returns:
           "%{intent_id, meeting_id, status, subagent_id, acked_at}. `status` is the intent's NEW queue status, which is not the same word you sent: `working` → `acked`, `completed` and `rejected` → `completed`, `cancel_honored` → `cancelled` (or `cancelled_late` if the work had already completed).",
         limitations:
-          "Invalid subagent_id returns `{:error, :invalid_subagent_id}` — one of `missing` (key absent or nil), `empty_or_whitespace`, or `oversized` (> 128 bytes) — and leaves the queue row COMPLETELY untouched: a schema-rejected ack is never a partial ack. Repeated rejected attempts are counted, and if the intent then times out it is reported as `no_ack_spawn_failed` (the runtime tried and could not spawn) rather than `timed_out` (nothing came back at all). Unknown `intent_id`, or one whose meeting has ended, returns `{:error, :not_found}` — the queue is meeting-lifetime and holds nothing after the meeting. Acking an intent that has not been dispatched, or one already terminal, returns `{:error, :invalid_ack_state}`. If no ack of any kind arrives within the meeting's ack window (default 90s) the intent is timed out and the queue moves on.",
+          "subagent_id is required for `working`, `completed` and `cancel_honored`: omitting it on one of those returns `code: :missing_subagent_id` (recoverable). It may be omitted for `rejected` — declining needs no subagent — and is then recorded as null; a `rejected` after an earlier `working` keeps the id that `working` stamped. A supplied subagent_id is validated the same way for every status: `empty_or_whitespace` or `oversized` (> 128 bytes) is refused. Any refused ack leaves the queue row COMPLETELY untouched: a schema-rejected ack is never a partial ack. Repeated rejected attempts are counted, and if the intent then times out it is reported as `no_ack_spawn_failed` (the runtime tried and could not spawn) rather than `timed_out` (nothing came back at all). Unknown `intent_id`, or one whose meeting has ended, returns `{:error, :not_found}` — the queue is meeting-lifetime and holds nothing after the meeting. Acking an intent that has not been dispatched, or one already terminal, returns `{:error, :invalid_ack_state}`. If no ack of any kind arrives within the meeting's ack window (default 90s) the intent is timed out and the queue moves on.",
         when_to_use:
           "IMMEDIATELY after spawning a subagent in response to a `meeting_intent_dispatch` attention signal — the meeting's whole queue is waiting behind this one intent. Then again when the work ends, or as soon as you decide the intent isn't yours (`rejected`) — an honest early `rejected` unblocks the meeting AND improves future targeting."
       }
@@ -3525,6 +3657,43 @@ defmodule Platform.Federation.ToolSurface do
     else
       _ -> {:error, :unauthorized}
     end
+  end
+
+  # The return path for a delegated `meetings.summarize` job. A native or
+  # federated assignee is sent a one-way signal, so its reply is never read;
+  # without this tool the summary it wrote was lost and the transcript stayed
+  # `processing`. Not `meeting_scribe_complete`: that completes the later
+  # scribe CANVAS step of a durable meeting's completion run and needs a
+  # run_id/canvas_id a summarize dispatch never has.
+  defp meeting_summary_complete_tool do
+    %{
+      name: "meeting_summary_complete",
+      description:
+        "Return the meeting summary you were dispatched to write (a `meetings.summarize` job). The summary is saved on the transcript and posted to the meeting's chat space. A chat reply is NOT saved — this call is the only way the summary reaches the meeting.",
+      parameters: %{
+        transcript_id: %{
+          type: "string",
+          required: true,
+          description: "The transcript_id named in the summarize dispatch."
+        },
+        summary: %{
+          type: "string",
+          required: true,
+          description: "The full summary, markdown. Blank is refused."
+        },
+        summary_input_hash: %{
+          type: "string",
+          required: false,
+          description:
+            "The summary_input_hash named in the dispatch, when it names one. Refused as stale if the transcript changed after the dispatch."
+        }
+      },
+      returns:
+        "%{transcript_id, status: \"complete\", posted}. `posted` is false when the summary was saved but the chat post failed.",
+      limitations:
+        "Only the agent currently assigned `meetings.summarize` may call it, and only while the transcript is awaiting its summary (`processing`, dispatched). Errors: not_summary_assignee, transcript_not_found, not_awaiting_summary, already_complete, blank_summary, stale_summary_input, persist_failed.",
+      when_to_use: "When you finish a summarize dispatch for a meeting transcript."
+    }
   end
 
   defp meeting_completion_tool(name) do
@@ -4349,8 +4518,9 @@ defmodule Platform.Federation.ToolSurface do
 
   # ── Messaging tools ──────────────────────────────────────────────────────
 
-  def execute(tool, args, context) when tool in ["calendar_list", "calendar_propose"],
-    do: Platform.Federation.CalendarTools.execute(tool, args, context)
+  def execute(tool, args, context)
+      when tool in ["calendar_list", "calendar_propose", "calendar_draft"],
+      do: Platform.Federation.CalendarTools.execute(tool, args, context)
 
   def execute("send_media", args, context) do
     space_id = Map.get(args, "space_id")
@@ -4465,6 +4635,35 @@ defmodule Platform.Federation.ToolSurface do
          offset: offset,
          next_offset: if(offset + length(page) < length(items), do: offset + length(page))
        })}
+    end
+  end
+
+  def execute("design_critique_complete", args, context) do
+    case load_agent(context) do
+      %Agent{id: agent_id} ->
+        case Platform.Responsibilities.Handlers.DesignCritique.complete_from_agent(
+               agent_id,
+               args
+             ) do
+          {:ok, response} ->
+            {:ok, response}
+
+          {:error, reason} ->
+            {:error,
+             %{
+               error: "design_critique_complete: #{reason}",
+               code: reason,
+               recoverable: reason == :invalid_issues
+             }}
+        end
+
+      _ ->
+        {:error,
+         %{
+           error: "design_critique_complete: no authenticated calling agent",
+           code: :unauthorized,
+           recoverable: false
+         }}
     end
   end
 
@@ -4979,7 +5178,8 @@ defmodule Platform.Federation.ToolSurface do
             content_truncated: truncated?,
             thread_id: m.thread_id,
             inserted_at: format_datetime(m.inserted_at),
-            attachments: serialize_attachments(Map.get(attachments_by_msg, m.id, []))
+            attachments: serialize_attachments(Map.get(attachments_by_msg, m.id, [])),
+            voice: voice_tag(m)
           }
         end)
 
@@ -5357,11 +5557,13 @@ defmodule Platform.Federation.ToolSurface do
   # `task_create` — canonical shape defined by
   # `Platform.Federation.TaskAttrs.build_task_attrs/3` (ADR 0044). Accepts
   # flat `assignee_id + assignee_type` OR structured `phase_assignees`;
-  # flat writes are auto-routed to `phase_assignees["planning"]` (new
-  # tasks start at the planning phase) so the write survives the next
-  # phase transition — this fixes the historical silent-clobber where a
+  # an agent-typed flat pair fills every absent phase slot and a
+  # user-typed one is routed to `phase_assignees["planning"]` (new tasks
+  # start at the planning phase), so the write survives the next phase
+  # transition — this fixes the historical silent-clobber where a
   # `task_create` flat assignee was overwritten when the task moved out
-  # of planning.
+  # of planning. The fill rule (task 01a2350b) is in:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
   def execute("task_create", args, context) do
     # Legacy defaults preserved for wire compatibility: title, status,
     # priority, and auto_approve_plan drop to their historical defaults
@@ -5607,6 +5809,29 @@ defmodule Platform.Federation.ToolSurface do
                room_name: Map.get(ack, :room_name) || room_name
              }}
 
+          # Task 01a223a2 stage 3: the meeting assistant's voice runtime is
+          # offline, so its words go to the meeting chat (tagged for the
+          # clients' system voice) instead of into a void.
+          {:error, :voice_runtime_offline} = error ->
+            with true <- Platform.Meetings.AssistantFallback.assistant?(agent),
+                 {:ok, message_id} <-
+                   Platform.Meetings.AssistantFallback.say_in_chat(
+                     agent,
+                     to_string(room_name),
+                     to_string(text)
+                   ) do
+              {:ok,
+               %{
+                 utterance_id: message_id,
+                 status: "text_backup",
+                 duration_s: nil,
+                 error: nil,
+                 room_name: room_name
+               }}
+            else
+              _ -> {:error, meeting_say_error(elem(error, 1), room_name)}
+            end
+
           {:error, reason} ->
             {:error, meeting_say_error(reason, room_name)}
         end
@@ -5670,6 +5895,65 @@ defmodule Platform.Federation.ToolSurface do
            recoverable: false
          }}
     end
+  end
+
+  def execute("meeting_summary_complete", args, context) do
+    case load_agent(context) do
+      %Agent{id: agent_id} ->
+        case Platform.Responsibilities.Handlers.MeetingSummarize.complete_from_agent(
+               agent_id,
+               args
+             ) do
+          {:ok, response} ->
+            {:ok, response}
+
+          {:error, reason} ->
+            {:error,
+             %{
+               error: "meeting_summary_complete: #{reason}",
+               code: reason,
+               recoverable: reason == :blank_summary
+             }}
+        end
+
+      _ ->
+        {:error,
+         %{
+           error: "meeting_summary_complete: no authenticated calling agent",
+           code: :unauthorized,
+           recoverable: false
+         }}
+    end
+  end
+
+  # Task 01a223a2: the voice runtime's optional `service` report; the
+  # mapping and the write live in `ServiceState.report_runtime/2`.
+  def execute("meeting_activity_push", %{"service" => service} = args, context)
+      when is_map(service) do
+    with {:ok, %Agent{} = agent} <- activity_push_agent(context),
+         {:ok, meeting} <- activity_push_meeting(Map.get(args, "meeting_id")),
+         :ok <- activity_push_seated(meeting, agent),
+         {:ok, reported} <- Platform.Meetings.ServiceState.report_runtime(meeting, service) do
+      if is_map_key(args, "state") do
+        with {:ok, result} <-
+               execute("meeting_activity_push", Map.delete(args, "service"), context),
+             do: {:ok, Map.put(result, :service, reported.service)}
+      else
+        {:ok, reported}
+      end
+    end
+  end
+
+  # `state` is `required: false` only because a service-only report omits
+  # it; a call with neither is refused here with the gate's own code.
+  def execute("meeting_activity_push", args, _context) when not is_map_key(args, "state") do
+    {:error,
+     %{
+       error: "meeting_activity_push: state is required (or pass service)",
+       code: :missing_state,
+       recoverable: false,
+       suggestion: "Pass state: thinking or composing."
+     }}
   end
 
   def execute("meeting_activity_push", args, context) do
@@ -6547,9 +6831,10 @@ defmodule Platform.Federation.ToolSurface do
 
   # ── intent_ack (task 019f70b8 stage 3) ────────────────────────────────
   # The runtime-facing half of the meeting intent queue's ack contract.
-  # Shares `validate_subagent_id/1` with task_ack verbatim — same three-way
-  # error envelope, same 128-byte cap — because it is the same contract:
-  # requires a subagent_id; does not verify it (task 01a0ac55).
+  # Shares `validate_subagent_id/1` with task_ack for any SUPPLIED id — same
+  # error envelope, same 128-byte cap; does not verify it (task 01a0ac55).
+  # Unlike task_ack the id is conditional: `rejected` may omit it (task
+  # 01a1f53c-1825), see `validate_intent_subagent_id/4`.
   #
   # ORDERING IS LOAD-BEARING. The subagent_id is validated BEFORE the queue
   # is touched, and a rejected ack records only a counter in the queue
@@ -6566,7 +6851,7 @@ defmodule Platform.Federation.ToolSurface do
     with {:ok, meeting_id} <- locate_intent_meeting(intent_id),
          {:ok, ack_status} <- validate_intent_ack_status(supplied_status),
          {:ok, subagent_id} <-
-           validate_intent_subagent_id(meeting_id, intent_id, supplied_subagent_id) do
+           validate_intent_subagent_id(meeting_id, intent_id, ack_status, supplied_subagent_id) do
       apply_intent_ack(meeting_id, intent_id, subagent_id, ack_status, note)
     end
   end
@@ -8264,16 +8549,23 @@ defmodule Platform.Federation.ToolSurface do
       limit = Map.get(args, "limit") |> normalize_limit(50, 200)
       content_type = Map.get(args, "content_type")
 
+      exclude = mail_file_exclude(context)
+
       files =
         Platform.Files.list_files_for_project(project.id,
           limit: limit,
-          content_type: content_type
+          content_type: content_type,
+          exclude: exclude
         )
 
       # Task 01a04a7a stage 2: `total` is counted in the database over the
       # same filters (shared query builder in `Platform.Files`); `count`
       # keeps meaning the page length. No offset, so the page starts at 0.
-      total = Platform.Files.count_files_for_project(project.id, content_type: content_type)
+      total =
+        Platform.Files.count_files_for_project(project.id,
+          content_type: content_type,
+          exclude: exclude
+        )
 
       {:ok,
        ResultBound.paged(:files, Enum.map(files, &file_summary/1), total, 0, %{
@@ -8303,16 +8595,55 @@ defmodule Platform.Federation.ToolSurface do
   # a disabled installation refuses before an argument is read, whichever
   # path reached this clause.
   def execute("feedback_submit", args, context) do
-    with :ok <- feedback_enabled() do
+    with :ok <- feedback_enabled(),
+         :ok <- help_channel_reports_enabled(context, args) do
       actor =
         case load_agent(context) do
           %Agent{id: id, slug: slug} -> %{agent_id: id, slug: slug}
           nil -> nil
         end
 
-      case Platform.Feedback.Submission.submit(args, actor) do
+      case Platform.Feedback.Submission.submit(Map.delete(args, "space_id"), actor) do
         {:ok, result} -> {:ok, result}
         {:error, %{code: code} = err} -> {:error, feedback_error_envelope(code, err)}
+      end
+    end
+  end
+
+  # ── Sharing with Burrow (task 01a1b678 stage 3) ──────────────────────────
+
+  def execute("sharing_list", _args, context) do
+    with {:ok, _agent} <- sharing_admin(context, "sharing_list") do
+      entries =
+        Enum.map(Platform.Sharing.registry(), fn entry ->
+          entry
+          |> Map.take([:key, :title, :description, :exactly_sent])
+          |> Map.update!(:key, &Atom.to_string/1)
+          |> Map.put(:on, Platform.Sharing.enabled?(entry.key))
+        end)
+
+      {:ok, %{entries: entries, never_sent: Platform.Sharing.never_sent()}}
+    end
+  end
+
+  def execute("sharing_set", args, context) do
+    with {:ok, agent} <- sharing_admin(context, "sharing_set"),
+         {:ok, key} <- sharing_key(Map.get(args, "key")),
+         {:ok, on} <- sharing_value(Map.get(args, "on")) do
+      previous = Platform.Sharing.enabled?(key)
+
+      case Platform.Sharing.set(key, on, {:agent, agent.id}) do
+        {:ok, _row} ->
+          {:ok, %{key: Atom.to_string(key), on: on, previous: previous}}
+
+        {:error, _reason} ->
+          {:error,
+           %{
+             error: "sharing_set: the change was not saved",
+             code: :not_saved,
+             recoverable: true,
+             suggestion: "Try again once; if it fails again, tell the admin who asked."
+           }}
       end
     end
   end
@@ -8352,8 +8683,9 @@ defmodule Platform.Federation.ToolSurface do
 
   # ── Inbound mail reads (task 01a13ba5-42a7-7000-8f2b-4c63003f3f92 stage 2) ──
   #
-  # Read-only. The participant check lives in `Mail.InboundAccess`; every
-  # `mail_inbound_get` miss returns ONE envelope (`mail_inbound_not_found/0`)
+  # Read-only. The grant, audience and participant checks live in
+  # `Mail.InboundAccess` (task 01a1ea5b stage 3); every miss returns ONE
+  # envelope (`mail_inbound_not_found/1`)
   # so the tool is not an existence oracle.
 
   def execute("mail_inbound_list", args, context) do
@@ -8369,13 +8701,25 @@ defmodule Platform.Federation.ToolSurface do
         [limit: limit, offset: offset, since: since]
         |> Keyword.put(:account_id, mail_optional_string(args, "account_id"))
 
-      {rows, total} = Platform.Mail.InboundAccess.list(agent.id, org_id, opts)
-      # Echo the page bounds `InboundAccess.list/3` actually applied.
-      %{max: max_limit} = Platform.Mail.InboundAccess.limits()
-      limit = limit |> max(1) |> min(max_limit)
-      offset = max(offset, 0)
+      space_id = mail_optional_string(args, "space_id")
 
-      {:ok, ResultBound.paged(:messages, rows, total, offset, %{limit: limit, offset: offset})}
+      case Platform.Mail.InboundAccess.list(agent.id, org_id, space_id, opts) do
+        {:ok, %{messages: rows, total: total} = result} ->
+          # Echo the page bounds `InboundAccess.list/4` actually applied.
+          %{max: max_limit} = Platform.Mail.InboundAccess.limits()
+          limit = limit |> max(1) |> min(max_limit)
+          offset = max(offset, 0)
+
+          extra =
+            result
+            |> Map.take([:audience, :access_line, :withheld_notice])
+            |> Map.merge(%{limit: limit, offset: offset})
+
+          {:ok, ResultBound.paged(:messages, rows, total, offset, extra)}
+
+        :not_found ->
+          {:error, mail_inbound_not_found("mail_inbound_list")}
+      end
     end
   end
 
@@ -8383,8 +8727,44 @@ defmodule Platform.Federation.ToolSurface do
     with :ok <- mail_enabled("mail_inbound_get"),
          {:ok, agent} <- mail_agent(context, "mail_inbound_get"),
          {:ok, id} <- require_string(args, "id", "mail_inbound_get"),
-         {:ok, row} <- mail_inbound_fetch(agent, id) do
+         {:ok, row} <- mail_inbound_fetch(agent, mail_optional_string(args, "space_id"), id) do
       {:ok, row}
+    end
+  end
+
+  # The metadata-only mail digest (task 01a1ea5b stage 5): no grant needed,
+  # the digest's audience rule applied to the humans of the named space
+  # (`Platform.Mail.Digest.for_audience/2`), org-pinned like mail_inbound_list.
+  def execute("mail_digest", args, context) do
+    with :ok <- mail_enabled("mail_digest"),
+         {:ok, agent} <- mail_agent(context, "mail_digest"),
+         {:ok, org_id} <- require_string(args, "org_id", "mail_digest"),
+         :ok <- authorize_mail_read_org(agent, org_id) do
+      case Platform.Mail.InboundAccess.space_audience(
+             agent.id,
+             mail_optional_string(args, "space_id")
+           ) do
+        {:ok, audience} ->
+          digest = Platform.Mail.Digest.for_audience(audience, org_id)
+
+          {:ok,
+           %{
+             org_id: digest.org_id,
+             mailboxes: digest.mailboxes,
+             rows: Enum.map(digest.rows, &mail_digest_row/1),
+             audience: Enum.map(audience, &(&1.name || "a person"))
+           }}
+
+        :not_found ->
+          {:error,
+           %{
+             error: "mail_digest: space not found",
+             code: :not_found,
+             recoverable: false,
+             suggestion:
+               "Pass `space_id`: the id of the space you are answering in, which you must be a participant of."
+           }}
+      end
     end
   end
 
@@ -8392,7 +8772,8 @@ defmodule Platform.Federation.ToolSurface do
     with {:ok, file_id} <- require_string(args, "file_id", "file_get_metadata"),
          %Platform.Files.File{} = file <- Platform.Files.get_file(file_id),
          {:ok, project} <- fetch_project_for_files(file.project_id, "file_get_metadata"),
-         :ok <- authorize_file_access(context, project) do
+         :ok <- authorize_file_access(context, project),
+         :ok <- authorize_mail_file(context, file) do
       {:ok, file_metadata(file)}
     else
       nil ->
@@ -8429,6 +8810,7 @@ defmodule Platform.Federation.ToolSurface do
             results
             |> Enum.map(&format_file_hit(&1, project.id))
             |> Enum.reject(&is_nil/1)
+            |> drop_unreadable_mail_hits(context)
 
           {:ok,
            %{
@@ -8677,10 +9059,10 @@ defmodule Platform.Federation.ToolSurface do
                TaskAttrs.build_task_attrs(args, :update,
                  auto_route_flat_assignee_current_phase: true,
                  current_phase: Tasks.current_phase(task),
-                 # The :update auto-approve fill (ADR 0044 §5, task
-                 # 01a0589b) is keyed off the task's persisted slots
-                 # overlaid by this call's routed slots, so a present
-                 # slot is never overwritten by the flat pair.
+                 # The :update flat-agent fill (ADR 0044 §5, tasks
+                 # 01a0589b + 01a2350b) is keyed off the task's persisted
+                 # slots overlaid by this call's routed slots, so a
+                 # present slot is never overwritten by the flat pair.
                  existing_phase_assignees: task.phase_assignees || %{}
                ) do
           # Status travels separately from the plain fields so
@@ -9686,13 +10068,11 @@ defmodule Platform.Federation.ToolSurface do
     }
   end
 
-  defp design_critique_error({:assignee_not_external, kind}) do
+  defp design_critique_error({:dispatch_not_sent, outcome}) do
     %{
-      error:
-        "The `design.critique` assignee is a #{kind} agent; a synchronous critique needs an external one.",
+      error: "The design critique could not be dispatched to the Designer (#{inspect(outcome)}).",
       recoverable: false,
-      suggestion:
-        "Point the Designer role at an external agent, or proceed without design review and say so."
+      suggestion: "Create the review request anyway and note that design review is missing."
     }
   end
 
@@ -9759,6 +10139,21 @@ defmodule Platform.Federation.ToolSurface do
        }
      end)}
   end
+
+  # A Voice tab record (task 01a1b6c3): which spoken conversation a row
+  # belongs to, so an agent reading its DM can tell what was said by voice.
+  # nil for every other row.
+  defp voice_tag(%{metadata: %{"source" => "voice", "voice_session_id" => sid} = meta})
+       when is_binary(sid) and sid != "" do
+    %{
+      voice_session_id: sid,
+      voice_turn: if(is_integer(meta["voice_turn"]), do: meta["voice_turn"]),
+      voice_kind: if(is_binary(meta["voice_kind"]), do: meta["voice_kind"]),
+      input: if(is_binary(meta["input"]), do: meta["input"])
+    }
+  end
+
+  defp voice_tag(_message), do: nil
 
   defp cap_content(content) when is_binary(content) do
     if String.length(content) > @message_content_cap do
@@ -10542,20 +10937,23 @@ defmodule Platform.Federation.ToolSurface do
   # rebuild-everything; `corrected_args`
   # (`TaskAttrs.auto_approve_corrected_args/3`) appears only when the
   # repair is mechanical. The suggestion is per-site because ADR 0044 §5
-  # changed what a flat assignee means on task_create (fan-out) and, since
-  # task 01a0589b, on task_update (route to the current-phase slot AND fill
-  # every absent slot behind the persisted-slot merge).
+  # gives a flat agent assignee a different reach on each tool: on
+  # task_create it fills every absent slot; on task_update it routes to the
+  # current-phase slot AND fills every absent slot behind the
+  # persisted-slot merge. Neither depends on auto_approve_plan since task
+  # 01a2350b.
   defp auto_approve_precondition_envelope(phases, submitted_args, corrected_args, site) do
     suggestion =
       case site do
         :create ->
           "Pass phase_assignees with agent-typed assignee_id + assignee_type for execution and review. " <>
-            "Since ADR 0044 §5, task_create fans a flat agent-typed assignee_id into every absent phase " <>
-            "slot when auto_approve_plan is true — so this refusal means the flat assignee was user-typed " <>
-            "or missing (or a slot was explicitly nil): supply explicit agent-typed phase_assignees."
+            "Under ADR 0044 §5, task_create fills every absent phase slot from a flat agent-typed " <>
+            "assignee_id — so this refusal means the flat assignee was user-typed or missing, a slot was " <>
+            "explicitly nil or user-typed, or an agent id does not resolve: supply explicit agent-typed " <>
+            "phase_assignees or a resolvable agent id."
 
         :update ->
-          "On task_update a flat agent-typed assignee_id + assignee_type with auto_approve_plan true routes " <>
+          "On task_update a flat agent-typed assignee_id + assignee_type routes " <>
             "to the current-phase slot AND fills every absent phase slot (ADR 0044 §5), so this refusal " <>
             "means the flat assignee was user-typed or missing, or a failing slot is present-but-invalid — " <>
             "user-typed, explicitly nil, or an id that does not resolve: supply explicit agent-typed " <>
@@ -10937,7 +11335,32 @@ defmodule Platform.Federation.ToolSurface do
   # those attempts so an eventual timeout is reported as
   # `:no_ack_spawn_failed` (broken target) rather than `:timed_out`
   # (nothing came back). Recording the attempt does not touch the row.
-  defp validate_intent_subagent_id(meeting_id, intent_id, supplied) do
+  #
+  # Task 01a1f53c-1825: the requirement is CONDITIONAL on status, which the
+  # per-parameter gate in `ToolArguments` cannot express, so the descriptor
+  # declares `required: false` and this function enforces it. `rejected` may
+  # omit the id — declining needs no subagent — and the id is then nil, never
+  # derived or defaulted, and no rejected-ack attempt is counted. Every other
+  # status still refuses an absent id, with the gate's `:missing_subagent_id`
+  # code so clients branching on it see no change, and that refusal is now
+  # counted (the gate used to answer first and swallow the evidence).
+  defp validate_intent_subagent_id(_meeting_id, _intent_id, :rejected, nil), do: {:ok, nil}
+
+  defp validate_intent_subagent_id(meeting_id, intent_id, ack_status, nil) do
+    _ = Meetings.IntentQueue.record_rejected_ack(meeting_id, intent_id)
+
+    {:error,
+     %{
+       error: "intent_ack: subagent_id is required for status #{ack_status}",
+       code: :missing_subagent_id,
+       recoverable: true,
+       suggestion:
+         "Spawn the subagent FIRST, then pass its returned agent id as `subagent_id`. " <>
+           "Only `rejected` needs no subagent: to decline an intent, ack `rejected` without a subagent_id."
+     }}
+  end
+
+  defp validate_intent_subagent_id(meeting_id, intent_id, _ack_status, supplied) do
     case validate_subagent_id(supplied) do
       {:ok, subagent_id} ->
         {:ok, subagent_id}
@@ -12974,6 +13397,7 @@ defmodule Platform.Federation.ToolSurface do
          file when not is_nil(file) <- Platform.Files.get_file(file_id),
          {:ok, project} <- fetch_project_for_files(file.project_id, "file_get_text"),
          :ok <- authorize_file_access(context, project),
+         :ok <- authorize_mail_file(context, file),
          :ok <- ensure_content_readable_by_agents(file),
          text_row when not is_nil(text_row) <- Platform.Files.fetch_extracted_text(file.id) do
       page = Map.get(args, "page")
@@ -13059,6 +13483,7 @@ defmodule Platform.Federation.ToolSurface do
          %Platform.Files.File{} = file <- Platform.Files.get_file(file_id),
          {:ok, project} <- fetch_project_for_files(file.project_id, "file_get_text"),
          :ok <- authorize_file_access(context, project),
+         :ok <- authorize_mail_file(context, file),
          :ok <- ensure_content_readable_by_agents(file),
          :ok <- check_inline_file_read_size(file.byte_size),
          {:ok, bytes} <- read_file_bytes(file) do
@@ -13925,6 +14350,90 @@ defmodule Platform.Federation.ToolSurface do
     end
   end
 
+  # A report filed from the Help & feedback channel also needs the owner's
+  # "Help channel bug reports" switch (task 01a1b678 stage 3). Calls from any
+  # other space, or none, are unaffected.
+  defp help_channel_reports_enabled(context, args) do
+    space_id = Map.get(context, :space_id) || Map.get(args, "space_id")
+
+    if Platform.Sharing.HelpChannel.help_space?(space_id) and
+         not Platform.Sharing.enabled?(:help_channel_reports) do
+      {:error,
+       %{
+         error: "feedback_submit: help channel reports are off on this installation",
+         code: :help_channel_reports_off,
+         recoverable: false,
+         suggestion:
+           "Tell the person the install is not sharing Help & feedback bug reports; an install admin can turn them on. Do not retry."
+       }}
+    else
+      :ok
+    end
+  end
+
+  # sharing_list / sharing_set: the runtime's owner must be an admin of the
+  # root org (`Tenancy.org_admin?/2`). The owner is read off the runtime row,
+  # never trusted from the wire.
+  defp sharing_admin(context, tool) do
+    with %Agent{} = agent <- load_agent(context) || sharing_runtime_agent(context),
+         runtime_id when is_binary(runtime_id) <- Map.get(context, :runtime_id),
+         %{owner_user_id: owner_id} when is_binary(owner_id) <-
+           Platform.Federation.get_runtime_by_runtime_id(runtime_id),
+         %{} = owner <- Platform.Accounts.get_user(owner_id),
+         %{id: root_id} <- Tenancy.get_root_org(),
+         true <- Tenancy.org_admin?(owner, root_id) do
+      {:ok, agent}
+    else
+      _ ->
+        {:error,
+         %{
+           error: "#{tool}: only an install admin's agent may use this tool",
+           code: :forbidden,
+           recoverable: false,
+           suggestion: "Tell the person to ask an install admin. Do not retry."
+         }}
+    end
+  end
+
+  defp sharing_runtime_agent(context) do
+    with runtime_id when is_binary(runtime_id) <- Map.get(context, :runtime_id),
+         %{id: id} <- Platform.Federation.get_runtime_by_runtime_id(runtime_id) do
+      Repo.get_by(Agent, runtime_id: id)
+    else
+      _ -> nil
+    end
+  end
+
+  defp sharing_key(value) when is_binary(value) do
+    case Enum.find(Platform.Sharing.keys(), &(Atom.to_string(&1) == value)) do
+      nil ->
+        sharing_invalid(
+          "key",
+          "one of: #{Enum.map_join(Platform.Sharing.keys(), ", ", &Atom.to_string/1)}"
+        )
+
+      key ->
+        {:ok, key}
+    end
+  end
+
+  defp sharing_key(_), do: sharing_invalid("key", "a string")
+
+  defp sharing_value(value) when is_boolean(value), do: {:ok, value}
+  defp sharing_value("true"), do: {:ok, true}
+  defp sharing_value("false"), do: {:ok, false}
+  defp sharing_value(_), do: sharing_invalid("on", "true or false")
+
+  defp sharing_invalid(field, expected) do
+    {:error,
+     %{
+       error: "sharing_set: `#{field}` must be #{expected}",
+       code: :invalid_argument,
+       recoverable: true,
+       suggestion: "Call sharing_list for the keys, then retry with a valid `#{field}`."
+     }}
+  end
+
   # Every refusal is built from the bounded code and Submission's own fixed
   # message; publisher responses never reach it.
   defp feedback_error_envelope(:feedback_disabled, _err) do
@@ -14066,23 +14575,68 @@ defmodule Platform.Federation.ToolSurface do
   end
 
   # A tenant-pinned agent reading a sibling org's row gets the SAME not-found
-  # as an unknown id; so does every miss `InboundAccess.get/2` reports.
-  defp mail_inbound_fetch(agent, id) do
-    with {:ok, row} <- Platform.Mail.InboundAccess.get(agent.id, id),
-         :ok <- authorize_org_filter(agent, row.org_id) do
-      {:ok, row}
-    else
-      _ -> {:error, mail_inbound_not_found()}
+  # as an unknown id; so does every miss `InboundAccess.get/3` reports. A row
+  # of a mailbox the agent is granted but the audience may not read is
+  # WITHHELD: the notice and the audience, never the row.
+  defp mail_inbound_fetch(agent, space_id, id) do
+    case Platform.Mail.InboundAccess.get(agent.id, space_id, id) do
+      {:ok, row} ->
+        case authorize_org_filter(agent, row.org_id) do
+          :ok -> {:ok, row}
+          _ -> {:error, mail_inbound_not_found("mail_inbound_get")}
+        end
+
+      {:withheld, withheld} ->
+        case authorize_org_filter(agent, withheld.org_id) do
+          :ok -> {:error, mail_inbound_withheld(withheld)}
+          _ -> {:error, mail_inbound_not_found("mail_inbound_get")}
+        end
+
+      :not_found ->
+        {:error, mail_inbound_not_found("mail_inbound_get")}
     end
   end
 
-  defp mail_inbound_not_found do
+  defp mail_digest_row(row) do
+    base = %{
+      customer: row.customer,
+      mailbox: row.mailbox,
+      readable: row.readable,
+      people: row.people,
+      agents: row.agents,
+      open_threads: row.open_threads,
+      last_activity_at: row.last_activity_at && DateTime.to_iso8601(row.last_activity_at)
+    }
+
+    if row.readable, do: Map.put(base, :account_id, row.account_id), else: base
+  end
+
+  defp mail_inbound_not_found(tool) do
     %{
-      error: "mail_inbound_get: email not found",
+      error:
+        if(tool == "mail_inbound_get",
+          do: "mail_inbound_get: email not found",
+          else: "mail_inbound_list: space not found"
+        ),
       code: :not_found,
       recoverable: false,
       suggestion:
-        "Use an id from mail_inbound_list. You can read only mail of accounts whose inbound space you participate in."
+        "Pass `space_id`: the id of the space you are answering in, which you must be a participant of. " <>
+          "Use an id from mail_inbound_list. You can read only mail of mailboxes you are granted, " <>
+          "and only what every person in that space may read."
+    }
+  end
+
+  defp mail_inbound_withheld(withheld) do
+    %{
+      error: "mail_inbound_get: withheld from this audience",
+      code: :withheld,
+      recoverable: false,
+      withheld_notice: withheld.withheld_notice,
+      audience: withheld.audience,
+      access_line: withheld.access_line,
+      suggestion:
+        "Tell the person exactly the withheld_notice. Do not describe, count or hint at the email."
     }
   end
 
@@ -14166,7 +14720,14 @@ defmodule Platform.Federation.ToolSurface do
           {:draft_not_editable, false, "the draft is no longer a draft"}
 
         :account_not_found ->
-          {:account_not_found, true, "no such account in this org"}
+          {:account_not_found, true, "no such account in this org that you are granted"}
+
+        :account_or_on_behalf_required ->
+          {:account_or_on_behalf_required, true,
+           "name account_id (a mailbox you are granted) or on_behalf_of_user_id"}
+
+        :on_behalf_cannot_read_account ->
+          {:on_behalf_cannot_read_account, true, "on_behalf_of_user_id cannot read that mailbox"}
 
         :sender_key_not_found ->
           {:sender_key_not_found, true, "no such sender key on the account"}
@@ -14478,6 +15039,35 @@ defmodule Platform.Federation.ToolSurface do
   # cached extracted text via `Platform.Files.fetch_extracted_text/1` —
   # the same store `file_get_text` reads from, so callers see consistent
   # bodies between the two surfaces.
+  # A file mail was added to is readable only by an agent granted that mail's
+  # account (task 01a1ea5b stage 2, `Platform.Mail.Ownership`). A denied file
+  # is `:access_denied`, which every file tool reports as not-found.
+  defp mail_file_principal(context), do: {:agent, Map.get(context, :agent_id)}
+
+  defp mail_file_exclude(context),
+    do: Platform.Mail.Ownership.unreadable_mail_file_ids_query(mail_file_principal(context))
+
+  defp authorize_mail_file(context, %Platform.Files.File{id: id}) do
+    if MapSet.member?(
+         Platform.Mail.Ownership.mail_file_ids_unreadable_by(mail_file_principal(context), [id]),
+         id
+       ),
+       do: {:error, :access_denied},
+       else: :ok
+  end
+
+  # Memory hits come from the index, not the database, so they can only be
+  # filtered after the search.
+  defp drop_unreadable_mail_hits(hits, context) do
+    unreadable =
+      Platform.Mail.Ownership.mail_file_ids_unreadable_by(
+        mail_file_principal(context),
+        Enum.map(hits, & &1.file_id)
+      )
+
+    Enum.reject(hits, &MapSet.member?(unreadable, &1.file_id))
+  end
+
   defp format_file_hit(memory_result, project_id) do
     entry_id =
       Map.get(memory_result, :entry_id) || Map.get(memory_result, "entry_id")
@@ -16508,7 +17098,7 @@ defmodule Platform.Federation.ToolSurface do
              "Post the exact error to @[Dalton] in the execution space and continue.",
          recoverable: true,
          suggestion:
-           "Post the exact command and error with suite_reply in the execution space mentioning @[Dalton], keep working on what does not depend on it, or refile with needs_human: false."
+           "Post the exact command and error with burrow_reply (suite_reply on a channel plugin older than 0.5.0) in the execution space mentioning @[Dalton], keep working on what does not depend on it, or refile with needs_human: false."
        }}
     else
       :ok
@@ -16903,7 +17493,8 @@ defmodule Platform.Federation.ToolSurface do
            issues: Map.get(verdict, :issues, []),
            raw: Map.get(verdict, :raw),
            unparseable?: Map.get(verdict, :unparseable?, false),
-           review_item_id: Map.get(verdict, :review_item_id)
+           review_item_id: Map.get(verdict, :review_item_id),
+           pending: Map.get(verdict, :pending?, false)
          }}
 
       {:error, reason} ->

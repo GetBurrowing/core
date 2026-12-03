@@ -260,6 +260,11 @@ struct BurrowAPIClient {
         }
     }
 
+    /// The server's code for a send to an agent before the person has seen
+    /// the AI disclosure (App Store guideline 5.1.2(i)). Only the app shows
+    /// the disclosure, so a share or Siri send says to open it.
+    static let aiDisclosureRequired = "ai_disclosure_required"
+
     static func messagesPath(_ spaceID: String) -> String {
         "/api/app/spaces/\(segment(spaceID))/messages"
     }
@@ -293,7 +298,14 @@ struct BurrowAPIClient {
     private static func check(_ data: Data?, _ response: URLResponse?, _ error: Error?) -> Result<Data, Error> {
         if let error { return .failure(error) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { return .failure(Failure.status(status)) }
+        guard (200..<300).contains(status) else {
+            // The one refusal whose code the person must hear: they have not
+            // seen the AI disclosure, so the app has to open (task 01a1934d).
+            if Response(status: status, data: data ?? Data()).errorCode == Self.aiDisclosureRequired {
+                return .failure(Failure.refused(status: status, code: Self.aiDisclosureRequired))
+            }
+            return .failure(Failure.status(status))
+        }
         return .success(data ?? Data())
     }
 }

@@ -17,7 +17,11 @@ defmodule PlatformWeb.SettingsLive do
       stored preset and mode, read from `:current_user_record`, which
       ShellLive's `set_theme` replaces, so the value follows a change without
       a reload.
-    * Account: Notifications, Mask names, Usage, Admin.
+    * Chat: Move new messages to the top (task 01a1b6fd stage 2).
+    * Account: Notifications, Mask names, Learned defaults (task 01a1b6a1
+      stage 4: a sheet, `PlatformWeb.SettingsLive.LearnedDefaultsComponent`,
+      also opened by `?sheet=learned_defaults`, where every ✦ "Why this?"
+      line links), Usage, Admin.
     * Help: Send feedback (task 01a1a6a5 stage 5), only while feedback is
       enabled (see Gating). Then Sign out, last.
 
@@ -55,6 +59,16 @@ defmodule PlatformWeb.SettingsLive do
   in the viewer's own zone (the socket's `timezone` connect param), for
   example "On until 9:41 pm".
 
+  ## Chat: Move new messages to the top (task 01a1b6fd stage 2)
+
+  One `role="switch"` row. Its state is `Accounts.float_new_messages?/1`
+  (default on), the setting the chat list's unread-first order reads
+  (`PlatformWeb.ChatLive.Partials.ChatList`, `## Order`).
+  `set_float_new_messages` writes it through
+  `Accounts.put_float_new_messages/2`, which broadcasts `:sidebar_changed` so
+  every open chat session re-reads it. Same read-back as Email: the switch
+  shows what is STORED, and a failed write reverts it and says so.
+
   ## Gating
 
   The page itself is ungated (`PlatformWeb.ModuleGate`'s `@ungated` says
@@ -76,6 +90,26 @@ defmodule PlatformWeb.SettingsLive do
   The row is a button that opens a confirm sheet; it never signs out by
   itself. The sheet's confirm is a plain GET link to `/auth/logout` (the only
   logout route; there is no DELETE route), so it carries no phx-click.
+
+  ## Delete account
+
+  Task 01a1934d stage 2 (App Store guideline 5.1.1(v)). The row opens the
+  `:delete_account` sheet, which says what is removed and that it can't be
+  undone. Its form is a plain CSRF-protected `POST /account/delete`
+  (`PlatformWeb.AccountDeletionController`), not a LiveView event; the submit
+  stays disabled until the person types DELETE (`delete_account_typed`). A sole
+  root admin sees the refusal inline and the submit stays disabled.
+  `?sheet=delete_account` (where the controller sends a refused request)
+  reopens it.
+
+  ## Blocked people
+
+  Task 01a1934d stage 3 (App Store guideline 1.2). The row opens the
+  `:blocked_people` sheet, which lists the people this person blocked and the
+  agents they muted, each with Unblock or Unmute. The sheet, its list and its
+  Unblock event live in `PlatformWeb.ChatLive.BlockedPeopleComponent`; this
+  module owns only the row and the `@sheet` state. `?sheet=blocked_people`
+  opens it.
 
   ## Sheet state
 
@@ -124,6 +158,7 @@ defmodule PlatformWeb.SettingsLive do
       view: PlatformWeb.AdminFederationLive
     },
     %{label: "Branding", path: "/admin/branding", view: PlatformWeb.AdminBrandingLive},
+    %{label: "Cohost", path: "/admin/meeting-cohost", view: PlatformWeb.AdminMeetingCohostLive},
     %{label: "Custom roles", path: "/access/roles", view: PlatformWeb.AccessRolesLive},
     %{
       label: "External logins",
@@ -147,6 +182,7 @@ defmodule PlatformWeb.SettingsLive do
       view: PlatformWeb.AdminThemesLive,
       desktop_only: true
     },
+    %{label: "Updates", path: "/admin/updates", view: PlatformWeb.AdminUpdatesLive},
     %{label: "User access", path: "/admin/users", view: PlatformWeb.UserAccessLive},
     %{
       label: "Users",
@@ -173,12 +209,28 @@ defmodule PlatformWeb.SettingsLive do
      socket
      |> assign(:page_title, "Settings")
      |> assign(:app_name, Platform.Branding.app_name())
+     |> assign(
+       :passkey_settings_url,
+       if(Platform.SignIn.EmailSetup.enabled?(),
+         do: String.trim_trailing(Platform.OIDC.issuer(), "/") <> "/settings/account",
+         else: nil
+       )
+     )
      |> assign(:sheet, nil)
+     |> assign(:delete_confirm, "")
+     |> assign(:delete_sole_admin?, false)
+     |> assign(:delete_failed?, false)
+     |> assign(:passkey_add?, false)
      |> assign(:time_zone, zone)
      |> assign(:mask_error, nil)
      |> assign(:level_error, nil)
      |> assign(:mask_names?, Accounts.mask_names?(socket.assigns[:current_user_record]))
      |> assign(:email_error, nil)
+     |> assign(:float_error, nil)
+     |> assign(
+       :float_new_messages?,
+       Accounts.float_new_messages?(socket.assigns[:current_user_record])
+     )
      |> assign(
        :email_notifications?,
        Accounts.email_notifications?(socket.assigns[:current_user_record])
@@ -186,11 +238,37 @@ defmodule PlatformWeb.SettingsLive do
      |> assign(:usage_row, if(ModuleGate.mounts?(scope, @usage_row.view), do: @usage_row))
      |> assign(:admin_rows, visible_admin_rows(scope))
      |> assign(:feedback_enabled, Policy.enabled?())
+     |> assign(
+       :install_owner?,
+       Platform.InstructionPacks.Owner.authorize(socket.assigns[:current_user_record]) == :ok
+     )
      |> reset_feedback()
      |> assign(:support_error, nil)
      |> assign(:support_activity, [])
      |> assign_support()
+     |> assign_switcher_keys()
      |> open_from_params(params)}
+  end
+
+  # Task 01a1e58b stage 3: `?passkey=add` is where an email-code sign-in
+  # lands (`AuthController`), prompting the person to add a passkey for this
+  # device. The callout also needs `@passkey_settings_url`.
+  @impl true
+  def handle_params(params, _uri, socket),
+    do: {:noreply, assign(socket, :passkey_add?, params["passkey"] == "add")}
+
+  # Task 01a1ccd4 stage 2: the badge keys other installs' switchers hold for
+  # this one (`Platform.Switcher`). Minimal rows; stage 3 styles them.
+  defp assign_switcher_keys(socket) do
+    keys =
+      case socket.assigns[:current_user_record] do
+        %Accounts.User{} = user -> Platform.Switcher.list_for_user(user)
+        _ -> []
+      end
+
+    socket
+    |> assign(:switcher_key_count, length(keys))
+    |> stream(:switcher_keys, keys, reset: true)
   end
 
   # ── Support (task 01a1b362 stage 2) ─────────────────────────────────
@@ -251,8 +329,20 @@ defmodule PlatformWeb.SettingsLive do
 
   defp open_from_params(socket, %{"sheet" => "admin"}), do: assign(socket, :sheet, :admin)
 
+  defp open_from_params(socket, %{"sheet" => "learned_defaults"}),
+    do: assign(socket, :sheet, :learned_defaults)
+
   defp open_from_params(%{assigns: %{feedback_enabled: true}} = socket, %{"sheet" => "feedback"}),
     do: assign(socket, :sheet, :feedback)
+
+  defp open_from_params(%{assigns: %{install_owner?: true}} = socket, %{"sheet" => "sharing"}),
+    do: assign(socket, :sheet, :sharing)
+
+  defp open_from_params(socket, %{"sheet" => "delete_account"} = params),
+    do: socket |> open_delete_account() |> assign(:delete_failed?, params["error"] == "failed")
+
+  defp open_from_params(socket, %{"sheet" => "blocked_people"}),
+    do: assign(socket, :sheet, :blocked_people)
 
   defp open_from_params(socket, %{"sheet" => "appearance"}),
     do: assign(socket, :theme_picker_open, true)
@@ -325,6 +415,25 @@ defmodule PlatformWeb.SettingsLive do
   end
 
   @impl true
+  def handle_event("revoke_switcher_key", %{"id" => id}, socket) do
+    case socket.assigns[:current_user_record] do
+      %Accounts.User{} = user ->
+        case Platform.Switcher.revoke(user, id) do
+          {:ok, key} ->
+            {:noreply,
+             socket
+             |> stream_delete(:switcher_keys, key)
+             |> update(:switcher_key_count, &max(&1 - 1, 0))}
+
+          {:error, :not_found} ->
+            {:noreply, assign_switcher_keys(socket)}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_event("set_mask_names", params, socket) do
     masked? = params["masked"] in ["true", true]
     # The shell's one web writer refreshes `:current_user_record` on success
@@ -364,6 +473,23 @@ defmodule PlatformWeb.SettingsLive do
 
       _ ->
         {:noreply, assign(socket, :email_error, "Couldn't save. Your setting hasn't changed.")}
+    end
+  end
+
+  # Chat: move new messages to the top (task 01a1b6fd stage 2). The same
+  # read-back as Email: the switch shows what is STORED.
+  def handle_event("set_float_new_messages", params, socket) do
+    enabled? = params["enabled"] in ["true", true]
+
+    with %Accounts.User{id: user_id} <- socket.assigns[:current_user_record],
+         {:ok, user} <- Accounts.put_float_new_messages(user_id, enabled?) do
+      {:noreply,
+       socket
+       |> assign(:current_user_record, user)
+       |> assign(:float_new_messages?, Accounts.float_new_messages?(user))
+       |> assign(:float_error, nil)}
+    else
+      _ -> {:noreply, assign(socket, :float_error, "Couldn't save. Your setting hasn't changed.")}
     end
   end
 
@@ -435,8 +561,26 @@ defmodule PlatformWeb.SettingsLive do
   def handle_event("open_admin_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, :admin)}
 
+  def handle_event("open_sharing_sheet", _params, socket) do
+    if Platform.InstructionPacks.Owner.authorize(socket.assigns[:current_user_record]) == :ok,
+      do: {:noreply, assign(socket, :sheet, :sharing)},
+      else: {:noreply, socket}
+  end
+
+  def handle_event("open_learned_defaults_sheet", _params, socket),
+    do: {:noreply, assign(socket, :sheet, :learned_defaults)}
+
   def handle_event("open_sign_out_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, :sign_out)}
+
+  def handle_event("open_delete_account_sheet", _params, socket),
+    do: {:noreply, open_delete_account(socket)}
+
+  def handle_event("open_blocked_people_sheet", _params, socket),
+    do: {:noreply, assign(socket, :sheet, :blocked_people)}
+
+  def handle_event("delete_account_typed", params, socket),
+    do: {:noreply, assign(socket, :delete_confirm, to_string(params["confirm"] || ""))}
 
   def handle_event("close_settings_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, nil)}
@@ -500,6 +644,7 @@ defmodule PlatformWeb.SettingsLive do
       |> assign(:email, Map.get(record, :email))
       |> assign(:avatar_url, Map.get(record, :avatar_url))
       |> assign(:avatar_seed, Map.get(record, :id) || assigns[:current_user])
+      |> assign(:viewer_user_id, Map.get(record, :id))
       |> assign(:theme_value, theme_row_value(assigns))
       |> assign(:level, Accounts.notification_level(assigns[:current_user_record]))
       |> assign(:push_state, push_state(assigns))
@@ -522,6 +667,7 @@ defmodule PlatformWeb.SettingsLive do
             phx-click="open_more_sheet"
             aria-label="Back to More"
             data-role="settings-back"
+            data-native-back="back"
             class="-ml-2 flex size-11 shrink-0 items-center justify-center rounded-full active:bg-base-100 focus-visible-ring lg:hidden"
           >
             <span class="hero-chevron-left size-5 text-subtle" aria-hidden="true"></span>
@@ -545,6 +691,27 @@ defmodule PlatformWeb.SettingsLive do
           </p>
         </div>
 
+        <div
+          :if={@passkey_add? and @passkey_settings_url}
+          id="passkey-add-prompt"
+          data-role="passkey-add-prompt"
+          class="mx-4 mt-4 rounded-xl border border-edge bg-base-100 px-[18px] py-4 text-base-content"
+        >
+          <p class="text-[15px] font-semibold text-base-content">Add a passkey for this device</p>
+          <p class="mt-1 text-[13px] text-subtle">
+            You signed in with an email code. Add a passkey so next time is one tap.
+          </p>
+          <a
+            href={@passkey_settings_url}
+            target="_blank"
+            rel="noopener"
+            data-role="passkey-add-prompt-link"
+            class="btn btn-primary mt-3 w-full sm:w-auto"
+          >
+            Add a passkey <.icon name="hero-arrow-top-right-on-square" class="size-4" />
+          </a>
+        </div>
+
         <p class={section_label_class()}>Appearance</p>
         <button
           type="button"
@@ -558,6 +725,32 @@ defmodule PlatformWeb.SettingsLive do
             <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
           </span>
         </button>
+
+        <p class={section_label_class()} data-role="settings-chat-label">Chat</p>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={to_string(@float_new_messages?)}
+          phx-click="set_float_new_messages"
+          phx-value-enabled={to_string(!@float_new_messages?)}
+          data-role="settings-float-new-messages"
+          class={row_class()}
+        >
+          <span class="min-w-0">
+            <span class="block">Move new messages to the top</span>
+            <span class="block text-xs text-subtle">Off keeps your own order.</span>
+          </span>
+          <span class={track_class(@float_new_messages?)} aria-hidden="true">
+            <span class={knob_class(@float_new_messages?)}></span>
+          </span>
+        </button>
+        <p
+          :if={@float_error}
+          data-role="settings-float-new-messages-error"
+          class="px-[18px] pb-2 text-xs text-subtle"
+        >
+          {@float_error}
+        </p>
 
         <p class={section_label_class()}>Account</p>
         <button
@@ -630,6 +823,16 @@ defmodule PlatformWeb.SettingsLive do
           {@email_error}
         </p>
 
+        <button
+          type="button"
+          phx-click="open_learned_defaults_sheet"
+          data-role="settings-learned-defaults"
+          class={row_class()}
+        >
+          <span class="shrink-0">Learned defaults</span>
+          <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
+        </button>
+
         <.link
           :if={@usage_row}
           navigate={@usage_row.path}
@@ -663,6 +866,62 @@ defmodule PlatformWeb.SettingsLive do
           error={@support_error}
         />
 
+        <div :if={@switcher_key_count > 0} data-role="settings-switcher-keys">
+          <p class={section_label_class()}>Unread shown in other installs</p>
+          <div id="settings-switcher-keys" phx-update="stream">
+            <div
+              :for={{dom_id, key} <- @streams.switcher_keys}
+              id={dom_id}
+              data-role="settings-switcher-key"
+              class={row_class()}
+            >
+              <span class="min-w-0">
+                <span class="block truncate">{key.label || key.bound_origin}</span>
+                <span class="block truncate text-xs text-subtle">{key.bound_origin}</span>
+              </span>
+              <button
+                type="button"
+                phx-click="revoke_switcher_key"
+                phx-value-id={key.id}
+                data-role="settings-switcher-key-revoke"
+                class="shrink-0 rounded-md border border-edge px-2 py-1 text-sm text-base-content active:bg-base-100 focus-visible-ring"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <a
+          :if={@passkey_settings_url}
+          href={@passkey_settings_url}
+          target="_blank"
+          rel="noopener"
+          data-role="settings-passkeys"
+          class={row_class()}
+        >
+          <span class="min-w-0">
+            <span class="block">Passkeys and sign-in</span>
+            <span class="block text-xs text-subtle">
+              Set up Face ID, Touch ID or a passkey on this device.
+            </span>
+          </span>
+          <.icon name="hero-arrow-top-right-on-square" class="size-4 shrink-0 text-subtle" />
+        </a>
+
+        <p :if={@install_owner?} class={section_label_class()}>Sharing with Burrow</p>
+        <button
+          :if={@install_owner?}
+          type="button"
+          phx-click="open_sharing_sheet"
+          data-role="settings-sharing"
+          class={row_class()}
+        >
+          <span>Sharing with Burrow</span><span
+            class="hero-chevron-right size-4 text-subtle"
+            aria-hidden="true"
+          ></span>
+        </button>
         <%= if @feedback_enabled do %>
           <p class={section_label_class()} data-role="settings-help-label">Help</p>
           <button
@@ -683,11 +942,35 @@ defmodule PlatformWeb.SettingsLive do
 
         <button
           type="button"
+          phx-click="open_blocked_people_sheet"
+          data-role="settings-blocked-people"
+          class={["mt-4", row_class()]}
+        >
+          <span class="min-w-0">
+            <span class="block">Blocked people</span>
+            <span class="block text-xs text-subtle">
+              People you blocked and agents you muted.
+            </span>
+          </span>
+          <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
+        </button>
+
+        <button
+          type="button"
           phx-click="open_sign_out_sheet"
           data-role="settings-sign-out"
           class={["mt-4", row_class()]}
         >
           <span class="shrink-0">Sign out</span>
+        </button>
+
+        <button
+          type="button"
+          phx-click="open_delete_account_sheet"
+          data-role="settings-delete-account"
+          class={["mt-4", row_class()]}
+        >
+          <span class="shrink-0">Delete account</span>
         </button>
       </div>
 
@@ -761,6 +1044,26 @@ defmodule PlatformWeb.SettingsLive do
         >
           {@level_error}
         </p>
+      </.sheet>
+
+      <.sheet
+        id="settings-learned-defaults-sheet"
+        open={@sheet == :learned_defaults}
+        placement={:bottom}
+        on_close="close_settings_sheet"
+        swipe_dismiss
+        handle_close
+      >
+        <:title>Learned defaults</:title>
+        <p class={sheet_title_class()} aria-hidden="true" data-role="learned-defaults-title">
+          Learned defaults
+        </p>
+        <.live_component
+          :if={@sheet == :learned_defaults and is_binary(@viewer_user_id)}
+          module={PlatformWeb.SettingsLive.LearnedDefaultsComponent}
+          id="learned-defaults"
+          user_id={@viewer_user_id}
+        />
       </.sheet>
 
       <.sheet
@@ -916,6 +1219,16 @@ defmodule PlatformWeb.SettingsLive do
         </.form>
       </.sheet>
 
+      <.sheet id="settings-sharing-sheet" open={@sheet == :sharing} on_close="close_settings_sheet">
+        <:title>Sharing with Burrow</:title>
+        <div :if={@sheet == :sharing} class="px-4 pb-6">
+          <.live_component
+            module={PlatformWeb.InstructionPacksComponent}
+            id="settings-instruction-packs"
+            actor={@current_user_record}
+          />
+        </div>
+      </.sheet>
       <.sheet
         id="settings-sign-out-sheet"
         open={@sheet == :sign_out}
@@ -939,6 +1252,103 @@ defmodule PlatformWeb.SettingsLive do
           type="button"
           phx-click="close_settings_sheet"
           data-role="settings-sign-out-cancel"
+          class={[sheet_row_class(), "min-h-[52px]"]}
+        >
+          Cancel
+        </button>
+      </.sheet>
+
+      <.live_component
+        module={PlatformWeb.ChatLive.BlockedPeopleComponent}
+        id="settings-blocked-people"
+        open={@sheet == :blocked_people}
+        user_id={@viewer_user_id}
+      />
+
+      <.sheet
+        id="settings-delete-account-sheet"
+        open={@sheet == :delete_account}
+        placement={:bottom}
+        on_close="close_settings_sheet"
+        swipe_dismiss
+        handle_close
+      >
+        <:title>Delete your {@app_name} account?</:title>
+        <p
+          class={sheet_title_class()}
+          aria-hidden="true"
+          data-role="settings-delete-account-title"
+        >
+          Delete your {@app_name} account?
+        </p>
+        <div class="flex flex-col gap-3 px-[18px] pb-2 text-[15px] text-base-content">
+          <ul class="flex list-disc flex-col gap-1 pl-5" data-role="settings-delete-account-removed">
+            <li>Your name, email address and photo are removed.</li>
+            <li>You're signed out everywhere, and push notifications to your devices stop.</li>
+            <li>
+              Messages you sent stay in their spaces, shown as from "{Accounts.deleted_name()}".
+            </li>
+          </ul>
+          <p class="font-semibold" data-role="settings-delete-account-irreversible">
+            This can't be undone.
+          </p>
+          <p
+            :if={@delete_sole_admin?}
+            data-role="settings-delete-account-sole-admin"
+            role="alert"
+            class="flex items-start gap-2 text-[13px] text-base-content"
+          >
+            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
+            <span>
+              You're the only admin of this {@app_name}. Make someone else an admin before you delete your account.
+            </span>
+          </p>
+          <p
+            :if={@delete_failed?}
+            data-role="settings-delete-account-failed"
+            role="alert"
+            class="flex items-start gap-2 text-[13px] text-base-content"
+          >
+            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
+            <span>Couldn't delete your account. Nothing was changed. Try again later.</span>
+          </p>
+          <.form
+            for={%{}}
+            id="settings-delete-account-form"
+            action={~p"/account/delete"}
+            method="post"
+            phx-change="delete_account_typed"
+            class="flex flex-col gap-2"
+          >
+            <label for="settings-delete-account-confirm" class="text-[13px] font-semibold">
+              Type DELETE to confirm
+            </label>
+            <input
+              id="settings-delete-account-confirm"
+              type="text"
+              name="confirm"
+              value={@delete_confirm}
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              disabled={@delete_sole_admin?}
+              data-role="settings-delete-account-input"
+              class="input w-full rounded-[var(--radius-field)] bg-base-100 text-[15px] text-base-content focus-visible-ring"
+            />
+            <button
+              type="submit"
+              data-role="settings-delete-account-confirm"
+              disabled={@delete_sole_admin? or not delete_confirmed?(@delete_confirm)}
+              class="btn btn-error min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
+            >
+              Delete account
+            </button>
+          </.form>
+        </div>
+        <button
+          type="button"
+          phx-click="close_settings_sheet"
+          data-role="settings-delete-account-cancel"
           class={[sheet_row_class(), "min-h-[52px]"]}
         >
           Cancel
@@ -1092,6 +1502,22 @@ defmodule PlatformWeb.SettingsLive do
 
   # Rows sit on the base-200 ground; a pressed row is base-100. No dividers
   # and no hover (the phone list ruling).
+  defp open_delete_account(socket) do
+    sole_admin? =
+      case socket.assigns[:current_user_record] do
+        %Accounts.User{} = user -> Accounts.sole_admin?(user)
+        _ -> false
+      end
+
+    socket
+    |> assign(:sheet, :delete_account)
+    |> assign(:delete_confirm, "")
+    |> assign(:delete_sole_admin?, sole_admin?)
+    |> assign(:delete_failed?, false)
+  end
+
+  defp delete_confirmed?(typed), do: typed == PlatformWeb.AccountDeletionController.confirm_word()
+
   defp row_class do
     "flex w-full min-h-[52px] items-center justify-between gap-3 px-[18px] py-3.5 " <>
       "text-left text-[15px] text-base-content active:bg-base-100 focus-visible-ring"

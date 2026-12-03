@@ -29,9 +29,10 @@ import json
 import os
 import sys
 
-from ..manifest import ManifestLoadError, load
+from .. import registry
+from ..manifest import SHARING_KEYS, ManifestLoadError, load
 from ..secrets import redact
-from ..validate import validate
+from ..validate import validate, warnings
 from . import cloudflare, inputs, macos, migrate, steps
 from .host import Host
 from .state import (
@@ -314,6 +315,38 @@ def _diff_keys(old, new):
     return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
+# Single-host media reach is "public" only; mac's default is the reach its
+# example manifest uses (the meeting works on the owner's own network).
+_DEFAULT_MEDIA_REACH = {"single-host": "public", "mac": "lan"}
+
+
+def _preset_meetings(raw, put):
+    """Meetings pre-set on a NEW manifest (core task 01a223a2 stage 2).
+
+    Only keys the source manifest leaves unset are written, so an explicit
+    ``services.meetings = false`` (or ``--meetings off``) still opts out, and an
+    existing install's manifest is never touched. ``services.voice`` (the
+    local speech server, the key-free transcription route) is turned on only
+    where the size tier's measured memory budget fits it
+    (``registry.local_speech_fits``); elsewhere meetings transcribe on each
+    participant's device and ``validate.warnings`` says so.
+    """
+    target = raw.get("install", {}).get("target", "single-host")
+    services = raw.get("services", {})
+    if "meetings" not in services:
+        put(["services", "meetings"], True)
+    if not raw.get("services", {}).get("meetings"):
+        return
+    meetings = raw.get("meetings", {})
+    if "transcription" not in meetings:
+        put(["meetings", "transcription"], True)
+    if "media_reach" not in meetings and target in _DEFAULT_MEDIA_REACH:
+        put(["meetings", "media_reach"], _DEFAULT_MEDIA_REACH[target])
+    if target == "single-host" and "voice" not in services:
+        tier = raw.get("install", {}).get("size_tier", "small")
+        put(["services", "voice"], registry.local_speech_fits(tier))
+
+
 def _init(args, env, out):
     install_dir = args.dir
     existing = None
@@ -390,6 +423,31 @@ def _init(args, env, out):
             path = legacy
     check_dir_allowed(path)
     install = Install(path)
+    if not install.exists():
+        _preset_meetings(raw, put)
+        errors, normalized = validate(raw)
+        if errors:
+            raise SetupError(
+                "manifest_invalid",
+                "; ".join(e.line() for e in errors),
+                "adjust the flags (or the --from manifest) and re-run init",
+                exit_code=2,
+            )
+    for warning in warnings(normalized):
+        print(warning.line(), file=sys.stderr)
+    # Core tasks 01a1b678/01a1b6e1: a NEW install shares with Burrow and
+    # receives signed instruction updates by default (product direction, 2026-11-07), so its
+    # manifest says so explicitly. A value --from already set (true or false)
+    # is kept. An existing install keeps whatever its manifest already says
+    # (including saying nothing), so re-running init never adds a switch.
+    current = install.raw_manifest().get("sharing", {}) if install.exists() else None
+    for key in SHARING_KEYS:
+        if key in raw.get("sharing", {}):
+            continue
+        if current is None:
+            raw.setdefault("sharing", {})[key] = True
+        elif key in current:
+            raw.setdefault("sharing", {})[key] = current[key]
     if install.exists():
         # Report what changed against the install, not against --from.
         changed = _diff_keys(install.raw_manifest(), raw)

@@ -9,7 +9,7 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2]
   import PlatformWeb.ControlCenter.Helpers, only: [slugify: 1, changeset_error_summary: 1]
 
-  alias Platform.Agents.{Agent, WorkspaceBootstrap}
+  alias Platform.Agents.{Agent, RoleTemplates, WorkspaceBootstrap}
   alias Platform.ExternalAgents
   alias Platform.ExternalAgents.EphemeralCredentials
   alias Platform.Federation
@@ -18,104 +18,14 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   alias Platform.Vault
   alias PlatformWeb.ControlCenter.AgentData
 
-  @role_templates [
-    %{
-      id: "designer",
-      name: "Designer",
-      icon: "hero-paint-brush",
-      description: "Visual design, UI/UX, branding",
-      default_name: "Designer",
-      system_prompt: "You are a skilled visual designer...",
-      model_tier: "mid",
-      suggested_model: "anthropic/claude-sonnet-4-6",
-      tool_profile: "minimal",
-      tools_allow: ["canvas", "image", "web_search"]
-    },
-    %{
-      id: "researcher",
-      name: "Researcher",
-      icon: "hero-magnifying-glass",
-      description: "Deep research, analysis, synthesis",
-      default_name: "Researcher",
-      system_prompt: "You are a thorough researcher...",
-      model_tier: "high",
-      suggested_model: "anthropic/claude-opus-4-6",
-      tool_profile: "minimal",
-      tools_allow: ["web_search", "web_fetch", "pdf", "group:fs"]
-    },
-    %{
-      id: "architect",
-      name: "Architect",
-      icon: "hero-cube-transparent",
-      description: "System design, ADRs, code review",
-      default_name: "Architect",
-      system_prompt: "You are a senior software architect...",
-      model_tier: "high",
-      suggested_model: "anthropic/claude-opus-4-6",
-      tool_profile: "full",
-      tools_allow: ["group:fs", "exec", "web_search"]
-    },
-    %{
-      id: "writer",
-      name: "Writer",
-      icon: "hero-pencil-square",
-      description: "Content, docs, copywriting",
-      default_name: "Writer",
-      system_prompt: "You are a skilled writer...",
-      model_tier: "mid",
-      suggested_model: "anthropic/claude-sonnet-4-6",
-      tool_profile: "minimal",
-      tools_allow: ["group:fs", "web_search"]
-    },
-    %{
-      id: "analyst",
-      name: "Analyst",
-      icon: "hero-chart-bar",
-      description: "Data analysis, reporting, dashboards",
-      default_name: "Analyst",
-      system_prompt: "You are a data analyst...",
-      model_tier: "mid",
-      suggested_model: "anthropic/claude-sonnet-4-6",
-      tool_profile: "minimal",
-      tools_allow: ["canvas", "web_fetch", "exec"]
-    },
-    %{
-      id: "devops",
-      name: "DevOps",
-      icon: "hero-server-stack",
-      description: "Infrastructure, CI/CD, monitoring",
-      default_name: "DevOps",
-      system_prompt: "You are a DevOps engineer...",
-      model_tier: "mid",
-      suggested_model: "anthropic/claude-sonnet-4-6",
-      tool_profile: "full",
-      tools_allow: ["exec", "group:fs", "web_search"]
-    },
-    %{
-      id: "pm",
-      name: "Project Manager",
-      icon: "hero-clipboard-document-list",
-      description: "Planning, tracking, coordination",
-      default_name: "PM",
-      system_prompt: "You are a project manager...",
-      model_tier: "mid",
-      suggested_model: "anthropic/claude-sonnet-4-6",
-      tool_profile: "minimal",
-      tools_allow: ["canvas", "web_search"]
-    },
-    %{
-      id: "sales",
-      name: "Sales",
-      icon: "hero-currency-dollar",
-      description: "Outreach, proposals, CRM",
-      default_name: "Sales",
-      system_prompt: "You are a sales professional...",
-      model_tier: "mid",
-      suggested_model: "anthropic/claude-sonnet-4-6",
-      tool_profile: "minimal",
-      tools_allow: ["web_search", "web_fetch", "canvas"]
-    }
-  ]
+  # Onboarding flows that create an ownerless agent, gated like their submit
+  # events on :create_ownerless (task 01a1ae4b).
+  @ownerless_flows ~w(external import template create)
+
+  # The role templates live in the Agents context (task 01a1b6ad stage 1) so
+  # `Platform.Agents.Character` can resolve a class's template without
+  # reaching into the web layer.
+  @role_templates RoleTemplates.all()
 
   def role_templates, do: @role_templates
 
@@ -157,45 +67,22 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
      |> assign(:probe_result, nil)}
   end
 
-  def handle("choose_onboarding", %{"flow" => flow}, socket) do
-    socket =
-      socket
-      |> assign(:show_onboarding_chooser, true)
-      |> then(fn socket ->
-        case flow do
-          "import" ->
-            agents =
-              case WorkspaceBootstrap.list_configured_agents() do
-                {:ok, list} -> list
-                {:error, _} -> []
-              end
-
-            socket
-            |> assign(:onboarding_flow, :import)
-            |> assign(:import_agents, agents)
-            |> assign(:import_selected, MapSet.new())
-
-          "create" ->
-            socket
-            |> assign(:onboarding_flow, :create)
-            |> assign(:show_create_agent, true)
-
-          "native" ->
-            assign(socket, :onboarding_flow, :native)
-
-          "external" ->
-            socket
-            |> assign(:onboarding_flow, :external)
-            |> assign(:external_agent_form, AgentData.build_external_agent_form())
-            |> assign(:probe_result, nil)
-
-          _ ->
-            assign(socket, :onboarding_flow, String.to_existing_atom(flow))
-        end
-      end)
-
-    {:noreply, socket}
+  # The create paths need agents.manage_all (task 01a1ae4b). The chooser shows
+  # them locked to members and sends no event; a forged one keeps the chooser
+  # open on the locked cards rather than opening a form the member cannot save.
+  def handle("choose_onboarding", %{"flow" => flow}, socket)
+      when flow in @ownerless_flows do
+    if Platform.Access.Agents.may_create_ownerless?(socket.assigns[:access_scope]) do
+      choose_flow(flow, socket)
+    else
+      {:noreply,
+       socket
+       |> assign(:show_onboarding_chooser, true)
+       |> assign(:onboarding_flow, nil)}
+    end
   end
+
+  def handle("choose_onboarding", %{"flow" => flow}, socket), do: choose_flow(flow, socket)
 
   def handle("select_template", %{"template_id" => template_id}, socket) do
     template = Enum.find(@role_templates, &(&1.id == template_id))
@@ -295,10 +182,15 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
 
         # One transaction: register, link, activate (task 01a10322 stage 1).
         # A failed link or activation no longer leaves a pending runtime row.
+        # "Where it joins" (task 01a23366 stage 5): the roster choice is
+        # whitelisted, and an org is passed only when the form offered a
+        # picker; `provision_agent_runtime/4` refuses an org the actor is not
+        # a member of.
         case Federation.provision_agent_runtime(
                socket.assigns.access_scope,
                agent_attrs,
-               runtime_attrs
+               runtime_attrs,
+               provision_opts(params)
              ) do
           {:ok, agent, _runtime, raw_token} ->
             ws_url = "wss://#{PlatformWeb.Endpoint.host()}/runtime/ws"
@@ -313,8 +205,12 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
              })
              |> put_flash(:info, "Federated agent #{agent.name} created.")}
 
+          {:error, :org_not_permitted} ->
+            {:noreply,
+             put_flash(socket, :error, "You can't connect an agent in that organisation.")}
+
           {:error, %Ecto.Changeset{} = changeset} ->
-            {:noreply, put_flash(socket, :error, changeset_error_summary(changeset))}
+            {:noreply, put_flash(socket, :error, federate_error_message(changeset, runtime_id))}
 
           {:error, reason} ->
             {:noreply, put_flash(socket, :error, "Federation failed: #{inspect(reason)}")}
@@ -323,6 +219,17 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   end
 
   def handle("submit_federate", _params, socket), do: {:noreply, socket}
+
+  # The org select's phx-change (task 01a23366 stage 5): keep what was typed,
+  # and recompute the "Joins N channels now." count for the chosen org.
+  def handle("federate_change", %{"federate" => params}, socket) when is_map(params) do
+    {:noreply,
+     socket
+     |> assign(:federate_form, Phoenix.Component.to_form(params, as: :federate))
+     |> assign(:federate_join, federate_join(socket, params["org_id"]))}
+  end
+
+  def handle("federate_change", _params, socket), do: {:noreply, socket}
 
   def handle("federate_done", _params, socket) do
     agent = get_in(socket.assigns, [:federate_result, :agent])
@@ -623,6 +530,109 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   defp truthy?(nil), do: false
   defp truthy?(_), do: false
 
+  @doc """
+  The "Where it joins" data for the federate form (task 01a23366 stage 5):
+  the actor's membership orgs (the set `Federation.provision_agent_runtime/4`
+  accepts), the chosen one (a requested id only if it is among them, else the
+  actor's scope org, else the first), its name, and how many channels the
+  default roster would join now (`Federation.roster_channel_count/1`, the
+  roster's own options). With no membership there is no org and no count.
+  """
+  def federate_join(socket, requested_org_id) do
+    orgs =
+      case socket.assigns[:current_user_id] do
+        user_id when is_binary(user_id) ->
+          %{id: user_id}
+          |> Platform.Tenancy.list_user_memberships()
+          |> Enum.map(&%{id: &1.org.id, name: &1.org.name})
+          |> Enum.uniq_by(& &1.id)
+          |> Enum.sort_by(&String.downcase(&1.name || ""))
+
+        _ ->
+          []
+      end
+
+    ids = Enum.map(orgs, & &1.id)
+
+    scope_org_id =
+      case socket.assigns[:access_scope] do
+        %{org: %{id: id}} -> id
+        _ -> nil
+      end
+
+    org_id =
+      cond do
+        requested_org_id in ids -> requested_org_id
+        scope_org_id in ids -> scope_org_id
+        true -> List.first(ids)
+      end
+
+    %{
+      orgs: orgs,
+      org_id: org_id,
+      org_name: org_id && Enum.find_value(orgs, &(&1.id == org_id && &1.name)),
+      count: org_id && Federation.roster_channel_count(org_id)
+    }
+  end
+
+  # Only the two roster values are honoured; anything else is the default.
+  # The org goes through only when the form sent one (the multi-org picker).
+  defp provision_opts(params) do
+    roster = if params["roster"] == "none", do: :none, else: :org_channels
+
+    case params["org_id"] do
+      org_id when is_binary(org_id) and org_id != "" -> [roster: roster, org_id: org_id]
+      _ -> [roster: roster]
+    end
+  end
+
+  defp choose_flow(flow, socket) do
+    socket =
+      socket
+      |> assign(:show_onboarding_chooser, true)
+      |> then(fn socket ->
+        case flow do
+          "import" ->
+            agents =
+              case WorkspaceBootstrap.list_configured_agents() do
+                {:ok, list} -> list
+                {:error, _} -> []
+              end
+
+            socket
+            |> assign(:onboarding_flow, :import)
+            |> assign(:import_agents, agents)
+            |> assign(:import_selected, MapSet.new())
+
+          "create" ->
+            socket
+            |> assign(:onboarding_flow, :create)
+            |> assign(:show_create_agent, true)
+
+          "native" ->
+            socket
+            |> assign(:onboarding_flow, :native)
+            |> PlatformWeb.ControlCenter.NativeAgentEvents.open_metered_picker()
+
+          "federate" ->
+            socket
+            |> assign(:onboarding_flow, :federate)
+            |> assign(:federate_join, federate_join(socket, nil))
+
+          "external" ->
+            socket
+            |> assign(:onboarding_flow, :external)
+            |> assign(:external_agent_form, AgentData.build_external_agent_form())
+            |> assign(:probe_result, nil)
+
+          _ ->
+            assign(socket, :onboarding_flow, String.to_existing_atom(flow))
+        end
+      end)
+
+    {:noreply, socket}
+  end
+
   defp current_external_agent_params(socket) do
     case socket.assigns[:external_agent_form] do
       %Phoenix.HTML.Form{params: params} when is_map(params) -> params
@@ -657,4 +667,22 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   defp truthy_checkbox?("true"), do: true
   defp truthy_checkbox?("on"), do: true
   defp truthy_checkbox?(_), do: false
+
+  # A revoked runtime's id is reused by `Federation.register_runtime/2` (task
+  # 01a1b34b stage 3), so a unique-constraint error on runtime_id here means a
+  # pending, active or suspended runtime still holds it.
+  defp federate_error_message(%Ecto.Changeset{errors: errors} = changeset, runtime_id) do
+    case Keyword.get(errors, :runtime_id) do
+      {_msg, opts} when is_list(opts) ->
+        if opts[:constraint] == :unique do
+          "Runtime ID \"#{runtime_id}\" is in use by an active runtime. " <>
+            "Revoke that runtime first, then federate again."
+        else
+          changeset_error_summary(changeset)
+        end
+
+      _ ->
+        changeset_error_summary(changeset)
+    end
+  end
 end

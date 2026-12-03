@@ -893,7 +893,7 @@ defmodule Platform.Tasks do
 
           if status do
             TransitionActor.with_actor(actor, "mcp_task_update", fn ->
-              after_status_transition(updated, status, pointer_attrs)
+              after_status_transition(task, updated, status, pointer_attrs)
             end)
           else
             {:ok, updated}
@@ -1016,7 +1016,77 @@ defmodule Platform.Tasks do
     # before struct, `updated` the after — emit only on a genuine
     # change to a NEW user. Side-effect only — {:ok, updated} preserved.
     _ = maybe_emit_sponsor_assigned(task.sponsor_user_id, updated, opts)
+    capture_agent_assignment(task, updated, opts)
     {:ok, updated}
+  end
+
+  # Learned defaults broad capture (task 01a1b6a1 stage 3): one `chosen`
+  # `tasks.assign_agent` signal per agent newly assigned (the current-phase
+  # assignee or any phase's), recorded for the USER who assigned it. The
+  # actor is `opts[:actor_user_id]`, else the `:access_scope` user, else the
+  # ambient `TransitionActor` user; with no user actor nothing is captured.
+  # `space_id` is the task's execution space when one exists. Never fails the
+  # update (`Platform.Habits.Capture`).
+  defp capture_agent_assignment(%Task{} = before, %Task{} = updated, opts) do
+    Platform.Habits.Capture.safely("tasks.assign_agent", fn ->
+      new_agents = assigned_agent_ids(updated) -- assigned_agent_ids(before)
+
+      with [_ | _] <- new_agents,
+           actor when is_binary(actor) <- assignment_actor_user_id(opts) do
+        space_id = execution_space_id_for(updated.id)
+
+        Enum.each(new_agents, fn agent_id ->
+          Platform.Habits.Capture.chosen(%{
+            actor_user_id: actor,
+            space_id: space_id,
+            action: "tasks.assign_agent",
+            target_type: "agent",
+            target_id: agent_id
+          })
+        end)
+      end
+    end)
+  end
+
+  defp assigned_agent_ids(%Task{} = task) do
+    phase_agents =
+      for {_phase, %{"assignee_type" => "agent", "assignee_id" => id}} <-
+            task.phase_assignees || %{},
+          is_binary(id),
+          do: id
+
+    current =
+      if task.assignee_type == "agent" and is_binary(task.assignee_id),
+        do: [task.assignee_id],
+        else: []
+
+    Enum.uniq(current ++ phase_agents)
+  end
+
+  defp assignment_actor_user_id(opts) do
+    case Keyword.get(opts, :actor_user_id) do
+      id when is_binary(id) ->
+        id
+
+      _ ->
+        case Keyword.get(opts, :access_scope) do
+          %Platform.Access.Scope{actor: %Platform.Accounts.User{id: id}} when is_binary(id) ->
+            id
+
+          _ ->
+            case TransitionActor.current() do
+              %{actor_kind: "user", actor_id: id} when is_binary(id) -> id
+              _ -> nil
+            end
+        end
+    end
+  end
+
+  defp execution_space_id_for(task_id) do
+    case ExecutionSpace.find_by_task_id(task_id) do
+      %{id: id} -> id
+      _ -> nil
+    end
   end
 
   # ── ADR-0046 planning sub-phase writers (member 4, stage 2) ─────────────
@@ -1969,7 +2039,7 @@ defmodule Platform.Tasks do
          :ok <- require_stack_not_shipped_for(task, new_status),
          {:ok, changeset, pointer_attrs} <- status_transition_changeset(task, new_status) do
       case Repo.update(changeset) do
-        {:ok, updated} -> after_status_transition(updated, new_status, pointer_attrs)
+        {:ok, updated} -> after_status_transition(task, updated, new_status, pointer_attrs)
         error -> error
       end
     end
@@ -2019,7 +2089,7 @@ defmodule Platform.Tasks do
       changeset
       |> update_if_unmodified(task.id, base_updated_at)
       |> case do
-        {:ok, updated} -> after_status_transition(updated, new_status, pointer_attrs)
+        {:ok, updated} -> after_status_transition(task, updated, new_status, pointer_attrs)
         error -> error
       end
     end
@@ -2092,7 +2162,10 @@ defmodule Platform.Tasks do
   # The single post-write path for a status transition, shared by the guarded
   # and unguarded entry points so a successful guarded write emits exactly what
   # an unguarded one does.
-  defp after_status_transition(%Task{} = updated, new_status, pointer_attrs) do
+  #
+  # `previous` is the task as it was BEFORE the write; only its status is read
+  # (task 01a19f54 stage 3, `catch_up_owed_fix_stage_on_exit/2`).
+  defp after_status_transition(previous, %Task{} = updated, new_status, pointer_attrs) do
     if new_status == "done", do: broadcast_board({:dependency_completed, updated.id})
     maybe_dispatch_teardown(updated, new_status)
     # `maybe_apply_phase_assignee/1` is what used to broadcast on a
@@ -2103,8 +2176,35 @@ defmodule Platform.Tasks do
     # every `tasks:board` subscriber, the watcher included.
     maybe_broadcast_pointer_move(updated, pointer_attrs)
     maybe_append_timeline(updated, new_status)
+    catch_up_owed_fix_stage_on_exit(previous, new_status)
     {:ok, updated}
   end
+
+  # Task 01a19f54 stage 3. A behavioural gate that failed while its task was
+  # `blocked` by a person, or behind a `needs_human` hold, got no fix stage:
+  # `ReviewFailureSettlement` holds for both on purpose. When the task then
+  # LEAVES `blocked` for a working status, nothing else opens the owed stage
+  # (a router only starts a stage that is already pending), so the exit does.
+  #
+  # Both writers of that exit call this: `after_status_transition/4` (every
+  # caller of `transition_task_status/2`, its guarded twin and
+  # `apply_task_update/3`) and the board drag, which writes its own
+  # changeset. Exits to backlog, planning, cancelled or done open nothing.
+  #
+  # Queued post-commit: inside a `PostCommit` scope (the `in_progress` freeze
+  # transaction, the engine's own commit scope, the settlement's own move out
+  # of a safety-net block) it runs once that scope commits, and is dropped on
+  # rollback. `OwedFixStages.catch_up_task/1` never raises.
+  defp catch_up_owed_fix_stage_on_exit(%Task{status: "blocked", id: task_id}, new_status)
+       when new_status in ~w(in_progress in_review) do
+    Platform.Tasks.PostCommit.run_after_commit(fn ->
+      Platform.Tasks.OwedFixStages.catch_up_task(task_id)
+    end)
+
+    :ok
+  end
+
+  defp catch_up_owed_fix_stage_on_exit(%Task{}, _new_status), do: :ok
 
   # ADR-0044 stage 5: append a line to `docs/architecture/timeline.md` when
   # a task with `metadata.adr_flag` transitions to `done`. Wrapped through
@@ -6744,6 +6844,92 @@ defmodule Platform.Tasks do
   def list_my_open_tasks(_user_id, _opts), do: []
 
   @doc """
+  The open tasks `user` may see whose title or description names any of
+  `terms` (case-insensitive substring), newest first, at most `limit`
+  (capped at 50). Task 01a1f426 stage 1: the mail triage context asks "does
+  the reader have open work that names this sender's organisation?" through
+  this function, so the task-visibility rule lives here and nowhere in Mail.
+
+  The visibility rule is the one the board applies, IN THE QUERY:
+
+    * the task's project is in the viewer's tenancy visibility
+      (`Platform.Tenancy.visibility/1` + `Platform.Tenancy.scope/3`, as in
+      `list_projects_for_user/2`), and
+    * `Platform.Access.Scope.for_user/1` grants `tasks.read` on the task
+      (`scope_by/3`, as `maybe_scope_by/3` applies for the board).
+
+  Open means every `Task.statuses/0` member except `done` and `cancelled`;
+  soft-deleted tasks are excluded. Terms are trimmed, blanks dropped, and
+  `%`/`_` escaped so a term matches literally. No usable term, a nil or
+  id-less user, or a malformed id answers `[]`.
+
+  Options: `:org_id` narrows (never widens) to one org's projects;
+  `:repo_opts` may carry `log: false` / `telemetry_event: nil` for the read.
+  """
+  @spec list_open_tasks_matching_for_user(map() | nil, [String.t()], pos_integer(), keyword()) ::
+          [Task.t()]
+  def list_open_tasks_matching_for_user(user, terms, limit \\ 10, opts \\ [])
+
+  def list_open_tasks_matching_for_user(%{id: user_id} = user, terms, limit, opts)
+      when is_binary(user_id) and is_list(terms) and is_integer(limit) and limit > 0 do
+    patterns =
+      terms
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq_by(&String.downcase/1)
+      |> Enum.map(&("%" <> escape_like(&1) <> "%"))
+
+    if Platform.UUID.valid?(user_id) and patterns != [] do
+      open = Task.statuses() -- ~w(done cancelled)
+
+      projects =
+        Project
+        |> Platform.Tenancy.scope(Platform.Tenancy.visibility(user))
+        |> maybe_filter_projects_org(Keyword.get(opts, :org_id))
+        |> select([p], p.id)
+
+      matches =
+        Enum.reduce(patterns, dynamic(false), fn pattern, acc ->
+          dynamic(
+            [t],
+            ^acc or ilike(t.title, ^pattern) or ilike(coalesce(t.description, ""), ^pattern)
+          )
+        end)
+
+      Task
+      |> where([t], is_nil(t.deleted_at))
+      |> where([t], t.status in ^open)
+      |> where([t], t.project_id in subquery(projects))
+      |> where(^matches)
+      |> scope_by(Platform.Access.Scope.for_user(user), :task)
+      |> order_by([t], desc: t.inserted_at, desc: t.id)
+      |> limit(^min(limit, 50))
+      |> Repo.all(repo_read_opts(opts))
+    else
+      []
+    end
+  end
+
+  def list_open_tasks_matching_for_user(_user, _terms, _limit, _opts), do: []
+
+  # `:repo_opts` (task 01a1f426 stage 4): only the two options that keep a
+  # read's params out of the query log and the repo query telemetry, so a
+  # caller whose search terms come from private mail can quiet the read.
+  defp repo_read_opts(opts) do
+    opts
+    |> Keyword.get(:repo_opts, [])
+    |> Keyword.take([:log, :telemetry_event])
+  end
+
+  defp escape_like(term) do
+    term
+    |> String.replace("\\", "\\\\")
+    |> String.replace("%", "\\%")
+    |> String.replace("_", "\\_")
+  end
+
+  @doc """
   True when `task` is the user's: they sponsor it, or they are a `"user"`
   assignee in ANY phase (the flat current-phase column or any
   `phase_assignees` slot).
@@ -7193,30 +7379,70 @@ defmodule Platform.Tasks do
   def current_phase(status) when is_binary(status),
     do: Map.get(@status_to_phase, status, "planning")
 
+  @typedoc "Where `resolve_phase_assignee/3` found the assignee."
+  @type phase_assignee_source :: :phase | :task | :stack | :none
+
+  @type resolved_phase_assignee :: %{
+          assignee_id: String.t() | nil,
+          assignee_type: String.t() | nil,
+          source: phase_assignee_source()
+        }
+
   @doc """
-  Returns `{assignee_id, assignee_type}` for the given task in the given
-  phase.
+  The ONE resolution of who owns `phase` of `task`. Dispatch reads it
+  through `assignee_for_phase/2`, the stack fan-out through
+  `Platform.Tasks.Stacks.resolve_planning_assignee/2`, and the task page
+  through `PlatformWeb.Tasks.TaskDisplay.effective_phase_assignee/3`, so the
+  page can never name an assignee the router will not use (task 01a2350b
+  stage 2). Nothing else may restate this order.
 
-  Resolution order (task 019f25f2 corrective patch):
+  Resolution order:
 
-    1. `phase_assignees[phase]` — per-phase override (granular assignment)
-    2. Top-level `assignee_id` / `assignee_type` — the coarse "task owner"
-       who owns every phase by default
-    3. `{nil, nil}` — no assignee configured
+    1. `phase_assignees[phase]` with a binary `"assignee_id"` (type
+       defaults to `"agent"`) — `source: :phase`, a chosen assignee
+    2. the top-level `assignee_id` / `assignee_type` — `source: :task`,
+       the phase follows the task assignee. A `%{}` slot (a cleared
+       override) is absent here and falls through to this step.
+    3. only when `opts[:stack]` is given AND `phase == "planning"`:
+       `Platform.Tasks.Stacks.stack_assignee_for_phase/2` — `source: :stack`
+    4. `%{assignee_id: nil, assignee_type: nil, source: :none}`
 
-  This makes the field name honest: callers asking for the current owner
-  of a phase get the right answer regardless of whether the task uses
-  granular per-phase assignment or the simpler top-level assignment.
+  The stack lookup is a pure read of the stack's metadata, so the call
+  into `Stacks` (which calls back into this function) is a call, never a
+  dependency on state.
   """
-  @spec assignee_for_phase(%Task{}, String.t()) :: {String.t() | nil, String.t() | nil}
-  def assignee_for_phase(%Task{} = task, phase) when is_binary(phase) do
-    case per_phase_assignee(task.phase_assignees, phase) do
-      {nil, nil} -> top_level_assignee(task)
-      pair -> pair
+  @spec resolve_phase_assignee(%Task{} | term(), String.t() | term(), keyword()) ::
+          resolved_phase_assignee()
+  def resolve_phase_assignee(task, phase, opts \\ [])
+
+  def resolve_phase_assignee(%Task{} = task, phase, opts) when is_binary(phase) do
+    with {:phase, {nil, nil}} <- {:phase, per_phase_assignee(task.phase_assignees, phase)},
+         {:task, {nil, nil}} <- {:task, top_level_assignee(task)},
+         {:stack, {nil, nil}} <- {:stack, stack_phase_fallback(phase, opts[:stack])} do
+      %{assignee_id: nil, assignee_type: nil, source: :none}
+    else
+      {source, {id, type}} -> %{assignee_id: id, assignee_type: type, source: source}
     end
   end
 
-  def assignee_for_phase(_, _), do: {nil, nil}
+  def resolve_phase_assignee(_, _, _), do: %{assignee_id: nil, assignee_type: nil, source: :none}
+
+  defp stack_phase_fallback("planning", stack) when not is_nil(stack),
+    do: Platform.Tasks.Stacks.stack_assignee_for_phase(stack, "planning")
+
+  defp stack_phase_fallback(_phase, _stack), do: {nil, nil}
+
+  @doc """
+  Returns `{assignee_id, assignee_type}` for the given task in the given
+  phase: the projection of `resolve_phase_assignee/3` (no stack), which
+  owns the resolution order (per-phase slot, then the top-level assignee,
+  then `{nil, nil}`; task 019f25f2 corrective patch). Dispatch reads this.
+  """
+  @spec assignee_for_phase(%Task{}, String.t()) :: {String.t() | nil, String.t() | nil}
+  def assignee_for_phase(task, phase) do
+    %{assignee_id: id, assignee_type: type} = resolve_phase_assignee(task, phase)
+    {id, type}
+  end
 
   defp per_phase_assignee(pa, phase) when is_map(pa) do
     case Map.get(pa, phase) do
@@ -7251,10 +7477,16 @@ defmodule Platform.Tasks do
   paths (TaskRouter dispatch, kanban thumbnail, etc.) pick up the right
   agent for the phase the task is currently in.
 
+  `opts`: `:actor_user_id`, the user making the assignment, for learned
+  defaults capture (`tasks.assign_agent`, task 01a1b6a1 stage 3; see
+  `capture_agent_assignment/3`).
+
   Returns `{:ok, task}` or `{:error, changeset}`.
   """
-  @spec set_phase_assignees(%Task{}, map()) :: {:ok, %Task{}} | {:error, Ecto.Changeset.t()}
-  def set_phase_assignees(%Task{} = task, attrs_by_phase) when is_map(attrs_by_phase) do
+  @spec set_phase_assignees(%Task{}, map(), keyword()) ::
+          {:ok, %Task{}} | {:error, Ecto.Changeset.t()}
+  def set_phase_assignees(%Task{} = task, attrs_by_phase, opts \\ [])
+      when is_map(attrs_by_phase) do
     merged = merged_phase_assignees(task, attrs_by_phase)
 
     {derived_id, derived_type} =
@@ -7273,6 +7505,7 @@ defmodule Platform.Tasks do
           {:task_updated, Repo.preload(updated, [:project, :epic, :sponsor, plans: :stages])}
         )
 
+        capture_agent_assignment(task, updated, opts)
         {:ok, updated}
 
       error ->
@@ -7950,24 +8183,30 @@ defmodule Platform.Tasks do
   # transaction rollback value so the LiveView / MCP caller sees the
   # structured payload, not just the reason atom.
   defp transition_with_policy2_freeze(%Task{} = task, "in_progress") do
+    # The `PostCommit` scope (task 01a19f54 stage 3) holds the owed-fix-stage
+    # catch-up that `after_status_transition/4` queues on an exit from
+    # `blocked` until this transaction has committed, and drops it on
+    # rollback.
     result =
-      Repo.transaction(fn ->
-        case transition_task_status(task, "in_progress") do
-          {:ok, updated} ->
-            case Platform.Chat.FreezePolicy.freeze_messages_for_task(updated) do
-              {:ok, frozen_messages} ->
-                %{updated: updated, frozen: frozen_messages}
+      Platform.Tasks.PostCommit.scope(fn ->
+        Repo.transaction(fn ->
+          case transition_task_status(task, "in_progress") do
+            {:ok, updated} ->
+              case Platform.Chat.FreezePolicy.freeze_messages_for_task(updated) do
+                {:ok, frozen_messages} ->
+                  %{updated: updated, frozen: frozen_messages}
 
-              {:error, reason} ->
-                Repo.rollback({:error, reason})
-            end
+                {:error, reason} ->
+                  Repo.rollback({:error, reason})
+              end
 
-          {:error, _reason} = error ->
-            Repo.rollback(error)
+            {:error, _reason} = error ->
+              Repo.rollback(error)
 
-          {:error, _reason, _details} = error ->
-            Repo.rollback(error)
-        end
+            {:error, _reason, _details} = error ->
+              Repo.rollback(error)
+          end
+        end)
       end)
 
     case result do
@@ -8089,6 +8328,11 @@ defmodule Platform.Tasks do
 
             case task |> Task.changeset(attrs) |> Repo.update() do
               {:ok, updated} ->
+                # Task 01a19f54 stage 3: this path does not reach
+                # `after_status_transition/4`, so the owed-fix-stage catch-up
+                # on an exit from `blocked` is mirrored here too.
+                catch_up_owed_fix_stage_on_exit(task, target_status)
+
                 # The board drag is the human release the router's
                 # `needs_human` hold waits for (task 01a0665e stage 2). This
                 # path writes its own changeset instead of calling
@@ -8147,7 +8391,15 @@ defmodule Platform.Tasks do
       released =
         RuntimeSupervision.release_needs_human_holds(task.id, released_by_user_id: user_id)
 
-      if released > 0, do: TaskRouterWatcher.force_dispatch(task.id)
+      if released > 0 do
+        # Task 01a19f54 stage 3: `ReviewFailureSettlement` held the owed fix
+        # stage while this hold was open, and the status exit above ran its
+        # catch-up BEFORE the release, so it held again. The release is the
+        # event that ends the wait; settle now, before the wake, so the
+        # dispatch below has a stage to name.
+        Platform.Tasks.OwedFixStages.catch_up_task(task.id)
+        TaskRouterWatcher.force_dispatch(task.id)
+      end
 
       released
     else

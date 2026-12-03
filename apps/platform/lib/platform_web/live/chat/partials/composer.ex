@@ -65,7 +65,7 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   use PlatformWeb, :verified_routes
 
   import PlatformWeb.ChatLive.Partials.Attach, only: [attach_popover: 1, staged_tray: 1]
-  import PlatformWeb.ChatLive.Partials.MentionList, only: [mention_list: 1]
+  import PlatformWeb.ChatLive.Partials.MentionList, only: [mention_list: 1, room_agent_picker: 1]
   import PlatformWeb.ChatLive.RenderHelpers, only: [composer_empty?: 1]
   import PlatformWeb.AvatarComponents, only: [agent_avatar: 1, human_avatar: 1]
   import PlatformWeb.Components.ChatMessage, only: [chat_message: 1]
@@ -229,6 +229,11 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   The root of this template IS `#chat-message-scroller`. Do not wrap it —
   see the module doc.
   """
+  attr(:room_agent_picker, :map, default: nil)
+  attr(:can_add_room_agents?, :boolean, default: false)
+
+  attr(:embedded_context, :string, default: "meeting")
+
   def message_scroller(assigns) do
     ~H"""
     <%!-- min-h-0 is the load-bearing class here: without it, flex items
@@ -382,21 +387,35 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
                "say something to get started" invitation on top of a
                channel nobody can post to is the defect this clause exists
                to prevent. --%>
-      <.empty_state
+      <%!-- These controls sit after the padded message list. Give their
+           own last row clearance above the phone's floating chat dock. --%>
+      <div
         :if={
           not @embedded and @active_space != nil and @active_space.archived_at == nil and
             MapSet.size(@rendered_message_ids) == 0
         }
-        variant={:conversational}
+        id="empty-room-agents"
+        class="pb-[var(--phone-chrome-bottom)] lg:pb-0"
       >
-        <:system_message>
-          — no messages yet in #{masked_space_name(assigns, @active_space.name)} —
-        </:system_message>
-        <:body>
-          This space is quiet. Connect your agent and @ them to plan and work in this space.
-        </:body>
-        <:chips label="+ Add an agent" event={JS.navigate(~p"/control")} />
-      </.empty_state>
+        <.empty_state variant={:conversational}>
+          <:system_message>
+            — no messages yet in #{masked_space_name(assigns, @active_space.name)} —
+          </:system_message>
+          <:body>
+            <%= if @can_add_room_agents? do %>
+              Add an agent to this space, then @ them to start.
+            <% else %>
+              This space is quiet. Send a message to start.
+            <% end %>
+          </:body>
+          <:chips
+            :if={@can_add_room_agents?}
+            label="+ Add an agent"
+            event={JS.push("open_room_agent_picker")}
+          />
+        </.empty_state>
+        <.room_agent_picker picker={@room_agent_picker} />
+      </div>
 
       <%!-- THE SAME STATE, WORDED FOR A CALL (task 01a084bf stage 4).
 
@@ -440,8 +459,12 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
         class="px-3 py-5 text-[12.5px] leading-normal text-subtle"
         data-role="call-rail-chat-empty"
       >
-        Nothing typed yet. Messages appear here as people type them; the Transcript tab is for
-        what people say out loud.
+        <%= if @embedded_context == "studio" do %>
+          Start the conversation. Share an idea, invite your team, or @mention an agent to build together.
+        <% else %>
+          Nothing typed yet. Messages appear here as people type them; the Transcript tab is for
+          what people say out loud.
+        <% end %>
       </p>
 
       <%!-- Bottom sentinel: fires `load_newer_messages` when visible AND
@@ -527,6 +550,11 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   attr(:agent_typing_pids, :any, required: true)
   attr(:streaming_replies, :map, required: true)
   attr(:participants_map, :map, required: true)
+  # Agents a message here is waiting on (`PresenceHooks`' `:agent_busy`):
+  # "<Agent> is busy · <activity> · since <time>" while its runtime is
+  # connected and it is working on something else, "Waiting for <Agent>"
+  # while its runtime is offline and the message is held for it.
+  attr(:agent_busy, :map, default: %{})
 
   @doc """
   The agent-typing dots. Suppressed while a stream is in flight — the
@@ -552,18 +580,44 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
           assigns.streaming_replies == %{}
       )
 
+    busy =
+      assigns.agent_busy
+      |> Enum.reject(fn {pid, _} -> MapSet.member?(assigns.agent_typing_pids, pid) end)
+      |> Enum.sort_by(fn {pid, _} -> pid end)
+
+    assigns =
+      assigns
+      |> assign(:busy_entries, busy)
+      |> assign(:shown?, assigns.typing? or busy != [])
+
     ~H"""
     <%!-- Typing indicator --%>
     <div
       id="chat-typing-indicator"
       data-role="typing-indicator"
       data-typing={to_string(@typing?)}
-      hidden={!@typing?}
+      hidden={!@shown?}
       class={[
-        "flex-shrink-0 px-5 pb-1 items-center gap-2 text-xs text-subtle",
-        if(@typing?, do: "flex", else: "hidden")
+        "flex-shrink-0 px-5 pb-1 items-center gap-x-2 gap-y-0.5 flex-wrap text-xs text-subtle",
+        if(@shown?, do: "flex", else: "hidden")
       ]}
     >
+      <span
+        :for={{pid, busy} <- @busy_entries}
+        id={"agent-busy-#{pid}"}
+        data-role="agent-busy"
+        data-state={busy[:state]}
+        class="basis-full"
+      >
+        {busy_line(busy, busy_name(@participants_map, pid, busy))}
+        <span :if={busy[:state] == "busy" && match?(%DateTime{}, busy[:since])}>
+          · since
+          <PlatformWeb.Components.ChatMessage.local_time
+            id={"agent-busy-since-#{pid}"}
+            timestamp={busy[:since]}
+          />
+        </span>
+      </span>
       <span :if={@typing?} class="flex gap-0.5 items-center">
         <span
           class="inline-block size-1.5 rounded-full bg-base-content/40 animate-bounce"
@@ -586,6 +640,27 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
       </span>
     </div>
     """
+  end
+
+  @doc """
+  The text of one busy line, before its "since" time: "<Agent> is busy",
+  with " · <activity>" when the agent's activity is known; or, for a message
+  held for an offline runtime, "Waiting for <Agent> · your message will be
+  delivered when it reconnects".
+  """
+  @spec busy_line(map(), String.t()) :: String.t()
+  def busy_line(%{state: "queued"}, name),
+    do: "Waiting for #{name} · your message will be delivered when it reconnects"
+
+  def busy_line(%{activity: activity}, name) when is_binary(activity) and activity != "",
+    do: "#{name} is busy · #{activity}"
+
+  def busy_line(_busy, name), do: "#{name} is busy"
+
+  defp busy_name(participants_map, pid, busy) do
+    if Map.has_key?(participants_map, pid),
+      do: PresenceHooks.sender_name(participants_map, pid),
+      else: busy[:agent_name] || "This agent"
   end
 
   attr(:active_space, :any, required: true)
@@ -695,7 +770,7 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
         </div>
 
         <%!-- Pill-shaped compose bar --%>
-        <div class="compose-pill-bar">
+        <div class="compose-pill-bar" data-role="compose-mention-anchor">
           <%!-- The staged tray (rung 11): first in the glass field, above
                the caption line, absent when nothing is staged. --%>
           <%!-- The tray comes and goes (a pasted image stages while the
@@ -734,23 +809,23 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
                (`phx-update="ignore"`); ComposeInput serializes it to ADR
                0037 `@[Name]` text in the hidden `compose[text]` input on
                every edit, which is what `phx-change` and `phx-submit` read.
-               That input is `type="text"` with the `hidden` attribute, not
-               `type="hidden"`: it is equally invisible, unfocusable and
-               absent from the accessibility tree, and LiveViewTest's
-               `form/3` accepts a typed value for it, which it refuses for a
-               hidden input (one fixed value only). The explicit
+               That input is a `<textarea>` with the `hidden` attribute:
+               an `<input type="text">` strips line breaks from its value, so
+               every Return and Shift+Enter was lost at send (task 01a1b671).
+               Not `type="hidden"`: LiveViewTest's `form/3` refuses a typed
+               value for a hidden input (one fixed value only), and the
+               textarea is equally invisible, unfocusable and absent from
+               the accessibility tree. The explicit
                `tabindex="0"` is what lets `JS.focus/1` (Reply on an agent
                message, task 01a174f5 stage 2) take it: Chrome reports a
                contenteditable's `tabIndex` as -1, and LiveView's
                focusability check reads that property. --%>
-          <input
-            type="text"
+          <textarea
             name="compose[text]"
             id="compose_text_value"
-            value={Phoenix.HTML.Form.normalize_value("text", @compose_form[:text].value)}
             hidden
             autocomplete="off"
-          />
+          >{Phoenix.HTML.Form.normalize_value("textarea", @compose_form[:text].value)}</textarea>
           <div
             id={@compose_form[:text].id}
             class="compose-field"
@@ -764,7 +839,7 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
             aria-controls="compose-mention-list"
             aria-multiline="true"
             aria-label="Message"
-            enterkeyhint="send"
+            enterkeyhint="enter"
             data-draft-key={if @active_space, do: "chat-draft:" <> @active_space.id, else: nil}
             data-placeholder={
               if @staged?,

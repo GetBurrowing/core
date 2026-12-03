@@ -106,6 +106,18 @@ defmodule PlatformWeb.ChatLiveMembersTest do
     )
   end
 
+  # The same assertion as before: exactly one agent row after the add. On a
+  # failure the message also carries observations taken after the failed
+  # action. A passing run does no extra work.
+  defp one_agent_row!(space, actor, agent, view) do
+    assert [row] = agent_rows(space.id, agent.id)
+    row
+  rescue
+    error in ExUnit.AssertionError ->
+      diagnostics = Platform.ChatSummonDiagnostics.describe(space, actor, agent, view)
+      reraise %{error | message: error.message <> "\n\n" <> diagnostics}, __STACKTRACE__
+  end
+
   defp agent_row_selector(agent),
     do: "#{@popover} [data-role=members-agent-row][data-agent-id='#{agent.id}']"
 
@@ -306,6 +318,82 @@ defmodule PlatformWeb.ChatLiveMembersTest do
     assert has_element?(view, "#{@add_form} button", "Add agent")
   end
 
+  describe "Add agent picker: present agents read Already here (task 01a1f0d1 stage 3)" do
+    defp agent_option(agent), do: "#{@add_form} option[value='#{agent.id}']"
+
+    test "a present agent is a disabled Already here option; an absent one is enabled",
+         %{conn: conn} do
+      admin = user!("admin")
+      space = owned_channel!(admin)
+      present = agent!("Present")
+      absent = agent!("Absent")
+      {:ok, _} = Chat.admin_add_agent(space, admin.id, present.id)
+
+      view = conn |> live_as(admin, ~p"/chat/#{space.slug}") |> open_members()
+
+      assert has_element?(view, "#{agent_option(present)}[disabled]", "Already here")
+      assert has_element?(view, agent_option(present), "#{present.name} · Already here")
+      assert has_element?(view, "#{agent_option(absent)}:not([disabled])", absent.name)
+      refute has_element?(view, agent_option(absent), "Already here")
+      assert has_element?(view, "#{@add_form} select:not([disabled])")
+      refute has_element?(view, @add_form, "No agents left to add")
+    end
+
+    test "with only present agents the picker says none are left", %{conn: conn} do
+      admin = user!("admin")
+      space = owned_channel!(admin)
+      present = agent!("OnlyPresent")
+      {:ok, _} = Chat.admin_add_agent(space, admin.id, present.id)
+
+      # Archive every other summonable agent the shared DB may hold for this
+      # test's view: the space has no workspace, so all agents are eligible.
+      from(a in Agent, where: a.id != ^present.id and a.status != "archived")
+      |> Repo.update_all(set: [status: "archived"])
+
+      view = conn |> live_as(admin, ~p"/chat/#{space.slug}") |> open_members()
+
+      assert has_element?(view, "#{agent_option(present)}[disabled]", "Already here")
+      assert has_element?(view, @add_form, "No agents left to add")
+      assert has_element?(view, "#{@add_form} select[disabled]")
+    end
+
+    test "a renamed present agent reads under its new name", %{conn: conn} do
+      admin = user!("admin")
+      space = owned_channel!(admin)
+      agent = agent!("UX")
+      {:ok, _} = Chat.admin_add_agent(space, admin.id, agent.id)
+      {:ok, _} = agent |> Agent.changeset(%{name: "Loki"}) |> Repo.update()
+
+      view = conn |> live_as(admin, ~p"/chat/#{space.slug}") |> open_members()
+
+      assert has_element?(view, "#{agent_option(agent)}[disabled]", "Loki · Already here")
+
+      option_texts =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(agent_option(agent))
+        |> Enum.map(&LazyHTML.text/1)
+
+      assert Enum.map(option_texts, &String.trim/1) == ["Loki · Already here"]
+    end
+
+    test "forcing a present agent through is refused with no duplicate row", %{conn: conn} do
+      admin = user!("admin")
+      space = owned_channel!(admin)
+      agent = agent!("Dup")
+      {:ok, _} = Chat.admin_add_agent(space, admin.id, agent.id)
+      view = conn |> live_as(admin, ~p"/chat/#{space.slug}") |> open_members()
+
+      view
+      |> with_target("#chat-members")
+      |> render_hook("members_add_agent", %{"agent_id" => agent.id})
+
+      assert render(view) =~ "is already in this channel."
+      assert length(agent_rows(space.id, agent.id)) == 1
+    end
+  end
+
   test "a member forging members_add_agent gets a flash and the DB is unchanged",
        %{conn: conn} do
     admin = user!("admin")
@@ -318,7 +406,9 @@ defmodule PlatformWeb.ChatLiveMembersTest do
     |> with_target("#chat-members")
     |> render_hook("members_add_agent", %{"agent_id" => agent.id})
 
-    assert render(view) =~ "Only a channel admin can bring agents into this channel."
+    assert render(view) =~
+             "Only a channel, org, or root admin can bring agents into this channel."
+
     assert agent_rows(space.id, agent.id) == []
   end
 
@@ -338,7 +428,9 @@ defmodule PlatformWeb.ChatLiveMembersTest do
     |> with_target("#chat-members")
     |> render_hook("members_remove_agent", %{"participant_id" => row.id})
 
-    assert render(view) =~ "Only a channel admin can remove agents from this channel."
+    assert render(view) =~
+             "Only a channel, org, or root admin can remove agents from this channel."
+
     assert [_] = agent_rows(space.id, agent.id)
     assert has_element?(view, agent_row_selector(agent))
   end
@@ -396,6 +488,9 @@ defmodule PlatformWeb.ChatLiveMembersTest do
     space = owned_channel!(admin)
     agent = agent!("Refused")
     member = user!("member")
+    # Past the first-use AI disclosure, which an `@[<slug>]` now raises
+    # (task 01a1934d stage 7); this test is about the notice's link.
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(member.id)
     view = live_as(conn, member, ~p"/chat/#{space.slug}")
 
     view
@@ -776,7 +871,7 @@ defmodule PlatformWeb.ChatLiveMembersTest do
       |> with_target("#chat-members")
       |> render_hook("members_add_person", %{"user_id" => eve.id})
 
-      assert render(view) =~ "Only a channel admin can add people to this channel."
+      assert render(view) =~ "Only a channel, org, or root admin can add people to this channel."
       assert user_rows(space, eve) == []
     end
 
@@ -955,6 +1050,83 @@ defmodule PlatformWeb.ChatLiveMembersTest do
 
       assert has_element?(view_b, person_selector(hal))
       refute hal.id in person_options(view_b)
+    end
+  end
+
+  for authority <- [:org_admin, :root_admin] do
+    test "#{authority} adds and removes agents without promotion and rechecks revocation", %{
+      conn: conn
+    } do
+      owner = user!("owner")
+      actor = user!("authority")
+      space = owned_channel!(owner)
+
+      space =
+        space
+        |> Ecto.Changeset.change(org_id: Platform.Tenancy.get_org_by_slug!("initech").id)
+        |> Repo.update!()
+
+      org_id =
+        if unquote(authority) == :root_admin, do: Tenancy.get_root_org().id, else: space.org_id
+
+      if unquote(authority) == :root_admin do
+        %Platform.Tenancy.OrgMembership{}
+        |> Platform.Tenancy.OrgMembership.changeset(%{
+          user_id: actor.id,
+          org_id: space.org_id,
+          role: "member",
+          external: false
+        })
+        |> Repo.insert!()
+      end
+
+      membership =
+        %OrgMembership{}
+        |> OrgMembership.changeset(%{
+          user_id: actor.id,
+          org_id: org_id,
+          role: "admin",
+          external: false
+        })
+        |> Repo.insert!()
+
+      agent = agent!("Authority")
+      view = conn |> live_as(actor, ~p"/chat/#{space.slug}") |> open_members()
+      assert has_element?(view, @add_form)
+
+      view
+      |> with_target("#chat-members")
+      |> render_hook("members_add_agent", %{"agent_id" => agent.id})
+
+      row = one_agent_row!(space, actor, agent, view)
+      assert row.history_visible_from != nil
+      assert role_in_db(space, actor) == "member"
+
+      view
+      |> with_target("#chat-members")
+      |> render_hook("members_remove_agent", %{"participant_id" => row.id})
+
+      assert agent_rows(space.id, agent.id) == []
+
+      view
+      |> with_target("#chat-members")
+      |> render_hook("members_add_agent", %{"agent_id" => agent.id})
+
+      assert [row] = agent_rows(space.id, agent.id)
+      membership |> Ecto.Changeset.change(role: "member") |> Repo.update!()
+
+      view
+      |> with_target("#chat-members")
+      |> render_hook("members_remove_agent", %{"participant_id" => row.id})
+
+      assert [_] = agent_rows(space.id, agent.id)
+      other = agent!("Revoked")
+
+      view
+      |> with_target("#chat-members")
+      |> render_hook("members_add_agent", %{"agent_id" => other.id})
+
+      assert agent_rows(space.id, other.id) == []
     end
   end
 end

@@ -4,20 +4,37 @@ defmodule PlatformWeb.CalendarLive do
   import PlatformWeb.CalendarLive.Components
 
   alias Platform.Calendar, as: Events
-  alias Platform.Calendar.Event
+  alias Platform.Calendar.{Authoring, Draft}
+  alias PlatformWeb.CalendarLive.{Agenda, Editor, Mobile}
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.MeetingLive.LiveInvites
   alias PlatformWeb.TimeEntry
+
+  # The phone window (canvas 01a2111c): two weeks back, six ahead, then
+  # four weeks at a time as the agenda scrolls.
+  @m_chunk 28
+  @m_before 14
+  @m_after 42
+  @m_horizon 730
 
   @impl true
   def mount(_params, _session, socket) do
     zone = CalendarWindow.resolve_time_zone(get_connect_params(socket)["timezone"]) || "Etc/UTC"
 
+    meetings_on = Platform.Access.module_access?(socket.assigns.access_scope, :meetings)
+
+    # The viewer's projects, read once per connected mount: the meeting
+    # subscriptions below and Meet now's project menu both use them.
+    own_projects =
+      if connected?(socket),
+        do: Platform.Tasks.list_projects_for_user(socket.assigns.current_user_record),
+        else: []
+
     if connected?(socket) do
       Events.subscribe(socket.assigns.access_scope)
+      Draft.subscribe(socket.assigns.access_scope)
 
-      Platform.Tasks.list_projects_for_user(socket.assigns.current_user_record)
-      |> Enum.each(&Platform.Meetings.subscribe_to_project_meetings(&1.id))
+      Enum.each(own_projects, &Platform.Meetings.subscribe_to_project_meetings(&1.id))
 
       Process.send_after(self(), :calendar_tick, 60_000)
     end
@@ -26,6 +43,16 @@ defmodule PlatformWeb.CalendarLive do
 
     {:ok,
      socket
+     |> assign(:meet_now_projects, if(meetings_on, do: own_projects, else: []))
+     |> assign(
+       :meet_now_default_id,
+       if(meetings_on and own_projects != [],
+         do:
+           Platform.Mobile.AppEntities.default_meeting_project_id(
+             socket.assigns.current_user_record
+           )
+       )
+     )
      |> assign(:page_title, "Calendar")
      |> assign(:zone, zone)
      |> assign(:today, today)
@@ -33,32 +60,44 @@ defmodule PlatformWeb.CalendarLive do
      |> assign(:sel_day, today)
      |> assign(:mini_month, Date.beginning_of_month(today))
      |> assign(:calendars_shown, %{})
-     |> assign(
-       :meetings_on,
-       Platform.Access.module_access?(socket.assigns.access_scope, :meetings)
-     )
+     |> assign(:meetings_on, meetings_on)
      |> assign(:view, "week")
+     |> assign(
+       :m_week_start,
+       Agenda.week_start((get_connect_params(socket) || %{})["week_start"])
+     )
+     |> seed_mobile(today)
      |> assign(:selected, nil)
+     |> assign(:calendar_day_selected, nil)
+     |> assign(:calendar_day_open_seq, 0)
+     |> assign(:past, nil)
      |> assign(:meeting_cancel_state, :idle)
-     |> assign(:editing, nil)
-     |> assign(:editor_error, nil)
-     |> assign(:editor_fields, [])
+     |> assign(:meeting_delete_state, :idle)
+     |> assign(:projects, [])
      |> assign(feed_url: nil, feed_old: nil, feed_modal: false, feed_exists?: false)
      |> assign(ext_error: nil, ext_url: nil, ext_label: nil)
      |> assign(calendar_grants: [], agent_choices: [], agent_rows: [])
      |> assign(:grant_form, agent_grant_form(nil, nil))
-     |> assign(:form, to_form(%{}, as: :event))
-     |> LiveInvites.seed()}
+     |> LiveInvites.seed()
+     |> Editor.seed()
+     |> seed_plan()}
   end
 
   @impl true
   def handle_params(params, _url, socket) do
     view = if params["view"] in ~w(week month), do: params["view"], else: "week"
 
+    # `?date=` also puts the phone agenda (and its strip) on that day.
     socket =
       case Date.from_iso8601(params["date"] || "") do
-        {:ok, date} -> put_day(socket, date)
-        _ -> socket
+        {:ok, date} ->
+          socket
+          |> put_day(date)
+          |> assign(m_focus: date, m_today_visible: date == socket.assigns.today)
+          |> m_ensure(date)
+
+        _ ->
+          socket
       end
 
     # Week and Month share one cursor: Month starts at the selected day's
@@ -70,7 +109,12 @@ defmodule PlatformWeb.CalendarLive do
         true -> put_cursor(socket, socket.assigns.sel_day)
       end
 
-    socket = socket |> assign(:view, view) |> reload()
+    socket =
+      socket
+      |> assign(:view, view)
+      |> assign(m_sheet: false, m_create: false)
+      |> m_menu(false)
+      |> reload()
 
     # `?select=<id>` opens that entry's details (the Inbox consent card's
     # "See it on the calendar" lands here with the hold's id).
@@ -80,14 +124,42 @@ defmodule PlatformWeb.CalendarLive do
         _ -> socket
       end
 
+    # `?meeting=<id>`: a call record's own event (task 01a1b8a5 stage 4) —
+    # the retired /meetings list's selection, a call room's way back, and a
+    # Past events row. Re-resolved through the viewer scope; a meeting the
+    # viewer cannot see opens plain Calendar, like a stale id.
+    socket =
+      case params["meeting"] do
+        id when is_binary(id) and id != "" -> open_meeting_link(socket, id)
+        _ -> socket
+      end
+
+    socket = assign_past(socket, params)
+
+    # `?draft=<token>`: an agent's draft link (task 01a1b8a5 stage 3). It
+    # opens the ONE editor on the draft for its owner only; anyone else, an
+    # expired or a spent link gets a reason and nothing else.
+    socket =
+      case params["draft"] do
+        token when is_binary(token) and token != "" -> open_draft_link(socket, token)
+        _ -> socket
+      end
+
     socket =
       cond do
-        socket.assigns.live_action == :settings -> load_settings(socket, nil)
+        socket.assigns.live_action == :settings ->
+          load_settings(socket, nil)
+
         # `?new=1`: the list pane's "+ New" on /calendar/booking. With
         # `date` and `start` (task 01a1986e) it opens on that day and time;
         # either one that does not parse falls back to today / 14:00.
-        params["new"] == "1" -> new_event_at(socket, new_day(params, socket), new_minute(params))
-        true -> socket
+        params["new"] == "1" ->
+          socket
+          |> new_event_at(new_day(params, socket), new_minute(params))
+          |> Editor.put_call_project(params["project"])
+
+        true ->
+          socket
       end
 
     {:noreply, socket}
@@ -117,10 +189,48 @@ defmodule PlatformWeb.CalendarLive do
     {:noreply, reload(socket)}
   end
 
+  # Past events (task 01a1b8a5 stage 4) is URL state (`?past=1`), so Close
+  # patches it away and keeps the view and day the viewer was on.
+  def handle_event("close_past", _, socket) do
+    %{view: view, sel_day: day} = socket.assigns
+    {:noreply, push_patch(socket, to: ~p"/calendar?#{%{view: view, date: Date.to_iso8601(day)}}")}
+  end
+
   def handle_event("today", _, socket) do
     today = today(socket.assigns.zone)
     {:noreply, socket |> assign(:today, today) |> put_day(today) |> reload()}
   end
+
+  def handle_event(
+        "calendar_day_open",
+        %{"key" => key, "date" => date, "placement" => placement},
+        socket
+      )
+      when placement in ~w(week-desktop week-phone month-desktop month-phone agenda-phone day-phone) do
+    socket = reload(socket)
+
+    selected =
+      Enum.find(all_day_entries(socket.assigns), fn entry ->
+        entry.key == key and Date.to_iso8601(entry.day) == date
+      end)
+
+    seq = socket.assigns.calendar_day_open_seq + 1
+
+    selected =
+      if selected do
+        selected
+        |> Map.put(:trigger_id, day_chip_id(placement, selected.key, selected.day))
+        |> Map.put(:open_seq, seq)
+        |> Map.put(:placement, placement)
+      end
+
+    {:noreply, assign(socket, calendar_day_selected: selected, calendar_day_open_seq: seq)}
+  end
+
+  def handle_event("calendar_day_open", _, socket), do: {:noreply, socket}
+
+  def handle_event("calendar_day_close", _, socket),
+    do: {:noreply, assign(socket, :calendar_day_selected, nil)}
 
   # A phone day-strip tap: the single-day column follows, the week stays.
   def handle_event("select_day", %{"date" => value}, socket) do
@@ -145,6 +255,123 @@ defmodule PlatformWeb.CalendarLive do
     end
   end
 
+  # ── phone: agenda, Day view, week strip, month, sheets (canvas 01a2111c) ─
+
+  def handle_event("m_view", %{"view" => view}, socket) when view in ~w(agenda day) do
+    socket = m_menu(socket, false)
+
+    %{m_view: was, m_today_visible: today_visible, m_focus: focus, today: today} =
+      socket.assigns
+
+    cond do
+      view == was ->
+        {:noreply, socket}
+
+      # Day opens on today while today is on screen, else on the day the
+      # agenda was reading.
+      view == "day" ->
+        day = if today_visible, do: today, else: focus
+
+        {:noreply, socket |> assign(:m_view, "day") |> put_day(day) |> m_ensure(day) |> reload()}
+
+      true ->
+        day = socket.assigns.sel_day
+
+        {:noreply,
+         socket
+         |> assign(m_view: "agenda", m_focus: day, m_today_visible: day == today)
+         |> m_ensure(day)
+         |> reload()
+         |> push_event("m-agenda-scroll", %{date: Date.to_iso8601(day)})}
+    end
+  end
+
+  # A strip day, a month cell: the agenda jumps there; Day view shows it.
+  def handle_event("m_pick", %{"date" => value}, socket) do
+    case Date.from_iso8601(value) do
+      {:ok, date} -> {:noreply, socket |> assign(:m_month_open, false) |> m_go(date)}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("m_today", _, socket) do
+    today = today(socket.assigns.zone)
+    {:noreply, socket |> assign(:today, today) |> m_go(today)}
+  end
+
+  # Day view's ‹ › and its sideways swipe.
+  def handle_event("m_step", %{"direction" => direction}, socket) do
+    sign = if direction == "previous", do: -1, else: 1
+    {:noreply, m_go(socket, Date.add(socket.assigns.sel_day, sign))}
+  end
+
+  # A swipe on the week strip moves a week, in either view.
+  def handle_event("m_strip_step", %{"direction" => direction}, socket) do
+    sign = if direction == "previous", do: -7, else: 7
+
+    anchor =
+      if socket.assigns.m_view == "day",
+        do: socket.assigns.sel_day,
+        else: Agenda.week_first(socket.assigns.m_focus, socket.assigns.m_week_start)
+
+    {:noreply, m_go(socket, Date.add(anchor, sign))}
+  end
+
+  # The agenda hook: the day at the top of the list and whether today is
+  # on screen. The strip follows the first; the Today button the second.
+  def handle_event("m_agenda_focus", %{"date" => value} = params, socket) do
+    case Date.from_iso8601(to_string(value)) do
+      {:ok, date} ->
+        {:noreply,
+         socket
+         |> assign(m_focus: date, m_today_visible: params["today_visible"] == true)
+         |> m_assign_busy()}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # Scrolled near either end: at least four more weeks that way, and on
+  # through any empty stretch to the next event (up to two years), so the
+  # list always grows and the agenda never dead-ends on an empty run.
+  def handle_event("m_agenda_more", %{"direction" => direction}, socket)
+      when direction in ~w(earlier later) do
+    {:reply, %{}, socket |> m_extend(direction) |> m_load() |> m_recheck_day_selected()}
+  end
+
+  def handle_event("m_month_toggle", _, socket) do
+    %{m_month_open: open, m_view: view, sel_day: sel_day, m_focus: focus} = socket.assigns
+    anchor = if view == "day", do: sel_day, else: focus
+
+    {:noreply,
+     socket
+     |> assign(m_month_open: !open, m_month: Date.beginning_of_month(anchor))
+     |> m_assign_month_busy()}
+  end
+
+  def handle_event("m_month_nav", %{"direction" => direction}, socket) do
+    sign = if direction == "previous", do: -1, else: 1
+
+    {:noreply,
+     socket
+     |> assign(:m_month, shift_month(socket.assigns.m_month, sign))
+     |> m_assign_month_busy()}
+  end
+
+  # The "Calendar ▾" title menu in the phone top bar: the calendar pages
+  # (Booking links, Settings, Past events) and, when row 1 has no room for
+  # it, Agenda | Day.
+  def handle_event("m_menu_toggle", _, socket),
+    do: {:noreply, m_menu(socket, !socket.assigns.m_menu)}
+
+  def handle_event("m_menu_close", _, socket), do: {:noreply, m_menu(socket, false)}
+
+  def handle_event("m_sheet_open", _, socket), do: {:noreply, assign(socket, :m_sheet, true)}
+  def handle_event("m_sheet_close", _, socket), do: {:noreply, assign(socket, :m_sheet, false)}
+  def handle_event("m_create_open", _, socket), do: {:noreply, assign(socket, :m_create, true)}
+  def handle_event("m_create_close", _, socket), do: {:noreply, assign(socket, :m_create, false)}
+
   def handle_event("mini_month", %{"direction" => direction}, socket) do
     sign = if direction == "previous", do: -1, else: 1
     {:noreply, assign(socket, :mini_month, shift_month(socket.assigns.mini_month, sign))}
@@ -154,7 +381,10 @@ defmodule PlatformWeb.CalendarLive do
     shown = socket.assigns.calendars_shown
 
     {:noreply,
-     socket |> assign(:calendars_shown, Map.put(shown, key, not shown?(shown, key))) |> reload()}
+     socket
+     |> assign(:calendars_shown, Map.put(shown, key, not shown?(shown, key)))
+     |> m_reopen_ends()
+     |> reload()}
   end
 
   def handle_event("new_at", %{"date" => date, "minute" => minute}, socket) do
@@ -165,6 +395,106 @@ defmodule PlatformWeb.CalendarLive do
       _ -> {:noreply, socket}
     end
   end
+
+  # ── Scheduling language (v7 `#quick-plan`, task 01a1b8a5 stage 3) ─────
+  #
+  # The owner's words go, unparsed, to a calendar agent they granted
+  # `create`, as a message in their DM with it (`Draft.ask/4`, through
+  # `Chat.post_to_agent_dm/4`). The agent's replies arrive on that DM's
+  # topic and are shown here; its `calendar_draft` call arrives on the
+  # owner's draft topic and offers Review draft, which opens the ONE editor.
+  # An agent that is not connected gets nothing, and + New still works.
+  def handle_event("plan_change", %{"plan" => params}, socket) do
+    plan = socket.assigns.plan
+
+    agent_id =
+      if Enum.any?(plan.agents, &(&1.id == params["agent_id"])),
+        do: params["agent_id"],
+        else: plan.agent_id
+
+    {:noreply,
+     assign(socket, :plan, %{
+       plan
+       | text: to_string(params["text"] || plan.text),
+         agent_id: agent_id
+     })}
+  end
+
+  def handle_event("plan_change", _params, socket), do: {:noreply, socket}
+
+  def handle_event("plan_submit", %{"plan" => params}, socket) do
+    {:noreply, socket} = handle_event("plan_change", %{"plan" => params}, socket)
+    plan = %{socket.assigns.plan | agents: draft_agents(socket)}
+
+    result =
+      if plan.status in [:waiting, :slow],
+        do: {:error, :busy},
+        else:
+          Draft.ask(socket.assigns.access_scope, plan.agent_id, plan.text,
+            time_zone: socket.assigns.zone,
+            today: today(socket.assigns.zone)
+          )
+
+    case result do
+      {:ok, %{space: space, message: message, request_key: key}} ->
+        if is_nil(plan.space) or plan.space.id != space.id,
+          do: Platform.Chat.PubSub.subscribe(space.id)
+
+        Process.send_after(self(), {:plan_slow, key}, 90_000)
+
+        {:noreply,
+         assign(socket, :plan, %{
+           plan
+           | status: :waiting,
+             space: space,
+             request_key: key,
+             sent_at: message.inserted_at,
+             replies: [],
+             draft: nil,
+             error: nil
+         })}
+
+      {:error, :busy} ->
+        {:noreply, socket}
+
+      {:error, :blank} ->
+        {:noreply,
+         assign(socket, :plan, %{
+           plan
+           | status: :failed,
+             error: "Describe what you want to schedule first."
+         })}
+
+      {:error, :unavailable} ->
+        {:noreply, assign(socket, :plan, %{plan | status: :unavailable, error: nil})}
+
+      {:error, _} ->
+        {:noreply, assign(socket, :plan, %{plan | status: :failed, error: nil})}
+    end
+  end
+
+  def handle_event("plan_submit", _params, socket), do: {:noreply, socket}
+
+  def handle_event("plan_reset", _params, socket) do
+    plan = socket.assigns.plan
+    {:noreply, assign(socket, :plan, %{fresh_plan(draft_agents(socket)) | space: plan.space})}
+  end
+
+  def handle_event("plan_open_draft", _params, socket) do
+    case socket.assigns.plan.draft do
+      %{id: id} ->
+        case Draft.get(socket.assigns.access_scope, id) do
+          {:ok, draft} -> {:noreply, open_agent_draft(socket, draft)}
+          {:error, reason} -> {:noreply, put_flash(socket, :error, draft_refusal(reason))}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # An answer to one of the agent's attendee questions inside the editor.
+  def handle_event("draft_resolve", params, socket), do: Editor.resolve(socket, params)
 
   # ── Calendar settings: agents (v4 `Agents with calendar access`) ────────
 
@@ -237,35 +567,54 @@ defmodule PlatformWeb.CalendarLive do
         _ -> socket.assigns.today
       end
 
-    {:noreply, new_event_at(socket, day, 14 * 60)}
+    {:noreply, socket |> assign(:m_create, false) |> new_event_at(day, 14 * 60)}
   end
 
   def handle_event("new_event", _, socket),
     do: {:noreply, new_event_at(socket, socket.assigns.today, 14 * 60)}
 
-  # The New editor's Meeting side (task 01a1986e). Calendar does not build
-  # meetings: it hands the form's date and start to the MeetingLive
-  # scheduling sheet, which owns the one create path and returns here after
-  # Create. Only a NEW editor with Meetings on offers it.
-  def handle_event(
-        "new_meeting",
-        _,
-        %{assigns: %{meetings_on: true, editing: %Event{id: nil}}} = socket
-      ) do
-    params = socket.assigns.form.params
+  # Meet now: an instant room through the meetings list's own create path
+  # (`MeetingLive.start_instant_room/3`). A plain press lands in the viewer's
+  # default project; the button's menu sends `project_id`, which is checked
+  # here against the viewer's own projects, read fresh: a client can send
+  # any id. No calendar event is written here and nothing goes to an
+  # external calendar. A viewer without the meetings module, with no
+  # project, or naming a project that is not theirs gets a flash and no room.
+  def handle_event("meet_now", params, socket) do
+    if socket.assigns.meetings_on do
+      case meet_now_project_id(socket.assigns.current_user_record, params) do
+        {:ok, project_id} ->
+          PlatformWeb.MeetingLive.start_instant_room(
+            assign(socket, :m_create, false),
+            Platform.Mobile.AppEntities.meet_now_name(DateTime.utc_now()),
+            project_id
+          )
 
-    query =
-      %{
-        schedule: "true",
-        from: "calendar",
-        date: params["date"] || "",
-        start_time: params["start"] || ""
-      }
+        {:error, :no_project} ->
+          {:noreply, put_flash(socket, :error, "Create a project before starting a meeting.")}
 
-    {:noreply, push_navigate(socket, to: ~p"/meetings?#{query}")}
+        {:error, :not_your_project} ->
+          {:noreply, put_flash(socket, :error, "You can't start a meeting in that project.")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "You don't have access to meetings.")}
+    end
   end
 
-  def handle_event("new_meeting", _, socket), do: {:noreply, socket}
+  # A range dragged on the week grid (calendar_selection.js): the editor
+  # opens on it and NOTHING is saved; Create event is the only write. The
+  # hook sends local minutes in the viewer's zone on one day; anything out
+  # of range, reversed or empty is normalized or refused here as well.
+  def handle_event("select_range", %{"date" => date} = params, socket) do
+    with {:ok, date} <- Date.from_iso8601(to_string(date)),
+         {a, ""} <- Integer.parse(to_string(params["start"])),
+         {b, ""} <- Integer.parse(to_string(params["end"])),
+         {start, finish} <- normalize_range(a, b) do
+      {:noreply, socket |> Editor.open_new(date, start, finish)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
 
   # Details (app.js `renderDetails`): a chip opens its entry; `start` picks
   # the occurrence of a recurring event.
@@ -277,6 +626,7 @@ defmodule PlatformWeb.CalendarLive do
       socket
       |> LiveInvites.seed()
       |> assign(:meeting_cancel_state, :idle)
+      |> assign(:meeting_delete_state, :idle)
       |> select_entry(kind, id, params["start"])
 
     if socket.assigns.selected,
@@ -288,9 +638,29 @@ defmodule PlatformWeb.CalendarLive do
 
   def handle_event("close_details", _, socket), do: {:noreply, close_details(socket)}
 
-  # Escape closes the editor first, then the details (app.js keydown).
-  def handle_event("escape", _, %{assigns: %{editing: %Event{}}} = socket),
-    do: {:noreply, close_editor(socket)}
+  # Escape closes the editor first, then the details (app.js keydown). This
+  # is the ONE Escape binding: the editor's X, Cancel and backdrop push
+  # `close_editor`, and nothing else listens for Escape, so a keypress
+  # closes exactly one layer.
+  # The phone sheets and menu close first: they sit over everything else.
+  def handle_event("escape", _, %{assigns: %{m_menu: true}} = socket),
+    do: {:noreply, m_menu(socket, false)}
+
+  def handle_event("escape", _, %{assigns: %{m_month_open: true}} = socket),
+    do: {:noreply, assign(socket, :m_month_open, false)}
+
+  def handle_event("escape", _, %{assigns: %{m_sheet: true}} = socket),
+    do: {:noreply, assign(socket, :m_sheet, false)}
+
+  def handle_event("escape", _, %{assigns: %{m_create: true}} = socket),
+    do: {:noreply, assign(socket, :m_create, false)}
+
+  def handle_event("escape", _, %{assigns: %{calendar_day_selected: selected}} = socket)
+      when not is_nil(selected),
+      do: {:noreply, assign(socket, :calendar_day_selected, nil)}
+
+  def handle_event("escape", _, %{assigns: %{editor: %{}}} = socket),
+    do: {:noreply, Editor.seed(socket)}
 
   # Escape while the Cancel meeting inset is open collapses the inset only,
   # not the details (task 01a19e7f stage 4).
@@ -298,9 +668,14 @@ defmodule PlatformWeb.CalendarLive do
       when state in [:confirming, :error],
       do: {:noreply, assign(socket, :meeting_cancel_state, :idle)}
 
+  # Same for the Delete inset (task 01a1b281 stage 4).
+  def handle_event("escape", _, %{assigns: %{meeting_delete_state: state}} = socket)
+      when state in [:confirming, :error],
+      do: {:noreply, assign(socket, :meeting_delete_state, :idle)}
+
   def handle_event("escape", _, socket), do: {:noreply, close_details(socket)}
 
-  def handle_event("close_editor", _, socket), do: {:noreply, close_editor(socket)}
+  def handle_event("close_editor", _, socket), do: {:noreply, Editor.seed(socket)}
 
   # ── Live invites in the meeting details (task 01a19e7b stage 2) ─────────
   #
@@ -382,6 +757,87 @@ defmodule PlatformWeb.CalendarLive do
     end
   end
 
+  # ── Delete meeting in the details (task 01a1b281 stage 4) ────────────────
+  #
+  # `PlatformWeb.Components.Meetings.DeleteMeeting`'s events, under the
+  # cancel row's rule: the meeting is the entry the open details were built
+  # from, never a payload value, and `Meetings.delete_meeting_for_user/2`
+  # reloads it through the viewer scope and re-checks the rule.
+  def handle_event("delete_meeting_open", _params, socket) do
+    case socket.assigns.selected do
+      %{kind: "meeting", can_delete: true} ->
+        {:noreply, assign(socket, :meeting_delete_state, :confirming)}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("delete_meeting_keep", _params, socket) do
+    case socket.assigns.meeting_delete_state do
+      :working -> {:noreply, socket}
+      _ -> {:noreply, assign(socket, :meeting_delete_state, :idle)}
+    end
+  end
+
+  def handle_event("delete_meeting_confirm", _params, socket) do
+    case {socket.assigns.selected, socket.assigns.meeting_delete_state} do
+      {_selected, :working} ->
+        {:noreply, socket}
+
+      {%{kind: "meeting", can_delete: true, entry: %{meeting: %{id: id}}}, _state} ->
+        viewer = socket.assigns.current_user_record
+
+        {:noreply,
+         socket
+         |> assign(:meeting_delete_state, :working)
+         |> start_async(:delete_meeting, fn ->
+           Platform.Meetings.delete_meeting_for_user(id, viewer)
+         end)}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # ── Edit on a meeting's details (task 01a1b281 stage 3, absorbed) ────────
+  #
+  # Opens the ONE Calendar editor (task 01a1b8a5 stage 2) on the entry the
+  # open details were built from, never a payload id. `Authoring.load_draft/2`
+  # loads it through the viewer scope with `Meetings.can_edit_meeting?/3`,
+  # and the editor re-checks that on every later event.
+  def handle_event("meeting_edit_open", _params, socket) do
+    case socket.assigns.selected do
+      %{kind: "meeting", entry: %{meeting: %{id: id}}} ->
+        {_, socket} = Editor.open_existing(socket, {:meeting, id})
+        {:noreply, socket}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # The editor's staged-people events: the same names and the same
+  # `InviteeStaging` as the /meetings Edit meeting form.
+  def handle_event("meeting_edit_" <> _ = event, params, socket),
+    do: Editor.people(socket, event, params)
+
+  # The viewer's own answer to their invite: Accept / Maybe / Decline in the
+  # meeting details. The meeting is the open selection, never a client
+  # value; `respond_to_invite/3` refuses a viewer holding no live invite.
+  def handle_event("meeting_rsvp", %{"status" => status}, socket) do
+    meeting = selected_meeting!(socket)
+
+    case Platform.Meetings.respond_to_invite(
+           meeting,
+           socket.assigns.current_user_record,
+           status
+         ) do
+      {:ok, _status} -> {:noreply, refresh_selected(socket)}
+      {:error, _reason} -> {:noreply, put_flash(socket, :error, "Couldn’t save your answer.")}
+    end
+  end
+
   # One guest row's link expiry, and a new link for a lapsed row (task
   # 01a19ea6), under the same rule as staging: the meeting is the open
   # selection, and `LiveInvites` checks the invite id against it.
@@ -398,17 +854,8 @@ defmodule PlatformWeb.CalendarLive do
     {:noreply, socket |> LiveInvites.renew(meeting, params, inviter_id) |> refresh_selected()}
   end
 
-  # Approve / Revert on a tentative hold: the same AgentAccess.handle/4 the
-  # Inbox consent card calls, keyed by the hold's consent.
-  def handle_event("consent", %{"verb" => verb}, socket) when verb in ~w(approve revert) do
-    with %{kind: "tentative", id: hold_id} <- socket.assigns.selected,
-         {:ok, _} <- handle_consent(socket, hold_id, verb) do
-      flash = if verb == "approve", do: "Approved", else: "Reverted · hold removed"
-      {:noreply, socket |> put_flash(:info, flash) |> reload()}
-    else
-      _ -> {:noreply, socket |> put_flash(:error, "This hold was already handled.") |> reload()}
-    end
-  end
+  # Approve / Revert on a tentative hold are Inbox-only (task 01a1b8a5
+  # stage 5): Calendar has no "consent" event. A forged one has no clause.
 
   # ── Calendar settings: external calendars ───────────────────────────────
 
@@ -461,103 +908,51 @@ defmodule PlatformWeb.CalendarLive do
         _,
         %{assigns: %{selected: %{kind: "native", owner?: true, id: id}}} = socket
       ) do
-    case Events.get_event(socket.assigns.access_scope, id) do
-      {:ok, event} -> {:noreply, event_form(socket, event)}
-      _ -> {:noreply, put_flash(socket, :error, "Event is no longer available.")}
+    case Editor.open_existing(socket, {:event, id}) do
+      {:ok, socket} -> {:noreply, socket}
+      {:error, socket} -> {:noreply, put_flash(socket, :error, "Event is no longer available.")}
     end
   end
 
   def handle_event("edit", _, socket), do: {:noreply, socket}
 
   def handle_event("event_change", %{"event" => params}, socket),
-    do:
-      {:noreply,
-       assign(socket, :form, to_form(Map.merge(socket.assigns.form.params, params), as: :event))}
+    do: Editor.change(socket, params)
 
-  # The v4 editor's three messages (app.js `#f-save`) come from PR #51's
-  # changeset, `Platform.Calendar.change_event/2`, which stays the source of
-  # truth; anything else it rejects is shown as its own message.
-  def handle_event("save", %{"event" => params}, %{assigns: %{editing: %Event{}}} = socket) do
-    params = Map.merge(socket.assigns.form.params, params)
-    {attrs, time_errors} = parse_event(params)
-    editing = socket.assigns.editing
+  # Create event / Save: `Calendar.Authoring.save/3`, the one boundary for
+  # a native event and its call record. The v4 messages still come first.
+  def handle_event("save", %{"event" => params}, socket) do
+    new? = match?(%{editor: %{new?: true}}, socket.assigns)
 
-    # A typed Start/End that does not parse is answered FIRST, in its own
-    # words. Read as nil it would become "Pick a date, start and end.",
-    # which tells someone who typed "01:00" nothing (task 01a192d6).
-    errors =
-      case time_errors do
-        [{field, reason} | _] ->
-          {TimeEntry.message(field, reason), Keyword.keys(time_errors)}
+    case Editor.save(socket, params) do
+      {:saved, result, socket} ->
+        {:noreply, socket |> after_save(result, new?) |> reload_selected(result)}
 
-        [] ->
-          editor_errors(Events.change_event(%Event{owner_id: editing.owner_id}, attrs))
-      end
-
-    case errors do
-      {message, fields} ->
-        {:noreply,
-         assign(socket,
-           form: to_form(params, as: :event),
-           editor_error: message,
-           editor_fields: fields
-         )}
-
-      nil ->
-        result =
-          if editing.id,
-            do: Events.update_event(socket.assigns.access_scope, editing.id, attrs),
-            else: Events.create_event(socket.assigns.access_scope, attrs)
-
-        case result do
-          {:ok, event} ->
-            date = event_date(event)
-
-            {:noreply,
-             socket
-             |> close_editor()
-             |> put_flash(:info, if(editing.id, do: "Event saved", else: "Event created"))
-             |> put_day(date)
-             |> reload()
-             |> select_entry("event", event.id, nil)}
-
-          {:error, %Ecto.Changeset{} = changeset} ->
-            {message, fields} = editor_errors(changeset) || {"You cannot save this event.", []}
-
-            {:noreply,
-             assign(socket,
-               form: to_form(params, as: :event),
-               editor_error: message,
-               editor_fields: fields
-             )}
-
-          _ ->
-            {:noreply,
-             assign(socket, editor_error: "You cannot save this event.", editor_fields: [])}
-        end
+      other ->
+        other
     end
   end
 
   def handle_event("save", _, socket), do: {:noreply, socket}
 
   # Delete from the editor (Edit event footer) or the details footer; v4
-  # deletes straight away and toasts `Event deleted`.
-  def handle_event("delete", _, socket) do
-    id =
-      case socket.assigns do
-        %{editing: %Event{id: id}} when is_binary(id) -> id
-        %{selected: %{kind: "native", owner?: true, id: id}} -> id
-        _ -> nil
-      end
+  # deletes straight away and toasts `Event deleted`. Both go through
+  # `Calendar.Authoring.delete/2`, so a call record is deleted only under
+  # Meetings' lifecycle rule.
+  def handle_event("delete", _, %{assigns: %{editor: %{}}} = socket) do
+    case Editor.delete(socket) do
+      {:deleted, socket} -> {:noreply, deleted(socket)}
+      {:error, socket} -> {:noreply, put_flash(socket, :error, "You cannot delete this event.")}
+    end
+  end
 
-    with true <- is_binary(id),
-         {:ok, _} <- Events.delete_event(socket.assigns.access_scope, id) do
-      {:noreply,
-       socket
-       |> close_editor()
-       |> assign(:selected, nil)
-       |> put_flash(:info, "Event deleted")
-       |> reload()}
+  def handle_event("delete", _, socket) do
+    scope = socket.assigns.access_scope
+
+    with %{kind: "native", owner?: true, id: id} <- socket.assigns.selected,
+         {:ok, draft} <- Authoring.load_draft(scope, {:event, id}),
+         {:ok, _} <- Authoring.delete(scope, draft) do
+      {:noreply, deleted(socket)}
     else
       _ -> {:noreply, put_flash(socket, :error, "You cannot delete this event.")}
     end
@@ -606,14 +1001,100 @@ defmodule PlatformWeb.CalendarLive do
     do: {:noreply, put_flash(socket, :info, "Copied to clipboard")}
 
   @impl true
+  # The agent's reply in the DM the plan was sent to; only agent messages
+  # posted after the request.
+  def handle_info({:new_message, %{space_id: space_id} = message}, socket)
+      when is_binary(space_id) do
+    plan = socket.assigns.plan
+
+    # The shell may already follow this DM for its unread badge, so the
+    # same message can arrive twice: keep it once.
+    if (plan.space && plan.space.id == space_id) and plan.status not in [:idle] and
+         not Enum.any?(plan.replies, &(&1.id == message.id)) and agent_message?(message) and
+         (is_nil(plan.sent_at) or DateTime.compare(message.inserted_at, plan.sent_at) != :lt) do
+      replies = plan.replies ++ [%{id: message.id, content: message.content || ""}]
+      status = if plan.status in [:waiting, :slow], do: :replied, else: plan.status
+      {:noreply, assign(socket, :plan, %{plan | replies: replies, status: status})}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  # A draft the asked agent just left for this owner.
+  def handle_info({:calendar_draft, %{id: id, agent_id: agent_id}}, socket) do
+    plan = socket.assigns.plan
+
+    with true <- plan.status in [:waiting, :slow, :replied] and plan.agent_id == agent_id,
+         {:ok, draft} <- Draft.get(socket.assigns.access_scope, id) do
+      status = if plan.status in [:waiting, :slow], do: :replied, else: plan.status
+
+      {:noreply,
+       assign(socket, :plan, %{
+         plan
+         | status: status,
+           draft: %{id: draft.id, status: Draft.status(draft)}
+       })}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_info({:plan_slow, key}, socket) do
+    plan = socket.assigns.plan
+
+    if plan.request_key == key and plan.status == :waiting,
+      do: {:noreply, assign(socket, :plan, %{plan | status: :slow})},
+      else: {:noreply, socket}
+  end
+
+  # The rest of the DM topic's traffic (edits, reactions, typing) is not
+  # the calendar's business.
+  def handle_info({event, _payload}, socket)
+      when event in [
+             :message_updated,
+             :message_deleted,
+             :reaction_added,
+             :reaction_removed,
+             :pin_added,
+             :pin_removed,
+             :participant_joined,
+             :participant_left,
+             :participant_role_changed,
+             :typing,
+             :agent_typing
+           ],
+      do: {:noreply, socket}
+
   def handle_info(:calendar_tick, socket) do
     Process.send_after(self(), :calendar_tick, 60_000)
     {:noreply, reload(socket)}
   end
 
-  def handle_info(_, socket), do: {:noreply, reload(socket)}
+  # Calendar data changed: the agenda's ends may hold something now.
+  def handle_info(_, socket), do: {:noreply, socket |> m_reopen_ends() |> reload()}
 
   @impl true
+  # A deleted meeting leaves the window, so the details close with it; the
+  # reload redraws the grid for this viewer and the broadcast does it for
+  # every other open calendar.
+  def handle_async(:delete_meeting, result, socket) do
+    socket =
+      case result do
+        {:ok, {:ok, _meeting}} ->
+          socket |> close_details() |> reload()
+
+        {:ok, {:error, reason}} when reason in [:forbidden, :not_found, :not_deletable] ->
+          socket
+          |> assign(:meeting_delete_state, :idle)
+          |> put_flash(:error, "You can't delete this meeting.")
+
+        _other ->
+          assign(socket, :meeting_delete_state, :error)
+      end
+
+    {:noreply, socket}
+  end
+
   def handle_async(:cancel_meeting, result, socket) do
     socket =
       case result do
@@ -663,6 +1144,15 @@ defmodule PlatformWeb.CalendarLive do
 
     {from, _} = CalendarWindow.day_bounds(first, zone)
     {_, to} = CalendarWindow.day_bounds(last, zone)
+
+    user_id =
+      case socket.assigns.current_user_record do
+        %{id: id} -> id
+        _ -> nil
+      end
+
+    day_entries = Platform.Extensions.calendar_day_entries(user_id, from, to, zone)
+
     # `:keep`: a cancelled meeting stays on the grid in its slot, struck
     # through (task 01a19e7f stage 4). Only this caller asks for it.
     entries = Events.list_entries(scope, from, to, time_zone: zone, cancelled_meetings: :keep)
@@ -677,15 +1167,36 @@ defmodule PlatformWeb.CalendarLive do
     socket
     |> assign(
       today: today(zone),
+      m_subscriptions?: subscriptions != [],
       external_subscriptions: subscriptions,
       booking_link_count: length(Platform.Calendar.BookingLinks.list(scope)),
       entries: entries,
       visible_entries: visible,
+      calendar_day_entries: day_entries,
       calendars: calendar_rows(socket.assigns, subscriptions),
       spaces: Platform.Calendar.list_spaces(scope),
       projects: Platform.Tasks.list_projects_for_user(socket.assigns.current_user_record)
     )
+    |> m_load()
+    |> refresh_day_selected()
     |> refresh_selected()
+  end
+
+  # An open dated list follows the freshly read extension entries (desktop
+  # and phone), so a lost permission closes it.
+  defp refresh_day_selected(%{assigns: %{calendar_day_selected: nil}} = socket), do: socket
+
+  defp refresh_day_selected(%{assigns: %{calendar_day_selected: selected}} = socket) do
+    entry =
+      Enum.find(
+        all_day_entries(socket.assigns),
+        &(&1.key == selected.key and &1.day == selected.day)
+      )
+
+    selected =
+      entry && Map.merge(entry, Map.take(selected, [:trigger_id, :open_seq, :placement]))
+
+    assign(socket, :calendar_day_selected, selected)
   end
 
   # The open details follow the data: a PubSub change or a tick rebuilds
@@ -707,6 +1218,7 @@ defmodule PlatformWeb.CalendarLive do
       socket
       |> assign(:selected, nil)
       |> assign(:meeting_cancel_state, :idle)
+      |> assign(:meeting_delete_state, :idle)
       |> LiveInvites.seed()
 
   defp selected_meeting!(%{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}}),
@@ -758,19 +1270,30 @@ defmodule PlatformWeb.CalendarLive do
         Map.merge(base, %{
           owner?: owner?,
           busy?: event.visibility == "busy",
+          # Focus time / Out of office (v7 `renderDetails`): the details say
+          # the preset blocks availability (stage 5 review).
+          preset: event.preset,
           notes: event.description,
           recurrence: recurrence_label(event),
+          zone_note: zone_note(entry, zone),
           calendar: if(owner?, do: (user && user.name) || "You"),
-          agent: entry[:agent] || "an agent"
+          agent: entry[:agent] || "an agent",
+          # The owner's own native event for a call (task 01a1b8a5 stage 4):
+          # `project_linked/3` shows the owner this row and drops the meeting,
+          # so the call's Join and records ride here.
+          call: linked_call(assigns, event)
         })
 
       "meeting" ->
         # The viewer's zone rides along for the guest rows' expiry line
         # (task 01a19ea6 stage 2), the same zone `when` above is printed in.
         base
-        |> Map.merge(meeting_info(entry.meeting))
+        |> Map.merge(meeting_info(entry.meeting, user))
         |> Map.merge(meeting_cancel_info(entry.meeting, user))
+        |> Map.put(:my_rsvp, Platform.Meetings.invite_rsvp(entry.meeting, user))
         |> Map.put(:time_zone, zone)
+        |> Map.put(:call, call_info(entry.meeting, user))
+        |> put_invitee_view(user)
 
       "external" ->
         Map.merge(base, %{
@@ -780,11 +1303,149 @@ defmodule PlatformWeb.CalendarLive do
     end
   end
 
+  # The event's own zone when it differs from the viewer's (canvas 01a2111c):
+  # "Set in America/New_York (EST)" and its times there.
+  defp zone_note(entry, zone) do
+    case Agenda.zone_tag(entry, zone) do
+      nil ->
+        nil
+
+      abbr ->
+        tz = entry.event.time_zone
+        from = DateTime.shift_zone!(entry.starts_at, tz)
+        to = DateTime.shift_zone!(entry.ends_at || DateTime.add(entry.starts_at, 1800), tz)
+
+        %{
+          text: "Set in #{tz} (#{abbr})",
+          sub:
+            "#{Calendar.strftime(from, "%H:%M")}–#{Calendar.strftime(to, "%H:%M")} there · times above are yours"
+        }
+    end
+  end
+
+  # The call behind an owner's native event: nil without a link, without
+  # the video-call module, or when the viewer can no longer see the meeting.
+  defp linked_call(%{meetings_on: true, current_user_record: user}, %{meeting_id: id})
+       when is_binary(id) do
+    case Platform.Meetings.get_meeting_for_user(user, id) do
+      {:ok, meeting} -> meeting |> call_info(user) |> Map.merge(call_people(meeting, user))
+      {:error, _} -> nil
+    end
+  end
+
+  defp linked_call(_assigns, _event), do: nil
+
+  # v7's call row and invitee list on the owner's native event (stage 5
+  # review): the call's space and host, and the people it invites, read the
+  # same way the call record's own details read them (`meeting_info/1`:
+  # live `meeting_invites` rows, revoked excluded). The meeting's producer
+  # agent row is not an invitee.
+  defp call_people(meeting, user) do
+    info = meeting_info(meeting, user)
+
+    %{
+      space: info.space,
+      host: info.host,
+      invitees: info.invite_entries |> Enum.reject(& &1.agent) |> Enum.map(& &1.name)
+    }
+  end
+
+  # v7 renderDetails shows an INVITEE the call's people as one "N invited /
+  # names" row, the row the owner's own call event carries (stage 5 review,
+  # third pass). The live "Invited · N" list with Add people stays for
+  # anyone who is not a plain invitee: an organizer who can edit the call,
+  # and the org viewers task 01a19e7b gave that control to.
+  defp put_invitee_view(%{invite_entries: entries} = detail, %{id: user_id})
+       when is_binary(user_id) do
+    invitee? = Enum.any?(entries, &(&1.user_id == user_id))
+    people = entries |> Enum.reject(& &1.agent) |> Enum.map(& &1.name)
+
+    detail
+    |> Map.put(:invitee_view?, invitee? and detail[:can_edit] != true)
+    |> Map.put(:invitees, people)
+  end
+
+  defp put_invitee_view(detail, _user), do: Map.put(detail, :invitee_view?, false)
+
+  defp organizer_name(%{created_by_user_id: id}, %{id: id, name: name}) when is_binary(id),
+    do: name
+
+  defp organizer_name(%{created_by_user_id: id}, _user) when is_binary(id) do
+    case Platform.Accounts.get_user(id) do
+      %{name: name} when is_binary(name) and name != "" -> name
+      %{email: email} -> email
+      nil -> nil
+    end
+  end
+
+  defp organizer_name(_meeting, _user), do: nil
+
+  # What the details say about a call (task 01a1b8a5 stage 4): Join now
+  # while it is live, Open call room otherwise, nothing to join once the
+  # call is off or the meeting is cancelled, and the records a finished call
+  # left — each admitted for this viewer by `PastEvents.records/2`.
+  defp call_info(meeting, user) do
+    %{
+      meeting_id: meeting.id,
+      slug: meeting.slug,
+      live?: meeting.status == "live",
+      ended?: meeting.status == "ended",
+      cancelled?: meeting.status == "cancelled",
+      enabled?: Platform.Meetings.call_enabled?(meeting),
+      records: Platform.Meetings.PastEvents.records(user, meeting)
+    }
+  end
+
+  defp open_meeting_link(socket, id) do
+    %{current_user_record: user, zone: zone} = socket.assigns
+
+    # The grid moves only when the viewer's OWN Calendar lists the record
+    # in that week (M21): the by-id read above is not the gate on its own,
+    # or a meeting the viewer's Calendar never shows would still hand them
+    # its week. Not listed → the unchanged socket, exactly like a stale id.
+    with true <- Platform.UUID.valid?(id),
+         {:ok, meeting} <- Platform.Meetings.get_meeting_for_user(user, id),
+         %DateTime{} = at <- meeting.scheduled_start_at || meeting.started_at,
+         moved = socket |> put_day(at |> DateTime.shift_zone!(zone) |> DateTime.to_date()),
+         moved = reload(moved),
+         listed when not is_nil(listed) <- meeting_entry(moved.assigns.entries, id) do
+      entry = meeting_entry(moved.assigns.visible_entries, id)
+      if entry, do: assign(moved, :selected, detail(moved.assigns, entry)), else: moved
+    else
+      _ -> socket
+    end
+  end
+
+  defp meeting_entry(entries, id) do
+    Enum.find(entries, &(&1.kind == :meeting and &1.id == id)) ||
+      Enum.find(entries, &(&1.kind == :event and &1[:meeting_id] == id))
+  end
+
+  # `?past=1` opens Past events; `past_page` pages it. Built from the
+  # archive read model with per-record checks (`Meetings.PastEvents`).
+  defp assign_past(socket, %{"past" => "1"} = params) do
+    past =
+      case Platform.Meetings.PastEvents.page(socket.assigns.access_scope, params["past_page"]) do
+        {:ok, page} -> Map.put(page, :state, if(page.rows == [], do: :empty, else: :ok))
+        {:error, :unavailable} -> %{state: :unavailable, rows: [], page: 1, more?: false}
+      end
+
+    assign(socket, :past, past)
+  end
+
+  defp assign_past(socket, _params), do: assign(socket, :past, nil)
+
   # The meeting's space and host, read from the chat rows the Meetings
   # context keeps for it. Invitees come from `meeting_invites` (revoked rows
   # excluded), not chat participation: an invited member who has not joined
   # the space, and every guest, are invited all the same.
-  defp meeting_info(meeting) do
+  #
+  # v7 names the host ("hosted by <name>") to the owner and to an invitee
+  # alike. A scheduled call has no host participant until someone joins,
+  # so the organizer who created it stands in (`organizer_name/2`). Both
+  # detail paths, the owner's native event (`call_people/2`) and the call
+  # record (kind "meeting"), read the host from here.
+  defp meeting_info(meeting, user) do
     space = meeting.chat_space_id && Platform.Chat.get_space(meeting.chat_space_id)
 
     people =
@@ -801,7 +1462,7 @@ defmodule PlatformWeb.CalendarLive do
       slug: meeting.slug,
       meeting_id: meeting.id,
       space: space && "#" <> space.name,
-      host: host && host.display_name,
+      host: (host && host.display_name) || organizer_name(meeting, user),
       # MeetingLive's own rows. No ring states: CalendarLive does not
       # subscribe to ring reports.
       invite_entries: PlatformWeb.MeetingLive.detail_invite_rows(meeting)
@@ -819,42 +1480,73 @@ defmodule PlatformWeb.CalendarLive do
 
     audience = if can_cancel, do: Platform.Meetings.cancellation_audience_count(meeting), else: 0
 
-    %{cancelled?: meeting.status == "cancelled", can_cancel: can_cancel, audience: audience}
+    %{
+      cancelled?: meeting.status == "cancelled",
+      can_cancel: can_cancel,
+      # Edit (task 01a1b281 stage 3): drawn only for this.
+      can_edit: Platform.Meetings.can_edit_meeting?(meeting, user),
+      # Delete (stage 4): cancelled, ended, or scheduled with its time past.
+      can_delete: Platform.Meetings.can_delete_meeting?(meeting, user),
+      audience: audience
+    }
   end
 
-  defp handle_consent(socket, hold_id, verb) do
-    owner_id = socket.assigns.current_user_record.id
+  defp after_save(socket, %{undelivered: undelivered, failed: failed}, new?) do
+    flash = if new?, do: "Event created", else: "Event saved"
 
-    consent =
-      Platform.Repo.one(
-        from(c in Platform.Calendar.Consent,
-          where: c.hold_id == ^hold_id and c.owner_id == ^owner_id,
-          order_by: [desc: c.inserted_at],
-          limit: 1
-        )
-      )
-
-    with %Platform.Calendar.Consent{} <- consent,
-         %Platform.Memory.Briefing{} = briefing <-
-           Platform.Repo.get(Platform.Memory.Briefing, consent.briefing_id) do
-      Platform.Calendar.AgentAccess.handle(
-        briefing,
-        "calendar:" <> consent.id,
-        verb,
-        socket.assigns.access_scope
-      )
-    else
-      _ -> {:error, :not_found}
+    case length(undelivered) + length(failed) do
+      0 -> put_flash(socket, :info, flash)
+      n -> put_flash(socket, :error, "#{flash}, but #{n} invite(s) could not be sent.")
     end
   end
 
-  defp close_editor(socket),
-    do: assign(socket, editing: nil, editor_error: nil, editor_fields: [])
+  # v4 opens the saved event's details (app.js `#f-save` sets S.sel): the
+  # native row for its owner, the call record for a legacy meeting.
+  defp reload_selected(socket, %{event: %{id: id} = event}) do
+    socket
+    |> put_day(local_date(event, socket.assigns.zone))
+    |> reload()
+    |> select_entry("event", id, nil)
+  end
 
-  defp event_date(%Event{all_day: true, start_date: %Date{} = date}), do: date
+  defp reload_selected(socket, %{meeting: %{id: id, scheduled_start_at: %DateTime{} = at}}) do
+    date = at |> DateTime.shift_zone!(socket.assigns.zone) |> DateTime.to_date()
+    socket |> put_day(date) |> reload() |> select_entry("meeting", id, nil)
+  end
 
-  defp event_date(%Event{starts_at: at, time_zone: zone}),
+  defp reload_selected(socket, _result), do: reload(socket)
+
+  defp local_date(%{all_day: true, start_date: %Date{} = date}, _zone), do: date
+
+  defp local_date(%{starts_at: at, time_zone: zone}, _viewer_zone),
     do: at |> DateTime.shift_zone!(zone) |> DateTime.to_date()
+
+  defp deleted(socket),
+    do:
+      socket
+      |> Editor.seed()
+      |> assign(:selected, nil)
+      |> put_flash(:info, "Event deleted")
+      |> reload()
+
+  @doc """
+  A dragged range as `{start, end}` local minutes: reversed order is
+  swapped, the day is clamped to 0..1440 and an empty range gets the
+  slot click's 30 minutes. `:error` for a range that has no minute in
+  the day.
+  """
+  def normalize_range(a, b) when is_integer(a) and is_integer(b) do
+    {first, last} = {min(a, b), max(a, b)}
+    first = first |> max(0) |> min(1439)
+    last = last |> max(0) |> min(1440)
+
+    cond do
+      last <= first -> {first, min(first + 30, 1440)}
+      true -> {first, last}
+    end
+  end
+
+  def normalize_range(_, _), do: :error
 
   # The scope Calendar's owner-only contexts expect, rebuilt from the user row
   # as PR #51's agent-access handlers did.
@@ -901,6 +1593,344 @@ defmodule PlatformWeb.CalendarLive do
     Enum.find_value(socket.assigns.agent_choices, "The agent", &(&1.id == id && &1.name))
   end
 
+  # ── scheduling language helpers ──────────────────────────────────────────
+
+  defp seed_plan(socket), do: assign(socket, :plan, fresh_plan(draft_agents(socket)))
+
+  defp fresh_plan(agents) do
+    %{
+      agents: agents,
+      agent_id:
+        Enum.find_value(agents, &(&1.online? && &1.id)) || (List.first(agents) || %{})[:id],
+      text: "",
+      status: :idle,
+      space: nil,
+      request_key: nil,
+      sent_at: nil,
+      replies: [],
+      draft: nil,
+      error: nil
+    }
+  end
+
+  defp draft_agents(socket),
+    do: Platform.Calendar.AgentAccess.draft_agents(socket.assigns.access_scope)
+
+  defp agent_message?(%{participant_id: id}) when is_binary(id) do
+    match?(%{participant_type: "agent"}, Platform.Chat.get_participant(id))
+  end
+
+  defp agent_message?(_message), do: false
+
+  defp open_draft_link(socket, token) do
+    case Draft.fetch(socket.assigns.access_scope, token) do
+      {:ok, draft} -> open_agent_draft(socket, draft)
+      {:error, reason} -> put_flash(socket, :error, draft_refusal(reason))
+    end
+  end
+
+  # The week moves to the draft's day, then the ONE editor opens on it.
+  defp open_agent_draft(socket, draft) do
+    socket =
+      case Date.from_iso8601(Draft.local_date(draft) || "") do
+        {:ok, day} -> socket |> put_day(day) |> reload()
+        _ -> socket
+      end
+
+    Editor.open_agent_draft(socket, draft)
+  end
+
+  defp draft_refusal(:expired),
+    do: "This draft has expired. Ask again, or add the event yourself with + New."
+
+  defp draft_refusal(:saved), do: "This draft was already saved."
+  defp draft_refusal(_), do: "This draft link isn't available to you."
+
+  # ── phone state (canvas 01a2111c) ───────────────────────────────────────
+  #
+  # The phone reads one window of entries, `m_from..m_to`, for the agenda,
+  # the week strip's dots and the Day view; it starts two weeks back and
+  # six weeks ahead of today and grows four weeks at a time as the agenda
+  # scrolls. A jump outside it re-centres it on the target day.
+
+  defp seed_mobile(socket, today) do
+    socket
+    |> assign(
+      m_view: "agenda",
+      m_focus: today,
+      m_today_visible: true,
+      m_month_open: false,
+      m_month: Date.beginning_of_month(today),
+      m_month_busy: %{},
+      m_month_ext: [],
+      m_month_ext_counts: %{},
+      m_week_ext: nil,
+      m_ext_counts: %{},
+      m_sheet: false,
+      m_create: false,
+      m_menu: false,
+      title_menu: %{event: "m_menu_toggle", open: false, controls: "m-title-menu"},
+      m_entries: [],
+      m_day_entries: [],
+      m_busy: %{},
+      m_subscriptions?: false
+    )
+    |> m_window(today)
+    |> assign(:m_row_ids, [])
+    |> stream(:m_agenda, [])
+  end
+
+  # The agenda is patched, never reset: a reset empties the list for a
+  # moment, the browser clamps the scroll to 0 and the reader lands at the
+  # top. Rows that left are deleted, rows that stay update in place, and new
+  # rows go in at their index (deletes apply before inserts on the client).
+  defp m_stream_rows(socket, rows) do
+    old = socket.assigns.m_row_ids
+    new_ids = Enum.map(rows, & &1.id)
+    kept = MapSet.new(old)
+    gone = old -- new_ids
+
+    socket =
+      Enum.reduce(gone, socket, &stream_delete_by_dom_id(&2, :m_agenda, "m_agenda-" <> &1))
+
+    rows
+    |> Enum.with_index()
+    |> Enum.reduce(socket, fn {row, index}, socket ->
+      if MapSet.member?(kept, row.id),
+        do: stream_insert(socket, :m_agenda, row),
+        else: stream_insert(socket, :m_agenda, row, at: index)
+    end)
+    |> assign(:m_row_ids, new_ids)
+  end
+
+  defp m_window(socket, date) do
+    first = Agenda.week_first(date, socket.assigns.m_week_start)
+
+    socket
+    |> assign(m_from: Date.add(first, -@m_before), m_to: Date.add(first, @m_after))
+    |> m_reopen_ends()
+  end
+
+  defp m_reopen_ends(socket), do: assign(socket, m_end_earlier: false, m_end_later: false)
+
+  defp m_menu(socket, open) do
+    assign(socket,
+      m_menu: open,
+      title_menu: %{event: "m_menu_toggle", open: open, controls: "m-title-menu"}
+    )
+  end
+
+  # Grow the window `direction` by a chunk, or further: up to the week after
+  # the next event that way (two years at most), so a load always adds a
+  # row a reader can scroll to. Empty days still collapse into one row.
+  defp m_extend(socket, direction) do
+    %{access_scope: scope, zone: zone, m_from: from, m_to: to} = socket.assigns
+
+    {edge, sign} = if direction == "later", do: {to, 1}, else: {from, -1}
+    chunk = Date.add(edge, sign * @m_chunk)
+    horizon = Date.add(edge, sign * @m_horizon)
+
+    {first, last} =
+      if sign == 1, do: {Date.add(edge, 1), horizon}, else: {horizon, Date.add(edge, -1)}
+
+    {range_from, _} = CalendarWindow.day_bounds(first, zone)
+    {_, range_to} = CalendarWindow.day_bounds(last, zone)
+
+    dates =
+      scope
+      |> Events.list_entries(range_from, range_to, time_zone: zone)
+      |> filter_visible(socket.assigns)
+      |> Enum.map(&(&1.starts_at |> DateTime.shift_zone!(zone) |> DateTime.to_date()))
+
+    target =
+      case {sign, dates} do
+        {_, []} -> horizon
+        {1, dates} -> Enum.min(dates, Date) |> Date.add(6) |> then(&Enum.max([&1, chunk], Date))
+        {-1, dates} -> Enum.max(dates, Date) |> Date.add(-6) |> then(&Enum.min([&1, chunk], Date))
+      end
+
+    # Two years that way hold nothing: that end of the agenda is reached.
+    ended = dates == []
+
+    if sign == 1,
+      do: assign(socket, m_to: target, m_end_later: ended),
+      else: assign(socket, m_from: target, m_end_earlier: ended)
+  end
+
+  # The window always holds `date`'s whole week, so the strip has its dots.
+  defp m_ensure(socket, date) do
+    %{m_from: from, m_to: to} = socket.assigns
+    monday = Agenda.week_first(date, socket.assigns.m_week_start)
+
+    if Date.compare(monday, from) != :lt and Date.compare(Date.add(monday, 6), to) != :gt,
+      do: socket,
+      else: m_window(socket, date)
+  end
+
+  defp m_go(socket, date) do
+    if socket.assigns.m_view == "day" do
+      socket |> put_day(date) |> m_ensure(date) |> reload()
+    else
+      moved = m_ensure(socket, date)
+
+      # Always a fresh load: the rows' extension chips are re-read (and so
+      # re-checked against the viewer's access) whenever a date is picked.
+      moved
+      |> assign(m_focus: date, m_today_visible: date == socket.assigns.today)
+      |> m_load()
+      |> m_recheck_day_selected(date)
+      |> push_event("m-agenda-scroll", %{date: Date.to_iso8601(date)})
+    end
+  end
+
+  # Entries for the phone window, under the same filters as the grid.
+  defp m_load(socket) do
+    %{access_scope: scope, zone: zone, m_from: first, m_to: last, today: today} = socket.assigns
+    {from, _} = CalendarWindow.day_bounds(first, zone)
+    {_, to} = CalendarWindow.day_bounds(last, zone)
+
+    entries =
+      scope
+      |> Events.list_entries(from, to, time_zone: zone, cancelled_meetings: :keep)
+      |> filter_visible(socket.assigns)
+
+    day_entries = m_extension_entries(socket, from, to)
+
+    ext_days =
+      for e <- day_entries, e.items != [], into: MapSet.new(), do: e.day
+
+    rows =
+      Agenda.rows(entries, first, last, zone, today,
+        connect?: not socket.assigns.m_subscriptions? and entries == [] and day_entries == [],
+        ending?: socket.assigns.m_end_later,
+        extension_days: ext_days
+      )
+
+    socket
+    |> assign(m_entries: entries, m_day_entries: day_entries, m_week_ext: nil)
+    |> m_stream_rows(rows)
+    |> m_assign_busy()
+    |> m_assign_month_busy()
+  end
+
+  defp filter_visible(entries, assigns) do
+    entries
+    |> Enum.filter(&shown?(assigns.calendars_shown, calendar_key(&1)))
+    |> Enum.reject(&(&1.kind == :meeting and not assigns.meetings_on))
+  end
+
+  # Extension entries (Social and the like) for a range, through the same
+  # read the desktop chips use, so the same access rules decide every count.
+  defp m_extension_entries(socket, from, to) do
+    user_id =
+      case socket.assigns.current_user_record do
+        %{id: id} -> id
+        _ -> nil
+      end
+
+    Platform.Extensions.calendar_day_entries(user_id, from, to, socket.assigns.zone)
+  end
+
+  # The strip's dots and markers for the week it SHOWS, which need not be
+  # inside the agenda window: the extension read is per week, kept until the
+  # week changes or the window reloads.
+  defp m_assign_busy(socket) do
+    %{m_view: view, sel_day: sel_day, m_focus: focus, m_entries: entries, zone: zone} =
+      socket.assigns
+
+    anchor = if view == "day", do: sel_day, else: focus
+    days = Agenda.week_days(anchor, socket.assigns.m_week_start)
+
+    week_ext =
+      case socket.assigns[:m_week_ext] do
+        {first, list} when first == hd(days) ->
+          {first, list}
+
+        _ ->
+          {from, _} = CalendarWindow.day_bounds(hd(days), zone)
+          {_, to} = CalendarWindow.day_bounds(List.last(days), zone)
+          {hd(days), m_extension_entries(socket, from, to)}
+      end
+
+    assign(socket,
+      m_busy: Agenda.day_counts(entries, days, zone),
+      m_week_ext: week_ext,
+      m_ext_counts: Agenda.extension_counts(elem(week_ext, 1))
+    )
+  end
+
+  # The month's dots need the whole month, which can sit outside the window.
+  defp m_assign_month_busy(%{assigns: %{m_month_open: false}} = socket),
+    do: assign(socket, m_month_ext: [], m_month_ext_counts: %{})
+
+  defp m_assign_month_busy(socket) do
+    %{access_scope: scope, zone: zone, m_month: month} = socket.assigns
+    days = Agenda.month_days(month, socket.assigns.m_week_start)
+    {from, _} = CalendarWindow.day_bounds(List.first(days), zone)
+    {_, to} = CalendarWindow.day_bounds(List.last(days), zone)
+
+    entries =
+      scope
+      |> Events.list_entries(from, to, time_zone: zone, cancelled_meetings: :keep)
+      |> filter_visible(socket.assigns)
+
+    month_ext = m_extension_entries(socket, from, to)
+
+    assign(socket,
+      m_month_busy: Agenda.day_counts(entries, days, zone),
+      m_month_ext: month_ext,
+      m_month_ext_counts: Agenda.extension_counts(month_ext)
+    )
+  end
+
+  # An open dated list after a phone navigation that read the extension
+  # entries again (`m_load/1`): a list for another day than the one picked
+  # closes; one for the same day is re-read from the FRESH phone entries,
+  # never the desktop's, which this path did not refresh. So access lost
+  # since the list opened closes it (review: Social, PR #294).
+  defp m_recheck_day_selected(socket, date \\ nil)
+
+  defp m_recheck_day_selected(%{assigns: %{calendar_day_selected: nil}} = socket, _date),
+    do: socket
+
+  defp m_recheck_day_selected(%{assigns: %{calendar_day_selected: selected}} = socket, date) do
+    selected =
+      if date && selected.day != date do
+        nil
+      else
+        entry =
+          Enum.find(
+            socket.assigns.m_day_entries,
+            &(&1.key == selected.key and &1.day == selected.day and &1.items != [])
+          )
+
+        entry && Map.merge(entry, Map.take(selected, [:trigger_id, :open_seq, :placement]))
+      end
+
+    assign(socket, :calendar_day_selected, selected)
+  end
+
+  # Every extension entry the page holds: the desktop window's, the phone
+  # agenda window's and the month picker's.
+  defp all_day_entries(assigns) do
+    assigns.calendar_day_entries ++ assigns.m_day_entries ++ Map.get(assigns, :m_month_ext, [])
+  end
+
+  @doc false
+  # Today shows in row 1 only while today is off screen (canvas 01a2111c).
+  def m_show_today?(%{m_view: "day", sel_day: day, today: today}), do: day != today
+  def m_show_today?(%{m_today_visible: visible}), do: not visible
+
+  @doc false
+  def m_new_day(%{m_view: "day", sel_day: day}), do: day
+  def m_new_day(%{today: today}), do: today
+
+  @doc false
+  def phone_placement?(%{placement: placement}),
+    do: placement in ~w(week-phone month-phone agenda-phone day-phone)
+
+  def phone_placement?(_), do: false
+
   defp put_cursor(socket, date),
     do: assign(socket, cursor: date, mini_month: Date.beginning_of_month(date))
 
@@ -922,23 +1952,8 @@ defmodule PlatformWeb.CalendarLive do
     end
   end
 
-  defp new_event_at(socket, date, minute) do
-    zone = socket.assigns.zone
-
-    start =
-      case DateTime.new(date, Time.new!(div(minute, 60), rem(minute, 60), 0), zone) do
-        {:ok, at} -> at
-        # A slot inside a DST change takes the instant either side of it.
-        {:ambiguous, first, _} -> first
-        {:gap, _, after_gap} -> after_gap
-      end
-
-    event_form(socket, %Event{
-      time_zone: zone,
-      starts_at: start,
-      ends_at: DateTime.add(start, 1800)
-    })
-  end
+  defp new_event_at(socket, date, minute),
+    do: Editor.open_new(socket, date, minute, min(minute + 30, 1440))
 
   # The agent behind each pending hold, for the tentative chip's
   # "Tentative · <Agent> · needs OK" line. Read-only; PR #51's consent rows
@@ -964,7 +1979,7 @@ defmodule PlatformWeb.CalendarLive do
   defp hold_agents(_, _), do: %{}
 
   @doc """
-  The list pane's Calendars rows (native, Meetings when on, one per external
+  The list pane's Calendars rows (native, Calls when on, one per external
   subscription). Shared with `BookingSettingsLive`, whose list pane is the
   same (task 01a18d9f stage 3). `assigns` needs `current_user_record` and
   `meetings_on`.
@@ -977,213 +1992,47 @@ defmodule PlatformWeb.CalendarLive do
       kind: "native"
     }
 
+    # v7 names this filter "Calls" (stage 5 review); the key stays
+    # "meetings" so saved filter state keeps working.
     meetings = %{
       key: "meetings",
-      label: "Meetings",
-      note: "Burrow meetings you are invited to",
+      label: "Calls",
+      note: "Events with a Burrow call",
       kind: "meeting"
     }
 
     external =
       Enum.map(
         subscriptions,
-        &%{key: "ext:" <> &1.id, label: &1.name, note: "read-only · iCal", kind: "external"}
+        &%{key: "ext:" <> &1.id, label: &1.name, note: external_note(&1), kind: "external"}
       )
 
     [native] ++ if(assigns.meetings_on, do: [meetings], else: []) ++ external
   end
 
-  defp event_form(socket, event) do
-    zone = event.time_zone || socket.assigns.zone
-
-    rule =
-      case Platform.Calendar.Recurrence.parse(event.recurrence) do
-        {:ok, %{} = rule} -> rule
-        _ -> %{frequency: "WEEKLY", interval: 1, count: nil, until: nil}
-      end
-
-    local = fn at -> at && DateTime.shift_zone!(at, zone) end
-    starts = local.(event.starts_at)
-    ends = local.(event.ends_at)
-
-    attrs = %{
-      "title" => event.title || "",
-      "description" => event.description || "",
-      "time_zone" => zone,
-      "all_day" => event.all_day,
-      "date" =>
-        cond do
-          event.all_day && event.start_date -> Date.to_iso8601(event.start_date)
-          starts -> starts |> DateTime.to_date() |> Date.to_iso8601()
-          true -> ""
-        end,
-      # 12-hour text, so a re-saved event round-trips through
-      # `TimeEntry.parse/1` unambiguously ("10:07 AM", never "10:07").
-      "start" => if(starts, do: TimeEntry.format(DateTime.to_time(starts)), else: ""),
-      "end" => if(ends, do: TimeEntry.format(DateTime.to_time(ends)), else: ""),
-      "end_date" =>
-        if(event.all_day && event.end_date,
-          do: event.end_date |> Date.add(-1) |> Date.to_iso8601(),
-          else: ""
-        ),
-      "visibility" => event.visibility || "details",
-      "custom_frequency" => rule.frequency,
-      "custom_interval" => rule.interval,
-      "custom_count" => rule.count,
-      "custom_until" => rule.until,
-      "repeat" =>
-        if(event.recurrence in [nil, "", "FREQ=DAILY", "FREQ=WEEKLY", "FREQ=MONTHLY"],
-          do: event.recurrence || "",
-          else: "custom"
-        ),
-      "where" =>
-        cond do
-          event.space_id -> "space:" <> event.space_id
-          event.project_id -> "project:" <> event.project_id
-          true -> "private"
-        end
-    }
-
-    assign(socket,
-      editing: event,
-      form: to_form(attrs, as: :event),
-      editor_error: nil,
-      editor_fields: []
-    )
+  # A partial calendar must not look complete in the list pane either.
+  defp external_note(sub) do
+    if Platform.Calendar.Subscriptions.complete?(sub),
+      do: "read-only · iCal",
+      else: "read-only · iCal · " <> skipped_text(sub.skipped_count)
   end
 
-  # The v4 editor submits a Date plus Start/End times in the event's zone;
-  # an all-day event submits its first and last day (PR #51 stores an
-  # exclusive end date). Returns `{attrs, time_errors}`, where time_errors
-  # lists each typed Start/End that `TimeEntry.parse/1` refused, in field
-  # order, as `{:start | :end, reason}`.
-  defp parse_event(params) do
-    zone = params["time_zone"] || "Etc/UTC"
-    all_day? = params["all_day"] in [true, "true"]
-    date = blank_nil(params["date"])
+  # Which project a Meet now press starts its room in. With a `project_id`
+  # the id must be one of the viewer's own projects; without one it is the
+  # default project.
+  defp meet_now_project_id(user, %{"project_id" => requested}) do
+    own? =
+      is_binary(requested) and
+        Enum.any?(Platform.Tasks.list_projects_for_user(user), &(&1.id == requested))
 
-    attrs = %{
-      "title" => params["title"],
-      "description" => params["description"],
-      "time_zone" => zone,
-      "visibility" => params["visibility"],
-      "all_day" => all_day?,
-      "recurrence" =>
-        if(params["repeat"] == "custom", do: custom_rule(params), else: params["repeat"]),
-      "space_id" => nil,
-      "project_id" => nil
-    }
-
-    attrs =
-      if all_day? do
-        last = blank_nil(params["end_date"]) || date
-
-        Map.merge(attrs, %{
-          "start_date" => date,
-          "end_date" =>
-            case Date.from_iso8601(last || "") do
-              {:ok, day} -> Date.add(day, 1)
-              _ -> nil
-            end
-        })
-      else
-        # A blank field stays nil, so the changeset's "Pick a date, start and
-        # end." still answers it; a typed one that does not parse is an
-        # error of its own.
-        at = fn time ->
-          case TimeEntry.parse(time) do
-            {:ok, %Time{} = parsed} -> {:ok, date && local_instant(date, parsed, zone)}
-            {:error, :blank} -> {:ok, nil}
-            {:error, reason} -> {:error, reason}
-          end
-        end
-
-        {starts_at, start_error} = time_result(at.(params["start"]), :start)
-        {ends_at, end_error} = time_result(at.(params["end"]), :end)
-
-        attrs
-        |> Map.merge(%{
-          "starts_at" => starts_at,
-          "ends_at" => ends_at,
-          "start_date" => nil,
-          "end_date" => nil
-        })
-        |> Map.put(:time_errors, Enum.reject([start_error, end_error], &is_nil/1))
-      end
-
-    {time_errors, attrs} = Map.pop(attrs, :time_errors, [])
-
-    attrs =
-      case String.split(params["where"] || "private", ":", parts: 2) do
-        ["space", id] -> Map.put(attrs, "space_id", id)
-        ["project", id] -> Map.put(attrs, "project_id", id)
-        _ -> attrs
-      end
-
-    {attrs, time_errors}
+    if own?, do: {:ok, requested}, else: {:error, :not_your_project}
   end
 
-  defp time_result({:ok, at}, _field), do: {at, nil}
-  defp time_result({:error, reason}, field), do: {nil, {field, reason}}
-
-  # Date + wall-clock time in `zone`, as UTC. A time inside a DST change
-  # has no single instant, so it is nil (the changeset then refuses it),
-  # exactly as the previous ISO-string path did.
-  defp local_instant(date, %Time{} = time, zone) do
-    with {:ok, day} <- Date.from_iso8601(date),
-         {:ok, at} <- DateTime.new(day, time, zone) do
-      DateTime.shift_zone!(at, "Etc/UTC")
-    else
-      _ -> nil
+  defp meet_now_project_id(user, _params) do
+    case Platform.Mobile.AppEntities.default_meeting_project_id(user) do
+      nil -> {:error, :no_project}
+      project_id -> {:ok, project_id}
     end
-  end
-
-  defp blank_nil(value) when value in [nil, ""], do: nil
-  defp blank_nil(value), do: value
-
-  # app.js `#f-save` order: title, then a missing date/start/end, then end
-  # not after start. Returns `{message, invalid_fields}` or nil.
-  @doc false
-  def editor_errors(%Ecto.Changeset{} = changeset) do
-    errors = Ecto.Changeset.traverse_errors(changeset, fn {message, _} -> message end)
-    blank? = fn field -> "can't be blank" in Map.get(errors, field, []) end
-
-    cond do
-      errors == %{} ->
-        nil
-
-      Map.has_key?(errors, :title) ->
-        {"Give the event a title.", [:title]}
-
-      Enum.any?(~w(starts_at ends_at start_date end_date)a, blank?) ->
-        fields =
-          [date: [:starts_at, :start_date], start: [:starts_at], end: [:ends_at, :end_date]]
-          |> Enum.filter(fn {_, keys} -> Enum.any?(keys, blank?) end)
-          |> Enum.map(&elem(&1, 0))
-
-        {"Pick a date, start and end.", fields}
-
-      Map.has_key?(errors, :ends_at) or Map.has_key?(errors, :end_date) ->
-        {"End has to be after the start.", [:end]}
-
-      true ->
-        {Enum.map_join(errors, ". ", fn {field, messages} ->
-           "#{Phoenix.Naming.humanize(field)} #{Enum.join(messages, ", ")}"
-         end), []}
-    end
-  end
-
-  defp custom_rule(params) do
-    base = "FREQ=#{params["custom_frequency"]};INTERVAL=#{params["custom_interval"]}"
-
-    base =
-      if params["custom_count"] not in [nil, ""],
-        do: base <> ";COUNT=#{params["custom_count"]}",
-        else: base
-
-    if params["custom_until"] not in [nil, ""],
-      do: base <> ";UNTIL=" <> String.replace(params["custom_until"], "-", ""),
-      else: base
   end
 
   def where_options(spaces, projects),

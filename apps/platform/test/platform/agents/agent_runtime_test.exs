@@ -406,5 +406,111 @@ defmodule Platform.Agents.AgentRuntimeTest do
     end
   end
 
+  describe "managed harnesses (task 01a2337d stage 1)" do
+    defp managed_changeset(attrs) do
+      AgentRuntime.changeset(
+        %AgentRuntime{},
+        Map.merge(
+          %{
+            runtime_id: "harness-probe-#{System.unique_integer([:positive])}",
+            owner_user_id: Ecto.UUID.generate(),
+            managed_by: "install"
+          },
+          attrs
+        )
+      )
+    end
+
+    test "openai_compatible is a valid managed harness, beside claude_code and codex" do
+      assert AgentRuntime.valid_harnesses() == ~w(claude_code codex openai_compatible)
+
+      for harness <- ~w(claude_code codex openai_compatible) do
+        assert managed_changeset(%{harness: harness}).valid?, harness
+      end
+    end
+
+    test "a vendor name or anything else is still refused as a harness" do
+      for harness <- ~w(bogus deepseek pi openai) do
+        changeset = managed_changeset(%{harness: harness})
+        refute changeset.valid?, harness
+        assert {_, [validation: :inclusion, enum: _]} = changeset.errors[:harness]
+      end
+    end
+
+    test "an install-managed runtime still has to name its harness" do
+      changeset = managed_changeset(%{})
+      refute changeset.valid?
+      assert {_, [validation: :required]} = changeset.errors[:harness]
+    end
+  end
+
+  describe "endpoint/1 and the endpoint shape (task 01a2337d stage 1)" do
+    defp endpoint_changeset(endpoint) do
+      AgentRuntime.changeset(%AgentRuntime{}, %{
+        runtime_id: "endpoint-probe-#{System.unique_integer([:positive])}",
+        owner_user_id: Ecto.UUID.generate(),
+        managed_by: "install",
+        harness: "openai_compatible",
+        metadata: %{"endpoint" => endpoint}
+      })
+    end
+
+    test "an http(s) base URL and a model id are accepted and read back" do
+      for url <- ["http://10.0.0.5:8000/v1", "https://models.example.com/v1"] do
+        changeset = endpoint_changeset(%{"base_url" => url, "model" => "m-1"})
+        assert changeset.valid?, url
+
+        assert AgentRuntime.endpoint(Ecto.Changeset.apply_changes(changeset)) ==
+                 %{"base_url" => url, "model" => "m-1"}
+      end
+    end
+
+    test "userinfo, a non-http scheme, a missing model or a non-map is refused" do
+      for endpoint <- [
+            %{"base_url" => "http://user:pass@10.0.0.5:8000/v1", "model" => "m"},
+            %{"base_url" => "ftp://10.0.0.5/v1", "model" => "m"},
+            %{"base_url" => "not a url", "model" => "m"},
+            %{"base_url" => "http://10.0.0.5:8000/v1", "model" => ""},
+            %{"base_url" => "http://10.0.0.5:8000/v1"},
+            "http://10.0.0.5:8000/v1"
+          ] do
+        changeset = endpoint_changeset(endpoint)
+        refute changeset.valid?, inspect(endpoint)
+        assert changeset.errors[:metadata]
+      end
+    end
+
+    test "a runtime with no endpoint reads nil" do
+      assert AgentRuntime.endpoint(%AgentRuntime{metadata: %{}}) == nil
+      assert AgentRuntime.endpoint(%AgentRuntime{metadata: nil}) == nil
+    end
+  end
+
+  describe "Inspect never shows the token hash (task 01a2337d stage 1)" do
+    test "inspect/1 of a runtime row omits auth_token_hash, raw and loaded" do
+      hash = AgentRuntime.hash_token("canary-token-01a2337d-#{System.unique_integer()}")
+      runtime = %AgentRuntime{runtime_id: "inspect-probe", auth_token_hash: hash}
+
+      refute inspect(runtime) =~ hash
+      refute inspect(runtime, limit: :infinity, printable_limit: :infinity) =~ hash
+      refute inspect(%{wrapped: [runtime]}) =~ hash
+      refute inspect(runtime) =~ "auth_token_hash"
+      assert inspect(runtime) =~ "inspect-probe"
+
+      user = create_user()
+
+      {:ok, _agent, row, _raw} =
+        Federation.provision_agent_runtime(
+          user.id,
+          %{slug: "inspect-#{System.unique_integer([:positive])}", name: "Inspect probe"},
+          %{runtime_id: "inspect-db-#{System.unique_integer([:positive])}"}
+        )
+
+      loaded = Repo.get!(AgentRuntime, row.id)
+      assert is_binary(loaded.auth_token_hash)
+      refute inspect(loaded) =~ loaded.auth_token_hash
+    end
+  end
+
   defp create_user, do: root_admin!()
 end

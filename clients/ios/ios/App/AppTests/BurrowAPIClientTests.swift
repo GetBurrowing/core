@@ -183,6 +183,45 @@ final class BurrowAPIClientTests: XCTestCase {
         XCTAssertEqual(model.banner?.text, "Couldn't send. Your item is still here. Try again.")
     }
 
+    /// Task 01a1934d: the server refuses a share to an agent before the
+    /// person has seen the AI disclosure; the sheet says to open the app and
+    /// keeps everything the person entered.
+    func testAIDisclosureRefusalSaysOpenTheApp() {
+        let name = "ShareSheetModelTests.\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        StubURLProtocol.respond = { request in
+            request.url?.path == "/api/app/spaces"
+                ? (200, self.spacesJSON()) : (403, Data(#"{"error":"ai_disclosure_required"}"#.utf8))
+        }
+        let model = signedInModel(name)
+        model.payload = .text("hello")
+        model.start()
+        waitFor { model.phase == .ready }
+        model.selectedSpaceID = "s1"
+        model.message = "look"
+
+        model.send {}
+        waitFor { model.banner == .openAppFirst }
+
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.message, "look")
+        XCTAssertEqual(
+            model.banner?.text,
+            "Open Burrow to continue. Before your first message to an agent, Burrow shows how agents use what you send.")
+    }
+
+    /// Any other refusal keeps its old shape, so existing status matches hold.
+    func testOtherRefusalsStayPlainStatuses() {
+        StubURLProtocol.respond = { _ in (403, Data(#"{"error":"forbidden"}"#.utf8)) }
+        let done = expectation(description: "done")
+        client(["a.example.com": "tok"]).sendMessage(
+            host: "a.example.com", spaceID: "s1", form: SharePayload.text("hi").form(message: "", agentID: nil)
+        ) { result in
+            if case .failure(BurrowAPIClient.Failure.status(403)) = result { done.fulfill() }
+        }
+        wait(for: [done], timeout: 5)
+    }
+
     func testSentShowsTheSpaceThenCloses() {
         let name = "ShareSheetModelTests.\(UUID().uuidString)"
         defer { UserDefaults().removePersistentDomain(forName: name) }

@@ -246,14 +246,10 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(view, "[data-role=feed-old]", "Old URL …/#{prefix}….ics was revoked")
   end
 
-  test "default Meetings destination is its workspace list", %{conn: conn} do
-    {:ok, view, _} = live(conn, "/meetings")
-    assert has_element?(view, "[data-region=meetings-workspace]")
-    refute has_element?(view, "[data-role=calendar-week-grid]")
-    # v4 list pane section labels (task 01a18d9f stage 4).
-    assert has_element?(view, ".mt-section-label", "Live now")
-    assert has_element?(view, ".mt-section-label", "Upcoming")
-    assert has_element?(view, ".mt-section-label", "Past")
+  # Task 01a1b8a5 stage 4: the app-host Meetings listing is retired into
+  # Calendar (`MeetingLive.CalendarRedirect`).
+  test "the old Meetings destination lands in Calendar", %{conn: conn} do
+    assert {:error, {:live_redirect, %{to: "/calendar"}}} = live(conn, "/meetings")
   end
 
   test "overlapping recurrence occurrences have distinct DOM identities", %{
@@ -352,6 +348,74 @@ defmodule PlatformWeb.CalendarLiveTest do
     view |> element("#external-calendar-#{sub.id} button", "Remove") |> render_click()
     assert [] == Calendar.Subscriptions.list(scope)
     assert render(view) =~ "My external calendar removed"
+  end
+
+  test "external calendars: a partial calendar says how many events were skipped", %{
+    conn: conn,
+    user: user
+  } do
+    insert = fn name, extra ->
+      Repo.insert!(
+        struct(
+          %Calendar.Subscription{
+            owner_id: user.id,
+            name: name,
+            url: "https://calendar.example/feed",
+            refreshed_at: DateTime.utc_now(),
+            error: nil
+          },
+          extra
+        )
+      )
+    end
+
+    two = insert.("Work", skipped_count: 2)
+    one = insert.("Team", skipped_count: 1)
+    complete = insert.("Home", skipped_count: 0)
+
+    failed =
+      insert.("Broken",
+        skipped_count: 1,
+        error: "Unsupported or malformed calendar; availability unknown"
+      )
+
+    {:ok, view, _} = live(conn, "/calendar/settings")
+
+    row = fn sub -> view |> element("#external-calendar-#{sub.id}") |> render() end
+
+    assert has_element?(
+             view,
+             "#external-calendar-#{two.id} [data-role=ext-skipped]",
+             "2 events couldn't be read"
+           )
+
+    assert has_element?(
+             view,
+             "#external-calendar-#{two.id} [data-role=ext-skipped]",
+             "availability unknown"
+           )
+
+    refute row.(two) =~ "blocks availability"
+
+    assert has_element?(
+             view,
+             "#external-calendar-#{one.id} [data-role=ext-skipped]",
+             "1 event couldn't be read"
+           )
+
+    refute row.(one) =~ "events couldn't be read"
+    refute row.(one) =~ "blocks availability"
+
+    assert row.(complete) =~ "blocks availability"
+    refute has_element?(view, "#external-calendar-#{complete.id} [data-role=ext-skipped]")
+
+    assert row.(failed) =~ "Unsupported or malformed calendar; availability unknown"
+    refute has_element?(view, "#external-calendar-#{failed.id} [data-role=ext-skipped]")
+    refute row.(failed) =~ "blocks availability"
+    refute row.(failed) =~ "couldn't be read"
+
+    {:ok, _list, html} = live(conn, "/calendar")
+    assert html =~ "read-only · iCal · 2 events couldn&#39;t be read"
   end
 
   # ── Calendar v4 shell, list pane and grids (task 01a18d9f stage 1) ──────
@@ -694,15 +758,24 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(view, ".cal-ev[data-kind=native]", "Own block")
     assert has_element?(view, ".cal-ev[data-kind=external]", "Candidate screen")
 
-    view |> element("button[data-calendar-key=native]") |> render_click()
+    view
+    |> element("[data-role=calendar-list-pane] button[data-calendar-key=native]")
+    |> render_click()
+
     assert has_element?(view, "button[data-calendar-key=native][aria-checked=false]")
     refute has_element?(view, ".cal-ev[data-kind=native]")
     assert has_element?(view, ".cal-ev[data-kind=external]")
 
-    view |> element("button[data-calendar-key='ext:#{sub.id}']") |> render_click()
+    view
+    |> element("[data-role=calendar-list-pane] button[data-calendar-key='ext:#{sub.id}']")
+    |> render_click()
+
     refute has_element?(view, ".cal-ev[data-kind=external]")
 
-    view |> element("button[data-calendar-key=native]") |> render_click()
+    view
+    |> element("[data-role=calendar-list-pane] button[data-calendar-key=native]")
+    |> render_click()
+
     assert has_element?(view, ".cal-ev[data-kind=native]", "Own block")
   end
 
@@ -719,7 +792,7 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(
              view,
              "button[data-calendar-key=meetings]",
-             "Burrow meetings you are invited to"
+             "Events with a Burrow call"
            )
 
     assert has_element?(view, "[data-legend=meeting]")
@@ -739,52 +812,29 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(view, "[data-role=calendar-legend]", "Your events")
   end
 
-  test "the phone day strip selects a day and the single-day column follows", %{conn: conn} do
+  # The phone week strip and single-day column were replaced by the agenda
+  # and Day view (canvas 01a2111c); calendar_mobile_live_test.exs covers them.
+  test "the phone Day view follows a strip tap and steps one day", %{conn: conn} do
     {:ok, view, _} = live(zoned(conn, "Etc/UTC"), "/calendar")
     today = local_today("Etc/UTC")
-    days = PlatformWeb.CalendarLive.week_days(today)
-    other = Enum.find(days, &(&1 != today))
+    other = today |> PlatformWeb.CalendarLive.week_days() |> Enum.find(&(&1 != today))
 
-    assert has_element?(view, ".lg\\:hidden [data-role=calendar-day-strip]")
-
-    assert has_element?(
-             view,
-             "[data-role=calendar-day-strip] button[aria-selected=true][phx-value-date='#{today}']"
-           )
-
-    assert has_element?(
-             view,
-             "[data-role=calendar-phone-day] [data-role=calendar-day-column][data-date='#{today}']"
-           )
+    view |> element("[data-role=m-view-switch] button[data-view=day]") |> render_click()
+    assert has_element?(view, "#m-day[data-day='#{today}']")
 
     view
-    |> element("[data-role=calendar-day-strip] button[phx-value-date='#{other}']")
+    |> element("[data-role=calendar-day-strip] button[data-date='#{other}']")
     |> render_click()
 
-    assert has_element?(
-             view,
-             "[data-role=calendar-day-strip] button[aria-selected=true][phx-value-date='#{other}']"
-           )
+    assert has_element?(view, "#m-day[data-day='#{other}']")
 
     assert has_element?(
              view,
-             "[data-role=calendar-phone-day] [data-role=calendar-day-column][data-date='#{other}']"
+             "[data-role=calendar-day-strip] button[aria-pressed=true][data-date='#{other}']"
            )
 
-    refute has_element?(
-             view,
-             "[data-role=calendar-phone-day] [data-role=calendar-day-column][data-date='#{today}']"
-           )
-
-    # The phone's prev/next step one day.
-    view
-    |> element("[data-role=calendar-phone-header] button[aria-label=Next]")
-    |> render_click()
-
-    assert has_element?(
-             view,
-             "[data-role=calendar-phone-day] [data-role=calendar-day-column][data-date='#{Date.add(other, 1)}']"
-           )
+    view |> element("[data-role=m-row1] button[aria-label='Next day']") |> render_click()
+    assert has_element?(view, "#m-day[data-day='#{Date.add(other, 1)}']")
   end
 
   # ── Calendar v4 details + editor (task 01a18d9f stage 2) ────────────────
@@ -876,7 +926,10 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(view, "[data-role=calendar-details] .cal-pill-ok", "Live")
     copy = details_text(view)
     assert copy =~ "Burrow meeting in #design-"
-    assert has_element?(view, "#{@invite_header}", "Invited · 1")
+    # The viewer is an invitee here, so the details carry v7's "N invited /
+    # names" row rather than the hosts' live list (stage 5 review).
+    assert has_element?(view, "[data-role=calendar-detail-people]", "1 invited")
+    refute has_element?(view, "#{@invite_header}")
     assert copy =~ "Calendar user"
 
     assert has_element?(
@@ -885,7 +938,9 @@ defmodule PlatformWeb.CalendarLiveTest do
              "Join now"
            )
 
-    assert has_element?(view, ".cal-dfoot a", "View in Meetings")
+    # The old "View in Meetings" link went with the listing (task 01a1b8a5
+    # stage 4; prototype v7 excludes it).
+    refute has_element?(view, ".cal-dfoot a", "View in Meetings")
 
     open_chip(view, "external")
     assert has_element?(view, "[data-role=calendar-details] .cal-dhead b", "External event")
@@ -906,8 +961,10 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(view, "[data-role=calendar-details] .cal-dhead b", "Agent hold")
     assert has_element?(view, ".cal-pill-acc", "Tentative · needs your OK")
     assert details_text(view) =~ "held by Higgins"
-    assert has_element?(view, ".cal-dfoot button", "Approve")
-    assert has_element?(view, ".cal-dfoot button", "Revert")
+    # Approve / Revert are Inbox-only (task 01a1b8a5 stage 5).
+    refute has_element?(view, ".cal-dfoot button", "Approve")
+    refute has_element?(view, ".cal-dfoot button", "Revert")
+    assert has_element?(view, ".cal-dfoot a[href='/inbox']", "Open Inbox")
   end
 
   defp seed_member!(name) do
@@ -1017,6 +1074,45 @@ defmodule PlatformWeb.CalendarLiveTest do
     assert has_element?(view, "#{@invite_header}", "Invited · 1")
     assert copy =~ "Kept Invitee"
     refute copy =~ "Revoked Invitee"
+  end
+
+  test "an invitee answers Accept / Maybe / Decline in the meeting details", %{
+    conn: conn,
+    user: user
+  } do
+    zone = midday_zone()
+    today = local_today(zone)
+    meeting = seed_meeting!(zone, today, "scheduled")
+    {:ok, _} = Platform.Meetings.invite_user(meeting, user.id)
+    {:ok, view, _} = live(zoned(conn, zone), "/calendar")
+    open_chip(view, "meeting")
+
+    rsvp = "[data-role=calendar-details] [data-role=meeting-rsvp]"
+    assert has_element?(view, "#{rsvp}[data-rsvp=invited]")
+    # An invitee's details show the v7 "N invited / names" row, not the
+    # owner's invite list (task 01a1b8a5 stage 5), so the answer is read
+    # from the control and the invite row rather than a list chip.
+    refute has_element?(view, "[data-role=meeting-invite-rsvp]")
+
+    view |> element("#{rsvp} [data-value=accepted]") |> render_click()
+    assert has_element?(view, "#{rsvp}[data-rsvp=accepted]")
+    assert has_element?(view, "#{rsvp} [data-value=accepted][aria-pressed=true]")
+    assert Platform.Meetings.invite_rsvp(meeting, user) == "accepted"
+
+    view |> element("#{rsvp} [data-value=declined]") |> render_click()
+    assert has_element?(view, "#{rsvp}[data-rsvp=declined]")
+    assert Platform.Meetings.invite_rsvp(meeting, user) == "declined"
+    assert Repo.get!(Platform.Meetings.Meeting, meeting.id).ical_sequence == 2
+  end
+
+  test "no answer control for a viewer who is not invited", %{conn: conn} do
+    zone = midday_zone()
+    today = local_today(zone)
+    seed_meeting!(zone, today, "scheduled")
+    {:ok, view, _} = live(zoned(conn, zone), "/calendar")
+    open_chip(view, "meeting")
+
+    refute has_element?(view, "[data-role=meeting-rsvp]")
   end
 
   # ── Live invites in the meeting details (task 01a19e7b stage 2) ────────
@@ -1387,7 +1483,10 @@ defmodule PlatformWeb.CalendarLiveTest do
     end
   end
 
-  test "Approve in the hold's details commits it through AgentAccess", %{
+  # Every briefing, consent included, stays Inbox-only (task 01a1b8a5 stage
+  # 5): the hold's details offer no Approve / Revert, and a forged "consent"
+  # event has no clause, so it changes nothing.
+  test "a hold's details send its owner to Inbox and cannot approve or revert it", %{
     conn: conn,
     scope: scope,
     user: user
@@ -1398,28 +1497,15 @@ defmodule PlatformWeb.CalendarLiveTest do
     {:ok, view, _} = live(zoned(conn, zone), "/calendar")
 
     open_chip(view, "tentative")
-    view |> element(".cal-dfoot button", "Approve") |> render_click()
+    assert has_element?(view, "[data-role=calendar-detail-consent-note]", "in Inbox")
+    assert has_element?(view, "[data-role=calendar-detail-open-inbox][href='/inbox']")
+    refute has_element?(view, "[phx-click=consent]")
 
-    assert [%{state: "approved"}] = Repo.all(Calendar.Consent)
-    refute has_element?(view, ".cal-ev[data-kind=tentative]")
-    assert has_element?(view, ".cal-ev[data-kind=native]", "Interview · Sam Rivera")
-    # The open details follow the hold into a native event.
-    assert has_element?(view, "[data-role=calendar-details] .cal-pill-info", "Your event")
-  end
+    Process.flag(:trap_exit, true)
+    catch_exit(render_click(view, "consent", %{"verb" => "approve"}))
 
-  test "Revert in the hold's details removes the hold", %{conn: conn, scope: scope, user: user} do
-    zone = midday_zone()
-    today = local_today(zone)
-    seed_hold!(user, scope, zone, today)
-    {:ok, view, _} = live(zoned(conn, zone), "/calendar")
-
-    open_chip(view, "tentative")
-    view |> element(".cal-dfoot button", "Revert") |> render_click()
-
-    assert [%{state: "reverted"}] = Repo.all(Calendar.Consent)
-    refute has_element?(view, ".cal-ev[data-kind=tentative]")
-    refute has_element?(view, "[data-role=calendar-details]")
-    assert render(view) =~ "Reverted · hold removed"
+    assert [%{state: "pending"}] = Repo.all(Calendar.Consent)
+    assert [%{tentative: true}] = Repo.all(Platform.Calendar.Event)
   end
 
   test "the editor shows the three v4 validation messages", %{conn: conn} do
@@ -1452,6 +1538,26 @@ defmodule PlatformWeb.CalendarLiveTest do
 
     view |> element("#calendar-editor button", "Cancel") |> render_click()
     refute has_element?(view, "#calendar-editor")
+  end
+
+  # Task 01a1b34f: the Visibility radios are `sr-only` (position: absolute).
+  # Without a positioned label their containing block is the shell's
+  # overflow-hidden `<main data-scroll-container>`, and focusing one on click
+  # scrolls that main out of view. Every hidden radio needs a `label.relative`.
+  test "Visibility radios are positioned by their label", %{conn: conn} do
+    {:ok, view, _} = live(zoned(conn, "Etc/UTC"), "/calendar")
+    view |> element("#calendar-new") |> render_click()
+
+    doc = view |> render() |> LazyHTML.from_document()
+    all = doc |> LazyHTML.query(".cal-visopt input.sr-only[type=radio]") |> Enum.count()
+
+    positioned =
+      doc
+      |> LazyHTML.query(".cal-visopt label.relative input.sr-only[type=radio]")
+      |> Enum.count()
+
+    assert all == 2
+    assert positioned == all
   end
 
   test "Busy only persists as visibility busy", %{conn: conn, scope: scope} do
@@ -1671,19 +1777,15 @@ defmodule PlatformWeb.CalendarLiveTest do
       })
   end
 
-  defp redirect_query(to) do
-    %URI{path: path, query: query} = URI.parse(to)
-    {path, URI.decode_query(query || "")}
-  end
-
-  test "New renders the Event | Meeting toggle with Event checked", %{conn: conn} do
+  # Task 01a1b8a5 stage 2 retired the Event | Meeting toggle (task
+  # 01a1986e): Calendar has one editor, and a call is a checkbox in it.
+  test "New renders one editor with no Event | Meeting toggle", %{conn: conn} do
     {:ok, view, _} = live(zoned(conn, "America/Chicago"), "/calendar")
     view |> element("#calendar-new") |> render_click()
 
-    assert has_element?(view, "#{@toggle}[role=radiogroup]")
-    assert has_element?(view, "#{@toggle} [role=radio][data-kind=event][aria-checked=true]")
-    assert has_element?(view, "#{@toggle} [role=radio][data-kind=meeting][aria-checked=false]")
-    assert has_element?(view, "#{@toggle} [data-kind=meeting] i.cal-sw.cal-k-meeting")
+    assert has_element?(view, "#calendar-editor h2", "New event")
+    refute has_element?(view, @toggle)
+    refute has_element?(view, "#calendar-editor [data-kind=meeting]")
   end
 
   test "a New event still saves exactly one Event; Edit renders no toggle", %{
@@ -1716,7 +1818,7 @@ defmodule PlatformWeb.CalendarLiveTest do
     refute has_element?(view, @toggle)
   end
 
-  test "with Meetings off, New renders no toggle and new_meeting does nothing", %{
+  test "with Meetings off, New renders no toggle and offers no call", %{
     conn: conn,
     user: user
   } do
@@ -1726,10 +1828,10 @@ defmodule PlatformWeb.CalendarLiveTest do
 
     assert has_element?(view, "#calendar-editor h2", "New event")
     refute has_element?(view, @toggle)
-    assert is_binary(render_click(view, "new_meeting", %{}))
+    refute has_element?(view, "#calendar-editor input[data-role=f-call]")
   end
 
-  test "a slot tap at 10:30, then Meeting, carries the date and time to the scheduler", %{
+  test "a slot tap at 10:30 opens the editor there and hands nothing to the scheduler", %{
     conn: conn
   } do
     zone = midday_zone()
@@ -1741,18 +1843,9 @@ defmodule PlatformWeb.CalendarLiveTest do
     |> element("[data-role=calendar-week] button.cal-slot[aria-label='#{label}']")
     |> render_click()
 
-    view |> element("#{@toggle} [data-kind=meeting]") |> render_click()
-
-    {to, _flash} = assert_redirect(view)
-    {path, query} = redirect_query(to)
-    assert path == "/meetings"
-
-    assert query == %{
-             "schedule" => "true",
-             "from" => "calendar",
-             "date" => Date.to_iso8601(today),
-             "start_time" => "10:30 AM"
-           }
+    assert has_element?(view, "#calendar-event-form input[name='event[start]'][value='10:30 AM']")
+    assert has_element?(view, "#calendar-event-form input[name='event[end]'][value='11:00 AM']")
+    refute has_element?(view, @toggle)
   end
 
   test "?new=1 with date and start presets that day and time", %{conn: conn} do

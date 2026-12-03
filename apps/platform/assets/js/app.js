@@ -1,3 +1,5 @@
+import {installConsoleShelves} from './console_shelves'
+installConsoleShelves()
 // If you want to use Phoenix channels, run `mix help phx.gen.channel`
 // to get started and then uncomment the line below.
 // import "./user_socket.js"
@@ -25,7 +27,9 @@ import {LiveSocket} from "phoenix_live_view"
 import topbar from "../vendor/topbar"
 import Hooks from "./hooks"
 import {installNativeDonations} from "./native_donations"
+import {installMeetingPresence} from "./meeting_presence"
 import {uploadManager} from "./hooks/large_upload"
+import {weekStart} from "./lib/week_start"
 import {installReloadGuard} from "./lib/reload_guard"
 import {createReconnectEscalation, parseThresholds} from "./lib/reconnect_escalation"
 import {createConnectionStatusView, fingerprint} from "./lib/connection_status_view"
@@ -35,10 +39,47 @@ import {installTopBar} from "./lib/top_bar"
 import {installPressHold} from "./hooks/button_loading"
 import {installThemePreviewReceiver} from "./hooks/theme_preview_receiver"
 
+import {installPublicGamePage} from "./public_game_page"
+import {installDeadViewInstallSwitch} from "./lib/dead_view_install_switch"
+import {installDeadViewTabBar} from "./lib/dead_view_tab_bar"
+import {installNativeBack} from "./hooks/native_back"
+import {installDuoMorePage} from "./lib/duo_more_page"
+import {installConsentReciprocal} from "./lib/switcher_consent_reciprocal"
+
+installPublicGamePage()
+
+// The gaming pages are dead views; their brand's install switcher still needs
+// its hook. The script is `defer`, so the DOM is parsed by now.
+installDeadViewInstallSwitch(document)
+// They also carry the workspace's phone tab bar (GamingShell), whose pill and
+// native-bar bridge are hooks too.
+installDeadViewTabBar(document)
+// The iOS app's system Back / Close in the iPhone Duo side strip (task
+// 01a1fa7c stage 3). Global, not a phx-hook, so it survives LiveView
+// remounts; a no-op outside a native build with `navBarState`.
+installNativeBack(window, document)
+// Another install's consent hop: remember that install so this one's
+// switcher lists it back (reciprocal add).
+installConsentReciprocal(document, window)
+
 // The theme editor's preview frames (task 01a1557a-fe9b stage 2): installs a
 // message listener only when this page is framed AND carries
 // theme_preview=1. See ./hooks/theme_preview_receiver.js.
 installThemePreviewReceiver(window)
+
+// In-call toasts, the full-load link guard and the unload prompt (task
+// 01a1e82a stage 2, ./meeting_presence.js). Installed before the LiveSocket
+// and nav_pending so its capture-phase click and its beforeunload listener
+// run first. Also runs on pages outside the shell, where it only shows the
+// "You left" toast a "Leave call and go" stashed.
+installMeetingPresence(window, document)
+
+// The open iPhone Duo's More tab is a page, /more, not the sheet (task
+// 01a1fc7f stage 2, ./lib/duo_more_page.js). A capture-phase click listener
+// installed before the LiveSocket and nav_pending, so it can stop the More
+// tab's open_more_sheet before either sees it. Inert unless <html> carries
+// both data-native-duo and data-native-duo-open at the click.
+installDuoMorePage(window, document, () => liveSocket)
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -61,6 +102,9 @@ const liveSocket = new LiveSocket("/live", Socket, {
     _csrf_token: csrfToken,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     viewport_lg: window.matchMedia("(min-width: 64rem)").matches,
+    // The locale's first weekday (1 Monday … 7 Sunday) for the phone
+    // calendar's week strip and month (canvas 01a2111c review E).
+    week_start: weekStart(navigator.language),
   }),
   hooks: Hooks,
 })
@@ -207,6 +251,13 @@ window.addEventListener("phx:page-loading-stop", _info => {
   if (changed) connectionView.settle()
 })
 window.addEventListener("offline", () => escalation.offline())
+// The AI disclosure (task 01a1934d stage 5): the server held the space
+// composer's send until Continue, and the composer still holds the text, so
+// submit it again through the normal send path, uploads included.
+window.addEventListener("phx:ai_disclosure_resubmit", e => {
+  const form = document.getElementById((e.detail && e.detail.form) || "compose-form")
+  if (form && typeof form.requestSubmit === "function") form.requestSubmit()
+})
 // Background and freeze time does not count toward the red limits (see
 // reconnect_escalation.js BACKGROUND AND FREEZE).
 document.addEventListener("visibilitychange", () => {

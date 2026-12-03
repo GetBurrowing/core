@@ -1,3 +1,4 @@
+<% gaming? = assigns[:gaming_experience?] == true %>
 <%!-- PWA app-shell scroll lock: the shell occupies exactly the full
      viewport, matching the `html, body` height rules in app.css for
      both display modes:
@@ -34,10 +35,7 @@
      (bar + gap + safe area); `<main>` itself is not padded. Fixed-position
      panels (e.g. tasks/skills detail) bound their bottom edge to
      `env(safe-area-inset-bottom) + var(--bottom-nav-height)`. --%>
-<div
-  class="app-shell-root flex h-[100dvh] overflow-hidden bg-base-100 safe-area-top pb-[var(--meeting-bar-height,0px)]"
-  style={"--meeting-bar-height: " <> (if @meeting_active, do: "calc(3rem + var(--bottom-nav-gap, 0px))", else: "0px")}
->
+<div class="app-shell-root flex h-[100dvh] overflow-hidden bg-base-100 safe-area-top">
   <%!-- Per-org scope colours as CSS custom properties. Rendered here, once,
        because every surface that shows a scope chip renders this shell.
        Deliberately NOT phx-update="ignore": an admin recolouring an org has
@@ -99,6 +97,8 @@
        and desktop cannot disagree; see PlatformWeb.Components.Sidebar.
        `hidden lg:flex` inside the component. --%>
   <.sidebar
+    :if={@current_path not in ["/studio", "/studio/chat", "/studio/playtest"]}
+    gaming={gaming?}
     current_path={@current_path}
     root_user={@root_user}
     access_scope={assigns[:access_scope]}
@@ -125,6 +125,27 @@
        content height, which on long chat threads pushes the bottom-tab
        nav out of the visible viewport on iOS. --%>
   <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0">
+    <%!-- In-call top bar (task 01a1e82a stage 1; replaced the bottom
+         ribbon). First in the main column, so at lg it spans the column
+         right of the sidebar and below lg it sits under the status bar (the
+         shell root's `safe-area-top` already clears it), above the phone top
+         strip. In flow, not fixed: it pushes the page down rather than
+         covering it, so nothing reserves an offset for it. Hidden only in
+         the call room; see `PlatformWeb.MeetingBarPresence`. --%>
+    <.live_component
+      module={PlatformWeb.MeetingBarLive}
+      id="meeting-bar"
+      meeting_active={@meeting_active}
+      meeting_space_id={@meeting_space_id}
+      meeting_space_name={@meeting_space_name}
+      meeting_space_slug={@meeting_space_slug}
+      meeting_slug={@meeting_slug}
+      meeting_started_at={@meeting_started_at}
+      in_call_room={@in_call_room}
+      meeting_roster={@meeting_roster}
+      meeting_here_count={@meeting_here_count}
+      meeting_can_end={assigns[:meeting_can_end] == true}
+    />
     <%!-- Phone top strip (was #utility-bar; renamed in place by Burrow
          redesign 22 stage 1). `lg:hidden`: at lg the sidebar carries what
          this strip carried (the mask chip, the theme mode, the account), and
@@ -146,7 +167,12 @@
            01a1261e stage 3): when the native install switcher shows at
            375px, the LEFT side truncates; the user controls never squeeze
            or wrap. --%>
-      <div class="flex min-w-0 flex-1 items-center gap-2">
+      <%!-- `@container`: at large text the install switch below drops its
+           name (logo and chevron stay) when this side is under 12rem, so the
+           page title is not the thing that truncates. rem in a container
+           query follows the root font size, so this tracks the text size,
+           not a viewport breakpoint. --%>
+      <div class="@container flex min-w-0 flex-1 items-center gap-2">
         <%!-- Mobile primary nav is the bottom-nav from #13; the original
              hamburger + drawer pattern was deleted in task 019e0d4b Stage 2. --%>
         <%!-- Active module name (task 019f575e stage 3). Phone only since
@@ -161,31 +187,43 @@
              unread; slot `bg-primary`, the chat rail's
              `.channel-row-unread-pill` slot in dot form. The logo resolves
              through `/branding/current/apple_touch`, which redirects to the
-             shipped Burrow mark when the install has uploaded none. --%>
-        <button
+             shipped Burrow mark when the install has uploaded none.
+             Task 01a1ccd4 stage 3: rendered by the shared
+             `PlatformWeb.Components.InstallSwitch` (the desktop sidebar's
+             `#sidebar-install-switch` is the same component), and in a
+             browser the same hook reveals it and runs the web switcher. --%>
+        <.install_switch
           id="native-install-switch"
+          variant={:phone}
+          brand_name={@brand_name}
+          current_unread={@chat_unread_count}
+        />
+        <%!-- A page may turn its title into a menu by assigning
+             `title_menu` (%{event, open, controls}); the page renders the
+             menu itself. Calendar does (canvas 01a2111c review H): its
+             pages live under "Calendar ▾". Every other page: the span. --%>
+        <button
+          :if={assigns[:title_menu]}
           type="button"
-          data-role="native-install-switch"
-          phx-hook="NativeInstallSwitch"
-          aria-label={"Switch install, current: #{@brand_name}"}
-          class="hidden -ml-1 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-base-300/60"
+          id="phone-top-bar-title-menu"
+          phx-click={@title_menu.event}
+          aria-haspopup="true"
+          aria-expanded={to_string(@title_menu.open)}
+          aria-controls={@title_menu.controls}
+          class="-mx-1.5 inline-flex h-9 min-w-0 items-center gap-0.5 rounded-[var(--radius-field)] px-1.5 text-sm font-semibold hover:bg-base-300"
+          data-role="phone-top-bar-title"
         >
-          <img
-            src="/branding/current/apple_touch"
-            alt=""
-            class="size-5 shrink-0 rounded"
-            data-role="install-logo"
+          <span class="truncate">{@active_module}</span>
+          <.icon
+            name="hero-chevron-down"
+            class={["size-3.5 shrink-0", @title_menu.open && "rotate-180"]}
           />
-          <span class="max-w-[7rem] truncate text-sm font-semibold">{@brand_name}</span>
-          <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-          <span
-            data-role="install-unread-dot"
-            class="hidden size-2 shrink-0 rounded-full bg-primary"
-            aria-hidden="true"
-          >
-          </span>
         </button>
-        <span class="min-w-0 truncate text-sm font-semibold" data-role="phone-top-bar-title">
+        <span
+          :if={!assigns[:title_menu]}
+          class="min-w-0 truncate text-sm font-semibold"
+          data-role="phone-top-bar-title"
+        >
           {@active_module}
         </span>
       </div>
@@ -205,6 +243,12 @@
         />
       </div>
     </header>
+    <div
+      :if={gaming? && @current_path not in ["/studio", "/studio/chat", "/studio/playtest"]}
+      class="cg-workspace-modes lg:hidden"
+    >
+      <PlatformWeb.Components.GamingShell.modes mode="create" />
+    </div>
     <%!-- Vendor support banner (task 01a1b362 stage 2): above the content,
          below the top bar, on every shell page while a session is live. Not
          dismissible. --%>
@@ -249,6 +293,8 @@
          while the Inbox has unread items. lg:hidden inside the component
          itself; desktop uses the sidebar. --%>
     <.bottom_rail
+      gaming={gaming?}
+      project_id={assigns[:gaming_nav_project_id]}
       current_path={@current_path}
       root_user={@root_user}
       access_scope={assigns[:access_scope]}
@@ -262,6 +308,7 @@
          Triggered by `phx-click="open_more_sheet"` on the More tab in
          <.bottom_rail>. lg:hidden inside the component itself. --%>
     <.more_sheet
+      gaming={gaming?}
       open={@more_sheet_open}
       current_user={@current_user}
       user={assigns[:current_user_record]}
@@ -292,19 +339,6 @@
       open={assigns[:mask_chip_open] == true}
     />
 
-    <%!-- Persistent meeting bar (survives navigation) --%>
-    <.live_component
-      module={PlatformWeb.MeetingBarLive}
-      id="meeting-bar"
-      meeting_active={@meeting_active}
-      meeting_space_id={@meeting_space_id}
-      meeting_space_name={@meeting_space_name}
-      meeting_space_slug={@meeting_space_slug}
-      meeting_slug={@meeting_slug}
-      meeting_started_at={@meeting_started_at}
-      on_meeting_page={@on_meeting_page}
-    />
-
     <%!-- Desktop command palette (Burrow redesign 23 stage 2; master-desktop
          #cmdk). Mounted once, here, for every shell page; it loads its
          Sources only when opened and sends nothing to the page. --%>
@@ -327,6 +361,39 @@
          `phx-update="ignore"` keeps the element stable across the shell's
          frequent repatches (path changes, presence) so we don't burn
          mount() cycles relying on the singleton guard to back off. --%>
+    <%!-- In-call toasts, the full-load link guard and the unload prompt
+         (task 01a1e82a stage 2). Always present so its hook mounts on every
+         live navigation, which is how "You're still in <name>" learns the
+         call was kept; the call state rides on the data attributes. The
+         toasts and dialogs themselves live in <body>
+         (assets/js/meeting_presence.js). `data-auth-routes` is the
+         `live_session :authenticated` route list from the router.
+         `data-path` is omitted while names are masked (a slug can carry a
+         masked name); the hook falls back to `location.pathname`. --%>
+    <div
+      id="meeting-presence"
+      phx-hook="MeetingPresence"
+      class="hidden"
+      data-call-active={to_string(@meeting_active == true)}
+      data-meeting-id={assigns[:meeting_id] || @meeting_space_id}
+      data-meeting-name={@meeting_space_name}
+      data-return-path={
+        PlatformWeb.MeetingBarLive.return_to_call_path(
+          @meeting_slug,
+          @meeting_space_slug,
+          @meeting_space_id
+        )
+      }
+      data-call-room={to_string(@in_call_room == true)}
+      data-others-count={max((@meeting_here_count || 0) - 1, 0)}
+      data-can-end={to_string(assigns[:meeting_can_end] == true)}
+      data-other-names={Jason.encode!(assigns[:meeting_other_names] || [])}
+      data-started-at={@meeting_started_at && DateTime.to_iso8601(@meeting_started_at)}
+      data-path={assigns[:mask_names?] != true && assigns[:current_path]}
+      data-auth-routes={PlatformWeb.MeetingPresenceEvents.auth_route_patterns_json()}
+    >
+    </div>
+
     <div
       :if={@meeting_active}
       id="meeting-watchdog"

@@ -145,7 +145,7 @@ defmodule PlatformWeb.ChatLive.Partials do
     ~H"""
     <div
       :if={@push_permission == "prompt" and not @dismissed}
-      class="hidden lg:flex items-center justify-between gap-3 border-b border-info/20 bg-info/10 px-4 py-2"
+      class="hidden lg:flex shrink-0 items-center justify-between gap-3 border-b border-info/20 bg-info/10 px-4 py-2"
       role="status"
       data-role="chat-notification-banner"
     >
@@ -1106,6 +1106,13 @@ defmodule PlatformWeb.ChatLive.Partials do
     doc: "`MeetingHumanInvite.rail_state/2` for the quickmeet rail, or nil (task 01a18d0a-ec37)."
   )
 
+  # Task 01a223a2 stage 6: the fallback strap and Meeting status on the
+  # chat-space call (MeetingServiceHooks' assigns, passed by ChatLive).
+  attr(:meeting_service_notices, :list, default: [])
+  attr(:meeting_service_all, :list, default: [])
+  attr(:meeting_status_open, :boolean, default: false)
+  attr(:meeting_service, :map, default: nil)
+
   def meeting_panel(assigns) do
     ~H"""
     <div
@@ -1119,7 +1126,8 @@ defmodule PlatformWeb.ChatLive.Partials do
           <p class="text-sm font-semibold truncate">
             {(@active_space && @active_space.name) || "Meeting"}
           </p>
-          <span id="meeting-duration" class="text-xs text-subtle tabular-nums">0:00</span>
+          <%!-- No clock here: the top bar's meeting clock is the one clock
+               (task 01a1e82a remediation round 2). --%>
         </div>
         <div class="flex items-center gap-1">
           <.soundboard_menu id="soundboard-menu-desktop" />
@@ -1251,6 +1259,13 @@ defmodule PlatformWeb.ChatLive.Partials do
            reason the hook keeps working is the `phx-hook` attribute,
            not the id. Dropping either would leave a Share button that
            silently fails only in a real browser. --%>
+      <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+        id="meeting-service-desktop"
+        class="px-2 pt-1"
+        notices={@meeting_service_notices}
+        all={@meeting_service_all}
+        open={@meeting_status_open}
+      />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-2"
         mic_event="meeting_toggle_mic"
@@ -1269,6 +1284,8 @@ defmodule PlatformWeb.ChatLive.Partials do
         share_role="meeting-share-button"
         leave_role="meeting-leave"
         share_id="meeting-share-btn-desktop"
+        speaker_id="meeting-speaker-btn-desktop"
+        devices_id="meeting-devices-desktop"
         share_hook="MeetingShareButton"
         share_click?={false}
       />
@@ -1287,6 +1304,7 @@ defmodule PlatformWeb.ChatLive.Partials do
     <div
       :if={@in_meeting}
       data-role="quickmeet-mobile-overlay"
+      data-in-call="true"
       class="fixed inset-0 z-50 flex flex-col bg-base-100 lg:hidden safe-area-x"
     >
       <header class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4 safe-area-top">
@@ -1295,9 +1313,7 @@ defmodule PlatformWeb.ChatLive.Partials do
           <p class="text-sm font-semibold truncate">
             {(@active_space && @active_space.name) || "Meeting"}
           </p>
-          <span id="meeting-duration-mobile" class="text-xs text-subtle tabular-nums">
-            0:00
-          </span>
+          <%!-- No clock here: the top bar's meeting clock is the one clock. --%>
         </div>
         <div class="flex items-center gap-1">
           <%!-- Opens the hoisted call rail as a bottom sheet. Mobile-only:
@@ -1319,7 +1335,20 @@ defmodule PlatformWeb.ChatLive.Partials do
             <span class="hero-user-group size-4"></span>
           </button>
           <.soundboard_menu id="soundboard-menu-mobile" />
-          <button phx-click="meeting_leave" class="btn btn-ghost btn-xs" title="Back to chat">
+          <%!-- Minimizes, never leaves (task 01a1e82a remediation): the
+               overlay hides, the call carries on behind the green strip
+               and the tab bar is reachable again. Leave is the explicit
+               control in the call controls below. --%>
+          <button
+            type="button"
+            data-role="quickmeet-minimize"
+            phx-click={
+              JS.add_class("hidden", to: ~s([data-role="quickmeet-mobile-overlay"]))
+              |> JS.dispatch("meeting-presence:minimized")
+            }
+            class="btn btn-ghost btn-xs"
+            title="Back to chat (the call stays on)"
+          >
             <span class="hero-arrow-left size-4"></span>
             <span class="text-xs">Chat</span>
           </button>
@@ -1404,9 +1433,18 @@ defmodule PlatformWeb.ChatLive.Partials do
 
       <%!-- Mobile controls, same component, same event vocabulary, its
            own `share_id` so the two panes never collide on a duplicate
-           id while both subtrees are in the document. `safe-area-bottom`
-           and the bottom-nav clearance stay on the control row: this is
-           the primary action row at 375px. --%>
+           id while both subtrees are in the document. The row pads only
+           for the safe area (`safe-area-bottom`): the overlay carries
+           `data-in-call`, so the tab bar is hidden while it shows and
+           there is no bar to clear. This is the primary action row at
+           375px. --%>
+      <PlatformWeb.Components.Meetings.ServiceNotice.service_area
+        id="meeting-service-mobile"
+        class="px-3 pt-1"
+        notices={@meeting_service_notices}
+        all={@meeting_service_all}
+        open={@meeting_status_open}
+      />
       <CallShell.call_controls
         class="min-h-[46px] shrink-0 justify-center gap-2 border-t border-edge px-3 py-2 safe-area-bottom"
         mic_event="meeting_toggle_mic"
@@ -1425,6 +1463,8 @@ defmodule PlatformWeb.ChatLive.Partials do
         share_role="meeting-share-button"
         leave_role="meeting-leave"
         share_id="meeting-share-btn-mobile"
+        speaker_id="meeting-speaker-btn-mobile"
+        devices_id="meeting-devices-mobile"
         share_hook="MeetingShareButton"
         share_click?={false}
       />
@@ -1537,6 +1577,7 @@ defmodule PlatformWeb.ChatLive.Partials do
       </div>
 
       <CallShell.call_rail
+        assistant_service={@meeting_service && @meeting_service.assistant}
         id="quickmeet-call-rail"
         class="min-h-0 flex-1"
         width_class="w-full lg:w-[312px]"

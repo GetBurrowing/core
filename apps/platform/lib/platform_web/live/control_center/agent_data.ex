@@ -28,7 +28,9 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   alias Platform.AgentHost
   alias Platform.Agents.NativeAgents
   alias Platform.Agents.AgentRuntime
+  alias Platform.Chat
   alias Platform.Chat.{ActiveAgentStore, Participant, Space}
+  alias Platform.Feedback.ClassifierRoute
   alias Platform.Federation
   alias Platform.Federation.{NodeContext, RuntimePresence}
   alias Platform.Repo
@@ -80,6 +82,7 @@ defmodule PlatformWeb.ControlCenter.AgentData do
 
     (configured_items ++ persisted_items)
     |> Enum.map(&attach_runtime_status/1)
+    |> attach_channel_counts()
     |> Enum.sort_by(&{&1.name, &1.slug})
   end
 
@@ -170,6 +173,28 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   end
 
   defp attach_runtime_status(entry), do: entry
+
+  # Task 01a23366 stage 5: how many channels each persisted agent is in, so
+  # the row can say "In no channels" for an agent connected with "No
+  # channels". One query for the whole list; a configured-only entry with no
+  # agent row gets no count and no label.
+  defp attach_channel_counts(entries) do
+    counts =
+      entries
+      |> Enum.flat_map(fn
+        %{agent: %Agent{id: id}} when is_binary(id) -> [id]
+        _ -> []
+      end)
+      |> Chat.agent_channel_counts()
+
+    Enum.map(entries, fn
+      %{agent: %Agent{id: id}} = entry when is_binary(id) ->
+        Map.put(entry, :channel_count, Map.get(counts, id))
+
+      entry ->
+        entry
+    end)
+  end
 
   defp source_label(:workspace), do: "mounted workspace"
   defp source_label(:database), do: "control center"
@@ -653,6 +678,7 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   def responsibility_rows do
     overrides = responsibility_overrides_by_key()
     role_assigned = role_assignments_by_key()
+    health = role_bundle_health()
 
     Roles.list_roles()
     |> Enum.flat_map(fn role ->
@@ -665,10 +691,28 @@ defmodule PlatformWeb.ControlCenter.AgentData do
           role_key: role.key,
           role_name: role.name,
           assignee: override_agent || role_agent,
-          overridden?: not is_nil(override_agent)
+          role_holder: role_agent,
+          overridden?: not is_nil(override_agent),
+          health: Map.get(health, responsibility_key)
         }
       end)
     end)
+  end
+
+  # Responsibilities whose work can be silently stuck, and the bounded health
+  # map each one reports (task 01a1e670 stage 3). The maps carry a status, a
+  # reason, the agent's display name and counts, never an endpoint, model or
+  # credential.
+  @health_providers %{"feedback.intake" => &ClassifierRoute.health/0}
+
+  @doc """
+  `%{responsibility_key => health}` for every responsibility with a health
+  provider. `health.status` is `"ok"` or `"off"`; the role card's chips and
+  the advanced rows both read it.
+  """
+  @spec role_bundle_health() :: %{String.t() => map()}
+  def role_bundle_health do
+    Map.new(@health_providers, fn {key, provider} -> {key, provider.()} end)
   end
 
   @doc """
@@ -701,16 +745,9 @@ defmodule PlatformWeb.ControlCenter.AgentData do
 
     now = DateTime.utc_now()
 
-    # Collect runtime_ids and participant space_ids before the transaction
-    # (needed for in-memory cleanup after commit)
-    runtime_ids =
-      Repo.all(
-        from(r in AgentRuntime,
-          where: r.agent_id == ^agent.id,
-          select: r.runtime_id
-        )
-      )
-
+    # Collect participant space_ids before the transaction (needed for
+    # in-memory cleanup after commit). Runtime ids come from the
+    # :revoke_runtimes step's result instead.
     participant_space_ids =
       Repo.all(
         from(p in Participant,
@@ -772,13 +809,21 @@ defmodule PlatformWeb.ControlCenter.AgentData do
       )
       # 5. Clean up sessions (existing)
       |> Multi.delete_all(:sessions, from(s in Session, where: s.agent_id == ^agent.id))
+      # 5b. Revoke every runtime bound to the agent (task 01a1b34b). The FK
+      #     is on_delete: :nilify_all, so without this the runtime stays
+      #     active with a live token and no agent. Must run before step 6.
+      |> Federation.revoke_runtimes_for_agent_multi(agent)
       # 6. Delete the agent record
       |> Multi.delete(:agent, agent)
       |> Repo.transaction()
 
     case result do
-      {:ok, _changes} ->
-        # Post-commit: clean up in-memory runtime/presence state (best-effort)
+      {:ok, %{revoke_runtimes: revoked_runtimes}} ->
+        # Post-commit, best-effort: drop live sockets and abandon queued
+        # dead letters for the revoked runtimes, then clean up in-memory
+        # runtime/presence state.
+        Federation.finalize_revoked_runtimes(revoked_runtimes)
+        runtime_ids = Enum.map(revoked_runtimes, & &1.runtime_id)
         cleanup_in_memory_state(agent.id, runtime_ids, participant_space_ids)
         :ok
 

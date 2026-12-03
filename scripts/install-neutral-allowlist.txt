@@ -1,0 +1,13 @@
+# Install-neutral literals allow-list, read by
+# scripts/check-install-neutral-literals.sh.
+#
+# Core is the open-source distribution. An install's own brand or show names
+# are install data (seeded rows, add-on modules, install config), never
+# literals in apps/*/lib, apps/*/priv, apps/*/config, services/ or clients/.
+#
+# An entry exempts one file. Format: one repo-relative path per line followed
+# by a trailing "# reason" saying why the literal must stay. An entry without
+# a reason fails the check. Prefer moving the literal out over adding a line.
+#
+# Example:
+#   apps/platform/lib/platform/example.ex  # reason it must stay

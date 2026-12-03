@@ -4,12 +4,15 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
   `PlatformWeb.TasksLive` by task 01a008f6 stage 5.
 
   Owns the per-phase assignee modal (simple/advanced mode toggle, the
-  agent pickers, save) — one render region and four events.
+  agent pickers, save) — one render region and five events.
 
   ## Ownership
 
-    * Assigns owned here: `:show_assignee_modal`, `:assignee_modal_mode`.
-    * `selected_task` and `agents` arrive as **read-only attrs**. The
+    * Assigns owned here: `:show_assignee_modal`, `:assignee_modal_mode`,
+      `:assignee_focus_phase` (the picker an Assignees row opened on) and
+      `:task_assignee_name` (named in the blank option, "Same as task
+      assignee (<name>)", which writes `%{}` so the phase follows again).
+    * `selected_task`, `agents` and `users_by_id` arrive as **read-only attrs**. The
       component never writes them: a successful save is reported up with
       `send(self(), {:assignees_saved, task_id})` and the shell reloads
       the task, refreshes the board and flashes.
@@ -28,22 +31,23 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
 
   import PlatformWeb.Tasks.PhaseAssigneeParams, only: [phase_entry: 1, all_phases_same_agent?: 1]
   import PlatformWeb.Tasks.StatusLabels, only: [phase_label: 1]
-  import PlatformWeb.Tasks.TaskDisplay, only: [phase_assignee_id: 2, current_phase_label: 1]
+
+  import PlatformWeb.Tasks.TaskDisplay,
+    only: [stored_phase_assignee_id: 2, current_phase_label: 1]
 
   @impl true
   def mount(socket) do
     {:ok,
      socket
      |> assign(:show_assignee_modal, false)
-     |> assign(:assignee_modal_mode, :simple)}
+     |> assign(:assignee_modal_mode, :simple)
+     |> assign(:assignee_focus_phase, nil)
+     |> assign(:task_assignee_name, nil)}
   end
 
   @impl true
   def update(%{open: true}, socket) do
-    {:ok,
-     socket
-     |> assign(:show_assignee_modal, true)
-     |> assign(:assignee_modal_mode, initial_mode(socket.assigns[:selected_task]))}
+    {:ok, open_modal(socket, initial_mode(socket.assigns[:selected_task]), nil)}
   end
 
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
@@ -143,14 +147,13 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
                 name="assignees[all]"
                 class="select select-bordered select-sm w-full"
               >
-                <option value="">Unassigned</option>
+                <option value="">{blank_option_label(@task_assignee_name)}</option>
                 <option
                   :for={agent <- @agents}
                   value={agent.id}
                   selected={
-                    phase_assignee_id(@selected_task, "execution") == agent.id ||
-                      (is_nil(phase_assignee_id(@selected_task, "execution")) &&
-                         @selected_task.assignee_id == agent.id)
+                    Tasks.resolve_phase_assignee(@selected_task, "execution").assignee_id ==
+                      agent.id
                   }
                 >
                   {agent.name}
@@ -171,14 +174,18 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
                   </span>
                 </label>
                 <select
+                  id={"assignee-picker-" <> phase}
                   name={"assignees[" <> phase <> "]"}
                   class="select select-bordered select-sm w-full"
+                  phx-mounted={@assignee_focus_phase == phase && JS.focus()}
                 >
-                  <option value="">Unassigned</option>
+                  <%!-- Blank writes `%{}`: the phase follows the task
+                         assignee again (`Tasks.resolve_phase_assignee/3`). --%>
+                  <option value="">{blank_option_label(@task_assignee_name)}</option>
                   <option
                     :for={agent <- @agents}
                     value={agent.id}
-                    selected={phase_assignee_id(@selected_task, phase) == agent.id}
+                    selected={stored_phase_assignee_id(@selected_task, phase) == agent.id}
                   >
                     {agent.name}
                   </option>
@@ -212,10 +219,18 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
 
   @impl true
   def handle_event("open_assignee_modal", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_assignee_modal, true)
-     |> assign(:assignee_modal_mode, initial_mode(socket.assigns.selected_task))}
+    {:noreply, open_modal(socket, initial_mode(socket.assigns.selected_task), nil)}
+  end
+
+  # An Assignees row on the task page (task 01a2350b stage 2): Advanced,
+  # with focus on that phase's picker.
+  def handle_event("open_phase_assignee", %{"phase" => phase}, socket)
+      when phase in ~w(planning execution review) do
+    {:noreply, open_modal(socket, :advanced, phase)}
+  end
+
+  def handle_event("open_phase_assignee", _params, socket) do
+    {:noreply, open_modal(socket, :advanced, nil)}
   end
 
   def handle_event("close_assignee_modal", _params, socket) do
@@ -243,13 +258,19 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
   end
 
   defp save(socket, task, params) do
-    attrs_by_phase = attrs_by_phase(socket.assigns.assignee_modal_mode, params)
+    attrs_by_phase =
+      socket.assigns.assignee_modal_mode
+      |> attrs_by_phase(params)
+      |> keep_absent_slots_absent(task)
 
     # An individual assignment from this modal protects the task from
     # stack-level fan-out — stamp `metadata["assignee_override"] = true`
     # so `Stacks.set_stack_phase_assignees/2` skips it.
     result =
-      with {:ok, updated} <- Tasks.set_phase_assignees(task, attrs_by_phase) do
+      with {:ok, updated} <-
+             Tasks.set_phase_assignees(task, attrs_by_phase,
+               actor_user_id: scope_user_id(socket.assigns[:access_scope])
+             ) do
         Tasks.update_task(updated, %{
           metadata: Map.put(updated.metadata || %{}, "assignee_override", true)
         })
@@ -266,6 +287,10 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
     end
   end
 
+  # The assigning user, for learned defaults capture (task 01a1b6a1 stage 3).
+  defp scope_user_id(%Platform.Access.Scope{actor: %{id: id}}) when is_binary(id), do: id
+  defp scope_user_id(_scope), do: nil
+
   defp attrs_by_phase(:simple, params) do
     entry = phase_entry(Map.get(params, "all", ""))
     %{"planning" => entry, "execution" => entry, "review" => entry}
@@ -278,6 +303,57 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
       "review" => phase_entry(Map.get(params, "review", ""))
     }
   end
+
+  # A blank select over a slot that was never stored is "no choice made",
+  # not a deliberate "same as task assignee" clear (task 01a2350b stage 4).
+  # Writing `%{}` there would turn an ABSENT slot into a clear that the flat
+  # fill (ADR 0044 section 5) never overwrites, so one Advanced save that
+  # changed only Review would freeze Implementation. A key absent before the
+  # save stays absent. Blank over a STORED slot is a real choice and still
+  # writes `%{}`. Compared against the task re-read at save time, not a
+  # client-rendered value, so the rule is exactly "absent stays absent".
+  defp keep_absent_slots_absent(attrs_by_phase, task) do
+    stored = task.phase_assignees || %{}
+
+    attrs_by_phase
+    |> Enum.reject(fn {phase, entry} -> entry == %{} and not Map.has_key?(stored, phase) end)
+    |> Map.new()
+  end
+
+  defp open_modal(socket, mode, focus_phase) do
+    socket
+    |> assign(:show_assignee_modal, true)
+    |> assign(:assignee_modal_mode, mode)
+    |> assign(:assignee_focus_phase, focus_phase)
+    |> assign(:task_assignee_name, task_assignee_name(socket.assigns))
+  end
+
+  defp blank_option_label(nil), do: "Unassigned"
+  defp blank_option_label(name), do: "Same as task assignee (#{name})"
+
+  # The top-level assignee a blank (`%{}`) slot follows, named once per open.
+  defp task_assignee_name(%{selected_task: %{assignee_id: id, assignee_type: "agent"}} = assigns)
+       when is_binary(id) do
+    agent =
+      Enum.find(assigns[:agents] || [], &(&1.id == id)) ||
+        Map.get(Platform.Chat.agents_by_ids([id]), id)
+
+    case agent do
+      %{name: name} when is_binary(name) and name != "" -> name
+      _ -> "Unknown agent"
+    end
+  end
+
+  defp task_assignee_name(%{selected_task: %{assignee_id: id, assignee_type: "user"}} = assigns)
+       when is_binary(id) do
+    case Map.get(assigns[:users_by_id] || %{}, id) do
+      %{name: name} when is_binary(name) and name != "" -> name
+      %{email: email} when is_binary(email) and email != "" -> email
+      _ -> "Unknown person"
+    end
+  end
+
+  defp task_assignee_name(_assigns), do: nil
 
   defp initial_mode(%{phase_assignees: pa}) when is_map(pa) and map_size(pa) > 0 do
     if all_phases_same_agent?(pa), do: :simple, else: :advanced

@@ -707,6 +707,50 @@ defmodule PlatformWeb.TasksLiveTest do
     assert has_element?(view, ~s(#tasks-mobile-list [data-role="mobile-board-sort-control"]))
   end
 
+  # Task 01a20937 stage 1: on the open iPhone Duo app.css shows the kanban as a
+  # row of fixed lanes that scrolls sideways (gated on <html> attributes, so
+  # LiveViewTest sees the same markup at every width). Each lane is a group
+  # VoiceOver can announce by position; the phone section list is untouched.
+  test "kanban lanes are labelled groups with their position and count; the section list is unchanged",
+       %{conn: conn} do
+    project = create_project()
+    create_task(project, %{title: "Lane backlog one", status: "backlog"})
+    create_task(project, %{title: "Lane backlog two", status: "backlog"})
+    create_task(project, %{title: "Lane in progress", status: "in_progress"})
+
+    conn = authenticated_conn(conn)
+    {:ok, view, html} = live(conn, ~p"/tasks")
+
+    lanes =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#kanban-board > [data-column]")
+      |> Enum.map(fn lane ->
+        {lane |> LazyHTML.attribute("data-column") |> hd(),
+         lane |> LazyHTML.attribute("role") |> hd(),
+         lane |> LazyHTML.attribute("aria-label") |> hd()}
+      end)
+
+    total = length(lanes)
+    assert total >= 3
+
+    for {{_col, role, label}, i} <- Enum.with_index(lanes, 1) do
+      assert role == "group"
+      assert label =~ ~r/^.+, column #{i} of #{total}, \d+ tasks?$/
+    end
+
+    labels = Map.new(lanes, fn {col, _role, label} -> {col, label} end)
+    assert labels["backlog"] =~ ~r/^Backlog, column 1 of #{total}, 2 tasks$/
+    assert labels["in_progress"] =~ ~r/, 1 task$/
+    assert labels["blocked"] =~ ~r/, 0 tasks$/
+
+    # The phone section list renders exactly as before.
+    assert html =~ ~s(class="lg:hidden flex flex-1 flex-col overflow-hidden")
+    assert html =~ ~s(class="hidden lg:flex flex-1 gap-3 overflow-x-auto p-4")
+    assert has_element?(view, ~s(#tasks-mobile-list [data-role="mobile-board-sort-control"]))
+    refute has_element?(view, ~s(#tasks-mobile-list [role="group"]))
+  end
+
   # ── Scope-filter rail (Stage 3 of Tasks v2 — 2026-05-19) ─────────────────
 
   describe "scope-filter rail (Stage 3 — desktop only)" do
@@ -2481,6 +2525,9 @@ defmodule PlatformWeb.TasksLiveTest do
   end
 
   test "create_and_plan requires an available agent", %{conn: conn} do
+    # The Voice front door is on every install since task 01a2239d stage 3.
+    Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
     project = create_project()
 
     conn = authenticated_conn(conn)
@@ -2913,6 +2960,9 @@ defmodule PlatformWeb.TasksLiveTest do
     end
 
     test "Create & Request Plan submit still functions with deploy_target", %{conn: conn} do
+      # The Voice front door is on every install since task 01a2239d stage 3.
+      Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
       project = create_project()
 
       {:ok, project} =
@@ -4839,6 +4889,57 @@ defmodule PlatformWeb.TasksLiveTest do
     assert html =~ ~s|data-mention-target="#tasks-steering"|
     assert html =~ ~s|data-mention-query-event="steering_mention_query"|
     assert html =~ ~s|data-mention-clear-event="steering_mention_clear"|
+  end
+
+  # Task 01a1b67d: a task-feed image anchor was a same-install raw
+  # /chat/attachments link that in_app_links.js navigated in place. It must
+  # carry data-image-viewer so the tap opens the in-app image layer; a
+  # non-image attachment chip carries no image marker (file mode).
+  test "task-feed image attachments carry data-image-viewer; file chips do not", %{conn: conn} do
+    project = create_project()
+    task = create_task(project, %{title: "Feed Image Task", status: "in_progress"})
+    {:ok, space} = ExecutionSpace.find_or_create(task.id)
+    {:ok, msg} = ExecutionSpace.post_log(space.id, "screenshot attached")
+
+    attach = fn filename, content_type ->
+      {:ok, att} =
+        Chat.create_attachment(%{
+          space_id: space.id,
+          message_id: msg.id,
+          filename: filename,
+          content_type: content_type,
+          byte_size: 2048,
+          storage_key: "feed-#{System.unique_integer([:positive])}"
+        })
+
+      att
+    end
+
+    image = attach.("shot.png", "image/png")
+    pdf = attach.("notes.pdf", "application/pdf")
+
+    {conn, _user} = authenticated_conn_with_user(conn)
+    {:ok, _view, html} = live(conn, ~p"/tasks/#{task.id}")
+    doc = LazyHTML.from_fragment(html)
+
+    assert [_] =
+             doc
+             |> LazyHTML.query(
+               ~s(#tasks-steering a[data-image-viewer][href="/chat/attachments/#{image.id}"])
+             )
+             |> Enum.to_list()
+
+    assert [_] =
+             doc
+             |> LazyHTML.query(~s(#tasks-steering a[href="/chat/attachments/#{pdf.id}"]))
+             |> Enum.to_list()
+
+    assert [] =
+             doc
+             |> LazyHTML.query(
+               ~s(#tasks-steering a[data-image-viewer][href="/chat/attachments/#{pdf.id}"])
+             )
+             |> Enum.to_list()
   end
 
   test "send_steering_message posts engagement metadata and shows success feedback", %{conn: conn} do

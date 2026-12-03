@@ -5,6 +5,8 @@ defmodule PlatformWeb.AuthController do
   alias Platform.Access.IdpGroupRoles
   alias Platform.Mobile
   alias Platform.OIDC
+  alias Platform.SignIn.DurableLink
+  alias Platform.SignInAdmin.PocketId
   alias PlatformWeb.ExternalRedirect
   alias PlatformWeb.ExternalSurface
   alias PlatformWeb.LoginOrigin
@@ -16,7 +18,20 @@ defmodule PlatformWeb.AuthController do
   # refused up front. Without the param this is today's login, except that a
   # challenge left behind by an abandoned app login is cleared so it cannot
   # turn a later web login into an app redirect.
+  def login(conn, %{"game" => slug} = params) when not is_map_key(params, "app_challenge") do
+    if Platform.Games.get(slug) do
+      conn
+      |> delete_session(:app_challenge)
+      |> put_session(:game_login, %{slug: slug, expires_at: System.system_time(:second) + 600})
+      |> start_login()
+    else
+      conn |> put_status(:not_found) |> text("Game not found")
+    end
+  end
+
   def login(conn, %{"app_challenge" => challenge}) do
+    conn = delete_session(conn, :game_login)
+
     case Mobile.begin_app_login(challenge) do
       {:ok, challenge} ->
         conn
@@ -33,8 +48,16 @@ defmodule PlatformWeb.AuthController do
   def login(conn, _params) do
     conn
     |> delete_session(:app_challenge)
+    |> delete_session(:game_login)
     |> start_login()
   end
+
+  # The options page is already in the same signed browser session as the
+  # app PKCE challenge / game continuation established by login/2.
+  def passkey(conn, _params), do: start_provider_login(conn)
+
+  def setup_code_login(conn, code, purpose \\ :invite) when purpose in [:invite, :handover],
+    do: start_code_login(conn, code, {:setup_code, purpose})
 
   # Task 01a10315 stage 6 round 2: the hand-over sign-in link of a new
   # install. bootstrap-admin points it HERE, at the install's own host, with
@@ -50,18 +73,66 @@ defmodule PlatformWeb.AuthController do
   # `/auth/oidc/callback`, which lands on `/setup/connect-ai` instead of `/`.
   # The code is never echoed, and only ever placed on the issuer's host.
   @handover_code ~r/\A[A-Za-z0-9]{6,64}\z/
-  @handover_landing "/setup/connect-ai"
+  @connect_landing "/setup/connect-ai"
+  # Not a route: a marker in the signed session that the callback resolves, once
+  # the user exists, to the Getting started conversation (`Burrow.Starter`).
+  @starter_landing "/setup/getting-started"
+  @passkey_add_landing "/settings?passkey=add"
 
-  def handover(conn, %{"code" => code}) when is_binary(code) do
+  # Where the hand-over sign-in lands. With a starter key configured the first
+  # screen is the Getting started conversation, whose path needs the owner and
+  # Burrow, neither of which exists until the callback; without one it is the
+  # subscription picker, as before.
+  defp handover_landing do
+    if Platform.Agents.Burrow.Starter.configured?(), do: @starter_landing, else: @connect_landing
+  end
+
+  def handover(conn, %{"code" => code}) when is_binary(code),
+    do: start_code_login(conn, code, :handover)
+
+  def handover(conn, _params), do: handover_invalid(conn)
+
+  # Durable sign-in link (the "ready" and invite emails): `/auth/link?token=`
+  # carries a signed `Platform.SignIn.DurableLink` token instead of a code
+  # that dies in 30 minutes. Each click verifies it, mints a FRESH pocket-id
+  # one-time code for the user and then runs exactly the hand-over above, so
+  # the link works for days and more than once. See the DurableLink moduledoc
+  # for the security model.
+  def link(conn, %{"token" => token}) when is_binary(token) do
+    with {:ok, %{purpose: purpose, user: user}} <- DurableLink.verify(token),
+         {:ok, %PocketId.Token{value: code}} <- PocketId.one_time_token(user.oidc_sub) do
+      start_code_login(conn, code, purpose)
+    else
+      {:error, reason} when reason in [:invalid, :expired, :not_found, :archived, :no_identity] ->
+        link_expired(conn)
+
+      {:error, _unreachable} ->
+        login_unavailable(conn, provider_unreachable_message())
+    end
+  end
+
+  def link(conn, _params), do: link_expired(conn)
+
+  defp link_expired(conn) do
+    conn
+    |> put_status(:bad_request)
+    |> text("This sign-in link has expired. Ask your Burrow admin to send a new one.")
+  end
+
+  # The shared tail of `handover/2` and `link/2`: start Burrow's OIDC login,
+  # open the matching pocket-id interaction and send the browser to
+  # pocket-id's `/lc/<code>`. The owner's hand-over lands on /setup/connect-ai
+  # and shows the passkey card; an invitee lands where an ordinary login does.
+  defp start_code_login(conn, code, purpose) do
     with true <- Regex.match?(@handover_code, code),
          [] <- OIDC.missing_settings(),
          {:ok, %{url: url, session_params: session_params}} <- OIDC.authorize_url(),
          {:ok, interaction} <- OIDC.begin_interaction(url) do
       conn
-      |> delete_session(:app_challenge)
+      |> clear_handover_continuation(purpose)
       |> put_session(:oidc_session_params, session_params)
-      |> put_session(:post_login_path, @handover_landing)
-      |> put_session(:signed_in_with_link, true)
+      |> delete_session(:signed_in_with_email_code)
+      |> put_landing(purpose)
       |> LoginOrigin.capture()
       |> redirect(external: handover_url(url, code, interaction))
     else
@@ -82,12 +153,28 @@ defmodule PlatformWeb.AuthController do
     end
   end
 
-  def handover(conn, _params), do: handover_invalid(conn)
+  defp clear_handover_continuation(conn, {:setup_code, _}), do: conn
+
+  defp clear_handover_continuation(conn, _),
+    do: conn |> delete_session(:app_challenge) |> delete_session(:game_login)
+
+  defp put_landing(conn, :handover) do
+    conn
+    |> put_session(:post_login_path, handover_landing())
+    |> put_session(:signed_in_with_link, true)
+  end
+
+  defp put_landing(conn, :invite), do: delete_session(conn, :post_login_path)
+
+  # Task 01a1e58b stage 3: a sign-in by emailed code (`/auth/sign-in`) is
+  # marked so the callback lands on the add-a-passkey prompt in Settings.
+  defp put_landing(conn, {:setup_code, purpose}),
+    do: conn |> put_landing(purpose) |> put_session(:signed_in_with_email_code, true)
 
   defp handover_invalid(conn) do
     conn
     |> put_status(:bad_request)
-    |> text("Sign-in link is invalid or has expired")
+    |> text("This sign-in link has expired or was already used. Ask for a new one.")
   end
 
   defp handover_error_kind(error) when is_atom(error), do: inspect(error)
@@ -112,8 +199,18 @@ defmodule PlatformWeb.AuthController do
   end
 
   defp start_login(conn) do
-    # An ordinary login never inherits an abandoned hand-over's landing.
-    conn = delete_session(conn, :post_login_path)
+    if Platform.SignIn.EmailSetup.enabled?(),
+      do: redirect(conn, to: "/auth/sign-in"),
+      else: start_provider_login(conn)
+  end
+
+  defp start_provider_login(conn) do
+    # An ordinary login never inherits an abandoned hand-over's landing, nor
+    # an abandoned email-code login's add-a-passkey landing.
+    conn =
+      conn
+      |> delete_session(:post_login_path)
+      |> delete_session(:signed_in_with_email_code)
 
     :telemetry.execute(
       [:platform, :auth, :login],
@@ -194,8 +291,15 @@ defmodule PlatformWeb.AuthController do
          {:ok, auth} <- OIDC.callback(params, session_params),
          {:ok, oidc_user} <- extract_oidc_user(auth),
          {:ok, %ExternalAdmission.Result{} = result} <-
-           admit_capturing_email(oidc_user, surface) do
+           admit_callback(conn, oidc_user, surface) do
       user = result.user
+
+      # The login began at `handover/2` or `link/2` with the owner's purpose
+      # (the signed session still carries one of the two hand-over landings):
+      # this person is the install owner. Never raises.
+      if get_session(conn, :post_login_path) in [@connect_landing, @starter_landing] do
+        Platform.Onboarding.OwnerHandover.complete(user)
+      end
 
       :telemetry.execute(
         [:platform, :auth, :callback],
@@ -219,10 +323,12 @@ defmodule PlatformWeb.AuthController do
       # clearing it after would be a `put_session` on an already-sent conn.
       |> delete_session(:oidc_session_params)
       |> delete_session(:post_login_path)
+      |> delete_session(:signed_in_with_email_code)
+      |> delete_session(PlatformWeb.ReturnPath.session_key())
       |> put_session(:current_user_id, user.id)
       |> maybe_put_id_token(auth)
       |> maybe_put_end_session_endpoint(session_params)
-      |> land_callback(result, post_login_path(conn))
+      |> land_game_or_callback(result, post_login_path(conn, user))
     else
       false ->
         emit_callback_failure(conn, :invalid_state)
@@ -246,13 +352,45 @@ defmodule PlatformWeb.AuthController do
     invalid_state(conn)
   end
 
-  # Where a full internal user lands: `/`, or `/setup/connect-ai` when the
-  # login began at `handover/2`. A closed set read from the signed session,
-  # never from a parameter, so this is not an open redirect.
-  defp post_login_path(conn) do
+  # Where a full internal user lands: `/`, or `/setup/connect-ai` (or the
+  # starter conversation, see `handover_landing/0`) when the login began at
+  # `handover/2`. A closed set read from the signed session,
+  # never from a parameter, so this is not an open redirect. Without a
+  # hand-over landing, the local return path `RequireAuth` stored (task
+  # 01a1ccd4), re-checked by `PlatformWeb.ReturnPath.safe/1`.
+  #
+  # Task 01a1e58b stage 3: a sign-in by emailed code (the session carries
+  # `:signed_in_with_email_code`) lands on `@passkey_add_landing` instead,
+  # unless a hand-over landing applies. A game login never reaches this path's
+  # result (`land_game_or_callback/3` sends it to its game first).
+  defp post_login_path(conn, user) do
+    cond do
+      get_session(conn, :signed_in_with_email_code) == true and
+          get_session(conn, :post_login_path) not in [@connect_landing, @starter_landing] ->
+        @passkey_add_landing
+
+      Platform.Gaming.enabled?() ->
+        "/play"
+
+      true ->
+        workspace_post_login_path(conn, user)
+    end
+  end
+
+  defp workspace_post_login_path(conn, user) do
     case get_session(conn, :post_login_path) do
-      @handover_landing -> @handover_landing
-      _ -> ~p"/"
+      @connect_landing -> @connect_landing
+      @starter_landing -> Platform.Agents.Burrow.Starter.handover_landing(user)
+      _ -> stored_return_path(conn)
+    end
+  end
+
+  # Task 01a1ccd4 stage 2: the local path `RequireAuth` stored before sending
+  # a signed-out browser to `/auth/login`, re-checked here; `/` otherwise.
+  defp stored_return_path(conn) do
+    case PlatformWeb.ReturnPath.safe(get_session(conn, PlatformWeb.ReturnPath.session_key())) do
+      {:ok, path} -> path
+      :error -> ~p"/"
     end
   end
 
@@ -262,7 +400,64 @@ defmodule PlatformWeb.AuthController do
   # custom scheme. The scheme and path are fixed here, never taken from a
   # parameter, so this is not an open redirect. Anything else, including a
   # holding user, lands exactly as before.
+  defp admit_callback(conn, oidc_user, surface) do
+    if game = game_login(conn) do
+      case Platform.Games.admit_oidc(game, oidc_user) do
+        {:ok, user} ->
+          {:ok,
+           %ExternalAdmission.Result{
+             user: user,
+             state: :full,
+             external?: Platform.Tenancy.external_user?(user)
+           }}
+
+        {:error, :user_archived} ->
+          {:error, {:user_archived, oidc_user.email}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      # An expired game login must not fall through to ordinary org admission.
+      if get_session(conn, :game_login) do
+        {:error, :game_login_expired}
+      else
+        admit_capturing_email(oidc_user, surface)
+      end
+    end
+  end
+
+  defp game_login(conn) do
+    case get_session(conn, :game_login) do
+      %{slug: slug, expires_at: expires_at} when is_integer(expires_at) ->
+        if expires_at > System.system_time(:second), do: Platform.Games.get(slug)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp land_game_or_callback(conn, result, full_path) do
+    if game = game_login(conn) do
+      conn
+      |> configure_session(renew: true)
+      |> delete_session(:game_login)
+      |> delete_session(:app_challenge)
+      |> delete_session(:post_login_path)
+      |> delete_session(:external_admission)
+      |> LoginOrigin.clear()
+      |> redirect(to: "/games/" <> game["slug"])
+    else
+      conn |> delete_session(:game_login) |> land_callback(result, full_path)
+    end
+  end
+
   @app_callback_url "burrow://auth/callback"
+
+  # The app's web view lands here only after an email-code sign-in (task
+  # 01a1e58b stage 3); every other app login keeps its ordinary landing.
+  defp app_landing(@passkey_add_landing), do: @passkey_add_landing
+  defp app_landing(_full_path), do: nil
 
   defp land_callback(
          conn,
@@ -270,7 +465,8 @@ defmodule PlatformWeb.AuthController do
          full_path
        ) do
     with challenge when is_binary(challenge) <- get_session(conn, :app_challenge),
-         {:ok, code} <- Mobile.issue_exchange_code(user, challenge) do
+         {:ok, code} <-
+           Mobile.issue_exchange_code(user, challenge, landing: app_landing(full_path)) do
       conn
       |> delete_session(:app_challenge)
       |> LoginOrigin.clear()
@@ -350,7 +546,9 @@ defmodule PlatformWeb.AuthController do
   # rbac-external-users M2 stage 3: `:external` when the request arrives on
   # the `chat.` host, else `:app`. (M4 owns the real external live_session.)
   defp login_surface(conn) do
-    if String.starts_with?(to_string(conn.host), "chat."), do: :external, else: :app
+    if game_login(conn) || String.starts_with?(to_string(conn.host), "chat."),
+      do: :external,
+      else: :app
   end
 
   # Land the session on the right surface. `:full` keeps the caller's normal

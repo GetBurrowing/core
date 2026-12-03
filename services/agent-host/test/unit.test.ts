@@ -30,7 +30,7 @@ import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256H
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
 import { Host, withAuth, type AuthDeps } from "../src/host.ts";
-import { FALLBACK, HEADER, loadBurrowConventions, renderUserMemory, userMemoryPath, writeUserMemory } from "../src/conventions.ts";
+import { carriesReplyRule, FALLBACK, HEADER, loadBurrowConventions, renderUserMemory, userMemoryPath, writeUserMemory } from "../src/conventions.ts";
 import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
 import { checkApiKey, parseEnvFile, type Fetch } from "../src/auth.ts";
@@ -322,7 +322,7 @@ describe("the runner", () => {
   test("launches burrow claude, then exits 1 when pane-status says the session is gone", async () => {
     const r = io({ "burrow pane-status": [0, 0, 1] });
     expect(await runAgent(r)).toBe(1);
-    expect(r.calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent"]);
+    expect(r.calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal"]);
     expect(r.calls.filter((c) => c[1] === "pane-status")).toHaveLength(3);
     // Nothing the runner runs types into a pane.
     expect(r.calls.some((c) => c.includes("send-keys"))).toBe(false);
@@ -511,11 +511,17 @@ describe("no path from Burrow into an agent's pane", () => {
     }
   });
 
-  test("the commands core can send are exactly start, restart, stop, logs, pane, file_read, check_auth, env_names and admin", () => {
+  // Task 01a1b365 added the three Claude login commands. None reaches a pane:
+  // claude_login.ts writes the code to its own `claude auth login` child's
+  // stdin (test/claude_login.test.ts pins that it names no tmux at all).
+  test("the commands core can send are exactly start, restart, stop, logs, pane, file_read, check_auth, the three claude login commands, env_names and admin", () => {
     const main = readFileSync(resolve(src, "main.ts"), "utf8");
     const events = [...main.matchAll(/channel\.on\("([^"]+)"/g)].map((m) => m[1]).sort();
     expect(events).toEqual([
       "agent.check_auth",
+      "agent.claude_login_code",
+      "agent.claude_login_start",
+      "agent.claude_logout",
       "agent.file_read",
       "agent.logs",
       "agent.pane",
@@ -580,7 +586,18 @@ describe("Burrow's conventions load whatever the owner's CLAUDE.md says (stage 7
     expect(full.startsWith(HEADER)).toBe(true);
     expect(full).toContain(text);
     expect(renderUserMemory(null)).toContain(FALLBACK);
+    expect(FALLBACK).toContain("burrow_reply");
+    // The fallback also names the pre-0.5.0 plugin's name, so an agent on an
+    // old plugin is not left without a reply tool.
     expect(FALLBACK).toContain("suite_reply");
+  });
+
+  test("--check's reply rule accepts burrow_reply or its deprecated alias suite_reply, and nothing else", () => {
+    expect(carriesReplyRule("reply via `burrow_reply`")).toBe(true);
+    expect(carriesReplyRule("reply via `suite_reply`")).toBe(true);
+    // Control: the check can fail.
+    expect(carriesReplyRule("## Always respond in channel\n\nreply in channel")).toBe(false);
+    expect(carriesReplyRule("")).toBe(false);
   });
 
   test("burrow-cli's BURROW_CONVENTIONS is read from its installed sources; a missing lib is null", async () => {
@@ -663,6 +680,26 @@ describe("the API key check (stage 7 round 2, case 7009)", () => {
     expect(await checkApiKey({ BURROW_AGENT_ID: A }, f)).toBe("unknown");
     expect(await checkApiKey(null, f)).toBe("unknown");
     expect(seen).toHaveLength(0);
+  });
+
+  test("a metered agent's ANTHROPIC_AUTH_TOKEN is checked as a Bearer against the relay's /v1/models", async () => {
+    for (const [status, want] of [[401, "rejected"], [200, "ok"], [503, "unknown"]] as const) {
+      const { f, seen } = recording(status);
+      const env = { ANTHROPIC_AUTH_TOKEN: "brk_RELAYKEY", ANTHROPIC_BASE_URL: "http://core.invalid/api/agents/llm" };
+      expect(await checkApiKey(env, f)).toBe(want);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.url).toBe("http://core.invalid/api/agents/llm/v1/models?limit=1");
+      expect(seen[0]!.url).not.toContain("RELAYKEY");
+      expect(seen[0]!.headers.authorization).toBe("Bearer brk_RELAYKEY");
+      expect(seen[0]!.headers["x-api-key"]).toBeUndefined();
+    }
+  });
+
+  test("an ANTHROPIC_API_KEY wins over ANTHROPIC_AUTH_TOKEN, as in Claude Code", async () => {
+    const { f, seen } = recording(200);
+    expect(await checkApiKey({ ANTHROPIC_API_KEY: "sk-ant-api03-K", ANTHROPIC_AUTH_TOKEN: "brk_T" }, f)).toBe("ok");
+    expect(seen[0]!.headers["x-api-key"]).toBe("sk-ant-api03-K");
+    expect(seen[0]!.headers.authorization).toBeUndefined();
   });
 
   test("ANTHROPIC_BASE_URL is honoured, as Claude Code honours it", async () => {
@@ -863,9 +900,9 @@ describe("full root (task 01a17b10 stage 3)", () => {
     return { docker, calls };
   }
 
-  test("the hello advertises full_root, false by default", () => {
-    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false });
-    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true });
+  test("the hello advertises full_root, false by default, and the claude_login feature", () => {
+    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login"] });
+    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login"] });
   });
 
   test("with full root off, restart/deploy/rollback answer requires_full_root and touch no socket", async () => {

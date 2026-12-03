@@ -197,6 +197,42 @@ as a positive control, the same way stage 2 builds `rail_items` for Social. Unti
 exists, implementing one of these callbacks has no effect. A test states that, so nobody
 mistakes it for a working seam.
 
+**Amended (task 01a22de1 stage 4): `roles/0`, `responsibility_providers/0` and
+`prompt_templates/0` now have readers.** `telemetry_handlers/0` is the one callback still
+deferred. Their first consumer is an add-on that contributes an agent role:
+
+- `roles/0` (new, optional) returns `[%{key, name, description, icon, responsibilities}]`.
+  `Platform.Roles.Role.valid_keys/0` is core's roster plus `Platform.Extensions.role_keys/0`,
+  read per call, so the role is valid, listed and assignable only while the module is
+  registered. The `roles_key_check` CHECK is dropped on every install; the changeset holds the
+  roster.
+- `responsibility_providers/0` returns `[%{feature, provider, handlers}]`. The Responsibilities
+  Registry registers every extension's `handlers` after core's configured providers and stamps
+  each row `metadata["contributed_by"] = inspect(extension)`. `Providers.feature_provider/1`
+  resolves overrides, then extension features, then core's compiled map, then `@retired`. The
+  Router skips a row whose `contributed_by` is no longer registered.
+- `prompt_templates/0` returns descriptors in the shape of `PromptTemplates.default_templates/0`.
+- `Platform.Roles.ExtensionSync.sync/0` runs at boot, before the Registry upsert. It inserts
+  each contributed role, its bundle and its templates if missing, and never deletes. A module
+  removed from config leaves its rows in place, unlisted and unfired. Putting it back restores
+  them.
+- `contributed_by` is the module's name. The Registry re-stamps rows by responsibility key at
+  every boot, so a renamed module's rows fire again after the next boot, and not before.
+- `Extensions.validate/0` refuses a role key, feature or prompt slug that core or another
+  extension already owns. A feature core has retired may be claimed.
+
+The fixture is `test/support/fake_role_extension.ex`, and the test is
+`test/platform/roles/extension_roles_test.exs`.
+
+**`claims_space_goal?/1`, optional, with a reader (task 01a1dfc1-dffb).** A module that drives
+the goal of a chat space answers `true` for that space's id, and core's `agents.goal_heartbeat`
+then does not fire for it: its gather returns a missing slot with no `kind`, writes no baseline
+and names no dispatch space, so the Router skips the hand-off with `{:ok, :no_measurement}`. The
+reader is `Platform.Extensions.space_goal_claimed?/1`, read per call. Only an exact `true`
+counts, a non-binary id is `false`, and a module that raises is logged at warning and counts as
+`false`, so a broken module fails towards core's behaviour with no module at all. Core does not
+learn which module claimed the space, or why.
+
 ### 3. Supervision is the module's own
 
 A module's supervision tree is started by its own `Application.start/2`
@@ -674,8 +710,8 @@ core test files; this table lists 7, because it counts the migration test as Pla
 ## Follow-up
 
 1. Remove the in-module `GAME_STREAM_ENABLED` gate after core-ops repoints every install (§ 9).
-2. The first consumer of `routes/0`, `telemetry_handlers/0`, `responsibility_providers/0` or
-   `prompt_templates/0` builds its reader.
+2. The first consumer of `telemetry_handlers/0` builds its reader. (`routes/0` got its reader
+   in task 01a140a9; `responsibility_providers/0` and `prompt_templates/0` in task 01a22de1.)
 3. Email (`MAIL_ENABLED`, the only env-gated rail entry) as a module.
 4. A per-install decision on dropping orphaned module tables.
 

@@ -22,14 +22,43 @@ defmodule Platform.Extension do
 
   ## Optional callbacks with no reader yet
 
-  `telemetry_handlers/0`, `responsibility_providers/0` and
-  `prompt_templates/0` are declared so a module may implement them, but NO
-  reader exists in core for any of them: no module has an entry to put in
-  them yet. Implementing one has no effect until its first consumer builds
-  the reader, with a fixture as its positive control. This is a deliberate
-  deferral (ADR 0055, "Optional callbacks, deferred to their first
-  consumer"), not an omission. `rail_items/0` is optional and
+  `telemetry_handlers/0` is declared so a module may implement it, but NO
+  reader exists in core for it yet. Implementing it has no effect until its
+  first consumer builds the reader, with a fixture as its positive control.
+  This is a deliberate deferral (ADR 0055, "Optional callbacks, deferred to
+  their first consumer"), not an omission. `rail_items/0` is optional and
   DOES have a reader (`PlatformWeb.Components.IconRail`).
+
+  ## roles/0, responsibility_providers/0 and prompt_templates/0 have readers
+
+  Together they let a module contribute an agent role (task 01a22de1
+  stage 4). With the module registered, its role is in
+  `Platform.Roles.Role.valid_keys/0` and the role list, it can be assigned,
+  and its responsibilities register and fire. With the module removed, none
+  of that exists, although its rows stay in the database.
+
+    * `roles/0` — `[%{key, name, description, icon, responsibilities}]`.
+      `responsibilities` is the role's bundle of responsibility keys.
+      `Platform.Roles.ExtensionSync.sync/0` inserts the role row and its
+      bundle at boot (insert-if-missing, never deletes).
+    * `responsibility_providers/0` — `[%{feature, provider, handlers}]`.
+      `handlers` are `Platform.Responsibilities.Provider` modules whose
+      `register/0` rows the Registry upserts at boot, stamped
+      `metadata["contributed_by"] = inspect(extension)`. `provider` is the
+      feature's dispatch shim, resolved by
+      `Platform.Responsibilities.Providers.feature_provider/1` after the
+      override seam and before core's compiled map.
+    * `prompt_templates/0` — descriptors in the shape of
+      `Platform.Orchestration.PromptTemplates.default_templates/0`.
+      `ExtensionSync.sync/0` inserts each one whose slug has no row.
+
+  The Router skips any responsibility whose `contributed_by` names a module
+  that is no longer registered. `contributed_by` is the extension module's
+  name, so the Registry re-stamps a row by its responsibility key at every
+  boot: renaming the module re-stamps its rows on the next boot, and until
+  that boot the rows do not fire. `Platform.Extensions.validate/0` refuses a
+  role key, feature or prompt slug that core or another extension already
+  owns.
 
   `permissions/0` is optional and DOES have a reader:
   `Platform.Extensions.permissions/0`, which `Platform.Access.Registry` merges
@@ -39,6 +68,29 @@ defmodule Platform.Extension do
   `inbox_kinds/0` is optional and DOES have a reader
   (`Platform.Extensions.inbox_kinds/0`, read per call by `Platform.Inbox.Item`,
   `Platform.Inbox` and `PlatformWeb.Components.InboxItem`).
+
+  ## briefing_sections/0 has a reader
+
+  Each section has a unique lowercase path-segment key. Core calls prepare
+  once per internal reader per delivery run, after the insights pass; it
+  records membership on the extension's own tables, returns the new item
+  count, and must be idempotent for the same reader and date. Summary is a
+  pure read on every view; nil or total zero omits the section entirely.
+  Core mounts its Phoenix.LiveComponent with id, user_id, date, today and
+  refresh. The component owns its heading and targeted events. It receives
+  only a user id and must re-read and authorise every read and write itself,
+  as with live_pages/0. After writing it calls
+  Platform.Memory.Insights.BriefingSections.changed/2.
+
+  ## claims_space_goal?/1 has a reader
+
+  A module that drives the goal of a chat space answers `true` for that
+  space's id, and core's own goal heartbeat then does not fire for it. Core
+  does not learn which module claimed the space, or why. The module must
+  answer without raising when its own processes are not running. Its reader
+  is `Platform.Extensions.space_goal_claimed?/1`, which counts only an exact
+  `true` and treats a raise as `false`, so a broken module leaves core's
+  behaviour as it is with no module at all.
 
   ## routes/0 has a reader: runtime dispatch under /api/ext
 
@@ -94,6 +146,10 @@ defmodule Platform.Extension do
     * `:deny_message` (optional) — `(tool_name) -> String.t() | nil`, the
       text a transport reports when it denies one of `:tool_names`; `nil`
       keeps core's own wording;
+    * `:delegated_permissions` (optional) — a map from tool name to a narrower
+      permission. Discovery admits a non-guest runtime when its own cap holds
+      that permission and its owner holds either it or the primary permission.
+      This only controls discovery; handlers must authorize their resource;
     * `:owns_tool?` (optional) — `(tool_name) -> boolean()`, a name space the
       module reserves beyond `:tool_names`, asked only after the exact-name
       lookup misses. It may not cover a core tool name
@@ -105,6 +161,7 @@ defmodule Platform.Extension do
           required(:tool_names) => [String.t()],
           required(:execute) => (String.t(), map(), map() -> term()),
           optional(:permissions) => %{String.t() => String.t()},
+          optional(:delegated_permissions) => %{String.t() => String.t()},
           optional(:deny_message) => (String.t() -> String.t() | nil),
           optional(:owns_tool?) => (String.t() -> boolean())
         }
@@ -235,19 +292,110 @@ defmodule Platform.Extension do
   @doc "Deferred: no reader yet (see the moduledoc)."
   @callback telemetry_handlers() :: [term()]
 
-  @doc "Deferred: no reader yet (see the moduledoc)."
-  @callback responsibility_providers() :: [module()]
+  @typedoc "One role a module contributes (see `c:roles/0`)."
+  @type role :: %{
+          required(:key) => String.t(),
+          required(:name) => String.t(),
+          required(:description) => String.t(),
+          required(:icon) => String.t(),
+          required(:responsibilities) => [String.t()]
+        }
 
-  @doc "Deferred: no reader yet (see the moduledoc)."
-  @callback prompt_templates() :: [term()]
+  @doc """
+  Agent roles this module contributes, each with its bundle of
+  responsibility keys. Optional. Read per call by
+  `Platform.Extensions.roles/0` (see the moduledoc).
+  """
+  @callback roles() :: [role()]
 
-  @optional_callbacks rail_items: 0,
+  @typedoc "One responsibility feature a module contributes."
+  @type responsibility_provider :: %{
+          required(:feature) => String.t(),
+          required(:provider) => module(),
+          required(:handlers) => [module()]
+        }
+
+  @doc """
+  Responsibility features this module contributes: the feature's dispatch
+  shim (`provider`) and the `Platform.Responsibilities.Provider` modules
+  that declare its rows (`handlers`). Optional. Read per call by
+  `Platform.Extensions.responsibility_providers/0` (see the moduledoc).
+  """
+  @callback responsibility_providers() :: [responsibility_provider()]
+
+  @doc """
+  Prompt template descriptors, in the shape of
+  `Platform.Orchestration.PromptTemplates.default_templates/0`. Optional.
+  Inserted at boot when their slug has no row (see the moduledoc).
+  """
+  @callback prompt_templates() :: [map()]
+
+  @type briefing_section :: %{
+          required(:key) => String.t(),
+          required(:prepare) => (binary(), Date.t() -> non_neg_integer()),
+          required(:summary) => (binary(), Date.t() ->
+                                   %{
+                                     total: non_neg_integer(),
+                                     open: non_neg_integer(),
+                                     calls: non_neg_integer()
+                                   }
+                                   | nil),
+          required(:component) => module()
+        }
+
+  @doc """
+  Sections contributed to the daily briefing. Keys are unique lowercase path segments.
+  Prepare records membership on the extension's tables and returns the new item count;
+  it must be idempotent per reader and date. Summary is a pure read; nil or total zero
+  hides the section. Core mounts the component with id, user_id, date, today and refresh.
+  The component owns its heading and targeted events and must authorise every operation.
+  After a write call Platform.Memory.Insights.BriefingSections.changed/2.
+  """
+  @callback briefing_sections() :: [briefing_section()]
+
+  @type calendar_day_entry :: %{
+          required(:key) => String.t(),
+          required(:label) => String.t(),
+          required(:day) => Date.t(),
+          required(:heading) => String.t(),
+          required(:aria) => String.t(),
+          required(:items) => [
+            %{
+              required(:text) => String.t(),
+              required(:href) => String.t(),
+              required(:link_label) => String.t()
+            }
+          ]
+        }
+
+  @doc """
+  Page-only day contributions for the current human and visible UTC window.
+  The callback must authorize every returned item before it is counted. `day`
+  and item text use the calendar viewer's supplied zone. This callback is not
+  used by shared calendar entries, feeds, agents or booking.
+  """
+  @callback calendar_day_entries(binary() | nil, DateTime.t(), DateTime.t(), String.t()) :: [
+              calendar_day_entry()
+            ]
+
+  @doc """
+  Whether this module drives the goal of the chat space `space_id`. `true`
+  makes core's goal heartbeat skip that space. Must not raise. Read by
+  `Platform.Extensions.space_goal_claimed?/1`.
+  """
+  @callback claims_space_goal?(space_id :: String.t()) :: boolean()
+
+  @optional_callbacks calendar_day_entries: 4,
+                      briefing_sections: 0,
+                      claims_space_goal?: 1,
+                      rail_items: 0,
                       permissions: 0,
                       assets: 0,
                       routes: 0,
                       live_pages: 0,
                       inbox_kinds: 0,
                       telemetry_handlers: 0,
+                      roles: 0,
                       responsibility_providers: 0,
                       prompt_templates: 0
 end

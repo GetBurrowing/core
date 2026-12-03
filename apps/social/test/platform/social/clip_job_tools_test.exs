@@ -33,6 +33,42 @@ defmodule Platform.Social.ClipJobToolsTest do
 
   defp tool(name, args, ctx), do: Tools.execute(name, args, ctx)
 
+  test "social_clip_job_claim runs the base profile preflight against runner_profiles", w do
+    {_clip, listed} = enqueue!(w)
+    base = listed.payload["base_profile"]
+
+    assert {:ok, %{job: %{status: "claimed"}}} =
+             tool(
+               "social_clip_job_claim",
+               %{"job_id" => listed.id, "runner_profiles" => [base, "podcast-local"]},
+               w.ctx
+             )
+
+    {_clip, unlisted} = enqueue!(w)
+
+    assert {:error, %{code: :base_profile_unknown, error: error, recoverable: false}} =
+             tool(
+               "social_clip_job_claim",
+               %{"job_id" => unlisted.id, "runner_profiles" => ["not-" <> base]},
+               w.ctx
+             )
+
+    assert error =~ inspect(base)
+    assert Repo.get!(ClipJob, unlisted.id).status == "failed"
+    assert Repo.get!(ClipJob, unlisted.id).error =~ "BASE_PROFILE_UNKNOWN"
+
+    {_clip, queued} = enqueue!(w)
+
+    assert {:error, %{code: :invalid_runner_profiles}} =
+             tool(
+               "social_clip_job_claim",
+               %{"job_id" => queued.id, "runner_profiles" => base},
+               w.ctx
+             )
+
+    assert Repo.get!(ClipJob, queued.id).status == "queued"
+  end
+
   test "fix transport preserves typed base identity and safe applied facts", w do
     {clip, job} = enqueue!(w)
     {:ok, _} = ClipJobs.claim(w.scope, job.id, w.agent.id)
@@ -109,7 +145,7 @@ defmodule Platform.Social.ClipJobToolsTest do
     assert listed.id == job.id
     assert {listed.kind, listed.status} == {"new_clip", "queued"}
     assert listed.payload["clip_user_profile"] == "burrow-" <> w.profile.id
-    assert listed.payload["base_profile"] == "how-to-computer"
+    assert listed.payload["base_profile"] == "podcast"
     assert {listed.payload["in_s"], listed.payload["out_s"]} == {120.0, 162.0}
     assert listed.payload["look_delta"] == %{}
 

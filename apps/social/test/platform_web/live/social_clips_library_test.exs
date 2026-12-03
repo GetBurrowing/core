@@ -11,8 +11,8 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
     {:ok, ig} =
       Social.create_account(w.org_id, w.profile, %{platform: "instagram", handle: "@ig"})
 
-    {:ok, _} = Social.create_account(w.org_id, w.profile, %{platform: "youtube", handle: "@yt"})
-    %{w: Map.put(w, :ig, ig)}
+    {:ok, yt} = Social.create_account(w.org_id, w.profile, %{platform: "youtube", handle: "@yt"})
+    %{w: w |> Map.put(:ig, ig) |> Map.put(:yt, yt)}
   end
 
   defp clip!(w, title, attrs \\ %{}, fields \\ []) do
@@ -253,6 +253,107 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
     assert has_element?(view, "#library-clip-#{clip.id} [data-role=library-platform]", "TTFailed")
   end
 
+  test "tiles say when a clip was added and date only what the stored fields prove", %{
+    conn: conn,
+    w: w
+  } do
+    clip = clip!(w, "Dated tile", %{}, review_status: "approved")
+    added = ~U[2026-11-01 08:05:00.000000Z]
+    clip |> Ecto.Changeset.change(inserted_at: added) |> Repo.update!()
+
+    sched_at = DateTime.add(DateTime.utc_now(), 86_400 * 3)
+    pub_at = ~U[2026-11-10 09:02:00.000000Z]
+
+    {:ok, sched} = Social.create_post(w.org_id, w.ig, %{body: "S", clip_id: clip.id})
+
+    sched
+    |> Ecto.Changeset.change(
+      status: "scheduled",
+      scheduled_at: sched_at,
+      clip_id: clip.id,
+      approved_by_user_id: w.approver.id,
+      approved_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+
+    # Published with a stored published_at AND an unrelated scheduled_at: the
+    # date shown is published_at, never the schedule or the import time.
+    {:ok, pub} = Social.create_post(w.org_id, w.tiktok, %{body: "P", clip_id: clip.id})
+
+    pub
+    |> Ecto.Changeset.change(
+      status: "published",
+      scheduled_at: ~U[2026-11-09 00:00:00.000000Z],
+      published_at: pub_at,
+      clip_id: clip.id,
+      approved_by_user_id: w.approver.id,
+      approved_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+
+    # Published but no stored published_at (an older row): status, no date.
+    {:ok, old} = Social.create_post(w.org_id, w.yt, %{body: "O", clip_id: clip.id})
+
+    old
+    |> Ecto.Changeset.change(
+      status: "published",
+      clip_id: clip.id,
+      approved_by_user_id: w.approver.id,
+      approved_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+
+    view = open(conn, w.approver, w.profile)
+    tile = "#library-clip-#{clip.id}"
+
+    assert has_element?(view, "#{tile} [data-role=library-added]", "Added 1 Nov 2026, 08:05 UTC")
+
+    assert has_element?(
+             view,
+             "#{tile} [data-role=library-platform]",
+             "IGScheduled #{Calendar.strftime(sched_at, "%-d %b %Y, %H:%M")} UTC"
+           )
+
+    assert has_element?(
+             view,
+             "#{tile} [data-role=library-platform]",
+             "TTPublished 10 Nov 2026, 09:02 UTC"
+           )
+
+    html = view |> element(tile) |> render()
+    published_row = view |> element("#{tile} [data-role=library-platform]", "TT") |> render()
+
+    assert published_row |> LazyHTML.from_fragment() |> LazyHTML.text() ==
+             "TTPublished 10 Nov 2026, 09:02 UTC"
+
+    assert html =~ ~r/YT<\/span><span class="text-subtle">Published<\/span>/
+  end
+
+  test "a 29-Nov schedule cannot mask an unsupported 9-Nov date on a published entry", %{
+    conn: conn,
+    w: w
+  } do
+    clip = clip!(w, "Independent dates", %{}, review_status: "approved")
+    scheduled_at = ~U[2026-11-29 12:00:00.000000Z]
+    published_at = ~U[2026-11-10 09:02:00.000000Z]
+    post!(w, clip, w.ig, "scheduled", scheduled_at: scheduled_at)
+
+    post!(w, clip, w.tiktok, "published",
+      scheduled_at: ~U[2026-11-09 00:00:00.000000Z],
+      published_at: published_at
+    )
+
+    # IG may be uploading once its schedule expires; only TT's stored date matters here.
+
+    view = open(conn, w.approver, w.profile)
+
+    published_row =
+      view |> element("#library-clip-#{clip.id} [data-role=library-platform]", "TT") |> render()
+
+    assert published_row |> LazyHTML.from_fragment() |> LazyHTML.text() ==
+             "TTPublished 10 Nov 2026, 09:02 UTC"
+  end
+
   test "Show uses parent's authorized switch path, preserves other filters and removes stale cards",
        %{
          conn: conn,
@@ -449,6 +550,7 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
         external_url: "https://example.com/ig"
       )
 
+    connect!(w.tiktok)
     tt = post!(w, clip, w.tiktok, "failed", error: "TOKEN_EXPIRED", publish_attempts: 2)
     view = open(conn, w.approver, w.profile)
     detail(view, clip)
@@ -468,6 +570,10 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
     refute has_element?(view, "#library-detail", "views")
     refute has_element?(view, "[data-role=library-reconnected]")
     view |> element("[data-post-id='#{tt.id}'] [data-role=library-retry]") |> render_click()
+    assert has_element?(view, "[data-role=library-retry-chooser]", "Choose when to publish")
+    assert Fake.calls(:publish) == []
+    at = future()
+    submit_retry(view, tt, at)
 
     assert [%{id: id}] =
              Enum.map(Fake.calls(:publish), fn {:publish, [_, req], _} ->
@@ -480,7 +586,492 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
     assert retried.status == "scheduled"
     assert retried.publish_attempts == tt.publish_attempts + 1
     assert retried.approved_by_user_id == w.approver.id
+    assert DateTime.compare(retried.scheduled_at, at) == :eq
     refute has_element?(view, "[data-role=library-retry]")
+  end
+
+  for status <- ["failed", "approved"] do
+    test "a legacy #{status} no-job retry explains separate investigation", %{conn: conn, w: w} do
+      alias Platform.Social.Publisher.Fake
+      Fake.reset()
+      Platform.Social.RateLimit.reset()
+      clip = clip!(w, "Older post outcome", %{}, review_status: "approved")
+      connect!(w.tiktok)
+
+      fields =
+        if unquote(status) == "approved",
+          do: [refused_reason: "media_rejected", refused_at: DateTime.utc_now()],
+          else: []
+
+      post = post!(w, clip, w.tiktok, unquote(status), fields)
+      Repo.update!(Ecto.Changeset.change(w.profile, quality_reviewer_user_ids: [w.approver.id]))
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+      view |> element("[data-post-id='#{post.id}'] [data-role=library-retry]") |> render_click()
+      submit_retry(view, post, future())
+
+      assert has_element?(
+               view,
+               "#library-detail",
+               "This older post has no valid quality pass. Its publishing outcome needs separate investigation before a new job can be started."
+             )
+
+      assert Repo.get!(Platform.Social.Post, post.id) == post
+      assert Fake.calls() == []
+      refute has_element?(view, "[data-role='social-card-return-quality']")
+    end
+  end
+
+  defp connect!(account),
+    do: account |> Ecto.Changeset.change(status: "connected") |> Repo.update!()
+
+  # With a stale expectation and with none, the server refuses a timed retry of
+  # a job-bearing post with the same line, so the refusal alone cannot show
+  # which option the caller sent. Trace the call the LiveView makes.
+  defp trace_retry_post(view) do
+    :erlang.trace_pattern({Platform.Social.ClipDecisions, :retry_post, 4}, true, [:global])
+    :erlang.trace(view.pid, true, [:call, {:tracer, self()}])
+
+    on_exit(fn ->
+      :erlang.trace_pattern({Platform.Social.ClipDecisions, :retry_post, 4}, false, [:global])
+    end)
+  end
+
+  defp assert_retry_expected(view, expected) do
+    pid = view.pid
+
+    assert_receive {:trace, ^pid, :call,
+                    {Platform.Social.ClipDecisions, :retry_post, [_, _, _, opts]}},
+                   1000
+
+    assert Keyword.fetch(opts, :expected_external_id) == {:ok, expected}
+  end
+
+  defp submit_retry(view, post, %DateTime{} = at),
+    do: submit_retry(view, post, Calendar.strftime(at, "%Y-%m-%dT%H:%M"))
+
+  defp submit_retry(view, post, value) when is_binary(value),
+    do:
+      view
+      |> form("#library-retry-chooser-#{post.id}", %{"at" => value})
+      |> render_submit()
+
+  defp future(secs \\ 7200),
+    do:
+      DateTime.utc_now()
+      |> DateTime.add(secs)
+      |> DateTime.truncate(:second)
+      |> Map.put(:second, 0)
+
+  defp open_chooser(view, clip, post) do
+    detail(view, clip)
+    view |> element("[data-post-id='#{post.id}'] [data-role=library-retry]") |> render_click()
+  end
+
+  describe "Retry at a new time" do
+    setup %{w: w} do
+      alias Platform.Social.Publisher.Fake
+      Fake.reset()
+      Platform.Social.RateLimit.reset()
+      connect!(w.tiktok)
+      clip = clip!(w, "Chooser clip", %{}, review_status: "approved")
+      post = post!(w, clip, w.tiktok, "failed", error: "TOKEN_EXPIRED", publish_attempts: 1)
+      %{clip: clip, post: post}
+    end
+
+    test "button says Retry at a new time and opens the titled chooser with the zone", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+      assert has_element?(view, "[data-role=library-retry]", "Retry at a new time")
+      refute has_element?(view, "[data-role=library-retry-chooser]")
+      open_chooser(view, clip, post)
+      assert has_element?(view, "[data-role=library-retry-chooser]", "Choose when to publish")
+
+      assert has_element?(
+               view,
+               "[data-role=library-retry-chooser] input[type=datetime-local][name=at]"
+             )
+
+      assert has_element?(view, "[data-role=library-retry-chooser] label", "UTC")
+      assert has_element?(view, "[data-role=library-retry-submit]", "Retry at this time")
+
+      # 44 px touch targets, same min-h-11 pattern as the Queue draft editor
+      assert has_element?(view, "[data-role=library-retry].min-h-11", "Retry at a new time")
+
+      assert has_element?(
+               view,
+               "[data-role=library-retry-chooser] input[type=datetime-local].min-h-11"
+             )
+
+      assert has_element?(view, "[data-role=library-retry-submit].min-h-11")
+      assert has_element?(view, "[data-role=library-retry-cancel].min-h-11")
+      # opening writes nothing and calls nothing
+      assert Repo.get!(Platform.Social.Post, post.id) == post
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+    end
+
+    test "submits the chosen time, read in the profile zone, as explicit UTC", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      w.profile |> Ecto.Changeset.change(timezone: "America/Denver") |> Repo.update!()
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, post)
+      assert has_element?(view, "[data-role=library-retry-chooser] label", "America/Denver")
+
+      local =
+        DateTime.utc_now() |> DateTime.add(5 * 86_400) |> DateTime.shift_zone!("America/Denver")
+
+      value = Calendar.strftime(local, "%Y-%m-%dT12:00")
+      html = submit_retry(view, post, value)
+      saved = Repo.get!(Platform.Social.Post, post.id)
+
+      expected =
+        DateTime.new!(DateTime.to_date(local), ~T[12:00:00], "America/Denver")
+        |> DateTime.shift_zone!("Etc/UTC")
+
+      assert DateTime.compare(saved.scheduled_at, expected) == :eq
+      assert saved.status == "scheduled"
+      assert html =~ "Scheduled for"
+      assert html =~ "12:00"
+      refute has_element?(view, "[data-role=library-retry-chooser]")
+    end
+
+    test "a past time keeps the chooser open with the line and changes nothing", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, post)
+      submit_retry(view, post, future(-3600))
+      assert has_element?(view, "[data-role=library-retry-chooser]")
+
+      assert has_element?(
+               view,
+               "[data-role=library-retry-error]",
+               "The publish time has passed. Choose a new one."
+             )
+
+      assert Repo.get!(Platform.Social.Post, post.id) == post
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+      # no dead end: a good time now works from the same chooser
+      submit_retry(view, post, future())
+      assert Repo.get!(Platform.Social.Post, post.id).status == "scheduled"
+    end
+
+    test "a disconnected account keeps the chooser open with the Reconnect line", %{
+      conn: conn,
+      w: w,
+      clip: clip
+    } do
+      yt_account =
+        Social.list_accounts(w.org_id, profile_id: w.profile.id)
+        |> Enum.find(&(&1.platform == "youtube"))
+
+      yt = post!(w, clip, yt_account, "failed", error: "TOKEN_EXPIRED")
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, yt)
+      submit_retry(view, yt, future())
+      assert has_element?(view, "[data-role=library-retry-chooser]")
+      assert has_element?(view, "[data-role=library-retry-error] li", "Reconnect the account.")
+      assert Repo.get!(Platform.Social.Post, yt.id) == yt
+    end
+
+    test "a completeness refusal keeps the chooser open with the returned lines", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      post |> Ecto.Changeset.change(body: nil) |> Repo.update!()
+      before = Repo.get!(Platform.Social.Post, post.id)
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, post)
+      submit_retry(view, post, future())
+      assert has_element?(view, "[data-role=library-retry-chooser]")
+      assert has_element?(view, "[data-role=library-retry-error] li")
+      assert Repo.get!(Platform.Social.Post, post.id) == before
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+    end
+
+    test "blank or malformed input is refused without calling retry", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, post)
+
+      for bad <- ["", "   ", "not-a-time", "2030-13-45T99:99", "2030-01-01"] do
+        event(view, "retry", %{clip_id: clip.id, post_id: post.id, at: bad})
+        assert has_element?(view, "[data-role=library-retry-chooser]")
+        assert has_element?(view, "[data-role=library-retry-error]", "Choose a date and time")
+        assert Repo.get!(Platform.Social.Post, post.id) == post
+      end
+
+      # missing or non-string time never reaches retry either
+      event(view, "retry", %{clip_id: clip.id, post_id: post.id})
+      event(view, "retry", %{clip_id: clip.id, post_id: post.id, at: nil})
+      assert Repo.get!(Platform.Social.Post, post.id) == post
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+    end
+
+    test "every Social.retry_post call passes the rendered expected_external_id (source guard)" do
+      src = File.read!("lib/platform_web/live/social_clips_library.ex")
+      assert src =~ "scheduled_at: at_utc"
+      # Every call carries an explicit expectation of the rendered job.
+      calls = Regex.scan(~r/Social\.retry_post\(.*?\)\n/s, src)
+      assert length(calls) == 2
+      assert Enum.all?(calls, fn [c] -> c =~ "expected_external_id:" end)
+      assert src =~ "expected_external_id: nil"
+      assert src =~ ~r/defp retry_existing_job.*?expected_external_id: job_id/s
+    end
+
+    test "failed post with an external_id offers Retry existing publish job and no chooser", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      slot = %{future(3600) | microsecond: {0, 6}}
+
+      post
+      |> Ecto.Changeset.change(external_id: "vendor-job-1", scheduled_at: slot)
+      |> Repo.update!()
+
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+
+      assert has_element?(
+               view,
+               "[data-post-id='#{post.id}'] [data-role=library-retry]",
+               "Retry existing publish job"
+             )
+
+      assert has_element?(
+               view,
+               "[data-role=library-retry].min-h-11",
+               "Retry existing publish job"
+             )
+
+      refute has_element?(view, "[data-role=library-retry]", "Retry at a new time")
+      view |> element("[data-post-id='#{post.id}'] [data-role=library-retry]") |> render_click()
+      refute has_element?(view, "[data-role=library-retry-chooser]")
+      refute has_element?(view, "input[type=datetime-local]")
+
+      saved = Repo.get!(Platform.Social.Post, post.id)
+      assert saved.external_id == "vendor-job-1"
+      # same job: the existing time is untouched, no time was passed
+      assert DateTime.compare(saved.scheduled_at, slot) == :eq
+      assert saved.status in ~w(scheduled approved published)
+      refute render(view) =~ "on its way"
+    end
+
+    test "the existing-job button explains it keeps the scheduled time", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      post |> Ecto.Changeset.change(external_id: "vendor-job-3") |> Repo.update!()
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+
+      assert has_element?(
+               view,
+               "[data-post-id='#{post.id}'] [data-role=library-retry-explainer]",
+               "Retries the existing publish job; this does not change its scheduled time."
+             )
+
+      # A chooser row (no vendor job) has no such line.
+      Platform.Social.Post
+      |> Repo.get!(post.id)
+      |> Ecto.Changeset.change(external_id: nil)
+      |> Repo.update!()
+
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+      refute has_element?(view, "[data-role=library-retry-explainer]")
+    end
+
+    test "a job id that vanished before the click is refused, shown, and the row refreshed", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      post |> Ecto.Changeset.change(external_id: "vendor-job-4") |> Repo.update!()
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+
+      assert has_element?(
+               view,
+               "[data-post-id='#{post.id}'] [data-role=library-retry]",
+               "Retry existing publish job"
+             )
+
+      # The job id is cleared elsewhere after the row was drawn.
+      Platform.Social.Post
+      |> Repo.get!(post.id)
+      |> Ecto.Changeset.change(external_id: nil)
+      |> Repo.update!()
+
+      before = Repo.get!(Platform.Social.Post, post.id)
+      view |> element("[data-post-id='#{post.id}'] [data-role=library-retry]") |> render_click()
+
+      assert render(view) =~ "The publish job changed, so nothing was retried."
+      assert Repo.get!(Platform.Social.Post, post.id) == before
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+      # Refreshed: the row now offers the new-time retry, not the stale button.
+      assert has_element?(
+               view,
+               "[data-post-id='#{post.id}'] [data-role=library-retry]",
+               "Retry at a new time"
+             )
+
+      refute has_element?(view, "[data-role=library-retry]", "Retry existing publish job")
+    end
+
+    test "job A rendered, replaced by B before the click: refused, nothing retried", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      alias Platform.Social.{Post, Publisher.Fake}
+      Fake.reset()
+      post |> Ecto.Changeset.change(external_id: "vendor-job-A") |> Repo.update!()
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+
+      assert has_element?(
+               view,
+               "[data-post-id='#{post.id}'] [data-role=library-retry]",
+               "Retry existing publish job"
+             )
+
+      # A different job id lands after the row was drawn, before the click.
+      Post
+      |> Repo.get!(post.id)
+      |> Ecto.Changeset.change(external_id: "vendor-job-B")
+      |> Repo.update!()
+
+      before = Repo.get!(Post, post.id)
+      trace_retry_post(view)
+
+      view |> element("[data-post-id='#{post.id}'] [data-role=library-retry]") |> render_click()
+
+      assert_retry_expected(view, "vendor-job-A")
+      assert render(view) =~ "The publish job changed, so nothing was retried."
+      assert Repo.get!(Post, post.id) == before
+      assert Repo.get!(Post, post.id).status == "failed"
+      assert Fake.calls(:publish) == []
+    end
+
+    test "no job rendered, job B appears before the timed retry: refused, nothing retried", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      alias Platform.Social.{Post, Publisher.Fake}
+      Fake.reset()
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, post)
+      assert has_element?(view, "[data-role=library-retry-chooser]", "Choose when to publish")
+
+      Post
+      |> Repo.get!(post.id)
+      |> Ecto.Changeset.change(external_id: "vendor-job-B")
+      |> Repo.update!()
+
+      before = Repo.get!(Post, post.id)
+      trace_retry_post(view)
+
+      submit_retry(view, post, future())
+
+      assert_retry_expected(view, nil)
+      assert render(view) =~ "The publish job changed, so nothing was retried."
+      assert Repo.get!(Post, post.id) == before
+      assert Repo.get!(Post, post.id).status == "failed"
+      assert Fake.calls(:publish) == []
+    end
+
+    test "the server's changed-job refusal reads the same on screen" do
+      assert PlatformWeb.SocialClipsLibrary.retry_refusal(:publish_job_changed) ==
+               [
+                 "The publish job changed, so nothing was retried. The status below is up to date."
+               ]
+    end
+
+    test "a forged time on an external_id post neither reschedules nor retries", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      post |> Ecto.Changeset.change(external_id: "vendor-job-2") |> Repo.update!()
+      before = Repo.get!(Platform.Social.Post, post.id)
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+      event(view, "retry_open", %{clip_id: clip.id, post_id: post.id})
+      refute has_element?(view, "[data-role=library-retry-chooser]")
+
+      event(view, "retry", %{clip_id: clip.id, post_id: post.id, at: "2099-01-01T10:00"})
+      assert Repo.get!(Platform.Social.Post, post.id) == before
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+    end
+
+    test "blank external_id keeps Retry at a new time and the chooser", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      post |> Ecto.Changeset.change(external_id: "  ") |> Repo.update!()
+      view = open(conn, w.approver, w.profile)
+      open_chooser(view, clip, post)
+      assert has_element?(view, "[data-role=library-retry]", "Retry at a new time")
+      assert has_element?(view, "[data-role=library-retry-chooser] input[name=at]")
+      refute has_element?(view, "[data-role=library-retry]", "Retry existing publish job")
+    end
+
+    test "a reader or agent sees no chooser and a forged open writes nothing", %{
+      conn: conn,
+      w: w,
+      clip: clip,
+      post: post
+    } do
+      reader = member!(user!(), w.org_id)
+      view = open(conn, reader, w.profile)
+      detail(view, clip)
+      refute has_element?(view, "[data-role=library-retry]")
+      event(view, "retry_open", %{clip_id: clip.id, post_id: post.id})
+      refute has_element?(view, "[data-role=library-retry-chooser]")
+      event(view, "retry", %{clip_id: clip.id, post_id: post.id, at: "2099-01-01T10:00"})
+      assert Repo.get!(Platform.Social.Post, post.id) == post
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+    end
+
+    test "a published or cancelled post offers no chooser", %{conn: conn, w: w, clip: clip} do
+      cancelled = post!(w, clip, w.ig, "failed", error: "cancelled before publishing")
+      view = open(conn, w.approver, w.profile)
+      detail(view, clip)
+      event(view, "retry_open", %{clip_id: clip.id, post_id: cancelled.id})
+      event(view, "retry", %{clip_id: clip.id, post_id: cancelled.id, at: "2099-01-01T10:00"})
+      assert Repo.get!(Platform.Social.Post, cancelled.id) == cancelled
+      assert Platform.Social.Publisher.Fake.calls(:publish) == []
+    end
   end
 
   test "detail shows recorded renderer, reviewer, rejection note and Review path without invented source",
@@ -492,7 +1083,7 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
 
     view = open(conn, w.approver, w.profile)
     detail(view, clip)
-    assert has_element?(view, "[data-role=library-renderer]", "rendered by Octavius")
+    assert has_element?(view, "[data-role=library-renderer]", "originally submitted by Octavius")
     assert has_element?(view, "[data-role=library-decision]", "Rejected by #{w.approver.name}")
     refute has_element?(view, "[data-role=library-decision]", "in chat")
     assert has_element?(view, "[data-role=library-rejection]", "“Crop the intro”")
@@ -802,6 +1393,7 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
                ["In review", "Rejected", "Published", "Scheduled", "Publishing", "Failed"],
                &{&1, 1}
              )
+             |> Map.put("Awaiting edit", 0)
 
     assert option_counts(view, "date") == %{"today" => 2, "this_week" => 2, "older" => 2}
     search(view, "beacon")
@@ -815,6 +1407,7 @@ defmodule PlatformWeb.SocialClipsLibraryTest do
 
     assert option_counts(view, "status") == %{
              "In review" => 0,
+             "Awaiting edit" => 0,
              "Rejected" => 0,
              "Published" => 0,
              "Scheduled" => 1,

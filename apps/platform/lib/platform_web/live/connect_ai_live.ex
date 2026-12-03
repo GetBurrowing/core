@@ -6,27 +6,73 @@ defmodule PlatformWeb.ConnectAiLive do
 
   The owner picks the subscription their agent uses, and the screen connects
   ONE native agent named Burrow (`Platform.Agents.Burrow`) with it, on the
-  provider chosen here (task 01a19505):
+  provider chosen here (task 01a19505). Both subscriptions are one card of two
+  numbered steps (task 01a1b365; design canvas
+  01a1b366-20c1-7000-955d-92234ae5dc57):
 
     * **ChatGPT (Codex)**: Codex's own device login. Step 1 opens OpenAI's
       sign-in page in a new tab; step 2 shows the one-time code the agent host
       read from `codex login --device-auth` (`NativeLogin.login_view/1`). The
       screen subscribes to agent-host state, so it turns to "connected" by
       itself: the person never comes back to press a button.
-    * **API key**: an Anthropic API key, saved through
+    * **Claude Pro or Max**: the owner's own Claude sign-in, for their own
+      agent on this install. Choosing it starts the agent's own `claude auth
+      login` on the agent host (`AgentHost.claude_login_start/3`), so step 1
+      is one click on a plain link to Anthropic's page, in a new tab. Step 2
+      takes the code that page shows: a `phx-submit`-only form (no keystroke
+      reaches the server) whose masked field never has a `value`. The `code`
+      param (filtered from logs by `:filter_parameters`) is wrapped in a
+      `Platform.AgentHost.LoginCode` at once and never assigned, the field is
+      cleared in the browser (`ConnectAiCode` hook), and
+      `AgentHost.claude_login_submit/4` hands it to the pending login.
+      The pending login is bound to the process that started it, so start and
+      submit both name this view as the login's owner (`caller:`), each after
+      the screen has rendered its "waiting" line (`send(self(), ...)`), while
+      the wait for the host's answer (up to 35 s) runs in a `start_async`
+      task: the view keeps answering clicks meanwhile. Every submit ends the
+      pending login, so a failure fetches a fresh sign-in link. An agent with
+      a saved API key stays on the key (`NativeLogin.login_view/2` answers
+      `:api_key`).
+    * **API key**: not one of the choices; a quiet "Have an API key instead?"
+      link under them shows the form. An Anthropic API key is saved through
       `Platform.Agents.NativeLogin.put_api_key/3` exactly as the agent's
       Control Center pane does. The field has no `value` and the key never
       enters an assign; `api_key_shape/1` refuses anything else.
-    * **Claude Pro or Max**: needs a terminal today. Burrow never relays a
-      Claude login (task 01a17b10): the panel recommends ChatGPT or an API key
-      and shows, collapsed, the terminal steps on the server. There is no
-      input in that panel and no event that takes a Claude code.
+
+    * **OpenAI-compatible endpoint** (task 01a2337d stage 4): not one of the
+      choices either; a quiet "Use your own model server instead?" link shows
+      a form of base URL, model id and an optional key
+      (`Platform.Agents.EndpointCheck.validate/1`: http/https only, no
+      userinfo, trimmed). "Test connection" makes one real chat-completions
+      request from core (`EndpointCheck.run/3`, in a `start_async` task) and
+      shows the reply's length and latency, or a fixed, redacted reason.
+      "Save and connect" is refused until a test of EXACTLY the submitted
+      values passed: the view keeps only a salted MAC of what it tested,
+      never the key. Then `Burrow.connect_endpoint/3` stores the endpoint on
+      the runtime and the key in the Vault (`NativeLogin.put_endpoint_key/3`)
+      and restarts Burrow. Like the API key, the key field never has a
+      `value` and the key never enters an assign, a flash or a log line
+      (`api_key` is in `:filter_parameters`). Offered only on a self-hosted
+      install (`endpoint_offered?/0`): a hosted, credit-plan install meters
+      agents through the usage gateway, which has no chat-completions wire
+      for this harness yet.
 
   No provider page is ever framed (no iframe anywhere); sign-in opens in a new
-  tab (`target="_blank" rel="noopener noreferrer"`).
+  tab (`target="_blank" rel="noopener noreferrer"`). An event this page does
+  not handle is refused, and only its name is logged.
 
   The option order is `config :platform, PlatformWeb.ConnectAiLive,
-  provider_order:` (the experiment surface; default ChatGPT first).
+  provider_order:` (the experiment surface; default ChatGPT first). An
+  `:api_key` entry is accepted and ignored for the choices.
+  `claude_login_timeout_ms:` there shortens the waits on the agent host.
+
+  While Burrow runs on the install's starter allowance
+  (`Burrow.Starter.active?/1`) this page still shows the choices with none
+  selected, and a link back to the conversation, and does NOT start anything
+  on mount: only an
+  explicit choice (`select`, `save_api_key`) calls `Burrow.ensure/2`, which
+  retires the starter. Opening the page from the conversation must not swap
+  Burrow off the allowance by itself.
 
   When the agent is first seen running,
   `Burrow.GettingStarted.ensure_getting_started/2`
@@ -38,23 +84,55 @@ defmodule PlatformWeb.ConnectAiLive do
   The route sits in the `:admin` live_session (`ModuleGate` maps this view to
   the `:admin` module), and the mount re-checks `Tenancy.root_admin?/1`, as
   the first user of a new install is (the bootstrap-admin fallback in
-  `Platform.Tenancy`).
+  `Platform.Tenancy`). `AgentHost` checks `NativeAgents.can_manage?/2` again
+  on every Claude login call.
   """
   use PlatformWeb, :live_view
 
+  require Logger
+
   alias Platform.AgentHost
-  alias Platform.Agents.{Burrow, NativeLogin}
-  alias Platform.Agents.Burrow.GettingStarted
+  alias Platform.AgentHost.LoginCode
+  alias Platform.AgentHost.Condition
+  alias Platform.Agents.{AgentRuntime, Burrow, EndpointCheck, NativeAgents, NativeLogin}
+  alias Platform.Agents.Burrow.{GettingStarted, Starter}
+  alias Platform.Hosting.AgentUsage
   alias Platform.Tenancy
 
-  @default_order [:codex, :api_key, :claude_subscription]
+  @default_order [:codex, :api_key, :claude_subscription, :openai_compatible]
+  @choices [:codex, :claude_subscription]
   @device_url "https://auth.openai.com/codex/device"
 
   @labels %{
     codex: "ChatGPT (Codex)",
     api_key: "API key",
-    claude_subscription: "Claude Pro or Max"
+    claude_subscription: "Claude Pro or Max",
+    openai_compatible: "OpenAI-compatible endpoint"
   }
+
+  # The endpoint card's state (task 01a2337d stage 4). `base_url` and `model`
+  # are re-rendered into the form; the key never is, and never sits here.
+  # `check`: :idle, :testing, {:ok, %{latency_ms, reply_chars}} or
+  # {:error, reason}. `tested` is the salted MAC of the values whose test
+  # passed (`pending` while one runs); Save compares it with the submitted
+  # values' MAC.
+  @endpoint_idle %{
+    base_url: "",
+    model: "",
+    errors: %{},
+    check: :idle,
+    tested: nil,
+    pending: nil,
+    saved?: false,
+    save_error: nil
+  }
+
+  # The Claude card's state. `link`: :idle (no sign-in link asked for yet),
+  # :loading, :ready or :unavailable, and `why` it is unavailable (:server,
+  # or :host_outdated when the agent host predates Claude login). `status`: :idle, :connecting,
+  # {:failed, :bad_code | :no_subscription | :server} or :connected. `login`
+  # is a submit's `%{account, plan}`. Never the code.
+  @claude_idle %{url: nil, link: :idle, why: :server, opened?: false, status: :idle, login: nil}
 
   @doc "The configured option order, unknown entries dropped, missing ones appended."
   @spec provider_order() :: [atom()]
@@ -69,26 +147,47 @@ defmodule PlatformWeb.ConnectAiLive do
     configured ++ (@default_order -- configured)
   end
 
+  @doc "The subscriptions offered as choices, in `provider_order/0`: never `:api_key`."
+  @spec choices() :: [atom()]
+  def choices, do: Enum.filter(provider_order(), &(&1 in @choices))
+
   @doc "An option's label."
   def label(option), do: Map.fetch!(@labels, option)
+
+  @doc """
+  Is the OpenAI-compatible endpoint offered on this install? Only on a
+  self-hosted one: `Platform.Hosting.AgentUsage.hosting_state/0` is
+  `:self_hosted` exactly when the install is not linked to Burrow Cloud. A
+  hosted (credit-plan) install meters its agents through the usage gateway,
+  whose only OpenAI-shaped route is the Responses wire Codex uses; metering
+  this harness needs a chat-completions wire there first (a separate ticket).
+  Never makes a request.
+  """
+  @spec endpoint_offered?() :: boolean()
+  def endpoint_offered?, do: AgentUsage.hosting_state() == :self_hosted
 
   @impl true
   def mount(_params, session, socket) do
     user = socket.assigns[:current_user_record]
 
     if Tenancy.root_admin?(user) do
-      order = provider_order()
+      order = choices()
       agent = Burrow.get()
+      offered? = endpoint_offered?()
       if connected?(socket), do: AgentHost.subscribe()
 
       socket =
         socket
         |> assign(:page_title, "Connect your AI")
         |> assign(:order, order)
-        |> assign(:selected, initial_selection(agent, order))
+        |> assign(:endpoint_offered?, offered?)
+        |> assign(:selected, initial_selection(agent, order, offered?))
+        |> assign(:endpoint, saved_endpoint(agent))
+        |> assign(:endpoint_salt, :crypto.strong_rand_bytes(32))
         |> assign(:agent, agent)
         |> assign(:key_error, nil)
         |> assign(:key_saved?, false)
+        |> assign(:claude, @claude_idle)
         |> assign(:space, nil)
         |> assign(:passkey_url, passkey_url(session))
         |> refresh()
@@ -119,24 +218,54 @@ defmodule PlatformWeb.ConnectAiLive do
   def passkey_url(_session), do: nil
 
   # An existing Burrow agent decides the option shown first; otherwise the
-  # first configured option.
-  defp initial_selection(nil, order), do: hd(order)
+  # first choice. A Claude Code agent with a saved key shows the key, which
+  # wins over a subscription.
+  defp initial_selection(nil, order, _offered?), do: hd(order)
 
-  defp initial_selection(agent, order) do
+  # On the starter allowance nothing is selected: a pre-checked radio would
+  # swallow the owner's click on it (no change event), and nothing may start.
+  defp initial_selection(agent, order, offered?) do
+    if Starter.active?(agent), do: nil, else: selection_for_harness(agent, order, offered?)
+  end
+
+  defp selection_for_harness(agent, order, offered?) do
     case Burrow.harness(agent) do
-      "codex" -> :codex
-      "claude_code" -> if :api_key in order, do: :api_key, else: hd(order)
-      _ -> hd(order)
+      "codex" ->
+        :codex
+
+      "claude_code" ->
+        if NativeLogin.api_key_set?(agent), do: :api_key, else: :claude_subscription
+
+      "openai_compatible" when offered? ->
+        :openai_compatible
+
+      _ ->
+        hd(order)
     end
   end
 
-  # Codex shows its code as soon as the agent is up, so a connected mount on
-  # the ChatGPT option starts it. The other options start it when chosen.
-  defp maybe_start_selected(%{assigns: %{selected: :codex}} = socket) do
-    if connected?(socket), do: ensure_agent(socket, :codex), else: socket
+  # Both subscriptions start the agent when shown on a connected mount: Codex
+  # for its code, Claude for its sign-in link. An API key waits for the key.
+  defp maybe_start_selected(%{assigns: %{selected: option}} = socket)
+       when option in @choices do
+    if connected?(socket),
+      do: socket |> ensure_agent(option) |> maybe_start_claude(),
+      else: socket
   end
 
   defp maybe_start_selected(socket), do: socket
+
+  # The endpoint Burrow already runs on, to show in the form; never the key.
+  defp saved_endpoint(agent) do
+    case agent && Burrow.harness(agent) == "openai_compatible" &&
+           AgentRuntime.endpoint(NativeAgents.get_managed_runtime(agent)) do
+      %{"base_url" => base_url, "model" => model} ->
+        %{@endpoint_idle | base_url: base_url, model: model}
+
+      _ ->
+        @endpoint_idle
+    end
+  end
 
   defp ensure_agent(socket, option) do
     user = socket.assigns.current_user_record
@@ -147,6 +276,26 @@ defmodule PlatformWeb.ConnectAiLive do
     end
   end
 
+  # Ask for a Claude sign-in link when the Claude card is showing, the agent
+  # is not running and no link has been asked for. The start itself runs in
+  # `handle_info(:claude_login_start, _)`, in this process (the pending login
+  # is bound to it), after this render.
+  defp maybe_start_claude(
+         %{
+           assigns: %{
+             selected: :claude_subscription,
+             running?: false,
+             login: %{kind: :claude_subscription},
+             claude: %{link: :idle} = claude
+           }
+         } = socket
+       ) do
+    send(self(), :claude_login_start)
+    assign(socket, :claude, %{claude | link: :loading})
+  end
+
+  defp maybe_start_claude(socket), do: socket
+
   @impl true
   def handle_event("select", %{"provider" => provider}, socket) do
     case Enum.find(socket.assigns.order, &(Atom.to_string(&1) == provider)) do
@@ -154,16 +303,20 @@ defmodule PlatformWeb.ConnectAiLive do
         {:noreply, socket}
 
       option ->
-        socket = socket |> assign(:selected, option) |> assign(:key_error, nil)
-        # ChatGPT starts the agent for its code; Claude Pro or Max starts it so
-        # the terminal steps can name its account. An API key waits for the key.
         socket =
-          if option in [:codex, :claude_subscription],
-            do: ensure_agent(socket, option),
-            else: socket
+          socket
+          |> assign(:selected, option)
+          |> assign(:key_error, nil)
+          |> assign(:claude, @claude_idle)
+          |> ensure_agent(option)
+          |> maybe_start_claude()
 
         {:noreply, socket}
     end
+  end
+
+  def handle_event("show_api_key", _params, socket) do
+    {:noreply, socket |> assign(:selected, :api_key) |> assign(:key_error, nil)}
   end
 
   def handle_event("save_api_key", params, socket) do
@@ -196,6 +349,102 @@ defmodule PlatformWeb.ConnectAiLive do
     end
   end
 
+  def handle_event("show_endpoint", _params, %{assigns: %{endpoint_offered?: true}} = socket) do
+    {:noreply, socket |> assign(:selected, :openai_compatible) |> assign(:key_error, nil)}
+  end
+
+  # The form, both buttons (`action` is the submitter's name). The key is
+  # read from the params, used, and dropped: it is never assigned. Refused
+  # outright on an install that does not offer the endpoint.
+  def handle_event(
+        "endpoint_submit",
+        params,
+        %{assigns: %{endpoint_offered?: true, selected: :openai_compatible}} = socket
+      ) do
+    fields = Map.get(params, "endpoint")
+    fields = if is_map(fields), do: fields, else: %{}
+    state = socket.assigns.endpoint
+
+    shown = %{
+      state
+      | base_url: shown_url(text_field(fields, "base_url")),
+        model: text_field(fields, "model"),
+        save_error: nil
+    }
+
+    with false <- state.check == :testing,
+         {:ok, endpoint, key} <- EndpointCheck.validate(fields) do
+      shown = %{shown | errors: %{}}
+
+      case Map.get(params, "action") do
+        "save" -> {:noreply, endpoint_save(socket, shown, endpoint, key)}
+        _test -> {:noreply, endpoint_test(socket, shown, endpoint, key)}
+      end
+    else
+      true -> {:noreply, socket}
+      {:error, errors} -> {:noreply, assign(socket, :endpoint, %{shown | errors: errors})}
+    end
+  end
+
+  def handle_event("claude_opened", _params, socket) do
+    claude = socket.assigns.claude
+
+    claude =
+      if claude.link == :ready,
+        do: %{claude | opened?: true, status: idle_unless_failed(claude.status)},
+        else: claude
+
+    {:noreply, assign(socket, :claude, claude)}
+  end
+
+  # The pasted code. It is wrapped at once and handed to the submit in a
+  # message (a LoginCode prints as `#LoginCode<redacted>`); the raw param goes
+  # no further than `LoginCode.new/1` and is never assigned, logged or
+  # rendered. The field is cleared in the browser whatever happens.
+  def handle_event("claude_submit", params, socket) do
+    claude = socket.assigns.claude
+    socket = push_event(socket, "connect-ai-clear-code", %{})
+
+    if claude_step_two_active?(claude) and claude.status != :connecting do
+      case LoginCode.new(Map.get(params, "code")) do
+        {:ok, code} ->
+          send(self(), {:claude_submit, code})
+          {:noreply, assign(socket, :claude, %{claude | status: :connecting})}
+
+        {:error, :bad_code} ->
+          {:noreply, assign(socket, :claude, %{claude | status: {:failed, :bad_code}})}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("claude_retry_link", _params, socket) do
+    claude = socket.assigns.claude
+
+    if claude.link == :unavailable do
+      send(self(), :claude_login_start)
+      {:noreply, assign(socket, :claude, %{claude | link: :loading})}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("claude_disconnect", _params, %{assigns: %{agent: %{} = agent}} = socket) do
+    case AgentHost.claude_logout(socket.assigns.current_user_record, agent) do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:claude, @claude_idle)
+         |> refresh()
+         |> maybe_start_claude()}
+
+      {:error, _reason} ->
+        claude = socket.assigns.claude
+        {:noreply, assign(socket, :claude, %{claude | status: {:failed, :server}})}
+    end
+  end
+
   def handle_event("retry", _params, socket) do
     socket =
       case socket.assigns.agent do
@@ -210,12 +459,225 @@ defmodule PlatformWeb.ConnectAiLive do
     {:noreply, socket}
   end
 
+  # Any event this page does not handle is refused here, and only its NAME is
+  # logged (the control_center_live.ex pattern). Without this clause an
+  # unknown event crashed the view, and the crash report printed the event's
+  # params verbatim, `:filter_parameters` notwithstanding: a Claude code sent
+  # to a made-up event would have landed in the log.
+  def handle_event(event, _params, socket) do
+    Logger.warning("[ConnectAiLive] refused unknown event #{inspect(event)}")
+    {:noreply, socket}
+  end
+
+  # One test, in a task: the view keeps answering meanwhile. The key goes into
+  # the task's closure for that one request and nowhere else.
+  defp endpoint_test(socket, state, endpoint, key) do
+    mac = endpoint_mac(socket, endpoint, key)
+
+    socket
+    |> assign(:endpoint, %{state | check: :testing, tested: nil, pending: mac, saved?: false})
+    |> start_async(:endpoint_test, fn -> EndpointCheck.run(endpoint, key) end)
+  end
+
+  # Save only what a passing test tested, value for value.
+  defp endpoint_save(socket, state, endpoint, key) do
+    mac = endpoint_mac(socket, endpoint, key)
+
+    cond do
+      not match?({:ok, _}, state.check) ->
+        assign(socket, :endpoint, %{
+          state
+          | save_error: "Run Test connection first. Nothing is saved until the test passes."
+        })
+
+      state.tested != mac ->
+        assign(socket, :endpoint, %{
+          state
+          | save_error: "The settings changed since the last test. Test the connection again."
+        })
+
+      true ->
+        user = socket.assigns.current_user_record
+
+        case Burrow.connect_endpoint(user.id, endpoint, key) do
+          {:ok, agent} ->
+            socket
+            |> assign(:agent, agent)
+            |> assign(:endpoint, %{state | saved?: true})
+            |> refresh()
+
+          {:error, _reason} ->
+            assign(socket, :endpoint, %{
+              state
+              | save_error: "Could not save the endpoint. Try again."
+            })
+        end
+    end
+  end
+
+  # A salted MAC of exactly what was tested. The salt is this view's own,
+  # so the value means nothing outside it; the key itself is never kept.
+  defp endpoint_mac(socket, endpoint, key) do
+    :crypto.mac(
+      :hmac,
+      :sha256,
+      socket.assigns.endpoint_salt,
+      :erlang.term_to_binary({endpoint["base_url"], endpoint["model"], key})
+    )
+  end
+
+  # A URL with userinfo is refused, and not echoed back into the field: the
+  # part before the @ may be a password.
+  defp shown_url(url) do
+    case URI.parse(url) do
+      %URI{userinfo: userinfo} when is_binary(userinfo) -> ""
+      _ -> url
+    end
+  end
+
+  defp text_field(fields, name) do
+    case Map.get(fields, name) do
+      value when is_binary(value) -> String.trim(value)
+      _ -> ""
+    end
+  end
+
   @impl true
   def handle_info({:agent_host_status, _event}, socket) do
-    {:noreply, socket |> assign(:agent, socket.assigns.agent || Burrow.get()) |> refresh()}
+    {:noreply,
+     socket
+     |> assign(:agent, socket.assigns.agent || Burrow.get())
+     |> refresh()
+     |> maybe_start_claude()}
+  end
+
+  # The host takes up to 35 s to answer a login start or a code (it runs
+  # `claude auth login` as the agent). Waiting here blocked this process, so
+  # the page could answer nothing meanwhile: picking another option did
+  # nothing, and a reload restarted the wait (legacypie, 2026-11-12). The
+  # wait runs in a task; this view stays the login's owner (`caller:`).
+  def handle_info(
+        :claude_login_start,
+        %{assigns: %{selected: :claude_subscription, agent: %{} = agent}} = socket
+      ) do
+    user = socket.assigns.current_user_record
+    opts = [{:caller, self()} | login_opts()]
+
+    {:noreply,
+     start_async(socket, :claude_link, fn -> AgentHost.claude_login_start(user, agent, opts) end)}
+  end
+
+  def handle_info(
+        {:claude_submit, %LoginCode{} = code},
+        %{assigns: %{selected: :claude_subscription, agent: %{} = agent}} = socket
+      ) do
+    user = socket.assigns.current_user_record
+    opts = [{:caller, self()} | login_opts()]
+
+    {:noreply,
+     start_async(socket, :claude_submit, fn ->
+       AgentHost.claude_login_submit(user, agent, code, opts)
+     end)}
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  # A link answer lands only on a card still waiting for one: a switch to
+  # another option (or a retry) in the meantime made it stale.
+  @impl true
+  def handle_async(
+        :claude_link,
+        result,
+        %{assigns: %{selected: :claude_subscription, claude: %{link: :loading} = claude}} = socket
+      ) do
+    claude =
+      case result do
+        {:ok, {:ok, url}} ->
+          %{claude | url: url, link: :ready}
+
+        {:ok, {:error, :host_outdated}} ->
+          %{claude | url: nil, link: :unavailable, why: :host_outdated}
+
+        _error_or_exit ->
+          %{claude | url: nil, link: :unavailable, why: :server}
+      end
+
+    {:noreply, assign(socket, :claude, claude)}
+  end
+
+  def handle_async(
+        :claude_submit,
+        result,
+        %{assigns: %{selected: :claude_subscription, claude: %{status: :connecting} = claude}} =
+          socket
+      ) do
+    case result do
+      {:ok, {:ok, login}} ->
+        claude = %{claude | status: :connected, login: login}
+        {:noreply, socket |> assign(:claude, claude) |> refresh()}
+
+      other ->
+        reason =
+          case other do
+            {:ok, {:error, reason}} -> reason
+            {:exit, _} -> :server
+          end
+
+        # The submit ended the pending login: fetch a fresh link for "Open
+        # Claude sign-in again".
+        send(self(), :claude_login_start)
+
+        claude = %{
+          claude
+          | status: {:failed, submit_failure(reason)},
+            opened?: false,
+            link: :loading,
+            url: nil
+        }
+
+        {:noreply, assign(socket, :claude, claude)}
+    end
+  end
+
+  def handle_async(
+        :endpoint_test,
+        result,
+        %{assigns: %{endpoint: %{check: :testing} = state}} = socket
+      ) do
+    state =
+      case result do
+        {:ok, {:ok, outcome}} -> %{state | check: {:ok, outcome}, tested: state.pending}
+        {:ok, {:error, reason}} -> %{state | check: {:error, reason}, tested: nil}
+        _exit -> %{state | check: {:error, :unreachable}, tested: nil}
+      end
+
+    {:noreply, assign(socket, :endpoint, %{state | pending: nil})}
+  end
+
+  # Stale: the card moved on (another option picked, a retry started) before
+  # the host answered.
+  def handle_async(_name, _result, socket), do: {:noreply, socket}
+
+  # `claude_login_timeout_ms:` in this module's config shortens the wait on
+  # the agent host (tests); otherwise `AgentHost`'s own defaults apply.
+  defp login_opts do
+    case Keyword.get(Application.get_env(:platform, __MODULE__, []), :claude_login_timeout_ms) do
+      ms when is_integer(ms) and ms > 0 -> [timeout: ms]
+      _ -> []
+    end
+  end
+
+  defp submit_failure(reason) when reason in [:bad_code, :no_session], do: :bad_code
+  defp submit_failure(:no_subscription), do: :no_subscription
+  defp submit_failure(_reason), do: :server
+
+  defp idle_unless_failed({:failed, _} = status), do: status
+  defp idle_unless_failed(_status), do: :idle
+
+  defp claude_step_two_active?(%{opened?: true}), do: true
+  defp claude_step_two_active?(%{status: {:failed, _}}), do: true
+  defp claude_step_two_active?(%{status: :connecting}), do: true
+  defp claude_step_two_active?(_claude), do: false
 
   defp trim(value) when is_binary(value), do: String.trim(value)
   defp trim(value), do: value
@@ -229,10 +691,10 @@ defmodule PlatformWeb.ConnectAiLive do
 
     socket
     |> assign(:observed, observed)
+    |> assign(:condition, Condition.of(observed))
     |> assign(:host_connected?, AgentHost.connected?())
     |> assign(:running?, running?)
-    |> assign(:login, agent && NativeLogin.login_view(agent))
-    |> assign(:os_user, agent && Burrow.os_user(agent))
+    |> assign(:login, agent && NativeLogin.login_view(agent, socket.assigns.claude.login))
     |> assign(:failure, failure(agent, observed))
     |> maybe_getting_started(agent, running?)
   end
@@ -241,15 +703,28 @@ defmodule PlatformWeb.ConnectAiLive do
 
   defp failure(_agent, observed) do
     cond do
-      not AgentHost.connected?() -> :host_offline
-      match?(%{state: :crashed}, observed) -> {:crashed, observed[:detail]}
-      true -> nil
+      not AgentHost.connected?() ->
+        :host_offline
+
+      match?(%{state: :crashed}, observed) ->
+        # An openai_compatible agent that could not start says why (task 01a2337d).
+        case Condition.of(observed) do
+          {kind, reason} -> {:condition, kind, reason}
+          nil -> {:crashed, observed[:detail]}
+        end
+
+      true ->
+        nil
     end
   end
 
   defp maybe_getting_started(socket, agent, true) do
     case socket.assigns[:space] do
       nil ->
+        # Seat Burrow in Help & feedback once it runs (task 01a1b678 stage 3).
+        # A no-op on an install without that channel.
+        _ = Platform.Sharing.HelpChannel.ensure_agent(agent)
+
         case GettingStarted.ensure_getting_started(agent, socket.assigns.current_user_record) do
           {:ok, space} -> assign(socket, :space, space)
           {:error, _} -> socket
@@ -262,17 +737,20 @@ defmodule PlatformWeb.ConnectAiLive do
 
   defp maybe_getting_started(socket, _agent, _running?), do: socket
 
-  defp ssh_host do
-    URI.parse(PlatformWeb.Endpoint.url()).host
-  end
-
   @impl true
   def render(assigns) do
     assigns =
       assigns
       |> assign(:agent_name, (assigns.agent && assigns.agent.name) || Burrow.name())
-      |> assign(:ssh_host, ssh_host())
-      |> assign(:done?, assigns.running? and not is_nil(assigns.space))
+      |> assign(:starter?, Starter.active?(assigns.agent))
+
+    assigns =
+      assign(
+        assigns,
+        :done?,
+        assigns.running? and not is_nil(assigns.space) and not assigns.starter? and
+          is_nil(assigns.condition)
+      )
 
     ~H"""
     <div class="h-full overflow-y-auto bg-base-100">
@@ -283,10 +761,10 @@ defmodule PlatformWeb.ConnectAiLive do
           class="mb-6 space-y-2 rounded-box border border-edge p-4"
         >
           <p class="flex items-center gap-2 text-base font-semibold text-base-content">
-            <span class="hero-finger-print size-5 shrink-0" /> Add a passkey
+            <span class="hero-finger-print size-5 shrink-0" /> Sign in faster next time
           </p>
           <p class="text-sm text-subtle">
-            You signed in with a one-time link. Add a passkey so you can sign in again.
+            Use Face ID, Touch ID or your device unlock to sign in next time.
           </p>
           <a
             id="connect-ai-passkey-link"
@@ -295,7 +773,7 @@ defmodule PlatformWeb.ConnectAiLive do
             rel="noopener noreferrer"
             class="btn btn-outline min-h-11"
           >
-            Add a passkey
+            Set up Face ID or device unlock
           </a>
         </div>
         <div :if={@done?} id="connect-ai-connected" class="space-y-4">
@@ -303,6 +781,28 @@ defmodule PlatformWeb.ConnectAiLive do
           <p id="connect-ai-status" class="flex items-center gap-2 text-base text-base-content">
             <span class="hero-check-circle size-5 shrink-0 text-neutral" />
             {@agent_name} is connected.
+          </p>
+          <.claude_connected
+            :if={@selected == :claude_subscription and match?(%{kind: :claude_subscription}, @login)}
+            login={@login}
+          />
+          <p
+            :if={@selected == :openai_compatible}
+            id="connect-ai-endpoint-connected"
+            class="flex items-center gap-2 text-base"
+          >
+            <span class="hero-check-circle size-5 shrink-0 text-success" />
+            <span class="font-medium text-success">
+              Connected to {@endpoint.model} at {endpoint_host(@endpoint.base_url)}
+            </span>
+          </p>
+          <p
+            :if={@selected == :codex}
+            id="connect-ai-codex-connected"
+            class="flex items-center gap-2 text-base"
+          >
+            <span class="hero-check-circle size-5 shrink-0 text-success" />
+            <span class="font-medium text-success">Connected to ChatGPT</span>
           </p>
           <p class="text-base text-subtle">
             {@agent_name} is waiting for you in Getting started, to help you finish setting up.
@@ -318,82 +818,119 @@ defmodule PlatformWeb.ConnectAiLive do
 
         <div :if={!@done?} class="space-y-6">
           <h1 class="text-base font-semibold text-base-content">Which subscription do you use?</h1>
+          <.link
+            :if={@starter? and @space}
+            id="connect-ai-back-to-getting-started"
+            navigate={~p"/chat/#{@space.slug}"}
+            class="text-sm text-base-content underline underline-offset-2 hover:no-underline"
+          >
+            Back to Getting started
+          </.link>
 
-          <form id="connect-ai-options" phx-change="select" class="space-y-3">
-            <label
-              :for={option <- @order}
-              id={"connect-ai-option-#{option}"}
-              data-provider={option}
-              class={[
-                "flex min-h-11 cursor-pointer items-center gap-3 rounded-box border bg-base-100 p-4 text-base text-base-content",
-                if(@selected == option,
-                  do: "border-primary ring-2 ring-primary",
-                  else: "border-edge"
-                )
-              ]}
+          <div class="space-y-2">
+            <form id="connect-ai-options" phx-change="select" class="space-y-3">
+              <label
+                :for={option <- @order}
+                id={"connect-ai-option-#{option}"}
+                data-provider={option}
+                class={[
+                  "flex min-h-11 cursor-pointer items-center gap-3 rounded-box border bg-base-100 p-4 text-base text-base-content",
+                  if(@selected == option,
+                    do: "border-primary ring-2 ring-primary",
+                    else: "border-edge"
+                  )
+                ]}
+              >
+                <input
+                  type="radio"
+                  name="provider"
+                  value={option}
+                  checked={@selected == option}
+                  class="radio radio-primary"
+                />
+                <span>{label(option)}</span>
+              </label>
+            </form>
+            <button
+              :if={@selected != :api_key}
+              id="connect-ai-api-key-link"
+              type="button"
+              phx-click="show_api_key"
+              class="min-h-11 cursor-pointer text-sm text-base-content underline underline-offset-2 hover:no-underline"
             >
-              <input
-                type="radio"
-                name="provider"
-                value={option}
-                checked={@selected == option}
-                class="radio radio-primary"
-              />
-              <span>{label(option)}</span>
-            </label>
-          </form>
+              Have an API key instead?
+            </button>
+            <button
+              :if={@endpoint_offered? and @selected != :openai_compatible}
+              id="connect-ai-endpoint-link"
+              type="button"
+              phx-click="show_endpoint"
+              class="block min-h-11 cursor-pointer text-sm text-base-content underline underline-offset-2 hover:no-underline"
+            >
+              Use your own model server instead?
+            </button>
+          </div>
 
           <.failure_block :if={@failure} failure={@failure} agent_name={@agent_name} />
 
           <section :if={@selected == :codex} id="provider-panel-codex" class="space-y-4">
-            <ol class="space-y-4">
-              <li class="space-y-2">
-                <p class="text-base text-base-content">1. Sign in to ChatGPT.</p>
-                <a
-                  id="connect-ai-codex-open"
-                  href={device_href(@login)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn btn-primary min-h-11"
-                >
-                  Open ChatGPT sign-in
-                </a>
-                <p class="text-sm text-subtle">Opens in a new tab.</p>
-              </li>
-              <li class="space-y-2">
-                <p class="text-base text-base-content">2. Enter this code there:</p>
-                <div
-                  id="connect-ai-code-callout"
-                  class="flex items-center gap-2 rounded-box border border-info/40 bg-info/10 p-4 text-base-content"
-                >
-                  <%= if code = device_code(@login) do %>
-                    <span
-                      id="connect-ai-code"
-                      class="min-w-0 flex-1 font-mono text-sm tracking-widest"
-                    >
-                      {code}
-                    </span>
-                    <button
-                      type="button"
-                      id="connect-ai-code-copy"
-                      phx-hook="CopyToClipboard"
-                      data-clipboard-text={code}
-                      class="btn btn-ghost btn-sm min-h-11 shrink-0"
-                    >
-                      Copy
-                    </button>
-                  <% else %>
-                    <span id="connect-ai-code-pending" class="flex-1 text-sm text-base-content">
-                      Getting a fresh code...
-                    </span>
-                  <% end %>
+            <ol
+              id="connect-ai-codex-card"
+              class="divide-y divide-edge overflow-hidden rounded-box border border-edge bg-base-100"
+            >
+              <li id="connect-ai-codex-step-1" class="flex">
+                <.step_rail n={1} />
+                <div class="min-w-0 flex-1 space-y-2 p-4">
+                  <p class="text-base font-medium text-base-content">Sign in to ChatGPT.</p>
+                  <a
+                    id="connect-ai-codex-open"
+                    href={device_href(@login)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn btn-primary min-h-11"
+                  >
+                    Open ChatGPT sign-in
+                  </a>
+                  <p class="text-sm text-subtle">Opens in a new tab.</p>
                 </div>
-                <p class="text-sm text-subtle">
-                  A code lasts 15 minutes. A new one appears here by itself if it runs out.
-                </p>
+              </li>
+              <li id="connect-ai-codex-step-2" class="flex">
+                <.step_rail n={2} />
+                <div class="min-w-0 flex-1 space-y-2 p-4">
+                  <p class="text-base font-medium text-base-content">Enter this code there:</p>
+                  <div
+                    id="connect-ai-code-callout"
+                    class="flex items-center gap-2 rounded-box border border-info/40 bg-info/10 p-4 text-base-content"
+                  >
+                    <%= if code = device_code(@login) do %>
+                      <span
+                        id="connect-ai-code"
+                        class="min-w-0 flex-1 font-mono text-sm tracking-widest"
+                      >
+                        {code}
+                      </span>
+                      <button
+                        type="button"
+                        id="connect-ai-code-copy"
+                        phx-hook="CopyToClipboard"
+                        data-clipboard-text={code}
+                        class="btn btn-ghost btn-sm min-h-11 shrink-0"
+                      >
+                        Copy
+                      </button>
+                    <% else %>
+                      <span id="connect-ai-code-pending" class="flex-1 text-sm text-base-content">
+                        Getting a fresh code...
+                      </span>
+                    <% end %>
+                  </div>
+                  <p class="text-sm text-subtle">
+                    A code lasts 15 minutes. A new one appears here by itself if it runs out.
+                  </p>
+                  <.status_line :if={is_nil(@failure)} running?={@running?} agent_name={@agent_name} />
+                </div>
               </li>
             </ol>
-            <.status_line :if={is_nil(@failure)} running?={@running?} agent_name={@agent_name} />
           </section>
 
           <section :if={@selected == :api_key} id="provider-panel-api_key" class="space-y-3">
@@ -422,7 +959,7 @@ defmodule PlatformWeb.ConnectAiLive do
               <p :if={@key_error} id="connect-ai-api-key-error" class="text-sm text-error">
                 {@key_error}
               </p>
-              <p class="text-xs text-subtle">Stored encrypted in this install's vault.</p>
+              <p class="text-xs text-subtle">Stored encrypted.</p>
               <button id="connect-ai-api-key-save" type="submit" class="btn btn-primary min-h-11">
                 Save and connect
               </button>
@@ -434,37 +971,433 @@ defmodule PlatformWeb.ConnectAiLive do
             />
           </section>
 
+          <.endpoint_panel
+            :if={@selected == :openai_compatible and @endpoint_offered?}
+            endpoint={@endpoint}
+            condition={@condition}
+            failure={@failure}
+            running?={@running?}
+            agent_name={@agent_name}
+          />
+
           <section
             :if={@selected == :claude_subscription}
             id="provider-panel-claude_subscription"
-            class="space-y-3"
+            class="space-y-4"
           >
-            <p class="text-base text-base-content">
-              Connecting a Claude Pro or Max subscription needs a terminal on this server today.
-              Burrow can't do that sign-in for you.
-            </p>
-            <p class="text-base text-base-content">
-              We recommend ChatGPT (Codex) or an API key instead: both connect right here.
-            </p>
-            <details id="connect-ai-claude-technical" class="group rounded-box border border-edge">
-              <summary class="flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm font-medium text-base-content">
-                <span class="hero-chevron-right size-4 transition-transform group-open:rotate-90" />
-                For technical users
-              </summary>
-              <div class="space-y-2 border-t border-edge p-3">
-                <p class="text-sm text-subtle">On your own computer, run these one at a time:</p>
-                <pre
-                  id="connect-ai-claude-steps"
-                  class="overflow-x-auto rounded-box bg-base-200 p-3 font-mono text-sm text-base-content"
-                >{claude_steps(@ssh_host, @os_user)}</pre>
-                <p class="text-sm text-subtle">
-                  Then follow Claude's own sign-in in your browser. Burrow never sees it.
+            <div class="space-y-1">
+              <h2
+                id="connect-ai-claude-heading"
+                class="text-base font-semibold text-base-content"
+              >
+                Connect your Claude subscription
+              </h2>
+              <p id="connect-ai-claude-subhead" class="text-base text-base-content">
+                Use your Claude Pro or Max plan. No API key needed.
+              </p>
+            </div>
+            <%= case @login do %>
+              <% %{kind: :claude_subscription} -> %>
+                <.claude_card claude={@claude} />
+              <% :api_key -> %>
+                <p id="connect-ai-claude-uses-key" class="text-base text-base-content">
+                  {@agent_name} is using the API key you saved, so it doesn't need your Claude plan.
                 </p>
-              </div>
-            </details>
+              <% _ -> %>
+                <p id="connect-ai-claude-preparing" class="text-sm text-subtle">
+                  Getting {@agent_name} ready...
+                </p>
+            <% end %>
           </section>
         </div>
       </div>
+    </div>
+    """
+  end
+
+  attr(:endpoint, :map, required: true)
+  attr(:condition, :any, required: true)
+  attr(:failure, :any, required: true)
+  attr(:running?, :boolean, required: true)
+  attr(:agent_name, :string, required: true)
+
+  defp endpoint_panel(assigns) do
+    assigns =
+      assigns
+      |> assign(:testing?, assigns.endpoint.check == :testing)
+      |> assign(:passed?, match?({:ok, _}, assigns.endpoint.check))
+
+    ~H"""
+    <section id="provider-panel-openai_compatible" class="space-y-4">
+      <div class="space-y-1">
+        <h2 id="connect-ai-endpoint-heading" class="text-base font-semibold text-base-content">
+          Connect an OpenAI-compatible endpoint
+        </h2>
+        <p class="text-base text-base-content">
+          {@agent_name} runs on a model server you already have, through its OpenAI-compatible chat API. Nothing is saved until the connection test passes.
+        </p>
+      </div>
+      <%!-- phx-submit only: no keystroke reaches the server. The key field
+           never has a `value`; base URL and model are re-rendered. --%>
+      <form
+        id="connect-ai-endpoint-form"
+        phx-submit="endpoint_submit"
+        autocomplete="off"
+        class="space-y-3"
+      >
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-base-content">Base URL</span>
+          <input
+            id="connect-ai-endpoint-base-url"
+            type="url"
+            name="endpoint[base_url]"
+            value={@endpoint.base_url}
+            placeholder="https://models.example.com/v1"
+            autocomplete="off"
+            spellcheck="false"
+            class="input input-bordered w-full min-h-11 font-mono"
+          />
+          <span
+            :if={@endpoint.errors[:base_url]}
+            id="connect-ai-endpoint-base-url-error"
+            class="mt-1 block text-sm text-error"
+          >
+            {@endpoint.errors[:base_url]}
+          </span>
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-base-content">Model id</span>
+          <input
+            id="connect-ai-endpoint-model"
+            type="text"
+            name="endpoint[model]"
+            value={@endpoint.model}
+            placeholder="my-model"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            class="input input-bordered w-full min-h-11 font-mono"
+          />
+          <span
+            :if={@endpoint.errors[:model]}
+            id="connect-ai-endpoint-model-error"
+            class="mt-1 block text-sm text-error"
+          >
+            {@endpoint.errors[:model]}
+          </span>
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-base-content">
+            API key <span class="font-normal text-subtle">(optional)</span>
+          </span>
+          <%!-- No `value`, ever: the key is never sent back to the page.
+               `phx-update="ignore"` keeps what the person typed across the
+               re-render a Test causes, so Save submits the key that was
+               tested; without it the patch empties the field. --%>
+          <div id="connect-ai-endpoint-key-wrap" phx-update="ignore">
+            <input
+              id="connect-ai-endpoint-key"
+              type="password"
+              name="endpoint[api_key]"
+              autocomplete="off"
+              spellcheck="false"
+              class="input input-bordered w-full min-h-11 font-mono"
+            />
+          </div>
+          <span
+            :if={@endpoint.errors[:api_key]}
+            id="connect-ai-endpoint-key-error"
+            class="mt-1 block text-sm text-error"
+          >
+            {@endpoint.errors[:api_key]}
+          </span>
+          <span class="mt-1 block text-xs text-subtle">
+            Leave it empty if your endpoint needs none. Stored encrypted, never shown again.
+          </span>
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <button
+            id="connect-ai-endpoint-test"
+            type="submit"
+            name="action"
+            value="test"
+            class="btn btn-outline min-h-11"
+            disabled={@testing?}
+          >
+            Test connection
+          </button>
+          <button
+            id="connect-ai-endpoint-save"
+            type="submit"
+            name="action"
+            value="save"
+            class="btn btn-primary min-h-11"
+            disabled={@testing? or not @passed?}
+          >
+            Save and connect
+          </button>
+        </div>
+      </form>
+      <p
+        :if={@testing?}
+        id="connect-ai-endpoint-testing"
+        class="flex items-center gap-2 text-sm text-info"
+      >
+        <span class="hero-arrow-path size-4 shrink-0 animate-spin" /> Testing the connection...
+      </p>
+      <p
+        :if={@passed?}
+        id="connect-ai-endpoint-passed"
+        class="flex items-start gap-2 text-sm text-success"
+      >
+        <span class="hero-check-circle mt-0.5 size-4 shrink-0" />
+        <span>{endpoint_passed_text(@endpoint.check)}</span>
+      </p>
+      <p
+        :if={match?({:error, _}, @endpoint.check)}
+        id="connect-ai-endpoint-failed"
+        data-reason={endpoint_reason_name(@endpoint.check)}
+        class="flex items-start gap-2 text-sm text-error"
+      >
+        <span class="hero-exclamation-circle mt-0.5 size-4 shrink-0" />
+        <span>{endpoint_failed_text(@endpoint.check)}</span>
+      </p>
+      <p
+        :if={@endpoint.save_error}
+        id="connect-ai-endpoint-save-error"
+        class="flex items-start gap-2 text-sm text-error"
+      >
+        <span class="hero-exclamation-circle mt-0.5 size-4 shrink-0" />
+        <span>{@endpoint.save_error}</span>
+      </p>
+      <p
+        :if={@endpoint.saved? and is_nil(@failure) and is_nil(@condition)}
+        id="connect-ai-endpoint-saved"
+        class="flex items-center gap-2 text-base text-base-content"
+      >
+        <%= if @running? do %>
+          <span class="hero-check-circle size-5 shrink-0 text-neutral" />
+          {@agent_name} is connected.
+        <% else %>
+          <span class="hero-arrow-path size-5 shrink-0 animate-spin text-info" />
+          <span class="font-medium text-info">Saved. {@agent_name} is starting...</span>
+        <% end %>
+      </p>
+      <div
+        :if={match?({:endpoint_unreachable, _}, @condition)}
+        id="connect-ai-endpoint-unreachable"
+        class="space-y-1 rounded-box border border-warning/40 bg-warning/10 p-4 text-sm text-base-content"
+      >
+        <p class="flex items-start gap-2">
+          <span class="hero-exclamation-triangle mt-0.5 size-4 shrink-0 text-warning" />
+          <span>{condition_text(@condition, @agent_name)}</span>
+        </p>
+      </div>
+    </section>
+    """
+  end
+
+  attr(:n, :integer, required: true)
+
+  defp step_rail(assigns) do
+    ~H"""
+    <div class="flex w-12 shrink-0 justify-center bg-base-200 pt-4" aria-hidden="true">
+      <span class="flex size-7 items-center justify-center rounded-full border border-edge bg-base-100 text-sm font-semibold text-base-content">
+        {@n}
+      </span>
+    </div>
+    """
+  end
+
+  attr(:claude, :map, required: true)
+
+  defp claude_card(%{claude: %{status: :connected}} = assigns) do
+    ~H"""
+    <div id="connect-ai-claude-card" class="rounded-box border border-edge bg-base-100">
+      <.claude_connected login={@claude.login} class="p-4" />
+    </div>
+    """
+  end
+
+  defp claude_card(assigns) do
+    assigns =
+      assigns
+      |> assign(:active?, claude_step_two_active?(assigns.claude))
+      |> assign(:connecting?, assigns.claude.status == :connecting)
+      |> assign(:failed, failed_reason(assigns.claude.status))
+
+    ~H"""
+    <ol
+      id="connect-ai-claude-card"
+      class="divide-y divide-edge overflow-hidden rounded-box border border-edge bg-base-100"
+    >
+      <li id="connect-ai-claude-step-1" class="flex">
+        <.step_rail n={1} />
+        <div class="min-w-0 flex-1 space-y-2 p-4">
+          <p class="text-base font-medium text-base-content">Sign in to Claude</p>
+          <p class="text-sm text-base-content">
+            Opens claude.ai in a new tab. Sign in with the account that has your Pro or Max plan.
+          </p>
+          <%= cond do %>
+            <% @claude.opened? and @claude.link == :ready -> %>
+              <p
+                id="connect-ai-claude-opened"
+                class="flex flex-wrap items-center gap-x-2 text-sm text-base-content"
+              >
+                <span class="hero-check size-4 shrink-0" /> Opened in a new tab
+                <a
+                  id="connect-ai-claude-open-again"
+                  href={@claude.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  phx-click="claude_opened"
+                  class="inline-flex min-h-11 items-center underline underline-offset-2"
+                >
+                  Open it again
+                </a>
+              </p>
+            <% @claude.link == :ready -> %>
+              <a
+                id="connect-ai-claude-open"
+                href={@claude.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                phx-click="claude_opened"
+                class="btn btn-primary min-h-11"
+              >
+                Open Claude sign-in ↗
+              </a>
+            <% @claude.link == :unavailable -> %>
+              <p id="connect-ai-claude-link-error" class="flex items-start gap-2 text-sm text-error">
+                <span class="hero-exclamation-circle mt-0.5 size-4 shrink-0" />
+                <span>{claude_failure_text(@claude.why)}</span>
+              </p>
+              <button
+                id="connect-ai-claude-retry-link"
+                type="button"
+                phx-click="claude_retry_link"
+                class="btn btn-outline min-h-11"
+              >
+                Try again
+              </button>
+            <% true -> %>
+              <span
+                id="connect-ai-claude-open-pending"
+                class="btn btn-primary btn-disabled min-h-11"
+                aria-disabled="true"
+              >
+                Open Claude sign-in ↗
+              </span>
+          <% end %>
+        </div>
+      </li>
+      <li id="connect-ai-claude-step-2" class={["flex", !@active? && "opacity-60"]}>
+        <.step_rail n={2} />
+        <div class="min-w-0 flex-1 space-y-2 p-4">
+          <p class="text-base font-medium text-base-content">Paste the code Claude shows you</p>
+          <p :if={!@active?} id="connect-ai-claude-locked" class="text-sm text-base-content">
+            Do step 1 first.
+          </p>
+          <%!-- phx-submit only: no phx-change, so no keystroke reaches the
+               server. The field never has a `value`; ConnectAiCode does the
+               show toggle and clears it, in the browser. --%>
+          <form
+            id="connect-ai-claude-form"
+            phx-submit="claude_submit"
+            phx-hook="ConnectAiCode"
+            autocomplete="off"
+            class="space-y-2"
+          >
+            <div class="flex flex-wrap gap-2">
+              <label class="input input-bordered flex min-h-11 min-w-0 flex-1 basis-48 items-center gap-2">
+                <span class="sr-only">Code from Claude</span>
+                <input
+                  id="connect-ai-claude-code"
+                  type="password"
+                  name="code"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  class="min-w-0 grow font-mono"
+                  disabled={!@active? or @connecting?}
+                  required
+                />
+                <button
+                  id="connect-ai-claude-code-toggle"
+                  type="button"
+                  data-code-toggle
+                  aria-controls="connect-ai-claude-code"
+                  aria-pressed="false"
+                  class="btn btn-ghost btn-xs shrink-0"
+                  disabled={!@active? or @connecting?}
+                >
+                  Show
+                </button>
+              </label>
+              <button
+                id="connect-ai-claude-connect"
+                type="submit"
+                class="btn btn-primary min-h-11"
+                disabled={!@active? or @connecting?}
+              >
+                Connect
+              </button>
+            </div>
+            <p id="connect-ai-claude-reassurance" class="text-sm text-base-content">
+              The code goes straight to your Burrow and is not kept.
+            </p>
+          </form>
+          <p
+            :if={@active? and @claude.status == :idle}
+            id="connect-ai-claude-waiting"
+            class="flex items-center gap-2 text-sm text-info"
+          >
+            <span class="hero-arrow-path size-4 shrink-0 animate-spin" /> Waiting for the code…
+          </p>
+          <p
+            :if={@connecting?}
+            id="connect-ai-claude-connecting"
+            class="flex items-center gap-2 text-sm text-info"
+          >
+            <span class="hero-arrow-path size-4 shrink-0 animate-spin" /> Connecting…
+          </p>
+          <p
+            :if={@failed}
+            id="connect-ai-claude-error"
+            data-reason={@failed}
+            class="flex items-start gap-2 text-sm text-error"
+          >
+            <span class="hero-exclamation-circle mt-0.5 size-4 shrink-0" />
+            <span>{claude_failure_text(@failed)}</span>
+          </p>
+        </div>
+      </li>
+    </ol>
+    """
+  end
+
+  attr(:login, :map, required: true)
+  attr(:class, :string, default: nil)
+
+  defp claude_connected(assigns) do
+    ~H"""
+    <div
+      id="connect-ai-claude-connected"
+      class={["flex flex-wrap items-center gap-x-3 gap-y-1", @class]}
+    >
+      <p class="flex items-center gap-2 text-base">
+        <span class="hero-check-circle size-5 shrink-0 text-success" />
+        <span class="font-medium text-success">{claude_connected_text(@login)}</span>
+      </p>
+      <button
+        id="connect-ai-claude-disconnect"
+        type="button"
+        phx-click="claude_disconnect"
+        class="btn btn-ghost btn-sm min-h-11"
+      >
+        Disconnect
+      </button>
     </div>
     """
   end
@@ -520,12 +1453,76 @@ defmodule PlatformWeb.ConnectAiLive do
 
   @doc false
   def failure_text(:host_offline, _name),
-    do: "This server's agent service isn't answering right now, so your AI can't connect yet."
+    do: "Burrow isn't answering right now, so your AI can't connect yet."
 
   def failure_text(:not_created, _name), do: "Your AI couldn't be set up. Try again."
 
   def failure_text({:crashed, _detail}, name),
     do: "#{name} stopped unexpectedly while starting."
+
+  def failure_text({:condition, kind, reason}, name),
+    do: condition_text({kind, reason}, name)
+
+  @doc false
+  def condition_text({kind, reason}, name),
+    do: Condition.explanation(kind, reason, name) <> " " <> Condition.fix(kind)
+
+  @doc "The endpoint card's line for a passing test: latency and reply length."
+  def endpoint_passed_text({:ok, %{latency_ms: ms, reply_chars: chars}}),
+    do:
+      "Connected. The model answered in #{ms} ms (#{chars} #{if chars == 1, do: "character", else: "characters"}). " <>
+        "You can save it now."
+
+  @doc "The endpoint card's line for a failed test (`EndpointCheck.reason_text/1`)."
+  def endpoint_failed_text({:error, reason}), do: EndpointCheck.reason_text(reason)
+
+  defp endpoint_reason_name({:error, {:status, status}}), do: "status_#{status}"
+  defp endpoint_reason_name({:error, reason}) when is_atom(reason), do: reason
+
+  # Only the host (and port) of the base URL, for the connected line.
+  defp endpoint_host(base_url) do
+    case URI.parse(base_url || "") do
+      %URI{host: host, port: port, scheme: scheme} when is_binary(host) ->
+        if port in [nil, URI.default_port(scheme)], do: host, else: "#{host}:#{port}"
+
+      _ ->
+        "your endpoint"
+    end
+  end
+
+  @doc "What the Claude card says when a sign-in fails, by reason."
+  def claude_failure_text(:bad_code),
+    do:
+      "That code didn't work. Codes expire after a few minutes. Open Claude sign-in again and paste the new code."
+
+  def claude_failure_text(:no_subscription),
+    do: "This account doesn't have Claude Pro or Max. Sign in with the account that does."
+
+  def claude_failure_text(:server),
+    do: "Burrow didn't answer. Try again in a minute. If it keeps happening, ask Burrow support."
+
+  def claude_failure_text(:host_outdated),
+    do:
+      "This install's agent host is older than Claude sign-in, so it can't make a sign-in link yet. " <>
+        "Ask whoever runs this install to update its agent host, then try again."
+
+  @doc "The Claude card's connected line: the account and plan when a submit returned them."
+  def claude_connected_text(%{account: account} = login) when is_binary(account) do
+    case plan_label(Map.get(login, :plan)) do
+      nil -> "Connected as #{account}"
+      plan -> "Connected as #{account} · #{plan}"
+    end
+  end
+
+  def claude_connected_text(_login), do: "Connected to Claude"
+
+  defp plan_label(plan) when is_binary(plan) and plan != "",
+    do: "Claude " <> String.capitalize(plan)
+
+  defp plan_label(_plan), do: nil
+
+  defp failed_reason({:failed, reason}), do: reason
+  defp failed_reason(_status), do: nil
 
   defp device_code(%{kind: :device_code, code: code}) when is_binary(code), do: code
   defp device_code(_), do: nil
@@ -534,16 +1531,4 @@ defmodule PlatformWeb.ConnectAiLive do
   # measured device page, so step 1 works before the code has arrived.
   defp device_href(%{kind: :device_code, url: href}) when is_binary(href), do: href
   defp device_href(_), do: @device_url
-
-  defp claude_steps(host, os_user) do
-    Enum.join(
-      [
-        "ssh root@#{host}",
-        "sudo -iu #{os_user || "agent-<id>"}",
-        "claude",
-        "/login"
-      ],
-      "\n"
-    )
-  end
 end

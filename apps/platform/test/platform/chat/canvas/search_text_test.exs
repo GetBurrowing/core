@@ -25,6 +25,8 @@ defmodule Platform.Chat.Canvas.SearchTextTest do
     #
     # `prototype` (task 01a1316b-4e46 stage 2) is the 17th: its text is a
     # bundle behind a URL, not document text, so it is a skipped marker.
+    # `production_rail`, `needs_you` and `run_sheet` (task 01a1eaf6 stage 2)
+    # were the 18th to 20th until task 01a22de1 stage 5 removed them.
     # Registering an 18th kind makes this map differ and this test fails until
     # somebody decides, in writing, whether the new kind carries text.
     test "every registered kind's classification is pinned" do

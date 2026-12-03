@@ -13,6 +13,9 @@ defmodule PlatformWeb.AdminLive do
   """
   use PlatformWeb, :live_view
 
+  alias Platform.Hosting.{AgentGuard, AgentUsage}
+  alias PlatformWeb.Components.AgentUsagePanel
+
   @impl true
   def mount(_params, _session, socket) do
     # Task 01a113ea stage 3: the sign-in users tile exists only while the
@@ -22,14 +25,83 @@ defmodule PlatformWeb.AdminLive do
      socket
      |> assign(:page_title, "Admin")
      |> assign(:sign_in_admin?, Platform.SignInAdmin.Config.enabled?())
+     # Task 01a23366 stage 4: the cross-organisation agent report is for the
+     # install's root admin only, so only they see its card.
+     |> assign(:root_admin?, Platform.Tenancy.root_admin?(socket.assigns[:current_user_record]))
+     # Task 01a223a2 stage 4: the one Meetings status row.
+     |> assign(:meetings_line, meetings_line())
+     # Task 01a22e24 stage 4: the Agent usage panel, nil (no panel) on a
+     # self-hosted install. Task 01a22918 stage 4: a hosted install with
+     # agent credits off gets the device-only lines; a suspended one keeps
+     # its figures.
+     |> assign(:agent_usage, AgentUsagePanel.load())
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
-     # agent is connected, for root admins (the only ones who can open it).
+     # agent is connected, for root admins (the only ones who can open it). It
+     # stays while Burrow runs on the starter allowance: the owner's own plan
+     # is not connected yet.
      |> assign(
        :connect_ai?,
        Platform.Tenancy.root_admin?(socket.assigns[:current_user_record]) and
-         not Platform.Agents.Burrow.connected?()
+         (not Platform.Agents.Burrow.connected?() or
+            Platform.Agents.Burrow.Starter.active?(Platform.Agents.Burrow.get()))
      )}
   end
+
+  defp meetings_line do
+    PlatformWeb.Components.Meetings.ServiceNotice.admin_line(
+      Platform.Meetings.Readiness.summary()
+    )
+  rescue
+    _ -> PlatformWeb.Components.Meetings.ServiceNotice.admin_line(nil)
+  end
+
+  # ── Agent usage (task 01a22e24 stage 4) ─────────────────────────────
+
+  @impl true
+  def handle_event("agent_usage_retry", _params, socket),
+    do: {:noreply, assign(socket, :agent_usage, AgentUsagePanel.load())}
+
+  def handle_event("agent_usage_open_limit", _params, socket) do
+    {:noreply, update_panel(socket, &%{&1 | limit_open?: true, limit_error: nil})}
+  end
+
+  def handle_event("agent_usage_set_limit", %{"limit" => value}, socket) do
+    user = socket.assigns[:current_user_record]
+
+    with {credits, ""} <- Integer.parse(String.trim(to_string(value))),
+         {:ok, _balance} <- AgentUsage.set_limit(user, credits * 1000) do
+      {:noreply, assign(socket, :agent_usage, AgentUsagePanel.load())}
+    else
+      {:error, reason} ->
+        {:noreply, update_panel(socket, &%{&1 | limit_error: limit_error(reason)})}
+
+      _ ->
+        {:noreply, update_panel(socket, &%{&1 | limit_error: "Enter a whole amount."})}
+    end
+  end
+
+  def handle_event("agent_usage_resume", %{"agent_id" => agent_id}, socket) do
+    with true <- Platform.UUID.valid?(agent_id),
+         %Platform.Agents.Agent{} = agent <- Platform.Repo.get(Platform.Agents.Agent, agent_id),
+         {:ok, _} <- AgentGuard.resume(socket.assigns[:current_user_record], agent) do
+      {:noreply, assign(socket, :agent_usage, AgentUsagePanel.load())}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not resume that agent.")}
+    end
+  end
+
+  defp update_panel(socket, fun) do
+    case socket.assigns[:agent_usage] do
+      %{} = panel -> assign(socket, :agent_usage, fun.(panel))
+      _ -> socket
+    end
+  end
+
+  defp limit_error(:above_ceiling), do: "That is above the ceiling set by the install's owner."
+  defp limit_error(:below_spent), do: "That is below what this month has already used."
+  defp limit_error(:invalid), do: "Enter a whole amount."
+  defp limit_error(:forbidden), do: "Only an admin can change the limit."
+  defp limit_error(_), do: "The limit couldn't be changed right now."
 
   # Burrow redesign 24 stage 4: the index subscribes to nothing, but a stray
   # message (a shell broadcast, a late reply) must not crash the page.

@@ -105,9 +105,12 @@ defmodule Platform.Federation.TaskAttrsTest do
       refute Map.has_key?(flat, :assignee_id)
       refute Map.has_key?(flat, :assignee_type)
 
-      # And lifted into phase_attrs at the current-phase slot.
+      # An agent-typed pair fills every absent slot on :create (task
+      # 01a2350b); the current-phase slot is one of them.
       assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
              }
     end
 
@@ -402,7 +405,7 @@ defmodule Platform.Federation.TaskAttrsTest do
              }
     end
 
-    test "flag false routes planning-only (mutation probe: fan-out is flag-gated)" do
+    test "flag false still fills every absent slot (task 01a2350b: the fill is not flag-gated)" do
       args = %{
         "title" => "t",
         "project_id" => "p",
@@ -414,22 +417,9 @@ defmodule Platform.Federation.TaskAttrsTest do
       assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fanout_opts)
 
       assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
-             }
-    end
-
-    test "flag absent routes planning-only (mutation probe: fan-out is flag-gated)" do
-      args = %{
-        "title" => "t",
-        "project_id" => "p",
-        "assignee_id" => @agent_id,
-        "assignee_type" => "agent"
-      }
-
-      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fanout_opts)
-
-      assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
              }
     end
 
@@ -617,7 +607,7 @@ defmodule Platform.Federation.TaskAttrsTest do
              }
     end
 
-    test "flag false + the opt supplied routes planning-only (mutation probe: fan-out is flag-gated on :update)" do
+    test "flag false + the opt supplied still fills every absent slot (task 01a2350b)" do
       args = %{
         "title" => "t",
         "project_id" => "p",
@@ -630,23 +620,9 @@ defmodule Platform.Federation.TaskAttrsTest do
       assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :update, opts)
 
       assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
-             }
-    end
-
-    test "flag absent + the opt supplied routes planning-only (mutation probe: fan-out is flag-gated on :update)" do
-      args = %{
-        "title" => "t",
-        "project_id" => "p",
-        "assignee_id" => @agent_id
-      }
-
-      opts = @fanout_opts ++ [existing_phase_assignees: %{}]
-
-      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :update, opts)
-
-      assert phase_attrs == %{
-               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
              }
     end
 
@@ -1070,6 +1046,140 @@ defmodule Platform.Federation.TaskAttrsTest do
                  "execution" => %{"assignee_id" => @exec_agent, "assignee_type" => "agent"},
                  "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
                }
+             }
+    end
+  end
+
+  # ── Flat agent fills every absent slot (task 01a2350b) ────────────────
+  #
+  # Rule:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
+  #
+  # Assigning an agent through a flat pair used to fill only the
+  # current-phase slot unless `auto_approve_plan` was set, so the task page
+  # showed execution and review as unassigned while dispatch fell back to
+  # the top-level assignee. An agent-typed flat pair now fills every ABSENT
+  # one of planning / execution / review on :create, and on :update behind
+  # `:existing_phase_assignees`, with or without the flag. Explicit slots
+  # win per slot; a present key (explicit nil, persisted `%{}`) is never
+  # overwritten. A user-typed pair still sets only the current phase.
+  # Every expectation is a LITERAL map built from the fixture ids.
+  describe "build_task_attrs/3 — flat agent fills absent slots (task 01a2350b)" do
+    @fill_opts [auto_route_flat_assignee_current_phase: true, current_phase: "planning"]
+    @agent_b "01900000-0000-7000-8000-0000000000ab"
+
+    test "create: flat agent pair without auto_approve_plan fills planning, execution and review" do
+      args = %{
+        "title" => "t",
+        "project_id" => "p",
+        "assignee_id" => @agent_id,
+        "assignee_type" => "agent"
+      }
+
+      assert {:ok, flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fill_opts)
+
+      assert flat == %{title: "t", project_id: "p"}
+
+      assert phase_attrs == %{
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+             }
+    end
+
+    test "create: explicit review slot is kept when a flat agent assignee is also given" do
+      args = %{
+        "title" => "t",
+        "assignee_id" => @agent_id,
+        "assignee_type" => "agent",
+        "phase_assignees" => %{
+          "review" => %{"assignee_id" => @agent_b, "assignee_type" => "agent"}
+        }
+      }
+
+      assert {:ok, flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fill_opts)
+
+      refute Map.has_key?(flat, :assignee_id)
+      refute Map.has_key?(flat, :assignee_type)
+
+      assert phase_attrs == %{
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_b, "assignee_type" => "agent"}
+             }
+    end
+
+    test "create: explicit nil review slot stays nil" do
+      args = %{
+        "title" => "t",
+        "assignee_id" => @agent_id,
+        "phase_assignees" => %{"review" => nil}
+      }
+
+      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fill_opts)
+
+      assert phase_attrs == %{
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => nil
+             }
+    end
+
+    test "update: flat agent fills absent slots and never overwrites a present review slot or a persisted %{} slot" do
+      args = %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+
+      # Review held by another agent; execution deliberately cleared to
+      # `%{}` ("same as task assignee"). Both keys are PRESENT.
+      existing = %{
+        "planning" => %{"assignee_id" => @agent_b, "assignee_type" => "agent"},
+        "execution" => %{},
+        "review" => %{"assignee_id" => @agent_b, "assignee_type" => "agent"}
+      }
+
+      opts = @fill_opts ++ [existing_phase_assignees: existing]
+
+      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :update, opts)
+
+      # Planning is the current phase: the flat pair reassigns it.
+      assert phase_attrs == %{
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{},
+               "review" => %{"assignee_id" => @agent_b, "assignee_type" => "agent"}
+             }
+
+      # Only planning persisted: execution and review are absent and fill.
+      opts = @fill_opts ++ [existing_phase_assignees: Map.take(existing, ["planning"])]
+
+      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :update, opts)
+
+      assert phase_attrs == %{
+               "planning" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"},
+               "review" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+             }
+    end
+
+    test "update: without existing_phase_assignees the flat agent sets only the current phase" do
+      args = %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+
+      assert {:ok, _flat, phase_attrs} =
+               TaskAttrs.build_task_attrs(args, :update,
+                 auto_route_flat_assignee_current_phase: true,
+                 current_phase: "execution"
+               )
+
+      assert phase_attrs == %{
+               "execution" => %{"assignee_id" => @agent_id, "assignee_type" => "agent"}
+             }
+    end
+
+    test "create: user-typed flat pair fills only planning" do
+      args = %{"title" => "t", "assignee_id" => @user_id, "assignee_type" => "user"}
+
+      assert {:ok, _flat, phase_attrs} = TaskAttrs.build_task_attrs(args, :create, @fill_opts)
+
+      assert phase_attrs == %{
+               "planning" => %{"assignee_id" => @user_id, "assignee_type" => "user"}
              }
     end
   end

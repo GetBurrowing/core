@@ -166,6 +166,19 @@ defmodule Platform.Agents.Providers.OllamaTest do
                )
     end
 
+    # Task 01a223a2 v3 stage 5 round 2: the meeting intent classifier bounds
+    # its own call (8 s) without lowering the adapter's default for everyone.
+    test "(e) a per-call :receive_timeout opt bounds that call over a live socket" do
+      base_url = start_slow_server(1_000)
+
+      assert {:error, %Req.TransportError{reason: :timeout}} =
+               Ollama.chat(%{}, [%{"role" => "user", "content" => "hi"}],
+                 base_url: base_url,
+                 model: "gemma4",
+                 receive_timeout: 200
+               )
+    end
+
     @tag :slow
     @tag timeout: 120_000
     test "(c) a response that takes longer than Req's 15s default still succeeds" do

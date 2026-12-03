@@ -349,6 +349,59 @@ defmodule Platform.Orchestration.TaskRouterPhaseAssigneeTest do
     end
   end
 
+  # ── Task 01a2350b: existing rows keep their dispatch ─────────────────
+  #
+  # Task 01a2350b fills absent phase slots on WRITE only; it ships no
+  # backfill. A row written before it, holding only `planning` plus the
+  # top-level assignee, must still resolve execution and review to the
+  # top-level assignee through `Tasks.assignee_for_phase/2`'s fallback, and
+  # dispatch must still reach that assignee's runtime.
+  describe "pre-existing rows without execution/review slots" do
+    test "execution and review still resolve to the top-level assignee", %{
+      project: project,
+      agent_a: agent_a,
+      runtime_a: runtime_a,
+      agent_b: agent_b,
+      runtime_b: runtime_b
+    } do
+      subscribe_to_both(runtime_a, runtime_b)
+
+      task =
+        project
+        |> create_task!()
+        |> put_task_fields(%{
+          status: "in_progress",
+          assignee_id: agent_b.id,
+          assignee_type: "agent",
+          phase_assignees: %{"planning" => phase_entry(agent_a)}
+        })
+
+      _plan = create_plan_with_stage!(task, "approved")
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+
+      assert Tasks.assignee_for_phase(reloaded, "execution") == {agent_b.id, "agent"}
+      assert Tasks.assignee_for_phase(reloaded, "review") == {agent_b.id, "agent"}
+      assert Tasks.assignee_for_phase(reloaded, "planning") == {agent_a.id, "agent"}
+
+      start_router!(task.id, runtime_a)
+
+      topics = collect_attention_topics()
+
+      refute topics == [],
+             "no dispatch observed at all — harness failure, not the claimed regression"
+
+      assert Enum.uniq(topics) == ["runtime:#{runtime_b}"],
+             "execution dispatch must fall back to the top-level assignee's " <>
+               "runtime:#{runtime_b}; saw #{inspect(topics)}"
+
+      # No backfill: the row's slots are exactly what the fixture wrote.
+      assert Repo.get!(TaskSchema, task.id).phase_assignees == %{
+               "planning" => phase_entry(agent_a)
+             }
+    end
+  end
+
   # ── The two refusal behaviours, which are NOT the same behaviour ───────
   #
   # `PhaseRuntime.resolve/1` has five failure atoms and the router splits them

@@ -23,7 +23,7 @@ defmodule PlatformWeb.ChatLiveRefusedSummonTest do
   alias Platform.Repo
 
   @notice "[data-role=refused-summon-notice]"
-  @channel_reason "Only a channel admin can bring agents into this channel."
+  @channel_reason "Only a channel, org, or root admin can bring agents into this channel."
 
   defp user!(tag) do
     n = System.unique_integer([:positive])
@@ -51,7 +51,25 @@ defmodule PlatformWeb.ChatLiveRefusedSummonTest do
     space
   end
 
+  # The same assertion as before: the agent is a participant after the mention.
+  # On a failure the message also carries observations taken after the failed
+  # action. A passing run does no extra work.
+  defp assert_agent_participant!(space, actor, agent, view) do
+    assert Enum.any?(
+             Chat.list_participants(space.id),
+             &(&1.participant_type == "agent" and &1.participant_id == agent.id)
+           )
+  rescue
+    error in ExUnit.AssertionError ->
+      diagnostics = Platform.ChatSummonDiagnostics.describe(space, actor, agent, view)
+      reraise %{error | message: error.message <> "\n\n" <> diagnostics}, __STACKTRACE__
+  end
+
   defp live_as(conn, user, space) do
+    # Past the first-use AI disclosure: an `@[<slug>]` reaches an agent, and
+    # this file is about the refused-summon notice, not the disclosure
+    # (`AiDisclosureUITest`; task 01a1934d stage 7).
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
     conn = init_test_session(conn, current_user_id: user.id)
     {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
     view
@@ -199,5 +217,53 @@ defmodule PlatformWeb.ChatLiveRefusedSummonTest do
     })
 
     assert has_element?(view, "#inline-thread-#{root.id} #{@notice}")
+  end
+
+  for authority <- [:org_admin, :root_admin] do
+    test "#{authority} mention summons without channel promotion", %{conn: conn} do
+      space = channel!()
+      actor = user!("authority")
+
+      space =
+        space
+        |> Ecto.Changeset.change(org_id: Platform.Tenancy.get_org_by_slug!("initech").id)
+        |> Repo.update!()
+
+      org_id =
+        if unquote(authority) == :root_admin,
+          do: Platform.Tenancy.get_root_org().id,
+          else: space.org_id
+
+      if unquote(authority) == :root_admin do
+        %Platform.Tenancy.OrgMembership{}
+        |> Platform.Tenancy.OrgMembership.changeset(%{
+          user_id: actor.id,
+          org_id: space.org_id,
+          role: "member",
+          external: false
+        })
+        |> Repo.insert!()
+      end
+
+      %Platform.Tenancy.OrgMembership{}
+      |> Platform.Tenancy.OrgMembership.changeset(%{
+        user_id: actor.id,
+        org_id: org_id,
+        role: "admin",
+        external: false
+      })
+      |> Repo.insert!()
+
+      agent = agent!("Authority")
+      view = live_as(conn, actor, space)
+      send_text(view, "@[#{agent.slug}] hello")
+
+      assert_agent_participant!(space, actor, agent, view)
+
+      assert Enum.find(Chat.list_participants(space.id), &(&1.participant_id == actor.id)).role ==
+               "member"
+
+      refute has_element?(view, @notice)
+    end
   end
 end

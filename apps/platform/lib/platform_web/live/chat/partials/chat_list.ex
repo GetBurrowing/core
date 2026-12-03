@@ -47,24 +47,55 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   conversations already removed, so no row appears twice) and ARCHIVED (only
   while `@archived_open`).
 
-  Inside Spaces, Direct and Archived rows sort by recency
-  (`ChatListData.sort_by_recency/3`, task 01a166bf stage 1): newest top-level
-  message first, rows with no message last by name. The sort runs here, in
-  the component, over `@list_excerpts`, which `ChatListData.put_message/2`
-  patches live, so an arriving message moves its row on the next render.
+  Inside Spaces and Direct the order is UNREAD FIRST
+  (`ChatListData.unread_first/6`, task 01a1b6fd stage 1) over each
+  section's MANUAL order: Spaces in `Sidebar.flatten_sections/1` order of
+  `@sidebar_sections` (the resolved `chat_section_order` and
+  `chat_channel_order`), Direct in `@channel_sections.dms` order.
 
-  Pinned is the exception (task 01a1557b): the Agents row stays FIRST (it is
+    * Setting ON (the default, `Accounts.float_new_messages?/1`): ACTIVE rows
+      first, newest top-level message first (the `sort_by_recency/3`
+      comparison), then QUIET rows in their manual order, stable and
+      untouched. A row is active when it has unread and is not in
+      `@restricted_channel_ids` (the predicate the fold markers count), or
+      when it is in `@list_floated`.
+    * Setting OFF: the manual order exactly, whatever is unread.
+
+  `@list_floated` is a session assign, never persisted: the open
+  conversation keeps its floated place while it is open, so reading a
+  floated row on desktop does not yank it from under the cursor. Opening a
+  space that is active by unread puts it there; opening another space or
+  going back to the list drops it, and it settles into its manual place.
+  An own message increments no unread, so it floats nothing. The sort runs
+  here, in the component, over `@list_excerpts` and `@unread_counts`, both
+  patched live (`ChatListData.put_message/2`), so an arriving message moves
+  its row on the next render, phone and desktop. A change to the setting
+  broadcasts `:sidebar_changed`, and every open session re-reads it.
+
+  Motion (task 01a1b6fd stage 2): `ChatListSettle` slides a re-sorted row
+  over 150ms on phone and desktop. A row in the active run carries
+  `data-floated`; at lg only, one that just floated up holds a base-100
+  highlight for 600ms, then fades to its normal surface (base-100, not the
+  design direction's base-200: on this base-200 ground base-200 paints
+  nothing). Under prefers-reduced-motion
+  rows jump, with no slide and no highlight. Unread is the semibold name,
+  never a row tint.
+
+  Archived sorts by recency (`ChatListData.sort_by_recency/3`, task 01a166bf
+  stage 1) in both modes: newest top-level message first, rows with no
+  message last by name.
+
+  Pinned is the exception (task 01a1557b), unchanged in both modes, so pins
+  always sit above: the Agents row stays FIRST (it is
   a derived entry, not a pin), then the pinned TASK conversations by recency,
   then the pinned conversations in the user's SAVED order
   (`chat_pinned_spaces`, exactly as `ChatLive.pinned_rail_entries/2` returns
   it). A message in a pinned conversation never moves it, and the hold does
   not re-order that run. A new pin appends at its end.
 
-  The only manual order is that saved Pinned order, written by
-  `PlatformWeb.ChatLive.PinnedReorderHooks` on desktop. Everything else is
-  recency. The desktop rail's curated order and edit mode went with the rail
-  in Burrow redesign 22 stage 2, and the phone shows the saved order with no
-  reorder control.
+  The saved Pinned order is written by `PlatformWeb.ChatLive.PinnedReorderHooks`
+  on desktop. No control on the list reorders the non-pinned rows; their
+  manual order is the one the resolver computes.
 
   ## Holding the order (task 01a166bf stage 4)
 
@@ -252,6 +283,10 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   attr(:list_collapsed, :any, required: true)
   # The held order, or nil (stage 4, `## Holding the order`).
   attr(:list_order_hold, :any, default: nil)
+  # Unread first (task 01a1b6fd, `## Order`): the user's setting and the
+  # open conversation that keeps its floated place while it is open.
+  attr(:float_new_messages?, :boolean, default: true)
+  attr(:list_floated, :any, default: nil)
   attr(:push_permission, :any, required: true)
   attr(:notification_banner_dismissed, :boolean, required: true)
   # The sheets (stage 3): `ChatListHooks` owns all three.
@@ -270,6 +305,8 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   attr(:pinned_undo, :any, default: nil)
 
   @doc "The list. Renders nothing unless the gate in the moduledoc holds."
+  attr(:gaming, :boolean, default: false)
+
   def chat_list(assigns) do
     assigns =
       assigns
@@ -278,6 +315,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
       |> assign(:active_id, active_id(assigns.active_space))
       |> assign_sorted_rows()
       |> assign_folds()
+      |> assign(:game_groups, game_groups(assigns))
 
     ~H"""
     <section
@@ -455,7 +493,16 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                     event="new_channel_open"
                   />
                 <% else %>
-                  <%= for space <- @space_rows do %>
+                  <%= for {space, index} <- Enum.with_index(@space_rows) do %>
+                    <% group = @game_groups[space.id] %>
+                    <% previous = Enum.at(@space_rows, index - 1) %>
+                    <h3
+                      :if={group && (index == 0 || @game_groups[previous.id] != group)}
+                      class="cg-space-group"
+                      data-game-space-heading
+                    >
+                      {group}
+                    </h3>
                     <.row
                       space={space}
                       kind={:channel}
@@ -468,6 +515,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                       private?={MapSet.member?(@list_private_ids, space.id)}
                       long_press
                       current={space.id == @active_id}
+                      floated={MapSet.member?(@floated_ids, space.id)}
                     />
                   <% end %>
                 <% end %>
@@ -503,6 +551,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                       restricted?={false}
                       long_press
                       current={space.id == @active_id}
+                      floated={MapSet.member?(@floated_ids, space.id)}
                     />
                   <% end %>
                 <% end %>
@@ -1265,6 +1314,9 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   # index around it.
   attr(:pinned_position, :any, default: nil)
   attr(:pinned_count, :any, default: nil)
+  # In the unread-first active run (`floated_ids/2`): `data-floated` on the
+  # wrap, which `ChatListSettle` reads for the desktop float highlight.
+  attr(:floated, :boolean, default: false)
 
   # One row. The whole row is the link (at least 44px tall), with no
   # phx-click. Name `min-w-0 truncate`; time, dot and count never shrink.
@@ -1310,7 +1362,12 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
           <span class="shrink-0 text-xs text-subtle">Restricted, ask an admin</span>
         </div>
       <% @dense? -> %>
-        <div class="flex items-center" data-role="chat-list-row-wrap" data-space-id={@space.id}>
+        <div
+          class="flex items-center"
+          data-role="chat-list-row-wrap"
+          data-space-id={@space.id}
+          data-floated={@floated && "true"}
+        >
           <.link
             id={"#{@id_prefix}-row-#{@space.id}"}
             patch={~p"/chat/#{ChatLive.space_nav_target(@space)}"}
@@ -1373,7 +1430,12 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
           </.link>
         </div>
       <% true -> %>
-        <div class="flex items-center" data-role="chat-list-row-wrap" data-space-id={@space.id}>
+        <div
+          class="flex items-center"
+          data-role="chat-list-row-wrap"
+          data-space-id={@space.id}
+          data-floated={@floated && "true"}
+        >
           <.link
             id={"#{@id_prefix}-row-#{@space.id}"}
             patch={~p"/chat/#{ChatLive.space_nav_target(@space)}"}
@@ -1699,6 +1761,19 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   # Every section's rows in display order (the moduledoc's `## Order` and
   # `## Holding the order`). The Agents row is not among `:pinned_rows`: it
   # renders first on its own.
+  # Label the already-authorized rows without changing unread/manual ordering.
+  defp game_groups(%{gaming: true, mask_names?: false}) do
+    Platform.Games.list_published()
+    |> Enum.flat_map(fn game ->
+      for id <- [game["community_space_id"], game["development_space_id"]],
+          is_binary(id),
+          do: {id, game["title"]}
+    end)
+    |> Map.new()
+  end
+
+  defp game_groups(_), do: %{}
+
   defp assign_sorted_rows(assigns) do
     rows = sorted_rows(assigns, assigns[:list_order_hold])
 
@@ -1707,6 +1782,28 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
     |> assign(:space_rows, rows.spaces)
     |> assign(:dm_rows, rows.direct)
     |> assign(:archived_rows, rows.archived)
+    |> assign(:floated_ids, floated_ids(assigns, rows.spaces ++ rows.direct))
+  end
+
+  # `data-floated` (task 01a1b6fd stage 2, `## Order`): the Spaces and Direct
+  # rows in the active run while the setting is on. `ChatListSettle` gives a
+  # marked row that just moved up past another marked row (or into the run)
+  # its brief desktop highlight. Pinned and Archived never carry it.
+  defp floated_ids(assigns, rows) do
+    if Map.get(assigns, :float_new_messages?, true) != false do
+      for row <- rows,
+          id = row_id(row),
+          ChatListData.active?(
+            id,
+            assigns[:unread_counts],
+            assigns[:list_floated],
+            assigns[:restricted_channel_ids]
+          ),
+          into: MapSet.new(),
+          do: id
+    else
+      MapSet.new()
+    end
   end
 
   @doc """
@@ -1733,6 +1830,30 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
       ChatListData.order_rows(rows, excerpts, hold && hold[section], name_fun)
     end
 
+    # Spaces and Direct (`## Order`): unread first over the manual order,
+    # unless a hold is in force, which keeps `order_rows/4` unchanged.
+    float_opts = [
+      enabled: Map.get(assigns, :float_new_messages?, true) != false,
+      restricted: assigns[:restricted_channel_ids]
+    ]
+
+    unread_first = fn rows, section, name_fun ->
+      case hold && hold[section] do
+        nil ->
+          ChatListData.unread_first(
+            rows,
+            excerpts,
+            assigns[:unread_counts],
+            assigns[:list_floated],
+            name_fun,
+            float_opts
+          )
+
+        ids ->
+          ChatListData.order_rows(rows, excerpts, ids, name_fun)
+      end
+    end
+
     pinned =
       ChatLive.pinned_rail_entries(assigns.channel_sections.pinned, assigns.pinned_task_spaces)
 
@@ -1747,8 +1868,9 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
 
     %{
       pinned: order.(tasks, :pinned, &row_name(&1.kind, &1.space, identities)) ++ conversations,
-      spaces: order.(spaces, :spaces, & &1.name),
-      direct: order.(assigns.channel_sections.dms, :direct, &row_name(:dm, &1, identities)),
+      spaces: unread_first.(spaces, :spaces, & &1.name),
+      direct:
+        unread_first.(assigns.channel_sections.dms, :direct, &row_name(:dm, &1, identities)),
       archived: order.(assigns.archived_channels, :archived, & &1.name)
     }
   end

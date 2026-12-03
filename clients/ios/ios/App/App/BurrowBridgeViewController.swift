@@ -20,6 +20,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private let store = InstallStore.shared
     private let plugin = BurrowNativePlugin()
     private let meetingsPlugin = BurrowMeetingsPlugin()
+    private let voicePlugin = BurrowVoicePlugin()
     private var callScreen: UIViewController?
     private var callObservation: AnyCancellable?
     private var activeObservation: NSObjectProtocol?
@@ -51,8 +52,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// When the shell last asked for a handoff; a web `/auth/login` right
     /// after one means the handoff did not take, so sign in natively.
     private var lastHandoffAt: Date?
-    /// The install a native sign-out is running for, until it finishes.
-    private var signingOutHost: String?
+    /// The sign-in and sign-out in flight (task 01a1934d stage 7).
+    private lazy var session = ShellSession(recovery: { [weak self] in self?.webRecovery })
     /// Set by SceneDelegate when the app was cold-launched from the
     /// Switch install quick action.
     var startOnPicker = false
@@ -73,6 +74,10 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private var pushedTabBarHeight: CGFloat?
     private var backdropObservation: NSKeyValueObservation?
     private var backdropSampling = false
+    #if DEBUG
+        /// Task 01a20618: geometry-only chat probe, Library/Caches/chat-geometry.log.
+        private var geometryProbe: ChatGeometryProbe?
+    #endif
 
     /// DEBUG only: `-BurrowLoginProbe <host>` loads that host's `/auth/login`
     /// with no navigation policy at all, to measure a plain in-WKWebView
@@ -87,11 +92,17 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
 
     /// Every shell-issued load goes through here so webload.log records it,
     /// and whether a navigation was already in flight.
-    private func loadTraced(_ request: URLRequest, reason: String) {
+    /// `recoverable: false` is the sign-out's `/auth/logout`, which recovery
+    /// must never issue a second time (`ShellSession`).
+    private func loadTraced(_ request: URLRequest, reason: String, recoverable: Bool = true) {
         loadErrorLabel?.removeFromSuperview()
         loadErrorLabel = nil
         navTrace?.noteShellLoad(reason, url: request.url, webView: webView)
-        webRecovery?.shellLoad(request)
+        if recoverable {
+            webRecovery?.shellLoad(request)
+        } else {
+            session.recordSignOutLoad(request)
+        }
         webView?.load(request)
     }
 
@@ -123,6 +134,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         // Native meetings (task 01a10db7 stage 3), beside `SuiteNative`.
         meetingsPlugin.shell = self
         bridge?.registerPluginInstance(meetingsPlugin)
+        // On-device Voice (task 01a20dc5 stage 1), beside the meetings plugin.
+        bridge?.registerPluginInstance(voicePlugin)
         // CapacitorBridge.init makes its own CAPNotificationRouter the
         // notification delegate unless `ios.handleApplicationNotifications`
         // is false. That config line is the first guard; this is the second,
@@ -170,6 +183,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                 recovery?.progress(webView.estimatedProgress)
             }
             let trace = WebLoadTracingDelegate(target: webView.navigationDelegate, recovery: recovery)
+            trace.onServerRedirect = { [weak self] url in self?.serverRedirected(to: url) }
             navTrace = trace
             webView.navigationDelegate = trace
             WebLoadLog.logger.notice("trace-installed isLoading=\(webView.isLoading) current=\(WebLoadLog.describe(webView.url), privacy: .public)")
@@ -196,6 +210,10 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                     webRecovery?.shellLoad(request)
                 }
             }
+        #endif
+
+        #if DEBUG
+            if geometryProbe == nil { geometryProbe = ChatGeometryProbe(controller: self, webView: webView) }
         #endif
 
         cover.backgroundColor = BurrowColor.surface.uiColor
@@ -248,6 +266,9 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         NotificationRouter.shared.openHandler = { [weak self] install, url in
             guard let self else { return }
             // Task 01a1261e: a tap that moves the app to ANOTHER install says so.
+            #if DEBUG
+                self.geometryProbe?.notificationOpen(url)
+            #endif
             let switching = SwitchBanner.shouldShow(currentHost: self.currentInstall?.host, targetHost: install.host)
             self.open(install, at: url)
             if switching { self.switchBanner.show(SwitchBanner.message(install.displayName), in: self) }
@@ -317,10 +338,19 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
     }
 
+    /// The bridge under a window root (the root itself, or the Duo shell's
+    /// content).
+    static func find(in root: UIViewController?) -> BurrowBridgeViewController? {
+        ShellRoot.content(of: root) as? BurrowBridgeViewController
+    }
+
     /// Replace the controller, letting Capacitor's normal loadView lifecycle
     /// create its bridge, delegates, script handlers and WKWebView together.
     private func recreateShell(for request: URLRequest) {
-        guard let window = view.window, window.rootViewController === self else {
+        // On the iPhone Duo the bridge is the shell's content, not the window
+        // root: only the content is swapped (task 01a1fa7c stage 1).
+        let shell = duoShell
+        guard let window = view.window, window.rootViewController === self || (shell != nil && window.rootViewController === shell) else {
             showWebLoadError()
             return
         }
@@ -344,7 +374,12 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         replacement.policy = policy
         replacement.lastHandoffAt = lastHandoffAt
         replacement.tabBarState = tabBarState
-        window.rootViewController = replacement
+        replacement.navBack = navBack
+        if #available(iOS 18, *), let shell = shell as? DuoShellController {
+            shell.replaceContent(with: replacement)
+        } else {
+            window.rootViewController = replacement
+        }
     }
 
     private func showWebLoadError() {
@@ -447,11 +482,71 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
 
     private func installTabBar() {
         guard tabBarHost == nil else { return }
-        let host = NativeTabBarFactory.make()
+        let host = NativeTabBarFactory.make(for: self)
         host.install(in: self)
+        // The closed Duo's side strip: the bottom reservation goes to 0 while
+        // the vertical bar is in use, and comes back when it is not.
+        // Registered on the shell: the content itself reports no edge.
+        if #available(iOS 27.1, *) {
+            (duoShell ?? self).registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
+                [weak self] (_: UIViewController, _: UITraitCollection) in
+                self?.syncLayoutToWeb()
+            }
+        }
         host.onTap = { [weak self] key in self?.tabTapped(key) }
         host.render(tabBarState)
         tabBarHost = host
+        installNavBar()
+    }
+
+    // MARK: Native Back on the iPhone Duo (task 01a1fa7c stage 4)
+
+    /// The web's last `navBarState` target.
+    private(set) var navBack: NativeNavBack?
+    /// The attribute state last pushed to this document, nil when unknown
+    /// (a new document has none).
+    private var pushedVerticalBar: Bool?
+    /// The posture last pushed as `<html data-native-duo-open>`, nil when
+    /// unknown (a new document has none).
+    private var pushedDuoOpen: Bool?
+
+    private func installNavBar() {
+        guard #available(iOS 27.1, *), duoShell != nil else { return }
+        // The strip edge is read from the shell and window (the content
+        // itself reports none), the same source as the bottom reservation.
+        duoShell?.registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
+            [weak self] (_: UIViewController, _: UITraitCollection) in
+            self?.syncNavBar()
+        }
+        syncNavBar()
+    }
+
+    /// `BurrowNative.navBarState` from the web.
+    func applyNavBarState(_ payload: [String: Any]) {
+        navBack = NativeNavBack.parse(payload)
+        syncNavBar()
+    }
+
+    /// Draws the item and sets `<html data-native-vertical-bar>` in the same
+    /// main-thread turn, so the web control and the native one swap with no
+    /// frame where both, or neither, show. A no-op off the Duo.
+    private func syncNavBar() {
+        guard #available(iOS 18, *), let shell = duoShell as? DuoShellController else { return }
+        shell.onNavBack = { [weak self] in self?.navBackTapped() }
+        shell.renderNavBack(navBack, verticalBar: DuoLayout.verticalBarActive(for: self), tabsShown: tabBarState.stripShown)
+        // The attribute follows the native bar exactly: while the strip is
+        // hidden (a page that sends no state) the web shows its own control
+        // again, so there is still one Back. The web hiding its own bar no
+        // longer hides the strip (stage 5, `stripShown`).
+        let drawn = shell.navBarShown
+        guard pushedVerticalBar != drawn, let script = NativeNavBarDocument.attributeScript(isDuo: true, verticalBar: drawn) else { return }
+        pushedVerticalBar = drawn
+        webView?.evaluateJavaScript(script)
+    }
+
+    /// The native item's tap: the web clicks its own control.
+    private func navBackTapped() {
+        bridge?.triggerWindowJSEvent(eventName: NativeNavBarDocument.tapEvent)
     }
 
     /// `SuiteNative.tabBarState` from the web.
@@ -459,6 +554,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         documentSentState = true
         tabBarState = tabBarState.applying(payload)
         tabBarHost?.render(tabBarState)
+        syncNavBar()
         observeBackdrop()
         for delay in [0.15, 0.7, 1.6] { scheduleBackdropSample(after: delay) }
         #if DEBUG
@@ -516,7 +612,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                 #if DEBUG
                     let before = self.tabBarHost?.bar.overrideUserInterfaceStyle
                 #endif
-                let current = (self.tabBarHost as? StandaloneTabBarHost)?.backdropStyle
+                let current = self.tabBarHost?.backdropStyle
                 self.tabBarHost?.applyBackdrop(NativeTabBarBackdrop.style(forLuminance: luminance, current: current))
                 #if DEBUG
                     // Only the flat backdrop pages wait on the style; a report at
@@ -553,7 +649,47 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         documentGeneration += 1
         documentSentState = false
         pushedTabBarHeight = nil
-        pushTabBarHeight()
+        if let script = tabBarHeightScript() { webView?.evaluateJavaScript(script) }
+        // A new document carries no attribute: set it again, now.
+        if let script = NativeNavBarDocument.duoScript(isDuo: DuoDevice.current) { webView?.evaluateJavaScript(script) }
+        pushedVerticalBar = nil
+        syncNavBar()
+        pushedDuoOpen = nil
+        if let script = duoPostureScript() { webView?.evaluateJavaScript(script) }
+    }
+
+    /// The open/closed posture script when the posture changed, nil
+    /// otherwise. A fold or unfold changes the window size, so this runs on
+    /// layout and on size transitions. Nil on every device but the Duo.
+    private func duoPostureScript() -> String? {
+        guard DuoDevice.current else { return nil }
+        let open = OrientationPolicy.isOpen(windowSize: view.window?.bounds.size ?? .zero)
+        guard pushedDuoOpen != open, let script = NativeNavBarDocument.postureScript(isDuo: true, open: open) else { return nil }
+        pushedDuoOpen = open
+        return script
+    }
+
+    /// Task 01a20618 stage 2: a layout or size transition reaches the web as
+    /// ONE script, `--native-tab-bar-height` first and then the posture
+    /// (whose `burrowNativeDuoPosture` event the keyboard watcher and
+    /// ChatDock re-evaluate on). Two separate evaluations could let the web
+    /// render a frame with only half of the new state.
+    private func syncLayoutToWeb() {
+        guard let script = NativeTabBarDocument.layoutScript(height: tabBarHeightScript(), posture: duoPostureScript()) else { return }
+        webView?.evaluateJavaScript(script)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        #if DEBUG
+            geometryProbe?.willTransition(to: size)
+        #endif
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.syncLayoutToWeb()
+            #if DEBUG
+                self?.geometryProbe?.didTransition()
+            #endif
+        }
     }
 
     /// didFinish: a document that has sent no state after the LiveView
@@ -562,31 +698,54 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private func hideTabBarUnlessDocumentSendsState() {
         let generation = documentGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + NativeTabBarDocument.stateGrace) { [weak self] in
-            guard let self, self.documentGeneration == generation, !self.documentSentState, self.tabBarState.visible else { return }
+            guard let self, self.documentGeneration == generation, !self.documentSentState,
+                self.tabBarState.visible || self.tabBarState.webSentState
+            else { return }
             self.tabBarState.visible = false
+            self.tabBarState.webSentState = false
             self.tabBarHost?.render(self.tabBarState)
+            self.syncNavBar()
             #if DEBUG
                 self.reportTabBarFixture()
             #endif
         }
     }
 
-    private func currentTabBarHeight() -> CGFloat {
-        guard let bar = tabBarHost?.bar else { return 0 }
-        return NativeTabBarFactory.heightAboveSafeArea(barHeight: bar.frame.height, safeAreaBottom: view.safeAreaInsets.bottom)
+    /// Whether the bar is somewhere other than the bottom: the closed Duo's
+    /// side strip, or the top of the open Duo at regular width.
+    private var tabBarOffBottom: Bool {
+        guard let bar = tabBarHost?.bar else { return false }
+        if DuoLayout.verticalBarActive(for: self) { return true }
+        guard duoShell != nil else { return false }
+        return !DuoLayout.barAtBottom(barFrameInWindow: bar.convert(bar.bounds, to: nil), windowHeight: view.window?.bounds.height)
     }
 
-    /// Keeps `--native-tab-bar-height` current on layout and rotation.
-    private func pushTabBarHeight() {
+    private func currentTabBarHeight() -> CGFloat {
+        guard let bar = tabBarHost?.bar else { return 0 }
+        return NativeTabBarFactory.bottomReservation(
+            barHeight: bar.frame.height, safeAreaBottom: view.safeAreaInsets.bottom, verticalBar: tabBarOffBottom)
+    }
+
+    /// Keeps `--native-tab-bar-height` current on layout and rotation: the
+    /// update script when the value changed, nil otherwise. See
+    /// `NativeTabBarDocument.shouldPushHeight` for when a 0 is pushed.
+    private func tabBarHeightScript() -> String? {
         let height = currentTabBarHeight()
-        guard height > 0, height != pushedTabBarHeight else { return }
+        let laidOut = view.window != nil && !(tabBarHost?.bar.bounds.isEmpty ?? true)
+        guard
+            NativeTabBarDocument.shouldPushHeight(
+                height, pushed: pushedTabBarHeight, barOffBottom: tabBarOffBottom, barLaidOut: laidOut)
+        else { return nil }
         pushedTabBarHeight = height
-        webView?.evaluateJavaScript(NativeTabBarDocument.heightUpdate(height))
+        return NativeTabBarDocument.heightUpdate(height)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        pushTabBarHeight()
+        syncLayoutToWeb()
+        #if DEBUG
+            geometryProbe?.layoutPass()
+        #endif
     }
 
     #if DEBUG
@@ -610,17 +769,27 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             return true
         }
 
+        /// The vertical bar edge as each level of the hierarchy reports it.
+        var verticalBarDebug: String {
+            guard #available(iOS 27.1, *) else { return "vbar=n/a" }
+            let edges: [UIVerticalBarEdge: String] = [.unspecified: "unspecified", .leading: "leading", .trailing: "trailing"]
+            func name(_ traits: UITraitCollection?) -> String { traits.map { edges[$0.verticalBarEdge] ?? "?" } ?? "nil" }
+            return "vbar bridge=\(name(traitCollection)) shell=\(name(duoShell?.traitCollection)) window=\(name(view.window?.traitCollection)) "
+                + "screen=\(name(view.window?.windowScene?.traitCollection))"
+        }
+
         /// Hands the fixture page the probe of what the system drew.
         private func reportTabBarFixture() {
             guard UserDefaults.standard.string(forKey: "BurrowTabBarFixture") != nil, let host = tabBarHost, let root = webView else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 var report = NativeTabBarProbe.report(bar: host.bar, root: root)
-                report["hosting"] = "standalone"
+                report["hosting"] = host.hosting
                 let transition =
                     "requested=\(self?.tabBarState.shown.description ?? "unknown") hidden=\(host.bar.isHidden) animations=\(host.bar.layer.animationKeys() ?? []) model=\(host.bar.frame) presentation=\(String(describing: host.bar.layer.presentation()?.frame))"
-                report["transition"] = transition
+                report["transition"] = transition + " " + (self?.verticalBarDebug ?? "")
                 WebLoadLog.event("tabbar-transition report \(transition)")
                 report["rendered"] = NativeTabBarProbe.rendered(bar: host.bar, keys: host.renderedKeys)
+                if #available(iOS 18, *), let controller = host as? ControllerTabBarHost { report["selection"] = controller.selectionReport }
                 guard let data = try? JSONSerialization.data(withJSONObject: report), let json = String(data: data, encoding: .utf8) else { return }
                 self?.webView?.evaluateJavaScript("window.burrowFixtureNative && window.burrowFixtureNative(\(json))") { _, error in
                     WebLoadLog.event("tabbar-transition report-delivery error=\(error.map { WebLoadLog.describe($0) } ?? "none")")
@@ -642,7 +811,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             webView?.stopLoading()
         }
         currentInstall = install
-        signingOutHost = nil
+        session.opened()
         policy = NavigationPolicy(installHost: install.host)
         addTabBarScript(host: install.host)
         let switched = store.selectedHost != install.host
@@ -675,23 +844,45 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// the identity provider's end-session page is not opened in Safari;
     /// the sign-out ends on the install picker.
     func signOut(of install: Install) {
-        signingOutHost = install.host
+        session.beginSignOut(host: install.host)
         cover.isHidden = false
         IntentAppHooks.forget(host: install.host)
         NativeSignOut().run(host: install.host) { [weak self] in
             DispatchQueue.main.async {
-                guard let self, self.signingOutHost == install.host else { return }
+                guard let self, self.session.signingOutHost == install.host else { return }
                 WidgetCountsRefresher.refresh(host: install.host)
-                self.loadTraced(URLRequest(url: install.baseURL.appendingPathComponent("auth/logout")), reason: "sign-out")
+                self.loadTraced(
+                    URLRequest(url: install.baseURL.appendingPathComponent("auth/logout")), reason: "sign-out", recoverable: false)
             }
         }
     }
 
     private func finishSignOut() {
-        signingOutHost = nil
+        session.finishSignOut()
         currentInstall = nil
         policy = nil
         presentPicker()
+    }
+
+    /// A main-frame server redirect. `POST /account/delete` ends with a
+    /// redirect to `/auth/logout`. WebKit normally asks `handle(_:)` about it
+    /// as well, but the App Review run saw the web view follow it on to the
+    /// identity provider's end-session page instead of the install picker,
+    /// so a redirect to the install's `/auth/logout` also signs out here.
+    private func serverRedirected(to url: URL?) {
+        guard loginProbeHost == nil, let policy, let install = currentInstall else { return }
+        let decision = policy.decide(url: url, isMainFrame: true)
+        switch session.redirectAction(for: decision, installHost: install.host) {
+        case .signOut:
+            WebLoadLog.event("server redirect to sign-out taken over")
+            webView?.stopLoading()
+            signOut(of: install)
+        case .ignore:
+            WebLoadLog.event("server redirect to sign-out ignored: a sign-in is in flight")
+            webView?.stopLoading()
+        default:
+            break
+        }
     }
 
     /// A widget's `burrow://open?host=…&path=…`: switch to that install
@@ -702,13 +893,18 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     func signIn(to install: Install, then url: URL?) {
-        let session = AuthSession(install: install) { [weak self] in
+        // One sign-in sheet at a time: a second ASWebAuthenticationSession
+        // over a live one does not present, and its callback never comes.
+        auth?.cancel()
+        let authSession = AuthSession(install: install) { [weak self] in
             self?.view.window ?? ASPresentationAnchor()
         }
-        auth = session
-        session.start { [weak self] result in
-            guard let self else { return }
+        auth = authSession
+        session.beginSignIn(host: install.host)
+        authSession.start { [weak self, weak authSession] result in
+            guard let self, let authSession, self.auth === authSession else { return }
             self.auth = nil
+            self.session.endSignIn()
             switch result {
             case .success(let handoff):
                 self.loadTraced(URLRequest(url: handoff), reason: "sign-in-handoff")
@@ -721,6 +917,12 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     func presentPicker() {
+        // A picker whose presenter went away (it was stacked on a sign-in
+        // sheet that closed) is no longer on screen; replace it rather than
+        // keep a dead one whose Continue reaches nothing.
+        if let host = pickerHost, host.presentingViewController == nil, !host.isBeingPresented {
+            pickerHost = nil
+        }
         guard pickerHost == nil else { return }
         let model = InstallPickerModel(store: store, refreshUnread: { UnreadReconciler.refreshAll() })
         let picker = InstallPickerView(model: model) { [weak self] install in
@@ -730,7 +932,16 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = BurrowColor.surface.uiColor
         pickerHost = host
-        (presentedViewController ?? self).present(host, animated: currentInstall != nil)
+        Self.topPresenter(from: self).present(host, animated: currentInstall != nil)
+    }
+
+    /// The topmost controller that can present: never one on its way out.
+    static func topPresenter(from root: UIViewController) -> UIViewController {
+        var top = root
+        while let next = top.presentedViewController, !next.isBeingDismissed {
+            top = next
+        }
+        return top
     }
 
     private func dismissPicker() {
@@ -747,24 +958,15 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         guard let policy, let install = currentInstall else { return false }
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
         let decision = policy.decide(url: action.request.url, isMainFrame: isMainFrame, isNewWindow: action.targetFrame == nil)
-        if signingOutHost == install.host {
-            switch decision {
-            case .signOut:
-                // The shell's own load of /auth/logout, after NativeSignOut.
-                return false
-            case .openExternally, .startNativeLogin:
-                // The end-session redirect, or the signed-out install asking
-                // for a login: the sign-out is done.
-                DispatchQueue.main.async { self.finishSignOut() }
-                return true
-            case .allow:
-                return false
-            case .loadInMainView:
-                loadTraced(action.request, reason: "new-window")
-                return true
-            }
-        }
-        switch decision {
+        // During a sign-out the shell's own /auth/logout is allowed, and the
+        // end-session redirect or a login request finishes it (ShellSession).
+        switch session.action(for: decision, installHost: install.host) {
+        case .finishSignOut:
+            DispatchQueue.main.async { self.finishSignOut() }
+            return true
+        case .ignore:
+            WebLoadLog.event("sign-out ignored: a sign-in to this install is in flight")
+            return true
         case .allow:
             return false
         case .loadInMainView:
@@ -794,6 +996,9 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     // MARK: Pull to refresh, status bar
 
     private func webViewURLChanged(_ url: URL?) {
+        #if DEBUG
+            geometryProbe?.urlChanged(url)
+        #endif
         annotateEntity(url)
         guard let scrollView = webView?.scrollView else { return }
         let allowed = url.map { NavigationPolicy.allowsPullToRefresh(path: $0.path) } ?? false
@@ -845,9 +1050,19 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
     }
 
+    /// Capacitor reads the plist, whose iPhone list now carries landscape for
+    /// the open Duo only (task 01a1fa7c stage 2): narrowed back here, as the
+    /// app delegate does for the whole app.
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        OrientationPolicy.mask(for: viewIfLoaded?.window)
+    }
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         syncStatusBarWithWebTheme()
+        #if DEBUG
+            geometryProbe?.traitsChanged(traitCollection)
+        #endif
     }
 }
 
@@ -876,6 +1091,28 @@ enum NativeTabBarDocument {
               root.style.setProperty("\(heightVariable)", "\(Int(height))px");
             })();
             """
+    }
+
+    /// Whether `tabBarHeightScript` sends `height`. A change is pushed when it
+    /// is non-zero, when the bar is off the bottom (the Duo's side strip or
+    /// top bar), or when the bar is laid out: a 0 before the bar's first
+    /// layout means "not measured yet" and is skipped. Without the laid-out
+    /// case a bottom bar that sits wholly in the safe area (the Duo shell's
+    /// bar, whose height the safe area already includes) could never clear a
+    /// stale non-zero value: the open Duo kept 868px after a landscape to
+    /// portrait turn and the chat padded itself past its last message until
+    /// a force quit (task 01a20618, measured on the device).
+    static func shouldPushHeight(_ height: CGFloat, pushed: CGFloat?, barOffBottom: Bool, barLaidOut: Bool) -> Bool {
+        guard height != pushed else { return false }
+        return height > 0 || barOffBottom || barLaidOut
+    }
+
+    /// One script for a layout pass: the height update before the posture,
+    /// so a listener of the posture event already reads the new height. Nil
+    /// when neither changed.
+    static func layoutScript(height: String?, posture: String?) -> String? {
+        let parts = [height, posture].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
     /// Updates the variable on a page that carries the attribute.

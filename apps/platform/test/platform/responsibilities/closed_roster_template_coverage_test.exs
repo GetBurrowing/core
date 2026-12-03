@@ -104,10 +104,19 @@ defmodule Platform.Responsibilities.ClosedRosterTemplateCoverageTest do
     "architecture.audit_diff.v1",
     "architecture.cron_sweep.v1",
     "architecture.review_plan.v1",
-    "design.brand_check.v1",
     "design.critique.v1",
-    "design.spec_writer.v1",
+    # Task 01a1f048: the UX super agent loop. Reference rows (each handler
+    # owns build_prompt/1) seeded by
+    # `20261118220000_seed_designer_loop_templates_and_bundle.exs`.
+    "design.prototype_eval.v1",
+    "design.reflect.v1",
+    "design.scout.v1",
     "design.task_direction.v1",
+    # Super agents: `doctor.checkup` (doctor role) and
+    # `relationships.follow_up_sweep` (relationship_steward role); both
+    # descriptors in `default_templates/0`, rows seeded by
+    # `20261118230000_add_doctor_and_relationship_steward_roles.exs`.
+    "doctor.checkup.v1",
     # Task 01a0d415 stage 3: `experiments.label_signal` (the scientist
     # role's blind labeler) points at this slug, seeded by
     # `20260924190000_seed_experiments_labeler_prompt.exs`.
@@ -126,6 +135,10 @@ defmodule Platform.Responsibilities.ClosedRosterTemplateCoverageTest do
     # at this slug; descriptor in `default_templates/0`, row seeded by
     # `20261009060918_add_janitor_role.exs`.
     "janitor.cron_drain.v1",
+    # Task 01a1f426 stage 1: `mail.triage` (relationship_steward bundle)
+    # points at this slug; descriptor in `default_templates/0`, row seeded by
+    # `20261119150100_seed_mail_triage_classify_prompt.exs`.
+    "mail.triage.classify.v1",
     "meetings.action_items.v1",
     "meetings.attendance_followup.v1",
     "meetings.brief_synthesis.v1",
@@ -139,13 +152,16 @@ defmodule Platform.Responsibilities.ClosedRosterTemplateCoverageTest do
     "memory.daily_summary.v1",
     "memory.dreaming.v1",
     "memory.propose_long_term.v1",
+    "relationships.follow_up_sweep.v1",
     "security.code_audit.v1",
     "security.cve_scan.v1",
     "security.deploy_audit.v1",
     "security.secret_leak.v1",
     "tasks.triage.v1",
-    "tasks.unblock.v1",
-    "tasks.weekly_review.v1"
+    # Task 01a1af00 stage 2: `ux.friction_watch` (designer bundle) points at
+    # this slug; descriptor in `default_templates/0`, row seeded by
+    # `20261107184211_seed_ux_friction_watch_template_and_bundle.exs`.
+    "ux.friction_watch.v1"
   ]
 
   # The roster slugs NO seeder owns today. Measured, not assumed: it is

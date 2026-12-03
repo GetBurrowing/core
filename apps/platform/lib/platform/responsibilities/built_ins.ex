@@ -57,12 +57,12 @@ defmodule Platform.Responsibilities.BuiltIns do
       Handlers.MeetingDecisionRecorded,
       Handlers.MeetingOpenQuestion,
       Handlers.DesignCritique,
-      Handlers.DesignSpecWriter,
-      Handlers.DesignBrandCheck,
       Handlers.DesignTaskDirection,
+      # Task 01a1f048: the UX super agent loop (reflect, scout, prototype eval).
+      Handlers.DesignReflect,
+      Handlers.DesignScout,
+      Handlers.DesignPrototypeEval,
       Handlers.TaskTriage,
-      Handlers.TaskUnblock,
-      Handlers.TaskWeeklyReview,
       Handlers.SecurityCveScan,
       Handlers.SecurityCodeAudit,
       Handlers.SecurityDeployAudit,
@@ -73,6 +73,9 @@ defmodule Platform.Responsibilities.BuiltIns do
       Handlers.AgentsGoalHeartbeat,
       Handlers.ExperimentsLabelSignal,
       Handlers.ExperimentsScientist,
+      # Task 01a1f426 stage 1: mail triage for the morning briefing. A null
+      # topic; Platform.Mail.Triage runs the tool-less classifier itself.
+      Handlers.MailTriage,
       # Task 01a11ec3 stage 3: external-feedback intake. A dedicated
       # responsibility, never the janitor; the Router never fires it.
       Handlers.FeedbackIntake,
@@ -81,7 +84,14 @@ defmodule Platform.Responsibilities.BuiltIns do
       Handlers.JanitorCronDrain,
       # Task 01a1aa47 stage 4: HR, the people-profile curator. Two keys in the
       # historian bundle; an input to dreaming, never a gate on it.
-      Handlers.Hr
+      Handlers.Hr,
+      # Task 01a1af00 stage 2: the UX friction watch, one key in the designer
+      # bundle. Runs server-side with a tool-less model call; never edits code.
+      Handlers.UxFrictionWatch,
+      # Super agents: the doctor (install health, safe heals) and the
+      # relationship steward (follow-ups owed; drafts only).
+      Handlers.DoctorCheckup,
+      Handlers.RelationshipsFollowUpSweep
     ]
   end
 end

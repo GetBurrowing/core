@@ -1,0 +1,312 @@
+[?1049h[22;0;0t[?1h=[H[2J[?12l[?25h[?1000l[?1002l[?1003l[?1006l[?1005l[?2004h[?2031h[?996n(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;19r[c[>c[>q]10;?\]11;?\[13;3H[?25l[H[K[38;5;174m
+▎[39m [1mAuto(B[m [1mmode(B[m [1mis(B[m [1mnow(B[m [1mClaude(B[m [1mCode's(B[m [1mdefault(B[m       [38;5;174m[3;1H▎[39m [1mpermission(B[m [1mmode.(B[m[K[38;5;174m
+▎[39m [38;5;246mAuto[39m [38;5;246mmode[39m [38;5;246mlets[39m [38;5;246mClaude[39m [38;5;246mhandle[39m [38;5;246mpermission[39m      [38;5;174m[5;1H▎[39m [38;5;246mprompts[39m [38;5;246mautomatically.[39m [38;5;246mClaude[39m [38;5;246mchecks[39m [38;5;246meach[39m    [38;5;174m[6;1H▎[39m [38;5;246mtool[39m [38;5;246mcall[39m [38;5;246mfor[39m [38;5;246mrisky[39m [38;5;246mactions[39m [38;5;246mand[39m [38;5;246mprompt[39m       [38;5;174m[7;1H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[8;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[9;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[10;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[13;1H❯ [K[38;5;244m
+───────────────────────────────────────────────[39m[15;1H  [38;5;220m⏵⏵[39m [38;5;220mauto[39m [38;5;220mmode[39m [38;5;220mon(B[m[38;5;246m (shift+tab[39m [38;5;246mto[39m [38;5;246mcycle)[39m [38;5;246m·[39m [38;5;246m←[39m [38;5;246mf…[39m  [16;19H[1K[38;5;211m[CNot[39m [38;5;211mlogged[39m [38;5;211min[39m [38;5;211m·[39m [38;5;211mRun[39m [38;5;211m/login[39m  [17;1H  [38;5;246mtmux focus-events off · add 'set -g[39m [38;5;246mfocus-…[39m  [18;1H[K[30m[42m
+[acc] <claude.e>"✳ Claude Code" 21:31 29-Nov-26(B[m[13;3H[18t[14t(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;19r[13;3H[?25l(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;15r[?25l[1;1H[K[38;5;174m
+▎[39m [1mAuto(B[m [1mmode(B[m [1mis(B[m [1mnow(B[m [1mClaude(B[m [1mCode's(B[m [1mdefault(B[m       [38;5;174m[3;1H▎[39m [1mpermission(B[m [1mmode.(B[m[K[38;5;174m
+▎[39m [38;5;246mAuto[39m [38;5;246mmode[39m [38;5;246mlets[39m [38;5;246mClaude[39m [38;5;246mhandle[39m [38;5;246mpermission[39m      [38;5;174m[5;1H▎[39m [38;5;246mprompts[39m [38;5;246mautomatically.[39m [38;5;246mClaude[39m [38;5;246mchecks[39m [38;5;246meach[39m    [38;5;174m[6;1H▎[39m [38;5;246mtool[39m [38;5;246mcall[39m [38;5;246mfor[39m [38;5;246mrisky[39m [38;5;246mactions[39m [38;5;246mand[39m [38;5;246mprompt[39m       [38;5;174m[7;1H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[8;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[9;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[10;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[13;1H❯ [K[38;5;244m
+───────────────────────────────────────────────[39m[30m[42m[15;1H[acc] <claude.e>"✳ Claude Code" 21:31 29-Nov-26(B[m[?12l[?25h[13;3H[?25l[H[K[38;5;174m
+▎[39m [1mAuto(B[m [1mmode(B[m [1mis(B[m [1mnow(B[m [1mClaude(B[m [1mCode's(B[m [1mdefault(B[m       [38;5;174m[3;1H▎[39m [1mpermission(B[m [1mmode.(B[m[K[38;5;174m
+▎[39m [38;5;246mAuto[39m [38;5;246mmode[39m [38;5;246mlets[39m [38;5;246mClaude[39m [38;5;246mhandle[39m [38;5;246mpermission[39m      [38;5;174m[5;1H▎[39m [38;5;246mprompts[39m [38;5;246mautomatically.[39m [38;5;246mClaude[39m [38;5;246mchecks[39m [38;5;246meach[39m    [38;5;174m[6;1H▎[39m [38;5;246mtool[39m [38;5;246mcall[39m [38;5;246mfor[39m [38;5;246mrisky[39m [38;5;246mactions[39m [38;5;246mand[39m [38;5;246mprompt[39m       [38;5;174m[7;1H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[8;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[9;1H▎[39m [7m (B[m[38;5;246mttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[10;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[13;1H❯ [K[38;5;244m
+───────────────────────────────────────────────(B[m[9;3H[?7727h(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;15r[?7727h(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;15r[9;3H[?25l[H[K[38;5;174m
+▎[39m [1mAuto(B[m [1mmode(B[m [1mis(B[m [1mnow(B[m [1mClaude(B[m [1mCode's(B[m [1mdefault(B[m       [38;5;174m[3;1H▎[39m [1mpermission(B[m [1mmode.(B[m[K[38;5;174m
+▎[39m [38;5;246mAuto[39m [38;5;246mmode[39m [38;5;246mlets[39m [38;5;246mClaude[39m [38;5;246mhandle[39m [38;5;246mpermission[39m      [38;5;174m[5;1H▎[39m [38;5;246mprompts[39m [38;5;246mautomatically.[39m [38;5;246mClaude[39m [38;5;246mchecks[39m [38;5;246meach[39m    [38;5;174m[6;1H▎[39m [38;5;246mtool[39m [38;5;246mcall[39m [38;5;246mfor[39m [38;5;246mrisky[39m [38;5;246mactions[39m [38;5;246mand[39m [38;5;246mprompt[39m       [38;5;174m[7;1H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[8;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[9;1H▎[39m [7m (B[m[38;5;246mttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[10;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[13;1H❯ [K[38;5;244m
+───────────────────────────────────────────────[39m[30m[42m[15;1H[acc] <claude.e>"✳ Claude Code" 21:31 29-Nov-26(B[m[9;3H[14;1H[2d
+
+
+
+
+
+
+[2B
+
+
+[H[2C[7C[6C[9C[5C[5C[5C[4C
+[C[C[4C[5C[4C[6C[6C[5C[5C
+[C[C[5C[5C[6C[8C[5C[5C[5C[5C
+[2C[8C[3C[7C[5C[5C[6C[4C[6C
+[2C[2C[9C[9C[9C[9C[6C
+[C[C[3C[8;1H[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[C[9;2H[2C
+[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[3C[C[11;3H[2C[5C[5C[3C[4C[7C[3C[7C[2C[3C[2C[12;20H[4C[6C[4C[4C[5C[13;3H[C[6C[9C[5C[2C[4C[5C[9;3H[38;5;174m[H▎[39m [38;5;246mprompts[39m [38;5;246mautomatically.[39m [38;5;246mClaude[39m [38;5;246mchecks[39m [38;5;246meach[39m    [38;5;174m[2;1H▎[39m [38;5;246mtool[39m [38;5;246mcall[39m [38;5;246mfor[39m [38;5;246mrisky[39m [38;5;246mactions[39m [38;5;246mand[39m [38;5;246mprompt[39m       [38;5;174m[3;1H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[4;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[5;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[6;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[9;1H❯ [7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[11;1H  [38;5;220m⏵⏵[39m [38;5;220mauto[39m [38;5;220mmode[39m [38;5;220mon(B[m[38;5;246m (shift+tab[39m [38;5;246mto[39m [38;5;246mcycle)[39m [38;5;246m·[39m [38;5;246m←[39m [38;5;246mf…[39m  [12;19H[1K[38;5;211m[CNot[39m [38;5;211mlogged[39m [38;5;211min[39m [38;5;211m·[39m [38;5;211mRun[39m [38;5;211m/login[39m  [13;1H  [38;5;246mtmux[39m [38;5;246mfocus-events[39m [38;5;246moff[39m [38;5;246m·[39m [38;5;246madd[39m [38;5;246m'set[39m [38;5;246m-g[39m [38;5;246mfocus-…[39m  [14;1H[K[9;3H[14d[2C[5A[C[C[2C[2B[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[19C
+[C[C[C[C[C[C[C[C[C[C[C[C[2C
+[C[C[C[C[C[C[2C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C
+[22C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[2C[C[C[C[C[C[C[C[C[C[C[C[C[C[7C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[22C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[C[3C[5d[38;5;174m[H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[2;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[5;1H❯ /[7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[7;1H  [38;5;153m❯ /add-dir[10X[10CAdd a new working[39m        [8;22H[1K[38;5;153m[Cdirectory[39m[K[38;5;246m
+    /autocompact      Set[39m [38;5;246mhow[39m [38;5;246mfull[39m [38;5;246mthe[39m         [10;22H[1K[38;5;246m[Ccontext[39m [38;5;246mgets[39m [38;5;246mbefore[39m [38;5;246mau…[39m  [11;1H    [38;5;246m/background[39m       [38;5;246mSend[39m [38;5;246mthis[39m [38;5;246msession[39m [38;5;246mto[39m     [12;22H[1K[38;5;246m[Cthe[39m [38;5;246mbackground[39m [38;5;246mand[39m [38;5;246mfre…[39m  [13;1H[K
+[K[5;4H[38;5;174m[H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[2;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[5;1H❯ /l[7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[7;1H  [38;5;153m❯ /[1ml(B[m[38;5;153moop[13X[13CRun a prompt or s[1ml(B[m[38;5;153mash[39m    [8;22H[1K[38;5;153m[Ccommand on a recurring…[39m  [38;5;246m[9;1H    /[39m[1ml(B[m[38;5;246mogin[12X[12CSign in[39m [38;5;246mwith[39m [38;5;246myour[39m        [10;22H[1K[38;5;246m[CAnthropic account[39m        [11;1H    [38;5;246m/[39m[1ml(B[m[38;5;246mogout[39m[11X[38;5;246m[11CSign[39m [38;5;246mout from your[39m       [12;22H[1K[38;5;246m[CAnthropic account[39m        [13;1H[K
+[K[5;5H[38;5;174m[H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[2;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[5;1H❯ /lo[7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[7;1H  [38;5;153m❯ /[1mlo(B[m[38;5;153mop[13X[13CRun a prompt or slash[39m    [8;22H[1K[38;5;153m[Ccommand on a recurring…[39m  [38;5;246m[9;1H    /[39m[1mlo(B[m[38;5;246mgin[12X[12CSign in[39m [38;5;246mwith[39m [38;5;246myour[39m        [10;22H[1K[38;5;246m[CAnthropic account[39m        [11;1H    [38;5;246m/[39m[1mlo(B[m[38;5;246mgout[39m[11X[38;5;246m[11CSign[39m [38;5;246mout from your[39m       [12;22H[1K[38;5;246m[CAnthropic account[39m        [13;1H[K
+[K[5;6H[38;5;174m[H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[2;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[5;1H❯ /log[7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[7;1H  [38;5;153m❯ /[1mlog(B[m[38;5;153min[12X[12CSign in with your[39m        [8;22H[1K[38;5;153m[CAnthropic account[39m        [38;5;246m[9;1H    /[39m[1mlog(B[m[38;5;246mout[11X[11CSign out from your[39m       [10;22H[1K[38;5;246m[CAnthropic account[39m        [11;1H    [38;5;246m/design-[39m[1mlog(B[m[38;5;246min[39m     [38;5;246mAuthorize design-system[39m  [12;22H[1K[38;5;246m[Caccess for /design-syn…[39m  [13;1H[K
+[K[5;7H[38;5;174m[H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[2;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[5;1H❯ /logi[7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[7;1H  [38;5;153m❯ /[1mlogi(B[m[38;5;153mn[12X[12CSign in with your[39m        [8;22H[1K[38;5;153m[CAnthropic account[39m        [38;5;246m[9;1H    /design-[39m[1mlogi(B[m[38;5;246mn     Authorize design-system[39m  [10;22H[1K[38;5;246m[Caccess for /design-syn…[39m  [11;1H    [38;5;246m…lugin-authoring[39m  [38;5;246mMake a mod: a change to[39m  [12;22H[1K[38;5;246m[CClaude's own interface…[39m  [13;1H[K
+[K[5;8H[38;5;174m[H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[2;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;244m
+───────────────────────────────────────────────[39m[5;1H❯ [38;5;153m/login[39m[7m (B[m[K[38;5;244m
+───────────────────────────────────────────────[39m[7;1H  [38;5;153m❯ /[1mlogin(B[m[38;5;153m[12X[12CSign in with your[39m        [8;22H[1K[38;5;153m[CAnthropic account[39m        [38;5;246m[9;1H    /design-[39m[1mlogin(B[m[38;5;246m     Authorize design-system[39m  [10;22H[1K[38;5;246m[Caccess for /design-syn…[39m  [11;1H    [38;5;246m…lugin-authoring[39m  [38;5;246mMake a mod: a change to[39m  [12;22H[1K[38;5;246m[CClaude's own interface…[39m  [13;1H[K
+[K[5;9H[14;32H[H  [1msubscription or billed based on API usage (B[m   [2;1H  [1mthrough your Console account.(B[m[K
+[K
+  Select login method:[K
+[K
+  [38;5;153m❯[39m [38;5;246m1.[39m [38;5;153mClaude[39m [38;5;153maccount[39m [38;5;153mwith[39m [38;5;153msubscription[39m [38;5;153m·[39m [38;5;246mPro,[39m [7;1H       [38;5;246mMax,[39m [38;5;246mTeam,[39m [38;5;246mor[39m [38;5;246mEnterprise[39m[K
+    [38;5;246m2.[39m Anthropic Console account · [38;5;246mAPI[39m [38;5;246musage[39m   [9;1H       [38;5;246mbilling[39m[K
+    [38;5;246m3.[39m 3rd-party platform · [38;5;246mAmazon[39m [38;5;246mBedrock,[39m    [11;1H       [38;5;246mMicrosoft[39m [38;5;246mFoundry,[39m [38;5;246mGoogle[39m [38;5;246mVertex[39m [38;5;246mAI[39m     [12;1H[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[6;3H[13d[38;5;174m[H▎[39m [38;5;246mtool[39m [38;5;246mcall[39m [38;5;246mfor[39m [38;5;246mrisky[39m [38;5;246mactions[39m [38;5;246mand[39m [38;5;246mprompt[39m       [38;5;174m[2;1H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[3;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[4;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[5;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[10;1H  [38;5;153m[1mLogin(B[m[K
+[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✢[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✳[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✶[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✻[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✽[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✶[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✳[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✢[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m·[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✢[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✳[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✶[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✻[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✽[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✻[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✶[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✳[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✢[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m·[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✢[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;174m[H▎[39m [38;5;246minjection[39m [38;5;246mbefore[39m [38;5;246mexecuting,[39m [38;5;246mruns[39m [38;5;246mthe[39m [38;5;246mones[39m [38;5;246mit[39m [38;5;174m[2;1H▎[39m [38;5;246massesses[39m [38;5;246mas[39m [38;5;246mlower-risk,[39m [38;5;246mand[39m [38;5;246mblocks[39m [38;5;246mthe[39m [38;5;246mrest.[39m [38;5;174m[3;1H▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-mo[39m[38;5;174m[4;1H▎[39m [38;5;246mdes[39m[K
+[K[38;5;246m[48;5;237m
+❯ [38;5;231m/login[39m[K[49m
+[K[38;5;153m
+───────────────────────────────────────────────[39m[9;1H  [38;5;153m[1mLogin(B[m[K
+[K
+  [38;5;231m✳[39m Opening browser to sign in…[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[38;5;246m[HA&response_type=AAAA&redirect_uri=AAAAAAAAAAAAA[39m[38;5;246m[2;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[3;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[7;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[8;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [9;1H[K
+[K
+  Paste code here if prompted >[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[30m[42m
+[acc] <claude.e>"✳ Claude Code" 21:32 29-Nov-26(B[m[14;1H[38;5;246m[HA&response_type=AAAA&redirect_uri=AAAAAAAAAAAAA[39m[38;5;246m[2;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[3;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[7;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[8;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [9;1H[K
+[K
+  Paste code here if prompted > c[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K]52;;aHR0cHM6Ly9jbGF1ZGUuY29tL2NhaS9vYXV0aC9hdXRob3JpemU/Y29kZT1BQUFBJmNsaWVudF9pZD1BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEmcmVzcG9uc2VfdHlwZT1BQUFBJnJlZGlyZWN0X3VyaT1BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSZzY29wZT1BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEmY29kZV9jaGFsbGVuZ2U9QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSZjb2RlX2NoYWxsZW5nZV9tZXRob2Q9QUFBQSZzdGF0ZT1BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB[38;5;246m[HA&response_type=AAAA&redirect_uri=AAAAAAAAAAAAA[39m[38;5;246m[2;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[3;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[7;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[8;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [9;1H[K
+[K
+  Paste code here if prompted >[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;14r]10;?\]11;?\[13;1H[?25l[38;5;246m[HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[2;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[3;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[7;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [8;1H[K
+[K
+  Paste code here if prompted >[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[30m[42m
+[acc] <claude.e>"✳ Claude Code" 21:32 29-Nov-26(B[m[13;1H[2d[2B[2B[12;16H[38;5;246m[HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[2;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[3;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[7;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [8;1H[K
+[K
+  Paste code here if prompted >[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;15r[14;1H[?25l[38;5;246m[HA&response_type=AAAA&redirect_uri=AAAAAAAAAAAAA[39m[38;5;246m[2;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[3;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[7;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[8;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [9;1H[K
+[K
+  Paste code here if prompted >[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[30m[42m
+[acc] <claude.e>"✳ Claude Code" 21:32 29-Nov-26(B[m[14;1H[2d[2B[2B[2B[38;5;246m[HA&response_type=AAAA&redirect_uri=AAAAAAAAAAAAA[39m[38;5;246m[2;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&[39m[38;5;246m[3;1Hscope=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[4;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[5;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[6;1H&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m[38;5;246m[7;1HAAAAAAAAAAAA&code_challenge_method=AAAA&state=A[39m[38;5;246m[8;1HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA[39m     [9;1H[K
+[K
+  Paste code here if prompted >[K
+[K
+  [38;5;246m[3mEsc(B[m [38;5;246m[3mto(B[m [38;5;246m[3mcancel(B[m[K
+[K[11;14H[38;5;174m

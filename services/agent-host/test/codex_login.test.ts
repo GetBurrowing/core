@@ -145,6 +145,9 @@ function world(script: { logins: Array<{ chunks: string[]; exit: number; logsIn?
       argvs.push(argv);
       return loggedIn ? 0 : 1;
     },
+    async feed() {
+      throw new Error("the device-login path never feeds codex a key");
+    },
     writeStatus: (s) => statuses.push(s),
     now: () => now,
     sleep: async (ms) => {

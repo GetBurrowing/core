@@ -334,7 +334,11 @@ class RenderTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-support-shell": SHELL,
             "/opt/burrow/bin/burrow-support-setup": SETUP,
         }
-        self.assertEqual(sorted(entries), sorted(expected))
+        others = {
+            f"{templates.INSTALL_ROOT}/{rel}"
+            for rel in templates.COMPRESSED_FILES + templates.SUPPORT_PLAN_COMPRESSED_FILES
+        }
+        self.assertEqual(sorted(p for p in entries if p not in others), sorted(expected))
         for path, source in expected.items():
             with open(source, encoding="utf-8") as handle:
                 self.assertEqual(entries[path], handle.read(), path)

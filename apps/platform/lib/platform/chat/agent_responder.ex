@@ -21,9 +21,18 @@ defmodule Platform.Chat.AgentResponder do
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.{ContextPlane, Message, Participant, ReplyContext, ReplyFailure}
+  alias Platform.Chat.{RecentElsewhere, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.ExternalAgents.Dispatcher, as: ExternalDispatcher
-  alias Platform.Federation.{AttentionDispatch, DeadLetters, RuntimePresence, ToolSurface}
+
+  alias Platform.Federation.{
+    AttentionDispatch,
+    DeadLetters,
+    DeliveryQueue,
+    RuntimePresence,
+    ToolSurface
+  }
+
   alias Platform.Repo
   alias Platform.Responsibilities.Responsibility
   alias Platform.Tasks.Task, as: TaskRecord
@@ -142,7 +151,7 @@ defmodule Platform.Chat.AgentResponder do
   # Reasons that mean a person's chat message reached this agent. The
   # addressed ones get the one-line notice; ambient ones (`:active_agent`,
   # `:watch`) are skipped silently, because nobody asked this agent.
-  @addressed_reasons [:mention, :directed, :multi_mention, :reply]
+  @addressed_reasons ReplyFailure.addressed_reasons()
   @chat_reasons @addressed_reasons ++ [:active_agent, :watch]
 
   @spec respond(map()) :: :ok | {:error, term()}
@@ -152,6 +161,8 @@ defmodule Platform.Chat.AgentResponder do
     )
 
     with {:ok, context} <- load_context(signal) do
+      _ = observe_question(reason, context)
+
       Logger.info(
         "[AgentResponder] context loaded, agent=#{context.agent.slug} runtime_type=#{context.agent.runtime_type} runtime_id=#{inspect(context.agent.runtime_id)}"
       )
@@ -187,6 +198,14 @@ defmodule Platform.Chat.AgentResponder do
 
           dispatch_to_built_in(signal, context, &external_http_chat/2)
 
+        # The Voice front door (task 01a2239d stage 2): a person's turn to
+        # `meeting-assistant` is answered by asking the agent who knows,
+        # never by QuickAgent. Runs under its own Task.Supervisor.
+        Platform.Meetings.VoiceFrontDoor.front_door?(context.agent) and
+            reason in @addressed_reasons ->
+          _ = Platform.Meetings.VoiceFrontDoor.answer(context)
+          :ok
+
         true ->
           dispatch_to_built_in(signal, context)
       end
@@ -209,6 +228,36 @@ defmodule Platform.Chat.AgentResponder do
   end
 
   def respond(_signal), do: :ok
+
+  # A person's question addressed to an agent is one friction occurrence (task
+  # 01a1b678 stage 3). Only a hash of the normalized question is kept; the
+  # recorder never raises and is a no-op unless friction reports are on.
+  @doc """
+  Dispatch `signal` again, as attempt number `attempt`, for
+  `Platform.Federation.DeliveryQueue`: the runtime rejoined, or did not ack
+  the previous attempt. Runs the whole of `respond/1`, so the context,
+  history and tools are rebuilt now, from the message id, rather than
+  replayed from what was built for the first attempt.
+  """
+  @spec redeliver(map(), pos_integer()) :: :ok | {:error, term()}
+  def redeliver(signal, attempt) when is_map(signal) and is_integer(attempt) do
+    Logger.info(
+      "[AgentResponder] redelivering message=#{inspect(Map.get(signal, :message_id))} attempt=#{attempt}"
+    )
+
+    respond(Map.put(signal, :delivery_attempt, attempt))
+  end
+
+  # A redelivery is the same question, already counted.
+  defp observe_question(_reason, %{signal: %{delivery_attempt: attempt}})
+       when is_integer(attempt) and attempt > 1,
+       do: :ok
+
+  defp observe_question(reason, %{agent: %Agent{} = agent, message: %Message{} = message})
+       when reason in @addressed_reasons,
+       do: Platform.Sharing.Friction.record_question(agent, message)
+
+  defp observe_question(_reason, _context), do: :ok
 
   # ── Chat opt-out (task 01a1b20f) ────────────────────────────────────
 
@@ -236,6 +285,7 @@ defmodule Platform.Chat.AgentResponder do
       |> agent_body(context.attachments)
       |> reply_preamble(context[:reply_to])
       |> attention_preamble(signal)
+      |> with_elsewhere(context[:elsewhere])
 
     result =
       with {:ok, response} <- chat_fun.(body, context),
@@ -335,108 +385,152 @@ defmodule Platform.Chat.AgentResponder do
       if runtime do
         topic = AttentionDispatch.topic(runtime.runtime_id)
 
-        # Pre-check: is the runtime actually connected?
-        unless RuntimePresence.online?(runtime.runtime_id) do
-          Logger.error(
-            "[AgentResponder] DEAD LETTER: runtime #{runtime.runtime_id} not in presence — agent #{context.agent.slug} unreachable (topic=#{topic})"
-          )
+        # Pre-check: is the runtime actually connected? When it is not, the
+        # message is HELD for it (a deploy restart drops every runtime socket
+        # for a few seconds) and redelivered when it rejoins; only a message
+        # the queue will not take is failed as before.
+        offline? = not RuntimePresence.online?(runtime.runtime_id)
 
-          # Counted, never replayed. The chat envelope is DERIVED at dispatch
-          # time from a ContextPlane bundle, a 12-message history snapshot and
-          # the live tool surface; storing it would let a replay deliver a
-          # stale context bundle hours later. The correct fix is to rebuild
-          # from the persisted `message_id` at replay time, which is a
-          # different design and a different task — so the row is written
-          # terminal, with `payload: nil` and the refusal recorded as its
-          # reason rather than discovered later by a policy that has nothing
-          # to inspect.
-          _ =
-            DeadLetters.record(%{
-              runtime_id: runtime.runtime_id,
-              runtime_pk: runtime.id,
-              agent_id: context.agent.id,
-              agent_slug: context.agent.slug,
-              space_id: space_id,
-              source: "chat",
-              payload: nil,
-              disposition: "dropped_policy",
-              reason: "chat_payload_not_replayable",
-              occurred_at: DateTime.utc_now()
-            })
+        held =
+          if offline?,
+            do: DeliveryQueue.hold(runtime.runtime_id, signal, delivery_info(context)),
+            else: :not_held
 
-          :telemetry.execute(
-            [:platform, :federation, :delivery_failed],
-            %{system_time: System.system_time()},
-            %{
-              runtime_id: runtime.runtime_id,
-              agent_id: context.agent.id,
-              reason: :runtime_offline
+        cond do
+          held == :queued ->
+            Logger.warning(
+              "[AgentResponder] runtime #{runtime.runtime_id} offline — holding message=#{context.message.id} for agent #{context.agent.slug} until it reconnects"
+            )
+
+            # "Waiting for <Agent>" (broadcast by the queue) replaces thinking.
+            ChatPubSub.broadcast_agent_typing(space_id, agent_participant_id, false)
+            :ok
+
+          offline? ->
+            Logger.error(
+              "[AgentResponder] DEAD LETTER: runtime #{runtime.runtime_id} not in presence — agent #{context.agent.slug} unreachable (topic=#{topic})"
+            )
+
+            # Counted, never replayed. The chat envelope is DERIVED at dispatch
+            # time from a ContextPlane bundle, a 12-message history snapshot and
+            # the live tool surface; storing it would let a replay deliver a
+            # stale context bundle hours later. The correct fix is to rebuild
+            # from the persisted `message_id` at replay time, which is a
+            # different design and a different task — so the row is written
+            # terminal, with `payload: nil` and the refusal recorded as its
+            # reason rather than discovered later by a policy that has nothing
+            # to inspect.
+            _ =
+              DeadLetters.record(%{
+                runtime_id: runtime.runtime_id,
+                runtime_pk: runtime.id,
+                agent_id: context.agent.id,
+                agent_slug: context.agent.slug,
+                space_id: space_id,
+                source: "chat",
+                payload: nil,
+                disposition: "dropped_policy",
+                reason: "chat_payload_not_replayable",
+                occurred_at: DateTime.utc_now()
+              })
+
+            :telemetry.execute(
+              [:platform, :federation, :delivery_failed],
+              %{system_time: System.system_time()},
+              %{
+                runtime_id: runtime.runtime_id,
+                agent_id: context.agent.id,
+                reason: :runtime_offline
+              }
+            )
+
+            _ = ReplyFailure.notify(context, :runtime_offline)
+            {:error, :runtime_offline}
+
+          true ->
+            bundle = ContextPlane.build_context_bundle(space_id)
+            tools = ToolSurface.tool_definitions()
+
+            author_participant = Chat.get_participant(context.message.participant_id)
+
+            payload = %{
+              signal: build_external_signal(signal, space_id, context.agent),
+              message: external_message(context, author_participant),
+              history: Enum.map(context.history, &external_history_entry/1),
+              context: bundle,
+              tools: tools
             }
-          )
 
-          _ = ReplyFailure.notify(context, :runtime_offline)
-          {:error, :runtime_offline}
-        else
-          bundle = ContextPlane.build_context_bundle(space_id)
-          tools = ToolSurface.tool_definitions()
+            Logger.info("[AgentResponder] broadcasting attention to #{topic}")
 
-          author_participant = Chat.get_participant(context.message.participant_id)
+            # Through the funnel like every other attention broadcast, and
+            # EXPECTED TO BE A NO-OP: `load_context/1` already refuses to build
+            # this context unless `Chat.get_agent_participant/2` resolves, so a
+            # channel dispatch reaches here only when the agent is already a
+            # member (`outcome: :already_member`) and a DM dispatch is refused by
+            # the funnel's privacy guard (`outcome: :direct_space`). The value is
+            # the invariant, not a change: routing this site keeps the source-scan
+            # guard's "exactly one broadcaster" claim true, so a future edit here
+            # cannot quietly reintroduce a dispatch that skips the invite. Tests
+            # assert both outcomes by name rather than asserting nothing.
+            case AttentionDispatch.broadcast(runtime.runtime_id, payload,
+                   space_id: space_id,
+                   agent_id: context.agent,
+                   source: :agent_responder
+                 ) do
+              :ok ->
+                acks? = DeliveryQueue.acks?(runtime)
 
-          payload = %{
-            signal: build_external_signal(signal, space_id, context.agent),
-            message: external_message(context, author_participant),
-            history: Enum.map(context.history, &external_history_entry/1),
-            context: bundle,
-            tools: tools
-          }
+                # A broadcast going out is not a delivery. A runtime that acks
+                # (`attention_ack`) is redelivered to until it does; one that
+                # does not cannot tell us, and the log says so.
+                Logger.info(
+                  "[AgentResponder] broadcast sent to #{topic} (" <>
+                    if(acks?, do: "awaiting attention_ack", else: "runtime does not ack") <>
+                    ") message=#{context.message.id}"
+                )
 
-          Logger.info("[AgentResponder] broadcasting attention to #{topic}")
+                :ok =
+                  DeliveryQueue.sent(runtime.runtime_id, signal, delivery_info(context), acks?)
 
-          # Through the funnel like every other attention broadcast, and
-          # EXPECTED TO BE A NO-OP: `load_context/1` already refuses to build
-          # this context unless `Chat.get_agent_participant/2` resolves, so a
-          # channel dispatch reaches here only when the agent is already a
-          # member (`outcome: :already_member`) and a DM dispatch is refused by
-          # the funnel's privacy guard (`outcome: :direct_space`). The value is
-          # the invariant, not a change: routing this site keeps the source-scan
-          # guard's "exactly one broadcaster" claim true, so a future edit here
-          # cannot quietly reintroduce a dispatch that skips the invite. Tests
-          # assert both outcomes by name rather than asserting nothing.
-          case AttentionDispatch.broadcast(runtime.runtime_id, payload,
-                 space_id: space_id,
-                 agent_id: context.agent,
-                 source: :agent_responder
-               ) do
-            :ok ->
-              Logger.info("[AgentResponder] broadcast sent successfully to #{topic}")
-              # Delivered; a failure the agent host observes next is still
-              # reported for this message (ReplyFailure.notify_pending/1).
-              :ok = ReplyFailure.remember_delivery(context)
+                # Delivered; a failure the agent host observes next is still
+                # reported for this message (ReplyFailure.notify_pending/1).
+                :ok = ReplyFailure.remember_delivery(Map.put(context, :reason, signal.reason))
 
-              :telemetry.execute(
-                [:platform, :federation, :delivery_success],
-                %{system_time: System.system_time()},
-                %{runtime_id: runtime.runtime_id, agent_id: context.agent.id}
-              )
+                :telemetry.execute(
+                  [:platform, :federation, :delivery_success],
+                  %{system_time: System.system_time()},
+                  %{runtime_id: runtime.runtime_id, agent_id: context.agent.id}
+                )
 
-              :ok
+                :ok
 
-            {:error, reason} ->
-              Logger.error("[AgentResponder] broadcast failed to #{topic}: #{inspect(reason)}")
+              {:error, reason} ->
+                Logger.error("[AgentResponder] broadcast failed to #{topic}: #{inspect(reason)}")
 
-              # Passed through rather than flattened to `:broadcast_failed`.
-              # Before the funnel an unready endpoint raised ArgumentError out
-              # of this function entirely (there was no rescue here); collapsing
-              # the two atoms now would trade an unhandled raise for a reason
-              # collapse, and this task exists to stop doing that.
-              {:error, reason}
-          end
+                # Passed through rather than flattened to `:broadcast_failed`.
+                # Before the funnel an unready endpoint raised ArgumentError out
+                # of this function entirely (there was no rescue here); collapsing
+                # the two atoms now would trade an unhandled raise for a reason
+                # collapse, and this task exists to stop doing that.
+                {:error, reason}
+            end
         end
       else
         Logger.warning("[AgentResponder] runtime #{runtime_id} not found")
         {:error, :runtime_not_found}
       end
     end
+  end
+
+  defp delivery_info(context) do
+    %{
+      agent_id: context.agent.id,
+      agent_name: context.agent.name,
+      message_id: context.message.id,
+      space_id: context.message.space_id,
+      agent_participant_id: context.agent_participant.id
+    }
   end
 
   @doc """
@@ -476,7 +570,12 @@ defmodule Platform.Chat.AgentResponder do
       # built-in path has no such second channel — the provider sees
       # `content` and nothing else — which is why THAT path renders
       # and this one does not (task 019ff107).
-      content: context.user_message,
+      #
+      # The ONE thing put ahead of it is the "Recently, elsewhere"
+      # block (task 01a233b6), when `load_context/1` built one: fenced,
+      # never stored, and placed here because `content` is the one
+      # field every harness renders.
+      content: with_elsewhere(context.user_message, Map.get(context, :elsewhere)),
       author: author_name,
       author_type: author_type,
       author_user_id: user_id,
@@ -544,6 +643,8 @@ defmodule Platform.Chat.AgentResponder do
          %Participant{} = active_agent_participant <-
            Chat.get_agent_participant(space_id, agent),
          history <- build_history(space_id, message, active_agent_participant.id) do
+      elsewhere = recent_elsewhere(agent, active_agent_participant, author, message, history)
+
       {:ok,
        %{
          signal: signal,
@@ -556,9 +657,15 @@ defmodule Platform.Chat.AgentResponder do
          # and `dispatch_to_built_in/2` needs it to render a body for an
          # attachment-only message. One query, one source (task 019ff107).
          attachments: message_attachments(message),
-         user_message: String.trim(message.content || ""),
+         # An on-device Voice turn also asks the agent for short, streamed
+         # sentences; only the body handed over carries that, never the
+         # stored message (task 01a20fdd stage 4).
+         user_message: String.trim(Platform.Meetings.OnDeviceVoice.agent_content(message) || ""),
          reply_to: reply_to(message, active_agent_participant.id),
-         history: history
+         history: history,
+         # Built from the agent's OTHER conversations, prepended to the
+         # body handed over on both paths, never to the stored message.
+         elsewhere: elsewhere
        }}
     else
       nil -> {:error, :ignore}
@@ -591,6 +698,7 @@ defmodule Platform.Chat.AgentResponder do
            attachments: [],
            user_message: nil,
            history: [],
+           elsewhere: nil,
            responsibility_key: Map.get(metadata, :responsibility_key),
            metadata: metadata
          }}
@@ -983,12 +1091,16 @@ defmodule Platform.Chat.AgentResponder do
       participant_id: context.agent_participant.id,
       content_type: "text",
       content: String.trim(reply),
-      metadata: %{
-        "source" => "agent_responder",
-        "trigger" => trigger,
-        "reply_to_message_id" => context.message.id,
-        "agent_id" => context.agent.id
-      }
+      metadata:
+        context.signal
+        |> Map.get(:reply_metadata)
+        |> Platform.Chat.ReplyContext.reply_metadata()
+        |> Map.merge(%{
+          "source" => "agent_responder",
+          "trigger" => trigger,
+          "reply_to_message_id" => context.message.id,
+          "agent_id" => context.agent.id
+        })
     })
   end
 
@@ -1047,6 +1159,71 @@ defmodule Platform.Chat.AgentResponder do
   # history window is "the last N messages", not "the last N human turns".
   defp task_router_post?(%Message{metadata: %{"source" => "task_router"}}), do: true
   defp task_router_post?(_message), do: false
+
+  # ── Recently, elsewhere (task 01a233b6 stage 3) ────────────────────────
+  #
+  # The agent's recent activity in its OTHER conversations, as one fenced
+  # block ahead of the body handed over. Skipped for a TaskRouter post, a
+  # message the agent wrote itself, and a space that is not a channel, dm or
+  # group. DROPPED, never trimmed into, when the space's own history plus the
+  # block would pass `history_total_max_bytes/0`: the space's own turns come
+  # first. A raise or exit while building is logged without content and
+  # answers nil, so a broken block never fails a dispatch.
+  @elsewhere_kinds ["channel", "dm", "group"]
+
+  defp recent_elsewhere(agent, agent_participant, author, message, history) do
+    if skip_elsewhere?(agent, author, message) do
+      nil
+    else
+      build_elsewhere(agent, agent_participant, message, history)
+    end
+  end
+
+  defp skip_elsewhere?(%Agent{id: agent_id}, author, message) do
+    task_router_post?(message) or
+      match?(%Participant{participant_type: "agent", participant_id: ^agent_id}, author)
+  end
+
+  defp build_elsewhere(agent, agent_participant, message, history) do
+    with %Space{kind: kind} = space when kind in @elsewhere_kinds <-
+           Chat.get_space(message.space_id),
+         %{text: text, bytes: bytes} = block when is_binary(text) and is_integer(bytes) <-
+           elsewhere_builder().build(agent, agent_participant, space, message) do
+      fit_elsewhere(block, history)
+    else
+      _ -> nil
+    end
+  rescue
+    error ->
+      warn_elsewhere(agent, message, inspect(error.__struct__))
+      nil
+  catch
+    kind, _reason ->
+      warn_elsewhere(agent, message, inspect(kind))
+      nil
+  end
+
+  # Content never reaches the log: only the failure's type and the ids.
+  defp warn_elsewhere(agent, message, what) do
+    Logger.warning(
+      "[AgentResponder] recent_elsewhere skipped: build failed (#{what}) " <>
+        "agent=#{agent.slug} message=#{message.id}"
+    )
+  end
+
+  defp fit_elsewhere(%{bytes: bytes} = block, history) do
+    history_bytes = history |> Enum.map(&byte_size(&1.content || "")) |> Enum.sum()
+
+    if history_bytes + bytes > history_total_max_bytes(), do: nil, else: block
+  end
+
+  defp elsewhere_builder,
+    do: Application.get_env(:platform, :recent_elsewhere_builder, RecentElsewhere)
+
+  defp with_elsewhere(body, %{text: text}) when is_binary(text),
+    do: text <> "\n\n" <> (body || "")
+
+  defp with_elsewhere(body, _elsewhere), do: body
 
   @history_entry_max_bytes 4_096
   @history_total_max_bytes 32_768

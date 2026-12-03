@@ -4,7 +4,9 @@
 //
 // Two shapes. The chat composer and the inline thread reply are a
 // contenteditable chip field (redesign rung 10, `_mountRich` below; the chip
-// DOM lives in lib/mention_field.js) where Enter sends on every pointer type.
+// DOM lives in lib/mention_field.js). There Enter sends on a fine pointer
+// (desktop); on a coarse pointer (touch) Return inserts a line break and only
+// the Send button sends (task 01a1b671). Cmd/Ctrl+Enter sends on both.
 // The task steering composer is a textarea and keeps the original path
 // unchanged.
 //
@@ -14,6 +16,7 @@
 // ever arrives already-prefixed with `"suite:"`, we strip it before passing
 // through so ClientState's own `suite:compose:` prefix isn't doubled.
 import ClientState from "../client_state.js";
+import { fixedOriginInClient, visibleViewportRect, watchKeyboard } from "../lib/keyboard_inset.js";
 import { attachSendFeel, SEND_SELECTOR } from "../lib/send_feel.js";
 import {
   attachedToastText,
@@ -96,6 +99,41 @@ export const CLEAR_AFTER_SUBMIT_MS = 0;
 export function shouldHoldFocusOnSend(target, activeElement, el) {
   if (activeElement !== el || !target || typeof target.closest !== "function") return false;
   return target.closest('button[type="submit"]') !== null;
+}
+
+// The visible viewport in client coordinates (what getBoundingClientRect
+// uses; `position: fixed` differs in panned WebKit, see
+// fixedOriginInClient). visualViewport shrinks and pans under a phone
+// keyboard; iOS WebKit reports its offsetTop in a different space from its
+// client rects, so the shared helper converts it (task 01a1c863, see
+// lib/keyboard_inset.js). Without visualViewport, the window is the viewport.
+function viewportBounds() {
+  const { top, left, width } = visibleViewportRect(window);
+  return { top, left, width };
+}
+
+// Where a reply's @mention panel goes, given the field's rect and the
+// visible viewport. The panel's bottom edge sits on the field's top edge
+// (CSS translates it up by its own height), so it always opens ABOVE the
+// field. Its list may use every pixel between the field and the viewport's
+// top, minus a small gutter, so no ancestor and no viewport edge clips it.
+// It is at least THREAD_MENTION_MIN_W wide (the reply field alone can be
+// ~190px on a phone, which truncated every name) and is pulled back inside
+// the viewport's side gutters.
+export const THREAD_MENTION_GUTTER = 8;
+export const THREAD_MENTION_MIN_W = 300;
+// The panel's border and the list's vertical padding, outside max-height.
+const THREAD_MENTION_CHROME = 10;
+
+export function threadMentionPlacement(field, vp) {
+  const g = THREAD_MENTION_GUTTER;
+  const usable = Math.max(0, vp.width - 2 * g);
+  const width = Math.min(Math.max(field.width, THREAD_MENTION_MIN_W), usable);
+  const minLeft = vp.left + g;
+  const maxLeft = vp.left + vp.width - g - width;
+  const left = Math.max(minLeft, Math.min(field.left, maxLeft));
+  const maxHeight = Math.max(0, Math.floor(field.top - vp.top - g - THREAD_MENTION_CHROME));
+  return { top: field.top, left, width, maxHeight };
 }
 
 const ComposeInput = {
@@ -338,6 +376,7 @@ const ComposeInput = {
       this._form.removeEventListener("mousedown", this._onListPress);
       this._form.removeEventListener("pointerover", this._onListHover);
     }
+    if (this._threadMentionCleanup) this._threadMentionCleanup();
     if (this._richObserver) this._richObserver.disconnect();
     if (this._moveObserver) this._moveObserver.disconnect();
     if (this._onSelectionChange) document.removeEventListener("selectionchange", this._onSelectionChange);
@@ -401,8 +440,12 @@ const ComposeInput = {
     this._suppress = null;
     this._draftKey = null;
     this._form = el.closest("form");
-    // Only the touch placeholder reads this now: Enter sends on every
-    // pointer type (coverage row 115), so nothing else branches on it.
+    this._mountThreadMentionViewport();
+    // A coarse pointer (touch): the touch placeholder reads this, and so
+    // does Enter, which inserts a line break here instead of sending; only
+    // the Send button (or Cmd/Ctrl+Enter from a hardware keyboard) sends.
+    // Task 01a1b671 supersedes coverage row 115 ("Enter sends on every
+    // pointer type") for touch.
     this._isMobile = window.matchMedia("(pointer: coarse)").matches;
 
     this._syncDraftState = () => {
@@ -465,7 +508,20 @@ const ComposeInput = {
           return;
         }
 
-        // Enter and Cmd/Ctrl+Enter send, on every pointer type.
+        // Touch (task 01a1b671): plain Return is a new line, never a send.
+        // It inserts the same <br> Shift+Enter makes rather than leaving it
+        // to the browser, whose default in a contenteditable (iOS Safari) is
+        // a <div>. Cmd/Ctrl+Enter from a tablet's hardware keyboard still
+        // sends, as on desktop.
+        if (this._isMobile && !e.metaKey && !e.ctrlKey) {
+          e.preventDefault();
+          this._insertLineBreak();
+          this._emit();
+          this._detectMentionRich();
+          return;
+        }
+
+        // Fine pointer: Enter and Cmd/Ctrl+Enter send.
         e.preventDefault();
         this._sendRich();
         return;
@@ -687,10 +743,23 @@ const ComposeInput = {
     document.addEventListener("selectionchange", this._onSelectionChange);
 
     el.addEventListener("blur", () => {
+      this._hasFocus = false;
       this._blurPending = { caret: this._lastCaret || null };
       queueMicrotask(() => {
         this._blurPending = null;
       });
+    });
+
+    // WebKit fires no blur when a patch removes and re-adds the focused
+    // field, so `_blurPending` was never set there and focus fell to
+    // <body>: the thread reply lost focus, and the iOS keyboard, the moment
+    // its @ list rendered (measured in iOS 26.3 Simulator Safari, task
+    // 01a1c863 stages 1 and 3: activeElement body, no focusout, field still
+    // connected). The field tracks its own focus; one that never saw a blur
+    // but no longer holds focus counts as a blur the patch caused.
+    this._hasFocus = document.activeElement === el;
+    el.addEventListener("focus", () => {
+      this._hasFocus = true;
     });
 
     if (typeof MutationObserver !== "undefined" && this._form) {
@@ -700,7 +769,8 @@ const ComposeInput = {
         // cannot see a thread reply's text (it renders Send disabled), so
         // the field's own rule is re-applied after every patch.
         this._updateSend(serialize(el));
-        const pending = this._blurPending;
+        const silent = this._hasFocus && document.activeElement !== el;
+        const pending = this._blurPending || (silent ? { caret: this._lastCaret || null } : null);
         if (!pending || !el.isConnected) return;
         if (!shouldRestoreFocusAfterMove(records, el, document.activeElement, document.body)) return;
         this._blurPending = null;
@@ -715,7 +785,10 @@ const ComposeInput = {
           sel.addRange(range);
         }
       });
-      this._moveObserver.observe(this._form, {
+      // Thread patches can move the whole expanded thread outside its form.
+      // Observe the stable stream row so those removals restore the same caret.
+      const moveRoot = el.closest("[data-message-id]") || this._form;
+      this._moveObserver.observe(moveRoot, {
         childList: true,
         subtree: true,
         attributes: true,
@@ -737,6 +810,79 @@ const ComposeInput = {
     }
 
     this._applyRichPlaceholder();
+  },
+
+  // A reply lives in the timeline scroller (overflow: auto). At every width
+  // its panel escapes that clip with fixed positioning: anchored to the
+  // field's top edge and opening upward, capped to the space between the
+  // field and the top of the visible viewport (not the scroller's top: a
+  // reply on the first message of a short channel sits right under the
+  // header, and capping to the scroller left a one-row sliver or cut the
+  // panel off). ChatDock and this field share the existing keyboard watcher.
+  _mountThreadMentionViewport() {
+    const box = this.el.closest(".thread-field-box");
+    if (!box) return;
+    const scroller = this.el.closest("#chat-message-scroller");
+    const viewport = window.visualViewport;
+    const unwatch = watchKeyboard();
+    // A focused reply must sit above the phone's glass dock. iOS scrolls a
+    // focused field into the part of the screen the keyboard leaves, not the
+    // part the dock leaves, so a reply near the end of the timeline ended
+    // under the channel composer with its @ panel (measured, iOS 26.3
+    // Simulator Safari, task 01a1c863 stage 3: field top 325.5, dock top
+    // 325). Scroll the timeline just enough to clear the dock plus a gutter.
+    // The dock is `display: contents` (no box) at lg and up, so desktop never
+    // scrolls here.
+    const keepAboveDock = () => {
+      if (!scroller || document.activeElement !== this.el) return;
+      const dock = typeof document.getElementById === "function" ? document.getElementById("chat-dock") : null;
+      const d = dock?.getBoundingClientRect();
+      if (!d || !(d.height > 0)) return;
+      const over = Math.ceil(this.el.getBoundingClientRect().bottom + THREAD_MENTION_GUTTER - d.top);
+      if (over > 0) scroller.scrollTop += over;
+    };
+    this._measureThreadMentionSpace = () => {
+      keepAboveDock();
+      const place = threadMentionPlacement(
+        this.el.getBoundingClientRect(),
+        viewportBounds(),
+      );
+      // The panel is position: fixed; its top/left are in the fixed origin's
+      // space, which panned WebKit puts above client 0 (see keyboard_inset).
+      const origin = fixedOriginInClient(window);
+      box.style.setProperty("--thread-mention-max-h", `${place.maxHeight}px`);
+      box.style.setProperty("--thread-mention-top", `${place.top - origin.top}px`);
+      box.style.setProperty("--thread-mention-left", `${place.left - origin.left}px`);
+      box.style.setProperty("--thread-mention-width", `${place.width}px`);
+    };
+    let frame = null;
+    const measure = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        this._measureThreadMentionSpace();
+      });
+    };
+    viewport?.addEventListener("resize", measure);
+    viewport?.addEventListener("scroll", measure);
+    window.addEventListener("resize", measure);
+    scroller?.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(box);
+    if (scroller) observer?.observe(scroller);
+    this._threadMentionCleanup = () => {
+      viewport?.removeEventListener("resize", measure);
+      viewport?.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      scroller?.removeEventListener("scroll", measure);
+      observer?.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      unwatch();
+      for (const name of ["max-h", "top", "left", "width"]) {
+        box.style.removeProperty(`--thread-mention-${name}`);
+      }
+    };
+    this._measureThreadMentionSpace();
   },
 
   _valueInput() {
@@ -818,6 +964,7 @@ const ComposeInput = {
   // Apply the highlight (clamped to the rows there are now) and the field's
   // ARIA state to whatever the last patch rendered.
   _syncList() {
+    this._measureThreadMentionSpace?.();
     const el = this.el;
     const list = this._list();
     const open = this._lastMentionQuery !== null && list !== null;
@@ -931,6 +1078,47 @@ const ComposeInput = {
     const input = this._valueInput();
     if (input) input.value = text;
     if (this._form) this._form.requestSubmit();
+  },
+
+  // A line break at the caret, the same <br> Shift+Enter produces. The
+  // browser's own command when it has one (it keeps undo and places the
+  // caret); otherwise a <br> by hand, plus a trailing placeholder <br> when
+  // the break ends the field, since `serialize` reads a lone trailing <br>
+  // as the empty last line's height and not as a newline.
+  _insertLineBreak() {
+    const el = this.el;
+    let done = false;
+    try {
+      done = typeof document.execCommand === "function" && document.execCommand("insertLineBreak") === true;
+    } catch (_e) {
+      done = false;
+    }
+    if (done) return;
+
+    const doc = el.ownerDocument || document;
+    const sel = window.getSelection && window.getSelection();
+    let node = el;
+    let offset = el.childNodes.length;
+    if (sel && sel.anchorNode && el.contains(sel.anchorNode)) {
+      if (!sel.isCollapsed && sel.rangeCount > 0) sel.getRangeAt(0).deleteContents();
+      node = sel.anchorNode;
+      offset = sel.anchorOffset;
+    }
+
+    const br = doc.createElement("br");
+    if (node.nodeType === 3) {
+      const after = node.data.slice(offset);
+      node.data = node.data.slice(0, offset);
+      node.parentNode.insertBefore(br, node.nextSibling);
+      if (after !== "") br.parentNode.insertBefore(doc.createTextNode(after), br.nextSibling);
+      if (node.data === "") node.parentNode.removeChild(node);
+    } else {
+      node.insertBefore(br, node.childNodes[offset] || null);
+    }
+
+    if (!br.nextSibling) br.parentNode.insertBefore(doc.createElement("br"), null);
+    const parent = br.parentNode;
+    this._placeCaret({ node: parent, offset: Array.prototype.indexOf.call(parent.childNodes, br) + 1 });
   },
 
   _placeCaret(pos) {

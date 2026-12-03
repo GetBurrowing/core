@@ -36,6 +36,17 @@ defmodule Platform.Responsibilities.BuiltInsTest do
       assert providers == Enum.uniq(providers)
     end
 
+    test "lists no showrunner handler, and the showrunner feature is retired (task 01a22de1 stage 5)" do
+      refute Enum.any?(BuiltIns.providers(), fn mod ->
+               mod |> inspect() |> String.contains?("Showrunner")
+             end)
+
+      assert {:retired, reason} =
+               Platform.Responsibilities.Providers.feature_provider("showrunner")
+
+      assert reason =~ "01a22de1"
+    end
+
     test "lists the four Security Guard placeholder handlers (task 019f3e8e stage 1)" do
       providers = BuiltIns.providers()
 

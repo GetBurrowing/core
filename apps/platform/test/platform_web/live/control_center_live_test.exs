@@ -332,16 +332,22 @@ defmodule PlatformWeb.ControlCenterLiveTest do
 
   # ── Onboarding flows ──────────────────────────────────────────────
 
-  test "opening the onboarding chooser shows 5 flow options including External Agent",
+  test "the Add entry opens the builder; Advanced shows the four flows, no template card",
        %{conn: conn} do
     create_agent()
     conn = authenticated_conn(conn)
     {:ok, view, _html} = live(conn, ~p"/control")
 
-    html = render_click(view, "open_onboarding_chooser", %{})
+    render_click(view, "open_onboarding_chooser", %{})
+    assert has_element?(view, "#character-builder")
+    refute has_element?(view, "#add-agent-chooser")
+
+    view |> element("#ba-advanced") |> render_click()
+    refute has_element?(view, "#character-builder")
+    html = render(view)
 
     assert html =~ "Add Agent"
-    assert html =~ "From a Template"
+    refute html =~ "From a Template"
     assert html =~ "Federate"
     assert html =~ "Import"
     assert html =~ "Create Custom"
@@ -1136,12 +1142,13 @@ defmodule PlatformWeb.ControlCenterLiveTest do
     conn = authenticated_conn(conn)
     {:ok, view, _html} = live(conn, ~p"/control")
 
-    html = render_click(view, "open_onboarding_chooser", %{})
-    assert html =~ "From a Template"
+    render_click(view, "open_onboarding_chooser", %{})
+    view |> element("#ba-advanced") |> render_click()
+    assert has_element?(view, "#add-agent-chooser")
 
     html = render_click(view, "close_onboarding", %{})
 
-    refute html =~ "From a Template"
+    refute has_element?(view, "#add-agent-chooser")
     refute html =~ "Choose a Template"
   end
 
@@ -1382,6 +1389,48 @@ defmodule PlatformWeb.ControlCenterLiveTest do
     assert RuntimeProfiles.tool_profile(runtime) == new_modules
   end
 
+  # Task 01a23500 stage 1: the tool listing radio inside the tool profile form.
+  test "submitting the tool profile form with compact persists the listing", %{conn: conn} do
+    user =
+      Repo.insert!(%User{
+        email: "fed_listing_#{System.unique_integer([:positive])}@example.com",
+        name: "Fed Listing User",
+        oidc_sub: "oidc-fed-listing-#{System.unique_integer([:positive])}"
+      })
+
+    {:ok, runtime} =
+      Federation.register_runtime(user.id, %{
+        runtime_id: "listing-runtime-#{System.unique_integer([:positive])}",
+        display_name: "Listing Test"
+      })
+
+    {:ok, runtime, _token} = Federation.activate_runtime(runtime)
+
+    agent =
+      create_agent(%{name: "Listing Agent", runtime_type: "external", runtime_id: runtime.id})
+
+    conn = init_test_session(conn, current_user_id: user.id)
+    {:ok, view, _html} = live(conn, ~p"/control/#{agent.slug}")
+
+    assert has_element?(view, ~s(input[type="radio"][name="tool_listing"][value="full"][checked]))
+    assert has_element?(view, ~s(input[type="radio"][name="tool_listing"][value="compact"]))
+    modules = RuntimeProfiles.tool_profile(runtime)
+
+    html =
+      view
+      |> form("form[phx-submit=\"save_tool_profile\"]", %{"tool_listing" => "compact"})
+      |> render_submit()
+
+    assert html =~ "Tool profile updated"
+    assert RuntimeProfiles.tool_listing(runtime) == :compact
+    assert RuntimeProfiles.tool_profile(runtime) == modules
+
+    assert has_element?(
+             view,
+             ~s(input[type="radio"][name="tool_listing"][value="compact"][checked])
+           )
+  end
+
   # ADR 0055 section 7 (task 01a0ee08 stage 2): a profile module not
   # in this build renders checked and read-only, and a save keeps it.
   test "an absent profile module renders read-only and survives a save",
@@ -1576,9 +1625,12 @@ defmodule PlatformWeb.ControlCenterLiveTest do
   end
 
   describe "Roles panel (M7 stage 5)" do
-    test "GET /control with no agent selected renders 10 role rows + UNFILLED pills", %{
+    test "GET /control with no agent selected renders 12 role rows + UNFILLED pills", %{
       conn: conn
     } do
+      # The Voice front door is on every install since task 01a2239d stage 3.
+      Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
       conn = authenticated_conn(conn)
       {:ok, _view, html} = live(conn, ~p"/control")
 
@@ -1587,25 +1639,33 @@ defmodule PlatformWeb.ControlCenterLiveTest do
       # `security_guard` (ADR-0043); ADR-0044 stage 1 (task 019f3da3)
       # added `architect` bumping the count 6→7; task 01a0b491 stage 1
       # added `agents_leader`, 7→8; task 01a0d415 stage 3 added `scientist`,
-      # 8→9; task 019fa1ac-6685 stage 1 added `janitor`, 9→10.
-      assert html =~ "Roles (10)"
+      # 8→9; task 019fa1ac-6685 stage 1 added `janitor`, 9→10; task 01a1eaf6
+      # stage 3 added `showrunner`, 10→11; the super agents restructure
+      # merged `meeting_producer` into `meeting_scribe`, 11→10; the super agents `doctor` and
+      # `relationship_steward`, 10→12; task 01a22de1 stage 5 moved
+      # `showrunner` out of core, 12→11.
+      assert html =~ "Roles (11)"
 
       # Each of the ten seeded roles renders with name + icon class.
       assert html =~ "Agents Leader"
       assert html =~ "Janitor"
       assert html =~ "hero-wrench-screwdriver"
+      refute html =~ "Showrunner"
+      assert html =~ "Doctor"
+      assert html =~ "hero-heart"
+      assert html =~ "Relationship Steward"
+      assert html =~ "hero-user-group"
       assert html =~ "Scientist"
       assert html =~ "Architect"
       assert html =~ "Designer"
       assert html =~ "Historian"
-      assert html =~ "Meeting Producer"
+      refute html =~ "Meeting Producer"
       assert html =~ "Meeting Scribe"
       assert html =~ "Triage Officer"
       assert html =~ "Security Guard"
       assert html =~ "hero-cube-transparent"
       assert html =~ "hero-paint-brush"
       assert html =~ "hero-book-open"
-      assert html =~ "hero-signal"
       assert html =~ "hero-calendar-days"
       assert html =~ "hero-clipboard-document-check"
       assert html =~ "hero-shield-check"
@@ -2026,6 +2086,195 @@ defmodule PlatformWeb.ControlCenterLiveTest do
 
       # Flash visible.
       assert html =~ "already filled"
+    end
+  end
+
+  # Task 01a1e670 stage 3: the feedback.intake classifier's health, on the
+  # role card chip and on the advanced row. C1-C4 of the plan.
+  describe "feedback.intake classifier health (task 01a1e670 stage 3)" do
+    setup do
+      saved = System.get_env("OLLAMA_BASE_URL")
+      System.delete_env("OLLAMA_BASE_URL")
+
+      on_exit(fn -> if saved, do: System.put_env("OLLAMA_BASE_URL", saved) end)
+
+      n = System.unique_integer([:positive])
+      holder = create_agent(%{name: "Octo Holder #{n}"})
+      Platform.Roles.clear_override("feedback.intake")
+      Platform.Roles.unassign_role("triage_officer")
+      {:ok, _} = Platform.Roles.assign_role("triage_officer", holder.id)
+
+      endpoint =
+        create_agent(%{
+          name: "Qw Endpoint #{n}",
+          kind: "external",
+          runtime_type: "external",
+          endpoint_kind: "openai_compat",
+          base_url: "http://c3-base-url-#{n}.example.local/v1",
+          model: "c3-model-#{n}",
+          vault_key: "c3-vault-key-#{n}",
+          model_config: %{}
+        })
+
+      %{holder: holder, endpoint: endpoint}
+    end
+
+    defp triage_assignment do
+      Repo.get_by!(Platform.Roles.RoleAssignment, role_key: "triage_officer")
+    end
+
+    defp exhausted_record!(attempts) do
+      Repo.insert!(%Platform.Feedback.IntakeRecord{
+        repository_identity: "GetBurrowing/core",
+        issue_number: System.unique_integer([:positive]),
+        status: "pending",
+        note: "provider_failed",
+        attempts: attempts,
+        last_delivered_at: DateTime.utc_now()
+      })
+    end
+
+    test "C1: a native holder warns on the chip at first load and names itself in the row",
+         %{conn: conn, holder: holder} do
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control")
+
+      assert has_element?(
+               view,
+               ~s([data-role="responsibility-health-chip"][title*="no model endpoint"]),
+               "feedback.intake"
+             )
+
+      render_click(view, "toggle_role_advanced", %{})
+      line = view |> element(~s([data-role="responsibility-health"])) |> render()
+      assert line =~ "Not deciding: #{holder.name} has no model endpoint"
+      assert line =~ "the role stays with #{holder.name}"
+      assert line =~ "0 pending, 0 stopped retrying"
+    end
+
+    test "C2: an endpoint override flips to ready without a reload and leaves the role alone",
+         %{conn: conn, holder: holder, endpoint: endpoint} do
+      before = triage_assignment()
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control")
+      render_click(view, "toggle_role_advanced", %{})
+
+      render_change(view, "set_responsibility_override", %{
+        "responsibility_key" => "feedback.intake",
+        "agent_id" => endpoint.id
+      })
+
+      assert has_element?(
+               view,
+               ~s([data-role="responsibility-health"]),
+               "Classifier ready: #{endpoint.name}"
+             )
+
+      render_click(view, "toggle_role_advanced", %{})
+      refute has_element?(view, ~s([data-role="responsibility-health-chip"]))
+      assert render(view) =~ holder.name
+
+      after_override = triage_assignment()
+
+      assert {after_override.agent_id, after_override.updated_at} ==
+               {before.agent_id, before.updated_at}
+    end
+
+    test "C3: the roles panel renders no base_url, model or vault_key of the agent",
+         %{conn: conn, endpoint: endpoint} do
+      {:ok, _} = Platform.Roles.set_override("feedback.intake", endpoint.id)
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control")
+      render_click(view, "toggle_role_advanced", %{})
+
+      panel = view |> element("#roles-advanced-panel") |> render()
+      assert panel =~ "Classifier ready: #{endpoint.name}"
+      refute panel =~ endpoint.base_url
+      refute panel =~ endpoint.model
+      refute panel =~ endpoint.vault_key
+    end
+
+    test "C4: the retry button shows only for an admin with stopped records, and re-arms them",
+         %{conn: conn} do
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control")
+      render_click(view, "toggle_role_advanced", %{})
+      refute has_element?(view, ~s([data-role="feedback-intake-retry"]))
+
+      record = exhausted_record!(Platform.Feedback.Intake.max_attempts())
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control")
+      render_click(view, "toggle_role_advanced", %{})
+      assert has_element?(view, ~s([data-role="responsibility-health"]), "1 stopped retrying")
+      assert has_element?(view, ~s([data-role="feedback-intake-retry"]), "Retry stopped records")
+
+      view |> element(~s([data-role="feedback-intake-retry"])) |> render_click()
+
+      assert Repo.get!(Platform.Feedback.IntakeRecord, record.id).attempts == 0
+      refute has_element?(view, ~s([data-role="feedback-intake-retry"]))
+      assert has_element?(view, ~s([data-role="responsibility-health"]), "0 stopped retrying")
+    end
+
+    test "C4: a phone user reaches the Roles panel from /control through a visible entry",
+         %{conn: conn} do
+      exhausted_record!(Platform.Feedback.Intake.max_attempts())
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control")
+
+      # Before the tap the main panel is hidden below lg (desktop-only).
+      main = view |> element("#control-main-panel") |> render()
+      assert classes_of(main) |> Enum.member?("hidden")
+      assert classes_of(main) |> Enum.member?("lg:block")
+
+      # The entry point is visible at the base breakpoint, and only there.
+      entry = view |> element("#mobile-roles-btn") |> render()
+      assert entry =~ "Roles"
+      assert "lg:hidden" in classes_of(entry)
+      refute "hidden" in classes_of(entry)
+
+      view |> element("#mobile-roles-btn") |> render_click()
+
+      main = view |> element("#control-main-panel") |> render()
+      refute "hidden" in classes_of(main)
+      # Below lg the panel's bottom control must scroll clear of the fixed
+      # bottom nav: the shared phone-chrome inset, as #agent-list uses.
+      assert "clears-tab-bar" in classes_of(main)
+      assert "clears-tab-bar" in classes_of(view |> element("#agent-list") |> render())
+      assert "hidden" in classes_of(view |> element("#agent-directory") |> render())
+      assert "lg:flex" in classes_of(view |> element("#agent-directory") |> render())
+
+      render_click(view, "toggle_role_advanced", %{})
+
+      assert has_element?(
+               view,
+               ~s(#control-main-panel [data-role="responsibility-health"]),
+               "1 stopped retrying"
+             )
+
+      view |> element("#mobile-roles-back") |> render_click()
+      assert "hidden" in classes_of(view |> element("#control-main-panel") |> render())
+      refute "hidden" in classes_of(view |> element("#agent-directory") |> render())
+    end
+
+    defp classes_of(html) do
+      [{_tag, attrs, _children}] = html |> Floki.parse_fragment!() |> Enum.take(1)
+      attrs |> List.keyfind("class", 0, {"class", ""}) |> elem(1) |> String.split()
+    end
+
+    test "C4: a non-admin sees no retry button and cannot fire the event", %{conn: conn} do
+      record = exhausted_record!(Platform.Feedback.Intake.max_attempts())
+      n = System.unique_integer([:positive])
+
+      member =
+        Repo.insert!(%User{
+          email: "feedback-member-#{n}@example.com",
+          name: "Feedback Member #{n}",
+          oidc_sub: "oidc-feedback-member-#{n}"
+        })
+
+      {:ok, view, _html} =
+        conn |> init_test_session(current_user_id: member.id) |> live(~p"/control")
+
+      render_click(view, "toggle_role_advanced", %{})
+      assert has_element?(view, ~s([data-role="responsibility-health"]), "1 stopped retrying")
+      refute has_element?(view, ~s([data-role="feedback-intake-retry"]))
+
+      render_click(view, "feedback_intake_retry", %{})
+      assert Repo.get!(Platform.Feedback.IntakeRecord, record.id).attempts == record.attempts
     end
   end
 end

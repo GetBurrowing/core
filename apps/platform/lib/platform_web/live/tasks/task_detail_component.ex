@@ -36,6 +36,9 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
 
   Plans: `:expanded_plans`, `:reject_plan_open`, `:reject_plan_feedback_text`.
 
+  Assignees rows: `:phase_assignee_rows`, `:phase_assignee_lookup_ids`,
+  `:phase_assignee_lookup` (derived from `:selected_task` on every update).
+
   ## Read-only attrs (owned by the shell, never written here)
 
   `:selected_task`, `:show_detail`, `:current_user_id`,
@@ -84,16 +87,13 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   alias PlatformWeb.Tasks.Selection
   alias PlatformWeb.Tasks.TaskDisplay
 
-  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1, phase_label: 1]
+  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1]
 
   import PlatformWeb.Tasks.TaskDisplay,
     only: [
-      agent_name_for: 2,
       assignee_name: 2,
-      current_phase_label: 1,
       deletable_task?: 1,
       deploy_target_label: 1,
-      phase_assignee_id: 2,
       pinned_by_me?: 3,
       priority_badge_class: 1,
       project_deploy_targets: 1,
@@ -145,7 +145,40 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
      |> assign_new(:execution_recheck_error, fn -> nil end)
      |> assign(:execution_recheck_pending, status && status[:request_state] == "verifying")
      |> assign_can_promote()
-     |> assign_can_attach_canvas()}
+     |> assign_can_attach_canvas()
+     |> assign_phase_assignee_rows()}
+  end
+
+  # The Assignees rows (task 01a2350b stage 2), re-derived on every update
+  # so following rows change in place when the shell hands down a reloaded
+  # task. Agents missing from the active picker list (deactivated or
+  # deleted) are loaded by id once per distinct set, not per render.
+  defp assign_phase_assignee_rows(socket) do
+    case socket.assigns[:selected_task] do
+      %Task{} = task ->
+        agents_by_id = socket.assigns[:agents_by_id] || %{}
+        unlisted = TaskDisplay.unlisted_phase_agent_ids(task, agents_by_id)
+
+        lookup =
+          if socket.assigns[:phase_assignee_lookup_ids] == unlisted,
+            do: socket.assigns[:phase_assignee_lookup],
+            else: Platform.Chat.agents_by_ids(unlisted)
+
+        rows =
+          TaskDisplay.phase_assignee_rows(task, %{
+            agents_by_id: agents_by_id,
+            agents_any_status: lookup,
+            users_by_id: socket.assigns[:users_by_id] || %{}
+          })
+
+        socket
+        |> assign(:phase_assignee_lookup_ids, unlisted)
+        |> assign(:phase_assignee_lookup, lookup)
+        |> assign(:phase_assignee_rows, rows)
+
+      _ ->
+        assign(socket, :phase_assignee_rows, [])
+    end
   end
 
   # Whether to RENDER the '+ Attach canvas' row (task 01a1559a stage 3): the
@@ -1305,6 +1338,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
               phx-click="detail_close"
               phx-target={@myself}
               aria-label="Close task details"
+              data-native-back="close"
             >
               <span class="hero-x-mark size-4"></span>
             </button>
@@ -1820,20 +1854,70 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                 <span class="hero-cog-6-tooth size-3"></span> Configure
               </button>
             </div>
-            <div class="grid grid-cols-3 gap-1 text-[11px]">
-              <div :for={phase <- ~w(planning execution review)} class="rounded bg-base-200 p-1.5">
-                <p class="text-[10px] uppercase tracking-wider text-subtle">
-                  {phase_label(phase)}
-                </p>
-                <p class={[
-                  "truncate font-medium",
-                  phase == current_phase_label(@selected_task) && "text-primary"
-                ]}>
-                  {agent_name_for(@agents_by_id, phase_assignee_id(@selected_task, phase)) ||
-                    "Unassigned"}
-                </p>
-              </div>
-            </div>
+            <%!-- One row per phase naming the assignee dispatch will use
+                   (`TaskDisplay.effective_phase_assignee/3` over
+                   `Tasks.resolve_phase_assignee/3`; task 01a2350b stage 2).
+                   Each row is ONE button with nothing nested; it opens the
+                   modal in Advanced with focus on that phase's picker. --%>
+            <ul class="flex flex-col divide-y divide-edge rounded border border-edge">
+              <li :for={row <- @phase_assignee_rows}>
+                <button
+                  type="button"
+                  phx-click="open_phase_assignee"
+                  phx-value-phase={row.phase}
+                  phx-target="#tasks-assignees"
+                  data-role="phase-assignee-row"
+                  data-phase={row.phase}
+                  data-source={row.source}
+                  aria-label={row.aria_label}
+                  class="flex w-full flex-col gap-1 px-2 py-2 text-left hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring sm:flex-row sm:items-start sm:gap-3"
+                >
+                  <span
+                    data-role="phase-assignee-label"
+                    class="text-xs text-subtle sm:w-28 sm:shrink-0 sm:pt-0.5"
+                  >
+                    {row.label}
+                  </span>
+                  <span class="flex min-w-0 flex-1 items-start gap-2">
+                    <span :if={row.kind} aria-hidden="true" class="shrink-0">
+                      <.agent_avatar
+                        :if={row.kind == :agent}
+                        name={row.name}
+                        avatar_url={row.avatar_url}
+                        size="xs"
+                      />
+                      <.human_avatar
+                        :if={row.kind == :user}
+                        name={row.name}
+                        avatar_url={row.avatar_url}
+                        seed={row.assignee_id}
+                        size="xs"
+                      />
+                    </span>
+                    <span data-role="phase-assignee-copy" class="flex min-w-0 flex-col gap-0.5">
+                      <span
+                        :if={row.source != :none}
+                        class="break-words text-sm font-medium text-base-content"
+                      >
+                        {row.name}
+                      </span>
+                      <span :if={row.source == :none} class="text-sm">
+                        <span class="text-subtle">{"Unassigned · "}</span><span class="text-primary">Assign</span>
+                      </span>
+                      <span
+                        :if={row.second_line == :unreachable}
+                        class="text-xs text-base-content"
+                      >
+                        <span class="text-warning">▲</span> No longer available. Choose someone else.
+                      </span>
+                      <span :if={is_binary(row.second_line)} class="text-xs text-subtle">
+                        {row.second_line}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            </ul>
           </div>
 
           <%!-- Per ADR 0029, plan approval is the start signal. The user

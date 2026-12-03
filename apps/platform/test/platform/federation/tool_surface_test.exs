@@ -197,11 +197,18 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # +2 owner-granted Calendar tools (task 01a16991 stage 5).
       # +1 `project_create` in `task` (task 01a19aa4 stage 1).
       # +1 `space_rename` in `space` (task 01a19948 stage 2).
-      assert length(tools) == 155
+      # +1 write-free `calendar_draft` in `context_read` (task 01a1b8a5 stage 3).
+      # +2 `sharing_list` and `sharing_set` in `federation` (task 01a1b678 stage 3).
+      # +1 `meeting_summary_complete` in `meetings`: the return path for a
+      # delegated meeting summary.
+      # +1 `design_critique_complete` in `review`: the return path for a
+      # critique dispatched to a native Designer.
+      assert length(tools) == 160
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names
       assert "calendar_propose" in tool_names
+      assert "calendar_draft" in tool_names
       assert "task_close_as_delivered" in tool_names
       assert "task_delivery_candidate_list" in tool_names
       assert "send_media" in tool_names
@@ -1851,12 +1858,14 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
       reloaded = Tasks.get_task_record(created.id)
 
-      # phase_assignees now carries the planning slot ─ the fix.
+      # phase_assignees now carries the planning slot ─ the fix. Since
+      # task 01a2350b an agent-typed flat pair fills every absent slot.
+      entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+
       assert reloaded.phase_assignees == %{
-               "planning" => %{
-                 "assignee_id" => agent.id,
-                 "assignee_type" => "agent"
-               }
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
              }
 
       # Flat pointer is re-derived by `set_phase_assignees/2` from the
@@ -2080,12 +2089,15 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
       reloaded = Tasks.get_task_record(task.id)
 
-      # Executor lifted into the execution slot (matches current_phase).
+      # Executor lifted into the execution slot (matches current_phase);
+      # the absent planning and review slots fill from the same agent
+      # (task 01a2350b).
+      entry = %{"assignee_id" => executor.id, "assignee_type" => "agent"}
+
       assert reloaded.phase_assignees == %{
-               "execution" => %{
-                 "assignee_id" => executor.id,
-                 "assignee_type" => "agent"
-               }
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
              }
 
       # Derived flat pointer picks up the execution slot.
@@ -2093,10 +2105,11 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert reloaded.assignee_type == "agent"
     end
 
-    test "task_update with both flat and phase_assignees — phase_assignees wins" do
-      # ADR 0044 tie-breaker: structured wins, flat is silently dropped.
-      # Same contract as build_task_attrs (verified by TaskAttrsTest);
-      # this pins the same contract at the MCP boundary.
+    test "task_update with both flat and phase_assignees — phase_assignees wins per slot" do
+      # ADR 0044 tie-breaker (task 01a2350b): structured wins PER SLOT and
+      # an agent-typed flat pair fills only the slots the caller did not
+      # name. Same contract as build_task_attrs (verified by
+      # TaskAttrsTest); this pins it at the MCP boundary.
       project = create_project()
       flat_agent = create_agent()
       granular_agent = create_agent()
@@ -2122,12 +2135,16 @@ defmodule Platform.Federation.ToolSurfaceTest do
 
       reloaded = Tasks.get_task_record(task.id)
 
-      # Structured input wins; the flat pair was silently dropped.
+      # Structured input wins its slot; the flat agent fills the rest.
+      flat_entry = %{"assignee_id" => flat_agent.id, "assignee_type" => "agent"}
+
       assert reloaded.phase_assignees == %{
                "planning" => %{
                  "assignee_id" => granular_agent.id,
                  "assignee_type" => "agent"
-               }
+               },
+               "execution" => flat_entry,
+               "review" => flat_entry
              }
 
       assert reloaded.assignee_id == granular_agent.id
@@ -2339,19 +2356,25 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert task_create.parameters.auto_approve_plan.type == "boolean"
       assert task_create.parameters.auto_approve_plan.required == false
 
-      # Task 01a05877: the schema text must tell the caller that a flat
-      # agent-typed assignee under the flag fans into all three phase
-      # slots, that explicit phase_assignees win over the fan-out, and
-      # that user-typed or missing assignees still need explicit
-      # phase_assignees. Pin both the parameter description and the tool
+      # Tasks 01a05877 + 01a2350b: the schema text must tell the caller
+      # that a flat agent-typed assignee fills every absent phase slot
+      # with or without the flag, that explicit phase_assignees win per
+      # slot and present slots are never overwritten, that a user-typed
+      # flat assignee sets only the planning slot, and that user-typed or
+      # missing assignees still need explicit phase_assignees for
+      # auto-approve. Pin both the parameter description and the tool
       # description (the MCP transport forwards the latter).
       param_description = task_create.parameters.auto_approve_plan.description
-      assert param_description =~ "fans that agent into all three phase slots"
-      assert param_description =~ "explicit phase_assignees entries win"
+      assert param_description =~ "fills every absent phase slot"
+      assert param_description =~ "with or without this flag"
+      assert param_description =~ "explicit phase_assignees entries win per slot"
       assert param_description =~ "still need explicit phase_assignees"
 
-      assert task_create.description =~ "fans into all three phase slots"
-      assert task_create.description =~ "explicit phase_assignees entries win"
+      assert task_create.description =~ "fills every absent phase slot"
+      assert task_create.description =~ "with or without auto_approve_plan"
+      assert task_create.description =~ "explicit phase_assignees entries win per slot"
+      assert task_create.description =~ "present slots are never overwritten"
+      assert task_create.description =~ "A user-typed flat assignee sets only the planning slot"
       assert task_create.description =~ "still need explicit phase_assignees"
     end
 
@@ -2376,7 +2399,12 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert param_description =~ "still need explicit agent-typed phase_assignees"
 
       assert task_update.description =~ "absent phase slots"
+      assert task_update.description =~ "with or without auto_approve_plan"
       assert task_update.description =~ "present slots are never overwritten"
+
+      assert task_update.description =~
+               "A user-typed flat assignee sets only the current-phase slot"
+
       assert task_update.description =~ "still need explicit agent-typed phase_assignees"
     end
 
@@ -2529,21 +2557,21 @@ defmodule Platform.Federation.ToolSurfaceTest do
              }
     end
 
-    test "task_create with flat agent assignee and NO auto_approve_plan key routes planning-only (mutation probe)" do
-      # Mutation probe — fails if the fan-out is made unconditional.
-      # Without the flag the persisted map must stay the planning-only
-      # ADR 0044 shape.
+    test "task_create with a USER-typed flat assignee and no flag routes planning-only (task 01a2350b)" do
+      # Task 01a2350b made the agent fill unconditional; a user-typed flat
+      # pair still sets only the planning slot (the router dispatches
+      # agents only).
       project = create_project()
-      agent = create_agent()
+      user = insert_user_for_sponsor()
 
       {:ok, result} =
         ToolSurface.execute(
           "task_create",
           %{
             "project_id" => project.id,
-            "title" => "No flag, planning only",
-            "assignee_id" => agent.id,
-            "assignee_type" => "agent"
+            "title" => "No flag, user planning only",
+            "assignee_id" => user.id,
+            "assignee_type" => "user"
           },
           %{}
         )
@@ -2552,7 +2580,7 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert reloaded.auto_approve_plan == false
 
       assert reloaded.phase_assignees == %{
-               "planning" => %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+               "planning" => %{"assignee_id" => user.id, "assignee_type" => "user"}
              }
     end
 
@@ -10241,6 +10269,133 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert {:ok, %{id: id}} = ToolSurface.execute("project_create", %{"name" => name}, %{})
 
       assert_receive {:project_created, %{id: ^id, name: ^name}}
+    end
+  end
+
+  # ── Flat agent fills every absent phase slot (task 01a2350b) ─────────
+  #
+  # An agent-typed flat pair fills every ABSENT phase slot on task_create
+  # and task_update, with or without auto_approve_plan. Rule:
+  # 0044-task-assignment-single-source-of-truth.md § 5. Flat-assignee auto-routing (the load-bearing rule)
+  # Explicit slots win per slot and present slots are never overwritten.
+  describe "flat agent assignee fills absent phase slots (task 01a2350b)" do
+    test "task_create with a flat agent pair and no flag stores all three slots" do
+      project = create_project()
+      agent = create_agent()
+
+      {:ok, result} =
+        ToolSurface.execute(
+          "task_create",
+          %{
+            "project_id" => project.id,
+            "title" => "Flat agent, no flag",
+            "assignee_id" => agent.id,
+            "assignee_type" => "agent"
+          },
+          %{}
+        )
+
+      entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+      reloaded = Tasks.get_task_record(result.id)
+
+      assert reloaded.auto_approve_plan == false
+
+      assert reloaded.phase_assignees == %{
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
+             }
+    end
+
+    test "task_update flat write on a task holding only planning fills execution and review" do
+      project = create_project()
+      planner = create_agent(%{slug: "planner-#{System.unique_integer([:positive])}"})
+      agent = create_agent()
+
+      {:ok, task} = Tasks.create_task(%{project_id: project.id, title: "Only planning"})
+
+      {:ok, task} =
+        Tasks.set_phase_assignees(task, %{
+          "planning" => %{"assignee_id" => planner.id, "assignee_type" => "agent"}
+        })
+
+      {:ok, _result} =
+        ToolSurface.execute(
+          "task_update",
+          %{"task_id" => task.id, "assignee_id" => agent.id, "assignee_type" => "agent"},
+          %{}
+        )
+
+      entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+
+      assert Tasks.get_task_record(task.id).phase_assignees == %{
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
+             }
+    end
+
+    test "task_update flat write keeps an explicit different review slot" do
+      project = create_project()
+      reviewer = create_agent(%{slug: "reviewer-#{System.unique_integer([:positive])}"})
+      agent = create_agent()
+
+      {:ok, task} = Tasks.create_task(%{project_id: project.id, title: "Explicit reviewer"})
+
+      {:ok, task} =
+        Tasks.set_phase_assignees(task, %{
+          "planning" => %{"assignee_id" => agent.id, "assignee_type" => "agent"},
+          "review" => %{"assignee_id" => reviewer.id, "assignee_type" => "agent"}
+        })
+
+      {:ok, _result} =
+        ToolSurface.execute(
+          "task_update",
+          %{"task_id" => task.id, "assignee_id" => agent.id, "assignee_type" => "agent"},
+          %{}
+        )
+
+      entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+
+      assert Tasks.get_task_record(task.id).phase_assignees == %{
+               "planning" => entry,
+               "execution" => entry,
+               "review" => %{"assignee_id" => reviewer.id, "assignee_type" => "agent"}
+             }
+    end
+
+    test "task_create with stack_id and a flat agent pair stores all three slots" do
+      project = create_project()
+      agent = create_agent()
+
+      {:ok, stack} =
+        Platform.Tasks.Stacks.create_stack(%{
+          project_id: project.id,
+          slug: "fill-#{System.unique_integer([:positive])}",
+          name: "Fill stack",
+          rollup_branch: "stack/fill"
+        })
+
+      {:ok, result} =
+        ToolSurface.execute(
+          "task_create",
+          %{
+            "project_id" => project.id,
+            "title" => "Stacked flat agent",
+            "stack_id" => stack.id,
+            "assignee_id" => agent.id,
+            "assignee_type" => "agent"
+          },
+          %{}
+        )
+
+      entry = %{"assignee_id" => agent.id, "assignee_type" => "agent"}
+
+      assert Tasks.get_task_record(result.id).phase_assignees == %{
+               "planning" => entry,
+               "execution" => entry,
+               "review" => entry
+             }
     end
   end
 end

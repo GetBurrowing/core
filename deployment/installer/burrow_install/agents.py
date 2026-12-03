@@ -51,8 +51,10 @@ NODE_VERSION=22.23.3
 BUN_VERSION=1.4.2
 CLAUDE_CODE_VERSION=2.1.295
 CODEX_VERSION=0.162.0
-# burrow-cli v0.17.1 (GetBurrowing/burrow-cli 9a8ef75, PR #57): the plugin bun install is bounded (90 s per attempt, tree kill, two retries); 0.15.0 added --remote-terminal.
-BURROW_CLI_REF=9a8ef75be6961d4aa61c09ab35bec3d3accf922f
+# The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
+PI_CODING_AGENT_VERSION=1.7.0
+# burrow-cli v0.26.1 (1b33a4a, PR #70): the Claude channel entry names a burrow launcher that exists (this image installs it outside every agent home) and an entry naming a missing command is rewritten at the next start; v0.26.0 (f8ff080, PR #69): status --json reports each Claude session's real channel state, a live session restarts on a changed token, one watchdog per init; 0.25.0 (d38d83e, PR #68): launch-warnings consent, UTF-8 tmux. v0.24.0 (6f905f1, PR #67): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
+BURROW_CLI_REF=1b33a4aa67984f376274d9c2d39195b40faa737f
 """
 
 # services/agent-host/packaging/sudoers-burrow-agents, verbatim.
@@ -147,8 +149,24 @@ EXEC_MODE = 0o755
 # Claude Code 2.x needs node >= 22 and Ubuntu noble ships 18, so
 # install-tools.sh installs the pinned node from nodejs.org. Chromium is a
 # snap on noble (its apt package is a transitional wrapper), installed by the
-# setup script.
-FULL_MACHINE_PACKAGES = ["tmux", "git", "curl", "ca-certificates", "xz-utils", "unzip", "cron"]
+# setup script. bubblewrap is the sandbox an openai_compatible agent's engine
+# runs in (core task 01a2337d; services/agent-host/src/sandbox.ts).
+FULL_MACHINE_PACKAGES = [
+    "tmux",
+    "git",
+    "curl",
+    "ca-certificates",
+    "xz-utils",
+    "unzip",
+    "cron",
+    "bubblewrap",
+]
+
+# The bwrap AppArmor profile (Ubuntu's restriction on unprivileged user
+# namespaces) is NOT written here: it grants every local user user namespaces
+# through /usr/bin/bwrap, so the agent host writes it only while an
+# openai_compatible agent is enabled and removes it after (core task
+# 01a2337d stage 4, services/agent-host/src/apparmor.ts).
 
 
 def _header(plan):
@@ -208,6 +226,19 @@ def setup_unit(plan):
 
 def setup_script(plan, image):
     pull = "never" if plan.images_preloaded else "missing"
+    # Core's updater moves core only; this script is what moves the daemon. It
+    # used to take any local copy of the image (`--pull missing` alone), so a
+    # reboot or a restart of this unit reinstalled the boot-day daemon: one
+    # install's host was still the 31 Oct build when its core started asking
+    # for Claude logins, which that build silently ignores. Pull first; a
+    # failed pull (an offline boot) keeps the local image rather than leaving
+    # the install with no agent host.
+    refresh = ""
+    if not plan.images_preloaded:
+        refresh = (
+            'docker pull "$image" >/dev/null'
+            f' || echo "{SETUP_SCRIPT}: pull failed; using the local $image" >&2\n'
+        )
     trust = ""
     if plan.tls == "internal":
         trust = f"""\
@@ -227,7 +258,7 @@ getent group {AGENTS_GROUP} >/dev/null || groupadd --system {AGENTS_GROUP}
 {trust}# Agents reach core at its public URL, through Caddy on this host.
 grep -q ' {plan.primary}$' /etc/hosts || printf '127.0.0.1 {plan.primary}\\n' >> /etc/hosts
 # The daemon ships in the agent-host image, the artefact `contained` runs.
-ctr="$(docker create --pull {pull} "$image")"
+{refresh}ctr="$(docker create --pull {pull} "$image")"
 trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
 rm -rf "$dest.incoming"
 docker cp "$ctr:{INSTALL_ROOT}/agent-host" "$dest.incoming"
