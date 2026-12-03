@@ -49,7 +49,7 @@ defmodule PlatformWeb.CalendarLive.Components do
   @meet_now_filter_above 8
 
   attr(:id, :string, required: true)
-  attr(:variant, :atom, default: :ghost, values: [:ghost, :sheet])
+  attr(:variant, :atom, default: :ghost, values: [:ghost, :pane, :sheet])
   attr(:projects, :list, default: [])
   attr(:default_project_id, :string, default: nil)
   attr(:filter, :string, default: "")
@@ -76,6 +76,8 @@ defmodule PlatformWeb.CalendarLive.Components do
   announced once. The page's failure line (`meet_now_failure/1`) clears
   those attributes when it mounts; a success navigates away.
 
+  `:pane` is the same pill stretched across the desktop list pane's row,
+  its list opening from the left edge so the pane does not clip it.
   `:ghost` is the desktop pill, its list a popover under the button (the
   split and menu of `MeetingBarLive`'s Leave control). `:sheet` is the phone
   New sheet's row: `Meet now` over `In <project>`, with a visible `Change`
@@ -135,7 +137,7 @@ defmodule PlatformWeb.CalendarLive.Components do
         <.icon name="hero-video-camera" class="size-3.5 shrink-0" />
         <span class="grid min-w-0 text-left">
           <span
-            :if={@variant == :ghost}
+            :if={@variant != :sheet}
             class="col-start-1 row-start-1 flex min-w-0 items-baseline gap-1 phx-click-loading:invisible"
           >
             <span class="shrink-0">Meet now</span>
@@ -198,7 +200,7 @@ defmodule PlatformWeb.CalendarLive.Components do
         class={meet_now_class(@variant, :caret)}
       >
         <span :if={@variant == :sheet}>Change</span>
-        <.icon :if={@variant == :ghost} name="hero-chevron-down" class="size-3.5" />
+        <.icon :if={@variant != :sheet} name="hero-chevron-down" class="size-3.5" />
       </button>
       <span
         :if={@split?}
@@ -308,7 +310,7 @@ defmodule PlatformWeb.CalendarLive.Components do
   end
 
   defp meet_now_caret_label(:sheet), do: "Change project for Meet now"
-  defp meet_now_caret_label(:ghost), do: "Choose a project for Meet now"
+  defp meet_now_caret_label(_ghost_or_pane), do: "Choose a project for Meet now"
 
   defp meet_now_starting_id(id, project_id), do: "#{id}-starting-#{project_id}"
   defp meet_now_announce_id(id, project_id), do: "#{id}-announce-#{project_id}"
@@ -428,9 +430,9 @@ defmodule PlatformWeb.CalendarLive.Components do
   @meet_now_item "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold text-base-content hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
 
   defp meet_now_class(:ghost, :alone_wrap), do: "inline-flex min-w-0"
-  defp meet_now_class(:ghost, :alone), do: [@ghost_btn, "min-w-0"]
+  defp meet_now_class(:ghost, :alone), do: [@ghost_btn, "min-w-0 overflow-hidden"]
   defp meet_now_class(:ghost, :wrap), do: "relative inline-flex min-w-0"
-  defp meet_now_class(:ghost, :main), do: [@ghost_btn, "min-w-0 rounded-r-none"]
+  defp meet_now_class(:ghost, :main), do: [@ghost_btn, "min-w-0 overflow-hidden rounded-r-none"]
 
   defp meet_now_class(:ghost, :caret),
     do:
@@ -441,6 +443,21 @@ defmodule PlatformWeb.CalendarLive.Components do
       "absolute right-0 top-full z-[60] mt-1.5 hidden max-h-80 w-max min-w-44 max-w-64 overflow-y-auto rounded-xl border border-edge bg-base-100 p-1 text-base-content shadow-lg"
 
   defp meet_now_class(:ghost, :item), do: @meet_now_item
+
+  defp meet_now_class(:pane, :alone_wrap), do: "flex min-w-0 flex-1"
+  defp meet_now_class(:pane, :alone), do: [@ghost_btn, "min-w-0 flex-1 overflow-hidden"]
+  defp meet_now_class(:pane, :wrap), do: "relative flex min-w-0 flex-1"
+
+  defp meet_now_class(:pane, :main),
+    do: [@ghost_btn, "min-w-0 flex-1 overflow-hidden rounded-r-none"]
+
+  defp meet_now_class(:pane, :caret), do: meet_now_class(:ghost, :caret)
+
+  defp meet_now_class(:pane, :menu),
+    do:
+      "absolute left-0 top-full z-[60] mt-1.5 hidden max-h-80 w-max min-w-full max-w-[15.25rem] overflow-y-auto rounded-xl border border-edge bg-base-100 p-1 text-base-content shadow-lg"
+
+  defp meet_now_class(:pane, :item), do: @meet_now_item
 
   defp meet_now_class(:sheet, :alone_wrap), do: "mt-2 flex w-full"
   defp meet_now_class(:sheet, :alone), do: [@sheet_btn, "w-full rounded-full px-4"]
@@ -483,11 +500,20 @@ defmodule PlatformWeb.CalendarLive.Components do
       aria-label="Calendar navigation"
       data-role="calendar-list-pane"
     >
-      <div class="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-edge px-3">
-        <h2 class="m-0 flex-1 text-[17px] font-[650]">Calendar</h2>
+      <%!-- With meetings, Meet now and + New share a second row so Meet now
+           can name its project (canvas 01a23c30, "Desktop list pane"); the
+           DOM order keeps the tab order Meet now, caret, New. --%>
+      <div class={[
+        "flex shrink-0 flex-wrap items-center gap-1.5 border-b border-edge px-3",
+        if(@meetings_on, do: "pb-2.5 pt-3", else: "h-[52px]")
+      ]}>
+        <h2 class={["m-0 flex-1 text-[17px] font-[650]", @meetings_on && "basis-full pb-1"]}>
+          Calendar
+        </h2>
         <.meet_now_button
           :if={@meetings_on}
           id="calendar-list-meet-now"
+          variant={:pane}
           projects={@meet_now_projects}
           default_project_id={@meet_now_default_id}
           filter={@meet_now_filter}
