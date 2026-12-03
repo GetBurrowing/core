@@ -1,0 +1,2 @@
+status: 302
+<html><body>You are being <a href="/start">redirected</a>.</body></html>

@@ -806,14 +806,17 @@ defmodule Platform.Chat.AttentionRouter do
   def caller_suppressed?(%{metadata: %{"attention" => "none"}}), do: true
   def caller_suppressed?(_), do: false
 
-  @untrusted_inbound_sources ~w(email_inbound federation_inbound)
+  @untrusted_inbound_sources ~w(email_inbound federation_inbound support_inbound)
 
   @doc """
   True for a message whose text came from OUTSIDE this install and was posted
   by a system participant on its behalf: `metadata["source"]` is
   `"email_inbound"` (the Email module's inbound poller, task 01a0cf21
   stage 3) or `"federation_inbound"` (a peer install's shared-space message,
-  `Platform.Federation.Peers.Ingest`, task 01a0d90f stage 5). Such a message
+  `Platform.Federation.Peers.Ingest`, task 01a0d90f stage 5) or
+  `"support_inbound"` (a vendor support agent's message, stamped by
+  `Platform.SupportAccess.stamp_message_source/1`, task 01a232d8 stage 3,
+  ADR 0064). Such a message
   never produces an agent routing decision, and never fires a chat-pattern
   responsibility (`Platform.Responsibilities.Router`).
   """

@@ -118,6 +118,7 @@ defmodule PlatformWeb.ShellLive do
         # subscribe and get their own scoped count.
         if is_binary(raw_user_id), do: Inbox.subscribe(raw_user_id)
         if is_binary(raw_user_id), do: AccessLive.subscribe(raw_user_id)
+        if is_binary(raw_user_id), do: Platform.SupportAccess.subscribe()
 
         socket
         |> start_async(:shell_chat_space_ids, fn ->
@@ -190,6 +191,9 @@ defmodule PlatformWeb.ShellLive do
       # dead render and for an unknown zone; `PlatformWeb.MaskNamesLabel`
       # then prints UTC and says so.
       |> assign(:mask_zone, mask_zone(socket))
+      # Vendor support banner (task 01a1b362 stage 2): every live session,
+      # read on mount and re-read on `{:support_access_changed, _}`.
+      |> assign_support_banner(user_record)
       |> assign(:meeting_active, false)
       |> assign(:meeting_space_id, nil)
       |> assign(:meeting_space_name, nil)
@@ -268,6 +272,44 @@ defmodule PlatformWeb.ShellLive do
       # the event.
       |> push_app_badge()
       |> maybe_seed_meeting_state(raw_user_id)
+      # Vendor support (task 01a1b362 stage 2): a session started or ended,
+      # or the switch changed. Re-read the banner, then let a view that shows
+      # more (SettingsLive's Support card) refresh through
+      # `on_support_access_changed/1`, the `on_access_changed/1` shape.
+      # Halts: no view handles the message itself.
+      |> attach_hook(:support_access, :handle_info, fn
+        {:support_access_changed, _}, socket ->
+          socket = assign_support_banner(socket, socket.assigns[:current_user_record])
+
+          socket =
+            if function_exported?(socket.view, :on_support_access_changed, 1),
+              do: socket.view.on_support_access_changed(socket),
+              else: socket
+
+          {:halt, socket}
+
+        _msg, socket ->
+          {:cont, socket}
+      end)
+      # The banner's End now (task 01a232d8 stage 3, ADR 0064): the owner or
+      # any install admin ends every live visit from whichever page they are
+      # on. `SupportAccess.end_session/2` re-checks who may.
+      |> attach_hook(:support_banner_end, :handle_event, fn
+        "end_support_sessions", _params, socket ->
+          user = socket.assigns[:current_user_record]
+
+          if PlatformWeb.SettingsLive.Support.support_admin?(user) do
+            Enum.each(
+              Platform.SupportAccess.active_sessions_all(),
+              &Platform.SupportAccess.end_session(user, &1.id)
+            )
+          end
+
+          {:halt, assign_support_banner(socket, user)}
+
+        _event, _params, socket ->
+          {:cont, socket}
+      end)
       |> attach_hook(:track_path, :handle_params, fn params, url, socket ->
         uri = URI.parse(url)
 
@@ -1258,6 +1300,14 @@ defmodule PlatformWeb.ShellLive do
       PlatformWeb.AdminAgentsAcrossOrgsLive ->
         "Agents across organisations"
 
+      # Task 01a23287 stage 5: the fallback would print "Rollup" and
+      # "AdminHeadquarters". Both views exist only on a linked install.
+      PlatformWeb.RollupLive ->
+        "Locations"
+
+      PlatformWeb.AdminHeadquartersLive ->
+        "Headquarters"
+
       _ ->
         view
         |> Module.split()
@@ -1382,6 +1432,30 @@ defmodule PlatformWeb.ShellLive do
       ^before -> socket
       updated -> assign(socket, :mask_names?, Accounts.mask_names?(updated))
     end
+  end
+
+  # Every signed-in viewer sees the banner while a session is live: it is the
+  # honesty mechanism, so it is not limited to admins. "Details" links to
+  # Settings → Support only for a viewer who can see that card.
+  # Only on an install with a vendor key configured: without one no session
+  # can be issued, and every other install's shell mount stays one query
+  # lighter (tasks_live_switch_budget_test).
+  defp assign_support_banner(socket, %Accounts.User{} = user) do
+    if Platform.SupportAccess.Config.configured?(),
+      do: assign_live_support_banner(socket, user),
+      else: assign_support_banner(socket, nil)
+  end
+
+  defp assign_support_banner(socket, _user) do
+    socket
+    |> assign(:support_sessions, [])
+    |> assign(:support_details?, false)
+  end
+
+  defp assign_live_support_banner(socket, user) do
+    socket
+    |> assign(:support_sessions, Platform.SupportAccess.active_sessions_all())
+    |> assign(:support_details?, PlatformWeb.SettingsLive.Support.support_admin?(user))
   end
 
   defp mask_zone(socket) do

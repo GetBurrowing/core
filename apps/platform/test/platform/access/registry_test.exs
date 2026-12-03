@@ -41,12 +41,19 @@ defmodule Platform.Access.RegistryTest do
   @destinationless_entries [:activity]
 
   defp entry_keys,
-    do: Enum.map(Registry.rail_entries(), & &1.key) -- (@destinationless_entries ++ games_off())
+    do:
+      Enum.map(Registry.rail_entries(), & &1.key) --
+        (@destinationless_entries ++ games_off() ++ locations_off())
 
   # `:games` (task 01a1557a-efdd stage 1) is a destination only while an
   # extension registers the game_stream kind (its `enabled?`, as Mail's is
   # `:mail_enabled`); its registry entry is declared regardless.
   defp games_off, do: if(Platform.Files.Browser.games_enabled?(), do: [], else: [:games])
+
+  # `:locations` (task 01a23287 stage 5) is a destination only on a rollup
+  # headquarters install (its `enabled?` is `Platform.Rollup.Link.parent?/0`);
+  # its registry entry is declared regardless, like `:games`.
+  defp locations_off, do: if(Platform.Rollup.Link.parent?(), do: [], else: [:locations])
 
   describe "core registry (no extensions)" do
     setup do

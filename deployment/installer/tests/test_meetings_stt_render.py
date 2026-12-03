@@ -56,6 +56,11 @@ from burrow_install.validate import validate, warnings
 # full_machine agent-host lines (the bubblewrap package, the
 # PI_CODING_AGENT_VERSION pin and the BURROW_CLI_REF bump in versions.env, later
 # re-pinned to burrow-cli 0.26.1), none of them a meetings name.
+# Core task 01a232d8 stage 3 re-pinned the user-data hash when the goldens moved
+# to storing gz+b64 entries decoded (task 01a1b362's check_golden) and the VAPID
+# and agent-host setup scripts joined the compressed set: the golden decoded
+# from main's copy differs only in those entries' encoding and content-label
+# lines, none of them a meetings name.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
     (
@@ -65,7 +70,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "87d54091f0530629dfe329911451be0c1e366a33599dcb0e5eb4769f5789884b",
+    ): "58fda1b41d5302d498098c8423aa1bcbe2183936769d443bb671aae53ee12ae1",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

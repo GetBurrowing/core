@@ -112,6 +112,22 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a23287 stage 3: `export/1` casts a batch id (an operator argument, and a download route param from stage 5 on) with Platform.UUID.cast/1 before `Repo.get(SentBatch)`; a malformed id is `{:error, :not_found}`"},
+    {"platform/rollup/ledger.ex", :get, "SentBatch", 1, :must_cast,
+     "task 01a23287 stage 3: `export/1` reaches `Repo.get(SentBatch, uuid)` only with the id Platform.UUID.cast/1 returned"},
+    {"platform/rollup/intake.ex", :get, "Child", 2, :safe_internal,
+     "task 01a23287 stage 3: `rollup_children`'s primary key `child_install_id` is a :string column (`Platform.Rollup.Child`), so Repo.get cannot raise Ecto.Query.CastError on any binary; the id comes from the parent link answer or a matched child row"},
+    {"platform/rollup/limits.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a23287 stage 1: (1) `check_target/2` casts a space limit's `target_id` (a LiveView event value from stage 5 on) with Platform.UUID.cast/1 before the `s.id == ^id` exists? query, and a malformed id is `{:error, :not_a_channel}`; (2) `fetch/1` casts `clear/2`'s limit id before `Repo.get(RollupLimit)`, and a malformed id is `{:error, :not_found}`. Pinned by limits_test.exs \"malformed ids are refused, not raised\""},
+    {"platform/rollup/limits.ex", :get, "RollupLimit", 1, :must_cast,
+     "task 01a23287 stage 1: `fetch/1` reaches `Repo.get(RollupLimit, id)` only with the id Platform.UUID.cast/1 returned; a malformed id is nil, so `clear/2` answers `{:error, :not_found}`"},
+    {"platform/rollup/entries.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a23287 stage 5, moved out of rollup_live.ex at deploy: `get_entry/1` casts its id (the `/rollup/entries/:id` URL path segment from RollupLive's `:entry` action) with Platform.UUID.cast/1 before `Repo.get(Entry)`; a malformed id is nil and renders the 'isn't at headquarters any more' page, never a raise"},
+    {"platform/rollup/entries.ex", :get, "Entry", 1, :must_cast,
+     "task 01a23287 stage 5, moved out of rollup_live.ex at deploy: `get_entry/1` reaches `Repo.get(Entry, uuid)` only with the id Platform.UUID.cast/1 returned"},
+    {"platform/rollup/entries.ex", :get, "FeedItem", 1, :safe_internal,
+     "task 01a23287 stage 5, moved out of rollup_live.ex at deploy: `get_feed_item/1`'s only caller is RollupLive.hit_href/1, which passes the `id` of a `Platform.Rollup.Search.search/1` hit of kind message, which that query selects from `rollup_feed_items.id` (a UUIDv7 primary key), so it is canonical by construction; no URL or event value reaches it"},
     {"platform_web/live/admin_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`handle_event(\"agent_usage_resume\")` guards the LiveView `agent_id` param before it reaches Agent's UUIDv7 primary key; a malformed id is a flash, not a raise"},
     {"platform_web/components/agent_usage_panel.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -986,6 +1002,18 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/skills.ex", :get_by, "SkillAttachment", 1, :safe_internal,
      "keyed `skill_id:` + `entity_type:` + `entity_id:`; `detach_skill/3` is called with ids the attach path already resolved to rows"},
     # ── Tasks (sibling-owned) ──────────────────────────────────────────
+    {"platform/support_access.ex", :get, "Session", 3, :must_cast,
+     "task 01a1b362 stage 1: `session_allows?/3` reads the `:support_session_id` from the browser session and `get_session/1` takes an id from the host-written shell events JSONL or the owner's End session button; both check Platform.UUID.valid?/1 first and answer false / nil. The third, in `consume_sign_in_code/2`, uses the support_session_id an UPDATE ... RETURNING selected from a `support_sign_in_codes` row (a :binary_id FK)"},
+    {"platform/support_access.ex", :get, "Agent", 1, :safe_internal,
+     "task 01a232d8 stage 3: `revoke_support_runtime/1` reads `agent_id` off the `%AgentRuntime{}` it has just loaded through the session row's `runtime_id` FK, a :binary_id FK to agents"},
+    {"platform/support_access.ex", :get, "AgentRuntime", 3, :safe_internal,
+     "task 01a232d8 stage 3: `revoke_support_runtime/1`, `after_sessions_ended/1` and `end_confirmation/2` each read `runtime_id` off a `%Session{}` loaded from `support_sessions` (a :binary_id FK to agent_runtimes), never from a request"},
+    {"platform/support_access.ex", :get!, "Session", 1, :safe_internal,
+     "task 01a232d8 stage 3: `vendor_end/3` re-reads `ended.id` off the `%Session{}` its own transaction locked; the request's session id was already guarded by `get_session/1`'s Platform.UUID.valid?/1"},
+    {"platform/support_access.ex", :get, "User", 1, :safe_internal,
+     "task 01a1b362 stage 1: `retire_support_user/2` reads `user_id` off a `support_sessions` row the same transaction locked, a :binary_id FK to users"},
+    {"platform/support_access.ex", :get_by, "User", 1, :safe_internal,
+     "task 01a1b362 stage 1: `support_user/1` looks up by `email:`, a :string column (the operator email from a signature-verified grant), so no cast can raise"},
     {"platform/tasks.ex", :get, "Agent", 1, :flagged_sibling_owned,
      "`planner_display_name/1` — sibling-owned by the ADR-0046 stack — RECORD, DO NOT EDIT"},
     {"platform/tasks.ex", :get, "Epic", 1, :flagged_sibling_owned,
@@ -1223,6 +1251,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "experiment_subject/1 (task 01a10a44 stage 2) reads `task.id` off the `%Task{}` ContextAssembler loaded by primary key; the guard only keeps a hand-built map out of the experiments resolver, and a failing id falls back to the surface's control keys"},
     {"platform/skills.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "get_skill/1 and resolve_skills/1. get_skill/1's nil is what routes a slug to the get_by(Skill, slug:) branch, which is designed traffic for skill_get"},
+    {"platform/support_access.ex", :platform_uuid_guard, "-", 4, :safe_internal,
+     "task 01a1b362 stage 1: `session_allows?/3` guards the browser session's support_session_id and `get_session/1` guards a host- or owner-supplied id before `Repo.get(Session, _)`; used as booleans, the original string passed on only when valid. 2 -> 3 at stage 2: `support_marks/2` filters the member-list user ids with it before `where: u.id in ^ids`, so a malformed id is dropped, never cast. 3 -> 4 at task 01a232d8 stage 3: `support_participant?/1` guards the message attrs' participant_id before `where: p.id == ^participant_id`, answering false"},
     {"platform/tasks/canvas_attachments.ex", :platform_uuid_guard, "-", 7, :safe_internal,
      "ensure_canvas_attachable/1 on the canvas_attach MCP payload's canvas_id, plus list_canvas_tasks/1 (task 019e2c4b stage 1). The second is the same class: its canvas_id reaches the reverse lookup from the /canvases/:id URL segment via Platform.Chat.CanvasAccess, and `where: a.canvas_id == ^id` raises the SAME CastError a bare Repo.get would, so the guard folds a malformed id into an empty list. Back to 3 at task 01a1559a stage 1: `load_live_task/1` guards the task_id before the gate (the guard had moved to a task-binding module in task 019fb581 stage 3; that module was deleted and the guard came home). 3 -> 7 at task 01a1559a stage 2: `detach_canvas_from_stack/3` guards the raw `stack_detach_canvas` canvas_id before `where: a.canvas_id == ^canvas_id` (a malformed id detaches nothing), `list_stack_canvases/1` and `stack_coverage/2` guard the stack_id a LiveView param will supply (stage 4) before `where: t.stack_id == ^stack_id`, and `stack_coverage/2` guards the canvas_id before its count; each folds a malformed id into the empty answer"},
     {"platform/tasks/context_hydrator.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1290,6 +1320,23 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a23287 stage 3: `latest/0` and `cursor/0` pin no id at all
+    # (newest row, newest accepted cursor).
+    "platform/rollup/ledger.ex" => 2,
+    # Task 01a23287 stage 1: `active_row/2` (two clauses) pins a limit's
+    # category and target id. `set/3` reaches it only after the changeset is
+    # valid and `check_target/2` cast a space target, so the target is nil or
+    # a canonical UUID.
+    "platform/rollup/limits.ex" => 2,
+    # Task 01a23287 stage 5: `child_view/2`'s `last_accepted_at/0` pins no id
+    # (the newest accepted batch).
+    "platform/rollup/status.ex" => 1,
+    # Task 01a23287 stage 5 (moved out of rollup_live.ex at deploy):
+    # `get_feed_item/2`, `section_for_item/2` and `section_location_name/1`
+    # pin `rollup_feed_items.child_install_id` / `item_id` and
+    # `rollup_entry_sections.location_install_id` / `source_item_ids`, all
+    # :string columns, so a URL value cannot raise Ecto.Query.CastError.
+    "platform/rollup/entries.ex" => 3,
     # Task 01a1934d stage 5: `acknowledged?/1` pins the viewer's user id,
     # already checked with Platform.UUID.valid?/1 in the same function.
     "platform/chat/ai_disclosure.ex" => 1,
@@ -1437,6 +1484,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # integer guarded positive by `extract_issue/1`); no id is pinned, so
     # nothing boundary-reachable can raise Ecto.Query.CastError there.
     "platform/feedback/intake.ex" => 1,
+    # Task 01a1b362 stage 1: 0 -> 2. Triaged by hand: `audit/2`'s chain-head
+    # read pins no id (`like(event_type, "support.%")`, newest first), and
+    # `end_expired/1`'s `where: s.id == ^id` takes an id its own preceding
+    # query selected from `support_sessions`.
+    # Task 01a232d8 stage 3: 2 -> 3. `runtime_session/1` pins
+    # `s.runtime_id == ^id` with `id` read off a loaded `%AgentRuntime{}`
+    # struct (its :binary_id primary key), never a request value.
+    "platform/support_access.ex" => 3,
     # Task 01a0cf21 stage 5. drafts.ex: 0 → 2 — `get/2` and `fetch_draft/1`,
     # each pinning an id behind Platform.UUID.valid?/1 in the same
     # expression (recorded in @inventory).

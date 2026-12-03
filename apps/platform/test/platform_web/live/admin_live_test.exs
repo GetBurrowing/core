@@ -95,7 +95,9 @@ defmodule PlatformWeb.AdminLiveTest do
       root_admin?: false,
       connect_ai?: false,
       meetings_line: "Meetings: all working",
-      agent_usage: nil
+      agent_usage: nil,
+      # Task 01a23287 stage 5: the Headquarters card (a rollup location only).
+      rollup_child?: false
     })
     |> rendered_to_string()
   end

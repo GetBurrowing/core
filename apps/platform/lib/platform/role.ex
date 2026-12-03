@@ -214,6 +214,9 @@ defmodule Platform.Role do
     Platform.Calendar.BookingRateLimit,
     Platform.SignIn.EmailSetupRateLimit,
     Platform.Feedback.BrokerRateLimit,
+    # Grant-request junk counters (task 01a1b362): read by the grant
+    # endpoint's gate, so it serves requests.
+    Platform.SupportAccess.JunkLimit,
     Platform.Push.APNsFinch,
     Platform.Chat.ContextSummaryCache,
     Platform.Chat.ReplyFailure.Dedupe,
@@ -276,6 +279,9 @@ defmodule Platform.Role do
     Platform.Vault.RefreshWorker,
     Platform.Chat.AttachmentReaper,
     Platform.Chat.AdHocFreezeListener,
+    # Support session sweeper (task 01a1b362): a timer writing the DB and
+    # the host state file, one per install.
+    Platform.SupportAccess.Sweeper,
     Platform.Responsibilities.Registry,
     Platform.Responsibilities.Router,
     Platform.Responsibilities.CutoverMonitor,
@@ -307,6 +313,14 @@ defmodule Platform.Role do
     # Polls Burrow Cloud's install link on a timer and applies it (task
     # 01a22918 stage 1): it acts. `:ignore` unless the link env is set.
     Platform.Hosting.CloudLink,
+    # Franchise rollup (task 01a23287 stage 3): a location's timed push to
+    # its headquarters and headquarters' raw-item purge. Both act on a
+    # timer and `:ignore` unless the install holds that role.
+    Platform.Rollup.Pusher,
+    Platform.Rollup.Sweeper,
+    # Stage 4: headquarters' timed curator calls, `:ignore` unless the
+    # role is parent.
+    Platform.Rollup.Curation,
     # Scheduled pack application belongs to the full node only.
     Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
@@ -341,7 +355,11 @@ defmodule Platform.Role do
     Platform.Memory.Insights.Disseminator,
     # Each node would send its own batch under one install id.
     Platform.Sharing.UsageBatcher,
-    Platform.InstructionPacks.Poller
+    Platform.InstructionPacks.Poller,
+    # Each node would push the same rollup feed to headquarters.
+    Platform.Rollup.Pusher,
+    # Each node would send the same queued items to the curator.
+    Platform.Rollup.Curation
   ]
 
   # ── stage 4 tables ─────────────────────────────────────────────────────
@@ -608,6 +626,20 @@ defmodule Platform.Role do
       class: :background,
       note:
         "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/rollup/pusher.ex",
+      class: :background,
+      note:
+        "a rollup location's feed push to its headquarters install on its own timer, full node only, `:ignore` unless the role is child (task 01a23287 stage 3)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/rollup/curation.ex",
+      class: :background,
+      note:
+        "rollup headquarters' calls to the curator on its own timer, full node only, `:ignore` unless the role is parent (task 01a23287 stage 4)"
     },
     %{
       kind: :http,

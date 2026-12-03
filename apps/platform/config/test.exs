@@ -482,6 +482,10 @@ config :platform, :github_webhook_secret, "test-github-webhook-secret"
 # tests.
 config :platform, :start_summarizer_sweeper, false
 
+# Vendor support sweeper (task 01a1b362 stage 1): a DB-touching tick would
+# run outside the sandbox. Tests call `Platform.SupportAccess.sweep/1`.
+config :platform, :start_support_access_sweeper, false
+
 # CandidateSweeper (task 01a03fba stage 3). Off in test: it is a
 # one-second tick that mints tasks and canvases, so an ambient instance
 # would fire other suites' candidates from outside their DataCase
@@ -698,6 +702,14 @@ config :platform, :designer_loop_mode, :sync
 # outbound request goes to a `Req.Test` stub of the module's name; no host
 # ever resolves in a test.
 config :platform, :burrow_cloud_link_req_options, plug: {Req.Test, Platform.Hosting.CloudLink}
+
+# Franchise rollup (task 01a23287 stage 3): a location's push to its
+# headquarters goes to a `Req.Test` stub, and linking does not start
+# processes under the application supervisor (tests start their own).
+config :platform, :rollup_req_options, plug: {Req.Test, Platform.Rollup.Pusher}
+# Stage 4: headquarters' curator calls go to a `Req.Test` stub too.
+config :platform, :rollup_curator_req_options, plug: {Req.Test, Platform.Rollup.Curation}
+config :platform, :rollup_supervise_on_link, false
 
 config :platform, :meetings_stt_relay_req_options,
   plug: {Req.Test, PlatformWeb.MeetingSttRelayController}

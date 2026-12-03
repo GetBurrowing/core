@@ -20,6 +20,12 @@ defmodule Platform.Hosting.CloudLink do
       and no token was sent or held (the cloud then rotates one). The token
       itself is never sent back.
 
+  The same answer carries `rollup` (task 01a23287 stage 3), applied after
+  the gateway by `Platform.Rollup.Link.apply_link/1`; a newly received
+  rollup token is acked with `{"status": "rollup_token_applied",
+  "token_sha256_prefix": <12 hex>}`. `rollup: null` writes and sends
+  nothing, and a rollup failure never changes the gateway outcome.
+
   Polled every `config :platform, :burrow_cloud_link_poll_ms` (default
   300_000) and on demand (`refresh/0`, the admin panel). A 404, a timeout or
   any other failure keeps the last applied state (GatewayRoute caches it in
@@ -32,6 +38,7 @@ defmodule Platform.Hosting.CloudLink do
   require Logger
 
   alias Platform.Hosting.GatewayRoute
+  alias Platform.Rollup.Link
 
   @default_poll_ms 300_000
   @timeout_ms 10_000
@@ -70,7 +77,7 @@ defmodule Platform.Hosting.CloudLink do
   @impl GenServer
   def init(settings) do
     send(self(), :poll)
-    {:ok, Map.put(settings, :acked, nil)}
+    {:ok, settings |> Map.put(:acked, nil) |> Map.put(:rollup_acked, nil)}
   end
 
   @impl GenServer
@@ -93,28 +100,69 @@ defmodule Platform.Hosting.CloudLink do
   defp poll(state) do
     case fetch(state) do
       {:ok, link} ->
-        case GatewayRoute.apply_link(link) do
-          {:ok, {:stored, fp}} ->
-            # The 50%/90% agent usage notices (task 01a22e24 stage 3),
-            # throttled and off this process.
-            _ = Platform.Hosting.UsageNotices.maybe_check()
-            {{:ok, :stored}, ack_stored(state, fp)}
-
-          {:ok, :token_missing} ->
-            _ = ack(state, %{status: "token_missing"})
-            {{:ok, :token_missing}, %{state | acked: nil}}
-
-          {:ok, :off} ->
-            {{:ok, :off}, %{state | acked: nil}}
-
-          {:error, code} ->
-            log(code)
-            {{:error, code}, state}
-        end
+        {reply, state} = apply_gateway(state, link)
+        # The rollup rides the same answer (task 01a23287 stage 3) and is
+        # applied AFTER the gateway, in its own step: whatever it does, the
+        # gateway's outcome above is the reply.
+        {reply, apply_rollup(state, link)}
 
       {:error, code} ->
         log(code)
         {{:error, code}, state}
+    end
+  end
+
+  defp apply_gateway(state, link) do
+    case GatewayRoute.apply_link(link) do
+      {:ok, {:stored, fp}} ->
+        # The 50%/90% agent usage notices (task 01a22e24 stage 3),
+        # throttled and off this process.
+        _ = Platform.Hosting.UsageNotices.maybe_check()
+        {{:ok, :stored}, ack_stored(state, fp)}
+
+      {:ok, :token_missing} ->
+        _ = ack(state, %{status: "token_missing"})
+        {{:ok, :token_missing}, %{state | acked: nil}}
+
+      {:ok, :off} ->
+        {{:ok, :off}, %{state | acked: nil}}
+
+      {:error, code} ->
+        log(code)
+        {{:error, code}, state}
+    end
+  end
+
+  # `rollup: null` on a never-linked install writes nothing and sends
+  # nothing (`Platform.Rollup.Link.apply_link/1`). A token received in this
+  # answer is acked once by its sha256 prefix, as `ack_stored/2` does for
+  # the gateway token. Any failure here is logged and changes nothing else.
+  defp apply_rollup(state, link) do
+    case Link.apply_link(link) do
+      {:ok, {role, fp}} ->
+        _ = Platform.Rollup.Supervision.ensure_started(role)
+        ack_rollup(state, fp)
+
+      {:ok, _none_or_cleared} ->
+        %{state | rollup_acked: nil}
+
+      {:error, code} ->
+        log("rollup_#{code}")
+        state
+    end
+  rescue
+    _ ->
+      log("rollup_failed")
+      state
+  end
+
+  defp ack_rollup(state, nil), do: state
+  defp ack_rollup(%{rollup_acked: fp} = state, fp), do: state
+
+  defp ack_rollup(state, fp) do
+    case ack(state, %{status: "rollup_token_applied", token_sha256_prefix: fp}) do
+      :ok -> %{state | rollup_acked: fp}
+      :error -> state
     end
   end
 

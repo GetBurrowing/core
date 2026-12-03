@@ -122,6 +122,9 @@ defmodule Platform.Design.PlaceholderContrastTest do
     # The admin cohost page's Name field, "e.g. Studio" (task 01a22de1
     # stage 3): no placeholder: utility, so the base ::placeholder rule.
     "platform_web/live/admin_meeting_cohost_live.html.heex" => :global_default,
+    # Headquarters' rollup search, "Search across locations" (task 01a23287
+    # stage 5): no placeholder: utility, so the base ::placeholder rule.
+    "platform_web/live/rollup_live.html.heex" => :global_default,
     # The v4 event editor's Title/Notes and the settings page's iCal URL
     # and Label fields (task 01a18d9f stages 2-3): `.cal-input::placeholder`
     # paints --color-subtle in app.css.
