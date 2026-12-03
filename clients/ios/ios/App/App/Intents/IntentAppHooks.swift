@@ -33,9 +33,11 @@ enum IntentAppHooks {
         VoiceLauncher.send = { await VoiceTurnRunner.shared.send() }
         VoiceLauncher.cancel = { VoiceTurnRunner.shared.cancel() }
         // A turn iOS would not start in the background (device rev 4)
-        // starts natively the moment the app it opened is in front.
+        // starts natively the moment the app it opened is in front. Only a
+        // runner a tap already built can hold one: an ordinary launch or
+        // foreground does not build it.
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in await VoiceTurnRunner.shared.appDidBecomeActive() }
+            Task { @MainActor in await VoiceTurnRunner.existing?.appDidBecomeActive() }
         }
     }
 
