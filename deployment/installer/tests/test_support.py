@@ -340,7 +340,7 @@ class RenderTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-support-shell": SHELL,
             "/opt/burrow/bin/burrow-support-setup": SETUP,
         }
-        # Small enough that it ships as is (templates.SMALLER_BY).
+        # Small enough that it ships as is (templates.gz_entry_smaller).
         self.assertIn(
             '"/opt/burrow/bin/burrow-support-agent-shell"\n    owner: "root:root"\n'
             '    permissions: "0755"\n    content: |',

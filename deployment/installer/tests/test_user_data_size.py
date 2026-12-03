@@ -22,7 +22,7 @@ Core task 01a232d8 stage 4 added the support agent's host pieces (the agent
 mode of burrow-support-shell, its wrapper, a second sshd Match block). Before
 any change to the encoding they took the worst plan to 73,403 bytes, so a
 support render now ships every non-secret entry gz+b64 where that is smaller
-(templates.SMALLER_BY), and the support scripts' prose was cut. Measured at
+(templates.gz_entry_smaller), and the support scripts' prose was cut. Measured at
 the stage 4 head:
 
     plan                                                     bytes
@@ -31,7 +31,17 @@ the stage 4 head:
     do-droplet + hosted + s3-compatible backup              52,999  (unchanged)
     do-droplet-support golden as-is (not hosted, no backup) 57,327  <- guarded
 
-Headroom under the guard is now about 220 bytes. The next support addition
+Merging main's burrow-cli 0.26.1 re-pin (a longer versions.env comment) took
+the worst plan to 65,076 bytes, 52 over the guard. The size rule then compared
+an entry's gz+b64 text against its raw text plus a flat 32 bytes; it now
+compares the two rendered forms (the literal block's indentation included), so
+more small units ship compressed:
+
+    plan                                                     bytes
+    do-droplet-support + hosted + s3-compatible backup      64,775  <- guarded
+    do-droplet-support golden as-is (not hosted, no backup) 57,308  <- guarded
+
+Headroom under the guard is about 250 bytes. The next support addition
 has to move content out of user-data, not compress it.
 """
 

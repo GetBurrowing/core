@@ -621,9 +621,13 @@ COMPRESSED_FILES = (
 )
 
 
-# A support render compresses any other entry whose gz+b64 form is at least
-# this many bytes smaller (the `encoding: "gz+b64"` line costs about that).
-SMALLER_BY = 32
+# A support render compresses any other entry whose rendered gz+b64 form is
+# smaller than its rendered literal block: the literal indents each non-empty
+# line by 6 spaces and adds "|\n"; gz+b64 adds the `    encoding: "gz+b64"`
+# line (23 bytes), two quotes and a newline.
+def gz_entry_smaller(text):
+    literal = len(text) + 6 * sum(1 for line in text.split("\n")[:-1] if line) + 2
+    return len(gzip_b64(text)) + 26 < literal
 
 
 def gzip_b64(text):
@@ -864,7 +868,7 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
             or (
                 support_files
                 and mode != SECRET_MODE
-                and len(gzip_b64(text)) + SMALLER_BY < len(text)
+                and gz_entry_smaller(text)
             )
         ):
             # DigitalOcean caps user_data at 64 KiB; a hosted install with
