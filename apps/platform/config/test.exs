@@ -699,6 +699,12 @@ config :platform, :designer_loop_mode, :sync
 # ever resolves in a test.
 config :platform, :burrow_cloud_link_req_options, plug: {Req.Test, Platform.Hosting.CloudLink}
 
+# Franchise rollup (task 01a23287 stage 3): a location's push to its
+# headquarters goes to a `Req.Test` stub, and linking does not start
+# processes under the application supervisor (tests start their own).
+config :platform, :rollup_req_options, plug: {Req.Test, Platform.Rollup.Pusher}
+config :platform, :rollup_supervise_on_link, false
+
 config :platform, :meetings_stt_relay_req_options,
   plug: {Req.Test, PlatformWeb.MeetingSttRelayController}
 

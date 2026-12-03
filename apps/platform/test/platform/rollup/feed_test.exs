@@ -12,6 +12,12 @@ defmodule Platform.Rollup.FeedTest do
   Mutants this file kills (stage 1 spec): dropping `is_direct == false` from
   `Platform.Chat.rollup_eligible_spaces_query/0` lets `dm_disguised` through;
   letting `:private` routing pass lets `private_note` through.
+
+  Stage 3 (a review finding): pages are read through
+  `Platform.Org.Wiki.list_pages_updated_since/2` with `readers:
+  :unrestricted`. Dropping that filter fails "a page with readers: admins
+  never appears in the feed", whose positive control is an identical page
+  without the key.
   """
 
   use Platform.DataCase, async: true
@@ -96,5 +102,38 @@ defmodule Platform.Rollup.FeedTest do
     assert tombstone["of"] == "message"
     assert tombstone["body"] == nil
     refute encoded(cursor) =~ "canary-to-delete"
+  end
+
+  test "a page with readers: admins never appears in the feed, on any read path" do
+    n = System.unique_integer([:positive])
+    admin = RollupFixtures.user!("admin")
+
+    RollupFixtures.page!(
+      "org/page/hr/rota-#{n}.md",
+      "canary-readers-admins-#{n}",
+      %{"readers" => ["admins"]}
+    )
+
+    RollupFixtures.page!("org/page/hr/open-#{n}.md", "canary-readers-open-#{n}")
+
+    # Positive control: the same page without `readers:` IS carried, on the
+    # whole-history read and on a cursor read.
+    cursor = DateTime.add(DateTime.utc_now(), -60, :second)
+    assert encoded() =~ "canary-readers-open-#{n}"
+    assert encoded(cursor) =~ "canary-readers-open-#{n}"
+
+    refute encoded() =~ "canary-readers-admins-#{n}"
+    refute encoded(cursor) =~ "canary-readers-admins-#{n}"
+
+    # The resend path: clearing a pages limit re-reads every page, whatever
+    # its age. The open page comes back; the restricted one still does not.
+    {:ok, limit} = Platform.Rollup.Limits.set(admin, "pages")
+    refute encoded() =~ "canary-readers-open-#{n}"
+    since_limit = DateTime.add(DateTime.utc_now(), -1, :millisecond)
+    {:ok, _} = Platform.Rollup.Limits.clear(admin, limit)
+
+    resent = encoded(since_limit)
+    assert resent =~ "canary-readers-open-#{n}"
+    refute resent =~ "canary-readers-admins-#{n}"
   end
 end

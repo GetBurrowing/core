@@ -120,6 +120,21 @@ needs nothing:
 mix platform.rollup.export_feed --out PATH [--since ISO8601]
 ```
 
+The push, as core implements it:
+
+- `POST <headquarters>/api/rollup/v1/feed`, `content-type: application/x-ndjson`,
+  `authorization: Bearer <brf_ token>`, the body exactly as above.
+- `200 {"status":"accepted","items":n,"deleted":n}` stores the batch. Items are kept per
+  (location, item id) and replaced only when `updated_at` moves forward, so a replayed batch is a
+  no-op. A `tombstone` deletes the item at once, and every header limit deletes the items it covers at
+  once (a `space` limit: items whose `space.id` is the target; a category limit: every item of that
+  kind).
+- `401 unauthorized`: the token matches no location of this headquarters. `410 unlinked`: the
+  location was unlinked. `400 malformed`: the body is not feed v1. `413 too_large`.
+- On an install that is not headquarters the route does not exist: the answer is that install's
+  ordinary 404.
+- The location keeps the exact bytes of every push for 90 days and can export them in this format.
+
 ## 2. `burrow-rollup-kb` v1
 
 The export of a headquarters install's rolled-up knowledge base: a gzip-compressed tar archive.

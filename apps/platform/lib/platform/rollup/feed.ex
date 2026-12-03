@@ -18,10 +18,19 @@ defmodule Platform.Rollup.Feed do
       `write_role: :historian`) in the `org`, `project/<id>` or
       `space/<id>` namespace, the last only for a space the feed may carry.
       `space/<id>/private/...` notes (`:private`), product `burrow/` pages
-      (`:product`) and anything unknown drop. So does any page carrying a
-      `readers:` frontmatter key (`Platform.Org.Wiki.Readers`) and any
-      `org/page/people/<slug>/private.md`, whatever its frontmatter.
-    * `org_wiki_journal_entries`, under the same namespace rule.
+      (`:product`) and anything unknown drop. So does any
+      `org/page/people/<slug>/private.md`, whatever its frontmatter. Pages
+      are read through `Platform.Org.Wiki.list_pages_updated_since/2` with
+      `readers: :unrestricted` (`Platform.Org.Wiki.Readers.unrestricted_only/1`),
+      so a page carrying ANY `readers:` key never leaves the install, and
+      catalog cards and product docs are dropped by the Wiki's own reader
+      (task 01a23287 stage 3, a review finding).
+    * `org_wiki_journal_entries`, through
+      `Platform.Org.Wiki.list_journal_entries_since/2`, under the same
+      namespace rule.
+
+  Both Wiki readers cover org-scoped rows (`workspace_id` nil), the org
+  memory every page and journal path above names.
     * `chat_messages` through `Platform.Chat.rollup_eligible_messages_query/1`,
       which owns the channel allow-list (kind channel, not direct, not
       archived, not mail-bound, not external).
@@ -61,6 +70,7 @@ defmodule Platform.Rollup.Feed do
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
+  alias Platform.Org.Wiki
   alias Platform.Org.Wiki.Routing
   alias Platform.Org.WikiJournalEntry
   alias Platform.Org.WikiPage
@@ -217,14 +227,18 @@ defmodule Platform.Rollup.Feed do
 
   defp fetch(:page, %{limits: %{pages?: true}}, _ctx), do: []
 
+  # Pages and journal entries are read through `Platform.Org.Wiki`'s public
+  # corpus readers, never an inline query here, so the Wiki's own rules hold
+  # for the feed: `readers: :unrestricted` composes
+  # `Platform.Org.Wiki.Readers.unrestricted_only/1` (a page with ANY
+  # `readers:` key never leaves the install), and the pages reader already
+  # drops catalog cards and product `burrow/` docs.
   defp fetch(:page, window, ctx) do
-    from(p in WikiPage,
-      where: is_nil(fragment("? -> 'readers'", p.frontmatter)),
-      order_by: [asc: p.updated_at, asc: p.id]
-    )
-    |> time_window(:updated_at, window)
-    |> page_space_filter(window)
-    |> Repo.all()
+    window
+    |> wiki_window()
+    |> then(fn {start, opts} ->
+      Wiki.list_pages_updated_since(start, [readers: :unrestricted] ++ opts ++ ns_opts(window))
+    end)
     |> Enum.filter(&carried_page?(&1.file_key, ctx.eligible))
     |> render_pages(ctx)
   end
@@ -232,10 +246,11 @@ defmodule Platform.Rollup.Feed do
   defp fetch(:journal_entry, %{limits: %{journal?: true}}, _ctx), do: []
 
   defp fetch(:journal_entry, window, ctx) do
-    from(j in WikiJournalEntry, order_by: [asc: j.inserted_at, asc: j.id])
-    |> time_window(:inserted_at, window)
-    |> journal_space_filter(window)
-    |> Repo.all()
+    window
+    |> wiki_window()
+    |> then(fn {start, opts} ->
+      Wiki.list_journal_entries_since(start, opts ++ ns_opts(window))
+    end)
     |> Enum.filter(&carried_journal?(&1, ctx.eligible))
     |> render_journal(ctx)
   end
@@ -270,11 +285,6 @@ defmodule Platform.Rollup.Feed do
 
   ## ── Query filters ────────────────────────────────────────────────────
 
-  defp time_window(query, field, %{since: since, until: until}) do
-    query = where(query, [r], field(r, ^field) <= ^until)
-    if since, do: where(query, [r], field(r, ^field) > ^since), else: query
-  end
-
   defp message_window(query, %{since: since, until: until}) do
     query = where(query, [m, _s], coalesce(m.edited_at, m.inserted_at) <= ^until)
 
@@ -283,52 +293,25 @@ defmodule Platform.Rollup.Feed do
       else: query
   end
 
-  defp page_space_filter(query, %{space: space_id, limits: %{spaces: limited}}) do
-    query =
-      case limited do
-        [] ->
-          query
+  # The feed's window is `(since, until]`; the Wiki readers take
+  # `[window_start, window_end)`. Both columns are microsecond timestamps, so
+  # one microsecond on each bound is the same set of rows. No `since` (the
+  # whole history) starts at the epoch.
+  @epoch ~U[1970-01-01 00:00:00.000000Z]
 
-        ids ->
-          where(
-            query,
-            [p],
-            not (like(p.file_key, "space/%") and
-                   fragment("split_part(?, '/', 2)", p.file_key) in type(^ids, {:array, :string}))
-          )
-      end
-
-    case space_id do
-      nil -> query
-      id -> where(query, [p], like(p.file_key, ^"space/#{id}/page/%"))
-    end
+  defp wiki_window(%{since: since, until: until}) do
+    start = if since, do: DateTime.add(since, 1, :microsecond), else: @epoch
+    {start, [window_end: DateTime.add(until, 1, :microsecond)]}
   end
 
-  defp journal_space_filter(query, %{space: space_id, limits: %{spaces: limited}}) do
-    query =
-      case limited do
-        [] ->
-          query
-
-        ids ->
-          namespaces = Enum.map(ids, &"space/#{&1}")
-
-          where(
-            query,
-            [j],
-            fragment("coalesce(? ->> 'namespace', 'org')", j.metadata) not in type(
-              ^namespaces,
-              {:array, :string}
-            )
-          )
-      end
+  # Limits and a limit's scope, as Wiki namespace options: a limited space's
+  # pages and journal are excluded in the query, never loaded.
+  defp ns_opts(%{space: space_id, limits: %{spaces: limited}}) do
+    excluded = [exclude_namespaces: Enum.map(limited, &"space/#{&1}")]
 
     case space_id do
-      nil ->
-        query
-
-      id ->
-        where(query, [j], fragment("? ->> 'namespace'", j.metadata) == ^"space/#{id}")
+      nil -> excluded
+      id -> [{:namespace, "space/#{id}"} | excluded]
     end
   end
 
@@ -493,7 +476,10 @@ defmodule Platform.Rollup.Feed do
     key |> Path.basename() |> Path.rootname()
   end
 
-  # Display names only: never an email or account field.
+  # Display names only: never an email or account field. Known gap (task
+  # 01a23287 stage 3 review): neither Accounts nor Agents exposes a batch
+  # id -> display-name accessor covering both users and agents, so this
+  # reads the two name columns directly rather than inventing one here.
   defp display_names(ids) do
     ids = ids |> Enum.reject(&is_nil/1) |> Enum.uniq()
 

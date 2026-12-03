@@ -1316,6 +1316,21 @@ defmodule PlatformWeb.Router do
     post("/handover-link", InstallHandoverLinkController, :create, log: false)
   end
 
+  # Franchise rollup intake (task 01a23287 stage 3, ADR 0062). HOST-AGNOSTIC
+  # and SESSIONLESS like the other `/api/*` machine callers: a location
+  # install POSTs its feed here with a `brf_` bearer from wherever it runs.
+  # `RollupRoleGate` runs FIRST: on any install that is not rollup
+  # headquarters it raises the router's own NoRouteError, so the answer is
+  # the ordinary 404 of a route that does not exist.
+  pipeline :rollup_parent do
+    plug(PlatformWeb.Plugs.RollupRoleGate, :parent)
+  end
+
+  scope "/api/rollup/v1", PlatformWeb do
+    pipe_through([:rollup_parent, :api])
+    post("/feed", RollupFeedController, :create, log: false)
+  end
+
   # Editable-messages API (task 019df568-97a4). PATCH for author-only
   # edits; GET versions for the Version History popover. Both require
   # an authenticated browser session via :require_auth_api.
