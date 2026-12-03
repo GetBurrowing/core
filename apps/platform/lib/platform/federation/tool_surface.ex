@@ -312,6 +312,7 @@ defmodule Platform.Federation.ToolSurface do
   # location list it nowhere, so `ToolAuthorization` denies it there.
   defp tools_for_bundle("memory"),
     do: tag(memory_tools() ++ Platform.Rollup.ToolHandlers.listed(), "memory")
+
   defp tools_for_bundle("skill"), do: tag(skill_tools(), "skill")
   defp tools_for_bundle("attachment"), do: tag(attachment_tools(), "attachment")
   defp tools_for_bundle("files"), do: tag(files_tools(), "files")
