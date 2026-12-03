@@ -126,7 +126,9 @@ defmodule PlatformWeb.CalendarLive.Mobile do
             <.icon name="hero-chevron-right" class="size-4" />
           </button>
         </div>
-        <div class="ms-auto flex flex-wrap items-center justify-end gap-1">
+        <%!-- gap-0.5: with Meet now's glyph, row 1 still fits 375px with
+             Today showing. --%>
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-0.5">
           <div
             class="inline-flex shrink-0 rounded-full border border-edge bg-base-200 p-0.5"
             role="tablist"
@@ -172,7 +174,7 @@ defmodule PlatformWeb.CalendarLive.Mobile do
           </button>
           <%!-- Meet now's one-press glyph (canvas 01a23c30, Phone): a room in
                the default project; the choice lives in the New sheet's row.
-               The visible circle is 36px and its target 44px. --%>
+               The visible circle is 32px and its target 44px. --%>
           <span
             :if={@meet_now_default}
             id="m-meet-now-group"
@@ -189,10 +191,10 @@ defmodule PlatformWeb.CalendarLive.Mobile do
               phx-click={Components.meet_now_start("m-meet-now", @meet_now_default.id, nil)}
               class={[
                 round_btn(),
-                "relative border border-subtle text-base-content hover:bg-base-200 before:absolute before:-inset-1 before:content-['']"
+                "relative !size-8 border border-subtle text-base-content hover:bg-base-200 before:absolute before:-inset-1.5 before:content-['']"
               ]}
             >
-              <.icon name="hero-video-camera" class="size-5" />
+              <.icon name="hero-video-camera" class="size-[1.125rem]" />
             </button>
             <span class="sr-only" role="status">
               <span
