@@ -53,28 +53,40 @@ struct WaitingMedium: View {
     var body: some View {
         let model = WaitingWidgetModel(entry: entry)
         VStack(alignment: .leading, spacing: 6) {
-            FeedHeader(
-                title: Self.title, entry: entry, section: .waiting, count: model.count, detailLines: model.headerDetail,
-                spokenOverride: model.headerAccessibility)
             switch model.body {
             case .placeholder(let text):
+                header(model, model.headerDetail)
                 FeedPlaceholder(text: text)
             case .nothingWaiting:
+                header(model, model.headerDetail)
                 FeedPlaceholder(text: Self.empty)
             case .rows:
                 // Two rows, then one when two do not fit; the count says the
-                // rest, so there is no "+N more".
+                // rest, so there is no "+N more". When only one row fits
+                // (larger text), the per-install breakdown is dropped whole
+                // first (canvas 01a23874, Larger text).
                 ViewThatFits(in: .vertical) {
-                    rows(model, 2)
-                    rows(model, 1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        header(model, model.headerDetail)
+                        rows(model, 2)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        header(model, model.headerDetailOneRow)
+                        rows(model, 1)
+                    }
                     // Not even one row fits (the largest text sizes): the
                     // header and count alone, never clipped.
-                    Color.clear.frame(height: 0)
+                    header(model, model.headerDetailOneRow)
                 }
-                Spacer(minLength: 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func header(_ model: WaitingWidgetModel, _ detail: [String]) -> some View {
+        FeedHeader(
+            title: Self.title, entry: entry, section: .waiting, count: model.count, detailLines: detail,
+            spokenOverride: model.headerAccessibility, probedDetail: model.summary.breakdown)
     }
 
     /// `n` rows; a failure line replaces the last one (or stands alone when
@@ -102,7 +114,7 @@ struct WaitingRowView: View {
     @ViewBuilder private func line1(truncating: Bool) -> some View {
         let text = Text(row.line1).font(FeedType.rowTitle).foregroundStyle(BurrowColor.onSurface.color)
         if row.line1IsKind {
-            text.lineLimit(1).fixedSize().neverTruncates("waiting.row.kind")
+            text.lineLimit(1).fixedSize().neverTruncates("waiting.row.kind").staysInside("waiting.row.\(row.id).kind")
         } else if truncating {
             text.lineLimit(1).privacySensitive()
         } else {
@@ -111,7 +123,7 @@ struct WaitingRowView: View {
     }
 
     private func installText(_ text: String) -> some View {
-        Secondary(text: text).lineLimit(1).fixedSize().privacySensitive(row.installLabelIsHost)
+        Secondary(text: text).lineLimit(1).fixedSize().privacySensitive(row.installLabelIsHost).staysInside("waiting.row.\(row.id).install")
     }
 
     private var time: some View {
@@ -125,7 +137,7 @@ struct WaitingRowView: View {
             if let prefix {
                 Secondary(text: "\(prefix) · ", font: FeedType.summary).lineLimit(1).fixedSize().privacySensitive(row.installLabelIsHost)
             }
-            Secondary(text: row.line2, font: FeedType.summary).lineLimit(1).privacySensitive()
+            Secondary(text: row.line2, font: FeedType.summary).lineLimit(1).privacySensitive().staysInside("waiting.row.\(row.id).title")
         }
         .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
@@ -203,37 +215,88 @@ struct WaitingCircular: View {
 }
 
 /// Lock Screen rectangular: "Waiting on you · 4" / "Plan to approve · 3h" /
-/// the title (redacted when locked). The install is dropped whole first.
+/// the title (redacted when locked). Kind words never truncate (canvas
+/// 01a23874): the install is dropped whole first, then the time, then the
+/// title line. On iPhone 17 the accessory is 162x72 with 148x60 of content
+/// (measured on the iOS 27.2 Lock Screen, task 01a23870 stage 4).
 struct WaitingRectangular: View {
     let model: WaitingWidgetModel
 
+    /// Past this size "Review requested" cannot fit 148pt whole, so the
+    /// accessory's type stops growing here rather than cut the kind words.
+    static let largestType = DynamicTypeSize.xLarge
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(model.rectangularTitle).font(.headline).lineLimit(1)
+        ViewThatFits(in: .vertical) {
             if let row = model.rows.first {
-                ViewThatFits(in: .horizontal) {
-                    if let label = row.installLabel {
-                        HStack(spacing: 0) {
-                            Text(row.line1).privacySensitive(!row.line1IsKind)
-                            Text(" · \(label)").privacySensitive(row.installLabelIsHost)
-                            Text(" · \(row.time)")
-                        }
-                        .lineLimit(1).fixedSize()
-                    }
-                    HStack(spacing: 0) {
-                        Text(row.line1).privacySensitive(!row.line1IsKind)
-                        Text(" · \(row.time)").fixedSize()
-                    }
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    title
+                    kindLine(row)
+                    Text(row.line2).lineLimit(1).privacySensitive().staysInside("waiting.rect.title")
                 }
-                Text(row.line2).lineLimit(1).privacySensitive()
-            } else if let status = model.rectangularStatus {
-                Text(status).lineLimit(2)
+                VStack(alignment: .leading, spacing: 0) {
+                    title
+                    kindLine(row)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    title
+                    if let status = model.rectangularStatus { Text(status).lineLimit(2) }
+                }
             }
+            title
         }
         .font(.subheadline)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .dynamicTypeSize(...Self.largestType)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([model.headerAccessibility, model.rows.first?.accessibility].compactMap { $0 }.joined(separator: " "))
+    }
+
+    /// "Waiting on you · 4": the title truncates before the count.
+    private var title: some View {
+        HStack(spacing: 0) {
+            Text(WaitingWidgetModel.title).lineLimit(1)
+            if let count = model.count {
+                Text(" · \(count)").lineLimit(1).fixedSize().neverTruncates("waiting.rect.count")
+            }
+        }
+        .font(.headline)
+    }
+
+    /// Kind words whole, or an agent name (which may truncate, redacted).
+    @ViewBuilder private func line1(_ row: WaitingWidgetModel.Row) -> some View {
+        if row.line1IsKind {
+            Text(row.line1).lineLimit(1).fixedSize().neverTruncates("waiting.rect.kind").staysInside("waiting.rect.kind")
+        } else {
+            Text(row.line1).lineLimit(1).privacySensitive()
+        }
+    }
+
+    private func kindLine(_ row: WaitingWidgetModel.Row) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if let label = row.installLabel {
+                HStack(spacing: 0) {
+                    line1(row)
+                    Text(" · \(label)").privacySensitive(row.installLabelIsHost)
+                    Text(" · \(row.time)")
+                }
+                .lineLimit(1).fixedSize()
+            }
+            HStack(spacing: 0) {
+                line1(row)
+                Text(" · \(row.time)")
+            }
+            .lineLimit(1).fixedSize()
+            if row.line1IsKind {
+                // The time is dropped whole; the kind words never are.
+                line1(row)
+            } else {
+                HStack(spacing: 0) {
+                    line1(row)
+                    Text(" · \(row.time)").lineLimit(1).fixedSize()
+                }
+            }
+        }
     }
 }

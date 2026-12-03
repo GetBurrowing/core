@@ -54,6 +54,14 @@ struct WaitingWidgetModel {
         return lines
     }
 
+    /// The header's second line when only one row fits (larger text): the
+    /// per-install breakdown is dropped whole first (canvas 01a23874, Larger
+    /// text); "<install> only" and "Updated 2h ago" stay.
+    var headerDetailOneRow: [String] {
+        guard let breakdown = summary.breakdown else { return headerDetail }
+        return headerDetail.filter { $0 != breakdown }
+    }
+
     /// "Waiting on you, 4: one 4, two 0, Lab 0." An unknown count is read as
     /// not counted; "Nothing waiting on you" is spoken only when drawn.
     var headerAccessibility: String {

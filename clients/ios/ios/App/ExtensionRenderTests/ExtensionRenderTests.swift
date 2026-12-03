@@ -40,7 +40,8 @@ final class ExtensionRenderTests: XCTestCase {
     /// A render that breaks one is recorded here and fails the test.
     private var fitMisses: [String] = []
 
-    private func save<V: View>(_ name: String, _ view: V, size: CGSize, dark: Bool = false) throws {
+    @discardableResult
+    private func save<V: View>(_ name: String, _ view: V, size: CGSize, dark: Bool = false) throws -> UIImage {
         FitProbe.isEnabled = true
         FitProbe.reset()
         defer {
@@ -56,6 +57,7 @@ final class ExtensionRenderTests: XCTestCase {
         renderer.scale = 3
         let image = try XCTUnwrap(renderer.uiImage, name)
         try XCTUnwrap(image.pngData()).write(to: outDir.appendingPathComponent("\(name).png"))
+        return image
     }
 
     /// ImageRenderer draws neither ScrollView nor UIKit-backed controls
@@ -736,17 +738,212 @@ final class ExtensionRenderTests: XCTestCase {
                                 Circle().fill(.white.opacity(0.18))),
                             size: CGSize(width: 72, height: 72), dark: dark, type: type)
                     case "10-rectangular":
-                        try lockScreen(
-                            file, WaitingRectangular(model: WaitingWidgetModel(entry: entry)), size: CGSize(width: 172, height: 76), dark: dark, type: type)
-                        try lockScreen(
-                            file + "-locked", WaitingRectangular(model: WaitingWidgetModel(entry: entry)).redacted(reason: .privacy),
-                            size: CGSize(width: 172, height: 76), dark: dark, type: type)
+                        try rectangular(file, WaitingRectangular(model: WaitingWidgetModel(entry: entry)), dark: dark, type: type)
+                        try rectangular(
+                            file + "-locked", WaitingRectangular(model: WaitingWidgetModel(entry: entry)).redacted(reason: .privacy), dark: dark,
+                            type: type)
                     default:
                         try framed(file, WaitingWidgetView(entry: entry, family: .systemMedium), dark: dark, type: type)
                     }
                 }
             }
         }
+    }
+
+    // MARK: Waiting on you, behavioural gate fixes (task 01a23870 stage 4)
+
+    /// The rectangular Lock Screen accessory as measured on the iPhone 17
+    /// simulator (iOS 27.2): widget 162x72, content 148x60. Stage 3 drew it
+    /// at 172x76, where every layout fit, so mutant R1 survived.
+    private let accessoryWidget = CGSize(width: 162, height: 72)
+    private let accessoryContent = CGSize(width: 148, height: 60)
+    @discardableResult
+    private func rectangular<V: View>(_ name: String, _ view: V, dark: Bool, type: DynamicTypeSize) throws -> UIImage {
+        try save(
+            name,
+            view.environment(\.dynamicTypeSize, type).foregroundStyle(.white)
+                .frame(width: accessoryContent.width, height: accessoryContent.height).fitProbeRoot()
+                .frame(width: accessoryWidget.width, height: accessoryWidget.height).background(Color(white: 0.2)),
+            size: accessoryWidget, dark: dark)
+    }
+
+    /// The kind words of the rectangular accessory's row render whole at the
+    /// real 162x72 size, at the default size and an accessibility size, with
+    /// a long title and a host label to drop. Kills mutant R1 (kind words
+    /// without fixedSize, the time kept).
+    func testRectangularAccessoryKindWordsWholeAt162x72() throws {
+        func ok(_ f: WidgetFeed) -> InstallResult<CachedWidgetFeed> { .ok(CachedWidgetFeed(feed: f, fetchedAt: now.addingTimeInterval(-60))) }
+        let longTitle = "Mac app: Start hides the window when the setup sheet is open and the meeting starts"
+        for (kind, words) in [("plan", "Plan to approve"), ("review", "Review requested"), ("sign_off", "Sign-off needed")] {
+            let entry = invEntry([
+                ok(invFeed(4, [invRow(kind, longTitle, task: 1, minutesAgo: 300), invRow(kind, "Second", task: 2, minutesAgo: 60)])),
+                ok(invFeed(0)), ok(invFeed(0)),
+            ])
+            let model = WaitingWidgetModel(entry: entry)
+            XCTAssertEqual(model.rows.first?.line1, words)
+            for (typeName, type) in [("", DynamicTypeSize.large), ("-ax2", DynamicTypeSize.accessibility2)] {
+                for dark in [false, true] {
+                    let name = "waiting-rect-162x72-\(kind)\(typeName)\(dark ? "-dark" : "")"
+                    try rectangular(name, WaitingRectangular(model: model), dark: dark, type: type)
+                    let line = try XCTUnwrap(FitProbe.line("waiting.rect.kind"), "\(name): the kind words were not drawn")
+                    XCTAssertLessThanOrEqual(
+                        line.ideal.width, line.placed.width + 0.5,
+                        "\(name): '\(words)' truncated (needs \(line.ideal.width), has \(line.placed.width))")
+                    let frame = try XCTUnwrap(FitProbe.frame("waiting.rect.kind"), name)
+                    XCTAssertTrue(
+                        CGRect(origin: .zero, size: accessoryContent).insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                        "\(name): the kind words left the 148x60 content (\(frame))")
+                }
+            }
+        }
+    }
+
+    /// Medium widget at accessibility text sizes: when only one row fits,
+    /// the per-install breakdown is dropped whole and that row's kind words
+    /// are whole (canvas 01a23874, Larger text). The default size is the
+    /// positive control: two rows and the breakdown drawn.
+    func testMediumAtAccessibilitySizeDropsBreakdownForOneRow() throws {
+        func ok(_ f: WidgetFeed) -> InstallResult<CachedWidgetFeed> { .ok(CachedWidgetFeed(feed: f, fetchedAt: now.addingTimeInterval(-60))) }
+        let fourPlans = invFeed(
+            4,
+            [
+                invRow("plan", "Mac app: Start hides the window when the setup sheet is open", task: 1, minutesAgo: 180),
+                invRow("plan", "iOS widget counts approvals", task: 2, minutesAgo: 60),
+            ])
+        let entry = invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])
+        let rowIDs = WaitingWidgetModel(entry: entry).rows.map(\.id)
+        XCTAssertEqual(rowIDs.count, 2)
+        XCTAssertNotNil(WaitingWidgetModel(entry: entry).summary.breakdown)
+        // The fixture size the inventory uses, and the medium widget measured
+        // on the iPhone 17 simulator (350x164).
+        for size in [CGSize(width: 338, height: 158), CGSize(width: 350, height: 164)] {
+            func render(_ type: DynamicTypeSize, _ name: String, dark: Bool = false) throws {
+                try save(
+                    name,
+                    widgetFrame(
+                        WaitingWidgetView(entry: entry, family: .systemMedium).environment(\.dynamicTypeSize, type).frame(
+                            width: size.width, height: size.height)),
+                    size: CGSize(width: size.width + 24, height: size.height + 24), dark: dark)
+            }
+            let tag = "\(Int(size.width))x\(Int(size.height))"
+            try render(.large, "waiting-medium-\(tag)-default")
+            XCTAssertNotNil(FitProbe.frame("feed.header.breakdown"), "\(tag) default: the breakdown should be drawn")
+            XCTAssertNotNil(FitProbe.frame("waiting.row.\(rowIDs[1]).kind"), "\(tag) default: two rows should be drawn")
+            for (typeName, type) in [("ax1", DynamicTypeSize.accessibility1), ("ax2", DynamicTypeSize.accessibility2), ("ax3", DynamicTypeSize.accessibility3)]
+            {
+                for dark in [false, true] {
+                    let name = "waiting-medium-\(tag)-\(typeName)\(dark ? "-dark" : "")"
+                    try render(type, name, dark: dark)
+                    let drawn = rowIDs.filter { FitProbe.frame("waiting.row.\($0).kind") != nil }
+                    XCTAssertLessThanOrEqual(drawn.count, 1, "\(name): more than one row at an accessibility size")
+                    if type == .accessibility1 { XCTAssertEqual(drawn.count, 1, "\(name): one row should fit") }
+                    XCTAssertNil(FitProbe.frame("feed.header.breakdown"), "\(name): the breakdown must be dropped whole when only one row fits")
+                    if !drawn.isEmpty {
+                        let line = try XCTUnwrap(FitProbe.line("waiting.row.kind"), name)
+                        XCTAssertLessThanOrEqual(line.ideal.width, line.placed.width + 0.5, "\(name): 'Plan to approve' truncated")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forced redaction (`.redacted(reason: .privacy)`, what WidgetKit applies
+    /// when locked): kind words stay pixel-identical, while the task title,
+    /// the row's host label and the breakdown change. ImageRenderer, not the
+    /// real Lock Screen: the simulator has no passcode, so WidgetKit's own
+    /// locked redaction cannot be observed there.
+    func testForcedRedactionKeepsKindWordsAndHidesTitlesAndHostLabels() throws {
+        func ok(_ f: WidgetFeed) -> InstallResult<CachedWidgetFeed> { .ok(CachedWidgetFeed(feed: f, fetchedAt: now.addingTimeInterval(-60))) }
+        let fourPlans = invFeed(
+            4,
+            [
+                invRow("plan", "Mac app: Start hides the window when the setup sheet is open", task: 1, minutesAgo: 180),
+                invRow("plan", "iOS widget counts approvals", task: 2, minutesAgo: 60),
+            ])
+        let entry = invEntry([ok(fourPlans), ok(invFeed(0)), ok(invFeed(0))])
+        let model = WaitingWidgetModel(entry: entry)
+        let row = try XCTUnwrap(model.rows.first)
+        XCTAssertTrue(row.installLabelIsHost)
+        let medium = CGSize(width: 338, height: 158)
+        for dark in [false, true] {
+            let suffix = dark ? "-dark" : ""
+            func render(_ redacted: Bool) throws -> UIImage {
+                let view = WaitingWidgetView(entry: entry, family: .systemMedium)
+                return try save(
+                    "waiting-redaction-medium\(redacted ? "-redacted" : "")\(suffix)",
+                    widgetFrame(view.redacted(reason: redacted ? .privacy : []).frame(width: medium.width, height: medium.height)),
+                    size: CGSize(width: medium.width + 24, height: medium.height + 24), dark: dark)
+            }
+            let plain = try render(false)
+            let regions = [
+                ("kind words", "waiting.row.\(row.id).kind"), ("title", "waiting.row.\(row.id).title"), ("host label", "waiting.row.\(row.id).install"),
+                ("breakdown", "feed.header.breakdown"),
+            ]
+            let frames = try regions.map { (label, id) in (label, try XCTUnwrap(FitProbe.frame(id), "medium\(suffix): \(label) not drawn")) }
+            let locked = try render(true)
+            for (label, frame) in frames {
+                let changed = changedFraction(plain, locked, frame)
+                if label == "kind words" {
+                    // Alignment check: the region really holds the words.
+                    XCTAssertGreaterThan(inkFraction(plain, frame), 0.05, "medium\(suffix): no ink where the kind words should be")
+                    XCTAssertLessThan(changed, 0.01, "medium\(suffix): the kind words changed under redaction (\(changed))")
+                } else {
+                    XCTAssertGreaterThan(changed, 0.05, "medium\(suffix): the \(label) is not redacted (\(changed) of its pixels changed)")
+                }
+            }
+
+            let rectPlain = try rectangular("waiting-redaction-rect\(suffix)", WaitingRectangular(model: model), dark: dark, type: .large)
+            let kind = try XCTUnwrap(FitProbe.frame("waiting.rect.kind"), "rect\(suffix): kind words not drawn")
+            let title = try XCTUnwrap(FitProbe.frame("waiting.rect.title"), "rect\(suffix): title not drawn")
+            let rectLocked = try rectangular(
+                "waiting-redaction-rect-redacted\(suffix)", WaitingRectangular(model: model).redacted(reason: .privacy), dark: dark, type: .large)
+            XCTAssertGreaterThan(inkFraction(rectPlain, kind), 0.05, "rect\(suffix): no ink where the kind words should be")
+            XCTAssertLessThan(changedFraction(rectPlain, rectLocked, kind), 0.01, "rect\(suffix): kind words changed")
+            XCTAssertGreaterThan(changedFraction(rectPlain, rectLocked, title), 0.05, "rect\(suffix): title not redacted")
+        }
+    }
+
+    /// The share of pixels inside `rect` that differ from its top-left
+    /// pixel (the ground): how much of the region is drawn on.
+    private func inkFraction(_ image: UIImage, _ rect: CGRect) -> Double {
+        let p = rgba(image, rect)
+        guard p.count >= 4 else { return .nan }
+        var ink = 0
+        for i in stride(from: 0, to: p.count, by: 4) where (0..<4).contains(where: { abs(Int(p[i + $0]) - Int(p[$0])) > 8 }) {
+            ink += 1
+        }
+        return Double(ink) / Double(p.count / 4)
+    }
+
+    /// The RGBA bytes of `rect` (points) in a render.
+    /// Probe frames come back in the rendered image's own space under
+    /// ImageRenderer (measured: the medium row's kind words at x 28 = the
+    /// 12pt surround + 16pt padding), not relative to `fitProbeRoot`.
+    private func rgba(_ image: UIImage, _ rect: CGRect) -> [UInt8] {
+        let scale = image.scale
+        let pixelRect = CGRect(
+            x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale
+        ).integral
+        guard let crop = image.cgImage?.cropping(to: pixelRect) else { return [] }
+        var bytes = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        let context = CGContext(
+            data: &bytes, width: crop.width, height: crop.height, bitsPerComponent: 8, bytesPerRow: crop.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        return bytes
+    }
+
+    /// The share of pixels inside `rect` that differ between two renders of
+    /// the same size.
+    private func changedFraction(_ a: UIImage, _ b: UIImage, _ rect: CGRect) -> Double {
+        let pa = rgba(a, rect)
+        let pb = rgba(b, rect)
+        guard !pa.isEmpty, pa.count == pb.count else { return .nan }
+        var changed = 0
+        for i in stride(from: 0, to: pa.count, by: 4) where (0..<4).contains(where: { abs(Int(pa[i + $0]) - Int(pb[i + $0])) > 8 }) {
+            changed += 1
+        }
+        return Double(changed) / Double(pa.count / 4)
     }
 
     /// Agents now (device rev 5): medium and large, every state, the

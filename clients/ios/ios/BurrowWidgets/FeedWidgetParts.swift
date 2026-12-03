@@ -98,6 +98,9 @@ struct FeedHeader: View {
     var detailLines: [String]? = nil
     /// The header's spoken line, in place of the one built here.
     var spokenOverride: String? = nil
+    /// The detail line that is the per-install breakdown, so render tests
+    /// can tell whether it was drawn (`staysInside("feed.header.breakdown")`).
+    var probedDetail: String? = nil
 
     var body: some View {
         // Top-aligned, so the 28pt count sits beside the two header lines
@@ -109,7 +112,7 @@ struct FeedHeader: View {
                 if let detailLines {
                     ViewThatFits(in: .horizontal) {
                         ForEach(Array(detailLines.enumerated()), id: \.offset) { _, text in
-                            Secondary(text: text).lineLimit(1).fixedSize(horizontal: true, vertical: false).privacySensitive(entry.hasHostLabels)
+                            detail(text)
                         }
                         Color.clear.frame(width: 0, height: 0)
                     }
@@ -126,6 +129,15 @@ struct FeedHeader: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
+    }
+
+    @ViewBuilder private func detail(_ text: String) -> some View {
+        let line = Secondary(text: text).lineLimit(1).fixedSize(horizontal: true, vertical: false).privacySensitive(entry.hasHostLabels)
+        if text == probedDetail {
+            line.staysInside("feed.header.breakdown")
+        } else {
+            line
+        }
     }
 
     private var spoken: String {

@@ -45,6 +45,13 @@ enum FitProbe {
         if size.width > 0 { root = size }
     }
 
+    /// The last render's measurement of a `neverTruncates` line, if drawn.
+    static func line(_ id: String) -> (ideal: CGSize, placed: CGSize)? { lines[id] }
+
+    /// The last render's frame of a `staysInside` view (in `fitProbeRoot`
+    /// coordinates), or nil when it was not drawn.
+    static func frame(_ id: String) -> CGRect? { frames[id] }
+
     /// Every rule broken by the last render, by probe id.
     static func misses(tolerance: CGFloat = 0.5) -> [String] {
         var out: [String] = []
