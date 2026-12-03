@@ -122,6 +122,12 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a23287 stage 1: (1) `check_target/2` casts a space limit's `target_id` (a LiveView event value from stage 5 on) with Platform.UUID.cast/1 before the `s.id == ^id` exists? query, and a malformed id is `{:error, :not_a_channel}`; (2) `fetch/1` casts `clear/2`'s limit id before `Repo.get(RollupLimit)`, and a malformed id is `{:error, :not_found}`. Pinned by limits_test.exs \"malformed ids are refused, not raised\""},
     {"platform/rollup/limits.ex", :get, "RollupLimit", 1, :must_cast,
      "task 01a23287 stage 1: `fetch/1` reaches `Repo.get(RollupLimit, id)` only with the id Platform.UUID.cast/1 returned; a malformed id is nil, so `clear/2` answers `{:error, :not_found}`"},
+    {"platform_web/live/rollup_live.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a23287 stage 5: the `:entry` action casts the `/rollup/entries/:id` URL path segment with Platform.UUID.cast/1 before `Repo.get(Entry)`; a malformed id renders the 'isn't at headquarters any more' page, never a raise"},
+    {"platform_web/live/rollup_live.ex", :get, "Entry", 1, :must_cast,
+     "task 01a23287 stage 5: the `:entry` action reaches `Repo.get(Entry, uuid)` only with the id Platform.UUID.cast/1 returned"},
+    {"platform_web/live/rollup_live.ex", :get, "FeedItem", 1, :safe_internal,
+     "task 01a23287 stage 5: `hit_href/1` passes the `id` of a `Platform.Rollup.Search.search/1` hit of kind message, which that query selects from `rollup_feed_items.id` (a UUIDv7 primary key), so it is canonical by construction; no URL or event value reaches it"},
     {"platform_web/live/admin_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`handle_event(\"agent_usage_resume\")` guards the LiveView `agent_id` param before it reaches Agent's UUIDv7 primary key; a malformed id is a flash, not a raise"},
     {"platform_web/components/agent_usage_panel.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1308,6 +1314,15 @@ defmodule Platform.RepoLookupBoundaryTest do
     # valid and `check_target/2` cast a space target, so the target is nil or
     # a canonical UUID.
     "platform/rollup/limits.ex" => 2,
+    # Task 01a23287 stage 5: `child_view/2`'s `last_accepted_at/0` pins no id
+    # (the newest accepted batch).
+    "platform/rollup/status.ex" => 1,
+    # Task 01a23287 stage 5: the `:source` action's item lookup and
+    # `section_for/2` / `section_location_name/1` pin
+    # `rollup_feed_items.child_install_id` / `item_id` and
+    # `rollup_entry_sections.location_install_id` / `source_item_ids`, all
+    # :string columns, so a URL value cannot raise Ecto.Query.CastError.
+    "platform_web/live/rollup_live.ex" => 3,
     # Task 01a1934d stage 5: `acknowledged?/1` pins the viewer's user id,
     # already checked with Platform.UUID.valid?/1 in the same function.
     "platform/chat/ai_disclosure.ex" => 1,
