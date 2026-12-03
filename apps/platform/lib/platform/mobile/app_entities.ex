@@ -531,7 +531,13 @@ defmodule Platform.Mobile.AppEntities do
   defp project_org(%{id: id, name: name}), do: %{id: id, name: name}
   defp project_org(_), do: nil
 
-  defp meet_now_name(%DateTime{} = at),
+  @doc """
+  The default name of an instant room started at `at`, e.g.
+  "Meeting · 3 Dec 2026, 6:15 AM UTC". Shared by the app's Meet now and
+  Calendar's Meet now, so both name rooms the same way.
+  """
+  @spec meet_now_name(DateTime.t()) :: String.t()
+  def meet_now_name(%DateTime{} = at),
     do: "Meeting · " <> Calendar.strftime(at, "%-d %b %Y, %-I:%M %p UTC")
 
   # ── spaces ───────────────────────────────────────────────────────────
