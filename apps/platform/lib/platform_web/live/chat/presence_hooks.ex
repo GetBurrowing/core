@@ -276,7 +276,7 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
          participant.space_id == space_id and
          is_nil(socket.assigns[:current_participant]) do
       socket = assign(socket, :current_participant, participant)
-      MessagesHooks.mark_read_at_tip(participant, space_id)
+      mark_read_at_tip(participant, space_id)
 
       case track_viewer(socket, space_id, socket.assigns[:user_id], participant) do
         {:error, _reason} -> mark_presence_unavailable(socket)
@@ -284,6 +284,17 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
       end
     else
       socket
+    end
+  end
+
+  # Move the adopted participant's read cursor to the newest top-level message
+  # of `space_id`: the seed `MessagesHooks.enter_space/3` gives a participant
+  # present at mount. Lives here, not in MessagesHooks, which is held to its
+  # surface budget (scripts/surface-budgets.txt).
+  defp mark_read_at_tip(%{id: participant_id}, space_id) do
+    case Chat.list_messages(space_id, limit: 1, top_level_only: true) do
+      [%{id: message_id} | _] -> Chat.mark_space_read(participant_id, message_id)
+      _ -> :ok
     end
   end
 

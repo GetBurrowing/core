@@ -436,17 +436,6 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     older ++ [anchor] ++ newer
   end
 
-  @doc """
-  Move `participant`'s read cursor to the newest top-level message of
-  `space_id`. The seed `enter_space/3` gives a participant present at mount,
-  for one seated later while the space is open (`PresenceHooks`'s adoption of
-  the viewer's own row on the meeting page's chat embed).
-  """
-  @spec mark_read_at_tip(map(), binary()) :: :ok
-  def mark_read_at_tip(participant, space_id) do
-    mark_read_at_channel_tip(participant, newest_channel_message(space_id))
-  end
-
   defp newest_channel_message(space_id) do
     Chat.list_messages(space_id, limit: 1, top_level_only: true)
   end
