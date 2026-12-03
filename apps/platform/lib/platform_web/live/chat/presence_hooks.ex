@@ -248,39 +248,6 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     end
   end
 
-  # ── Hook callbacks ────────────────────────────────────────────────────
-
-  defp handle_info({:participant_joined, participant}, socket) do
-    socket = adopt_own_participant(socket, participant)
-
-    user =
-      if participant.participant_type == "user" do
-        Accounts.get_user(participant.participant_id)
-      else
-        nil
-      end
-
-    # An agent seated mid-session isn't in the mount-time avatar snapshot, so
-    # resolve just this one row rather than leaving it faceless until the next
-    # presence rebuild. Users don't need this — their avatar comes off the
-    # `%User{}` loaded directly above.
-    agent_avatars =
-      if participant.participant_type == "agent" do
-        Chat.agent_avatar_map_for_participants([participant])
-      else
-        %{}
-      end
-
-    {:halt,
-     socket
-     |> update(:participants_map, fn map ->
-       Map.put(map, participant.id, participant_identity(participant, user, agent_avatars))
-     end)
-     |> reinsert_rendered_messages(MessagesHooks.active_space_id(socket))
-     |> refresh_space_participants(participant)
-     |> refresh_members_panel()}
-  end
-
   # The embed contract (`ChatLive.bootstrap_embedded_space/2`, the comment above
   # it): the meeting page's chat embed mounts read-only, with a nil
   # `:current_participant`, and its composer lights up once the viewer joins.
@@ -318,6 +285,39 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     else
       socket
     end
+  end
+
+  # ── Hook callbacks ────────────────────────────────────────────────────
+
+  defp handle_info({:participant_joined, participant}, socket) do
+    socket = adopt_own_participant(socket, participant)
+
+    user =
+      if participant.participant_type == "user" do
+        Accounts.get_user(participant.participant_id)
+      else
+        nil
+      end
+
+    # An agent seated mid-session isn't in the mount-time avatar snapshot, so
+    # resolve just this one row rather than leaving it faceless until the next
+    # presence rebuild. Users don't need this — their avatar comes off the
+    # `%User{}` loaded directly above.
+    agent_avatars =
+      if participant.participant_type == "agent" do
+        Chat.agent_avatar_map_for_participants([participant])
+      else
+        %{}
+      end
+
+    {:halt,
+     socket
+     |> update(:participants_map, fn map ->
+       Map.put(map, participant.id, participant_identity(participant, user, agent_avatars))
+     end)
+     |> reinsert_rendered_messages(MessagesHooks.active_space_id(socket))
+     |> refresh_space_participants(participant)
+     |> refresh_members_panel()}
   end
 
   # The viewer's OWN removal continues down the chain; everybody else's stops
