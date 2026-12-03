@@ -181,19 +181,15 @@
         </div>
       </div>
     </div>
-    <%!-- Meet now's failure line (canvas 01a23c30, state 4): at the top of
-         the scroll area at lg, at the top of the agenda below it. --%>
+    <%!-- Meet now's failure line (canvas 01a23c30, state 4): one line, so
+         one announcement and one focus target. At lg it sits on top of the
+         week or month grid; below lg the grid is hidden and it sits on top
+         of the agenda. --%>
     <.meet_now_failure
       :if={@meetings_on}
       id="calendar-meet-now-failure"
       failure={@meet_now_failure}
-      class="shrink-0 max-lg:hidden"
-    />
-    <.meet_now_failure
-      :if={@meetings_on}
-      id="m-meet-now-failure"
-      failure={@meet_now_failure}
-      class="shrink-0 lg:hidden"
+      class="shrink-0"
     />
     <div
       id="calendar-body"

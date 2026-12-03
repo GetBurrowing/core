@@ -509,15 +509,20 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
 
       assert meetings_by(user) == []
 
-      for line <- ~w(calendar-meet-now-failure m-meet-now-failure) do
-        assert has_element?(
-                 view,
-                 "##{line}[role=status] [data-role=calendar-meet-now-failure][data-project-id='#{other.id}']",
-                 "Couldn't start a room in #{other.name}."
-               )
+      assert has_element?(
+               view,
+               "#calendar-meet-now-failure[role=status] [data-role=calendar-meet-now-failure][data-project-id='#{other.id}']",
+               "Couldn't start a room in #{other.name}."
+             )
 
-        assert has_element?(view, "##{line} [data-role=calendar-meet-now-retry]", "Try again")
-      end
+      assert has_element?(
+               view,
+               "#calendar-meet-now-failure [data-role=calendar-meet-now-retry]",
+               "Try again"
+             )
+
+      # One line only, so one announcement and one focus target.
+      assert [_] = Regex.scan(~r/data-role="calendar-meet-now-failure"/, render(view))
 
       # Not the generic flash.
       refute html =~ "Couldn&#39;t start a room. Try again."
