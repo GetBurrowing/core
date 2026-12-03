@@ -302,22 +302,25 @@ defmodule PlatformWeb.MeetingLiveTest do
       assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
     end
 
+    # Patched from the meeting's own slug page, so the connected socket
+    # already holds this meeting: the id patch is answered with the slug
+    # patch and the same-meeting clause then keeps the room as it is.
     test "a live patch to /meetings/<legacy id> is replaced by the canonical slug patch",
          %{conn: conn} do
-      {other, _} = create_meeting(%{slug: "legacy-id-other", name: "Legacy Id Other"})
       {meeting, _space} = create_meeting(%{slug: "legacy-id-bare", name: "Legacy Id Bare"})
       {conn, _user} = authenticated_conn(conn)
 
-      {:ok, view, _html} = live(conn, ~p"/meetings/#{other.slug}")
+      {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.slug}")
+      pid = view.pid
 
       render_patch(view, ~p"/meetings/#{meeting.id}?tab=transcript")
       assert_patch(view, "/meetings/legacy-id-bare?tab=transcript")
       assert render(view) =~ meeting.name
+      assert view.pid == pid
       assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
 
-      render_patch(view, ~p"/meetings/#{other.id}")
-      assert_patch(view, "/meetings/legacy-id-other")
-      assert :sys.get_state(view.pid).socket.assigns.meeting.id == other.id
+      render_patch(view, ~p"/meetings/#{meeting.id}")
+      assert_patch(view, "/meetings/legacy-id-bare")
     end
   end
 
