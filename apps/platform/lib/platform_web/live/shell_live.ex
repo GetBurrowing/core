@@ -1258,6 +1258,14 @@ defmodule PlatformWeb.ShellLive do
       PlatformWeb.AdminAgentsAcrossOrgsLive ->
         "Agents across organisations"
 
+      # Task 01a23287 stage 5: the fallback would print "Rollup" and
+      # "AdminHeadquarters". Both views exist only on a linked install.
+      PlatformWeb.RollupLive ->
+        "Locations"
+
+      PlatformWeb.AdminHeadquartersLive ->
+        "Headquarters"
+
       _ ->
         view
         |> Module.split()
