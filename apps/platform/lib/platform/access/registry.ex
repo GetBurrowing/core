@@ -308,7 +308,12 @@ defmodule Platform.Access.Registry do
         module: "memory",
         permissions: ~w(memory.read memory.write memory.journal),
         # The Org Memory destination's key is `:context` (its route is /org_memory).
-        rail: [%{key: :context, permission: "memory.read"}]
+        # `:locations` (task 01a23287 stage 5) is headquarters' rollup,
+        # `/rollup`; its rail item exists only on a headquarters install.
+        rail: [
+          %{key: :context, permission: "memory.read"},
+          %{key: :locations, permission: "memory.read"}
+        ]
       },
       %{module: "canvas", permissions: ~w(canvas.read canvas.write)},
       %{

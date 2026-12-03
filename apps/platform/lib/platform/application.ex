@@ -313,6 +313,15 @@ defmodule Platform.Application do
          # self-hosted or team install never starts it. Polls the cloud; no
          # request path waits on it.
          Platform.Hosting.CloudLink,
+         # Franchise rollup (task 01a23287 stage 3, ADR 0062): each returns
+         # `:ignore` unless `Platform.Rollup.Link` holds its role (a
+         # location pushes, headquarters sweeps), so a never-linked install
+         # runs neither. `Platform.Rollup.Supervision` starts one when the
+         # role appears at runtime. Stage 4: headquarters' curator calls,
+         # `:ignore` unless the role is parent; no request path waits on it.
+         Platform.Rollup.Pusher,
+         Platform.Rollup.Sweeper,
+         Platform.Rollup.Curation,
          # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
          # ETS counters the LLM relay admits and records calls against.
          Platform.Hosting.AgentGuard,
