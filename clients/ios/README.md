@@ -479,7 +479,8 @@ It is unsigned (`CODE_SIGNING_ALLOWED=NO`, placeholder
 the team prefix and are skipped there. Run them on the mac host:
 
 - `KeychainTokenStoreTests`: `testAccessGroupIsTheTeamPrefixedSharedGroup`,
-  `testOneSessionPerHost`, `testStoringATokenWritesNothingToTheAppGroupDefaults`
+  `testOneSessionPerHost`, `testTheBearerIsReadableOnALockedPhoneAfterFirstUnlock`,
+  `testStoringATokenWritesNothingToTheAppGroupDefaults`
 - `InstallSessionTests`: `testHandoffOnAnotherHostIsRefused`,
   `testRevokedBearerFallsBackToSignInAndIsRemoved`,
   `testSignOutDeletesTheDeviceThenTheSessionAndForgetsTheBearer`,

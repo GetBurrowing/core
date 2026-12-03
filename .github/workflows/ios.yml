@@ -97,7 +97,7 @@ jobs:
 
       # Unsigned, $(AppIdentifierPrefix) is empty; a placeholder keeps the
       # Info.plist keychain group well formed (KeychainTokenStore asserts on
-      # it). The entitlement itself is still absent, so the ten tests that
+      # it). The entitlement itself is still absent, so the eleven tests that
       # need a real Keychain access group (or the team prefix) are skipped
       # below; README "Native tab bar" lists them. They run on the mac host.
       - name: App scheme (AppTests + TabBarUITests)
@@ -112,6 +112,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO AppIdentifierPrefix=UNSIGNED. \
             -skip-testing:AppTests/KeychainTokenStoreTests/testAccessGroupIsTheTeamPrefixedSharedGroup \
             -skip-testing:AppTests/KeychainTokenStoreTests/testOneSessionPerHost \
+            -skip-testing:AppTests/KeychainTokenStoreTests/testTheBearerIsReadableOnALockedPhoneAfterFirstUnlock \
             -skip-testing:AppTests/KeychainTokenStoreTests/testStoringATokenWritesNothingToTheAppGroupDefaults \
             -skip-testing:AppTests/InstallSessionTests/testHandoffOnAnotherHostIsRefused \
             -skip-testing:AppTests/InstallSessionTests/testRevokedBearerFallsBackToSignInAndIsRemoved \
