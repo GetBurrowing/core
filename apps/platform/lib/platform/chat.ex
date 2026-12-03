@@ -2043,7 +2043,12 @@ defmodule Platform.Chat do
 
   defp filter_agent_ids(agents, _ids), do: agents
 
-  defp user_display_name(user_id) do
+  @doc """
+  The name a user's chat participant row carries: their name, else their
+  email, else `"User"`.
+  """
+  @spec user_display_name(binary()) :: String.t()
+  def user_display_name(user_id) do
     case Platform.Accounts.get_user(user_id) do
       %{name: name} when is_binary(name) and name != "" -> name
       %{email: email} when is_binary(email) -> email

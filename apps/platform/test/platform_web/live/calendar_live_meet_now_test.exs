@@ -34,10 +34,15 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
     %{conn: init_test_session(conn, current_user_id: user.id), user: user}
   end
 
+  # Projects list by name, and several tests rely on the first project made
+  # sorting first. A bare integer suffix breaks that when the counter crosses
+  # a digit boundary ("... 100" sorts before "... 99"), so pad it.
   defp project! do
+    n = System.unique_integer([:positive, :monotonic])
+
     {:ok, project} =
       Platform.Tasks.create_project(%{
-        name: "Meet Now Project #{System.unique_integer([:positive])}",
+        name: "Meet Now Project #{String.pad_leading(Integer.to_string(n), 20, "0")}",
         org_id: Platform.TenancyFixtures.acme_org_id()
       })
 
@@ -330,6 +335,130 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
       refute html =~ "<script>alert(1)</script>"
       assert html =~ "A&lt;script&gt;alert(1)&lt;/script&gt;&quot;x"
       assert has_element?(view, "#calendar-meet-now-menu [data-project-id='#{risky.id}']")
+    end
+  end
+
+  defp user_rows(space_id, user_id) do
+    Repo.all(
+      from(p in Platform.Chat.Participant,
+        where:
+          p.space_id == ^space_id and p.participant_type == "user" and
+            p.participant_id == ^user_id
+      )
+    )
+  end
+
+  defp chat_panel(conn, meeting) do
+    {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.slug}?no_autojoin=true")
+    panel = find_live_child(view, "meeting-chat-panel-#{meeting.id}")
+    assert panel, "the meeting page renders its embedded chat panel"
+    panel
+  end
+
+  defp send_blocked(html) do
+    case Regex.run(~r/class="compose-pill-send"[^>]*data-send-blocked="(true|false)"/s, html) do
+      [_, value] -> value
+      nil -> flunk("no Send button with data-send-blocked in the chat panel")
+    end
+  end
+
+  describe "the creator is seated in the room's chat (task 01a23ce3)" do
+    # The meeting page joins nothing here (`no_autojoin`), but mounting it
+    # and `Meetings.join_for_user/3` read the LiveKit config.
+    setup do
+      original = Application.get_env(:platform, :livekit, [])
+
+      Application.put_env(:platform, :livekit,
+        api_key: "test-livekit-key",
+        api_secret: "test-livekit-secret-0123456789abcdef",
+        url: "wss://livekit.test"
+      )
+
+      on_exit(fn -> Application.put_env(:platform, :livekit, original) end)
+      :ok
+    end
+
+    test "Meet now seats exactly the creator, who can post before joining", %{
+      conn: conn,
+      user: user
+    } do
+      _project = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert {:error, {:live_redirect, %{to: "/meetings/" <> slug}}} =
+               view |> element("#calendar-meet-now") |> render_click()
+
+      meeting = Repo.get_by!(Meeting, slug: slug)
+
+      assert [%{display_name: display_name} = row] = user_rows(meeting.chat_space_id, user.id)
+      assert display_name == user.name
+
+      # Nobody else was seated.
+      assert [row.id] ==
+               Repo.all(
+                 from(p in Platform.Chat.Participant,
+                   where: p.space_id == ^meeting.chat_space_id and p.participant_type == "user",
+                   select: p.id
+                 )
+               )
+
+      panel = chat_panel(conn, meeting)
+      html = render(panel)
+      refute html =~ "Unable to join space"
+      assert send_blocked(html) == "false"
+
+      panel
+      |> element("#compose-form")
+      |> render_submit(%{"compose" => %{"text" => "creator here"}})
+
+      assert Repo.all(
+               from(m in Platform.Chat.Message,
+                 where: m.space_id == ^meeting.chat_space_id and m.content == "creator here",
+                 select: m.participant_id
+               )
+             ) == [row.id]
+
+      # A later join reuses the creator's row.
+      assert {:ok, _} =
+               Platform.Meetings.join_for_user(meeting.chat_space_id, user.id, user.name)
+
+      assert [%{id: same}] = user_rows(meeting.chat_space_id, user.id)
+      assert same == row.id
+    end
+
+    test "another member opening the creator's room stays read-only", %{
+      conn: conn,
+      user: user
+    } do
+      _project = project!()
+      {:ok, view, _html} = live(conn, "/calendar")
+
+      assert {:error, {:live_redirect, %{to: "/meetings/" <> slug}}} =
+               view |> element("#calendar-meet-now") |> render_click()
+
+      meeting = Repo.get_by!(Meeting, slug: slug)
+      n = System.unique_integer([:positive])
+
+      other =
+        Repo.insert!(%Platform.Accounts.User{
+          email: "calendar-meet-now-other-#{n}@example.test",
+          name: "Meet Now Other #{n}",
+          oidc_sub: "calendar-meet-now-other-#{n}"
+        })
+
+      Repo.insert!(%Platform.Tenancy.OrgMembership{
+        user_id: other.id,
+        org_id: Platform.TenancyFixtures.acme_org_id(),
+        role: "member"
+      })
+
+      other_conn = init_test_session(Phoenix.ConnTest.build_conn(), current_user_id: other.id)
+      html = other_conn |> chat_panel(meeting) |> render()
+
+      assert html =~ "Unable to join space"
+      assert send_blocked(html) == "true"
+      assert user_rows(meeting.chat_space_id, other.id) == []
+      assert [_] = user_rows(meeting.chat_space_id, user.id)
     end
   end
 

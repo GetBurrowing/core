@@ -855,7 +855,12 @@ defmodule PlatformWeb.ChatLive do
   #     hook owns explicit join in MeetingLive, and a side-effecting
   #     embed mount would step on that contract. We do a read-only
   #     `find_user_participant/2` instead; the composer renders disabled
-  #     when nil and lights up after the user joins through the bar.
+  #     when nil. The join seats the user on the PARENT socket, which this
+  #     nested LiveView never sees; the composer lights up because the
+  #     join's row insert broadcasts `{:participant_joined, row}` on the
+  #     space topic subscribed below, and `PresenceHooks` adopts the
+  #     viewer's own row as `:current_participant`
+  #     (`adopt_own_participant/2`, task 01a23ce3).
   #
   # Standalone surface still uses `ensure_participant/2` via
   # `handle_params/3` because entering a channel via the URL is the
