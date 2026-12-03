@@ -34,10 +34,15 @@ defmodule PlatformWeb.CalendarLiveMeetNowTest do
     %{conn: init_test_session(conn, current_user_id: user.id), user: user}
   end
 
+  # Projects list by name, and several tests rely on the first project made
+  # sorting first. A bare integer suffix breaks that when the counter crosses
+  # a digit boundary ("... 100" sorts before "... 99"), so pad it.
   defp project! do
+    n = System.unique_integer([:positive, :monotonic])
+
     {:ok, project} =
       Platform.Tasks.create_project(%{
-        name: "Meet Now Project #{System.unique_integer([:positive])}",
+        name: "Meet Now Project #{String.pad_leading(Integer.to_string(n), 20, "0")}",
         org_id: Platform.TenancyFixtures.acme_org_id()
       })
 
