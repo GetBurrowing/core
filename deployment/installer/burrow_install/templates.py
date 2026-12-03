@@ -607,12 +607,17 @@ def stack_unit(plan):
 # caps user_data at 64 KiB, and the largest hosted plan (meetings on, an
 # s3-compatible backup) only fits with the embedded migrate script, the host
 # updater and the two backup scripts compressed. cloud-init decodes each to
-# the same bytes and mode.
+# the same bytes and mode. The VAPID and agent-host setup scripts joined when the
+# host updater and the support access block met in one render (core task
+# 01a232d8 stage 3, merging task 01a1b362): the hosted support plan with an
+# s3-compatible backup was 564 bytes over the guard without them.
 COMPRESSED_FILES = (
     "bin/burrow-migrate",
     "bin/burrow-update",
     "bin/burrow-backup",
     "bin/burrow-restore-drill",
+    "bin/burrow-vapid",
+    "bin/burrow-agent-host-setup",
 )
 
 
@@ -911,16 +916,6 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
         ],
     )
     return "#cloud-config\n" + body
-
-
-def gzip_b64(text):
-    """Deterministic gzip (fixed header: no name, mtime 0, OS unknown), base64."""
-    data = text.encode("utf-8")
-    deflate = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
-    body = deflate.compress(data) + deflate.flush()
-    header = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff"
-    trailer = struct.pack("<II", zlib.crc32(data), len(data) & 0xFFFFFFFF)
-    return base64.b64encode(header + body + trailer).decode("ascii")
 
 
 def _flow(cmd):

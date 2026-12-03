@@ -328,7 +328,13 @@ class RenderTest(unittest.TestCase):
         self.assertIn('      - "/var/lib/burrow-support:/var/lib/burrow-support"\n', block)
 
     def test_compressed_scripts_decode_to_the_shipped_files(self):
-        entries = gz_entries(self.with_.files["user-data"][0])
+        # Only the support scripts: the render compresses other host files
+        # too (templates.COMPRESSED_FILES).
+        entries = {
+            path: text
+            for path, text in gz_entries(self.with_.files["user-data"][0]).items()
+            if "/burrow-support-" in path
+        }
         expected = {
             "/opt/burrow/bin/burrow-support-principals": PRINCIPALS,
             "/opt/burrow/bin/burrow-support-shell": SHELL,
