@@ -93,6 +93,10 @@ defmodule Platform.Rollup.Link do
     end
   end
 
+  @doc "Is this install rollup headquarters? (The Locations rail item's switch.)"
+  @spec parent?() :: boolean()
+  def parent?, do: role() == :parent
+
   @doc """
   UX only: whether headquarters' rollup licence is current (role parent,
   status `linked`). The curator enforces the licence server-side.

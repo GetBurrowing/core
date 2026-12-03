@@ -377,6 +377,7 @@ defmodule PlatformWeb.Components.IconRail do
     :games,
     :skills,
     :context,
+    :locations,
     :agents,
     :experiments,
     :changelog
@@ -860,6 +861,19 @@ defmodule PlatformWeb.Components.IconRail do
         hero_icon: "hero-building-library",
         cluster: :working,
         root_only?: false
+      },
+      %{
+        # Task 01a23287 stage 5: headquarters' franchise rollup (`/rollup`).
+        # Present only on a rollup headquarters install
+        # (`Platform.Rollup.Link.role/0` is `:parent`); everywhere else it is
+        # DOM-absent, so a never-linked install's rail is unchanged.
+        key: :locations,
+        label: "Locations",
+        path: "/rollup",
+        hero_icon: "hero-building-storefront",
+        cluster: :working,
+        root_only?: false,
+        enabled?: &Platform.Rollup.Link.parent?/0
       },
       %{
         key: :prompts,

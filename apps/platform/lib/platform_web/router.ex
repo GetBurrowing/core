@@ -1272,6 +1272,72 @@ defmodule PlatformWeb.Router do
     end
   end
 
+  # Franchise rollup screens (task 01a23287 stage 5, ADR 0062). Each scope's
+  # FIRST pipeline is `RollupRoleGate`, before `:browser`, so on an install
+  # of any other role (and on every never-linked install) the request gets
+  # the router's own 404 with the conn exactly as it arrived: byte-for-byte
+  # an unknown route (`rollup_unlinked_pages_identical_test.exs`). The rest
+  # is the fenced scope's pipeline, as for `/admin/sign-in-users` above, and
+  # each live_session's `on_mount` repeats the role check for a connected
+  # mount. Headquarters: `/rollup` (members read; the KB export is
+  # admin-only). A location: `/admin/headquarters` (install admins).
+  pipeline :rollup_parent_screens do
+    plug(PlatformWeb.Plugs.RollupRoleGate, :parent)
+  end
+
+  pipeline :rollup_child_screens do
+    plug(PlatformWeb.Plugs.RollupRoleGate, :child)
+  end
+
+  scope "/", PlatformWeb do
+    pipe_through([
+      :rollup_parent_screens,
+      :browser,
+      :require_auth,
+      :enforce_external_scope,
+      :require_app_surface
+    ])
+
+    get("/rollup/export/knowledge-base", RollupKBExportController, :show)
+
+    live_session :rollup_parent,
+      on_mount: [
+        PlatformWeb.ShellLive,
+        {PlatformWeb.LiveAuth, :default},
+        {PlatformWeb.ModuleGate, :default},
+        {PlatformWeb.Plugs.RollupRoleGate, :parent}
+      ],
+      layout: {PlatformWeb.Layouts, :shell} do
+      live("/rollup", RollupLive, :index)
+      live("/rollup/entries/:id", RollupLive, :entry)
+      live("/rollup/sources/:item_id", RollupLive, :source)
+    end
+  end
+
+  scope "/", PlatformWeb do
+    pipe_through([
+      :rollup_child_screens,
+      :browser,
+      :require_auth,
+      :enforce_external_scope,
+      :require_app_surface
+    ])
+
+    get("/admin/headquarters/export", RollupFeedExportController, :index)
+    get("/admin/headquarters/batches/:id", RollupFeedExportController, :show)
+
+    live_session :rollup_child,
+      on_mount: [
+        PlatformWeb.ShellLive,
+        {PlatformWeb.LiveAuth, :default},
+        {PlatformWeb.ModuleGate, :default},
+        {PlatformWeb.Plugs.RollupRoleGate, :child}
+      ],
+      layout: {PlatformWeb.Layouts, :shell} do
+      live("/admin/headquarters", AdminHeadquartersLive, :index)
+    end
+  end
+
   # ── HOST-AGNOSTIC MACHINE-CALLER SCOPES (deliberate — task 019fcf22
   # stage 3). Everything from here to the end of the file is called by
   # software, not a browser, and authenticates on a bearer token, a session

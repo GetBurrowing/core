@@ -30,6 +30,9 @@ defmodule PlatformWeb.AdminLive do
      |> assign(:root_admin?, Platform.Tenancy.root_admin?(socket.assigns[:current_user_record]))
      # Task 01a223a2 stage 4: the one Meetings status row.
      |> assign(:meetings_line, meetings_line())
+     # Task 01a23287 stage 5: the Headquarters card, only on a rollup
+     # location install; nothing renders on any other install.
+     |> assign(:rollup_child?, Platform.Rollup.Link.role() == :child)
      # Task 01a22e24 stage 4: the Agent usage panel, nil (no panel) on a
      # self-hosted install. Task 01a22918 stage 4: a hosted install with
      # agent credits off gets the device-only lines; a suspended one keeps
