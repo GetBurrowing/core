@@ -716,8 +716,11 @@ defmodule Platform.Meetings.ServiceState do
     # start.
     assistant =
       case {pieces[:assistant_runtime], pieces[:assistant_backup]} do
-        {%{state: :ok}, _} -> base.assistant
-        {_, %{state: :ok}} -> base.assistant
+        {%{state: :ok}, _} ->
+          base.assistant
+
+        {_, %{state: :ok}} ->
+          base.assistant
 
         # Never set up: no runtime, no backup. Offline, as the baseline.
         {%{state: :missing, reason: runtime}, %{state: :missing, reason: :no_backup}}
