@@ -240,7 +240,7 @@ defmodule PlatformWeb.CalendarLive.Components do
             phx-keydown={meet_now_menu_close(@popover_id, @caret_id)}
             phx-key="Escape"
             data-role="calendar-meet-now-filter"
-            class="h-9 w-full rounded-[var(--radius-field)] border border-edge bg-base-100 px-2.5 text-sm text-base-content placeholder:text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            class="h-9 w-full rounded-[var(--radius-field)] border border-edge bg-base-100 px-2.5 text-sm text-base-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           />
         </form>
         <span
