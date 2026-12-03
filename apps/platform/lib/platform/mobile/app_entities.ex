@@ -437,14 +437,20 @@ defmodule Platform.Mobile.AppEntities do
           {:ok, Meetings.Meeting.t()} | {:error, :forbidden | :no_project | term()}
   def create_meeting(%User{} = user, opts \\ []) do
     with {:ok, space} <- maybe_authorize_space(user, Keyword.get(opts, :space_id)),
-         {:ok, project_id} <- meeting_project_id(user, space, Keyword.get(opts, :project_id)) do
-      Meetings.create_meeting(%{
-        project_id: project_id,
-        name: meet_now_name(DateTime.utc_now()),
-        scheduled_start_at: nil,
-        scheduled_end_at: nil,
-        created_by_user_id: user.id
-      })
+         {:ok, project_id} <- meeting_project_id(user, space, Keyword.get(opts, :project_id)),
+         {:ok, meeting} <-
+           Meetings.create_meeting(%{
+             project_id: project_id,
+             name: meet_now_name(DateTime.utc_now()),
+             scheduled_start_at: nil,
+             scheduled_end_at: nil,
+             created_by_user_id: user.id
+           }) do
+      # The app's Meet now is an instant room too: seat its creator in the
+      # chat space as the web surfaces do. A seating failure never fails the
+      # create; the creator can still join.
+      _ = Meetings.Membership.seat_creator(meeting)
+      {:ok, meeting}
     end
   end
 
