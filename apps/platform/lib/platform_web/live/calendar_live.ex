@@ -8,6 +8,7 @@ defmodule PlatformWeb.CalendarLive do
   alias PlatformWeb.CalendarLive.{Agenda, Editor, Mobile}
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.MeetingLive.LiveInvites
+  alias PlatformWeb.MeetingLive.MoveMeeting, as: MoveState
   alias PlatformWeb.TimeEntry
 
   # The phone window (canvas 01a2111c): two weeks back, six ahead, then
@@ -74,6 +75,7 @@ defmodule PlatformWeb.CalendarLive do
      |> assign(:past, nil)
      |> assign(:meeting_cancel_state, :idle)
      |> assign(:meeting_delete_state, :idle)
+     |> MoveState.seed()
      |> assign(:projects, [])
      |> assign(feed_url: nil, feed_old: nil, feed_modal: false, feed_exists?: false)
      |> assign(ext_error: nil, ext_url: nil, ext_label: nil)
@@ -681,6 +683,12 @@ defmodule PlatformWeb.CalendarLive do
   # `close_editor`, and nothing else listens for Escape, so a keypress
   # closes exactly one layer.
   # The phone sheets and menu close first: they sit over everything else.
+  # The Move dialog sits over everything, details included (task 01a23c2b
+  # stage 3), so it closes first.
+  def handle_event("escape", _, %{assigns: %{meeting_move: %{state: state}}} = socket)
+      when state in [:open, :error],
+      do: {:noreply, MoveState.close(socket)}
+
   def handle_event("escape", _, %{assigns: %{m_menu: true}} = socket),
     do: {:noreply, m_menu(socket, false)}
 
@@ -793,6 +801,26 @@ defmodule PlatformWeb.CalendarLive do
       _ ->
         {:noreply, socket}
     end
+  end
+
+  # ── Move to another project in the details (task 01a23c2b stage 3) ──────
+  #
+  # `PlatformWeb.Components.Meetings.MoveMeeting`'s events, as on /meetings.
+  # The meeting is the one the open details were built from (synced into
+  # `:meeting_move`), never a client value; `move_meeting` goes straight to
+  # `Meetings.move_meeting_for_user/3`, which re-checks everything.
+  def handle_event("move_meeting_open", _params, socket),
+    do: {:noreply, MoveState.open(socket)}
+
+  def handle_event("move_meeting_pick", params, socket),
+    do: {:noreply, MoveState.pick(socket, params["project_id"])}
+
+  def handle_event("move_meeting_close", _params, socket),
+    do: {:noreply, MoveState.close(socket)}
+
+  def handle_event("move_meeting", params, socket) do
+    {:noreply,
+     MoveState.submit(socket, params["project_id"], socket.assigns.current_user_record)}
   end
 
   # ── Delete meeting in the details (task 01a1b281 stage 4) ────────────────
@@ -1115,8 +1143,14 @@ defmodule PlatformWeb.CalendarLive do
       when event in [:meeting_created, :meeting_deleted],
       do: {:noreply, socket |> refresh_meet_now_default() |> m_reopen_ends() |> reload()}
 
-  def handle_info({:meeting_moved, _meeting, _move}, socket),
-    do: {:noreply, socket |> refresh_meet_now_default() |> m_reopen_ends() |> reload()}
+  def handle_info({:meeting_moved, meeting, move}, socket) do
+    {:noreply,
+     socket
+     |> refresh_meet_now_default()
+     |> m_reopen_ends()
+     |> reload()
+     |> MoveState.note_move(meeting, move, socket.assigns.current_user_record)}
+  end
 
   # Calendar data changed: the agenda's ends may hold something now.
   def handle_info(_, socket), do: {:noreply, socket |> m_reopen_ends() |> reload()}
@@ -1141,6 +1175,16 @@ defmodule PlatformWeb.CalendarLive do
       end
 
     {:noreply, socket}
+  end
+
+  # A move settled (task 01a23c2b stage 3): done closes the dialog with
+  # `Moved from <A>.` and the reload re-syncs the row to the new project;
+  # refused keeps the dialog open with the reason.
+  def handle_async(:move_meeting, result, socket) do
+    case MoveState.settle(socket, result) do
+      {:ok, _moved, socket} -> {:noreply, socket |> refresh_meet_now_default() |> reload()}
+      {:error, socket} -> {:noreply, socket}
+    end
   end
 
   def handle_async(:cancel_meeting, result, socket) do
@@ -1267,6 +1311,7 @@ defmodule PlatformWeb.CalendarLive do
       |> assign(:selected, nil)
       |> assign(:meeting_cancel_state, :idle)
       |> assign(:meeting_delete_state, :idle)
+      |> MoveState.seed()
       |> LiveInvites.seed()
 
   defp selected_meeting!(%{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}}),
@@ -1286,8 +1331,17 @@ defmodule PlatformWeb.CalendarLive do
       Enum.find(candidates, &(Integer.to_string(DateTime.to_unix(&1.starts_at)) == start)) ||
         List.first(candidates)
 
-    assign(socket, :selected, entry && detail(socket.assigns, entry))
+    socket
+    |> assign(:selected, entry && detail(socket.assigns, entry))
+    |> sync_move()
   end
+
+  # The details' Project row (task 01a23c2b stage 3) follows the selected
+  # meeting; any other selection, or none, clears it.
+  defp sync_move(%{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}} = socket),
+    do: MoveState.sync(socket, meeting, socket.assigns.current_user_record)
+
+  defp sync_move(socket), do: MoveState.seed(socket)
 
   # Everything the details panel prints for one entry (app.js
   # `renderDetails`), resolved once here so the component stays markup.

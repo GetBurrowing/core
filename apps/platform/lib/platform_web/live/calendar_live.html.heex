@@ -320,7 +320,11 @@
     }
     cancel={%{state: @meeting_cancel_state}}
     delete={%{state: @meeting_delete_state}}
+    move={@meeting_move}
   />
+  <%!-- The Move dialog (task 01a23c2b stage 3). Escape is this page's one
+     `escape` binding, which closes it first. --%>
+  <PlatformWeb.Components.Meetings.MoveMeeting.move_dialog move={@meeting_move} escape={false} />
 
   <.past_events :if={@past && @live_action != :settings} past={@past} zone={@zone} view={@view} />
 

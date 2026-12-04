@@ -30,6 +30,7 @@ defmodule PlatformWeb.CalendarLive.Components do
     only: [edit_button: 1, invitees: 1, summary: 1, was: 1]
 
   import PlatformWeb.Components.Meetings.DeleteMeeting, only: [delete_meeting: 1]
+  import PlatformWeb.Components.Meetings.MoveMeeting, only: [project_row: 1]
 
   alias PlatformWeb.CalendarLive, as: Cal
   alias PlatformWeb.CalendarLive.Editor
@@ -1604,6 +1605,11 @@ defmodule PlatformWeb.CalendarLive.Components do
       "`%{state}` for the selected meeting's Delete control (task 01a1b281 stage 4); nil draws none"
   )
 
+  attr(:move, :map,
+    default: nil,
+    doc: "the caller's `:meeting_move` (task 01a23c2b stage 3); nil draws no Project row"
+  )
+
   @doc """
   The details: a 320px right column at `lg`, a bottom sheet over a scrim
   below it (index.html `.details` / `@media (max-width:899px) .details`).
@@ -1644,6 +1650,14 @@ defmodule PlatformWeb.CalendarLive.Components do
         <div class="flex flex-wrap gap-1.5"><.detail_pill detail={@detail} /></div>
         <h3>{@detail.title}</h3>
         <.detail_row icon="hero-clock" text={@detail.when} sub={@detail[:recurrence]} />
+        <%!-- Project and Move… (task 01a23c2b stage 3), for the meeting
+           the details show; the row checks the id itself. --%>
+        <.project_row
+          :if={@detail.kind == "meeting" and @move && @move.meeting_id == @detail[:meeting_id]}
+          move={@move}
+          id_prefix="calendar-detail"
+          class="my-2"
+        />
         <.detail_body detail={@detail} invite={@invite} />
         <.call_block :if={@detail[:call]} call={@detail.call} />
         <.cancel_meeting
