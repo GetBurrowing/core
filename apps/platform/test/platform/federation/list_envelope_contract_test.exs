@@ -92,9 +92,10 @@ defmodule Platform.Federation.ListEnvelopeContractTest do
     # 25 audited by task 01a04a7a, plus task_delivery_candidate_list (01a044b0),
     # dispatch_metrics_list (01a114a8 stage 1), code_mode_report (stage 4)
     # vault_list (01a131c5 stage 1) and mail_inbound_list (01a13ba5 stage 2).
-    test "the registry covers the 31 registered tools, each with an atom rows key" do
+    # plugin_list (01a241aa stage 4).
+    test "the registry covers the 32 registered tools, each with an atom rows key" do
       tools = ToolSurface.list_envelope_tools()
-      assert map_size(tools) == 31
+      assert map_size(tools) == 32
       assert Enum.all?(tools, fn {_name, key} -> is_atom(key) and not is_nil(key) end)
     end
 
@@ -1187,6 +1188,47 @@ defmodule Platform.Federation.ListEnvelopeContractTest do
       env = call("skill_list", %{"query" => marker})
       assert_unbounded("skill_list", env, 3)
       assert env.count == 3
+    end
+  end
+
+  describe "runtime conformance: plugin_list" do
+    test "every plugin folder, whole" do
+      root = Path.join(System.tmp_dir!(), "env-plugins-#{u()}")
+      File.mkdir_p!(root)
+      previous = Application.get_env(:platform, :plugins_dir)
+      Application.put_env(:platform, :plugins_dir, root)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:platform, :plugins_dir, previous),
+          else: Application.delete_env(:platform, :plugins_dir)
+
+        File.rm_rf!(root)
+      end)
+
+      owner =
+        Platform.Repo.insert!(%Platform.Accounts.User{
+          email: "env-plugins-#{u()}@example.com",
+          name: "Env plugins",
+          oidc_sub: "oidc-env-plugins-#{u()}"
+        })
+
+      %Platform.Tenancy.OrgMembership{}
+      |> Platform.Tenancy.OrgMembership.changeset(%{
+        user_id: owner.id,
+        org_id: acme_org_id(),
+        role: "admin"
+      })
+      |> Platform.Repo.insert!()
+
+      {:ok, agent} = Platform.Agents.Burrow.ensure(owner.id, "claude_code")
+      runtime = Platform.Repo.get!(Platform.Agents.AgentRuntime, agent.runtime_id)
+
+      for name <- ~w(env_a env_b env_c),
+          do: File.mkdir_p!(Path.join([root, name, "lib"]))
+
+      env = call("plugin_list", %{}, %{runtime_id: runtime.runtime_id})
+      assert_unbounded("plugin_list", env, 3)
     end
   end
 

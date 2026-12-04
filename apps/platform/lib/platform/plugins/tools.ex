@@ -49,6 +49,7 @@ defmodule Platform.Plugins.Tools do
   alias Platform.AgentHost.Redact
   alias Platform.Agents.Agent
   alias Platform.Federation
+  alias Platform.Federation.ResultBound
   alias Platform.Plugins
   alias Platform.Plugins.{Config, Files, Loader, Registry}
   alias Platform.Repo
@@ -119,12 +120,13 @@ defmodule Platform.Plugins.Tools do
   defp dispatch("plugin_list", _args, _actor) do
     case Config.plugins_dir() do
       nil ->
-        {:ok,
-         %{enabled: false, plugins: [], total: 0, has_more: false, env_var: Config.env_var()}}
+        {:ok, ResultBound.whole(:plugins, [], %{enabled: false, env_var: Config.env_var()})}
 
+      # Every plugin folder, read whole: nothing between the read and the
+      # response drops a row.
       dir ->
         plugins = Enum.map(plugin_names(dir), &describe(dir, &1))
-        {:ok, %{enabled: true, plugins: plugins, total: length(plugins), has_more: false}}
+        {:ok, ResultBound.whole(:plugins, plugins, %{enabled: true})}
     end
   end
 
