@@ -666,13 +666,6 @@ defmodule PlatformWeb.MeetingLive do
      |> seed_calendar_now()}
   end
 
-  # Seed the index-mode defaults so the current heex (which falls through
-  # to the `:else` index branch when `@meeting == nil`) doesn't crash
-  # on a bare guest failure state. Stage 4 will add a `:state`-branch cond
-  # so `:expired` / `:invalid` render their own cards and this fallback
-  # becomes dead code — but keeping it lets stage 3 land as a compilable,
-  # renderable-without-crash unit even before stage 4 lands. Values are
-  # empty defaults; no data leaks into the guest surface's DOM.
   # `/meetings/<slug>` plus the `?tab=` deep-link when one was given, so an
   # id link patched to its canonical slug keeps the rail tab it asked for.
   defp canonical_meeting_path(slug, %{"tab" => tab}) when is_binary(tab),
@@ -696,6 +689,44 @@ defmodule PlatformWeb.MeetingLive do
 
   defp canonical_slug_patch(fetched, _viewer, _segment), do: fetched
 
+  # The tab title names the meeting in one of the shapes this module
+  # assigns ("Meeting · <name>", "Join <name>", "<name>"). A rename swaps
+  # the name inside whichever shape is up; any other title is left alone.
+  defp retitle(title, old_name, new_name) when is_binary(title) and old_name != new_name do
+    case title do
+      "Meeting · " <> ^old_name -> "Meeting · " <> new_name
+      "Join " <> ^old_name -> "Join " <> new_name
+      ^old_name -> new_name
+      _ -> title
+    end
+  end
+
+  defp retitle(title, _old_name, _new_name), do: title
+
+  # The project topic is shared: `ShellLive`'s `MeetingPresenceEvents`
+  # takes it while the viewer is in a call, and the index takes one per
+  # project. `Phoenix.PubSub` registers duplicates, so a second subscribe
+  # would deliver every event twice; take it only when this pid holds none.
+  # When the shell took it first, its hook passes `{:meeting_updated, _, _}`
+  # for the meeting this page shows on to `handle_info/2`.
+  defp subscribe_project_meetings_once(project_id) when is_binary(project_id) do
+    topic = Meetings.project_meetings_topic(project_id)
+
+    if topic not in Registry.keys(Platform.PubSub, self()),
+      do: Meetings.subscribe_to_project_meetings(project_id)
+
+    :ok
+  end
+
+  defp subscribe_project_meetings_once(_project_id), do: :ok
+
+  # Seed the index-mode defaults so the current heex (which falls through
+  # to the `:else` index branch when `@meeting == nil`) doesn't crash
+  # on a bare guest failure state. Stage 4 will add a `:state`-branch cond
+  # so `:expired` / `:invalid` render their own cards and this fallback
+  # becomes dead code — but keeping it lets stage 3 land as a compilable,
+  # renderable-without-crash unit even before stage 4 lands. Values are
+  # empty defaults; no data leaks into the guest surface's DOM.
   defp seed_guest_index_fallback_assigns(socket) do
     socket
     # The single outbound action on every guest FAILURE card (expired,
@@ -5479,37 +5510,6 @@ defmodule PlatformWeb.MeetingLive do
       {:noreply, socket}
     end
   end
-
-  # The tab title names the meeting in one of the shapes this module
-  # assigns ("Meeting · <name>", "Join <name>", "<name>"). A rename swaps
-  # the name inside whichever shape is up; any other title is left alone.
-  defp retitle(title, old_name, new_name) when is_binary(title) and old_name != new_name do
-    case title do
-      "Meeting · " <> ^old_name -> "Meeting · " <> new_name
-      "Join " <> ^old_name -> "Join " <> new_name
-      ^old_name -> new_name
-      _ -> title
-    end
-  end
-
-  defp retitle(title, _old_name, _new_name), do: title
-
-  # The project topic is shared: `ShellLive`'s `MeetingPresenceEvents`
-  # takes it while the viewer is in a call, and the index takes one per
-  # project. `Phoenix.PubSub` registers duplicates, so a second subscribe
-  # would deliver every event twice; take it only when this pid holds none.
-  # When the shell took it first, its hook passes `{:meeting_updated, _, _}`
-  # for the meeting this page shows on to `handle_info/2`.
-  defp subscribe_project_meetings_once(project_id) when is_binary(project_id) do
-    topic = Meetings.project_meetings_topic(project_id)
-
-    if topic not in Registry.keys(Platform.PubSub, self()),
-      do: Meetings.subscribe_to_project_meetings(project_id)
-
-    :ok
-  end
-
-  defp subscribe_project_meetings_once(_project_id), do: :ok
 
   # An in-place edit (task 01a1b281 stage 3) redraws the index the same way:
   # the row keeps its id and slug, so the re-query moves it on the grid and

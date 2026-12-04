@@ -296,9 +296,7 @@ defmodule PlatformWeb.MeetingEditLiveTest do
         put_in(state.socket.assigns[:meeting_project_sub], {ctx.project.id, true})
       end)
 
-      assert PlatformWeb.MeetingPresenceEvents.owns_update?(
-               :sys.get_state(page.pid).socket
-             )
+      assert PlatformWeb.MeetingPresenceEvents.owns_update?(:sys.get_state(page.pid).socket)
 
       assert {:ok, _} =
                Meetings.update_meeting_for_user(
