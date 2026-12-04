@@ -233,6 +233,7 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
       id: "tasks-detail",
       mark_done_focus: task.id
     )
+
     send(self(), {:mark_done_completed, "Task marked done."})
     {:noreply, reset(socket)}
   end

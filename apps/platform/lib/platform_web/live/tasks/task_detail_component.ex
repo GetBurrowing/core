@@ -2811,8 +2811,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
       data-left-as={@as}
       class="badge badge-sm shrink-0 whitespace-nowrap gap-1 bg-transparent border border-dashed border-warning text-base-content"
     >
-      <span class="hero-minus-circle size-3 text-warning" aria-hidden="true"></span>
-      Left {@as}
+      <span class="hero-minus-circle size-3 text-warning" aria-hidden="true"></span> Left {@as}
     </span>
     """
   end
