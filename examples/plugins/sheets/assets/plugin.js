@@ -83,11 +83,28 @@ const SAVE_TIMEOUT_MS = 10000
 const WASH_MS = 650
 const REDUCED_MS = 1000
 
+// PluginHook calls mounted/updated/destroyed with `this` bound to the
+// LiveView hook context, not to the object below, so the helpers are copied
+// onto that context first.
 const Grid = {
   mounted() {
+    Object.assign(this, methods)
+    this.init()
+  },
+
+  updated() {
+    if (this.paint) this.paint()
+  },
+
+  destroyed() {
+    if (this.forgetSheet) this.forgetSheet()
+  },
+}
+
+const methods = {
+  init() {
     this.sel = "A1"
     this.editing = null
-    this.unsaved = {}
     this.inflight = 0
     this.failAnnounced = false
     this.scroll = this.el.querySelector('[data-role="scroll"]')
@@ -97,6 +114,7 @@ const Grid = {
     this.fbar = this.el.querySelector("#sh-fbar")
 
     this.rememberSheet()
+    this.unsaved = this.loadUnsaved()
 
     this.onKey = (e) => this.handleKey(e)
     this.onClick = (e) => {
@@ -112,6 +130,9 @@ const Grid = {
       if (cell && cell.dataset.addr !== this.sel) this.select(cell.dataset.addr, false)
     }
     this.onEditorKey = (e) => this.handleEditorKey(e)
+    this.onEditorInput = () => {
+      this.fbar.querySelector('[data-role="raw"]').textContent = this.editor.value
+    }
     this.onEditorBlur = () => {
       if (this.editing) this.commitEdit(0)
     }
@@ -125,18 +146,38 @@ const Grid = {
     table.addEventListener("dblclick", this.onDbl)
     table.addEventListener("focusin", this.onFocusIn)
     this.editor.addEventListener("keydown", this.onEditorKey)
+    this.editor.addEventListener("input", this.onEditorInput)
     this.editor.addEventListener("blur", this.onEditorBlur)
     this.el.addEventListener("click", this.onRetry)
 
     this.paint()
+    // Edits that never reached the server (the connection dropped and the
+    // page came back) are tried again, never silently dropped.
+    if (Object.keys(this.unsaved).length > 0) this.retry()
   },
 
-  updated() {
-    this.paint()
+  // ── Unsaved edits survive a remount (kept per sheet in sessionStorage) ─
+  storageKey() {
+    return `sheets:unsaved:${this.el.dataset.sheet || ""}`
   },
 
-  destroyed() {
-    this.forgetSheet()
+  loadUnsaved() {
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(this.storageKey()) || "{}")
+      return saved && typeof saved === "object" ? saved : {}
+    } catch (_e) {
+      return {}
+    }
+  },
+
+  storeUnsaved() {
+    try {
+      const key = this.storageKey()
+      if (Object.keys(this.unsaved).length === 0) window.sessionStorage.removeItem(key)
+      else window.sessionStorage.setItem(key, JSON.stringify(this.unsaved))
+    } catch (_e) {
+      // Storage unavailable: the edit still shows as Not saved on this page.
+    }
   },
 
   // ── URL: a reload comes back to the open sheet ──────────────────────
@@ -197,6 +238,9 @@ const Grid = {
       }
       td.removeAttribute("data-unsaved")
 
+      // The server's own text (a patch can land while the cell was showing
+      // a typed value), then the viewer's separators for a number.
+      span.textContent = td.dataset.shown || ""
       if (td.dataset.value !== undefined && td.dataset.value !== "") {
         span.textContent = formatNumber(td.dataset.value, locale)
         // A number never shows cut off: too wide for its cell, it reads ###.
@@ -210,7 +254,8 @@ const Grid = {
     if (!this.fbar) return
     const td = this.cell(this.sel)
     this.fbar.querySelector('[data-role="addr"]').textContent = this.sel
-    this.fbar.querySelector('[data-role="raw"]').textContent = this.rawOf(this.sel)
+    const raw = this.editing === this.sel ? this.editor.value : this.rawOf(this.sel)
+    this.fbar.querySelector('[data-role="raw"]').textContent = raw
     const reason = td && !(this.sel in this.unsaved) ? td.dataset.reason || "" : ""
     this.fbar.querySelector('[data-role="reason"]').textContent = reason
   },
@@ -278,8 +323,6 @@ const Grid = {
     } else if (e.key === "Tab") {
       // Commit and let the browser move focus out of the grid.
       this.commitEdit(null)
-    } else {
-      this.fbar.querySelector('[data-role="raw"]').textContent = this.editor.value
     }
   },
 
@@ -313,6 +356,7 @@ const Grid = {
   // ── Saving ──────────────────────────────────────────────────────────
   commit(addr, raw) {
     this.unsaved[addr] = raw
+    this.storeUnsaved()
     this.inflight += 1
     this.setSave("saving")
     this.paint()
@@ -326,6 +370,7 @@ const Grid = {
       this.inflight -= 1
       if (reply && reply.ok) {
         if (this.unsaved[addr] === raw) delete this.unsaved[addr]
+        this.storeUnsaved()
         if (Object.keys(this.unsaved).length === 0) {
           this.failAnnounced = false
           if (this.inflight === 0) this.setSave("saved")

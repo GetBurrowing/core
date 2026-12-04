@@ -22,6 +22,9 @@
 // gets `data-plugin-js="failed"`, so the plugin's own CSS can show its
 // server-rendered values read-only with "Editing is unavailable: this page's
 // script didn't load." On success it gets `data-plugin-js="loaded"`.
+// A LiveView patch of the element resets attributes the server does not
+// render, so the hook puts the attribute back on every `updated` and
+// `reconnected` (task 01a241aa stage 5: a commit's patch cleared it).
 //
 // The URL is built from the element's own data attributes, restricted to the
 // plugin-name shape core's loader enforces; anything else is a failure, never
@@ -48,6 +51,7 @@ export function createPluginHook(load = (url) => import(/* @vite-ignore */ url))
       const url = pluginScriptUrl(this.el)
       const name = this.el.dataset.hook
       if (!url || !name) {
+        this.__pluginJs = "failed"
         this.el.dataset.pluginJs = "failed"
         return Promise.resolve(false)
       }
@@ -59,12 +63,16 @@ export function createPluginHook(load = (url) => import(/* @vite-ignore */ url))
           if (!impl) throw new Error(`plugin hook ${name} not exported`)
           if (this.__pluginGone) return false
           this.__pluginImpl = impl
+          this.__pluginJs = "loaded"
           this.el.dataset.pluginJs = "loaded"
           if (typeof impl.mounted === "function") impl.mounted.call(this)
           return true
         })
         .catch((error) => {
-          if (!this.__pluginGone) this.el.dataset.pluginJs = "failed"
+          if (!this.__pluginGone) {
+            this.__pluginJs = "failed"
+            this.el.dataset.pluginJs = "failed"
+          }
           if (typeof console !== "undefined") console.warn("[PluginHook]", url, error)
           return false
         })
@@ -74,6 +82,9 @@ export function createPluginHook(load = (url) => import(/* @vite-ignore */ url))
   for (const callback of CALLBACKS) {
     hook[callback] = function () {
       if (callback === "destroyed") this.__pluginGone = true
+      if (this.__pluginJs && (callback === "updated" || callback === "reconnected")) {
+        this.el.dataset.pluginJs = this.__pluginJs
+      }
       const impl = this.__pluginImpl
       if (impl && typeof impl[callback] === "function") impl[callback].call(this)
     }

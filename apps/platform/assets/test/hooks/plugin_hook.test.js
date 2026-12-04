@@ -104,6 +104,29 @@ describe("PluginHook", () => {
     ctx.destroyed()
   })
 
+  it("puts data-plugin-js back after a patch clears it (loaded and failed)", async () => {
+    const loaded = createPluginHook(async () => ({ hooks: { Grid: {} } }))
+    const el = element({ plugin: "sheets", hook: "Grid" })
+    const ctx = context(loaded, el)
+    expect(await ctx.mounted()).toBe(true)
+    delete el.dataset.pluginJs
+    ctx.updated()
+    expect(el.dataset.pluginJs).toBe("loaded")
+    delete el.dataset.pluginJs
+    ctx.reconnected()
+    expect(el.dataset.pluginJs).toBe("loaded")
+
+    const failing = createPluginHook(async () => {
+      throw new Error("404")
+    })
+    const el2 = element({ plugin: "sheets", hook: "Grid" })
+    const ctx2 = context(failing, el2)
+    expect(await ctx2.mounted()).toBe(false)
+    delete el2.dataset.pluginJs
+    ctx2.updated()
+    expect(el2.dataset.pluginJs).toBe("failed")
+  })
+
   it("marks the element failed when the module has no hook of that name", async () => {
     const hook = createPluginHook(async () => ({ hooks: { Other: {} } }))
     const el = element({ plugin: "sheets", hook: "Grid" })

@@ -258,7 +258,9 @@ plugin's markup is
 `phx-hook="PluginHook" data-plugin="<name>" data-hook="<Hook>"`. If the
 import fails, or the module has no such hook, the element gets
 `data-plugin-js="failed"`. The plugin's own CSS keys its read-only state
-(canvas G9) on that attribute. On success the attribute is `"loaded"`. The
+(canvas G9) on that attribute. On success the attribute is `"loaded"`.
+Since stage 5 the hook re-applies the attribute on `updated` and
+`reconnected`, because a LiveView patch of the element clears it. The
 import URL is built only from a name matching the loader's
 `^[a-z][a-z0-9_]{0,31}$`. `app.js` grows by the hook alone, and the bundle cap
 test is unchanged.
@@ -619,10 +621,17 @@ it probably needs credentials scoped away from core's process first.
   `history.replaceState`) and reads it from the forwarded `"query"` on
   mount.
 - Attributes a plugin's script sets on server-rendered elements are
-  reset by the next LiveView patch of that element. `PluginHook`'s own
-  `data-plugin-js` on the hook element is one of them: a patch of the
-  hook element's attributes clears it. A plugin keeps script-owned state
-  on `phx-update="ignore"` elements and repaints the rest in `updated`.
+  reset by the next LiveView patch of that element, and a focused element
+  whose `tabindex` is removed loses focus. A plugin keeps script-owned
+  state on `phx-update="ignore"` elements, renders `tabindex="-1"` on
+  what it focuses, and repaints the rest in `updated`; the seeded skill
+  says so since stage 5. `PluginHook`'s own `data-plugin-js` was cleared
+  the same way (measured on the evidence rig: "loaded" became absent after
+  the first commit's patch), so since stage 5 the hook puts it back on
+  every `updated` and `reconnected`.
+- `PluginHook` binds `this` to the LiveView hook context, so helper
+  methods defined beside a plugin's `mounted` are not reachable through
+  `this`; the skill now says to copy them on in `mounted`.
 - A record of a newer version is listed with no body, so a plugin cannot
   show its name: Sheets lists such a sheet as "Name unavailable".
 - The stage 5 `plugin_dir` run loads the plugin node-wide for the rest of

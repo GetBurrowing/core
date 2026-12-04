@@ -221,6 +221,30 @@ defmodule Platform.Plugins.Skill do
     `assets/plugin.css` is linked on your pages automatically. Both files are
     fetched again after every load, so a reload never serves a stale copy.
 
+    Three things the server and your script share, each of which broke the
+    example plugin until it was handled:
+
+    - **`this` is the LiveView hook context, not your hook object.** Core
+      calls your `mounted`, `updated` and so on with `this` bound to its own
+      hook, so a helper you define beside them (`this.paint()`) is
+      `undefined`, the call throws, and the element is marked
+      `data-plugin-js="failed"`. Copy the helpers on first:
+      `mounted() { Object.assign(this, helpers); this.init() }`, or call
+      plain module functions.
+    - **A server patch resets what your script set.** When LiveView patches
+      an element it puts back exactly the attributes and text the server
+      rendered, so a class, `tabindex`, `aria-selected` or text your script
+      added is gone after the next event. Keep script-owned state on
+      elements marked `phx-update="ignore"` (each with a unique `id`), and
+      repaint the rest in `updated()`. If your script focuses an element,
+      render `tabindex="-1"` on it from the server: a focused element whose
+      `tabindex` a patch removes loses focus.
+    - **Your page is nested, so it gets no `handle_params/3`.** The URL's
+      query string arrives once, in the session, as
+      `session["query"]` (string keys and values only, bounded). To keep
+      state in the URL (an open record, say), set it from your script with
+      `history.replaceState` and read `session["query"]` in `mount/3`.
+
     ## Loading and reading the error
 
     1. Write the files with `plugin_write_file`.

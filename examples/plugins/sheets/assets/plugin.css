@@ -122,10 +122,13 @@
 /* The save status: a fixed slot sized for its longest text, so nothing
    moves when it changes. */
 .sh-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
   flex-shrink: 0;
   width: 11rem;
   white-space: nowrap;
-  text-align: right;
   color: var(--color-secondary);
 }
 .sh-status[data-save="failed"] {
@@ -267,14 +270,20 @@
   border-radius: var(--radius-box);
 }
 .sh-grid {
-  border-collapse: collapse;
+  width: calc(2.75rem + 8 * 7rem);
+  /* Separate borders: collapsed borders leave a gap beside sticky headers
+     that scrolled content shows through. */
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
   font-variant-numeric: tabular-nums;
 }
 .sh-grid th,
 .sh-grid td {
   height: 44px;
-  border: var(--border) solid var(--edge);
+  border: 0;
+  border-right: var(--border) solid var(--edge);
+  border-bottom: var(--border) solid var(--edge);
   padding: 0 0.5rem;
 }
 .sh-colhead,
@@ -343,8 +352,18 @@
 .sh-scroll:focus-within .sh-cell[data-sel] {
   outline-color: var(--color-primary);
 }
+/* Not saved: a 2px error edge on the left, inside the selection ring. */
 .sh-cell[data-unsaved] {
-  box-shadow: inset 2px 0 0 var(--color-error);
+  position: relative;
+}
+.sh-cell[data-unsaved]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: 2px;
+  background: var(--color-error);
 }
 
 /* The one wash on a changed total. */

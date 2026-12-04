@@ -11,6 +11,11 @@ defmodule Plugins.Sheets.Page do
 
   Opening a sheet keeps its id in the URL (`?sheet=<id>`, set by the hook),
   so a reload comes back to it.
+
+  Every cell renders `tabindex="-1"`: a LiveView patch resets the
+  attributes the script set, and a focused cell whose tabindex was REMOVED
+  would lose focus; at `-1` it stays focusable and the script moves the one
+  `tabindex="0"` back on its next paint.
   """
   use Phoenix.LiveView
 
@@ -408,12 +413,14 @@ defmodule Plugins.Sheets.Page do
       id={"sh-cell-" <> @addr}
       class={["sh-cell", "sh-" <> @kind]}
       role="gridcell"
+      tabindex="-1"
       data-addr={@addr}
       data-raw={@raw}
       data-kind={@kind}
       data-value={@value}
       data-range={@range}
       data-reason={@reason}
+      data-shown={@shown}
       aria-label={@label}
     >
       <span class="sh-v">{@shown}</span>
