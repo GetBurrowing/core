@@ -105,7 +105,8 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
     view |> element(@popover <> " [data-role=meeting-move-open]") |> render_click()
   end
 
-  defp pick(view, project), do: view |> form("#meeting-move-form", %{project_id: project.id}) |> render_change()
+  defp pick(view, project),
+    do: view |> form("#meeting-move-form", %{project_id: project.id}) |> render_change()
 
   # ── The room ──────────────────────────────────────────────────────────────
 
@@ -115,7 +116,12 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
       assert live.status == "live"
       view = room(ctx.creator, live)
 
-      assert has_element?(view, "h1 [data-role=meeting-title-button][aria-haspopup=dialog]", "Kickoff")
+      assert has_element?(
+               view,
+               "h1 [data-role=meeting-title-button][aria-haspopup=dialog]",
+               "Kickoff"
+             )
+
       assert has_element?(view, @row <> " [data-role=meeting-project-name]", ctx.alpha.name)
       assert has_element?(view, @row <> " [data-role=meeting-move-open]", "Move…")
       refute has_element?(view, @dialog)
@@ -154,10 +160,27 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
       open_dialog(view)
 
       assert has_element?(view, @dialog <> " h2", "Move meeting to another project")
-      assert has_element?(view, "#meeting-move-select option[value=''][selected]", "Choose a project")
+
+      assert has_element?(
+               view,
+               "#meeting-move-select option[value=''][selected]",
+               "Choose a project"
+             )
+
       assert has_element?(view, "#meeting-move-select option[value='#{ctx.alpha.id}'][disabled]")
-      assert has_element?(view, "#meeting-move-select option[value='#{ctx.beta.id}']", ctx.beta.name)
-      assert has_element?(view, "[data-role=meeting-move-submit][aria-disabled=true]", "Move meeting")
+
+      assert has_element?(
+               view,
+               "#meeting-move-select option[value='#{ctx.beta.id}']",
+               ctx.beta.name
+             )
+
+      assert has_element?(
+               view,
+               "[data-role=meeting-move-submit][aria-disabled=true]",
+               "Move meeting"
+             )
+
       refute has_element?(view, "[data-role=meeting-move-changes]")
 
       # Submitting with nothing picked does nothing.
@@ -166,7 +189,12 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
 
       pick(view, ctx.beta)
 
-      assert has_element?(view, "[data-role=meeting-move-submit][aria-disabled=false]", "Move meeting")
+      assert has_element?(
+               view,
+               "[data-role=meeting-move-submit][aria-disabled=false]",
+               "Move meeting"
+             )
+
       changes = "[data-role=meeting-move-changes]"
       assert has_element?(view, changes, "Moving to #{ctx.beta.name}:")
       assert has_element?(view, changes, "Everyone who can see it now still can.")
@@ -278,7 +306,13 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
     test "the creator gets the row with Move…, a same-org member the row alone", ctx do
       creator_view = detail(ctx.creator, ctx.meeting)
       row = "[data-role=meetings-detail] [data-role=meeting-project-row]"
-      assert has_element?(creator_view, row <> " [data-role=meeting-project-name]", ctx.alpha.name)
+
+      assert has_element?(
+               creator_view,
+               row <> " [data-role=meeting-project-name]",
+               ctx.alpha.name
+             )
+
       assert has_element?(creator_view, row <> " [data-role=meeting-move-open]")
 
       plain_view = detail(ctx.plain, ctx.meeting)
@@ -290,7 +324,10 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
       other = meeting!(ctx.alpha, ctx.creator, %{name: "Other"})
       view = detail(ctx.creator, ctx.meeting)
 
-      view |> element("[data-role=meetings-detail] [data-role=meeting-move-open]") |> render_click()
+      view
+      |> element("[data-role=meetings-detail] [data-role=meeting-move-open]")
+      |> render_click()
+
       pick(view, ctx.beta)
 
       view

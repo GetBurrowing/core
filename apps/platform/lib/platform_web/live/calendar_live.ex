@@ -819,8 +819,7 @@ defmodule PlatformWeb.CalendarLive do
     do: {:noreply, MoveState.close(socket)}
 
   def handle_event("move_meeting", params, socket) do
-    {:noreply,
-     MoveState.submit(socket, params["project_id"], socket.assigns.current_user_record)}
+    {:noreply, MoveState.submit(socket, params["project_id"], socket.assigns.current_user_record)}
   end
 
   # ── Delete meeting in the details (task 01a1b281 stage 4) ────────────────
@@ -1338,8 +1337,10 @@ defmodule PlatformWeb.CalendarLive do
 
   # The details' Project row (task 01a23c2b stage 3) follows the selected
   # meeting; any other selection, or none, clears it.
-  defp sync_move(%{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}} = socket),
-    do: MoveState.sync(socket, meeting, socket.assigns.current_user_record)
+  defp sync_move(
+         %{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}} = socket
+       ),
+       do: MoveState.sync(socket, meeting, socket.assigns.current_user_record)
 
   defp sync_move(socket), do: MoveState.seed(socket)
 

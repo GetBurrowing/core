@@ -1653,7 +1653,9 @@ defmodule PlatformWeb.CalendarLive.Components do
         <%!-- Project and Move… (task 01a23c2b stage 3), for the meeting
            the details show; the row checks the id itself. --%>
         <.project_row
-          :if={@detail.kind == "meeting" and @move && @move.meeting_id == @detail[:meeting_id]}
+          :if={
+            @detail.kind == "meeting" and is_map(@move) and @move.meeting_id == @detail[:meeting_id]
+          }
           move={@move}
           id_prefix="calendar-detail"
           class="my-2"

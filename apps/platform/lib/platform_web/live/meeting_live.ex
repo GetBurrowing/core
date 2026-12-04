@@ -1464,7 +1464,6 @@ defmodule PlatformWeb.MeetingLive do
     end
   end
 
-
   # The app-host `/meetings` index is retired (task 01a1b8a5 stage 4): its
   # listing, archive and schedule links land in Calendar, mapped by the
   # allow list in `CalendarRedirect.path/1`. Only the SHELL surface
@@ -2289,7 +2288,9 @@ defmodule PlatformWeb.MeetingLive do
   # An external member of the listing gets no row: they may never move a
   # meeting, and the row would name the org's project to them.
   defp sync_index_move(%{assigns: %{meeting: %Meeting{}}} = socket, _target), do: socket
-  defp sync_index_move(%{assigns: %{viewer_external?: true}} = socket, _target), do: MoveState.seed(socket)
+
+  defp sync_index_move(%{assigns: %{viewer_external?: true}} = socket, _target),
+    do: MoveState.seed(socket)
 
   defp sync_index_move(socket, target) do
     meeting =

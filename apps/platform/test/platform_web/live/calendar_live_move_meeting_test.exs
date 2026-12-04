@@ -64,7 +64,12 @@ defmodule PlatformWeb.CalendarLiveMoveMeetingTest do
         oidc_sub: "calendar-move-#{n}"
       })
 
-    Repo.insert!(%Platform.Tenancy.OrgMembership{user_id: user.id, org_id: org_id, role: "member"})
+    Repo.insert!(%Platform.Tenancy.OrgMembership{
+      user_id: user.id,
+      org_id: org_id,
+      role: "member"
+    })
+
     user
   end
 
@@ -94,7 +99,9 @@ defmodule PlatformWeb.CalendarLiveMoveMeetingTest do
 
   defp open_chip(view, meeting) do
     view
-    |> element("[data-role=calendar-week] .cal-ev[data-kind=meeting][phx-value-id='#{meeting.id}']")
+    |> element(
+      "[data-role=calendar-week] .cal-ev[data-kind=meeting][phx-value-id='#{meeting.id}']"
+    )
     |> render_click()
   end
 
@@ -138,6 +145,11 @@ defmodule PlatformWeb.CalendarLiveMoveMeetingTest do
     assert Repo.get!(Meeting, ctx.meeting.id).project_id == ctx.beta.id
     refute has_element?(view, "[data-role=meeting-move-dialog]")
     assert has_element?(view, @row <> " [data-role=meeting-project-name]", ctx.beta.name)
-    assert has_element?(view, @row <> " [data-role=meeting-moved-note]", "Moved from #{ctx.alpha.name}.")
+
+    assert has_element?(
+             view,
+             @row <> " [data-role=meeting-moved-note]",
+             "Moved from #{ctx.alpha.name}."
+           )
   end
 end
