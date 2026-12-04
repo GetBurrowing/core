@@ -91,6 +91,8 @@ defmodule Platform.Plugins.StoreTest do
       def experiment_surfaces, do: []
       @impl true
       def experiment_metrics, do: %{}
+      @impl true
+      def migrations_path, do: nil
     end
     """
 
@@ -202,7 +204,9 @@ defmodule Platform.Plugins.StoreTest do
     end
 
     test "a body that breaks the collection's schema is rejected with messages", %{root: root} do
-      schema = ~s|%{"type" => "object", "required" => ["title"], "properties" => %{"title" => %{"type" => "string", "maxLength" => 5}}}|
+      schema =
+        ~s|%{"type" => "object", "required" => ["title"], "properties" => %{"title" => %{"type" => "string", "maxLength" => 5}}}|
+
       assert {:ok, _} = load_notes(root, version: 1, schema: schema)
 
       assert {:error, {:invalid, [_ | _] = missing}} = Store.put(@plugin, "items", "a", %{})
@@ -301,7 +305,8 @@ defmodule Platform.Plugins.StoreTest do
       assert status.status == :on
       assert {"Data upgrade failed: items version 1 -> 2", _} = status.last_error
       assert rows() == before
-      assert {:ok, %{schema_version: 1, body: %{"title" => "A"}}} = Store.get(@plugin, "items", "a")
+      assert {:ok, %{schema_version: 1, body: %{"title" => "A"}}} =
+               Store.get(@plugin, "items", "a")
     end
 
     test "a missing step is a failed upgrade, not a silent skip", %{root: root} do
@@ -477,7 +482,9 @@ defmodule Platform.Plugins.StoreTest do
       assert creating == [@migration]
 
       assert %{rows: [[1]]} =
-               Repo.query!("SELECT count(*)::int FROM schema_migrations WHERE version = 20261204170000")
+               Repo.query!(
+                 "SELECT count(*)::int FROM schema_migrations WHERE version = 20261204170000"
+               )
     end
   end
 end

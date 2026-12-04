@@ -52,7 +52,7 @@ defmodule Platform.Plugins.Store do
   @core_collections [%{name: "plugin_status", version: 1, schema: nil, upgrades: %{}}]
 
   @type plugin :: String.t()
-  @type record :: %{
+  @type entry :: %{
           required(:id) => String.t(),
           required(:schema_version) => pos_integer(),
           required(:newer_version?) => boolean(),
@@ -79,7 +79,7 @@ defmodule Platform.Plugins.Store do
   Reads one record. A record below the collection's version is upgraded
   first; one above it is refused with `{:error, {:newer_version, v}}`.
   """
-  @spec get(plugin(), String.t(), String.t()) :: {:ok, record()} | {:error, error()}
+  @spec get(plugin(), String.t(), String.t()) :: {:ok, entry()} | {:error, error()}
   def get(plugin, collection, id) when is_binary(id) do
     with {:ok, coll} <- collection(plugin, collection) do
       plugin
@@ -103,7 +103,7 @@ defmodule Platform.Plugins.Store do
   version are returned as `%{id, schema_version, newer_version?: true}` with
   no body.
   """
-  @spec list(plugin(), String.t(), keyword()) :: {:ok, [record()]} | {:error, error()}
+  @spec list(plugin(), String.t(), keyword()) :: {:ok, [entry()]} | {:error, error()}
   def list(plugin, collection, opts \\ []) do
     with {:ok, coll} <- collection(plugin, collection),
          {:ok, query} <- list_query(plugin, collection, coll.version, opts) do
@@ -156,7 +156,8 @@ defmodule Platform.Plugins.Store do
 
   defp apply_limit(query, nil), do: {:ok, query}
   defp apply_limit(query, n) when is_integer(n) and n > 0, do: {:ok, limit(query, ^n)}
-  defp apply_limit(_query, n), do: {:error, {:invalid, ["limit: #{inspect(n)} is not a positive integer"]}}
+  defp apply_limit(_query, n),
+    do: {:error, {:invalid, ["limit: #{inspect(n)} is not a positive integer"]}}
 
   # The body of a record above `version` is never decoded.
   defp base_query(plugin, collection, version) do
@@ -206,7 +207,7 @@ defmodule Platform.Plugins.Store do
   keys) and satisfy the collection's schema, if it declares one. Writing
   over a record of a newer version is refused.
   """
-  @spec put(plugin(), String.t(), String.t(), map()) :: {:ok, record()} | {:error, error()}
+  @spec put(plugin(), String.t(), String.t(), map()) :: {:ok, entry()} | {:error, error()}
   def put(plugin, collection, id, body) when is_binary(id) do
     with {:ok, coll} <- collection(plugin, collection),
          {:ok, body} <- json_body(body),
@@ -328,7 +329,8 @@ defmodule Platform.Plugins.Store do
     end
   rescue
     error ->
-      {:error, "Data upgrade failed: #{coll.name}", Exception.format(:error, error, __STACKTRACE__)}
+      {:error, "Data upgrade failed: #{coll.name}",
+       Exception.format(:error, error, __STACKTRACE__)}
   catch
     kind, reason -> {:error, "Data upgrade failed: #{coll.name}", Exception.format(kind, reason)}
   end
@@ -406,8 +408,11 @@ defmodule Platform.Plugins.Store do
         case run_step(step, body) do
           {:ok, next} when is_map(next) ->
             case json(next) do
-              {:ok, next} -> walk(coll, next, from + 1)
-              {:error, text} -> {:error, label, "the step returned a body that is not JSON: " <> text}
+              {:ok, next} ->
+                walk(coll, next, from + 1)
+
+              {:error, text} ->
+                {:error, label, "the step returned a body that is not JSON: " <> text}
             end
 
           {:ok, other} ->
@@ -552,7 +557,8 @@ defmodule Platform.Plugins.Store do
       _ -> {:error, {:invalid, ["the collection's schema is not JSON"]}}
     end
   rescue
-    error -> {:error, {:invalid, ["the collection's schema is invalid: " <> Exception.message(error)]}}
+    error ->
+      {:error, {:invalid, ["the collection's schema is invalid: " <> Exception.message(error)]}}
   end
 
   defp format_schema_error({message, "#"}), do: message
