@@ -98,6 +98,12 @@ defmodule Platform.Meetings.MoveMeetingTest do
 
   defp reload(%Meeting{id: id}), do: Repo.get!(Meeting, id)
 
+  # `delete_meeting_for_user/2` only deletes cancelled or past meetings; the
+  # row state is what matters here, so stamp it directly.
+  defp soft_delete!(meeting) do
+    Repo.update!(Ecto.Changeset.change(meeting, deleted_at: DateTime.utc_now()))
+  end
+
   defp space_project_id(meeting), do: Chat.get_space(meeting.chat_space_id).metadata["project_id"]
 
   setup do
@@ -158,6 +164,7 @@ defmodule Platform.Meetings.MoveMeetingTest do
       event = linked_event!(ctx.meeting, ctx.creator, ctx.alpha.id)
 
       assert {:ok, _} = Meetings.move_meeting_for_user(ctx.meeting.id, ctx.beta.id, ctx.creator)
+
       assert {:ok, back} =
                Meetings.move_meeting_for_user(ctx.meeting.id, ctx.alpha.id, ctx.creator)
 
@@ -374,7 +381,7 @@ defmodule Platform.Meetings.MoveMeetingTest do
                Meetings.move_meeting_for_user(cancelled.id, ctx.beta.id, ctx.creator)
 
       other = meeting!(ctx.alpha, %{created_by_user_id: ctx.creator.id})
-      {:ok, deleted} = Meetings.delete_meeting_for_user(other.id, ctx.creator)
+      deleted = soft_delete!(other)
       refute Meetings.can_move_meeting?(deleted, ctx.creator)
 
       assert {:error, :not_found} =
@@ -404,24 +411,23 @@ defmodule Platform.Meetings.MoveMeetingTest do
       assert reload(ctx.meeting).project_id == ctx.alpha.id
     end
 
-    test "a nil-org project is never a target", ctx do
-      loose = Repo.insert!(%Project{name: "Loose", slug: "loose-#{System.unique_integer()}"})
+    # `projects.org_id` is NOT NULL, so a nil-org project cannot exist; what
+    # remains of the rule is a meeting whose project does not resolve to an
+    # org (no project, or a project id that names no row).
+    test "a meeting whose project resolves to no org has no targets", ctx do
+      assert Meetings.move_targets_for_user(%Meeting{project_id: nil}, ctx.creator) == []
 
-      refute loose.id in Enum.map(
-               Meetings.move_targets_for_user(ctx.meeting, ctx.creator),
-               & &1.id
-             )
+      assert Meetings.move_targets_for_user(
+               %Meeting{project_id: Ecto.UUID.generate()},
+               ctx.creator
+             ) == []
 
-      assert {:error, :not_a_target} =
-               Meetings.move_meeting_for_user(ctx.meeting.id, loose.id, ctx.creator)
-
-      # A meeting whose own project has no org has no targets at all.
-      assert Meetings.move_targets_for_user(%Meeting{project_id: loose.id}, ctx.creator) == []
+      # Paired: the same viewer on a real meeting does have targets.
+      assert Meetings.move_targets_for_user(ctx.meeting, ctx.creator) != []
     end
 
     test "an archived target is refused", ctx do
-      admin = member!(user!(), ctx.org, role: "admin")
-      {:ok, _} = Platform.Tasks.archive_project(admin, ctx.beta)
+      Repo.update!(Ecto.Changeset.change(ctx.beta, archived_at: DateTime.utc_now()))
 
       assert {:error, reason} =
                Meetings.move_meeting_for_user(ctx.meeting.id, ctx.beta.id, ctx.creator)
@@ -448,7 +454,7 @@ defmodule Platform.Meetings.MoveMeetingTest do
 
     test "a SOFT-DELETED same-slug meeting in the target still takes the link", ctx do
       clash = meeting!(ctx.beta, %{slug: ctx.meeting.slug, created_by_user_id: ctx.creator.id})
-      {:ok, _} = Meetings.delete_meeting_for_user(clash.id, ctx.creator)
+      soft_delete!(clash)
       refute is_nil(reload(clash).deleted_at)
 
       assert {:error, :link_taken} =
