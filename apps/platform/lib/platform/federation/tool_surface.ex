@@ -2578,9 +2578,9 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{task_id, status: \"done\", updated_at, previous_updated_at} \u2014 `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status.",
+          "%{task_id, status: \"done\", updated_at, previous_updated_at, left, leases_released} \u2014 `left` is one `%{validation_id, kind, as}` per validation of the current plan that had not passed (`as` is \"pending\" or \"failed\"; running counts as pending), and `leases_released` is how many active execution/review leases were abandoned. `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status.",
         limitations:
-          "`base_updated_at` GUARDS THE STATUS WRITE, WHICH IS THE ONLY WRITE THIS TOOL MAKES \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. Attribution scope: this stamps the status write that this tool makes, and nothing else — it does not resolve, evaluate or hide any validation, so a `done` task can sit beside a still-`pending` gate. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\".",
+          "`base_updated_at` GUARDS THE STATUS WRITE, AND THE LEFT STAMPS SHARE ITS TRANSACTION \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was, no validation is stamped and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. This call does NOT pass any validation: each one that had not passed keeps its status (pending, running or failed) and gains `evidence.left` naming the caller (`actor_kind`, `actor_id`) and the via, and a left validation is then refused by validation_pass / validation_evaluate with `left_when_marked_done`. The task's router is stopped and its active execution and review leases are abandoned. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\".",
         when_to_use: "When you need to mark a task as complete/done"
       },
       %{
@@ -6140,35 +6140,34 @@ defmodule Platform.Federation.ToolSurface do
          }}
 
       task ->
-        # `transition_task_status/2` deliberately takes no actor (the router,
-        # Stacks, CommencementGate and ChatPins all call it). The MCP caller's
-        # identity travels out-of-band so the recorded transition is attributed
-        # to the calling agent instead of `unknown` — the same shape
-        # `Tasks.apply_task_update/3` uses for task_update. The `via` differs on
-        # purpose: an agent ruling its own gate delivered via `task_complete`
-        # must stay distinguishable from the same agent's `task_update`.
+        # The MCP caller's identity is the actor of the recorded transition,
+        # the same shape `Tasks.apply_task_update/3` uses for task_update. The
+        # `via` differs on purpose: an agent ruling its own gate delivered via
+        # `task_complete` must stay distinguishable from the same agent's
+        # `task_update`.
         actor = actor_from_mcp_context(context)
 
+        # ONE DOMAIN PATH (task 01a23eab stage 2). The write goes through
+        # `Tasks.complete_task/3`, the function the task panel's Mark Done
+        # uses: in one transaction it writes `done` and stamps
+        # `evidence["left"]` on every unpassed validation of the current plan
+        # (status column untouched), then after commit stops the router,
+        # abandons the execution and review leases and broadcasts. No
+        # `:from_statuses` is passed: the transition table already limits
+        # `done` to in_progress, in_review and deploying.
+        #
         # COMPARE-AND-SET (task 01a094d4 stage 3). `base_updated_at` (alias
-        # `if_unmodified_since`) guards THE STATUS WRITE, which is the only
-        # write this tool makes, so the guard's scope is the tool's whole
-        # effect (as it is for `task_update` since task 01a0a4aa).
+        # `if_unmodified_since`) guards the status write, and the stamps share
+        # its transaction, so a refused base writes nothing at all.
         # Absent → unguarded, last-write-wins, exactly as before.
         # Unparseable → refused before any write.
         result =
           with {:ok, base} <- parse_base_updated_at(args, "task_complete") do
-            Tasks.TransitionActor.with_actor(actor, "mcp_task_complete", fn ->
-              case base do
-                nil -> Tasks.transition_task_status(task, "done")
-                %DateTime{} -> Tasks.transition_task_status_if_unmodified(task, "done", base)
-              end
-            end)
+            Tasks.complete_task(task, actor, via: "mcp_task_complete", base_updated_at: base)
           end
 
         case result do
-          {:ok, updated} ->
-            Tasks.broadcast_board({:task_updated, updated})
-
+          {:ok, updated, %{left: left, leases_released: released}} ->
             # `previous_updated_at` is the PRE-call stamp (`task` was read at
             # the top of this function), mirroring the task_update envelope:
             # a caller that passed no base can still see what it displaced.
@@ -6177,7 +6176,18 @@ defmodule Platform.Federation.ToolSurface do
                task_id: updated.id,
                status: updated.status,
                updated_at: updated.updated_at,
-               previous_updated_at: task.updated_at
+               previous_updated_at: task.updated_at,
+               left: left,
+               leases_released: released
+             }}
+
+          {:error, :not_found} ->
+            # The row vanished between the read above and the locked re-read.
+            {:error,
+             %{
+               error: "Task not found: #{task_id}",
+               recoverable: false,
+               suggestion: "Use task_list to find available tasks"
              }}
 
           {:error, {:stale_base, %{current_updated_at: ts, base_updated_at: supplied}}} ->
