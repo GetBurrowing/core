@@ -537,6 +537,27 @@ defmodule PlatformWeb.ShellLive do
         {:meeting_updated, %Meetings.Meeting{}, _changes}, socket ->
           project_event_result(socket)
 
+        # A move of the meeting the host MeetingLive page shows (task 01a23c2b
+        # stage 3): the page re-homes its Project row from it and names the
+        # move, so it passes on even when the shell owns the subscription it
+        # came in on (the viewer in that meeting's call), as the edit clause
+        # above does. The shell follows the meeting to the new project's topic
+        # exactly as the general clause below does.
+        {:meeting_moved, %Meetings.Meeting{id: id} = meeting, _move},
+        %{view: PlatformWeb.MeetingLive, assigns: %{meeting: %Meetings.Meeting{id: id}}} =
+            socket ->
+          {:cont, follow_moved_meeting(socket, meeting)}
+
+        # Task 01a23c2b stage 2: the meeting this shell is in moved to another
+        # project. Its later lifecycle events (`{:meeting_ended, _}` above)
+        # are broadcast on the NEW project's topic, so follow it there:
+        # `subscribe/1` releases the old topic if the shell owned it. The
+        # halt/cont answer is the one for the subscription the message came in
+        # on, read before the switch.
+        {:meeting_moved, %Meetings.Meeting{} = meeting, _move}, socket ->
+          result = project_event_result(socket)
+          put_elem(result, 1, follow_moved_meeting(socket, meeting))
+
         # The bar's avatars and "<N> here" follow the active meeting space's
         # presence. Halt only when the shell owns the subscription; when the
         # host (ChatLive / MeetingLive MeetingHooks) subscribed, it expects
@@ -1212,6 +1233,19 @@ defmodule PlatformWeb.ShellLive do
     )
 
     {socket, left}
+  end
+
+  # The meeting this shell is in moved: take the new project's topic
+  # (`subscribe/1` releases the old one if the shell owned it).
+  defp follow_moved_meeting(socket, %Meetings.Meeting{} = meeting) do
+    if MeetingPresenceEvents.current_meeting?(socket, meeting) and
+         socket.assigns[:meeting_project_id] != meeting.project_id do
+      socket
+      |> assign(:meeting_project_id, meeting.project_id)
+      |> MeetingPresenceEvents.subscribe()
+    else
+      socket
+    end
   end
 
   defp project_event_result(socket) do

@@ -854,18 +854,93 @@
            wider than the slack the line has. 0.2 is kept for the three-pill
            case rather than trading the control away; that trade is a top-bar
            layout decision, not this pill's. --%>
+          <% room_move = room_move(assigns) %>
           <div
             class={[
-              "flex min-w-0 grow basis-[60%] items-center gap-2 sm:basis-[50%]",
+              "relative flex min-w-0 grow basis-[60%] items-center gap-2 sm:basis-[50%]",
               if(@room_recording? or @transcriber_present?,
                 do: "shrink-[0.2] sm:shrink",
                 else: "shrink"
               )
             ]}
             data-role="meeting-title"
+            phx-click-away={room_move && hide_room_details()}
           >
             <span class="hero-video-camera size-5 flex-shrink-0 text-primary"></span>
-            <h1 class="truncate text-sm font-semibold" title={@meeting.name}>{@meeting.name}</h1>
+            <%!-- The title opens the room's details (task 01a23c2b stage 3).
+               The header has no free width (see the measurements above), so
+               the Project row and its Move… live in a popover the title
+               opens rather than in the bar. The chevron is the one fixed
+               cost (16px, `shrink-0`), and it stays visible when the name
+               truncates to nothing, so the details stay reachable. The
+               popover and the Move dialog are children of this box, so a
+               click inside either is not a click away. Not drawn on the
+               chrome-less member surface or for a guest (`room_move/1` is
+               nil there): the plain title is unchanged. The popover carries
+               an id and no `data-role`: this box's `data-role` children are
+               its pills, in order, and tests read them that way. --%>
+            <h1 class="truncate text-sm font-semibold" title={@meeting.name}>
+              <%= if room_move do %>
+                <button
+                  id="meeting-title-button"
+                  type="button"
+                  class="flex min-w-0 max-w-full items-center gap-1 rounded text-left font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-primary"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-controls="meeting-details-popover"
+                  phx-click={toggle_room_details()}
+                  data-role="meeting-title-button"
+                >
+                  <span class="min-w-0 truncate">{@meeting.name}</span>
+                  <span
+                    class="hero-chevron-down-mini size-4 shrink-0 text-subtle"
+                    aria-hidden="true"
+                  >
+                  </span>
+                </button>
+              <% else %>
+                {@meeting.name}
+              <% end %>
+            </h1>
+            <div
+              :if={room_move}
+              id="meeting-details-popover"
+              class="hidden"
+              role="dialog"
+              aria-labelledby="meeting-details-popover-title"
+              phx-keydown={close_room_details()}
+              phx-key="Escape"
+            >
+              <div
+                class="fixed inset-0 z-50 bg-scrim lg:hidden"
+                phx-click={close_room_details()}
+                aria-hidden="true"
+              >
+              </div>
+              <div class="fixed inset-x-0 bottom-0 z-50 flex max-h-[75vh] flex-col gap-3 overflow-y-auto rounded-t-2xl bg-base-100 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-base-content shadow-2xl lg:absolute lg:inset-x-auto lg:bottom-auto lg:left-0 lg:top-full lg:mt-2 lg:w-80 lg:rounded-box lg:border lg:border-edge lg:pb-4">
+                <div class="flex justify-center lg:hidden" aria-hidden="true">
+                  <span class="h-1 w-8 rounded-full bg-subtle"></span>
+                </div>
+                <div class="flex items-start gap-2">
+                  <p
+                    id="meeting-details-popover-title"
+                    class="m-0 min-w-0 flex-1 break-words text-sm font-semibold"
+                  >
+                    {@meeting.name}
+                  </p>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm btn-square -mr-1 -mt-1 min-h-11 lg:min-h-8"
+                    aria-label="Close details"
+                    phx-click={close_room_details()}
+                  >
+                    <span class="hero-x-mark size-4" aria-hidden="true"></span>
+                  </button>
+                </div>
+                <.project_row move={room_move} id_prefix="meeting-room" />
+              </div>
+            </div>
+            <.move_dialog :if={room_move} move={room_move} />
 
             <%!-- `● meeting live` (task 01a05b14 stage 5, approved target
              embed 1 `.pill`): 10px, fully rounded, on the `success` slot
@@ -3907,8 +3982,13 @@
           calendar?={Platform.Access.module_access?(assigns[:access_scope], :calendar)}
           cancel={cancel_attrs(assigns[:meeting_cancel], list_row && list_row.meeting)}
           delete={delete_attrs(assigns[:meeting_cancel], list_row && list_row.meeting)}
+          move={move_attrs(assigns[:meeting_move], list_row && list_row.meeting)}
         />
       </div>
+      <%!-- The Move dialog (task 01a23c2b stage 3), once for the page: the
+         list detail, the rail and the phone sheet each draw a Project row,
+         and all of them open this. --%>
+      <.move_dialog move={assigns[:meeting_move]} />
       <PlatformWeb.MeetingLive.ListComponents.new_room_modal
         :if={@meetings_view == :list and @show_new_room}
         projects={@projects}
@@ -4943,6 +5023,8 @@
               invite_query={@meeting_invite_query}
               invite_candidates={@meeting_invite_candidates}
               invite_email_option={@meeting_invite_email}
+              move={move_attrs(assigns[:meeting_move], detail_meeting)}
+              move_id_prefix="meeting-detail-panel"
             />
           </div>
 
@@ -5033,6 +5115,8 @@
               invite_query={@meeting_invite_query}
               invite_candidates={@meeting_invite_candidates}
               invite_email_option={@meeting_invite_email}
+              move={move_attrs(assigns[:meeting_move], detail_meeting)}
+              move_id_prefix="meeting-detail-sheet"
             />
           </div>
 

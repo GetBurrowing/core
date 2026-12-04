@@ -364,6 +364,26 @@ defmodule Platform.Meetings.MeetingBriefingsActTest do
     end
   end
 
+  test "after the MEETING moves, its earlier task reads as staying in the old project; moving back restores it" do
+    ctx = concluded!()
+    origin = Repo.get!(Platform.Tasks.Project, ctx.meeting.project_id)
+    {:ok, beta} = Tasks.create_project(%{name: "Act Beta", org_id: acme_org_id()})
+
+    ctx.meeting |> Ecto.Changeset.change(project_id: beta.id) |> Repo.update!()
+
+    view = MeetingBriefings.view(Repo.get!(MeetingBriefing, ctx.briefing.id), scope(ctx.a))
+    assert item(view, key(ctx.t1)).availability == "This task stays in #{origin.name}."
+    refute :revert in item(view, key(ctx.t1)).actions
+
+    Repo.get!(Meeting, ctx.meeting.id)
+    |> Ecto.Changeset.change(project_id: origin.id)
+    |> Repo.update!()
+
+    view = MeetingBriefings.view(Repo.get!(MeetingBriefing, ctx.briefing.id), scope(ctx.a))
+    assert item(view, key(ctx.t1)).availability == "Filed task · backlog"
+    assert :revert in item(view, key(ctx.t1)).actions
+  end
+
   test "moved and deleted filed tasks remain honest references without filing or revert controls" do
     ctx = concluded!()
     {:ok, destination} = Tasks.create_project(%{name: "Moved destination", org_id: acme_org_id()})
@@ -378,7 +398,10 @@ defmodule Platform.Meetings.MeetingBriefingsActTest do
 
     view = MeetingBriefings.view(ctx.briefing, scope(ctx.a))
     assert item(view, key(ctx.t1)).actions == [:ask]
-    assert item(view, key(ctx.t1)).availability == "This task moved to another project."
+    # A task in another project than the meeting names the project it is in
+    # (task 01a23c2b fix stage): a moved task and a moved meeting are the
+    # same row shape, so one line serves both.
+    assert item(view, key(ctx.t1)).availability == "This task stays in Moved destination."
     assert item(view, key(ctx.t2)).actions == [:ask]
     assert item(view, key(ctx.t2)).availability == "This task was removed."
 

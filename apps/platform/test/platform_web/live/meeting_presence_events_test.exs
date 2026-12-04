@@ -302,6 +302,45 @@ defmodule PlatformWeb.MeetingPresenceEventsTest do
     assert has_element?(view, "#meeting-presence[data-started-at]")
   end
 
+  # Task 01a23c2b stage 2: a move to another project of the same org. The
+  # bar's subscription was on the OLD project's topic; `{:meeting_ended, _}`
+  # is broadcast on the NEW one, so the shell must follow the move or the
+  # call never ends in the bar.
+  test "after a move to another project, the bar still hears the meeting end", ctx do
+    {:ok, beta} =
+      %Project{}
+      |> Project.changeset(%{
+        name: "Presence Beta #{System.unique_integer([:positive])}",
+        slug: "presence-beta-#{System.unique_integer([:positive])}",
+        org_id: Tenancy.get_org_by_slug!("acme").id
+      })
+      |> Repo.insert()
+
+    old_topic = Meetings.project_meetings_topic(ctx.meeting.project_id)
+    new_topic = Meetings.project_meetings_topic(beta.id)
+
+    join!(ctx)
+    {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+    _ = render(view)
+    assert has_element?(view, "#meeting-top-bar")
+    assert old_topic in Registry.keys(Platform.PubSub, view.pid)
+
+    assert {:ok, moved} = Meetings.move_meeting_for_user(ctx.meeting.id, beta.id, ctx.user)
+    assert moved.project_id == beta.id
+    _ = render(view)
+
+    keys = Registry.keys(Platform.PubSub, view.pid)
+    assert new_topic in keys
+    refute old_topic in keys
+    assert has_element?(view, "#meeting-top-bar")
+
+    {:ok, _ended} = Meetings.end_meeting(Repo.get!(Meeting, ctx.meeting.id))
+    _ = render(view)
+
+    assert_push_event(view, @event, %{kind: "ended", name: "Weekly sync"})
+    refute has_element?(view, "#meeting-top-bar")
+  end
+
   # CalendarLive takes the project topic itself; a second shell subscription
   # would hand it every lifecycle event twice.
   test "takes the project topic once, and never doubles a host's own", ctx do
