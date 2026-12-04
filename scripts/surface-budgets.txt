@@ -33,7 +33,9 @@ SUM:tasks_live 1051
 # PlatformWeb.SettingsLive.Support (325 lines). What stays here is the wiring:
 # the alias, the mount call, the ShellLive hook delegate, one handle_event
 # clause and the two component calls.
-apps/platform/lib/platform_web/live/settings_live.ex 1539
-SUM:settings_live 1539
+# Raised 2026-12-04, 1539 -> 1540 (task 01a241aa, runtime plugins): one entry
+# in the admin index list for the read-only /admin/plugins page.
+apps/platform/lib/platform_web/live/settings_live.ex 1540
+SUM:settings_live 1540
 apps/platform/lib/platform_web/live/chat/messages_hooks.ex 2702
 SUM:chat_messages_hooks 2702
