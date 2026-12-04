@@ -43,7 +43,8 @@ defmodule Plugins.Counter.Extension do
 
   # A runtime plugin cannot grant a new permission to the built-in roles
   # (that takes a migration, and a plugin ships none), so its rail entry
-  # names one every internal built-in role already carries (ADR 0065 § 6).
+  # names one every internal built-in role already carries 
+  # (`0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`).
   @impl true
   def permissions do
     [%{module: "counter", permissions: [], rail: [%{key: :counter, permission: "inbox.read"}]}]

@@ -1,4 +1,5 @@
-/* Fixture: styled only with core's custom properties (ADR 0065 § 6). */
+/* Fixture: styled only with core's custom properties 
+   (`0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`). */
 .counter {
   padding: 1rem;
   color: var(--color-base-content);

@@ -1,6 +1,7 @@
 defmodule PlatformWeb.PluginAssetControllerTest do
   @moduledoc """
-  `GET /plugin-assets/:plugin/*path` (ADR 0065 § 6, task 01a241aa stage 3):
+  `GET /plugin-assets/:plugin/*path` (task 01a241aa stage 3,
+  `0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`):
   the files a runtime plugin (on) ships under `assets/`, and nothing else.
 
   POSITIVE CONTROL: the `counter` fixture's `plugin.js`, `plugin.css` and
@@ -14,7 +15,11 @@ defmodule PlatformWeb.PluginAssetControllerTest do
        assets/ folder that is itself a link is refused" fail (the outside
        file is served);
     2. dropping the active-plugin check in `Assets.resolve/2`: "a plugin
-       that is not on is a 404, even with its files on disk" fails.
+       that is not on is a 404, even with its files on disk" fails;
+    3. dropping the `.`/`..` segment refusal: "an encoded .. that would
+       reach an existing .js beside assets/" fails. (This mutant survived
+       the first version of the file, whose climbing paths all ended at a
+       missing file or a refused type; the case was added for it.)
 
   NOT async: the plugins directory and the active plugin list are node-wide.
   """
@@ -135,6 +140,25 @@ defmodule PlatformWeb.PluginAssetControllerTest do
           ] do
         assert get(conn, path).status == 404,
                "expected 404 for #{path}"
+      end
+    end
+
+    # The case the dot-segment refusal alone stops: an allowed type that
+    # exists one level up. (Without the refusal, `assets/..` is the plugin
+    # folder, a directory, and the walk would serve `lib/stray.js`.)
+    test "an encoded .. that would reach an existing .js beside assets/", %{
+      conn: conn,
+      root: root
+    } do
+      File.write!(Path.join(root, "counter/lib/stray.js"), "outside assets\n")
+
+      for path <- [
+            "/plugin-assets/counter/%2e%2e/lib/stray.js",
+            "/plugin-assets/counter/./%2e%2e/lib/stray.js"
+          ] do
+        conn = get(conn, path)
+        assert conn.status == 404, "expected 404 for #{path}"
+        refute conn.resp_body =~ "outside assets"
       end
     end
 

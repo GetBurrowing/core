@@ -966,7 +966,8 @@ defmodule PlatformWeb.Router do
     get("/proto/:id/:version/*path", PrototypeController, :entry)
   end
 
-  # Runtime plugin files (ADR 0065 § 6, task 01a241aa stage 3): the one
+  # Runtime plugin files (task 01a241aa stage 3,
+  # `0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`): the one
   # generic asset route. `:proto_browser` because a stylesheet or module
   # request negotiates nothing (no `:accepts`, which would refuse a bare
   # `Accept: text/css`) and renders nothing (no CSRF). App-fenced like the

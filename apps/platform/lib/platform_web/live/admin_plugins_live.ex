@@ -21,7 +21,8 @@ defmodule PlatformWeb.AdminPluginsLive do
       load ran on a different core build from the running one.
     * A6: as A4 for a reason "Data upgrade failed: <collection> version N ->
       N+1", plus "Its records are unchanged at version N." The store rolls the
-      whole collection back on a failed step (ADR 0065 § 7).
+      whole collection back on a failed step 
+      (`0065-runtime-plugins.md § 7. Store and versioning (stage 2)`).
     * "Last changed by <agent>, for <admin> · <time>" when the authoring
       path recorded it.
 
@@ -47,6 +48,8 @@ defmodule PlatformWeb.AdminPluginsLive do
     {:ok,
      socket
      |> assign(:page_title, "Plugins")
+     # The shell's top bar otherwise names the surface from the module.
+     |> assign(:active_module, "Plugins")
      |> load()}
   end
 

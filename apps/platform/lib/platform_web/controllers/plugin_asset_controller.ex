@@ -1,8 +1,9 @@
 defmodule PlatformWeb.PluginAssetController do
   @moduledoc """
   `GET /plugin-assets/:plugin/*path`: the JavaScript, CSS and SVG files a
-  runtime plugin ships under its `assets/` folder (ADR 0065 § 6, task
-  01a241aa stage 3). The one generic asset route; core names no plugin.
+  runtime plugin ships under its `assets/` folder (task 01a241aa stage 3,
+  `0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`).
+  The one generic asset route; core names no plugin.
 
   ## What it serves
 

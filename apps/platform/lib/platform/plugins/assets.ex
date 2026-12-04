@@ -1,6 +1,7 @@
 defmodule Platform.Plugins.Assets do
   @moduledoc """
-  The files a runtime plugin serves to the browser (ADR 0065 § 6).
+  The files a runtime plugin serves to the browser
+  (`0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`).
 
   A plugin may ship an `assets/` folder beside its `lib/`. Core serves files
   from it at `/plugin-assets/<plugin>/<path>` (`PlatformWeb.PluginAssetController`)
@@ -20,7 +21,8 @@ defmodule Platform.Plugins.Assets do
   The plugins directory itself may be a link: the install chose it.
 
   This is about what the route SERVES, not about what a plugin can do. A
-  runtime plugin runs with core's full authority (ADR 0065 § 5); the refusals
+  runtime plugin runs with core's full authority
+  (`0065-runtime-plugins.md § 5. What a plugin can reach`); the refusals
   stop a request path from reading outside a plugin's assets, nothing more.
   """
 

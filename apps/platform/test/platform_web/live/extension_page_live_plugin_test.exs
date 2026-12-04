@@ -1,7 +1,7 @@
 defmodule PlatformWeb.ExtensionPageLivePluginTest do
   @moduledoc """
-  A runtime plugin's page at `/m/:prefix` (ADR 0065 § 6, task 01a241aa
-  stage 3): served through the existing seam with no new route, its CSS
+  A runtime plugin's page at `/m/:prefix` (task 01a241aa stage 3,
+  `0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`): served through the existing seam with no new route, its CSS
   linked, and the live notices (design canvas G11 and G12) when the plugin
   is reloaded or switched off under an open page.
 

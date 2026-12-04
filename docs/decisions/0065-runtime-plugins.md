@@ -494,6 +494,11 @@ it probably needs credentials scoped away from core's process first.
   removed, so its values do not stay on screen (canvas G12 left this to the
   plan). The command palette shows a plugin's row with the heroicon
   fallback, not its SVG.
+- (Stage 3, seen on the evidence rig) The loader's path relativizing is a
+  plain text replace of `<plugins_dir>/`. A plugins directory whose path
+  also occurs inside core's own frame paths (a root-level `/plugins` does,
+  in `lib/platform/plugins/store.ex`) mangles those frames in the error
+  text. The default `/data/platform/plugins` does not collide.
 - (Stage 3) The ETag reads mtime at one-second resolution. An edit that
   keeps the same size within the same second keeps the same ETag, until a
   reload changes the `?v=` on every URL core builds.
