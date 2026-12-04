@@ -64,18 +64,34 @@ defmodule Platform.Meetings do
   #
   #   * `fetch_meeting_for_user/2` — user-facing reads. Scopes the query
   #     to the viewer's orgs in SQL and returns `{:error, :ambiguous}`
-  #     rather than guessing when a slug matches in two of them.
+  #     rather than guessing when a slug matches in two of them. When the
+  #     slug matches nothing and the segment is a UUID it falls back to the
+  #     meeting id under the same rule, so `/meetings/<id>` addresses every
+  #     meeting, including legacy name-slug ones.
   #   * `get_meeting_by_slug/2` — internal reads with an explicit
-  #     `project_id` in hand (e.g. `dedupe_slug/4`). Not an
-  #     authorization surface; the caller has already chosen the project.
+  #     `project_id` in hand (e.g. a project-scoped collision check
+  #     before moving a meeting). Not an authorization surface; the
+  #     caller has already chosen the project. `create_meeting/1` does
+  #     NOT read it: a new meeting's slug is its own id, so there is no
+  #     check-then-insert step to race.
   #   * `resolve_guest_invite/2` — the guest ingress. Authority is the
   #     signed token, whose payload now carries `meeting_id`; the
   #     slug-only fallback for legacy tokens refuses ambiguous matches
   #     instead of picking one.
 
   @doc """
-  Fetch a meeting by URL slug **as a specific viewer**, scoped to the orgs
-  that viewer belongs to. Preloads `:chat_space` on success.
+  Fetch a meeting by URL segment **as a specific viewer**, scoped to the
+  orgs that viewer belongs to. Preloads `:chat_space` on success.
+
+  The segment is looked up as a slug first, exactly as before. Only when the
+  slug matches nothing AND the segment is a canonical UUID does it fall back
+  to the meeting id, under the same viewer scoping, `deleted_at` filter and
+  external check. A new meeting's slug is its id, so the slug path already
+  finds it; the fallback is what lets `/meetings/<id>` open a legacy meeting
+  whose slug was derived from its name. Slug-first (never id-first) keeps
+  every slug result unchanged, `:ambiguous` included, and lets a legacy row
+  whose slug happens to be UUID-shaped keep its own link. Every miss on
+  either path is `{:error, :not_found}`.
 
   Returns `{:ok, meeting}`, `{:error, :not_found}`, or `{:error, :ambiguous}`.
 
@@ -162,24 +178,16 @@ defmodule Platform.Meetings do
   """
   @spec fetch_meeting_for_user(map() | nil, String.t()) ::
           {:ok, Meeting.t()} | {:error, :not_found} | {:error, :ambiguous}
-  def fetch_meeting_for_user(%{id: user_id} = user, slug)
-      when is_binary(user_id) and is_binary(slug) do
-    slug
-    |> viewer_meeting_query(user_id, Platform.Tenancy.root_admin?(user))
+  def fetch_meeting_for_user(%{id: user_id} = user, segment)
+      when is_binary(user_id) and is_binary(segment) do
+    root_admin? = Platform.Tenancy.root_admin?(user)
+
+    segment
+    |> viewer_meeting_query(user_id, root_admin?)
     |> Repo.all()
     |> case do
-      [] ->
-        {:error, :not_found}
-
-      [meeting] ->
-        if ExternalScope.visible_space_id?(meeting.chat_space_id, Access.Scope.for_user(user)) do
-          {:ok, Repo.preload(meeting, :chat_space)}
-        else
-          {:error, :not_found}
-        end
-
-      [_ | _] ->
-        {:error, :ambiguous}
+      [] -> fetch_meeting_by_id_fallback(user, segment, root_admin?)
+      rows -> resolve_viewer_rows(user, rows)
     end
   end
 
@@ -218,17 +226,56 @@ defmodule Platform.Meetings do
   # still hand-rolled" section of the moduledoc. The bypass predicate here is
   # `root_admin?/1`; `visibility/1`'s is `root_member?/1`, which is strictly
   # wider. Swapping them is an access change, not a refactor.
-  defp viewer_meeting_query(slug, _user_id, true = _root_admin?) do
-    from(m in Meeting, where: m.slug == ^slug and is_nil(m.deleted_at), limit: 2)
+  defp viewer_meeting_query(slug, user_id, root_admin?) do
+    user_id
+    |> viewer_meeting_base_query(root_admin?)
+    |> where([m], m.slug == ^slug)
   end
 
-  defp viewer_meeting_query(slug, user_id, false = _root_admin?) do
+  # The id fallback (task 01a23daf stage 3). Reached ONLY when the slug query
+  # matched nothing, so every slug result (including `:ambiguous`) is
+  # unchanged, and a legacy row whose slug happens to be UUID-shaped still
+  # wins over an id match. The segment must be a canonical UUID first:
+  # `m.id` is a UUID column and a malformed value would raise in the cast.
+  # Same base query as the slug path, so the viewer rule, `deleted_at` and
+  # the external check below cannot drift apart.
+  defp fetch_meeting_by_id_fallback(user, segment, root_admin?) do
+    if Platform.UUID.valid?(segment) do
+      rows =
+        user.id
+        |> viewer_meeting_base_query(root_admin?)
+        |> where([m], m.id == ^segment)
+        |> Repo.all()
+
+      resolve_viewer_rows(user, rows)
+    else
+      {:error, :not_found}
+    end
+  end
+
+  defp resolve_viewer_rows(_user, []), do: {:error, :not_found}
+
+  defp resolve_viewer_rows(user, [meeting]) do
+    if ExternalScope.visible_space_id?(meeting.chat_space_id, Access.Scope.for_user(user)) do
+      {:ok, Repo.preload(meeting, :chat_space)}
+    else
+      {:error, :not_found}
+    end
+  end
+
+  defp resolve_viewer_rows(_user, [_ | _]), do: {:error, :ambiguous}
+
+  defp viewer_meeting_base_query(_user_id, true = _root_admin?) do
+    from(m in Meeting, where: is_nil(m.deleted_at), limit: 2)
+  end
+
+  defp viewer_meeting_base_query(user_id, false = _root_admin?) do
     viewer_org_ids = Platform.Tenancy.viewer_org_ids_query(user_id)
 
     from(m in Meeting,
       join: p in Platform.Tasks.Project,
       on: p.id == m.project_id,
-      where: m.slug == ^slug and p.org_id in subquery(viewer_org_ids) and is_nil(m.deleted_at),
+      where: p.org_id in subquery(viewer_org_ids) and is_nil(m.deleted_at),
       limit: 2
     )
   end
@@ -329,9 +376,18 @@ defmodule Platform.Meetings do
   Create a durable meeting.
 
   Required attrs: `:project_id`, `:name`.
-  Optional: `:slug` (auto-generated from `:name` when omitted, with a
-  numeric suffix appended if it collides within the project),
-  `:host_participant_id`, `:scheduled_start_at`, `:scheduled_end_at`.
+  Optional: `:host_participant_id`, `:scheduled_start_at`,
+  `:scheduled_end_at`.
+
+  The meeting's `slug` (its `/meetings/<slug>` URL segment) is the
+  meeting's own id, minted inside the transaction. It is never derived
+  from `:name`, so it is unique across projects by construction, a rename
+  never changes it, and creation does no pre-insert slug lookup.
+
+  `:slug` is accepted ONLY to build legacy-shape fixtures in tests (name
+  slugs, or one slug held by two projects). Production callers must not
+  pass it. An explicit slug is still checked by `Meeting.changeset/2`
+  (reserved slugs, per-project uniqueness).
 
   `:scheduled_start_at` / `:scheduled_end_at` are the meeting's INTENDED
   time, as opposed to the `started_at` / `ended_at` actuals that
@@ -362,8 +418,6 @@ defmodule Platform.Meetings do
     with :ok <- require_present(project_id, :project_id),
          :ok <- require_present(name, :name),
          :ok <- Platform.Tenancy.Lifecycle.ensure_project_writable(project_id) do
-      slug = resolve_slug(project_id, attrs[:slug], name)
-
       result =
         Repo.transaction(fn ->
           # Generate the meeting id up front so the backing chat space can be
@@ -379,6 +433,11 @@ defmodule Platform.Meetings do
           # meeting."
           meeting_id = Platform.Types.UUIDv7.generate()
           chat_space_slug = "meeting-#{meeting_id}"
+
+          # The meeting's URL slug is its own id: globally unique by
+          # construction, so no dedupe loop and no pre-insert read. An
+          # explicit `:slug` exists only for legacy-shape test fixtures.
+          slug = explicit_slug(attrs[:slug]) || meeting_id
 
           # Scope the backing chat space to the project's org, through the same
           # two helpers `create_guest_chat_space/2` uses at `:1232`/`:1245` —
@@ -4418,38 +4477,8 @@ defmodule Platform.Meetings do
   defp require_present(value, _field) when is_binary(value) and value != "", do: :ok
   defp require_present(_value, field), do: {:error, {:missing, field}}
 
-  # Resolves the slug for a new meeting: an explicit slug is used as-is
-  # (the changeset's unique constraint still guards collisions), otherwise
-  # the name is slugified and a numeric suffix appended until it is free
-  # within the project.
-  defp resolve_slug(_project_id, slug, _name) when is_binary(slug) and slug != "", do: slug
-
-  defp resolve_slug(project_id, _slug, name) do
-    base = slugify(name)
-    dedupe_slug(project_id, base, base, 1)
-  end
-
-  # A reserved slug (`Meeting.reserved_slugs/0`) is treated as taken, so a
-  # meeting named "G" gets `g-2` rather than a changeset error.
-  defp dedupe_slug(project_id, candidate, base, n) do
-    if candidate not in Meeting.reserved_slugs() and
-         is_nil(get_meeting_by_slug(project_id, candidate)) do
-      candidate
-    else
-      dedupe_slug(project_id, "#{base}-#{n + 1}", base, n + 1)
-    end
-  end
-
-  defp slugify(name) do
-    slug =
-      name
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9\s-]/u, "")
-      |> String.replace(~r/\s+/, "-")
-      |> String.trim("-")
-
-    if slug == "", do: "meeting", else: slug
-  end
+  defp explicit_slug(slug) when is_binary(slug) and slug != "", do: slug
+  defp explicit_slug(_slug), do: nil
 
   # ── Rooms ────────────────────────────────────────────────────────────────
 

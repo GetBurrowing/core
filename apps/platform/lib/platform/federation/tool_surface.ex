@@ -3522,12 +3522,6 @@ defmodule Platform.Federation.ToolSurface do
             description: "The project to create the meeting in"
           },
           name: %{type: "string", required: true, description: "Human-readable meeting name"},
-          slug: %{
-            type: "string",
-            required: false,
-            description:
-              "URL-friendly slug, unique per project. Auto-generated from the name (with a numeric suffix on collision) when omitted."
-          },
           host_participant_id: %{
             type: "string",
             required: false,
@@ -3550,7 +3544,7 @@ defmodule Platform.Federation.ToolSurface do
         returns:
           "The created meeting map: id, project_id, name, slug, status, chat_space_id, livekit_room_name, host_participant_id, started_at, ended_at, scheduled_start_at, scheduled_end_at. `livekit_room_name` is the LiveKit room a joiner is minted into — `space-<chat_space_id>`, the same `room_name` a meeting_join payload carries — not a meeting-keyed name. The two scheduled_* keys are always present, and are null for an ad-hoc meeting.",
         limitations:
-          "Requires a valid project_id and name. If an explicit slug collides with an existing meeting in the project, a clean changeset error is returned (auto-generated slugs are de-duplicated instead). The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting.",
+          "Requires a valid project_id and name. The meeting's slug is always its id (link: /meetings/<slug>); a `slug` argument is refused with code slug_not_accepted and creates no meeting. The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting.",
         when_to_use:
           "When you need to spin up a persistent meeting surface for a project — a kickoff, sync, design review, or retro."
       },
@@ -5755,13 +5749,17 @@ defmodule Platform.Federation.ToolSurface do
     # malformed one short-circuits with an error envelope naming the offending
     # parameter and no meeting row — see `parse_optional_datetime/2` for why
     # neither coercing to nil nor raising is an acceptable alternative.
-    with {:ok, scheduled_start_at} <- parse_optional_datetime(args, "scheduled_start_at"),
+    #
+    # A passed `slug` is refused, also before any write. A meeting's slug is
+    # its id; the tool is not in ToolArguments' strict list, so dropping the
+    # schema entry alone would silently ignore the argument.
+    with :ok <- refuse_meeting_create_slug(args),
+         {:ok, scheduled_start_at} <- parse_optional_datetime(args, "scheduled_start_at"),
          {:ok, scheduled_end_at} <- parse_optional_datetime(args, "scheduled_end_at") do
       attrs =
         %{
           project_id: Map.get(args, "project_id"),
           name: Map.get(args, "name"),
-          slug: Map.get(args, "slug"),
           host_participant_id: Map.get(args, "host_participant_id"),
           scheduled_start_at: scheduled_start_at,
           scheduled_end_at: scheduled_end_at
@@ -5779,7 +5777,7 @@ defmodule Platform.Federation.ToolSurface do
              error: "Failed to create meeting: #{inspect_errors(changeset)}",
              recoverable: true,
              suggestion:
-               "Check that project_id is valid; if you passed an explicit slug it must be unique within the project. scheduled_start_at and scheduled_end_at must be supplied together, with the end strictly after the start."
+               "Check that project_id is valid and name is present. scheduled_start_at and scheduled_end_at must be supplied together, with the end strictly after the start."
            }}
 
         {:error, reason} ->
@@ -18111,6 +18109,24 @@ defmodule Platform.Federation.ToolSurface do
       end)
     end)
     |> inspect()
+  end
+
+  # meeting_create's retired `slug` argument (task 01a23daf stage 2).
+  defp refuse_meeting_create_slug(args) do
+    case Map.get(args, "slug") do
+      nil ->
+        :ok
+
+      _slug ->
+        {:error,
+         %{
+           error: "meeting_create: slug is not accepted; a meeting's link is its id",
+           code: :slug_not_accepted,
+           recoverable: true,
+           suggestion:
+             "Call again without slug; use the returned slug (the meeting id) to build /meetings/<slug>."
+         }}
+    end
   end
 
   # Parse an optional ISO8601 timestamp argument by name.
