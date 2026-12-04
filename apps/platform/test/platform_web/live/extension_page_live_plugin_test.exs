@@ -101,8 +101,18 @@ defmodule PlatformWeb.ExtensionPageLivePluginTest do
     child = find_live_child(view, "ext-page-counter")
     assert child |> element("#counter") |> render_click() =~ ">1<"
 
-    assert {:error, {:redirect, %{to: "/m/counter"}}} =
-             view |> element("[data-role='plugin-reload']") |> render_click()
+    # Reload is the browser's own reload at the current URL (the plugin may
+    # keep state in the query, e.g. `?sheet=`), never a server push that
+    # redirects to the bare `/m/counter`.
+    button = view |> element("[data-role='plugin-reload']") |> render()
+    assert button =~ ~s(&quot;dispatch&quot;)
+    assert button =~ ~s(&quot;plugin:reload&quot;)
+    refute button =~ ~s(&quot;push&quot;)
+
+    clicked = view |> element("[data-role='plugin-reload']") |> render_click()
+    assert is_binary(clicked)
+    assert Process.alive?(view.pid)
+    assert render(view) =~ "Counter was updated. Reload to keep editing."
   end
 
   test "switching the plugin off shows the unavailable line, drops the nested view, and the host survives",

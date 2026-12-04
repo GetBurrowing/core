@@ -10,6 +10,11 @@ defmodule Platform.Plugins.SkillContractTest do
     * it carries the six visual-rule headings, and rule zero lists every
       CSS custom property the ADR records as core's contract.
 
+  It also keeps the store section's return shapes true to
+  `Platform.Plugins.Store` (task 01a241aa stage 6): every public store
+  function a plugin calls is documented with each of its returns, and every
+  error atom the section names is a real member of the store's error type.
+
   Mutation probes this file is built to kill:
 
     1. a fake `- \\`bogus/0\\`` line added to the skill's callbacks: "names no
@@ -17,7 +22,9 @@ defmodule Platform.Plugins.SkillContractTest do
     2. one callback line deleted from the skill: "omits no plugin callback"
        fails;
     3. a new optional callback added to `Platform.Extension` without a skill
-       line: "omits no plugin callback" fails.
+       line: "omits no plugin callback" fails;
+    4. one return shape deleted from a store item in the skill: "each
+       function's item states each of its return shapes" fails.
   """
   use Platform.DataCase, async: false
 
@@ -133,6 +140,111 @@ defmodule Platform.Plugins.SkillContractTest do
     test "styles itself without a raw hex colour" do
       example = section(Skill.body(), "## Worked example: a minimal plugin")
       refute Regex.match?(~r/#[0-9a-fA-F]{3,8}\b/, code_block(example, "css"))
+    end
+  end
+
+  # What the store section must say each public `Platform.Plugins.Store`
+  # function returns, read from store.ex (task 01a241aa stage 6). The tests
+  # below keep this table honest against the code: every function in it is
+  # public and documented, every error atom in it is a member of the store's
+  # `error` type, and together the rows cover that whole type.
+  @store_returns %{
+    "put/4" => ["{:ok, record}", "{:invalid, messages}", "{:newer_version, v}"],
+    "get/3" => ["{:ok, record}", ":not_found", "{:newer_version, v}", "{:upgrade_failed, text}"],
+    "list/3" => [
+      "{:ok, entries}",
+      "newer_version?: true",
+      "{:invalid, messages}",
+      "{:upgrade_failed, text}"
+    ],
+    "delete/3" => ["`:ok`", ":not_found"]
+  }
+  @store_every_call [":unknown_collection", ":unknown_plugin", "{:invalid_collections, text}"]
+  # Called by core, never by a plugin: the reserved `_core` name and the
+  # loader's on-load upgrade.
+  @store_core_only ["core_plugin/0", "upgrade_collections/2"]
+
+  @store_heading "## Collections, schemas, versions and upgrade steps"
+
+  defp store_section, do: section(Skill.body(), @store_heading)
+
+  # The text of the `- \`name/arity\`: ...` (or `- Every call: ...`) item,
+  # up to the next item or blank line.
+  defp store_item(prefix) do
+    case String.split(store_section(), "\n- " <> prefix, parts: 2) do
+      [_, rest] -> rest |> String.split(~r/\n(- |\n)/, parts: 2) |> hd()
+      _ -> flunk("the store section has no item starting #{inspect(prefix)}")
+    end
+  end
+
+  defp store_documented_functions do
+    {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(Platform.Plugins.Store)
+
+    for {{:function, name, arity}, _, _, doc, _} <- docs, doc != :hidden, do: "#{name}/#{arity}"
+  end
+
+  # The leading atom of every member of `Platform.Plugins.Store.error()`.
+  defp store_error_atoms do
+    {:ok, types} = Code.Typespec.fetch_types(Platform.Plugins.Store)
+    [{:union, members}] = for {:type, {:error, {:type, _, u, m}, []}} <- types, do: {u, m}
+
+    for member <- members do
+      case member do
+        {:atom, _, atom} -> atom
+        {:type, _, :tuple, [{:atom, _, atom} | _]} -> atom
+      end
+    end
+  end
+
+  defp atoms_in(texts) do
+    texts
+    |> Enum.flat_map(&Regex.scan(~r/(?<![\w?]):([a-z_]+)\b/, &1))
+    |> Enum.map(fn [_, a] -> String.to_atom(a) end)
+    |> Kernel.--([:ok, :error])
+    |> Enum.uniq()
+  end
+
+  describe "the store section" do
+    test "documents every public store function a plugin calls, and no other" do
+      assert Enum.sort(store_documented_functions() -- @store_core_only) ==
+               Enum.sort(Map.keys(@store_returns))
+    end
+
+    test "the return table names only real store errors, and every one of them" do
+      named = atoms_in(Enum.concat([@store_every_call | Map.values(@store_returns)]))
+      real = store_error_atoms()
+      assert real != []
+      assert named -- real == []
+      assert real -- named == []
+    end
+
+    test "each function's item states each of its return shapes" do
+      for {function, shapes} <- @store_returns do
+        item = store_item("`#{function}`:")
+        for shape <- shapes, do: assert(item =~ shape, "#{function} omits #{shape}")
+      end
+
+      item = store_item("Every call:")
+      for shape <- @store_every_call, do: assert(item =~ shape, "every-call omits #{shape}")
+    end
+
+    test "every error atom the section names is one the store really returns" do
+      errors =
+        ~r/\{:error, \{?:([a-z_]+)/
+        |> Regex.scan(store_section())
+        |> Enum.map(fn [_, a] -> String.to_atom(a) end)
+
+      assert errors != []
+      assert errors -- store_error_atoms() == []
+    end
+
+    test "the record shape lists the fields the store returns" do
+      for field <- ~w(id body schema_version inserted_at updated_at newer_version?),
+          do: assert(store_section() =~ "#{field}:", field)
+    end
+
+    test "says there is no atomic update" do
+      assert store_section() =~ "There is no atomic update."
     end
   end
 

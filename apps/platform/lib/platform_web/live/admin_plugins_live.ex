@@ -15,8 +15,9 @@ defmodule PlatformWeb.AdminPluginsLive do
     * A3: on. A success dot and the word On, "Loaded from the plugins
       directory", the version or else the load time.
     * A4: off. An error dot and the word Off, the one-line reason, the first
-      three lines of the error in mono and a "Show full error" expander. The
-      loader writes every path relative to the plugin folder.
+      three lines of the error in mono and a "Show full error" expander,
+      offered for every error however short. The loader writes every path
+      relative to the plugin folder.
     * A5: as A4, plus "Worked on the previous version" when the last good
       load ran on a different core build from the running one.
     * A6: as A4 for a reason "Data upgrade failed: <collection> version N ->
@@ -77,7 +78,9 @@ defmodule PlatformWeb.AdminPluginsLive do
       version: status[:version],
       loaded_at: status[:loaded_at],
       error_head: Enum.take(lines, 3),
-      error_full: if(length(lines) > 3, do: error),
+      # Canvas A4 always offers the expander, even when the head already
+      # shows every line: a reader looks for it in one place.
+      error_full: if(lines != [], do: String.trim_trailing(error)),
       previous_version?: previous_version?(status),
       unchanged_version: unchanged_version(status),
       last_error_reason: last_error_reason(status),

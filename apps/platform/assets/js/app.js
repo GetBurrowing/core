@@ -27,6 +27,7 @@ import {LiveSocket} from "phoenix_live_view"
 import topbar from "../vendor/topbar"
 import Hooks from "./hooks"
 import {installNativeDonations} from "./native_donations"
+import {installPluginPageReload} from "./lib/plugin_page_reload"
 import {installMeetingPresence} from "./meeting_presence"
 import {uploadManager} from "./hooks/large_upload"
 import {weekStart} from "./lib/week_start"
@@ -152,6 +153,10 @@ installNavPending({
 // Burrow app only: forward `native_donate` (ids only) to SuiteNative.donate.
 // A no-op in a browser (task 01a111bb).
 installNativeDonations()
+
+// A runtime plugin page's Reload button: a real reload at the current URL,
+// so a query the plugin's script set survives (ADR 0065 § 6).
+installPluginPageReload()
 
 // Diagnostic: surface LiveView socket close codes + errors in the console
 // so the cause of an "Attempting to reconnect" toast can be identified

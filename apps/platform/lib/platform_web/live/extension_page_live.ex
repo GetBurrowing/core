@@ -38,7 +38,10 @@ defmodule PlatformWeb.ExtensionPageLive do
     * the page subscribes to `Platform.Plugins.topic/0`. When ITS plugin is
       reloaded it shows one sticky line above the nested view,
       "<Title> was updated. Reload to keep editing." with a Reload button,
-      and leaves the view running. When the plugin is switched off it shows
+      and leaves the view running. Reload is a browser reload at the
+      current URL (`assets/js/lib/plugin_page_reload.js`), never a server
+      redirect to `/m/<prefix>`: a plugin's script may keep state in the
+      query (`history.replaceState`) that the server never saw. When the plugin is switched off it shows
       "<Title> is unavailable right now." and stops rendering the nested
       view: its code is gone, so it could only crash on the next event.
       There is no admin detail here; members cannot act on it.
@@ -121,10 +124,6 @@ defmodule PlatformWeb.ExtensionPageLive do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_event("plugin_reload", _params, socket),
-    do: {:noreply, redirect(socket, to: socket.assigns.current_path)}
-
-  @impl true
   def render(assigns) do
     ~H"""
     <div
@@ -155,7 +154,7 @@ defmodule PlatformWeb.ExtensionPageLive do
         <button
           :if={@plugin_notice == :reloaded}
           type="button"
-          phx-click="plugin_reload"
+          phx-click={JS.dispatch("plugin:reload")}
           class="btn btn-sm shrink-0 whitespace-nowrap"
           data-role="plugin-reload"
         >

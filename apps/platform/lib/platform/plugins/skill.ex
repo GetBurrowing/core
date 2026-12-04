@@ -135,6 +135,20 @@ defmodule Platform.Plugins.Skill do
     A live page's session is ONLY `%{"user_id" => id}`. Re-read the user and
     check every read and write yourself; the page inherits nothing else.
 
+    Core checks a live page's `module:` and `permission:` once, when the page
+    mounts (including a live navigation to it): a member without them is sent
+    to the access-denied page and your view never starts. Core does not
+    re-check them on each event of your view, and any finer rule (an owner, a
+    space) is yours to enforce in every `handle_event/3`.
+
+    A rail item's `cluster:` is one of `:live`, `:working`, `:admin` or
+    `:sheet`. It is descriptive only: nothing core renders reads it, so
+    `:working` is the usual choice.
+
+    `phx-disable-with` works in your page: the nested view is a full LiveView
+    with its own client view, which swaps in the text on the button or form it
+    owns while that event is in flight, as on any core page.
+
     ## Showing up in More
 
     A plugin that declares only `rail_items/0` is invisible to everyone: the
@@ -164,7 +178,35 @@ defmodule Platform.Plugins.Skill do
     - `Platform.Plugins.Store.list(plugin, collection, where: %{"key" => value}, limit: 50, order_by: {:desc, :updated_at})`
     - `Platform.Plugins.Store.delete(plugin, collection, id)`
 
-    `plugin` is your folder name. Declare each collection in `collections/0`:
+    `plugin` is your folder name. A record is the map
+    `%{id: id, body: body, schema_version: v, inserted_at: at, updated_at: at, newer_version?: false}`;
+    `body` comes back with string keys. What each call returns:
+
+    - `put/4`: `{:ok, record}` for the record as written (it replaces any
+      record with that id). `{:error, {:invalid, messages}}` when the body is
+      not a map, is not JSON or fails the schema; `{:error, {:newer_version, v}}`
+      when the stored record was written by a newer version of your plugin.
+    - `get/3`: `{:ok, record}`; `{:error, :not_found}` when there is no such
+      id; `{:error, {:newer_version, v}}`; `{:error, {:upgrade_failed, text}}`
+      when an upgrade step failed while reading an older record (the record is
+      unchanged).
+    - `list/3`: `{:ok, entries}`, oldest first unless `order_by:` says
+      otherwise. Each entry is a record, except one written by a newer version,
+      which is `%{id: id, schema_version: v, newer_version?: true}` with no
+      body. `{:error, {:invalid, messages}}` for a bad `where:`, `order_by:` or
+      `limit:`; `{:error, {:upgrade_failed, text}}` as for `get/3`.
+    - `delete/3`: `:ok`, or `{:error, :not_found}`.
+    - Every call: `{:error, :unknown_collection}` for a collection
+      `collections/0` does not declare, `{:error, :unknown_plugin}` when the
+      plugin is not on, and `{:error, {:invalid_collections, text}}` when
+      `collections/0` itself is malformed or raises.
+
+    There is no atomic update. A read followed by a write can lose a change
+    made in between: two people adding 1 to the same counter can leave it one
+    higher, not two. Keep each record small and owned by one writer, or
+    accept the last write winning.
+
+    Declare each collection in `collections/0`:
 
     ```
     %{

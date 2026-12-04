@@ -394,6 +394,9 @@ defmodule Platform.Plugins.ToolsTest do
       assert reason == "Failed to compile"
       assert errors =~ "lib/broken/extension.ex"
       refute errors =~ root
+      # The compiler's full diagnostic, snippet included, as the admin page shows it.
+      assert errors =~ "def x(, do: 1"
+      assert length(String.split(errors, "\n")) > 3
 
       assert [%{metadata: %{"result" => "load_failed", "detail" => "Failed to compile"}}] =
                rows("plugin_load")

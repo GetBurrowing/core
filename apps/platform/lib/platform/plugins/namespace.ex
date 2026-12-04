@@ -26,7 +26,7 @@ defmodule Platform.Plugins.Namespace do
       rel = Path.relative_to(file, plugin_dir)
 
       with {:ok, source} <- File.read(file),
-           {:ok, ast} <- Code.string_to_quoted(source, file: rel, columns: true) do
+           {:ok, ast} <- parse(source, rel) do
         case outside_namespace(ast, namespace) do
           [] ->
             {:cont, :ok}
@@ -40,12 +40,8 @@ defmodule Platform.Plugins.Namespace do
             {:halt, {:error, "Module outside namespace", text, :none}}
         end
       else
-        {:error, {meta, message, token}} ->
-          line = if is_list(meta), do: Keyword.get(meta, :line, 0), else: meta
-
-          {:halt,
-           {:error, "Failed to compile", "#{rel}:#{line}: #{format_parse_error(message, token)}",
-            :none}}
+        {:error, {:syntax, text}} ->
+          {:halt, {:error, "Failed to compile", text, :none}}
 
         {:error, reason} ->
           {:halt, {:error, "Failed to compile", "#{rel}: cannot read: #{inspect(reason)}", :none}}
@@ -53,8 +49,15 @@ defmodule Platform.Plugins.Namespace do
     end)
   end
 
-  defp format_parse_error({prefix, suffix}, token), do: "syntax error: #{prefix}#{token}#{suffix}"
-  defp format_parse_error(message, token), do: "syntax error: #{message}#{token}"
+  # The compiler's own diagnostic for a file that does not parse: the
+  # position, the message and the source snippet with its markers, as
+  # `mix compile` prints it. The file is named relative to the plugin
+  # folder (`rel`), so the text never carries the volume path.
+  defp parse(source, rel) do
+    {:ok, Code.string_to_quoted!(source, file: rel, columns: true)}
+  rescue
+    error -> {:error, {:syntax, String.trim_trailing(Exception.message(error))}}
+  end
 
   @doc """
   Every module `ast` defines outside `namespace`, as `[{line, name}]`.

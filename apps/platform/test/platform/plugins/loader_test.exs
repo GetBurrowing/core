@@ -119,6 +119,14 @@ defmodule Platform.Plugins.LoaderTest do
       refute status.error =~ root
       refute status.error =~ System.tmp_dir!()
 
+      # The compiler's whole diagnostic, not one summary line: the message,
+      # the source snippet and its markers, every path relative.
+      assert status.error =~ "missing terminator: end"
+      assert status.error =~ "unclosed delimiter"
+      assert status.error =~ "def x, do: 1"
+      assert length(String.split(status.error, "\n")) > 3
+      refute status.error =~ ~r{(^|[\s(])/}m
+
       # Other plugins and the built-ins are untouched.
       assert FixtureExtension in Extensions.list()
       assert Plugins.Counter.Extension in Extensions.list()

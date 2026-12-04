@@ -200,7 +200,62 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     html = view |> row("ledger") |> render()
     assert html =~ "Worked on the previous version"
     assert html =~ "lib/ledger.ex:14: syntax error before: &#39;)&#39;"
-    refute html =~ "Show full error"
+    assert html =~ "Show full error"
+  end
+
+  test "A4: a one-line error still offers the full-error expander", %{conn: conn} do
+    PluginFixtures.plugins_dir!()
+
+    Registry.put_status("oneliner", %{
+      name: "oneliner",
+      status: :off,
+      module: nil,
+      reason: "Failed to compile",
+      error: "lib/oneliner.ex:3: boom",
+      last_error: nil,
+      version: nil,
+      loaded_at: nil,
+      attempted_at: DateTime.utc_now(),
+      core_commit: nil,
+      last_changed_by: nil
+    })
+
+    on_exit(fn -> Registry.forget("oneliner") end)
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    assert view |> element("#plugin-oneliner [data-role='plugin-error-more'] summary") |> render() =~
+             "Show full error"
+
+    assert view |> element("#plugin-oneliner [data-role='plugin-error-full']") |> render() =~
+             "lib/oneliner.ex:3: boom"
+  end
+
+  test "A4: a syntax error shows the compiler's full diagnostic, relative to the plugin folder",
+       %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+
+    PluginFixtures.write_plugin!(root, "sheetish", [
+      {"lib/sheetish/naming.ex",
+       "defmodule Plugins.Sheetish.Naming do\n  def a(x) do\n    x + 1\n\n  def b, do: 2\n"}
+    ])
+
+    assert {:error, "Failed to compile", text} = Loader.load(root, "sheetish")
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    head = view |> element("#plugin-sheetish [data-role='plugin-error-head']") |> render()
+    assert head =~ "lib/sheetish/naming.ex"
+    assert head =~ "missing terminator: end"
+
+    full = view |> element("#plugin-sheetish [data-role='plugin-error-full']") |> render()
+    # The snippet with its markers, past the three-line head.
+    assert full =~ "unclosed delimiter"
+    assert full =~ "def b, do: 2"
+    assert length(String.split(text, "\n")) > 3
+    refute full =~ root
+    refute text =~ root
+    refute text =~ ~r{(^|[\s(])/}m
   end
 
   test "A6: a failed data upgrade, with the records unchanged", %{conn: conn} do
