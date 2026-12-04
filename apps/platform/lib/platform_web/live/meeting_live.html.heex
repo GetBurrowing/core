@@ -876,7 +876,9 @@
                popover and the Move dialog are children of this box, so a
                click inside either is not a click away. Not drawn on the
                chrome-less member surface or for a guest (`room_move/1` is
-               nil there): the plain title is unchanged. --%>
+               nil there): the plain title is unchanged. The popover carries
+               an id and no `data-role`: this box's `data-role` children are
+               its pills, in order, and tests read them that way. --%>
             <h1 class="truncate text-sm font-semibold" title={@meeting.name}>
               <%= if room_move do %>
                 <button
@@ -908,7 +910,6 @@
               aria-labelledby="meeting-details-popover-title"
               phx-keydown={close_room_details()}
               phx-key="Escape"
-              data-role="meeting-details-popover"
             >
               <div
                 class="fixed inset-0 z-50 bg-scrim lg:hidden"
