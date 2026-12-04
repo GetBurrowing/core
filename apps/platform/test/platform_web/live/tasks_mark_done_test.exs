@@ -62,9 +62,23 @@ defmodule PlatformWeb.TasksMarkDoneTest do
 
     validation!(s1, "test_pass", "passed")
 
-    if gates == :mixed do
+    if gates in [:mixed, :with_e2e] do
       validation!(s1, "pr_merged", "pending")
       validation!(s2, "ci_passed", "failed")
+    end
+
+    if gates == :with_e2e do
+      {:ok, _} =
+        Tasks.create_validation(%{
+          stage_id: s2.id,
+          kind: "e2e_behavior",
+          status: "running",
+          evaluation_payload: %{
+            "setup" => "seed a task",
+            "actions" => "open it",
+            "expected" => "it renders"
+          }
+        })
     end
 
     Repo.get!(Task, task.id)
@@ -158,6 +172,99 @@ defmodule PlatformWeb.TasksMarkDoneTest do
       refute render(view) =~ "mark-done-in-review-button"
       # Positive control: the reader does see this task's panel and today's row.
       assert has_element?(view, ~s([data-role="supersede-plan-button"]))
+    end
+  end
+
+  defp badge(html, kind) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query(~s([data-role="stage-validation-badge"][data-validation-kind="#{kind}"]))
+  end
+
+  defp chip_after(html, kind) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query(
+      ~s([data-role="stage-validation-badge"][data-validation-kind="#{kind}"] + [data-role="left-chip"])
+    )
+    |> LazyHTML.attributes()
+    |> Enum.map(&Map.new/1)
+  end
+
+  describe "after Mark Done (stage 4)" do
+    test "unpassed gates carry Left chips, are never green or ticked; a passed gate has none",
+         %{conn: conn, project: project} do
+      task = in_review!(project, :with_e2e)
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      _ = open_dialog(view)
+      html = confirm(view)
+
+      assert [%{"data-left-as" => "pending"} = pending] = chip_after(html, "pr_merged")
+      assert [%{"data-left-as" => "failed"}] = chip_after(html, "ci_passed")
+      assert [] = chip_after(html, "test_pass")
+      refute pending["class"] =~ "bg-warning"
+      refute Map.has_key?(pending, "tabindex")
+
+      for kind <- ~w(pr_merged ci_passed) do
+        b = badge(html, kind)
+        [attrs] = b |> LazyHTML.attributes() |> Enum.map(&Map.new/1)
+        refute attrs["class"] =~ "badge-success"
+        assert b |> LazyHTML.query(".hero-check-circle") |> Enum.count() == 0
+      end
+
+      # The E2E row (running when left) carries a Left pending chip too.
+      e2e_chips =
+        html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s([data-role="e2e-behavior-validation"] [data-role="left-chip"]))
+        |> LazyHTML.attributes()
+        |> Enum.map(&Map.new/1)
+
+      assert [%{"data-left-as" => "pending"}] = e2e_chips
+      assert html =~ "Left pending"
+      assert html =~ "Left failed"
+    end
+
+    test "the history line names the person and the task panel",
+         %{conn: conn, writer: writer, project: project} do
+      task = in_review!(project)
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      _ = open_dialog(view)
+      _ = confirm(view)
+
+      [line] =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s([data-role="mark-done-history"]))
+        |> Enum.map(&LazyHTML.text/1)
+
+      assert line =~ "Marked done from the task panel by #{writer.name} · "
+    end
+
+    test "focus goes to the remounted Done badge (state 5)", %{conn: conn, project: project} do
+      task = in_review!(project)
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      refute has_element?(view, ~s(#task-status-badge-#{task.id}-in_review[phx-mounted]))
+      _ = open_dialog(view)
+      _ = confirm(view)
+
+      done_badge = ~s(#task-status-badge-#{task.id}-done[tabindex="-1"][phx-mounted])
+      assert has_element?(view, done_badge)
+    end
+
+    test "a task completed through task_complete shows chips but no panel history line",
+         %{conn: conn, project: project} do
+      task = in_review!(project)
+      agent_id = Ecto.UUID.generate()
+
+      {:ok, _, _} = Tasks.complete_task(task, {:agent, agent_id}, via: "mcp_task_complete")
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      html = render(view)
+
+      assert [%{"data-left-as" => "pending"}] = chip_after(html, "pr_merged")
+      refute html =~ "mark-done-history"
+      refute html =~ "Marked done from the task panel"
     end
   end
 

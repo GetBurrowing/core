@@ -226,7 +226,13 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
   end
 
   @impl true
-  def handle_async(:mark_done, {:ok, {:ok, _task, _summary}}, socket) do
+  def handle_async(:mark_done, {:ok, {:ok, task, _summary}}, socket) do
+    # State 5: the detail panel learns which task to focus BEFORE the shell
+    # reloads it, so the Done badge remounts with the focus flag set.
+    send_update(PlatformWeb.Tasks.TaskDetailComponent,
+      id: "tasks-detail",
+      mark_done_focus: task.id
+    )
     send(self(), {:mark_done_completed, "Task marked done."})
     {:noreply, reset(socket)}
   end
