@@ -98,11 +98,15 @@ import ThemePicker from "./theme_picker"
 import ToastPause from "./toast_pause"
 import ViewportBreakpoint from "./viewport_breakpoint"
 import FirstRunGoal from "./first_run_goal"
+// The one hook a runtime plugin's markup names (ADR 0065): it loads the
+// plugin's own script at run time; see plugin_hook.js.
+import PluginHook from "./plugin_hook"
 
 export default {
   // First, so a core hook of the same name wins over a module's.
   ...extensionHooks,
   AppBadge,
+  PluginHook,
   AttachFailedPreview,
   AttachSheet,
   ButtonLoading,

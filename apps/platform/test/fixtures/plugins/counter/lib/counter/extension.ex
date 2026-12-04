@@ -41,6 +41,14 @@ defmodule Plugins.Counter.Extension do
     ]
   end
 
+  # A runtime plugin cannot grant a new permission to the built-in roles
+  # (that takes a migration, and a plugin ships none), so its rail entry
+  # names one every internal built-in role already carries (ADR 0065 § 6).
+  @impl true
+  def permissions do
+    [%{module: "counter", permissions: [], rail: [%{key: :counter, permission: "inbox.read"}]}]
+  end
+
   @impl true
   def rail_items do
     [
@@ -48,7 +56,9 @@ defmodule Plugins.Counter.Extension do
         key: :counter,
         label: "Counter",
         path: "/m/counter",
-        hero_icon: "hero-puzzle-piece",
+        # Not in core's compiled CSS: the rail paints `icon_path` instead.
+        hero_icon: "hero-calculator",
+        icon_path: "icons/counter.svg",
         cluster: :working,
         root_only?: false
       }

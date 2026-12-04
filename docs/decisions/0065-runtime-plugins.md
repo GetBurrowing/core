@@ -1,6 +1,6 @@
 # ADR 0065: Runtime Plugins
 
-- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store)
+- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status)
 - **Date:** 2026-12-04
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
@@ -201,13 +201,140 @@ deny-list is presented as enforcement, because `apply/3` and
 `String.to_atom/1` get around any such list. Loading a plugin is the same
 trust decision as deploying a core change.
 
-### 6. Route seam (stage 3)
+### 6. Pages, assets, the rail entry and admin status (stage 3)
 
-Pages reuse ADR 0055's compiled seam `live "/m/:prefix"` through
+**Pages.** Pages reuse ADR 0055's compiled seam `live "/m/:prefix"` through
 `ExtensionPageLive`, which reads `Extensions.live_page_for/1` per request. A
-plugin's `live_pages/0` is therefore served with no new page route. Stage 3
-adds one generic asset route, `/plugin-assets/:plugin/*path`, and one generic
-`PluginHook` LiveView hook.
+plugin's `live_pages/0` is therefore served with no new page route.
+`Platform.Plugins.page_plugin/1` names the plugin behind a prefix. For a
+plugin's page the host element carries `data-plugin` and `data-plugin-v` (the
+plugin's last load time in unix seconds). When the plugin ships
+`assets/plugin.css`, the host renders
+`<link rel="stylesheet" href="/plugin-assets/<plugin>/plugin.css?v=<load time>">`.
+
+**Live notices.** The page subscribes to `"plugins"`. On
+`{:plugin_changed, name, :reloaded}` for its own plugin, it shows one sticky
+full-width line above the nested view: "`<Title>` was updated. Reload to
+keep editing." with a Reload button (a full page load, so the new script is
+fetched). The nested view keeps running. On `:off` the line reads
+"`<Title>` is unavailable right now." and the host stops rendering the nested
+view. Its module has been purged, so the next event could only crash it. The
+host survives a nested view's crash: the nested view is its own process, and
+LiveView monitors the parent rather than linking to it.
+
+**Assets.** There is one generic route, `GET /plugin-assets/:plugin/*path`
+(`PluginAssetController`, behind the same session, external-user and
+app-surface plugs as `/proto/...`). It serves files only from
+`<plugins_dir>/<plugin>/assets/` of a plugin that is **on**, and only `.js`,
+`.mjs`, `.css` and `.svg`, with the matching content type and
+`x-content-type-options: nosniff`. It refuses with a 404:
+
+- a path segment that is empty, `.` or `..`, or that carries a backslash or
+  NUL;
+- a symbolic link anywhere between the plugin folder and the file, including
+  `assets/` itself (every level is `lstat`ed and none is followed);
+- anything that is not a regular file.
+
+Responses carry `cache-control: no-cache` and an ETag from the file's mtime
+and size, and a matching `If-None-Match` answers 304. Every URL core builds
+also carries `?v=<load time>`. These refusals limit what a request path can
+read. They are not a boundary around the plugin, which runs with core's full
+authority (§ 5).
+
+**JavaScript.** Core's hooks are compiled into `app.js`. Core adds one hook,
+`PluginHook` (`assets/js/hooks/plugin_hook.js`). On `mounted` it reads
+`data-plugin` and `data-hook` and `import()`s
+`/plugin-assets/<plugin>/plugin.js?v=<data-plugin-v>`. It then delegates
+`mounted`, `updated`, `destroyed`, `disconnected` and `reconnected` to
+`module.hooks[data-hook]`, with `this` bound to the LiveView hook context. A
+plugin's markup is
+`phx-hook="PluginHook" data-plugin="<name>" data-hook="<Hook>"`. If the
+import fails, or the module has no such hook, the element gets
+`data-plugin-js="failed"`. The plugin's own CSS keys its read-only state
+(canvas G9) on that attribute. On success the attribute is `"loaded"`. The
+import URL is built only from a name matching the loader's
+`^[a-z][a-z0-9_]{0,31}$`. `app.js` grows by the hook alone, and the bundle cap
+test is unchanged.
+
+**CSS custom properties core exposes.** Measured on the compiled
+`priv/static/assets/css/app.css` of this branch. A plugin styles itself only
+with these ("rule zero"). They follow light/dark and every theme preset.
+
+- Theme slots, declared per theme and per preset:
+  - grounds: `--color-base-100`, `--color-base-200`, `--color-base-300`;
+  - ink: `--color-base-content`;
+  - every hued slot and its `-content` pair: `--color-primary`,
+    `--color-secondary`, `--color-accent`, `--color-neutral`, `--color-info`,
+    `--color-success`, `--color-warning`, `--color-error`.
+- Core's own slots: `--edge` for borders and gridlines, `--subtle` for quiet
+  text, `--color-focus-ring`, and `--color-interactive`. `--color-edge` and
+  `--color-subtle` also exist on `:root`, but app.css says to read the bare
+  names.
+- Radii: `--radius-box` (cards), `--radius-field` (inputs and buttons),
+  `--radius-selector` (pills), plus the fixed `--radius-sm`, `--radius-md`,
+  `--radius-lg` and `--radius-xl`.
+- Fonts: `--font-sans` (Public Sans unless a preset overrides it) and
+  `--font-mono` (JetBrains Mono). Weights: `--font-weight-normal`, `-medium`,
+  `-semibold` and `-bold`.
+- Border width: `--border`.
+
+Tailwind palette variables such as `--color-zinc-*` appear only because core
+happens to use them. They are not a contract. Core's utility classes are not a
+contract either: Tailwind emits only the classes it scanned in core's source.
+
+**The rail entry.** `IconRail`'s More rows already place every
+`Extensions.rail_items/0` item after Voice and Tasks, so a plugin's item
+needs no change there. Two findings were measured and fixed:
+
+1. *Visibility.* With a Scope, `IconRail.destinations/1` keeps a key only
+   when `Access.module_access?/3` finds a registry rail entry for it, so it
+   fails closed. A plugin that declares `rail_items/0` alone is invisible to
+   everyone. Social's rail entry works because a migration
+   (`20261016190000_grant_social_use_to_builtin_roles`) granted `social.use`
+   to the built-in roles, and a runtime plugin ships no migration. A plugin
+   therefore declares `permissions/0` with a `rail:` entry that names a
+   permission every internal built-in role already carries. `inbox.read` is
+   the one the access registry documents as such. Guests never see the entry,
+   because `guest_admissible` defaults to false.
+2. *Icons.* A plugin's `hero_icon` class may be missing from core's compiled
+   CSS. A plugin item may name `icon_path`, an `.svg` under its `assets/`
+   matching `[A-Za-z0-9_-]+(/...)*.svg`. `Extensions.rail_items/0` then adds
+   `:icon_url`, and the rail paints it as a `currentColor` CSS mask
+   (`.plugin-icon`), in the same box as a heroicon. Without one, a plugin's
+   `hero_icon` is kept only if core's own destinations use that class.
+   Anything else falls back to `hero-puzzle-piece`
+   (`IconRail.dest_hero_icon/1`). Runtime items also carry `:plugin`. Their
+   `:key`, `:path` and `:label` pass through unchanged, so a later native
+   placement can read them. The row markup is Play's and Social's, with no
+   badge.
+
+**Admin status.** `/admin/plugins` (`AdminPluginsLive`) is read-only: it has
+no upload, edit, install or toggle control. It shows:
+
+- A1: runtime plugins are off, with the variable's name and never a path.
+- A2: the directory is empty.
+- A3: on, with the version or load time.
+- A4: off, with the reason, the first three error lines in mono and a "Show
+  full error" expander. The loader already makes every path relative.
+- A5: "Worked on the previous version", shown when the stored last-good
+  `core_commit` differs from the running build.
+- A6: "Data upgrade failed: `<collection>` version N -> N+1", plus "Its
+  records are unchanged at version N."
+
+Two lines go beyond the canvas:
+
+- "The last change didn't load (`<reason>`); the previous version is still
+  on." This covers a failed reload that kept the running version.
+- "Its background processes have stopped." This covers an on plugin whose
+  supervisor died past its restart limit (this node only).
+
+`last_changed_by` is read as `%{agent, for, at}`, with string or atom keys,
+or as a plain line. Stage 4 should write that shape. `/admin` shows one notice
+while any plugin is off ("1 plugin is off. See Plugins." or "N plugins are
+off. See Plugins."), and a Plugins card only on an install with plugins on.
+Neither adds a byte to `/admin` on an install without plugins
+(`rollup_unlinked_pages_identical_test.exs`). Members never see an off
+plugin: it is simply absent from `Extensions.list/0` and so from More.
 
 ### 7. Store and versioning (stage 2)
 
@@ -340,13 +467,15 @@ through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
 default. Turning it on for hosted installs is a separate product decision, and
 it probably needs credentials scoped away from core's process first.
 
-### Limits of stages 1 and 2
+### Limits of stages 1 to 3
 
 - Each node loads plugins on its own. A `reload` reaches only the node it runs
-  on.
+  on, and so does its `"plugins"` broadcast. An open page on another node
+  shows no notice until that node reloads too.
 - A plugin whose processes crash past their restart limit stops quietly. Its
-  temporary supervisor is not restarted and its status stays "on". The admin
-  status page (stage 3) is where that should surface.
+  temporary supervisor is not restarted and its status stays "on". Since
+  stage 3, the admin page adds "Its background processes have stopped." for
+  such a plugin, but only on the node that serves the page.
 - (Stage 2) Because each node loads on its own, each node also runs the
   on-load upgrade. The rows are locked (`FOR UPDATE`) inside each
   collection's transaction, so two nodes upgrading at once serialise, and the
@@ -356,6 +485,18 @@ it probably needs credentials scoped away from core's process first.
 - (Stage 2) The on-load upgrade reads a collection's stale records into
   memory in one transaction. A very large collection makes the load slow;
   batching is a later change if a plugin needs it.
+- (Stage 3) A plugin's rail entry borrows a core permission (`inbox.read`),
+  so a module lock on the Inbox module also hides the plugin. A plugin of its
+  own permission needs a grant, and that takes a migration or an admin.
+- (Stage 3) The plugin stylesheet is a `<link>` inside the LiveView body,
+  so it loads after first paint and can show a brief unstyled flash.
+- (Stage 3) When a plugin goes off under an open page, the nested view is
+  removed, so its values do not stay on screen (canvas G12 left this to the
+  plan). The command palette shows a plugin's row with the heroicon
+  fallback, not its SVG.
+- (Stage 3) The ETag reads mtime at one-second resolution. An edit that
+  keeps the same size within the same second keeps the same ETag, until a
+  reload changes the `?v=` on every URL core builds.
 
 ## The strongest claim, and what would falsify it
 

@@ -966,6 +966,18 @@ defmodule PlatformWeb.Router do
     get("/proto/:id/:version/*path", PrototypeController, :entry)
   end
 
+  # Runtime plugin files (ADR 0065 § 6, task 01a241aa stage 3): the one
+  # generic asset route. `:proto_browser` because a stylesheet or module
+  # request negotiates nothing (no `:accepts`, which would refuse a bare
+  # `Accept: text/css`) and renders nothing (no CSRF). App-fenced like the
+  # pages that link it (`/m/:prefix`); the controller answers 404 for an
+  # external user, a plugin that is not on, or a path it refuses.
+  scope "/", PlatformWeb do
+    pipe_through([:proto_browser, :require_auth, :enforce_external_scope, :require_app_surface])
+
+    get("/plugin-assets/:plugin/*path", PluginAssetController, :show)
+  end
+
   # THE FENCED SCOPE. `:require_app_surface` is LAST in the pipeline on
   # purpose: an unauthenticated request must still redirect to login (via
   # `:require_auth`) rather than 404, which keeps existing auth behaviour on
@@ -1227,6 +1239,9 @@ defmodule PlatformWeb.Router do
       # install-wide for the same reason as branding. `Settings.update/2`
       # re-checks root admin on the write.
       live("/admin/prototypes", AdminPrototypesLive, :index)
+      # Task 01a241aa stage 3 (ADR 0065): runtime plugin status, read-only.
+      # Nothing on the page writes; it lists what the loader recorded.
+      live("/admin/plugins", AdminPluginsLive, :index)
       # Task 01a13867 stage 5: whether dreaming insights leave the Insights
       # tab (dissemination), install-wide for the same reason as prototypes.
       # `Platform.Memory.Insights.Settings.update/2` re-checks root admin.

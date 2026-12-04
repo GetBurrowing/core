@@ -1,0 +1,301 @@
+defmodule PlatformWeb.AdminPluginsLiveTest do
+  @moduledoc """
+  `/admin/plugins` (ADR 0065, task 01a241aa stage 3): runtime plugin
+  status, read-only, design canvas states A1 to A6, plus the one notice on
+  the `/admin` index when a plugin is off.
+
+  Every state but A5 is produced by the real loader over real plugin
+  folders. A5 needs a last good load on a different core build, which one
+  test boot cannot produce, so its status is written through
+  `Registry.put_status/2` as the loader would have stored it.
+
+  NOT async: the plugins directory and the plugin registry are node-wide.
+  """
+  use PlatformWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias Platform.Accounts.User
+  alias Platform.PluginFixtures
+  alias Platform.Plugins.{Config, Loader, Registry, Store}
+  alias Platform.Repo
+  alias Platform.Tenancy
+  alias Platform.Tenancy.OrgMembership
+  alias PlatformWeb.AdminLive
+  alias PlatformWeb.AdminPluginsLive
+
+  defp acme_user!(role) do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%User{
+        email: "admin-plugins-#{n}@example.com",
+        name: "Admin plugins #{n}",
+        oidc_sub: "admin-plugins-#{n}"
+      })
+
+    %OrgMembership{}
+    |> OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: Tenancy.get_org_by_slug!("acme").id,
+      role: role
+    })
+    |> Repo.insert!()
+
+    user
+  end
+
+  defp admin_conn(conn),
+    do: init_test_session(conn, %{"current_user_id" => acme_user!("admin").id})
+
+  defp row(view, name), do: element(view, "#plugin-#{name}")
+
+  # A plugin with one collection, `items`, at `version`; `step` is the body
+  # of the version 1 -> 2 upgrade.
+  defp write_upgrader(root, version, step \\ nil) do
+    upgrades = if step, do: "%{1 => &__MODULE__.step1/1}", else: "%{}"
+    step_fun = if step, do: "def step1(body), do: #{step}", else: ""
+
+    PluginFixtures.write_plugin!(root, "upgrader", [
+      {"lib/extension.ex",
+       """
+       defmodule Plugins.Upgrader.Extension do
+         @moduledoc false
+         @behaviour Platform.Extension
+         @impl true
+         def collections, do: [%{name: "items", version: #{version}, upgrades: #{upgrades}}]
+         #{step_fun}
+         @impl true
+         def canvas_kinds, do: []
+         @impl true
+         def mcp_tool_bundles, do: []
+         @impl true
+         def runtime_channel_events, do: []
+         @impl true
+         def handle_runtime_event(_event, _runtime_id, _payload), do: :ok
+         @impl true
+         def runtime_disconnected(_runtime_id), do: :ok
+         @impl true
+         def live_hooks, do: []
+         @impl true
+         def experiment_surfaces, do: []
+         @impl true
+         def experiment_metrics, do: %{}
+         @impl true
+         def migrations_path, do: nil
+       end
+       """}
+    ])
+  end
+
+  test "a member is refused by the admin live_session", %{conn: conn} do
+    assert {:error, {_, %{to: "/access-denied?module=admin"}}} =
+             conn
+             |> init_test_session(%{"current_user_id" => acme_user!("member").id})
+             |> live(~p"/admin/plugins")
+  end
+
+  test "A1: plugins off names the env var, never a path", %{conn: conn} do
+    previous = Application.get_env(:platform, :plugins_dir)
+    Application.delete_env(:platform, :plugins_dir)
+    on_exit(fn -> if previous, do: Application.put_env(:platform, :plugins_dir, previous) end)
+
+    {:ok, view, html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    assert html =~ "Runtime plugins are off on this install."
+    assert html =~ Config.env_var()
+    assert Config.env_var() == "PLATFORM_PLUGINS_DIR"
+    refute html =~ "/data/"
+    refute has_element?(view, "[data-role='plugin-rows']")
+  end
+
+  test "A2: the directory is set and empty", %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+    assert Loader.load_all(root) == []
+
+    {:ok, _view, html} = live(admin_conn(conn), ~p"/admin/plugins")
+    assert html =~ "No plugins in the plugins directory."
+    refute html =~ "Runtime plugins are off"
+    refute html =~ root
+  end
+
+  test "A3: a plugin that is on", %{conn: conn} do
+    PluginFixtures.load_counter!()
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    html = view |> row("counter") |> render()
+    assert html =~ ~s(data-state="on")
+    assert html =~ "bg-success"
+    assert view |> element("#plugin-counter [data-role='plugin-status']") |> render() =~ ">On<"
+    assert html =~ "Loaded from the plugins directory"
+    assert html =~ "Version 1.0.0"
+    refute html =~ "Show full error"
+    refute html =~ "Worked on the previous version"
+  end
+
+  test "A4: a plugin that is off shows its reason, three error lines in mono, a full-error expander, and relative paths",
+       %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+
+    # Four undefined variables: four diagnostics, so more than three lines.
+    PluginFixtures.write_plugin!(root, "broken", [
+      {"lib/broken.ex",
+       """
+       defmodule Plugins.Broken.Extension do
+         def a, do: one
+         def b, do: two
+         def c, do: three
+         def d, do: four
+       end
+       """}
+    ])
+
+    assert {:error, "Failed to compile", text} = Loader.load(root, "broken")
+    assert length(String.split(String.trim(text), "\n")) > 3
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+    html = view |> row("broken") |> render()
+
+    assert html =~ ~s(data-state="off")
+    assert html =~ "bg-error"
+    assert view |> element("#plugin-broken [data-role='plugin-status']") |> render() =~ ">Off<"
+
+    assert view |> element("#plugin-broken [data-role='plugin-reason']") |> render() =~
+             "Failed to compile"
+
+    head = view |> element("#plugin-broken [data-role='plugin-error-head']") |> render()
+    assert head =~ "font-mono"
+    assert head =~ "lib/broken.ex"
+    assert length(String.split(head, "\n")) <= 3
+    assert view |> element("#plugin-broken details summary") |> render() =~ "Show full error"
+    assert has_element?(view, "#plugin-broken [data-role='plugin-error-full']")
+
+    # Paths are relative to the plugin folder, never the volume path.
+    refute html =~ root
+    # Read-only: nothing on the page writes.
+    refute html =~ "phx-click"
+    refute render(view) =~ ~r/<form|type="file"|phx-submit/
+  end
+
+  test "A5: off after a core update says it worked on the previous version", %{conn: conn} do
+    PluginFixtures.plugins_dir!()
+
+    Registry.put_status("ledger", %{
+      name: "ledger",
+      status: :off,
+      module: nil,
+      reason: "Failed to compile",
+      error: "lib/ledger.ex:14: syntax error before: ')'",
+      last_error: nil,
+      version: nil,
+      loaded_at: ~U[2026-12-01 10:00:00Z],
+      attempted_at: DateTime.utc_now(),
+      core_commit: "0000000-an-older-core",
+      last_changed_by: nil
+    })
+
+    on_exit(fn -> Registry.forget("ledger") end)
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+    html = view |> row("ledger") |> render()
+    assert html =~ "Worked on the previous version"
+    assert html =~ "lib/ledger.ex:14: syntax error before: &#39;)&#39;"
+    refute html =~ "Show full error"
+  end
+
+  test "A6: a failed data upgrade, with the records unchanged", %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+    write_upgrader(root, 1)
+    assert {:ok, _} = Loader.load(root, "upgrader")
+    assert {:ok, _} = Store.put("upgrader", "items", "r1", %{"n" => 1})
+    :ok = Loader.unload("upgrader")
+
+    write_upgrader(root, 2, ~s|raise "bad record"|)
+
+    assert {:error, "Data upgrade failed: items version 1 -> 2", _} =
+             Loader.load(root, "upgrader")
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+    html = view |> row("upgrader") |> render()
+
+    assert html =~ ~s(data-state="off")
+    assert html =~ "Data upgrade failed: items version 1 -&gt; 2"
+    assert html =~ "Its records are unchanged at version 1."
+    assert html =~ "bad record"
+  end
+
+  test "the quiet who-changed-it line, when the authoring path recorded it", %{conn: conn} do
+    PluginFixtures.load_counter!()
+    status = Registry.status("counter")
+
+    Registry.put_status(
+      "counter",
+      Map.put(status, :last_changed_by, %{
+        "agent" => "Builder",
+        "for" => "Pat Admin",
+        "at" => "2026-12-04T18:00:00Z"
+      })
+    )
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    assert view |> element("#plugin-counter [data-role='plugin-changed-by']") |> render() =~
+             ~r/Last changed by Builder.*, for Pat Admin.*·\s+2026-12-04 18:00 UTC/s
+  end
+
+  test "a reload the page sees while open updates the row", %{conn: conn} do
+    PluginFixtures.load_counter!()
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+    assert has_element?(view, "#plugin-counter[data-state='on']")
+
+    :ok = Loader.unload("counter")
+    assert has_element?(view, "#plugin-counter[data-state='off']")
+  end
+
+  test "row/1 shows the first three error lines and keeps the rest behind the expander" do
+    row =
+      AdminPluginsLive.row(%{
+        name: "x",
+        status: :off,
+        reason: "Failed to compile",
+        error: Enum.map_join(1..5, "\n", &"line #{&1}")
+      })
+
+    assert row.error_head == ["line 1", "line 2", "line 3"]
+    assert row.error_full =~ "line 5"
+  end
+
+  describe "the /admin notice" do
+    test "copy for one and for several" do
+      assert AdminLive.plugins_off_line(0) == nil
+      assert AdminLive.plugins_off_line(1) == "1 plugin is off. See Plugins."
+      assert AdminLive.plugins_off_line(2) == "2 plugins are off. See Plugins."
+    end
+
+    test "shows when a plugin is off and links to Plugins; absent when every plugin is on",
+         %{conn: conn} do
+      root = PluginFixtures.load_counter!()
+      conn = admin_conn(conn)
+
+      {:ok, view, _html} = live(conn, ~p"/admin")
+      refute has_element?(view, "[data-role='admin-plugins-off-notice']")
+      assert has_element?(view, "[data-admin-card='plugins'][href='/admin/plugins']")
+
+      PluginFixtures.copy_fixture!(root, "clash")
+      assert {:error, _, _} = Loader.load(root, "clash")
+
+      {:ok, view, _html} = live(conn, ~p"/admin")
+
+      assert view |> element("[data-role='admin-plugins-off-notice']") |> render() =~
+               "1 plugin is off. See Plugins."
+
+      assert has_element?(view, "[data-role='admin-plugins-off-notice'][href='/admin/plugins']")
+    end
+
+    test "no notice and no Plugins card when runtime plugins are off", %{conn: conn} do
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin")
+      refute has_element?(view, "[data-role='admin-plugins-off-notice']")
+      refute has_element?(view, "[data-admin-card='plugins']")
+    end
+  end
+end

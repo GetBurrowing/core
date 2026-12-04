@@ -11,7 +11,15 @@ defmodule Plugins.Counter.Page do
   @impl true
   def render(assigns) do
     ~H"""
-    <button id="counter" phx-click="inc">{@count}</button>
+    <div
+      id="counter-root"
+      class="counter"
+      phx-hook="PluginHook"
+      data-plugin="counter"
+      data-hook="Counter"
+    >
+      <button id="counter" phx-click="inc">{@count}</button>
+    </div>
     """
   end
 end

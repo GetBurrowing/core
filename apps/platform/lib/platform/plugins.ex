@@ -34,4 +34,38 @@ defmodule Platform.Plugins do
   @doc "Every plugin's status (see `Platform.Plugins.Registry`)."
   @spec statuses() :: [map()]
   def statuses, do: Registry.statuses()
+
+  @doc """
+  The name of the runtime plugin (on) whose `live_pages/0` claims `prefix`,
+  or nil for a built-in module's page or an unclaimed prefix.
+  """
+  @spec page_plugin(String.t()) :: String.t() | nil
+  def page_plugin(prefix) when is_binary(prefix) do
+    Enum.find_value(Registry.active_entries(), fn {name, module} ->
+      if Enum.any?(safe_pages(module), &(&1.prefix == prefix)), do: name
+    end)
+  end
+
+  def page_plugin(_prefix), do: nil
+
+  # A plugin's callback is the plugin's code: a raise here must not take a
+  # core page down with it.
+  defp safe_pages(module) do
+    module.live_pages()
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
+
+  @doc """
+  How many plugins this boot's loader has seen that are off. Zero when
+  runtime plugins are off on this install.
+  """
+  @spec off_count() :: non_neg_integer()
+  def off_count do
+    if Platform.Plugins.Config.enabled?(),
+      do: Enum.count(Registry.statuses(), &(&1.status == :off)),
+      else: 0
+  end
 end

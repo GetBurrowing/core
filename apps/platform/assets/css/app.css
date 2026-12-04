@@ -5981,6 +5981,19 @@ body, .font-suite {
   color: var(--color-base-content);
 }
 
+/* A runtime plugin's own rail icon (ADR 0065, task 01a241aa stage 3): an SVG
+   from /plugin-assets/<plugin>/..., painted as a currentColor mask exactly as
+   a heroicon class is (vendor/heroicons.js), so it takes the row's ink and
+   size. The URL arrives in the element's --plugin-icon. */
+.plugin-icon {
+  -webkit-mask: var(--plugin-icon) no-repeat center / 100% 100%;
+  mask: var(--plugin-icon) no-repeat center / 100% 100%;
+  background-color: currentColor;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
 /* The More page (`/more`, the open iPhone Duo's More tab, task 01a1fc7f
    stage 2): the sheet's rows laid flat on the tab roots' base-200 ground.
    Only what the sheet's base-100 assumes is re-pointed: the last row's

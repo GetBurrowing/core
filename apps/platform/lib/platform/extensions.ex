@@ -133,12 +133,62 @@ defmodule Platform.Extensions do
   def experiment_metrics,
     do: Enum.reduce(list(), %{}, &Map.merge(&2, &1.experiment_metrics()))
 
-  @doc "Rail destinations every extension contributes (`rail_items/0` is optional)."
+  @doc """
+  Rail destinations every extension contributes (`rail_items/0` is optional).
+
+  A runtime plugin's items (ADR 0065) also carry `:plugin`, the plugin's
+  name, and, when the item names an `icon_path` (an `.svg` under the
+  plugin's `assets/`) that exists, `:icon_url`. A plugin's `hero_icon` class
+  may not exist in core's compiled CSS (Tailwind only emits the icons it
+  scanned), so the rail renders `:icon_url` as a mask, or falls back to a
+  core icon (`PlatformWeb.Components.IconRail.dest_hero_icon/1`). `:key`,
+  `:path` and `:label` are passed through unchanged.
+  """
   @spec rail_items() :: [map()]
   def rail_items do
-    Enum.flat_map(list(), fn ext ->
-      if implements?(ext, :rail_items, 0), do: ext.rail_items(), else: []
-    end)
+    builtin_items =
+      Enum.flat_map(builtins(), fn ext ->
+        if implements?(ext, :rail_items, 0), do: ext.rail_items(), else: []
+      end)
+
+    plugin_items =
+      Enum.flat_map(Platform.Plugins.Registry.active_entries(), fn {name, ext} ->
+        ext |> plugin_rail_items() |> Enum.map(&plugin_rail_item(&1, name))
+      end)
+
+    builtin_items ++ plugin_items
+  end
+
+  # A plugin's callback is the plugin's code: a raise contributes nothing
+  # rather than taking every page's rail down.
+  defp plugin_rail_items(ext) do
+    if implements?(ext, :rail_items, 0) do
+      case ext.rail_items() do
+        items when is_list(items) -> Enum.filter(items, &rail_item?/1)
+        _ -> []
+      end
+    else
+      []
+    end
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
+
+  defp rail_item?(%{key: key, label: label, path: path})
+       when is_atom(key) and is_binary(label) and is_binary(path),
+       do: true
+
+  defp rail_item?(_item), do: false
+
+  defp plugin_rail_item(item, name) do
+    item = item |> Map.put(:plugin, name) |> Map.put_new(:root_only?, false)
+
+    case Platform.Plugins.Assets.icon_url(name, Map.get(item, :icon_path)) do
+      nil -> item
+      url -> Map.put(item, :icon_url, url)
+    end
   end
 
   @doc """

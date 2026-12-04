@@ -1,0 +1,11 @@
+/* Fixture: styled only with core's custom properties (ADR 0065 § 6). */
+.counter {
+  padding: 1rem;
+  color: var(--color-base-content);
+  background: var(--color-base-100);
+  border-radius: var(--radius-box);
+  font-family: var(--font-sans);
+}
+.counter[data-plugin-js="failed"] button {
+  pointer-events: none;
+}

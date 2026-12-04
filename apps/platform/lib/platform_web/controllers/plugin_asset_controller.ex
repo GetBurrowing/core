@@ -1,0 +1,78 @@
+defmodule PlatformWeb.PluginAssetController do
+  @moduledoc """
+  `GET /plugin-assets/:plugin/*path`: the JavaScript, CSS and SVG files a
+  runtime plugin ships under its `assets/` folder (ADR 0065 § 6, task
+  01a241aa stage 3). The one generic asset route; core names no plugin.
+
+  ## What it serves
+
+  `Platform.Plugins.Assets.resolve/2` decides, and answers 404 for anything
+  it refuses: a plugin that is not on, a path that climbs or carries a
+  symbolic link, an extension other than `.js`, `.mjs`, `.css` or `.svg`, a
+  file that is not there. An external user gets the same 404: plugin pages
+  are internal surfaces (`PlatformWeb.ExtensionPageLive`), and so are their
+  files. The route pipes through `:require_auth`, so a request without a
+  session never reaches this module.
+
+  ## Caching
+
+  `cache-control: no-cache` with an ETag from the file's modification time
+  and size: the browser revalidates every time, so a reload is visible on
+  the next request rather than after a max-age. A matching `if-none-match`
+  answers 304. `x-content-type-options: nosniff` keeps the browser on the
+  allowlisted type, as `ChatAttachmentController` does.
+  """
+  use PlatformWeb, :controller
+
+  alias Platform.Plugins.Assets
+  alias Platform.Tenancy
+
+  def show(conn, %{"plugin" => plugin, "path" => path}) when is_list(path) do
+    with false <- external?(conn),
+         {:ok, %{path: file, content_type: type, stat: stat}} <- Assets.resolve(plugin, path) do
+      etag = Assets.etag(stat)
+
+      conn =
+        conn
+        |> put_resp_header("cache-control", "no-cache")
+        |> put_resp_header("etag", etag)
+        |> put_resp_header("x-content-type-options", "nosniff")
+
+      if etag in if_none_match(conn) do
+        send_resp(conn, 304, "")
+      else
+        conn
+        |> put_resp_content_type(type, charset_for(type))
+        |> send_file(200, file)
+      end
+    else
+      _ -> not_found(conn)
+    end
+  end
+
+  def show(conn, _params), do: not_found(conn)
+
+  defp external?(conn) do
+    case conn.assigns[:current_user] do
+      %{} = user -> Tenancy.external_user?(user)
+      _ -> true
+    end
+  end
+
+  defp if_none_match(conn) do
+    conn
+    |> get_req_header("if-none-match")
+    |> Enum.flat_map(&String.split(&1, ","))
+    |> Enum.map(&String.trim/1)
+  end
+
+  defp charset_for("image/svg+xml"), do: nil
+  defp charset_for(_type), do: "utf-8"
+
+  defp not_found(conn) do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> put_resp_content_type("text/plain")
+    |> send_resp(404, "Not found")
+  end
+end

@@ -24,10 +24,34 @@ defmodule PlatformWeb.ExtensionPageLive do
   live_session `on_mount` hook and inherits no assign: it re-reads the user,
   shape-checks anything it reads from `query`, and authorizes every read and
   write itself.
+
+  ## A runtime plugin's page (ADR 0065, task 01a241aa stage 3)
+
+  A page a runtime plugin contributes is served through this same route
+  (`Platform.Plugins.page_plugin/1` names the plugin). Three things differ:
+
+    * when the plugin ships `assets/plugin.css`, a `<link rel="stylesheet">`
+      to it (`/plugin-assets/<plugin>/plugin.css?v=<load time>`) renders
+      ahead of the nested view;
+    * the host element carries `data-plugin` and `data-plugin-v` (the load
+      time), which the core `PluginHook` reads to cache-bust `plugin.js`;
+    * the page subscribes to `Platform.Plugins.topic/0`. When ITS plugin is
+      reloaded it shows one sticky line above the nested view,
+      "<Title> was updated. Reload to keep editing." with a Reload button,
+      and leaves the view running. When the plugin is switched off it shows
+      "<Title> is unavailable right now." and stops rendering the nested
+      view: its code is gone, so it could only crash on the next event.
+      There is no admin detail here; members cannot act on it.
+
+  The nested view runs in its own process, monitored by this one, so a
+  nested view that crashes (its module purged mid-event, say) never takes
+  this page down with it.
   """
   use PlatformWeb, :live_view
 
   alias Platform.Extensions
+  alias Platform.Plugins
+  alias Platform.Plugins.Assets
   alias Platform.Tenancy
   alias PlatformWeb.ExtensionPageLive.NotFoundError
 
@@ -42,11 +66,19 @@ defmodule PlatformWeb.ExtensionPageLive do
     end
 
     title = Map.get(page, :title) || prefix
+    plugin = Plugins.page_plugin(prefix)
+
+    if plugin && connected?(socket), do: Plugins.subscribe()
 
     # The shell's top bar names the surface from the LiveView module; this
     # one module serves every page, so it names the page instead.
     {:ok,
      socket
+     |> assign(:plugin, plugin)
+     |> assign(:plugin_stamp, plugin && Assets.stamp(plugin))
+     |> assign(:plugin_css, plugin && Assets.exists?(plugin, "plugin.css") && plugin)
+     |> assign(:plugin_notice, nil)
+     |> assign(:title, title)
      |> assign(:page_title, title)
      |> assign(:active_module, title)
      |> assign(:current_path, "/m/" <> prefix)
@@ -81,10 +113,58 @@ defmodule PlatformWeb.ExtensionPageLive do
   end
 
   @impl true
+  def handle_info({:plugin_changed, name, change}, %{assigns: %{plugin: name}} = socket)
+      when change in [:reloaded, :off] do
+    {:noreply, assign(socket, :plugin_notice, change)}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event("plugin_reload", _params, socket),
+    do: {:noreply, redirect(socket, to: socket.assigns.current_path)}
+
+  @impl true
   def render(assigns) do
     ~H"""
-    <div id={@child_id <> "-host"} class="flex h-full min-h-0 flex-col">
-      {live_render(@socket, @page_view, id: @child_id, session: @child_session)}
+    <div
+      id={@child_id <> "-host"}
+      class="flex h-full min-h-0 flex-col"
+      data-plugin={@plugin}
+      data-plugin-v={@plugin_stamp}
+    >
+      <link
+        :if={@plugin_css}
+        rel="stylesheet"
+        href={Assets.url(@plugin_css, "plugin.css")}
+        data-role="plugin-css"
+      />
+      <div
+        :if={@plugin_notice}
+        id="plugin-notice"
+        role="status"
+        class="sticky top-0 z-10 flex w-full shrink-0 items-center gap-3 border-b border-edge bg-base-200 px-4 py-2 text-sm text-base-content"
+        data-role="plugin-notice"
+        data-notice={@plugin_notice}
+      >
+        <span class="min-w-0 flex-1">
+          {if @plugin_notice == :reloaded,
+            do: "#{@title} was updated. Reload to keep editing.",
+            else: "#{@title} is unavailable right now."}
+        </span>
+        <button
+          :if={@plugin_notice == :reloaded}
+          type="button"
+          phx-click="plugin_reload"
+          class="btn btn-sm shrink-0 whitespace-nowrap"
+          data-role="plugin-reload"
+        >
+          Reload
+        </button>
+      </div>
+      <%= if @plugin_notice != :off do %>
+        {live_render(@socket, @page_view, id: @child_id, session: @child_session)}
+      <% end %>
     </div>
     """
   end
