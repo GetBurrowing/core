@@ -213,6 +213,12 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
        |> assign(:phase, :marking)
        |> start_async(:mark_done, fn -> complete_within_limit(task, uid) end)}
     else
+      # Refused (no longer writable, or gone). With the dialog open this is
+      # state 6: nothing was written. A confirm pushed with no dialog open
+      # answers as a missing selection does.
+      _ when socket.assigns.show ->
+        {:noreply, failed(socket, :error)}
+
       _ ->
         flash(:error, "No task selected.")
         {:noreply, reset(socket)}

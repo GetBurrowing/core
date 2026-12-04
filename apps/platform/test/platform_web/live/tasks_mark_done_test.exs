@@ -239,6 +239,26 @@ defmodule PlatformWeb.TasksMarkDoneTest do
       assert :sys.get_state(view.pid).socket.assigns.flash["info"] == "Task marked done."
     end
 
+    test "write permission lost under the open dialog: state 6, nothing written",
+         %{conn: conn, writer: writer, project: project} do
+      task = in_review!(project)
+      before = {transitions(task.id), validations(task.id)}
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      _ = open_dialog(view)
+
+      {:ok, _} = Grants.deny(%{principal: writer, permission: "tasks.write", resource: project})
+      send(view.pid, {:access_changed, Ecto.UUID.generate()})
+      _ = render(view)
+
+      html = confirm(view)
+
+      assert html =~ "Couldn&#39;t mark this task done. Nothing changed."
+      assert has_element?(view, ~s([data-role="mark-done-dialog"]))
+      assert has_element?(view, ~s(#mark-done-confirm-1[phx-mounted]))
+      assert {transitions(task.id), validations(task.id)} == before
+      assert Repo.get!(Task, task.id).status == "in_review"
+    end
+
     test "a task that left review under the open dialog: state 7, nothing written",
          %{conn: conn, project: project} do
       task = in_review!(project)
