@@ -30,6 +30,23 @@ const focusOrigin = (el) => {
   return (selector && document.querySelector(selector)) || active || null
 }
 
+// Whether the sheet was opened from the keyboard: the element holding focus
+// shows its focus ring. A tap, a click, or the iOS app's native tab bar (which
+// opens the More sheet from outside the page, so WebKit has seen no pointer
+// input) leaves nothing focus-visible, and the first row then takes focus
+// WITHOUT a ring. Plain `focus()` there matched `:focus-visible` in WebKit and
+// painted the ring round the first row on every open. Engines that do not
+// know the `focusVisible` option ignore it and keep their own heuristic.
+const openedByKeyboard = () => {
+  const active = document.activeElement
+  if (!active || active === document.body || typeof active.matches !== "function") return false
+  try {
+    return active.matches(":focus-visible")
+  } catch (_e) {
+    return false
+  }
+}
+
 // Masters' threshold (master-mobile.html v3 :802-806): a downward drag of MORE
 // than this many pixels closes; anything shorter snaps back.
 export const SWIPE_CLOSE_PX = 60
@@ -211,11 +228,12 @@ const Sheet = {
   },
 
   _captureFocusInto() {
+    const keyboard = openedByKeyboard()
     this.previousFocus = focusOrigin(this.el)
     const first = this.el.querySelector(
       'button:not([aria-label="Close"]), [href], input, textarea, select'
     )
-    if (first) first.focus()
+    if (first) first.focus({ focusVisible: keyboard })
   }
 }
 
