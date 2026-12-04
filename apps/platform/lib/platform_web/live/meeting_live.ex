@@ -706,6 +706,38 @@ defmodule PlatformWeb.MeetingLive do
 
   defp retitle(title, _old_name, _new_name), do: title
 
+  # The room's Project row (task 01a23c2b stage 3), in the title's details
+  # popover. Not on the chrome-less member surface (`chrome_mode: :none`),
+  # whose external viewers may not move a meeting and are not shown the
+  # org's project names.
+  defp sync_room_move(%{assigns: %{chrome_mode: :none}} = socket, _viewer), do: socket
+
+  defp sync_room_move(%{assigns: %{meeting: %Meeting{} = meeting}} = socket, %User{} = viewer),
+    do: MoveState.sync(socket, meeting, viewer)
+
+  defp sync_room_move(socket, _viewer), do: socket
+
+  @doc false
+  # The room's `:meeting_move`, or nil when the page shows no row (guest,
+  # chrome-less surface, or a map left over for another meeting).
+  def room_move(%{meeting: %Meeting{id: id}, meeting_move: %{meeting_id: id} = move}), do: move
+  def room_move(_assigns), do: nil
+
+  @doc false
+  def toggle_room_details do
+    JS.toggle(to: "#meeting-details-popover")
+    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#meeting-title-button")
+  end
+
+  @doc false
+  def hide_room_details do
+    JS.hide(to: "#meeting-details-popover")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#meeting-title-button")
+  end
+
+  @doc false
+  def close_room_details, do: hide_room_details() |> JS.focus(to: "#meeting-title-button")
+
   # The project topic is shared: `ShellLive`'s `MeetingPresenceEvents`
   # takes it while the viewer is in a call, and the index takes one per
   # project. `Phoenix.PubSub` registers duplicates, so a second subscribe
@@ -1432,37 +1464,6 @@ defmodule PlatformWeb.MeetingLive do
     end
   end
 
-  # The room's Project row (task 01a23c2b stage 3), in the title's details
-  # popover. Not on the chrome-less member surface (`chrome_mode: :none`),
-  # whose external viewers may not move a meeting and are not shown the
-  # org's project names.
-  defp sync_room_move(%{assigns: %{chrome_mode: :none}} = socket, _viewer), do: socket
-
-  defp sync_room_move(%{assigns: %{meeting: %Meeting{} = meeting}} = socket, %User{} = viewer),
-    do: MoveState.sync(socket, meeting, viewer)
-
-  defp sync_room_move(socket, _viewer), do: socket
-
-  @doc false
-  # The room's `:meeting_move`, or nil when the page shows no row (guest,
-  # chrome-less surface, or a map left over for another meeting).
-  def room_move(%{meeting: %Meeting{id: id}, meeting_move: %{meeting_id: id} = move}), do: move
-  def room_move(_assigns), do: nil
-
-  @doc false
-  def toggle_room_details do
-    JS.toggle(to: "#meeting-details-popover")
-    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#meeting-title-button")
-  end
-
-  @doc false
-  def hide_room_details do
-    JS.hide(to: "#meeting-details-popover")
-    |> JS.set_attribute({"aria-expanded", "false"}, to: "#meeting-title-button")
-  end
-
-  @doc false
-  def close_room_details, do: hide_room_details() |> JS.focus(to: "#meeting-title-button")
 
   # The app-host `/meetings` index is retired (task 01a1b8a5 stage 4): its
   # listing, archive and schedule links land in Calendar, mapped by the
@@ -2285,7 +2286,10 @@ defmodule PlatformWeb.MeetingLive do
   # The /meetings detail's Project row (task 01a23c2b stage 3) follows the
   # same selection as Cancel. The room keeps its own (`sync_room_move/2`):
   # a page showing a meeting is never re-pointed by the index's selection.
+  # An external member of the listing gets no row: they may never move a
+  # meeting, and the row would name the org's project to them.
   defp sync_index_move(%{assigns: %{meeting: %Meeting{}}} = socket, _target), do: socket
+  defp sync_index_move(%{assigns: %{viewer_external?: true}} = socket, _target), do: MoveState.seed(socket)
 
   defp sync_index_move(socket, target) do
     meeting =
