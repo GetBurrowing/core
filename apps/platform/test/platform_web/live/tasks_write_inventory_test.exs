@@ -84,6 +84,11 @@ defmodule PlatformWeb.TasksWriteInventoryTest do
     {"assignees_component", "save_assignees"},
     {"merge_control_component", "merge_task_branch"},
     {"supersede_component", "supersede_submit"},
+    # Task 01a23eab stage 3: the in_review Mark Done confirm. Re-asks
+    # Selection.writable_selected_task, then Tasks.complete_task/3 refuses a
+    # task that left review.
+    {"mark_done_component", "mark_done_confirm"},
+    {"mark_done_component", "mark_done_confirm"},
     {"steering_component", "send_steering_message"}
   ]
 
@@ -183,6 +188,11 @@ defmodule PlatformWeb.TasksWriteInventoryTest do
     {"supersede_component", "supersede_open"},
     {"supersede_component", "supersede_close"},
     {"supersede_component", "supersede_reason_changed"},
+    # Task 01a23eab stage 3: open reads the unpassed checks of the selected
+    # task (already admitted for tasks.read); close only resets the dialog.
+    {"mark_done_component", "mark_done_open"},
+    {"mark_done_component", "mark_done_close"},
+    {"mark_done_component", "mark_done_close"},
     {"task_create_component", "taskcreate_toggle_fab"},
     {"task_create_component", "taskcreate_toggle_sheet"},
     {"task_create_component", "taskcreate_close_sheet"},

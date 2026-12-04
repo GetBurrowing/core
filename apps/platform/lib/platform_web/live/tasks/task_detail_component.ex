@@ -1962,10 +1962,32 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                  work. Opens a confirm modal; Tasks.supersede_current_plan/3
                  marks the current plan `superseded` and drops the task back to
                  `planning`. Branch and any open PR are left intact. --%>
+          <%!-- Mark Done on an in_review task (task 01a23eab stage 3) sits
+                 FIRST in this row. It is its own element, not a
+                 transition-table entry: `available_transitions("in_review")`
+                 stays `[]`, so `detail_transition` cannot be forged into an
+                 in_review -> done that skips the left-gate stamps. Rendered
+                 only for a viewer who may `tasks.write` the task (display
+                 only; MarkDoneComponent re-asks before it writes). Deploying
+                 gets no button. --%>
           <div
             :if={@selected_task.status in ~w(in_progress in_review deploying)}
-            class="flex flex-wrap gap-2"
+            class={[
+              "flex flex-wrap gap-2",
+              mark_done_in_review?(@selected_task, @can_attach_canvas?) &&
+                "max-sm:flex-col max-sm:[&>button]:w-full max-sm:[&>button]:min-h-11"
+            ]}
           >
+            <button
+              :if={mark_done_in_review?(@selected_task, @can_attach_canvas?)}
+              type="button"
+              phx-click="mark_done_open"
+              phx-target="#tasks-mark-done"
+              data-role="mark-done-in-review-button"
+              class={[transition_btn_class("done"), "max-sm:w-full max-sm:min-h-11"]}
+            >
+              Mark Done
+            </button>
             <button
               type="button"
               phx-click="supersede_open"
@@ -2573,6 +2595,13 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
 
   defp available_transitions("done"), do: []
   defp available_transitions(_), do: []
+
+  # The in_review Mark Done renders only on an in_review task, for a viewer
+  # who may `tasks.write` it (`@can_attach_canvas?` is exactly
+  # `Selection.writable_selected_task/1 != nil`). Display only: the confirm
+  # in MarkDoneComponent re-asks before it writes.
+  defp mark_done_in_review?(%{status: "in_review"}, true), do: true
+  defp mark_done_in_review?(_task, _can_write?), do: false
 
   defp transition_btn_class(status) do
     case status do
