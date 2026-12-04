@@ -296,4 +296,3 @@ defmodule Platform.Federation.ToolSurfaceTaskCompleteLeftTest do
     end
   end
 end
-
