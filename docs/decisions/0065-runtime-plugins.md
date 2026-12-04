@@ -218,7 +218,11 @@ plugin's last load time in unix seconds). When the plugin ships
 `{:plugin_changed, name, :reloaded}` for its own plugin, it shows one sticky
 full-width line above the nested view: "`<Title>` was updated. Reload to
 keep editing." with a Reload button (a full page load, so the new script is
-fetched). The nested view keeps running. On `:off` the line reads
+fetched). Since stage 6 the button dispatches `plugin:reload` and
+`assets/js/lib/plugin_page_reload.js` calls `location.reload()`, so the page
+reloads at its current URL. Until then it was a server redirect to
+`/m/<prefix>`, which dropped any query the plugin's script had set with
+`history.replaceState` (Sheets' `?sheet=`). The nested view keeps running. On `:off` the line reads
 "`<Title>` is unavailable right now." and the host stops rendering the nested
 view. Its module has been purged, so the next event could only crash it. The
 host survives a nested view's crash: the nested view is its own process, and
@@ -324,7 +328,12 @@ no upload, edit, install or toggle control. It shows:
 - A2: the directory is empty.
 - A3: on, with the version or load time.
 - A4: off, with the reason, the first three error lines in mono and a "Show
-  full error" expander. The loader already makes every path relative.
+  full error" expander. The loader already makes every path relative. Since
+  stage 6 the expander shows for every error, however short, and a file that
+  does not parse is reported with the compiler's whole diagnostic (the
+  message, the source snippet and its markers, as `mix compile` prints it,
+  with the file named relative to the plugin folder) rather than one
+  summary line. `plugin_load` returns the same text in `errors`.
 - A5: "Worked on the previous version", shown when the stored last-good
   `core_commit` differs from the running build.
 - A6: "Data upgrade failed: `<collection>` version N -> N+1", plus "Its
@@ -637,6 +646,18 @@ it probably needs credentials scoped away from core's process first.
 - The stage 5 `plugin_dir` run loads the plugin node-wide for the rest of
   that `mix test` process; run it on its own, not beside the other plugin
   tests, which expect only their fixtures.
+
+### Limits found in stage 6
+
+- A deep link to `/m/<prefix>` while that plugin is off answers core's
+  plain "Not Found", like any unclaimed prefix. Core has no styled 404 page
+  to reuse, and once a plugin is off its module is purged, so the host no
+  longer knows which plugin claimed the prefix or its title. An open page
+  still shows "`<Title>` is unavailable right now." when its plugin goes off.
+- The seeded skill gained the store's return shapes, the rail `cluster`
+  values, where core checks a page's permission, and `phx-disable-with`.
+  Seeded skills are insert-only (§ 9), so an install that already has the
+  skill keeps the old body: check the new text on a fresh database.
 
 ## The strongest claim, and what would falsify it
 

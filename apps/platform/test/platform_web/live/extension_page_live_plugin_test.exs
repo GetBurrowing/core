@@ -109,8 +109,11 @@ defmodule PlatformWeb.ExtensionPageLivePluginTest do
     assert button =~ ~s(&quot;plugin:reload&quot;)
     refute button =~ ~s(&quot;push&quot;)
 
-    clicked = view |> element("[data-role='plugin-reload']") |> render_click()
-    assert is_binary(clicked)
+    # The click sends nothing to the server: LiveViewTest finds no push.
+    assert_raise ArgumentError, ~r/no push or navigation command/, fn ->
+      view |> element("[data-role='plugin-reload']") |> render_click()
+    end
+
     assert Process.alive?(view.pid)
     assert render(view) =~ "Counter was updated. Reload to keep editing."
   end

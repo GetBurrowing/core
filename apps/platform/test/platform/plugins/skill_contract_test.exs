@@ -200,7 +200,7 @@ defmodule Platform.Plugins.SkillContractTest do
     texts
     |> Enum.flat_map(&Regex.scan(~r/(?<![\w?]):([a-z_]+)\b/, &1))
     |> Enum.map(fn [_, a] -> String.to_atom(a) end)
-    |> Kernel.--([:ok, :error])
+    |> Enum.reject(&(&1 in [:ok, :error]))
     |> Enum.uniq()
   end
 
@@ -233,6 +233,7 @@ defmodule Platform.Plugins.SkillContractTest do
         ~r/\{:error, \{?:([a-z_]+)/
         |> Regex.scan(store_section())
         |> Enum.map(fn [_, a] -> String.to_atom(a) end)
+        |> Enum.uniq()
 
       assert errors != []
       assert errors -- store_error_atoms() == []
