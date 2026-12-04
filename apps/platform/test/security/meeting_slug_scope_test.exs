@@ -551,6 +551,40 @@ defmodule Platform.Security.MeetingSlugScopeTest do
         assert subscribers(topic) == []
       end
     end
+
+    # Task 01a23daf round 2: for a viewer in both orgs the shared slug is
+    # `:ambiguous`, so the id link (the one address that names one meeting)
+    # must open the meeting and keep its own URL. Patching to the slug
+    # bounced it to the ambiguity flash. Cold mounts: a patch here would
+    # come back as a `live_redirect`, so `{:ok, _, _}` is the "no patch"
+    # assertion. A single-org viewer on the same id URL is the control: the
+    # slug resolves for them, so they are still patched to it.
+    test "a viewer in both orgs opens each meeting by its id, on the id URL, with the tab",
+         %{conn: conn} = ctx do
+      viewer = ctx.initech_id |> user_in_org() |> member!(ctx.vandelay_ind_id)
+
+      for meeting <- [ctx.initech_meeting, ctx.vandelay_ind_meeting] do
+        assert {:ok, view, html} =
+                 live(sign_in(conn, viewer), ~p"/meetings/#{meeting.id}?tab=transcript")
+
+        assert html =~ meeting.name
+        assigns = :sys.get_state(view.pid).socket.assigns
+        assert assigns.meeting.id == meeting.id
+        assert assigns.active_meeting_tab == "transcript"
+
+        # A tab patch on the id URL re-enters without patching or bouncing.
+        render_patch(view, ~p"/meetings/#{meeting.id}?tab=people")
+        assert render(view) =~ meeting.name
+        assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
+      end
+
+      single = user_in_org(ctx.initech_id)
+
+      assert {:error, {:live_redirect, %{to: to}}} =
+               live(sign_in(conn, single), ~p"/meetings/#{ctx.initech_meeting.id}?tab=transcript")
+
+      assert to == "/meetings/#{ctx.slug}?tab=transcript"
+    end
   end
 
   # ── 5. Root-admin bypass (deliberate) ─────────────────────────────────────
