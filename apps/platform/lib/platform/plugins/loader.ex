@@ -82,6 +82,9 @@ defmodule Platform.Plugins.Loader do
   def handle_call({:unload, name}, _from, state),
     do: {:reply, guarded(fn -> unload(name) end), state}
 
+  def handle_call({:mark_changed, name, by}, _from, state),
+    do: {:reply, guarded(fn -> mark_changed(name, by) end), state}
+
   @doc "The PubSub topic `{:plugin_changed, name, :reloaded | :off}` is broadcast on."
   @spec topic() :: String.t()
   def topic, do: @topic
@@ -93,6 +96,19 @@ defmodule Platform.Plugins.Loader do
   @doc "Switches plugin `name` off in the running loader process (see `unload/1`)."
   @spec call_unload(String.t()) :: :ok | failure()
   def call_unload(name), do: GenServer.call(__MODULE__, {:unload, name}, @call_timeout)
+
+  @doc """
+  Records who last changed plugin `name`'s files (`by` is
+  `%{"agent", "for", "at", ...}`) in its status, through the running loader
+  process so it cannot race a load. Runs in the caller when no loader runs
+  on this node.
+  """
+  @spec call_mark_changed(String.t(), map()) :: :ok | failure()
+  def call_mark_changed(name, by) do
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:mark_changed, name, by}, @call_timeout),
+      else: guarded(fn -> mark_changed(name, by) end)
+  end
 
   defp guarded(fun) do
     fun.()
@@ -793,6 +809,25 @@ defmodule Platform.Plugins.Loader do
     :ok
   end
 
+  @doc """
+  Sets `:last_changed_by` on plugin `name`'s status and keeps everything
+  else. A plugin this boot's loader has not seen yet (its files were just
+  written) is recorded off with the reason "Not loaded yet", keeping what an
+  earlier boot stored about its last good load.
+  """
+  @spec mark_changed(String.t(), map()) :: :ok
+  def mark_changed(name, by) when is_binary(name) and is_map(by) do
+    seen? = Enum.any?(Registry.statuses(), &(&1.name == name))
+
+    status =
+      if seen?,
+        do: base_status(name),
+        else:
+          Map.merge(base_status(name), %{status: :off, module: nil, reason: "Not loaded yet"})
+
+    Registry.put_status(name, Map.put(status, :last_changed_by, by))
+  end
+
   defp broadcast(name, change) do
     Phoenix.PubSub.broadcast(Platform.PubSub, @topic, {:plugin_changed, name, change})
   rescue
@@ -832,16 +867,23 @@ defmodule Platform.Plugins.Loader do
     :ok
   end
 
+  @doc false
   # Paths in error text are shown relative to the plugin folder, never as
-  # the volume path the install mounts.
-  defp relativize(text, dir, plugin_dir) when is_binary(text) do
+  # the volume path the install mounts. A path is replaced only where it
+  # STARTS a path: not when a path character precedes it, so a short
+  # plugins directory such as `/plugins` leaves core's own frame paths
+  # (`.../lib/platform/plugins/store.ex`) as they are.
+  def relativize(text, dir, plugin_dir) when is_binary(text) do
     text
-    |> String.replace(Path.expand(plugin_dir) <> "/", "")
-    |> String.replace(plugin_dir <> "/", "")
-    |> String.replace(Path.expand(plugin_dir), ".")
-    |> String.replace(Path.expand(dir) <> "/", "")
-    |> String.replace(dir <> "/", "")
+    |> strip(Path.expand(plugin_dir) <> "/", "")
+    |> strip(plugin_dir <> "/", "")
+    |> strip(Path.expand(plugin_dir), ".")
+    |> strip(Path.expand(dir) <> "/", "")
+    |> strip(dir <> "/", "")
   end
 
-  defp relativize(text, dir, plugin_dir), do: relativize(inspect(text), dir, plugin_dir)
+  def relativize(text, dir, plugin_dir), do: relativize(inspect(text), dir, plugin_dir)
+
+  defp strip(text, path, replacement),
+    do: Regex.replace(~r/(?<![\w.\/-])#{Regex.escape(path)}/u, text, replacement)
 end

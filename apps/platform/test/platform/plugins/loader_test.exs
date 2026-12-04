@@ -455,4 +455,28 @@ defmodule Platform.Plugins.LoaderTest do
                outside("defimpl String.Chars, for: Platform.Repo, do: nil")
     end
   end
+
+  describe "error text paths" do
+    # Stage 3 saw a root-level `/plugins` mangle core's own frames
+    # (`.../lib/platform/plugins/store.ex`); only a path that STARTS a path
+    # is made relative.
+    test "a short plugins directory leaves core's frame paths alone" do
+      text =
+        "/plugins/counter/lib/counter.ex:3: error\n" <>
+          "    (platform) /app/lib/platform/plugins/store.ex:12: Store.put/4\n" <>
+          "    lib/platform/plugins/loader.ex:9"
+
+      assert Loader.relativize(text, "/plugins", "/plugins/counter") ==
+               "lib/counter.ex:3: error\n" <>
+                 "    (platform) /app/lib/platform/plugins/store.ex:12: Store.put/4\n" <>
+                 "    lib/platform/plugins/loader.ex:9"
+    end
+
+    test "the plugin folder and the plugins directory become relative wherever a path starts" do
+      text = ~s{** (CompileError) /data/platform/plugins/x/lib/a.ex:1 "/data/platform/plugins/y/lib/b.ex"}
+
+      assert Loader.relativize(text, "/data/platform/plugins", "/data/platform/plugins/x") ==
+               ~s[** (CompileError) lib/a.ex:1 "y/lib/b.ex"]
+    end
+  end
 end

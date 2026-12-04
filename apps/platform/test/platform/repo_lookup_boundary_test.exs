@@ -525,6 +525,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
+    {"platform/plugins/tools.ex", :get_by, "Agent", 1, :safe_internal,
+     "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     {"platform/meetings/voice_ask.ex", :get, "Agent", 1, :safe_internal,
      "`target/2` looks up the optional `agent_id` arg only after `Platform.UUID.valid?/1` accepted it; a malformed id resolves to nil and the call is refused as `agent_not_found`"},
     {"platform/meetings/voice_ask.ex", :platform_uuid_guard, "-", 2, :safe_internal,

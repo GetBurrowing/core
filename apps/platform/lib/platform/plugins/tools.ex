@@ -1,0 +1,361 @@
+defmodule Platform.Plugins.Tools do
+  @moduledoc """
+  Behaviour of the `plugins` bundle (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`). Definitions are in
+  `Platform.Federation.PluginTools`.
+
+  ## Authority
+
+  Every tool needs `plugins.manage`, a module-admin permission held only by
+  an admin of the ROOT org (`Scope.grant_root_admin/3`) and capped at the
+  runtime's owner. So an agent may author plugins only while it acts for an
+  install admin, through the normal `Access.can?/2` check and nothing else.
+  The tool surface checks the permission, and this module checks it again.
+
+  This is a real grant of power: a loaded plugin runs with core's full
+  authority (`0065-runtime-plugins.md § 5. What a plugin can reach`), so an agent that can call `plugin_write_file`
+  and `plugin_load` can run any code inside core, including reading core's
+  environment. That is why runtime plugins stay off unless the install sets
+  `PLATFORM_PLUGINS_DIR`; while they are off every tool but `plugin_list`
+  refuses with `plugins_off`.
+
+  ## One audit row per call
+
+  `execute/3` writes ONE `Platform.Audit.record/1` row per call, success or
+  failure, refusals included:
+
+    * `event_type` `"platform.plugins.call"`, `action` the tool name,
+      `resource_type` `"plugin_tool"`, `resource_id` the plugin name (the
+      tool name when the call names no plugin);
+    * `actor_type` `"agent"`, `actor_id` the calling agent's id;
+    * `metadata`: `tool`, `owner_id` (the runtime's owner), `args`
+      (redacted: a file's `content` is replaced by its byte size and
+      SHA-256, then `Platform.Admin.Tools.redact_args/1` applies), `result`
+      (`"ok"`, `"load_failed"`, `"error"` or `"forbidden"`), `detail` (a
+      scrubbed reason, only on a non-ok result) and `at` (ISO 8601).
+
+  ## Who changed it
+
+  `plugin_write_file`, `plugin_delete_file`, `plugin_load` and
+  `plugin_unload` record `last_changed_by` in the plugin's status:
+  `%{"agent", "agent_id", "for", "owner_id", "at"}`, the shape the admin
+  page's "Last changed by <agent>, for <admin>" line reads.
+  """
+
+  require Logger
+
+  alias Platform.Access
+  alias Platform.Access.Scope
+  alias Platform.Admin
+  alias Platform.AgentHost.Redact
+  alias Platform.Agents.Agent
+  alias Platform.Federation
+  alias Platform.Plugins
+  alias Platform.Plugins.{Config, Files, Loader, Registry}
+  alias Platform.Repo
+
+  @permission "plugins.manage"
+  @changing ~w(plugin_write_file plugin_delete_file plugin_load plugin_unload)
+  @error_cap 16_000
+
+  @type result :: {:ok, map()} | {:error, map()}
+
+  @spec execute(String.t(), map(), map()) :: result()
+  def execute(tool, args, context) when is_binary(tool) and is_map(args) and is_map(context) do
+    runtime = Federation.get_runtime_by_runtime_id(context[:runtime_id])
+    agent = runtime && Repo.get_by(Agent, runtime_id: runtime.id)
+    actor = %{runtime: runtime, agent: agent}
+
+    cond do
+      is_nil(runtime) ->
+        audit(tool, args, actor, {:error, :forbidden, "no runtime"})
+        {:error, error("forbidden", "no runtime for this call", false)}
+
+      not Access.can?(Scope.for_runtime(runtime), @permission) ->
+        audit(tool, args, actor, {:error, :forbidden, "#{@permission} not held"})
+
+        {:error,
+         error(
+           "forbidden",
+           "tool '#{tool}' requires #{@permission} (root admin), capped at your owner",
+           false
+         )}
+
+      true ->
+        run(tool, args, actor)
+    end
+  end
+
+  defp run(tool, args, actor) do
+    outcome =
+      try do
+        dispatch(tool, args, actor)
+      rescue
+        e -> {:error, :failed, Exception.message(e)}
+      catch
+        kind, reason -> {:error, :failed, "#{kind}: #{inspect(reason)}"}
+      end
+
+    if tool in @changing and changed?(outcome), do: record_changed(args["name"], actor)
+
+    audit(tool, args, actor, outcome)
+
+    case outcome do
+      {:ok, result} -> {:ok, result}
+      {:load_failed, result, _detail} -> {:ok, result}
+      {:error, code, detail} -> {:error, error(to_string(code), detail, recoverable?(code))}
+    end
+  end
+
+  defp changed?({:ok, _}), do: true
+  defp changed?({:load_failed, _, _}), do: true
+  defp changed?(_), do: false
+
+  defp recoverable?(code),
+    do: code in [:invalid_name, :invalid_path, :invalid_content, :not_found, :too_large, :not_text]
+
+  # ── Tools ───────────────────────────────────────────────────────────
+
+  defp dispatch("plugin_list", _args, _actor) do
+    case Config.plugins_dir() do
+      nil ->
+        {:ok, %{enabled: false, plugins: [], total: 0, has_more: false, env_var: Config.env_var()}}
+
+      dir ->
+        plugins = Enum.map(plugin_names(dir), &describe(dir, &1))
+        {:ok, %{enabled: true, plugins: plugins, total: length(plugins), has_more: false}}
+    end
+  end
+
+  defp dispatch("plugin_read_file", args, _actor) do
+    with {:ok, dir} <- plugins_dir(),
+         {:ok, content} <- Files.read(dir, args["name"], args["path"]) do
+      {:ok,
+       %{name: args["name"], path: args["path"], content: content, bytes: byte_size(content)}}
+    end
+  end
+
+  defp dispatch("plugin_write_file", args, _actor) do
+    with {:ok, dir} <- plugins_dir(),
+         {:ok, written} <- Files.write(dir, args["name"], args["path"], args["content"]) do
+      {:ok, Map.merge(%{name: args["name"], path: args["path"]}, written)}
+    end
+  end
+
+  defp dispatch("plugin_delete_file", args, _actor) do
+    with {:ok, dir} <- plugins_dir(),
+         :ok <- Files.delete(dir, args["name"], args["path"]) do
+      {:ok, %{name: args["name"], path: args["path"], deleted: true}}
+    end
+  end
+
+  defp dispatch("plugin_load", args, _actor) do
+    name = args["name"]
+
+    with {:ok, dir} <- plugins_dir(),
+         :ok <- Files.check_name(name),
+         :ok <- plugin_exists(dir, name) do
+      case Plugins.reload(name) do
+        {:ok, module} ->
+          {:ok,
+           %{
+             name: name,
+             status: "on",
+             reason: nil,
+             errors: nil,
+             previous_version_kept: false,
+             version: (Registry.status(name) || %{})[:version],
+             module: inspect(module)
+           }}
+
+        {:error, reason, text} ->
+          kept? = Registry.active_module(name) != nil
+
+          {:load_failed,
+           %{
+             name: name,
+             status: if(kept?, do: "on", else: "off"),
+             reason: reason,
+             errors: cap(text),
+             previous_version_kept: kept?,
+             version: if(kept?, do: (Registry.status(name) || %{})[:version]),
+             module: if(kept?, do: inspect(Registry.active_module(name)))
+           }, reason}
+      end
+    end
+  end
+
+  defp dispatch("plugin_unload", args, _actor) do
+    name = args["name"]
+
+    with {:ok, _dir} <- plugins_dir(),
+         :ok <- Files.check_name(name) do
+      case Plugins.unload(name) do
+        :ok -> {:ok, %{name: name, status: "off"}}
+        {:error, reason, text} -> {:error, :failed, "#{reason}: #{text}"}
+      end
+    end
+  end
+
+  defp dispatch(tool, _args, _actor), do: {:error, :unknown_tool, "unknown tool '#{tool}'"}
+
+  defp plugins_dir do
+    case Config.plugins_dir() do
+      nil ->
+        {:error, :plugins_off,
+         "runtime plugins are off on this install: #{Config.env_var()} is not set"}
+
+      dir ->
+        {:ok, dir}
+    end
+  end
+
+  defp plugin_exists(dir, name) do
+    if Files.exists?(dir, name),
+      do: :ok,
+      else: {:error, :not_found, "plugin #{name} has no folder; write its files first"}
+  end
+
+  # The loader's own rule for which entries are plugins.
+  defp plugin_names(dir) do
+    case File.ls(dir) do
+      {:ok, entries} ->
+        entries
+        |> Enum.reject(&String.starts_with?(&1, "."))
+        |> Enum.filter(&Files.exists?(dir, &1))
+        |> Enum.sort()
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  defp describe(dir, name) do
+    status = Registry.status(name)
+    seen? = status != nil and not Map.get(status, :stored?, false)
+
+    %{
+      name: name,
+      status: if(seen? and status.status == :on, do: "on", else: "off"),
+      reason: if(seen?, do: status.reason, else: "Not loaded yet"),
+      error: if(seen? and status.status == :off, do: cap(status.error)),
+      version: status && status.version,
+      loaded_at: status && iso(status.loaded_at),
+      last_error:
+        case status && status.last_error do
+          {reason, text} -> %{reason: reason, errors: cap(text)}
+          _ -> nil
+        end,
+      last_changed_by: status && status.last_changed_by,
+      files: Files.list(dir, name)
+    }
+  end
+
+  defp record_changed(name, actor) when is_binary(name) do
+    if Loader.valid_name?(name) do
+      owner = actor.runtime && actor.runtime.owner_user_id
+      owner_user = owner && Platform.Accounts.get_user(owner)
+
+      by = %{
+        "agent" => (actor.agent && actor.agent.name) || "An agent",
+        "agent_id" => actor.agent && actor.agent.id,
+        "for" => owner_user && owner_user.name,
+        "owner_id" => owner,
+        "at" => DateTime.to_iso8601(DateTime.utc_now())
+      }
+
+      case Loader.call_mark_changed(name, by) do
+        :ok -> :ok
+        other -> Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(other)}")
+      end
+    end
+  rescue
+    error -> Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(error)}")
+  catch
+    kind, reason ->
+      Logger.warning("[Plugins] could not record who changed #{name}: #{kind} #{inspect(reason)}")
+  end
+
+  defp record_changed(_name, _actor), do: :ok
+
+  defp cap(nil), do: nil
+
+  defp cap(text) when is_binary(text) do
+    if byte_size(text) > @error_cap,
+      do: binary_part(text, 0, @error_cap) <> "\n... (truncated)",
+      else: text
+  end
+
+  defp cap(other), do: cap(inspect(other))
+
+  defp iso(%DateTime{} = at), do: DateTime.to_iso8601(at)
+  defp iso(_), do: nil
+
+  # ── Audit ───────────────────────────────────────────────────────────
+
+  defp audit(tool, args, actor, outcome) do
+    {result, detail} =
+      case outcome do
+        {:ok, _} -> {"ok", nil}
+        {:load_failed, _, d} -> {"load_failed", d}
+        {:error, :forbidden, d} -> {"forbidden", d}
+        {:error, _, d} -> {"error", d}
+      end
+
+    metadata =
+      %{
+        "tool" => tool,
+        "owner_id" => actor.runtime && actor.runtime.owner_user_id,
+        "args" => redact_args(args),
+        "result" => result,
+        "at" => DateTime.to_iso8601(DateTime.utc_now())
+      }
+      |> then(fn m ->
+        if detail, do: Map.put(m, "detail", Redact.line(to_string(detail))), else: m
+      end)
+
+    attrs = %{
+      event_type: "platform.plugins.call",
+      actor_type: "agent",
+      actor_id: actor.agent && actor.agent.id,
+      resource_type: "plugin_tool",
+      resource_id: resource_id(tool, args),
+      action: tool,
+      metadata: metadata
+    }
+
+    case Platform.Audit.record(attrs) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.warning("[Plugins] audit write failed: #{inspect(reason)}")
+    end
+  end
+
+  defp resource_id(_tool, %{"name" => name}) when is_binary(name) and name != "",
+    do: String.slice(name, 0, 64)
+
+  defp resource_id(tool, _args), do: tool
+
+  @doc """
+  Args as they are written to an audit row: a file's `content` becomes its
+  byte size and SHA-256, then `Platform.Admin.Tools.redact_args/1`. Public
+  so a test can pin the rule.
+  """
+  @spec redact_args(map()) :: map()
+  def redact_args(args) when is_map(args) do
+    args =
+      case Map.get(args, "content") do
+        content when is_binary(content) ->
+          Map.put(args, "content", %{
+            "bytes" => byte_size(content),
+            "sha256" => :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)
+          })
+
+        _ ->
+          args
+      end
+
+    Admin.Tools.redact_args(args)
+  end
+
+  defp error(code, message, recoverable),
+    do: %{error: message, code: code, recoverable: recoverable, suggestion: message}
+end

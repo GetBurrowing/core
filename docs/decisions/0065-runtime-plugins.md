@@ -1,6 +1,6 @@
 # ADR 0065: Runtime Plugins
 
-- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status)
+- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill)
 - **Date:** 2026-12-04
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
@@ -426,8 +426,73 @@ or `_core`'s.
 
 ### 8. Authoring path and authority (stage 4)
 
-Stage 4 records this here: a `plugins` MCP bundle, gated by `plugins.manage`
-through the normal `Access.can?` check, and a seeded skill.
+**Why tools and not a mount.** The installer's compose gives core-platform
+`core-data:/data/platform` and the agent host only `agent-homes:/home`
+(re-read at stage 4 in
+`deployment/installer/tests/golden/single-host-agents-contained/compose.yaml`).
+Agents therefore cannot reach the plugins directory on disk, and must not:
+core is its only writer. The authoring path is a core MCP bundle.
+
+**The `plugins` bundle.** Definitions in `Platform.Federation.PluginTools`,
+behaviour in `Platform.Plugins.Tools.execute/3`, file handling in
+`Platform.Plugins.Files`:
+
+- `plugin_list`: every plugin folder with on/off, reason, version, a kept
+  reload's last error, `last_changed_by` and its files.
+- `plugin_read_file`, `plugin_write_file`, `plugin_delete_file`: paths
+  relative to the plugin folder; no leading `/`, no empty, `.` or `..`
+  segment, no backslash or NUL; no symbolic link at any level from the
+  plugin folder down (each level is `lstat`ed, none followed); extensions
+  `.ex .exs .js .mjs .css .svg .md .json`; UTF-8 text; 256 KB per file and
+  2 MB per plugin. The first write creates the plugin folder (and the
+  plugins directory itself if the install named one that does not exist).
+  A write lands through a temporary file and a rename.
+- `plugin_load`: `Platform.Plugins.reload/1`. Returns `status` (on or off),
+  `reason`, `errors` (the full text, paths relative) and
+  `previous_version_kept`. A failing load of a plugin that is on keeps the
+  running version (§ 3), and the tool description says so.
+- `plugin_unload`: `Platform.Plugins.unload/1`.
+
+While runtime plugins are off every tool but `plugin_list` refuses with
+`plugins_off`.
+
+**Authority.** Agents acting for an install admin, through the normal
+`Access.can?(Scope.for_runtime(runtime), "plugins.manage")` check and
+nothing else. `plugins.manage` is a module-admin permission declared beside
+`admin.use` (module `plugins`): no role carries it, root-org admins hold it
+through `Scope.grant_root_admin/3`, and an agent holds it only through an
+owner who does (the owner cap), and only while its own runtime profile does
+not restrict it away. The bundle maps to `mcp.plugins`. The tool surface
+checks the permission and `Platform.Plugins.Tools` checks it again. The
+tools are reachable through code mode (`burrow_run`) like every other core
+tool, because code mode binds the runtime's effective tools.
+
+Holding `plugins.manage` is as strong as holding `admin.use`: a plugin
+runs with core's full authority (§ 5), so an agent that can write and load
+one can run any code in core and read core's environment. That is the
+hosted-install risk in § 10.
+
+**Audit.** One `platform.plugins.call` row per call, refusals included,
+with the agent as actor, the plugin name as `resource_id`, the owner id,
+the redacted args (a file's `content` becomes its byte size and SHA-256)
+and the result (`ok`, `load_failed`, `error`, `forbidden`).
+
+**Who changed it.** Every successful write, delete, load (failed or not)
+and unload records `last_changed_by` as
+`%{"agent", "agent_id", "for", "owner_id", "at"}` through the loader
+process, so it cannot race a load. The admin page's "Last changed by
+<agent>, for <admin>" line reads it. A plugin whose files were written but
+never loaded this boot is recorded off with the reason "Not loaded yet".
+
+**The seeded skill.** "Writing a runtime plugin" (`Platform.Plugins.Skill.body/0`)
+is appended to `Platform.Skills.do_default_skills/0` and inserted by the
+plugin-records migration's `seed_defaults()` call; there is no second
+migration. It lists every callback of `Contract.plugin_callbacks/0`, the
+store's version rules, the More rail pattern, the forbidden list (stated as
+convention, not boundary) and the six visual rules with rule zero's
+variables from § 6. `test/platform/plugins/skill_contract_test.exs` fails
+when the callbacks section drifts from the behaviour, loads the skill's
+worked example through the real loader, and checks the six headings.
 
 ### 9. Contract stability
 
@@ -467,7 +532,7 @@ through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
 default. Turning it on for hosted installs is a separate product decision, and
 it probably needs credentials scoped away from core's process first.
 
-### Limits of stages 1 to 3
+### Limits of stages 1 to 4
 
 - Each node loads plugins on its own. A `reload` reaches only the node it runs
   on, and so does its `"plugins"` broadcast. An open page on another node
@@ -494,11 +559,20 @@ it probably needs credentials scoped away from core's process first.
   removed, so its values do not stay on screen (canvas G12 left this to the
   plan). The command palette shows a plugin's row with the heroicon
   fallback, not its SVG.
-- (Stage 3, seen on the evidence rig) The loader's path relativizing is a
-  plain text replace of `<plugins_dir>/`. A plugins directory whose path
-  also occurs inside core's own frame paths (a root-level `/plugins` does,
-  in `lib/platform/plugins/store.ex`) mangles those frames in the error
-  text. The default `/data/platform/plugins` does not collide.
+- (Stage 3, seen on the evidence rig; narrowed in stage 4) The loader's
+  path relativizing was a plain text replace of `<plugins_dir>/`, so a
+  root-level `/plugins` mangled core's own frame paths
+  (`lib/platform/plugins/store.ex`). Since stage 4 a path is replaced only
+  where no path character (`[A-Za-z0-9_./-]`) precedes it, so core's
+  frames survive. A plugins directory path that core's frame paths also
+  START with would still be stripped from them.
+- (Stage 4) The plugins tools reach only the node that answers the call:
+  a write lands on that node's volume and a load compiles on that node.
+  On a multi-node install with a node-local plugins directory the other
+  nodes see the files only after their next boot.
+- (Stage 4) Seeded skills are insert-only, so an install that already has
+  "Writing a runtime plugin" keeps its old body when the skill changes
+  (§ 9).
 - (Stage 3) The ETag reads mtime at one-second resolution. An edit that
   keeps the same size within the same second keeps the same ETag, until a
   reload changes the `?v=` on every URL core builds.

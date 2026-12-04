@@ -226,6 +226,14 @@ defmodule Platform.Skills do
             "assignee inference, priority parsing, and the idempotency contract " <>
             "with `Platform.Meetings.Triage.file_tasks_from_canvas/2`.",
         content: meeting_triage_officer_skill_body()
+      },
+      # `0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`: seeded by the plugin-records migration's
+      # `seed_defaults()` call; the body is a module so its drift test can
+      # read it.
+      %{
+        name: Platform.Plugins.Skill.name(),
+        description: Platform.Plugins.Skill.description(),
+        content: Platform.Plugins.Skill.body()
       }
     ]
   end

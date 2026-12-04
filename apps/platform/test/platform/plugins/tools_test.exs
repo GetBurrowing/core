@@ -1,0 +1,465 @@
+defmodule Platform.Plugins.ToolsTest do
+  @moduledoc """
+  The `plugins` MCP bundle (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`):
+  authority through `Access.can?/2` alone, the path rules, write and load
+  round trips through the REAL loader, the swap-only-on-success rule seen
+  through the tool, `last_changed_by`, and one audit row per call.
+
+  Mutation probes this file is built to kill:
+
+    1. replacing the `Access.can?` refusal in `Platform.Plugins.Tools.execute/3`
+       with `false`: both "forbidden" tests fail (the call runs);
+    2. dropping the `..` check in `Platform.Plugins.Files.check_path/1`:
+       "path traversal is refused" fails (the file lands outside the folder).
+  """
+  use Platform.DataCase, async: false
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Platform.Accounts.User
+  alias Platform.Agents.{AgentRuntime, Burrow}
+  alias Platform.Audit.Event
+  alias Platform.Federation.{PluginTools, ToolSurface}
+  alias Platform.Plugins.{Loader, Registry}
+  alias Platform.Repo
+  alias Platform.Tenancy.OrgMembership
+
+  @all_tools ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "plugin-tools-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    previous = Application.get_env(:platform, :plugins_dir)
+    Application.put_env(:platform, :plugins_dir, root)
+    before = Map.new(Registry.statuses(), &{&1.name, true})
+
+    on_exit(fn ->
+      for %{name: name} <- Registry.statuses(), not Map.has_key?(before, name) do
+        Loader.unload(name)
+        Registry.forget(name)
+      end
+
+      if previous,
+        do: Application.put_env(:platform, :plugins_dir, previous),
+        else: Application.delete_env(:platform, :plugins_dir)
+
+      File.rm_rf!(root)
+    end)
+
+    owner = user!("owner")
+    membership!(owner, "admin")
+    {:ok, agent} = Burrow.ensure(owner.id, "claude_code")
+    runtime = Repo.get!(AgentRuntime, agent.runtime_id)
+
+    %{
+      root: root,
+      owner: owner,
+      agent: agent,
+      runtime: runtime,
+      ctx: %{runtime_id: runtime.runtime_id}
+    }
+  end
+
+  defp user!(label) do
+    n = System.unique_integer([:positive])
+
+    Repo.insert!(%User{
+      email: "plugin-tools-#{label}-#{n}@example.com",
+      name: "Plugin tools #{label} #{n}",
+      oidc_sub: "oidc-plugin-tools-#{label}-#{n}"
+    })
+  end
+
+  defp membership!(user, role) do
+    %OrgMembership{}
+    |> OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: Platform.TenancyFixtures.acme_org_id(),
+      role: role
+    })
+    |> Repo.insert!()
+  end
+
+  defp rows(tool) do
+    Repo.all(
+      from(e in Event,
+        where: e.event_type == "platform.plugins.call" and e.action == ^tool,
+        order_by: [asc: e.id]
+      )
+    )
+  end
+
+  defp call(tool, args, ctx), do: ToolSurface.execute(tool, args, ctx)
+
+  # A plugin whose extension answers `version/0` with `version`.
+  defp extension_source(camel, version) do
+    """
+    defmodule Plugins.#{camel}.Extension do
+      @moduledoc false
+      @behaviour Platform.Extension
+      @impl true
+      def version, do: "#{version}"
+      @impl true
+      def canvas_kinds, do: []
+      @impl true
+      def mcp_tool_bundles, do: []
+      @impl true
+      def runtime_channel_events, do: []
+      @impl true
+      def handle_runtime_event(_e, _r, _p), do: :ok
+      @impl true
+      def runtime_disconnected(_r), do: :ok
+      @impl true
+      def live_hooks, do: []
+      @impl true
+      def experiment_surfaces, do: []
+      @impl true
+      def experiment_metrics, do: %{}
+      @impl true
+      def migrations_path, do: nil
+    end
+    """
+  end
+
+  defp write!(ctx, name, path, content) do
+    assert {:ok, _} =
+             call(
+               "plugin_write_file",
+               %{"name" => name, "path" => path, "content" => content},
+               ctx
+             )
+  end
+
+  describe "the bundle" do
+    test "is a valid module, declared, and every tool needs plugins.manage" do
+      assert "plugins" in Platform.Access.RuntimeProfiles.valid_modules()
+      assert "plugins" in ToolSurface.all_bundles()
+      assert Platform.Access.Registry.undeclared_bundles() == []
+
+      names = for t <- ToolSurface.list_tools(["plugins"]), do: t.name
+      assert Enum.sort(names) == Enum.sort(@all_tools)
+      assert Enum.sort(PluginTools.names()) == Enum.sort(@all_tools)
+
+      for t <- @all_tools,
+          do: assert(Platform.Access.ToolPermissions.for_tool(t) == "plugins.manage")
+
+      assert Platform.Access.ToolPermissions.bundle_permissions("plugins") ==
+               MapSet.new(["plugins.manage"])
+
+      assert Platform.Access.Registry.bundle_permission("plugins") == "mcp.plugins"
+    end
+
+    test "plugin_load's description states that a failing load keeps the running version" do
+      load = Enum.find(PluginTools.definitions(), &(&1.name == "plugin_load"))
+      assert load.description =~ "keeps the previous version running"
+    end
+
+    test "is reachable through code mode for a root-admin runtime", %{runtime: runtime} do
+      {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_profile(runtime, ["code_mode", "plugins"])
+      names = Platform.CodeMode.Bindings.tool_names(Repo.get!(AgentRuntime, runtime.id))
+      for t <- @all_tools, do: assert(t in names, t)
+    end
+  end
+
+  describe "authority" do
+    test "a runtime whose owner is not a root admin is refused, and the refusal is audited" do
+      member = user!("member")
+      membership!(member, "member")
+
+      {:ok, _agent, rt} =
+        Platform.Agents.NativeAgents.create(member.id, %{name: "Plain", harness: "claude_code"})
+
+      # Give it the bundle: the owner cap, not the profile, must refuse.
+      {:ok, _} =
+        Platform.Access.RuntimeProfiles.set_tool_profile(Repo.get!(AgentRuntime, rt.id), [
+          "plugins"
+        ])
+
+      ctx = %{runtime_id: rt.runtime_id}
+
+      assert {:error, %{code: "forbidden"}} =
+               call("plugin_write_file", %{"name" => "x", "path" => "lib/x.ex", "content" => ""}, ctx)
+
+      assert [%{metadata: %{"result" => "forbidden"}}] = rows("plugin_write_file")
+      assert {:error, %{code: "forbidden"}} = call("plugin_list", %{}, ctx)
+    end
+
+    test "a root-admin runtime restricted below plugins.manage is refused", %{
+      runtime: runtime,
+      ctx: ctx,
+      root: root
+    } do
+      profile = Platform.Access.RuntimeProfiles.get(runtime)
+
+      profile
+      |> Ecto.Changeset.change(restricted_permissions: %{"admin.use" => "all"})
+      |> Repo.update!()
+
+      assert {:error, %{code: "forbidden"}} =
+               call("plugin_write_file", %{"name" => "x", "path" => "lib/x.ex", "content" => ""}, ctx)
+
+      refute File.exists?(Path.join(root, "x"))
+      assert [%{metadata: %{"result" => "forbidden"}}] = rows("plugin_write_file")
+    end
+  end
+
+  describe "paths" do
+    test "path traversal, absolute paths and other extensions are refused", %{ctx: ctx, root: root} do
+      for path <- ["../escape.ex", "lib/../../escape.ex", "/etc/escape.ex", "lib//x.ex", "./x.ex"] do
+        assert {:error, %{code: "invalid_path"}} =
+                 call("plugin_write_file", %{"name" => "p", "path" => path, "content" => "x"}, ctx),
+               path
+      end
+
+      assert {:error, %{code: "invalid_path"}} =
+               call("plugin_write_file", %{"name" => "p", "path" => "lib\\x.ex", "content" => ""}, ctx)
+
+      assert {:error, %{code: "invalid_path"}} =
+               call("plugin_write_file", %{"name" => "p", "path" => "run.sh", "content" => ""}, ctx)
+
+      assert {:error, %{code: "invalid_name"}} =
+               call("plugin_write_file", %{"name" => "Bad", "path" => "lib/x.ex", "content" => ""}, ctx)
+
+      assert {:error, %{code: "invalid_name"}} =
+               call("plugin_write_file", %{"name" => "..", "path" => "lib/x.ex", "content" => ""}, ctx)
+
+      refute File.exists?(Path.join(root, "escape.ex"))
+      refute File.exists?(Path.join(Path.dirname(root), "escape.ex"))
+      assert File.ls!(root) == []
+    end
+
+    test "a symbolic link anywhere on the way is refused", %{ctx: ctx, root: root} do
+      outside = Path.join(System.tmp_dir!(), "plugin-outside-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(outside)
+      File.write!(Path.join(outside, "secret.ex"), "outside")
+      on_exit(fn -> File.rm_rf!(outside) end)
+
+      File.mkdir_p!(Path.join(root, "linked"))
+      File.ln_s!(outside, Path.join([root, "linked", "lib"]))
+
+      assert {:error, %{code: "invalid_path"}} =
+               call("plugin_read_file", %{"name" => "linked", "path" => "lib/secret.ex"}, ctx)
+
+      assert {:error, %{code: "invalid_path"}} =
+               call(
+                 "plugin_write_file",
+                 %{"name" => "linked", "path" => "lib/new.ex", "content" => "x"},
+                 ctx
+               )
+
+      refute File.exists?(Path.join(outside, "new.ex"))
+
+      # The plugin folder itself may not be a link either.
+      File.ln_s!(outside, Path.join(root, "whole"))
+
+      assert {:error, %{code: "invalid_path"}} =
+               call("plugin_read_file", %{"name" => "whole", "path" => "secret.ex"}, ctx)
+    end
+
+    test "a file and a plugin have size caps", %{ctx: ctx} do
+      big = String.duplicate("a", Platform.Plugins.Files.max_file_bytes() + 1)
+
+      assert {:error, %{code: "too_large"}} =
+               call("plugin_write_file", %{"name" => "big", "path" => "README.md", "content" => big}, ctx)
+
+      chunk = String.duplicate("a", Platform.Plugins.Files.max_file_bytes())
+      n = div(Platform.Plugins.Files.max_plugin_bytes(), byte_size(chunk))
+      for i <- 1..n, do: write!(ctx, "big", "doc#{i}.md", chunk)
+
+      assert {:error, %{code: "too_large"}} =
+               call("plugin_write_file", %{"name" => "big", "path" => "one-more.md", "content" => chunk}, ctx)
+
+      # Replacing a file counts its new size, not both.
+      write!(ctx, "big", "doc1.md", chunk)
+    end
+
+    test "read, write and delete round-trip inside the folder", %{ctx: ctx, root: root} do
+      write!(ctx, "notes", "assets/plugin.css", ".notes { color: var(--color-base-content); }")
+      assert File.read!(Path.join([root, "notes", "assets", "plugin.css"])) =~ ".notes"
+
+      assert {:ok, %{content: ".notes" <> _}} =
+               call("plugin_read_file", %{"name" => "notes", "path" => "assets/plugin.css"}, ctx)
+
+      assert {:ok, %{deleted: true}} =
+               call("plugin_delete_file", %{"name" => "notes", "path" => "assets/plugin.css"}, ctx)
+
+      assert {:error, %{code: "not_found"}} =
+               call("plugin_read_file", %{"name" => "notes", "path" => "assets/plugin.css"}, ctx)
+    end
+  end
+
+  describe "load" do
+    test "write then load comes up on, and plugin_list shows it with who changed it", %{
+      ctx: ctx,
+      agent: agent,
+      owner: owner
+    } do
+      write!(ctx, "greeter", "lib/greeter/extension.ex", extension_source("Greeter", "1.0.0"))
+
+      assert {:ok, %{status: "on", reason: nil, errors: nil, version: "1.0.0"}} =
+               call("plugin_load", %{"name" => "greeter"}, ctx)
+
+      assert Registry.active_module("greeter") == Plugins.Greeter.Extension
+
+      assert {:ok, %{enabled: true, plugins: plugins, total: total, has_more: false}} =
+               call("plugin_list", %{}, ctx)
+
+      assert total == length(plugins)
+      greeter = Enum.find(plugins, &(&1.name == "greeter"))
+      assert greeter.status == "on"
+      assert greeter.version == "1.0.0"
+      assert [%{path: "lib/greeter/extension.ex"}] = greeter.files
+      assert greeter.last_changed_by["agent"] == agent.name
+      assert greeter.last_changed_by["agent_id"] == agent.id
+      assert greeter.last_changed_by["for"] == owner.name
+      assert is_binary(greeter.last_changed_by["at"])
+
+      assert {:ok, %{status: "off"}} = call("plugin_unload", %{"name" => "greeter"}, ctx)
+      assert Registry.active_module("greeter") == nil
+    end
+
+    test "a plugin only written, never loaded, lists as Not loaded yet with who wrote it", %{
+      ctx: ctx,
+      agent: agent
+    } do
+      write!(ctx, "draft", "lib/draft/extension.ex", extension_source("Draft", "0.1.0"))
+      assert {:ok, %{plugins: plugins}} = call("plugin_list", %{}, ctx)
+      draft = Enum.find(plugins, &(&1.name == "draft"))
+      assert draft.status == "off"
+      assert draft.reason == "Not loaded yet"
+      assert draft.last_changed_by["agent"] == agent.name
+    end
+
+    test "broken source comes back off with the error text, paths relative", %{
+      ctx: ctx,
+      root: root
+    } do
+      write!(ctx, "broken", "lib/broken/extension.ex", "defmodule Plugins.Broken.Extension do\n  def x(, do: 1\nend\n")
+
+      assert {:ok, %{status: "off", reason: reason, errors: errors, previous_version_kept: false}} =
+               call("plugin_load", %{"name" => "broken"}, ctx)
+
+      assert reason == "Failed to compile"
+      assert errors =~ "lib/broken/extension.ex"
+      refute errors =~ root
+      assert [%{metadata: %{"result" => "load_failed", "detail" => "Failed to compile"}}] =
+               rows("plugin_load")
+    end
+
+    test "a failed reload keeps the running version on", %{ctx: ctx} do
+      write!(ctx, "steady", "lib/steady/extension.ex", extension_source("Steady", "1.0.0"))
+      assert {:ok, %{status: "on"}} = call("plugin_load", %{"name" => "steady"}, ctx)
+
+      write!(ctx, "steady", "lib/steady/extension.ex", "defmodule Plugins.Steady.Extension do\n")
+
+      assert {:ok,
+              %{
+                status: "on",
+                previous_version_kept: true,
+                reason: "Failed to compile",
+                errors: errors,
+                version: "1.0.0"
+              }} = call("plugin_load", %{"name" => "steady"}, ctx)
+
+      assert errors =~ "lib/steady/extension.ex"
+      assert Registry.active_module("steady") == Plugins.Steady.Extension
+      assert apply(Registry.active_module("steady"), :version, []) == "1.0.0"
+
+      assert {:ok, %{plugins: plugins}} = call("plugin_list", %{}, ctx)
+      steady = Enum.find(plugins, &(&1.name == "steady"))
+      assert steady.status == "on"
+      assert %{reason: "Failed to compile"} = steady.last_error
+    end
+
+    test "loading a plugin with no folder is not_found", %{ctx: ctx} do
+      assert {:error, %{code: "not_found"}} = call("plugin_load", %{"name" => "ghost"}, ctx)
+      assert Registry.status("ghost") == nil
+    end
+  end
+
+  describe "plugins off" do
+    test "every tool but plugin_list refuses, and plugin_list says off", %{ctx: ctx} do
+      Application.delete_env(:platform, :plugins_dir)
+
+      assert {:ok, %{enabled: false, plugins: [], env_var: "PLATFORM_PLUGINS_DIR"}} =
+               call("plugin_list", %{}, ctx)
+
+      for {tool, args} <- [
+            {"plugin_write_file", %{"name" => "a", "path" => "lib/a.ex", "content" => ""}},
+            {"plugin_read_file", %{"name" => "a", "path" => "lib/a.ex"}},
+            {"plugin_delete_file", %{"name" => "a", "path" => "lib/a.ex"}},
+            {"plugin_load", %{"name" => "a"}},
+            {"plugin_unload", %{"name" => "a"}}
+          ] do
+        assert {:error, %{code: "plugins_off"}} = call(tool, args, ctx), tool
+      end
+    end
+  end
+
+  describe "audit" do
+    test "every tool writes exactly one row with actor, plugin, redacted args and result", %{
+      ctx: ctx,
+      agent: agent,
+      owner: owner
+    } do
+      source = extension_source("Audited", "1.0.0")
+
+      calls = [
+        {"plugin_list", %{}},
+        {"plugin_write_file",
+         %{"name" => "audited", "path" => "lib/audited/extension.ex", "content" => source}},
+        {"plugin_read_file", %{"name" => "audited", "path" => "lib/audited/extension.ex"}},
+        {"plugin_load", %{"name" => "audited"}},
+        {"plugin_unload", %{"name" => "audited"}},
+        {"plugin_delete_file", %{"name" => "audited", "path" => "lib/audited/extension.ex"}}
+      ]
+
+      for {tool, args} <- calls do
+        assert {:ok, _} = call(tool, args, ctx), tool
+        assert [row] = rows(tool), tool
+        assert row.actor_type == "agent"
+        assert row.actor_id == agent.id
+        assert row.resource_type == "plugin_tool"
+        assert row.resource_id == (args["name"] || tool)
+        assert row.metadata["tool"] == tool
+        assert row.metadata["owner_id"] == owner.id
+        assert row.metadata["result"] == "ok"
+        assert is_binary(row.metadata["at"])
+      end
+
+      [write] = rows("plugin_write_file")
+      refute inspect(write.metadata) =~ "defmodule"
+      assert write.metadata["args"]["content"]["bytes"] == byte_size(source)
+
+      assert write.metadata["args"]["content"]["sha256"] ==
+               Base.encode16(:crypto.hash(:sha256, source), case: :lower)
+    end
+
+    test "a refused path still writes its row", %{ctx: ctx} do
+      assert {:error, _} =
+               call("plugin_read_file", %{"name" => "a", "path" => "../x.ex"}, ctx)
+
+      assert [%{metadata: %{"result" => "error"}}] = rows("plugin_read_file")
+    end
+  end
+
+  describe "the seeded skill" do
+    test "seed_defaults inserts 'Writing a runtime plugin' once, with the module's body" do
+      slug = "writing-a-runtime-plugin"
+      count = fn -> Repo.aggregate(from(s in Platform.Skills.Skill, where: s.slug == ^slug), :count) end
+
+      # The migration may already have seeded it on this database.
+      Repo.delete_all(from(s in Platform.Skills.Skill, where: s.slug == ^slug))
+      assert count.() == 0
+
+      :ok = Platform.Skills.seed_defaults()
+      assert count.() == 1
+      :ok = Platform.Skills.seed_defaults()
+      assert count.() == 1
+
+      skill = Platform.Skills.get_skill_by_slug(slug)
+      assert skill.name == "Writing a runtime plugin"
+      assert skill.content == Platform.Plugins.Skill.body()
+    end
+  end
+end
