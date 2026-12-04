@@ -666,6 +666,60 @@ defmodule PlatformWeb.MeetingLive do
      |> seed_calendar_now()}
   end
 
+  # `/meetings/<slug>` plus the `?tab=` deep-link when one was given, so an
+  # id link patched to its canonical slug keeps the rail tab it asked for.
+  defp canonical_meeting_path(slug, %{"tab" => tab}) when is_binary(tab),
+    do: ~p"/meetings/#{slug}?#{[tab: tab]}"
+
+  defp canonical_meeting_path(slug, _params), do: ~p"/meetings/#{slug}"
+
+  # An id-fallback hit (the resolved slug is not the URL segment) becomes
+  # `{:patch, slug}` only when that slug resolves to the SAME meeting for
+  # the same viewer. Otherwise (`:ambiguous`, or any other answer) the fetch
+  # result passes through unchanged and the page renders on the id URL, so
+  # the patch can never land the viewer on a URL that does not open this
+  # meeting. The id URL re-enters with the same answer, so it cannot loop.
+  defp canonical_slug_patch({:ok, %{id: id, slug: canonical}} = fetched, viewer, segment)
+       when is_binary(canonical) and canonical != segment do
+    case Meetings.fetch_meeting_for_user(viewer, canonical) do
+      {:ok, %{id: ^id}} -> {:patch, canonical}
+      _ -> fetched
+    end
+  end
+
+  defp canonical_slug_patch(fetched, _viewer, _segment), do: fetched
+
+  # The tab title names the meeting in one of the shapes this module
+  # assigns ("Meeting · <name>", "Join <name>", "<name>"). A rename swaps
+  # the name inside whichever shape is up; any other title is left alone.
+  defp retitle(title, old_name, new_name) when is_binary(title) and old_name != new_name do
+    case title do
+      "Meeting · " <> ^old_name -> "Meeting · " <> new_name
+      "Join " <> ^old_name -> "Join " <> new_name
+      ^old_name -> new_name
+      _ -> title
+    end
+  end
+
+  defp retitle(title, _old_name, _new_name), do: title
+
+  # The project topic is shared: `ShellLive`'s `MeetingPresenceEvents`
+  # takes it while the viewer is in a call, and the index takes one per
+  # project. `Phoenix.PubSub` registers duplicates, so a second subscribe
+  # would deliver every event twice; take it only when this pid holds none.
+  # When the shell took it first, its hook passes `{:meeting_updated, _, _}`
+  # for the meeting this page shows on to `handle_info/2`.
+  defp subscribe_project_meetings_once(project_id) when is_binary(project_id) do
+    topic = Meetings.project_meetings_topic(project_id)
+
+    if topic not in Registry.keys(Platform.PubSub, self()),
+      do: Meetings.subscribe_to_project_meetings(project_id)
+
+    :ok
+  end
+
+  defp subscribe_project_meetings_once(_project_id), do: :ok
+
   # Seed the index-mode defaults so the current heex (which falls through
   # to the `:else` index branch when `@meeting == nil`) doesn't crash
   # on a bare guest failure state. Stage 4 will add a `:state`-branch cond
@@ -962,7 +1016,9 @@ defmodule PlatformWeb.MeetingLive do
         _ -> socket
       end
 
-    case Meetings.fetch_meeting_for_user(socket.assigns[:current_user_record], slug) do
+    viewer = socket.assigns[:current_user_record]
+
+    case viewer |> Meetings.fetch_meeting_for_user(slug) |> canonical_slug_patch(viewer, slug) do
       # A DENIED MOUNT MUST NOT BOUNCE OFF THE CHROME-LESS SURFACE (task
       # 019fb955-f8b1 stage 5). The shell branches below `push_navigate` to
       # `/meetings`, which is right for an internal viewer and wrong for a
@@ -1031,6 +1087,24 @@ defmodule PlatformWeb.MeetingLive do
       # sets up is already in place for this meeting; the tab was assigned
       # above, and access was re-checked by the fetch just made. The index
       # clause sets `:meeting` to nil, so index -> room still runs the setup.
+      # AN ID LINK BECOMES THE CANONICAL SLUG LINK (task 01a23daf stage 3).
+      # `fetch_meeting_for_user/2` falls back to the meeting id when the
+      # segment is not a slug, so `/meetings/<id>` opens a legacy name-slug
+      # meeting. Replace the URL with `/meetings/<slug>` (keeping `?tab=`)
+      # before any room setup: the patch re-enters this clause with the
+      # slug, which runs the setup once, and `MeetingBarPresence`, which
+      # matches the path against `/meetings/<slug>` exactly, keeps
+      # recognising the room. No visual change.
+      #
+      # ONLY when the slug resolves back to this meeting for this viewer
+      # (round 2 of the same task): a legacy name slug two orgs share is
+      # `:ambiguous` for a viewer in both, and patching there bounced the
+      # one unambiguous address to the ambiguity flash. Such a viewer keeps
+      # the id URL; `canonical_slug_patch/3` decides.
+      {:patch, canonical} ->
+        {:noreply,
+         push_patch(socket, to: canonical_meeting_path(canonical, params), replace: true)}
+
       {:ok, %{id: id}} when is_binary(id) and id == socket.assigns.meeting.id ->
         {:noreply, socket}
 
@@ -1108,6 +1182,13 @@ defmodule PlatformWeb.MeetingLive do
               end
 
             Phoenix.PubSub.subscribe(Platform.PubSub, meeting_topic(meeting.id))
+
+            # The meeting's own edits (round 2 of task 01a23daf): an edit is
+            # broadcast only on the project topic, which a page loaded
+            # straight onto `/meetings/<slug>` never took, so a rename never
+            # reached an open page. Once per pid; see
+            # `subscribe_project_meetings_once/1`.
+            subscribe_project_meetings_once(meeting.project_id)
 
             # Intents-collapse bar (task 019f70b8 stage 7). Subscribed
             # unconditionally rather than behind the role gate: the gate can
@@ -5439,7 +5520,12 @@ defmodule PlatformWeb.MeetingLive do
       # broadcast struct does not.
       %Meeting{id: id} = current when id == meeting.id ->
         fields = [:name, :description, :scheduled_start_at, :scheduled_end_at, :ical_sequence]
-        {:noreply, assign(socket, :meeting, Map.merge(current, Map.take(meeting, fields)))}
+        merged = Map.merge(current, Map.take(meeting, fields))
+
+        {:noreply,
+         socket
+         |> assign(:meeting, merged)
+         |> assign(:page_title, retitle(socket.assigns[:page_title], current.name, merged.name))}
 
       _ ->
         handle_info({:meeting_rescheduled, meeting}, socket)

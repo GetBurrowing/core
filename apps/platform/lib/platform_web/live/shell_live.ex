@@ -513,6 +513,14 @@ defmodule PlatformWeb.ShellLive do
 
           project_event_result(socket)
 
+        # An edit to the meeting the host MeetingLive page shows (round 2 of
+        # task 01a23daf): the page renames itself from it, so it passes on
+        # even when the shell owns the subscription it came in on.
+        {:meeting_updated, %Meetings.Meeting{id: id}, _changes},
+        %{view: PlatformWeb.MeetingLive, assigns: %{meeting: %Meetings.Meeting{id: id}}} =
+            socket ->
+          {:cont, socket}
+
         # Every other lifecycle event on the project topic: only a shell-owned
         # subscription swallows it; a host that subscribed itself expects it.
         {tag, %Meetings.Meeting{}}, socket

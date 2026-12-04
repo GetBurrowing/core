@@ -147,16 +147,19 @@ defmodule Platform.Meetings.InviteDeliveryTest do
     user
   end
 
-  defp create_meeting(name) do
+  defp create_meeting(name, attrs \\ %{}) do
     {:ok, project} = Tasks.create_project(%{name: "#{name} Project"})
-    {:ok, meeting} = Meetings.create_meeting(%{project_id: project.id, name: name})
+
+    {:ok, meeting} =
+      Meetings.create_meeting(Map.merge(%{project_id: project.id, name: name}, attrs))
+
     meeting
   end
 
   # A meeting whose host participant carries a display name, so the inbox
   # body's "From <host>" has something real to read.
-  defp meeting_hosted_by(name, host_name) do
-    meeting = create_meeting(name)
+  defp meeting_hosted_by(name, host_name, attrs \\ %{}) do
+    meeting = create_meeting(name, attrs)
     host = create_user(host_name)
 
     {:ok, participant} =
@@ -242,7 +245,10 @@ defmodule Platform.Meetings.InviteDeliveryTest do
     end
 
     test "gets BOTH a meeting_invited inbox row AND a user-keyed push" do
-      {meeting, _host} = meeting_hosted_by("Kickoff", "Ada")
+      # A LEGACY name slug, built through the fixture-only explicit `:slug`:
+      # a new meeting's slug IS its id, so only a legacy row can tell a
+      # slug-keyed URL apart from an id-keyed one (the refute below).
+      {meeting, _host} = meeting_hosted_by("Kickoff", "Ada", %{slug: "kickoff"})
       user = create_user("Invitee")
       invite = invite_row(meeting, user)
 
