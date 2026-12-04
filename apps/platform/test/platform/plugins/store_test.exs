@@ -305,6 +305,7 @@ defmodule Platform.Plugins.StoreTest do
       assert status.status == :on
       assert {"Data upgrade failed: items version 1 -> 2", _} = status.last_error
       assert rows() == before
+
       assert {:ok, %{schema_version: 1, body: %{"title" => "A"}}} =
                Store.get(@plugin, "items", "a")
     end

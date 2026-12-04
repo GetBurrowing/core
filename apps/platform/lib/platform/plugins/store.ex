@@ -156,6 +156,7 @@ defmodule Platform.Plugins.Store do
 
   defp apply_limit(query, nil), do: {:ok, query}
   defp apply_limit(query, n) when is_integer(n) and n > 0, do: {:ok, limit(query, ^n)}
+
   defp apply_limit(_query, n),
     do: {:error, {:invalid, ["limit: #{inspect(n)} is not a positive integer"]}}
 
