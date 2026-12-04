@@ -300,6 +300,81 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
     end
   end
 
+  # ── In the call: the shell owns the project subscription ─────────────────
+
+  describe "a viewer in the meeting's call" do
+    # The in-call shape: ShellLive's `MeetingPresenceEvents` took the project
+    # topic first, so the page's own subscribe was skipped and every project
+    # event reaches the page only through the shell's hook, which halts the
+    # ones it owns. Built inside the page process (`:sys.replace_state/2`
+    # runs its function there): drop the page's own subscription, then take
+    # the topic the way `MeetingPresenceEvents.subscribe/1` does.
+    defp in_call_shell_owned!(page, meeting) do
+      topic = Meetings.project_meetings_topic(meeting.project_id)
+
+      :sys.replace_state(page.pid, fn state ->
+        Phoenix.PubSub.unsubscribe(Platform.PubSub, topic)
+        Meetings.subscribe_to_project_meetings(meeting.project_id)
+
+        assigns = %{
+          meeting_active: true,
+          meeting_id: meeting.id,
+          meeting_project_id: meeting.project_id,
+          meeting_project_sub: {meeting.project_id, true}
+        }
+
+        update_in(state.socket.assigns, &Map.merge(&1, assigns))
+      end)
+
+      socket = :sys.get_state(page.pid).socket
+      assert PlatformWeb.MeetingPresenceEvents.owns_update?(socket)
+      assert PlatformWeb.MeetingPresenceEvents.current_meeting?(socket, meeting)
+      assert Registry.keys(Platform.PubSub, page.pid) |> Enum.count(&(&1 == topic)) == 1
+    end
+
+    test "a move by someone else reaches the page, and a later rename still does", ctx do
+      # Scheduled, so the creator may still rename it afterwards
+      # (`can_edit_meeting?/3` is scheduled-only); the shell's in-call state
+      # is what this case is about, and it is set below.
+      start = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.truncate(:second)
+
+      live =
+        meeting!(ctx.alpha, ctx.creator, %{
+          scheduled_start_at: start,
+          scheduled_end_at: DateTime.add(start, 3600)
+        })
+
+      admin = member!(ctx.org_id, "Admin", "admin")
+      page = room(ctx.creator, live)
+      in_call_shell_owned!(page, live)
+
+      assert {:ok, _} = Meetings.move_meeting_for_user(live.id, ctx.beta.id, admin)
+
+      assert has_element?(page, @row <> " [data-role=meeting-project-name]", ctx.beta.name)
+
+      assert has_element?(
+               page,
+               @row <> " [data-role=meeting-moved-note]",
+               "Moved to #{ctx.beta.name} by #{admin.name}."
+             )
+
+      # The shell followed the meeting to Beta's topic and still owns it, once.
+      socket = :sys.get_state(page.pid).socket
+      assert socket.assigns.meeting_project_sub == {ctx.beta.id, true}
+      beta_topic = Meetings.project_meetings_topic(ctx.beta.id)
+      assert Registry.keys(Platform.PubSub, page.pid) |> Enum.count(&(&1 == beta_topic)) == 1
+
+      # A rename after the move is broadcast on Beta's topic only.
+      Meetings.subscribe_to_project_meetings(ctx.beta.id)
+
+      assert {:ok, _} =
+               Meetings.update_meeting_for_user(live.id, %{name: "Kickoff renamed"}, ctx.creator)
+
+      assert_receive {:meeting_updated, %Meeting{}, _}
+      assert has_element?(page, "h1 [data-role=meeting-title-button]", "Kickoff renamed")
+    end
+  end
+
   # ── The /meetings detail ──────────────────────────────────────────────────
 
   describe "the /meetings detail" do
