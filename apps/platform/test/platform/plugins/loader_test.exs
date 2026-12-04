@@ -410,7 +410,10 @@ defmodule Platform.Plugins.LoaderTest do
 
   describe "outside_namespace/2" do
     defp outside(source),
-      do: source |> Code.string_to_quoted!() |> Platform.Plugins.Namespace.outside_namespace(Plugins.Demo)
+      do:
+        source
+        |> Code.string_to_quoted!()
+        |> Platform.Plugins.Namespace.outside_namespace(Plugins.Demo)
 
     test "nesting, aliases and __MODULE__ are resolved" do
       assert outside("""
