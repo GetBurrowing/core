@@ -3866,6 +3866,66 @@ defmodule Platform.Chat do
   end
 
   @doc """
+  The spaces whose messages a rollup feed may carry (ADR 0062, task 01a23287
+  stage 1). This is an ALLOW-LIST owned here, beside `Space`'s kinds, so a
+  kind added later is excluded until someone adds it on purpose:
+
+    * `kind == "channel"` AND `is_direct == false`. Both are required: a
+      space whose kind was changed to `"channel"` while it stays direct is
+      still a DM and is never carried. Every other kind (dm, group,
+      execution, system, meeting, guest_meeting) is out.
+    * not archived and not scheduled for deletion;
+    * not withheld by a restriction provider (a mail-bound space,
+      `Platform.Access.provider_restricted_space_ids/2`);
+    * not external or mixed (`external_space_ids/0`): content an external
+      party already shares is not the location's to forward.
+
+  `Platform.Rollup.Feed` composes this and `rollup_eligible_messages_query/1`;
+  do not restate the filter list there.
+  """
+  @spec rollup_eligible_spaces_query() :: Ecto.Query.t()
+  def rollup_eligible_spaces_query do
+    query =
+      from(s in Space,
+        where:
+          s.kind == "channel" and s.is_direct == false and is_nil(s.archived_at) and
+            is_nil(s.deletion_scheduled_at)
+      )
+
+    query =
+      case external_space_ids() do
+        [] -> query
+        ids -> where(query, [s], s.id not in ^ids)
+      end
+
+    case Platform.Access.provider_restricted_space_ids(%Platform.Access.Scope{}, :all)
+         |> MapSet.to_list() do
+      [] -> query
+      ids -> where(query, [s], s.id not in ^ids)
+    end
+  end
+
+  @doc """
+  Messages a rollup feed may carry: text and agent_action rows, not
+  log-only, in a space `rollup_eligible_spaces_query/0` allows. Bindings are
+  `[m, s]` (message, space). Deleted rows are excluded unless
+  `include_deleted: true`, which the feed uses to emit tombstones.
+  """
+  @spec rollup_eligible_messages_query(keyword()) :: Ecto.Query.t()
+  def rollup_eligible_messages_query(opts \\ []) do
+    query =
+      from(m in Message,
+        join: s in subquery(rollup_eligible_spaces_query()),
+        on: s.id == m.space_id,
+        where: m.log_only == false and m.content_type in ["text", "agent_action"]
+      )
+
+    if Keyword.get(opts, :include_deleted, false),
+      do: query,
+      else: where(query, [m, _s], is_nil(m.deleted_at))
+  end
+
+  @doc """
   Human-authored, digest-eligible messages in `[window_start, window_end)`,
   restricted to `space_ids`. Task 01a1af00 stage 2 (the `ux.friction_watch`
   responsibility).

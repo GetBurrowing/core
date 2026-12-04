@@ -172,6 +172,8 @@ defmodule PlatformWeb.Components.MoreSheetTest do
                  :games,
                  :skills,
                  :context,
+                 # Task 01a23287 stage 5: a row only on a rollup headquarters.
+                 :locations,
                  :agents,
                  :experiments,
                  :changelog
