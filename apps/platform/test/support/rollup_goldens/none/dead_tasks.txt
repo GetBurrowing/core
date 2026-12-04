@@ -1727,12 +1727,16 @@ status: 200
   
 </div>
 
+  <div id="tasks-mark-done" class="contents">
+  
+</div>
+
   <div id="tasks-create" class="contents">
   
   <div id="tasks-create-fab" class="md:hidden max-lg:hidden">
   
   
-  <button type="button" phx-click="taskcreate_toggle_fab" phx-target="8" aria-label="Create" aria-haspopup="menu" aria-expanded="false" class="btn btn-primary btn-circle fixed bottom-[calc(env(safe-area-inset-bottom)+1.5rem+var(--bottom-nav-height,0px))] right-6 z-40 focus-visible-ring" style="box-shadow: var(--glow-btn);" data-role="fab-create">
+  <button type="button" phx-click="taskcreate_toggle_fab" phx-target="9" aria-label="Create" aria-haspopup="menu" aria-expanded="false" class="btn btn-primary btn-circle fixed bottom-[calc(env(safe-area-inset-bottom)+1.5rem+var(--bottom-nav-height,0px))] right-6 z-40 focus-visible-ring" style="box-shadow: var(--glow-btn);" data-role="fab-create">
     <span class="hero-plus size-6 transition-transform"></span>
   </button>
 </div>
