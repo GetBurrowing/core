@@ -676,11 +676,10 @@ defmodule Platform.Tasks.PlanEngine do
   end
 
   defp left_actor_label(%{"actor_kind" => "agent", "actor_id" => id}) when is_binary(id) do
-    name =
-      if Platform.UUID.valid?(id),
-        do: Repo.one(from(a in Platform.Agents.Agent, where: a.id == ^id, select: a.name))
-
-    if is_binary(name) and name != "", do: "agent #{name} (#{id})", else: "agent #{id}"
+    case Platform.Agents.get_agent(id) do
+      %{name: name} when is_binary(name) and name != "" -> "agent #{name} (#{id})"
+      _ -> "agent #{id}"
+    end
   end
 
   defp left_actor_label(%{"actor_kind" => kind}) when is_binary(kind), do: kind

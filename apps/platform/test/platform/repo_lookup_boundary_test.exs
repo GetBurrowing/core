@@ -305,6 +305,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/accounts/theme_preference.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "task 01a1557a-fe9b stage 3: `org_preset?/1` checks the uuid after the \"org-\" prefix of a stored or submitted theme preset; a predicate only, no lookup follows, and a malformed id is simply not an org preset"},
     # ── Agents ─────────────────────────────────────────────────────────
+    {"platform/agents.ex", :get, "Agent", 1, :safe_internal,
+     "task 01a23eab: `get_agent/1` reaches `Repo.get(Agent, id)` only after Platform.UUID.valid?/1 accepts the id (this file's `:platform_uuid_guard` row), so a slug, `\"system\"` or any malformed string answers nil instead of raising Ecto.Query.CastError"},
+    {"platform/agents.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a23eab: `get_agent/1`'s guard. Its first caller is PlanEngine's `left_actor_label/1`, which passes the `actor_id` string read out of a validation's evidence jsonb, so the value is not proven to be a uuid; the guard is used as a BOOLEAN and a malformed id is nil"},
     {"platform/agents/agent_server.ex", :ecto_uuid_cast, "-", 1, :safe_internal,
      "`uuid_string?/1` carries the `String.length(value) == 36` prefix, so it is the strict form — the only correct copy of the predicate on main outside `Platform.UUID`"},
     {"platform/agents/agent_server.ex", :get, "Agent", 3, :safe_internal,
@@ -1263,8 +1267,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a0e266 stage 2: `agent_name/1`'s guard on the amender's agent_id before the `Repo.get(Agent, _)` recorded above; the actor tuple of the public `Tasks.amend_validation_payload/4` is caller-shaped, so the guard is what makes a malformed id resolve no name rather than raise"},
     {"platform/tasks/pipeline_health.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "agent_activity/1 (task 01a08c1e stage 4): attribution_key/1 folds a non-id `payload->>'reported_by'` (the tool surface writes the literal \"agent\" when its context has no agent_id) into the 'unattributed' row, and agent_names/1 filters the union of those keys and the `phase_assignees->execution->>assignee_id` strings before `where: a.id in ^valid` — the values are JSON strings read off runtime_events and tasks rows, never a boundary-supplied id, and the guard is what keeps a stray non-uuid payload value from raising Ecto.Query.CastError inside the admin page render"},
-    {"platform/tasks/plan_engine.ex", :platform_uuid_guard, "-", 6, :safe_internal,
-     "fetch_stage/1's guard plus the two Validation lookup assertions (reopen_manual_approval/1, evaluate_validation/2) that raise Ecto.NoResultsError instead of Ecto.Query.CastError, plus open_remediation_stage/2's guard on the gate stage_id (task 01a006e7 stage 3), which folds a malformed id into {:error, :stage_not_found} rather than a CastError. 4 -> 6 for task 01a23eab stage 1: left_refusal_message/1 guards the MCP-supplied validation_id, and left_actor_label/1 guards the `actor_id` string read out of a validation's evidence jsonb before pinning it against agents.id"},
+    {"platform/tasks/plan_engine.ex", :platform_uuid_guard, "-", 5, :safe_internal,
+     "fetch_stage/1's guard plus the two Validation lookup assertions (reopen_manual_approval/1, evaluate_validation/2) that raise Ecto.NoResultsError instead of Ecto.Query.CastError, plus open_remediation_stage/2's guard on the gate stage_id (task 01a006e7 stage 3), which folds a malformed id into {:error, :stage_not_found} rather than a CastError. 4 -> 5 for task 01a23eab stage 1: left_refusal_message/1 guards the MCP-supplied validation_id. (left_actor_label/1's agent lookup moved to Platform.Agents.get_agent/1 at deploy, which carries its own guard; see the platform/agents.ex rows)"},
     {"platform/tasks/review_requests.ex", :platform_uuid_guard, "-", 5, :safe_internal,
      "list_items_for_task/1 (task 01a00570 stage 1) guards the task_id an agent hands the read tool: it lands in a `where: rr.task_id == ^task_id` that would raise the same CastError a bare Repo.get would, so the guard folds a malformed id into an empty list. Plus get_review_request/1, fetch_item/1, maybe_reopen_manual_approval/1 (stage 4) plus fetch_agent_for_display/1 (stage 5). The fourth guard is what let stage 5 DELETE the bare `rescue _` that used to end requester_display_name/1: with both arms total the function cannot raise, so the rescue had nothing left to absorb"},
     {"platform/tasks/stacks.ex", :platform_uuid_guard, "-", 2, :safe_internal,
@@ -2331,11 +2335,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     # boundary-supplied `gate_stage_id` that reaches the same function IS
     # guarded, one frame up in `open_remediation_stage/2` (see the
     # `:platform_uuid_guard` row for this file).
-    #
-    # 3 -> 4 for task 01a23eab stage 1: `left_actor_label/1` pins
-    # `a.id == ^id` for an agent id read out of a validation's evidence jsonb,
-    # behind a Platform.UUID.valid?/1 guard on the same value.
-    "platform/tasks/plan_engine.ex" => 4,
+    "platform/tasks/plan_engine.ex" => 3,
     "platform/tasks/review_requests.ex" => 1,
     "platform/tasks/rollup_webhook_processor.ex" => 1,
     "platform/tasks/stacks.ex" => 4,
