@@ -1180,6 +1180,16 @@ defmodule Platform.ExtensionsTest do
     @main_describe_returns "{docs, tools, not_available, bundles}: `docs` is the declaration text; `tools` the names it covers; `not_available` the requested names you cannot call; `bundles` your bundles."
     @main_describe_when_to_use "Before writing a burrow_run script: read the index once, then fetch types for the few tools the script will call."
 
+    # Task 01a23daf stage 2: meeting_create's retired `slug` parameter and
+    # its limitations as they stand on main, restored before the digest.
+    @main_meeting_create_slug %{
+      type: "string",
+      required: false,
+      description:
+        "URL-friendly slug, unique per project. Auto-generated from the name (with a numeric suffix on collision) when omitted."
+    }
+    @main_meeting_create_limitations "Requires a valid project_id and name. If an explicit slug collides with an existing meeting in the project, a clean changeset error is returned (auto-generated slugs are de-duplicated instead). The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting."
+
     defp with_main_code_mode(definitions) do
       Enum.map(definitions, fn
         %{name: "burrow_run"} = tool ->
@@ -1329,6 +1339,25 @@ defmodule Platform.ExtensionsTest do
                {"meeting_triage_file", "meetings"},
                {"meeting_summary_complete", "meetings"}
              ]
+
+      # Task 01a23daf stage 2 retires meeting_create's `slug` parameter and
+      # rewrites its limitations. Pin the new shape, then restore main's two
+      # fields so the frozen oracle still covers every other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "meeting_create"} = tool ->
+            refute Map.has_key?(tool.parameters, :slug)
+            assert tool.limitations =~ "slug_not_accepted"
+
+            %{
+              tool
+              | parameters: Map.put(tool.parameters, :slug, @main_meeting_create_slug),
+                limitations: @main_meeting_create_limitations
+            }
+
+          tool ->
+            tool
+        end)
 
       {extra, legacy} =
         Enum.split_with(defs, &(&1.bundle in ["access", "admin", "voice_ask"]))

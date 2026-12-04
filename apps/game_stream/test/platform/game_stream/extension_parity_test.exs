@@ -470,10 +470,15 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # the flag, so all six tool-definition digests move (flag off and on).
     # Names, bundles, kinds and metrics are unchanged. Measured by CI
     # 46842790319 on the PR #326 merge ref.
-    @previous_tool_digest_off "780628a4ff554b7e2d4b2f25c94a0eff23d5c957e140c0d904700c55339bc560"
-    @previous_tool_digest_on "cb1c9eae1d9f5e14a747ec0d6acdc9245415951ea988a221372cf7ea692745d9"
-    @main_tool_digest_off "11a4dd168d2bb4bc51b2eddcbe5c5671dbc5b31e50b7195715be05dee9e5f234"
-    @main_tool_digest_on "7ae2944c4f6abd8195176cfbf6d0723802c12fe6a26cdbdd192be4bebae44d0d"
+    # Re-pinned by task 01a23daf: `meeting_create` drops its `slug` parameter
+    # and its description now says the slug is always the meeting's id and a
+    # passed `slug` is refused (slug_not_accepted), so all six tool-definition
+    # digests move again (flag off and on). Names, bundles, kinds and metrics
+    # are unchanged. Measured by CI 47242206265 on the PR #342 merge ref.
+    @previous_tool_digest_off "38a3ae6775e7b48e697200e194277d7a5ee2f98d0ce82b1f47de749b918fb141"
+    @previous_tool_digest_on "2108d6a61f935b5dcbca4216b510d771ec6508e803dfa726685ce14306e95a67"
+    @main_tool_digest_off "e99124d3d1a2fb54dd4b456e19867aa4596ed4a86f9def3d65342eccd1a99356"
+    @main_tool_digest_on "3388ec0a1549a461345c4c75aaab0531bcd7ea6c3c7c4575d54a6aa1672b28ba"
     @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
     @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
     @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
@@ -761,7 +766,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "8df6840c722745fdad305b7b83157362e6c212905b6d660e12e73ee9d1aa8ec3"
+               "0410bd5e070daa8582a7000efa47da004af8f7d24f6d4b22e1ada621c51077d4"
              ]
     end
 
@@ -788,7 +793,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "62b844a7d349a0b80cc3dbf19a74ade61c0e76398d61b7f3498be8752cf6bbb0"
+               "03fcbc4576235e0678c6c647e28a551098dae1d31f7023d89751f2a0ea4ebe98"
              ]
     end
 
