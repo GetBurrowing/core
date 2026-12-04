@@ -22,13 +22,22 @@ defmodule Platform.Federation.ToolSurfaceTaskCompleteLeftTest do
 
   alias Platform.Agents.Agent
   alias Platform.Federation.ToolSurface
-  alias Platform.Orchestration.{ExecutionLease, LeaseManager, TaskRouterSupervisor, TaskRouterWatcher}
+
+  alias Platform.Orchestration.{
+    ExecutionLease,
+    LeaseManager,
+    TaskRouterSupervisor,
+    TaskRouterWatcher
+  }
+
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Tasks.{PhaseTransition, PhaseTransitions, Task, Validation}
 
   setup do
-    {:ok, project} = Tasks.create_project(%{name: "Task Complete Left #{System.unique_integer()}"})
+    {:ok, project} =
+      Tasks.create_project(%{name: "Task Complete Left #{System.unique_integer()}"})
+
     n = System.unique_integer([:positive])
     agent = Repo.insert!(%Agent{slug: "tc-left-#{n}", name: "Closer #{n}", status: "active"})
     %{project: project, agent: agent}
@@ -62,7 +71,12 @@ defmodule Platform.Federation.ToolSurfaceTaskCompleteLeftTest do
 
   defp validation!(stage, kind, status, evidence) do
     {:ok, v} =
-      Tasks.create_validation(%{stage_id: stage.id, kind: kind, status: status, evidence: evidence})
+      Tasks.create_validation(%{
+        stage_id: stage.id,
+        kind: kind,
+        status: status,
+        evidence: evidence
+      })
 
     v
   end
@@ -282,3 +296,4 @@ defmodule Platform.Federation.ToolSurfaceTaskCompleteLeftTest do
     end
   end
 end
+
