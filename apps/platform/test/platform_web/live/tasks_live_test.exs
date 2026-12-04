@@ -3737,7 +3737,10 @@ defmodule PlatformWeb.TasksLiveTest do
       {:ok, _view, html} = live(conn, ~p"/tasks/#{task.id}")
 
       assert html =~ "Live stage"
-      assert html =~ "test_pass"
+      # The check reads as a word (task 01a23eab stage 5); the kind stays on
+      # the badge's data attribute.
+      assert html =~ ~s(data-validation-kind="test_pass")
+      assert html =~ ~s(<span class="break-words">Tests</span>)
       assert html =~ "Approve Plan"
       assert html =~ "phx-click=\"plan_approve\""
       # Stage 1 of task 019e30be: Reject button now opens an inline

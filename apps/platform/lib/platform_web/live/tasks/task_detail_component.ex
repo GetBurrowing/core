@@ -84,6 +84,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   alias Platform.Tasks.PlanRejection
   alias Platform.Tasks.{Plan, Task}
   alias PlatformWeb.Tasks.ExternalFeedbackComponents
+  alias PlatformWeb.Tasks.MarkDoneCopy
   alias PlatformWeb.Tasks.Selection
   alias PlatformWeb.Tasks.TaskDisplay
 
@@ -2873,16 +2874,26 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
           data-role="stage-validations"
           class="ml-6 flex flex-wrap gap-1.5"
         >
-          <%= for v <- stage.validations do %>
+          <%!-- Each check and its Left chip share one inline-flex span, so
+               when the row wraps the chip drops below its OWN check, and a
+               long check name wraps rather than truncating (task 01a23eab
+               stage 5). The label is the word name (MarkDoneCopy), the same
+               one the Mark Done confirm uses; the kind stays in the title
+               and data-validation-kind. --%>
+          <span
+            :for={v <- stage.validations}
+            data-role="stage-validation"
+            class="inline-flex max-w-full flex-wrap items-center gap-1"
+          >
             <span
               data-role="stage-validation-badge"
               data-validation-kind={v.kind}
               data-validation-id={v.id}
-              class={"badge badge-sm gap-1 #{validation_badge_class(v.status)}"}
+              class={"badge badge-sm gap-1 h-auto min-h-5 max-w-full whitespace-normal text-left #{validation_badge_class(v.status)}"}
               title={"#{v.kind} — #{v.status}"}
             >
               <span class={"size-3 #{stage_status_icon(v.status)}"}></span>
-              <span>{v.kind}</span>
+              <span class="break-words">{MarkDoneCopy.check_label(v)}</span>
               <a
                 :if={validation_evidence_link(v)}
                 href={Platform.Chat.LinkTargets.open_href(validation_evidence_link(v))}
@@ -2893,7 +2904,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
               </a>
             </span>
             <.left_chip v={v} />
-          <% end %>
+          </span>
         </div>
       </div>
 
@@ -2914,7 +2925,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
         </div>
 
         <div
-          :for={v <- @e2e_validations}
+          :for={{v, n} <- Enum.with_index(@e2e_validations, 1)}
           data-role="e2e-behavior-validation"
           data-validation-id={v.id}
           class="space-y-2 rounded border border-edge bg-base-100/40 p-2 text-xs"
@@ -2927,6 +2938,9 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
               else: "flex flex-wrap items-center gap-2"
           }>
             <span class={"size-3 #{stage_status_icon(v.status)}"}></span>
+            <span data-role="e2e-case-label" class="break-words font-medium text-base-content">
+              {MarkDoneCopy.check_label(%{kind: v.kind, e2e_index: n})}
+            </span>
             <span class={"badge badge-xs #{validation_badge_class(v.status)}"}>{v.status}</span>
             <span :if={v.evaluated_by} class="text-subtle">
               by {v.evaluated_by}

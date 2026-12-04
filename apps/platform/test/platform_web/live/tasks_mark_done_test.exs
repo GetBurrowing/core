@@ -191,6 +191,13 @@ defmodule PlatformWeb.TasksMarkDoneTest do
     |> Enum.map(&Map.new/1)
   end
 
+  defp chip_attrs(node) do
+    node
+    |> LazyHTML.query(~s([data-role="left-chip"]))
+    |> LazyHTML.attributes()
+    |> Enum.map(&Map.new/1)
+  end
+
   describe "after Mark Done (stage 4)" do
     test "unpassed gates carry Left chips, are never green or ticked; a passed gate has none",
          %{conn: conn, project: project} do
@@ -265,6 +272,68 @@ defmodule PlatformWeb.TasksMarkDoneTest do
       assert [%{"data-left-as" => "pending"}] = chip_after(html, "pr_merged")
       refute html =~ "mark-done-history"
       refute html =~ "Marked done from the task panel"
+    end
+  end
+
+  describe "word names, wrapping and focus on close (stage 5)" do
+    test "panel checks read as words and E2E rows as E2E case N",
+         %{conn: conn, project: project} do
+      task = in_review!(project, :with_e2e)
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+
+      labels =
+        for kind <- ~w(test_pass pr_merged ci_passed) do
+          view |> render() |> badge(kind) |> LazyHTML.text() |> String.trim()
+        end
+
+      assert labels == ["Tests", "Merge gate", "CI"]
+
+      [e2e] =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s([data-role="e2e-case-label"]))
+        |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+      assert e2e == "E2E case 1"
+    end
+
+    test "each Left chip sits inside its own check's wrapper", %{conn: conn, project: project} do
+      task = in_review!(project)
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      _ = open_dialog(view)
+      html = confirm(view)
+
+      for {kind, as} <- [{"pr_merged", "pending"}, {"ci_passed", "failed"}] do
+        wrapper =
+          html
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query(~s([data-role="stage-validation"]))
+          |> Enum.filter(fn w ->
+            Enum.count(LazyHTML.query(w, ~s([data-validation-kind="#{kind}"]))) == 1
+          end)
+
+        assert [w] = wrapper
+        assert [%{"data-left-as" => ^as}] = chip_attrs(w)
+      end
+    end
+
+    test "Keep, Close, Escape and the backdrop send focus back; marking does not",
+         %{conn: conn, project: project} do
+      task = in_review!(project)
+      {:ok, view, _html} = live(conn, ~p"/tasks/#{task.id}")
+      _ = open_dialog(view)
+
+      keep = view |> element(~s([data-role="mark-done-keep"])) |> render()
+      assert keep =~ "[data-role=mark-done-in-review-button]"
+      assert keep =~ "[data-role=task-status-badge]"
+      assert keep =~ "mark_done_close"
+
+      assert has_element?(view, ~s(#mark-done-modal[phx-key="Escape"]))
+
+      modal = view |> element("#mark-done-modal") |> render()
+      [window_js] = Regex.run(~r/phx-window-keydown="([^"]*)"/, modal, capture: :all_but_first)
+      assert window_js =~ "mark-done-in-review-button"
     end
   end
 
