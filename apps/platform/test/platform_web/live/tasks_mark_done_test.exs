@@ -79,7 +79,7 @@ defmodule PlatformWeb.TasksMarkDoneTest do
     do: task |> Ecto.Changeset.change(status: status) |> Repo.update!()
 
   defp review_lease!(task) do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    now = DateTime.utc_now()
 
     Repo.insert!(%ExecutionLease{
       task_id: task.id,
