@@ -165,7 +165,7 @@ defmodule PlatformWeb.Components.Meetings.MoveMeeting do
               name="project_id"
               class="select select-sm min-h-11 min-w-0 flex-1 lg:min-h-9"
               phx-mounted={JS.focus()}
-              disabled={@moving?}
+              aria-disabled={@moving? && "true"}
               data-role="meeting-move-select"
             >
               <option value="" selected={is_nil(@move.selected_id)}>Choose a project</option>

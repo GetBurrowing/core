@@ -221,7 +221,11 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
 
     test "m6: the link is taken in the target, the dialog stays open with the reason", ctx do
       gamma = project!(ctx.org_id, "Gamma")
-      _clash = meeting!(gamma, ctx.creator, %{slug: ctx.meeting.slug})
+      # Soft-deleted: a live same-slug row in the org would make the room's
+      # own URL ambiguous. The unique index is not partial, so it still
+      # takes the link.
+      clash = meeting!(gamma, ctx.creator, %{slug: ctx.meeting.slug})
+      Repo.update!(Ecto.Changeset.change(clash, deleted_at: DateTime.utc_now()))
 
       view = room(ctx.creator, ctx.meeting)
       open_dialog(view)
