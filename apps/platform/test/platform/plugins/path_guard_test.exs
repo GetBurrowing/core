@@ -1,8 +1,9 @@
 defmodule Platform.Plugins.PathGuardTest do
   @moduledoc """
-  The ONE path guard for a plugin's files (`0065-runtime-plugins.md § 8.
-  Authoring path and authority (stage 4)`): `Platform.Plugins.Files.check_segments/1`
-  and `Platform.Plugins.Files.regular_file/3`. The authoring tools
+  The ONE path guard for a plugin's files:
+  `Platform.Plugins.Files.check_segments/1` and
+  `Platform.Plugins.Files.regular_file/3`
+  (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`). The authoring tools
   (`Files.read/3`, `write/4`, `delete/3`) and the asset route
   (`Platform.Plugins.Assets.resolve/2`) both go through it, so one table of
   traversal and symbolic-link cases is run here against the guard and then
@@ -137,7 +138,13 @@ defmodule Platform.Plugins.PathGuardTest do
     end
 
     test "a directory where the file should be is not a file", %{root: root} do
-      assert {:error, :not_found, _} = Files.regular_file(root, "counter", ["assets", "icons"])
+      assert {:error, :invalid_path, "path is not a regular file"} =
+               Files.regular_file(root, "counter", ["assets", "icons"])
+
+      assert {:error, :not_found, _} =
+               Files.regular_file(root, "counter", ["assets", "missing.js"])
+
+      assert :error = Assets.resolve("counter", ["icons"])
     end
 
     test "both callers refuse every bad segment list", %{root: root} do

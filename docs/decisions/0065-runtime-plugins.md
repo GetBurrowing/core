@@ -1,6 +1,6 @@
 # ADR 0065: Runtime Plugins
 
-- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill)
+- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill; stage 5 the Sheets example plugin, one path guard and the namespace guard's own module)
 - **Date:** 2026-12-04
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
@@ -173,7 +173,9 @@ the loader.
 
 ### 4. Namespace guard
 
-Before anything compiles, every file is parsed with `Code.string_to_quoted/2`
+The guard lives in `Platform.Plugins.Namespace` (split out of the loader in
+stage 5; the loader calls `Namespace.check/3`). Before anything compiles,
+every file is parsed with `Code.string_to_quoted/2`
 and every `defmodule` / `defprotocol` is resolved. Resolution covers nesting,
 `alias` (including `as:` and multi-alias), `__MODULE__` and `Elixir.` prefixes.
 A `defimpl` counts by its `for:` target. A module outside `Plugins.<CamelName>`,
@@ -227,10 +229,15 @@ LiveView monitors the parent rather than linking to it.
 app-surface plugs as `/proto/...`). It serves files only from
 `<plugins_dir>/<plugin>/assets/` of a plugin that is **on**, and only `.js`,
 `.mjs`, `.css` and `.svg`, with the matching content type and
-`x-content-type-options: nosniff`. It refuses with a 404:
+`x-content-type-options: nosniff`. Since stage 5 the path rules below are
+not written in the asset code: `Platform.Plugins.Assets.resolve/2` calls
+`Platform.Plugins.Files.check_segments/1` and `Files.regular_file/3`, the
+same guard the authoring tools use (§ 8), and adds only its extension
+allow-list, the `assets/` prefix and the plugin-is-on check. It refuses
+with a 404:
 
-- a path segment that is empty, `.` or `..`, or that carries a backslash or
-  NUL;
+- a path segment that is empty, `.` or `..`, that carries a `/`, a
+  backslash or NUL, that starts with `~`, or that is not UTF-8;
 - a symbolic link anywhere between the plugin folder and the file, including
   `assets/` itself (every level is `lstat`ed and none is followed);
 - anything that is not a regular file.
@@ -441,7 +448,10 @@ behaviour in `Platform.Plugins.Tools.execute/3`, file handling in
   reload's last error, `last_changed_by` and its files.
 - `plugin_read_file`, `plugin_write_file`, `plugin_delete_file`: paths
   relative to the plugin folder; no leading `/`, no empty, `.` or `..`
-  segment, no backslash or NUL; no symbolic link at any level from the
+  segment, no backslash or NUL, no segment starting with `~`, UTF-8 only
+  (since stage 5, when this became the one guard the asset route also
+  calls; `test/platform/plugins/path_guard_test.exs` runs one table of
+  cases against the guard and both callers); no symbolic link at any level from the
   plugin folder down (each level is `lstat`ed, none followed); extensions
   `.ex .exs .js .mjs .css .svg .md .json`; UTF-8 text; 256 KB per file and
   2 MB per plugin. The first write creates the plugin folder (and the
@@ -493,6 +503,30 @@ convention, not boundary) and the six visual rules with rule zero's
 variables from § 6. `test/platform/plugins/skill_contract_test.exs` fails
 when the callbacks section drifts from the behaviour, loads the skill's
 worked example through the real loader, and checks the six headings.
+
+### 8a. The example plugin (stage 5)
+
+`examples/plugins/sheets` is a complete runtime plugin: a grid (A to H, 1 to
+20) with `=SUM(<range>)` evaluated in Elixir, two store collections
+(`sheets` at version 2 with a real 1 -> 2 step, `cells` at version 1), its
+own `plugin.js` hook and `plugin.css`, and its own ExUnit and node tests.
+It lives outside `apps/`, so the extension boundary test never treats it
+as a module, and no Dockerfile copies it:
+`test/platform/plugins/images_exclude_examples_test.exs` walks every
+Dockerfile and Containerfile in the repo and fails on a `COPY` or `ADD`
+of the whole build context (`.`, `./`, `*`) or of anything under
+`examples`. Core never names the plugin.
+
+`test/platform/plugins/plugin_dir_test.exs` is the generic runner for a
+plugin's own tests. Tagged `:plugin_dir` and excluded by default, it loads
+the folder named by the `PLUGIN_DIR` env var through the real loader while
+the test files are being required, then requires that folder's
+`test/*_test.exs`:
+
+```
+PLUGIN_DIR=/abs/path/examples/plugins/sheets \
+  mix test --include plugin_dir test/platform/plugins/plugin_dir_test.exs
+```
 
 ### 9. Contract stability
 
@@ -576,6 +610,24 @@ it probably needs credentials scoped away from core's process first.
 - (Stage 3) The ETag reads mtime at one-second resolution. An edit that
   keeps the same size within the same second keeps the same ETag, until a
   reload changes the `?v=` on every URL core builds.
+
+### Limits found in stage 5
+
+- A runtime plugin's page has no URL of its own below `/m/<prefix>` and a
+  nested LiveView gets no `handle_params/3`, so Sheets keeps the open
+  sheet in the query (`?sheet=<id>`, set by its script with
+  `history.replaceState`) and reads it from the forwarded `"query"` on
+  mount.
+- Attributes a plugin's script sets on server-rendered elements are
+  reset by the next LiveView patch of that element. `PluginHook`'s own
+  `data-plugin-js` on the hook element is one of them: a patch of the
+  hook element's attributes clears it. A plugin keeps script-owned state
+  on `phx-update="ignore"` elements and repaints the rest in `updated`.
+- A record of a newer version is listed with no body, so a plugin cannot
+  show its name: Sheets lists such a sheet as "Name unavailable".
+- The stage 5 `plugin_dir` run loads the plugin node-wide for the rest of
+  that `mix test` process; run it on its own, not beside the other plugin
+  tests, which expect only their fixtures.
 
 ## The strongest claim, and what would falsify it
 

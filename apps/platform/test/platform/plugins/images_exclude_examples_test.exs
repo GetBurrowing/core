@@ -1,7 +1,7 @@
 defmodule Platform.Plugins.ImagesExcludeExamplesTest do
   @moduledoc """
   Nothing under the repo's `examples/` directory may reach an image
-  (`0065-runtime-plugins.md`, task 01a241aa stage 5). Example runtime plugins
+  (`0065-runtime-plugins.md § 8a. The example plugin (stage 5)`). Example runtime plugins
   live there precisely so that the ordinary image does not carry them: an
   install gets one only by copying it into its own plugins directory.
 

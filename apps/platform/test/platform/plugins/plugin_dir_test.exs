@@ -1,7 +1,8 @@
 plugin_dir = System.get_env("PLUGIN_DIR")
 
 # A runtime plugin's own ExUnit files (`<PLUGIN_DIR>/test/*_test.exs`), run
-# against the plugin as the REAL loader compiles it (`0065-runtime-plugins.md`).
+# against the plugin as the REAL loader compiles it
+# (`0065-runtime-plugins.md § 8a. The example plugin (stage 5)`).
 #
 #     PLUGIN_DIR=/abs/path/to/<name> mix test --include plugin_dir \
 #       test/platform/plugins/plugin_dir_test.exs
