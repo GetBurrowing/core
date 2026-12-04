@@ -61,10 +61,10 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
         :if={@show && @selected_task}
         id="mark-done-modal"
         class="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
-        phx-window-keydown={close_js(@myself, @phase)}
+        phx-window-keydown={close_js(@phase)}
         phx-key="Escape"
       >
-        <div class="absolute inset-0 bg-black/40" phx-click={close_js(@myself, @phase)} />
+        <div class="absolute inset-0 bg-black/40" phx-click={close_js(@phase)} />
 
         <div
           role="dialog"
@@ -125,7 +125,7 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
               <button
                 type="button"
                 data-role="mark-done-close"
-                phx-click={close_js(@myself, @phase)}
+                phx-click={close_js(@phase)}
                 class="btn btn-ghost btn-sm max-sm:w-full max-sm:min-h-11"
               >
                 Close
@@ -140,7 +140,7 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
                 id="mark-done-keep"
                 type="button"
                 data-role="mark-done-keep"
-                phx-click={close_js(@myself, @phase)}
+                phx-click={close_js(@phase)}
                 phx-mounted={JS.focus()}
                 aria-disabled={to_string(@phase == :marking)}
                 class="btn btn-ghost btn-sm max-sm:w-full max-sm:min-h-11"
@@ -274,11 +274,12 @@ defmodule PlatformWeb.Tasks.MarkDoneComponent do
   # or tasks.write was lost) the status badge holds focus instead: it is
   # focused first, and Mark Done, when present, takes it over. While marking
   # (state 4) the push is a server no-op and focus is not moved.
-  defp close_js(target, :marking), do: JS.push("mark_done_close", target: target)
+  # The literal target (this component's fixed id, mounted by the shell)
+  # keeps the push visible to the /tasks event-wiring guard.
+  defp close_js(:marking), do: JS.push("mark_done_close", target: "#tasks-mark-done")
 
-  defp close_js(target, _phase) do
-    "mark_done_close"
-    |> JS.push(target: target)
+  defp close_js(_phase) do
+    JS.push("mark_done_close", target: "#tasks-mark-done")
     |> JS.focus(to: "[data-role=task-status-badge]")
     |> JS.focus(to: "[data-role=mark-done-in-review-button]")
   end
