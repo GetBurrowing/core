@@ -213,7 +213,6 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "Repo through the lifecycle executor — that's fine, this exemption is about " <>
           "'must not be supervised away', not 'provably never touches Repo'."
     },
-
     %{
       path: "lib/platform_web/live/tasks/mark_done_component.ex",
       primitive: :task_async,
