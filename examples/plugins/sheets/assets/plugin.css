@@ -1,0 +1,419 @@
+/* Sheets. Rule zero: styled only with core's CSS custom properties (ADR 0065
+   section 6), never a raw colour value, so it follows light and dark mode
+   and every theme preset. test/plugin_css_test.mjs enforces it. */
+
+.sh-page {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1rem;
+  color: var(--color-base-content);
+  background: var(--color-base-100);
+  font-family: var(--font-sans);
+}
+.sh-page *,
+.sh-page *::before,
+.sh-page *::after {
+  box-sizing: border-box;
+}
+
+.sh-icon {
+  width: 1.1em;
+  height: 1.1em;
+  flex-shrink: 0;
+  vertical-align: -0.2em;
+}
+
+/* Header: the name truncates first; buttons and the status never do. */
+.sh-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 44px;
+  margin-bottom: 0.75rem;
+}
+.sh-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: var(--font-weight-semibold);
+}
+.sh-button {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-height: 44px;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+}
+.sh-button:focus-visible,
+.sh-back:focus-visible,
+.sh-name:focus-visible,
+.sh-row:focus-visible,
+.sh-link:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+.sh-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: transparent;
+  color: var(--color-base-content);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sh-name {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: transparent;
+  color: var(--color-base-content);
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: var(--font-weight-semibold);
+  text-align: left;
+  cursor: text;
+}
+.sh-name-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-rename {
+  flex: 1;
+  min-width: 0;
+}
+.sh-rename-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 0.5rem;
+  border: var(--border) solid var(--edge);
+  border-radius: var(--radius-field);
+  background: var(--color-base-100);
+  color: var(--color-base-content);
+  font: inherit;
+  font-size: 1.25rem;
+}
+.sh-name-error {
+  margin: -0.25rem 0 0.75rem;
+  color: var(--color-error);
+}
+
+/* The save status: a fixed slot sized for its longest text, so nothing
+   moves when it changes. */
+.sh-status {
+  flex-shrink: 0;
+  width: 11rem;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--color-secondary);
+}
+.sh-status[data-save="failed"] {
+  color: var(--color-error);
+}
+.sh-link {
+  min-height: 44px;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Phone: "Not saved" takes its own full-width line under the formula bar. */
+.sh-failline {
+  display: none;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0 0 0.5rem;
+  color: var(--color-error);
+}
+
+/* List */
+.sh-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--border) solid var(--edge);
+}
+.sh-row {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.75rem 0.25rem;
+  border: 0;
+  border-bottom: var(--border) solid var(--edge);
+  background: transparent;
+  color: var(--color-base-content);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sh-row:hover {
+  background: var(--color-base-200);
+}
+.sh-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-row-time {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--color-secondary);
+}
+.sh-row-newer {
+  flex-wrap: wrap;
+  color: var(--color-secondary);
+}
+.sh-row-newer .sh-row-name {
+  flex-basis: 100%;
+}
+.sh-row-note,
+.sh-newer-line {
+  color: var(--color-secondary);
+  white-space: normal;
+}
+.sh-none p {
+  margin: 0.5rem 0;
+}
+.sh-fault {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--color-error);
+}
+
+/* Formula bar: the address and the raw content, in mono; a second line
+   says why a formula can't compute. */
+.sh-fbar {
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: 0.5rem;
+  border: var(--border) solid var(--edge);
+  border-radius: var(--radius-field);
+  background: var(--color-base-100);
+}
+.sh-fbar-addr {
+  padding: 0 0.5rem;
+  border-right: var(--border) solid var(--edge);
+  font-family: var(--font-mono);
+  color: var(--color-secondary);
+}
+.sh-fbar-raw {
+  min-width: 0;
+  padding: 0.5rem;
+  overflow-x: auto;
+  white-space: pre;
+  font-family: var(--font-mono);
+}
+.sh-fbar-reason {
+  grid-column: 2;
+  padding: 0 0.5rem;
+  color: var(--color-base-content);
+}
+.sh-fbar-reason:empty {
+  display: none;
+}
+
+/* G9: the script didn't load. The values stay, read-only. */
+.sh-noscript {
+  display: none;
+  margin: 0 0 0.5rem;
+  color: var(--color-base-content);
+}
+.sh-sheet[data-plugin-js="failed"] .sh-noscript {
+  display: block;
+}
+.sh-sheet[data-plugin-js="failed"] .sh-fbar,
+.sh-sheet[data-plugin-js="failed"] .sh-status {
+  display: none;
+}
+
+/* The grid scrolls sideways inside its own box; the page never does. */
+.sh-scroll {
+  position: relative;
+  max-width: 100%;
+  overflow-x: auto;
+  border: var(--border) solid var(--edge);
+  border-radius: var(--radius-box);
+}
+.sh-grid {
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+.sh-grid th,
+.sh-grid td {
+  height: 44px;
+  border: var(--border) solid var(--edge);
+  padding: 0 0.5rem;
+}
+.sh-colhead,
+.sh-rowhead,
+.sh-corner {
+  position: sticky;
+  background: var(--color-base-200);
+  color: var(--color-secondary);
+  font-weight: var(--font-weight-medium);
+  z-index: 1;
+}
+.sh-colhead,
+.sh-corner {
+  top: 0;
+  width: 7rem;
+  text-align: center;
+}
+.sh-rowhead,
+.sh-corner {
+  left: 0;
+  width: 2.75rem;
+  text-align: center;
+}
+.sh-corner {
+  z-index: 2;
+}
+.sh-cell {
+  width: 7rem;
+  max-width: 7rem;
+  background: var(--color-base-100);
+  color: var(--color-base-content);
+  cursor: cell;
+}
+.sh-cell:focus {
+  outline: none;
+}
+.sh-v {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-num,
+.sh-sum {
+  text-align: right;
+}
+.sh-text,
+.sh-empty {
+  text-align: left;
+}
+.sh-error {
+  color: var(--color-error);
+}
+
+/* Live wire: a formula's range, and the result fed by the edited input. */
+.sh-cell[data-wire] {
+  outline: 2px dashed var(--color-info);
+  outline-offset: -3px;
+}
+/* Selection: secondary when the grid doesn't have focus, primary when it
+   does (listed after the wire so the selected cell wears the ring). */
+.sh-cell[data-sel] {
+  outline: 2px solid var(--color-secondary);
+  outline-offset: -2px;
+}
+.sh-scroll:focus-within .sh-cell[data-sel] {
+  outline-color: var(--color-primary);
+}
+.sh-cell[data-unsaved] {
+  box-shadow: inset 2px 0 0 var(--color-error);
+}
+
+/* The one wash on a changed total. */
+@keyframes sh-wash {
+  from {
+    background: color-mix(in srgb, var(--color-info) 15%, var(--color-base-100));
+  }
+  to {
+    background: var(--color-base-100);
+  }
+}
+.sh-cell[data-wash] {
+  animation: sh-wash 600ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-cell[data-wash] {
+    animation: none;
+    outline: 2px solid var(--color-info);
+    outline-offset: -2px;
+  }
+}
+
+.sh-editor {
+  position: absolute;
+  z-index: 3;
+  padding: 0 0.5rem;
+  border: 2px solid var(--color-primary);
+  border-radius: 0;
+  background: var(--color-base-100);
+  color: var(--color-base-content);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.sh-editor[hidden] {
+  display: none;
+}
+
+.sh-foot {
+  margin-top: 0.75rem;
+}
+.sh-delete {
+  color: var(--color-error);
+}
+
+.sh-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .sh-page {
+    padding: 0.75rem;
+  }
+  .sh-wide {
+    display: none;
+  }
+  .sh-status {
+    width: auto;
+    min-width: 4.5rem;
+  }
+  .sh-status[data-save="failed"] {
+    visibility: hidden;
+  }
+  .sh-failline[data-save="failed"] {
+    display: flex;
+  }
+}

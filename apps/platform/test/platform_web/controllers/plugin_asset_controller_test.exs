@@ -10,7 +10,8 @@ defmodule PlatformWeb.PluginAssetControllerTest do
 
   Mutation probes this file is built to kill:
 
-    1. dropping the symbolic-link refusal (`Assets.walk/2` following links):
+    1. dropping the symbolic-link refusal (the shared guard,
+       `Platform.Plugins.Files.regular_file/3`, following links):
        "a symlink inside assets/ that points outside is refused" and "an
        assets/ folder that is itself a link is refused" fail (the outside
        file is served);

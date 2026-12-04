@@ -8,13 +8,19 @@ defmodule Platform.Plugins.Files do
 
     * `name` must match the loader's `^[a-z][a-z0-9_]{0,31}$`;
     * a path is one or more `/`-separated segments, none empty, `.` or
-      `..`, none carrying a backslash or NUL, and it may not start with `/`;
+      `..`, none carrying a backslash or NUL, none starting with `~`, all
+      UTF-8, and it may not start with `/`;
     * the file's extension is one of `#{Enum.join(~w(.ex .exs .js .mjs .css .svg .md .json), " ")}`;
     * no level between the plugin folder and the file, the plugin folder
       included, may be a symbolic link (every level is `lstat`ed, none is
       followed), and the file itself must be a regular file;
     * a file is at most #{256_000} bytes of UTF-8 text, and a plugin at most
       #{2_000_000} bytes in total.
+
+  This module is the ONE path guard for plugin files: `check_segments/1`
+  (the segment rules) and `regular_file/3` (the `lstat` walk) are also what
+  `Platform.Plugins.Assets` calls for `/plugin-assets/...`, which adds only
+  its own extension allow-list and the plugin-is-on check.
 
   These refusals keep a tool call inside the plugin folder. They are not a
   boundary around the plugin itself, which runs with core's full authority
@@ -60,23 +66,75 @@ defmodule Platform.Plugins.Files do
       String.starts_with?(path, "/") ->
         invalid_path("path must be relative to the plugin folder")
 
-      String.contains?(path, ["\\", <<0>>]) ->
-        invalid_path("path may not contain a backslash or NUL")
-
-      Enum.any?(segments, &(&1 in ["", ".", ".."])) ->
-        invalid_path("path may not contain empty, `.` or `..` segments")
-
-      Path.extname(path) not in @extensions ->
-        invalid_path("file extension must be one of " <> Enum.join(@extensions, " "))
-
       true ->
-        {:ok, segments}
+        with :ok <- check_segments(segments) do
+          if Path.extname(path) in @extensions,
+            do: {:ok, segments},
+            else: invalid_path("file extension must be one of " <> Enum.join(@extensions, " "))
+        end
     end
   end
 
   def check_path(_path), do: invalid_path("path must be a string")
 
   defp invalid_path(message), do: {:error, :invalid_path, message}
+
+  @doc """
+  Checks the segments of a path relative to a plugin folder, with no
+  extension rule. `:ok`, or `{:error, :invalid_path, message}` when the list
+  is empty or a segment is not a string, is empty, `.` or `..`, carries a
+  `/`, a backslash or a NUL, starts with `~`, or is not UTF-8. Nothing is
+  ever joined from a segment that could climb.
+  """
+  @spec check_segments(term()) :: :ok | error()
+  def check_segments([_ | _] = segments) do
+    cond do
+      not Enum.all?(segments, &is_binary/1) ->
+        invalid_path("path segments must be strings")
+
+      not Enum.all?(segments, &String.valid?/1) ->
+        invalid_path("path must be UTF-8")
+
+      Enum.any?(segments, &String.contains?(&1, ["\\", <<0>>])) ->
+        invalid_path("path may not contain a backslash or NUL")
+
+      Enum.any?(segments, &(&1 in ["", ".", ".."] or String.contains?(&1, "/"))) ->
+        invalid_path("path may not contain empty, `.` or `..` segments")
+
+      Enum.any?(segments, &String.starts_with?(&1, "~")) ->
+        invalid_path("path segments may not start with `~`")
+
+      true ->
+        :ok
+    end
+  end
+
+  def check_segments(_segments), do: invalid_path("path is empty")
+
+  @doc """
+  The regular file at `segments` (already checked with `check_segments/1`)
+  inside plugin `name`'s folder under `dir`: `{:ok, absolute_path, stat}`, or
+  an error. Every level from the plugin folder down is `lstat`ed and none is
+  followed, so a symbolic link anywhere on the way, the plugin folder
+  included, is refused; the plugins directory itself may be a link (the
+  install chose it).
+  """
+  @spec regular_file(String.t(), String.t(), [String.t()]) ::
+          {:ok, String.t(), File.Stat.t()} | error()
+  def regular_file(dir, name, segments) do
+    with :ok <- check_no_links(dir, name, segments) do
+      full = Path.join([dir, name | segments])
+
+      case File.lstat(full) do
+        {:ok, %File.Stat{type: :regular} = stat} ->
+          {:ok, full, stat}
+
+        _ ->
+          {:error, :not_found,
+           "#{Enum.join(segments, "/")} does not exist in plugin #{name}"}
+      end
+    end
+  end
 
   @doc "Whether plugin `name` has a folder under `dir` (a real directory, not a link)."
   @spec exists?(String.t(), String.t()) :: boolean()
@@ -225,13 +283,7 @@ defmodule Platform.Plugins.Files do
   end
 
   defp existing_file(dir, name, segments) do
-    with :ok <- check_no_links(dir, name, segments) do
-      full = Path.join([dir, name | segments])
-
-      if lstat_type(full) == :regular,
-        do: {:ok, full},
-        else: {:error, :not_found, "#{Enum.join(segments, "/")} does not exist in plugin #{name}"}
-    end
+    with {:ok, full, _stat} <- regular_file(dir, name, segments), do: {:ok, full}
   end
 
   # [<dir>/<name>, <dir>/<name>/a, <dir>/<name>/a/b, ..., <dir>/<name>/a/b/file]

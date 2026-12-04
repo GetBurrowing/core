@@ -5,18 +5,21 @@ defmodule Platform.Plugins.Assets do
 
   A plugin may ship an `assets/` folder beside its `lib/`. Core serves files
   from it at `/plugin-assets/<plugin>/<path>` (`PlatformWeb.PluginAssetController`)
-  and nowhere else. `resolve/2` is the one place that decides whether a
-  request maps to a file, and it refuses:
+  and nowhere else. `resolve/2` decides whether a request maps to a file.
+  The path rules are NOT written here: the segments and the `lstat` walk go
+  through `Platform.Plugins.Files.check_segments/1` and
+  `Platform.Plugins.Files.regular_file/3`, the one guard the authoring tools
+  use too. This module adds only what is the route's own:
 
     * a plugin that is not ON right now (`Platform.Plugins.Registry.active_module/1`),
-      or an invalid plugin name;
-    * a path segment that is empty, `.`, `..`, or carries a backslash, a NUL
-      or a leading `~`; nothing is ever joined from a segment that could climb;
-    * any extension other than `.js`, `.mjs`, `.css` and `.svg`;
-    * a symbolic link ANYWHERE between the plugin folder and the file,
-      including `assets/` itself, so a link cannot point the route outside
-      the plugin's own folder;
-    * anything that is not a regular file.
+      or an invalid plugin name, is refused;
+    * the file must sit under the plugin's `assets/` folder;
+    * only `.js`, `.mjs`, `.css` and `.svg` are served.
+
+  From the shared guard: a segment that is empty, `.`, `..`, or carries a
+  `/`, a backslash, a NUL or a leading `~` is refused, and so is a symbolic
+  link ANYWHERE between the plugin folder and the file (including
+  `assets/` itself) and anything that is not a regular file.
 
   The plugins directory itself may be a link: the install chose it.
 
@@ -26,7 +29,7 @@ defmodule Platform.Plugins.Assets do
   stop a request path from reading outside a plugin's assets, nothing more.
   """
 
-  alias Platform.Plugins.{Config, Loader, Registry}
+  alias Platform.Plugins.{Config, Files, Loader, Registry}
 
   @content_types %{
     ".js" => "text/javascript",
@@ -53,9 +56,9 @@ defmodule Platform.Plugins.Assets do
     with dir when is_binary(dir) <- Config.plugins_dir(),
          true <- Loader.valid_name?(name),
          module when not is_nil(module) <- Registry.active_module(name),
-         true <- segments != [] and Enum.all?(segments, &safe_segment?/1),
+         :ok <- Files.check_segments(segments),
          {:ok, type} <- Map.fetch(@content_types, Path.extname(List.last(segments))),
-         {:ok, path, stat} <- walk(Path.join(dir, name), ["assets" | segments]) do
+         {:ok, path, stat} <- Files.regular_file(dir, name, ["assets" | segments]) do
       {:ok, %{path: path, content_type: type, stat: stat}}
     else
       _ -> :error
@@ -106,39 +109,5 @@ defmodule Platform.Plugins.Assets do
       |> binary_part(0, 22)
 
     ~s("#{hash}")
-  end
-
-  defp safe_segment?(segment) when is_binary(segment) do
-    segment not in ["", ".", ".."] and not String.contains?(segment, ["\\", <<0>>, "/"]) and
-      not String.starts_with?(segment, "~") and String.valid?(segment)
-  end
-
-  defp safe_segment?(_), do: false
-
-  # Walks from the plugin folder down to the file one segment at a time with
-  # lstat, so a symbolic link at any level is refused rather than followed.
-  defp walk(base, segments) do
-    case File.lstat(base) do
-      {:ok, %File.Stat{type: :directory}} -> walk_down(base, segments)
-      _ -> :error
-    end
-  end
-
-  defp walk_down(path, [last]) do
-    path = Path.join(path, last)
-
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular} = stat} -> {:ok, path, stat}
-      _ -> :error
-    end
-  end
-
-  defp walk_down(path, [segment | rest]) do
-    path = Path.join(path, segment)
-
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :directory}} -> walk_down(path, rest)
-      _ -> :error
-    end
   end
 end
