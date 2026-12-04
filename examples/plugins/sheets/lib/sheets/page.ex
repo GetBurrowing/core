@@ -160,7 +160,8 @@ defmodule Plugins.Sheets.Page do
             Phoenix.PubSub.broadcast_from(Platform.PubSub, self(), topic(id), :sheets_changed)
             changed = changed_totals(before, results)
 
-            {:reply, %{ok: true, changed: Enum.map(changed, & &1.addr), announce: announce(changed)},
+            {:reply,
+             %{ok: true, changed: Enum.map(changed, & &1.addr), announce: announce(changed)},
              assign(socket, cells: cells, results: results)}
 
           {:error, _} ->
@@ -369,7 +370,12 @@ defmodule Plugins.Sheets.Page do
       </div>
       <div id="sh-live" class="sh-sr" aria-live="polite" phx-update="ignore"></div>
       <footer class="sh-foot">
-        <button type="button" class="sh-link sh-delete" phx-click="delete" data-confirm="Delete this sheet?">
+        <button
+          type="button"
+          class="sh-link sh-delete"
+          phx-click="delete"
+          data-confirm="Delete this sheet?"
+        >
           Delete sheet
         </button>
       </footer>
@@ -409,7 +415,9 @@ defmodule Plugins.Sheets.Page do
       data-range={@range}
       data-reason={@reason}
       aria-label={@label}
-    ><span class="sh-v">{@shown}</span></td>
+    >
+      <span class="sh-v">{@shown}</span>
+    </td>
     """
   end
 

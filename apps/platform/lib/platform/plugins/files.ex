@@ -130,8 +130,7 @@ defmodule Platform.Plugins.Files do
           {:ok, full, stat}
 
         _ ->
-          {:error, :not_found,
-           "#{Enum.join(segments, "/")} does not exist in plugin #{name}"}
+          {:error, :not_found, "#{Enum.join(segments, "/")} does not exist in plugin #{name}"}
       end
     end
   end

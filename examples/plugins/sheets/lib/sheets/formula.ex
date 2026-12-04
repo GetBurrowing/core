@@ -60,7 +60,10 @@ defmodule Plugins.Sheets.Formula do
     text = String.trim(raw)
 
     if Regex.match?(@plain, text) or Regex.match?(@grouped, text) do
-      text |> String.replace(",", "") |> String.trim_leading("+") |> Decimal.parse()
+      text
+      |> String.replace(",", "")
+      |> String.trim_leading("+")
+      |> Decimal.parse()
       |> case do
         {decimal, ""} -> {:ok, decimal}
         _ -> :error
@@ -227,10 +230,17 @@ defmodule Plugins.Sheets.Formula do
         {:halt, {{:error, "#{address} can't include itself.", text}, memo}}
       else
         case eval(member, cells, memo, visiting) do
-          {{:number, d}, memo} -> {:cont, {{:ok, Decimal.add(acc, d)}, memo}}
-          {{:sum, d, _}, memo} -> {:cont, {{:ok, Decimal.add(acc, d)}, memo}}
-          {{:error, _, _}, memo} -> {:halt, {{:error, "#{member} can't be computed.", text}, memo}}
-          {_text_or_empty, memo} -> {:cont, {{:ok, acc}, memo}}
+          {{:number, d}, memo} ->
+            {:cont, {{:ok, Decimal.add(acc, d)}, memo}}
+
+          {{:sum, d, _}, memo} ->
+            {:cont, {{:ok, Decimal.add(acc, d)}, memo}}
+
+          {{:error, _, _}, memo} ->
+            {:halt, {{:error, "#{member} can't be computed.", text}, memo}}
+
+          {_text_or_empty, memo} ->
+            {:cont, {{:ok, acc}, memo}}
         end
       end
     end)
