@@ -115,6 +115,9 @@ const methods = {
 
     this.rememberSheet()
     this.unsaved = this.loadUnsaved()
+    // Addresses whose save FAILED (an edit in flight shows its typed value
+    // with no mark: "Saving…" lives in the status slot only).
+    this.failed = new Set(Object.keys(this.unsaved))
 
     this.onKey = (e) => this.handleKey(e)
     this.onClick = (e) => {
@@ -231,12 +234,11 @@ const methods = {
       toggle(td, "data-wire", wire.has(addr))
 
       const span = td.querySelector(".sh-v")
+      toggle(td, "data-unsaved", this.failed.has(addr))
       if (addr in this.unsaved) {
-        td.setAttribute("data-unsaved", "")
         span.textContent = this.unsaved[addr]
         continue
       }
-      td.removeAttribute("data-unsaved")
 
       // The server's own text (a patch can land while the cell was showing
       // a typed value), then the viewer's separators for a number.
@@ -369,7 +371,10 @@ const methods = {
       clearTimeout(timer)
       this.inflight -= 1
       if (reply && reply.ok) {
-        if (this.unsaved[addr] === raw) delete this.unsaved[addr]
+        if (this.unsaved[addr] === raw) {
+          delete this.unsaved[addr]
+          this.failed.delete(addr)
+        }
         this.storeUnsaved()
         if (Object.keys(this.unsaved).length === 0) {
           this.failAnnounced = false
@@ -379,6 +384,7 @@ const methods = {
         this.wash(reply.changed || [])
         if (reply.announce) this.announce(reply.announce)
       } else {
+        this.failed.add(addr)
         this.setSave("failed")
         this.paint()
         if (!this.failAnnounced) {
