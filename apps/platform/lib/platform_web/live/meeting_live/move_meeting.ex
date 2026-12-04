@@ -135,12 +135,17 @@ defmodule PlatformWeb.MeetingLive.MoveMeeting do
   # the room bar's own signal (`MeetingLive.room_live?/1`).
   defp live_now?(meeting_id, fallback) do
     case Meetings.get_meeting(meeting_id) do
-      %Meeting{status: "live"} -> true
+      %Meeting{status: "live"} ->
+        true
+
       %Meeting{chat_space_id: space_id} when is_binary(space_id) ->
         match?(%Platform.Meetings.Room{}, Meetings.get_active_room(space_id))
 
-      %Meeting{} -> false
-      nil -> fallback
+      %Meeting{} ->
+        false
+
+      nil ->
+        fallback
     end
   end
 
