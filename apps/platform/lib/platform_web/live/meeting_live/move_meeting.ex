@@ -95,7 +95,13 @@ defmodule PlatformWeb.MeetingLive.MoveMeeting do
     case socket.assigns[:meeting_move] do
       %{meeting_id: id, can_move: true, targets: [_ | _], state: state} = move
       when is_binary(id) and state != :moving ->
-        assign(socket, :meeting_move, %{move | state: :open, selected_id: nil, error: nil})
+        assign(socket, :meeting_move, %{
+          move
+          | state: :open,
+            selected_id: nil,
+            error: nil,
+            live?: live_now?(id, move.live?)
+        })
 
       _ ->
         socket
@@ -107,10 +113,34 @@ defmodule PlatformWeb.MeetingLive.MoveMeeting do
     case socket.assigns[:meeting_move] do
       %{state: state} = move when state in [:open, :error] ->
         selected = if project_id in [nil, ""], do: nil, else: project_id
-        assign(socket, :meeting_move, %{move | state: :open, selected_id: selected, error: nil})
+
+        assign(socket, :meeting_move, %{
+          move
+          | state: :open,
+            selected_id: selected,
+            error: nil,
+            live?: live_now?(move.meeting_id, move.live?)
+        })
 
       _ ->
         socket
+    end
+  end
+
+  # Whether a call is going on in the meeting NOW (m7). Read from the rows
+  # when the dialog opens and on every pick, not kept from mount: a viewer
+  # who joins makes the room live without this LiveView being told, and a
+  # meeting started elsewhere arrives on whatever topic it arrives on. Live
+  # is the meeting's `live` status or an active LiveKit room for its space,
+  # the room bar's own signal (`MeetingLive.room_live?/1`).
+  defp live_now?(meeting_id, fallback) do
+    case Meetings.get_meeting(meeting_id) do
+      %Meeting{status: "live"} -> true
+      %Meeting{chat_space_id: space_id} when is_binary(space_id) ->
+        match?(%Platform.Meetings.Room{}, Meetings.get_active_room(space_id))
+
+      %Meeting{} -> false
+      nil -> fallback
     end
   end
 

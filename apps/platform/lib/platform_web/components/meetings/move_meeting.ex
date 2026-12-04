@@ -205,10 +205,16 @@ defmodule PlatformWeb.Components.Meetings.MoveMeeting do
             </div>
           </div>
 
+          <%!-- Focus moves to the line when it appears (m6: "focus stays in
+             the dialog"). Left where it was, it sat on the submit button,
+             which Safari never focuses on click, or on the page body. --%>
           <p
             :if={@move.state == :error}
-            class="m-0 flex gap-2 text-sm text-base-content"
+            id="meeting-move-error"
+            class="m-0 flex gap-2 text-sm text-base-content focus:outline-none"
             role="alert"
+            tabindex="-1"
+            phx-mounted={JS.focus()}
             data-role="meeting-move-error"
           >
             <span class="hero-x-circle-mini mt-0.5 size-4 shrink-0 text-error" aria-hidden="true">

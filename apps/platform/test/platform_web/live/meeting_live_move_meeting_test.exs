@@ -217,6 +217,29 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
       refute render(view) =~ "Move anyway"
     end
 
+    test "m7 follows the meeting going live after mount: the call line shows", ctx do
+      view = room(ctx.creator, ctx.meeting)
+      assert reload(ctx.meeting).status == "scheduled"
+
+      # Before it goes live: no call line.
+      open_dialog(view)
+      pick(view, ctx.beta)
+      refute has_element?(view, "[data-role=meeting-move-changes]", "The call keeps going")
+      render_click(view, "move_meeting_close", %{})
+
+      # Goes live without this page re-reading the meeting (the join path).
+      {:ok, _} = Meetings.start_meeting(reload(ctx.meeting))
+
+      open_dialog(view)
+      pick(view, ctx.beta)
+
+      assert has_element?(
+               view,
+               "[data-role=meeting-move-changes]",
+               "The call keeps going; nobody is disconnected."
+             )
+    end
+
     test "m4 then m5: Moving…, then the dialog closes in place and the row reads the new project",
          ctx do
       view = room(ctx.creator, ctx.meeting)
@@ -269,6 +292,9 @@ defmodule PlatformWeb.MeetingLiveMoveMeetingTest do
                "[data-role=meeting-move-error][role=alert]",
                "Couldn't move the meeting. #{gamma.name} already has a meeting with this link."
              )
+
+      # Focus goes to the line when it mounts, so it stays in the dialog.
+      assert has_element?(view, "#meeting-move-error[tabindex='-1'][phx-mounted*='focus']")
 
       # A new pick clears the line; Escape closes the dialog.
       pick(view, ctx.beta)
