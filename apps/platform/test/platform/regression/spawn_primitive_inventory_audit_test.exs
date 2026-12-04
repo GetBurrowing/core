@@ -214,6 +214,19 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "'must not be supervised away', not 'provably never touches Repo'."
     },
 
+    %{
+      path: "lib/platform_web/live/tasks/mark_done_component.ex",
+      primitive: :task_async,
+      justification:
+        "complete_within_limit/2 (task 01a23eab stage 3): Task.async around " <>
+          "Tasks.complete_task/3, so the panel's Mark Done can be bounded with Task.yield " <>
+          "and Task.shutdown. It is started inside the LiveComponent's start_async process, " <>
+          "and Task.async seeds $callers from it (LiveView process, then the test), so the " <>
+          "Repo calls resolve the sandbox owner. Exercised with real Repo writes by " <>
+          "test/platform_web/live/tasks_mark_done_test.exs and the mark_done_confirm cases " <>
+          "in tasks_write_fence_test.exs."
+    },
+
     # ── Safe: $callers propagation empirically verified under async: true
     #    (task 01a089e5 stage 4). Stage 1 only established these three
     #    reach Repo; it did not run anything under the manual-mode sandbox.
