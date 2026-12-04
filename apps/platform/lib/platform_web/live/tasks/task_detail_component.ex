@@ -3058,6 +3058,11 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
         {e2e_here, rest} =
           Enum.split_with(validations, fn v -> v.kind == "e2e_behavior" end)
 
+        # Insertion order (then id), as `Tasks.unpassed_checks/1` counts them,
+        # so "E2E case N" here is the same N the Mark Done confirm names
+        # (task 01a23eab stage 5). The preload carries no order of its own.
+        e2e_here = Enum.sort_by(e2e_here, &{&1.inserted_at, &1.id}, &e2e_order_le/2)
+
         new_e2e_acc = e2e_acc ++ e2e_here
 
         cond do
@@ -3079,6 +3084,19 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   defp split_e2e_behavior_validations(_), do: {[], []}
+
+  defp e2e_order_le({a_at, a_id}, {b_at, b_id}) do
+    case compare_inserted(a_at, b_at) do
+      :lt -> true
+      :gt -> false
+      :eq -> a_id <= b_id
+    end
+  end
+
+  defp compare_inserted(%DateTime{} = a, %DateTime{} = b), do: DateTime.compare(a, b)
+  defp compare_inserted(%NaiveDateTime{} = a, %NaiveDateTime{} = b),
+    do: NaiveDateTime.compare(a, b)
+  defp compare_inserted(_a, _b), do: :eq
 
   # Color/style mapping for validation badges. Reuses DaisyUI badge utility
   # classes so no new CSS is needed.
