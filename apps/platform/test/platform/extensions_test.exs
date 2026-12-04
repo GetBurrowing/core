@@ -1399,6 +1399,7 @@ defmodule Platform.ExtensionsTest do
       # Task 01a241aa stage 4: the `plugins` bundle, additive like `admin`.
       assert Enum.map(plugins, & &1.name) ==
                ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)
+
       {access, admin} = Enum.split_with(extra, &(&1.bundle == "access"))
 
       # Task 01a17b10 stage 4: the `voice_ask` bundle, additive like `admin`.
