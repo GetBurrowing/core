@@ -241,6 +241,8 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     ])
 
     assert {:error, "Failed to compile", text} = Loader.load(root, "sheetish")
+    # One summary line first, then the compiler's own diagnostic.
+    assert text =~ ~r/\Alib\/sheetish\/naming\.ex:2: syntax error: missing terminator: end\n/
 
     {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
 

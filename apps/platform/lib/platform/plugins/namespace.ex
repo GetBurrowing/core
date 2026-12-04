@@ -49,15 +49,33 @@ defmodule Platform.Plugins.Namespace do
     end)
   end
 
-  # The compiler's own diagnostic for a file that does not parse: the
+  # A file that does not parse is reported as one summary line
+  # (`<file>:<line>: syntax error: <message>`, the line the admin page's
+  # head shows first) followed by the compiler's own diagnostic: the
   # position, the message and the source snippet with its markers, as
   # `mix compile` prints it. The file is named relative to the plugin
   # folder (`rel`), so the text never carries the volume path.
   defp parse(source, rel) do
-    {:ok, Code.string_to_quoted!(source, file: rel, columns: true)}
-  rescue
-    error -> {:error, {:syntax, String.trim_trailing(Exception.message(error))}}
+    case Code.string_to_quoted(source, file: rel, columns: true) do
+      {:ok, ast} ->
+        {:ok, ast}
+
+      {:error, {meta, message, token}} ->
+        line = if is_list(meta), do: Keyword.get(meta, :line, 0), else: meta
+        summary = "#{rel}:#{line}: #{format_parse_error(message, token)}"
+        {:error, {:syntax, Enum.join([summary | diagnostic(source, rel)], "\n")}}
+    end
   end
+
+  defp diagnostic(source, rel) do
+    Code.string_to_quoted!(source, file: rel, columns: true)
+    []
+  rescue
+    error -> [String.trim_trailing(Exception.message(error))]
+  end
+
+  defp format_parse_error({prefix, suffix}, token), do: "syntax error: #{prefix}#{token}#{suffix}"
+  defp format_parse_error(message, token), do: "syntax error: #{message}#{token}"
 
   @doc """
   Every module `ast` defines outside `namespace`, as `[{line, name}]`.
