@@ -233,6 +233,9 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
     end
   end
 
+  defp status_badge_id(%Task{id: id, status: status}, focus?),
+    do: "task-status-badge-#{id}-#{status}" <> if(focus?, do: "-focus", else: "")
+
   defp mark_done_history_text(%{person: person, at: at}),
     do: "Marked done from the task panel by #{person} · #{relative_time(at)}"
 
@@ -1459,14 +1462,17 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                 @selected_task,
                 Tasks.needs_human_action_reason(@selected_task, length(@pending_reviews))
               ) %>
-            <%!-- Keyed on the status so a change remounts it; after the
-                 in_review Mark Done (task 01a23eab stage 4, state 5) the
-                 remounted Done badge takes focus. --%>
+            <%!-- State 5 (task 01a23eab stage 4): after the in_review Mark
+                 Done the Done badge takes focus. The id is keyed on the
+                 status AND the focus hand-off, so whichever of the two
+                 arrives last (the board reload races the dialog's result)
+                 remounts the badge and phx-mounted runs once it is Done. --%>
+            <% focus_badge? = @mark_done_focus == @selected_task.id %>
             <span
-              id={"task-status-badge-#{@selected_task.id}-#{@selected_task.status}"}
+              id={status_badge_id(@selected_task, focus_badge?)}
               data-role="task-status-badge"
               tabindex="-1"
-              phx-mounted={@mark_done_focus == @selected_task.id && JS.focus()}
+              phx-mounted={focus_badge? && @selected_task.status == "done" && JS.focus()}
               class={detail_status_class}
             >
               {detail_status_label}

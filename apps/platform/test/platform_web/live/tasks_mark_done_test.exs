@@ -249,7 +249,7 @@ defmodule PlatformWeb.TasksMarkDoneTest do
       _ = open_dialog(view)
       _ = confirm(view)
 
-      done_badge = ~s(#task-status-badge-#{task.id}-done[tabindex="-1"][phx-mounted])
+      done_badge = ~s(#task-status-badge-#{task.id}-done-focus[tabindex="-1"][phx-mounted])
       assert has_element?(view, done_badge)
     end
 
