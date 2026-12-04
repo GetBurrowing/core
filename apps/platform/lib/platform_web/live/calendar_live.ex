@@ -1074,7 +1074,7 @@ defmodule PlatformWeb.CalendarLive do
 
     # The shell may already follow this DM for its unread badge, so the
     # same message can arrive twice: keep it once.
-    if (plan.space && plan.space.id == space_id) and plan.status not in [:idle] and
+    if not is_nil(plan.space) and plan.space.id == space_id and plan.status not in [:idle] and
          not Enum.any?(plan.replies, &(&1.id == message.id)) and agent_message?(message) and
          (is_nil(plan.sent_at) or DateTime.compare(message.inserted_at, plan.sent_at) != :lt) do
       replies = plan.replies ++ [%{id: message.id, content: message.content || ""}]
