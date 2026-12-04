@@ -375,7 +375,9 @@ defmodule Platform.Meetings.MeetingBriefingsActTest do
     assert item(view, key(ctx.t1)).availability == "This task stays in #{origin.name}."
     refute :revert in item(view, key(ctx.t1)).actions
 
-    ctx.meeting |> Ecto.Changeset.change(project_id: origin.id) |> Repo.update!()
+    Repo.get!(Meeting, ctx.meeting.id)
+    |> Ecto.Changeset.change(project_id: origin.id)
+    |> Repo.update!()
 
     view = MeetingBriefings.view(Repo.get!(MeetingBriefing, ctx.briefing.id), scope(ctx.a))
     assert item(view, key(ctx.t1)).availability == "Filed task · backlog"
