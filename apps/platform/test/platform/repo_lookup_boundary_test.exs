@@ -1065,8 +1065,10 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`validation.stage_id` / `updated.stage_id` off a loaded `%Validation{}`"},
     {"platform/tasks/plan_engine.ex", :get!, "Task", 3, :safe_internal,
      "`maybe_inject_deploy_or_complete/1` reads `plan.task_id` off the `%Plan{}` already loaded in the same function, so the id round-trips a value Ecto cast on the way out of the DB. 1 -> 3 for task 01a0665e stage 3: `skip_unevaluated_validations/2` reads `plan.task_id` off a `%Plan{}` it just loaded, and `maybe_lift_to_in_review_for_deploy/2` reloads `task.id` off the `%Task{}` it was handed — same class"},
-    {"platform/tasks/plan_engine.ex", :get!, "Validation", 2, :safe_internal,
-     "reopen_manual_approval/1 and evaluate_validation/3 both assert Platform.UUID.valid?/1 and raise Ecto.NoResultsError — the bang form's DOCUMENTED miss exception — so one lookup no longer raises two different ways depending on the typo"},
+    {"platform/tasks/plan_engine.ex", :get!, "Validation", 1, :safe_internal,
+     "reopen_manual_approval/1 asserts Platform.UUID.valid?/1 and raises Ecto.NoResultsError — the bang form's DOCUMENTED miss exception — so one lookup no longer raises two different ways depending on the typo. 2 -> 1 for task 01a23eab stage 1: evaluate_validation/2's lookup became a row-locked `Repo.one!` (FOR UPDATE, so it serialises with Tasks.complete_task/3's left stamp), still behind the same Platform.UUID.valid?/1 assertion"},
+    {"platform/tasks/plan_engine.ex", :get, "Validation", 1, :safe_internal,
+     "task 01a23eab stage 1: left_refusal_message/1 takes the MCP-supplied validation_id, but its `with` checks Platform.UUID.valid?/1 before the lookup (this file's :platform_uuid_guard entry), so a malformed id returns nil rather than raising Ecto.Query.CastError"},
     {"platform/tasks/review_requests.ex", :get, "Agent", 1, :safe_internal,
      "requester_display_name/1's Agent arm now sits behind fetch_agent_for_display/1's Platform.UUID.valid?/1 branch, so only a canonical 36-character id reaches Repo.get; the slug traffic that dominates submitted_by goes to Platform.Agents.SlugLookup.resolve/2 instead (task 01a0e77c: an ambiguous slug is nil, not a raise). Stage 5 of task 019fa129 also deleted the bare `rescue _` that had been masking the raise"},
     {"platform/tasks/review_requests.ex", :get, "ReviewItem", 1, :safe_internal,
@@ -1261,8 +1263,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a0e266 stage 2: `agent_name/1`'s guard on the amender's agent_id before the `Repo.get(Agent, _)` recorded above; the actor tuple of the public `Tasks.amend_validation_payload/4` is caller-shaped, so the guard is what makes a malformed id resolve no name rather than raise"},
     {"platform/tasks/pipeline_health.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "agent_activity/1 (task 01a08c1e stage 4): attribution_key/1 folds a non-id `payload->>'reported_by'` (the tool surface writes the literal \"agent\" when its context has no agent_id) into the 'unattributed' row, and agent_names/1 filters the union of those keys and the `phase_assignees->execution->>assignee_id` strings before `where: a.id in ^valid` — the values are JSON strings read off runtime_events and tasks rows, never a boundary-supplied id, and the guard is what keeps a stray non-uuid payload value from raising Ecto.Query.CastError inside the admin page render"},
-    {"platform/tasks/plan_engine.ex", :platform_uuid_guard, "-", 4, :safe_internal,
-     "fetch_stage/1's guard plus the two get!(Validation) assertions that raise Ecto.NoResultsError instead of Ecto.Query.CastError, plus open_remediation_stage/2's guard on the gate stage_id (task 01a006e7 stage 3), which folds a malformed id into {:error, :stage_not_found} rather than a CastError"},
+    {"platform/tasks/plan_engine.ex", :platform_uuid_guard, "-", 6, :safe_internal,
+     "fetch_stage/1's guard plus the two Validation lookup assertions (reopen_manual_approval/1, evaluate_validation/2) that raise Ecto.NoResultsError instead of Ecto.Query.CastError, plus open_remediation_stage/2's guard on the gate stage_id (task 01a006e7 stage 3), which folds a malformed id into {:error, :stage_not_found} rather than a CastError. 4 -> 6 for task 01a23eab stage 1: left_refusal_message/1 guards the MCP-supplied validation_id, and left_actor_label/1 guards the `actor_id` string read out of a validation's evidence jsonb before pinning it against agents.id"},
     {"platform/tasks/review_requests.ex", :platform_uuid_guard, "-", 5, :safe_internal,
      "list_items_for_task/1 (task 01a00570 stage 1) guards the task_id an agent hands the read tool: it lands in a `where: rr.task_id == ^task_id` that would raise the same CastError a bare Repo.get would, so the guard folds a malformed id into an empty list. Plus get_review_request/1, fetch_item/1, maybe_reopen_manual_approval/1 (stage 4) plus fetch_agent_for_display/1 (stage 5). The fourth guard is what let stage 5 DELETE the bare `rescue _` that used to end requester_display_name/1: with both arms total the function cannot raise, so the rescue had nothing left to absorb"},
     {"platform/tasks/stacks.ex", :platform_uuid_guard, "-", 2, :safe_internal,
@@ -2280,7 +2282,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `live_project_id_by_slug/2` pin a task id and an org id behind
     # Platform.UUID.valid?/1 (this file's tasks.ex `:platform_uuid_guard`
     # entry, 4 -> 9); the slug is a string column, so it is not cast.
-    "platform/tasks.ex" => 10,
+    #
+    # 10 -> 11 for task 01a23eab stage 1: `lock_task_for_completion/1` pins
+    # `t.id == ^task_id` where the id is read off the `%Task{}` struct
+    # `complete_task/3` was handed — a primary key read back from the column,
+    # canonical by construction.
+    "platform/tasks.ex" => 11,
     # task 01a1559a stage 2: `stack_coverage/2`'s count and
     # `stack_member_count/1`. Both pin `t.stack_id == ^stack_id` (and the
     # first `a.canvas_id == ^canvas_id`); every caller has passed
@@ -2324,7 +2331,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # boundary-supplied `gate_stage_id` that reaches the same function IS
     # guarded, one frame up in `open_remediation_stage/2` (see the
     # `:platform_uuid_guard` row for this file).
-    "platform/tasks/plan_engine.ex" => 3,
+    #
+    # 3 -> 4 for task 01a23eab stage 1: `left_actor_label/1` pins
+    # `a.id == ^id` for an agent id read out of a validation's evidence jsonb,
+    # behind a Platform.UUID.valid?/1 guard on the same value.
+    "platform/tasks/plan_engine.ex" => 4,
     "platform/tasks/review_requests.ex" => 1,
     "platform/tasks/rollup_webhook_processor.ex" => 1,
     "platform/tasks/stacks.ex" => 4,
