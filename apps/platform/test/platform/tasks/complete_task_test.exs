@@ -228,7 +228,7 @@ defmodule Platform.Tasks.CompleteTaskTest do
       refute Map.has_key?(reload(fx.pending).evidence, "left")
     end
 
-    test "a stale base writes no stamp and no transition", %{project: project, user_id: user_id} do
+    test "a stale base writes no stamp and no transition", %{project: project} do
       fx = in_review_task(project)
       stale_base = DateTime.add(fx.task.updated_at, -60, :second)
       before = transitions(fx.task.id)
