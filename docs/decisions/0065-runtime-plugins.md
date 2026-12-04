@@ -1,6 +1,6 @@
 # ADR 0065: Runtime Plugins
 
-- **Status:** Proposed (stage 1 of task 01a241aa: loader, failure rule, contract)
+- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store)
 - **Date:** 2026-12-04
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
@@ -167,8 +167,9 @@ A missing directory, or a file where the directory should be, logs a warning
 and loads nothing. Status (on or off, reason, error, version from the optional
 `version/0`, `loaded_at`, the core build commit of the last good load,
 `last_changed_by`) is kept behind `Registry.put_status/2` and
-`Registry.statuses/0`, so stage 2 can move it to the store under the reserved
-plugin `_core`, collection `plugin_status`, without touching the loader.
+`Registry.statuses/0`. Stage 2 writes it through to the store under the
+reserved plugin `_core`, collection `plugin_status` (§ 7), without touching
+the loader.
 
 ### 4. Namespace guard
 
@@ -211,14 +212,90 @@ adds one generic asset route, `/plugin-assets/:plugin/*path`, and one generic
 ### 7. Store and versioning (stage 2)
 
 Plugins ship no SQL migrations, and nothing from a plugin enters
-`schema_migrations`. Stage 2 adds the task's one core migration: the
-`plugin_records` table (plugin, collection, record_id, jsonb body,
-schema_version). Stage 2 records the versioning and upgrade rules here.
+`schema_migrations`. A runtime plugin whose `migrations_path/0` is not `nil`
+is refused by the loader (§ 2). The task's one core migration,
+`20261204170000_create_plugin_records.exs`, adds `plugin_records`:
+
+| column | type |
+| --- | --- |
+| `plugin`, `collection`, `record_id` | text, not null; unique together |
+| `body` | jsonb, not null, default `{}`; GIN index |
+| `schema_version` | integer, not null |
+| `inserted_at`, `updated_at` | timestamps (usec) |
+
+plus an index on `(plugin, collection)`. No row-level security, like every
+other core table. The same migration then calls `Platform.Skills.seed_defaults/0`,
+so the plugin skill (stage 4) is seeded without a second migration. Its
+`down` drops the table only.
+
+**The API.** `Platform.Plugins.Store`: `get/3`, `put/4`, `delete/3` and
+`list/3` (`where:` equality on top-level body keys via jsonb `@>`, `limit:`,
+`order_by:` inserted/updated time). Bodies are plain JSON with string keys. A
+plugin declares its collections with the optional `collections/0` callback:
+a name, a current `version`, an optional JSON Schema (checked with
+`ExJsonSchema` on every write; a failure is `{:error, {:invalid, messages}}`)
+and `upgrades`, where `upgrades[n]` turns a body at version `n` into one at
+`n + 1`. Writes stamp the collection's current version. An unknown plugin or
+collection is an error, never a silent write.
+
+**Decision: upgrade eagerly on load, and again on read.**
+
+- **On load.** The loader calls `Store.upgrade_collections/2` after
+  validation and before the plugin is switched on. Each collection is
+  upgraded in **one transaction**: every record below the current version is
+  walked step by step (v -> v+1 -> ...) and rewritten at the current version.
+  Each record carries its own version, so a rerun starts where each record
+  is. An upgrade does not change `updated_at`, because it is not an edit.
+- **On read.** A record below the current version can still appear, written
+  by an older node after this one loaded. `get/3` and `list/3` upgrade it in
+  a transaction of its own before returning it.
+
+The cost is a load that walks every stale record before the plugin comes
+up. That is accepted: the alternative (on-read only) leaves old shapes in the
+table indefinitely, and a step that fails would then fail on a member's
+click rather than in the admin's status page.
+
+**Rollback rule.** A step that raises, throws or returns a non-map, a
+missing step, or an upgraded body that fails the schema **rolls back that
+collection's whole transaction**. No record of it changes, none is
+half-upgraded, and the rows stay byte-for-byte as they were at their old
+version. The plugin is switched off with the reason
+`Data upgrade failed: <collection> version N -> N+1` plus the error text.
+Collections upgraded before the failing one stay upgraded, since each is its
+own transaction. On a **reload** of a plugin that is already on, the swap
+rule (§ 3) still holds: the running version stays on and the failure is kept
+as its last error. If an earlier collection did upgrade, the running
+version then sees those records as newer and refuses them (below), which is
+safe but visible. A plugin can never stop the boot through this path: the
+upgrade runs inside the loader's guards, and a database error is a failed
+upgrade like any other.
+
+**Refusal rule: a newer record is never silently read.** A record whose
+`schema_version` is ABOVE the collection's current version was written by a
+newer version of the plugin (a rollback, or a mixed-version cluster).
+`get/3` returns `{:error, {:newer_version, v}}`. `list/3` returns it as
+`%{id, schema_version, newer_version?: true}` with **no body** (the body is
+not decoded at all), so a plugin can list it as "saved by a newer version".
+`put/4` over it is refused with the same error. `delete/3` is allowed.
+
+**Plugin status.** The loader's status (`Platform.Plugins.Registry`) is
+written through to this store under the reserved plugin name `_core`,
+collection `plugin_status` (version 1), one record per plugin. No plugin can
+take `_core`: plugin names start with a letter. The next boot therefore
+knows a plugin's last successful load (time, version, core commit) even when
+the plugin now fails, which is what the admin page's "Worked on the previous
+version" needs. Persisting is best-effort: a database error is logged and
+never reaches the loader.
 
 **Scoping.** `plugin_records` has **no org, space or owner column**, so every
 member sees every record a plugin stores. That fits the example plugin on a
 single-org install. A per-user or per-space plugin would need a second
 migration later, or would have to put the scope into `record_id`.
+
+**Not a boundary.** The store is a convenience, not a security boundary
+(§ 5). A runtime plugin runs with core's full authority and can reach
+`Platform.Repo` directly. Nothing stops it reading another plugin's records
+or `_core`'s.
 
 ### 8. Authoring path and authority (stage 4)
 
@@ -263,13 +340,22 @@ through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
 default. Turning it on for hosted installs is a separate product decision, and
 it probably needs credentials scoped away from core's process first.
 
-### Limits of stage 1
+### Limits of stages 1 and 2
 
 - Each node loads plugins on its own. A `reload` reaches only the node it runs
   on.
 - A plugin whose processes crash past their restart limit stops quietly. Its
   temporary supervisor is not restarted and its status stays "on". The admin
   status page (stage 3) is where that should surface.
+- (Stage 2) Because each node loads on its own, each node also runs the
+  on-load upgrade. The rows are locked (`FOR UPDATE`) inside each
+  collection's transaction, so two nodes upgrading at once serialise, and the
+  second finds nothing left below the version. A node still on the older
+  plugin version then sees the upgraded records as newer and refuses them
+  until it reloads too.
+- (Stage 2) The on-load upgrade reads a collection's stale records into
+  memory in one transaction. A very large collection makes the load slow;
+  batching is a later change if a plugin needs it.
 
 ## The strongest claim, and what would falsify it
 

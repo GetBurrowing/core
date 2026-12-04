@@ -19,6 +19,10 @@ defmodule Platform.Plugins.Loader do
        and none that is build-time only;
     5. `Platform.Extensions.validate/1` passes over the built-in modules, the
        plugins already on, and this one;
+    5a. the plugin's stored records are upgraded to its collections'
+       versions (`Platform.Plugins.Store.upgrade_collections/2`), one
+       transaction per collection; a failing step switches it off with
+       `Data upgrade failed: <collection> version N -> N+1`;
     6. the plugin's `children/0`, if any, start under `Platform.Plugins.Supervisor`;
     7. the plugin is added to `Platform.Plugins.Registry`'s active list.
 
@@ -181,6 +185,7 @@ defmodule Platform.Plugins.Loader do
          {:ok, module} <- extension_module(modules),
          :ok <- check_contract(module),
          :ok <- check_clashes(name, module),
+         :ok <- upgrade_data(name, module),
          {:ok, children_pid} <- start_children(name, module, previous) do
       {:ok, module, beams, children_pid}
     end
@@ -571,6 +576,19 @@ defmodule Platform.Plugins.Loader do
     case Enum.find(Registry.active_entries(), fn {_n, m} -> inspect(m) == owner end) do
       {other, _} -> other
       nil -> owner
+    end
+  end
+
+  # ── Data ─────────────────────────────────────────────────────────────
+
+  # Upgrades the plugin's stored records to its collections' versions, one
+  # transaction per collection, before the plugin is switched on (ADR 0065,
+  # section 7). A failing step leaves that collection's records as they were
+  # and switches the plugin off.
+  defp upgrade_data(name, module) do
+    case Platform.Plugins.Store.upgrade_collections(name, module) do
+      :ok -> :ok
+      {:error, reason, text} -> {:error, reason, text, :compiled}
     end
   end
 
