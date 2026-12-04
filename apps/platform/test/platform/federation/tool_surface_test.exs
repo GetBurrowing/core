@@ -203,7 +203,10 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # delegated meeting summary.
       # +1 `design_critique_complete` in `review`: the return path for a
       # critique dispatched to a native Designer.
-      assert length(tools) == 160
+      # +6 the `plugins` bundle (plugin_list, plugin_read_file,
+      # plugin_write_file, plugin_delete_file, plugin_load, plugin_unload),
+      # task 01a241aa stage 4.
+      assert length(tools) == 166
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names

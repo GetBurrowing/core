@@ -155,7 +155,9 @@ defmodule Platform.Plugins.ToolsTest do
     end
 
     test "is reachable through code mode for a root-admin runtime", %{runtime: runtime} do
-      {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_profile(runtime, ["code_mode", "plugins"])
+      {:ok, _} =
+        Platform.Access.RuntimeProfiles.set_tool_profile(runtime, ["code_mode", "plugins"])
+
       names = Platform.CodeMode.Bindings.tool_names(Repo.get!(AgentRuntime, runtime.id))
       for t <- @all_tools, do: assert(t in names, t)
     end
@@ -178,7 +180,11 @@ defmodule Platform.Plugins.ToolsTest do
       ctx = %{runtime_id: rt.runtime_id}
 
       assert {:error, %{code: "forbidden"}} =
-               call("plugin_write_file", %{"name" => "x", "path" => "lib/x.ex", "content" => ""}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "x", "path" => "lib/x.ex", "content" => ""},
+                 ctx
+               )
 
       assert [%{metadata: %{"result" => "forbidden"}}] = rows("plugin_write_file")
       assert {:error, %{code: "forbidden"}} = call("plugin_list", %{}, ctx)
@@ -196,7 +202,11 @@ defmodule Platform.Plugins.ToolsTest do
       |> Repo.update!()
 
       assert {:error, %{code: "forbidden"}} =
-               call("plugin_write_file", %{"name" => "x", "path" => "lib/x.ex", "content" => ""}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "x", "path" => "lib/x.ex", "content" => ""},
+                 ctx
+               )
 
       refute File.exists?(Path.join(root, "x"))
       assert [%{metadata: %{"result" => "forbidden"}}] = rows("plugin_write_file")
@@ -204,24 +214,47 @@ defmodule Platform.Plugins.ToolsTest do
   end
 
   describe "paths" do
-    test "path traversal, absolute paths and other extensions are refused", %{ctx: ctx, root: root} do
+    test "path traversal, absolute paths and other extensions are refused", %{
+      ctx: ctx,
+      root: root
+    } do
       for path <- ["../escape.ex", "lib/../../escape.ex", "/etc/escape.ex", "lib//x.ex", "./x.ex"] do
         assert {:error, %{code: "invalid_path"}} =
-                 call("plugin_write_file", %{"name" => "p", "path" => path, "content" => "x"}, ctx),
+                 call(
+                   "plugin_write_file",
+                   %{"name" => "p", "path" => path, "content" => "x"},
+                   ctx
+                 ),
                path
       end
 
       assert {:error, %{code: "invalid_path"}} =
-               call("plugin_write_file", %{"name" => "p", "path" => "lib\\x.ex", "content" => ""}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "p", "path" => "lib\\x.ex", "content" => ""},
+                 ctx
+               )
 
       assert {:error, %{code: "invalid_path"}} =
-               call("plugin_write_file", %{"name" => "p", "path" => "run.sh", "content" => ""}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "p", "path" => "run.sh", "content" => ""},
+                 ctx
+               )
 
       assert {:error, %{code: "invalid_name"}} =
-               call("plugin_write_file", %{"name" => "Bad", "path" => "lib/x.ex", "content" => ""}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "Bad", "path" => "lib/x.ex", "content" => ""},
+                 ctx
+               )
 
       assert {:error, %{code: "invalid_name"}} =
-               call("plugin_write_file", %{"name" => "..", "path" => "lib/x.ex", "content" => ""}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "..", "path" => "lib/x.ex", "content" => ""},
+                 ctx
+               )
 
       refute File.exists?(Path.join(root, "escape.ex"))
       refute File.exists?(Path.join(Path.dirname(root), "escape.ex"))
@@ -229,7 +262,9 @@ defmodule Platform.Plugins.ToolsTest do
     end
 
     test "a symbolic link anywhere on the way is refused", %{ctx: ctx, root: root} do
-      outside = Path.join(System.tmp_dir!(), "plugin-outside-#{System.unique_integer([:positive])}")
+      outside =
+        Path.join(System.tmp_dir!(), "plugin-outside-#{System.unique_integer([:positive])}")
+
       File.mkdir_p!(outside)
       File.write!(Path.join(outside, "secret.ex"), "outside")
       on_exit(fn -> File.rm_rf!(outside) end)
@@ -260,14 +295,22 @@ defmodule Platform.Plugins.ToolsTest do
       big = String.duplicate("a", Platform.Plugins.Files.max_file_bytes() + 1)
 
       assert {:error, %{code: "too_large"}} =
-               call("plugin_write_file", %{"name" => "big", "path" => "README.md", "content" => big}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "big", "path" => "README.md", "content" => big},
+                 ctx
+               )
 
       chunk = String.duplicate("a", Platform.Plugins.Files.max_file_bytes())
       n = div(Platform.Plugins.Files.max_plugin_bytes(), byte_size(chunk))
       for i <- 1..n, do: write!(ctx, "big", "doc#{i}.md", chunk)
 
       assert {:error, %{code: "too_large"}} =
-               call("plugin_write_file", %{"name" => "big", "path" => "one-more.md", "content" => chunk}, ctx)
+               call(
+                 "plugin_write_file",
+                 %{"name" => "big", "path" => "one-more.md", "content" => chunk},
+                 ctx
+               )
 
       # Replacing a file counts its new size, not both.
       write!(ctx, "big", "doc1.md", chunk)
@@ -281,7 +324,11 @@ defmodule Platform.Plugins.ToolsTest do
                call("plugin_read_file", %{"name" => "notes", "path" => "assets/plugin.css"}, ctx)
 
       assert {:ok, %{deleted: true}} =
-               call("plugin_delete_file", %{"name" => "notes", "path" => "assets/plugin.css"}, ctx)
+               call(
+                 "plugin_delete_file",
+                 %{"name" => "notes", "path" => "assets/plugin.css"},
+                 ctx
+               )
 
       assert {:error, %{code: "not_found"}} =
                call("plugin_read_file", %{"name" => "notes", "path" => "assets/plugin.css"}, ctx)
@@ -334,7 +381,12 @@ defmodule Platform.Plugins.ToolsTest do
       ctx: ctx,
       root: root
     } do
-      write!(ctx, "broken", "lib/broken/extension.ex", "defmodule Plugins.Broken.Extension do\n  def x(, do: 1\nend\n")
+      write!(
+        ctx,
+        "broken",
+        "lib/broken/extension.ex",
+        "defmodule Plugins.Broken.Extension do\n  def x(, do: 1\nend\n"
+      )
 
       assert {:ok, %{status: "off", reason: reason, errors: errors, previous_version_kept: false}} =
                call("plugin_load", %{"name" => "broken"}, ctx)
@@ -342,6 +394,7 @@ defmodule Platform.Plugins.ToolsTest do
       assert reason == "Failed to compile"
       assert errors =~ "lib/broken/extension.ex"
       refute errors =~ root
+
       assert [%{metadata: %{"result" => "load_failed", "detail" => "Failed to compile"}}] =
                rows("plugin_load")
     end
@@ -446,7 +499,10 @@ defmodule Platform.Plugins.ToolsTest do
   describe "the seeded skill" do
     test "seed_defaults inserts 'Writing a runtime plugin' once, with the module's body" do
       slug = "writing-a-runtime-plugin"
-      count = fn -> Repo.aggregate(from(s in Platform.Skills.Skill, where: s.slug == ^slug), :count) end
+
+      count = fn ->
+        Repo.aggregate(from(s in Platform.Skills.Skill, where: s.slug == ^slug), :count)
+      end
 
       # The migration may already have seeded it on this database.
       Repo.delete_all(from(s in Platform.Skills.Skill, where: s.slug == ^slug))

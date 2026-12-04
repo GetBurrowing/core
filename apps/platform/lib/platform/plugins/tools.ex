@@ -111,14 +111,16 @@ defmodule Platform.Plugins.Tools do
   defp changed?(_), do: false
 
   defp recoverable?(code),
-    do: code in [:invalid_name, :invalid_path, :invalid_content, :not_found, :too_large, :not_text]
+    do:
+      code in [:invalid_name, :invalid_path, :invalid_content, :not_found, :too_large, :not_text]
 
   # ── Tools ───────────────────────────────────────────────────────────
 
   defp dispatch("plugin_list", _args, _actor) do
     case Config.plugins_dir() do
       nil ->
-        {:ok, %{enabled: false, plugins: [], total: 0, has_more: false, env_var: Config.env_var()}}
+        {:ok,
+         %{enabled: false, plugins: [], total: 0, has_more: false, env_var: Config.env_var()}}
 
       dir ->
         plugins = Enum.map(plugin_names(dir), &describe(dir, &1))
@@ -264,8 +266,11 @@ defmodule Platform.Plugins.Tools do
       }
 
       case Loader.call_mark_changed(name, by) do
-        :ok -> :ok
-        other -> Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(other)}")
+        :ok ->
+          :ok
+
+        other ->
+          Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(other)}")
       end
     end
   rescue

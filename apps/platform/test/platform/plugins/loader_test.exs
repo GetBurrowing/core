@@ -473,7 +473,8 @@ defmodule Platform.Plugins.LoaderTest do
     end
 
     test "the plugin folder and the plugins directory become relative wherever a path starts" do
-      text = ~s{** (CompileError) /data/platform/plugins/x/lib/a.ex:1 "/data/platform/plugins/y/lib/b.ex"}
+      text =
+        ~s{** (CompileError) /data/platform/plugins/x/lib/a.ex:1 "/data/platform/plugins/y/lib/b.ex"}
 
       assert Loader.relativize(text, "/data/platform/plugins", "/data/platform/plugins/x") ==
                ~s[** (CompileError) lib/a.ex:1 "y/lib/b.ex"]

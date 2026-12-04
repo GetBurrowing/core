@@ -783,7 +783,10 @@ defmodule Platform.Agents.SystemEventSchedulerT6E2ETest do
     # +1 `design_critique_complete` in the review bundle, the native
     # Designer's critique return path; it adds no historian scheduler
     # endpoint or T6 trigger.
-    @t6_baseline_tool_count 160
+    # +6 the `plugins` bundle (task 01a241aa stage 4: plugin_list,
+    # plugin_read_file, plugin_write_file, plugin_delete_file, plugin_load,
+    # plugin_unload), which adds no historian scheduler endpoint or T6 trigger.
+    @t6_baseline_tool_count 166
 
     defp t6_root, do: Mix.Project.project_file() |> Path.dirname()
 

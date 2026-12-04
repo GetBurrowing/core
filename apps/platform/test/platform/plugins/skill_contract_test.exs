@@ -157,7 +157,10 @@ defmodule Platform.Plugins.SkillContractTest do
         |> Kernel.--(["--color-edge", "--color-subtle"])
 
       assert length(variables) > 20
-      rule_zero = section(Skill.body(), "### Rule zero: style only with core CSS custom properties")
+
+      rule_zero =
+        section(Skill.body(), "### Rule zero: style only with core CSS custom properties")
+
       for v <- variables, do: assert(rule_zero =~ "`#{v}`", v)
     end
   end

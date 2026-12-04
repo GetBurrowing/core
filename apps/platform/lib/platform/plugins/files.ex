@@ -134,8 +134,11 @@ defmodule Platform.Plugins.Files do
          {:ok, segments} <- check_path(path),
          {:ok, full} <- existing_file(dir, name, segments) do
       case File.rm(full) do
-        :ok -> :ok
-        {:error, reason} -> {:error, :io, "could not delete #{path}: #{:file.format_error(reason)}"}
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          {:error, :io, "could not delete #{path}: #{:file.format_error(reason)}"}
       end
     end
   end
@@ -234,7 +237,12 @@ defmodule Platform.Plugins.Files do
   # [<dir>/<name>, <dir>/<name>/a, <dir>/<name>/a/b, ..., <dir>/<name>/a/b/file]
   defp levels(dir, name, segments) do
     root = Path.join(dir, name)
-    {paths, _} = Enum.map_reduce(segments, root, fn seg, acc -> {Path.join(acc, seg), Path.join(acc, seg)} end)
+
+    {paths, _} =
+      Enum.map_reduce(segments, root, fn seg, acc ->
+        {Path.join(acc, seg), Path.join(acc, seg)}
+      end)
+
     [root | paths]
   end
 
@@ -245,9 +253,14 @@ defmodule Platform.Plugins.Files do
 
     Enum.reduce_while(levels(dir, name, dir_segments), :ok, fn level, :ok ->
       case File.mkdir(level) do
-        :ok -> {:cont, :ok}
-        {:error, :eexist} -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, :io, "could not create a folder: #{:file.format_error(reason)}"}}
+        :ok ->
+          {:cont, :ok}
+
+        {:error, :eexist} ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt, {:error, :io, "could not create a folder: #{:file.format_error(reason)}"}}
       end
     end)
   end

@@ -822,8 +822,7 @@ defmodule Platform.Plugins.Loader do
     status =
       if seen?,
         do: base_status(name),
-        else:
-          Map.merge(base_status(name), %{status: :off, module: nil, reason: "Not loaded yet"})
+        else: Map.merge(base_status(name), %{status: :off, module: nil, reason: "Not loaded yet"})
 
     Registry.put_status(name, Map.put(status, :last_changed_by, by))
   end
