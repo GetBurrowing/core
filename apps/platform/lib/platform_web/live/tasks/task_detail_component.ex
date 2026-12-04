@@ -3094,8 +3094,10 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   defp compare_inserted(%DateTime{} = a, %DateTime{} = b), do: DateTime.compare(a, b)
+
   defp compare_inserted(%NaiveDateTime{} = a, %NaiveDateTime{} = b),
     do: NaiveDateTime.compare(a, b)
+
   defp compare_inserted(_a, _b), do: :eq
 
   # Color/style mapping for validation badges. Reuses DaisyUI badge utility
