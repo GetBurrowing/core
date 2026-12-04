@@ -8150,13 +8150,7 @@ defmodule Platform.Tasks do
            :ok <- maybe_prepare_transition(task, new_status),
            {:ok, %{updated: updated, frozen: frozen}} <-
              transition_with_policy2_freeze(task, new_status) do
-        # BEFORE the broadcast: `TaskRouter` reacts to `{:task_updated, _}`
-        # by re-reading the lease, and it must see the hold already gone.
-        maybe_release_needs_human_holds(task, new_status, actor)
-
-        updated = Repo.preload(updated, [:project, :epic, :sponsor, plans: :stages])
-        broadcast_board({:task_updated, updated})
-        maybe_finalize_transition(task, updated, new_status)
+        updated = finish_transition(task, updated, new_status, actor)
 
         Platform.Chat.FreezePolicy.broadcast_frozen(frozen, %{
           reason: :task_in_progress,
@@ -8169,6 +8163,245 @@ defmodule Platform.Tasks do
           error
       end
     end)
+  end
+
+  # The post-commit half of a status transition, shared by `transition_task/3`
+  # and `complete_task/3` (task 01a23eab stage 1) so both run the SAME hooks:
+  # the needs-human hold release, the `{:task_updated, _}` board broadcast and
+  # the lifecycle choke point `maybe_finalize_transition/3` (dependents sweep,
+  # stack recompute, regression handling, status-edge pipelines).
+  #
+  # `previous` is the task as it stood BEFORE the write. Returns the updated
+  # task with the board preloads.
+  defp finish_transition(%Task{} = previous, %Task{} = updated, new_status, actor) do
+    # BEFORE the broadcast: `TaskRouter` reacts to `{:task_updated, _}`
+    # by re-reading the lease, and it must see the hold already gone.
+    maybe_release_needs_human_holds(previous, new_status, actor)
+
+    updated = Repo.preload(updated, [:project, :epic, :sponsor, plans: :stages])
+    broadcast_board({:task_updated, updated})
+    maybe_finalize_transition(previous, updated, new_status)
+    updated
+  end
+
+  @typedoc "One validation `complete_task/3` left unpassed, and how it was left."
+  @type left_check :: %{validation_id: Ecto.UUID.t(), kind: String.t(), as: String.t()}
+
+  @doc """
+  Mark a task `done` without passing the checks it has not passed (task
+  01a23eab stage 1). The single domain path behind the task panel's Mark Done
+  on an `in_review` task and the MCP `task_complete` tool.
+
+  In ONE transaction (inside a `PostCommit` scope, so queued after-commit work
+  is dropped on rollback):
+
+    1. the task row is re-read `FOR UPDATE`; with `:from_statuses`, a current
+       status outside the list returns `{:error, {:status_changed, status}}`;
+    2. the status is written to `done` through the ordinary builder,
+       `transition_task_status/2`, or `transition_task_status_if_unmodified/3`
+       when `:base_updated_at` is given (a refused base returns
+       `{:error, {:stale_base, map}}` unchanged);
+    3. every validation on the current plan whose status is in
+       `Validation.unmet_statuses/0` gains `evidence["left"]` =
+       `%{"as" => "pending" | "failed", "actor_kind", "actor_id", "via", "at"}`
+       (running is left as pending). The STATUS COLUMN IS NOT TOUCHED: a left
+       gate is never `passed` and never `skipped` (`skipped` is met). Prior
+       evidence keys survive the merge.
+
+  Any error rolls all three back, so a refused call writes nothing.
+
+  After commit: the task's router is stopped and its active `execution` and
+  `review` leases are abandoned (the count is returned as `leases_released`),
+  then the same post-write hooks `transition_task/3` runs fire.
+
+  The whole call runs under `TransitionActor.with_actor(actor, via, ...)`, so
+  the `task_phase_transitions` row carries the actor and `via`.
+
+  Options:
+
+    * `:via` (required) — the code path, e.g. `"task_panel"` or
+      `"mcp_task_complete"`;
+    * `:from_statuses` — optional allow-list of statuses to complete from;
+    * `:base_updated_at` — optional compare-and-set token.
+  """
+  @spec complete_task(Task.t(), actor(), keyword()) ::
+          {:ok, Task.t(), %{left: [left_check()], leases_released: non_neg_integer()}}
+          | {:error, term()}
+          | {:error, atom(), map()}
+  def complete_task(%Task{} = task, actor, opts) when is_list(opts) do
+    via = Keyword.fetch!(opts, :via)
+
+    unless is_binary(via) and via != "" do
+      raise ArgumentError,
+            "complete_task/3 requires a non-empty :via string, got: #{inspect(via)}"
+    end
+
+    from_statuses = Keyword.get(opts, :from_statuses)
+    base = Keyword.get(opts, :base_updated_at)
+
+    TransitionActor.with_actor(actor, via, fn ->
+      result =
+        Platform.Tasks.PostCommit.scope(fn ->
+          Repo.transaction(fn ->
+            with {:ok, current} <- lock_task_for_completion(task.id),
+                 :ok <- require_from_status(current, from_statuses),
+                 {:ok, updated} <- write_done_status(current, base) do
+              left = stamp_left_validations(current.id, actor, via)
+              %{previous: current, updated: updated, left: left}
+            else
+              error -> Repo.rollback(error)
+            end
+          end)
+        end)
+
+      case result do
+        {:ok, %{previous: previous, updated: updated, left: left}} ->
+          released = release_working_agents(updated)
+          updated = finish_transition(previous, updated, "done", actor)
+          {:ok, updated, %{left: left, leases_released: released}}
+
+        {:error, {:error, reason}} ->
+          {:error, reason}
+
+        {:error, {:error, reason, details}} ->
+          {:error, reason, details}
+
+        {:error, other} ->
+          {:error, other}
+      end
+    end)
+  end
+
+  defp lock_task_for_completion(task_id) do
+    case Repo.one(from(t in Task, where: t.id == ^task_id, lock: "FOR UPDATE")) do
+      nil -> {:error, :not_found}
+      %Task{} = current -> {:ok, current}
+    end
+  end
+
+  defp require_from_status(%Task{}, nil), do: :ok
+
+  defp require_from_status(%Task{status: status}, allowed) when is_list(allowed) do
+    if status in allowed, do: :ok, else: {:error, {:status_changed, status}}
+  end
+
+  defp write_done_status(%Task{} = current, nil), do: transition_task_status(current, "done")
+
+  defp write_done_status(%Task{} = current, %DateTime{} = base),
+    do: transition_task_status_if_unmodified(current, "done", base)
+
+  # The left stamp. Runs inside `complete_task/3`'s transaction, after the
+  # status write, so a refused write never leaves a stamp behind. Rows are
+  # read `FOR UPDATE` so a concurrent `PlanEngine.evaluate_validation/2`
+  # either lands first (and the row is no longer unmet) or waits and then
+  # sees the stamp and refuses.
+  defp stamp_left_validations(task_id, actor, via) do
+    case current_plan(task_id) do
+      nil ->
+        []
+
+      %Plan{stages: stages} ->
+        stage_ids = Enum.map(stages, & &1.id)
+        {actor_kind, actor_id} = TransitionActor.normalize(actor)
+        at = DateTime.utc_now() |> DateTime.truncate(:microsecond) |> DateTime.to_iso8601()
+
+        from(v in Validation,
+          where: v.stage_id in ^stage_ids and v.status in ^Validation.unmet_statuses(),
+          order_by: [asc: v.inserted_at, asc: v.id],
+          lock: "FOR UPDATE"
+        )
+        |> Repo.all()
+        |> Enum.map(fn %Validation{} = v ->
+          as = if v.status == "failed", do: "failed", else: "pending"
+
+          stamp = %{
+            "as" => as,
+            "actor_kind" => actor_kind,
+            "actor_id" => actor_id,
+            "via" => via,
+            "at" => at
+          }
+
+          v
+          |> Ecto.Changeset.change(evidence: Map.put(v.evidence || %{}, "left", stamp))
+          |> Repo.update!()
+
+          %{validation_id: v.id, kind: v.kind, as: as}
+        end)
+    end
+  end
+
+  # After-commit agent release for `complete_task/3`, mirroring
+  # `maybe_dispatch_teardown(task, "cancelled")`, plus the review lease a task
+  # in review holds. Deliberately NOT added to `maybe_dispatch_teardown(_,
+  # "done")`: the stack rollup fan-out reaches `done` through that path too,
+  # and widening it is outside this change. Returns the number of leases
+  # abandoned.
+  defp release_working_agents(%Task{id: task_id}) do
+    _ = TaskRouterSupervisor.stop_assignment(task_id)
+
+    Enum.reduce(~w(execution review), 0, fn phase, acc ->
+      acc + RuntimeSupervision.abandon_current_lease_for_task(task_id, phase)
+    end)
+  end
+
+  @typedoc "A check on the current plan that has not passed."
+  @type unpassed_check :: %{
+          validation_id: Ecto.UUID.t(),
+          kind: String.t(),
+          status: String.t(),
+          stage_position: integer() | nil,
+          e2e_index: pos_integer() | nil
+        }
+
+  @doc """
+  The checks on `task_id`'s current plan that have not passed: every
+  validation whose status is pending, running or failed, in stage order.
+  Pure read (task 01a23eab). `e2e_index` is the 1-based order of an
+  `e2e_behavior` validation among ALL of the plan's e2e cases (stage
+  position, then insertion order), `nil` for other kinds. `[]` when the task
+  has no current plan.
+  """
+  @spec unpassed_checks(Ecto.UUID.t()) :: [unpassed_check()]
+  def unpassed_checks(task_id) do
+    case current_plan(task_id) do
+      nil ->
+        []
+
+      %Plan{stages: stages} ->
+        ordered =
+          Enum.flat_map(stages, fn stage ->
+            stage.validations
+            |> Enum.sort_by(&{&1.inserted_at, &1.id}, fn {a_at, a_id}, {b_at, b_id} ->
+              case DateTime.compare(a_at, b_at) do
+                :lt -> true
+                :gt -> false
+                :eq -> a_id <= b_id
+              end
+            end)
+            |> Enum.map(&{stage.position, &1})
+          end)
+
+        {rows, _} =
+          Enum.map_reduce(ordered, 0, fn {position, v}, e2e_seen ->
+            {e2e_index, e2e_seen} =
+              if v.kind == "e2e_behavior",
+                do: {e2e_seen + 1, e2e_seen + 1},
+                else: {nil, e2e_seen}
+
+            {{position, v, e2e_index}, e2e_seen}
+          end)
+
+        for {position, v, e2e_index} <- rows, v.status in Validation.unmet_statuses() do
+          %{
+            validation_id: v.id,
+            kind: v.kind,
+            status: v.status,
+            stage_position: position,
+            e2e_index: e2e_index
+          }
+        end
+    end
   end
 
   # Atomic status flip + Policy 2 task-scoped freeze when entering :in_progress.

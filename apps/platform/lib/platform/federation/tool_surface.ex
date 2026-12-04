@@ -8114,6 +8114,19 @@ defmodule Platform.Federation.ToolSurface do
         {:ok, validation} ->
           {:ok, serialize_validation(validation)}
 
+        {:error, :left_when_marked_done} ->
+          {:error,
+           %{
+             error:
+               PlanEngine.left_refusal_message(validation_id) ||
+                 "This check was left when the task was marked done.",
+             code: "left_when_marked_done",
+             recoverable: true,
+             suggestion:
+               "The task was marked done with this check unpassed; it is closed to " <>
+                 "re-ruling. Stop working this stage."
+           }}
+
         {:error, reason} ->
           {:error,
            %{
