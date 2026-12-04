@@ -8,6 +8,7 @@ defmodule PlatformWeb.CalendarLive do
   alias PlatformWeb.CalendarLive.{Agenda, Editor, Mobile}
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.MeetingLive.LiveInvites
+  alias PlatformWeb.MeetingLive.MoveMeeting, as: MoveState
   alias PlatformWeb.TimeEntry
 
   # The phone window (canvas 01a2111c): two weeks back, six ahead, then
@@ -53,6 +54,7 @@ defmodule PlatformWeb.CalendarLive do
            )
        )
      )
+     |> assign(meet_now_failure: nil, meet_now_started: false, meet_now_filter: "")
      |> assign(:page_title, "Calendar")
      |> assign(:zone, zone)
      |> assign(:today, today)
@@ -73,6 +75,7 @@ defmodule PlatformWeb.CalendarLive do
      |> assign(:past, nil)
      |> assign(:meeting_cancel_state, :idle)
      |> assign(:meeting_delete_state, :idle)
+     |> MoveState.seed()
      |> assign(:projects, [])
      |> assign(feed_url: nil, feed_old: nil, feed_modal: false, feed_exists?: false)
      |> assign(ext_error: nil, ext_url: nil, ext_label: nil)
@@ -573,22 +576,44 @@ defmodule PlatformWeb.CalendarLive do
   def handle_event("new_event", _, socket),
     do: {:noreply, new_event_at(socket, socket.assigns.today, 14 * 60)}
 
-  # Meet now: an instant room through the meetings list's own create path
-  # (`MeetingLive.start_instant_room/3`). A plain press lands in the viewer's
-  # default project; the button's menu sends `project_id`, which is checked
-  # here against the viewer's own projects, read fresh: a client can send
-  # any id. No calendar event is written here and nothing goes to an
-  # external calendar. A viewer without the meetings module, with no
-  # project, or naming a project that is not theirs gets a flash and no room.
+  # Meet now: an instant room through the one instant-room create path
+  # (`MeetingLive.create_instant_room/3`). A plain press lands in the
+  # viewer's default project; the button's menu and the failure line's Try
+  # again send `project_id`, which is checked here against the viewer's own
+  # projects, read fresh: a client can send any id. No calendar event is
+  # written here and nothing goes to an external calendar. A viewer without
+  # the meetings module, with no project, or naming a project that is not
+  # theirs gets a flash and no room. A room that could not be created draws
+  # the failure line naming its project (`:meet_now_failure`), whose Try
+  # again retries in that same project.
+  #
+  # Once a room is made the page is on its way into it: a second press
+  # already in flight is dropped, so one press is one room.
+  def handle_event("meet_now", _params, %{assigns: %{meet_now_started: true}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("meet_now", params, socket) do
     if socket.assigns.meetings_on do
-      case meet_now_project_id(socket.assigns.current_user_record, params) do
+      user = socket.assigns.current_user_record
+
+      case meet_now_project_id(user, params) do
         {:ok, project_id} ->
-          PlatformWeb.MeetingLive.start_instant_room(
-            assign(socket, :m_create, false),
-            Platform.Mobile.AppEntities.meet_now_name(DateTime.utc_now()),
-            project_id
-          )
+          socket = assign(socket, :m_create, false)
+
+          case PlatformWeb.MeetingLive.create_instant_room(
+                 user.id,
+                 Platform.Mobile.AppEntities.meet_now_name(DateTime.utc_now()),
+                 project_id
+               ) do
+            {:ok, meeting} ->
+              {:noreply,
+               socket
+               |> assign(meet_now_started: true, meet_now_failure: nil)
+               |> PlatformWeb.MeetingLive.enter_instant_room(meeting)}
+
+            {:error, _reason} ->
+              {:noreply, meet_now_failed(socket, project_id)}
+          end
 
         {:error, :no_project} ->
           {:noreply, put_flash(socket, :error, "Create a project before starting a meeting.")}
@@ -599,6 +624,21 @@ defmodule PlatformWeb.CalendarLive do
     else
       {:noreply, put_flash(socket, :error, "You don't have access to meetings.")}
     end
+  end
+
+  def handle_event("meet_now_dismiss", _params, socket),
+    do: {:noreply, assign(socket, :meet_now_failure, nil)}
+
+  # The project list's filter, shown above 8 projects: a case-insensitive
+  # substring of the project name. Enter in the field submits nothing.
+  def handle_event("meet_now_filter", params, socket) do
+    query =
+      case params do
+        %{"q" => q} when is_binary(q) -> String.slice(q, 0, 200)
+        _ -> socket.assigns.meet_now_filter
+      end
+
+    {:noreply, assign(socket, :meet_now_filter, query)}
   end
 
   # A range dragged on the week grid (calendar_selection.js): the editor
@@ -643,6 +683,12 @@ defmodule PlatformWeb.CalendarLive do
   # `close_editor`, and nothing else listens for Escape, so a keypress
   # closes exactly one layer.
   # The phone sheets and menu close first: they sit over everything else.
+  # The Move dialog sits over everything, details included (task 01a23c2b
+  # stage 3), so it closes first.
+  def handle_event("escape", _, %{assigns: %{meeting_move: %{state: state}}} = socket)
+      when state in [:open, :error],
+      do: {:noreply, MoveState.close(socket)}
+
   def handle_event("escape", _, %{assigns: %{m_menu: true}} = socket),
     do: {:noreply, m_menu(socket, false)}
 
@@ -755,6 +801,25 @@ defmodule PlatformWeb.CalendarLive do
       _ ->
         {:noreply, socket}
     end
+  end
+
+  # ── Move to another project in the details (task 01a23c2b stage 3) ──────
+  #
+  # `PlatformWeb.Components.Meetings.MoveMeeting`'s events, as on /meetings.
+  # The meeting is the one the open details were built from (synced into
+  # `:meeting_move`), never a client value; `move_meeting` goes straight to
+  # `Meetings.move_meeting_for_user/3`, which re-checks everything.
+  def handle_event("move_meeting_open", _params, socket),
+    do: {:noreply, MoveState.open(socket)}
+
+  def handle_event("move_meeting_pick", params, socket),
+    do: {:noreply, MoveState.pick(socket, params["project_id"])}
+
+  def handle_event("move_meeting_close", _params, socket),
+    do: {:noreply, MoveState.close(socket)}
+
+  def handle_event("move_meeting", params, socket) do
+    {:noreply, MoveState.submit(socket, params["project_id"], socket.assigns.current_user_record)}
   end
 
   # ── Delete meeting in the details (task 01a1b281 stage 4) ────────────────
@@ -1070,6 +1135,22 @@ defmodule PlatformWeb.CalendarLive do
     {:noreply, reload(socket)}
   end
 
+  # A meeting appeared, moved or went: Meet now's default may have changed
+  # with it (the project of the newest meeting the viewer can see), and the
+  # calendar redraws as for any other change.
+  def handle_info({event, _meeting} = _msg, socket)
+      when event in [:meeting_created, :meeting_deleted],
+      do: {:noreply, socket |> refresh_meet_now_default() |> m_reopen_ends() |> reload()}
+
+  def handle_info({:meeting_moved, meeting, move}, socket) do
+    {:noreply,
+     socket
+     |> refresh_meet_now_default()
+     |> m_reopen_ends()
+     |> reload()
+     |> MoveState.note_move(meeting, move, socket.assigns.current_user_record)}
+  end
+
   # Calendar data changed: the agenda's ends may hold something now.
   def handle_info(_, socket), do: {:noreply, socket |> m_reopen_ends() |> reload()}
 
@@ -1093,6 +1174,16 @@ defmodule PlatformWeb.CalendarLive do
       end
 
     {:noreply, socket}
+  end
+
+  # A move settled (task 01a23c2b stage 3): done closes the dialog with
+  # `Moved from <A>.` and the reload re-syncs the row to the new project;
+  # refused keeps the dialog open with the reason.
+  def handle_async(:move_meeting, result, socket) do
+    case MoveState.settle(socket, result) do
+      {:ok, _moved, socket} -> {:noreply, socket |> refresh_meet_now_default() |> reload()}
+      {:error, socket} -> {:noreply, socket}
+    end
   end
 
   def handle_async(:cancel_meeting, result, socket) do
@@ -1219,6 +1310,7 @@ defmodule PlatformWeb.CalendarLive do
       |> assign(:selected, nil)
       |> assign(:meeting_cancel_state, :idle)
       |> assign(:meeting_delete_state, :idle)
+      |> MoveState.seed()
       |> LiveInvites.seed()
 
   defp selected_meeting!(%{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}}),
@@ -1238,8 +1330,19 @@ defmodule PlatformWeb.CalendarLive do
       Enum.find(candidates, &(Integer.to_string(DateTime.to_unix(&1.starts_at)) == start)) ||
         List.first(candidates)
 
-    assign(socket, :selected, entry && detail(socket.assigns, entry))
+    socket
+    |> assign(:selected, entry && detail(socket.assigns, entry))
+    |> sync_move()
   end
+
+  # The details' Project row (task 01a23c2b stage 3) follows the selected
+  # meeting; any other selection, or none, clears it.
+  defp sync_move(
+         %{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}} = socket
+       ),
+       do: MoveState.sync(socket, meeting, socket.assigns.current_user_record)
+
+  defp sync_move(socket), do: MoveState.seed(socket)
 
   # Everything the details panel prints for one entry (app.js
   # `renderDetails`), resolved once here so the component stays markup.
@@ -2016,6 +2119,39 @@ defmodule PlatformWeb.CalendarLive do
       do: "read-only · iCal",
       else: "read-only · iCal · " <> skipped_text(sub.skipped_count)
   end
+
+  # The failure line names the project the press used. `attempt` gives
+  # each failure its own line, so a second failure moves focus to Try
+  # again again.
+  defp meet_now_failed(socket, project_id) do
+    project =
+      Enum.find(socket.assigns.meet_now_projects, &(&1.id == project_id)) ||
+        Platform.Tasks.get_project(project_id)
+
+    attempt =
+      case socket.assigns.meet_now_failure do
+        %{attempt: n} -> n + 1
+        _ -> 1
+      end
+
+    assign(socket, :meet_now_failure, %{
+      project_id: project_id,
+      project_name: (project && project.name) || "this project",
+      attempt: attempt
+    })
+  end
+
+  # The project a plain press uses, re-read when a meeting appears, moves
+  # or goes, so the button never names a stale default.
+  defp refresh_meet_now_default(%{assigns: %{meet_now_projects: [_ | _]}} = socket),
+    do:
+      assign(
+        socket,
+        :meet_now_default_id,
+        Platform.Mobile.AppEntities.default_meeting_project_id(socket.assigns.current_user_record)
+      )
+
+  defp refresh_meet_now_default(socket), do: socket
 
   # Which project a Meet now press starts its room in. With a `project_id`
   # the id must be one of the viewer's own projects; without one it is the

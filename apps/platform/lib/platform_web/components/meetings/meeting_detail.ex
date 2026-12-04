@@ -97,6 +97,7 @@ defmodule PlatformWeb.Components.Meetings.MeetingDetail do
 
   import PlatformWeb.Components.Meetings.CancelMeeting, only: [cancel_meeting: 1]
   import PlatformWeb.Components.Meetings.DeleteMeeting, only: [delete_meeting: 1]
+  import PlatformWeb.Components.Meetings.MoveMeeting, only: [project_row: 1]
 
   alias Platform.Meetings.CalendarLink
   alias Platform.Meetings.Meeting
@@ -127,6 +128,14 @@ defmodule PlatformWeb.Components.Meetings.MeetingDetail do
   attr(:invite_candidates, :list, required: true)
   attr(:invite_email_option, :string, default: nil)
 
+  attr(:move, :map,
+    default: nil,
+    doc:
+      "the caller's `:meeting_move` for this meeting (task 01a23c2b stage 3); nil draws no Project row"
+  )
+
+  attr(:move_id_prefix, :string, default: "meeting-detail")
+
   def meeting_detail_body(assigns) do
     ~H"""
     <div class="flex flex-col gap-3" data-role="meeting-detail-body-content">
@@ -152,6 +161,9 @@ defmodule PlatformWeb.Components.Meetings.MeetingDetail do
           {@meeting.status}
         </.chip>
       </div>
+
+      <%!-- Project and Move… (task 01a23c2b stage 3). --%>
+      <.project_row move={@move} id_prefix={@move_id_prefix} />
 
       <%!-- The invitee list, and the reason this whole surface is a
          cap-and-clip flex column: it is the one region that grows with
