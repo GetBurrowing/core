@@ -127,6 +127,31 @@ defmodule Platform.Extension do
   authorize every read and write on its own; it inherits nothing from the
   parent page. `Platform.Extensions.validate/0` refuses two extensions
   claiming one page prefix.
+
+  ## Runtime plugins (ADR 0065)
+
+  The same behaviour is implemented by a RUNTIME plugin: source under
+  `<plugins dir>/<name>/lib/`, compiled into the running release at boot by
+  `Platform.Plugins.Loader`, with every module inside `Plugins.<CamelName>`.
+  A runtime plugin may implement every callback in
+  `Platform.Plugins.Contract.plugin_callbacks/0`, which is this behaviour's
+  callbacks minus the build-time-only ones:
+
+    * `migrations_path/0` — a runtime plugin ships no migrations. It may
+      omit the callback; if it implements it, it must return `nil`;
+    * `assets/0` — read at image build time only, so a runtime plugin must
+      not implement it; it ships its own front-end files instead.
+
+  Two optional callbacks exist for runtime plugins, and built-in modules
+  keep using their own `Application` instead:
+
+    * `version/0` — a version string shown in the plugin's status;
+    * `children/0` — child specs core starts under one supervisor per
+      plugin, below `Platform.Plugins.Supervisor`, after the plugin passes
+      validation. A raise or a failed start switches the plugin off.
+
+  A runtime plugin runs with the core process's full authority (ADR 0065,
+  "What a plugin can reach"): this contract is a convenience, not a boundary.
   """
 
   @typedoc """
@@ -385,7 +410,23 @@ defmodule Platform.Extension do
   """
   @callback claims_space_goal?(space_id :: String.t()) :: boolean()
 
-  @optional_callbacks calendar_day_entries: 4,
+  @doc """
+  The plugin's version, shown in its status (runtime plugins, optional).
+  Built-in modules do not need it.
+  """
+  @callback version() :: String.t()
+
+  @doc """
+  Child specs core supervises for a RUNTIME plugin (optional), started under
+  one supervisor per plugin below `Platform.Plugins.Supervisor`. Built-in
+  modules start their processes from their own `Application` and do not
+  implement it.
+  """
+  @callback children() :: [Supervisor.child_spec() | module() | {module(), term()}]
+
+  @optional_callbacks version: 0,
+                      children: 0,
+                      calendar_day_entries: 4,
                       briefing_sections: 0,
                       claims_space_goal?: 1,
                       rail_items: 0,

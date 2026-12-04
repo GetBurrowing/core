@@ -219,10 +219,13 @@ defmodule Platform.ExtensionsTest do
       assert assets.css == nil
       assert assets.tailwind_sources == FixtureExtension.assets().tailwind_sources
 
-      # Stage 3 retired the stage-2 `children/0` seam: a module's processes
-      # are its own Application's, never core's.
+      # Stage 3 retired the stage-2 `children/0` seam: a BUILT-IN module's
+      # processes are its own Application's, never core's. ADR 0065 brings
+      # `children/0` back as an optional callback for RUNTIME plugins only,
+      # read by `Platform.Plugins.Loader`; `Extensions` still starts nothing.
       refute function_exported?(Extensions, :children, 0)
-      refute {:children, 0} in Platform.Extension.behaviour_info(:callbacks)
+      assert {:children, 0} in Platform.Extension.behaviour_info(:optional_callbacks)
+      refute function_exported?(FixtureExtension, :children, 0)
     end
 
     test "assets: the generated @extensions entry and wrapper stylesheet name every input" do

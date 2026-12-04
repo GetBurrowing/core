@@ -1,0 +1,290 @@
+# ADR 0065: Runtime Plugins
+
+- **Status:** Proposed (stage 1 of task 01a241aa: loader, failure rule, contract)
+- **Date:** 2026-12-04
+- **Owners:** Team
+- **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
+- **Extends:** [ADR 0055](0055-extension-contract-and-build-time-modules.md). The
+  `Platform.Extension` contract is unchanged in shape. A second way to supply an
+  implementation is added beside build-time modules; it does not replace them.
+
+## Context
+
+ADR 0055 made every module a build-time choice. A module is a Mix project
+compiled into an image flavour, and `Platform.Extensions.list/0` reads
+`config :platform, :extensions`. Adding a module therefore needs a new image.
+This ADR lets an install load a module from its own data volume at boot,
+with no rebuild. The module is written against the same contract.
+
+### The three "already done?" checks (core `origin/main` 20de34b0, read through the ref)
+
+They were re-run at the start of stage 1. None holds.
+
+1. **Is there a loader that reads anything other than app env?** No.
+   `git grep -n -E 'Code\.append_path|:code\.add_path|Code\.compile_file|Code\.compile_string|ParallelCompiler|Mix\.install|plugins_dir|PLUGINS_DIR' origin/main -- apps/platform/lib`
+   returned zero hits. `git grep -n 'def list' origin/main -- apps/platform/lib/platform/extensions.ex`
+   returned exactly one:
+   `extensions.ex:27: def list, do: Application.get_env(:platform, :extensions, [])`.
+2. **Is there a generic per-extension record store?** No.
+   `git grep -l -i -E 'plugin|extension_name|create table\(:extension' origin/main -- 'apps/*/priv/repo/migrations'`
+   returned zero files.
+3. **Does a later ADR already decide runtime loading?** No. ADR 0055 is still
+   titled "Extension Contract and Build-Time Modules", and its § 10 ("How to add
+   a module") still builds the module into an image flavour. ADRs 0056 to 0064
+   decide other things. `0065` was free on `origin/main`, on every remote branch
+   (`git ls-tree` per ref) and in every open PR at the time of writing.
+
+### The compiler is in the release (measured)
+
+Both release Dockerfiles use the Elixir slim image as their runtime base. That
+image puts a system Elixir on disk, but it runs in a different VM from the
+release. What matters is that the release carries the compiler itself.
+`elixir.app` declares `{applications, [kernel, stdlib, compiler]}`, so every
+Mix release includes `:elixir`, `:eex` and `:compiler`. `:mix` is not in the
+release: `apps/burrow_release/mix.exs` `releases/0` lists platform, game_stream,
+social and goals, and nothing lists `:mix`. `Mix.install` and mix tasks are
+therefore unavailable at runtime. `Kernel.ParallelCompiler` is available.
+
+The measurement used the ordinary core image built from `main` 20de34b0
+(`/app/lib` holds `compiler-9.0.6.4`, `eex-1.20.4`, `elixir-1.20.4` and
+`phoenix_live_view-1.1.27`, and no `mix-*`). Two files were mounted read-only
+at `/probe`:
+
+- `lib/probe.ex` defines `Plugins.Probe.Page`, which has `use Phoenix.LiveView`
+  and a `~H` template, and `Plugins.Probe.Extension`, which has
+  `@behaviour Platform.Extension`.
+- `eval.exs` compiles that file and renders the page.
+
+The release was then evaluated with only placeholder values for the variables
+`config/runtime.exs` requires, and with no network:
+
+```
+podman run --rm --network none -v "$PWD:/probe:ro,z" -e VAULT_MASTER_KEY=… \
+  -e DATABASE_URL=… -e ATTACHMENT_SIGNING_KEY=… -e MEETING_GUEST_SIGNING_KEY=… \
+  -e MEETING_CALENDAR_SIGNING_KEY=… -e SECRET_KEY_BASE=… --entrypoint "" \
+  <core image> /app/bin/platform eval 'Code.eval_file("/probe/eval.exs")'
+```
+
+Output (exit 0):
+
+```
+elixir 1.20.4 otp 28 mix_loaded=false
+elixir.app applications: [:kernel, :stdlib, :compiler]
+compiled: [Plugins.Probe.Extension, Plugins.Probe.Page]
+behaviour: [Platform.Extension]
+rendered: <p id="probe">42</p>
+live_pages: [%{module: :probe, prefix: "probe", live_view: Plugins.Probe.Page, permission: "probe.use"}]
+```
+
+**Decision:** plugins compile inside the running VM with
+`Kernel.ParallelCompiler.compile/2`. There is no builder step and no Dockerfile
+change, so how Play, Social and Goals are built and shipped does not change.
+
+## Decision
+
+### 1. Where plugins come from
+
+`PLATFORM_PLUGINS_DIR` is read in `config/runtime.exs` into
+`config :platform, :plugins_dir` (`Platform.Plugins.Config`). Unset or empty
+means runtime plugins are **off**: no directory is read and no status is
+recorded. Off is the default, and the installer is not changed by this task.
+To switch plugins on, an install adds one line to core's environment,
+`PLATFORM_PLUGINS_DIR=/data/platform/plugins`. That is a `plugins` subdirectory
+of the core data volume, which is already mounted at `/data/platform`.
+
+Each subdirectory `<name>` is one plugin. Its sources are `lib/**/*.ex`, and
+every module sits inside `Plugins.<CamelName>` (`counter` gives `Plugins.Counter`).
+
+### 2. The loader (`Platform.Plugins.Loader`)
+
+For each plugin, in name order:
+
+1. `<name>` must match `^[a-z][a-z0-9_]{0,31}$`. A leading `_` is therefore
+   impossible, which reserves `_core` for core's own records (stage 2).
+2. **Namespace guard, before compiling** (§ 4).
+3. `Kernel.ParallelCompiler.compile/2` with `return_diagnostics: true`.
+   Diagnostics become text with paths **relative to the plugin folder**, never
+   the volume path. Each module's bytecode is kept so a reload can be undone.
+4. Exactly one compiled module declares `@behaviour Platform.Extension`. It must
+   implement every callback in `Platform.Plugins.Contract.required_callbacks/0`.
+   It must implement none of the build-time-only callbacks, except a
+   `migrations_path/0` that returns `nil`.
+5. `Platform.Extensions.validate/1` runs over the built-in modules, the plugins
+   already on, and this plugin. `validate/0` was refactored to
+   `validate(builtins())`, so the boot check `validate!/0` still covers only
+   the built-in modules and still raises for them.
+6. If the plugin implements the new optional `children/0`, those children start
+   under one `:temporary` supervisor per plugin, below the
+   `Platform.Plugins.Supervisor` DynamicSupervisor. The DynamicSupervisor keeps
+   only the module name. A plugin's child specs can hold funs from its own
+   code, and purging that code ends any process holding such a fun.
+7. The plugin joins `Platform.Plugins.Registry`'s active list, which lives in
+   `:persistent_term`.
+
+`Platform.Extensions.list/0` is `builtins() ++ Registry.active()`, still read
+on every call. The plugin list never goes through `Application.put_env/3`.
+`migrations_paths/0` and `assets/0` read the built-in modules only.
+
+The loader is a child of `Platform.Application`, placed after Repo and PubSub
+and before the Endpoint. Its `init/1` does the work synchronously, so a page
+a plugin contributes is served from the first request, and it always returns
+`{:ok, state}`. It is listed in `Platform.Role`'s web children, because every
+node serves plugin pages and so every node compiles the directory.
+
+`Platform.Plugins.reload/1` and `unload/1` go through the loader process.
+`reload` compiles the new version over the running one and keeps it only if
+every step passes. A failed reload keeps the previous version on: its
+bytecode is loaded back, and any of its processes the purge ended are started
+again. On success the loader broadcasts `{:plugin_changed, name, :reloaded}`
+on the PubSub topic `"plugins"`. `unload` broadcasts
+`{:plugin_changed, name, :off}`.
+
+### 3. The failure rule: a plugin can never stop the boot
+
+Each step is wrapped against raise, throw and exit. When any step fails, the
+loader:
+
+- purges every module in the plugin's namespace (`:code.soft_purge`, then
+  `:code.delete`; code still held by one of the plugin's own processes is
+  purged hard);
+- records the plugin **off** with a one-line reason and the full error text;
+- moves on to the next plugin.
+
+The reasons are:
+
+- "Invalid name"
+- "Module outside namespace"
+- "Failed to compile"
+- "No source files"
+- "No extension module" / "More than one extension module"
+- "Missing callbacks"
+- "Uses a build-time callback"
+- "Name clashes with core" / "Name clashes with <other plugin>"
+- "Crashed while starting"
+- "Failed to load", for anything else that raised
+
+A missing directory, or a file where the directory should be, logs a warning
+and loads nothing. Status (on or off, reason, error, version from the optional
+`version/0`, `loaded_at`, the core build commit of the last good load,
+`last_changed_by`) is kept behind `Registry.put_status/2` and
+`Registry.statuses/0`, so stage 2 can move it to the store under the reserved
+plugin `_core`, collection `plugin_status`, without touching the loader.
+
+### 4. Namespace guard
+
+Before anything compiles, every file is parsed with `Code.string_to_quoted/2`
+and every `defmodule` / `defprotocol` is resolved. Resolution covers nesting,
+`alias` (including `as:` and multi-alias), `__MODULE__` and `Elixir.` prefixes.
+A `defimpl` counts by its `for:` target. A module outside `Plugins.<CamelName>`,
+or one whose name cannot be resolved without running code, refuses the whole
+plugin before compilation. This is what stops a plugin from **redefining**
+core modules such as `Platform.Extensions` by declaring them.
+
+It is a guard against mistakes, not a security boundary (§ 5). Code that runs
+at compile time (`Module.create/3`, `Code.eval_string/1`) can still define any
+module, and no deny-list is attempted. A `defimpl` of a protocol has no effect
+for protocols the release consolidated. The modules it defines
+(`<Protocol>.Plugins.<CamelName>...`) are also outside the namespace, so a
+purge does not remove them.
+
+### 5. What a plugin can reach
+
+**A runtime plugin is the install admin's code, running with the core
+process's full authority.** It compiles into the core VM alongside every
+release module. The namespace guard stops it from redefining core modules,
+but nothing stops it from **calling** them: `Platform.Repo` and raw SQL, the
+vault, `System.get_env/1` and therefore every secret in core's environment,
+`apply/3`, ports and files. The plugin record store (§ 7) is a convenience a
+well-behaved plugin uses instead of SQL. It is not a boundary, and no AST
+deny-list is presented as enforcement, because `apply/3` and
+`String.to_atom/1` get around any such list. Loading a plugin is the same
+trust decision as deploying a core change.
+
+### 6. Route seam (stage 3)
+
+Pages reuse ADR 0055's compiled seam `live "/m/:prefix"` through
+`ExtensionPageLive`, which reads `Extensions.live_page_for/1` per request. A
+plugin's `live_pages/0` is therefore served with no new page route. Stage 3
+adds one generic asset route, `/plugin-assets/:plugin/*path`, and one generic
+`PluginHook` LiveView hook.
+
+### 7. Store and versioning (stage 2)
+
+Plugins ship no SQL migrations, and nothing from a plugin enters
+`schema_migrations`. Stage 2 adds the task's one core migration: the
+`plugin_records` table (plugin, collection, record_id, jsonb body,
+schema_version). Stage 2 records the versioning and upgrade rules here.
+
+**Scoping.** `plugin_records` has **no org, space or owner column**, so every
+member sees every record a plugin stores. That fits the example plugin on a
+single-org install. A per-user or per-space plugin would need a second
+migration later, or would have to put the scope into `record_id`.
+
+### 8. Authoring path and authority (stage 4)
+
+Stage 4 records this here: a `plugins` MCP bundle, gated by `plugins.manage`
+through the normal `Access.can?` check, and a seeded skill.
+
+### 9. Contract stability
+
+The callbacks of `Platform.Extension` now have dependents outside the repo,
+plus a seeded skill that lists them (`Platform.Plugins.Contract.plugin_callbacks/0`,
+which is the behaviour's callbacks minus `@build_time_only`:
+`assets/0` and `migrations_path/0`). These changes are now **breaking** and
+need a deprecation window:
+
+- removing or renaming a callback;
+- changing the shape a callback returns;
+- turning an optional callback into a required one.
+
+Adding a new optional callback is not breaking. The plugin skill's drift test
+(stage 4) fails until the skill covers it. Seeded skills are insert-only
+(`Platform.Skills.seed_defaults/0`), so changing the skill after it ships
+needs an update path. That is a recorded follow-up.
+
+This stage added two optional callbacks for runtime plugins:
+
+- `version/0`;
+- `children/0`, which ADR 0055 stage 3 had retired for built-in modules.
+  Built-in modules still start their own processes, and `Platform.Extensions`
+  still starts none.
+
+### 10. Where a trust tier would hook in
+
+A signature or review check would sit **in the loader, between reading the
+source and compiling it**, next to the namespace guard. A plugin that fails it
+would be switched off like any other failure. **None of this is built here.**
+There is no sandboxing, signing, review flow, marketplace or upload page.
+
+**The hosted case.** On a hosted install, core's environment holds credentials
+that the customer's admin does not otherwise see. With plugins on, that admin
+could read them through a plugin, and so could an agent acting for that admin
+through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
+default. Turning it on for hosted installs is a separate product decision, and
+it probably needs credentials scoped away from core's process first.
+
+### Limits of stage 1
+
+- Each node loads plugins on its own. A `reload` reaches only the node it runs
+  on.
+- A plugin whose processes crash past their restart limit stops quietly. Its
+  temporary supervisor is not restarted and its status stays "on". The admin
+  status page (stage 3) is where that should surface.
+
+## The strongest claim, and what would falsify it
+
+**Claim:** a broken plugin cannot stop core from booting or from serving.
+Whatever is in the plugins directory, `Platform.Plugins.Loader.init/1` returns
+`{:ok, _}`, the built-in modules and the other plugins stay listed, and the
+broken plugin is off with its error text.
+
+**Falsifying measurement:** put a plugin in the directory that fails at each
+step (a syntax error, a compile error, a raising compiler, a core tool name, a
+raising `children/0`, a core module name, an invalid directory name), plus a
+missing directory and a file in its place. Then boot. Any raise out of
+`init/1`, any built-in module missing from `Platform.Extensions.list/0`, any
+other plugin switched off, or any change to the bytecode of a core module the
+plugin named falsifies the claim. `apps/platform/test/platform/plugins/loader_test.exs`
+runs each of these. On the image, the task's end-to-end check does the same
+by deleting an `end` from a plugin file and restarting the container.
+`/health` must answer, and every core page must load.

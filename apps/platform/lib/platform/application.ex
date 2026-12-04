@@ -50,7 +50,9 @@ defmodule Platform.Application do
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
-    # shadow the other. Raises naming both owners.
+    # shadow the other. Raises naming both owners. Built-in modules only: a
+    # runtime plugin that clashes is switched off by Platform.Plugins.Loader
+    # instead (ADR 0065).
     Platform.Extensions.validate!()
 
     role = Platform.Role.role()
@@ -356,6 +358,13 @@ defmodule Platform.Application do
            do: Platform.SupportAccess.Sweeper,
            else: []
          ),
+         # Runtime plugins (ADR 0065): the parent of plugin processes, then
+         # the loader, which compiles the plugins directory synchronously in
+         # its init and never returns an error from it, so a plugin can never
+         # stop the boot. After Repo and PubSub, before the Endpoint serves a
+         # page a plugin contributes. Reads nothing when the directory is unset.
+         Platform.Plugins.Supervisor,
+         Platform.Plugins.Loader,
          # Start to serve requests, typically the last entry
          PlatformWeb.Endpoint
        ]))

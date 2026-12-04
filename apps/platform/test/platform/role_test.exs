@@ -190,6 +190,8 @@ defmodule Platform.RoleTest do
                Platform.Chat.AttachmentReaper,
                Platform.Chat.AdHocFreezeListener,
                Platform.SupportAccess.Sweeper,
+               Platform.Plugins.Supervisor,
+               Platform.Plugins.Loader,
                Platform.Responsibilities.Registry,
                Platform.Responsibilities.Router,
                Platform.Responsibilities.CutoverMonitor,

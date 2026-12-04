@@ -7,6 +7,8 @@
 - **Extends:** [ADR 0053](0053-install-manifest-and-renderers.md) (the install manifest gains a
   module selection; not superseded)
 - **Related:** [ADR 0001](0001-repository-shape-and-boundary.md), [ADR 0048](0048-experimentation-substrate.md)
+- **Extended by:** [ADR 0065](0065-runtime-plugins.md) (runtime plugins: the same contract, loaded
+  from the install's data volume with no rebuild)
 
 ## Context
 

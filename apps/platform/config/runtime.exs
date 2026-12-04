@@ -17,6 +17,13 @@ config :platform, Platform.Updates,
   core_dir: env_or.("BURROW_UPDATER_CORE_DIR", "/run/burrow/updater/core"),
   status_path: env_or.("BURROW_UPDATER_STATUS", "/run/burrow/updater/status/status.json")
 
+# Runtime plugins (ADR 0065): the directory `Platform.Plugins.Loader` compiles
+# plugins from. Unset or empty = runtime plugins off (nothing is read). Tests
+# set `:plugins_dir` themselves.
+if config_env() != :test do
+  config :platform, :plugins_dir, env_or.("PLATFORM_PLUGINS_DIR", nil)
+end
+
 # Ensure Erlang's :ssl uses CAStore for outbound HTTPS (web push, etc.)
 # hackney (used by WebPushEncryption/HTTPoison) needs cacertfile explicitly
 Application.ensure_all_started(:castore)
