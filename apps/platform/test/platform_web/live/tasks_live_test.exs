@@ -3737,7 +3737,10 @@ defmodule PlatformWeb.TasksLiveTest do
       {:ok, _view, html} = live(conn, ~p"/tasks/#{task.id}")
 
       assert html =~ "Live stage"
-      assert html =~ "test_pass"
+      # The check reads as a word (task 01a23eab stage 5); the kind stays on
+      # the badge's data attribute.
+      assert html =~ ~s(data-validation-kind="test_pass")
+      assert html =~ ~s(<span class="break-words">Tests</span>)
       assert html =~ "Approve Plan"
       assert html =~ "phx-click=\"plan_approve\""
       # Stage 1 of task 019e30be: Reject button now opens an inline
@@ -5666,7 +5669,10 @@ defmodule PlatformWeb.TasksLiveTest do
     # One deliberate edit since: task 01a15907 stage 2 moved the three field
     # values from `text-[11px] ... text-base-content/80` to `text-xs ...
     # text-base-content` (secondary-text part 2), by hand in the string.
-    @unamended_card_on_main "<div data-role=\"e2e-behavior-validation\" data-validation-id=\"B_ID\" class=\"space-y-2 rounded border border-edge bg-base-100/40 p-2 text-xs\"><div class=\"flex items-center gap-2\"><span class=\"size-3 hero-clock text-subtle\"></span><span class=\"badge badge-xs badge-ghost\">pending</span></div><div data-role=\"e2e-setup\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Setup\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Seed case B fixture.</pre></div><div data-role=\"e2e-actions\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Actions\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Open task B and click the dependency badge.</pre></div><div data-role=\"e2e-expected\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Expected\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">The dependency badge renders the linked task title.</pre></div></div>"
+    # And one more: task 01a23eab stage 5 added the case's word name
+    # (`e2e-case-label`, "E2E case 2": B is the second case inserted) after
+    # the status icon, by hand.
+    @unamended_card_on_main "<div data-role=\"e2e-behavior-validation\" data-validation-id=\"B_ID\" class=\"space-y-2 rounded border border-edge bg-base-100/40 p-2 text-xs\"><div class=\"flex items-center gap-2\"><span class=\"size-3 hero-clock text-subtle\"></span><span data-role=\"e2e-case-label\" class=\"break-words font-medium text-base-content\">\n          E2E case 2\n        </span><span class=\"badge badge-xs badge-ghost\">pending</span></div><div data-role=\"e2e-setup\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Setup\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Seed case B fixture.</pre></div><div data-role=\"e2e-actions\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Actions\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Open task B and click the dependency badge.</pre></div><div data-role=\"e2e-expected\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Expected\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">The dependency badge renders the linked task title.</pre></div></div>"
 
     defp e2e_card_nodes(view, validation_id, selector) do
       view

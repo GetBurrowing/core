@@ -1190,6 +1190,11 @@ defmodule Platform.ExtensionsTest do
     }
     @main_meeting_create_limitations "Requires a valid project_id and name. If an explicit slug collides with an existing meeting in the project, a clean changeset error is returned (auto-generated slugs are de-duplicated instead). The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting."
 
+    # Task 01a23eab stage 2: main's task_complete returns/limitations, restored
+    # after the new text is pinned so the frozen oracle covers every other byte.
+    @main_task_complete_returns "%{task_id, status: \"done\", updated_at, previous_updated_at} \u2014 `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status."
+    @main_task_complete_limitations "`base_updated_at` GUARDS THE STATUS WRITE, WHICH IS THE ONLY WRITE THIS TOOL MAKES \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. Attribution scope: this stamps the status write that this tool makes, and nothing else — it does not resolve, evaluate or hide any validation, so a `done` task can sit beside a still-`pending` gate. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\"."
+
     defp with_main_code_mode(definitions) do
       Enum.map(definitions, fn
         %{name: "burrow_run"} = tool ->
@@ -1353,6 +1358,29 @@ defmodule Platform.ExtensionsTest do
               tool
               | parameters: Map.put(tool.parameters, :slug, @main_meeting_create_slug),
                 limitations: @main_meeting_create_limitations
+            }
+
+          tool ->
+            tool
+        end)
+
+      # Task 01a23eab stage 2 moves task_complete onto Tasks.complete_task/3
+      # and rewrites its returns and limitations. Pin the new text, then
+      # restore main's two fields so the frozen oracle still covers every
+      # other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "task_complete"} = tool ->
+            assert tool.returns =~ "previous_updated_at, left, leases_released}"
+            assert tool.limitations =~ "AND THE LEFT STAMPS SHARE ITS TRANSACTION"
+            assert tool.limitations =~ "does NOT pass any validation"
+            assert tool.limitations =~ "gains `evidence.left`"
+            refute tool.limitations =~ "THE ONLY WRITE THIS TOOL MAKES"
+
+            %{
+              tool
+              | returns: @main_task_complete_returns,
+                limitations: @main_task_complete_limitations
             }
 
           tool ->
