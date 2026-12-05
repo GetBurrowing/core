@@ -39,3 +39,8 @@ apps/platform/lib/platform_web/live/settings_live.ex 1540
 SUM:settings_live 1540
 apps/platform/lib/platform_web/live/chat/messages_hooks.ex 2702
 SUM:chat_messages_hooks 2702
+# Added 2026-12-05 (task 01a2450d): plugins loader: peer code moved to
+# Platform.Plugins.Peer and load checks to Platform.Plugins.Loader.Checks;
+# pinned at the post-extraction size so it can only shrink.
+apps/platform/lib/platform/plugins/loader.ex 645
+SUM:plugins_loader 645

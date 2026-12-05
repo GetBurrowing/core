@@ -1,0 +1,200 @@
+defmodule Platform.Plugins.Loader.Checks do
+  @moduledoc """
+  The pure steps of a plugin load (ADR 0065): name and namespace checks,
+  source discovery, compile, the extension contract and name clashes. Each
+  returns `:ok` / `{:ok, ...}` or `{:error, reason, text, stage}` for the
+  pipeline in `Platform.Plugins.Loader` to act on; none switches a plugin on
+  or off itself.
+  """
+
+  alias Platform.Plugins.Contract
+  alias Platform.Plugins.Loader
+  alias Platform.Plugins.Registry
+
+  @doc false
+  def check_name(name) do
+    if Loader.valid_name?(name),
+      do: :ok,
+      else:
+        {:error, "Invalid name",
+         "#{inspect(name)} must be 1 to 32 characters: a lowercase letter, then lowercase " <>
+           "letters, digits or underscores.", :none}
+  end
+
+  @doc false
+  def check_namespace_unique(name, namespace) do
+    case Enum.find(Registry.active_entries(), fn {other, _} ->
+           other != name and Loader.namespace(other) == namespace
+         end) do
+      nil ->
+        :ok
+
+      {other, _} ->
+        {:error, "Name clashes with #{other}",
+         "#{name} and #{other} share the module namespace #{inspect(namespace)}.", :none}
+    end
+  end
+
+  @doc false
+  def source_files(plugin_dir) do
+    case plugin_dir |> Path.join("lib/**/*.ex") |> Path.wildcard() |> Enum.sort() do
+      [] -> {:error, "No source files", "lib/ has no .ex files.", :none}
+      files -> {:ok, files}
+    end
+  end
+
+  # ── Compile ──────────────────────────────────────────────────────────
+
+  @doc false
+  def compile(files) do
+    {:ok, collector} = Agent.start_link(fn -> [] end)
+
+    try do
+      each_module = fn _file, module, binary ->
+        Agent.update(collector, &[{module, binary} | &1])
+      end
+
+      case compiler().compile(files,
+             return_diagnostics: true,
+             each_module: each_module
+           ) do
+        {:ok, modules, _warnings} ->
+          beams = Agent.get(collector, & &1)
+          {:ok, modules, Enum.filter(beams, fn {m, _} -> m in modules end)}
+
+        {:error, errors, _warnings} ->
+          {:error, "Failed to compile", Enum.map_join(errors, "\n", &format_diagnostic/1),
+           :compiled}
+      end
+    rescue
+      error ->
+        {:error, "Failed to compile", Exception.format(:error, error, __STACKTRACE__), :compiled}
+    catch
+      kind, reason -> {:error, "Failed to compile", Exception.format(kind, reason), :compiled}
+    after
+      Agent.stop(collector)
+    end
+  end
+
+  @doc false
+  # `Kernel.ParallelCompiler` in production. A test injects a compiler that
+  # raises to prove the failure rule holds for a crash, not only for a
+  # reported error (`:plugins_compiler`, test seam only).
+  def compiler, do: Application.get_env(:platform, :plugins_compiler, Kernel.ParallelCompiler)
+
+  @doc false
+  def format_diagnostic(%{file: file, position: position, message: message} = diag) do
+    line =
+      case position do
+        {line, _col} -> line
+        line when is_integer(line) -> line
+        _ -> 0
+      end
+
+    "#{file || "nofile"}:#{line}: #{Map.get(diag, :severity, :error)}: #{message}"
+  end
+
+  def format_diagnostic({file, position, message}),
+    do: format_diagnostic(%{file: file, position: position, message: message})
+
+  def format_diagnostic(other), do: inspect(other)
+
+  # ── Contract ─────────────────────────────────────────────────────────
+
+  @doc false
+  def extension_module(modules) do
+    case Enum.filter(modules, &extension?/1) do
+      [module] ->
+        {:ok, module}
+
+      [] ->
+        {:error, "No extension module",
+         "No compiled module declares @behaviour Platform.Extension.", :compiled}
+
+      many ->
+        {:error, "More than one extension module",
+         "Exactly one module may implement Platform.Extension: #{Enum.map_join(Enum.sort(many), ", ", &inspect/1)}.",
+         :compiled}
+    end
+  end
+
+  @doc false
+  def extension?(module) do
+    behaviours =
+      module.module_info(:attributes) |> Keyword.get_values(:behaviour) |> List.flatten()
+
+    Platform.Extension in behaviours
+  end
+
+  @doc false
+  def check_contract(module) do
+    missing =
+      for {fun, arity} <- Contract.required_callbacks(),
+          not function_exported?(module, fun, arity),
+          do: "#{fun}/#{arity}"
+
+    build_time =
+      for {fun, arity} <- Contract.build_time_only(),
+          function_exported?(module, fun, arity),
+          not (fun == :migrations_path and module.migrations_path() == nil),
+          do: "#{fun}/#{arity}"
+
+    cond do
+      missing != [] ->
+        {:error, "Missing callbacks",
+         "#{inspect(module)} does not implement: #{Enum.join(missing, ", ")}.", :compiled}
+
+      build_time != [] ->
+        {:error, "Uses a build-time callback",
+         "#{inspect(module)} implements #{Enum.join(build_time, ", ")}, which a runtime plugin may not " <>
+           "(migrations_path/0 must return nil; assets/0 is read at image build time).",
+         :compiled}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc false
+  def check_clashes(name, module) do
+    others = for {n, m} <- Registry.active_entries(), n != name, do: m
+
+    case Platform.Extensions.validate(Platform.Extensions.builtins() ++ others ++ [module]) do
+      :ok ->
+        :ok
+
+      {:error, messages} ->
+        {:error, clash_reason(messages, module), Enum.join(messages, "\n"), :compiled}
+    end
+  end
+
+  @doc false
+  def clash_reason(messages, module) do
+    mine = inspect(module)
+
+    Enum.find_value(messages, "Breaks the plugin contract", fn message ->
+      case Regex.run(~r/is claimed by (\S+) and by (\S+)/, message) do
+        [_, owner, ^mine] -> "Name clashes with #{owner_label(owner)}"
+        _ -> normalised_owner(message)
+      end
+    end)
+  end
+
+  @doc false
+  def normalised_owner(message) do
+    case Regex.run(~r/ of (\S+) once separators are normalised/, message) do
+      [_, owner] -> "Name clashes with #{owner_label(owner)}"
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def owner_label("core"), do: "core"
+
+  def owner_label(owner) do
+    case Enum.find(Registry.active_entries(), fn {_n, m} -> inspect(m) == owner end) do
+      {other, _} -> other
+      nil -> owner
+    end
+  end
+end

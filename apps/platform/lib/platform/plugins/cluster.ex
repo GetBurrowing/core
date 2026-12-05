@@ -43,7 +43,7 @@ defmodule Platform.Plugins.Cluster do
 
   require Logger
 
-  alias Platform.Plugins.{Config, Files, Loader, Registry}
+  alias Platform.Plugins.{Config, Files, Loader, Peer, Registry}
 
   @default_timeout_ms 30_000
 
@@ -78,7 +78,7 @@ defmodule Platform.Plugins.Cluster do
       case Config.plugins_dir() do
         dir when is_binary(dir) and dir != "" ->
           if Loader.valid_name?(name),
-            do: safe(fn -> Loader.fingerprint(Path.join(dir, name)) end)
+            do: safe(fn -> Peer.fingerprint(Path.join(dir, name)) end)
 
         _ ->
           nil
@@ -95,7 +95,7 @@ defmodule Platform.Plugins.Cluster do
     outcome =
       case result do
         {:ok, _module} -> {:on, (Registry.status(name) || %{})[:version]}
-        {:error, reason, _text} -> {:off, off_detail(name, reason)}
+        {:error, reason, _text} -> {:off, Peer.off_detail(name, reason)}
       end
 
     {result, outcome}
@@ -114,20 +114,10 @@ defmodule Platform.Plugins.Cluster do
           {:unchanged, :not_on}
 
         {:error, reason, _text} ->
-          {:off, off_detail(name, reason)}
+          {:off, Peer.off_detail(name, reason)}
       end
 
     {result, outcome}
-  end
-
-  defp off_detail(name, reason) do
-    kept? = Registry.active_module(name) != nil
-
-    %{
-      reason: reason,
-      previous_version_kept: kept?,
-      version: if(kept?, do: (Registry.status(name) || %{})[:version])
-    }
   end
 
   @doc """
