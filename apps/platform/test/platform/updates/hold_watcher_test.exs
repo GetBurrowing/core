@@ -73,10 +73,22 @@ defmodule Platform.Updates.HoldWatcherTest do
          interval_ms: 60_000}
       )
 
-    # init/1 queued the first :sweep before start_supervised! returned, so a
-    # sync call is ordered after it. Shared sandbox (async: false).
-    :sys.get_state(pid)
+    # The first :sweep goes through a timer even at 0 ms, so wait for its
+    # effect. Shared sandbox (async: false) lets the watcher reach the Repo.
+    assert Process.alive?(pid)
+    assert %Hold{release_digest: @digest} = await_hold(50)
+  end
 
-    assert %Hold{release_digest: @digest} = Holds.current()
+  defp await_hold(0), do: Holds.current()
+
+  defp await_hold(tries) do
+    case Holds.current() do
+      nil ->
+        Process.sleep(20)
+        await_hold(tries - 1)
+
+      hold ->
+        hold
+    end
   end
 end
