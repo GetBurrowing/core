@@ -117,6 +117,7 @@ defmodule Platform.Access.Registry do
     "prototype" => "mcp.prototype",
     "access" => "mcp.access",
     "admin" => "mcp.admin",
+    "plugins" => "mcp.plugins",
     "voice_ask" => "mcp.voice_ask"
   }
 
@@ -365,6 +366,11 @@ defmodule Platform.Access.Registry do
       # hold it through `Scope.grant_root_admin/3`, so an agent (capped at its
       # owner) holds it only when its owner is a root admin. No role migration.
       %{module: "admin", permissions: [%{name: "admin.use", module_admin: true}]},
+      # `0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`: the `plugins` MCP bundle (authoring runtime plugins).
+      # Module-admin like `admin.use`: held only through a root-org admin
+      # owner, capped at the runtime's owner. A loaded plugin runs with
+      # core's full authority, so this is as strong a grant as `admin.use`.
+      %{module: "plugins", permissions: [%{name: "plugins.manage", module_admin: true}]},
       %{module: "orgs", permissions: [%{name: "orgs.read", derived: true}]},
       %{
         module: "install",

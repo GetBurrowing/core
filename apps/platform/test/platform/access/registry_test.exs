@@ -148,9 +148,10 @@ defmodule Platform.Access.RegistryTest do
 
       assert Registry.install_level_permissions() == ["install.admin"]
       # `admin.use` (task 01a17b10 stage 3): the `admin` MCP bundle, held only
-      # through the root-admin rule, like the other two.
+      # through the root-admin rule, like the other two. `plugins.manage`
+      # (task 01a241aa stage 4): the `plugins` MCP bundle, the same way.
       assert Enum.sort(Registry.module_admin_permissions()) ==
-               ["admin.use", "prompts.manage", "tasks.manage"]
+               ["admin.use", "plugins.manage", "prompts.manage", "tasks.manage"]
     end
 
     test "org visibility is the one derived permission (stage 2)" do

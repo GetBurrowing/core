@@ -260,7 +260,14 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # the requirement became CONDITIONAL (required unless `service` is given),
   # which the gate cannot state, so it is `required: false` and the handler
   # refuses an absent state with the same :missing_state code.
-  @surveyed_required_count 236
+  # +9 adds the `plugins` bundle's declarations (task 01a241aa stage 4):
+  # `name` on plugin_read_file, plugin_write_file, plugin_delete_file,
+  # plugin_load and plugin_unload, `path` on the three file tools and
+  # `content` on plugin_write_file. All nine are HONEST: Platform.Plugins.Tools
+  # reads each under its declared key only and Platform.Plugins.Files refuses
+  # an absent one (invalid_name / invalid_path / invalid_content); no alias,
+  # no context fallback, no absence default.
+  @surveyed_required_count 245
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather

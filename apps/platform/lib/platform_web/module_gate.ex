@@ -53,6 +53,7 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.AdminMeetingCohostLive => {:admin, nil},
     PlatformWeb.AdminThemesLive => {:admin, nil},
     PlatformWeb.AdminPrototypesLive => {:admin, nil},
+    PlatformWeb.AdminPluginsLive => {:admin, nil},
     PlatformWeb.AdminInsightsLive => {:admin, nil},
     PlatformWeb.AdminLinkUnfurlsLive => {:admin, nil},
     PlatformWeb.AdminUpdatesLive => {:admin, nil},

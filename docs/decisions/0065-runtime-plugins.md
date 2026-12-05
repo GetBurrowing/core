@@ -1,0 +1,678 @@
+# ADR 0065: Runtime Plugins
+
+- **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill; stage 5 the Sheets example plugin, one path guard and the namespace guard's own module)
+- **Date:** 2026-12-04
+- **Owners:** Team
+- **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
+- **Extends:** [ADR 0055](0055-extension-contract-and-build-time-modules.md). The
+  `Platform.Extension` contract is unchanged in shape. A second way to supply an
+  implementation is added beside build-time modules; it does not replace them.
+
+## Context
+
+ADR 0055 made every module a build-time choice. A module is a Mix project
+compiled into an image flavour, and `Platform.Extensions.list/0` reads
+`config :platform, :extensions`. Adding a module therefore needs a new image.
+This ADR lets an install load a module from its own data volume at boot,
+with no rebuild. The module is written against the same contract.
+
+### The three "already done?" checks (core `origin/main` 20de34b0, read through the ref)
+
+They were re-run at the start of stage 1. None holds.
+
+1. **Is there a loader that reads anything other than app env?** No.
+   `git grep -n -E 'Code\.append_path|:code\.add_path|Code\.compile_file|Code\.compile_string|ParallelCompiler|Mix\.install|plugins_dir|PLUGINS_DIR' origin/main -- apps/platform/lib`
+   returned zero hits. `git grep -n 'def list' origin/main -- apps/platform/lib/platform/extensions.ex`
+   returned exactly one:
+   `extensions.ex:27: def list, do: Application.get_env(:platform, :extensions, [])`.
+2. **Is there a generic per-extension record store?** No.
+   `git grep -l -i -E 'plugin|extension_name|create table\(:extension' origin/main -- 'apps/*/priv/repo/migrations'`
+   returned zero files.
+3. **Does a later ADR already decide runtime loading?** No. ADR 0055 is still
+   titled "Extension Contract and Build-Time Modules", and its § 10 ("How to add
+   a module") still builds the module into an image flavour. ADRs 0056 to 0064
+   decide other things. `0065` was free on `origin/main`, on every remote branch
+   (`git ls-tree` per ref) and in every open PR at the time of writing.
+
+### The compiler is in the release (measured)
+
+Both release Dockerfiles use the Elixir slim image as their runtime base. That
+image puts a system Elixir on disk, but it runs in a different VM from the
+release. What matters is that the release carries the compiler itself.
+`elixir.app` declares `{applications, [kernel, stdlib, compiler]}`, so every
+Mix release includes `:elixir`, `:eex` and `:compiler`. `:mix` is not in the
+release: `apps/burrow_release/mix.exs` `releases/0` lists platform, game_stream,
+social and goals, and nothing lists `:mix`. `Mix.install` and mix tasks are
+therefore unavailable at runtime. `Kernel.ParallelCompiler` is available.
+
+The measurement used the ordinary core image built from `main` 20de34b0
+(`/app/lib` holds `compiler-9.0.6.4`, `eex-1.20.4`, `elixir-1.20.4` and
+`phoenix_live_view-1.1.27`, and no `mix-*`). Two files were mounted read-only
+at `/probe`:
+
+- `lib/probe.ex` defines `Plugins.Probe.Page`, which has `use Phoenix.LiveView`
+  and a `~H` template, and `Plugins.Probe.Extension`, which has
+  `@behaviour Platform.Extension`.
+- `eval.exs` compiles that file and renders the page.
+
+The release was then evaluated with only placeholder values for the variables
+`config/runtime.exs` requires, and with no network:
+
+```
+podman run --rm --network none -v "$PWD:/probe:ro,z" -e VAULT_MASTER_KEY=… \
+  -e DATABASE_URL=… -e ATTACHMENT_SIGNING_KEY=… -e MEETING_GUEST_SIGNING_KEY=… \
+  -e MEETING_CALENDAR_SIGNING_KEY=… -e SECRET_KEY_BASE=… --entrypoint "" \
+  <core image> /app/bin/platform eval 'Code.eval_file("/probe/eval.exs")'
+```
+
+Output (exit 0):
+
+```
+elixir 1.20.4 otp 28 mix_loaded=false
+elixir.app applications: [:kernel, :stdlib, :compiler]
+compiled: [Plugins.Probe.Extension, Plugins.Probe.Page]
+behaviour: [Platform.Extension]
+rendered: <p id="probe">42</p>
+live_pages: [%{module: :probe, prefix: "probe", live_view: Plugins.Probe.Page, permission: "probe.use"}]
+```
+
+**Decision:** plugins compile inside the running VM with
+`Kernel.ParallelCompiler.compile/2`. There is no builder step and no Dockerfile
+change, so how Play, Social and Goals are built and shipped does not change.
+
+## Decision
+
+### 1. Where plugins come from
+
+`PLATFORM_PLUGINS_DIR` is read in `config/runtime.exs` into
+`config :platform, :plugins_dir` (`Platform.Plugins.Config`). Unset or empty
+means runtime plugins are **off**: no directory is read and no status is
+recorded. Off is the default, and the installer is not changed by this task.
+To switch plugins on, an install adds one line to core's environment,
+`PLATFORM_PLUGINS_DIR=/data/platform/plugins`. That is a `plugins` subdirectory
+of the core data volume, which is already mounted at `/data/platform`.
+
+Each subdirectory `<name>` is one plugin. Its sources are `lib/**/*.ex`, and
+every module sits inside `Plugins.<CamelName>` (`counter` gives `Plugins.Counter`).
+
+### 2. The loader (`Platform.Plugins.Loader`)
+
+For each plugin, in name order:
+
+1. `<name>` must match `^[a-z][a-z0-9_]{0,31}$`. A leading `_` is therefore
+   impossible, which reserves `_core` for core's own records (stage 2).
+2. **Namespace guard, before compiling** (§ 4).
+3. `Kernel.ParallelCompiler.compile/2` with `return_diagnostics: true`.
+   Diagnostics become text with paths **relative to the plugin folder**, never
+   the volume path. Each module's bytecode is kept so a reload can be undone.
+4. Exactly one compiled module declares `@behaviour Platform.Extension`. It must
+   implement every callback in `Platform.Plugins.Contract.required_callbacks/0`.
+   It must implement none of the build-time-only callbacks, except a
+   `migrations_path/0` that returns `nil`.
+5. `Platform.Extensions.validate/1` runs over the built-in modules, the plugins
+   already on, and this plugin. `validate/0` was refactored to
+   `validate(builtins())`, so the boot check `validate!/0` still covers only
+   the built-in modules and still raises for them.
+6. If the plugin implements the new optional `children/0`, those children start
+   under one `:temporary` supervisor per plugin, below the
+   `Platform.Plugins.Supervisor` DynamicSupervisor. The DynamicSupervisor keeps
+   only the module name. A plugin's child specs can hold funs from its own
+   code, and purging that code ends any process holding such a fun.
+7. The plugin joins `Platform.Plugins.Registry`'s active list, which lives in
+   `:persistent_term`.
+
+`Platform.Extensions.list/0` is `builtins() ++ Registry.active()`, still read
+on every call. The plugin list never goes through `Application.put_env/3`.
+`migrations_paths/0` and `assets/0` read the built-in modules only.
+
+The loader is a child of `Platform.Application`, placed after Repo and PubSub
+and before the Endpoint. Its `init/1` does the work synchronously, so a page
+a plugin contributes is served from the first request, and it always returns
+`{:ok, state}`. It is listed in `Platform.Role`'s web children, because every
+node serves plugin pages and so every node compiles the directory.
+
+`Platform.Plugins.reload/1` and `unload/1` go through the loader process.
+`reload` compiles the new version over the running one and keeps it only if
+every step passes. A failed reload keeps the previous version on: its
+bytecode is loaded back, and any of its processes the purge ended are started
+again. On success the loader broadcasts `{:plugin_changed, name, :reloaded}`
+on the PubSub topic `"plugins"`. `unload` broadcasts
+`{:plugin_changed, name, :off}`.
+
+### 3. The failure rule: a plugin can never stop the boot
+
+Each step is wrapped against raise, throw and exit. When any step fails, the
+loader:
+
+- purges every module in the plugin's namespace (`:code.soft_purge`, then
+  `:code.delete`; code still held by one of the plugin's own processes is
+  purged hard);
+- records the plugin **off** with a one-line reason and the full error text;
+- moves on to the next plugin.
+
+The reasons are:
+
+- "Invalid name"
+- "Module outside namespace"
+- "Failed to compile"
+- "No source files"
+- "No extension module" / "More than one extension module"
+- "Missing callbacks"
+- "Uses a build-time callback"
+- "Name clashes with core" / "Name clashes with <other plugin>"
+- "Crashed while starting"
+- "Failed to load", for anything else that raised
+
+A missing directory, or a file where the directory should be, logs a warning
+and loads nothing. Status (on or off, reason, error, version from the optional
+`version/0`, `loaded_at`, the core build commit of the last good load,
+`last_changed_by`) is kept behind `Registry.put_status/2` and
+`Registry.statuses/0`. Stage 2 writes it through to the store under the
+reserved plugin `_core`, collection `plugin_status` (§ 7), without touching
+the loader.
+
+### 4. Namespace guard
+
+The guard lives in `Platform.Plugins.Namespace` (split out of the loader in
+stage 5; the loader calls `Namespace.check/3`). Before anything compiles,
+every file is parsed with `Code.string_to_quoted/2`
+and every `defmodule` / `defprotocol` is resolved. Resolution covers nesting,
+`alias` (including `as:` and multi-alias), `__MODULE__` and `Elixir.` prefixes.
+A `defimpl` counts by its `for:` target. A module outside `Plugins.<CamelName>`,
+or one whose name cannot be resolved without running code, refuses the whole
+plugin before compilation. This is what stops a plugin from **redefining**
+core modules such as `Platform.Extensions` by declaring them.
+
+It is a guard against mistakes, not a security boundary (§ 5). Code that runs
+at compile time (`Module.create/3`, `Code.eval_string/1`) can still define any
+module, and no deny-list is attempted. A `defimpl` of a protocol has no effect
+for protocols the release consolidated. The modules it defines
+(`<Protocol>.Plugins.<CamelName>...`) are also outside the namespace, so a
+purge does not remove them.
+
+### 5. What a plugin can reach
+
+**A runtime plugin is the install admin's code, running with the core
+process's full authority.** It compiles into the core VM alongside every
+release module. The namespace guard stops it from redefining core modules,
+but nothing stops it from **calling** them: `Platform.Repo` and raw SQL, the
+vault, `System.get_env/1` and therefore every secret in core's environment,
+`apply/3`, ports and files. The plugin record store (§ 7) is a convenience a
+well-behaved plugin uses instead of SQL. It is not a boundary, and no AST
+deny-list is presented as enforcement, because `apply/3` and
+`String.to_atom/1` get around any such list. Loading a plugin is the same
+trust decision as deploying a core change.
+
+### 6. Pages, assets, the rail entry and admin status (stage 3)
+
+**Pages.** Pages reuse ADR 0055's compiled seam `live "/m/:prefix"` through
+`ExtensionPageLive`, which reads `Extensions.live_page_for/1` per request. A
+plugin's `live_pages/0` is therefore served with no new page route.
+`Platform.Plugins.page_plugin/1` names the plugin behind a prefix. For a
+plugin's page the host element carries `data-plugin` and `data-plugin-v` (the
+plugin's last load time in unix seconds). When the plugin ships
+`assets/plugin.css`, the host renders
+`<link rel="stylesheet" href="/plugin-assets/<plugin>/plugin.css?v=<load time>">`.
+
+**Live notices.** The page subscribes to `"plugins"`. On
+`{:plugin_changed, name, :reloaded}` for its own plugin, it shows one sticky
+full-width line above the nested view: "`<Title>` was updated. Reload to
+keep editing." with a Reload button (a full page load, so the new script is
+fetched). Since stage 6 the button dispatches `plugin:reload` and
+`assets/js/lib/plugin_page_reload.js` calls `location.reload()`, so the page
+reloads at its current URL. Until then it was a server redirect to
+`/m/<prefix>`, which dropped any query the plugin's script had set with
+`history.replaceState` (Sheets' `?sheet=`). The nested view keeps running. On `:off` the line reads
+"`<Title>` is unavailable right now." and the host stops rendering the nested
+view. Its module has been purged, so the next event could only crash it. The
+host survives a nested view's crash: the nested view is its own process, and
+LiveView monitors the parent rather than linking to it.
+
+**Assets.** There is one generic route, `GET /plugin-assets/:plugin/*path`
+(`PluginAssetController`, behind the same session, external-user and
+app-surface plugs as `/proto/...`). It serves files only from
+`<plugins_dir>/<plugin>/assets/` of a plugin that is **on**, and only `.js`,
+`.mjs`, `.css` and `.svg`, with the matching content type and
+`x-content-type-options: nosniff`. Since stage 5 the path rules below are
+not written in the asset code: `Platform.Plugins.Assets.resolve/2` calls
+`Platform.Plugins.Files.check_segments/1` and `Files.regular_file/3`, the
+same guard the authoring tools use (§ 8), and adds only its extension
+allow-list, the `assets/` prefix and the plugin-is-on check. It refuses
+with a 404:
+
+- a path segment that is empty, `.` or `..`, that carries a `/`, a
+  backslash or NUL, that starts with `~`, or that is not UTF-8;
+- a symbolic link anywhere between the plugin folder and the file, including
+  `assets/` itself (every level is `lstat`ed and none is followed);
+- anything that is not a regular file.
+
+Responses carry `cache-control: no-cache` and an ETag from the file's mtime
+and size, and a matching `If-None-Match` answers 304. Every URL core builds
+also carries `?v=<load time>`. These refusals limit what a request path can
+read. They are not a boundary around the plugin, which runs with core's full
+authority (§ 5).
+
+**JavaScript.** Core's hooks are compiled into `app.js`. Core adds one hook,
+`PluginHook` (`assets/js/hooks/plugin_hook.js`). On `mounted` it reads
+`data-plugin` and `data-hook` and `import()`s
+`/plugin-assets/<plugin>/plugin.js?v=<data-plugin-v>`. It then delegates
+`mounted`, `updated`, `destroyed`, `disconnected` and `reconnected` to
+`module.hooks[data-hook]`, with `this` bound to the LiveView hook context. A
+plugin's markup is
+`phx-hook="PluginHook" data-plugin="<name>" data-hook="<Hook>"`. If the
+import fails, or the module has no such hook, the element gets
+`data-plugin-js="failed"`. The plugin's own CSS keys its read-only state
+(canvas G9) on that attribute. On success the attribute is `"loaded"`.
+Since stage 5 the hook re-applies the attribute on `updated` and
+`reconnected`, because a LiveView patch of the element clears it. The
+import URL is built only from a name matching the loader's
+`^[a-z][a-z0-9_]{0,31}$`. `app.js` grows by the hook alone, and the bundle cap
+test is unchanged.
+
+**CSS custom properties core exposes.** Measured on the compiled
+`priv/static/assets/css/app.css` of this branch. A plugin styles itself only
+with these ("rule zero"). They follow light/dark and every theme preset.
+
+- Theme slots, declared per theme and per preset:
+  - grounds: `--color-base-100`, `--color-base-200`, `--color-base-300`;
+  - ink: `--color-base-content`;
+  - every hued slot and its `-content` pair: `--color-primary`,
+    `--color-secondary`, `--color-accent`, `--color-neutral`, `--color-info`,
+    `--color-success`, `--color-warning`, `--color-error`.
+- Core's own slots: `--edge` for borders and gridlines, `--subtle` for quiet
+  text, `--color-focus-ring`, and `--color-interactive`. `--color-edge` and
+  `--color-subtle` also exist on `:root`, but app.css says to read the bare
+  names.
+- Radii: `--radius-box` (cards), `--radius-field` (inputs and buttons),
+  `--radius-selector` (pills), plus the fixed `--radius-sm`, `--radius-md`,
+  `--radius-lg` and `--radius-xl`.
+- Fonts: `--font-sans` (Public Sans unless a preset overrides it) and
+  `--font-mono` (JetBrains Mono). Weights: `--font-weight-normal`, `-medium`,
+  `-semibold` and `-bold`.
+- Border width: `--border`.
+
+Tailwind palette variables such as `--color-zinc-*` appear only because core
+happens to use them. They are not a contract. Core's utility classes are not a
+contract either: Tailwind emits only the classes it scanned in core's source.
+
+**The rail entry.** `IconRail`'s More rows already place every
+`Extensions.rail_items/0` item after Voice and Tasks, so a plugin's item
+needs no change there. Two findings were measured and fixed:
+
+1. *Visibility.* With a Scope, `IconRail.destinations/1` keeps a key only
+   when `Access.module_access?/3` finds a registry rail entry for it, so it
+   fails closed. A plugin that declares `rail_items/0` alone is invisible to
+   everyone. Social's rail entry works because a migration
+   (`20261016190000_grant_social_use_to_builtin_roles`) granted `social.use`
+   to the built-in roles, and a runtime plugin ships no migration. A plugin
+   therefore declares `permissions/0` with a `rail:` entry that names a
+   permission every internal built-in role already carries. `inbox.read` is
+   the one the access registry documents as such. Guests never see the entry,
+   because `guest_admissible` defaults to false.
+2. *Icons.* A plugin's `hero_icon` class may be missing from core's compiled
+   CSS. A plugin item may name `icon_path`, an `.svg` under its `assets/`
+   matching `[A-Za-z0-9_-]+(/...)*.svg`. `Extensions.rail_items/0` then adds
+   `:icon_url`, and the rail paints it as a `currentColor` CSS mask
+   (`.plugin-icon`), in the same box as a heroicon. Without one, a plugin's
+   `hero_icon` is kept only if core's own destinations use that class.
+   Anything else falls back to `hero-puzzle-piece`
+   (`IconRail.dest_hero_icon/1`). Runtime items also carry `:plugin`. Their
+   `:key`, `:path` and `:label` pass through unchanged, so a later native
+   placement can read them. The row markup is Play's and Social's, with no
+   badge.
+
+**Admin status.** `/admin/plugins` (`AdminPluginsLive`) is read-only: it has
+no upload, edit, install or toggle control. It shows:
+
+- A1: runtime plugins are off, with the variable's name and never a path.
+- A2: the directory is empty.
+- A3: on, with the version or load time.
+- A4: off, with the reason, the first three error lines in mono and a "Show
+  full error" expander. The loader already makes every path relative. Since
+  stage 6 the expander shows for every error, however short, and a file that
+  does not parse is reported with the compiler's whole diagnostic (the
+  message, the source snippet and its markers, as `mix compile` prints it,
+  with the file named relative to the plugin folder) rather than one
+  summary line. `plugin_load` returns the same text in `errors`.
+- A5: "Worked on the previous version", shown when the stored last-good
+  `core_commit` differs from the running build.
+- A6: "Data upgrade failed: `<collection>` version N -> N+1", plus "Its
+  records are unchanged at version N."
+
+Two lines go beyond the canvas:
+
+- "The last change didn't load (`<reason>`); the previous version is still
+  on." This covers a failed reload that kept the running version.
+- "Its background processes have stopped." This covers an on plugin whose
+  supervisor died past its restart limit (this node only).
+
+`last_changed_by` is read as `%{agent, for, at}`, with string or atom keys,
+or as a plain line. Stage 4 should write that shape. `/admin` shows one notice
+while any plugin is off ("1 plugin is off. See Plugins." or "N plugins are
+off. See Plugins."), and a Plugins card only on an install with plugins on.
+Neither adds a byte to `/admin` on an install without plugins
+(`rollup_unlinked_pages_identical_test.exs`). Members never see an off
+plugin: it is simply absent from `Extensions.list/0` and so from More.
+
+### 7. Store and versioning (stage 2)
+
+Plugins ship no SQL migrations, and nothing from a plugin enters
+`schema_migrations`. A runtime plugin whose `migrations_path/0` is not `nil`
+is refused by the loader (§ 2). The task's one core migration,
+`20261204170000_create_plugin_records.exs`, adds `plugin_records`:
+
+| column | type |
+| --- | --- |
+| `plugin`, `collection`, `record_id` | text, not null; unique together |
+| `body` | jsonb, not null, default `{}`; GIN index |
+| `schema_version` | integer, not null |
+| `inserted_at`, `updated_at` | timestamps (usec) |
+
+plus an index on `(plugin, collection)`. No row-level security, like every
+other core table. The same migration then calls `Platform.Skills.seed_defaults/0`,
+so the plugin skill (stage 4) is seeded without a second migration. Its
+`down` drops the table only.
+
+**The API.** `Platform.Plugins.Store`: `get/3`, `put/4`, `delete/3` and
+`list/3` (`where:` equality on top-level body keys via jsonb `@>`, `limit:`,
+`order_by:` inserted/updated time). Bodies are plain JSON with string keys. A
+plugin declares its collections with the optional `collections/0` callback:
+a name, a current `version`, an optional JSON Schema (checked with
+`ExJsonSchema` on every write; a failure is `{:error, {:invalid, messages}}`)
+and `upgrades`, where `upgrades[n]` turns a body at version `n` into one at
+`n + 1`. Writes stamp the collection's current version. An unknown plugin or
+collection is an error, never a silent write.
+
+**Decision: upgrade eagerly on load, and again on read.**
+
+- **On load.** The loader calls `Store.upgrade_collections/2` after
+  validation and before the plugin is switched on. Each collection is
+  upgraded in **one transaction**: every record below the current version is
+  walked step by step (v -> v+1 -> ...) and rewritten at the current version.
+  Each record carries its own version, so a rerun starts where each record
+  is. An upgrade does not change `updated_at`, because it is not an edit.
+- **On read.** A record below the current version can still appear, written
+  by an older node after this one loaded. `get/3` and `list/3` upgrade it in
+  a transaction of its own before returning it.
+
+The cost is a load that walks every stale record before the plugin comes
+up. That is accepted: the alternative (on-read only) leaves old shapes in the
+table indefinitely, and a step that fails would then fail on a member's
+click rather than in the admin's status page.
+
+**Rollback rule.** A step that raises, throws or returns a non-map, a
+missing step, or an upgraded body that fails the schema **rolls back that
+collection's whole transaction**. No record of it changes, none is
+half-upgraded, and the rows stay byte-for-byte as they were at their old
+version. The plugin is switched off with the reason
+`Data upgrade failed: <collection> version N -> N+1` plus the error text.
+Collections upgraded before the failing one stay upgraded, since each is its
+own transaction. On a **reload** of a plugin that is already on, the swap
+rule (§ 3) still holds: the running version stays on and the failure is kept
+as its last error. If an earlier collection did upgrade, the running
+version then sees those records as newer and refuses them (below), which is
+safe but visible. A plugin can never stop the boot through this path: the
+upgrade runs inside the loader's guards, and a database error is a failed
+upgrade like any other.
+
+**Refusal rule: a newer record is never silently read.** A record whose
+`schema_version` is ABOVE the collection's current version was written by a
+newer version of the plugin (a rollback, or a mixed-version cluster).
+`get/3` returns `{:error, {:newer_version, v}}`. `list/3` returns it as
+`%{id, schema_version, newer_version?: true}` with **no body** (the body is
+not decoded at all), so a plugin can list it as "saved by a newer version".
+`put/4` over it is refused with the same error. `delete/3` is allowed.
+
+**Plugin status.** The loader's status (`Platform.Plugins.Registry`) is
+written through to this store under the reserved plugin name `_core`,
+collection `plugin_status` (version 1), one record per plugin. No plugin can
+take `_core`: plugin names start with a letter. The next boot therefore
+knows a plugin's last successful load (time, version, core commit) even when
+the plugin now fails, which is what the admin page's "Worked on the previous
+version" needs. Persisting is best-effort: a database error is logged and
+never reaches the loader.
+
+**Scoping.** `plugin_records` has **no org, space or owner column**, so every
+member sees every record a plugin stores. That fits the example plugin on a
+single-org install. A per-user or per-space plugin would need a second
+migration later, or would have to put the scope into `record_id`.
+
+**Not a boundary.** The store is a convenience, not a security boundary
+(§ 5). A runtime plugin runs with core's full authority and can reach
+`Platform.Repo` directly. Nothing stops it reading another plugin's records
+or `_core`'s.
+
+### 8. Authoring path and authority (stage 4)
+
+**Why tools and not a mount.** The installer's compose gives core-platform
+`core-data:/data/platform` and the agent host only `agent-homes:/home`
+(re-read at stage 4 in
+`deployment/installer/tests/golden/single-host-agents-contained/compose.yaml`).
+Agents therefore cannot reach the plugins directory on disk, and must not:
+core is its only writer. The authoring path is a core MCP bundle.
+
+**The `plugins` bundle.** Definitions in `Platform.Federation.PluginTools`,
+behaviour in `Platform.Plugins.Tools.execute/3`, file handling in
+`Platform.Plugins.Files`:
+
+- `plugin_list`: every plugin folder with on/off, reason, version, a kept
+  reload's last error, `last_changed_by` and its files.
+- `plugin_read_file`, `plugin_write_file`, `plugin_delete_file`: paths
+  relative to the plugin folder; no leading `/`, no empty, `.` or `..`
+  segment, no backslash or NUL, no segment starting with `~`, UTF-8 only
+  (since stage 5, when this became the one guard the asset route also
+  calls; `test/platform/plugins/path_guard_test.exs` runs one table of
+  cases against the guard and both callers); no symbolic link at any level from the
+  plugin folder down (each level is `lstat`ed, none followed); extensions
+  `.ex .exs .js .mjs .css .svg .md .json`; UTF-8 text; 256 KB per file and
+  2 MB per plugin. The first write creates the plugin folder (and the
+  plugins directory itself if the install named one that does not exist).
+  A write lands through a temporary file and a rename.
+- `plugin_load`: `Platform.Plugins.reload/1`. Returns `status` (on or off),
+  `reason`, `errors` (the full text, paths relative) and
+  `previous_version_kept`. A failing load of a plugin that is on keeps the
+  running version (§ 3), and the tool description says so.
+- `plugin_unload`: `Platform.Plugins.unload/1`.
+
+While runtime plugins are off every tool but `plugin_list` refuses with
+`plugins_off`.
+
+**Authority.** Agents acting for an install admin, through the normal
+`Access.can?(Scope.for_runtime(runtime), "plugins.manage")` check and
+nothing else. `plugins.manage` is a module-admin permission declared beside
+`admin.use` (module `plugins`): no role carries it, root-org admins hold it
+through `Scope.grant_root_admin/3`, and an agent holds it only through an
+owner who does (the owner cap), and only while its own runtime profile does
+not restrict it away. The bundle maps to `mcp.plugins`. The tool surface
+checks the permission and `Platform.Plugins.Tools` checks it again. The
+tools are reachable through code mode (`burrow_run`) like every other core
+tool, because code mode binds the runtime's effective tools.
+
+Holding `plugins.manage` is as strong as holding `admin.use`: a plugin
+runs with core's full authority (§ 5), so an agent that can write and load
+one can run any code in core and read core's environment. That is the
+hosted-install risk in § 10.
+
+**Audit.** One `platform.plugins.call` row per call, refusals included,
+with the agent as actor, the plugin name as `resource_id`, the owner id,
+the redacted args (a file's `content` becomes its byte size and SHA-256)
+and the result (`ok`, `load_failed`, `error`, `forbidden`).
+
+**Who changed it.** Every successful write, delete, load (failed or not)
+and unload records `last_changed_by` as
+`%{"agent", "agent_id", "for", "owner_id", "at"}` through the loader
+process, so it cannot race a load. The admin page's "Last changed by
+<agent>, for <admin>" line reads it. A plugin whose files were written but
+never loaded this boot is recorded off with the reason "Not loaded yet".
+
+**The seeded skill.** "Writing a runtime plugin" (`Platform.Plugins.Skill.body/0`)
+is appended to `Platform.Skills.do_default_skills/0` and inserted by the
+plugin-records migration's `seed_defaults()` call; there is no second
+migration. It lists every callback of `Contract.plugin_callbacks/0`, the
+store's version rules, the More rail pattern, the forbidden list (stated as
+convention, not boundary) and the six visual rules with rule zero's
+variables from § 6. `test/platform/plugins/skill_contract_test.exs` fails
+when the callbacks section drifts from the behaviour, loads the skill's
+worked example through the real loader, and checks the six headings.
+
+### 8a. The example plugin (stage 5)
+
+`examples/plugins/sheets` is a complete runtime plugin: a grid (A to H, 1 to
+20) with `=SUM(<range>)` evaluated in Elixir, two store collections
+(`sheets` at version 2 with a real 1 -> 2 step, `cells` at version 1), its
+own `plugin.js` hook and `plugin.css`, and its own ExUnit and node tests.
+It lives outside `apps/`, so the extension boundary test never treats it
+as a module, and no Dockerfile copies it:
+`test/platform/plugins/images_exclude_examples_test.exs` walks every
+Dockerfile and Containerfile in the repo and fails on a `COPY` or `ADD`
+of the whole build context (`.`, `./`, `*`) or of anything under
+`examples`. Core never names the plugin.
+
+`test/platform/plugins/plugin_dir_test.exs` is the generic runner for a
+plugin's own tests. Tagged `:plugin_dir` and excluded by default, it loads
+the folder named by the `PLUGIN_DIR` env var through the real loader while
+the test files are being required, then requires that folder's
+`test/*_test.exs`:
+
+```
+PLUGIN_DIR=/abs/path/examples/plugins/sheets \
+  mix test --include plugin_dir test/platform/plugins/plugin_dir_test.exs
+```
+
+### 9. Contract stability
+
+The callbacks of `Platform.Extension` now have dependents outside the repo,
+plus a seeded skill that lists them (`Platform.Plugins.Contract.plugin_callbacks/0`,
+which is the behaviour's callbacks minus `@build_time_only`:
+`assets/0` and `migrations_path/0`). These changes are now **breaking** and
+need a deprecation window:
+
+- removing or renaming a callback;
+- changing the shape a callback returns;
+- turning an optional callback into a required one.
+
+Adding a new optional callback is not breaking. The plugin skill's drift test
+(stage 4) fails until the skill covers it. Seeded skills are insert-only
+(`Platform.Skills.seed_defaults/0`), so changing the skill after it ships
+needs an update path. That is a recorded follow-up.
+
+This stage added two optional callbacks for runtime plugins:
+
+- `version/0`;
+- `children/0`, which ADR 0055 stage 3 had retired for built-in modules.
+  Built-in modules still start their own processes, and `Platform.Extensions`
+  still starts none.
+
+### 10. Where a trust tier would hook in
+
+A signature or review check would sit **in the loader, between reading the
+source and compiling it**, next to the namespace guard. A plugin that fails it
+would be switched off like any other failure. **None of this is built here.**
+There is no sandboxing, signing, review flow, marketplace or upload page.
+
+**The hosted case.** On a hosted install, core's environment holds credentials
+that the customer's admin does not otherwise see. With plugins on, that admin
+could read them through a plugin, and so could an agent acting for that admin
+through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
+default. Turning it on for hosted installs is a separate product decision, and
+it probably needs credentials scoped away from core's process first.
+
+### Limits of stages 1 to 4
+
+- Each node loads plugins on its own. A `reload` reaches only the node it runs
+  on, and so does its `"plugins"` broadcast. An open page on another node
+  shows no notice until that node reloads too.
+- A plugin whose processes crash past their restart limit stops quietly. Its
+  temporary supervisor is not restarted and its status stays "on". Since
+  stage 3, the admin page adds "Its background processes have stopped." for
+  such a plugin, but only on the node that serves the page.
+- (Stage 2) Because each node loads on its own, each node also runs the
+  on-load upgrade. The rows are locked (`FOR UPDATE`) inside each
+  collection's transaction, so two nodes upgrading at once serialise, and the
+  second finds nothing left below the version. A node still on the older
+  plugin version then sees the upgraded records as newer and refuses them
+  until it reloads too.
+- (Stage 2) The on-load upgrade reads a collection's stale records into
+  memory in one transaction. A very large collection makes the load slow;
+  batching is a later change if a plugin needs it.
+- (Stage 3) A plugin's rail entry borrows a core permission (`inbox.read`),
+  so a module lock on the Inbox module also hides the plugin. A plugin of its
+  own permission needs a grant, and that takes a migration or an admin.
+- (Stage 3) The plugin stylesheet is a `<link>` inside the LiveView body,
+  so it loads after first paint and can show a brief unstyled flash.
+- (Stage 3) When a plugin goes off under an open page, the nested view is
+  removed, so its values do not stay on screen (canvas G12 left this to the
+  plan). The command palette shows a plugin's row with the heroicon
+  fallback, not its SVG.
+- (Stage 3, seen on the evidence rig; narrowed in stage 4) The loader's
+  path relativizing was a plain text replace of `<plugins_dir>/`, so a
+  root-level `/plugins` mangled core's own frame paths
+  (`lib/platform/plugins/store.ex`). Since stage 4 a path is replaced only
+  where no path character (`[A-Za-z0-9_./-]`) precedes it, so core's
+  frames survive. A plugins directory path that core's frame paths also
+  START with would still be stripped from them.
+- (Stage 4) The plugins tools reach only the node that answers the call:
+  a write lands on that node's volume and a load compiles on that node.
+  On a multi-node install with a node-local plugins directory the other
+  nodes see the files only after their next boot.
+- (Stage 4) Seeded skills are insert-only, so an install that already has
+  "Writing a runtime plugin" keeps its old body when the skill changes
+  (§ 9).
+- (Stage 3) The ETag reads mtime at one-second resolution. An edit that
+  keeps the same size within the same second keeps the same ETag, until a
+  reload changes the `?v=` on every URL core builds.
+
+### Limits found in stage 5
+
+- A runtime plugin's page has no URL of its own below `/m/<prefix>` and a
+  nested LiveView gets no `handle_params/3`, so Sheets keeps the open
+  sheet in the query (`?sheet=<id>`, set by its script with
+  `history.replaceState`) and reads it from the forwarded `"query"` on
+  mount.
+- Attributes a plugin's script sets on server-rendered elements are
+  reset by the next LiveView patch of that element, and a focused element
+  whose `tabindex` is removed loses focus. A plugin keeps script-owned
+  state on `phx-update="ignore"` elements, renders `tabindex="-1"` on
+  what it focuses, and repaints the rest in `updated`; the seeded skill
+  says so since stage 5. `PluginHook`'s own `data-plugin-js` was cleared
+  the same way (measured on the evidence rig: "loaded" became absent after
+  the first commit's patch), so since stage 5 the hook puts it back on
+  every `updated` and `reconnected`.
+- `PluginHook` binds `this` to the LiveView hook context, so helper
+  methods defined beside a plugin's `mounted` are not reachable through
+  `this`; the skill now says to copy them on in `mounted`.
+- A record of a newer version is listed with no body, so a plugin cannot
+  show its name: Sheets lists such a sheet as "Name unavailable".
+- The stage 5 `plugin_dir` run loads the plugin node-wide for the rest of
+  that `mix test` process; run it on its own, not beside the other plugin
+  tests, which expect only their fixtures.
+
+### Limits found in stage 6
+
+- A deep link to `/m/<prefix>` while that plugin is off answers core's
+  plain "Not Found", like any unclaimed prefix. Core has no styled 404 page
+  to reuse, and once a plugin is off its module is purged, so the host no
+  longer knows which plugin claimed the prefix or its title. An open page
+  still shows "`<Title>` is unavailable right now." when its plugin goes off.
+- The seeded skill gained the store's return shapes, the rail `cluster`
+  values, where core checks a page's permission, and `phx-disable-with`.
+  Seeded skills are insert-only (§ 9), so an install that already has the
+  skill keeps the old body: check the new text on a fresh database.
+
+## The strongest claim, and what would falsify it
+
+**Claim:** a broken plugin cannot stop core from booting or from serving.
+Whatever is in the plugins directory, `Platform.Plugins.Loader.init/1` returns
+`{:ok, _}`, the built-in modules and the other plugins stay listed, and the
+broken plugin is off with its error text.
+
+**Falsifying measurement:** put a plugin in the directory that fails at each
+step (a syntax error, a compile error, a raising compiler, a core tool name, a
+raising `children/0`, a core module name, an invalid directory name), plus a
+missing directory and a file in its place. Then boot. Any raise out of
+`init/1`, any built-in module missing from `Platform.Extensions.list/0`, any
+other plugin switched off, or any change to the bytecode of a core module the
+plugin named falsifies the claim. `apps/platform/test/platform/plugins/loader_test.exs`
+runs each of these. On the image, the task's end-to-end check does the same
+by deleting an `end` from a plugin file and restarting the container.
+`/health` must answer, and every core page must load.

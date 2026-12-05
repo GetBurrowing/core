@@ -497,6 +497,55 @@ defmodule PlatformWeb.Components.IconRail do
 
   def more_sheet_current_key(_rows, _current_path), do: nil
 
+  @doc """
+  The heroicon class a destination's row paints (ADR 0065, task 01a241aa
+  stage 3). A core or build-time destination's own `hero_icon`, else
+  `hero-puzzle-piece`. A runtime plugin's (`:plugin` set) `hero_icon` is
+  kept only when core's own destinations use that class: Tailwind emits only
+  the icons it scanned in core's source, and a plugin is compiled after the
+  CSS is, so any other class would paint nothing.
+  """
+  @spec dest_hero_icon(map()) :: String.t()
+  def dest_hero_icon(dest) do
+    icon = Map.get(dest, :hero_icon)
+
+    cond do
+      not is_binary(icon) -> "hero-puzzle-piece"
+      Map.has_key?(dest, :plugin) and icon not in core_icon_names() -> "hero-puzzle-piece"
+      true -> icon
+    end
+  end
+
+  @doc "Every heroicon class core's own destinations name, so present in core's CSS."
+  @spec core_icon_names() :: [String.t()]
+  def core_icon_names,
+    do: Enum.uniq(["hero-puzzle-piece" | Enum.map(core_destinations(), & &1.hero_icon)])
+
+  @doc """
+  A destination row's icon: the plugin's own SVG (`:icon_url`) painted as a
+  `currentColor` mask, so it takes the row's ink like a heroicon does, else
+  `dest_hero_icon/1`. Same box either way.
+  """
+  attr :dest, :map, required: true
+  attr :class, :any, default: nil
+
+  def dest_icon(%{dest: %{icon_url: url}} = assigns) when is_binary(url) do
+    ~H"""
+    <span
+      class={["plugin-icon", @class]}
+      style={"--plugin-icon: url('#{@dest.icon_url}')"}
+      data-role="plugin-icon"
+      aria-hidden="true"
+    />
+    """
+  end
+
+  def dest_icon(assigns) do
+    ~H"""
+    <.icon name={dest_hero_icon(@dest)} class={@class} />
+    """
+  end
+
   defp drop_retired(destinations),
     do: Enum.reject(destinations, &(&1.key in retired_nav_keys()))
 

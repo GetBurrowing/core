@@ -248,6 +248,10 @@ defmodule Platform.Role do
     # Inert: seeded from its own @built_in_steps in init/1, and the task
     # transition request path reads it (lifecycle/executor.ex).
     Platform.Lifecycle.StepRegistry,
+    # Runtime plugins (ADR 0065): a plugin's pages, rail items and tools are
+    # served by every node, so each node compiles the plugins directory.
+    Platform.Plugins.Supervisor,
+    Platform.Plugins.Loader,
     PlatformWeb.Endpoint
   ]
 

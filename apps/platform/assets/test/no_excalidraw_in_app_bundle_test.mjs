@@ -141,7 +141,14 @@ const ASSETS = resolve(HERE, "..");
 // transcription tier), the device panel's tier lines and the transcript gap
 // marker. Five 1 KB steps cover the overage; two more leave room for main's
 // next merge. 1144 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1144 * 1024;
+//
+// Raised from 1144 KB to 1146 KB by task 01a241aa (runtime plugins): the
+// WITH-Play app.js measured 1,171,618 bytes in CI run 47451645456, 162 over
+// 1144 KB, after hooks/plugin_hook.js (the PluginHook a plugin page mounts)
+// and lib/plugin_page_reload.js joined the bundle. First-party code with no
+// new dependency. One 1 KB step covers the overage; one more leaves room for
+// main's next merge. 1146 KB still catches the ~8.2 MB leak.
+const MAX_BYTES = 1146 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three

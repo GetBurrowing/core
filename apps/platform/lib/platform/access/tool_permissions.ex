@@ -36,6 +36,8 @@ defmodule Platform.Access.ToolPermissions do
               {"memory.read",
                ~w(memory_search memory_view org_memory_feedback_at_path org_memory_recently_deleted org_memory_recently_edited rollup_search)},
               {"memory.write", ~w(memory_delete memory_insert memory_rename memory_str_replace)},
+              {"plugins.manage",
+               ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)},
               {"prompts.manage", ~w(prompt_template_update)},
               {"prompts.read", ~w(prompt_template_list)},
               {"prototypes.publish", ~w(prototype_publish prototype_rollback)},
@@ -75,6 +77,8 @@ defmodule Platform.Access.ToolPermissions do
     "memory" =>
       ~w(memory_view memory_create memory_str_replace memory_insert memory_delete memory_rename memory_search org_memory_recently_edited org_memory_recently_deleted org_memory_feedback_at_path rollup_search),
     "messaging" => ~w(send_media react),
+    "plugins" =>
+      ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload),
     "plan" =>
       ~w(plan_create plan_update plan_get plan_submit plan_approve plan_reject validation_payload_amend plan_architecture_verdict stage_architecture_audit stage_start stage_list validation_evaluate validation_pass stage_complete report_blocker validation_list prompt_template_list prompt_template_update),
     "prototype" => ~w(prototype_publish prototype_versions prototype_rollback),

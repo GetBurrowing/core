@@ -84,7 +84,7 @@ defmodule Platform.Federation.ToolSurface do
   # Core's own bundles. The full list is these plus every extension bundle
   # (`Platform.Extensions.tool_bundle_names/0`), read per call: never widen
   # this attribute with an extension's name (ADR 0055).
-  @bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
+  @bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins)
 
   # Per-message content cap (graphemes) for space_get_messages /
   # space_search_messages. Anything longer is sliced and flagged via the
@@ -135,6 +135,7 @@ defmodule Platform.Federation.ToolSurface do
   # that path is built.
   @list_envelope_tools %{
     "calendar_list" => :events,
+    "plugin_list" => :plugins,
     "file_list" => :files,
     "skill_list" => :skills,
     "review_item_list" => :items,
@@ -341,6 +342,12 @@ defmodule Platform.Federation.ToolSurface do
   # first-agent grant (all valid modules), never a default for later agents.
   defp tools_for_bundle("admin"),
     do: tag(Platform.Federation.AdminTools.definitions(), "admin")
+
+  # `0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`: authoring runtime plugins. Definitions in PluginTools,
+  # behaviour and the one audit wrapper in Plugins.Tools. Gated by
+  # plugins.manage (root admins only); never a default for later agents.
+  defp tools_for_bundle("plugins"),
+    do: tag(Platform.Federation.PluginTools.definitions(), "plugins")
 
   # Task 01a17b10 stage 4: the voice persona asks Burrow. Definitions in
   # VoiceAskTools, behaviour in Meetings.VoiceAsk.
@@ -9006,6 +9013,10 @@ defmodule Platform.Federation.ToolSurface do
   # Every `admin_*` tool (task 01a17b10 stage 3); no other tool name has this prefix.
   def execute("admin_" <> _ = tool, args, context),
     do: Platform.Admin.Tools.execute(tool, args, context)
+
+  # Every `plugin_*` tool (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`); no other core tool name has this prefix.
+  def execute("plugin_" <> _ = tool, args, context),
+    do: Platform.Plugins.Tools.execute(tool, args, context)
 
   # Every `voice_ask_*` tool (task 01a17b10 stage 4); no other tool name has this prefix.
   def execute("voice_ask_" <> _ = tool, args, context),

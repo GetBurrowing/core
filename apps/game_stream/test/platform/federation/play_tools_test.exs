@@ -170,12 +170,12 @@ defmodule Platform.Federation.PlayToolsTest do
     end
   end
 
-  # The `admin` and `voice_ask` bundles (task 01a17b10 stages 3 and 4) are
-  # additive to main's list and are set aside here; the core tests assert
-  # them by name.
+  # The `admin` and `voice_ask` bundles (task 01a17b10 stages 3 and 4) and
+  # the `plugins` bundle (task 01a241aa) are additive to main's list and are
+  # set aside here; the core tests assert them by name.
   defp catalogue_names do
     ToolSurface.tool_definitions()
-    |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
+    |> Enum.reject(&(&1.bundle in ["admin", "voice_ask", "plugins"]))
     |> Enum.map(& &1.name)
   end
 

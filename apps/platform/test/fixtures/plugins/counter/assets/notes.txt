@@ -1,0 +1,1 @@
+Fixture: a file the asset route must refuse (not .js, .mjs, .css or .svg).

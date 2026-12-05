@@ -30,6 +30,16 @@ defmodule PlatformWeb.AdminLive do
      |> assign(:root_admin?, Platform.Tenancy.root_admin?(socket.assigns[:current_user_record]))
      # Task 01a223a2 stage 4: the one Meetings status row.
      |> assign(:meetings_line, meetings_line())
+     # Task 01a241aa stage 3 (ADR 0065): one notice when runtime plugins
+     # are off; the admin area only, never an app-wide banner. In the
+     # template the notice and the Plugins card are written with no
+     # whitespace of their own (and no HEEx comment, which eats the
+     # whitespace before it), so an install without plugins renders /admin
+     # byte for byte as before (rollup_unlinked_pages_identical_test.exs).
+     |> assign(:plugins_off_line, plugins_off_line(Platform.Plugins.off_count()))
+     # The Plugins card only where runtime plugins are on: elsewhere the page
+     # would only say they are off (Settings › Admin still lists it).
+     |> assign(:plugins_enabled?, Platform.Plugins.Config.enabled?())
      # Task 01a23287 stage 5: the Headquarters card, only on a rollup
      # location install; nothing renders on any other install.
      |> assign(:rollup_child?, Platform.Rollup.Link.role() == :child)
@@ -49,6 +59,12 @@ defmodule PlatformWeb.AdminLive do
             Platform.Agents.Burrow.Starter.active?(Platform.Agents.Burrow.get()))
      )}
   end
+
+  @doc false
+  def plugins_off_line(0), do: nil
+  def plugins_off_line(1), do: "1 plugin is off. See Plugins."
+  def plugins_off_line(n) when is_integer(n) and n > 1, do: "#{n} plugins are off. See Plugins."
+  def plugins_off_line(_), do: nil
 
   defp meetings_line do
     PlatformWeb.Components.Meetings.ServiceNotice.admin_line(

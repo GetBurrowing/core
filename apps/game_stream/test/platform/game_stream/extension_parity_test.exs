@@ -500,8 +500,10 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # Task 01a1f048 adds ux_friction_drop (the UX super agent's north star),
     # re-pinned from ef621bde....
     @main_metrics_catalog_digest "a1ca862e36cb1e4480f123ce10fe81a025d06b4b2dfdbc7b865fabda15b9034d"
-    @main_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask play)
-    @main_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask play)
+    # Task 01a241aa adds the `plugins` bundle (gated by plugins.manage) after
+    # voice_ask; its tools are set aside in the tool-definition pins above.
+    @main_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins play)
+    @main_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins play)
     # Activity left the rail with its page (task 01a1557a-7a71 stage 4).
     # Canvases joined it as the More sheet's row into the Files browser
     # (task 01a1557a-b5f9 stage 3).
@@ -757,10 +759,10 @@ defmodule Platform.GameStream.ExtensionParityTest do
     test "flag off: tool_definitions/0 is main's, name for name and byte for byte" do
       # Task 01a17b10 stages 3 and 4: the `admin` and `voice_ask` bundles are
       # additive to main's list, set aside here (and asserted by name in the
-      # core extensions_test).
+      # core extensions_test). Task 01a241aa: the `plugins` bundle likewise.
       defs =
         pre_calendar_tool_definitions()
-        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
+        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask", "plugins"]))
         |> with_main_code_mode()
 
       assert Enum.map(defs, &{&1.name, &1.bundle}) == @main_tool_names_off
@@ -781,7 +783,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
 
       defs =
         pre_calendar_tool_definitions()
-        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
+        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask", "plugins"]))
         |> with_main_code_mode()
 
       assert Enum.map(defs, &{&1.name, &1.bundle}) ==

@@ -97,7 +97,10 @@ defmodule PlatformWeb.AdminLiveTest do
       meetings_line: "Meetings: all working",
       agent_usage: nil,
       # Task 01a23287 stage 5: the Headquarters card (a rollup location only).
-      rollup_child?: false
+      rollup_child?: false,
+      # Task 01a241aa stage 3: the runtime plugins notice and card.
+      plugins_off_line: nil,
+      plugins_enabled?: false
     })
     |> rendered_to_string()
   end

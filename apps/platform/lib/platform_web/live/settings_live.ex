@@ -170,6 +170,7 @@ defmodule PlatformWeb.SettingsLive do
     },
     %{label: "Orgs", path: "/admin/orgs", view: PlatformWeb.AdminOrgsLive},
     %{label: "Pipeline", path: "/tasks/pipeline", view: PlatformWeb.PipelineLive},
+    %{label: "Plugins", path: "/admin/plugins", view: PlatformWeb.AdminPluginsLive},
     %{label: "Prompts", path: "/admin/prompts", view: PlatformWeb.AdminPromptsLive},
     %{label: "Prototypes", path: "/admin/prototypes", view: PlatformWeb.AdminPrototypesLive},
     %{label: "Recovery", path: "/admin/recovery", view: PlatformWeb.RecoveryLive},

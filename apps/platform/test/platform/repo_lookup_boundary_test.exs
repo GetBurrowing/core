@@ -525,6 +525,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
+    {"platform/plugins/tools.ex", :get_by, "Agent", 1, :safe_internal,
+     "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     {"platform/meetings/voice_ask.ex", :get, "Agent", 1, :safe_internal,
      "`target/2` looks up the optional `agent_id` arg only after `Platform.UUID.valid?/1` accepted it; a malformed id resolves to nil and the call is refused as `agent_not_found`"},
     {"platform/meetings/voice_ask.ex", :platform_uuid_guard, "-", 2, :safe_internal,
@@ -1326,6 +1328,12 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a241aa stage 2 (ADR 0065): 0 -> 3, triaged by hand. `get/3` and
+    # `put/4` pin `plugin`, `collection` and `record_id`, all `:text` columns,
+    # so no cast and no CastError is reachable whatever a plugin passes.
+    # `upgrade_on_read/3` pins `r.id == ^uuid`, the uuid it just selected
+    # from the same table (never a caller-supplied value).
+    "platform/plugins/store.ex" => 3,
     # Task 01a23287 stage 3: `latest/0` and `cursor/0` pin no id at all
     # (newest row, newest accepted cursor).
     "platform/rollup/ledger.ex" => 2,
