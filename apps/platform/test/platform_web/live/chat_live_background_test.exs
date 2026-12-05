@@ -316,7 +316,10 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
                Plugins.page_access("summaries")
 
       {:ok, %{body: body}} = Store.get(Store.core_plugin(), "plugin_status", "summaries")
-      assert body["page_access"] == %{"permission" => "prompts.manage", "guest_admissible" => false}
+      assert body["page_access"] == %{
+               "permission" => "prompts.manage",
+               "guest_admissible" => false
+             }
 
       assert %{page_access: %{permission: "prompts.manage", guest_admissible: false}} =
                Registry.decode("summaries", body)
