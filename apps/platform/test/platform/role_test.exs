@@ -205,6 +205,7 @@ defmodule Platform.RoleTest do
                Platform.Meetings.SummarizerSweeper,
                Platform.Meetings.CandidateSweeper,
                Platform.Feedback.IntakeSweeper,
+               Platform.Updates.HoldWatcher,
                Platform.Security.Sweeper,
                Platform.Chat.SpacePurger,
                Platform.Experiments.Signals.MailSubscriber,

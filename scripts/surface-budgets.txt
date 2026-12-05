@@ -52,3 +52,8 @@ SUM:chat_messages_hooks 2702
 # blank line). Parsing, sync and removal live in Platform.Plugins.BundledSkills.
 apps/platform/lib/platform/plugins/loader.ex 652
 SUM:plugins_loader 652
+# Added 2026-12-05 (task 01a24683 stage 3): the Inbox context, pinned at its
+# size after its held-update hold-state query moved to
+# Platform.Updates.Holds.states_for/1, so further work on it can only shrink it.
+apps/platform/lib/platform/inbox.ex 1642
+SUM:inbox 1642
