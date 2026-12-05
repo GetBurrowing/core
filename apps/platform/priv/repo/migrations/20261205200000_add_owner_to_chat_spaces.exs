@@ -26,6 +26,7 @@ defmodule Platform.Repo.Migrations.AddOwnerToChatSpaces do
   concurrent build is safe). `up/0` only, per the stage plan.
   """
 
+  # old-code-compatible: additive only (execute/1 adds two nullable columns and a partial index); the previous release has no schema field for them, never selects them and keeps inserting NULL, outside the index.
   @disable_ddl_transaction true
   @disable_migration_lock true
 
