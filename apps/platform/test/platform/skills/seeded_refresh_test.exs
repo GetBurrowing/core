@@ -120,7 +120,9 @@ defmodule Platform.Skills.SeededRefreshTest do
         kept = row(@slug)
         assert kept.owner == nil
         refute Skills.seeded_update_available?(kept)
-        assert {:ok, %{seeded_update_available: false}} = ToolHandlers.get(%{"slug" => @slug}, %{})
+
+        assert {:ok, %{seeded_update_available: false}} =
+                 ToolHandlers.get(%{"slug" => @slug}, %{})
       end
     end
   end
