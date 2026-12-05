@@ -279,6 +279,64 @@ defmodule Platform.Plugins.LoaderTest do
     end
   end
 
+  describe "the plugins directory at boot" do
+    # A fresh install has no plugins directory; a broken data volume cannot
+    # make one. Neither may raise or stop the boot, and the folder starts
+    # EMPTY: nothing is created inside it.
+    test "a missing directory is created, left empty, and loads nothing", %{root: root} do
+      dir = Path.join(root, "plugins")
+      refute File.exists?(dir)
+
+      log = ExUnit.CaptureLog.capture_log(fn -> assert Loader.load_all(dir) == [] end)
+
+      assert File.dir?(dir)
+      assert File.ls!(dir) == []
+      refute log =~ "[Plugins]"
+    end
+
+    test "a missing parent is created too", %{root: root} do
+      dir = Path.join([root, "platform", "plugins"])
+      assert Loader.load_all(dir) == []
+      assert File.dir?(dir)
+    end
+
+    # Uses a regular file where the parent folder should be, so mkdir fails
+    # with :enotdir for every user, root included (root ignores chmod 0500,
+    # which would make a permissions-based version of this test vacuous).
+    test "a directory that cannot be created loads nothing, warns once, and never raises",
+         %{root: root} do
+      blocker = Path.join(root, "platform")
+      File.write!(blocker, "")
+      dir = Path.join(blocker, "plugins")
+
+      log = ExUnit.CaptureLog.capture_log(fn -> assert Loader.load_all(dir) == [] end)
+
+      assert length(Regex.scan(~r/\[Plugins\]/, log)) == 1
+      assert log =~ "cannot create the plugins directory"
+      assert log =~ "enotdir"
+      refute log =~ root
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> Loader.init(dir: dir) end)
+      assert {:ok, _} = result
+    end
+
+    test "a read-only or forbidden data volume loads nothing and names the reason",
+         %{root: root} do
+      dir = Path.join(root, "plugins")
+
+      for reason <- [:erofs, :eacces] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert Loader.load_all(dir, mkdir: fn ^dir -> {:error, reason} end) == []
+          end)
+
+        assert length(Regex.scan(~r/\[Plugins\]/, log)) == 1, inspect(reason)
+        assert log =~ "cannot create the plugins directory"
+        assert log =~ inspect(reason)
+        refute log =~ root
+      end
+    end
+  end
+
   describe "boot" do
     test "the loader starts after Repo and PubSub and before the Endpoint" do
       ids =
@@ -393,6 +451,17 @@ defmodule Platform.Plugins.LoaderTest do
 
       assert {:error, "Runtime plugins are off", "PLATFORM_PLUGINS_DIR is not set"} =
                Platform.Plugins.reload("counter")
+
+      Application.put_env(:platform, :plugins_dir, "off")
+
+      try do
+        assert {:error, "Runtime plugins are off", "PLATFORM_PLUGINS_DIR is set to off"} =
+                 Platform.Plugins.reload("counter")
+      after
+        if previous,
+          do: Application.put_env(:platform, :plugins_dir, previous),
+          else: Application.delete_env(:platform, :plugins_dir)
+      end
     end
   end
 

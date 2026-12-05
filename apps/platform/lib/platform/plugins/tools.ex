@@ -14,9 +14,9 @@ defmodule Platform.Plugins.Tools do
   This is a real grant of power: a loaded plugin runs with core's full
   authority (`0065-runtime-plugins.md § 5. What a plugin can reach`), so an agent that can call `plugin_write_file`
   and `plugin_load` can run any code inside core, including reading core's
-  environment. That is why runtime plugins stay off unless the install sets
-  `PLATFORM_PLUGINS_DIR`; while they are off every tool but `plugin_list`
-  refuses with `plugins_off`.
+  environment. An install switches runtime plugins off with
+  `PLATFORM_PLUGINS_DIR=off` (`Platform.Plugins.Config`); while they are off
+  every tool but `plugin_list` refuses with `plugins_off`, naming the setting.
 
   ## One audit row per call
 
@@ -206,7 +206,7 @@ defmodule Platform.Plugins.Tools do
     case Config.plugins_dir() do
       nil ->
         {:error, :plugins_off,
-         "runtime plugins are off on this install: #{Config.env_var()} is not set"}
+         "runtime plugins are off on this install: #{Config.off_reason()}"}
 
       dir ->
         {:ok, dir}

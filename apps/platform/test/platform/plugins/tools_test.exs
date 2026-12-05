@@ -452,6 +452,88 @@ defmodule Platform.Plugins.ToolsTest do
     end
   end
 
+  describe "PLATFORM_PLUGINS_DIR=off and the default directory" do
+    setup do
+      previous_default = Application.fetch_env(:platform, :plugins_default_dir)
+
+      on_exit(fn ->
+        case previous_default do
+          {:ok, value} -> Application.put_env(:platform, :plugins_default_dir, value)
+          :error -> Application.delete_env(:platform, :plugins_default_dir)
+        end
+      end)
+
+      :ok
+    end
+
+    test "off: every tool but plugin_list refuses naming the setting, never a path",
+         %{ctx: ctx, root: root} do
+      Application.put_env(:platform, :plugins_default_dir, root)
+      Application.put_env(:platform, :plugins_dir, " OFF ")
+
+      assert {:ok, %{enabled: false, plugins: [], env_var: "PLATFORM_PLUGINS_DIR"}} =
+               call("plugin_list", %{}, ctx)
+
+      for {tool, args} <- [
+            {"plugin_write_file", %{"name" => "a", "path" => "lib/a.ex", "content" => ""}},
+            {"plugin_read_file", %{"name" => "a", "path" => "lib/a.ex"}},
+            {"plugin_delete_file", %{"name" => "a", "path" => "lib/a.ex"}},
+            {"plugin_load", %{"name" => "a"}},
+            {"plugin_unload", %{"name" => "a"}}
+          ] do
+        assert {:error, %{code: "plugins_off"} = error} = call(tool, args, ctx), tool
+
+        text = inspect(error)
+
+        assert text =~
+                 "runtime plugins are off on this install: PLATFORM_PLUGINS_DIR is set to off",
+               tool
+
+        refute text =~ root, tool
+      end
+
+      refute File.exists?(Path.join(root, "a"))
+    end
+
+    test "unset with a default: plugins are on at the default, which starts empty",
+         %{ctx: ctx, root: root} do
+      dir = Path.join(root, "default-plugins")
+      Application.put_env(:platform, :plugins_default_dir, dir)
+      Application.delete_env(:platform, :plugins_dir)
+
+      assert {:ok, %{enabled: true, plugins: []}} = call("plugin_list", %{}, ctx)
+
+      assert {:ok, _} =
+               call(
+                 "plugin_write_file",
+                 %{"name" => "a", "path" => "lib/a.ex", "content" => "# a"},
+                 ctx
+               )
+
+      assert File.regular?(Path.join([dir, "a", "lib", "a.ex"]))
+    end
+
+    test "unset with an uncreatable default: plugin_list is empty, writes refuse with the reason",
+         %{ctx: ctx, root: root} do
+      blocker = Path.join(root, "not-a-folder")
+      File.write!(blocker, "")
+      Application.put_env(:platform, :plugins_default_dir, Path.join(blocker, "plugins"))
+      Application.delete_env(:platform, :plugins_dir)
+
+      assert {:ok, %{enabled: true, plugins: []}} = call("plugin_list", %{}, ctx)
+
+      assert {:error, error} =
+               call(
+                 "plugin_write_file",
+                 %{"name" => "a", "path" => "lib/a.ex", "content" => "# a"},
+                 ctx
+               )
+
+      assert inspect(error) =~ "could not create a folder"
+      refute inspect(error) =~ blocker
+    end
+  end
+
   describe "audit" do
     test "every tool writes exactly one row with actor, plugin, redacted args and result", %{
       ctx: ctx,

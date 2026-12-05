@@ -17,11 +17,18 @@ config :platform, Platform.Updates,
   core_dir: env_or.("BURROW_UPDATER_CORE_DIR", "/run/burrow/updater/core"),
   status_path: env_or.("BURROW_UPDATER_STATUS", "/run/burrow/updater/status/status.json")
 
-# Runtime plugins (ADR 0065): the directory `Platform.Plugins.Loader` compiles
-# plugins from. Unset or empty = runtime plugins off (nothing is read). Tests
-# set `:plugins_dir` themselves.
+# Runtime plugins (ADR 0065): `PLATFORM_PLUGINS_DIR` is copied raw (not through
+# `env_or`), so `Platform.Plugins.Config` sees the off value and "" itself:
+# `off` = runtime plugins off, a directory = that directory, unset or empty =
+# `:plugins_default_dir`. Only prod releases have a default, so plugins are ON
+# in prod and OFF in dev and test. The long path under the data volume is
+# deliberate (ADR 0065). Tests set `:plugins_dir` themselves.
 if config_env() != :test do
-  config :platform, :plugins_dir, env_or.("PLATFORM_PLUGINS_DIR", nil)
+  config :platform, :plugins_dir, System.get_env("PLATFORM_PLUGINS_DIR")
+end
+
+if config_env() == :prod do
+  config :platform, :plugins_default_dir, "/data/platform/plugins"
 end
 
 # Ensure Erlang's :ssl uses CAStore for outbound HTTPS (web push, etc.)

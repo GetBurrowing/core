@@ -124,30 +124,49 @@ defmodule Platform.Plugins.Loader do
   @doc """
   Loads every plugin under `dir`, in name order. `nil` (plugins off) reads
   nothing and records nothing. Returns `[{name, :on | :off}]`.
+
+  The directory is created first when it is missing (a fresh install has
+  none), and nothing is created inside it. When it cannot be created or
+  read (for example a read-only data volume) one warning names the reason
+  and nothing is loaded; this never raises and never stops the boot.
+
+  `opts` is a test seam: `:mkdir` replaces `File.mkdir_p/1`.
   """
-  @spec load_all(String.t() | nil) :: [{String.t(), :on | :off}]
-  def load_all(nil), do: []
-  def load_all(""), do: []
+  @spec load_all(String.t() | nil, keyword()) :: [{String.t(), :on | :off}]
+  def load_all(dir, opts \\ [])
+  def load_all(nil, _opts), do: []
+  def load_all("", _opts), do: []
 
-  def load_all(dir) when is_binary(dir) do
-    case File.ls(dir) do
-      {:ok, entries} ->
-        entries
-        |> Enum.filter(&File.dir?(Path.join(dir, &1)))
-        |> Enum.reject(&String.starts_with?(&1, "."))
-        |> Enum.sort()
-        |> Enum.map(fn name ->
-          case load(dir, name) do
-            {:ok, _module} -> {name, :on}
-            {:error, _reason, _text} -> {name, :off}
-          end
-        end)
+  def load_all(dir, opts) when is_binary(dir) do
+    mkdir = Keyword.get(opts, :mkdir, &File.mkdir_p/1)
 
-      {:error, reason} ->
-        Logger.warning("[Plugins] cannot read the plugins directory: #{inspect(reason)}")
+    with :ok <- dir_step(mkdir.(dir), "create"),
+         {:ok, entries} <- dir_step(File.ls(dir), "read") do
+      entries
+      |> Enum.filter(&File.dir?(Path.join(dir, &1)))
+      |> Enum.reject(&String.starts_with?(&1, "."))
+      |> Enum.sort()
+      |> Enum.map(fn name ->
+        case load(dir, name) do
+          {:ok, _module} -> {name, :on}
+          {:error, _reason, _text} -> {name, :off}
+        end
+      end)
+    else
+      {:error, verb, reason} ->
+        # The reason only, never the directory's path.
+        Logger.warning(
+          "[Plugins] cannot #{verb} the plugins directory: " <>
+            "#{:file.format_error(reason)} (#{inspect(reason)}); no plugins loaded"
+        )
+
         []
     end
   end
+
+  defp dir_step(:ok, _verb), do: :ok
+  defp dir_step({:ok, _} = ok, _verb), do: ok
+  defp dir_step({:error, reason}, verb), do: {:error, verb, reason}
 
   @doc """
   Loads plugin `name` from `dir`. A plugin that is already on is reloaded
@@ -164,7 +183,7 @@ defmodule Platform.Plugins.Loader do
   """
   @spec reload(String.t() | nil, String.t()) :: {:ok, module()} | failure()
   def reload(nil, _name),
-    do: {:error, "Runtime plugins are off", Config.env_var() <> " is not set"}
+    do: {:error, "Runtime plugins are off", Config.off_reason()}
 
   def reload(dir, name) when is_binary(dir) and is_binary(name) do
     previous = Registry.active_module(name)
