@@ -3,6 +3,7 @@
 - **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill; stage 5 the Sheets example plugin, one path guard and the namespace guard's own module)
 - **Date:** 2026-12-04
 - **Amended:** 2026-12-05 (task 01a243c5): runtime plugins ON by default in prod releases; `PLATFORM_PLUGINS_DIR=off` switches them off (sections 1 and 10)
+- **Amended:** 2026-12-05 (task 01a246e2): background spaces a plugin mints, and skills a plugin bundles (section 11); the seeded skill's update path (section 9)
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
 - **Extends:** [ADR 0055](0055-extension-contract-and-build-time-modules.md). The
@@ -584,6 +585,11 @@ Adding a new optional callback is not breaking. The plugin skill's drift test
 (`Platform.Skills.seed_defaults/0`), so changing the skill after it ships
 needs an update path. That is a recorded follow-up.
 
+*Resolved 2026-12-05 (task 01a246e2, section 11):* seeded rows are owned by
+`core` while nobody has edited them, and `Platform.Skills.refresh_core_defaults/0`
+rewrites a `core` row whose body differs from the code's. An edited row is
+the org's and keeps its text.
+
 This stage added two optional callbacks for runtime plugins:
 
 - `version/0`;
@@ -615,6 +621,106 @@ Signing, a review flow, a marketplace and an upload page remain "eventually".
 Turning the default on precludes none of them: the hook above (a check in the
 loader between reading the source and compiling it) is unchanged, and an
 unsigned plugin would be switched off there like any other failure.
+
+### 11. Background spaces and bundled skills (task 01a246e2, 2026-12-05)
+
+**The full-authority statement still holds, unchanged.** A runtime plugin
+runs with core's full authority; the namespace check only stops
+redefinition; `plugin_records` has no org scoping, and neither does
+`skills`. Nothing in this section is a security boundary: the owner columns
+below are bookkeeping for get-or-create, listing, precedence, display and
+removal.
+
+#### Background spaces
+
+- **Kind.** `chat_spaces.kind` gains `background`: a space a plugin mints
+  for its own work, usually one per item it handles.
+- **Owner and key.** Two nullable columns, `owner` and `owner_key`
+  (migration `20261205200000_add_owner_to_chat_spaces.exs`, additive, `up/0`
+  only), with the partial unique index `chat_spaces_owner_key_index` on
+  `(owner, owner_key) WHERE owner IS NOT NULL`. A background space must carry
+  both (key 1 to 200 bytes); every other kind leaves both nil. A plugin's
+  owner is `plugin:<folder name>`, so a later owner that is not a plugin
+  needs no new column.
+- **The boundary.** Owner-keyed storage lives in Chat:
+  `Platform.Chat.OwnedSpaces` holds every query on `chat_spaces` and
+  `chat_participants` for an owned space (get-or-create as one
+  `INSERT ... ON CONFLICT DO NOTHING` then a read, keyset `list`, `archive`,
+  `archive_all`, counts, the per-space system author). `Platform.Plugins.Spaces`
+  is the plugin-facing API: it maps a plugin (folder name or a module under
+  its namespace) to its owner string and delegates every read and write to
+  `OwnedSpaces`, running no query of its own. It adds the agent helpers
+  `add_agent/2`, `post/3`, `messages/2` and `subscribe/1` over Chat's
+  existing functions. The authoring skill teaches `Platform.Plugins.Spaces`
+  only.
+- **Removal.** `plugin_unload` archives (never deletes) every live space the
+  plugin owns, through `Platform.Plugins.Removal`, and returns
+  `archived_spaces`. A failed load that ends a plugin Off archives nothing.
+  `get_or_create` on an archived key revives the same space with its
+  messages.
+- **The one people-visible rule.** `Platform.Chat.PeopleVisible` is the
+  single allow-list of conversation kinds a person's surfaces may show
+  (`channel`, `dm`, `group`, plus the kinds people reach elsewhere:
+  `execution`, `meeting`, `guest_meeting`, `system`). Any other kind,
+  `background` today and any kind added later, is hidden. It governs the
+  Chat sidebar (channels and conversations), the rail unread badge and Mark
+  all read, per-row unread counts, the shell's subscribe set, Chat search
+  (messages and canvases), the command palette, the mobile Recent widget,
+  the app API's spaces, agents and people lists, notifications (chat mention
+  inbox items, inbox chat-message rows, pushes), a person's org memory
+  search, and briefings and digests. `Platform.Chat.chat_surface_kinds/0`
+  and `rail_visible?/1` delegate to it. A link to a background space lands
+  on a notice that names the plugin and opens it (or says the plugin is not
+  available), never a chat view; a viewer who cannot use the plugin gets the
+  missing-conversation behaviour, with the plugin's name withheld.
+- **Agents.** An agent seated with `add_agent/2` hears every message
+  (`attention_mode: "all"`; `background` sits beside `execution` in the
+  dispatch and attention defaults). **Two agents seated in one background
+  space cannot hand work to each other.** The attention router's background
+  clause (`route_awake_no_mention/5`) routes plugin- and person-authored
+  messages to every seated agent and drops agent-authored messages, so a
+  reply never wakes another seated agent and two agents cannot loop.
+  Plugins that need a chain must relay through their own code: read the
+  first reply and post the next request.
+- **Scope.** Core defines no agent role, no assignment and no results
+  format. Which agent a plugin uses, what it asks and how the reply becomes
+  data are the plugin's choice.
+- **Not a boundary.** "Hidden" is a people-surface rule only. No filter was
+  added to what an agent seated in a background space can read, and any code
+  in core, any plugin included, can read or write any background space.
+
+#### Bundled skills
+
+- **Files.** A plugin ships `skills/*.md`, each opening with front matter
+  (`name:` required, `description:` optional). `Platform.Plugins.BundledSkills`
+  parses them after a successful load and syncs them in one transaction; a
+  reload updates changed files and removes rows for files that are gone; a
+  bad file is reported on the admin's Plugins row and never fails the load.
+  `plugin_unload`, and a load that ends a plugin Off, remove the plugin's
+  skills.
+- **Owner column.** `skills.owner` (migration
+  `20261205210000_add_owner_to_skills.exs`, additive, `up/0` only): NULL for
+  the org's own skill, `plugin:<name>` for a bundled one, `core` for a seeded
+  default nobody has edited.
+- **Precedence: org > first-loaded plugin.** A plugin never overwrites a
+  skill the org holds: the plugin's skill is skipped and reported, and the
+  org's row is kept byte for byte. When two plugins ship the same name, the
+  first one loaded keeps it. An org write onto a plugin's skill makes the row
+  the org's.
+- **The `core` refresh.** Seeded defaults used to be insert-only, so an
+  install kept a skill's first body forever (section 9).
+  `Platform.Skills.refresh_core_defaults/0` claims every seeded row nobody
+  edited (`updated_at == inserted_at`) as `core` and rewrites a `core` row
+  whose body differs from the code's; an edited row stays the org's. It runs
+  from migration `20261205210000`, so the body of "Writing a runtime plugin"
+  shipped with that migration (background spaces, agents, bundled skills,
+  visual rule 6 and the Summaries worked example) reaches every install
+  whose row was never edited. A later change to a seeded body needs a new
+  migration that calls `refresh_core_defaults/0`.
+- **Fixture.** The generic Summaries plugin
+  (`apps/platform/test/fixtures/plugins/summaries/`) is the skill's worked
+  example byte for byte (`skill_contract_test.exs` checks it, loads it and
+  checks the skill names every public function of `Platform.Plugins.Spaces`).
 
 ### Limits of stages 1 to 4
 

@@ -91,4 +91,45 @@ defmodule Platform.Skills.CoreRefreshTest do
     assert %Skill{owner: nil} = Skills.get_skill_by_slug(@plugin_skill_slug)
     assert %Skill{owner: "core"} = Skills.get_skill_by_slug(@plugin_skill_slug, owner: true)
   end
+
+  # Task 01a246e2 stage 4: the body that teaches background spaces reaches an
+  # install that already has the skill through the migration's refresh. The
+  # rows are put back into the state the previous release leaves them in
+  # (owner NULL, the older body), then the migration's call runs.
+  describe "the stage 4 body on an existing install" do
+    defp previous_body do
+      [before, _] = String.split(Platform.Plugins.Skill.body(), "## Background spaces", parts: 2)
+      before
+    end
+
+    test "an unedited row with the previous body is claimed and brought up to date" do
+      row = row(@plugin_skill_slug)
+      set!(@plugin_skill_slug, owner: nil, content: previous_body(), updated_at: row.inserted_at)
+
+      Skills.refresh_core_defaults()
+
+      refreshed = row(@plugin_skill_slug)
+      assert refreshed.owner == "core"
+      assert refreshed.content == Platform.Plugins.Skill.body()
+      assert refreshed.content =~ "## Background spaces"
+      assert refreshed.content =~ "## Worked example: a Summaries plugin with background spaces"
+    end
+
+    test "an edited row with the previous body keeps it" do
+      row = row(@plugin_skill_slug)
+
+      set!(@plugin_skill_slug,
+        owner: nil,
+        content: previous_body(),
+        updated_at: DateTime.add(row.inserted_at, 60, :second)
+      )
+
+      Skills.refresh_core_defaults()
+
+      kept = row(@plugin_skill_slug)
+      assert kept.owner == nil
+      assert kept.content == previous_body()
+      refute kept.content =~ "## Background spaces"
+    end
+  end
 end

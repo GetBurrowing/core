@@ -9,11 +9,12 @@ defmodule Platform.Plugins.Skill do
   fails when the `## Callbacks` section names a callback the behaviour does
   not have or omits one `Platform.Plugins.Contract.plugin_callbacks/0`
   lists, loads the worked example through the real loader, and checks the
-  six visual-rule headings.
+  seven visual-rule headings, and checks that the background-space sections
+  name every public function of `Platform.Plugins.Spaces`.
 
-  Seeded skills are insert-only, so an install that already has the skill
-  keeps its old body when this one changes (`0065-runtime-plugins.md § 9. Contract stability`, recorded
-  follow-up).
+  The seeded row is owned by `core` (task 01a246e2 stage 3): while nobody has
+  edited it, `Platform.Skills.refresh_core_defaults/0` brings it up to this
+  body; an edited row is the org's and keeps its text.
   """
 
   @doc "The skill's name."
@@ -26,7 +27,8 @@ defmodule Platform.Plugins.Skill do
     do:
       "How to write, load and fix a runtime plugin with the plugins tools: folder layout, " <>
         "the Plugins.<CamelName> namespace, every callback, the record store and its " <>
-        "versions, shipping JS and CSS, what is forbidden, and the six visual rules."
+        "versions, background spaces and agents, bundled skills, shipping JS and CSS, " <>
+        "what is forbidden, and the seven visual rules."
 
   @doc "The skill's markdown body."
   @spec body() :: String.t()
@@ -77,6 +79,7 @@ defmodule Platform.Plugins.Skill do
         plugin.js          optional: your LiveView hooks
         plugin.css         optional: your stylesheet
         icons/<name>.svg   optional: your icon in More
+      skills/              optional: skills for agents, one .md file each (see "Bundling skills")
       test/                optional: tests you keep beside the code (not run by core)
       README.md            optional
     ```
@@ -287,6 +290,98 @@ defmodule Platform.Plugins.Skill do
       state in the URL (an open record, say), set it from your script with
       `history.replaceState` and read `session["query"]` in `mount/3`.
 
+    ## Background spaces
+
+    A plugin can hold as many **background spaces** as it needs: chat spaces of
+    kind `background` that it mints for its own work, usually one per item it
+    handles (a document to summarise, say). Each one is keyed by the plugin's
+    folder name and a key the plugin chooses (1 to 200 bytes), so the same key
+    always finds the same space. Use `Platform.Plugins.Spaces`:
+
+    - `get_or_create/3`: `get_or_create(plugin, key, name: ..., org_id: ..., metadata: ...)`
+      returns `{:ok, space}`, creating the space the first time and returning the
+      same one after that. Concurrent calls for one key all get one space. An
+      archived space for the key is revived and returned: get-or-create means "a
+      live space for this key". The options apply only when the space is created.
+      `{:error, :archived_with_org}` when the space was archived with its org.
+    - `get/2`: `get(plugin, key)` returns the space, archived or not, or `nil`.
+    - `list/2`: `list(plugin, limit: 50, after: cursor, archived: false)` returns
+      `%{spaces: [...], next: cursor | nil}`, one page ordered by key (`limit`
+      at most 200). Pass `next` back as `after:` for the next page. It never
+      loads every space at once, so page through them.
+    - `archive/2`: `archive(plugin, key)` archives the space (its messages are
+      kept) and returns `{:ok, space}` or `{:error, :not_found}`.
+    - `count/1`: `count(plugin)` counts its live spaces; `count_by_plugin/0`
+      counts every plugin's in one query (the admin's Plugins page shows it).
+    - `owner/1`, `owner_plugin/1`, `plugin_name/1` and `humanize/1` map between a
+      plugin's folder name, a module under its namespace, the `"plugin:<name>"`
+      owner stored on the space, and the name people read (`"Summaries"`).
+
+    `plugin` is your folder name (`"summaries"`) or any module under your
+    namespace. `plugin_unload` archives every live space the plugin holds (it
+    never deletes one) and returns `archived_spaces`; the next `get_or_create/3`
+    for a key revives that space with its messages.
+
+    Background spaces never appear to people: not in the Chat sidebar, unread
+    badges, search, the command palette, notifications or the mobile Recent
+    widget. Someone who follows a link to one gets a page that names your plugin
+    and opens it, never a chat view. **Never link into Chat** from your page:
+    show what you need inside your own UI.
+
+    **Hidden is not a security boundary.** "Hidden" spaces are hidden from people
+    surfaces only. Your plugin runs with core's full authority and the namespace
+    check only stops redefinition, so any code in core, including any other
+    plugin, can read or write any background space. `plugin_records` has no org
+    scoping either. Keep nothing in a background space that every plugin may not
+    read.
+
+    ## Working with agents
+
+    A background space becomes useful when an agent sits in it:
+
+    - `add_agent/2`: `add_agent(space, agent_id)` seats the agent so it hears
+      every message in the space, mentioned or not. Returns `{:ok, seat}`; the
+      seat's `id` is the `participant_id` on every message the agent writes.
+    - `post/3`: `post(space, text, metadata: %{...})` posts as your plugin and
+      returns `{:ok, message}`, or `{:error, :space_archived}`.
+    - `messages/2`: `messages(space, limit: 50)` returns the newest messages,
+      oldest first (`limit` at most 200).
+    - `subscribe/1`: `subscribe(space)` sends the calling process
+      `{:new_message, message}`, `{:message_updated, message}`,
+      `{:message_deleted, message}` and `{:participant_joined, participant}` for
+      the space. Ignore any other message you receive.
+
+    Which agent to use, what to ask it and how its reply becomes your data are
+    your plugin's choice; core defines no agent role, assignment or reply format.
+    Store the result in your own records so your page never has to re-read the
+    conversation.
+
+    Two agents seated in one background space cannot hand work to each other: a
+    message an agent writes reaches no other agent there. To chain agents, read
+    the first reply in your plugin's code and post the next request yourself.
+
+    ## Bundling skills
+
+    A plugin can ship skills for agents in `skills/*.md`. Each file starts with
+    a front-matter block, then the skill's text:
+
+    ```
+    ---
+    name: Summarising documents
+    description: How to answer a "Summarise this doc" request.
+    ---
+    The text agents read.
+    ```
+
+    `name` is required and `description` optional. A successful load adds or
+    updates each skill, a reload with changed files updates them and drops any
+    file that is gone, and `plugin_unload` (or a load that ends the plugin Off)
+    removes them. A bad file is reported on the admin's Plugins row and never
+    fails the load. **An org skill with the same name always wins**: the plugin's
+    skill is skipped and the org's is kept as it is. When two plugins ship the
+    same name, the first one loaded keeps it. Agents see a bundled skill in
+    `skill_list` with `plugin: "<name>"`, and people see it read-only.
+
     ## Loading and reading the error
 
     1. Write the files with `plugin_write_file`.
@@ -326,8 +421,9 @@ defmodule Platform.Plugins.Skill do
     - `assets/0` (*refused*). Ship `assets/plugin.js` and `assets/plugin.css`.
     - Modules outside `Plugins.<CamelName>` (*refused*), including creating them
       at compile time with `Module.create/3` or `Code.eval_string/1`.
-    - Writing anywhere but your own store records: no `Platform.Repo` writes, no
-      raw SQL, no other plugin's records, no files outside your folder.
+    - Writing anywhere but your own store records and background spaces: no
+      `Platform.Repo` writes, no raw SQL, no other plugin's records or spaces,
+      no files outside your folder.
     - Reading secrets: no `System.get_env/1`, no vault reads.
     - Raw hex colours, and relying on core's utility classes (see rule zero).
 
@@ -402,6 +498,37 @@ defmodule Platform.Plugins.Skill do
     Your row in More looks exactly like core's own: a plain descriptive name,
     your own single-colour icon, and no "plugin" badge. People should not have
     to know how a feature was installed.
+
+    ### Rule 6: agent work stays visible, and conversations stay background
+
+    For a page where an agent works for the plugin (core enforces none of it;
+    `<agent>` is whichever agent the plugin uses):
+
+    - The ask control (`Summarise this doc`, in `primary`) turns into the status:
+      `Asked <agent> · waiting to start`, then `<agent> is working · 2 min` in
+      `info`, naming the agent and showing the minutes elapsed. It stays
+      focusable with `aria-busy`, ignores further presses, and never becomes an
+      endless spinner.
+    - Every outcome has a state:
+      - results back: your own rendering, headed by the provenance stamp;
+      - the agent couldn't finish: `<agent> couldn't finish.` in `error`, the
+        reason if you have one, and `Ask again`;
+      - the answer couldn't be used: `<agent>'s answer couldn't be used. Ask again.`
+        in `error`;
+      - no agent to ask: `This needs an agent, and none is set up yet.` Hide the
+        ask control (never disable it with no reason), and if a person picks the
+        agent, link to where your plugin keeps that choice;
+      - earlier results while a new ask runs: keep them at full contrast under
+        the working line, and replace their stamp with `Showing earlier results
+        from <time>` in `secondary` until the new results land.
+    - **The provenance stamp.** Agent-made results open with one line: the
+      agent's avatar (decorative, `alt=""`), a plain past-tense verb your plugin
+      chooses (`Summarised by`, `Drafted by`), the agent's name and the time, as
+      `Summarised by <agent> · 14:02`. If people can edit results, each edit
+      extends the trail: `· edited by <person> · 14:20`.
+    - A background conversation's content may appear in your UI as plain
+      content (an admin reading a raw reply, say). Never style it as a chat, and
+      never link into Chat.
 
     ## Worked example: a minimal plugin
 
@@ -579,6 +706,430 @@ defmodule Platform.Plugins.Skill do
 
     A fuller example, a small spreadsheet with a formula and its states, is
     kept in the core repository at `examples/plugins/sheets`.
+
+    ## Worked example: a Summaries plugin with background spaces
+
+    Folder `summaries`. Members add documents and press `Summarise this doc`.
+    The page mints one background space per document (key `doc-<id>`), seats
+    the agent the install chose, posts the request, and turns the agent's reply
+    into a record in its own `summaries` collection, which the page renders
+    under the provenance stamp. A reply that arrives while nobody has the page
+    open is read from the space the next time someone opens it.
+
+    `lib/summaries/extension.ex` and `lib/summaries/page.ex`:
+
+    ```elixir
+    defmodule Plugins.Summaries.Extension do
+      @moduledoc """
+      Summaries: documents, each summarised by an agent in a background space
+      of its own (one space per document, keyed by the document's id).
+      """
+      @behaviour Platform.Extension
+
+      # Required callbacks: Summaries contributes nothing to these.
+      @impl true
+      def canvas_kinds, do: []
+      @impl true
+      def mcp_tool_bundles, do: []
+      @impl true
+      def runtime_channel_events, do: []
+      @impl true
+      def handle_runtime_event(_event, _runtime_id, _payload), do: :ok
+      @impl true
+      def runtime_disconnected(_runtime_id), do: :ok
+      @impl true
+      def live_hooks, do: []
+      @impl true
+      def experiment_surfaces, do: []
+      @impl true
+      def experiment_metrics, do: %{}
+      # Build-time only: a runtime plugin may answer nil, nothing else.
+      @impl true
+      def migrations_path, do: nil
+
+      @impl true
+      def version, do: "1.0.0"
+
+      @impl true
+      def permissions do
+        [
+          %{
+            module: "summaries",
+            permissions: [],
+            rail: [%{key: :summaries, permission: "inbox.read"}]
+          }
+        ]
+      end
+
+      @impl true
+      def rail_items do
+        [
+          %{
+            key: :summaries,
+            label: "Summaries",
+            path: "/m/summaries",
+            hero_icon: "hero-document-text",
+            cluster: :working,
+            root_only?: false
+          }
+        ]
+      end
+
+      @impl true
+      def live_pages do
+        [
+          %{
+            prefix: "summaries",
+            live_view: Plugins.Summaries.Page,
+            title: "Summaries",
+            module: :summaries,
+            permission: "inbox.read"
+          }
+        ]
+      end
+
+      # "docs": the documents. "summaries": one record per document, keyed by
+      # the document's id, holding the ask and the agent's reply as data.
+      # "settings": which agent this install chose (record id "agent").
+      @impl true
+      def collections do
+        [
+          %{
+            name: "docs",
+            version: 1,
+            schema: %{
+              "type" => "object",
+              "required" => ["title", "text"],
+              "properties" => %{"title" => %{"type" => "string"}, "text" => %{"type" => "string"}}
+            },
+            upgrades: %{}
+          },
+          %{
+            name: "summaries",
+            version: 1,
+            schema: %{
+              "type" => "object",
+              "required" => ["status"],
+              "properties" => %{
+                "status" => %{"enum" => ["asked", "done", "failed", "unusable"]}
+              }
+            },
+            upgrades: %{}
+          },
+          %{
+            name: "settings",
+            version: 1,
+            schema: %{"type" => "object", "required" => ["agent_id"]},
+            upgrades: %{}
+          }
+        ]
+      end
+    end
+
+    defmodule Plugins.Summaries.Page do
+      @moduledoc """
+      The Summaries page. Each document gets one background space (key
+      `"doc-<id>"`); the page seats the agent this install chose, posts the
+      request there and turns the agent's reply into a "summaries" record.
+      """
+      use Phoenix.LiveView
+
+      alias Platform.Plugins.{Spaces, Store}
+
+      @plugin "summaries"
+
+      @impl true
+      def mount(_params, %{"user_id" => user_id}, socket) do
+        socket =
+          assign(socket, now: DateTime.utc_now(), docs: [], summaries: %{}, agent: nil, agents: [])
+
+        # The session carries only the user id: re-read the user yourself.
+        case Platform.Accounts.get_user(user_id) do
+          nil -> {:ok, assign(socket, :state, :cant_load)}
+          _user -> {:ok, socket |> assign(:state, :idle) |> load()}
+        end
+      end
+
+      defp load(socket) do
+        with {:ok, docs} <- Store.list(@plugin, "docs", order_by: {:desc, :inserted_at}, limit: 50),
+             {:ok, rows} <- Store.list(@plugin, "summaries", limit: 50) do
+          summaries = Map.new(rows, &{&1.id, &1.body})
+          agent = chosen_agent()
+          # The agents this install could choose from, read only while none is chosen.
+          agents = if agent, do: [], else: Platform.Chat.list_agents_for_picker()
+          socket = assign(socket, docs: docs, summaries: summaries, agent: agent, agents: agents)
+          if connected?(socket), do: catch_up(socket), else: socket
+        else
+          {:error, _} -> assign(socket, :state, :cant_load)
+        end
+      end
+
+      # Which agent does the work is this plugin's choice: the install picks one
+      # and the page keeps it in its "settings" collection.
+      defp chosen_agent do
+        with {:ok, %{body: %{"agent_id" => id}}} <- Store.get(@plugin, "settings", "agent"),
+             %{} = agent <- Platform.Agents.get_agent(id) do
+          agent
+        else
+          _ -> nil
+        end
+      end
+
+      # A request still waiting: listen to its space again, and read a reply
+      # that arrived while nobody had the page open.
+      defp catch_up(socket) do
+        socket.assigns.summaries
+        |> Enum.filter(fn {_doc_id, s} -> s["status"] == "asked" end)
+        |> Enum.reduce(socket, fn {doc_id, _}, acc ->
+          case Spaces.get(@plugin, "doc-" <> doc_id) do
+            nil ->
+              acc
+
+            space ->
+              Spaces.subscribe(space)
+
+              case Enum.find(Spaces.messages(space), &reply?(acc, doc_id, &1)) do
+                nil -> acc
+                reply -> record_reply(acc, doc_id, reply)
+              end
+          end
+        end)
+        |> tick()
+      end
+
+      @impl true
+      def handle_event("choose_agent", %{"agent_id" => id}, socket) do
+        case Store.put(@plugin, "settings", "agent", %{"agent_id" => id}) do
+          {:ok, _} -> {:noreply, assign(socket, :agent, chosen_agent())}
+          {:error, _} -> {:noreply, assign(socket, :state, :save_failed)}
+        end
+      end
+
+      def handle_event("add_doc", %{"title" => title, "text" => text}, socket) do
+        id = Integer.to_string(System.system_time(:millisecond))
+
+        case Store.put(@plugin, "docs", id, %{"title" => title, "text" => text}) do
+          {:ok, _} -> {:noreply, load(socket)}
+          {:error, _} -> {:noreply, assign(socket, :state, :save_failed)}
+        end
+      end
+
+      def handle_event("summarise", %{"id" => doc_id}, socket) do
+        summary = Map.get(socket.assigns.summaries, doc_id, %{})
+
+        cond do
+          summary["status"] == "asked" -> {:noreply, socket}
+          socket.assigns.agent == nil -> {:noreply, socket}
+          true -> {:noreply, ask(socket, doc_id, summary)}
+        end
+      end
+
+      # One background space per document: get_or_create by key mints it the
+      # first time and returns the same space (revived if archived) after that.
+      defp ask(socket, doc_id, previous) do
+        agent = socket.assigns.agent
+        doc = Enum.find(socket.assigns.docs, &(&1.id == doc_id))
+
+        with {:ok, space} <- Spaces.get_or_create(@plugin, "doc-" <> doc_id),
+             {:ok, seat} <- Spaces.add_agent(space, agent.id),
+             :ok <- Spaces.subscribe(space),
+             {:ok, _} <- Spaces.post(space, "Summarise this doc.\n\n" <> doc.body["text"]) do
+          save(socket, doc_id, %{
+            "status" => "asked",
+            "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
+            "agent_name" => agent.name,
+            "participant_id" => seat.id,
+            "earlier" => earlier(previous)
+          })
+          |> tick()
+        else
+          _ ->
+            save(socket, doc_id, %{
+              "status" => "failed",
+              "agent_name" => agent.name,
+              "reason" => "The request could not be posted."
+            })
+        end
+      end
+
+      defp earlier(%{"status" => "done"} = done), do: Map.take(done, ["summary", "summarised_at"])
+      defp earlier(%{"earlier" => earlier}), do: earlier
+      defp earlier(_), do: nil
+
+      # The agent's reply arrives as an ordinary chat event on the space's topic.
+      @impl true
+      def handle_info({:new_message, message}, socket) do
+        case Enum.find(Map.keys(socket.assigns.summaries), &reply?(socket, &1, message)) do
+          nil -> {:noreply, socket}
+          doc_id -> {:noreply, record_reply(socket, doc_id, message)}
+        end
+      end
+
+      def handle_info(:tick, socket),
+        do: {:noreply, socket |> assign(:now, DateTime.utc_now()) |> tick()}
+
+      def handle_info(_other, socket), do: {:noreply, socket}
+
+      defp reply?(socket, doc_id, message) do
+        case socket.assigns.summaries[doc_id] do
+          %{"status" => "asked", "participant_id" => seat} -> message.participant_id == seat
+          _ -> false
+        end
+      end
+
+      # How the reply becomes data is this plugin's choice: an empty reply is
+      # unusable, anything else is the summary.
+      defp record_reply(socket, doc_id, message) do
+        asked = socket.assigns.summaries[doc_id]
+        text = String.trim(message.content || "")
+
+        body =
+          if text == "",
+            do: %{"status" => "unusable", "agent_name" => asked["agent_name"]},
+            else: %{
+              "status" => "done",
+              "agent_name" => asked["agent_name"],
+              "summary" => text,
+              "summarised_at" => DateTime.to_iso8601(message.inserted_at)
+            }
+
+        save(socket, doc_id, Map.put(body, "earlier", asked["earlier"]))
+      end
+
+      defp save(socket, doc_id, body) do
+        case Store.put(@plugin, "summaries", doc_id, body) do
+          {:ok, _} -> update(socket, :summaries, &Map.put(&1, doc_id, body))
+          {:error, _} -> assign(socket, :state, :save_failed)
+        end
+      end
+
+      # The elapsed minutes update once a minute while a request is waiting.
+      defp tick(socket) do
+        if Enum.any?(socket.assigns.summaries, fn {_, s} -> s["status"] == "asked" end),
+          do: Process.send_after(self(), :tick, 60_000)
+
+        socket
+      end
+
+      defp minutes(now, iso) do
+        {:ok, at, _} = DateTime.from_iso8601(iso)
+        max(div(DateTime.diff(now, at), 60), 0)
+      end
+
+      defp clock(iso) do
+        {:ok, at, _} = DateTime.from_iso8601(iso)
+        Calendar.strftime(at, "%d %b %H:%M")
+      end
+
+      @impl true
+      def render(assigns) do
+        ~H"""
+        <div id="summaries-root" class="summaries">
+          <p :if={@state == :cant_load}>Couldn't load Summaries. Reload to try again.</p>
+          <p :if={@state == :save_failed} class="summaries-error">Not saved. Try again.</p>
+
+          <%!-- P8: no agent to ask. The ask control is absent, and this says why. --%>
+          <section :if={@agent == nil and @state != :cant_load} class="summaries-setup">
+            <p>This needs an agent, and none is set up yet.</p>
+            <form phx-submit="choose_agent">
+              <select name="agent_id" aria-label="Agent">
+                <option :for={a <- @agents} value={a.id}>{a.name}</option>
+              </select>
+              <button class="summaries-button">Use this agent</button>
+            </form>
+          </section>
+
+          <form phx-submit="add_doc" class="summaries-form">
+            <input name="title" aria-label="Title" class="summaries-input" />
+            <textarea name="text" aria-label="Document" class="summaries-input"></textarea>
+            <button class="summaries-button">Add document</button>
+          </form>
+
+          <p :if={@docs == [] and @state != :cant_load}>No documents yet.</p>
+
+          <.doc
+            :for={doc <- @docs}
+            doc={doc}
+            s={Map.get(@summaries, doc.id, %{})}
+            agent={@agent}
+            now={@now}
+          />
+        </div>
+        """
+      end
+
+      defp doc(assigns) do
+        ~H"""
+        <article id={"doc-" <> @doc.id} class="summaries-doc">
+          <h2 class="summaries-title">{@doc.body["title"]}</h2>
+
+          <%!-- P1, then P2/P3: the ask control turns into the status. --%>
+          <button
+            :if={@agent && @s["status"] != "asked"}
+            phx-click="summarise"
+            phx-value-id={@doc.id}
+            class="summaries-button"
+          >
+            Summarise this doc
+          </button>
+          <p :if={@s["status"] == "asked"} class="summaries-working" aria-live="polite" aria-busy="true">
+            <span class="summaries-nowrap">
+              {@s["agent_name"]} is working · {minutes(@now, @s["asked_at"])} min
+            </span>
+          </p>
+
+          <%!-- P6 and P7: every outcome has a state, in words. --%>
+          <p :if={@s["status"] == "failed"} class="summaries-error">
+            {@s["agent_name"]} couldn't finish. {@s["reason"]}
+          </p>
+          <p :if={@s["status"] == "unusable"} class="summaries-error">
+            {@s["agent_name"]}'s answer couldn't be used. Ask again.
+          </p>
+
+          <%!-- P5: the result opens with the provenance stamp. --%>
+          <div :if={@s["status"] == "done"} class="summaries-result">
+            <p class="summaries-stamp">
+              Summarised by
+              <span class="summaries-nowrap">{@s["agent_name"]} · {clock(@s["summarised_at"])}</span>
+            </p>
+            <p>{@s["summary"]}</p>
+          </div>
+
+          <%!-- P10: earlier results stay at full contrast, labelled, until the new one lands. --%>
+          <div :if={@s["status"] != "done" and @s["earlier"]} class="summaries-result">
+            <p class="summaries-quiet">
+              Showing earlier results from {clock(@s["earlier"]["summarised_at"])}
+            </p>
+            <p>{@s["earlier"]["summary"]}</p>
+          </div>
+        </article>
+        """
+      end
+    end
+    ```
+
+    `skills/summarising-documents.md`, the skill it ships for the agent:
+
+    ```markdown
+    ---
+    name: Summarising documents
+    description: How to answer a "Summarise this doc" request from the Summaries plugin.
+    ---
+    The Summaries plugin seats you in a background conversation for one
+    document and posts "Summarise this doc." followed by the document's text.
+
+    - Reply once, in that conversation, with the summary and nothing else: the
+      plugin stores your whole reply as the summary and shows it on its page.
+    - Keep it to five sentences or fewer, in plain words.
+    - An empty reply is shown as an answer that couldn't be used, so always
+      write something; if the text cannot be summarised, say why in one line.
+    - Do not mention anyone in your reply, and do not ask follow-up questions:
+      nobody reads the conversation itself.
+    ```
+
+    Then `plugin_load("summaries")` returns `status: "on"`, Summaries appears in
+    More, and `skill_list` lists "Summarising documents" with
+    `plugin: "summaries"`.
     '''
   end
 end
