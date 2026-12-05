@@ -19,6 +19,7 @@ defmodule Platform.Updates.HoldWatcher do
   require Logger
 
   alias Platform.Updates
+  alias Platform.Updates.HoldNotices
   alias Platform.Updates.Holds
 
   @default_first_sweep_ms 30_000
@@ -32,13 +33,18 @@ defmodule Platform.Updates.HoldWatcher do
 
   @doc """
   Run one sweep now. `:status` replaces the status.json read and `:now` the
-  clock, so a test never touches the file. Returns `Holds.observe/2`'s result.
+  clock, so a test never touches the file. Records the observation, then
+  hands it to `Platform.Updates.HoldNotices.deliver/2` (task 01a24683 stage
+  2), which sends or rewrites the admins' notices. Returns `Holds.observe/2`'s
+  result.
   """
   @spec sweep(keyword()) :: Holds.result()
   def sweep(opts \\ []) do
     status = Keyword.get_lazy(opts, :status, &Updates.status/0)
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    Holds.observe(status, now)
+    result = Holds.observe(status, now)
+    HoldNotices.deliver(result, now)
+    result
   end
 
   @impl GenServer

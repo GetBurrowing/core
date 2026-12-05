@@ -52,6 +52,7 @@ defmodule PlatformWeb.Inbox.InboxList do
   | `mailbox_reassigned`     | Mailbox        |
   | `mail_priority`          | Email          |
   | `content_report`         | Report         |
+  | `update_held`            | Update         |
   | an extension's kind      | its declared `label` (`Platform.Extension` `inbox_kinds/0`) |
   | anything else            | the humanized key |
 
@@ -89,6 +90,7 @@ defmodule PlatformWeb.Inbox.InboxList do
   alias Phoenix.LiveView.JS
   alias Platform.Inbox.Item
   alias PlatformWeb.Components.InboxItem
+  alias PlatformWeb.Components.UpdateHeldRow
   alias PlatformWeb.Components.UxDecisionRow
   alias PlatformWeb.InboxLive
 
@@ -98,6 +100,11 @@ defmodule PlatformWeb.Inbox.InboxList do
   attr :mention_authors, :map, default: %{}
   attr :mention_space_labels, :map, default: %{}
   attr :source_titles, :map, default: %{}
+
+  attr :update_holds, :map,
+    default: %{},
+    doc: "`update_held` rows' hold states by item id (`Inbox.update_hold_states/1`)"
+
   attr :row_sheet, :any, default: nil, doc: "the item id the long-press sheet is open for"
 
   attr :ux_rows, :map,
@@ -181,7 +188,16 @@ defmodule PlatformWeb.Inbox.InboxList do
               author={Map.get(@mention_authors, item.id)}
               source_title={Map.get(@source_titles, item.id)}
               space_label={space_label(item, @mention_space_labels)}
+              update_hold={Map.get(@update_holds, item.id)}
             />
+            <%!-- An open held update's action (task 01a24683 stage 2): a
+                 SIBLING of the row link, under the row's text column. --%>
+            <div
+              :if={item.kind == "update_held" and UpdateHeldRow.open?(Map.get(@update_holds, item.id))}
+              class="pb-3 pl-[72px] pr-[18px]"
+            >
+              <UpdateHeldRow.open_action />
+            </div>
             <%!-- The non-gesture path to the row sheet (Saru `states`): a
                  SIBLING of the row link, never inside it, so it is not part
                  of a live link and may carry a bare phx-click. --%>
@@ -208,15 +224,23 @@ defmodule PlatformWeb.Inbox.InboxList do
   attr :author, :map, default: nil
   attr :source_title, :string, default: nil
   attr :space_label, :string, default: nil
+  attr :update_hold, :map, default: nil
 
   defp row(assigns) do
     author_slot =
       author_slot(assigns.item, assigns.author, assigns.space_label, assigns.source_title)
 
+    {fault, _rest} = UpdateHeldRow.split_body(assigns.item, assigns.update_hold)
+    body = body(assigns.item, author_slot)
+
+    body =
+      if fault, do: body |> String.replace_prefix(fault, "") |> String.trim() |> blank_nil(), else: body
+
     assigns =
       assigns
       |> assign(:author_slot, author_slot)
-      |> assign(:body, body(assigns.item, author_slot))
+      |> assign(:fault, fault)
+      |> assign(:body, body)
       |> assign(:unread?, is_nil(assigns.item.read_at))
 
     ~H"""
@@ -236,7 +260,7 @@ defmodule PlatformWeb.Inbox.InboxList do
            as the title, the evidence line). No avatar: the chip is the
            source mark. --%>
       <UxDecisionRow.ux_phone_row_body :if={@ux_row} row={@ux_row} />
-      <.avatar :if={!@ux_row} item={@item} author={@author} />
+      <.avatar :if={!@ux_row} item={@item} author={@author} update_hold={@update_hold} />
       <span :if={!@ux_row} class="min-w-0 flex-1">
         <span class="flex items-baseline gap-2">
           <b
@@ -251,6 +275,13 @@ defmodule PlatformWeb.Inbox.InboxList do
           >
             {InboxItem.relative_time(@item.inserted_at)}
           </time>
+        </span>
+        <span
+          :if={@fault}
+          data-role="update-held-fault"
+          class="mt-0.5 block break-words text-sm text-error"
+        >
+          {@fault}
         </span>
         <%!-- No `block` here: Tailwind emits `.block` after `.line-clamp-2`,
              so display: block would win and the clamp would not apply. --%>
@@ -292,6 +323,7 @@ defmodule PlatformWeb.Inbox.InboxList do
 
   attr :item, Item, required: true
   attr :author, :map, default: nil
+  attr :update_hold, :map, default: nil
 
   defp avatar(%{author: %{name: _}} = assigns) do
     ~H"""
@@ -321,7 +353,10 @@ defmodule PlatformWeb.Inbox.InboxList do
       data-avatar="kind"
       class="flex size-[42px] shrink-0 items-center justify-center rounded-full bg-base-300 text-base-content"
     >
-      <.icon name={InboxItem.kind_icon(@item.kind)} class="size-5" />
+      <.icon
+        name={InboxItem.kind_icon(@item.kind)}
+        class={["size-5", UpdateHeldRow.icon_tone(@item, @update_hold)]}
+      />
     </span>
     """
   end
@@ -445,4 +480,7 @@ defmodule PlatformWeb.Inbox.InboxList do
 
   defp present?(value) when is_binary(value), do: String.trim(value) != ""
   defp present?(_), do: false
+
+  defp blank_nil(""), do: nil
+  defp blank_nil(value), do: value
 end
