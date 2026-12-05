@@ -193,7 +193,7 @@ defmodule PlatformWeb.HealthControllerTest do
       assert health(ctx.conn) == %{"status" => "ok", "commit" => @sha_a}
     end
 
-    test "present with the five fields; commits only, never a digest", ctx do
+    test "present with the six fields; commits only, never a digest", ctx do
       digest = "sha256:" <> String.duplicate("e", 64)
 
       write_status!(ctx.status_path, %{
@@ -221,7 +221,8 @@ defmodule PlatformWeb.HealthControllerTest do
                  "at" => "2026-11-07T03:10:00Z",
                  "from" => @sha_b,
                  "to" => @sha_a
-               }
+               },
+               "held" => nil
              }
 
       raw = ctx.conn |> get("/health") |> Map.fetch!(:resp_body)

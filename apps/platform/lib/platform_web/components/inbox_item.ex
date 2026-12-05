@@ -68,6 +68,7 @@ defmodule PlatformWeb.Components.InboxItem do
   import PlatformWeb.CoreComponents, only: [icon: 1]
 
   alias Platform.Inbox.Item
+  alias PlatformWeb.Components.UpdateHeldRow
 
   attr :id, :string, required: true, doc: ~s(dom id, "inbox-item-<item.id>")
   attr :item, Item, required: true
@@ -82,11 +83,29 @@ defmodule PlatformWeb.Components.InboxItem do
 
   attr :selected, :boolean, default: false, doc: "Checked state of the select checkbox."
 
+  attr :update_hold, :map,
+    default: nil,
+    doc: "An `update_held` row's hold state (`Platform.Inbox.update_hold_states/1`)."
+
   def inbox_item(assigns) do
+    hold = Map.get(assigns, :update_hold)
+    {fault, body} = UpdateHeldRow.split_body(assigns.item, hold)
+
+    assigns =
+      put_assigns(assigns,
+        update_hold: hold,
+        fault: fault,
+        body: body,
+        held_action?: assigns.item.kind == "update_held" and UpdateHeldRow.open?(hold)
+      )
+
     ~H"""
     <li
       id={@id}
-      class="group relative flex items-stretch gap-1 rounded-2xl border border-edge bg-base-100 transition-colors hover:border-base-content/20"
+      class={[
+        "group relative flex items-stretch gap-1 rounded-2xl border border-edge bg-base-100 transition-colors hover:border-base-content/20",
+        @held_action? && "flex-wrap"
+      ]}
       data-role="inbox-item"
       data-item-id={@item.id}
       data-item-kind={@item.kind}
@@ -121,7 +140,10 @@ defmodule PlatformWeb.Components.InboxItem do
               class="inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-subtle"
               data-role="inbox-item-kind"
             >
-              <.icon name={kind_icon(@item.kind)} class="size-3.5" />
+              <.icon
+                name={kind_icon(@item.kind)}
+                class={["size-3.5", UpdateHeldRow.icon_tone(@item, @update_hold)]}
+              />
               {kind_label(@item.kind)}
             </span>
             <span
@@ -152,7 +174,8 @@ defmodule PlatformWeb.Components.InboxItem do
 
           <span
             class={[
-              "mt-1 block truncate text-sm text-base-content",
+              "mt-1 block text-sm text-base-content",
+              UpdateHeldRow.title_fit(@item),
               if(unread?(@item), do: "font-semibold", else: "font-normal")
             ]}
             data-role="inbox-item-title"
@@ -161,10 +184,18 @@ defmodule PlatformWeb.Components.InboxItem do
           </span>
 
           <span
-            :if={present?(@item.body)}
+            :if={@fault}
+            class="mt-0.5 block text-sm text-error"
+            data-role="update-held-fault"
+          >
+            {@fault}
+          </span>
+
+          <span
+            :if={present?(@body)}
             class="mt-0.5 block line-clamp-2 text-sm text-base-content"
           >
-            {@item.body}
+            {@body}
           </span>
 
           <span
@@ -187,6 +218,15 @@ defmodule PlatformWeb.Components.InboxItem do
       >
         <.icon name="hero-x-mark" class="size-4" />
       </button>
+
+      <%!-- An open held update's action (task 01a24683 stage 2): a sibling
+           of the open control on its own line, never inside it. --%>
+      <div
+        :if={@held_action?}
+        class={["basis-full pb-3 pr-4", if(@selectable, do: "pl-12", else: "pl-4")]}
+      >
+        <UpdateHeldRow.open_action />
+      </div>
     </li>
     """
   end
@@ -226,7 +266,9 @@ defmodule PlatformWeb.Components.InboxItem do
     # Task 01a1f426 stage 3: a top-tier email landed between briefings.
     "mail_priority" => %{long: "Email needs you", short: "Email"},
     # Task 01a1934d stage 3: a person reported a chat message to the admins.
-    "content_report" => %{long: "Message reported", short: "Report"}
+    "content_report" => %{long: "Message reported", short: "Report"},
+    # Task 01a24683 stage 2: the host updater is holding a release for an admin.
+    "update_held" => %{long: "Update waiting", short: "Update"}
   }
 
   @doc "The core kinds `kind_label/2` has an explicit entry for."
@@ -273,6 +315,9 @@ defmodule PlatformWeb.Components.InboxItem do
   def kind_icon("ux_decision"), do: "hero-light-bulb"
   # Task 01a1934d stage 3: a reported chat message. Above the catch-all.
   def kind_icon("content_report"), do: "hero-flag"
+  # Task 01a24683 stage 2: a held update. A clock, not a pause (a pause reads
+  # as a control someone pressed). Above the catch-all.
+  def kind_icon("update_held"), do: "hero-clock"
 
   def kind_icon(other) do
     case Platform.Extensions.inbox_kind(other) do
@@ -282,6 +327,12 @@ defmodule PlatformWeb.Components.InboxItem do
   end
 
   # ── Helpers ────────────────────────────────────────────────────────────
+
+  # A caller may render this component as a plain function with a bare map
+  # (no change tracking, and without the optional attrs), so set derived
+  # values through `assign/2` only when the map is a real assigns map.
+  defp put_assigns(%{__changed__: _} = assigns, values), do: assign(assigns, values)
+  defp put_assigns(assigns, values), do: Map.merge(assigns, Map.new(values))
 
   defp unread?(%Item{read_at: nil}), do: true
   defp unread?(%Item{}), do: false

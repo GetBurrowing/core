@@ -158,10 +158,18 @@ defmodule Platform.Updates do
   The `update` object `/health` carries, or `nil` when the updater is not
   installed or its status cannot be read.
 
-  `%{channel, auto_update, last_result, last_checked_at, last_rollback}`,
+  `%{channel, auto_update, last_result, last_checked_at, last_rollback, held}`,
   with `last_rollback` as `%{at, from, to}` in commits. No digests, paths or
   request ids: the updater records a rollback end as the image ref when it
   could not read a commit, and such an end is reported as `nil`.
+
+  `held` (task 01a24683 stage 1) is always present: `nil` when no hold is
+  open, else `%{since, changes, last_try, last_try_at}` from
+  `Platform.Updates.Holds.current/0`, with `changes` the number of pending
+  irreversible migrations. Always present so a reader can tell a core that
+  reports holds (key present) from an older one (key absent). It never
+  carries the held release's digest. `nil` too while
+  `config :platform, :update_hold_notices` is false.
   """
   @spec health_summary() :: map() | nil
   def health_summary do
@@ -172,13 +180,39 @@ defmodule Platform.Updates do
           auto_update: status.auto_update,
           last_result: status.last_result,
           last_checked_at: status.last_checked_at,
-          last_rollback: rollback_commits(status.last_rollback)
+          last_rollback: rollback_commits(status.last_rollback),
+          held: held_summary()
         }
 
       _ ->
         nil
     end
   end
+
+  defp held_summary do
+    if Application.get_env(:platform, :update_hold_notices, true) do
+      case Platform.Updates.Holds.current() do
+        %Platform.Updates.Hold{} = hold ->
+          %{
+            since: iso(hold.held_since),
+            changes: length(hold.pending_irreversible || []),
+            last_try: hold.last_try,
+            last_try_at: iso(hold.last_try_at)
+          }
+
+        nil ->
+          nil
+      end
+    end
+  rescue
+    # /health must answer even when the database does not.
+    error ->
+      Logger.warning("update hold read failed: #{inspect(error.__struct__)}")
+      nil
+  end
+
+  defp iso(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
+  defp iso(nil), do: nil
 
   defp rollback_commits(%{} = rollback) do
     %{at: rollback.at, from: commit(rollback.from), to: commit(rollback.to)}

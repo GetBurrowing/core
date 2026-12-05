@@ -1786,6 +1786,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `i.user_id` and `i.source_id` to a loaded `%Briefing{}` row's `user_id`
     # and `id` (uuid column values), so no boundary value reaches it.
     "platform/inbox.ex" => 3,
+    # Task 01a24683 stage 1: 0 -> 2. Triaged by hand: `current/0` pins no id
+    # (`resolution IS NULL`, newest first) and `open_for/1` pins
+    # `release_digest`, a text column read from the updater's status file;
+    # no uuid column is compared, so nothing can raise Ecto.Query.CastError.
+    "platform/updates/holds.ex" => 2,
     # Task 01a1af00 stage 3: `get_for_recipient/2` and `lock_for_recipient/2`
     # pin `f.id` and `f.recipient_user_id`, both behind Platform.UUID.valid?/1
     # guards (the finding id is a LiveView path param), so a malformed value

@@ -17,6 +17,16 @@ config :platform, Platform.Updates,
   core_dir: env_or.("BURROW_UPDATER_CORE_DIR", "/run/burrow/updater/core"),
   status_path: env_or.("BURROW_UPDATER_STATUS", "/run/burrow/updater/status/status.json")
 
+# Held-update notices (task 01a24683): BURROW_UPDATE_HOLD_NOTICES=off stops
+# `Platform.Updates.HoldWatcher`, so no hold is recorded and /health's
+# `update.held` stays null. Anything else (or unset) leaves them on. Test env
+# turns the watcher off in test.exs; tests drive `HoldWatcher.sweep/1`.
+if config_env() != :test do
+  hold_notices? = String.downcase(env_or.("BURROW_UPDATE_HOLD_NOTICES", "on")) != "off"
+  config :platform, :start_update_hold_watcher, hold_notices?
+  config :platform, :update_hold_notices, hold_notices?
+end
+
 # Runtime plugins (ADR 0065): `PLATFORM_PLUGINS_DIR` is copied raw (not through
 # `env_or`), so `Platform.Plugins.Config` sees the off value and "" itself:
 # `off` = runtime plugins off, a directory = that directory, unset or empty =
