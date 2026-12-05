@@ -67,6 +67,27 @@ defmodule Platform.Updates.Holds do
     |> Repo.one()
   end
 
+  @typedoc "Where one hold stands, for a reader outside this context."
+  @type state :: %{open?: boolean(), last_try: String.t() | nil, resolution: String.t() | nil}
+
+  @doc """
+  The holds with these ids, keyed by id: `%{open?, last_try, resolution}`.
+  One query; ids with no hold get no entry. Readers in other contexts (the
+  Inbox's notice rows) call this instead of querying the schema.
+  """
+  @spec states_for([Ecto.UUID.t()]) :: %{Ecto.UUID.t() => state()}
+  def states_for([]), do: %{}
+
+  def states_for(ids) when is_list(ids) do
+    ids = Enum.uniq(ids)
+
+    Hold
+    |> where([h], h.id in ^ids)
+    |> select([h], {h.id, %{resolution: h.resolution, last_try: h.last_try}})
+    |> Repo.all()
+    |> Map.new(fn {id, state} -> {id, Map.put(state, :open?, is_nil(state.resolution))} end)
+  end
+
   defp apply_result("held_irreversible", status, now) do
     case digest(status) do
       nil ->

@@ -205,4 +205,34 @@ defmodule Platform.Updates.HoldsTest do
       assert length(rows()) == 1
     end
   end
+
+  describe "states_for/1" do
+    test "keys each hold's state by id and skips unknown ids" do
+      {:opened, a} = Holds.observe(held(@digest_a), @t0)
+      {:opened, b} = Holds.observe(held(@digest_b), @t1)
+
+      {:changed, _} =
+        Holds.observe(
+          held(@digest_b, %{last_result: "refused", last_request: %{reason: "dump_failed"}}),
+          @t2
+        )
+
+      missing = Ecto.UUID.generate()
+
+      assert Holds.states_for([a.id, b.id, missing, a.id]) == %{
+               a.id => %{open?: false, resolution: "replaced", last_try: nil},
+               b.id => %{open?: true, resolution: nil, last_try: "backup_failed"}
+             }
+
+      assert Holds.states_for([]) == %{}
+    end
+
+    # Context boundary: HoldNotices calls into Inbox, so Inbox must reach
+    # hold facts only through Holds and never name the schema.
+    test "the Inbox context never names the Hold schema" do
+      source = File.read!(Path.join(File.cwd!(), "lib/platform/inbox.ex"))
+      refute source =~ ~r/Updates\.Hold\b/
+      assert source =~ "Holds.states_for("
+    end
+  end
 end

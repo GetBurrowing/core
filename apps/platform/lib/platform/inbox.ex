@@ -1164,15 +1164,9 @@ defmodule Platform.Inbox do
     if rows == [] do
       %{}
     else
-      ids = rows |> Enum.map(& &1.source_id) |> Enum.uniq()
-
-      holds =
-        from(h in Platform.Updates.Hold,
-          where: h.id in ^ids,
-          select: {h.id, %{resolution: h.resolution, last_try: h.last_try}}
-        )
-        |> Repo.all()
-        |> Map.new()
+      # The hold facts come from the Updates context, so Inbox never names
+      # its schema.
+      holds = rows |> Enum.map(& &1.source_id) |> Platform.Updates.Holds.states_for()
 
       for %Item{id: id, source_id: source_id} <- rows,
           hold = Map.get(holds, source_id),

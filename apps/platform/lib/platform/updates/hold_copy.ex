@@ -4,8 +4,9 @@ defmodule Platform.Updates.HoldCopy do
 
   The notice an install admin gets in the Inbox (`Platform.Updates.HoldNotices`)
   reads its title and body from here, and so do the Inbox row's action and
-  fault line. Later surfaces (the Updates page) add their strings here too, so
-  a change to what a held update says is one edit.
+  fault line, and so does Admin -> Updates (stage 3: the auto-update line, its
+  toggle note and the held block). A change to what a held update says is one
+  edit.
 
   Whether a held update applies itself is not decided; these strings describe
   today's rule only (the update waits for an admin), and nothing here presumes
@@ -38,6 +39,43 @@ defmodule Platform.Updates.HoldCopy do
   @notice_url "/admin/updates#held"
 
   @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+
+  # -- Admin -> Updates (stage 3) ----------------------------------------------
+
+  @auto_label "Auto-update:"
+
+  # The auto-update line's qualifier: auto-update never reads as a bare On.
+  @qualifiers %{
+    up_to_date: "Up to date",
+    updating: "Updating",
+    waiting: "Waiting for you",
+    couldnt_check: "Couldn't check",
+    available: "An update is available",
+    pinned: "Pinned",
+    meeting: "Waiting for the live meeting to end",
+    not_checked: "Not checked yet",
+    rolled_back: "Rolled back",
+    failed: "Last update didn't finish",
+    cant_update: "Can't update"
+  }
+
+  @toggle_note_held "The waiting update needs an admin to start it, whether this is on or off."
+
+  @page_heading "Update waiting for you"
+  @page_why_on "It changes stored data in a way only the backup can reverse, so auto-update won't start it on its own."
+  @page_why_off "It changes stored data in a way only the backup can reverse, so it needs an admin to start it."
+  @page_backup "Burrow backs up the database before it starts."
+  @what_changes "What changes"
+  @change_entry "A change to stored data"
+  # What the updater writes in place of the ids when the new image carries no
+  # list of its irreversible migrations.
+  @unlisted_sentinel "<new image has no irreversible-migrations list>"
+  @unlisted "This release doesn't list its data changes."
+  @update_now "Update now"
+  @update_now_confirm "This update changes stored data in a way only the backup can reverse. Burrow backs up the database first, then updates. Update now?"
+
+  @announce_backup_failed "Backup failed"
+  @announce_update_failed "Update didn't finish"
 
   @doc "The Inbox row's url: Admin -> Updates with the held block in view."
   @spec notice_url() :: String.t()
@@ -105,6 +143,85 @@ defmodule Platform.Updates.HoldCopy do
   @spec auto_sentence(boolean() | nil) :: String.t()
   def auto_sentence(false), do: @auto_off
   def auto_sentence(_on_or_unknown), do: @auto_on
+
+  @doc "The auto-update line's label, `Auto-update:`."
+  @spec auto_label() :: String.t()
+  def auto_label, do: @auto_label
+
+  @doc "`On` or `Off`."
+  @spec on_off(boolean()) :: String.t()
+  def on_off(true), do: "On"
+  def on_off(false), do: "Off"
+
+  @doc "The auto-update line's qualifier for a page state."
+  @spec qualifier(atom()) :: String.t()
+  def qualifier(key), do: Map.fetch!(@qualifiers, key)
+
+  @doc "The auto-update toggle's note while an update is held."
+  @spec toggle_note_held() :: String.t()
+  def toggle_note_held, do: @toggle_note_held
+
+  @doc "The held block's heading."
+  @spec page_heading() :: String.t()
+  def page_heading, do: @page_heading
+
+  @doc "The held block's why line; it ends differently when auto-update is off."
+  @spec page_why(boolean()) :: String.t()
+  def page_why(false), do: @page_why_off
+  def page_why(_on), do: @page_why_on
+
+  @doc "The held block's backup line."
+  @spec page_backup() :: String.t()
+  def page_backup, do: @page_backup
+
+  @doc "`Waiting since 22 Nov (13 days).`"
+  @spec page_since(DateTime.t(), DateTime.t()) :: String.t()
+  def page_since(%DateTime{} = held_since, %DateTime{} = now),
+    do: "Waiting since #{since(held_since, now)}."
+
+  @doc "`<n> changes to stored data` for the listed migration ids, or nil when none are listed."
+  @spec changes_line([String.t()] | nil) :: String.t() | nil
+  def changes_line(ids) do
+    case ids |> List.wrap() |> listed() |> length() do
+      0 -> nil
+      1 -> "1 change to stored data"
+      n -> "#{n} changes to stored data"
+    end
+  end
+
+  @doc "The disclosure's summary."
+  @spec what_changes() :: String.t()
+  def what_changes, do: @what_changes
+
+  @doc "The first line of each entry under What changes."
+  @spec change_entry() :: String.t()
+  def change_entry, do: @change_entry
+
+  @doc "The migration ids worth listing: the updater's no-list sentinel is not one."
+  @spec listed([String.t()]) :: [String.t()]
+  def listed(ids), do: Enum.reject(ids, &(&1 == @unlisted_sentinel))
+
+  @doc "True when the updater said the new image lists no data changes."
+  @spec unlisted?([String.t()] | nil) :: boolean()
+  def unlisted?(ids), do: @unlisted_sentinel in List.wrap(ids)
+
+  @doc "What the page says in place of the sentinel."
+  @spec unlisted() :: String.t()
+  def unlisted, do: @unlisted
+
+  @doc "The held block's button."
+  @spec update_now() :: String.t()
+  def update_now, do: @update_now
+
+  @doc "Update now's confirmation while an update is held."
+  @spec update_now_confirm() :: String.t()
+  def update_now_confirm, do: @update_now_confirm
+
+  @doc "What the page's polite live region says for a `last_try`, or nil."
+  @spec announcement(String.t() | nil) :: String.t() | nil
+  def announcement("backup_failed"), do: @announce_backup_failed
+  def announcement("update_failed"), do: @announce_update_failed
+  def announcement(_), do: nil
 
   @doc "A date as `22 Nov` (UTC)."
   @spec date(DateTime.t()) :: String.t()

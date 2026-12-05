@@ -44,3 +44,8 @@ SUM:chat_messages_hooks 2702
 # pinned at the post-extraction size so it can only shrink.
 apps/platform/lib/platform/plugins/loader.ex 645
 SUM:plugins_loader 645
+# Added 2026-12-05 (task 01a24683 stage 3): the Inbox context, pinned at its
+# size after its held-update hold-state query moved to
+# Platform.Updates.Holds.states_for/1, so further work on it can only shrink it.
+apps/platform/lib/platform/inbox.ex 1642
+SUM:inbox 1642
