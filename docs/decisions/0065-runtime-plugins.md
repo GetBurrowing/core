@@ -590,6 +590,26 @@ needs an update path. That is a recorded follow-up.
 rewrites a `core` row whose body differs from the code's. An edited row is
 the org's and keeps its text.
 
+*Convention, 2026-12-05 (task 01a246ee stage 2), closing the insert-only
+follow-up above:* both plugin skills, "Writing a runtime plugin"
+(`Platform.Plugins.Skill`) and "Turning a prototype into a plugin"
+(`Platform.Plugins.PrototypeSkill`), are `core`-owned defaults on that one
+refresh; there is no second update path. The refresh runs only from
+migrations. Changing a seeded default's name, description or content
+therefore takes two things in the same change: a new migration, sorting after
+every existing one, whose `up/0` calls `Platform.Skills.refresh_core_defaults()`,
+and an updated entry in `test/platform/skills/seeded_refresh_test.exs`, which
+holds `%{slug => {sha256 of the shipped text, version of the migration that
+last refreshed it}}` for every default. That test fails, naming the slug, the
+new hash and what to add, when a body changes without its entry; it also
+fails when an entry names a migration file that does not exist or does not
+call the refresh. Migration `20261205220000` claims the prototype skill on
+installs that ran `20261205210000` before stage 1's seed migration. An org
+edit (`update_skill/2`, `skill_upsert`) makes any row the org's, `core` rows
+included, and the refresh never touches it again; `skill_list` and
+`skill_get` report such a row as `seeded_update_available: true` when its
+body differs from the shipped one, computed at read time with no column.
+
 This stage added two optional callbacks for runtime plugins:
 
 - `version/0`;

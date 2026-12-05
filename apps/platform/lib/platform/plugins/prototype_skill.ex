@@ -9,12 +9,23 @@ defmodule Platform.Plugins.PrototypeSkill do
   plugin, and it points at the authoring skill's sections for the contract
   instead of restating it.
 
-  `Platform.Skills.seed_defaults/0` inserts it (insert-only) from
-  `do_default_skills/0`; migration `20261205190000_seed_prototype_to_plugin_skill`
-  calls `seed_defaults/0` so an existing install gains it. It lives in a
+  `Platform.Skills.seed_defaults/0` inserts it from `do_default_skills/0`;
+  migration `20261205190000_seed_prototype_to_plugin_skill` calls
+  `seed_defaults/0` so an existing install gains it. The row is owned by
+  `core` while nobody has edited it (task 01a246ee stage 2), so
+  `Platform.Skills.refresh_core_defaults/0` brings it up to this body;
+  migration `20261205220000_refresh_core_skills_for_prototype_skill` claims
+  it on installs that ran the owner-column migration first. An edited row is
+  the org's and keeps its text. It lives in a
   module so `test/platform/plugins/prototype_skill_contract_test.exs` can
   read it: every tool, `Module.fun/arity` and authoring-skill section it
   names must exist.
+
+  A changed body reaches existing installs only through a migration that
+  calls `Platform.Skills.refresh_core_defaults/0`;
+  `test/platform/skills/seeded_refresh_test.exs` holds the hash of the
+  shipped text and the version of the migration that last refreshed it, and
+  fails when the body changes without both.
   """
 
   @doc "The skill's name."
