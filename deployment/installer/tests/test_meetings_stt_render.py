@@ -61,6 +61,8 @@ from burrow_install.validate import validate, warnings
 # and agent-host setup scripts joined the compressed set: the golden decoded
 # from main's copy differs only in those entries' encoding and content-label
 # lines, none of them a meetings name.
+# The updater's cleanup of pulled images on a run that does not switch re-pinned
+# the user-data hash again: the only new lines are in the embedded updater.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
     (
@@ -70,7 +72,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "58fda1b41d5302d498098c8423aa1bcbe2183936769d443bb671aae53ee12ae1",
+    ): "0b86d73bfaecce1904bdb14fd03ffae716ce79bcb54d115df7277735e7d07a23",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",
