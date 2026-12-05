@@ -49,10 +49,10 @@ defmodule Platform.Plugins.Skill do
 
     ## Before you start
 
-    - Runtime plugins are **off** unless the install sets `PLATFORM_PLUGINS_DIR`.
-      While they are off every plugins tool except `plugin_list` refuses with
-      `plugins_off`. Switching them on is the install owner's decision, never
-      yours.
+    - Runtime plugins are **on by default**; an owner can turn them off with
+      `PLATFORM_PLUGINS_DIR=off`. While they are off every plugins tool except
+      `plugin_list` refuses with `plugins_off`. Switching them back on is the
+      install owner's decision, never yours.
     - You author plugins only through the `plugins` tools: `plugin_list`,
       `plugin_read_file`, `plugin_write_file`, `plugin_delete_file`,
       `plugin_load` and `plugin_unload`. You cannot reach the plugins folder on
@@ -307,7 +307,12 @@ defmodule Platform.Plugins.Skill do
     core, Name clashes with <other plugin>, Crashed while starting, Data upgrade
     failed, Failed to load.
 
-    Load and unload reach only the core node that answers the call.
+    On a clustered install, `plugin_load` and `plugin_unload` act on every core
+    node and return `nodes`, one outcome per node (`on`, `off`, `unchanged`,
+    `skipped`, `unreachable`; the answering node has `local: true`). A node
+    without the plugin's files is `skipped` and keeps its state. A write lands
+    only on the answering node: read `peers` in `plugin_write_file`'s result,
+    and if a node says `absent` its plugins folder is node-local.
 
     ## What is forbidden
 

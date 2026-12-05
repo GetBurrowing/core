@@ -1177,6 +1177,12 @@ def feedback_enabled(m):
     return m["install"]["hosted"] is True
 
 
+def plugins_off(m):
+    """True only when ``[plugins] enabled = false``. Absent or true means
+    on, which core's prod release already is with nothing rendered."""
+    return m.get("plugins", {}).get("enabled") is False
+
+
 def sharing_env(m):
     """The core env for each ``[sharing]`` key the manifest sets explicitly.
     An absent key renders nothing (core reads unset as off)."""
@@ -1283,6 +1289,11 @@ def _core_env(ctx):
         # and an install never holds a GitHub or broker credential, so this
         # is the ONE feedback variable an install is ever rendered.
         env["FEEDBACK_POLICY"] = "quarantined"
+    if plugins_off(ctx.m):
+        # Runtime plugins (core ADR 0065) are on by default in core's prod
+        # release; this is the owner's off switch. Absent or true renders
+        # nothing, because an empty or unset value means on.
+        env["PLATFORM_PLUGINS_DIR"] = "off"
     # Core task 01a1b678 stage 1: seeds the install's sharing switches once.
     env.update(sharing_env(ctx.m))
     env.update(system_mail_env(ctx.m))

@@ -1495,6 +1495,64 @@ class FeedbackRenderTest(PositiveControlMixin, unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# [plugins] enabled (core task 01a243c5 stage 3, ADR 0065)
+
+
+class PluginsRenderTest(unittest.TestCase):
+    """Runtime plugins are on by default in core's prod release, so the
+    installer renders nothing for them unless the manifest says
+    ``[plugins] enabled = false``, which renders exactly one line,
+    ``PLATFORM_PLUGINS_DIR: "off"``, into core-platform's environment."""
+
+    LINE = 'PLATFORM_PLUGINS_DIR: "off"'
+    NAME = "PLATFORM_PLUGINS_DIR"
+
+    def render(self, path, plugins=None):
+        raw = copy.deepcopy(load(path))
+        if plugins is not None:
+            raw["plugins"] = plugins
+        return build(valid(raw), **FeedbackRenderTest().build_kwargs(path))
+
+    def test_enabled_false_renders_off_into_core_platform_only(self):
+        for case, path in GOLDEN_CASES.items():
+            with self.subTest(case=case):
+                rendered = self.render(path, {"enabled": False})
+                compose = rendered.files["compose.yaml"][0]
+                services = _compose_services(compose)
+                self.assertIn(self.LINE, services["core-platform"])
+                self.assertEqual(compose.count(self.NAME), 1)
+                for service, block in services.items():
+                    if service != "core-platform":
+                        self.assertNotIn(self.NAME, block, f"{service} carries {self.NAME}")
+                self.assertNotIn(self.NAME, rendered.files["secrets.env"][0])
+
+    def test_absent_or_true_renders_no_plugins_name_anywhere(self):
+        for case, path in GOLDEN_CASES.items():
+            for plugins in (None, {"enabled": True}):
+                with self.subTest(case=case, plugins=plugins):
+                    self.assertNotIn(self.NAME, all_text(self.render(path, plugins)))
+
+    def test_true_renders_byte_identical_to_absent(self):
+        for case, path in GOLDEN_CASES.items():
+            with self.subTest(case=case):
+                # compose.yaml carries every non-secret env line; secrets.env
+                # holds freshly generated values, so it differs per render.
+                absent = self.render(path).files["compose.yaml"][0]
+                on = self.render(path, {"enabled": True}).files["compose.yaml"][0]
+                self.assertTrue(on == absent, f"{case}: enabled = true changed compose.yaml")
+
+    def test_false_differs_from_absent_by_exactly_that_line(self):
+        for case, path in GOLDEN_CASES.items():
+            with self.subTest(case=case):
+                off = self.render(path, {"enabled": False}).files["compose.yaml"][0]
+                absent = self.render(path).files["compose.yaml"][0]
+                added = [line for line in off.splitlines() if line not in absent.splitlines()]
+                removed = [line for line in absent.splitlines() if line not in off.splitlines()]
+                self.assertEqual([line.strip() for line in added], [self.LINE])
+                self.assertEqual(removed, [])
+
+
+# ---------------------------------------------------------------------------
 # [sharing] (core task 01a1b678 stage 1)
 
 

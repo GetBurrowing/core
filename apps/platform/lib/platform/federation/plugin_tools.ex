@@ -12,8 +12,8 @@ defmodule Platform.Federation.PluginTools do
   A runtime plugin runs with core's FULL authority: whoever can call these
   tools can run code inside core, including reading core's environment.
   That is why the bundle needs `plugins.manage`, held only through a
-  root-org admin owner, and why runtime plugins stay off unless the install
-  sets `PLATFORM_PLUGINS_DIR`.
+  root-org admin owner. Runtime plugins are on by default; an owner can turn
+  them off with `PLATFORM_PLUGINS_DIR=off`.
   """
 
   @names ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)
@@ -41,13 +41,13 @@ defmodule Platform.Federation.PluginTools do
       ),
       definition(
         "plugin_write_file",
-        "Create or replace one file of a plugin. Creates the plugin folder on its first write. Writing does NOT load the plugin: call plugin_load afterwards.",
+        "Create or replace one file of a plugin. Creates the plugin folder on its first write. Writing does NOT load the plugin: call plugin_load afterwards. The write lands on the core node that answers the call; `peers` says, for every other node of a clustered install, whether that node sees the same file (present), another version of it (differs), no file (absent: its plugins folder is node-local, so a load will skip it), runtime plugins off, or could not be asked (unreachable).",
         %{
           name: req("string", name_rule()),
           path: req("string", @path_rule),
           content: req("string", "The whole file, as UTF-8 text.")
         },
-        "name, path, bytes, plugin_bytes (the plugin's total size after the write)",
+        "name, path, bytes, plugin_bytes (the plugin's total size after the write), peers (%{node => present | differs | absent | plugins_off | unreachable}; empty on a single-node install)",
         "To author or change a plugin's source, assets or tests."
       ),
       definition(
@@ -59,16 +59,16 @@ defmodule Platform.Federation.PluginTools do
       ),
       definition(
         "plugin_load",
-        "Compile plugin `name` from its folder and switch it on. Every step must pass: name, namespace (every module inside `Plugins.<CamelName>`), compile, the extension contract, name clashes with core and other plugins, data upgrades, and starting its processes. A failing load of a plugin that is ALREADY ON keeps the previous version running (the swap happens only on success); the result then says status on with previous_version_kept true and carries the new version's errors. A failing load of a plugin that is not on leaves it off.",
+        "Compile plugin `name` from its folder and switch it on. Every step must pass: name, namespace (every module inside `Plugins.<CamelName>`), compile, the extension contract, name clashes with core and other plugins, data upgrades, and starting its processes. A failing load of a plugin that is ALREADY ON keeps the previous version running (the swap happens only on success); the result then says status on with previous_version_kept true and carries the new version's errors. A failing load of a plugin that is not on leaves it off. The load runs on the core node that answers the call, then on every other node of a clustered install; a node acts only when it has the plugin's files and they changed since its last successful load there, and a node without the files keeps its state.",
         %{name: req("string", name_rule())},
-        "name, status (on | off), reason (one line, nil on success), errors (the full compile, validation or upgrade error text, paths relative to the plugin folder; nil on success), previous_version_kept, version, module",
+        "name, status (on | off), reason (one line, nil on success), errors (the full compile, validation or upgrade error text, paths relative to the plugin folder; nil on success), previous_version_kept, version, module (all of these for the answering node), nodes (%{node => %{outcome: on | off | unchanged | skipped | unreachable, version, reason, previous_version_kept, local}}, the answering node included with local true)",
         "After writing a plugin's files. Read `errors`, fix the files with plugin_write_file and load again."
       ),
       definition(
         "plugin_unload",
-        "Switch plugin `name` off: stop its processes and remove it from the app. Its files and stored records stay.",
+        "Switch plugin `name` off on every core node: stop its processes and remove it from the app. Its files and stored records stay.",
         %{name: req("string", name_rule())},
-        "name, status (off)",
+        "name, status (off), nodes (%{node => %{outcome: off | unchanged | skipped | unreachable, reason, local}})",
         "When an admin asks to switch a plugin off, or before deleting its files."
       )
     ]
@@ -87,7 +87,7 @@ defmodule Platform.Federation.PluginTools do
       parameters: parameters,
       returns: returns,
       limitations:
-        "Requires plugins.manage, held through a root-org admin owner (capped at your owner). Every call writes an audit row. Refused while runtime plugins are off on this install (PLATFORM_PLUGINS_DIR unset). A plugin runs with core's full authority, so only write code the install admin asked for. Each file is at most 256 KB and a plugin at most 2 MB. Load and unload reach only the core node that answers the call.",
+        "Requires plugins.manage, held through a root-org admin owner (capped at your owner). Every call writes an audit row. Refused while runtime plugins are off on this install: they are on by default, and an owner can turn them off with PLATFORM_PLUGINS_DIR=off. A plugin runs with core's full authority, so only write code the install admin asked for. Each file is at most 256 KB and a plugin at most 2 MB. Load and unload reach every connected core node and report each one; a node that does not answer within the timeout is reported unreachable. A write lands only on the answering node's plugins folder, so on a node-local folder the other nodes need the files copied.",
       when_to_use: usage
     }
 end

@@ -109,6 +109,73 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     refute has_element?(view, "[data-role='plugin-rows']")
   end
 
+  describe "PLATFORM_PLUGINS_DIR=off and the default directory" do
+    setup do
+      previous = Application.fetch_env(:platform, :plugins_dir)
+      previous_default = Application.fetch_env(:platform, :plugins_default_dir)
+
+      on_exit(fn ->
+        for {key, prev} <- [plugins_dir: previous, plugins_default_dir: previous_default] do
+          case prev do
+            {:ok, value} -> Application.put_env(:platform, key, value)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end
+      end)
+
+      root = Path.join(System.tmp_dir!(), "plugins-admin-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf!(root) end)
+      %{root: root}
+    end
+
+    test "A1: off names the setting, never a path, even with a default", %{
+      conn: conn,
+      root: root
+    } do
+      Application.put_env(:platform, :plugins_default_dir, root)
+      Application.put_env(:platform, :plugins_dir, "off")
+
+      {:ok, view, html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      assert html =~ "Runtime plugins are off on this install."
+      assert html =~ "PLATFORM_PLUGINS_DIR"
+      refute html =~ root
+      refute html =~ "No plugins in the plugins directory."
+      refute has_element?(view, "[data-role='plugin-rows']")
+    end
+
+    test "A2: default-on with a missing folder that the loader creates", %{
+      conn: conn,
+      root: root
+    } do
+      dir = Path.join(root, "plugins")
+      Application.put_env(:platform, :plugins_default_dir, dir)
+      Application.delete_env(:platform, :plugins_dir)
+      assert Loader.load_all(dir) == []
+
+      {:ok, _view, html} = live(admin_conn(conn), ~p"/admin/plugins")
+      assert html =~ "No plugins in the plugins directory."
+      refute html =~ "Runtime plugins are off"
+      refute html =~ dir
+    end
+
+    test "A2: default-on with a folder that cannot be created", %{conn: conn, root: root} do
+      blocker = Path.join(root, "not-a-folder")
+      File.write!(blocker, "")
+      dir = Path.join(blocker, "plugins")
+      Application.put_env(:platform, :plugins_default_dir, dir)
+      Application.delete_env(:platform, :plugins_dir)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert Loader.load_all(dir) == [] end)
+
+      {:ok, _view, html} = live(admin_conn(conn), ~p"/admin/plugins")
+      assert html =~ "No plugins in the plugins directory."
+      refute html =~ "Runtime plugins are off"
+      refute html =~ root
+    end
+  end
+
   test "A2: the directory is set and empty", %{conn: conn} do
     root = PluginFixtures.plugins_dir!()
     assert Loader.load_all(root) == []

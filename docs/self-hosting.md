@@ -227,6 +227,23 @@ sign-in link included:
 deployment/installer/proof/vm-down.sh --name $id --workdir $wd
 ```
 
+## Runtime plugins
+
+Runtime plugins are **on by default**. Core loads them from `/data/platform/plugins` on its data
+volume. The folder is empty at first (core creates it), so nothing runs until a plugin is put
+there.
+
+- A plugin runs with **core's full authority**. It compiles into core and can read core's
+  environment and database. Loading one is the same trust decision as deploying a core change.
+- Only an agent owned by a root-org admin and holding `plugins.manage` can write one.
+- Every member can see every plugin record. The plugin record store has no org, space or owner
+  column and is not a boundary.
+- **To turn them off**, set `[plugins] enabled = false` in your manifest and re-render (see
+  [install-manifest.md](../deployment/schema/install-manifest.md)), or set
+  `PLATFORM_PLUGINS_DIR=off` in core-platform's environment. An empty or unset value means on.
+- An install on an update channel gets this default at its next core update, which recreates
+  core (held while a meeting is live).
+
 ## Next
 
 - Updates and the host updater: [docs/burrow/installs.md](burrow/installs.md), "Updates".

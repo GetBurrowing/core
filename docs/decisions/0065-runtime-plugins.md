@@ -2,6 +2,7 @@
 
 - **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill; stage 5 the Sheets example plugin, one path guard and the namespace guard's own module)
 - **Date:** 2026-12-04
+- **Amended:** 2026-12-05 (task 01a243c5): runtime plugins ON by default in prod releases; `PLATFORM_PLUGINS_DIR=off` switches them off (sections 1 and 10)
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
 - **Extends:** [ADR 0055](0055-extension-contract-and-build-time-modules.md). The
@@ -85,12 +86,39 @@ change, so how Play, Social and Goals are built and shipped does not change.
 ### 1. Where plugins come from
 
 `PLATFORM_PLUGINS_DIR` is read in `config/runtime.exs` into
-`config :platform, :plugins_dir` (`Platform.Plugins.Config`). Unset or empty
-means runtime plugins are **off**: no directory is read and no status is
-recorded. Off is the default, and the installer is not changed by this task.
-To switch plugins on, an install adds one line to core's environment,
-`PLATFORM_PLUGINS_DIR=/data/platform/plugins`. That is a `plugins` subdirectory
-of the core data volume, which is already mounted at `/data/platform`.
+`config :platform, :plugins_dir` (`Platform.Plugins.Config`).
+
+**Runtime plugins are ON by default in prod releases.** The product owner
+decided this on 2026-12-05 (task 01a243c5), superseding the original "off by
+default" in this section. How the variable reads:
+
+- `off` (any case, surrounding whitespace ignored) switches runtime plugins
+  **off**: no directory is read and no status is recorded. It is the only way
+  to switch them off on a prod release.
+- Any other non-empty value is the plugins directory.
+- Unset or empty means the default directory, `/data/platform/plugins`, a
+  `plugins` subdirectory of the core data volume (already mounted at
+  `/data/platform`). Core creates it; it starts empty, so being on loads
+  nothing until a plugin is put there. Only prod releases have this default
+  (`:plugins_default_dir`, set in the `:prod` branch of `config/runtime.exs`):
+  **dev and test stay off.**
+
+Empty is not off because systemd `Environment=X=` and compose `X: ""` are how
+those tools write "unset"; reading empty as off would let a blank template line
+switch an install off by accident. The off switch has to be a deliberate value.
+
+The default lives in core, not in the installer or the hosted provisioning,
+because an existing install cannot be pushed a config change, only an image
+update. An install on an update channel gets plugins on at its next core
+update (a core recreate, which the updater holds while a meeting is live). The
+installer gained only the off switch: `[plugins] enabled = false` renders
+`PLATFORM_PLUGINS_DIR: "off"` into core-platform's environment; absent or true
+renders nothing (`deployment/schema/install-manifest.md`).
+
+Trust, unchanged by the default: a plugin runs with core's full authority
+(section 5), and only an agent owned by a root-org admin and holding
+`plugins.manage` can write one (section 8). Every member sees every plugin
+record: the store is not a boundary and has no scoping column (section 7).
 
 Each subdirectory `<name>` is one plugin. Its sources are `lib/**/*.ex`, and
 every module sits inside `Plugins.<CamelName>` (`counter` gives `Plugins.Counter`).
@@ -573,15 +601,35 @@ There is no sandboxing, signing, review flow, marketplace or upload page.
 **The hosted case.** On a hosted install, core's environment holds credentials
 that the customer's admin does not otherwise see. With plugins on, that admin
 could read them through a plugin, and so could an agent acting for that admin
-through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
-default. Turning it on for hosted installs is a separate product decision, and
-it probably needs credentials scoped away from core's process first.
+through the stage-4 tools. This section originally kept `PLATFORM_PLUGINS_DIR`
+off by default for that reason. On 2026-12-05 the product owner decided
+otherwise (task 01a243c5): plugins are ON by default in prod releases, hosted
+installs included, and the credentials in core's environment on a hosted
+install are an **accepted known risk**. Scoping credentials away from core's
+process is no longer a precondition. The mitigations are the ones above: only
+an agent owned by a root-org admin and holding `plugins.manage` can write a
+plugin, every write is audited, and an owner can switch plugins off with
+`PLATFORM_PLUGINS_DIR=off`.
+
+Signing, a review flow, a marketplace and an upload page remain "eventually".
+Turning the default on precludes none of them: the hook above (a check in the
+loader between reading the source and compiling it) is unchanged, and an
+unsigned plugin would be switched off there like any other failure.
 
 ### Limits of stages 1 to 4
 
-- Each node loads plugins on its own. A `reload` reaches only the node it runs
-  on, and so does its `"plugins"` broadcast. An open page on another node
-  shows no notice until that node reloads too.
+- Each node loads plugins on its own at boot. Since task 01a243c5 stage 2,
+  `plugin_load` and `plugin_unload` act on the answering node, then ask every
+  connected node over `:erpc` (`Platform.Plugins.Cluster`, per-node timeout
+  `:plugins_peer_timeout_ms`, default 30 s) and report one outcome per node:
+  on, off (a failed load keeps a running previous version), unchanged (same
+  folder fingerprint as that node's last successful load), skipped (no files
+  there, or plugins off there) or unreachable. A node without the files
+  keeps its state and records nothing. The `"plugins"` broadcast reaches
+  every node through PubSub, so an open page on a peer shows its notice
+  before that node's own loader has acted, while it still serves the
+  previous version. `Platform.Plugins.reload/1` and the boot loader still
+  act on one node only.
 - A plugin whose processes crash past their restart limit stops quietly. Its
   temporary supervisor is not restarted and its status stays "on". Since
   stage 3, the admin page adds "Its background processes have stopped." for
@@ -611,13 +659,17 @@ it probably needs credentials scoped away from core's process first.
   where no path character (`[A-Za-z0-9_./-]`) precedes it, so core's
   frames survive. A plugins directory path that core's frame paths also
   START with would still be stripped from them.
-- (Stage 4) The plugins tools reach only the node that answers the call:
-  a write lands on that node's volume and a load compiles on that node.
-  On a multi-node install with a node-local plugins directory the other
-  nodes see the files only after their next boot.
+- (Stage 4; per-node since task 01a243c5 stage 2) A write lands on the
+  answering node's volume only; `plugin_write_file` reports for every other
+  node whether it sees the file (present, differs, absent, plugins off,
+  unreachable). A load or unload reaches every connected node (see the first
+  bullet). On a node-local, unshared plugins folder the other nodes report
+  `absent` and skip the load: their files still have to be copied there.
 - (Stage 4) Seeded skills are insert-only, so an install that already has
   "Writing a runtime plugin" keeps its old body when the skill changes
-  (§ 9).
+  (§ 9). Task 01a243c5 stage 2 changed the skill's "Load and unload reach
+  only the core node that answers the call" to the per-node behaviour;
+  existing installs keep the old sentence. There is no migration.
 - (Stage 3) The ETag reads mtime at one-second resolution. An edit that
   keeps the same size within the same second keeps the same ETag, until a
   reload changes the `?v=` on every URL core builds.
