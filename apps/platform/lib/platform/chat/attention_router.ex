@@ -230,7 +230,8 @@ defmodule Platform.Chat.AttentionRouter do
 
   For a channel or group, the stored `chat_spaces.agent_attention_policy`;
   NULL (and every other kind) falls back to the kind default: channel
-  `on_mention`, group `collaborative`, DM and execution `directed`. The
+  `on_mention`, group `collaborative`, DM, execution and background
+  `directed`. The
   policy is a property of the SPACE (task 01a1557a-8f80 stage 1), so the
   participant argument is not read.
   """
@@ -247,6 +248,7 @@ defmodule Platform.Chat.AttentionRouter do
   defp default_for_kind("dm"), do: "directed"
   defp default_for_kind("group"), do: "collaborative"
   defp default_for_kind("execution"), do: "directed"
+  defp default_for_kind("background"), do: "directed"
   defp default_for_kind(_), do: "on_mention"
 
   # ── GenServer callbacks ─────────────────────────────────────────────────────
@@ -1035,6 +1037,23 @@ defmodule Platform.Chat.AttentionRouter do
       _ ->
         route_execution_active_agent(space, agent_recipients)
     end
+  end
+
+  # Background (a plugin's space, task 01a246e2): every awake agent the plugin
+  # seated hears an un-mentioned message, as an execution assignee does; the
+  # plugin's requests name nobody. Not when an agent wrote it (rule 8: two
+  # seated agents must not loop on each other's replies). No roster check:
+  # the plugin seats its agents directly, as a DM does.
+  defp route_awake_no_mention(
+         %Space{kind: "background"},
+         %Message{author_participant_type: author_type},
+         agent_recipients,
+         _wake,
+         _roster
+       ) do
+    if author_type == "agent",
+      do: [],
+      else: Enum.map(agent_recipients, &%{participant_id: &1.id, reason: :directed})
   end
 
   # Channel / group (and any other non-DM kind): the mutex holder, then the

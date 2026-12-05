@@ -538,7 +538,8 @@ defmodule Platform.Plugins.Loader do
 
   @doc """
   Switches plugin `name` off: stops its processes, removes it from the
-  active list, purges its modules and broadcasts `{:plugin_changed, name, :off}`.
+  active list, purges its modules, archives its background spaces
+  (`Platform.Plugins.Removal`) and broadcasts `{:plugin_changed, name, :off}`.
   """
   @spec unload(String.t()) :: :ok
   def unload(name) when is_binary(name) do
@@ -547,6 +548,7 @@ defmodule Platform.Plugins.Loader do
     Registry.drop_active(name)
     Registry.put_children_pid(name, nil)
     if valid_name?(name), do: purge_namespace(namespace(name))
+    Platform.Plugins.Removal.on_unload(name)
     Registry.put_beams(name, [])
     Registry.put_fingerprint(name, nil)
 

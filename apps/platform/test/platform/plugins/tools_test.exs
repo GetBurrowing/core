@@ -408,6 +408,26 @@ defmodule Platform.Plugins.ToolsTest do
       assert Registry.active_module("greeter") == nil
     end
 
+    # Task 01a246e2 stage 1: switching a plugin off archives its background
+    # spaces (kept, not deleted) and the result says how many.
+    test "plugin_unload archives the plugin's background spaces and counts them", %{ctx: ctx} do
+      for key <- ~w(doc-a doc-b doc-c),
+          do: {:ok, _} = Platform.Plugins.Spaces.get_or_create("summaries", key)
+
+      assert {:ok, %{status: "off", archived_spaces: 3}} =
+               call("plugin_unload", %{"name" => "summaries"}, ctx)
+
+      assert Platform.Plugins.Spaces.count("summaries") == 0
+
+      assert %{spaces: archived} =
+               Platform.Plugins.Spaces.list("summaries", archived: true)
+
+      assert length(archived) == 3
+
+      assert {:ok, %{archived_spaces: 0}} =
+               call("plugin_unload", %{"name" => "summaries"}, ctx)
+    end
+
     # Task 01a2445a stage 3: the mark of who changed a plugin goes to every
     # peer, then `{:plugin_changed, name, :changed_by}` is broadcast once so
     # an open admin page re-reads it (the loader's own broadcast came before

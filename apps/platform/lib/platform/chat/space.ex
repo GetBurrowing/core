@@ -5,7 +5,11 @@ defmodule Platform.Chat.Space do
   @primary_key {:id, Platform.Types.UUIDv7, autogenerate: true}
   @foreign_key_type :binary_id
 
-  @kinds ~w(channel dm group execution system meeting guest_meeting)
+  @kinds ~w(channel dm group execution system meeting guest_meeting background)
+
+  # `owner_key` is the owner's own identifier for a background space (task
+  # 01a246e2 stage 1). Bytes, not graphemes: the bound is about the index row.
+  @owner_key_max_bytes 200
 
   # The agent attention policies a member may pick for a channel or group
   # (ADR 0013; task 01a1557a-8f80 stage 1). NULL in the column means the kind
@@ -40,6 +44,17 @@ defmodule Platform.Chat.Space do
     # render is conditional on — so neither carries a `topic`-style default.
     field(:goal, :string)
     field(:leader_agent_id, :binary_id)
+
+    # Who minted a `background` space and the owner's key for it (task
+    # 01a246e2 stage 1). `owner` is `plugin:<folder name>` for a runtime
+    # plugin. Both are nil on every other kind; `validate_channel_fields/1`
+    # enforces that pairing. Deliberately NOT cast by `changeset/2` (space
+    # creation forms feed it request params): only `Platform.Plugins.Spaces`
+    # sets them, on the struct, before the changeset runs. So a request can
+    # never mint a background space (`owner` is required for that kind).
+    # Bookkeeping for get-or-create and listing, not an access rule.
+    field(:owner, :string)
+    field(:owner_key, :string)
 
     # Virtual: the newest non-deleted message's `inserted_at`, falling back to
     # the space's own `inserted_at` when nothing has been said yet. Populated
@@ -82,6 +97,7 @@ defmodule Platform.Chat.Space do
     |> unique_constraint(:slug, name: :chat_spaces_unique_org_slug)
     |> unique_constraint(:slug, name: :chat_spaces_meeting_slug)
     |> unique_constraint(:slug, name: :chat_spaces_null_scope_channel_slug)
+    |> unique_constraint([:owner, :owner_key], name: :chat_spaces_owner_key_index)
     |> foreign_key_constraint(:primary_agent_id)
     |> foreign_key_constraint(:org_id)
     |> foreign_key_constraint(:leader_agent_id)
@@ -115,14 +131,45 @@ defmodule Platform.Chat.Space do
       "channel" ->
         changeset
         |> validate_required([:name, :slug])
+        |> validate_no_owner()
 
       "execution" ->
         # Execution spaces auto-generate name; no slug required
         changeset
+        |> validate_no_owner()
+
+      "background" ->
+        # A background space is found by (owner, owner_key), never by slug.
+        changeset
+        |> validate_required([:owner, :owner_key])
+        |> validate_owner_key_bytes()
 
       _ ->
-        changeset
+        validate_no_owner(changeset)
     end
+  end
+
+  # `get_field`, not `validate_change`: the owner fields arrive on the struct,
+  # not as changes.
+  defp validate_owner_key_bytes(changeset) do
+    case get_field(changeset, :owner_key) do
+      key when is_binary(key) and byte_size(key) in 1..@owner_key_max_bytes ->
+        changeset
+
+      nil ->
+        changeset
+
+      _ ->
+        add_error(changeset, :owner_key, "must be 1 to #{@owner_key_max_bytes} bytes")
+    end
+  end
+
+  defp validate_no_owner(changeset) do
+    Enum.reduce([:owner, :owner_key], changeset, fn field, acc ->
+      if is_nil(get_field(acc, field)),
+        do: acc,
+        else: add_error(acc, field, "is only allowed on a background space")
+    end)
   end
 
   defp validate_is_direct(changeset) do

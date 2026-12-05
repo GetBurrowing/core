@@ -42,5 +42,9 @@ SUM:chat_messages_hooks 2702
 # Added 2026-12-05 (task 01a2450d): plugins loader: peer code moved to
 # Platform.Plugins.Peer and load checks to Platform.Plugins.Loader.Checks;
 # pinned at the post-extraction size so it can only shrink.
-apps/platform/lib/platform/plugins/loader.ex 645
-SUM:plugins_loader 645
+# Raised 2026-12-05, 645 -> 647 (task 01a246e2 stage 1, background spaces):
+# unload/1 calls Platform.Plugins.Removal.on_unload/1 (one line) and its doc
+# names the archive (one line). The archive itself lives in
+# Platform.Plugins.Removal and the spaces API in Platform.Plugins.Spaces.
+apps/platform/lib/platform/plugins/loader.ex 647
+SUM:plugins_loader 647
