@@ -407,9 +407,10 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
   end
 
   describe "X2 agrees with the module-visibility check" do
-    # An org user with `role`; `external: true` makes a guest scope.
-    defp org_user!(role, external) do
+    # An org member and its org id; `external: true` makes a guest scope.
+    defp org_user!(external) do
       n = System.unique_integer([:positive])
+      org_id = Platform.TenancyFixtures.tenant_org_id("chat-background-agree-#{n}")
 
       user =
         Repo.insert!(%User{
@@ -421,11 +422,27 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
       %OrgMembership{}
       |> OrgMembership.changeset(%{
         user_id: user.id,
-        org_id: Platform.TenancyFixtures.tenant_org_id("chat-background-agree-#{n}"),
-        role: role,
+        org_id: org_id,
+        role: "member",
         external: external
       })
       |> Repo.insert!()
+
+      {user, org_id}
+    end
+
+    # `prompts.manage` is a module-admin permission no role carries: grant it
+    # on one project, as the access context tests do.
+    defp prompts_manager! do
+      {user, org_id} = org_user!(false)
+      {:ok, project} = Platform.Tasks.create_project(%{name: "agree #{user.id}", org_id: org_id})
+
+      {:ok, _} =
+        Platform.Access.Grants.grant(%{
+          principal: user,
+          permission: "prompts.manage",
+          resource: project
+        })
 
       user
     end
@@ -438,9 +455,9 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
       lacks_prompts_manage!(non_holder)
 
       scopes = %{
-        holder: scope_of(org_user!("admin", false)),
+        holder: scope_of(prompts_manager!()),
         non_holder: scope_of(non_holder),
-        guest: scope_of(org_user!("member", true))
+        guest: scope_of(org_user!(true) |> elem(0))
       }
 
       assert Platform.Access.holds_anywhere?(scopes.holder, "prompts.manage")
