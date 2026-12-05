@@ -57,8 +57,9 @@ defmodule Platform.Plugins.Loader do
   require Logger
 
   alias Platform.Plugins.Config
-  alias Platform.Plugins.Contract
+  alias Platform.Plugins.Loader.Checks
   alias Platform.Plugins.Namespace
+  alias Platform.Plugins.Peer
   alias Platform.Plugins.Registry
 
   @name_pattern ~r/^[a-z][a-z0-9_]{0,31}$/
@@ -110,7 +111,7 @@ defmodule Platform.Plugins.Loader do
     do: {:reply, guarded(fn -> mark_changed(name, by) end), state}
 
   def handle_call({:peer_mark_changed, name, by}, _from, state),
-    do: {:reply, guarded(fn -> local_mark_changed(name, by) end), state}
+    do: {:reply, guarded(fn -> Peer.local_mark_changed(name, by) end), state}
 
   def handle_call({:peer_sync, name, action, fingerprint}, _from, state) do
     dir =
@@ -120,9 +121,9 @@ defmodule Platform.Plugins.Loader do
       end
 
     reply =
-      case guarded(fn -> peer_sync(dir, name, action, fingerprint) end) do
+      case guarded(fn -> Peer.peer_sync(dir, name, action, fingerprint) end) do
         {:error, reason, _text} ->
-          {:off, off_detail(name, reason)}
+          {:off, Peer.off_detail(name, reason)}
 
         outcome ->
           outcome
@@ -183,14 +184,6 @@ defmodule Platform.Plugins.Loader do
     :exit, {:noproc, _} -> {:unreachable, :no_loader}
   end
 
-  # The peer's side of peer_mark_changed/3; runs inside the loader process.
-  defp local_mark_changed(name, by) do
-    case Enum.find(Registry.statuses(), &(&1.name == name)) do
-      nil -> :not_seen
-      status -> Registry.put_status_local(name, Map.put(status, :last_changed_by, by))
-    end
-  end
-
   @doc """
   What another node calls on this one after it loaded (`:load`) or switched
   off (`:unload`) plugin `name`; `fingerprint` is the caller's fingerprint
@@ -218,88 +211,11 @@ defmodule Platform.Plugins.Loader do
     :exit, {:noproc, _} -> {:unreachable, :no_loader}
   end
 
-  @doc false
-  # The peer action itself; runs inside the loader process (see call_peer_sync/4).
-  def peer_sync(nil, _name, _action, _fingerprint), do: {:skipped, :plugins_off}
-  def peer_sync("", _name, _action, _fingerprint), do: {:skipped, :plugins_off}
-
-  def peer_sync(dir, name, :load, caller_fingerprint) do
-    plugin_dir = if valid_name?(name), do: Path.join(dir, name)
-    mine = plugin_dir && File.dir?(plugin_dir) && fingerprint(plugin_dir)
-
-    cond do
-      # No files here (no folder, or an empty one): keep whatever this node
-      # had, record nothing. A node-local folder is not a reason to go off.
-      mine in [nil, false] ->
-        {:skipped, :no_files}
-
-      mine == Registry.fingerprint(name) and Registry.active_module(name) != nil ->
-        {:unchanged, :same_fingerprint}
-
-      true ->
-        if caller_fingerprint && caller_fingerprint != mine,
-          do: Logger.info("[Plugins] #{name}: this node's files differ from the caller's")
-
-        case reload(dir, name) do
-          {:ok, _module} -> {:on, (Registry.status(name) || %{})[:version]}
-          {:error, reason, _text} -> {:off, off_detail(name, reason)}
-        end
-    end
-  end
-
-  def peer_sync(_dir, name, :unload, _fingerprint) do
-    if Registry.active_module(name) do
-      :ok = unload(name)
-      {:off, %{reason: "Switched off", previous_version_kept: false, version: nil}}
-    else
-      {:unchanged, :not_on}
-    end
-  end
-
-  defp off_detail(name, reason) do
-    kept? = Registry.active_module(name) != nil
-
-    %{
-      reason: reason,
-      previous_version_kept: kept?,
-      version: if(kept?, do: (Registry.status(name) || %{})[:version])
-    }
-  end
-
   @doc """
-  The fingerprint of a plugin folder: the lowercase hex SHA-256 over every
-  regular file's path relative to the folder and its contents, in path
-  order. `nil` when the folder holds no file. Symbolic links are skipped.
+  The fingerprint of a plugin folder (see `Platform.Plugins.Peer.fingerprint/1`).
   """
   @spec fingerprint(String.t()) :: String.t() | nil
-  def fingerprint(plugin_dir) when is_binary(plugin_dir) do
-    files =
-      plugin_dir
-      |> Path.join("**")
-      |> Path.wildcard(match_dot: true)
-      |> Enum.filter(&regular_file?/1)
-      |> Enum.map(&{Path.relative_to(&1, plugin_dir), &1})
-      |> Enum.sort()
-
-    if files == [] do
-      nil
-    else
-      files
-      |> Enum.reduce(:crypto.hash_init(:sha256), fn {rel, full}, acc ->
-        content = File.read!(full)
-
-        acc
-        |> :crypto.hash_update(<<byte_size(rel)::64, rel::binary>>)
-        |> :crypto.hash_update(<<byte_size(content)::64, content::binary>>)
-      end)
-      |> :crypto.hash_final()
-      |> Base.encode16(case: :lower)
-    end
-  end
-
-  defp regular_file?(path) do
-    match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
-  end
+  defdelegate fingerprint(plugin_dir), to: Platform.Plugins.Peer
 
   defp guarded(fun) do
     fun.()
@@ -406,21 +322,21 @@ defmodule Platform.Plugins.Loader do
   end
 
   defp safe_fingerprint(plugin_dir) do
-    fingerprint(plugin_dir)
+    Peer.fingerprint(plugin_dir)
   rescue
     _ -> nil
   end
 
   defp attempt(name, plugin_dir, previous) do
-    with :ok <- check_name(name),
+    with :ok <- Checks.check_name(name),
          namespace = namespace(name),
-         :ok <- check_namespace_unique(name, namespace),
-         {:ok, files} <- source_files(plugin_dir),
+         :ok <- Checks.check_namespace_unique(name, namespace),
+         {:ok, files} <- Checks.source_files(plugin_dir),
          :ok <- Namespace.check(files, plugin_dir, namespace),
-         {:ok, modules, beams} <- compile(files),
-         {:ok, module} <- extension_module(modules),
-         :ok <- check_contract(module),
-         :ok <- check_clashes(name, module),
+         {:ok, modules, beams} <- Checks.compile(files),
+         {:ok, module} <- Checks.extension_module(modules),
+         :ok <- Checks.check_contract(module),
+         :ok <- Checks.check_clashes(name, module),
          :ok <- upgrade_data(name, module),
          {:ok, children_pid} <- start_children(name, module, previous) do
       {:ok, module, beams, children_pid}
@@ -434,180 +350,6 @@ defmodule Platform.Plugins.Loader do
   @doc "The namespace every module of plugin `name` must sit in: `Plugins.<CamelName>`."
   @spec namespace(String.t()) :: module()
   def namespace(name), do: Module.concat(["Plugins", Macro.camelize(name)])
-
-  defp check_name(name) do
-    if valid_name?(name),
-      do: :ok,
-      else:
-        {:error, "Invalid name",
-         "#{inspect(name)} must be 1 to 32 characters: a lowercase letter, then lowercase " <>
-           "letters, digits or underscores.", :none}
-  end
-
-  defp check_namespace_unique(name, namespace) do
-    case Enum.find(Registry.active_entries(), fn {other, _} ->
-           other != name and namespace(other) == namespace
-         end) do
-      nil ->
-        :ok
-
-      {other, _} ->
-        {:error, "Name clashes with #{other}",
-         "#{name} and #{other} share the module namespace #{inspect(namespace)}.", :none}
-    end
-  end
-
-  defp source_files(plugin_dir) do
-    case plugin_dir |> Path.join("lib/**/*.ex") |> Path.wildcard() |> Enum.sort() do
-      [] -> {:error, "No source files", "lib/ has no .ex files.", :none}
-      files -> {:ok, files}
-    end
-  end
-
-  # ── Compile ──────────────────────────────────────────────────────────
-
-  defp compile(files) do
-    {:ok, collector} = Agent.start_link(fn -> [] end)
-
-    try do
-      each_module = fn _file, module, binary ->
-        Agent.update(collector, &[{module, binary} | &1])
-      end
-
-      case compiler().compile(files,
-             return_diagnostics: true,
-             each_module: each_module
-           ) do
-        {:ok, modules, _warnings} ->
-          beams = Agent.get(collector, & &1)
-          {:ok, modules, Enum.filter(beams, fn {m, _} -> m in modules end)}
-
-        {:error, errors, _warnings} ->
-          {:error, "Failed to compile", Enum.map_join(errors, "\n", &format_diagnostic/1),
-           :compiled}
-      end
-    rescue
-      error ->
-        {:error, "Failed to compile", Exception.format(:error, error, __STACKTRACE__), :compiled}
-    catch
-      kind, reason -> {:error, "Failed to compile", Exception.format(kind, reason), :compiled}
-    after
-      Agent.stop(collector)
-    end
-  end
-
-  # `Kernel.ParallelCompiler` in production. A test injects a compiler that
-  # raises to prove the failure rule holds for a crash, not only for a
-  # reported error (`:plugins_compiler`, test seam only).
-  defp compiler, do: Application.get_env(:platform, :plugins_compiler, Kernel.ParallelCompiler)
-
-  defp format_diagnostic(%{file: file, position: position, message: message} = diag) do
-    line =
-      case position do
-        {line, _col} -> line
-        line when is_integer(line) -> line
-        _ -> 0
-      end
-
-    "#{file || "nofile"}:#{line}: #{Map.get(diag, :severity, :error)}: #{message}"
-  end
-
-  defp format_diagnostic({file, position, message}),
-    do: format_diagnostic(%{file: file, position: position, message: message})
-
-  defp format_diagnostic(other), do: inspect(other)
-
-  # ── Contract ─────────────────────────────────────────────────────────
-
-  defp extension_module(modules) do
-    case Enum.filter(modules, &extension?/1) do
-      [module] ->
-        {:ok, module}
-
-      [] ->
-        {:error, "No extension module",
-         "No compiled module declares @behaviour Platform.Extension.", :compiled}
-
-      many ->
-        {:error, "More than one extension module",
-         "Exactly one module may implement Platform.Extension: #{Enum.map_join(Enum.sort(many), ", ", &inspect/1)}.",
-         :compiled}
-    end
-  end
-
-  defp extension?(module) do
-    behaviours =
-      module.module_info(:attributes) |> Keyword.get_values(:behaviour) |> List.flatten()
-
-    Platform.Extension in behaviours
-  end
-
-  defp check_contract(module) do
-    missing =
-      for {fun, arity} <- Contract.required_callbacks(),
-          not function_exported?(module, fun, arity),
-          do: "#{fun}/#{arity}"
-
-    build_time =
-      for {fun, arity} <- Contract.build_time_only(),
-          function_exported?(module, fun, arity),
-          not (fun == :migrations_path and module.migrations_path() == nil),
-          do: "#{fun}/#{arity}"
-
-    cond do
-      missing != [] ->
-        {:error, "Missing callbacks",
-         "#{inspect(module)} does not implement: #{Enum.join(missing, ", ")}.", :compiled}
-
-      build_time != [] ->
-        {:error, "Uses a build-time callback",
-         "#{inspect(module)} implements #{Enum.join(build_time, ", ")}, which a runtime plugin may not " <>
-           "(migrations_path/0 must return nil; assets/0 is read at image build time).",
-         :compiled}
-
-      true ->
-        :ok
-    end
-  end
-
-  defp check_clashes(name, module) do
-    others = for {n, m} <- Registry.active_entries(), n != name, do: m
-
-    case Platform.Extensions.validate(Platform.Extensions.builtins() ++ others ++ [module]) do
-      :ok ->
-        :ok
-
-      {:error, messages} ->
-        {:error, clash_reason(messages, module), Enum.join(messages, "\n"), :compiled}
-    end
-  end
-
-  defp clash_reason(messages, module) do
-    mine = inspect(module)
-
-    Enum.find_value(messages, "Breaks the plugin contract", fn message ->
-      case Regex.run(~r/is claimed by (\S+) and by (\S+)/, message) do
-        [_, owner, ^mine] -> "Name clashes with #{owner_label(owner)}"
-        _ -> normalised_owner(message)
-      end
-    end)
-  end
-
-  defp normalised_owner(message) do
-    case Regex.run(~r/ of (\S+) once separators are normalised/, message) do
-      [_, owner] -> "Name clashes with #{owner_label(owner)}"
-      _ -> nil
-    end
-  end
-
-  defp owner_label("core"), do: "core"
-
-  defp owner_label(owner) do
-    case Enum.find(Registry.active_entries(), fn {_n, m} -> inspect(m) == owner end) do
-      {other, _} -> other
-      nil -> owner
-    end
-  end
 
   # ── Data ─────────────────────────────────────────────────────────────
 

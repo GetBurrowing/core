@@ -62,7 +62,7 @@ defmodule Platform.Plugins.Tools do
   alias Platform.Agents.Agent
   alias Platform.Federation
   alias Platform.Federation.ResultBound
-  alias Platform.Plugins.{Cluster, Config, Files, Loader, Registry}
+  alias Platform.Plugins.{ChangeAnnouncer, Cluster, Config, Files, Loader, Registry}
   alias Platform.Repo
 
   @permission "plugins.manage"
@@ -316,7 +316,7 @@ defmodule Platform.Plugins.Tools do
 
       case Loader.call_mark_changed(name, by) do
         :ok ->
-          announce_changed(name, by, Cluster.peer_opts(skip))
+          ChangeAnnouncer.announce(name, by, Cluster.peer_opts(skip))
 
         other ->
           Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(other)}")
@@ -330,62 +330,6 @@ defmodule Platform.Plugins.Tools do
   end
 
   defp record_changed(_name, _actor, _skip), do: :ok
-
-  # The peers' marks and the broadcast run after the tool has replied, in a
-  # supervised task: a peer that does not answer costs the call nothing. The
-  # peers were resolved by the caller (`Cluster.peer_opts/1`), so the task
-  # asks exactly the nodes this call saw, less the unreachable ones.
-  defp announce_changed(name, by, peer_opts) do
-    case Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
-           mark_peers_then_broadcast(name, by, peer_opts)
-         end) do
-      {:ok, _pid} ->
-        :ok
-
-      other ->
-        Logger.warning(
-          "[Plugins] could not record who changed #{name} on peers: #{inspect(other)}"
-        )
-    end
-  end
-
-  # Mark first, then broadcast: an open page on a peer re-reads on the
-  # broadcast and must find the new mark there.
-  defp mark_peers_then_broadcast(name, by, peer_opts) do
-    mark_changed_on_peers(name, by, peer_opts)
-    broadcast_changed_by(name)
-  end
-
-  # A peer that cannot take the mark keeps its older "Last changed"; that
-  # must never fail anything, so every failure is logged and dropped.
-  defp mark_changed_on_peers(name, by, peer_opts) do
-    name
-    |> Cluster.mark_changed_on_peers(by, peer_opts)
-    |> Enum.reject(fn {_node, outcome} -> outcome in [:ok, :not_seen] end)
-    |> Enum.each(fn {node, outcome} ->
-      Logger.warning(
-        "[Plugins] could not record who changed #{name} on #{node}: #{inspect(outcome)}"
-      )
-    end)
-  rescue
-    error ->
-      Logger.warning("[Plugins] could not record who changed #{name} on peers: #{inspect(error)}")
-  catch
-    kind, reason ->
-      Logger.warning(
-        "[Plugins] could not record who changed #{name} on peers: #{kind} #{inspect(reason)}"
-      )
-  end
-
-  # Once, after every node has the mark: the loader's own broadcast for the
-  # load came before it, so a page that re-read then showed the old value.
-  defp broadcast_changed_by(name),
-    do:
-      Phoenix.PubSub.broadcast(
-        Platform.PubSub,
-        Loader.topic(),
-        {:plugin_changed, name, :changed_by}
-      )
 
   defp cap(nil), do: nil
 
