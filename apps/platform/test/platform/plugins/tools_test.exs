@@ -623,7 +623,8 @@ defmodule Platform.Plugins.ToolsTest do
                  ctx
                )
 
-      assert inspect(error) =~ "could not create a folder"
+      assert inspect(error) =~ "could not create the plugins folder: not a directory"
+      refute inspect(error) =~ "could not create a folder"
       refute inspect(error) =~ blocker
     end
   end
