@@ -814,6 +814,7 @@ class Updater:
         rc, _, _ = docker("pull", new)
         if rc != 0:
             self.result("checked", error="pull_failed")
+            self.cleanup_images({current, self.previous()})
             return "pull_failed"
         # Irreversible migrations (stage 2's list): new minus running. The new
         # image is read after the pull: there is no way to read a file in an
@@ -825,18 +826,24 @@ class Updater:
         else:
             crossing = sorted(new_list - old_list)
         crossed = False
+        # No switch: keep one pull, or each held release stays on disk.
+        keep = {current, self.previous(), new}
         if crossing:
             if not requested:
                 self.result("held_irreversible", pending_irreversible=crossing)
+                self.cleanup_images(keep)
                 return None
             # Only Update now crosses, and only after a dump of the database.
             if self.meeting_hold():
+                self.cleanup_images(keep)
                 return
             if self.dump_database() is None:
                 self.result("refused")
+                self.cleanup_images(keep)
                 return "dump_failed"
             crossed = True
         if self.meeting_hold():
+            self.cleanup_images(keep)
             return
         # previous_digest BEFORE the override changes (fsync in write_atomic).
         write_atomic(self.state_path("previous_digest"), current + "\n", 0o600)
