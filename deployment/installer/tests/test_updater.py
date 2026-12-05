@@ -119,6 +119,11 @@ if argv[:3] == ["exec", "core-postgres", "pg_dump"]:
     out("PGDMP-fake")
 if argv[0] == "pull":
     iid, _ = find(argv[1])
+    remote = world.setdefault("remote", {})
+    for rid in [k for k, v in remote.items() if not iid and argv[1] in v["refs"]]:
+        images[rid] = remote.pop(rid)  # on disk from now on
+        iid = rid
+        save()
     out("", 0 if iid else 1)
 if argv[0] == "run" and "--entrypoint" in argv:
     _, img = find(argv[argv.index("--entrypoint") + 2])
@@ -149,6 +154,15 @@ if argv[:2] == ["image", "ls"]:
     refs = [r for img in images.values() for r in img["refs"] if r.startswith(repo + "@")]
     out("".join(r + "\n" for r in refs))
 if argv[:2] == ["image", "rm"]:
+    iid, img = find(argv[2])
+    if not iid or iid == running or argv[2] not in img["refs"]:
+        out("", 1)  # docker refuses an image a container uses
+    img["refs"].remove(argv[2])
+    gone = world.setdefault("remote", {}).setdefault(iid, dict(img, refs=[]))
+    gone["refs"].append(argv[2])  # still in the registry; a pull brings it back
+    if not img["refs"]:
+        del images[iid]
+    save()
     out("")
 out("unhandled\n", 99)
 """
@@ -844,6 +858,37 @@ class IrreversibleTest(UpdaterCase):
         self.assertEqual(status["pending_irreversible"], ["20261101_b"])
         self.assertEqual(self.compose_ups(), [])
         self.assertIsNone(self.state("previous_digest"))
+
+    def test_a_held_install_keeps_one_pulled_image_and_its_rollback_target(self):
+        # The channel moves three times while the timer holds each crossing.
+        # Only the running image, previous_digest and the latest pull stay.
+        prev = f"{REPO}@{digest('9')}"
+        releases = [f"{REPO}@{digest(ch)}" for ch in "ef1"]
+        self.world["images"] = {
+            "id-old": image(OLD, "c0ffee1", ["20260101_a"]),
+            "id-prev": image(prev, "9rev000", ["20260101_a"]),
+        }
+        self.world["remote"] = {
+            f"id-r{i}": image(ref, f"rel000{i}", ["20260101_a", f"2026110{i}_b"])
+            for i, ref in enumerate(releases)
+        }
+        self.save_world()
+        self.write(self.p(f"{upd.STATE}/previous_digest"), prev + "\n")
+        self.pinned_first_run()
+        for i, ref in enumerate(releases):
+            self.registry.tags = {"core-stable": ref.rpartition("@")[2]}
+            status = self.run_updater(now=1_000_100 + 4_000 * i)
+            self.assertEqual(status["last_result"], "held_irreversible")
+            self.assertEqual(status["available"], {"digest": ref})
+            local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
+            self.assertEqual(local, {OLD, prev, ref})
+        self.assertEqual(self.compose_ups(), [])
+        self.assertEqual(self.load_world()["running"], "id-old")
+        # The rollback target survived the holds.
+        self.request("rollback")
+        status = self.run_updater(mode="path", now=1_020_000)
+        self.assertEqual(status["last_result"], "rolled_back")
+        self.assertEqual(self.load_world()["running"], "id-prev")
 
     def test_a_missing_list_on_the_new_image_holds(self):
         self.world["images"]["id-new"]["irreversible"] = None
