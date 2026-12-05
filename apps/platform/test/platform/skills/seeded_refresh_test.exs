@@ -1,8 +1,9 @@
 defmodule Platform.Skills.SeededRefreshTest do
   @moduledoc """
-  Both plugin skills ride core's one refresh (task 01a246ee stage 2, ADR 0065
-  § 9): "Writing a runtime plugin" (`Platform.Plugins.Skill`) and "Turning a
-  prototype into a plugin" (`Platform.Plugins.PrototypeSkill`) are `core`
+  Both plugin skills ride core's one refresh (task 01a246ee stage 2,
+  `0065-runtime-plugins.md § 9. Contract stability`): "Writing a runtime
+  plugin" (`Platform.Plugins.Skill`) and "Turning a prototype into a
+  plugin" (`Platform.Plugins.PrototypeSkill`) are `core`
   rows that `Platform.Skills.refresh_core_defaults/0` keeps current, an org
   edit is never overwritten and is reported as `seeded_update_available`,
   and a changed body cannot ship without a refresh migration (the hash guard

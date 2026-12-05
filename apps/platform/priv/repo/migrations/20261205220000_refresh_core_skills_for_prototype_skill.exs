@@ -2,9 +2,10 @@ defmodule Platform.Repo.Migrations.RefreshCoreSkillsForPrototypeSkill do
   use Ecto.Migration
 
   @moduledoc """
-  Task 01a246ee stage 2 (ADR 0065 § 9): keeps the seeded skill "Turning a
-  prototype into a plugin" (`Platform.Plugins.PrototypeSkill`) on core's
-  refresh, beside "Writing a runtime plugin".
+  Task 01a246ee stage 2 (`0065-runtime-plugins.md § 9. Contract stability`):
+  keeps the seeded skill "Turning a prototype into a plugin"
+  (`Platform.Plugins.PrototypeSkill`) on core's refresh, beside "Writing a
+  runtime plugin".
 
   On a fresh database `20261205190000_seed_prototype_to_plugin_skill` seeds
   the row before `20261205210000_add_owner_to_skills` claims it. An install

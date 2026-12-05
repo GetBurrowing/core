@@ -1071,7 +1071,13 @@ defmodule Platform.ExtensionsTest do
     # joins the `prototype` bundle after `prototype_versions`, so both
     # tool-definition digests move. Bundles and the kind digests are
     # unchanged. Measured on the test host at the stage's branch.
-    @main_tool_digest_off "59e376d8938518729e2043aa4a9b120cff677d3a5e54122035775dac544d32bc"
+    #
+    # Re-pinned by task 01a246ee stage 2: the `returns` text of `skill_list`,
+    # `skill_get` and `skill_upsert` now names `plugin` and
+    # `seeded_update_available`, so both tool-definition digests move. Names,
+    # bundles and the kind digests are unchanged. Measured on the test host
+    # at the stage's branch.
+    @main_tool_digest_off "b91d0cb0a2a3d369340e30ab5892dc89b3fedfc51f152898fc463a308bea2818"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
@@ -1427,7 +1433,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
              ] == [
                @main_tool_digest_off,
-               "3b3374314814f2e7404d03bdc546c8e4d67f7390ab3767f093683478b6a5cd10"
+               "36b53f5aac1cf6b7e6a702ac5fe1f10dec238e9a52df6e3c1f34627133e4ce08"
              ]
     end
 
