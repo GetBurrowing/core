@@ -60,6 +60,18 @@ defmodule Platform.Plugins do
     end
   end
 
+  @doc """
+  Plugin `name` as people read it: its first live page's title while it is
+  on, else the folder name humanized (`"summaries"` -> `"Summaries"`).
+  """
+  @spec display_name(String.t()) :: String.t()
+  def display_name(name) when is_binary(name) do
+    case live_pages(name) do
+      [%{title: title} | _] when is_binary(title) and title != "" -> title
+      _ -> Platform.Plugins.Spaces.humanize(name)
+    end
+  end
+
   @doc "Whether plugin `name` is known to this install (on, off, or stored)."
   @spec known?(String.t()) :: boolean()
   def known?(name) when is_binary(name), do: Registry.status(name) != nil

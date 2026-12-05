@@ -46,8 +46,8 @@ defmodule Platform.Skills.ToolHandlers do
 
     skill =
       cond do
-        is_binary(slug) and slug != "" -> Skills.get_skill_by_slug(slug)
-        is_binary(id) and id != "" -> Skills.get_skill(id)
+        is_binary(slug) and slug != "" -> Skills.get_skill_by_slug(slug, owner: true)
+        is_binary(id) and id != "" -> Skills.get_skill(id, owner: true)
         true -> nil
       end
 
@@ -81,7 +81,9 @@ defmodule Platform.Skills.ToolHandlers do
 
   Slug is auto-derived from the name (same logic as the Skills.Skill
   changeset). Calling with an existing name replaces content and
-  description. Calling with a new name creates a new skill.
+  description. Calling with a new name creates a new skill. A write onto a
+  skill a runtime plugin bundles makes it the org's skill (the org's write
+  wins; `Platform.Skills.update_skill/2`).
   """
   @spec upsert(map(), map()) :: {:ok, map()} | {:error, map()}
   def upsert(args, _context) do
@@ -129,12 +131,15 @@ defmodule Platform.Skills.ToolHandlers do
 
   # ── Shape helpers ──────────────────────────────────────────────────────
 
+  # `plugin`: the runtime plugin (folder name) that bundles the skill, else
+  # nil, so an agent can tell a plugin's skills from the org's.
   defp summary(s) do
     %{
       id: s.id,
       slug: s.slug,
       name: s.name,
       description: s.description,
+      plugin: Skills.plugin_of(s),
       content_size: (s.content || "") |> byte_size(),
       inserted_at: s.inserted_at,
       updated_at: s.updated_at
@@ -147,6 +152,7 @@ defmodule Platform.Skills.ToolHandlers do
       slug: s.slug,
       name: s.name,
       description: s.description,
+      plugin: Skills.plugin_of(s),
       content: s.content,
       inserted_at: s.inserted_at,
       updated_at: s.updated_at

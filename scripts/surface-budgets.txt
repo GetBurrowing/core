@@ -46,5 +46,9 @@ SUM:chat_messages_hooks 2702
 # unload/1 calls Platform.Plugins.Removal.on_unload/1 (one line) and its doc
 # names the archive (one line). The archive itself lives in
 # Platform.Plugins.Removal and the spaces API in Platform.Plugins.Spaces.
-apps/platform/lib/platform/plugins/loader.ex 647
-SUM:plugins_loader 647
+# Raised 2026-12-05, 647 -> 652 (task 01a246e2 stage 3, bundled skills): the
+# alias, one BundledSkills.on_load/2 call after a successful swap-in, and one
+# BundledSkills.remove/1 call each in unload/1 and record_off/3 (plus its
+# blank line). Parsing, sync and removal live in Platform.Plugins.BundledSkills.
+apps/platform/lib/platform/plugins/loader.ex 652
+SUM:plugins_loader 652

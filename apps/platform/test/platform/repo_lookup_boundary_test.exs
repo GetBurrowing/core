@@ -2285,6 +2285,13 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Task 01a1b678 stage 3: `space/0` selects by the constant slug and kind,
     # `limit: 1`; no id is cast.
     "platform/sharing/help_channel.ex" => 1,
+    # Task 01a246e2 stage 3: (1) `get_skill/2` with `owner: true` pins
+    # `s.id == ^id` only after its existing Platform.UUID.valid?/1 check (the
+    # `:platform_uuid_guard` entry above), so a malformed id answers nil;
+    # (2) `get_skill_by_slug/2` with `owner: true` pins the text `slug`
+    # column; (3) `plugin_held/3` pins the text `slug` and `name` columns and
+    # an `except_id` read off a loaded `%Skill{}`.
+    "platform/skills.ex" => 3,
     # First-sign-in email lookup pins only text. Challenge redemption pins a
     # browser-supplied id behind Platform.UUID.valid?/1 and a row lock.
     "platform/sign_in/email_setup.ex" => 2,

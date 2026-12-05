@@ -11,6 +11,18 @@ defmodule Platform.Skills.Skill do
     field(:description, :string)
     field(:content, :string)
 
+    # Who keeps the row: nil = written by the org, `"plugin:<name>"` =
+    # bundled by a runtime plugin (`Platform.Plugins.BundledSkills`),
+    # `"core"` = seeded by core and refreshed (`Platform.Skills`). Not
+    # castable: only the plugin sync and core seeding write it, through
+    # `insert_all`/`update_all`. `load_in_query: false` keeps every plain
+    # `Repo.get`/`get_by`/`all` of `%Skill{}` from selecting it, because
+    # migrations older than the column read skills through this schema;
+    # owner-aware readers select it explicitly (`Platform.Skills.with_owner/1`).
+    # Ownership is bookkeeping for precedence and display, not a security
+    # boundary.
+    field(:owner, :string, load_in_query: false)
+
     has_many(:skill_attachments, Platform.Skills.SkillAttachment)
 
     timestamps(type: :utc_datetime_usec)
