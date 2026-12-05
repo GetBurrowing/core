@@ -48,6 +48,26 @@ defmodule Platform.Plugins do
 
   def page_plugin(_prefix), do: nil
 
+  @doc """
+  The live pages of plugin `name` while it is on, in its declared order;
+  `[]` when it is off, unknown or declares none.
+  """
+  @spec live_pages(String.t()) :: [map()]
+  def live_pages(name) when is_binary(name) do
+    case Registry.active_module(name) do
+      nil -> []
+      module -> safe_pages(module)
+    end
+  end
+
+  @doc "Whether plugin `name` is known to this install (on, off, or stored)."
+  @spec known?(String.t()) :: boolean()
+  def known?(name) when is_binary(name), do: Registry.status(name) != nil
+
+  @doc "Whether plugin `name` is on."
+  @spec on?(String.t()) :: boolean()
+  def on?(name) when is_binary(name), do: Registry.active_module(name) != nil
+
   # A plugin's callback is the plugin's code: a raise here must not take a
   # core page down with it.
   defp safe_pages(module) do

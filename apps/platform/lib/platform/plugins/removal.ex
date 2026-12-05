@@ -17,13 +17,10 @@ defmodule Platform.Plugins.Removal do
   with core's full authority.
   """
 
-  import Ecto.Query, warn: false
-
   require Logger
 
-  alias Platform.Chat.Space
+  alias Platform.Chat.OwnedSpaces
   alias Platform.Plugins.{Loader, Spaces}
-  alias Platform.Repo
 
   @doc """
   Archives every non-archived background space of plugin `name` and returns
@@ -32,16 +29,7 @@ defmodule Platform.Plugins.Removal do
   """
   @spec removed(String.t()) :: non_neg_integer()
   def removed(name) when is_binary(name) do
-    owner = Spaces.owner(name)
-    now = DateTime.utc_now()
-
-    {count, _} =
-      from(s in Space,
-        where: s.owner == ^owner and s.kind == "background" and is_nil(s.archived_at)
-      )
-      |> Repo.update_all(set: [archived_at: now, updated_at: now])
-
-    count
+    name |> Spaces.owner() |> OwnedSpaces.archive_all()
   end
 
   @doc """

@@ -1251,8 +1251,14 @@ defmodule Platform.Chat.AttentionRouter do
     # nothing and eliminates the flake. The notification itself is built by
     # `push_notification/5` (pure apart from one branding-row read for the
     # app name), which tests call directly.
+    # A hidden kind (background) never pushes to a person (`PeopleVisible`,
+    # task 01a246e2 stage 2).
     if not (Application.get_env(:platform, :env) == :test and
               notifications_module() == Platform.Notifications) and
+         Platform.Chat.PeopleVisible.visible?(space,
+           kinds: Platform.Chat.PeopleVisible.reachable_kinds(),
+           marker: false
+         ) and
          push_recipient_may_read?(recipient, space.id) do
       send = fn ->
         attachments = if blank?(message.content), do: message_attachments(message.id), else: []

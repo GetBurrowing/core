@@ -1,0 +1,311 @@
+defmodule PlatformWeb.ChatLiveBackgroundTest do
+  @moduledoc """
+  A runtime plugin's background space in Chat (task 01a246e2 stage 2).
+
+  People-visible surfaces measured through the real LiveView (surface 2, the
+  sidebar Direct list, and surface 6, the Chat list search), each with a
+  positive control in the same render, and the link landing states:
+
+    * X1 - plugin on, viewer holds its first live page's permission: the
+      notice heading "This conversation belongs to Summaries." and one
+      "Open Summaries" link to `/m/summaries`;
+    * X2 - plugin known but switched off: "This conversation belongs to a
+      plugin that isn't available." and "Back to Chat";
+    * X3 - external session, unknown plugin, or no page permission: exactly
+      what a missing conversation does (the same live redirect as a random
+      id), so no HTML ever names the plugin.
+
+  X1 and X2 assert the visit inserted no `chat_participants` row.
+
+  NOT async: the plugins directory and the active plugin list are node-wide.
+  """
+  use PlatformWeb.ConnCase, async: false
+
+  import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest
+
+  alias Platform.Accounts.User
+  alias Platform.Chat
+  alias Platform.Chat.Participant
+  alias Platform.CodeModeFixtures
+  alias Platform.ExternalUserFixtures
+  alias Platform.PluginFixtures
+  alias Platform.Plugins.{Loader, Spaces}
+  alias Platform.Repo
+  alias Platform.Tenancy.OrgMembership
+
+  @word "zebrafinch"
+
+  # A generic Summaries plugin whose first live page needs `permission` of
+  # rail module `key`.
+  defp plugin_files(camel, prefix, title, key, permission) do
+    [
+      {"lib/#{prefix}/extension.ex",
+       """
+       defmodule Plugins.#{camel}.Extension do
+         @moduledoc false
+         @behaviour Platform.Extension
+
+         @impl true
+         def version, do: "1.0.0"
+         @impl true
+         def children, do: []
+         @impl true
+         def canvas_kinds, do: []
+         @impl true
+         def mcp_tool_bundles, do: []
+         @impl true
+         def runtime_channel_events, do: []
+         @impl true
+         def handle_runtime_event(_event, _runtime_id, _payload), do: :ok
+         @impl true
+         def runtime_disconnected(_runtime_id), do: :ok
+         @impl true
+         def live_hooks, do: []
+         @impl true
+         def experiment_surfaces, do: []
+         @impl true
+         def experiment_metrics, do: %{}
+         @impl true
+         def migrations_path, do: nil
+
+         @impl true
+         def live_pages do
+           [
+             %{
+               prefix: "#{prefix}",
+               live_view: Plugins.#{camel}.Page,
+               title: "#{title}",
+               module: :#{key},
+               permission: "#{permission}"
+             }
+           ]
+         end
+       end
+       """},
+      {"lib/#{prefix}/page.ex",
+       """
+       defmodule Plugins.#{camel}.Page do
+         @moduledoc false
+         use Phoenix.LiveView
+
+         @impl true
+         def mount(_params, _session, socket), do: {:ok, socket}
+
+         @impl true
+         def render(assigns), do: ~H(<div id="#{prefix}-root">#{title}</div>)
+       end
+       """}
+    ]
+  end
+
+  defp load_plugin!(root, name, camel, title, key, permission) do
+    PluginFixtures.write_plugin!(root, name, plugin_files(camel, name, title, key, permission))
+    {:ok, _module} = Loader.load(root, name)
+    :ok
+  end
+
+  defp member! do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%User{
+        email: "chat-background-#{n}@example.com",
+        name: "Reader #{n}",
+        oidc_sub: "chat-background-#{n}",
+        preferences: %{"first_run_goal" => "existing"}
+      })
+
+    %OrgMembership{}
+    |> OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: Platform.TenancyFixtures.tenant_org_id("chat-background-#{n}"),
+      role: "member"
+    })
+    |> Repo.insert!()
+
+    user
+  end
+
+  defp seat!(space, user) do
+    {:ok, p} =
+      Chat.add_participant(space.id, %{
+        participant_type: "user",
+        participant_id: user.id,
+        display_name: user.name,
+        joined_at: DateTime.utc_now()
+      })
+
+    p
+  end
+
+  defp agent_mention!(space, user) do
+    agent = CodeModeFixtures.insert_agent!()
+    {:ok, seat} = Chat.add_agent_participant(space.id, agent.id)
+
+    {:ok, msg} =
+      Chat.post_message(%{
+        space_id: space.id,
+        participant_id: seat.id,
+        content_type: "text",
+        content: "@[#{user.name}] the summary is ready #{@word}"
+      })
+
+    msg
+  end
+
+  defp participant_rows(space, user) do
+    Repo.aggregate(
+      from(p in Participant,
+        where:
+          p.space_id == ^space.id and p.participant_type == "user" and
+            p.participant_id == ^user.id
+      ),
+      :count
+    )
+  end
+
+  defp lv_assigns(view), do: :sys.get_state(view.pid).socket.assigns
+
+  setup %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+    user = member!()
+    %{root: root, user: user, conn: init_test_session(conn, current_user_id: user.id)}
+  end
+
+  describe "people surfaces through the LiveView" do
+    test "surface 2: the sidebar lists the control group and never the background space",
+         %{conn: conn, user: user} do
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-sidebar", name: "Summaries doc")
+      {:ok, control} = Chat.create_space(%{kind: "group", name: "Control group"})
+
+      for space <- [bg, control] do
+        seat!(space, user)
+        agent_mention!(space, user)
+      end
+
+      {:ok, view, html} = live(conn, "/chat")
+
+      assert html =~ control.id
+      refute html =~ bg.id
+      refute Enum.any?(lv_assigns(view).dm_conversations, &(&1.id == bg.id))
+      refute Map.has_key?(lv_assigns(view).unread_counts, bg.id)
+    end
+
+    test "surface 6: the Chat list search finds the control's message, not the background one",
+         %{conn: conn, user: user} do
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-search")
+      {:ok, control} = Chat.create_space(%{kind: "group", name: "Control group"})
+
+      for space <- [bg, control] do
+        seat!(space, user)
+        agent_mention!(space, user)
+      end
+
+      {:ok, view, _html} = live(conn, "/chat")
+      render_hook(view, "list_search", %{"value" => @word})
+
+      hits = lv_assigns(view).list_search_results.messages
+      assert Enum.map(hits, & &1.space_id) == [control.id]
+    end
+  end
+
+  describe "X1: the plugin is on and the viewer may open its page" do
+    test "a plain notice with one Open link, focus on the heading, no participant row",
+         %{conn: conn, root: root, user: user} do
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :skills, "skills.read")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x1")
+      agent_mention!(bg, user)
+
+      {:ok, view, html} = live(conn, "/chat/#{bg.id}")
+
+      assert has_element?(view, "[data-role='background-notice'][data-state='open']")
+
+      assert view |> element("#background-notice-heading") |> render() =~
+               "This conversation belongs to Summaries."
+
+      assert has_element?(view, "#background-notice-heading[tabindex='-1'][phx-mounted]")
+
+      assert view
+             |> element("a[data-role='background-notice-open'][href='/m/summaries']")
+             |> render() =~
+               "Open Summaries"
+
+      refute has_element?(view, "[data-role='background-notice-back']")
+      refute html =~ @word
+      refute has_element?(view, "#message-list")
+      assert participant_rows(bg, user) == 0
+      refute Map.has_key?(lv_assigns(view).unread_counts, bg.id)
+
+      # Moving on to an ordinary conversation renders the chat again.
+      {:ok, control} = Chat.create_space(%{kind: "group", name: "Control group"})
+      seat!(control, user)
+      render_patch(view, "/chat/#{control.id}")
+      refute has_element?(view, "[data-role='background-notice']")
+      assert has_element?(view, "#message-list")
+    end
+  end
+
+  describe "X2: the plugin is switched off" do
+    test "the unavailable notice with Back to Chat, no participant row",
+         %{conn: conn, root: root, user: user} do
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :skills, "skills.read")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x2")
+      :ok = Loader.unload("summaries")
+
+      {:ok, view, html} = live(conn, "/chat/#{bg.id}")
+
+      assert has_element?(view, "[data-role='background-notice'][data-state='unavailable']")
+
+      assert view |> element("#background-notice-heading") |> render() =~
+               "This conversation belongs to a plugin that isn&#39;t available."
+
+      assert view |> element("a[data-role='background-notice-back'][href='/chat']") |> render() =~
+               "Back to Chat"
+
+      refute has_element?(view, "[data-role='background-notice-open']")
+      refute html =~ "Summaries"
+      assert participant_rows(bg, user) == 0
+    end
+  end
+
+  describe "X3: exactly the missing-conversation behaviour" do
+    # An internal reader's missing conversation: the redirect every X3 case
+    # must match exactly.
+    defp missing(conn), do: live(conn, "/chat/#{Ecto.UUID.generate()}")
+
+    test "a plugin no install knows", %{conn: conn, user: user} do
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-unknown")
+      expected = missing(conn)
+      assert {:error, {:live_redirect, %{to: "/chat"}}} = expected
+      assert live(conn, "/chat/#{bg.id}") == expected
+      assert participant_rows(bg, user) == 0
+    end
+
+    test "the plugin is on but the viewer lacks its page permission",
+         %{conn: conn, root: root, user: user} do
+      scope = Platform.Access.Scope.for_user(Repo.get!(User, user.id))
+      refute Platform.Access.module_access?(scope, :prompts, "prompts.manage")
+
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :prompts, "prompts.manage")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-perm")
+
+      assert live(conn, "/chat/#{bg.id}") == missing(conn)
+      assert participant_rows(bg, user) == 0
+    end
+
+    test "an external session, even seated in the space", %{conn: conn, root: root} do
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :skills, "skills.read")
+      org = Platform.Tenancy.get_org_by_slug!("globex")
+      ext = ExternalUserFixtures.external_user!(org)
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-ext")
+      seat!(bg, ext)
+
+      # The router lets a seated external user through to ChatLive, which
+      # then takes its missing-conversation path (`handle_route_stale/2` and
+      # a navigate to /chat), the same as for an internal reader's missing id.
+      assert live(ExternalUserFixtures.login(conn, ext.id), "/chat/#{bg.id}") ==
+               missing(conn)
+    end
+  end
+end

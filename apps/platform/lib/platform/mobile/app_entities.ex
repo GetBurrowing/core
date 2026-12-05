@@ -43,6 +43,7 @@ defmodule Platform.Mobile.AppEntities do
   alias Platform.Chat
   alias Platform.Chat.ExternalScope
   alias Platform.Chat.Participant
+  alias Platform.Chat.PeopleVisible
   alias Platform.Chat.Space
   alias Platform.Inbox
   alias Platform.Inbox.Item
@@ -606,13 +607,17 @@ defmodule Platform.Mobile.AppEntities do
   def list_agents(%User{} = user) do
     space_ids =
       from(s in Space,
+        as: :space,
         join: p in Participant,
         on: p.space_id == s.id,
         where:
           p.participant_type == "user" and p.participant_id == ^user.id and
-            is_nil(s.archived_at) and s.kind != "execution",
+            is_nil(s.archived_at),
         select: s.id
       )
+      # The same kinds `AppApiController.spaces/2` lists (task 01a246e2
+      # stage 2): every kind people reach but execution, never a hidden one.
+      |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds() -- ["execution"])
       |> ExternalScope.scope_spaces(Access.Scope.for_user(user))
 
     agents =
