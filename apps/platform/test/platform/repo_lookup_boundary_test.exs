@@ -525,10 +525,12 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
-    {"platform/plugins/spaces.ex", :get!, "Space", 1, :safe_internal,
+    # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the
+    # chat storage queries (`Platform.Chat.OwnedSpaces`).
+    {"platform/chat/owned_spaces.ex", :get!, "Space", 1, :safe_internal,
      "`revive/1` re-reads `space.id` of the %Space{} `get_or_create/3` just selected by `(owner, owner_key)`, the row's own UUIDv7 primary key, so it cannot be malformed"},
-    {"platform/plugins/spaces.ex", :get_by, "Participant", 1, :safe_internal,
-     "`ensure_plugin_participant/2` pins `space_id: space.id` (a loaded %Space{}'s primary key) and `participant_id`, which `plugin_participant_id/1` formats as 8-4-4-4-12 hex from a SHA-256 digest; neither value comes from a caller"},
+    {"platform/chat/owned_spaces.ex", :get_by, "Participant", 1, :safe_internal,
+     "`ensure_system_participant/3` pins `space_id: space.id` (a loaded %Space{} matched on `kind: \"background\"`, its primary key) and `participant_id`, which `Platform.Plugins.Spaces` formats as 8-4-4-4-12 hex from a SHA-256 digest; neither value comes from a caller"},
     {"platform/plugins/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     {"platform/meetings/voice_ask.ex", :get, "Agent", 1, :safe_internal,
@@ -1341,8 +1343,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Task 01a246e2 stage 1: 0 -> 3, triaged by hand. `get/2` and `archive/2`
     # pin `owner` and `owner_key`, both `:text` columns, so no cast and no
     # CastError is reachable whatever a plugin passes as its key; `count/1`
-    # pins `owner` alone.
-    "platform/plugins/spaces.ex" => 3,
+    # pins `owner` alone. Stage 2 moved all three, unchanged, from
+    # platform/plugins/spaces.ex into `Platform.Chat.OwnedSpaces`.
+    "platform/chat/owned_spaces.ex" => 3,
     # Task 01a23287 stage 3: `latest/0` and `cursor/0` pin no id at all
     # (newest row, newest accepted cursor).
     "platform/rollup/ledger.ex" => 2,
