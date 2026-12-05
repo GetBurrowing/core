@@ -235,14 +235,17 @@ defmodule Plugins.Summaries.Page do
     <article id={"doc-" <> @doc.id} class="summaries-doc">
       <h2 class="summaries-title">{@doc.body["title"]}</h2>
 
-      <%!-- P1, then P2/P3: the ask control turns into the status. --%>
+      <%!-- P1, then P2/P3: the ask control turns into the status. After an
+      outcome (P5, P6, P7) the same control reads "Ask again". --%>
       <button
         :if={@agent && @s["status"] != "asked"}
         phx-click="summarise"
         phx-value-id={@doc.id}
         class="summaries-button"
       >
-        Summarise this doc
+        {if @s["status"] in ["done", "failed", "unusable"],
+          do: "Ask again",
+          else: "Summarise this doc"}
       </button>
       <p :if={@s["status"] == "asked"} class="summaries-working" aria-live="polite" aria-busy="true">
         <span class="summaries-nowrap">

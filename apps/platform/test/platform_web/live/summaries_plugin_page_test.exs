@@ -137,6 +137,7 @@ defmodule PlatformWeb.SummariesPluginPageTest do
     assert html =~ "Summarised by"
     assert html =~ "#{agent.name} · "
     assert html =~ "A short summary."
+    assert has_element?(page, "#doc-1 button", "Ask again")
 
     assert {:ok, %{body: %{"status" => "done", "summary" => "A short summary."}}} =
              Store.get("summaries", "summaries", "1")
@@ -186,6 +187,6 @@ defmodule PlatformWeb.SummariesPluginPageTest do
     send(page.pid, {:new_message, %Chat.Message{participant_id: seat.id, content: "  "}})
 
     assert render(page) =~ "#{agent.name}&#39;s answer couldn&#39;t be used. Ask again."
-    assert has_element?(page, "#doc-2 button", "Summarise this doc")
+    assert has_element?(page, "#doc-2 button", "Ask again")
   end
 end
