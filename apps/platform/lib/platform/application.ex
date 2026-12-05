@@ -388,6 +388,7 @@ defmodule Platform.Application do
     |> maybe_add_summarizer_sweeper(flag)
     |> maybe_add_candidate_sweeper(flag)
     |> maybe_add_feedback_intake_sweeper(flag)
+    |> maybe_add_update_hold_watcher(flag)
     |> maybe_add_meeting_completion_sweeper(flag)
     |> maybe_add_security_sweeper(flag)
     |> maybe_add_space_purger(flag)
@@ -1046,6 +1047,19 @@ defmodule Platform.Application do
     if flag.(:platform, :start_feedback_intake_sweeper, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Feedback.IntakeSweeper)
+    else
+      children
+    end
+  end
+
+  # HoldWatcher (task 01a24683 stage 1): records a release the host updater
+  # holds, from its status.json. A Repo writer, so it starts before the
+  # Endpoint like the sweeper above. Off in test (tests call `sweep/1`) and
+  # when runtime env BURROW_UPDATE_HOLD_NOTICES is `off`.
+  defp maybe_add_update_hold_watcher(children, flag) do
+    if flag.(:platform, :start_update_hold_watcher, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.Updates.HoldWatcher)
     else
       children
     end
