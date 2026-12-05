@@ -268,6 +268,197 @@ defmodule Platform.Mobile.WidgetFeedTest do
     end
   end
 
+  # ── waiting: approvals (task 01a23870 stage 1) ───────────────────────
+
+  # A task `user` sponsors, inserted as a row (no execution space, no emit
+  # side effects), with a plan at `plan_status` when one is given.
+  defp sponsored!(user, title, plan_status \\ nil) do
+    {:ok, project} =
+      Tasks.create_project(%{name: "Approvals #{System.unique_integer([:positive])}"})
+
+    task = task!(project, %{title: title, sponsor_user_id: user.id, status: "planning"})
+
+    if plan_status do
+      Repo.insert!(%Plan{task_id: task.id, version: 1, status: plan_status})
+    end
+
+    task
+  end
+
+  # The sponsor's plan-review inbox row, the shape `Tasks` emits.
+  defp plan_row!(user, task_id) do
+    {:ok, item} =
+      Inbox.emit(%{
+        user_id: user.id,
+        kind: "task_plan_review",
+        source_type: "task",
+        source_id: task_id,
+        title: "Plan ready for review",
+        body: "Planner: P",
+        url: "/tasks/#{task_id}"
+      })
+
+    item
+  end
+
+  # A pending review request on a `kind` validation of a running stage of
+  # `task`; `create_review_request/1` emits the sponsor's rollup row itself.
+  defp review_request!(task, kind) do
+    {:ok, plan} = Tasks.create_plan(%{task_id: task.id})
+    {:ok, stage} = Tasks.create_stage(%{plan_id: plan.id, position: 1, name: "UI"})
+    {:ok, _} = Tasks.PlanEngine.start_stage(stage.id)
+    {:ok, validation} = Tasks.create_validation(%{stage_id: stage.id, kind: kind})
+
+    {:ok, request} =
+      Tasks.ReviewRequests.create_review_request(%{
+        validation_id: validation.id,
+        task_id: task.id,
+        submitted_by: "test-agent",
+        items: [%{label: "Desktop"}]
+      })
+
+    request
+  end
+
+  defp approval_rows(feed), do: Enum.reject(feed.waiting.rows, &(&1.kind == "mention"))
+
+  describe "waiting: approvals" do
+    test "(a) a pending_review plan the user sponsors counts as a 'plan' row with the task title" do
+      user = create_user!()
+      task = sponsored!(user, "Ship the widget fix", "pending_review")
+      item = plan_row!(user, task.id)
+
+      assert %{waiting: %{count: 1, rows: [row]}} = WidgetFeed.for_user(user)
+      assert row.kind == "plan"
+      assert row.item_id == item.id
+      assert row.task_id == task.id
+      assert row.title == "Ship the widget fix"
+      assert row.asker == "Plan to approve"
+      assert row.summary == "Ship the widget fix"
+    end
+
+    test "(b) an opened (read_at set) but undecided plan row still counts" do
+      user = create_user!()
+      task = sponsored!(user, "Opened plan", "pending_review")
+      item = plan_row!(user, task.id)
+      {:ok, _} = Inbox.mark_read(item.id, user.id)
+
+      assert %{waiting: %{count: 1, rows: [%{kind: "plan"}]}} = WidgetFeed.for_user(user)
+    end
+
+    test "(c) a plan row whose plan was since approved does not count" do
+      user = create_user!()
+      task = sponsored!(user, "Already approved", "approved")
+      item = plan_row!(user, task.id)
+
+      assert %{waiting: %{count: 0, rows: []}} = WidgetFeed.for_user(user)
+      refute Repo.get!(Item, item.id).dismissed_at == nil
+    end
+
+    test "(c2) a plan row whose task cannot be found still counts, as /inbox shows it" do
+      user = create_user!()
+      item = plan_row!(user, Ecto.UUID.generate())
+
+      assert %{waiting: %{count: 1, rows: [row]}} = WidgetFeed.for_user(user)
+      assert row.item_id == item.id
+      assert row.kind == "plan"
+      assert row.title == "Plan ready for review"
+    end
+
+    test "(d) another user's sponsored plan does not count" do
+      user = create_user!()
+      other = create_user!()
+      task = sponsored!(other, "Not mine", "pending_review")
+      plan_row!(other, task.id)
+
+      assert %{waiting: %{count: 0, rows: []}} = WidgetFeed.for_user(user)
+      assert %{waiting: %{count: 1}} = WidgetFeed.for_user(other)
+    end
+
+    test "(e) a pending manual_approval review is one 'sign_off' row; resolved, it no longer counts" do
+      user = create_user!()
+      task = sponsored!(user, "Needs a sign-off")
+      request = review_request!(task, "manual_approval")
+
+      assert %{waiting: %{count: 1, rows: [row]}} = WidgetFeed.for_user(user)
+      assert row.kind == "sign_off"
+      assert row.asker == "Sign-off needed"
+      assert row.task_id == task.id
+      assert row.title == "Needs a sign-off"
+
+      [review_item] = request.items
+      {:ok, _} = Tasks.ReviewRequests.approve_item(review_item.id, user.id)
+
+      assert %{waiting: %{count: 0, rows: []}} = WidgetFeed.for_user(user)
+    end
+
+    test "(e2) a pending review on any other validation kind is a 'review' row" do
+      user = create_user!()
+      task = sponsored!(user, "Needs a review")
+      review_request!(task, "code_review")
+
+      assert %{waiting: %{count: 1, rows: [%{kind: "review", asker: "Review requested"}]}} =
+               WidgetFeed.for_user(user)
+    end
+
+    test "(f) approvals sort before mentions, oldest approval first" do
+      user = create_user!()
+      c = conversation!(user)
+      mention!(user, agent_message!(c, "Newest mention"))
+      first = sponsored!(user, "First plan", "pending_review")
+      second = sponsored!(user, "Second plan", "pending_review")
+      plan_row!(user, first.id)
+      plan_row!(user, second.id)
+
+      assert %{waiting: %{count: 3, rows: rows}} = WidgetFeed.for_user(user)
+      assert Enum.map(rows, & &1.kind) == ~w(plan plan mention)
+      assert Enum.map(rows, & &1.title) == ["First plan", "Second plan", nil]
+      assert List.last(rows).summary == "Newest mention"
+    end
+
+    test "(g) every row carries string item_id, space_path_segment and summary (build 23 decode)" do
+      user = create_user!()
+      c = conversation!(user)
+      mention!(user, agent_message!(c, "A mention"))
+      # No execution space behind either approval.
+      plan_row!(user, sponsored!(user, "No space plan", "pending_review").id)
+      plan_row!(user, Ecto.UUID.generate())
+
+      assert %{waiting: %{count: 3, rows: rows}} = WidgetFeed.for_user(user)
+      assert length(rows) == 3
+
+      for row <- rows do
+        assert is_binary(row.item_id), inspect(row.kind)
+        assert is_binary(row.space_path_segment), inspect(row.kind)
+        assert is_binary(row.summary), inspect(row.kind)
+        assert is_binary(row.asker), inspect(row.kind)
+      end
+
+      assert Enum.all?(approval_rows(WidgetFeed.for_user(user)), &(&1.space_path_segment == ""))
+    end
+
+    test "(h) counted lists all four kinds" do
+      user = create_user!()
+
+      assert %{waiting: %{counted: ["mention", "plan", "review", "sign_off"]}} =
+               WidgetFeed.for_user(user)
+    end
+
+    test "(i) an agent mention the user has read in chat is not counted after a fetch" do
+      user = create_user!()
+      c = conversation!(user)
+      msg = agent_message!(c, "Read in chat, never answered")
+      item = mention!(user, msg)
+
+      Repo.update_all(from(p in Participant, where: p.id == ^c.me.id),
+        set: [last_read_message_id: msg.id]
+      )
+
+      assert %{waiting: %{count: 0, rows: []}} = WidgetFeed.for_user(user)
+      refute Repo.get!(Item, item.id).dismissed_at == nil
+    end
+  end
+
   describe "summary/1" do
     test "collapses whitespace and keeps a short line whole" do
       assert WidgetFeed.summary("a\n\n  b\tc") == "a b c"

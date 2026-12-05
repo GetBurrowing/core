@@ -10,17 +10,47 @@ defmodule Platform.Mobile.WidgetFeed do
 
   ## Sections
 
-    * `waiting`: agent messages that tag the user and that the user has not
-      answered. An inbox row of kind `chat_mention` (`source_type:
-      "chat_message"`) in the user's reachable inbox LIST
-      (`Platform.Inbox.reachable_unread_scope/3`: undismissed and
-      grant-filtered; the list rather than the badge, so an opened but
-      unanswered mention still counts), whose message is not deleted, is
-      agent-authored (the `Inbox.mention_authors/1` test:
-      `author_participant_type == "agent"` or an `author_agent_id`), was
-      posted in the last 30 days, and has NO later message by the user in
-      the same space (`Platform.Chat.user_posted_after_query/1`). `count`
-      plus the newest 5 rows.
+    * `waiting` (task 01a23870): everything waiting on the user, from two
+      halves read after ONE `Platform.Inbox.reconcile_for_user/1` (ADR 0049,
+      the single owner of clearing; this module adds no staleness rule):
+      - APPROVALS: `Platform.Mobile.AppEntities.approvals_scope/1`, the same
+        query the app's approvals list (`GET /api/app/approvals`) reads, so
+        the two cannot disagree: plan reviews (`task_plan_review`) and
+        review rollups (`review_request_pending`) in the reachable inbox
+        LIST, so an opened but undecided approval still counts. Both rows
+        go to the task SPONSOR (nothing records a plan approver before
+        approval). A row whose task cannot be found stays counted, as
+        /inbox shows it. Row `kind` is `plan`, `sign_off` (the newest
+        pending review request is on a `manual_approval` validation) or
+        `review` (any other validation kind, or none found in a race). On
+        main the only producer of review requests is the
+        `review_request_create` tool, documented for `manual_approval`
+        gates; it does not refuse other kinds, so `review` is reachable.
+      - MENTIONS: agent messages that tag the user and that the user has
+        not answered. An inbox row of kind `chat_mention` (`source_type:
+        "chat_message"`) in the same reachable LIST, whose message is not
+        deleted, is agent-authored (the `Inbox.mention_authors/1` test:
+        `author_participant_type == "agent"` or an `author_agent_id`), was
+        posted in the last 30 days, and has NO later message by the user in
+        the same space (`Platform.Chat.user_posted_after_query/1`). A
+        mention row opened in /inbox but unanswered still counts; a mention
+        whose message the user has READ IN CHAT does not, because the
+        reconcile dismisses it (`row_stale?/1`), so it leaves the widget on
+        the next fetch exactly as it leaves /inbox on the next shell mount.
+      `count` is approvals plus mentions. At most 5 rows: approvals first,
+      oldest-waiting first (they hold up work for others), then mentions
+      newest first. Every row has `kind` (`plan` | `review` | `sign_off` |
+      `mention`), `task_id` (nil for a mention) and `title` (the task title
+      for an approval, nil for a mention), plus `item_id`,
+      `space_path_segment`, `asker`, `summary` and `at`, which are never
+      nil on an approval row: build 23 of the iOS app decodes them as
+      non-optional strings, and one null fails its decode of the WHOLE
+      feed. On an approval `asker` is the kind words (`Plan to approve`,
+      `Review requested`, `Sign-off needed`), `summary` the task title cut
+      by `summary/1`, `space_path_segment` the task's execution space or
+      `""`. `counted` lists the kinds counted (`mention`, `plan`,
+      `review`, `sign_off`) so a client can tell this core from an older
+      one (key absent) and draw a dash, never 0.
     * `blocked`: the blocked tasks the person can act on. A task with
       `status == "blocked"`, not soft-deleted, that the user sponsors
       (`sponsor_user_id`) or is the user assignee of (`assignee_type ==
@@ -78,11 +108,12 @@ defmodule Platform.Mobile.WidgetFeed do
   alias Platform.Chat.{Message, Participant, Space}
   alias Platform.Inbox
   alias Platform.Memory.Insights.Disseminator
+  alias Platform.Mobile.AppEntities
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Agents.Agent
   alias Platform.Orchestration.RuntimeEvent
-  alias Platform.Tasks.{PhaseTransition, Plan, Stage, Task, Validation}
+  alias Platform.Tasks.{PhaseTransition, Plan, ReviewRequests, Stage, Task, Validation}
 
   @window_days 30
   @waiting_rows 5
@@ -98,10 +129,18 @@ defmodule Platform.Mobile.WidgetFeed do
   @runtime_activity ~w(execution.acked execution.heartbeat execution.progress execution.started execution.finished)
   @working_statuses ~w(in_progress in_review deploying)
   @ellipsis "…"
+  # Every kind `waiting` counts, sent as `waiting.counted` so a client can
+  # tell a core that counts approvals from an older one (key absent).
+  @counted_kinds ~w(mention plan review sign_off)
+  @kind_words %{
+    "plan" => "Plan to approve",
+    "review" => "Review requested",
+    "sign_off" => "Sign-off needed"
+  }
 
   @type t :: %{
           as_of: DateTime.t(),
-          waiting: %{count: non_neg_integer(), rows: [map()]},
+          waiting: %{count: non_neg_integer(), rows: [map()], counted: [String.t()]},
           blocked: %{count: non_neg_integer(), rows: [map()]},
           recent: %{rows: [map()]},
           shipped: %{count: non_neg_integer(), newest_title: String.t() | nil},
@@ -127,52 +166,117 @@ defmodule Platform.Mobile.WidgetFeed do
   # ── waiting ────────────────────────────────────────────────────────────
 
   defp waiting(%User{id: user_id} = user, now) do
+    # ONE reconcile, before both halves (ADR 0049): a decided plan, a
+    # resolved review and a mention read in chat leave, as on /inbox.
+    Inbox.reconcile_for_user(user_id)
+
+    approvals = AppEntities.approvals_scope(user)
+    mentions = mention_scope(user, now)
+
+    approval_count = Repo.aggregate(approvals, :count)
+    mention_count = Repo.aggregate(mentions, :count)
+
+    approval_rows = approval_rows(approvals)
+    mention_rows = mention_rows(mentions, @waiting_rows - length(approval_rows))
+
+    %{
+      count: approval_count + mention_count,
+      rows: approval_rows ++ mention_rows,
+      counted: @counted_kinds
+    }
+  end
+
+  # Approvals first, oldest-waiting first: they hold up work for others.
+  defp approval_rows(approvals) do
+    approvals
+    |> order_by([i], asc: i.inserted_at, asc: i.id)
+    |> limit(@waiting_rows)
+    |> Repo.all()
+    |> AppEntities.describe_approvals()
+    |> Enum.map(fn a ->
+      kind = display_kind(a.kind, a.task_id)
+
+      %{
+        item_id: a.id,
+        kind: kind,
+        task_id: a.task_id,
+        title: a.title,
+        space_path_segment: a.space_path_segment || "",
+        asker: Map.fetch!(@kind_words, kind),
+        summary: summary(a.title),
+        at: a.inserted_at
+      }
+    end)
+  end
+
+  # Review vs sign-off is DISPLAY only: the kind of the validation behind the
+  # task's newest pending review request. No request found (resolved in a
+  # race) reads as a review.
+  defp display_kind("plan", _task_id), do: "plan"
+
+  defp display_kind("review", task_id) when is_binary(task_id) do
+    case ReviewRequests.list_pending_for_task(task_id) do
+      [request | _] ->
+        case Repo.preload(request, :validation).validation do
+          %Validation{kind: "manual_approval"} -> "sign_off"
+          _ -> "review"
+        end
+
+      [] ->
+        "review"
+    end
+  end
+
+  defp display_kind("review", _task_id), do: "review"
+
+  defp mention_scope(%User{id: user_id} = user, now) do
     since = DateTime.add(now, -@window_days * 86_400, :second)
 
     answered = Chat.user_posted_after_query(user_id)
 
-    base =
-      user_id
-      |> Inbox.reachable_unread_scope(
-        Platform.Tenancy.external_user?(user),
-        Platform.Access.Scope.for_user(user)
-      )
-      |> where([i], i.kind == "chat_mention" and i.source_type == "chat_message")
-      |> join(:inner, [i], m in Message, as: :message, on: m.id == i.source_id)
-      |> where([message: m], is_nil(m.deleted_at))
-      |> where(
-        [message: m],
-        m.author_participant_type == "agent" or not is_nil(m.author_agent_id)
-      )
-      |> where([message: m], m.inserted_at >= ^since)
-      |> where([i], not exists(subquery(answered)))
+    user_id
+    |> Inbox.reachable_unread_scope(
+      Platform.Tenancy.external_user?(user),
+      Platform.Access.Scope.for_user(user)
+    )
+    |> where([i], i.kind == "chat_mention" and i.source_type == "chat_message")
+    |> join(:inner, [i], m in Message, as: :message, on: m.id == i.source_id)
+    |> where([message: m], is_nil(m.deleted_at))
+    |> where(
+      [message: m],
+      m.author_participant_type == "agent" or not is_nil(m.author_agent_id)
+    )
+    |> where([message: m], m.inserted_at >= ^since)
+    |> where([i], not exists(subquery(answered)))
+  end
 
-    count = Repo.aggregate(base, :count)
+  defp mention_rows(_mentions, room) when room <= 0, do: []
 
-    rows =
-      base
-      |> join(:inner, [message: m], s in Space, as: :space, on: s.id == m.space_id)
-      |> order_by([message: m], desc: m.id)
-      |> limit(@waiting_rows)
-      |> select([i, message: m, space: s], %{
-        item_id: i.id,
-        space: %{id: s.id, org_id: s.org_id, slug: s.slug},
-        asker: m.author_display_name,
-        content: m.content,
-        at: m.inserted_at
-      })
-      |> Repo.all()
-      |> Enum.map(fn row ->
-        %{
-          item_id: row.item_id,
-          space_path_segment: Chat.space_path_segment(row.space),
-          asker: row.asker,
-          summary: summary(row.content),
-          at: row.at
-        }
-      end)
-
-    %{count: count, rows: rows}
+  defp mention_rows(mentions, room) do
+    mentions
+    |> join(:inner, [message: m], s in Space, as: :space, on: s.id == m.space_id)
+    |> order_by([message: m], desc: m.id)
+    |> limit(^room)
+    |> select([i, message: m, space: s], %{
+      item_id: i.id,
+      space: %{id: s.id, org_id: s.org_id, slug: s.slug},
+      asker: m.author_display_name,
+      content: m.content,
+      at: m.inserted_at
+    })
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        item_id: row.item_id,
+        kind: "mention",
+        task_id: nil,
+        title: nil,
+        space_path_segment: Chat.space_path_segment(row.space),
+        asker: row.asker,
+        summary: summary(row.content),
+        at: row.at
+      }
+    end)
   end
 
   @doc """

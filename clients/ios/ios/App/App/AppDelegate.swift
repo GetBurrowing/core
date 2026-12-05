@@ -21,12 +21,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             PocketTTSProbeLauncher.startIfRequested()
             VoiceTrace.resetPocketIfRequested()
         #endif
+        // Before anything reads the widget feed or Voice keys: values a
+        // build-23 app wrote under the old suite.* App Group keys.
+        AppGroupKeyMigration.run()
         // Set before launch finishes so a notification that launched the app
         // is delivered to the router.
         let center = UNUserNotificationCenter.current()
         center.delegate = NotificationRouter.shared
         BurrowNotificationCategory.register(center: center)
         IntentAppHooks.install()
+        // Agents now's on-device labels (device rev 5): the background
+        // refresh is registered before launch finishes.
+        AgentsNowRefresh.shared.register()
         IntentTrace.append("launch sha=\(IntentTrace.buildSHA) state=\(application.applicationState.rawValue)")
         // Rings (stage 5): the CallKit provider exists, then PushKit starts,
         // both before launch returns, so a VoIP push that launched the app

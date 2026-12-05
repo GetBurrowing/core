@@ -82,6 +82,15 @@ describe("on-device voice contract: BurrowVoicePlugin.swift vs the web", () => {
     for (const e of ANDROID_ONLY_EVENTS) expect(swiftEvents, `${e} is Android-only`).not.toContain(e)
   })
 
+  it("autoStart (task 01a21e75 stage 5): the plugin resolves it from capabilities and the island reads it", () => {
+    expect(pluginSwift).toContain('"autoStart":')
+    // capabilityOf reads it (the lib ships only in the voice_native island)...
+    expect(libJs).toContain("autoStart: caps.autoStart === true")
+    // ...and the island's probe acts on it; voice_tab.js (app.js) never does.
+    expect(hookJs).toContain("cap.autoStart === true")
+    expect(read("apps/platform/assets/js/hooks/voice_tab.js")).not.toContain("autoStart")
+  })
+
   it("the capabilities keys the web reads are the ones the plugin resolves", () => {
     for (const key of ["onDeviceSpeech", "reason", "locale", "testBuild", "micPermission"]) {
       expect(pluginSwift).toContain(`"${key}":`)

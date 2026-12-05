@@ -178,6 +178,10 @@ defmodule PlatformWeb.AppIntentsControllerTest do
       plan_item = plan_item!(user, plan_task)
 
       review_task = sponsored_task!(user, "Review me")
+      # A real pending request behind the row: list_approvals/1 reconciles
+      # first (task 01a23870), and a rollup row with no pending request is
+      # confirmed resolved and dismissed.
+      review_request!(review_task, ["Desktop"])
       review_item = review_item!(user, review_task)
 
       # Not an approval kind, and another user's approval: neither counts.

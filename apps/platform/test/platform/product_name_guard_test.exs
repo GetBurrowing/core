@@ -89,6 +89,8 @@ defmodule Platform.ProductNameGuardTest do
 
   @sealed_fixture "Bound to the sealed push_seal_v1.json fixture, whose install host is suite-b.localhost: the expected label is derived from that host, and the fixture stays byte-identical to its core and Android copies until all three are resealed (docs/runbooks/burrow-rename-deferred.md)"
 
+  @migrated_key "Old App Group key a build-23 install wrote: the one-time migration to the renamed burrow.* key (and its test) must name the old key to read and clear it"
+
   @allowlist [
     {"README.md", "Burrow used to be called Startup Suite", @earlier_name},
     {"docs/burrow/index.md", "Burrow was called Startup Suite", @earlier_name},
@@ -212,7 +214,29 @@ defmodule Platform.ProductNameGuardTest do
     # iOS: lines bound to the sealed push fixture's host.
     {"#{@ios}/App/AppTests/PushRelayTests.swift", ~s[.body, "New message in SUITE-B")],
      @sealed_fixture},
-    {"#{@ios}/App/AppTests/PushRelayTests.swift", ~s[.subtitle, "SUITE-B")], @sealed_fixture}
+    {"#{@ios}/App/AppTests/PushRelayTests.swift", ~s[.subtitle, "SUITE-B")], @sealed_fixture},
+    # iOS: the App Group key migration reads and clears the old suite.* keys.
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", ~s("suite.voice.partner.v1"), @migrated_key},
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", ~s("suite.voice.autostart.v1"), @migrated_key},
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", ~s("suite.voice.listening.v1"), @migrated_key},
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", ~s("suite.widgetfeed.v1."), @migrated_key},
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", "`suite.installs.v1`", @persisted_key},
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", "`suite.counts.v1.*`", @persisted_key},
+    {"#{@ios}/Shared/AppGroupKeyMigration.swift", "`suite.unread.v1.*`", @persisted_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.voice.partner.v1"),
+     @migrated_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.voice.autostart.v1"),
+     @migrated_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.voice.listening.v1"),
+     @migrated_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.widgetfeed.v1.),
+     @migrated_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.installs.v1"),
+     @persisted_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.counts.v1.),
+     @persisted_key},
+    {"#{@ios}/App/AppTests/AppGroupKeyMigrationTests.swift", ~s("suite.unread.v1.),
+     @persisted_key}
   ]
 
   describe "scan of the repository" do

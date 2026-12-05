@@ -513,6 +513,14 @@ defmodule PlatformWeb.AppApiController do
   `Platform.Mobile.WidgetFeed`. Every query param is ignored: the user is the
   bearer's. A mention row carries a one-line `summary`, never the message
   body. Nothing here logs a name, summary, title or content.
+
+  Waiting on you (task 01a23870) counts approvals as well as mentions:
+  every `waiting.rows` entry carries `kind` (`plan`, `review`, `sign_off`
+  or `mention`), `task_id` (null for a mention) and `title` (the task title,
+  null for a mention) beside the build-23 keys `item_id`,
+  `space_path_segment`, `asker`, `summary` and `at`, which stay non-null
+  strings on every row. `waiting.counted` lists the kinds counted; a client
+  that finds it absent is reading an older core that counted mentions only.
   """
   def widgets(conn, _params) do
     feed = Platform.Mobile.WidgetFeed.for_user(conn.assigns.current_user)
@@ -521,7 +529,8 @@ defmodule PlatformWeb.AppApiController do
       as_of: DateTime.to_iso8601(feed.as_of),
       waiting: %{
         count: feed.waiting.count,
-        rows: Enum.map(feed.waiting.rows, &%{&1 | at: DateTime.to_iso8601(&1.at)})
+        rows: Enum.map(feed.waiting.rows, &%{&1 | at: DateTime.to_iso8601(&1.at)}),
+        counted: feed.waiting.counted
       },
       blocked: feed.blocked,
       recent: feed.recent,

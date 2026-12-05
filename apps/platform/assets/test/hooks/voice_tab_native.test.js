@@ -61,7 +61,7 @@ import VoiceTab, {
   TURN_WARN_MS,
   VOICE_NATIVE_ISLAND,
 } from "../../js/hooks/voice_tab.js"
-import { onDeviceVoiceCapability } from "../../js/lib/on_device_voice.js"
+import { capabilityOf, onDeviceVoiceCapability } from "../../js/lib/on_device_voice.js"
 import VoiceTabNative from "../../js/hooks/voice_tab_native_runtime.js"
 import { DRAG_CANCEL_PX } from "../../js/hooks/voice_tab_shared.js"
 import { REPLY_VOICE_KEY, VOICE_NAMESPACE } from "../../js/hooks/voice_tab_native_runtime.js"
@@ -369,6 +369,10 @@ describe("without the on-device path a press is today's LiveKit press", () => {
     expect(await onDeviceVoiceCapability(hanging, 5)).toMatchObject({ available: false, reason: "error" })
     const yes = { Capacitor: { isNativePlatform: () => true, Plugins: { BurrowVoice: fakePlugin() } } }
     expect(await onDeviceVoiceCapability(yes)).toMatchObject({ available: true, reason: null, testBuild: true })
+    // autoStart (task 01a21e75 stage 5): true only when the plugin says exactly true.
+    expect(capabilityOf({ onDeviceSpeech: true, autoStart: true }, null).autoStart).toBe(true)
+    expect(capabilityOf({ onDeviceSpeech: true, autoStart: "yes" }, null).autoStart).toBe(false)
+    expect(capabilityOf({ onDeviceSpeech: true }, null).autoStart).toBe(false)
   })
 
   it("assets_missing shows Preparing with the mic held, then adopts the device path", async () => {
@@ -1152,6 +1156,58 @@ describe("leaving releases the mic", () => {
     t.hook._disconnect()
     expect(plugin.cancel).toHaveBeenCalled()
     expect(plugin.stopSpeaking).toHaveBeenCalled()
+  })
+})
+
+describe("autoStart (task 01a21e75 stage 5)", () => {
+  it("capabilities autoStart: true starts a toggled turn at once, with no press", async () => {
+    const plugin = fakePlugin({
+      caps: { onDeviceSpeech: true, reason: null, locale: "en-US", testBuild: false, micPermission: "granted", autoStart: true },
+    })
+    install({ plugin })
+    const t = await mount()
+    await settle()
+    expect(plugin.capabilities).toHaveBeenCalledTimes(1)
+    expect(plugin.start).toHaveBeenCalledTimes(1)
+    expect(t.hook._toggled).toBe(true)
+    expect(t.sent("voice_native_mic")).toContainEqual({ state: "toggled" })
+  })
+
+  it("the flag is one-shot: the next Voice load, told autoStart false, waits for a press (plan v2 stage 3)", async () => {
+    // The app clears the flag when capabilities reports it, so the second
+    // load sees false; the hook must not remember the first.
+    const reported = [true, false]
+    const plugin = fakePlugin({
+      caps: () =>
+        Promise.resolve({
+          onDeviceSpeech: true,
+          reason: null,
+          locale: "en-US",
+          testBuild: false,
+          micPermission: "granted",
+          autoStart: reported.shift(),
+        }),
+    })
+    install({ plugin })
+    const first = await mount()
+    await settle()
+    expect(plugin.start).toHaveBeenCalledTimes(1)
+    expect(first.sent("voice_native_mic")).toContainEqual({ state: "toggled" })
+    first.hook._disconnect()
+    await settle()
+    const second = await mount()
+    await settle()
+    expect(plugin.capabilities).toHaveBeenCalledTimes(2)
+    expect(plugin.start).toHaveBeenCalledTimes(1)
+    expect(second.hook._toggled).not.toBe(true)
+  })
+
+  it("without autoStart nothing starts until a press", async () => {
+    const plugin = fakePlugin()
+    install({ plugin })
+    await mount()
+    await settle()
+    expect(plugin.start).not.toHaveBeenCalled()
   })
 })
 

@@ -46,7 +46,10 @@ defmodule Platform.Mobile.AppEntitiesTest do
     test "internal user: length equals the approvals count, dismissed rows drop out" do
       user = create_user!()
       plan = emit!(user, "task_plan_review")
-      emit!(user, "review_request_pending", "task_review")
+      # A legacy per-request source whose request cannot be found: neither row
+      # is confirmed resolved, so `Inbox.reconcile_for_user/1` (which
+      # list_approvals/1 runs first) leaves both listed.
+      emit!(user, "review_request_pending", "review_request")
       emit!(user, "chat_mention", "chat_message")
       emit!(create_user!(), "task_plan_review")
 
@@ -83,6 +86,126 @@ defmodule Platform.Mobile.AppEntitiesTest do
              ] = AppEntities.list_approvals(user)
 
       assert id == item.id
+    end
+  end
+
+  # ── approvals_scope/1 is the widget's query too (task 01a23870 stage 1) ──
+
+  defp sponsored_task!(user, title, plan_status \\ nil) do
+    {:ok, project} =
+      Platform.Tasks.create_project(%{name: "Parity #{System.unique_integer([:positive])}"})
+
+    {:ok, task} =
+      Platform.Tasks.create_task(%{
+        project_id: project.id,
+        title: title,
+        sponsor_user_id: user.id
+      })
+
+    if plan_status do
+      Platform.Repo.insert!(%Platform.Tasks.Plan{
+        task_id: task.id,
+        version: 1,
+        status: plan_status
+      })
+    end
+
+    task
+  end
+
+  defp plan_row!(user, task) do
+    {:ok, item} =
+      Inbox.emit(%{
+        user_id: user.id,
+        kind: "task_plan_review",
+        source_type: "task",
+        source_id: task.id,
+        title: "Plan ready for review",
+        url: "/tasks/#{task.id}"
+      })
+
+    item
+  end
+
+  # A pending manual_approval review on `task`; the request's own emit writes
+  # the sponsor's rollup row.
+  defp pending_review!(task) do
+    {:ok, plan} = Platform.Tasks.create_plan(%{task_id: task.id})
+    {:ok, stage} = Platform.Tasks.create_stage(%{plan_id: plan.id, position: 1, name: "UI"})
+    {:ok, _} = Platform.Tasks.PlanEngine.start_stage(stage.id)
+
+    {:ok, validation} =
+      Platform.Tasks.create_validation(%{stage_id: stage.id, kind: "manual_approval"})
+
+    {:ok, request} =
+      Platform.Tasks.ReviewRequests.create_review_request(%{
+        validation_id: validation.id,
+        task_id: task.id,
+        submitted_by: "test-agent",
+        items: [%{label: "Desktop"}]
+      })
+
+    request
+  end
+
+  # Live plan, an approved plan's leftover row, a pending review, and a
+  # resolved review's leftover row (a rollup row whose task has no pending
+  # request).
+  defp approval_mix!(user) do
+    live = sponsored_task!(user, "Live plan", "pending_review")
+    plan_row!(user, live)
+    approved = sponsored_task!(user, "Approved plan", "approved")
+    leftover = plan_row!(user, approved)
+    pending_review!(sponsored_task!(user, "Pending review"))
+    resolved = sponsored_task!(user, "Resolved review")
+
+    {:ok, resolved_row} =
+      Inbox.emit(%{
+        user_id: user.id,
+        kind: "review_request_pending",
+        source_type: "task_review",
+        source_id: resolved.id,
+        title: "Review awaiting you",
+        url: "/tasks/#{resolved.id}"
+      })
+
+    %{leftover: leftover, resolved_row: resolved_row}
+  end
+
+  describe "approvals_scope/1: one query for the widget and the app" do
+    test "parity: the widget's approval subtotal equals length(list_approvals/1)" do
+      user = create_user!()
+      approval_mix!(user)
+
+      listed = AppEntities.list_approvals(user)
+      feed = Platform.Mobile.WidgetFeed.for_user(user)
+
+      subtotal = Enum.count(feed.waiting.rows, &(&1.kind in ~w(plan review sign_off)))
+
+      assert subtotal == length(listed)
+      assert feed.waiting.count == length(listed)
+      assert length(listed) == 2
+    end
+
+    test "list_approvals/1 alone (no widget fetch) excludes an approved plan's leftover row" do
+      user = create_user!()
+      %{leftover: leftover, resolved_row: resolved_row} = approval_mix!(user)
+
+      ids = user |> AppEntities.list_approvals() |> Enum.map(& &1.id)
+
+      refute leftover.id in ids
+      refute resolved_row.id in ids
+      assert length(ids) == 2
+    end
+
+    test "approvals_scope/1 is the reachable LIST narrowed to the approval kinds" do
+      user = create_user!()
+      plan = emit!(user, "task_plan_review")
+      emit!(user, "chat_mention", "chat_message")
+      {:ok, _} = Inbox.mark_read(plan.id, user.id)
+
+      assert [%{id: id}] = user |> AppEntities.approvals_scope() |> Platform.Repo.all()
+      assert id == plan.id
     end
   end
 

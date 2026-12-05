@@ -7,12 +7,19 @@ import WidgetKit
 @main
 struct BurrowWidgetBundle: WidgetBundle {
     var body: some Widget {
-        ApprovalsWidget()
-        TasksWidget()
-        OverviewWidget()
+        // Gallery order (device rev 5): Waiting on you, Agents now, My
+        // queue, Voice, then the other feed widgets.
+        WaitingWidget()
+        AgentsNowWidget()
+        MyQueueWidget()
+        VoiceWidget()
+        BlockedWidget()
+        RecentWidget()
+        ShippedWidget()
         if #available(iOS 18, *) {
             WhatsWaitingControl()
             StartMeetingControl()
+            VoiceLiveActivity()
         }
     }
 }

@@ -233,6 +233,8 @@ enum IntentTrace {
 
     static func append(_ line: String) {
         #if DEBUG
+            // Voice steps also go to the App Group, from either process.
+            VoiceIntentTrace.append(line)
             guard let url else { return }
             lock.lock()
             defer { lock.unlock() }
