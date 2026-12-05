@@ -8,15 +8,19 @@ defmodule PlatformWeb.ChatLive.BackgroundNotice do
   `landing/3` before it subscribes, seats or reads anything:
 
     * `:hidden` (X3) - an external session, a space no known plugin owns, or
-      a plugin that is on but whose first live page the viewer may not open.
-      ChatLive then takes exactly the missing-conversation path, so the
-      plugin's name is never revealed.
+      a viewer who may not open the plugin's first live page, whether the
+      plugin is on or not. ChatLive then takes exactly the
+      missing-conversation path, so neither the plugin's name nor that the
+      space is a plugin's is revealed.
     * `%{state: :open, ...}` (X1) - the plugin is on and the viewer holds its
       first live page's permission: "This conversation belongs to <Plugin>."
       with one button, "Open <Plugin>", to that page's `/m/<prefix>`.
     * `%{state: :unavailable}` (X2) - the plugin is known but not on (off or
-      switched off): "This conversation belongs to a plugin that isn't
-      available." with "Back to Chat".
+      switched off) and the viewer holds the page permission recorded at its
+      last successful load (`Platform.Plugins.page_access/1`): "This
+      conversation belongs to a plugin that isn't available." with "Back to
+      Chat". With no permission recorded the answer is `:hidden` (fail
+      closed).
 
   The plugin's display name is its first live page's title, else its folder
   name humanized (`"summaries"` -> `"Summaries"`).
@@ -48,7 +52,9 @@ defmodule PlatformWeb.ChatLive.BackgroundNotice do
   def landing(%{kind: "background"} = space, access_scope, _external?) do
     with name when is_binary(name) <- Spaces.owner_plugin(space),
          true <- Plugins.known?(name) do
-      if Plugins.on?(name), do: open_notice(name, access_scope), else: %{state: :unavailable}
+      if Plugins.on?(name),
+        do: open_notice(name, access_scope),
+        else: unavailable_notice(name, access_scope)
     else
       _ -> :hidden
     end
@@ -94,6 +100,19 @@ defmodule PlatformWeb.ChatLive.BackgroundNotice do
 
       _ ->
         :hidden
+    end
+  end
+
+  # X2 only for a viewer who could have used the plugin: its live pages are
+  # gone while it is off, so the permission comes from its last load.
+  defp unavailable_notice(name, access_scope) do
+    with %{permission: permission, guest_admissible: guest_ok} <- Plugins.page_access(name),
+         %Access.Scope{} <- access_scope,
+         true <- Access.holds_anywhere?(access_scope, permission),
+         true <- guest_ok or not Access.Scope.guest?(access_scope) do
+      %{state: :unavailable}
+    else
+      _ -> :hidden
     end
   end
 

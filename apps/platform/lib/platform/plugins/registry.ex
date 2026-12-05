@@ -22,7 +22,10 @@ defmodule Platform.Plugins.Registry do
       on), `:attempted_at`;
     * `:last_error` — `{reason, text}` of a failed RELOAD of a plugin that
       kept its previous version running, else `nil`;
-    * `:last_changed_by` — who last changed the plugin's files, when known.
+    * `:last_changed_by` — who last changed the plugin's files, when known;
+    * `:page_access` — `%{permission:, guest_admissible:}` of the plugin's
+      first live page, set at each successful load and kept while it is off
+      (`Platform.Plugins.page_access/1`), else `nil`.
 
   Status is kept behind `put_status/2`, `status/1` and `statuses/0` alone.
   It is held in `:persistent_term` for this boot AND written through to
@@ -219,7 +222,15 @@ defmodule Platform.Plugins.Registry do
       "loaded_at" => iso(status[:loaded_at]),
       "attempted_at" => iso(status[:attempted_at]),
       "core_commit" => status[:core_commit],
-      "last_changed_by" => status[:last_changed_by]
+      "last_changed_by" => status[:last_changed_by],
+      "page_access" =>
+        case status[:page_access] do
+          %{permission: permission} = access when is_binary(permission) ->
+            %{"permission" => permission, "guest_admissible" => access[:guest_admissible] == true}
+
+          _ ->
+            nil
+        end
     }
   end
 
@@ -243,6 +254,14 @@ defmodule Platform.Plugins.Registry do
       attempted_at: from_iso(body["attempted_at"]),
       core_commit: body["core_commit"],
       last_changed_by: body["last_changed_by"],
+      page_access:
+        case body["page_access"] do
+          %{"permission" => permission} = access when is_binary(permission) ->
+            %{permission: permission, guest_admissible: access["guest_admissible"] == true}
+
+          _ ->
+            nil
+        end,
       stored?: true
     }
   end

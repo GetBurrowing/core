@@ -50,8 +50,11 @@ SUM:chat_messages_hooks 2702
 # alias, one BundledSkills.on_load/2 call after a successful swap-in, and one
 # BundledSkills.remove/1 call each in unload/1 and record_off/3 (plus its
 # blank line). Parsing, sync and removal live in Platform.Plugins.BundledSkills.
-apps/platform/lib/platform/plugins/loader.ex 652
-SUM:plugins_loader 652
+# Raised 2026-12-05, 652 -> 653 (task 01a246e2 stage 5): swap_in/5 records
+# the first live page's permission in the status (one line); computing it
+# lives in Platform.Plugins.page_access_of/1.
+apps/platform/lib/platform/plugins/loader.ex 653
+SUM:plugins_loader 653
 # Added 2026-12-05 (task 01a24683 stage 3): the Inbox context, pinned at its
 # size after its held-update hold-state query moved to
 # Platform.Updates.Holds.states_for/1, so further work on it can only shrink it.

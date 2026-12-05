@@ -9,11 +9,20 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
     * X1 - plugin on, viewer holds its first live page's permission: the
       notice heading "This conversation belongs to Summaries." and one
       "Open Summaries" link to `/m/summaries`;
-    * X2 - plugin known but switched off: "This conversation belongs to a
-      plugin that isn't available." and "Back to Chat";
-    * X3 - external session, unknown plugin, or no page permission: exactly
-      what a missing conversation does (the same live redirect as a random
-      id), so no HTML ever names the plugin.
+    * X2 - plugin known but off (switched off, or off after a failed load)
+      and the viewer holds the page permission recorded at its last load:
+      "This conversation belongs to a plugin that isn't available." and
+      "Back to Chat";
+    * X3 - external session, unknown plugin, no page permission (plugin on
+      or off), or no permission recorded: exactly what a missing
+      conversation does (the same live redirect as a random id), so no HTML
+      ever names the plugin or tells a plugin's conversation from a missing
+      one (stage 5, review round 1).
+
+  The committed Summaries fixture's page permission is `inbox.read`, which
+  every internal role holds; these tests give their plugin `prompts.manage`
+  (a plain member lacks it) for the viewer who may not open the page, and
+  `skills.read` (a plain member holds it) for the one who may.
 
   X1 and X2 assert the visit inserted no `chat_participants` row.
 
@@ -30,7 +39,8 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
   alias Platform.CodeModeFixtures
   alias Platform.ExternalUserFixtures
   alias Platform.PluginFixtures
-  alias Platform.Plugins.{Loader, Spaces}
+  alias Platform.Plugins
+  alias Platform.Plugins.{Loader, Registry, Spaces, Store}
   alias Platform.Repo
   alias Platform.Tenancy.OrgMembership
 
@@ -103,6 +113,22 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
     PluginFixtures.write_plugin!(root, name, plugin_files(camel, name, title, key, permission))
     {:ok, _module} = Loader.load(root, name)
     :ok
+  end
+
+  # Plugin `name` off after a failed load: switched off, then its files no
+  # longer compile, so the loader records it off with no running version.
+  defp off_after_failed_load!(root, name) do
+    :ok = Loader.unload(name)
+    PluginFixtures.write_plugin!(root, name, [{"lib/#{name}/extension.ex", "defmodule ("}])
+    assert {:error, _reason, _text} = Loader.load(root, name)
+    assert %{status: :off, module: nil} = Registry.status(name)
+    refute Plugins.on?(name)
+    :ok
+  end
+
+  defp lacks_prompts_manage!(user) do
+    scope = Platform.Access.Scope.for_user(Repo.get!(User, user.id))
+    refute Platform.Access.holds_anywhere?(scope, "prompts.manage")
   end
 
   defp member! do
@@ -267,6 +293,34 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
       refute html =~ "Summaries"
       assert participant_rows(bg, user) == 0
     end
+
+    test "a holder of the page permission still gets X2 when the plugin is off after a failed load",
+         %{conn: conn, root: root, user: user} do
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :skills, "skills.read")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x2-off")
+      :ok = off_after_failed_load!(root, "summaries")
+
+      {:ok, view, html} = live(conn, "/chat/#{bg.id}")
+
+      assert has_element?(view, "[data-role='background-notice'][data-state='unavailable']")
+      assert has_element?(view, "a[data-role='background-notice-back'][href='/chat']")
+      refute html =~ "Summaries"
+      assert participant_rows(bg, user) == 0
+    end
+
+    test "the permission is stored with the status, so it outlives a restart", %{root: root} do
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :prompts, "prompts.manage")
+      :ok = Loader.unload("summaries")
+
+      assert %{permission: "prompts.manage", guest_admissible: false} =
+               Plugins.page_access("summaries")
+
+      {:ok, %{body: body}} = Store.get(Store.core_plugin(), "plugin_status", "summaries")
+      assert body["page_access"] == %{"permission" => "prompts.manage", "guest_admissible" => false}
+
+      assert %{page_access: %{permission: "prompts.manage", guest_admissible: false}} =
+               Registry.decode("summaries", body)
+    end
   end
 
   describe "X3: exactly the missing-conversation behaviour" do
@@ -289,6 +343,44 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
 
       :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :prompts, "prompts.manage")
       {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-perm")
+
+      assert live(conn, "/chat/#{bg.id}") == missing(conn)
+      assert participant_rows(bg, user) == 0
+    end
+
+    test "the plugin is switched off and the viewer lacks its page permission",
+         %{conn: conn, root: root, user: user} do
+      lacks_prompts_manage!(user)
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :prompts, "prompts.manage")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-unloaded")
+      :ok = Loader.unload("summaries")
+      assert Plugins.known?("summaries")
+
+      expected = missing(conn)
+      assert {:error, {:live_redirect, %{to: "/chat"}}} = expected
+      assert live(conn, "/chat/#{bg.id}") == expected
+      assert participant_rows(bg, user) == 0
+    end
+
+    test "the plugin is off after a failed load and the viewer lacks its page permission",
+         %{conn: conn, root: root, user: user} do
+      lacks_prompts_manage!(user)
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :prompts, "prompts.manage")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-off")
+      :ok = off_after_failed_load!(root, "summaries")
+
+      assert live(conn, "/chat/#{bg.id}") == missing(conn)
+      assert participant_rows(bg, user) == 0
+    end
+
+    test "the plugin is off and no page permission was recorded: fail closed, even for a holder",
+         %{conn: conn, root: root, user: user} do
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :skills, "skills.read")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-x3-unrecorded")
+      :ok = Loader.unload("summaries")
+      # A status stored before the permission was recorded carries none.
+      Registry.put_status("summaries", Map.delete(Registry.status("summaries"), :page_access))
+      assert Plugins.page_access("summaries") == nil
 
       assert live(conn, "/chat/#{bg.id}") == missing(conn)
       assert participant_rows(bg, user) == 0

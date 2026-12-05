@@ -430,6 +430,7 @@ defmodule Platform.Plugins.Loader do
         error: nil,
         last_error: nil,
         version: version(module),
+        page_access: Platform.Plugins.page_access_of(module),
         loaded_at: DateTime.utc_now(),
         attempted_at: DateTime.utc_now(),
         core_commit: Platform.BuildInfo.commit()
