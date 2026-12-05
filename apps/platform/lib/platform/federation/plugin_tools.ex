@@ -47,7 +47,7 @@ defmodule Platform.Federation.PluginTools do
           path: req("string", @path_rule),
           content: req("string", "The whole file, as UTF-8 text.")
         },
-        "name, path, bytes, plugin_bytes (the plugin's total size after the write), peers (%{node => present | differs | absent | plugins_off | unreachable}; empty on a single-node install)",
+        "name, path, bytes, plugin_bytes (the plugin's total size after the write), peers (%{node => present | differs | absent | plugins_off | unreachable}; empty on a single-node install; connected nodes only, a node that left the cluster is not listed)",
         "To author or change a plugin's source, assets or tests."
       ),
       definition(
@@ -61,14 +61,14 @@ defmodule Platform.Federation.PluginTools do
         "plugin_load",
         "Compile plugin `name` from its folder and switch it on. Every step must pass: name, namespace (every module inside `Plugins.<CamelName>`), compile, the extension contract, name clashes with core and other plugins, data upgrades, and starting its processes. A failing load of a plugin that is ALREADY ON keeps the previous version running (the swap happens only on success); the result then says status on with previous_version_kept true and carries the new version's errors. A failing load of a plugin that is not on leaves it off. The load runs on the core node that answers the call, then on every other node of a clustered install; a node acts only when it has the plugin's files and they changed since its last successful load there, and a node without the files keeps its state.",
         %{name: req("string", name_rule())},
-        "name, status (on | off), reason (one line, nil on success), errors (the full compile, validation or upgrade error text, paths relative to the plugin folder; nil on success), previous_version_kept, version, module (all of these for the answering node), nodes (%{node => %{outcome: on | off | unchanged | skipped | unreachable, version, reason, previous_version_kept, local}}, the answering node included with local true)",
+        "name, status (on | off), reason (one line, nil on success), errors (the full compile, validation or upgrade error text, paths relative to the plugin folder; nil on success), previous_version_kept, version, module (all of these for the answering node), nodes (%{node => %{outcome: on | off | unchanged | skipped | unreachable, version, reason, previous_version_kept, local}}, the answering node included with local true; connected nodes only, a node that left the cluster is not listed)",
         "After writing a plugin's files. Read `errors`, fix the files with plugin_write_file and load again."
       ),
       definition(
         "plugin_unload",
         "Switch plugin `name` off on every core node: stop its processes and remove it from the app. Its files and stored records stay.",
         %{name: req("string", name_rule())},
-        "name, status (off), nodes (%{node => %{outcome: off | unchanged | skipped | unreachable, reason, local}})",
+        "name, status (off), nodes (%{node => %{outcome: off | unchanged | skipped | unreachable, reason, local}}; connected nodes only, a node that left the cluster is not listed)",
         "When an admin asks to switch a plugin off, or before deleting its files."
       )
     ]
@@ -87,7 +87,7 @@ defmodule Platform.Federation.PluginTools do
       parameters: parameters,
       returns: returns,
       limitations:
-        "Requires plugins.manage, held through a root-org admin owner (capped at your owner). Every call writes an audit row. Refused while runtime plugins are off on this install: they are on by default, and an owner can turn them off with PLATFORM_PLUGINS_DIR=off. A plugin runs with core's full authority, so only write code the install admin asked for. Each file is at most 256 KB and a plugin at most 2 MB. Load and unload reach every connected core node and report each one; a node that does not answer within the timeout is reported unreachable. A write lands only on the answering node's plugins folder, so on a node-local folder the other nodes need the files copied.",
+        "Requires plugins.manage, held through a root-org admin owner (capped at your owner). Every call writes an audit row. Refused while runtime plugins are off on this install: they are on by default, and an owner can turn them off with PLATFORM_PLUGINS_DIR=off. A plugin runs with core's full authority, so only write code the install admin asked for. Each file is at most 256 KB and a plugin at most 2 MB. Load and unload reach every connected core node and report each one; a node that does not answer within the timeout is reported unreachable. Only nodes connected at the time of the call are listed. A node that has left the cluster (for example a stopped node) is not listed at all, so a node missing from `nodes` or `peers` has NOT acted. It loads whatever is in its own plugins folder at its next boot, which includes a plugin unloaded while it was away whose files are still there. A write lands only on the answering node's plugins folder, so on a node-local folder the other nodes need the files copied.",
       when_to_use: usage
     }
 end

@@ -298,7 +298,8 @@ defmodule Platform.Plugins.Tools do
 
       case Loader.call_mark_changed(name, by) do
         :ok ->
-          :ok
+          mark_changed_on_peers(name, by)
+          broadcast_changed_by(name)
 
         other ->
           Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(other)}")
@@ -312,6 +313,37 @@ defmodule Platform.Plugins.Tools do
   end
 
   defp record_changed(_name, _actor), do: :ok
+
+  # A peer that cannot take the mark keeps its older "Last changed"; that
+  # must never fail the tool call, so every failure is logged and dropped.
+  defp mark_changed_on_peers(name, by) do
+    name
+    |> Cluster.mark_changed_on_peers(by)
+    |> Enum.reject(fn {_node, outcome} -> outcome in [:ok, :not_seen] end)
+    |> Enum.each(fn {node, outcome} ->
+      Logger.warning(
+        "[Plugins] could not record who changed #{name} on #{node}: #{inspect(outcome)}"
+      )
+    end)
+  rescue
+    error ->
+      Logger.warning("[Plugins] could not record who changed #{name} on peers: #{inspect(error)}")
+  catch
+    kind, reason ->
+      Logger.warning(
+        "[Plugins] could not record who changed #{name} on peers: #{kind} #{inspect(reason)}"
+      )
+  end
+
+  # Once, after every node has the mark: the loader's own broadcast for the
+  # load came before it, so a page that re-read then showed the old value.
+  defp broadcast_changed_by(name),
+    do:
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        Loader.topic(),
+        {:plugin_changed, name, :changed_by}
+      )
 
   defp cap(nil), do: nil
 

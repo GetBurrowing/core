@@ -23,7 +23,9 @@ defmodule Platform.Plugins.Cluster do
   Why not only the `"plugins"` PubSub topic: the caller must REPORT each
   node's outcome within a bound, and a broadcast is fire-and-forget. The
   loader's `{:plugin_changed, name, :reloaded | :off}` broadcast stays, for
-  open pages. Phoenix.PubSub already delivers it to every node, so an open
+  open pages; `{:plugin_changed, name, :changed_by}` follows once a tool
+  call has recorded who changed the plugin, on this node and on every peer
+  (`mark_changed_on_peers/3`). Phoenix.PubSub already delivers it to every node, so an open
   page on a peer hears this node's broadcast BEFORE its own loader has
   acted: a plugin page there shows "<Title> was updated. Reload to keep
   editing." (or "unavailable") while that node still serves the previous
@@ -159,6 +161,20 @@ defmodule Platform.Plugins.Cluster do
     end
   rescue
     _ -> :absent
+  end
+
+  @doc """
+  Gives every peer this node's record of who last changed plugin `name`
+  (`Loader.peer_mark_changed/3`), so a peer's admin page shows the same
+  "Last changed" as this node's. Returns `%{node => :ok | :not_seen |
+  {:error, reason, text} | {:unreachable, reason}}`; empty with no peers.
+  Never raises. A peer that left the cluster is not asked.
+
+  `opts`: `:nodes` (peers to ask), `:timeout_ms`.
+  """
+  @spec mark_changed_on_peers(String.t(), map(), keyword()) :: %{node() => term()}
+  def mark_changed_on_peers(name, by, opts \\ []) do
+    ask_peers(opts, Loader, :peer_mark_changed, [name, by])
   end
 
   # ── Transport ────────────────────────────────────────────────────────

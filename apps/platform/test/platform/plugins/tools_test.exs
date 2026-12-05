@@ -162,6 +162,23 @@ defmodule Platform.Plugins.ToolsTest do
       end
     end
 
+    # Task 01a2445a stage 3: a node that left the cluster is omitted from
+    # `nodes` / `peers`, so an agent must not read its absence as success.
+    # The served description (what an agent reads) carries both the shared
+    # limitations sentence and the per-tool returns note.
+    test "the cross-node tools say a node that left the cluster is not listed and has not acted" do
+      for name <- ~w(plugin_load plugin_unload plugin_write_file) do
+        tool = Enum.find(PluginTools.definitions(), &(&1.name == name))
+        served = Platform.Federation.ToolDoc.render_description(tool)
+
+        assert served =~ "not listed", name
+        assert served =~ "is not listed at all", name
+        assert served =~ "has NOT acted", name
+        assert served =~ "at its next boot", name
+        assert tool.returns =~ "a node that left the cluster is not listed", name
+      end
+    end
+
     test "is reachable through code mode for a root-admin runtime", %{runtime: runtime} do
       {:ok, _} =
         Platform.Access.RuntimeProfiles.set_tool_profile(runtime, ["code_mode", "plugins"])
@@ -371,6 +388,56 @@ defmodule Platform.Plugins.ToolsTest do
 
       assert {:ok, %{status: "off"}} = call("plugin_unload", %{"name" => "greeter"}, ctx)
       assert Registry.active_module("greeter") == nil
+    end
+
+    # Task 01a2445a stage 3: the mark of who changed a plugin goes to every
+    # peer, then `{:plugin_changed, name, :changed_by}` is broadcast once so
+    # an open admin page re-reads it (the loader's own broadcast came before
+    # the mark landed).
+    test "a load gives the peers who changed it, then broadcasts changed_by", %{
+      ctx: ctx,
+      agent: agent
+    } do
+      test_pid = self()
+      peer = :"peer@stand-in"
+
+      Application.put_env(:platform, :plugins_peer_nodes, [peer])
+
+      Application.put_env(:platform, :plugins_peer_rpc, fn
+        ^peer, Loader, :peer_mark_changed, [name, by], _timeout ->
+          send(test_pid, {:peer_marked, name, by})
+          :ok
+
+        ^peer, Loader, :call_peer_sync, _args, _timeout ->
+          {:skipped, :no_files}
+
+        ^peer, Platform.Plugins.Cluster, :local_file_presence, _args, _timeout ->
+          :absent
+      end)
+
+      on_exit(fn ->
+        Application.delete_env(:platform, :plugins_peer_nodes)
+        Application.delete_env(:platform, :plugins_peer_rpc)
+      end)
+
+      write!(ctx, "marked", "lib/marked/extension.ex", extension_source("Marked", "1.0.0"))
+      assert_received {:peer_marked, "marked", %{"agent_id" => agent_id}}
+      assert agent_id == agent.id
+
+      :ok = Platform.Plugins.subscribe()
+
+      assert {:ok, %{status: "on", nodes: nodes}} =
+               call("plugin_load", %{"name" => "marked"}, ctx)
+
+      assert nodes[to_string(peer)].outcome == "skipped"
+      assert_received {:peer_marked, "marked", %{"agent" => agent_name}}
+      assert agent_name == agent.name
+      assert_received {:plugin_changed, "marked", :changed_by}
+      refute_received {:plugin_changed, "marked", :changed_by}
+
+      assert {:ok, %{status: "off"}} = call("plugin_unload", %{"name" => "marked"}, ctx)
+      assert_received {:peer_marked, "marked", _by}
+      assert_received {:plugin_changed, "marked", :changed_by}
     end
 
     test "a plugin only written, never loaded, lists as Not loaded yet with who wrote it", %{

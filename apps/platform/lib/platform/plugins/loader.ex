@@ -109,6 +109,9 @@ defmodule Platform.Plugins.Loader do
   def handle_call({:mark_changed, name, by}, _from, state),
     do: {:reply, guarded(fn -> mark_changed(name, by) end), state}
 
+  def handle_call({:peer_mark_changed, name, by}, _from, state),
+    do: {:reply, guarded(fn -> local_mark_changed(name, by) end), state}
+
   def handle_call({:peer_sync, name, action, fingerprint}, _from, state) do
     dir =
       case state do
@@ -128,7 +131,12 @@ defmodule Platform.Plugins.Loader do
     {:reply, reply, state}
   end
 
-  @doc "The PubSub topic `{:plugin_changed, name, :reloaded | :off}` is broadcast on."
+  @doc """
+  The PubSub topic `{:plugin_changed, name, :reloaded | :off | :changed_by}`
+  is broadcast on. `:changed_by` follows a tool call that recorded who last
+  changed the plugin (`Platform.Plugins.Tools`); a subscriber that does not
+  care about it must ignore it.
+  """
   @spec topic() :: String.t()
   def topic, do: @topic
 
@@ -151,6 +159,36 @@ defmodule Platform.Plugins.Loader do
     if Process.whereis(__MODULE__),
       do: GenServer.call(__MODULE__, {:mark_changed, name, by}, @call_timeout),
       else: guarded(fn -> mark_changed(name, by) end)
+  end
+
+  @doc """
+  What another node calls on this one after it recorded who changed plugin
+  `name` (`Platform.Plugins.Cluster.mark_changed_on_peers/3`). Runs in this
+  node's loader process, so it cannot race a load. When this boot's loader
+  has seen the plugin, sets only `:last_changed_by` on its status, in this
+  node's memory alone: the answering node already stored the row. When it
+  has not, does nothing (`:not_seen`): no status is created and the store is
+  neither read nor written. Returns `:ok`, `:not_seen`, a guarded
+  `{:error, reason, text}`, or `{:unreachable, :no_loader}` when no loader
+  runs on this node.
+
+  `opts` is a test seam: `:server` names the loader process to call.
+  """
+  @spec peer_mark_changed(String.t(), map(), keyword()) ::
+          :ok | :not_seen | failure() | {:unreachable, :no_loader}
+  def peer_mark_changed(name, by, opts \\ []) when is_binary(name) and is_map(by) do
+    server = Keyword.get(opts, :server, __MODULE__)
+    GenServer.call(server, {:peer_mark_changed, name, by}, @call_timeout)
+  catch
+    :exit, {:noproc, _} -> {:unreachable, :no_loader}
+  end
+
+  # The peer's side of peer_mark_changed/3; runs inside the loader process.
+  defp local_mark_changed(name, by) do
+    case Enum.find(Registry.statuses(), &(&1.name == name)) do
+      nil -> :not_seen
+      status -> Registry.put_status_local(name, Map.put(status, :last_changed_by, by))
+    end
   end
 
   @doc """
