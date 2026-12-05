@@ -150,6 +150,22 @@ defmodule Platform.Plugins.Registry do
     :ok
   end
 
+  @doc false
+  # `put_status/2` for this node's `:persistent_term` only: never writes the
+  # stored row. A cluster peer uses it to take another node's
+  # `:last_changed_by` (`Platform.Plugins.Loader.peer_mark_changed/3`): the
+  # answering node has already stored the row, and every node shares it.
+  def put_status_local(name, status) when is_map(status) do
+    status = Map.delete(status, :stored?)
+
+    :persistent_term.put(
+      key(:status),
+      Map.put(:persistent_term.get(key(:status), %{}), name, status)
+    )
+
+    :ok
+  end
+
   @status_collection "plugin_status"
 
   # A scoped (test stand-in) registry neither writes nor reads the stored

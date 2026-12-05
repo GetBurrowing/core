@@ -29,7 +29,11 @@ defmodule Platform.Plugins.ClusterTest do
        no active entry);
     2. the no-files guard in `Loader.peer_sync/4` removed: "peer without
        files is skipped and keeps its state" fails (the peer records the
-       plugin off, or keeps it with a `last_error`, and reports off).
+       plugin off, or keeps it with a `last_error`, and reports off);
+    3. (task 01a2445a stage 3) `Cluster.mark_changed_on_peers/3` made a
+       no-op, or `Loader.peer_mark_changed/3` replying without acting:
+       "who changed a plugin reaches the peer's status" fails (the peer's
+       status has no `last_changed_by`).
   """
 
   use ExUnit.Case, async: false
@@ -85,6 +89,9 @@ defmodule Platform.Plugins.ClusterTest do
     fn
       @peer, Loader, :call_peer_sync, args, _timeout ->
         apply(Loader, :call_peer_sync, args ++ [[server: peer_loader]])
+
+      @peer, Loader, :peer_mark_changed, args, _timeout ->
+        apply(Loader, :peer_mark_changed, args ++ [[server: peer_loader]])
 
       @peer, Cluster, :local_file_presence, args, _timeout ->
         apply(Cluster, :local_file_presence, args ++ [peer_dir])
@@ -312,6 +319,57 @@ defmodule Platform.Plugins.ClusterTest do
     result = sync(:load, nodes: [:"off@stand-in"])
     assert result.nodes[:"off@stand-in"] == {:skipped, :plugins_off}
     assert result.nodes[node()] == {:on, "1.0.0"}
+  end
+
+  # Task 01a2445a stage 3: only the nodes asked are listed. A node that
+  # left the cluster is not in `Node.list/0`, so it is not in `nodes` at
+  # all, rather than reported unreachable.
+  test "a peer absent from the node list is not in the result", %{
+    local_dir: local_dir,
+    peer_dir: peer_dir
+  } do
+    write_plugin(local_dir, "1.0.0")
+    write_plugin(peer_dir, "1.0.0")
+
+    result = sync(:load, nodes: [])
+
+    assert result.nodes == %{node() => {:on, "1.0.0"}}
+    refute Map.has_key?(result.nodes, @peer)
+    # It was not asked: its own loader never loaded the plugin.
+    assert %{active: nil, status: nil} = peer_view()
+
+    assert Map.keys(sync(:unload, nodes: []).nodes) == [node()]
+  end
+
+  test "who changed a plugin reaches the peer's status", %{
+    local_dir: local_dir,
+    peer_dir: peer_dir
+  } do
+    write_plugin(local_dir, "1.0.0")
+    write_plugin(peer_dir, "1.0.0")
+    assert sync(:load).nodes[@peer] == {:on, "1.0.0"}
+    assert peer_view().status.last_changed_by == nil
+
+    by = %{"agent" => "An agent", "at" => "2026-12-04T10:00:00Z"}
+
+    assert Cluster.mark_changed_on_peers(@name, by, nodes: [@peer]) == %{@peer => :ok}
+
+    view = peer_view()
+    assert view.status.last_changed_by == by
+    # Only the mark moved: the rest of the peer's status is as it loaded.
+    assert view.status.status == :on
+    assert view.status.version == "1.0.0"
+
+    # A peer that has not seen the plugin keeps no status for it.
+    assert Cluster.mark_changed_on_peers("cluster_unseen", by, nodes: [@peer]) == %{
+             @peer => :not_seen
+           }
+
+    assert Registry.with_scope(@scope, fn ->
+             Enum.find(Registry.statuses(), &(&1.name == "cluster_unseen"))
+           end) == nil
+
+    assert Cluster.mark_changed_on_peers(@name, by, nodes: []) == %{}
   end
 
   test "peer file presence: present, differs, absent", %{local_dir: local_dir, peer_dir: peer_dir} do

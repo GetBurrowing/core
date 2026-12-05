@@ -13,8 +13,8 @@ defmodule Platform.Plugins do
   def topic, do: Loader.topic()
 
   @doc """
-  Subscribes the caller to `{:plugin_changed, name, :reloaded | :off}` on
-  `topic/0`.
+  Subscribes the caller to `{:plugin_changed, name, :reloaded | :off |
+  :changed_by}` on `topic/0`.
   """
   @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(Platform.PubSub, topic())

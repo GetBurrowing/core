@@ -91,6 +91,24 @@ defmodule Platform.Plugins.ToolsTest do
 
   defp call(tool, args, ctx), do: ToolSurface.execute(tool, args, ctx)
 
+  defp timed(fun) do
+    started = System.monotonic_time(:millisecond)
+    result = fun.()
+    {System.monotonic_time(:millisecond) - started, result}
+  end
+
+  # After one changing call with a frozen and an answering peer: the frozen
+  # peer was asked once (by the call itself), the answering peer got the
+  # mark, and the broadcast came. The broadcast is the task's last step, so
+  # once it has arrived no further ask can be on its way.
+  defp assert_mark_once(frozen, answering, name, agent) do
+    assert_receive {:asked, ^frozen, _first}, 5_000
+    assert_receive {:peer_marked, ^answering, ^name, %{"agent_id" => agent_id}}, 5_000
+    assert agent_id == agent.id
+    assert_receive {:plugin_changed, ^name, :changed_by}, 5_000
+    refute_received {:asked, ^frozen, _again}
+  end
+
   # A plugin whose extension answers `version/0` with `version`.
   defp extension_source(camel, version) do
     """
@@ -159,6 +177,23 @@ defmodule Platform.Plugins.ToolsTest do
         assert t.limitations =~ "on by default", t.name
         assert t.limitations =~ "PLATFORM_PLUGINS_DIR=off", t.name
         refute t.limitations =~ "PLATFORM_PLUGINS_DIR unset", t.name
+      end
+    end
+
+    # Task 01a2445a stage 3: a node that left the cluster is omitted from
+    # `nodes` / `peers`, so an agent must not read its absence as success.
+    # The served description (what an agent reads) carries both the shared
+    # limitations sentence and the per-tool returns note.
+    test "the cross-node tools say a node that left the cluster is not listed and has not acted" do
+      for name <- ~w(plugin_load plugin_unload plugin_write_file) do
+        tool = Enum.find(PluginTools.definitions(), &(&1.name == name))
+        served = Platform.Federation.ToolDoc.render_description(tool)
+
+        assert served =~ "not listed", name
+        assert served =~ "is not listed at all", name
+        assert served =~ "has NOT acted", name
+        assert served =~ "at its next boot", name
+        assert tool.returns =~ "a node that left the cluster is not listed", name
       end
     end
 
@@ -371,6 +406,137 @@ defmodule Platform.Plugins.ToolsTest do
 
       assert {:ok, %{status: "off"}} = call("plugin_unload", %{"name" => "greeter"}, ctx)
       assert Registry.active_module("greeter") == nil
+    end
+
+    # Task 01a2445a stage 3: the mark of who changed a plugin goes to every
+    # peer, then `{:plugin_changed, name, :changed_by}` is broadcast once so
+    # an open admin page re-reads it (the loader's own broadcast came before
+    # the mark landed). Since stage 4 both happen after the tool replies, in
+    # a supervised task, so the test waits for them.
+    test "a load gives the peers who changed it, then broadcasts changed_by", %{
+      ctx: ctx,
+      agent: agent
+    } do
+      test_pid = self()
+      peer = :"peer@stand-in"
+
+      Application.put_env(:platform, :plugins_peer_nodes, [peer])
+
+      Application.put_env(:platform, :plugins_peer_rpc, fn
+        ^peer, Loader, :peer_mark_changed, [name, by], _timeout ->
+          send(test_pid, {:peer_marked, name, by})
+          :ok
+
+        ^peer, Loader, :call_peer_sync, _args, _timeout ->
+          {:skipped, :no_files}
+
+        ^peer, Platform.Plugins.Cluster, :local_file_presence, _args, _timeout ->
+          :absent
+      end)
+
+      on_exit(fn ->
+        Application.delete_env(:platform, :plugins_peer_nodes)
+        Application.delete_env(:platform, :plugins_peer_rpc)
+      end)
+
+      :ok = Platform.Plugins.subscribe()
+
+      write!(ctx, "marked", "lib/marked/extension.ex", extension_source("Marked", "1.0.0"))
+      assert_receive {:peer_marked, "marked", %{"agent_id" => agent_id}}, 5_000
+      assert agent_id == agent.id
+      assert_receive {:plugin_changed, "marked", :changed_by}, 5_000
+
+      assert {:ok, %{status: "on", nodes: nodes}} =
+               call("plugin_load", %{"name" => "marked"}, ctx)
+
+      assert nodes[to_string(peer)].outcome == "skipped"
+      assert_receive {:peer_marked, "marked", %{"agent" => agent_name}}, 5_000
+      assert agent_name == agent.name
+      # The broadcast comes after the mark, from the same task, and once.
+      assert_receive {:plugin_changed, "marked", :changed_by}, 5_000
+      refute_received {:plugin_changed, "marked", :changed_by}
+
+      assert {:ok, %{status: "off"}} = call("plugin_unload", %{"name" => "marked"}, ctx)
+      assert_receive {:peer_marked, "marked", _by}, 5_000
+      assert_receive {:plugin_changed, "marked", :changed_by}, 5_000
+    end
+
+    # Task 01a2445a stage 4: a frozen peer (still connected, never answers)
+    # used to cost a load or unload two per-node timeouts, the second spent
+    # marking who changed the plugin on the node the call had just reported
+    # unreachable. The stand-in behaves as `:erpc.call/5` does for such a
+    # node: it waits out the timeout it is given, then raises
+    # `{:erpc, :timeout}`.
+    test "a frozen peer costs a call one timeout and is asked once; the answering peer is marked",
+         %{ctx: ctx, agent: agent} do
+      test_pid = self()
+      frozen = :"frozen@stand-in"
+      answering = :"answering@stand-in"
+      timeout = 500
+
+      Application.put_env(:platform, :plugins_peer_nodes, [frozen, answering])
+      Application.put_env(:platform, :plugins_peer_timeout_ms, timeout)
+
+      Application.put_env(:platform, :plugins_peer_rpc, fn
+        ^frozen, _module, fun, _args, t ->
+          send(test_pid, {:asked, frozen, fun})
+          Process.sleep(t)
+          :erlang.error({:erpc, :timeout})
+
+        ^answering, Loader, :peer_mark_changed, [name, by], _t ->
+          send(test_pid, {:peer_marked, answering, name, by})
+          :ok
+
+        ^answering, Loader, :call_peer_sync, _args, _t ->
+          {:skipped, :no_files}
+
+        ^answering, Platform.Plugins.Cluster, :local_file_presence, _args, _t ->
+          :absent
+      end)
+
+      on_exit(fn ->
+        Application.delete_env(:platform, :plugins_peer_nodes)
+        Application.delete_env(:platform, :plugins_peer_rpc)
+        Application.delete_env(:platform, :plugins_peer_timeout_ms)
+      end)
+
+      :ok = Platform.Plugins.subscribe()
+      frozen_label = to_string(frozen)
+
+      # Write: the frozen peer is unreachable in `peers`, asked once.
+      {write_ms, write_result} =
+        timed(fn ->
+          call(
+            "plugin_write_file",
+            %{
+              "name" => "frozen",
+              "path" => "lib/frozen/extension.ex",
+              "content" => extension_source("Frozen", "1.0.0")
+            },
+            ctx
+          )
+        end)
+
+      assert {:ok, %{peers: %{^frozen_label => "unreachable"}}} = write_result
+      assert write_ms < 2 * timeout, "write took #{write_ms} ms (timeout #{timeout} ms)"
+      assert_mark_once(frozen, answering, "frozen", agent)
+
+      # Load: compiling the plugin is not timed; the frozen peer is still asked once.
+      assert {:ok, %{status: "on", nodes: nodes}} =
+               call("plugin_load", %{"name" => "frozen"}, ctx)
+
+      assert nodes[frozen_label].outcome == "unreachable"
+      assert nodes[to_string(answering)].outcome == "skipped"
+      assert_mark_once(frozen, answering, "frozen", agent)
+
+      # Unload: timed, as in the failed review case.
+      {unload_ms, unload_result} =
+        timed(fn -> call("plugin_unload", %{"name" => "frozen"}, ctx) end)
+
+      assert {:ok, %{status: "off", nodes: off}} = unload_result
+      assert off[frozen_label].outcome == "unreachable"
+      assert unload_ms < 2 * timeout, "unload took #{unload_ms} ms (timeout #{timeout} ms)"
+      assert_mark_once(frozen, answering, "frozen", agent)
     end
 
     test "a plugin only written, never loaded, lists as Not loaded yet with who wrote it", %{
@@ -623,7 +789,8 @@ defmodule Platform.Plugins.ToolsTest do
                  ctx
                )
 
-      assert inspect(error) =~ "could not create a folder"
+      assert inspect(error) =~ "could not create the plugins folder: not a directory"
+      refute inspect(error) =~ "could not create a folder"
       refute inspect(error) =~ blocker
     end
   end

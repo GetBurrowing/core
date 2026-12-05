@@ -630,6 +630,22 @@ unsigned plugin would be switched off there like any other failure.
   before that node's own loader has acted, while it still serves the
   previous version. `Platform.Plugins.reload/1` and the boot loader still
   act on one node only.
+- (task 01a243c5 follow-up) Only nodes connected at the time of the call are
+  asked or listed (`Node.list/0`); there is no persistent peer registry. A
+  node that left the cluster cleanly (for example a stopped node) is omitted
+  from `nodes` and `peers` and is not reported at all, so a missing node has
+  not acted; the tool limitations say so. A frozen or partitioned node is
+  still in `Node.list/0` until net_tick drops it, so it is reported
+  unreachable after the per-node timeout. A node that was away catches up at
+  its next boot by loading every plugin folder it has: that includes a
+  plugin unloaded while it was away, because unload leaves the files in
+  place. Who last changed a plugin is stored by the answering node and given
+  to every connected peer's in-memory status
+  (`Platform.Plugins.Cluster.mark_changed_on_peers/3`), then announced once
+  as `{:plugin_changed, name, :changed_by}` so open admin pages re-read it.
+  The peers' marks and the announcement run in a supervised task after the
+  tool has replied, and skip a peer the same call found unreachable, so a
+  frozen node costs a call one per-node timeout.
 - A plugin whose processes crash past their restart limit stops quietly. Its
   temporary supervisor is not restarted and its status stays "on". Since
   stage 3, the admin page adds "Its background processes have stopped." for

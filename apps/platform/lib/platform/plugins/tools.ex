@@ -47,7 +47,10 @@ defmodule Platform.Plugins.Tools do
   `plugin_write_file`, `plugin_delete_file`, `plugin_load` and
   `plugin_unload` record `last_changed_by` in the plugin's status:
   `%{"agent", "agent_id", "for", "owner_id", "at"}`, the shape the admin
-  page's "Last changed by <agent>, for <admin>" line reads.
+  page's "Last changed by <agent>, for <admin>" line reads. The answering
+  node records it before the call returns; every connected peer the call
+  did not find unreachable gets it afterwards, from a supervised task that
+  then broadcasts `{:plugin_changed, name, :changed_by}`.
   """
 
   require Logger
@@ -104,7 +107,8 @@ defmodule Platform.Plugins.Tools do
         kind, reason -> {:error, :failed, "#{kind}: #{inspect(reason)}"}
       end
 
-    if tool in @changing and changed?(outcome), do: record_changed(args["name"], actor)
+    if tool in @changing and changed?(outcome),
+      do: record_changed(args["name"], actor, unreachable_peers(outcome))
 
     audit(tool, args, actor, outcome)
 
@@ -118,6 +122,20 @@ defmodule Platform.Plugins.Tools do
   defp changed?({:ok, _}), do: true
   defp changed?({:load_failed, _, _}), do: true
   defp changed?(_), do: false
+
+  # Every peer this call already found unreachable (`nodes` from a load or
+  # unload, `peers` from a write): it is not asked again for the mark, so a
+  # frozen node costs a call one per-node timeout, not two.
+  defp unreachable_peers({:ok, result}), do: unreachable_in(result)
+  defp unreachable_peers({:load_failed, result, _detail}), do: unreachable_in(result)
+
+  defp unreachable_in(result) do
+    from_nodes =
+      for {node, %{outcome: "unreachable"}} <- Map.get(result, :nodes) || %{}, do: node
+
+    from_peers = for {node, "unreachable"} <- Map.get(result, :peers) || %{}, do: node
+    from_nodes ++ from_peers
+  end
 
   defp recoverable?(code),
     do:
@@ -283,7 +301,7 @@ defmodule Platform.Plugins.Tools do
     }
   end
 
-  defp record_changed(name, actor) when is_binary(name) do
+  defp record_changed(name, actor, skip) when is_binary(name) do
     if Loader.valid_name?(name) do
       owner = actor.runtime && actor.runtime.owner_user_id
       owner_user = owner && Platform.Accounts.get_user(owner)
@@ -298,7 +316,7 @@ defmodule Platform.Plugins.Tools do
 
       case Loader.call_mark_changed(name, by) do
         :ok ->
-          :ok
+          announce_changed(name, by, Cluster.peer_opts(skip))
 
         other ->
           Logger.warning("[Plugins] could not record who changed #{name}: #{inspect(other)}")
@@ -311,7 +329,63 @@ defmodule Platform.Plugins.Tools do
       Logger.warning("[Plugins] could not record who changed #{name}: #{kind} #{inspect(reason)}")
   end
 
-  defp record_changed(_name, _actor), do: :ok
+  defp record_changed(_name, _actor, _skip), do: :ok
+
+  # The peers' marks and the broadcast run after the tool has replied, in a
+  # supervised task: a peer that does not answer costs the call nothing. The
+  # peers were resolved by the caller (`Cluster.peer_opts/1`), so the task
+  # asks exactly the nodes this call saw, less the unreachable ones.
+  defp announce_changed(name, by, peer_opts) do
+    case Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
+           mark_peers_then_broadcast(name, by, peer_opts)
+         end) do
+      {:ok, _pid} ->
+        :ok
+
+      other ->
+        Logger.warning(
+          "[Plugins] could not record who changed #{name} on peers: #{inspect(other)}"
+        )
+    end
+  end
+
+  # Mark first, then broadcast: an open page on a peer re-reads on the
+  # broadcast and must find the new mark there.
+  defp mark_peers_then_broadcast(name, by, peer_opts) do
+    mark_changed_on_peers(name, by, peer_opts)
+    broadcast_changed_by(name)
+  end
+
+  # A peer that cannot take the mark keeps its older "Last changed"; that
+  # must never fail anything, so every failure is logged and dropped.
+  defp mark_changed_on_peers(name, by, peer_opts) do
+    name
+    |> Cluster.mark_changed_on_peers(by, peer_opts)
+    |> Enum.reject(fn {_node, outcome} -> outcome in [:ok, :not_seen] end)
+    |> Enum.each(fn {node, outcome} ->
+      Logger.warning(
+        "[Plugins] could not record who changed #{name} on #{node}: #{inspect(outcome)}"
+      )
+    end)
+  rescue
+    error ->
+      Logger.warning("[Plugins] could not record who changed #{name} on peers: #{inspect(error)}")
+  catch
+    kind, reason ->
+      Logger.warning(
+        "[Plugins] could not record who changed #{name} on peers: #{kind} #{inspect(reason)}"
+      )
+  end
+
+  # Once, after every node has the mark: the loader's own broadcast for the
+  # load came before it, so a page that re-read then showed the old value.
+  defp broadcast_changed_by(name),
+    do:
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        Loader.topic(),
+        {:plugin_changed, name, :changed_by}
+      )
 
   defp cap(nil), do: nil
 

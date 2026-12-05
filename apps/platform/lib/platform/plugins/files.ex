@@ -155,15 +155,21 @@ defmodule Platform.Plugins.Files do
   @doc """
   Creates or replaces one file, creating the plugin folder and any missing
   directory on the way. Returns `{:ok, %{bytes, plugin_bytes}}` or an error.
+
+  `opts` is a test seam: `:mkdir_p` replaces `File.mkdir_p/1` for the
+  plugins folder itself.
   """
-  @spec write(String.t(), String.t(), String.t(), term()) :: {:ok, map()} | error()
-  def write(dir, name, path, content) do
+  @spec write(String.t(), String.t(), String.t(), term(), keyword()) ::
+          {:ok, map()} | error()
+  def write(dir, name, path, content, opts \\ []) do
+    mkdir_p = Keyword.get(opts, :mkdir_p, &File.mkdir_p/1)
+
     with :ok <- check_name(name),
          {:ok, segments} <- check_path(path),
          :ok <- check_content(content),
          :ok <- check_no_links(dir, name, segments),
          {:ok, plugin_bytes} <- check_plugin_size(dir, name, segments, byte_size(content)),
-         :ok <- make_dirs(dir, name, Enum.drop(segments, -1)) do
+         :ok <- make_dirs(dir, name, Enum.drop(segments, -1), mkdir_p) do
       full = Path.join([dir, name | segments])
       tmp = Path.join(Path.dirname(full), ".write-#{System.unique_integer([:positive])}.tmp")
 
@@ -298,10 +304,20 @@ defmodule Platform.Plugins.Files do
   end
 
   # The plugins directory itself is the install's: create it if the install
-  # named one that does not exist yet. Below it, one level at a time.
-  defp make_dirs(dir, name, dir_segments) do
-    _ = File.mkdir_p(dir)
+  # named one that does not exist yet. When that fails (a read-only volume,
+  # a data folder the app may not write) say why, with the reason only and
+  # never the path. Below it, one level at a time.
+  defp make_dirs(dir, name, dir_segments, mkdir_p) do
+    case mkdir_p.(dir) do
+      :ok ->
+        make_levels(dir, name, dir_segments)
 
+      {:error, reason} ->
+        {:error, :io, "could not create the plugins folder: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp make_levels(dir, name, dir_segments) do
     Enum.reduce_while(levels(dir, name, dir_segments), :ok, fn level, :ok ->
       case File.mkdir(level) do
         :ok ->

@@ -13,7 +13,11 @@ defmodule Platform.Plugins.StoreTest do
     2. the on-load upgrade moved to one transaction per RECORD: "a raising
        step switches the plugin off and leaves every record at version 1,
        byte for byte" fails, because records 1 and 2 of 5 commit at version 2
-       before the 3rd raises.
+       before the 3rd raises;
+    3. (task 01a2445a stage 3) `Loader.peer_mark_changed/3` writing through
+       `Registry.put_status/2` instead of `put_status_local/2`: "a peer's
+       mark of who changed a plugin is never stored" fails (the stored row
+       gains `last_changed_by`).
   """
 
   use Platform.DataCase, async: false
@@ -409,6 +413,27 @@ defmodule Platform.Plugins.StoreTest do
       assert DateTime.compare(status.loaded_at, loaded_at) == :eq
       assert status.last_error == {"Failed to compile", "lib/x.ex:1: boom"}
       refute Enum.any?(Registry.statuses(), &(&1.name == name))
+    end
+
+    # Task 01a2445a stage 3: a peer takes the answering node's mark in
+    # memory only; the answering node already stored the row everyone shares.
+    test "a peer's mark of who changed a plugin is never stored", %{root: root} do
+      assert {:ok, _} = load_notes(root, version: 1)
+
+      assert {:ok, %{body: %{"last_changed_by" => nil}}} =
+               Store.get("_core", "plugin_status", @plugin)
+
+      by = %{"agent" => "An agent", "at" => "2026-12-04T10:00:00Z"}
+      assert :ok = Loader.peer_mark_changed(@plugin, by)
+
+      assert Registry.status(@plugin).last_changed_by == by
+      assert {:ok, %{body: body}} = Store.get("_core", "plugin_status", @plugin)
+      assert body["last_changed_by"] == nil
+
+      # An unseen plugin gets neither a status nor a stored row.
+      assert :not_seen = Loader.peer_mark_changed("store_unseen", by)
+      assert {:error, :not_found} = Store.get("_core", "plugin_status", "store_unseen")
+      assert Registry.status("store_unseen") == nil
     end
 
     test "a failed load keeps the stored last-good core commit and load time", %{root: root} do

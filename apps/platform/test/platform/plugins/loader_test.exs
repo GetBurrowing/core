@@ -11,7 +11,11 @@ defmodule Platform.Plugins.LoaderTest do
        reaches the outer guard, whose reason is "Failed to load");
     2. skipping the namespace pre-scan: "a module outside the namespace is
        refused before compiling" fails (the core module's bytecode changes
-       and the plugin comes up on).
+       and the plugin comes up on);
+    3. (task 01a2445a stage 3) `Loader.peer_mark_changed/3` creating a
+       status for a plugin this boot has not seen (as `mark_changed/2`
+       does): "an unseen name leaves no status and does not touch the
+       store" fails.
   """
 
   use ExUnit.Case, async: false
@@ -462,6 +466,34 @@ defmodule Platform.Plugins.LoaderTest do
           do: Application.put_env(:platform, :plugins_dir, previous),
           else: Application.delete_env(:platform, :plugins_dir)
       end
+    end
+  end
+
+  # Task 01a2445a stage 3: what a cluster peer runs when another node
+  # recorded who changed a plugin (`Cluster.mark_changed_on_peers/3`).
+  describe "peer_mark_changed/3" do
+    test "sets only last_changed_by on a plugin this boot has seen", %{root: root} do
+      copy_fixture(root, "counter")
+      assert {:ok, Plugins.Counter.Extension} = Loader.load(root, "counter")
+      before = Registry.status("counter")
+
+      by = %{"agent" => "An agent", "at" => "2026-12-04T10:00:00Z"}
+      assert :ok = Loader.peer_mark_changed("counter", by)
+
+      assert Registry.status("counter") == Map.put(before, :last_changed_by, by)
+    end
+
+    test "an unseen name leaves no status and does not touch the store" do
+      by = %{"agent" => "An agent", "at" => "2026-12-04T10:00:00Z"}
+      assert :not_seen = Loader.peer_mark_changed("loader_unseen", by)
+
+      refute Enum.any?(Registry.statuses(), &(&1.name == "loader_unseen"))
+      assert Registry.status("loader_unseen") == nil
+    end
+
+    test "with no loader running it reports no_loader" do
+      assert {:unreachable, :no_loader} =
+               Loader.peer_mark_changed("counter", %{}, server: :no_such_loader)
     end
   end
 

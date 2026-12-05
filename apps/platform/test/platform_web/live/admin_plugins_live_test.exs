@@ -95,6 +95,19 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
              |> live(~p"/admin/plugins")
   end
 
+  @off_advice "To turn them on, remove the off value from PLATFORM_PLUGINS_DIR " <>
+                "(or set it to a folder path) and recreate core."
+
+  # The off block's visible text: tags stripped, whitespace collapsed.
+  defp off_text(view) do
+    view
+    |> element("[data-state='plugins-off']")
+    |> render()
+    |> String.replace(~r/<[^>]*>/, " ")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+  end
+
   test "A1: plugins off names the env var, never a path", %{conn: conn} do
     previous = Application.get_env(:platform, :plugins_dir)
     Application.delete_env(:platform, :plugins_dir)
@@ -105,6 +118,8 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     assert html =~ "Runtime plugins are off on this install."
     assert html =~ Config.env_var()
     assert Config.env_var() == "PLATFORM_PLUGINS_DIR"
+    assert off_text(view) =~ @off_advice
+    refute html =~ "switches them on by setting"
     refute html =~ "/data/"
     refute has_element?(view, "[data-role='plugin-rows']")
   end
@@ -140,7 +155,10 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
 
       assert html =~ "Runtime plugins are off on this install."
       assert html =~ "PLATFORM_PLUGINS_DIR"
+      assert off_text(view) =~ @off_advice
+      refute html =~ "switches them on by setting"
       refute html =~ root
+      refute html =~ "/data/"
       refute html =~ "No plugins in the plugins directory."
       refute has_element?(view, "[data-role='plugin-rows']")
     end
