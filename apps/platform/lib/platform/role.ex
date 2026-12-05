@@ -299,6 +299,8 @@ defmodule Platform.Role do
     Platform.Meetings.CandidateSweeper,
     # Retries pending feedback intake records every 5 minutes (task 01a1e670).
     Platform.Feedback.IntakeSweeper,
+    # Records a release the host updater holds, every 5 minutes (task 01a24683).
+    Platform.Updates.HoldWatcher,
     Platform.Meetings.CompletionSweeper,
     Platform.Security.Sweeper,
     Platform.Chat.SpacePurger,

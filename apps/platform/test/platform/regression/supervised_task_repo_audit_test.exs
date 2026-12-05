@@ -363,6 +363,10 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # `Intake.retry_pending/1` directly or start their own named instance.
     :start_feedback_intake_sweeper,
 
+    # Task 01a24683 stage 1 — the updates HoldWatcher writes update_holds
+    # from its own process. Tests call `HoldWatcher.sweep/1` directly.
+    :start_update_hold_watcher,
+
     # Completion retries belong to explicit lifecycle fixtures; the ambient
     # singleton must never query another DataCase sandbox.
     :start_meeting_completion_sweeper
