@@ -11,8 +11,9 @@ defmodule PlatformWeb.AdminPluginsLive do
 
     * A1: runtime plugins off on this install (`PLATFORM_PLUGINS_DIR=off`,
       or unset in dev and test, which have no default directory; a prod
-      release is on when it is unset). The variable's NAME is shown, never a
-      path.
+      release is on when it is unset). The page says "To turn them on,
+      remove the off value from PLATFORM_PLUGINS_DIR (or set it to a folder
+      path) and recreate core." The variable's NAME is shown, never a path.
     * A2: the directory is set and holds no plugin.
     * A3: on. A success dot and the word On, "Loaded from the plugins
       directory", the version or else the load time.
@@ -179,9 +180,9 @@ defmodule PlatformWeb.AdminPluginsLive do
           >
             <p class="text-sm text-base-content">Runtime plugins are off on this install.</p>
             <p class="mt-1 text-sm text-subtle">
-              An install switches them on by setting
+              To turn them on, remove the off value from
               <code class="font-mono text-xs text-base-content">{@env_var}</code>
-              in core's environment.
+              (or set it to a folder path) and recreate core.
             </p>
           </div>
 
