@@ -154,6 +154,14 @@ defmodule Platform.Plugins.ToolsTest do
       assert load.description =~ "keeps the previous version running"
     end
 
+    test "every tool's limitations say plugins are on by default and name the off value" do
+      for t <- PluginTools.definitions() do
+        assert t.limitations =~ "on by default", t.name
+        assert t.limitations =~ "PLATFORM_PLUGINS_DIR=off", t.name
+        refute t.limitations =~ "PLATFORM_PLUGINS_DIR unset", t.name
+      end
+    end
+
     test "is reachable through code mode for a root-admin runtime", %{runtime: runtime} do
       {:ok, _} =
         Platform.Access.RuntimeProfiles.set_tool_profile(runtime, ["code_mode", "plugins"])

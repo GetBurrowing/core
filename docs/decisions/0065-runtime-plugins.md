@@ -2,6 +2,7 @@
 
 - **Status:** Proposed (task 01a241aa: stage 1 loader, failure rule, contract; stage 2 record store; stage 3 pages, assets, rail entry, admin status; stage 4 authoring tools and the seeded skill; stage 5 the Sheets example plugin, one path guard and the namespace guard's own module)
 - **Date:** 2026-12-04
+- **Amended:** 2026-12-05 (task 01a243c5): runtime plugins ON by default in prod releases; `PLATFORM_PLUGINS_DIR=off` switches them off (sections 1 and 10)
 - **Owners:** Team
 - **Task:** 01a241aa-fa6a-7000-b41b-6162af9486a7
 - **Extends:** [ADR 0055](0055-extension-contract-and-build-time-modules.md). The
@@ -85,12 +86,39 @@ change, so how Play, Social and Goals are built and shipped does not change.
 ### 1. Where plugins come from
 
 `PLATFORM_PLUGINS_DIR` is read in `config/runtime.exs` into
-`config :platform, :plugins_dir` (`Platform.Plugins.Config`). Unset or empty
-means runtime plugins are **off**: no directory is read and no status is
-recorded. Off is the default, and the installer is not changed by this task.
-To switch plugins on, an install adds one line to core's environment,
-`PLATFORM_PLUGINS_DIR=/data/platform/plugins`. That is a `plugins` subdirectory
-of the core data volume, which is already mounted at `/data/platform`.
+`config :platform, :plugins_dir` (`Platform.Plugins.Config`).
+
+**Runtime plugins are ON by default in prod releases.** The product owner
+decided this on 2026-12-05 (task 01a243c5), superseding the original "off by
+default" in this section. How the variable reads:
+
+- `off` (any case, surrounding whitespace ignored) switches runtime plugins
+  **off**: no directory is read and no status is recorded. It is the only way
+  to switch them off on a prod release.
+- Any other non-empty value is the plugins directory.
+- Unset or empty means the default directory, `/data/platform/plugins`, a
+  `plugins` subdirectory of the core data volume (already mounted at
+  `/data/platform`). Core creates it; it starts empty, so being on loads
+  nothing until a plugin is put there. Only prod releases have this default
+  (`:plugins_default_dir`, set in the `:prod` branch of `config/runtime.exs`):
+  **dev and test stay off.**
+
+Empty is not off because systemd `Environment=X=` and compose `X: ""` are how
+those tools write "unset"; reading empty as off would let a blank template line
+switch an install off by accident. The off switch has to be a deliberate value.
+
+The default lives in core, not in the installer or the hosted provisioning,
+because an existing install cannot be pushed a config change, only an image
+update. An install on an update channel gets plugins on at its next core
+update (a core recreate, which the updater holds while a meeting is live). The
+installer gained only the off switch: `[plugins] enabled = false` renders
+`PLATFORM_PLUGINS_DIR: "off"` into core-platform's environment; absent or true
+renders nothing (`deployment/schema/install-manifest.md`).
+
+Trust, unchanged by the default: a plugin runs with core's full authority
+(section 5), and only an agent owned by a root-org admin and holding
+`plugins.manage` can write one (section 8). Every member sees every plugin
+record: the store is not a boundary and has no scoping column (section 7).
 
 Each subdirectory `<name>` is one plugin. Its sources are `lib/**/*.ex`, and
 every module sits inside `Plugins.<CamelName>` (`counter` gives `Plugins.Counter`).
@@ -573,9 +601,20 @@ There is no sandboxing, signing, review flow, marketplace or upload page.
 **The hosted case.** On a hosted install, core's environment holds credentials
 that the customer's admin does not otherwise see. With plugins on, that admin
 could read them through a plugin, and so could an agent acting for that admin
-through the stage-4 tools. This is why `PLATFORM_PLUGINS_DIR` stays off by
-default. Turning it on for hosted installs is a separate product decision, and
-it probably needs credentials scoped away from core's process first.
+through the stage-4 tools. This section originally kept `PLATFORM_PLUGINS_DIR`
+off by default for that reason. On 2026-12-05 the product owner decided
+otherwise (task 01a243c5): plugins are ON by default in prod releases, hosted
+installs included, and the credentials in core's environment on a hosted
+install are an **accepted known risk**. Scoping credentials away from core's
+process is no longer a precondition. The mitigations are the ones above: only
+an agent owned by a root-org admin and holding `plugins.manage` can write a
+plugin, every write is audited, and an owner can switch plugins off with
+`PLATFORM_PLUGINS_DIR=off`.
+
+Signing, a review flow, a marketplace and an upload page remain "eventually".
+Turning the default on precludes none of them: the hook above (a check in the
+loader between reading the source and compiling it) is unchanged, and an
+unsigned plugin would be switched off there like any other failure.
 
 ### Limits of stages 1 to 4
 

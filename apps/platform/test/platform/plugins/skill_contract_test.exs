@@ -278,6 +278,13 @@ defmodule Platform.Plugins.SkillContractTest do
     end
   end
 
+  test "says runtime plugins are on by default and names the off value" do
+    body = Skill.body()
+    assert body =~ "Runtime plugins are **on by default**"
+    assert body =~ "`PLATFORM_PLUGINS_DIR=off`"
+    refute body =~ "unless the install sets"
+  end
+
   test "names no host, and core code never names the example plugin as a module" do
     body = Skill.body()
     refute body =~ ~r/https?:\/\//

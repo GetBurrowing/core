@@ -9,8 +9,10 @@ defmodule PlatformWeb.AdminPluginsLive do
 
   ## What a row shows
 
-    * A1: runtime plugins off on this install (`PLATFORM_PLUGINS_DIR`
-      unset). The variable's NAME is shown, never a path.
+    * A1: runtime plugins off on this install (`PLATFORM_PLUGINS_DIR=off`,
+      or unset in dev and test, which have no default directory; a prod
+      release is on when it is unset). The variable's NAME is shown, never a
+      path.
     * A2: the directory is set and holds no plugin.
     * A3: on. A success dot and the word On, "Loaded from the plugins
       directory", the version or else the load time.

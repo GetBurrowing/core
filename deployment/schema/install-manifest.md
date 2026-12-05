@@ -289,6 +289,30 @@ core's environment sets `FEEDBACK_POLICY` (core task 01a1a6a5). This table is th
 - **Without the installer:** a self-hoster who runs core some other way opts in by setting
   `FEEDBACK_POLICY=quarantined` in core's environment. See `docs/runbooks/feedback-broker.md`.
 
+## `[plugins]` (runtime plugins, optional)
+
+Runtime plugins (core ADR 0065) are ON by default in core's prod release: with
+`PLATFORM_PLUGINS_DIR` unset or empty, core loads plugins from `/data/platform/plugins` on its
+data volume, which starts empty. This table is the off switch.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | none: core's default (on) | `false` renders exactly one line, `PLATFORM_PLUGINS_DIR: "off"`, into core-platform's environment in `compose.yaml` (not `secrets.env`: it is not a secret). No other service gets it. `true` and an absent table render nothing. |
+
+```toml
+[plugins]
+enabled = false
+```
+
+- A manifest without `[plugins]`, or with `enabled = true`, renders byte-identically to one
+  rendered before the table existed.
+- To switch plugins off on a running install, set `enabled = false`, re-render, and apply the
+  new `compose.yaml` (a core recreate). Switching back on is removing the line or setting `true`.
+- A non-boolean value (for example `"off"`) is refused by `validate`.
+- The installer never installs or copies a plugin; the folder starts empty.
+- **Without the installer:** set `PLATFORM_PLUGINS_DIR=off` in core's environment. An empty or
+  unset value means on, not off.
+
 ## `[system_mail]` (install-wide sender, optional)
 
 The install's own transactional sender (core `Platform.Mail.System`): invite emails, and later

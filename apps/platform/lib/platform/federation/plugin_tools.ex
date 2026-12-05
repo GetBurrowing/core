@@ -12,8 +12,8 @@ defmodule Platform.Federation.PluginTools do
   A runtime plugin runs with core's FULL authority: whoever can call these
   tools can run code inside core, including reading core's environment.
   That is why the bundle needs `plugins.manage`, held only through a
-  root-org admin owner, and why runtime plugins stay off unless the install
-  sets `PLATFORM_PLUGINS_DIR`.
+  root-org admin owner. Runtime plugins are on by default; an owner can turn
+  them off with `PLATFORM_PLUGINS_DIR=off`.
   """
 
   @names ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)
@@ -87,7 +87,7 @@ defmodule Platform.Federation.PluginTools do
       parameters: parameters,
       returns: returns,
       limitations:
-        "Requires plugins.manage, held through a root-org admin owner (capped at your owner). Every call writes an audit row. Refused while runtime plugins are off on this install (PLATFORM_PLUGINS_DIR unset). A plugin runs with core's full authority, so only write code the install admin asked for. Each file is at most 256 KB and a plugin at most 2 MB. Load and unload reach every connected core node and report each one; a node that does not answer within the timeout is reported unreachable. A write lands only on the answering node's plugins folder, so on a node-local folder the other nodes need the files copied.",
+        "Requires plugins.manage, held through a root-org admin owner (capped at your owner). Every call writes an audit row. Refused while runtime plugins are off on this install: they are on by default, and an owner can turn them off with PLATFORM_PLUGINS_DIR=off. A plugin runs with core's full authority, so only write code the install admin asked for. Each file is at most 256 KB and a plugin at most 2 MB. Load and unload reach every connected core node and report each one; a node that does not answer within the timeout is reported unreachable. A write lands only on the answering node's plugins folder, so on a node-local folder the other nodes need the files copied.",
       when_to_use: usage
     }
 end

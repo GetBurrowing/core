@@ -14,8 +14,8 @@ defmodule Platform.Plugins.Tools do
   This is a real grant of power: a loaded plugin runs with core's full
   authority (`0065-runtime-plugins.md § 5. What a plugin can reach`), so an agent that can call `plugin_write_file`
   and `plugin_load` can run any code inside core, including reading core's
-  environment. An install switches runtime plugins off with
-  `PLATFORM_PLUGINS_DIR=off` (`Platform.Plugins.Config`); while they are off
+  environment. Runtime plugins are on by default; an owner can turn them off
+  with `PLATFORM_PLUGINS_DIR=off` (`Platform.Plugins.Config`); while they are off
   every tool but `plugin_list` refuses with `plugins_off`, naming the setting.
 
   ## One audit row per call

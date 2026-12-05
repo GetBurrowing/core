@@ -268,6 +268,13 @@ SCHEMA = {
     "feedback": {
         "enabled": Field("bool"),
     },
+    # Runtime plugins (core ADR 0065). NO default: core's prod release loads
+    # plugins from /data/platform/plugins when PLATFORM_PLUGINS_DIR is unset,
+    # so absent or true renders nothing and every existing manifest renders
+    # byte-unchanged. Only an explicit false renders the off switch.
+    "plugins": {
+        "enabled": Field("bool"),
+    },
     # Sharing with Burrow (core task 01a1b678 stage 1): one switch per
     # `Platform.Sharing.registry/0` key. NO defaults: an absent key renders
     # exactly what it rendered before this table existed, so an existing

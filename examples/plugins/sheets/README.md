@@ -18,18 +18,20 @@ authority**. It compiles into the core VM and can call anything core can:
 uses is a convenience, not a boundary, and nothing here is sandboxed.
 Loading it is the same trust decision as deploying a core change.
 
-Runtime plugins are off unless the install sets `PLATFORM_PLUGINS_DIR`, and
-they stay off by default. Turning them on for a hosted install is a separate
-product decision (ADR 0065, "Where a trust tier would hook in").
+Runtime plugins are on by default in core's prod release; an owner can turn
+them off with `PLATFORM_PLUGINS_DIR=off` (ADR 0065). Being on loads nothing by
+itself: the plugins folder starts empty, and installing Sheets stays a manual
+copy into it.
 
 **Every member sees every sheet.** `plugin_records` has no org, space or
 owner column, so Sheets keeps one shared set of sheets per install.
 
 ## Install it
 
-1. Set `PLATFORM_PLUGINS_DIR` in core's environment, for example to
-   `/data/platform/plugins` (a `plugins` folder on the core data volume).
-2. Copy this folder to `<PLATFORM_PLUGINS_DIR>/sheets`. The folder name must
+1. Find the plugins folder. With `PLATFORM_PLUGINS_DIR` unset it is
+   `/data/platform/plugins` on the core data volume; if the install sets it
+   to a path, use that path. If it is set to `off`, remove that first.
+2. Copy this folder to `<plugins folder>/sheets`. The folder name must
    be `sheets`: the modules live in `Plugins.Sheets`.
 3. Restart core, or call the `plugin_load` tool with `name: "sheets"`.
 4. The admin page `/admin/plugins` shows Sheets as On; members find it in

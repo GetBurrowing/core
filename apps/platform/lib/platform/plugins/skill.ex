@@ -49,10 +49,10 @@ defmodule Platform.Plugins.Skill do
 
     ## Before you start
 
-    - Runtime plugins are **off** unless the install sets `PLATFORM_PLUGINS_DIR`.
-      While they are off every plugins tool except `plugin_list` refuses with
-      `plugins_off`. Switching them on is the install owner's decision, never
-      yours.
+    - Runtime plugins are **on by default**; an owner can turn them off with
+      `PLATFORM_PLUGINS_DIR=off`. While they are off every plugins tool except
+      `plugin_list` refuses with `plugins_off`. Switching them back on is the
+      install owner's decision, never yours.
     - You author plugins only through the `plugins` tools: `plugin_list`,
       `plugin_read_file`, `plugin_write_file`, `plugin_delete_file`,
       `plugin_load` and `plugin_unload`. You cannot reach the plugins folder on
