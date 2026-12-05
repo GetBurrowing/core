@@ -298,6 +298,18 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "In test env the request goes to the Req.Test stub, which resolves the owner through " <>
           "$callers, set by Task.async_stream; exercised by test/platform/sign_in_admin_test.exs " <>
           "\"list_users/1\" (statuses and the :unreachable path)."
+    },
+    %{
+      path: "lib/platform/plugins/cluster.ex",
+      primitive: :task_async_stream,
+      justification:
+        "ask_peers/4 (task 01a243c5 stage 2): Task.async_stream over the :plugins_peer_rpc " <>
+          "seam, one call per cluster peer (`:erpc.call/5` in production). No Repo call inside " <>
+          "the spawned task: the peer's loader does its work in its own process on its own " <>
+          "node. In test env the stand-in rpc calls a second, registry-scoped Loader " <>
+          "GenServer, whose scoped Registry skips the stored status row; exercised by " <>
+          "test/platform/plugins/cluster_test.exs and the \"every node\" case in " <>
+          "tools_test.exs (both async: false)."
     }
   ]
 
