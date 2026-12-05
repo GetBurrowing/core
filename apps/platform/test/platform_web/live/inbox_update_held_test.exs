@@ -215,7 +215,7 @@ defmodule PlatformWeb.InboxUpdateHeldTest do
     doc = inbox(conn, admin)
 
     for selector <- [
-          ~s(#inbox-review-list [data-item-kind="chat_mention"] [data-role="inbox-item-title"]),
+          ~s([data-role="inbox-item"][data-item-kind="chat_mention"] [data-role="inbox-item-title"]),
           ~s(#inbox-phone [data-item-kind="chat_mention"] [data-role="inbox-row-author"])
         ] do
       assert [{_text, classes}] = title_classes(doc, selector)
