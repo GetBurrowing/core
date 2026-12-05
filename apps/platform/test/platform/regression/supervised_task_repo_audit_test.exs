@@ -209,7 +209,8 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # or the test-injection seam swaps in a stub.
     "lib/platform/security/sweeper.ex",
 
-    # `Platform.Plugins.Tools.announce_changed/3` (task 01a2445a stage 4)
+    # `Platform.Plugins.ChangeAnnouncer.announce/3` (task 01a2445a stage 4;
+    # moved out of `Platform.Plugins.Tools` by task 01a2450d stage 2)
     # gives the cluster's peers who changed a plugin, then broadcasts
     # `{:plugin_changed, name, :changed_by}`. The spawned body makes
     # `:plugins_peer_rpc` calls (`:erpc` in production, where the peer's
@@ -219,8 +220,11 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # `put_status_local` writes no row. Its own `rescue`/`catch` logs and
     # drops every failure. Exercised by the "who changed it" cases in
     # test/platform/plugins/tools_test.exs (async: false, drained by
-    # DataCase's `await_supervised_writes/1`).
-    "lib/platform/plugins/tools.ex"
+    # DataCase's `await_supervised_writes/1`). The entry is narrowed to the
+    # module that holds only this spawn, and
+    # test/platform/plugins/change_announcer_source_test.exs keeps `Repo`
+    # out of it, since this audit is path-based and never reads for `Repo`.
+    "lib/platform/plugins/change_announcer.ex"
   ]
 
   # Explicit list of `:start_*` flags the Platform.Application boot

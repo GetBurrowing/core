@@ -140,12 +140,7 @@ defmodule Platform.Plugins.Registry do
   @doc false
   def put_status(name, status) when is_map(status) do
     status = Map.delete(status, :stored?)
-
-    :persistent_term.put(
-      key(:status),
-      Map.put(:persistent_term.get(key(:status), %{}), name, status)
-    )
-
+    :ok = put_status_local(name, status)
     persist(name, status)
     :ok
   end
