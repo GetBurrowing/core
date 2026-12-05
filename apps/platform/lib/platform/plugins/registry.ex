@@ -34,16 +34,55 @@ defmodule Platform.Plugins.Registry do
   lists only the plugins this boot's loader has seen. Persisting is
   best-effort: a database error is logged and never reaches the loader, so
   it can never stop the boot.
+
+  ## Fingerprint
+
+  `fingerprint/1` is the SHA-256 of the plugin folder (sorted relative
+  paths and contents) recorded at the plugin's last successful load on this
+  node, cleared when it is switched off. A cluster peer compares it with
+  its own folder to decide whether a load has anything to do
+  (`Platform.Plugins.Cluster`).
+
+  ## Scope (test seam)
+
+  A loader started with `registry_scope: scope` keeps its own active list,
+  status, bytecode, process and fingerprint maps under keys that carry
+  `scope`, so a second loader in the same VM can stand in for another
+  node's loader in a test. Module code is still one per VM. Only the
+  unscoped (default) list feeds `Platform.Extensions.list/0`, and a scoped
+  registry neither writes nor reads the stored status row. Production
+  never sets a scope.
   """
 
   require Logger
 
   alias Platform.Plugins.Store
 
-  @active {__MODULE__, :active}
-  @status {__MODULE__, :status}
-  @beams {__MODULE__, :beams}
-  @children {__MODULE__, :children}
+  @scope_key {__MODULE__, :scope}
+
+  @doc false
+  # Test seam (see "Scope"): this process reads and writes `scope`'s maps.
+  def put_scope(scope), do: Process.put(@scope_key, scope)
+
+  @doc false
+  # Runs `fun` in the caller with `scope`'s maps, then restores the previous scope.
+  def with_scope(scope, fun) when is_function(fun, 0) do
+    previous = Process.get(@scope_key)
+    Process.put(@scope_key, scope)
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(@scope_key, previous), else: Process.delete(@scope_key)
+    end
+  end
+
+  defp key(base) do
+    case Process.get(@scope_key) do
+      nil -> {__MODULE__, base}
+      scope -> {__MODULE__, base, scope}
+    end
+  end
 
   @doc "The extension modules of the plugins that are on, in load order."
   @spec active() :: [module()]
@@ -51,7 +90,7 @@ defmodule Platform.Plugins.Registry do
 
   @doc "`[{name, module}]` for the plugins that are on, in load order."
   @spec active_entries() :: [{String.t(), module()}]
-  def active_entries, do: :persistent_term.get(@active, [])
+  def active_entries, do: :persistent_term.get(key(:active), [])
 
   @doc "The extension module of plugin `name` while it is on, else nil."
   @spec active_module(String.t()) :: module() | nil
@@ -68,7 +107,7 @@ defmodule Platform.Plugins.Registry do
         do: List.keyreplace(entries, name, 0, {name, module}),
         else: entries ++ [{name, module}]
 
-    :persistent_term.put(@active, entries)
+    :persistent_term.put(key(:active), entries)
   end
 
   @doc false
@@ -76,14 +115,15 @@ defmodule Platform.Plugins.Registry do
     entries = active_entries()
 
     if List.keymember?(entries, name, 0),
-      do: :persistent_term.put(@active, List.keydelete(entries, name, 0))
+      do: :persistent_term.put(key(:active), List.keydelete(entries, name, 0))
 
     :ok
   end
 
   @doc "Every plugin's status, sorted by name."
   @spec statuses() :: [map()]
-  def statuses, do: :persistent_term.get(@status, %{}) |> Map.values() |> Enum.sort_by(& &1.name)
+  def statuses,
+    do: :persistent_term.get(key(:status), %{}) |> Map.values() |> Enum.sort_by(& &1.name)
 
   @doc """
   Plugin `name`'s status: this boot's, else the one stored by an earlier
@@ -91,7 +131,7 @@ defmodule Platform.Plugins.Registry do
   """
   @spec status(String.t()) :: map() | nil
   def status(name) do
-    case Map.get(:persistent_term.get(@status, %{}), name) do
+    case Map.get(:persistent_term.get(key(:status), %{}), name) do
       nil -> stored_status(name)
       status -> status
     end
@@ -100,14 +140,25 @@ defmodule Platform.Plugins.Registry do
   @doc false
   def put_status(name, status) when is_map(status) do
     status = Map.delete(status, :stored?)
-    :persistent_term.put(@status, Map.put(:persistent_term.get(@status, %{}), name, status))
+
+    :persistent_term.put(
+      key(:status),
+      Map.put(:persistent_term.get(key(:status), %{}), name, status)
+    )
+
     persist(name, status)
     :ok
   end
 
   @status_collection "plugin_status"
 
+  # A scoped (test stand-in) registry neither writes nor reads the stored
+  # row: it would share it with the default scope in one database.
   defp persist(name, status) do
+    if Process.get(@scope_key), do: :ok, else: do_persist(name, status)
+  end
+
+  defp do_persist(name, status) do
     case Store.put(Store.core_plugin(), @status_collection, name, encode(status)) do
       {:ok, _} -> :ok
       error -> Logger.warning("[Plugins] could not store #{name}'s status: #{inspect(error)}")
@@ -119,6 +170,10 @@ defmodule Platform.Plugins.Registry do
   end
 
   defp stored_status(name) do
+    if Process.get(@scope_key), do: nil, else: do_stored_status(name)
+  end
+
+  defp do_stored_status(name) do
     case Store.get(Store.core_plugin(), @status_collection, name) do
       {:ok, %{body: body}} -> decode(name, body)
       _ -> nil
@@ -194,31 +249,51 @@ defmodule Platform.Plugins.Registry do
   defp from_iso(_), do: nil
 
   @doc false
-  def beams(name), do: Map.get(:persistent_term.get(@beams, %{}), name, [])
+  def beams(name), do: Map.get(:persistent_term.get(key(:beams), %{}), name, [])
 
   @doc false
   def put_beams(name, beams),
-    do: :persistent_term.put(@beams, Map.put(:persistent_term.get(@beams, %{}), name, beams))
+    do:
+      :persistent_term.put(
+        key(:beams),
+        Map.put(:persistent_term.get(key(:beams), %{}), name, beams)
+      )
 
   @doc false
-  def children_pid(name), do: Map.get(:persistent_term.get(@children, %{}), name)
+  def children_pid(name), do: Map.get(:persistent_term.get(key(:children), %{}), name)
 
   @doc false
   def put_children_pid(name, pid) do
-    map = :persistent_term.get(@children, %{})
+    map = :persistent_term.get(key(:children), %{})
     map = if pid, do: Map.put(map, name, pid), else: Map.delete(map, name)
-    :persistent_term.put(@children, map)
+    :persistent_term.put(key(:children), map)
+  end
+
+  @doc "The fingerprint of plugin `name`'s folder at its last successful load on this node, else nil."
+  @spec fingerprint(String.t()) :: String.t() | nil
+  def fingerprint(name), do: Map.get(:persistent_term.get(key(:fingerprint), %{}), name)
+
+  @doc false
+  def put_fingerprint(name, fingerprint) do
+    map = :persistent_term.get(key(:fingerprint), %{})
+
+    map =
+      if fingerprint, do: Map.put(map, name, fingerprint), else: Map.delete(map, name)
+
+    :persistent_term.put(key(:fingerprint), map)
   end
 
   @doc false
   def forget(name) do
     drop_active(name)
     put_children_pid(name, nil)
-    :persistent_term.put(@beams, Map.delete(:persistent_term.get(@beams, %{}), name))
-    :persistent_term.put(@status, Map.delete(:persistent_term.get(@status, %{}), name))
+    put_fingerprint(name, nil)
+    :persistent_term.put(key(:beams), Map.delete(:persistent_term.get(key(:beams), %{}), name))
+    :persistent_term.put(key(:status), Map.delete(:persistent_term.get(key(:status), %{}), name))
 
     try do
-      Store.delete(Store.core_plugin(), @status_collection, name)
+      unless Process.get(@scope_key),
+        do: Store.delete(Store.core_plugin(), @status_collection, name)
     rescue
       _ -> :ok
     catch

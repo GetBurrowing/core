@@ -579,9 +579,18 @@ it probably needs credentials scoped away from core's process first.
 
 ### Limits of stages 1 to 4
 
-- Each node loads plugins on its own. A `reload` reaches only the node it runs
-  on, and so does its `"plugins"` broadcast. An open page on another node
-  shows no notice until that node reloads too.
+- Each node loads plugins on its own at boot. Since task 01a243c5 stage 2,
+  `plugin_load` and `plugin_unload` act on the answering node, then ask every
+  connected node over `:erpc` (`Platform.Plugins.Cluster`, per-node timeout
+  `:plugins_peer_timeout_ms`, default 30 s) and report one outcome per node:
+  on, off (a failed load keeps a running previous version), unchanged (same
+  folder fingerprint as that node's last successful load), skipped (no files
+  there, or plugins off there) or unreachable. A node without the files
+  keeps its state and records nothing. The `"plugins"` broadcast reaches
+  every node through PubSub, so an open page on a peer shows its notice
+  before that node's own loader has acted, while it still serves the
+  previous version. `Platform.Plugins.reload/1` and the boot loader still
+  act on one node only.
 - A plugin whose processes crash past their restart limit stops quietly. Its
   temporary supervisor is not restarted and its status stays "on". Since
   stage 3, the admin page adds "Its background processes have stopped." for
@@ -611,13 +620,17 @@ it probably needs credentials scoped away from core's process first.
   where no path character (`[A-Za-z0-9_./-]`) precedes it, so core's
   frames survive. A plugins directory path that core's frame paths also
   START with would still be stripped from them.
-- (Stage 4) The plugins tools reach only the node that answers the call:
-  a write lands on that node's volume and a load compiles on that node.
-  On a multi-node install with a node-local plugins directory the other
-  nodes see the files only after their next boot.
+- (Stage 4; per-node since task 01a243c5 stage 2) A write lands on the
+  answering node's volume only; `plugin_write_file` reports for every other
+  node whether it sees the file (present, differs, absent, plugins off,
+  unreachable). A load or unload reaches every connected node (see the first
+  bullet). On a node-local, unshared plugins folder the other nodes report
+  `absent` and skip the load: their files still have to be copied there.
 - (Stage 4) Seeded skills are insert-only, so an install that already has
   "Writing a runtime plugin" keeps its old body when the skill changes
-  (§ 9).
+  (§ 9). Task 01a243c5 stage 2 changed the skill's "Load and unload reach
+  only the core node that answers the call" to the per-node behaviour;
+  existing installs keep the old sentence. There is no migration.
 - (Stage 3) The ETag reads mtime at one-second resolution. An edit that
   keeps the same size within the same second keeps the same ETag, until a
   reload changes the `?v=` on every URL core builds.

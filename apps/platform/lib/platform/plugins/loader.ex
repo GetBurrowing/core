@@ -39,6 +39,17 @@ defmodule Platform.Plugins.Loader do
   its processes (a process holding a fun of the replaced code is ended by
   the purge), they are started again. The failure is returned to the caller
   and kept as `:last_error`.
+
+  ## Peers
+
+  `call_peer_sync/4` is what another node of the cluster calls on this one
+  after it loaded or switched off a plugin (`Platform.Plugins.Cluster`). It
+  runs inside this process, so it cannot race a local load, and inside the
+  same guard as every load: a raise becomes `{:off, reason}` for this node
+  only. A load acts only when this node has the plugin's files and their
+  fingerprint differs from the one recorded at the plugin's last
+  successful load here; a node without the files keeps whatever state it
+  had and records nothing.
   """
 
   use GenServer
@@ -59,10 +70,19 @@ defmodule Platform.Plugins.Loader do
   # ── Process ──────────────────────────────────────────────────────────
 
   @doc false
-  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  # `:name` (default `__MODULE__`; nil for none), `:dir` and
+  # `:registry_scope` are test seams: a second, unnamed loader with its own
+  # directory and registry scope stands in for another node's loader.
+  def start_link(opts \\ []) do
+    case Keyword.get(opts, :name, __MODULE__) do
+      nil -> GenServer.start_link(__MODULE__, opts)
+      name -> GenServer.start_link(__MODULE__, opts, name: name)
+    end
+  end
 
   @impl true
   def init(opts) do
+    if scope = Keyword.get(opts, :registry_scope), do: Registry.put_scope(scope)
     dir = Keyword.get_lazy(opts, :dir, &Config.plugins_dir/0)
 
     try do
@@ -73,7 +93,10 @@ defmodule Platform.Plugins.Loader do
       kind, reason -> Logger.error("[Plugins] loading plugins #{kind}: #{inspect(reason)}")
     end
 
-    {:ok, %{}}
+    # A loader given `:dir` (test seam) answers peers from that directory,
+    # `nil` meaning plugins off; the application's loader reads the
+    # configured directory on each call.
+    {:ok, %{dir: Keyword.fetch(opts, :dir)}}
   end
 
   @impl true
@@ -85,6 +108,25 @@ defmodule Platform.Plugins.Loader do
 
   def handle_call({:mark_changed, name, by}, _from, state),
     do: {:reply, guarded(fn -> mark_changed(name, by) end), state}
+
+  def handle_call({:peer_sync, name, action, fingerprint}, _from, state) do
+    dir =
+      case state do
+        %{dir: {:ok, dir}} -> dir
+        _ -> Config.plugins_dir()
+      end
+
+    reply =
+      case guarded(fn -> peer_sync(dir, name, action, fingerprint) end) do
+        {:error, reason, _text} ->
+          {:off, off_detail(name, reason)}
+
+        outcome ->
+          outcome
+      end
+
+    {:reply, reply, state}
+  end
 
   @doc "The PubSub topic `{:plugin_changed, name, :reloaded | :off}` is broadcast on."
   @spec topic() :: String.t()
@@ -109,6 +151,116 @@ defmodule Platform.Plugins.Loader do
     if Process.whereis(__MODULE__),
       do: GenServer.call(__MODULE__, {:mark_changed, name, by}, @call_timeout),
       else: guarded(fn -> mark_changed(name, by) end)
+  end
+
+  @doc """
+  What another node calls on this one after it loaded (`:load`) or switched
+  off (`:unload`) plugin `name`; `fingerprint` is the caller's fingerprint
+  of its own folder. Runs in this node's loader process. Returns one of
+
+    * `{:on, version}` — loaded (or reloaded) here;
+    * `{:off, %{reason, previous_version_kept, version}}` — the load failed
+      here (a running previous version stays on), or the plugin was
+      switched off here by `:unload`;
+    * `{:unchanged, :same_fingerprint}` — the files here are the ones it
+      last loaded from;
+    * `{:unchanged, :not_on}` — `:unload` of a plugin that is not on here;
+    * `{:skipped, :no_files}` — this node has no files for it: nothing is
+      switched off and nothing is recorded;
+    * `{:skipped, :plugins_off}` — runtime plugins are off on this node;
+    * `{:unreachable, :no_loader}` — no loader runs on this node.
+
+  `opts` is a test seam: `:server` names the loader process to call.
+  """
+  @spec call_peer_sync(String.t(), :load | :unload, String.t() | nil, keyword()) :: tuple()
+  def call_peer_sync(name, action, fingerprint, opts \\ []) when action in [:load, :unload] do
+    server = Keyword.get(opts, :server, __MODULE__)
+    GenServer.call(server, {:peer_sync, name, action, fingerprint}, @call_timeout)
+  catch
+    :exit, {:noproc, _} -> {:unreachable, :no_loader}
+  end
+
+  @doc false
+  # The peer action itself; runs inside the loader process (see call_peer_sync/4).
+  def peer_sync(nil, _name, _action, _fingerprint), do: {:skipped, :plugins_off}
+  def peer_sync("", _name, _action, _fingerprint), do: {:skipped, :plugins_off}
+
+  def peer_sync(dir, name, :load, caller_fingerprint) do
+    plugin_dir = if valid_name?(name), do: Path.join(dir, name)
+    mine = plugin_dir && File.dir?(plugin_dir) && fingerprint(plugin_dir)
+
+    cond do
+      # No files here (no folder, or an empty one): keep whatever this node
+      # had, record nothing. A node-local folder is not a reason to go off.
+      mine in [nil, false] ->
+        {:skipped, :no_files}
+
+      mine == Registry.fingerprint(name) and Registry.active_module(name) != nil ->
+        {:unchanged, :same_fingerprint}
+
+      true ->
+        if caller_fingerprint && caller_fingerprint != mine,
+          do: Logger.info("[Plugins] #{name}: this node's files differ from the caller's")
+
+        case reload(dir, name) do
+          {:ok, _module} -> {:on, (Registry.status(name) || %{})[:version]}
+          {:error, reason, _text} -> {:off, off_detail(name, reason)}
+        end
+    end
+  end
+
+  def peer_sync(_dir, name, :unload, _fingerprint) do
+    if Registry.active_module(name) do
+      :ok = unload(name)
+      {:off, %{reason: "Switched off", previous_version_kept: false, version: nil}}
+    else
+      {:unchanged, :not_on}
+    end
+  end
+
+  defp off_detail(name, reason) do
+    kept? = Registry.active_module(name) != nil
+
+    %{
+      reason: reason,
+      previous_version_kept: kept?,
+      version: if(kept?, do: (Registry.status(name) || %{})[:version])
+    }
+  end
+
+  @doc """
+  The fingerprint of a plugin folder: the lowercase hex SHA-256 over every
+  regular file's path relative to the folder and its contents, in path
+  order. `nil` when the folder holds no file. Symbolic links are skipped.
+  """
+  @spec fingerprint(String.t()) :: String.t() | nil
+  def fingerprint(plugin_dir) when is_binary(plugin_dir) do
+    files =
+      plugin_dir
+      |> Path.join("**")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.filter(&regular_file?/1)
+      |> Enum.map(&{Path.relative_to(&1, plugin_dir), &1})
+      |> Enum.sort()
+
+    if files == [] do
+      nil
+    else
+      files
+      |> Enum.reduce(:crypto.hash_init(:sha256), fn {rel, full}, acc ->
+        content = File.read!(full)
+
+        acc
+        |> :crypto.hash_update(<<byte_size(rel)::64, rel::binary>>)
+        |> :crypto.hash_update(<<byte_size(content)::64, content::binary>>)
+      end)
+      |> :crypto.hash_final()
+      |> Base.encode16(case: :lower)
+    end
+  end
+
+  defp regular_file?(path) do
+    match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
   end
 
   defp guarded(fun) do
@@ -188,6 +340,9 @@ defmodule Platform.Plugins.Loader do
   def reload(dir, name) when is_binary(dir) and is_binary(name) do
     previous = Registry.active_module(name)
     plugin_dir = Path.join(dir, name)
+    # Read before compiling: a write during the load makes the next peer
+    # sync see a different fingerprint and load again, never the reverse.
+    fingerprint = if valid_name?(name), do: safe_fingerprint(plugin_dir)
 
     result =
       try do
@@ -202,6 +357,7 @@ defmodule Platform.Plugins.Loader do
     case result do
       {:ok, module, beams, children_pid} ->
         swap_in(name, module, beams, children_pid, previous)
+        Registry.put_fingerprint(name, fingerprint)
         {:ok, module}
 
       {:error, reason, text, stage} ->
@@ -209,6 +365,12 @@ defmodule Platform.Plugins.Loader do
         fail(name, previous, reason, text, stage)
         {:error, reason, text}
     end
+  end
+
+  defp safe_fingerprint(plugin_dir) do
+    fingerprint(plugin_dir)
+  rescue
+    _ -> nil
   end
 
   defp attempt(name, plugin_dir, previous) do
@@ -606,6 +768,7 @@ defmodule Platform.Plugins.Loader do
     Registry.put_children_pid(name, nil)
     if valid_name?(name), do: purge_namespace(namespace(name))
     Registry.put_beams(name, [])
+    Registry.put_fingerprint(name, nil)
 
     if Registry.status(name) do
       Registry.put_status(

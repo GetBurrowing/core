@@ -307,7 +307,12 @@ defmodule Platform.Plugins.Skill do
     core, Name clashes with <other plugin>, Crashed while starting, Data upgrade
     failed, Failed to load.
 
-    Load and unload reach only the core node that answers the call.
+    On a clustered install, `plugin_load` and `plugin_unload` act on every core
+    node and return `nodes`, one outcome per node (`on`, `off`, `unchanged`,
+    `skipped`, `unreachable`; the answering node has `local: true`). A node
+    without the plugin's files is `skipped` and keeps its state. A write lands
+    only on the answering node: read `peers` in `plugin_write_file`'s result,
+    and if a node says `absent` its plugins folder is node-local.
 
     ## What is forbidden
 

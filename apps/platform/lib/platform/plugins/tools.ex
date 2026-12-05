@@ -33,6 +33,15 @@ defmodule Platform.Plugins.Tools do
       (`"ok"`, `"load_failed"`, `"error"` or `"forbidden"`), `detail` (a
       scrubbed reason, only on a non-ok result) and `at` (ISO 8601).
 
+  ## Every node
+
+  `plugin_load` and `plugin_unload` act on this node, then on every
+  connected node (`Platform.Plugins.Cluster.sync/3`), and return
+  `nodes: %{node => %{outcome, ..., local}}`. `plugin_write_file` writes on
+  this node only and returns `peers: %{node => present | differs | absent |
+  plugins_off | unreachable}`, so an agent learns when the plugins folder is
+  node-local.
+
   ## Who changed it
 
   `plugin_write_file`, `plugin_delete_file`, `plugin_load` and
@@ -50,8 +59,7 @@ defmodule Platform.Plugins.Tools do
   alias Platform.Agents.Agent
   alias Platform.Federation
   alias Platform.Federation.ResultBound
-  alias Platform.Plugins
-  alias Platform.Plugins.{Config, Files, Loader, Registry}
+  alias Platform.Plugins.{Cluster, Config, Files, Loader, Registry}
   alias Platform.Repo
 
   @permission "plugins.manage"
@@ -141,7 +149,12 @@ defmodule Platform.Plugins.Tools do
   defp dispatch("plugin_write_file", args, _actor) do
     with {:ok, dir} <- plugins_dir(),
          {:ok, written} <- Files.write(dir, args["name"], args["path"], args["content"]) do
-      {:ok, Map.merge(%{name: args["name"], path: args["path"]}, written)}
+      peers =
+        args["name"]
+        |> Cluster.peer_file_presence(args["path"], args["content"])
+        |> Map.new(fn {node, presence} -> {to_string(node), presence_label(presence)} end)
+
+      {:ok, Map.merge(%{name: args["name"], path: args["path"], peers: peers}, written)}
     end
   end
 
@@ -158,7 +171,10 @@ defmodule Platform.Plugins.Tools do
     with {:ok, dir} <- plugins_dir(),
          :ok <- Files.check_name(name),
          :ok <- plugin_exists(dir, name) do
-      case Plugins.reload(name) do
+      synced = Cluster.sync(name, :load)
+      nodes = describe_nodes(synced)
+
+      case synced.local do
         {:ok, module} ->
           {:ok,
            %{
@@ -168,7 +184,8 @@ defmodule Platform.Plugins.Tools do
              errors: nil,
              previous_version_kept: false,
              version: (Registry.status(name) || %{})[:version],
-             module: inspect(module)
+             module: inspect(module),
+             nodes: nodes
            }}
 
         {:error, reason, text} ->
@@ -182,7 +199,8 @@ defmodule Platform.Plugins.Tools do
              errors: cap(text),
              previous_version_kept: kept?,
              version: if(kept?, do: (Registry.status(name) || %{})[:version]),
-             module: if(kept?, do: inspect(Registry.active_module(name)))
+             module: if(kept?, do: inspect(Registry.active_module(name))),
+             nodes: nodes
            }, reason}
       end
     end
@@ -193,14 +211,26 @@ defmodule Platform.Plugins.Tools do
 
     with {:ok, _dir} <- plugins_dir(),
          :ok <- Files.check_name(name) do
-      case Plugins.unload(name) do
-        :ok -> {:ok, %{name: name, status: "off"}}
+      synced = Cluster.sync(name, :unload)
+
+      case synced.local do
+        :ok -> {:ok, %{name: name, status: "off", nodes: describe_nodes(synced)}}
         {:error, reason, text} -> {:error, :failed, "#{reason}: #{text}"}
       end
     end
   end
 
   defp dispatch(tool, _args, _actor), do: {:error, :unknown_tool, "unknown tool '#{tool}'"}
+
+  defp describe_nodes(%{nodes: nodes, local_node: local}) do
+    Map.new(nodes, fn {node, outcome} ->
+      {to_string(node), Cluster.describe(outcome, node == local)}
+    end)
+  end
+
+  defp presence_label({:unreachable, _reason}), do: "unreachable"
+  defp presence_label(presence) when is_atom(presence), do: to_string(presence)
+  defp presence_label(_other), do: "unreachable"
 
   defp plugins_dir do
     case Config.plugins_dir() do

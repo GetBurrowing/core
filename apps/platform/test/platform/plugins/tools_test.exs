@@ -433,6 +433,92 @@ defmodule Platform.Plugins.ToolsTest do
     end
   end
 
+  describe "every node" do
+    # A second node stood in for as in Platform.Plugins.ClusterTest: the real
+    # peer-side functions against a second loader with its own directory and
+    # registry scope.
+    setup %{root: root} do
+      peer_dir = root <> "-peer"
+      File.mkdir_p!(peer_dir)
+
+      peer_loader =
+        start_supervised!(
+          {Loader, [name: nil, dir: peer_dir, registry_scope: :tools_test_peer]},
+          id: :tools_test_peer_loader
+        )
+
+      Application.put_env(:platform, :plugins_peer_nodes, [:"peer@stand-in"])
+
+      Application.put_env(:platform, :plugins_peer_rpc, fn
+        :"peer@stand-in", Loader, :call_peer_sync, args, _t ->
+          apply(Loader, :call_peer_sync, args ++ [[server: peer_loader]])
+
+        :"peer@stand-in", Platform.Plugins.Cluster, :local_file_presence, args, _t ->
+          apply(Platform.Plugins.Cluster, :local_file_presence, args ++ [peer_dir])
+      end)
+
+      on_exit(fn ->
+        Application.delete_env(:platform, :plugins_peer_nodes)
+        Application.delete_env(:platform, :plugins_peer_rpc)
+        Registry.with_scope(:tools_test_peer, fn -> Registry.forget("shared") end)
+        File.rm_rf!(peer_dir)
+      end)
+
+      %{peer_dir: peer_dir}
+    end
+
+    test "write reports which peers see the file; load and unload report every node", %{
+      ctx: ctx,
+      root: root,
+      peer_dir: peer_dir
+    } do
+      source = extension_source("Shared", "1.0.0")
+      path = "lib/shared/extension.ex"
+
+      assert {:ok, %{peers: %{"peer@stand-in" => "absent"}}} =
+               call(
+                 "plugin_write_file",
+                 %{"name" => "shared", "path" => path, "content" => source},
+                 ctx
+               )
+
+      # The other node's folder gets the files (a shared folder would have them already).
+      File.cp_r!(Path.join(root, "shared"), Path.join(peer_dir, "shared"))
+
+      assert {:ok, %{peers: %{"peer@stand-in" => "present"}}} =
+               call(
+                 "plugin_write_file",
+                 %{"name" => "shared", "path" => path, "content" => source},
+                 ctx
+               )
+
+      local = to_string(node())
+
+      assert {:ok, %{status: "on", nodes: nodes}} =
+               call("plugin_load", %{"name" => "shared"}, ctx)
+
+      assert nodes[local] == %{outcome: "on", version: "1.0.0", local: true}
+      assert nodes["peer@stand-in"] == %{outcome: "on", version: "1.0.0", local: false}
+
+      assert {:ok, %{nodes: again}} = call("plugin_load", %{"name" => "shared"}, ctx)
+
+      assert again["peer@stand-in"] == %{
+               outcome: "unchanged",
+               reason: "same_fingerprint",
+               local: false
+             }
+
+      assert {:ok, %{status: "off", nodes: off}} =
+               call("plugin_unload", %{"name" => "shared"}, ctx)
+
+      assert %{outcome: "off", reason: "Switched off", local: true} = off[local]
+      assert %{outcome: "off", reason: "Switched off", local: false} = off["peer@stand-in"]
+
+      assert Registry.with_scope(:tools_test_peer, fn -> Registry.active_module("shared") end) ==
+               nil
+    end
+  end
+
   describe "plugins off" do
     test "every tool but plugin_list refuses, and plugin_list says off", %{ctx: ctx} do
       Application.delete_env(:platform, :plugins_dir)
