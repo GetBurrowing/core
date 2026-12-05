@@ -205,8 +205,7 @@ defmodule Platform.Plugins.Tools do
   defp plugins_dir do
     case Config.plugins_dir() do
       nil ->
-        {:error, :plugins_off,
-         "runtime plugins are off on this install: #{Config.off_reason()}"}
+        {:error, :plugins_off, "runtime plugins are off on this install: #{Config.off_reason()}"}
 
       dir ->
         {:ok, dir}
