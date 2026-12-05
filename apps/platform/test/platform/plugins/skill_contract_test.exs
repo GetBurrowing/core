@@ -7,8 +7,12 @@ defmodule Platform.Plugins.SkillContractTest do
       and omits none of `Platform.Plugins.Contract.plugin_callbacks/0`;
     * its worked example, written to a plugin folder, loads through the REAL
       loader and comes up on, visible in More by the rail pattern it teaches;
-    * it carries the six visual-rule headings, and rule zero lists every
-      CSS custom property the ADR records as core's contract.
+    * it carries the seven visual-rule headings, and rule zero lists every
+      CSS custom property the ADR records as core's contract;
+    * its background-space sections name every public function of
+      `Platform.Plugins.Spaces` (task 01a246e2 stage 4), and its Summaries
+      worked example is the `summaries` fixture byte for byte and loads
+      through the real loader with its bundled skill.
 
   It also keeps the store section's return shapes true to
   `Platform.Plugins.Store` (task 01a241aa stage 6): every public store
@@ -24,11 +28,18 @@ defmodule Platform.Plugins.SkillContractTest do
     3. a new optional callback added to `Platform.Extension` without a skill
        line: "omits no plugin callback" fails;
     4. one return shape deleted from a store item in the skill: "each
-       function's item states each of its return shapes" fails.
+       function's item states each of its return shapes" fails;
+    5. one `Platform.Plugins.Spaces` function's name deleted from the skill,
+       or a new public function added to it: "names every public function of
+       Platform.Plugins.Spaces" fails.
   """
   use Platform.DataCase, async: false
 
   alias Platform.Plugins.{Contract, Loader, Registry, Skill}
+  alias Platform.Skills.ToolHandlers
+
+  @summaries_fixture Path.expand("../../fixtures/plugins/summaries", __DIR__)
+  @summaries_heading "## Worked example: a Summaries plugin with background spaces"
 
   @adr Path.expand("../../../../../docs/decisions/0065-runtime-plugins.md", __DIR__)
 
@@ -38,7 +49,8 @@ defmodule Platform.Plugins.SkillContractTest do
     "### Rule 2: status is never colour-only",
     "### Rule 3: truncation order, in plain CSS",
     "### Rule 4: the state checklist",
-    "### Rule 5: look first-class in More"
+    "### Rule 5: look first-class in More",
+    "### Rule 6: agent work stays visible, and conversations stay background"
   ]
 
   # The body between `heading` and the next heading of the same or a higher level.
@@ -249,8 +261,149 @@ defmodule Platform.Plugins.SkillContractTest do
     end
   end
 
+  describe "background spaces, agents and bundled skills" do
+    defp spaces_text do
+      section(Skill.body(), "## Background spaces") <>
+        section(Skill.body(), "## Working with agents")
+    end
+
+    # Every documented public function of `Platform.Plugins.Spaces`, at its
+    # highest arity (the one the skill names), like the `## Callbacks` check.
+    defp spaces_functions do
+      {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(Platform.Plugins.Spaces)
+
+      for({{:function, name, arity}, _, _, doc, _} <- docs, doc != :hidden, do: {name, arity})
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {name, arities} -> "#{name}/#{Enum.max(arities)}" end)
+    end
+
+    test "names every public function of Platform.Plugins.Spaces" do
+      functions = spaces_functions()
+      assert length(functions) >= 14
+      text = spaces_text()
+      missing = Enum.reject(functions, &(text =~ "`#{&1}`"))
+      assert missing == [], "the skill does not name #{inspect(missing)}"
+    end
+
+    test "names no Platform.Plugins.Spaces function that does not exist" do
+      named =
+        ~r/`([a-z_?!]+)\/(\d+)`/
+        |> Regex.scan(spaces_text())
+        |> Enum.map(fn [_, name, arity] -> "#{name}/#{arity}" end)
+        |> Enum.uniq()
+
+      assert named -- spaces_functions() == []
+    end
+
+    test "says plainly what hidden, the namespace check and the store do not protect" do
+      body = Skill.body()
+      assert body =~ "**A plugin runs with core's full authority.**"
+      assert body =~ "The namespace check only stops a plugin from *redefining*"
+      assert spaces_text() =~ "**Hidden is not a security boundary.**"
+      assert spaces_text() =~ "hidden from people\nsurfaces only"
+      assert spaces_text() =~ "`plugin_records` has no org\nscoping"
+      assert spaces_text() =~ "**Never link into Chat**"
+    end
+
+    test "says two seated agents cannot hand work to each other" do
+      assert section(Skill.body(), "## Working with agents") =~
+               "Two agents seated in one background space cannot hand work to each other"
+    end
+
+    test "leaves the agent and the reply's shape to the plugin" do
+      agents = section(Skill.body(), "## Working with agents")
+      assert agents =~ "core defines no agent role, assignment or reply format"
+    end
+
+    test "teaches bundled skills: front matter, reload, unload, org precedence" do
+      skills = section(Skill.body(), "## Bundling skills")
+      assert skills =~ "`skills/*.md`"
+      assert skills =~ "name: Summarising documents"
+      assert skills =~ "a reload with changed files updates them"
+      assert skills =~ "`plugin_unload`"
+      assert skills =~ "**An org skill with the same name always wins**"
+    end
+
+    test "rule 6 names the agent states and the provenance stamp" do
+      rule =
+        section(
+          Skill.body(),
+          "### Rule 6: agent work stays visible, and conversations stay background"
+        )
+
+      for text <- [
+            "<agent> is working · 2 min",
+            "<agent> couldn't finish.",
+            "<agent>'s answer couldn't be used. Ask again.",
+            "This needs an agent, and none is set up yet.",
+            "Showing earlier results",
+            "**The provenance stamp.**",
+            "Never style it as a chat"
+          ],
+          do: assert(rule =~ text, text)
+    end
+  end
+
+  describe "the Summaries worked example" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "skill-summaries-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+
+      on_exit(fn ->
+        Loader.unload("summaries")
+        Registry.forget("summaries")
+        File.rm_rf!(root)
+      end)
+
+      %{root: root}
+    end
+
+    test "is the summaries fixture byte for byte" do
+      example = section(Skill.body(), @summaries_heading)
+
+      fixture =
+        Enum.map_join(
+          ["lib/summaries/extension.ex", "lib/summaries/page.ex"],
+          "\n",
+          &File.read!(Path.join(@summaries_fixture, &1))
+        )
+
+      assert code_block(example, "elixir") <> "\n" == fixture
+
+      assert code_block(example, "markdown") <> "\n" ==
+               File.read!(Path.join(@summaries_fixture, "skills/summarising-documents.md"))
+    end
+
+    test "loads through the real loader with its bundled skill", %{root: root} do
+      example = section(Skill.body(), @summaries_heading)
+
+      for {path, source} <- [
+            {"lib/summaries/summaries.ex", code_block(example, "elixir")},
+            {"skills/summarising-documents.md", code_block(example, "markdown")}
+          ] do
+        full = Path.join([root, "summaries", path])
+        File.mkdir_p!(Path.dirname(full))
+        File.write!(full, source)
+      end
+
+      assert {:ok, Plugins.Summaries.Extension} = Loader.reload(root, "summaries")
+      assert Registry.status("summaries").status == :on
+      assert Enum.any?(Platform.Extensions.rail_items(), &(&1.key == :summaries))
+      assert %{live_view: Plugins.Summaries.Page} = Platform.Extensions.live_page_for("summaries")
+
+      {:ok, %{skills: skills}} = ToolHandlers.list(%{}, %{})
+      assert %{plugin: "summaries"} = Enum.find(skills, &(&1.name == "Summarising documents"))
+    end
+
+    test "names no agent: the canvas's sample name stays out" do
+      example = section(Skill.body(), @summaries_heading)
+      refute example =~ ~r/\bAda\b/
+      refute Skill.body() =~ ~r/\bAda\b/
+    end
+  end
+
   describe "the visual rules" do
-    test "carry the six headings" do
+    test "carry the seven headings" do
       for heading <- @visual_headings,
           do: assert(String.contains?(Skill.body(), "\n" <> heading <> "\n"), heading)
     end

@@ -685,7 +685,13 @@ defmodule PlatformWeb.ChatLiveCodeLineRatchetTest do
   # (`ChatListHooks.float_on_open/2`, before `clear_unread/2` zeroes the
   # count it reads) and clears it on `/chat` (`ChatListHooks.clear_floated/1`),
   # one pipeline line each; the logic lives in `ChatListHooks`.
-  @chat_live_code_line_count 2038
+  # Task 01a246e2 stage 2 (background spaces reached by link): +10, measured
+  # by this guard (2038 -> 2048). `handle_params/3` asks
+  # `BackgroundNotice.landing/3` before any load and branches three ways;
+  # the success path moved unchanged into `open_space_route/3`; mount seeds
+  # `@background_notice`. The decision, the notice and the render swap live
+  # in `PlatformWeb.ChatLive.BackgroundNotice`.
+  @chat_live_code_line_count 2048
 
   @doc """
   Count the CODE lines of a source file.

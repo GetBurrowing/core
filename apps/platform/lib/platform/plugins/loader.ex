@@ -56,6 +56,7 @@ defmodule Platform.Plugins.Loader do
 
   require Logger
 
+  alias Platform.Plugins.BundledSkills
   alias Platform.Plugins.Config
   alias Platform.Plugins.Loader.Checks
   alias Platform.Plugins.Namespace
@@ -312,6 +313,7 @@ defmodule Platform.Plugins.Loader do
       {:ok, module, beams, children_pid} ->
         swap_in(name, module, beams, children_pid, previous)
         Registry.put_fingerprint(name, fingerprint)
+        BundledSkills.on_load(name, plugin_dir)
         {:ok, module}
 
       {:error, reason, text, stage} ->
@@ -428,6 +430,7 @@ defmodule Platform.Plugins.Loader do
         error: nil,
         last_error: nil,
         version: version(module),
+        page_access: Platform.Plugins.page_access_of(module),
         loaded_at: DateTime.utc_now(),
         attempted_at: DateTime.utc_now(),
         core_commit: Platform.BuildInfo.commit()
@@ -502,6 +505,8 @@ defmodule Platform.Plugins.Loader do
         attempted_at: DateTime.utc_now()
       })
     )
+
+    BundledSkills.remove(name)
   end
 
   defp base_status(name) do
@@ -538,7 +543,8 @@ defmodule Platform.Plugins.Loader do
 
   @doc """
   Switches plugin `name` off: stops its processes, removes it from the
-  active list, purges its modules and broadcasts `{:plugin_changed, name, :off}`.
+  active list, purges its modules, archives its background spaces
+  (`Platform.Plugins.Removal`), removes its skills and broadcasts `{:plugin_changed, name, :off}`.
   """
   @spec unload(String.t()) :: :ok
   def unload(name) when is_binary(name) do
@@ -547,6 +553,8 @@ defmodule Platform.Plugins.Loader do
     Registry.drop_active(name)
     Registry.put_children_pid(name, nil)
     if valid_name?(name), do: purge_namespace(namespace(name))
+    Platform.Plugins.Removal.on_unload(name)
+    BundledSkills.remove(name)
     Registry.put_beams(name, [])
     Registry.put_fingerprint(name, nil)
 

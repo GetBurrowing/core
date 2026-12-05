@@ -62,7 +62,7 @@ defmodule Platform.Plugins.Tools do
   alias Platform.Agents.Agent
   alias Platform.Federation
   alias Platform.Federation.ResultBound
-  alias Platform.Plugins.{ChangeAnnouncer, Cluster, Config, Files, Loader, Registry}
+  alias Platform.Plugins.{ChangeAnnouncer, Cluster, Config, Files, Loader, Registry, Spaces}
   alias Platform.Repo
 
   @permission "plugins.manage"
@@ -229,11 +229,26 @@ defmodule Platform.Plugins.Tools do
 
     with {:ok, _dir} <- plugins_dir(),
          :ok <- Files.check_name(name) do
+      # `Loader.unload/1` archives the plugin's background spaces on every
+      # node (`Platform.Plugins.Removal`); the shared table makes the
+      # before/after live count the number this call archived.
+      live_before = Spaces.count(name)
       synced = Cluster.sync(name, :unload)
 
       case synced.local do
-        :ok -> {:ok, %{name: name, status: "off", nodes: describe_nodes(synced)}}
-        {:error, reason, text} -> {:error, :failed, "#{reason}: #{text}"}
+        :ok ->
+          archived = max(live_before - Spaces.count(name), 0)
+
+          {:ok,
+           %{
+             name: name,
+             status: "off",
+             archived_spaces: archived,
+             nodes: describe_nodes(synced)
+           }}
+
+        {:error, reason, text} ->
+          {:error, :failed, "#{reason}: #{text}"}
       end
     end
   end

@@ -66,9 +66,9 @@ defmodule Platform.Federation.PluginTools do
       ),
       definition(
         "plugin_unload",
-        "Switch plugin `name` off on every core node: stop its processes and remove it from the app. Its files and stored records stay.",
+        "Switch plugin `name` off on every core node: stop its processes and remove it from the app. Its background spaces are archived (kept, not deleted; the plugin's next get-or-create for a key revives that space). Its files and stored records stay.",
         %{name: req("string", name_rule())},
-        "name, status (off), nodes (%{node => %{outcome: off | unchanged | skipped | unreachable, reason, local}}; connected nodes only, a node that left the cluster is not listed)",
+        "name, status (off), archived_spaces (how many of its live background spaces this call archived), nodes (%{node => %{outcome: off | unchanged | skipped | unreachable, reason, local}}; connected nodes only, a node that left the cluster is not listed)",
         "When an admin asks to switch a plugin off, or before deleting its files."
       )
     ]
