@@ -207,7 +207,20 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # this exemption must be revisited when those land — either the
     # scanner call sites wrap in `rescue DBConnection.OwnershipError`
     # or the test-injection seam swaps in a stub.
-    "lib/platform/security/sweeper.ex"
+    "lib/platform/security/sweeper.ex",
+
+    # `Platform.Plugins.Tools.announce_changed/3` (task 01a2445a stage 4)
+    # gives the cluster's peers who changed a plugin, then broadcasts
+    # `{:plugin_changed, name, :changed_by}`. The spawned body makes
+    # `:plugins_peer_rpc` calls (`:erpc` in production, where the peer's
+    # loader sets an in-memory status in its own process on its own node)
+    # and one PubSub broadcast; it never calls `Repo`. In test env the rpc
+    # stand-ins only send messages or call a registry-scoped loader whose
+    # `put_status_local` writes no row. Its own `rescue`/`catch` logs and
+    # drops every failure. Exercised by the "who changed it" cases in
+    # test/platform/plugins/tools_test.exs (async: false, drained by
+    # DataCase's `await_supervised_writes/1`).
+    "lib/platform/plugins/tools.ex"
   ]
 
   # Explicit list of `:start_*` flags the Platform.Application boot

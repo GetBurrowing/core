@@ -25,7 +25,8 @@ defmodule Platform.Plugins.Cluster do
   loader's `{:plugin_changed, name, :reloaded | :off}` broadcast stays, for
   open pages; `{:plugin_changed, name, :changed_by}` follows once a tool
   call has recorded who changed the plugin, on this node and on every peer
-  (`mark_changed_on_peers/3`). Phoenix.PubSub already delivers it to every node, so an open
+  the call did not find unreachable (`mark_changed_on_peers/3`, in a
+  supervised task after the tool has replied). Phoenix.PubSub already delivers it to every node, so an open
   page on a peer hears this node's broadcast BEFORE its own loader has
   acted: a plugin page there shows "<Title> was updated. Reload to keep
   editing." (or "unavailable") while that node still serves the previous
@@ -37,7 +38,7 @@ defmodule Platform.Plugins.Cluster do
   ## Which nodes
 
   `Node.list/0`, or `config :platform, :plugins_peer_nodes` (a list; test
-  seam), or `opts[:nodes]`.
+  seam), or `opts[:nodes]`. `opts[:rpc]` replaces the transport for one call.
   """
 
   require Logger
@@ -170,11 +171,30 @@ defmodule Platform.Plugins.Cluster do
   {:error, reason, text} | {:unreachable, reason}}`; empty with no peers.
   Never raises. A peer that left the cluster is not asked.
 
-  `opts`: `:nodes` (peers to ask), `:timeout_ms`.
+  `opts`: `:nodes` (peers to ask), `:timeout_ms`, `:rpc`; `peer_opts/1`
+  resolves all three at once.
   """
   @spec mark_changed_on_peers(String.t(), map(), keyword()) :: %{node() => term()}
   def mark_changed_on_peers(name, by, opts \\ []) do
     ask_peers(opts, Loader, :peer_mark_changed, [name, by])
+  end
+
+  @doc """
+  The peers, per-node timeout and transport a call made now would use, as
+  `[nodes:, timeout_ms:, rpc:]` options, without every node named in `skip`
+  (atoms or strings). A caller that asks the peers from another process
+  resolves them first, so that process asks exactly the nodes this call
+  saw, and can leave out a node this call already found unreachable.
+  """
+  @spec peer_opts([node() | String.t()]) :: keyword()
+  def peer_opts(skip \\ []) do
+    skip = MapSet.new(skip, &to_string/1)
+
+    [
+      nodes: Enum.reject(peers([]), &MapSet.member?(skip, to_string(&1))),
+      timeout_ms: timeout_ms([]),
+      rpc: rpc()
+    ]
   end
 
   # ── Transport ────────────────────────────────────────────────────────
@@ -182,7 +202,7 @@ defmodule Platform.Plugins.Cluster do
   defp ask_peers(opts, module, fun, args) do
     nodes = peers(opts)
     timeout = timeout_ms(opts)
-    rpc = rpc()
+    rpc = Keyword.get_lazy(opts, :rpc, &rpc/0)
 
     nodes
     |> Task.async_stream(

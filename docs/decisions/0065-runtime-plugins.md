@@ -643,6 +643,9 @@ unsigned plugin would be switched off there like any other failure.
   to every connected peer's in-memory status
   (`Platform.Plugins.Cluster.mark_changed_on_peers/3`), then announced once
   as `{:plugin_changed, name, :changed_by}` so open admin pages re-read it.
+  The peers' marks and the announcement run in a supervised task after the
+  tool has replied, and skip a peer the same call found unreachable, so a
+  frozen node costs a call one per-node timeout.
 - A plugin whose processes crash past their restart limit stops quietly. Its
   temporary supervisor is not restarted and its status stays "on". Since
   stage 3, the admin page adds "Its background processes have stopped." for
