@@ -87,6 +87,31 @@ defmodule Platform.Federation.PrototypeTools do
         when_to_use: "Before prototype_rollback, or to find a version's URL."
       },
       %{
+        name: "prototype_files",
+        description:
+          "Read a prototype version's source: without path, the version's file list; with path, that file's text (HTML, JS, CSS, JSON, SVG, Markdown) or, for any other file, its metadata only. Read-only.",
+        parameters: %{
+          prototype_id: %{type: "string", required: true, description: "Prototype UUID."},
+          version: %{
+            type: "integer",
+            required: false,
+            description: "Version number to read. Default: the version latest points at."
+          },
+          path: %{
+            type: "string",
+            required: false,
+            description:
+              "A file path exactly as the file list shows it, e.g. \"index.html\". Omit to list the files."
+          }
+        },
+        returns:
+          "Without path: %{prototype_id, version, entry_path, files: [%{path, bytes, content_type}], total, has_more} (every file; has_more is always false). With path: %{prototype_id, version, path, bytes, content_type, text, content, truncated} — text is false and content nil for a binary file.",
+        limitations:
+          "not_found for an unknown id, a prototype outside your org scope (existence is not disclosed), a version retention removed or that does not exist, and a path not in the version. Text is returned only for .html, .htm, .js, .mjs, .css, .json, .svg and .md files and is capped at 200000 bytes: a longer file returns its first 200000 bytes with truncated: true. Images, fonts and other binaries return metadata only.",
+        when_to_use:
+          "To read what a prototype does before turning it into something else, e.g. a runtime plugin."
+      },
+      %{
         name: "prototype_rollback",
         description:
           "Point a prototype's latest at an earlier version. Nothing is copied; /proto/<id>/latest/ then redirects to that version. Same install policy as publishing.",

@@ -887,6 +887,7 @@ defmodule Platform.ExtensionsTest do
       {"burrow_run_describe", "code_mode"},
       {"prototype_publish", "prototype"},
       {"prototype_versions", "prototype"},
+      {"prototype_files", "prototype"},
       {"prototype_rollback", "prototype"}
     ]
 
@@ -1065,7 +1066,12 @@ defmodule Platform.ExtensionsTest do
     # without the flag, so both tool-definition digests move. Names,
     # bundles and the kind digests are unchanged. Measured on the test host
     # at the stage's branch.
-    @main_tool_digest_off "65190ddaf7f3b1b0c4aa5d883631597c85c0a5260653f4171bb35ff0ebb6748d"
+    #
+    # Re-pinned by task 01a246ee stage 1: the read-only `prototype_files`
+    # joins the `prototype` bundle after `prototype_versions`, so both
+    # tool-definition digests move. Bundles and the kind digests are
+    # unchanged. Measured on the test host at the stage's branch.
+    @main_tool_digest_off "59e376d8938518729e2043aa4a9b120cff677d3a5e54122035775dac544d32bc"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
@@ -1421,7 +1427,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
              ] == [
                @main_tool_digest_off,
-               "692f8567dbebc64d72e5cf5315035c1ed923dccc2ea8f4d50659d8c8fa8b733b"
+               "3b3374314814f2e7404d03bdc546c8e4d67f7390ab3767f093683478b6a5cd10"
              ]
     end
 

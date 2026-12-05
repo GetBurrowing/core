@@ -206,7 +206,8 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # +6 the `plugins` bundle (plugin_list, plugin_read_file,
       # plugin_write_file, plugin_delete_file, plugin_load, plugin_unload),
       # task 01a241aa stage 4.
-      assert length(tools) == 166
+      # +1 read-only `prototype_files` in `prototype` (task 01a246ee stage 1).
+      assert length(tools) == 167
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names

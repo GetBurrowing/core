@@ -267,7 +267,11 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # reads each under its declared key only and Platform.Plugins.Files refuses
   # an absent one (invalid_name / invalid_path / invalid_content); no alias,
   # no context fallback, no absence default.
-  @surveyed_required_count 245
+  # +1 adds `prototype_files`' `prototype_id` (task 01a246ee stage 1). HONEST:
+  # `Platform.Prototypes.Tools` reads it under its declared key only
+  # (`fetch_in_scope/2` -> `require_string/2`) and refuses an absent value
+  # with `invalid_argument` before any read. No alias, no context fallback.
+  @surveyed_required_count 246
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather

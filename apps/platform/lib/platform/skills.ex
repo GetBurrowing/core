@@ -234,6 +234,15 @@ defmodule Platform.Skills do
         name: Platform.Plugins.Skill.name(),
         description: Platform.Plugins.Skill.description(),
         content: Platform.Plugins.Skill.body()
+      },
+      # Task 01a246ee stage 1 (`0065-runtime-plugins.md`): the recipe for
+      # turning a published prototype into a runtime plugin, seeded by
+      # migration 20261205190000's `seed_defaults()` call; the body is a
+      # module so its drift test can read it.
+      %{
+        name: Platform.Plugins.PrototypeSkill.name(),
+        description: Platform.Plugins.PrototypeSkill.description(),
+        content: Platform.Plugins.PrototypeSkill.body()
       }
     ]
   end
