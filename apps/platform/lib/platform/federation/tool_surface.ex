@@ -828,7 +828,7 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{count, total, has_more, skills: [%{id, slug, name, description, plugin, content_size, inserted_at, updated_at}]} — `plugin` is the runtime plugin that bundles the skill (nil for the install's own). `count` and `total` are both the number of matching skills returned (every match); `has_more` is always false here unless a server-side payload cap dropped records.",
+          "%{count, total, has_more, skills: [%{id, slug, name, description, content_size, inserted_at, updated_at}]} — `count` and `total` are both the number of matching skills returned (every match); `has_more` is always false here unless a server-side payload cap dropped records.",
         limitations:
           "Returns every matching skill in one call — no pagination. Content body is omitted; fetch with skill_get.",
         when_to_use:
@@ -849,8 +849,7 @@ defmodule Platform.Federation.ToolSurface do
             description: "Skill UUID (alternative lookup key)."
           }
         },
-        returns:
-          "%{id, slug, name, description, plugin, content, inserted_at, updated_at} — `plugin` is the runtime plugin that bundles the skill, else nil.",
+        returns: "%{id, slug, name, description, content, inserted_at, updated_at}",
         limitations: "Exactly one of `slug` or `id` is required.",
         when_to_use:
           "After skill_list has told you the skill exists and you want to read it; before skill_upsert to fetch current content for editing."

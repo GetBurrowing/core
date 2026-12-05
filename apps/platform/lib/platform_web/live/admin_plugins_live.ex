@@ -44,6 +44,11 @@ defmodule PlatformWeb.AdminPluginsLive do
     * B1, B2: "N background conversations" (non-archived only), as plain
       text, on On and Off rows alike; on an Off row it sits under the reason.
 
+  The canvas names `warning` and `secondary` for these lines. This page is
+  held to base-content and subtle text (`AdminReskinSourceGuardTest`), so a
+  warning line is base-content words beside a `bg-warning` marker, like the
+  On/Off dot, and the count is `text-subtle`, the page's quiet text.
+
   A plugin that is on but whose own processes have stopped (they crashed
   past their restart limit; ADR 0065 "Limits") adds one line saying so,
   because the status alone still reads On.
@@ -317,21 +322,32 @@ defmodule PlatformWeb.AdminPluginsLive do
                 </span>
               </div>
 
+              <%!-- The admin re-skin allows only base-content and subtle text
+                   (AdminReskinSourceGuardTest), so "warning" is a warning-
+                   coloured marker beside words that say it, as the On/Off dot. --%>
               <p
                 :for={warning <- row.skill_warnings}
-                class="mt-1 break-words text-sm text-warning"
+                class="mt-1 flex min-w-0 items-baseline gap-1.5 text-sm text-base-content"
                 data-role="plugin-skill-warning"
               >
-                <%= if warning.file do %>
-                  Skill "<span class="font-mono">{warning.file}</span>" wasn't loaded: {warning.text}.
-                <% else %>
-                  {warning.text}
-                <% end %>
+                <span
+                  class="inline-block size-2 shrink-0 rounded-full bg-warning"
+                  data-role="plugin-skill-warning-mark"
+                  aria-hidden="true"
+                >
+                </span>
+                <span class="min-w-0 break-words">
+                  <%= if warning.file do %>
+                    Skill "<span class="font-mono">{warning.file}</span>" wasn't loaded: {warning.text}.
+                  <% else %>
+                    {warning.text}
+                  <% end %>
+                </span>
               </p>
 
               <p
                 :if={row.background_count}
-                class="mt-1 text-sm text-secondary"
+                class="mt-1 text-sm text-subtle"
                 data-role="plugin-background-count"
               >
                 <span class="shrink-0 whitespace-nowrap">

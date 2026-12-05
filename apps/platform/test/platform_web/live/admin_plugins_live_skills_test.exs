@@ -138,7 +138,17 @@ defmodule PlatformWeb.AdminPluginsLiveSkillsTest do
            |> element("#plugin-summaries [data-role='plugin-skill-warning'] .font-mono")
            |> render() =~ "skills/z-broken.md"
 
-    # B1: singular, secondary, plain text.
+    # Warning, never colour-only: a bg-warning marker beside the words.
+    marks =
+      view
+      |> render()
+      |> Floki.parse_document!()
+      |> Floki.find("#plugin-summaries [data-role='plugin-skill-warning-mark']")
+
+    assert length(marks) == 2
+    assert Enum.all?(marks, &(Floki.attribute(&1, "class") |> hd() =~ "bg-warning"))
+
+    # B1: singular, quiet (text-subtle), plain text.
     assert texts(view, "#plugin-summaries [data-role='plugin-background-count']") == [
              "1 background conversation"
            ]
@@ -146,7 +156,7 @@ defmodule PlatformWeb.AdminPluginsLiveSkillsTest do
     count_html =
       view |> element("#plugin-summaries [data-role='plugin-background-count']") |> render()
 
-    assert count_html =~ "text-secondary"
+    assert count_html =~ "text-subtle"
     assert count_html =~ ~r{<span class="shrink-0 whitespace-nowrap">\s*1\s*</span>}
     refute count_html =~ "<a "
 
