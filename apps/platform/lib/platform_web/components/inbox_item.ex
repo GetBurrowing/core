@@ -88,14 +88,15 @@ defmodule PlatformWeb.Components.InboxItem do
     doc: "An `update_held` row's hold state (`Platform.Inbox.update_hold_states/1`)."
 
   def inbox_item(assigns) do
-    {fault, body} = UpdateHeldRow.split_body(assigns.item, assigns.update_hold)
+    hold = Map.get(assigns, :update_hold)
+    {fault, body} = UpdateHeldRow.split_body(assigns.item, hold)
 
     assigns =
-      assign(assigns,
+      put_assigns(assigns,
+        update_hold: hold,
         fault: fault,
         body: body,
-        held_action?:
-          assigns.item.kind == "update_held" and UpdateHeldRow.open?(assigns.update_hold)
+        held_action?: assigns.item.kind == "update_held" and UpdateHeldRow.open?(hold)
       )
 
     ~H"""
@@ -325,6 +326,12 @@ defmodule PlatformWeb.Components.InboxItem do
   end
 
   # ── Helpers ────────────────────────────────────────────────────────────
+
+  # A caller may render this component as a plain function with a bare map
+  # (no change tracking, and without the optional attrs), so set derived
+  # values through `assign/2` only when the map is a real assigns map.
+  defp put_assigns(%{__changed__: _} = assigns, values), do: assign(assigns, values)
+  defp put_assigns(assigns, values), do: Map.merge(assigns, Map.new(values))
 
   defp unread?(%Item{read_at: nil}), do: true
   defp unread?(%Item{}), do: false

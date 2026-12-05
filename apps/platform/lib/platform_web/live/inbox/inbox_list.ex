@@ -280,12 +280,22 @@ defmodule PlatformWeb.Inbox.InboxList do
             {InboxItem.relative_time(@item.inserted_at)}
           </time>
         </span>
+        <%!-- A held update's failed try (task 01a24683 stage 2). The status-dot
+             rule below applies: the words stay body text and an `error` dot
+             carries the colour, because error text fails 4.5:1 on base-200
+             in some variants. --%>
         <span
           :if={@fault}
           data-role="update-held-fault"
-          class="mt-0.5 block break-words text-sm text-error"
+          class="mt-0.5 flex items-start gap-1.5 break-words text-sm text-base-content"
         >
-          {@fault}
+          <span
+            class="mt-1.5 size-2 shrink-0 rounded-full bg-error"
+            aria-hidden="true"
+            data-role="update-held-fault-dot"
+          >
+          </span>
+          <span>{@fault}</span>
         </span>
         <%!-- No `block` here: Tailwind emits `.block` after `.line-clamp-2`,
              so display: block would win and the clamp would not apply. --%>

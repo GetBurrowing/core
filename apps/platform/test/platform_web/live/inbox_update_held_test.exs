@@ -92,7 +92,7 @@ defmodule PlatformWeb.InboxUpdateHeldTest do
     assert LazyHTML.text(doc) =~ "Update waiting"
   end
 
-  test "a failed backup: the sentence renders in error and the action stays", %{
+  test "a failed backup: the sentence carries the error slot and the action stays", %{
     conn: conn,
     admin: admin
   } do
@@ -100,8 +100,13 @@ defmodule PlatformWeb.InboxUpdateHeldTest do
     sweep!(%{last_result: "refused", last_request: %{reason: "dump_failed"}}, @day2)
     doc = inbox(conn, admin)
 
-    faults = LazyHTML.query(doc, ~s([data-role="update-held-fault"].text-error))
+    faults = LazyHTML.query(doc, ~s([data-role="update-held-fault"]))
     assert Enum.count(faults) == 2
+    # Desktop row (base-100 ground): the sentence in the error slot.
+    assert count(doc, ~s(#inbox-review-list [data-role="update-held-fault"].text-error)) == 1
+    # Phone row (base-200 ground): body text with the error dot, the list's
+    # status-dot rule.
+    assert count(doc, ~s(#inbox-phone [data-role="update-held-fault-dot"].bg-error)) == 1
 
     for fault <- faults do
       assert LazyHTML.text(fault) =~
