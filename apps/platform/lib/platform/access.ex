@@ -768,8 +768,8 @@ defmodule Platform.Access do
   to the entry's declared rail permission. True only when
   `holds_anywhere?/2` holds AND, for a guest scope (`Scope.guest?/1`), the
   entry carries `guest_admissible: true`. An unknown key or a nil scope is
-  `false` (fail closed). This is the one rail and module-visibility
-  decision; the rail, and later members' mount gate and plug, call it.
+  `false` (fail closed). The rail, and members' mount gate and plug, call
+  it; once the entry is found it delegates to `module_access_for?/3`.
   """
   @spec module_access?(Scope.t() | nil, atom(), String.t() | nil) :: boolean()
   def module_access?(scope, module_key, permission \\ nil)
@@ -780,12 +780,31 @@ defmodule Platform.Access do
         false
 
       entry ->
-        holds_anywhere?(scope, permission || entry.permission) and
-          (entry.guest_admissible or not Scope.guest?(scope))
+        module_access_for?(scope, permission || entry.permission, entry.guest_admissible)
     end
   end
 
   def module_access?(_scope, _module_key, _permission), do: false
+
+  @doc """
+  May `scope` open a module gated by `permission`, which admits guests only
+  when `guest_admissible` is true? This is the one rail and module-visibility
+  decision: `module_access?/3` delegates here once it has found the rail
+  entry, and a caller holding the permission and guest flag without a
+  registered rail entry (a plugin that is switched off) calls it directly.
+
+  True only when `holds_anywhere?/2` holds AND, for a guest scope
+  (`Scope.guest?/1`), `guest_admissible` is `true`. A nil scope or a
+  non-binary permission is `false` (fail closed).
+  """
+  @spec module_access_for?(Scope.t() | nil, String.t(), boolean()) :: boolean()
+  def module_access_for?(%Scope{} = scope, permission, guest_admissible)
+      when is_binary(permission),
+      do:
+        holds_anywhere?(scope, permission) and
+          (guest_admissible == true or not Scope.guest?(scope))
+
+  def module_access_for?(_scope, _permission, _guest_admissible), do: false
 
   @doc """
   Restricted channels the actor cannot read, in ONE query including org ancestry,
