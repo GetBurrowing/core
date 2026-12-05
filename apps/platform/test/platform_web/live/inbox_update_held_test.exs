@@ -78,7 +78,11 @@ defmodule PlatformWeb.InboxUpdateHeldTest do
 
     for action <- actions do
       assert LazyHTML.text(action) =~ "Open Updates"
-      assert LazyHTML.attribute(action, "aria-label") == ["Open Updates to review the waiting update"]
+
+      assert LazyHTML.attribute(action, "aria-label") == [
+               "Open Updates to review the waiting update"
+             ]
+
       assert LazyHTML.attribute(action, "href") == ["/admin/updates#held"]
     end
 

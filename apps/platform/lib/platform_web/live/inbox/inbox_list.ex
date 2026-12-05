@@ -193,7 +193,9 @@ defmodule PlatformWeb.Inbox.InboxList do
             <%!-- An open held update's action (task 01a24683 stage 2): a
                  SIBLING of the row link, under the row's text column. --%>
             <div
-              :if={item.kind == "update_held" and UpdateHeldRow.open?(Map.get(@update_holds, item.id))}
+              :if={
+                item.kind == "update_held" and UpdateHeldRow.open?(Map.get(@update_holds, item.id))
+              }
               class="pb-3 pl-[72px] pr-[18px]"
             >
               <UpdateHeldRow.open_action />
@@ -234,7 +236,9 @@ defmodule PlatformWeb.Inbox.InboxList do
     body = body(assigns.item, author_slot)
 
     body =
-      if fault, do: body |> String.replace_prefix(fault, "") |> String.trim() |> blank_nil(), else: body
+      if fault,
+        do: body |> String.replace_prefix(fault, "") |> String.trim() |> blank_nil(),
+        else: body
 
     assigns =
       assigns

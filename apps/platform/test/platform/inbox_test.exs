@@ -1958,7 +1958,10 @@ defmodule Platform.InboxTest do
       user = insert_user()
       source_id = Ecto.UUID.generate()
       row = held_row!(user, source_id)
-      {:ok, 1} = Inbox.update_by_source("update_hold", source_id, %{title: String.duplicate("a", 300)})
+
+      {:ok, 1} =
+        Inbox.update_by_source("update_hold", source_id, %{title: String.duplicate("a", 300)})
+
       title = Repo.get!(Item, row.id).title
       assert String.length(title) == 255
       assert String.ends_with?(title, "…")
@@ -1979,7 +1982,10 @@ defmodule Platform.InboxTest do
                body: nil
              })
 
-      assert Inbox.source_copy_differs?("update_hold", source_id, %{title: "New", body: "Old body"})
+      assert Inbox.source_copy_differs?("update_hold", source_id, %{
+               title: "New",
+               body: "Old body"
+             })
     end
   end
 end

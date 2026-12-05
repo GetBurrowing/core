@@ -219,7 +219,10 @@ defmodule PlatformWeb.Components.InboxItem do
 
       <%!-- An open held update's action (task 01a24683 stage 2): a sibling
            of the open control on its own line, never inside it. --%>
-      <div :if={@held_action?} class={["basis-full pb-3 pr-4", if(@selectable, do: "pl-12", else: "pl-4")]}>
+      <div
+        :if={@held_action?}
+        class={["basis-full pb-3 pr-4", if(@selectable, do: "pl-12", else: "pl-4")]}
+      >
         <UpdateHeldRow.open_action />
       </div>
     </li>
