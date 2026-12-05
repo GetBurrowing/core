@@ -142,6 +142,88 @@ defmodule PlatformWeb.InboxUpdateHeldTest do
     assert count(doc, ".hero-clock") == 2
   end
 
+  # Stage 5 (e2e case 7003): the title is the whole notice, so it wraps on
+  # both rows and is never single-line `truncate`. LiveViewTest cannot measure
+  # layout; this is the structural guard, and the browser measurement
+  # (scrollWidth <= clientWidth at 1280 and 375) is the stage's evidence.
+  # Mutation: put `truncate` back on either title and this goes red.
+  @desktop_title ~s(#inbox-review-list [data-item-kind="update_held"] [data-role="inbox-item-title"])
+  @phone_title ~s(#inbox-phone [data-item-kind="update_held"] [data-role="inbox-row-author"])
+
+  defp title_classes(doc, selector) do
+    doc
+    |> LazyHTML.query(selector)
+    |> Enum.map(fn el ->
+      [class] = LazyHTML.attribute(el, "class")
+      {LazyHTML.text(el) |> String.trim(), String.split(class)}
+    end)
+  end
+
+  defp assert_titles_wrap(doc, expected) do
+    for selector <- [@desktop_title, @phone_title] do
+      titles = title_classes(doc, selector)
+      assert Enum.sort(Enum.map(titles, &elem(&1, 0))) == Enum.sort(expected), selector
+
+      for {text, classes} <- titles do
+        refute "truncate" in classes, "#{selector} truncates #{inspect(text)}"
+        assert "whitespace-normal" in classes, "#{selector} does not wrap #{inspect(text)}"
+        assert "break-words" in classes, "#{selector} does not break #{inspect(text)}"
+      end
+    end
+  end
+
+  test "every update_held title wraps on both rows: N1, N5a, N3 and N4", %{
+    conn: conn,
+    admin: admin
+  } do
+    sweep!(%{}, @day1)
+    assert_titles_wrap(inbox(conn, admin), ["An update is waiting for you"])
+
+    sweep!(%{last_result: "refused", last_request: %{reason: "dump_failed"}}, @day2)
+    assert_titles_wrap(inbox(conn, admin), ["An update is waiting for you"])
+
+    sweep!(%{available: %{digest: @digest_b}}, @day2)
+
+    assert_titles_wrap(inbox(conn, admin), [
+      "An update is waiting for you",
+      "Replaced by a newer update"
+    ])
+
+    sweep!(%{last_result: "ok", available: nil, last_request: nil}, @day2)
+
+    assert_titles_wrap(inbox(conn, admin), [
+      "Replaced by a newer update",
+      "Updated on 23 Nov. Nothing more to do."
+    ])
+  end
+
+  test "another kind's title keeps its single-line truncate on both rows", %{
+    conn: conn,
+    admin: admin
+  } do
+    {:ok, _} =
+      Platform.Inbox.emit(%{
+        user_id: admin.id,
+        kind: "chat_mention",
+        source_type: "chat_message",
+        source_id: Ecto.UUID.generate(),
+        title: "You were mentioned",
+        body: "Alex mentioned you",
+        url: "/chat/general?message=#{Ecto.UUID.generate()}"
+      })
+
+    doc = inbox(conn, admin)
+
+    for selector <- [
+          ~s(#inbox-review-list [data-item-kind="chat_mention"] [data-role="inbox-item-title"]),
+          ~s(#inbox-phone [data-item-kind="chat_mention"] [data-role="inbox-row-author"])
+        ] do
+      assert [{_text, classes}] = title_classes(doc, selector)
+      assert "truncate" in classes, selector
+      refute "whitespace-normal" in classes, selector
+    end
+  end
+
   test "a root member's Inbox shows none of it", %{conn: conn} do
     sweep!(%{}, @day1)
     n = System.unique_integer([:positive])

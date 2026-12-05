@@ -174,7 +174,8 @@ defmodule PlatformWeb.Components.InboxItem do
 
           <span
             class={[
-              "mt-1 block truncate text-sm text-base-content",
+              "mt-1 block text-sm text-base-content",
+              UpdateHeldRow.title_fit(@item),
               if(unread?(@item), do: "font-semibold", else: "font-normal")
             ]}
             data-role="inbox-item-title"

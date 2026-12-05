@@ -25,6 +25,17 @@ defmodule PlatformWeb.Components.UpdateHeldRow do
   def open?(%{state: :open}), do: true
   def open?(_hold), do: false
 
+  @doc """
+  How the row's title fits its slot. An `update_held` title wraps: its N4
+  sentence (`Updated on 22 Nov. Nothing more to do.`) is wider than the
+  desktop list column (212px) and the phone author slot, and it is the whole
+  notice, so a single-line `truncate` cut it mid-sentence (stage 5, e2e case
+  7003). Every other kind keeps its single-line `truncate`.
+  """
+  @spec title_fit(Item.t()) :: String.t()
+  def title_fit(%Item{kind: "update_held"}), do: "whitespace-normal break-words"
+  def title_fit(_item), do: "truncate"
+
   @doc "The kind glyph's colour class for an `update_held` row."
   def icon_tone(%Item{kind: "update_held"}, hold), do: if(open?(hold), do: "text-warning")
   def icon_tone(_item, _hold), do: nil

@@ -24,7 +24,9 @@ defmodule PlatformWeb.Inbox.InboxList do
       space label (prototype :600, "Pixel · #design"). In a DM, where the space
       label is the author's own name, it reads "{author} · DM" (prototype
       :601). With no author, the space label alone. For a task or meeting row, the task or meeting title
-      (`Inbox.source_titles/1`); with none, the row's own title.
+      (`Inbox.source_titles/1`); with none, the row's own title. One line,
+      truncated, except an `update_held` row's, which wraps
+      (`UpdateHeldRow.title_fit/1`): its title is the whole notice.
     * **Body**: the excerpt or summary (`item.body`, else `item.title` when
       the title is not already in the author slot), two lines at most,
       `text-base-content` when unread and `text-subtle` when read.
@@ -269,7 +271,10 @@ defmodule PlatformWeb.Inbox.InboxList do
         <span class="flex items-baseline gap-2">
           <b
             data-role="inbox-row-author"
-            class="min-w-0 flex-1 truncate text-[15px] font-semibold text-base-content"
+            class={[
+              "min-w-0 flex-1 text-[15px] font-semibold text-base-content",
+              UpdateHeldRow.title_fit(@item)
+            ]}
           >
             {@author_slot}
           </b>
