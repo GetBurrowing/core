@@ -34,6 +34,7 @@ defmodule PlatformWeb.ChatLive.ReadScope do
   alias Platform.Access.Scope
   alias Platform.Chat
   alias Platform.Chat.ExternalScope
+  alias Platform.Chat.PeopleVisible
 
   @doc "The `{read_scope, external?}` pair for a ChatLive mount. See the moduledoc."
   @spec resolve(term(), binary(), boolean()) :: {Scope.t() | ExternalScope.t() | nil, boolean()}
@@ -121,7 +122,8 @@ defmodule PlatformWeb.ChatLive.ReadScope do
   def conversations(user_id, scope) do
     user_id
     |> Chat.list_user_conversations(scope: scope)
-    |> Enum.filter(&(&1.kind in ["dm", "group"]))
+    # dm and group, by the one people-visible rule (task 01a246e2 stage 2).
+    |> Enum.filter(&PeopleVisible.visible?(&1, kinds: PeopleVisible.kinds() -- ["channel"]))
   end
 
   # LiveAuth builds `@access_scope` from `:current_user_record`; ChatLive

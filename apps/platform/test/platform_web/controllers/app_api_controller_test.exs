@@ -675,6 +675,30 @@ defmodule PlatformWeb.AppApiControllerTest do
       refute owned.id in ids
     end
 
+    # Task 01a246e2 stage 2 (people-visible rule, surface 9): a runtime
+    # plugin's background space never reaches the app, even with the person
+    # seated in it. The ordinary `space` is the positive control.
+    test "leaves out a plugin's background space", %{
+      conn: conn,
+      token: token,
+      user: user,
+      space: space
+    } do
+      {:ok, bg} = Platform.Plugins.Spaces.get_or_create("summaries", "doc-app-api")
+      add_user!(bg.id, user.id)
+
+      ids =
+        conn
+        |> bearer(token)
+        |> get("/api/app/spaces")
+        |> json_response(200)
+        |> Map.fetch!("spaces")
+        |> Enum.map(& &1["id"])
+
+      assert space.id in ids
+      refute bg.id in ids
+    end
+
     test "an external user sees only their scoped spaces", %{conn: conn} do
       world = external_world()
       %{token: token} = app_session!(world.ext)

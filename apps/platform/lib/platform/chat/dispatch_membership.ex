@@ -357,10 +357,11 @@ defmodule Platform.Chat.DispatchMembership do
   defp maybe_put_display_name(add_opts, nil), do: add_opts
   defp maybe_put_display_name(add_opts, name), do: Keyword.put(add_opts, :display_name, name)
 
-  # Execution spaces are the one kind where the dispatch target must hear every
+  # Execution spaces are a kind where the dispatch target must hear every
   # message, not just the ones naming it — the TaskRouter's engagement messages
-  # do not @-mention the assignee.
-  defp attention_mode("execution"), do: "all"
+  # do not @-mention the assignee. A plugin's background space (task 01a246e2)
+  # is the same: the plugin's requests do not @-mention the agent it seated.
+  defp attention_mode(kind) when kind in ["execution", "background"], do: "all"
   defp attention_mode(_kind), do: "mention"
 
   # ── Telemetry ──────────────────────────────────────────────────────────────

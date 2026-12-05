@@ -11,6 +11,7 @@ defmodule Platform.UpdatesTest do
   import Platform.UpdaterFixtures
 
   alias Platform.Updates
+  alias Platform.Updates.HoldWatcher
 
   setup :setup_updater_dirs
 
@@ -225,7 +226,7 @@ defmodule Platform.UpdatesTest do
       assert Updates.health_summary() == nil
     end
 
-    test "carries the five fields and no digest", ctx do
+    test "carries the six fields and no digest", ctx do
       write_status!(ctx.status_path, %{
         "last_result" => "rolled_back",
         "available" => %{"digest" => "ghcr.io/example/core@sha256:" <> String.duplicate("b", 64)},
@@ -240,7 +241,7 @@ defmodule Platform.UpdatesTest do
       summary = Updates.health_summary()
 
       assert summary |> Map.keys() |> Enum.sort() ==
-               [:auto_update, :channel, :last_checked_at, :last_result, :last_rollback]
+               [:auto_update, :channel, :held, :last_checked_at, :last_result, :last_rollback]
 
       assert summary.last_rollback == %{
                at: "2026-11-07T03:10:00Z",
@@ -249,6 +250,78 @@ defmodule Platform.UpdatesTest do
              }
 
       refute Jason.encode!(summary) =~ "sha256:"
+    end
+
+    # Task 01a24683 stage 1: the held-release summary.
+    test "held is a map while a hold is open, nil after it is applied; never a digest", ctx do
+      digest = "ghcr.io/example/core@sha256:" <> String.duplicate("d", 64)
+      now = ~U[2026-12-05 10:00:00.000000Z]
+
+      held = %{
+        "last_result" => "held_irreversible",
+        "available" => %{"digest" => digest},
+        "pending_irreversible" => ["20261201000000_drop_a.exs", "20261202000000_drop_b.exs"]
+      }
+
+      write_status!(ctx.status_path, held)
+      assert Updates.health_summary().held == nil
+
+      assert {:opened, _} = HoldWatcher.sweep(now: now)
+
+      summary = Updates.health_summary()
+
+      assert summary.held == %{
+               since: "2026-12-05T10:00:00.000000Z",
+               changes: 2,
+               last_try: nil,
+               last_try_at: nil
+             }
+
+      json = Jason.encode!(summary)
+      refute json =~ "sha256"
+      refute json =~ String.duplicate("d", 64)
+
+      write_status!(
+        ctx.status_path,
+        Map.merge(held, %{
+          "last_result" => "refused",
+          "last_request" => %{
+            "request_id" => "r-1",
+            "result" => "refused",
+            "reason" => "dump_failed"
+          }
+        })
+      )
+
+      assert {:changed, _} = HoldWatcher.sweep(now: now)
+      assert Updates.health_summary().held.last_try == "backup_failed"
+      assert Updates.health_summary().held.last_try_at == "2026-11-07T20:00:00.000000Z"
+
+      write_status!(ctx.status_path, %{"last_result" => "ok"})
+      assert {:changed, _} = HoldWatcher.sweep(now: now)
+
+      summary = Updates.health_summary()
+      assert Map.has_key?(summary, :held)
+      assert summary.held == nil
+      refute Jason.encode!(summary) =~ "sha256"
+    end
+
+    test "held stays nil while hold notices are off", ctx do
+      write_status!(ctx.status_path, %{
+        "last_result" => "held_irreversible",
+        "available" => %{"digest" => "ghcr.io/example/core@sha256:" <> String.duplicate("d", 64)},
+        "pending_irreversible" => ["20261201000000_drop_a.exs"]
+      })
+
+      assert {:opened, _} = HoldWatcher.sweep()
+      assert %{} = Updates.health_summary().held
+
+      Application.put_env(:platform, :update_hold_notices, false)
+      on_exit(fn -> Application.delete_env(:platform, :update_hold_notices) end)
+
+      summary = Updates.health_summary()
+      assert Map.has_key?(summary, :held)
+      assert summary.held == nil
     end
   end
 end

@@ -30,6 +30,25 @@ defmodule PlatformWeb.AdminPluginsLive do
     * "Last changed by <agent>, for <admin> · <time>" when the authoring
       path recorded it.
 
+  ## Skills and background conversations (task 01a246e2 stage 3)
+
+  Design canvas states S and B, derived at render time in ONE skills query
+  (`Platform.Plugins.BundledSkills.overview/1`) and ONE grouped count
+  (`Platform.Plugins.Spaces.count_by_plugin/0`) for the whole page:
+
+    * S1: "Skills: <name>, <name>, <name>" then "and N more" past three;
+      each name opens the skill in the skills viewer, read-only. Wide, the
+      list truncates first; on a phone, one name per line, never cut.
+    * S2, S3, S5: one warning line per skill that was not loaded.
+    * S0, S4 (no skills, or the plugin is off): nothing.
+    * B1, B2: "N background conversations" (non-archived only), as plain
+      text, on On and Off rows alike; on an Off row it sits under the reason.
+
+  The canvas names `warning` and `secondary` for these lines. This page is
+  held to base-content and subtle text (`AdminReskinSourceGuardTest`), so a
+  warning line is base-content words beside a `bg-warning` marker, like the
+  On/Off dot, and the count is `text-subtle`, the page's quiet text.
+
   A plugin that is on but whose own processes have stopped (they crashed
   past their restart limit; ADR 0065 "Limits") adds one line saying so,
   because the status alone still reads On.
@@ -43,7 +62,7 @@ defmodule PlatformWeb.AdminPluginsLive do
   use PlatformWeb, :live_view
 
   alias Platform.Plugins
-  alias Platform.Plugins.{Config, Registry}
+  alias Platform.Plugins.{BundledSkills, Config, Registry, Spaces}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -65,12 +84,20 @@ defmodule PlatformWeb.AdminPluginsLive do
     socket
     |> assign(:enabled?, Config.enabled?())
     |> assign(:env_var, Config.env_var())
-    |> assign(:rows, if(Config.enabled?(), do: Enum.map(Plugins.statuses(), &row/1), else: []))
+    |> assign(:rows, if(Config.enabled?(), do: rows(), else: []))
+  end
+
+  defp rows do
+    statuses = Plugins.statuses()
+    skills = BundledSkills.overview(statuses)
+    counts = Spaces.count_by_plugin()
+    Enum.map(statuses, &row(&1, skills, counts))
   end
 
   @doc false
-  # The view model of one status (see the moduledoc for each line).
-  def row(status) do
+  # The view model of one status (see the moduledoc for each line). `skills`
+  # is `BundledSkills.overview/1`, `counts` is `Spaces.count_by_plugin/0`.
+  def row(status, skills \\ %{}, counts \\ %{}) do
     error = status[:error] || last_error_text(status)
     lines = if is_binary(error), do: String.split(String.trim_trailing(error), "\n"), else: []
 
@@ -90,7 +117,41 @@ defmodule PlatformWeb.AdminPluginsLive do
       processes_stopped?: processes_stopped?(status),
       changed_by: changed_by(status[:last_changed_by])
     }
+    |> Map.merge(skills_view(Map.get(skills, status.name)))
+    |> Map.put(:background_count, Map.get(counts, status.name))
   end
+
+  @shown_skills 3
+
+  defp skills_view(%{skills: skills, warnings: warnings}) do
+    %{
+      skills: Enum.take(skills, @shown_skills),
+      skills_more: max(length(skills) - @shown_skills, 0),
+      skill_warnings: Enum.map(warnings, &warning/1)
+    }
+  end
+
+  defp skills_view(_none), do: %{skills: [], skills_more: 0, skill_warnings: []}
+
+  defp warning({:install, name}),
+    do: %{
+      file: nil,
+      text:
+        "Skill \"#{name}\" wasn't loaded: this install already has its own skill with that name. " <>
+          "The install's skill was kept."
+    }
+
+  defp warning({{:plugin, other}, name}),
+    do: %{
+      file: nil,
+      text:
+        "Skill \"#{name}\" wasn't loaded: #{Plugins.display_name(other)} already provides a skill with that name."
+    }
+
+  defp warning({:invalid, file, reason}), do: %{file: file, text: reason}
+
+  defp conversations(1), do: "background conversation"
+  defp conversations(_n), do: "background conversations"
 
   # A plugin that kept its previous version on after a failed reload is on,
   # with the failure as its last error.
@@ -239,6 +300,60 @@ defmodule PlatformWeb.AdminPluginsLive do
                 data-role="plugin-version"
               >
                 {if row.version, do: "Version " <> row.version, else: "Loaded " <> time(row.loaded_at)}
+              </p>
+
+              <div
+                :if={row.skills != []}
+                class="mt-1 flex min-w-0 flex-col text-sm text-base-content sm:flex-row sm:items-baseline sm:gap-1"
+                data-role="plugin-skills"
+              >
+                <%!-- phx-no-format below: the ", " separators are whitespace-exact. --%>
+                <span class="shrink-0">{"Skills: "}</span>
+                <span class="flex min-w-0 flex-col sm:block sm:truncate" phx-no-format><span
+                  :for={{skill, i} <- Enum.with_index(row.skills)}
+                  class="min-w-0 sm:inline"
+                ><span :if={i > 0} class="hidden sm:inline">, </span><.link
+                  navigate={~p"/skills/#{skill.slug}"}
+                  class="link link-hover break-words max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
+                  data-role="plugin-skill"
+                >{skill.name}</.link></span></span>
+                <span :if={row.skills_more > 0} class="shrink-0 whitespace-nowrap">
+                  and {row.skills_more} more
+                </span>
+              </div>
+
+              <%!-- The admin re-skin allows only base-content and subtle text
+                   (AdminReskinSourceGuardTest), so "warning" is a warning-
+                   coloured marker beside words that say it, as the On/Off dot. --%>
+              <p
+                :for={warning <- row.skill_warnings}
+                class="mt-1 flex min-w-0 items-baseline gap-1.5 text-sm text-base-content"
+                data-role="plugin-skill-warning"
+              >
+                <span
+                  class="inline-block size-2 shrink-0 rounded-full bg-warning"
+                  data-role="plugin-skill-warning-mark"
+                  aria-hidden="true"
+                >
+                </span>
+                <span class="min-w-0 break-words">
+                  <%= if warning.file do %>
+                    Skill "<span class="font-mono">{warning.file}</span>" wasn't loaded: {warning.text}.
+                  <% else %>
+                    {warning.text}
+                  <% end %>
+                </span>
+              </p>
+
+              <p
+                :if={row.background_count}
+                class="mt-1 text-sm text-subtle"
+                data-role="plugin-background-count"
+              >
+                <span class="shrink-0 whitespace-nowrap">
+                  {BundledSkills.delimit(row.background_count)}
+                </span>
+                {conversations(row.background_count)}
               </p>
 
               <p

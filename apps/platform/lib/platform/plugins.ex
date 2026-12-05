@@ -48,6 +48,69 @@ defmodule Platform.Plugins do
 
   def page_plugin(_prefix), do: nil
 
+  @doc """
+  The live pages of plugin `name` while it is on, in its declared order;
+  `[]` when it is off, unknown or declares none.
+  """
+  @spec live_pages(String.t()) :: [map()]
+  def live_pages(name) when is_binary(name) do
+    case Registry.active_module(name) do
+      nil -> []
+      module -> safe_pages(module)
+    end
+  end
+
+  @doc """
+  Plugin `name` as people read it: its first live page's title while it is
+  on, else the folder name humanized (`"summaries"` -> `"Summaries"`).
+  """
+  @spec display_name(String.t()) :: String.t()
+  def display_name(name) when is_binary(name) do
+    case live_pages(name) do
+      [%{title: title} | _] when is_binary(title) and title != "" -> title
+      _ -> Platform.Plugins.Spaces.humanize(name)
+    end
+  end
+
+  @doc "Whether plugin `name` is known to this install (on, off, or stored)."
+  @spec known?(String.t()) :: boolean()
+  def known?(name) when is_binary(name), do: Registry.status(name) != nil
+
+  @doc "Whether plugin `name` is on."
+  @spec on?(String.t()) :: boolean()
+  def on?(name) when is_binary(name), do: Registry.active_module(name) != nil
+
+  @doc """
+  What opening plugin `name`'s first live page requires, as recorded at its
+  last successful load: `%{permission: String.t(), guest_admissible:
+  boolean()}`. Kept in the plugin's status (`Platform.Plugins.Registry`), so
+  it survives the plugin being switched off, failing a later load, and a
+  restart. `nil` when nothing is recorded (it declared no live page, or it
+  last loaded before this was recorded); callers must then reveal nothing.
+  """
+  @spec page_access(String.t()) :: %{permission: String.t(), guest_admissible: boolean()} | nil
+  def page_access(name) when is_binary(name) do
+    case Registry.status(name) do
+      %{page_access: %{permission: permission} = access} when is_binary(permission) -> access
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # The `page_access/1` value for extension `module`, computed by the loader
+  # when it switches the plugin on (its rail entry is registered by then).
+  @spec page_access_of(module()) :: %{permission: String.t(), guest_admissible: boolean()} | nil
+  def page_access_of(module) do
+    case safe_pages(module) do
+      [%{module: key, permission: permission} | _] when is_atom(key) and is_binary(permission) ->
+        entry = Platform.Access.Registry.rail_entry(key)
+        %{permission: permission, guest_admissible: (entry && entry.guest_admissible) == true}
+
+      _ ->
+        nil
+    end
+  end
+
   # A plugin's callback is the plugin's code: a raise here must not take a
   # core page down with it.
   defp safe_pages(module) do

@@ -162,6 +162,10 @@ defmodule PlatformWeb.InboxLive do
       slot: the person or agent behind a mention, or the task or meeting title
       behind any other row. Both are derived in `init_sections/2` and merged
       one entry per live insert.
+    * **`:update_holds`** (`Inbox.update_hold_states/1`, task 01a24683
+      stage 2) gives each `update_held` row its hold's state, derived and
+      merged the same way, so the row shows the waiting clock, the fault
+      line and the Open Updates action only while they are true.
 
   Decisions recorded here:
 
@@ -967,6 +971,7 @@ defmodule PlatformWeb.InboxLive do
     |> stream(:meeting_items, Enum.map(meetings, &decorate/1), dom_id: &row_dom_id/1, reset: true)
     |> assign(:mention_authors, Inbox.mention_authors(items))
     |> assign(:source_titles, Inbox.source_titles(items))
+    |> assign(:update_holds, Inbox.update_hold_states(items))
     |> assign(:review_count, length(review))
     |> assign(:mention_count, length(mentions))
     |> assign(:meeting_count, length(meetings))
@@ -1483,6 +1488,10 @@ defmodule PlatformWeb.InboxLive do
     |> assign(
       :source_titles,
       Map.merge(socket.assigns.source_titles, Inbox.source_titles([item]))
+    )
+    |> assign(
+      :update_holds,
+      Map.merge(socket.assigns.update_holds, Inbox.update_hold_states([item]))
     )
   end
 

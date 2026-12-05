@@ -500,6 +500,11 @@ config :platform, :start_candidate_sweeper, false
 # start their own named instance.
 config :platform, :start_feedback_intake_sweeper, false
 
+# Updates HoldWatcher (task 01a24683 stage 1). Off in test: an ambient
+# instance would write update_holds from outside the DataCase sandbox. Tests
+# call `HoldWatcher.sweep/1` with a `:status` and a `:now`.
+config :platform, :start_update_hold_watcher, false
+
 # StallRegistry (task 019f2566 stage 6): tests start their own per-case
 # instance so registry state is isolated per test — otherwise a callback
 # registered by one test leaks into a sibling case's sweep tick.

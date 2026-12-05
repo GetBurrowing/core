@@ -18,6 +18,7 @@
       mention_authors={@mention_authors}
       mention_space_labels={@mention_space_labels}
       source_titles={@source_titles}
+      update_holds={@update_holds}
       row_sheet={@row_sheet}
     />
   </div>
@@ -229,6 +230,7 @@
               :for={{dom_id, item} <- @streams.review_items}
               id={dom_id}
               item={item}
+              update_hold={Map.get(@update_holds, item.id)}
               selectable={true}
               selected={Map.has_key?(@selected, item.id)}
             />

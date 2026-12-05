@@ -195,6 +195,11 @@ defmodule Platform.Inbox do
     end
   end
 
+  # A held-update notice (task 01a24683 stage 2) has no resource to guard:
+  # its recipients are the install's root-org admins, picked when it is sent,
+  # and `restrict_sources/2` leaves an `update_hold` row listed for them.
+  def resource_for("update_hold", _id), do: nil
+
   def resource_for(_, _), do: nil
 
   defp resource_id(schema, id, field, type) do
@@ -218,7 +223,9 @@ defmodule Platform.Inbox do
   # pushing it again from its inbox row would double-notify.
   # `content_report` (task 01a1934d stage 3): a report reaches the admins as
   # a row AND a notification.
-  @push_kinds ~w(task_plan_review review_request_pending content_report)
+  # `update_held` (task 01a24683 stage 2): a held update reaches the root-org
+  # admins the same way, once per held release.
+  @push_kinds ~w(task_plan_review review_request_pending content_report update_held)
 
   @doc "The inbox kinds `emit/1` also pushes (both transports, one notification)."
   @spec push_kinds() :: [String.t()]
@@ -1081,6 +1088,96 @@ defmodule Platform.Inbox do
 
     {:ok, count}
   end
+
+  @doc """
+  Change the words of every row for a source in place (task 01a24683 stage 2,
+  the held-update notice): `title`, `body` and `url` from `attrs`, on EVERY
+  row whose `(source_type, source_id)` matches, for every user, dismissed or
+  not. It never inserts, and it leaves `read_at` and `dismissed_at` alone, so
+  a dismissed row is updated but not listed again. The title goes through the
+  same 255-character cut as `emit/1`.
+
+  Broadcasts `{:inbox_changed, user_id}` once per user whose rows changed.
+  Returns `{:ok, count}`.
+  """
+  @spec update_by_source(String.t(), Ecto.UUID.t(), map()) :: {:ok, non_neg_integer()}
+  def update_by_source(source_type, source_id, attrs) when is_map(attrs) do
+    set =
+      attrs
+      |> Map.take([:title, :body, :url])
+      |> Enum.flat_map(fn
+        {:title, nil} -> []
+        {:title, title} -> [title: Item.truncate_title(title)]
+        pair -> [pair]
+      end)
+
+    {count, user_ids} =
+      Item
+      |> where([i], i.source_type == ^source_type and i.source_id == ^source_id)
+      |> select([i], i.user_id)
+      |> Repo.update_all(set: set)
+
+    user_ids |> Enum.uniq() |> Enum.each(&broadcast_changed/1)
+
+    {:ok, count}
+  end
+
+  @doc """
+  Whether any row for a source reads differently from `attrs`' `title` and
+  `body`, so a caller can skip an `update_by_source/3` that would change
+  nothing.
+  """
+  @spec source_copy_differs?(String.t(), Ecto.UUID.t(), map()) :: boolean()
+  def source_copy_differs?(source_type, source_id, %{title: title} = attrs) do
+    title = Item.truncate_title(title)
+    body = Map.get(attrs, :body)
+
+    Item
+    |> where([i], i.source_type == ^source_type and i.source_id == ^source_id)
+    |> where(
+      [i],
+      fragment("? IS DISTINCT FROM ?", i.title, ^title) or
+        fragment("? IS DISTINCT FROM ?", i.body, ^body)
+    )
+    |> Repo.exists?()
+  end
+
+  @typedoc "Where a held-update notice's hold stands, for its Inbox row."
+  @type update_hold_state :: %{
+          state: :open | :replaced | :applied,
+          last_try: String.t() | nil
+        }
+
+  @doc """
+  The hold each `update_held` row points at, keyed by ITEM id: `%{state,
+  last_try}` (task 01a24683 stage 2). `state` is `:open` while the hold is
+  unresolved, else its resolution. One query over the rows' hold ids; rows of
+  any other kind, and rows whose hold is gone, get no entry.
+
+  THIS DOES NOT AUTHORISE, like `source_titles/1`: pass only rows already in
+  the viewer's reachable list.
+  """
+  @spec update_hold_states([Item.t()]) :: %{Ecto.UUID.t() => update_hold_state()}
+  def update_hold_states(items) when is_list(items) do
+    rows = for %Item{kind: "update_held", source_type: "update_hold"} = i <- items, do: i
+
+    if rows == [] do
+      %{}
+    else
+      # The hold facts come from the Updates context, so Inbox never names
+      # its schema.
+      holds = rows |> Enum.map(& &1.source_id) |> Platform.Updates.Holds.states_for()
+
+      for %Item{id: id, source_id: source_id} <- rows,
+          hold = Map.get(holds, source_id),
+          into: %{},
+          do: {id, %{state: hold_state(hold.resolution), last_try: hold.last_try}}
+    end
+  end
+
+  defp hold_state("replaced"), do: :replaced
+  defp hold_state("applied"), do: :applied
+  defp hold_state(_open), do: :open
 
   @doc """
   DELETE `user_id`'s rows for a source triple: the notification itself is
