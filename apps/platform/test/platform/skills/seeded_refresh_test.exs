@@ -154,7 +154,7 @@ defmodule Platform.Skills.SeededRefreshTest do
     "writing-a-runtime-plugin" =>
       {"9f4e233d9511a3559905805b94c2e415adbf4b976b8b8fc9bf3936f93a76dabe", "20261205210000"},
     "turning-a-prototype-into-a-plugin" =>
-      {"e2a65b78ed2706e957aca6e37d13beffb8ae1de20bd788bb98ef834b66fb501e", "20261205220000"}
+      {"402cb093628eb8cb9babd5d1dc004372b5ca5aefdc44adef6afd427bcd1a6c4e", "20261206010000"}
   }
 
   @migrations_dir Path.expand("../../../priv/repo/migrations", __DIR__)

@@ -1,14 +1,27 @@
 defmodule Platform.Plugins.PrototypeSkillContractTest do
   @moduledoc """
   The seeded skill "Turning a prototype into a plugin" cannot drift from the
-  code it names (task 01a246ee stage 1, `0065-runtime-plugins.md`):
+  code it names (task 01a246ee stages 1 and 3, `0065-runtime-plugins.md`):
 
     * every backticked `prototype_*`, `canvas_*` and `plugin_*` name in its
       body is a registered tool;
-    * every backticked `Module.fun/arity` is an exported function;
+    * every backticked `Module.fun/arity` is an exported function, and every
+      `Platform.Plugins.Spaces` helper its prose names exists on the merged
+      background-space module;
+    * every bare backticked `name/arity` is a plugin callback
+      (`Platform.Plugins.Contract.plugin_callbacks/0`);
     * every section of "Writing a runtime plugin" it cites as
       `section "<heading>"` is a heading of `Platform.Plugins.Skill.body/0`,
-      and it cites all six visual rules;
+      and it cites all seven visual rules;
+    * its "Agent work" section covers per-record and per-operation spaces,
+      the plugin's own choice of agent and reply shape, waiting, provenance,
+      bundled skills, never linking into Chat, and says hidden is not a
+      security boundary;
+    * its Practice coach worked example is the `practice` fixture byte for
+      byte, loads through `Platform.Plugins.Loader.reload/2` and comes up on
+      with its bundled skill in `skill_list`, and "Ask the coach" on its live
+      page mints exactly one background space for the plan and posts one
+      message there;
     * it names no host and no forbidden word, never calls a plugin trusted,
       and keeps the line about mapping raw colours and fonts;
     * `Platform.Skills.seed_defaults/0` run twice inserts it once.
@@ -18,13 +31,30 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
     N1. `prototype_versions` renamed to `prototype_version_list` in the body:
         "every backticked tool name is a registered tool" fails;
     N2. a cited heading changed to "Collections and schemas": "every cited
-        authoring-skill section exists" fails.
-  """
-  use Platform.DataCase, async: false
+        authoring-skill section exists" fails;
+    N5. `get_or_create` renamed to `fetch_or_create` in the skill's prose:
+        "every Spaces helper the prose names exists" fails.
 
+  NOT async: the plugins directory and the active plugin list are node-wide.
+  """
+  use PlatformWeb.ConnCase, async: false
+
+  import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest
+
+  alias Platform.Accounts.User
+  alias Platform.Chat.AttentionRouter
+  alias Platform.CodeModeFixtures
   alias Platform.Federation.ToolSurface
-  alias Platform.Plugins.{PrototypeSkill, Skill}
+  alias Platform.PluginFixtures
+  alias Platform.Plugins.{Contract, Loader, PrototypeSkill, Registry, Skill, Spaces, Store}
+  alias Platform.Repo
   alias Platform.Skills
+  alias Platform.Skills.ToolHandlers
+  alias Platform.Tenancy.OrgMembership
+
+  @practice_fixture Path.expand("../../fixtures/plugins/practice", __DIR__)
+  @practice_heading "## Worked example: a Practice coach"
 
   @sections [
     "## Before you start",
@@ -34,7 +64,8 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
     "## Pages",
     "## Actions",
     "## Agent work",
-    "## Proving it"
+    "## Proving it",
+    @practice_heading
   ]
 
   @rule_headings [
@@ -43,12 +74,43 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
     "Rule 2: status is never colour-only",
     "Rule 3: truncation order, in plain CSS",
     "Rule 4: the state checklist",
-    "Rule 5: look first-class in More"
+    "Rule 5: look first-class in More",
+    "Rule 6: agent work stays visible, and conversations stay background"
   ]
 
   @colour_line "Keep the prototype's layout, but map every raw colour and font in it to core's colour and font settings (the CSS custom properties Rule zero lists), because prototypes usually hard-code them."
 
   defp flat(text), do: text |> String.split() |> Enum.join(" ")
+
+  # The body between `heading` and the next `## ` heading.
+  defp section(body, heading) do
+    case String.split(body, "\n" <> heading <> "\n", parts: 2) do
+      [_, rest] -> rest |> String.split(~r/\n## /, parts: 2) |> hd()
+      _ -> flunk("the skill has no #{inspect(heading)} section")
+    end
+  end
+
+  # The body with its fenced code blocks removed: what an agent reads as prose.
+  defp prose(body), do: Regex.replace(~r/```[a-z]*\n.*?\n```/s, body, "")
+
+  defp code_block(text, lang) do
+    case Regex.run(~r/```#{lang}\n(.*?)\n```/s, text) do
+      [_, code] -> code
+      nil -> flunk("no ```#{lang} block found")
+    end
+  end
+
+  # `Platform.Plugins.Spaces.fun/arity`, `Spaces.fun/arity` or `Spaces.fun`
+  # in the prose, as `{fun, arity | nil}`.
+  defp spaces_helpers(body) do
+    ~r/`(?:Platform\.Plugins\.)?Spaces\.([a-z_?!]+)(?:\/(\d+))?`/
+    |> Regex.scan(prose(body))
+    |> Enum.map(fn
+      [_, fun] -> {fun, nil}
+      [_, fun, arity] -> {fun, String.to_integer(arity)}
+    end)
+    |> Enum.uniq()
+  end
 
   defp tool_names(body) do
     ~r/`((?:prototype|canvas|plugin)_[a-z_]+)`/
@@ -138,12 +200,229 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
     refute body =~ ~r/\btrust(ed|worthy)?\b/i
   end
 
-  test "the agent-work section is a one-sentence placeholder" do
-    [_, rest] = String.split(PrototypeSkill.body(), "\n## Agent work\n", parts: 2)
-    [section | _] = String.split(rest, "\n## ", parts: 2)
-    sentence = flat(section)
-    assert sentence =~ "background spaces"
-    assert length(String.split(sentence, ~r/\.(\s|$)/, trim: true)) == 1
+  describe "## Agent work" do
+    defp agent_work, do: flat(section(PrototypeSkill.body(), "## Agent work"))
+
+    test "every Spaces helper the prose names exists" do
+      named = spaces_helpers(PrototypeSkill.body())
+      exported = Spaces.__info__(:functions)
+
+      missing =
+        Enum.reject(named, fn
+          {fun, nil} -> Enum.any?(exported, fn {f, _} -> Atom.to_string(f) == fun end)
+          {fun, arity} -> {String.to_atom(fun), arity} in exported
+        end)
+
+      assert missing == [],
+             "the skill names Platform.Plugins.Spaces helpers that do not exist: " <>
+               inspect(missing)
+
+      for fun <- ~w(get_or_create add_agent post subscribe messages),
+          do: assert(Enum.any?(named, &(elem(&1, 0) == fun)), "the skill no longer names #{fun}")
+    end
+
+    test "every callback it names is a plugin callback" do
+      named =
+        ~r/`([a-z_?!]+)\/(\d+)`/
+        |> Regex.scan(PrototypeSkill.body())
+        |> Enum.map(fn [_, fun, arity] -> {String.to_atom(fun), String.to_integer(arity)} end)
+        |> Enum.uniq()
+
+      assert {:children, 0} in named
+      assert named -- Contract.plugin_callbacks() == []
+    end
+
+    test "covers one space per record or per operation, with keys that cannot collide" do
+      text = agent_work()
+      assert text =~ "One space per record, or one per operation."
+      assert text =~ "key it by the record's id"
+      assert text =~ "key it by an id you mint for that ask"
+      assert text =~ "so two kinds can never collide"
+    end
+
+    test "leaves the agent and the reply's shape to the plugin" do
+      text = agent_work()
+      assert text =~ "Core defines no agent role, assignment or result format."
+      assert text =~ "is your plugin's choice"
+      assert text =~ "Your plugin defines that shape and parses it; core does not."
+    end
+
+    test "covers posting, waiting both ways, and storing the answer with provenance" do
+      text = agent_work()
+      assert text =~ "`Platform.Plugins.Spaces.post/3`"
+      assert text =~ "`Platform.Plugins.Spaces.subscribe/1` delivers the reply"
+      assert text =~ "`Platform.Plugins.Spaces.messages/2` the next time the page loads"
+      assert text =~ "with its provenance (which agent, and when)"
+    end
+
+    test "points at rule 6 for the states instead of restating them" do
+      text = agent_work()
+
+      assert text =~
+               ~s(section "Rule 6: agent work stays visible, and conversations stay background")
+
+      for state <- ["is working ·", "couldn't finish.", "This needs an agent"],
+          do: refute(text =~ state, state)
+    end
+
+    test "never links into Chat, and says hidden is not a security boundary" do
+      text = agent_work()
+      assert text =~ "**Never link into Chat.**"
+
+      assert text =~
+               "**Hidden is not a security boundary.** A background space is hidden from people surfaces only."
+
+      assert text =~ ~s|Your plugin runs with core's full authority (section "What is forbidden")|
+    end
+
+    test "says core has no scheduler and leaves scheduled work out" do
+      assert agent_work() =~ "Core has no scheduling callback for plugins."
+      left_out = flat(section(PrototypeSkill.body(), @practice_heading))
+      assert left_out =~ "**Scheduled check-ins.**"
+    end
+  end
+
+  describe "the Practice coach worked example" do
+    defmodule StubCoach do
+      def chat(_message, _opts),
+        do:
+          {:ok,
+           %{content: "- Play the scale slowly.\n- Record one take.", model: "stub", usage: %{}}}
+    end
+
+    defp member! do
+      n = System.unique_integer([:positive])
+
+      user =
+        Repo.insert!(%User{
+          email: "practice-#{n}@example.test",
+          name: "Practice reader #{n}",
+          oidc_sub: "practice-#{n}"
+        })
+
+      %OrgMembership{}
+      |> OrgMembership.changeset(%{
+        user_id: user.id,
+        org_id: Platform.TenancyFixtures.tenant_org_id("practice-#{n}"),
+        role: "member"
+      })
+      |> Repo.insert!()
+
+      user
+    end
+
+    defp eventually(fun, tries \\ 50) do
+      cond do
+        fun.() -> true
+        tries == 0 -> flunk("condition never held")
+        true -> Process.sleep(100) && eventually(fun, tries - 1)
+      end
+    end
+
+    setup do
+      # plugins_dir!/0 unloads and forgets every plugin loaded here on exit.
+      root = PluginFixtures.plugins_dir!()
+      on_exit(fn -> Loader.unload("practice") end)
+
+      example = section(PrototypeSkill.body(), @practice_heading)
+
+      PluginFixtures.write_plugin!(root, "practice", [
+        {"lib/practice/practice.ex", code_block(example, "elixir")},
+        {"skills/coaching-practice.md", code_block(example, "markdown")}
+      ])
+
+      assert {:ok, Plugins.Practice.Extension} = Loader.reload(root, "practice")
+      %{root: root}
+    end
+
+    test "is the practice fixture byte for byte" do
+      example = section(PrototypeSkill.body(), @practice_heading)
+
+      fixture =
+        Enum.map_join(
+          ["lib/practice/extension.ex", "lib/practice/page.ex"],
+          "\n",
+          &File.read!(Path.join(@practice_fixture, &1))
+        )
+
+      assert code_block(example, "elixir") <> "\n" == fixture
+
+      assert code_block(example, "markdown") <> "\n" ==
+               File.read!(Path.join(@practice_fixture, "skills/coaching-practice.md"))
+    end
+
+    test "loads through the real loader, comes up on, with its bundled skill in skill_list" do
+      assert Registry.status("practice").status == :on
+      assert Registry.status("practice").skills_declared == ["Coaching practice"]
+      assert Enum.any?(Platform.Extensions.rail_items(), &(&1.key == :practice))
+      assert %{live_view: Plugins.Practice.Page} = Platform.Extensions.live_page_for("practice")
+
+      {:ok, %{skills: skills}} = ToolHandlers.list(%{}, %{})
+
+      assert %{plugin: "practice", slug: "coaching-practice"} =
+               Enum.find(skills, &(&1.name == "Coaching practice"))
+    end
+
+    test "Ask the coach mints exactly one background space for the plan and posts one message",
+         %{conn: conn} do
+      previous_module = Application.get_env(:platform, :chat_agent_module)
+      previous_mode = Application.get_env(:platform, :chat_agent_dispatch_mode)
+      Application.put_env(:platform, :chat_agent_module, StubCoach)
+      Application.put_env(:platform, :chat_agent_dispatch_mode, :sync)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :chat_agent_module, previous_module)
+        Application.put_env(:platform, :chat_agent_dispatch_mode, previous_mode)
+      end)
+
+      router = Process.whereis(AttentionRouter) || start_supervised!({AttentionRouter, []})
+      Ecto.Adapters.SQL.Sandbox.allow(Repo, self(), router)
+
+      store =
+        Process.whereis(Platform.Chat.ActiveAgentStore) ||
+          start_supervised!({Platform.Chat.ActiveAgentStore, []})
+
+      Ecto.Adapters.SQL.Sandbox.allow(Repo, self(), store)
+
+      coach = CodeModeFixtures.insert_agent!()
+      plan_id = Ecto.UUID.generate()
+
+      {:ok, _} =
+        Store.put("practice", "plans", plan_id, %{
+          "title" => "Scales",
+          "goal" => "Play two octaves cleanly.",
+          "coach_id" => coach.id
+        })
+
+      conn = init_test_session(conn, current_user_id: member!().id)
+      {:ok, view, _html} = live(conn, "/m/practice")
+      page = find_live_child(view, "ext-page-practice")
+      assert Spaces.count("practice") == 0
+
+      page |> element("#plan-#{plan_id} button", "Ask the coach") |> render_click()
+
+      assert Spaces.count("practice") == 1
+      key = "plan-" <> plan_id
+
+      assert %{kind: "background", owner: "plugin:practice", owner_key: ^key} =
+               space = Spaces.get("practice", key)
+
+      posted = Enum.filter(Spaces.messages(space), &(&1.metadata["source"] == "plugin:practice"))
+      assert [request] = posted
+
+      assert request.content ==
+               "Coach this practice plan.\n\nTitle: Scales\nGoal: Play two octaves cleanly."
+
+      # The coach's reply becomes the plan's advice record and is shown on the page.
+      eventually(fn -> render(page) =~ "Record one take." end)
+      assert render(page) =~ "Advised by"
+
+      assert {:ok, %{body: %{"status" => "done", "advice" => advice}}} =
+               Store.get("practice", "advice", plan_id)
+
+      assert advice == ["Play the scale slowly.", "Record one take."]
+      assert Spaces.count("practice") == 1
+    end
   end
 
   test "names no host and no forbidden word" do
