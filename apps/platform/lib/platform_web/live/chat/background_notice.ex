@@ -107,9 +107,7 @@ defmodule PlatformWeb.ChatLive.BackgroundNotice do
   # gone while it is off, so the permission comes from its last load.
   defp unavailable_notice(name, access_scope) do
     with %{permission: permission, guest_admissible: guest_ok} <- Plugins.page_access(name),
-         %Access.Scope{} <- access_scope,
-         true <- Access.holds_anywhere?(access_scope, permission),
-         true <- guest_ok or not Access.Scope.guest?(access_scope) do
+         true <- Access.module_access_for?(access_scope, permission, guest_ok) do
       %{state: :unavailable}
     else
       _ -> :hidden
