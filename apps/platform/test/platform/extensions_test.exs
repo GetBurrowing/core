@@ -1081,7 +1081,7 @@ defmodule Platform.ExtensionsTest do
     #
     # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
     # `messaging` bundle after `react`, so both tool-definition digests move.
-    # The kind digests are unchanged. Measured on the moon test rig at the
+    # The kind digests are unchanged. Measured on the test host at the
     # stage's branch.
     @main_tool_digest_off "e32c2afb31dda4412d56d25c5848987c8a7c26ae5b9e07da1773592be260e09e"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"

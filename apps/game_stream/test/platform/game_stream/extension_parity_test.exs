@@ -492,7 +492,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
     # `messaging` bundle after `react`, so all six tool-definition digests
     # move (flag off and on). Kinds and metrics are unchanged. Measured on
-    # the moon test rig at the stage's branch.
+    # the test host at the stage's branch.
     @previous_tool_digest_off "dc64259913655267c13a7ccdc4ab1aa71bfc9c8603d02683ce0467a7a0cd976d"
     @previous_tool_digest_on "0c4ada802a747e67662f38002a831f7e7675848ff3792d2ca4a6b598b66ff4d6"
     @main_tool_digest_off "0c2ec87b94de58e92b9a4ecafe41e9313b07beac7347ea95d05ada1564e50d47"
