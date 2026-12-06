@@ -281,6 +281,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
       {"burrow_run_describe", "code_mode"},
       {"prototype_publish", "prototype"},
       {"prototype_versions", "prototype"},
+      {"prototype_files", "prototype"},
       {"prototype_rollback", "prototype"},
       {"access_explain", "access"},
       {"access_propose", "access"},
