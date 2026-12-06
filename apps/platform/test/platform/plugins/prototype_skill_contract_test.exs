@@ -21,7 +21,8 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       byte, loads through `Platform.Plugins.Loader.reload/2` and comes up on
       with its bundled skill in `skill_list`, and "Ask the coach" on its live
       page mints exactly one background space for the plan and posts one
-      message there;
+      message there, and a page opened after "Ask again" keeps waiting
+      until a reply newer than the new request arrives;
     * it names no host and no forbidden word, never calls a plugin trusted,
       and keeps the line about mapping raw colours and fonts;
     * `Platform.Skills.seed_defaults/0` run twice inserts it once.
@@ -33,7 +34,10 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
     N2. a cited heading changed to "Collections and schemas": "every cited
         authoring-skill section exists" fails;
     N5. `get_or_create` renamed to `fetch_or_create` in the skill's prose:
-        "every Spaces helper the prose names exists" fails.
+        "every Spaces helper the prose names exists" fails;
+    N6. the Practice page's `reply?/3` back to matching on the coach's seat
+        alone: "a page opened after Ask again keeps waiting" fails, because
+        the remounted page adopts the answer to the first ask.
 
   NOT async: the plugins directory and the active plugin list are node-wide.
   """
@@ -423,6 +427,80 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       assert advice == ["Play the scale slowly.", "Record one take."]
       assert Spaces.count("practice") == 1
     end
+
+    # The coach's seat is reused on every ask, so its answer to ask 1 is still
+    # in the space when ask 2 waits. A page opened then must keep waiting, not
+    # adopt the old answer (and must not overwrite the advice record with it).
+    test "a page opened after Ask again keeps waiting; only a reply after the new request counts",
+         %{conn: conn} do
+      coach = CodeModeFixtures.insert_agent!()
+      plan_id = Ecto.UUID.generate()
+
+      {:ok, _} =
+        Store.put("practice", "plans", plan_id, %{
+          "title" => "Scales",
+          "goal" => "Play two octaves cleanly.",
+          "coach_id" => coach.id
+        })
+
+      conn = init_test_session(conn, current_user_id: member!().id)
+      {:ok, view, _html} = live(conn, "/m/practice")
+      page = find_live_child(view, "ext-page-practice")
+
+      page |> element("#plan-#{plan_id} button", "Ask the coach") |> render_click()
+
+      space = Spaces.get("practice", "plan-" <> plan_id)
+      {:ok, %{body: %{"participant_id" => seat}}} = Store.get("practice", "advice", plan_id)
+      coach_says(space, seat, "- Old step.")
+
+      eventually(fn ->
+        match?({:ok, %{body: %{"status" => "done"}}}, Store.get("practice", "advice", plan_id))
+      end)
+
+      eventually(fn -> render(page) =~ "Ask again" end)
+      page |> element("#plan-#{plan_id} button", "Ask again") |> render_click()
+
+      assert {:ok, %{body: %{"status" => "asked", "request_id" => request_id}}} =
+               Store.get("practice", "advice", plan_id)
+
+      # Remount: catch-up reads the space, where the old answer still sits.
+      {:ok, view2, _html} = live(conn, "/m/practice")
+      page2 = find_live_child(view2, "ext-page-practice")
+      html = render(page2)
+
+      assert html =~ "is working"
+      refute html =~ "Advised by"
+
+      assert {:ok, %{body: %{"status" => "asked", "request_id" => ^request_id} = waiting}} =
+               Store.get("practice", "advice", plan_id)
+
+      refute Map.has_key?(waiting, "advice")
+
+      # A reply after ask 2's request is the one adopted.
+      coach_says(space, seat, "- New step.")
+
+      eventually(fn ->
+        match?(
+          {:ok, %{body: %{"status" => "done", "advice" => ["New step."]}}},
+          Store.get("practice", "advice", plan_id)
+        )
+      end)
+
+      {:ok, view3, _html} = live(conn, "/m/practice")
+      html = view3 |> find_live_child("ext-page-practice") |> render()
+      assert html =~ "New step."
+      assert html =~ "Advised by"
+    end
+  end
+
+  defp coach_says(space, seat, text) do
+    {:ok, _} =
+      Platform.Chat.post_message(%{
+        space_id: space.id,
+        participant_id: seat,
+        content_type: "text",
+        content: text
+      })
   end
 
   test "names no host and no forbidden word" do

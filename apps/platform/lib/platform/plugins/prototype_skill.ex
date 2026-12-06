@@ -195,8 +195,12 @@ defmodule Platform.Plugins.PrototypeSkill do
        `Platform.Plugins.Spaces.subscribe/1` delivers the reply to your page as
        `{:new_message, message}`. A reply that lands while nobody has the page
        open is read with `Platform.Plugins.Spaces.messages/2` the next time the
-       page loads. Tell the reply apart by its `participant_id`, which is the
-       id of the seat `add_agent` returned.
+       page loads. Match a reply to the request it answers: keep the id of
+       the message `Platform.Plugins.Spaces.post/3` returned, and take the
+       first message after it whose `participant_id` is the seat `add_agent`
+       returned. The agent's seat is the same on every ask, so its answer to
+       an earlier ask is still in the space and must not count. Use one test
+       for both paths.
     5. **Store the answer.** Turn the reply into a record of your own, with its
        provenance (which agent, and when), and render that record. Your page
        never re-reads the conversation to draw itself.
@@ -455,19 +459,20 @@ defmodule Platform.Plugins.PrototypeSkill do
       # One background space per plan: get_or_create by key mints it the first
       # time and returns the same space (revived if archived) after that.
       defp ask(socket, plan, coach, previous) do
-        request =
+        text =
           "Coach this practice plan.\n\nTitle: " <>
             plan.body["title"] <> "\nGoal: " <> plan.body["goal"]
 
         with {:ok, space} <- Spaces.get_or_create(@plugin, "plan-" <> plan.id),
              {:ok, seat} <- Spaces.add_agent(space, coach.id),
              :ok <- Spaces.subscribe(space),
-             {:ok, _} <- Spaces.post(space, request) do
+             {:ok, request} <- Spaces.post(space, text) do
           save(socket, plan.id, %{
             "status" => "asked",
             "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
             "coach_name" => coach.name,
             "participant_id" => seat.id,
+            "request_id" => request.id,
             "earlier" => earlier(previous)
           })
           |> tick()
@@ -499,10 +504,18 @@ defmodule Platform.Plugins.PrototypeSkill do
 
       def handle_info(_other, socket), do: {:noreply, socket}
 
+      # The one test of "this message answers the waiting ask", used both on
+      # mount and live. The coach's seat is the same on every ask, so its answer
+      # to an earlier ask is still in the space: only a message from that seat
+      # posted after this ask's request counts. Message ids sort in the order
+      # they were posted.
       defp reply?(socket, plan_id, message) do
         case socket.assigns.advice[plan_id] do
-          %{"status" => "asked", "participant_id" => seat} -> message.participant_id == seat
-          _ -> false
+          %{"status" => "asked", "participant_id" => seat, "request_id" => request_id} ->
+            message.participant_id == seat and message.id > request_id
+
+          _ ->
+            false
         end
       end
 
