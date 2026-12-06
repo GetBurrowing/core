@@ -828,7 +828,7 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{count, total, has_more, skills: [%{id, slug, name, description, content_size, inserted_at, updated_at}]} — `count` and `total` are both the number of matching skills returned (every match); `has_more` is always false here unless a server-side payload cap dropped records.",
+          "%{count, total, has_more, skills: [%{id, slug, name, description, plugin, seeded_update_available, content_size, inserted_at, updated_at}]} — `seeded_update_available` is true when the org edited a skill core seeds and core now ships a different body (the org's text is never overwritten). `count` and `total` are both the number of matching skills returned (every match); `has_more` is always false here unless a server-side payload cap dropped records.",
         limitations:
           "Returns every matching skill in one call — no pagination. Content body is omitted; fetch with skill_get.",
         when_to_use:
@@ -849,7 +849,8 @@ defmodule Platform.Federation.ToolSurface do
             description: "Skill UUID (alternative lookup key)."
           }
         },
-        returns: "%{id, slug, name, description, content, inserted_at, updated_at}",
+        returns:
+          "%{id, slug, name, description, plugin, seeded_update_available, content, inserted_at, updated_at} — `seeded_update_available` is true when the org edited a skill core seeds and core now ships a different body.",
         limitations: "Exactly one of `slug` or `id` is required.",
         when_to_use:
           "After skill_list has told you the skill exists and you want to read it; before skill_upsert to fetch current content for editing."
@@ -876,7 +877,7 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{id, slug, name, description, content, inserted_at, updated_at, action: :created | :updated}",
+          "%{id, slug, name, description, plugin, seeded_update_available, content, inserted_at, updated_at, action: :created | :updated}",
         limitations:
           "Partial updates are not supported — pass the full content on every update. Two skills with the same slug-able name would collide; use a more specific name to disambiguate.",
         when_to_use:

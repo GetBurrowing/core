@@ -69,6 +69,8 @@ defmodule Platform.Federation.PlayToolsTest do
   # delegated meeting-summary return path).
   # 150 with `design_critique_complete` after `design_critique_request` (the
   # native Designer's critique return path, task 01a1eb2f).
+  # 151 with read-only `prototype_files` after `prototype_versions` (task
+  # 01a246ee stage 1).
   @main_tool_names ~w(
     canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions
     canvas_restore send_media react blocker_recheck blocker_verify project_list org_list_descendants project_update project_create
@@ -96,7 +98,7 @@ defmodule Platform.Federation.PlayToolsTest do
     experiment_create experiment_variant_add experiment_start experiment_stop experiment_conclude
     experiment_results experiment_signals_list experiment_exclude experiment_goal_set
     experiment_goal_list experiment_promote dispatch_metrics_list code_mode_report burrow_run
-    burrow_run_describe prototype_publish prototype_versions prototype_rollback
+    burrow_run_describe prototype_publish prototype_versions prototype_files prototype_rollback
     access_explain access_propose access_apply access_undo
   )
 
@@ -181,7 +183,7 @@ defmodule Platform.Federation.PlayToolsTest do
 
   describe "GUARD: with GAME_STREAM_ENABLED unset the tool list is main's" do
     test "tool_definitions/0 names include the two Calendar tools in order" do
-      assert length(@main_tool_names) == 150
+      assert length(@main_tool_names) == 151
       assert catalogue_names() == @main_tool_names
     end
 

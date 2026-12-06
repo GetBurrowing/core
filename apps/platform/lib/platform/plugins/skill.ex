@@ -15,6 +15,12 @@ defmodule Platform.Plugins.Skill do
   The seeded row is owned by `core` (task 01a246e2 stage 3): while nobody has
   edited it, `Platform.Skills.refresh_core_defaults/0` brings it up to this
   body; an edited row is the org's and keeps its text.
+
+  A changed body reaches existing installs only through a migration that
+  calls `Platform.Skills.refresh_core_defaults/0`;
+  `test/platform/skills/seeded_refresh_test.exs` holds the hash of the
+  shipped text and the version of the migration that last refreshed it, and
+  fails when the body changes without both.
   """
 
   @doc "The skill's name."

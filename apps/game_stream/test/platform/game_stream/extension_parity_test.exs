@@ -281,6 +281,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
       {"burrow_run_describe", "code_mode"},
       {"prototype_publish", "prototype"},
       {"prototype_versions", "prototype"},
+      {"prototype_files", "prototype"},
       {"prototype_rollback", "prototype"},
       {"access_explain", "access"},
       {"access_propose", "access"},
@@ -481,10 +482,16 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # tool-definition digests move (flag off and on). Names, bundles, kinds
     # and metrics are unchanged. Measured by CI 47306760637 on the PR #344
     # merge ref.
-    @previous_tool_digest_off "3977409455d5f41bfc4bde390d8e71f16d5863642110244646454f3d48b73ed9"
-    @previous_tool_digest_on "03f0f708789a79ffa43c3a9d8035ba706adaafd1f72287fc24a0b79e000c4389"
-    @main_tool_digest_off "f5a2ed0f3b0d28e007f9ef7ec4988ed48528db10e9d8f5fa64bf606b03a9a6a7"
-    @main_tool_digest_on "09d59ec1060fdd187355848b4c051b62bc085e73d186345bac09c062eb8e523e"
+    # Re-pinned by task 01a246ee: the read-only `prototype_files` joins the
+    # `prototype` bundle after `prototype_versions`, and the `returns` text of
+    # `skill_list`, `skill_get` and `skill_upsert` now names `plugin` and
+    # `seeded_update_available`, so all six tool-definition digests move
+    # (flag off and on). Bundles, kinds and metrics are unchanged. Measured by
+    # CI 47598088358 on the PR #354 merge ref.
+    @previous_tool_digest_off "36e48ef32980cecb46dc0ac5068c00b665b0b4460644f1cccc059b193e0d8ece"
+    @previous_tool_digest_on "47caad4ccb22f32524c4ed7f4bfb7ef81a18ecfca2a3407ad482b5a49bb31118"
+    @main_tool_digest_off "bda3beeb4c29a4b83758ba88f469a67c0e7cb8b90d43636c38229d2aebe5df66"
+    @main_tool_digest_on "3c3896b9146ba04c7091fd60dccc2cf00bdccd10ac360b8af22ba8b30cd3bf41"
     @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
     @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
     @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
@@ -774,7 +781,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "f9f887f238d7699c3aa9af3af93c71e9b84c87a618290ff59d1688c9990b3659"
+               "0d839b0b137e7a2532781d5d5e118cb62483d6cab1db69291c5529627a7c8c8d"
              ]
     end
 
@@ -801,7 +808,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "22944d550c3ea63dbbbb0bf80b41cc3cb815657275c86aac1d481c9f4fbfccfa"
+               "f35c124a5620038145950e22857c3497b02962ff237d641e50199c29ec9662dd"
              ]
     end
 

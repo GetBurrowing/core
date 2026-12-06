@@ -41,7 +41,7 @@ defmodule Platform.Access.ToolPermissions do
               {"prompts.manage", ~w(prompt_template_update)},
               {"prompts.read", ~w(prompt_template_list)},
               {"prototypes.publish", ~w(prototype_publish prototype_rollback)},
-              {"prototypes.read", ~w(prototype_versions)},
+              {"prototypes.read", ~w(prototype_versions prototype_files)},
               {"skills.read", ~w(skill_get skill_list burrow_run burrow_run_describe)},
               {"skills.write", ~w(skill_upsert)},
               {"tasks.manage", ~w(plan_approve plan_reject)},
@@ -81,7 +81,7 @@ defmodule Platform.Access.ToolPermissions do
       ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload),
     "plan" =>
       ~w(plan_create plan_update plan_get plan_submit plan_approve plan_reject validation_payload_amend plan_architecture_verdict stage_architecture_audit stage_start stage_list validation_evaluate validation_pass stage_complete report_blocker validation_list prompt_template_list prompt_template_update),
-    "prototype" => ~w(prototype_publish prototype_versions prototype_rollback),
+    "prototype" => ~w(prototype_publish prototype_versions prototype_files prototype_rollback),
     "review" =>
       ~w(review_request_create review_request_get review_item_list design_critique_request design_critique_complete),
     "skill" => ~w(skill_list skill_get skill_upsert),

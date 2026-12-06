@@ -379,6 +379,46 @@ defmodule Platform.Skills do
   def slug_for(name) when is_binary(name), do: derive_slug(name)
 
   @doc """
+  Core's seeded defaults as this release ships them, each with the slug
+  `seed_defaults/0` gives it: `%{slug, name, description, content}`.
+  """
+  @spec shipped_defaults() :: [
+          %{slug: String.t(), name: String.t(), description: String.t(), content: String.t()}
+        ]
+  def shipped_defaults do
+    Enum.map(do_default_skills(), &Map.put(&1, :slug, derive_slug(&1.name)))
+  end
+
+  @doc """
+  `%{slug => content}` for every seeded default, the second argument of
+  `seeded_update_available?/2`. Build it once when checking many rows.
+  """
+  @spec shipped_contents() :: %{String.t() => String.t()}
+  def shipped_contents, do: Map.new(shipped_defaults(), &{&1.slug, &1.content})
+
+  @doc """
+  True when `skill` is the org's row (owner nil) for a seeded default's slug
+  and its body differs from the body this release ships: the refresh will
+  never touch it, because the org edited it, so core has a newer body the
+  org has not taken. Computed at read time; there is no column.
+
+  Needs `:owner` loaded (`with_owner/1`): a plain schema read reports every
+  row as the org's.
+  """
+  @spec seeded_update_available?(map(), %{String.t() => String.t()}) :: boolean()
+  def seeded_update_available?(skill, shipped \\ shipped_contents())
+
+  def seeded_update_available?(%{owner: nil, slug: slug, content: content}, shipped)
+      when is_binary(slug) do
+    case Map.fetch(shipped, slug) do
+      {:ok, body} -> content != body
+      :error -> false
+    end
+  end
+
+  def seeded_update_available?(_skill, _shipped), do: false
+
+  @doc """
   Return all entities a skill is attached to, grouped by entity_type.
 
   Returns `%{"project" => [{id, name}], "epic" => [...], "task" => [...]}`.
@@ -419,7 +459,10 @@ defmodule Platform.Skills do
   # is insert-only-if-missing so re-running is safe. New defaults are
   # appended here and picked up by a migration that calls
   # `Platform.Skills.refresh_core_defaults()` (which also brings a changed
-  # body to rows nobody edited).
+  # body to rows nobody edited). Changing a default's name, description or
+  # content needs that migration too: the hash guard in
+  # `test/platform/skills/seeded_refresh_test.exs` fails until its map
+  # records the new hash and the new migration's version.
   defp do_default_skills do
     [
       %{
@@ -438,6 +481,16 @@ defmodule Platform.Skills do
         name: Platform.Plugins.Skill.name(),
         description: Platform.Plugins.Skill.description(),
         content: Platform.Plugins.Skill.body()
+      },
+      # Task 01a246ee stage 1 (`0065-runtime-plugins.md`): the recipe for
+      # turning a published prototype into a runtime plugin, seeded by
+      # migration 20261205190000's `seed_defaults()` call and kept current
+      # by `refresh_core_defaults/0` (stage 2); the body is a module so its
+      # drift test can read it.
+      %{
+        name: Platform.Plugins.PrototypeSkill.name(),
+        description: Platform.Plugins.PrototypeSkill.description(),
+        content: Platform.Plugins.PrototypeSkill.body()
       }
     ]
   end
