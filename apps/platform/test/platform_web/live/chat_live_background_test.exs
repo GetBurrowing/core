@@ -43,6 +43,7 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
   alias Platform.Plugins.{Loader, Registry, Spaces, Store}
   alias Platform.Repo
   alias Platform.Tenancy.OrgMembership
+  alias PlatformWeb.ChatLive.BackgroundNotice
 
   @word "zebrafinch"
 
@@ -402,6 +403,88 @@ defmodule PlatformWeb.ChatLiveBackgroundTest do
       # a navigate to /chat), the same as for an internal reader's missing id.
       assert live(ExternalUserFixtures.login(conn, ext.id), "/chat/#{bg.id}") ==
                missing(conn)
+    end
+  end
+
+  describe "X2 agrees with the module-visibility check" do
+    # An org member and its org id; `external: true` makes a guest scope.
+    defp org_user!(external) do
+      n = System.unique_integer([:positive])
+      org_id = Platform.TenancyFixtures.tenant_org_id("chat-background-agree-#{n}")
+
+      user =
+        Repo.insert!(%User{
+          email: "chat-background-agree-#{n}@example.com",
+          name: "Agreement #{n}",
+          oidc_sub: "chat-background-agree-#{n}"
+        })
+
+      %OrgMembership{}
+      |> OrgMembership.changeset(%{
+        user_id: user.id,
+        org_id: org_id,
+        role: "member",
+        external: external
+      })
+      |> Repo.insert!()
+
+      {user, org_id}
+    end
+
+    # `prompts.manage` is a module-admin permission no role carries: grant it
+    # on one project, as the access context tests do.
+    defp prompts_manager! do
+      {user, org_id} = org_user!(false)
+      {:ok, project} = Platform.Tasks.create_project(%{name: "agree #{user.id}", org_id: org_id})
+
+      {:ok, _} =
+        Platform.Access.Grants.grant(%{
+          principal: user,
+          permission: "prompts.manage",
+          resource: project
+        })
+
+      user
+    end
+
+    defp scope_of(user), do: Platform.Access.Scope.for_user(Repo.get!(User, user.id))
+
+    test "the off-plugin notice shows exactly when module_access? did while it was on",
+         %{root: root} do
+      non_holder = member!()
+      lacks_prompts_manage!(non_holder)
+
+      scopes = %{
+        holder: scope_of(prompts_manager!()),
+        non_holder: scope_of(non_holder),
+        guest: scope_of(org_user!(true) |> elem(0))
+      }
+
+      assert Platform.Access.holds_anywhere?(scopes.holder, "prompts.manage")
+      refute Platform.Access.Scope.guest?(scopes.holder)
+      refute Platform.Access.Scope.guest?(scopes.non_holder)
+      assert Platform.Access.Scope.guest?(scopes.guest)
+
+      :ok = load_plugin!(root, "summaries", "Summaries", "Summaries", :prompts, "prompts.manage")
+      {:ok, bg} = Spaces.get_or_create("summaries", "doc-agree")
+
+      recorded =
+        Map.new(scopes, fn {who, scope} ->
+          {who, Platform.Access.module_access?(scope, :prompts, "prompts.manage")}
+        end)
+
+      assert recorded == %{holder: true, non_holder: false, guest: false}
+
+      :ok = off_after_failed_load!(root, "summaries")
+
+      for {who, scope} <- scopes do
+        expected = if recorded[who], do: %{state: :unavailable}, else: :hidden
+        assert BackgroundNotice.landing(bg, scope, false) == expected, "#{who}"
+
+        assert Platform.Access.module_access_for?(scope, "prompts.manage", false) ==
+                 recorded[who],
+               "#{who}"
+      end
     end
   end
 end
