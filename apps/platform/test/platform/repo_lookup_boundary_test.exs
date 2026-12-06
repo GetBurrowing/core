@@ -527,6 +527,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the
     # chat storage queries (`Platform.Chat.OwnedSpaces`).
+    {"platform/chat/owned_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a249a1 stage 3: `owners_seating_agent/2` guards `agent_id` (a runtime row's `agent_id`, read by `Platform.CodeMode.Bindings.tool_names/1`) before it reaches the binary_id `participant_id` column; a nil or malformed id returns `[]`, never a raise"},
     {"platform/chat/owned_spaces.ex", :get!, "Space", 1, :safe_internal,
      "`revive/1` re-reads `space.id` of the %Space{} `get_or_create/3` just selected by `(owner, owner_key)`, the row's own UUIDv7 primary key, so it cannot be malformed"},
     {"platform/chat/owned_spaces.ex", :get_by, "Participant", 1, :safe_internal,

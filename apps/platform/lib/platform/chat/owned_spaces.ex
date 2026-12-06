@@ -208,6 +208,39 @@ defmodule Platform.Chat.OwnedSpaces do
     |> Map.new()
   end
 
+  @doc """
+  Every owner starting with `prefix` that has a LIVE background space where
+  agent `agent_id` holds a seat, sorted, in one query that starts from the
+  agent's own participant rows (task 01a249a1 stage 3). It never loads a
+  space. A malformed `agent_id` owns no seat and returns `[]`.
+  """
+  @spec owners_seating_agent(String.t(), String.t() | nil) :: [String.t()]
+  def owners_seating_agent(prefix, agent_id) when is_binary(prefix) do
+    if is_binary(agent_id) and Platform.UUID.valid?(agent_id) do
+      owners_seating_agent_query(prefix, agent_id) |> Repo.all()
+    else
+      []
+    end
+  end
+
+  @doc false
+  # The query `owners_seating_agent/2` runs; public so a test can read it.
+  @spec owners_seating_agent_query(String.t(), String.t()) :: Ecto.Query.t()
+  def owners_seating_agent_query(prefix, agent_id) when is_binary(prefix) do
+    pattern = escape_like(prefix) <> "%"
+
+    from(p in Participant,
+      join: s in Space,
+      on: s.id == p.space_id,
+      where:
+        p.participant_type == "agent" and p.participant_id == ^agent_id and
+          s.kind == @kind and like(s.owner, ^pattern) and is_nil(s.archived_at),
+      distinct: true,
+      order_by: [asc: s.owner],
+      select: s.owner
+    )
+  end
+
   defp escape_like(text), do: String.replace(text, ~r/([\\%_])/, "\\\\\\1")
 
   @doc """
