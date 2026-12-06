@@ -412,9 +412,13 @@ defmodule Platform.Plugins.ToolCalls do
     end
   end
 
+  # The declared function may write records, so the spawned body can meet
+  # a test sandbox it is not allowed into; that arrives as a failed call
+  # like any other raise, never a crash of the supervisor's child.
   defp guarded(fun, args, ctx) do
     {:returned, fun.(args, ctx)}
   rescue
+    error in DBConnection.OwnershipError -> {:raised, Exception.message(error)}
     error -> {:raised, Exception.message(error)}
   catch
     kind, reason -> {:raised, "#{kind}: #{inspect(reason, limit: 10)}"}
