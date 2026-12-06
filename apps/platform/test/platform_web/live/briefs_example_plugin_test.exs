@@ -223,7 +223,7 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
     eventually(fn -> render(page) =~ "Two highs a day" end)
 
     page |> element("##{id} button", "Edit summary") |> render_click()
-    page |> form("##{id} form", %{"id" => id, "summary" => ""}) |> render_submit()
+    page |> form("##{id} form", %{"brief_id" => id, "summary" => ""}) |> render_submit()
 
     assert render(page) =~ "Not saved: #/summary: "
 
@@ -231,7 +231,7 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
              Store.get("briefs", "briefs", id)
 
     page
-    |> form("##{id} form", %{"id" => id, "summary" => "Tides follow the moon and the sun."})
+    |> form("##{id} form", %{"brief_id" => id, "summary" => "Tides follow the moon and the sun."})
     |> render_submit()
 
     html = render(page)

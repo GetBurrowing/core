@@ -126,7 +126,7 @@ defmodule Plugins.Briefs.Page do
   def handle_event("cancel_edit", _params, socket),
     do: {:noreply, assign(socket, editing: nil, edit_error: nil)}
 
-  def handle_event("save_edit", %{"id" => id, "summary" => summary}, socket) do
+  def handle_event("save_edit", %{"brief_id" => id, "summary" => summary}, socket) do
     brief = Map.get(socket.assigns.briefs, id, %{})
 
     args = %{
@@ -437,7 +437,7 @@ defmodule Plugins.Briefs.Page do
 
         <p :if={not @editing} class="br-summary">{@b["summary"]}</p>
         <form :if={@editing} phx-submit="save_edit" class="br-edit">
-          <input type="hidden" name="id" value={@id} />
+          <input type="hidden" name="brief_id" value={@id} />
           <label class="br-label" for={"edit-" <> @id}>Summary</label>
           <textarea id={"edit-" <> @id} name="summary" class="br-input" rows="5">{@b["summary"]}</textarea>
           <p :if={@edit_error} class="br-error">{@edit_error}</p>
