@@ -152,7 +152,7 @@ defmodule Platform.Skills.SeededRefreshTest do
     "meeting-triage-officer" =>
       {"fe67fdc8e257c506dd39d54b1ee7a5e782cbc3d901b489008d5e6ffdb4cd9b42", "20261205210000"},
     "writing-a-runtime-plugin" =>
-      {"9f4e233d9511a3559905805b94c2e415adbf4b976b8b8fc9bf3936f93a76dabe", "20261205210000"},
+      {"3cfb70c86792e186675d401cfe246a80ad9d02bf01909b90a8b55cdececd5871", "20261206050000"},
     "turning-a-prototype-into-a-plugin" =>
       {"500dac5071869acb0081e519e79fa2fb7a583deb651756d1cb0969c39bc1320a", "20261206020000"}
   }

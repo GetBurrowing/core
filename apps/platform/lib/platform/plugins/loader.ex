@@ -338,6 +338,7 @@ defmodule Platform.Plugins.Loader do
          {:ok, modules, beams} <- Checks.compile(files),
          {:ok, module} <- Checks.extension_module(modules),
          :ok <- Checks.check_contract(module),
+         :ok <- Checks.check_tools(module),
          :ok <- Checks.check_clashes(name, module),
          :ok <- upgrade_data(name, module),
          {:ok, children_pid} <- start_children(name, module, previous) do

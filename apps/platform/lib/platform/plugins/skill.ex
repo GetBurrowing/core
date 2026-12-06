@@ -136,6 +136,7 @@ defmodule Platform.Plugins.Skill do
     - `version/0`: the version string the admin's Plugins page shows. `def version, do: "1.0.0"`
     - `children/0`: child specs core supervises for the plugin (one supervisor per plugin); a raise or failed start switches the plugin off. `def children, do: []`
     - `collections/0`: the record collections the plugin keeps in `Platform.Plugins.Store` (see below). `def collections, do: []`
+    - `plugin_tools/0`: tools the plugin declares, each `%{name, description, input_schema, run}` (optional `timeout_ms`, 100 to 30000, default 10000); only agents seated in the plugin's background spaces (and the plugin's own pages, through `Platform.Plugins.ToolCalls.invoke/4`) can call them, and core validates the arguments against `input_schema` before `run.(args, ctx)` is called. `def plugin_tools, do: []`
 
     Two callbacks of the behaviour are for build-time modules only and are left
     out on purpose: `assets/0` (read when an image is built) must not be

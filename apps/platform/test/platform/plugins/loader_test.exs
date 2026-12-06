@@ -25,6 +25,7 @@ defmodule Platform.Plugins.LoaderTest do
   alias Platform.Extensions
   alias Platform.FixtureExtension
   alias Platform.Plugins.{Config, Contract, Loader, Registry}
+  alias Platform.Plugins.Loader.Checks
 
   @fixtures Path.expand("../../fixtures/plugins", __DIR__)
 
@@ -36,6 +37,12 @@ defmodule Platform.Plugins.LoaderTest do
       {:ok, _modules, _} = Kernel.ParallelCompiler.compile(files, opts)
       raise "compiler crashed on purpose"
     end
+  end
+
+  defmodule Declares do
+    @moduledoc false
+    # Answers whatever declarations the test put in its process dictionary.
+    def plugin_tools, do: Process.get(:declared_tools)
   end
 
   setup do
@@ -497,6 +504,70 @@ defmodule Platform.Plugins.LoaderTest do
     end
   end
 
+  describe "declared tools (task 01a249a1)" do
+    defp tool(overrides \\ %{}) do
+      Map.merge(
+        %{
+          name: "save",
+          description: "Saves one thing.",
+          input_schema: %{"type" => "object"},
+          run: fn _args, _ctx -> {:ok, %{}} end
+        },
+        overrides
+      )
+    end
+
+    defp check(tools) do
+      Process.put(:declared_tools, tools)
+      Checks.check_tools(Declares)
+    end
+
+    test "a good declaration list passes; a module without plugin_tools/0 passes" do
+      assert check([tool(), tool(%{name: "load", timeout_ms: 30_000})]) == :ok
+      assert check([]) == :ok
+      assert Checks.check_tools(Platform.Plugins.Contract) == :ok
+    end
+
+    test "check_tools refuses each bad declaration, naming the tool and the problem" do
+      cases = [
+        {:not_a_list, %{}, "must return a list"},
+        {:not_a_map, ["save"], "is not a map"},
+        {:bad_name, [tool(%{name: "Save"})], "name must match"},
+        {:long_name, [tool(%{name: String.duplicate("a", 49)})], "name must match"},
+        {:reserved, [tool(%{name: "describe"})], "describe is reserved"},
+        {:duplicate, [tool(), tool()], "duplicate name"},
+        {:blank, [tool(%{description: "  "})], "description is blank"},
+        {:long_description, [tool(%{description: String.duplicate("d", 2001)})], "over 2000"},
+        {:non_object, [tool(%{input_schema: %{"type" => "array"}})], ~s(root "type" "object")},
+        {:bad_schema, [tool(%{input_schema: %{"type" => "object", "required" => 5}})],
+         "not a valid JSON Schema"},
+        {:arity, [tool(%{run: fn _ -> :ok end})], "arity 2"},
+        {:timeout_low, [tool(%{timeout_ms: 99})], "timeout_ms must be 100 to 30000"},
+        {:timeout_high, [tool(%{timeout_ms: 30_001})], "timeout_ms must be 100 to 30000"}
+      ]
+
+      for {label, tools, expected} <- cases do
+        assert {:error, "Invalid tool declaration", detail, :compiled} = check(tools),
+               "#{label} was accepted"
+
+        assert detail =~ expected, "#{label}: #{detail}"
+      end
+
+      assert {:error, _, detail, _} = check([tool(%{name: "Save"})])
+      assert detail =~ ~s(tool "Save")
+    end
+
+    # A bad RELOAD keeping the running version is in tool_calls_test.exs:
+    # the tool fixtures keep records, so they need the database sandbox.
+    test "a plugin with an invalid declaration is off", %{root: root} do
+      copy_fixture(root, "tool_invalid")
+      assert {:error, "Invalid tool declaration", detail} = Loader.load(root, "tool_invalid")
+      assert detail =~ "description is blank"
+      assert Registry.status("tool_invalid").reason == "Invalid tool declaration"
+      assert Registry.active_module("tool_invalid") == nil
+    end
+  end
+
   describe "the contract" do
     test "plugin_callbacks/0 is the behaviour minus the build-time-only callbacks" do
       callbacks = Contract.plugin_callbacks()
@@ -507,6 +578,8 @@ defmodule Platform.Plugins.LoaderTest do
                )
 
       assert {:version, 0} in callbacks
+      assert {:plugin_tools, 0} in callbacks
+      assert {:plugin_tools, 0} in Platform.Extension.behaviour_info(:optional_callbacks)
       assert {:children, 0} in callbacks
       assert {:live_pages, 0} in callbacks
       refute {:assets, 0} in callbacks

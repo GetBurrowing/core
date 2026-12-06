@@ -46,6 +46,7 @@ defmodule Platform.Plugins.Store do
 
   alias Platform.Plugins.PluginRecord
   alias Platform.Plugins.Registry
+  alias Platform.Plugins.SchemaErrors
   alias Platform.Repo
 
   @core "_core"
@@ -550,9 +551,9 @@ defmodule Platform.Plugins.Store do
     with {:ok, schema} <- json(schema) do
       resolved = ExJsonSchema.Schema.resolve(schema)
 
-      case ExJsonSchema.Validator.validate(resolved, body) do
+      case SchemaErrors.validate(resolved, body) do
         :ok -> :ok
-        {:error, errors} -> {:error, {:invalid, Enum.map(errors, &format_schema_error/1)}}
+        {:error, messages} -> {:error, {:invalid, messages}}
       end
     else
       _ -> {:error, {:invalid, ["the collection's schema is not JSON"]}}
@@ -561,8 +562,4 @@ defmodule Platform.Plugins.Store do
     error ->
       {:error, {:invalid, ["the collection's schema is invalid: " <> Exception.message(error)]}}
   end
-
-  defp format_schema_error({message, "#"}), do: message
-  defp format_schema_error({message, path}), do: "#{path}: #{message}"
-  defp format_schema_error(other), do: inspect(other)
 end
