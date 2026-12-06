@@ -123,9 +123,9 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
   end
 
   @good %{
-    "summary" => "Tides follow the moon's pull.",
-    "key_points" => ["Two highs a day", "Spring and neap tides"],
-    "sources" => [%{"title" => "An ocean primer", "url" => "https://example.com/tides"}]
+    "summary" => "Bees turn nectar into honey.",
+    "key_points" => ["Nectar is collected", "Water evaporates in the comb"],
+    "sources" => [%{"title" => "A beekeeping primer", "url" => "https://example.com/honey"}]
   }
 
   test "with no agent the page says so and has no ask control (P8)", %{conn: conn} do
@@ -142,13 +142,13 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
     {_view, page} = page(conn)
     assert has_element?(page, "button", "Research this")
 
-    id = ask!(page, "How tides work")
+    id = ask!(page, "How bees make honey")
 
     space = Spaces.get("briefs", id)
     assert %{kind: "background", owner: "plugin:briefs", owner_key: ^id} = space
     assert Platform.Chat.get_agent_participant(space.id, agent.id)
     assert [request | _] = Spaces.messages(space)
-    assert request.content =~ "Topic: How tides work"
+    assert request.content =~ "Topic: How bees make honey"
     assert request.content =~ space.id
 
     # P2 then P3: the control is the status, focusable and busy.
@@ -161,19 +161,19 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
        %{conn: conn, agent: agent, runtime: runtime} do
     choose(agent)
     {_view, page} = page(conn)
-    id = ask!(page, "How tides work")
+    id = ask!(page, "How bees make honey")
     space = Spaces.get("briefs", id)
 
     assert {:ok, %{tool: "save_brief", result: %{"saved" => ^id}}} =
              plugin_call(runtime, space, @good)
 
-    eventually(fn -> render(page) =~ "Two highs a day" end)
+    eventually(fn -> render(page) =~ "Nectar is collected" end)
     html = render(page)
     assert html =~ "Researched by"
     assert html =~ ~r/#{agent.name} · \d\d:\d\d/
-    assert html =~ "Tides follow the moon"
-    assert html =~ "Spring and neap tides"
-    assert has_element?(page, "a[href='https://example.com/tides']", "An ocean primer")
+    assert html =~ "Bees turn nectar into honey"
+    assert html =~ "Water evaporates in the comb"
+    assert has_element?(page, "a[href='https://example.com/honey']", "A beekeeping primer")
     assert has_element?(page, "##{id} button", "Ask again")
 
     assert {:ok, %{body: %{"agent_id" => agent_id, "key_points" => [_, _]}}} =
@@ -185,14 +185,14 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
     page |> element("##{id} button", "Ask again") |> render_click()
     html = render(page)
     assert html =~ "Showing earlier results from"
-    assert html =~ "Two highs a day"
+    assert html =~ "Nectar is collected"
     refute html =~ "Researched by"
   end
 
   test "bad arguments show P7 and create no record", %{conn: conn, agent: agent, runtime: runtime} do
     choose(agent)
     {_view, page} = page(conn)
-    id = ask!(page, "How tides work")
+    id = ask!(page, "How bees make honey")
     space = Spaces.get("briefs", id)
 
     assert {:error, %{code: "invalid_arguments", fields: fields}} =
@@ -218,27 +218,33 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
        %{conn: conn, agent: agent, runtime: runtime} do
     choose(agent)
     {_view, page} = page(conn)
-    id = ask!(page, "How tides work")
+    id = ask!(page, "How bees make honey")
     {:ok, _} = plugin_call(runtime, Spaces.get("briefs", id), @good)
-    eventually(fn -> render(page) =~ "Two highs a day" end)
+    eventually(fn -> render(page) =~ "Nectar is collected" end)
 
     page |> element("##{id} button", "Edit summary") |> render_click()
     page |> form("##{id} form", %{"brief_id" => id, "summary" => ""}) |> render_submit()
 
     assert render(page) =~ "Not saved: #/summary: "
 
-    assert {:ok, %{body: %{"summary" => "Tides follow the moon's pull."}}} =
+    assert {:ok, %{body: %{"summary" => "Bees turn nectar into honey."}}} =
              Store.get("briefs", "briefs", id)
 
     page
-    |> form("##{id} form", %{"brief_id" => id, "summary" => "Tides follow the moon and the sun."})
+    |> form("##{id} form", %{
+      "brief_id" => id,
+      "summary" => "Bees turn nectar into honey and store it."
+    })
     |> render_submit()
 
     html = render(page)
-    assert html =~ "Tides follow the moon and the sun."
+    assert html =~ "Bees turn nectar into honey and store it."
     assert html =~ "edited by Briefs reader"
 
-    assert {:ok, %{body: %{"summary" => "Tides follow the moon and the sun.", "agent_id" => aid}}} =
+    assert {:ok,
+            %{
+              body: %{"summary" => "Bees turn nectar into honey and store it.", "agent_id" => aid}
+            }} =
              Store.get("briefs", "briefs", id)
 
     assert aid == agent.id
