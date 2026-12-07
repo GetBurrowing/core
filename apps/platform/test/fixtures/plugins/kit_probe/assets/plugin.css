@@ -1,7 +1,8 @@
 /* Outside of the kit blocks only (rule zero, amended). */
 
-/* The page scrolls itself: the shell's main area clips a nested page taller
-   than the viewport, so the root fills that area and scrolls inside it. */
+/* The page host scrolls a plugin page taller than the viewport. This root
+   still scrolls itself (it fills the main area and scrolls inside it), which
+   stays allowed: it must not produce a second scroll. */
 .kit-probe {
   position: absolute;
   inset: 0;
