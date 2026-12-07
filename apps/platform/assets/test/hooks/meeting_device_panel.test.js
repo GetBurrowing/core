@@ -1061,3 +1061,169 @@ describe("a panel drives its own surface's room only", () => {
     expect(meeting.switched).toEqual([])
   })
 })
+
+// ── blocked copy: the browser and the Mac app (task 01a2522a stage 3) ──
+describe("blocked copy in a browser and in the Mac app", () => {
+  const DESKTOP_MIC =
+    "Burrow can't use your microphone. Turn it on in System Settings → Privacy & Security → Microphone."
+  const DESKTOP_CAM =
+    "Burrow can't use your camera. Turn it on in System Settings → Privacy & Security → Camera."
+
+  let permState
+  let permQueries
+
+  beforeEach(() => {
+    devices = []
+    permState = "denied"
+    permQueries = []
+    navigator.permissions = {
+      query: ({ name }) => {
+        permQueries.push(name)
+        return Promise.resolve({ state: typeof permState === "string" ? permState : permState[name] })
+      },
+    }
+  })
+
+  const status = (kind) => body.querySelector(`[data-device-status="${kind}"]`)
+  const statusText = (kind) => status(kind).querySelector("[data-device-status-text]").textContent
+  const settingsButton = (kind) => status(kind).querySelector('[data-role="meeting-device-open-settings"]')
+
+  let last = null
+
+  afterEach(() => {
+    if (last) last.destroyed()
+    last = null
+  })
+
+  async function openBoth() {
+    if (last) last.destroyed()
+    const { hook, micCaret, camCaret } = mount()
+    last = hook
+    await hook.open({ container: "popover", section: "audioinput", opener: micCaret })
+    await settle()
+    const mic = { text: statusText("audioinput"), button: settingsButton("audioinput"), state: status("audioinput").getAttribute("data-state") }
+    hook.close()
+    await hook.open({ container: "popover", section: "videoinput", opener: camCaret })
+    await settle()
+    return { hook, mic }
+  }
+
+  function macApp(voice) {
+    win.BurrowDesktop = voice === undefined ? { host: "macos" } : { host: "macos", Plugins: { BurrowVoice: voice } }
+  }
+
+  function recorder(calls, { reject = false, caps } = {}) {
+    const voice = {
+      openSettings(args) {
+        calls.push(args)
+        return reject
+          ? Promise.reject(Object.assign(new Error("unknown settings pane"), { code: "INVALID" }))
+          : Promise.resolve({ opened: true })
+      },
+    }
+    if (caps !== undefined) voice.capabilities = typeof caps === "function" ? caps : () => Promise.resolve(caps)
+    return voice
+  }
+
+  it("in a browser: the browser strings exactly and no Open System Settings button", async () => {
+    const { mic } = await openBoth()
+    expect(mic.text).toBe("Microphone blocked by browser")
+    expect(mic.button).toBeNull()
+    expect(statusText("videoinput")).toBe("Camera blocked by browser")
+    expect(settingsButton("videoinput")).toBeNull()
+
+    // Positive control: the same selector finds the button in the Mac app.
+    macApp(recorder([]))
+    const again = await openBoth()
+    expect(again.mic.button).not.toBeNull()
+    expect(settingsButton("videoinput")).not.toBeNull()
+  })
+
+  it("in the Mac app: the System Settings sentences exactly, never 'browser'", async () => {
+    macApp(recorder([]))
+    const { mic } = await openBoth()
+    expect(mic.text).toBe(DESKTOP_MIC)
+    expect(statusText("videoinput")).toBe(DESKTOP_CAM)
+    for (const text of [mic.text, statusText("videoinput")]) {
+      expect(text).toContain("System Settings")
+      expect(text).not.toContain("browser")
+    }
+  })
+
+  it("Open System Settings opens the camera pane, and the microphone pane from the mic section", async () => {
+    const calls = []
+    macApp(recorder(calls))
+    const { hook, micCaret, camCaret } = mount()
+    await hook.open({ container: "popover", section: "videoinput", opener: camCaret })
+    await settle()
+    const cam = settingsButton("videoinput")
+    expect(cam.textContent).toBe("Open System Settings")
+    expect(cam.getAttribute("data-pane")).toBe("camera")
+    cam.fire("click", { preventDefault() {} })
+    await settle()
+    expect(calls).toEqual([{ pane: "camera" }])
+
+    hook.close()
+    await hook.open({ container: "popover", section: "audioinput", opener: micCaret })
+    await settle()
+    const mic = settingsButton("audioinput")
+    expect(mic.textContent).toBe("Open System Settings")
+    expect(mic.getAttribute("data-pane")).toBe("microphone")
+    mic.fire("click", { preventDefault() {} })
+    await settle()
+    expect(calls).toEqual([{ pane: "camera" }, { pane: "microphone" }])
+  })
+
+  it("no plugin: text without a button; a rejected openSettings removes the button and keeps the text", async () => {
+    macApp()
+    await openBoth()
+    expect(statusText("videoinput")).toBe(DESKTOP_CAM)
+    expect(settingsButton("videoinput")).toBeNull()
+
+    const calls = []
+    macApp(recorder(calls, { reject: true }))
+    await openBoth()
+    const cam = settingsButton("videoinput")
+    expect(cam).not.toBeNull()
+    cam.fire("click", { preventDefault() {} })
+    await settle()
+    expect(calls).toEqual([{ pane: "camera" }])
+    expect(settingsButton("videoinput")).toBeNull()
+    expect(statusText("videoinput")).toBe(DESKTOP_CAM)
+    expect(status("videoinput").getAttribute("data-state")).toBe("blocked")
+  })
+
+  it("Mac app denial comes from capabilities; without the key it falls back to permissions.query", async () => {
+    // capabilities says denied while the web permission says prompt.
+    permState = "prompt"
+    macApp(recorder([], { caps: { cameraPermission: "denied", micPermission: "restricted" } }))
+    const { mic } = await openBoth()
+    expect(statusText("videoinput")).toBe(DESKTOP_CAM)
+    expect(mic.text).toBe(DESKTOP_MIC)
+    expect(permQueries).toEqual([])
+
+    // capabilities says granted: not blocked, the empty copy.
+    macApp(recorder([], { caps: { cameraPermission: "granted", micPermission: "granted" } }))
+    await openBoth()
+    expect(statusText("videoinput")).toBe("No camera found")
+
+    // An older Mac build: no key, so the permissions query decides, both ways.
+    macApp(recorder([], { caps: {} }))
+    permState = "denied"
+    await openBoth()
+    expect(statusText("videoinput")).toBe(DESKTOP_CAM)
+    expect(permQueries).toContain("camera")
+
+    permState = "prompt"
+    await openBoth()
+    expect(statusText("videoinput")).toBe("No camera found")
+
+    // capabilities throws: the permissions query again.
+    macApp(recorder([], { caps: () => { throw new Error("bridge gone") } }))
+    permState = "denied"
+    permQueries = []
+    await openBoth()
+    expect(statusText("videoinput")).toBe(DESKTOP_CAM)
+    expect(permQueries).toContain("camera")
+  })
+})
