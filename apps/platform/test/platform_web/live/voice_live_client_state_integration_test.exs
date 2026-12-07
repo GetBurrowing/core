@@ -121,7 +121,7 @@ defmodule PlatformWeb.VoiceLiveClientStateIntegrationTest do
     hook(view, "voice_native_speaking_voice", fallback)
     notice = "Spoken replies are using the system voice until Pocket TTS (Alba) is ready."
     assert assigns(view).service_notice == notice
-    assert render(view) =~ notice
+    assert text(view, "[data-role=voice-service-notice]") == notice
     hook(view, "voice_native_pick_voice", %{"voice" => "system"})
     assert_push_event(view, "voice_native_voice", %{id: "system"})
     assert assigns(view).service_notice == nil
@@ -180,7 +180,7 @@ defmodule PlatformWeb.VoiceLiveClientStateIntegrationTest do
     end
 
     assert Map.take(assigns(view), Map.keys(protected)) == protected
-    refute render(view) =~ "Private car name"
+    refute has_element?(view, "#voice-screen", "Private car name")
     hook(view, "voice_native_ready", %{"available" => true, "test_build" => false})
     hook(view, "voice_native_route", %{"label" => "Bluetooth"})
     assert assigns(view).native_route == "Bluetooth"
