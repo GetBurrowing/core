@@ -617,6 +617,12 @@ This stage added two optional callbacks for runtime plugins:
   Built-in modules still start their own processes, and `Platform.Extensions`
   still starts none.
 
+Task 01a249a1 added one more optional callback for runtime plugins,
+`plugin_tools/0` (section 12). A built-in module that implements it is
+ignored. Its declaration shape (`name`, `description`, `input_schema`, `run`,
+`timeout_ms`) is now part of the contract: removing a key or changing what
+`run` receives (`args`, `ctx`) is breaking under the rules above.
+
 ### 10. Where a trust tier would hook in
 
 A signature or review check would sit **in the loader, between reading the
@@ -741,6 +747,123 @@ removal.
   (`apps/platform/test/fixtures/plugins/summaries/`) is the skill's worked
   example byte for byte (`skill_contract_test.exs` checks it, loads it and
   checks the skill names every public function of `Platform.Plugins.Spaces`).
+
+### 12. Plugin tools (task 01a249a1, 2026-12-06)
+
+**Decision.** A runtime plugin declares tools in code with the optional
+callback `plugin_tools/0`. Agents reach them through ONE generic core tool,
+`plugin_call`, and its code-mode forms, and only from inside that plugin's
+background spaces. `Platform.Plugins.ToolCalls` (`describe/2`, `invoke/4`,
+`subscribe/1`) is the one place a declared tool runs. The full-authority
+statement (section 5) is unchanged: this section decides which AGENTS may
+call a plugin's functions, not what those functions may do.
+
+**Why not an MCP server per plugin.** A second connection per plugin would
+need its own sign-in and its own permissions, a second authorization path
+beside the one every core tool uses. Agent harnesses read the tool list once
+when they connect, so a plugin loaded mid-session would be invisible until
+every agent reconnected. And every plugin's tools would land in every agent's
+list, whether or not the agent ever works for that plugin.
+
+**Why not `mcp_tool_bundles/0`.** A runtime plugin's bundle is honoured
+today: `Platform.Extensions.list/0` is the built-in modules plus the active
+runtime plugins, and the tool surface lists every bundle a runtime's profile
+holds. But such a bundle is listed for every runtime whose profile holds it,
+all the time, in every space. That is the cost this design removes.
+
+**The tool list grows by one.** `plugin_call` is one entry in the
+`messaging` bundle however many plugins exist. No plugin's declared tool
+names ever appear in `tools/list` or `burrow_run_describe`. Its permission
+is `agents.manage_own`, NOT `chat.write`: a guest holds `chat.read` and
+`chat.write`, so a `chat.write` tool reaches every guest-owned runtime, and
+an external principal must never get `plugin_call`. Members and admins hold
+`agents.manage_own`, and the default `space` and `federation` bundles already
+translate it, so a default-profile agent needs no grant change. A side
+effect: an admin who locks the Agents module also hides `plugin_call`.
+`plugin_call`'s `execute/3` clause sits above the `plugin_*` clause that
+sends the authoring tools to `Platform.Plugins.Tools` (which demands
+`plugins.manage`); neither `ToolAuthorization` nor that gate changed. An
+agent's call goes through `Platform.Federation.ToolCall.invoke/4` like every
+core tool: the same authorization, argument gate and ledger.
+
+**The seat rule.** An agent's call names a `space_id`. It must be a
+background space whose owner is the plugin, and the agent must hold a seat
+there (a participant row; leaving a space deletes the row). Anywhere else
+the call is refused `not_in_plugin_space` with ONE identical message,
+whether the space is missing, malformed, another plugin's, an ordinary
+channel or one the agent does not sit in, so a refusal tells nothing about
+which spaces exist. An archived space passes the seat step, so after an
+unload the refusal is the next one, `plugin_off`. **Describe is scoped like
+a call:** an unseated agent learns no tool name or shape.
+
+**Which space.** Always explicit: `space_id` on `plugin_call`, and
+`inputs.space_id` of the `burrow_run` for the code-mode forms
+(`burrow.plugin.<name>.<tool>(args)` and `burrow.plugin_call({...})`). It is
+never inferred, not from "the agent's only background space" and not from
+the most recent message. The function learns which item it serves from
+`ctx.owner_key`, the key of exactly that space. Code mode binds a
+`burrow.plugin.<name>` node only for an active plugin with a live background
+space that seats the runtime's agent, without changing the pinned prelude.
+
+**The numbers.** Arguments at most 256 KB of JSON (`arguments_too_large`);
+results at most 64 KB (`result_too_large`, after the function ran: core rolls
+nothing back, so declared functions should be idempotent per item); a timeout
+per tool of 100 ms to 30 s, default 10 s (`plugin_tool_timeout`); error text
+capped at 2 KB and scrubbed. Arguments are validated against the declared
+`input_schema` BEFORE the function runs; a mismatch is `invalid_arguments`
+with `fields`, one `"<path>: <message>"` per problem, and the function is
+never called. Declarations are read on every call, so a reload or unload
+takes effect on the next call with no reconnect. A bad declaration refuses
+the load ("Invalid tool declaration"), and the previous version keeps
+running.
+
+**Shared error wording.** `Platform.Plugins.SchemaErrors` formats JSON
+Schema errors for both `Platform.Plugins.Store` and `ToolCalls`, so the two
+read alike. A missing required property is now reported at its own path
+(`#/<field>: Required property <field> was not present.`) instead of at the
+object holding it (`#`); this changed the text of `Store`'s error for a
+missing field too.
+
+**Audit and ledger, never values.** Every `describe/2` and `invoke/4`, ok or
+refused, writes exactly one `Platform.Audit.record/1` row
+(`platform.plugins.tool_call`: plugin, tool, space, key, outcome, duration,
+argument bytes and SHA-256, result bytes). An agent's call also writes its
+`dispatch_tool_calls` ledger row through `ToolCall.invoke/4`. Neither stores
+an argument or result value.
+
+**The person path.** A plugin's own page calls the same function for a
+person: `ToolCalls.invoke/4` with `%{kind: :person, user_id, owner_key}`.
+Validation, bounds and audit are the same; there is no seat check (a person
+is never seated, and the page has already applied its own `live_pages`
+permission). This grants nothing a plugin cannot already do; the seat rule
+governs agents only.
+
+**Same name, different plugins.** Tool names are unique within a plugin
+only. Calls are keyed by (plugin, tool), so two plugins may both declare
+`save` and each call reaches its own plugin's function.
+
+**ReplyPath.** `plugin_call` is not a posting tool, so a runtime whose
+harness owns the reply path can make plugin calls from a script; the posting
+set (`send_media`, `meeting_say`) and its predicate are unchanged. A declared
+function that posts uses `Platform.Plugins.Spaces.post/3`, as the plugin's
+own per-space system participant, never as the agent, so it cannot become a
+second agent reply.
+
+**The outcome event.** After every `invoke/4`, ToolCalls broadcasts
+`{:plugin_tool_outcome, %{plugin, tool, space_id, owner_key, outcome,
+fields, caller_kind}}` on `"plugin_tools:<name>"` (`subscribe/1`). When an
+agent's call is refused the function never runs, so without this event a
+plugin page would wait forever. It carries no values.
+
+**Strangers' plugins stay possible.** Review and signing are unchanged by
+this section: the section 10 trust tier is where a gate on which plugins may
+declare tools, or which agents a plugin may seat, would hook in.
+
+**Examples.** The generic fixtures `tool_alpha` and `tool_beta` (both
+declare `save`) and `tool_invalid`; the Summaries and Practice worked
+examples save through declared tools; `examples/plugins/briefs` shows the
+whole loop (ask, research in a background space, save through `save_brief`,
+render, and a person's edit through the same tool).
 
 ### Limits of stages 1 to 4
 

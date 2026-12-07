@@ -1,12 +1,13 @@
 defmodule Plugins.Practice.Page do
   @moduledoc """
   The Practice page. Each plan gets one background space (key
-  `"plan-<id>"`); "Ask the coach" seats the plan's coach there, posts the
-  plan and turns the coach's reply into an "advice" record shown here.
+  `"plan-<id>"`); "Ask the coach" seats the plan's coach there and posts
+  the plan. The coach saves its advice with the declared tool
+  `save_advice`, which writes the "advice" record shown here.
   """
   use Phoenix.LiveView
 
-  alias Platform.Plugins.{Spaces, Store}
+  alias Platform.Plugins.{Spaces, Store, ToolCalls}
 
   @plugin "practice"
 
@@ -16,8 +17,13 @@ defmodule Plugins.Practice.Page do
 
     # The session carries only the user id: re-read the user yourself.
     case Platform.Accounts.get_user(user_id) do
-      nil -> {:ok, assign(socket, :state, :cant_load)}
-      _user -> {:ok, socket |> assign(:state, :idle) |> load()}
+      nil ->
+        {:ok, assign(socket, :state, :cant_load)}
+
+      _user ->
+        # One event per call of a declared tool, ok or refused.
+        if connected?(socket), do: ToolCalls.subscribe(@plugin)
+        {:ok, socket |> assign(:state, :idle) |> load() |> tick()}
     end
   end
 
@@ -28,33 +34,10 @@ defmodule Plugins.Practice.Page do
       # writes the plan picks one from the install's agents.
       coaches = Map.new(Platform.Chat.list_agents_for_picker(), &{&1.id, &1})
       advice = Map.new(rows, &{&1.id, &1.body})
-      socket = assign(socket, plans: plans, advice: advice, coaches: coaches)
-      if connected?(socket), do: catch_up(socket), else: socket
+      assign(socket, plans: plans, advice: advice, coaches: coaches)
     else
       {:error, _} -> assign(socket, :state, :cant_load)
     end
-  end
-
-  # An ask still waiting: listen to its space again, and read a reply that
-  # arrived while nobody had the page open.
-  defp catch_up(socket) do
-    socket.assigns.advice
-    |> Enum.filter(fn {_plan_id, a} -> a["status"] == "asked" end)
-    |> Enum.reduce(socket, fn {plan_id, _}, acc ->
-      case Spaces.get(@plugin, "plan-" <> plan_id) do
-        nil ->
-          acc
-
-        space ->
-          Spaces.subscribe(space)
-
-          case Enum.find(Spaces.messages(space), &reply?(acc, plan_id, &1)) do
-            nil -> acc
-            reply -> record_reply(acc, plan_id, reply)
-          end
-      end
-    end)
-    |> tick()
   end
 
   # Anyone who can open the page may write a plan and ask its coach.
@@ -86,15 +69,12 @@ defmodule Plugins.Practice.Page do
         plan.body["title"] <> "\nGoal: " <> plan.body["goal"]
 
     with {:ok, space} <- Spaces.get_or_create(@plugin, "plan-" <> plan.id),
-         {:ok, seat} <- Spaces.add_agent(space, coach.id),
-         :ok <- Spaces.subscribe(space),
-         {:ok, request} <- Spaces.post(space, text) do
+         {:ok, _seat} <- Spaces.add_agent(space, coach.id),
+         {:ok, _request} <- Spaces.post(space, text) do
       save(socket, plan.id, %{
         "status" => "asked",
         "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
         "coach_name" => coach.name,
-        "participant_id" => seat.id,
-        "request_id" => request.id,
         "earlier" => earlier(previous)
       })
       |> tick()
@@ -112,12 +92,16 @@ defmodule Plugins.Practice.Page do
   defp earlier(%{"earlier" => earlier}), do: earlier
   defp earlier(_), do: nil
 
-  # The coach's reply arrives as an ordinary chat event on the space's topic.
+  # What happened to the coach's call: a save means the record is written,
+  # so read it; a refusal means the function never ran, so say so. A save
+  # made while nobody had the page open is simply there on the next load.
   @impl true
-  def handle_info({:new_message, message}, socket) do
-    case Enum.find(Map.keys(socket.assigns.advice), &reply?(socket, &1, message)) do
-      nil -> {:noreply, socket}
-      plan_id -> {:noreply, record_reply(socket, plan_id, message)}
+  def handle_info({:plugin_tool_outcome, %{caller_kind: :agent} = event}, socket) do
+    with "plan-" <> plan_id <- event.owner_key,
+         %{"status" => "asked"} = asked <- socket.assigns.advice[plan_id] do
+      {:noreply, outcome(socket, plan_id, asked, event.outcome)}
+    else
+      _ -> {:noreply, socket}
     end
   end
 
@@ -126,47 +110,22 @@ defmodule Plugins.Practice.Page do
 
   def handle_info(_other, socket), do: {:noreply, socket}
 
-  # The one test of "this message answers the waiting ask", used both on
-  # mount and live. The coach's seat is the same on every ask, so its answer
-  # to an earlier ask is still in the space: only a message from that seat
-  # posted after this ask's request counts. Message ids sort in the order
-  # they were posted.
-  defp reply?(socket, plan_id, message) do
-    case socket.assigns.advice[plan_id] do
-      %{"status" => "asked", "participant_id" => seat, "request_id" => request_id} ->
-        message.participant_id == seat and message.id > request_id
-
-      _ ->
-        false
+  defp outcome(socket, plan_id, _asked, "ok") do
+    case Store.get(@plugin, "advice", plan_id) do
+      {:ok, %{body: body}} -> update(socket, :advice, &Map.put(&1, plan_id, body))
+      _ -> socket
     end
   end
 
-  # How the reply becomes data is this plugin's choice (the bundled skill
-  # asks for at most three lines starting "- "): an answer with no such line
-  # is unusable, otherwise those lines are the advice.
-  defp record_reply(socket, plan_id, message) do
-    asked = socket.assigns.advice[plan_id]
+  defp outcome(socket, plan_id, asked, "invalid_arguments"),
+    do: save(socket, plan_id, %{asked | "status" => "unusable"})
 
-    steps =
-      (message.content || "")
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.filter(&String.starts_with?(&1, "- "))
-      |> Enum.map(&String.trim_leading(&1, "- "))
-      |> Enum.take(3)
-
-    body =
-      if steps == [],
-        do: %{"status" => "unusable", "coach_name" => asked["coach_name"]},
-        else: %{
-          "status" => "done",
-          "coach_name" => asked["coach_name"],
-          "advice" => steps,
-          "advised_at" => DateTime.to_iso8601(message.inserted_at)
-        }
-
-    save(socket, plan_id, Map.put(body, "earlier", asked["earlier"]))
+  defp outcome(socket, plan_id, asked, code)
+       when code in ["plugin_tool_failed", "plugin_tool_timeout", "plugin_tool_error"] do
+    save(socket, plan_id, Map.merge(asked, %{"status" => "failed", "reason" => "Saving failed."}))
   end
+
+  defp outcome(socket, _plan_id, _asked, _code), do: socket
 
   defp save(socket, plan_id, body) do
     case Store.put(@plugin, "advice", plan_id, body) do

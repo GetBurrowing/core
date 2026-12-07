@@ -344,6 +344,80 @@ defmodule Platform.Plugins.SkillContractTest do
     end
   end
 
+  describe "## Declared tools (task 01a249a1 stage 5)" do
+    defp declared_text, do: section(Skill.body(), "## Declared tools")
+
+    # Every documented public function of `Platform.Plugins.ToolCalls`.
+    defp tool_calls_functions do
+      {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(Platform.Plugins.ToolCalls)
+      for {{:function, name, arity}, _, _, doc, _} <- docs, doc != :hidden, do: "#{name}/#{arity}"
+    end
+
+    test "names every public function of Platform.Plugins.ToolCalls a plugin uses" do
+      functions = tool_calls_functions()
+      assert Enum.sort(functions) == ~w(describe/2 invoke/4 subscribe/1 topic/1)
+      text = declared_text()
+      missing = Enum.reject(functions, &(text =~ "`Platform.Plugins.ToolCalls.#{&1}`"))
+      assert missing == [], "the section does not name #{inspect(missing)}"
+    end
+
+    test "teaches the declaration, validation first, the bounds and every refusal code" do
+      text = declared_text()
+      assert text =~ "`plugin_tools/0`"
+      for key <- ~w(name description input_schema run timeout_ms), do: assert(text =~ "`#{key}`")
+      assert text =~ "**Arguments are validated before your function runs.**"
+      assert text =~ "256 KB"
+      assert text =~ "64 KB"
+      assert text =~ "100 to 30000, default 10000"
+
+      for code <-
+            ~w(plugins_off invalid_plugin not_in_plugin_space plugin_off unknown_plugin_tool arguments_too_large invalid_arguments plugin_tool_timeout plugin_tool_failed plugin_tool_error result_too_large),
+          do: assert(text =~ "`#{code}`", code)
+    end
+
+    test "teaches the seat rule, scoped describe, explicit space, both code-mode forms" do
+      text = declared_text()
+      assert text =~ "**Who may call: only agents seated in your background spaces.**"
+      assert text =~ "one identical message"
+      assert text =~ "Describing your tools (a call with no tool) is scoped the same"
+      assert text =~ "`agents.manage_own`"
+      assert text =~ "The space is never inferred"
+      assert text =~ "`plugin_call`"
+      assert text =~ "`burrow.plugin.<name>.<tool>(args)`"
+      assert text =~ "`burrow.plugin_call({space_id, plugin, tool, args})`"
+      assert text =~ "`inputs.space_id`"
+    end
+
+    test "teaches the person path, outcome events and rendering from records" do
+      text = declared_text()
+      assert text =~ "**The person path.**"
+      assert text =~ "%{kind: :person, user_id: id, owner_key: key}"
+      assert text =~ "**Outcome events.**"
+      assert text =~ "{:plugin_tool_outcome,"
+      assert text =~ "**Results go into your records; your page renders from records.**"
+      assert text =~ "`examples/plugins/briefs`"
+    end
+
+    test "rule 6 says results arrive through a declared tool, and maps invalid_arguments" do
+      rule =
+        section(
+          Skill.body(),
+          "### Rule 6: agent work stays visible, and conversations stay background"
+        )
+
+      assert rule =~ "Results arrive through a declared tool"
+      assert rule =~ "when the agent's call came back `invalid_arguments`"
+    end
+
+    test "the Summaries example saves through a declared tool and parses no reply" do
+      code = code_block(section(Skill.body(), @summaries_heading), "elixir")
+      assert code =~ "def plugin_tools"
+      assert code =~ "ToolCalls.subscribe(@plugin)"
+      refute code =~ "participant_id"
+      refute code =~ ":new_message"
+    end
+  end
+
   describe "the Summaries worked example" do
     setup do
       root = Path.join(System.tmp_dir!(), "skill-summaries-#{System.unique_integer([:positive])}")

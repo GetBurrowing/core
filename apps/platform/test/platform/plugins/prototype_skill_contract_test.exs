@@ -21,8 +21,9 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       byte, loads through `Platform.Plugins.Loader.reload/2` and comes up on
       with its bundled skill in `skill_list`, and "Ask the coach" on its live
       page mints exactly one background space for the plan and posts one
-      message there, and a page opened after "Ask again" keeps waiting
-      until a reply newer than the new request arrives;
+      message there; the coach's `save_advice` call (through the declared
+      tool) is what the page shows, a refused call shows the unusable
+      answer, and a chat reply alone changes nothing;
     * it names no host and no forbidden word, never calls a plugin trusted,
       and keeps the line about mapping raw colours and fonts;
     * `Platform.Skills.seed_defaults/0` run twice inserts it once.
@@ -35,9 +36,10 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
         authoring-skill section exists" fails;
     N5. `get_or_create` renamed to `fetch_or_create` in the skill's prose:
         "every Spaces helper the prose names exists" fails;
-    N6. the Practice page's `reply?/3` back to matching on the coach's seat
-        alone: "a page opened after Ask again keeps waiting" fails, because
-        the remounted page adopts the answer to the first ask.
+    N6. (task 01a249a1 stage 5) the Practice page treating any `ok` outcome
+        event as "done" without reading the record `save_advice` wrote: "Ask
+        the coach mints exactly one background space ..." fails (the advice
+        never renders).
 
   NOT async: the plugins directory and the active plugin list are node-wide.
   """
@@ -51,7 +53,18 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
   alias Platform.CodeModeFixtures
   alias Platform.Federation.ToolSurface
   alias Platform.PluginFixtures
-  alias Platform.Plugins.{Contract, Loader, PrototypeSkill, Registry, Skill, Spaces, Store}
+
+  alias Platform.Plugins.{
+    Contract,
+    Loader,
+    PrototypeSkill,
+    Registry,
+    Skill,
+    Spaces,
+    Store,
+    ToolCalls
+  }
+
   alias Platform.Repo
   alias Platform.Skills
   alias Platform.Skills.ToolHandlers
@@ -221,7 +234,7 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
              "the skill names Platform.Plugins.Spaces helpers that do not exist: " <>
                inspect(missing)
 
-      for fun <- ~w(get_or_create add_agent post subscribe messages),
+      for fun <- ~w(get_or_create add_agent post),
           do: assert(Enum.any?(named, &(elem(&1, 0) == fun)), "the skill no longer names #{fun}")
     end
 
@@ -248,15 +261,22 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       text = agent_work()
       assert text =~ "Core defines no agent role, assignment or result format."
       assert text =~ "is your plugin's choice"
-      assert text =~ "Your plugin defines that shape and parses it; core does not."
+      assert text =~ "Your plugin defines that shape in the tool's `input_schema`"
     end
 
-    test "covers posting, waiting both ways, and storing the answer with provenance" do
+    # Task 01a249a1 stage 5: results come back through a declared tool, not
+    # a parsed chat reply.
+    test "covers posting, the declared tool for results, waiting, and provenance" do
       text = agent_work()
       assert text =~ "`Platform.Plugins.Spaces.post/3`"
-      assert text =~ "`Platform.Plugins.Spaces.subscribe/1` delivers the reply"
-      assert text =~ "`Platform.Plugins.Spaces.messages/2` the next time the page loads"
+      assert text =~ "a **declared tool** the agent calls with its result"
+      assert text =~ ~s(section "Declared tools")
+      assert text =~ "`plugin_tools/0`"
+      assert text =~ "Do not parse the agent's chat reply"
+      assert text =~ "`Platform.Plugins.ToolCalls.subscribe/1` delivers an outcome event"
+      assert text =~ "already in the record the next time the page loads"
       assert text =~ "with its provenance (which agent, and when)"
+      refute text =~ "participant_id"
     end
 
     test "points at rule 6 for the states instead of restating them" do
@@ -417,7 +437,18 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       assert request.content ==
                "Coach this practice plan.\n\nTitle: Scales\nGoal: Play two octaves cleanly."
 
-      # The coach's reply becomes the plan's advice record and is shown on the page.
+      # The coach's chat reply is not read: the advice comes only through the
+      # declared tool, called as the seated coach.
+      refute render(page) =~ "Advised by"
+
+      assert {:ok, %{result: %{"saved" => ^plan_id}}} =
+               ToolCalls.invoke(
+                 "practice",
+                 "save_advice",
+                 %{"steps" => ["Play the scale slowly.", "Record one take."]},
+                 coach_caller(coach, space)
+               )
+
       eventually(fn -> render(page) =~ "Record one take." end)
       assert render(page) =~ "Advised by"
 
@@ -428,10 +459,40 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       assert Spaces.count("practice") == 1
     end
 
-    # The coach's seat is reused on every ask, so its answer to ask 1 is still
-    # in the space when ask 2 waits. A page opened then must keep waiting, not
-    # adopt the old answer (and must not overwrite the advice record with it).
-    test "a page opened after Ask again keeps waiting; only a reply after the new request counts",
+    test "a refused save_advice shows the unusable answer and writes nothing", %{conn: conn} do
+      coach = CodeModeFixtures.insert_agent!()
+      plan_id = Ecto.UUID.generate()
+
+      {:ok, _} =
+        Store.put("practice", "plans", plan_id, %{
+          "title" => "Scales",
+          "goal" => "Play two octaves cleanly.",
+          "coach_id" => coach.id
+        })
+
+      conn = init_test_session(conn, current_user_id: member!().id)
+      {:ok, view, _html} = live(conn, "/m/practice")
+      page = find_live_child(view, "ext-page-practice")
+      page |> element("#plan-#{plan_id} button", "Ask the coach") |> render_click()
+      space = Spaces.get("practice", "plan-" <> plan_id)
+
+      assert {:error, %{code: "invalid_arguments", fields: [_ | _]}} =
+               ToolCalls.invoke(
+                 "practice",
+                 "save_advice",
+                 %{"steps" => []},
+                 coach_caller(coach, space)
+               )
+
+      eventually(fn -> render(page) =~ "answer couldn&#39;t be used" end)
+
+      assert {:ok, %{body: %{"status" => "unusable"} = body}} =
+               Store.get("practice", "advice", plan_id)
+
+      refute Map.has_key?(body, "advice")
+    end
+
+    test "a chat reply alone changes nothing; a saved advice record shows on a fresh open",
          %{conn: conn} do
       coach = CodeModeFixtures.insert_agent!()
       plan_id = Ecto.UUID.generate()
@@ -446,52 +507,34 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       conn = init_test_session(conn, current_user_id: member!().id)
       {:ok, view, _html} = live(conn, "/m/practice")
       page = find_live_child(view, "ext-page-practice")
-
       page |> element("#plan-#{plan_id} button", "Ask the coach") |> render_click()
-
       space = Spaces.get("practice", "plan-" <> plan_id)
-      {:ok, %{body: %{"participant_id" => seat}}} = Store.get("practice", "advice", plan_id)
-      coach_says(space, seat, "- Old step.")
+      {:ok, seat} = Spaces.add_agent(space, coach.id)
 
-      eventually(fn ->
-        match?({:ok, %{body: %{"status" => "done"}}}, Store.get("practice", "advice", plan_id))
-      end)
+      # A chat reply is not a result.
+      coach_says(space, seat.id, "- A step written in chat.")
+      Process.sleep(200)
+      assert {:ok, %{body: %{"status" => "asked"}}} = Store.get("practice", "advice", plan_id)
 
-      eventually(fn -> render(page) =~ "Ask again" end)
-      page |> element("#plan-#{plan_id} button", "Ask again") |> render_click()
-
-      assert {:ok, %{body: %{"status" => "asked", "request_id" => request_id}}} =
-               Store.get("practice", "advice", plan_id)
-
-      # Remount: catch-up reads the space, where the old answer still sits.
-      {:ok, view2, _html} = live(conn, "/m/practice")
-      page2 = find_live_child(view2, "ext-page-practice")
-      html = render(page2)
-
-      assert html =~ "is working"
-      refute html =~ "Advised by"
-
-      assert {:ok, %{body: %{"status" => "asked", "request_id" => ^request_id} = waiting}} =
-               Store.get("practice", "advice", plan_id)
-
-      refute Map.has_key?(waiting, "advice")
-
-      # A reply after ask 2's request is the one adopted.
-      coach_says(space, seat, "- New step.")
-
-      eventually(fn ->
-        match?(
-          {:ok, %{body: %{"status" => "done", "advice" => ["New step."]}}},
-          Store.get("practice", "advice", plan_id)
+      # The coach saves through the tool; a page opened afterwards reads the record.
+      {:ok, _} =
+        ToolCalls.invoke(
+          "practice",
+          "save_advice",
+          %{"steps" => ["New step."]},
+          coach_caller(coach, space)
         )
-      end)
 
-      {:ok, view3, _html} = live(conn, "/m/practice")
-      html = view3 |> find_live_child("ext-page-practice") |> render()
+      {:ok, view2, _html} = live(conn, "/m/practice")
+      html = view2 |> find_live_child("ext-page-practice") |> render()
       assert html =~ "New step."
       assert html =~ "Advised by"
+      refute html =~ "A step written in chat."
     end
   end
+
+  defp coach_caller(coach, space),
+    do: %{kind: :agent, agent_id: coach.id, space_id: space.id, runtime_id: nil, call_id: nil}
 
   defp coach_says(space, seat, text) do
     {:ok, _} =

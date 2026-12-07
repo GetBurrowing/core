@@ -1,12 +1,13 @@
 defmodule Plugins.Summaries.Page do
   @moduledoc """
   The Summaries page. Each document gets one background space (key
-  `"doc-<id>"`); the page seats the agent this install chose, posts the
-  request there and turns the agent's reply into a "summaries" record.
+  `"doc-<id>"`); the page seats the agent this install chose and posts the
+  request there. The agent saves the summary with the declared tool
+  `save_summary`, which writes the "summaries" record this page renders.
   """
   use Phoenix.LiveView
 
-  alias Platform.Plugins.{Spaces, Store}
+  alias Platform.Plugins.{Spaces, Store, ToolCalls}
 
   @plugin "summaries"
 
@@ -17,8 +18,13 @@ defmodule Plugins.Summaries.Page do
 
     # The session carries only the user id: re-read the user yourself.
     case Platform.Accounts.get_user(user_id) do
-      nil -> {:ok, assign(socket, :state, :cant_load)}
-      _user -> {:ok, socket |> assign(:state, :idle) |> load()}
+      nil ->
+        {:ok, assign(socket, :state, :cant_load)}
+
+      _user ->
+        # One event per call of a declared tool, ok or refused.
+        if connected?(socket), do: ToolCalls.subscribe(@plugin)
+        {:ok, socket |> assign(:state, :idle) |> load() |> tick()}
     end
   end
 
@@ -29,8 +35,7 @@ defmodule Plugins.Summaries.Page do
       agent = chosen_agent()
       # The agents this install could choose from, read only while none is chosen.
       agents = if agent, do: [], else: Platform.Chat.list_agents_for_picker()
-      socket = assign(socket, docs: docs, summaries: summaries, agent: agent, agents: agents)
-      if connected?(socket), do: catch_up(socket), else: socket
+      assign(socket, docs: docs, summaries: summaries, agent: agent, agents: agents)
     else
       {:error, _} -> assign(socket, :state, :cant_load)
     end
@@ -45,28 +50,6 @@ defmodule Plugins.Summaries.Page do
     else
       _ -> nil
     end
-  end
-
-  # A request still waiting: listen to its space again, and read a reply
-  # that arrived while nobody had the page open.
-  defp catch_up(socket) do
-    socket.assigns.summaries
-    |> Enum.filter(fn {_doc_id, s} -> s["status"] == "asked" end)
-    |> Enum.reduce(socket, fn {doc_id, _}, acc ->
-      case Spaces.get(@plugin, "doc-" <> doc_id) do
-        nil ->
-          acc
-
-        space ->
-          Spaces.subscribe(space)
-
-          case Enum.find(Spaces.messages(space), &reply?(acc, doc_id, &1)) do
-            nil -> acc
-            reply -> record_reply(acc, doc_id, reply)
-          end
-      end
-    end)
-    |> tick()
   end
 
   @impl true
@@ -103,14 +86,12 @@ defmodule Plugins.Summaries.Page do
     doc = Enum.find(socket.assigns.docs, &(&1.id == doc_id))
 
     with {:ok, space} <- Spaces.get_or_create(@plugin, "doc-" <> doc_id),
-         {:ok, seat} <- Spaces.add_agent(space, agent.id),
-         :ok <- Spaces.subscribe(space),
+         {:ok, _seat} <- Spaces.add_agent(space, agent.id),
          {:ok, _} <- Spaces.post(space, "Summarise this doc.\n\n" <> doc.body["text"]) do
       save(socket, doc_id, %{
         "status" => "asked",
         "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
         "agent_name" => agent.name,
-        "participant_id" => seat.id,
         "earlier" => earlier(previous)
       })
       |> tick()
@@ -128,12 +109,15 @@ defmodule Plugins.Summaries.Page do
   defp earlier(%{"earlier" => earlier}), do: earlier
   defp earlier(_), do: nil
 
-  # The agent's reply arrives as an ordinary chat event on the space's topic.
+  # What happened to the agent's call: a save means the record is written,
+  # so read it; a refusal means the function never ran, so say so.
   @impl true
-  def handle_info({:new_message, message}, socket) do
-    case Enum.find(Map.keys(socket.assigns.summaries), &reply?(socket, &1, message)) do
-      nil -> {:noreply, socket}
-      doc_id -> {:noreply, record_reply(socket, doc_id, message)}
+  def handle_info({:plugin_tool_outcome, %{caller_kind: :agent} = event}, socket) do
+    with "doc-" <> doc_id <- event.owner_key,
+         %{"status" => "asked"} = asked <- socket.assigns.summaries[doc_id] do
+      {:noreply, outcome(socket, doc_id, asked, event.outcome)}
+    else
+      _ -> {:noreply, socket}
     end
   end
 
@@ -142,31 +126,22 @@ defmodule Plugins.Summaries.Page do
 
   def handle_info(_other, socket), do: {:noreply, socket}
 
-  defp reply?(socket, doc_id, message) do
-    case socket.assigns.summaries[doc_id] do
-      %{"status" => "asked", "participant_id" => seat} -> message.participant_id == seat
-      _ -> false
+  defp outcome(socket, doc_id, _asked, "ok") do
+    case Store.get(@plugin, "summaries", doc_id) do
+      {:ok, %{body: body}} -> update(socket, :summaries, &Map.put(&1, doc_id, body))
+      _ -> socket
     end
   end
 
-  # How the reply becomes data is this plugin's choice: an empty reply is
-  # unusable, anything else is the summary.
-  defp record_reply(socket, doc_id, message) do
-    asked = socket.assigns.summaries[doc_id]
-    text = String.trim(message.content || "")
+  defp outcome(socket, doc_id, asked, "invalid_arguments"),
+    do: save(socket, doc_id, %{asked | "status" => "unusable"})
 
-    body =
-      if text == "",
-        do: %{"status" => "unusable", "agent_name" => asked["agent_name"]},
-        else: %{
-          "status" => "done",
-          "agent_name" => asked["agent_name"],
-          "summary" => text,
-          "summarised_at" => DateTime.to_iso8601(message.inserted_at)
-        }
-
-    save(socket, doc_id, Map.put(body, "earlier", asked["earlier"]))
+  defp outcome(socket, doc_id, asked, code)
+       when code in ["plugin_tool_failed", "plugin_tool_timeout", "plugin_tool_error"] do
+    save(socket, doc_id, Map.merge(asked, %{"status" => "failed", "reason" => "Saving failed."}))
   end
+
+  defp outcome(socket, _doc_id, _asked, _code), do: socket
 
   defp save(socket, doc_id, body) do
     case Store.put(@plugin, "summaries", doc_id, body) do
