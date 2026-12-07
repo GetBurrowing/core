@@ -865,6 +865,60 @@ examples save through declared tools; `examples/plugins/briefs` shows the
 whole loop (ask, research in a background space, save through `save_brief`,
 render, and a person's edit through the same tool).
 
+### 13. Plugin kit (stub, task 01a24f2c)
+
+Stage 4 of task 01a24f2c writes this section. Stage 1 leaves the module, the
+stylesheet route and the raw measurements here.
+
+- `Platform.Plugins.Kit` (`lib/platform/plugins/kit.ex`), `markdown/1`:
+  `text`, `density` (`:compact` | `:reading`), `heading_level` (1..5),
+  `class`, `id`. It renders through `ContentRenderer.render_message/2` with
+  a new `headings: :keep` option. Chat caps every heading at `h3`
+  (`downgrade_headings/1`), so without the option an agent's `#` would
+  arrive as `h3` and the kit could not shift it to `h2`. The default
+  (`:chat`) leaves chat unchanged.
+- The kit stylesheet is `priv/plugin_kit/kit.css`, served at
+  `/plugin-kit/kit.css`. `ExtensionPageLive` links it only when a plugin owns
+  the page, ahead of the plugin's own CSS.
+- Deliberate exception (architecture review): a `Phoenix.Component` under
+  `lib/platform/`, because Tailwind's `@source` does not scan that directory.
+- Premise found false: the design canvas says `compact` is core's chat
+  wrapper at 80% ink. On main, chat (`chat_message.ex`) and the canvas
+  markdown kind both use full `text-base-content`. `compact` matches main, so
+  it is full ink and the 80% exception is not needed. Measured: both
+  densities compute the same `color` in light and in dark.
+
+#### Measured (stage 1, 2026-12-07)
+
+Measured on a dev server running the branch with `PLATFORM_PLUGINS_DIR`
+holding a copy of `kit_probe`, in headless Chrome, signed in as an org
+member, at `/m/kit_probe`.
+
+- CodeBlock hook inside the nested plugin page: **mounted**. On both kit
+  blocks the wrapper `[phx-hook=CodeBlock]` carries `data-enhanced="true"`.
+  Its `.code-block-header` is present, with the language label `elixir` and
+  a `.copy-btn`. The `pre` keeps `tabindex="0"`.
+- Sideways scroll at 360px: `document.documentElement.scrollWidth -
+  clientWidth` = **0**. `body` = 0. Every ancestor of the block up to the
+  shell root reads 0. The wide content scrolls inside itself: reading table
+  region 242px, reading `pre` 860px, compact table region 113px, compact
+  `pre` 696px.
+- Reading column at 1280px: computed `max-width` 665.669px (68ch at 16px),
+  rendered width **665.66px**, from a parent 1028px wide. A run of 100 `0`
+  glyphs in the block measures 9.685px each, so 68.73 of them fit.
+  `font-size` 16px, `line-height` 25.6px (1.6).
+- At 360px the reading block is 328px wide, so the 68ch cap is not reached.
+- `<script>` in the agent text: no `script` element in the page, and
+  `window.kitProbeScriptRan` stays unset. The page has one `h1` (the
+  plugin's). The agent's headings render `h2` to `h6`, and `######` stays
+  `h6`.
+- Built `app.css` (Tailwind, as `assets.build` and `assets.deploy` run it),
+  sha256 on main 0b6a5a7f and on the branch:
+  - unminified: `b466f40158eeff8a048c599d72971742c964957f5b60dd830819211e7104f866`
+    on both (790585 bytes);
+  - minified: `f1f7bd25cd539ee8a4f1971b23c3b82166fb05872a99f6b645d4781c1a36119e`
+    on both (676439 bytes).
+
 ### Limits of stages 1 to 4
 
 - Each node loads plugins on its own at boot. Since task 01a243c5 stage 2,

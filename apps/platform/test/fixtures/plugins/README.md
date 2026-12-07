@@ -11,6 +11,10 @@ test time. Each fixture is generic; core names no real plugin.
   (`skill_contract_test.exs` checks it): a page that mints one background
   space per document, seats the agent the install chose and renders its reply,
   plus a bundled skill in `skills/summarising-documents.md`.
+- `kit_probe` — a page rendering the plugin kit's markdown block
+  (`Platform.Plugins.Kit.markdown/1`) in both densities, over beekeeping notes
+  with every heading level, a wide table, a long URL, a long code line and a
+  `<script>` line. `test/platform_web/plugin_kit_isolation_test.exs`.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.

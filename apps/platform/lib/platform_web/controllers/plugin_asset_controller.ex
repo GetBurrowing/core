@@ -22,10 +22,19 @@ defmodule PlatformWeb.PluginAssetController do
   the next request rather than after a max-age. A matching `if-none-match`
   answers 304. `x-content-type-options: nosniff` keeps the browser on the
   allowlisted type, as `ChatAttachmentController` does.
+
+  ## The kit stylesheet
+
+  `GET /plugin-kit/kit.css` (`kit_css/2`, task 01a24f2c): the plugin kit's
+  stylesheet (`Platform.Plugins.Kit.stylesheet/0`), which
+  `PlatformWeb.ExtensionPageLive` links only on a plugin's page. Same rules
+  as a plugin file: 404 for an external user, `no-cache` with an ETag (the
+  stylesheet's version), 304 on a match, `nosniff`.
   """
   use PlatformWeb, :controller
 
   alias Platform.Plugins.Assets
+  alias Platform.Plugins.Kit
   alias Platform.Tenancy
 
   def show(conn, %{"plugin" => plugin, "path" => path}) when is_list(path) do
@@ -52,6 +61,28 @@ defmodule PlatformWeb.PluginAssetController do
   end
 
   def show(conn, _params), do: not_found(conn)
+
+  def kit_css(conn, _params) do
+    if external?(conn) do
+      not_found(conn)
+    else
+      etag = ~s("kit-#{Kit.stylesheet_version()}")
+
+      conn =
+        conn
+        |> put_resp_header("cache-control", "no-cache")
+        |> put_resp_header("etag", etag)
+        |> put_resp_header("x-content-type-options", "nosniff")
+
+      if etag in if_none_match(conn) do
+        send_resp(conn, 304, "")
+      else
+        conn
+        |> put_resp_content_type("text/css", "utf-8")
+        |> send_resp(200, Kit.stylesheet())
+      end
+    end
+  end
 
   defp external?(conn) do
     case conn.assigns[:current_user] do

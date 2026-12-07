@@ -1,0 +1,14 @@
+/* Outside of the kit blocks only (rule zero, amended). */
+.kit-probe {
+  padding: 1rem;
+}
+
+.kit-probe-title {
+  font-size: 1.5rem;
+  font-weight: var(--font-weight-bold);
+  margin-bottom: 1rem;
+}
+
+.kit-probe-section {
+  margin-bottom: 2rem;
+}
