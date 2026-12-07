@@ -84,12 +84,16 @@ defmodule Platform.Goals.RetroFireTest do
         unit: "florps"
       })
 
-    {:ok, _} = Goals.log_reading(c.owner, goal.id, %{value: 4242, measured_at: Clock.now()})
+    # A decimal reading: the wire prompt carries a random UUID, which has no
+    # ".", so "4242.75" cannot appear in it by chance the way "4242" did.
+    {:ok, _} =
+      Goals.log_reading(c.owner, goal.id, %{value: "4242.75", measured_at: Clock.now()})
+
     wake = fire(goal)
     {:ok, _} = Goals.close_wake_up(c.coach, wake.id, "wait", %{reason: "Wait"})
     retro = fire(goal)
 
-    for secret <- ~w(ZEBRA-QUARTZ VIOLET-ANVIL florps 4242) do
+    for secret <- ~w(ZEBRA-QUARTZ VIOLET-ANVIL florps 4242.75) do
       refute Briefing.wire_prompt(retro) =~ secret
       assert Briefing.text(retro.briefing) =~ secret
     end
