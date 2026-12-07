@@ -131,10 +131,21 @@ defmodule PlatformWeb.ExtensionPageLive do
 
   @impl true
   def render(assigns) do
+    # A runtime plugin's page scrolls in this host, as every core page root
+    # does: the shell's main area clips, and a plugin root is a direct flex
+    # item of the host. Never `relative`: a plugin root positioned absolutely
+    # keeps main as its containing block. Compiled extension pages bring
+    # their own scrollers, so their host class stays byte-identical (a class
+    # list would render a trailing space for them).
     ~H"""
     <div
       id={@child_id <> "-host"}
-      class="flex h-full min-h-0 flex-col"
+      class={
+        if @plugin,
+          do:
+            "flex h-full min-h-0 flex-col overflow-y-auto overflow-x-hidden overscroll-contain clears-tab-bar",
+          else: "flex h-full min-h-0 flex-col"
+      }
       data-plugin={@plugin}
       data-plugin-v={@plugin_stamp}
     >
