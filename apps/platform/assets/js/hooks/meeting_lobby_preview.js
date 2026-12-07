@@ -1,6 +1,12 @@
 import * as MD from "../lib/media_devices"
 import { ACTIVE_DEVICE_EVENT, preferredDeviceId } from "../lib/media_devices"
-import { COPY as PANEL_COPY, OPEN_PANEL_EVENT, playTestTone } from "./meeting_device_panel.js"
+import {
+  OPEN_PANEL_EVENT,
+  OPEN_SETTINGS_ROLE,
+  blockedText,
+  openSettingsButton,
+  playTestTone,
+} from "./meeting_device_panel.js"
 import { paintBars } from "./lib/ptt_waveform.js"
 
 // The mic check (task 01a1f4c5 stage 3; canvas 01a1f4c7 "Lobby mic check").
@@ -83,8 +89,12 @@ const DEFAULT_LABEL = {
  *
  *   * Rows name `resolvePreferred(kind)`, middle-truncated. Before a
  *     permission grant there are no labels, so a row says the remembered
- *     label or "Default microphone"; a denied permission says "Microphone /
- *     Camera blocked by browser" beside the error icon.
+ *     label or "Default microphone"; a denied permission says the panel's
+ *     `blockedText(kind)` beside the error icon: "Microphone / Camera
+ *     blocked by browser" in a browser, the System Settings sentence inside
+ *     the Mac app (task 01a2522a stage 3). The blocked sentence is shown
+ *     WHOLE, never middle-truncated (it would cut the settings path), and
+ *     in the Mac app an "Open System Settings" button follows it.
  *   * The remembered-device line shows when `resolvePreferred(...)
  *     .substituted` is true.
  *   * The speaker row is REMOVED where `supportsOutputSelection()` is false.
@@ -500,8 +510,9 @@ const MeetingLobbyPreview = {
     const blocked = !!this._blocked[kind] && devices.length === 0
     let text
     let substituted = false
+    const win = typeof window !== "undefined" ? window : null
     if (blocked) {
-      text = PANEL_COPY[kind].blocked
+      text = blockedText(kind, win)
     } else if (devices.length > 0) {
       const resolved = MD.resolvePreferred(kind, devices)
       text = resolved.device ? resolved.device.label : DEFAULT_LABEL[kind]
@@ -512,14 +523,36 @@ const MeetingLobbyPreview = {
       text = (pref && pref.label) || DEFAULT_LABEL[kind]
     }
     if (label) {
-      const shown = MD.truncateMiddle(text, LOBBY_LABEL_CHARS)
+      // A device name is middle-truncated; the blocked sentence never is.
+      const shown = blocked ? text : MD.truncateMiddle(text, LOBBY_LABEL_CHARS)
       label.replaceChildren(this._doc().createTextNode(shown))
       if (shown !== text) label.setAttribute("title", text)
       else label.removeAttribute("title")
       label.setAttribute("data-device-label-full", text)
+      setWraps(label, blocked)
     }
+    this._renderSettingsButton(group, label, kind, blocked, win)
     if (alert) setHidden(alert, !blocked)
     if (line) setHidden(line, !substituted)
+  },
+
+  // The Mac app's "Open System Settings" after a blocked row's sentence
+  // (none in a browser). Kept while the row stays blocked, so a rejected
+  // click that removed it is not undone by the next repaint.
+  _renderSettingsButton(group, label, kind, blocked, win) {
+    const existing = group.querySelector(`[data-role="${OPEN_SETTINGS_ROLE}"]`)
+    if (!blocked) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing)
+      if (this._settingsOffered) this._settingsOffered[kind] = false
+      return
+    }
+    if (existing || !label || !label.parentNode) return
+    this._settingsOffered = this._settingsOffered || {}
+    if (this._settingsOffered[kind]) return
+    const button = openSettingsButton(this._doc(), kind, win)
+    if (!button) return
+    this._settingsOffered[kind] = true
+    label.parentNode.insertBefore(button, label.nextSibling)
   },
 
   // ── Test sound (the speaker row) ──────────────────────────────────
@@ -569,6 +602,25 @@ function setHidden(node, hidden) {
   if (!node) return
   if (hidden) node.setAttribute("hidden", "")
   else node.removeAttribute("hidden")
+}
+
+// The label's `truncate` (one line, ellipsis) would clip the blocked
+// sentence: a blocked label wraps instead, and gets `truncate` back after.
+const WRAP_CLASSES = ["whitespace-normal", "break-words"]
+
+function setWraps(node, wraps) {
+  if (!node || typeof node.getAttribute !== "function") return
+  const had = (node.getAttribute("class") || "").split(/\s+/).filter(Boolean)
+  const truncated = had.includes("truncate") || node.getAttribute("data-label-truncate") === "true"
+  if (!truncated) return
+  const rest = had.filter((c) => c !== "truncate" && !WRAP_CLASSES.includes(c))
+  if (wraps) {
+    node.setAttribute("data-label-truncate", "true")
+    node.setAttribute("class", [...rest, ...WRAP_CLASSES].join(" "))
+  } else {
+    node.removeAttribute("data-label-truncate")
+    node.setAttribute("class", [...rest, "truncate"].join(" "))
+  }
 }
 
 function isDenied(err) {
