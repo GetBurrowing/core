@@ -44,6 +44,30 @@ defmodule Platform.Plugins.KitChangeTest do
     assert status("kit_stale_attr").status == :off
   end
 
+  test "a plugin switched off for a kit change leaves none of its modules loaded",
+       %{root: root} do
+    # The compiler loads every module it compiles before the kit check reads
+    # the warnings, so the loader must purge them when it switches the plugin
+    # off. Built as atoms so this file names no module it does not define.
+    page = Module.concat([Plugins, KitStaleAttr, Page])
+    extension = Module.concat([Plugins, KitStaleAttr, Extension])
+
+    assert {:error, "Uses the markdown block, which changed in this update.", _text} =
+             load(root, "kit_stale_attr")
+
+    assert status("kit_stale_attr").status == :off
+
+    loaded =
+      for {m, _} <- :code.all_loaded(),
+          String.starts_with?(Atom.to_string(m), "Elixir.Plugins.KitStaleAttr"),
+          do: m
+
+    assert loaded == []
+
+    refute :code.is_loaded(page)
+    refute :code.is_loaded(extension)
+  end
+
   test "a missing required text names the markdown block", %{root: root} do
     assert {:error, "Uses the markdown block, which changed in this update.", text} =
              load(root, "kit_no_text")
