@@ -12,7 +12,11 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
         arguments show P7 ..." fails (the page stays working);
     (b) the page writing the brief record directly instead of calling
         `save_brief`: "a person's edit goes through save_brief ..." fails
-        (an empty summary is stored instead of refused).
+        (an empty summary is stored instead of refused);
+    (c) restoring the asked/working-only guard on the page's outcome
+        handler (task 01a24e68): "a second save after the ask is done
+        renders without a reload" fails (the first summary stays on the
+        open page while a reload shows the second).
 
   NOT async: the plugins directory and the active plugin list are node-wide.
   """
@@ -114,6 +118,21 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
     id
   end
 
+  defp ask_for!(page, topic) do
+    page |> form("#briefs-ask", %{"topic" => topic}) |> render_submit()
+    {:ok, asks} = Store.list("briefs", "asks")
+    [%{id: id}] = Enum.filter(asks, &(&1.body["topic"] == topic))
+    id
+  end
+
+  # Every outcome event is broadcast before `plugin_call` returns; a
+  # synchronous call to the page's process after it means the page has
+  # handled the event, and any record it wrote is in the store.
+  defp settle(page) do
+    :sys.get_state(page.pid)
+    render(page)
+  end
+
   defp plugin_call(runtime, space, args) do
     ToolCall.invoke(
       "plugin_call",
@@ -187,6 +206,97 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
     assert html =~ "Showing earlier results from"
     assert html =~ "Nectar is collected"
     refute html =~ "Researched by"
+  end
+
+  describe "a save after the ask is done (task 01a24e68)" do
+    test "a second save after the ask is done renders without a reload",
+         %{conn: conn, agent: agent, runtime: runtime} do
+      choose(agent)
+      {_view, page} = page(conn)
+      id = ask!(page, "How bees make honey")
+      space = Spaces.get("briefs", id)
+
+      {:ok, _} = plugin_call(runtime, space, @good)
+      eventually(fn -> render(page) =~ "Bees turn nectar into honey." end)
+
+      second =
+        @good
+        |> Map.put("summary", "Honey is nectar the bees have dried.")
+        |> Map.put("key_points", ["Fanning wings dry the nectar"])
+
+      assert {:ok, %{tool: "save_brief", result: %{"saved" => ^id}}} =
+               plugin_call(runtime, space, second)
+
+      eventually(fn -> render(page) =~ "Honey is nectar the bees have dried." end)
+      html = render(page)
+      assert html =~ "Fanning wings dry the nectar"
+      refute html =~ "Bees turn nectar into honey."
+      refute html =~ "is working"
+      assert has_element?(page, "##{id} button", "Ask again")
+      assert {:ok, %{body: %{"status" => "done"}}} = Store.get("briefs", "asks", id)
+
+      # The open page shows what a reload shows.
+      {_view, fresh} = page(conn)
+      fresh_html = render(fresh)
+      assert fresh_html =~ "Honey is nectar the bees have dried."
+      refute fresh_html =~ "Bees turn nectar into honey."
+    end
+
+    test "a refused call after the ask is done leaves the page and status alone",
+         %{conn: conn, agent: agent, runtime: runtime} do
+      choose(agent)
+      {_view, page} = page(conn)
+      id = ask!(page, "How bees make honey")
+      space = Spaces.get("briefs", id)
+
+      {:ok, _} = plugin_call(runtime, space, @good)
+      eventually(fn -> render(page) =~ "Bees turn nectar into honey." end)
+
+      assert {:error, %{code: "invalid_arguments"}} =
+               plugin_call(runtime, space, Map.delete(@good, "key_points"))
+
+      html = settle(page)
+      assert html =~ "Bees turn nectar into honey."
+      refute html =~ "couldn&#39;t be used"
+      refute html =~ "is working"
+      assert {:ok, %{body: %{"status" => "done"}}} = Store.get("briefs", "asks", id)
+    end
+
+    test "a save for another ask leaves the open ask's results alone",
+         %{conn: conn, agent: agent, runtime: runtime} do
+      choose(agent)
+      {_view, page} = page(conn)
+
+      a = ask_for!(page, "How bees make honey")
+      {:ok, _} = plugin_call(runtime, Spaces.get("briefs", a), @good)
+      eventually(fn -> render(page) =~ "Bees turn nectar into honey." end)
+
+      b = ask_for!(page, "Why wax is hexagonal")
+
+      {:ok, _} =
+        plugin_call(
+          runtime,
+          Spaces.get("briefs", b),
+          Map.put(@good, "summary", "Hexagons tile with the least wax.")
+        )
+
+      eventually(fn -> render(page) =~ "Hexagons tile with the least wax." end)
+
+      {:ok, _} =
+        plugin_call(
+          runtime,
+          Spaces.get("briefs", a),
+          Map.put(@good, "summary", "Honey is nectar the bees have dried.")
+        )
+
+      eventually(fn ->
+        has_element?(page, "##{a}", "Honey is nectar the bees have dried.")
+      end)
+
+      refute has_element?(page, "##{a}", "Bees turn nectar into honey.")
+      assert has_element?(page, "##{b}", "Hexagons tile with the least wax.")
+      refute has_element?(page, "##{b}", "Honey is nectar the bees have dried.")
+    end
   end
 
   test "the summary is a kit markdown block in reading density: headings under the topic, no script (task 01a24f2c)",

@@ -44,6 +44,30 @@ defmodule Platform.Plugins.KitChangeTest do
     assert status("kit_stale_attr").status == :off
   end
 
+  test "a plugin switched off for a kit change leaves none of its modules loaded",
+       %{root: root} do
+    # The compiler loads every module it compiles before the kit check reads
+    # the warnings, so the loader must purge them when it switches the plugin
+    # off. Built as atoms so this file names no module it does not define.
+    page = Module.concat([Plugins, KitStaleAttr, Page])
+    extension = Module.concat([Plugins, KitStaleAttr, Extension])
+
+    assert {:error, "Uses the markdown block, which changed in this update.", _text} =
+             load(root, "kit_stale_attr")
+
+    assert status("kit_stale_attr").status == :off
+
+    loaded =
+      for {m, _} <- :code.all_loaded(),
+          String.starts_with?(Atom.to_string(m), "Elixir.Plugins.KitStaleAttr"),
+          do: m
+
+    assert loaded == []
+
+    refute :code.is_loaded(page)
+    refute :code.is_loaded(extension)
+  end
+
   test "a missing required text names the markdown block", %{root: root} do
     assert {:error, "Uses the markdown block, which changed in this update.", text} =
              load(root, "kit_no_text")
@@ -64,6 +88,13 @@ defmodule Platform.Plugins.KitChangeTest do
   test "a warning that does not name the kit leaves the plugin On", %{root: root} do
     assert {:ok, Plugins.WarnsOnly.Extension} = load(root, "warns_only")
     assert status("warns_only").status == :on
+  end
+
+  test "an unused import of the kit leaves the plugin On", %{root: root} do
+    # The compiler warns "unused import Platform.Plugins.Kit", which names the
+    # kit, yet nothing the plugin calls has changed shape.
+    assert {:ok, Plugins.KitUnusedImport.Extension} = load(root, "kit_unused_import")
+    assert status("kit_unused_import").status == :on
   end
 
   test "the words for each component come from one function on the kit" do

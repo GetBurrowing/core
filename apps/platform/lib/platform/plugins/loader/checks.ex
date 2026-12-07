@@ -88,7 +88,11 @@ defmodule Platform.Plugins.Loader.Checks do
   # and crash at render (task 01a24f2c stage 3). Any diagnostic, error or
   # warning, that names `Platform.Plugins.Kit` switches the plugin off with
   # the component in words. Warnings that do not name the kit change
-  # nothing: the plugin loads On, as before.
+  # nothing: the plugin loads On, as before. An unused import of the kit
+  # (`unused import Platform.Plugins.Kit`) names it too but is not a kit
+  # change: nothing the plugin calls has changed shape, so it must not
+  # switch the plugin off. Only that exact prefix is skipped; an undefined
+  # kit function or attribute is also only a warning and must still match.
   @kit_module ~r/\bPlatform\.Plugins\.Kit\b/
   @kit_component ~r/\bPlatform\.Plugins\.Kit\.([a-z_][A-Za-z0-9_]*[?!]?)/
 
@@ -201,7 +205,10 @@ defmodule Platform.Plugins.Loader.Checks do
   defp warning_list(warnings) when is_list(warnings), do: warnings
   defp warning_list(_warnings), do: []
 
-  defp kit_diagnostic?(diag), do: Regex.match?(@kit_module, diagnostic_message(diag))
+  defp kit_diagnostic?(diag) do
+    message = diagnostic_message(diag)
+    not String.starts_with?(message, "unused import") and Regex.match?(@kit_module, message)
+  end
 
   defp kit_reason(diagnostics) do
     label =

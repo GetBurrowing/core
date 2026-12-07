@@ -137,7 +137,8 @@ class DockerFailureOutputTest(unittest.TestCase):
         self.assertTrue(db.startswith("release-boot-") and db.endswith("-db"))
         self.assertIn(db, out)
         self.assertIn(db, str(exc))
-        self.assertIn(db.replace("-db", "-app"), out)
+        # Swap only the trailing "-db": the random hex in the middle can contain "db" too.
+        self.assertIn(db[: -len("-db")] + "-app", out)
         self.assertIn("POSTGRES_DB=release_boot", out)
         self.assertEqual([cmd[1:3] for cmd in calls[-2:]], [["rm", "-fv"], ["network", "rm"]])
 
