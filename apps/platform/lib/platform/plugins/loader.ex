@@ -357,9 +357,8 @@ defmodule Platform.Plugins.Loader do
   # ── Data ─────────────────────────────────────────────────────────────
 
   # Upgrades the plugin's stored records to its collections' versions, one
-  # transaction per collection, before the plugin is switched on (ADR 0065,
-  # section 7). A failing step leaves that collection's records as they were
-  # and switches the plugin off.
+  # transaction per collection, before switching it on (ADR 0065, section 7).
+  # A failing step leaves that collection's records as is and switches it off.
   defp upgrade_data(name, module) do
     case Platform.Plugins.Store.upgrade_collections(name, module) do
       :ok -> :ok
