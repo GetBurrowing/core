@@ -151,9 +151,10 @@
   font-size: 0.875rem;
   font-weight: var(--font-weight-medium);
 }
+/* The summary is a kit markdown block: only its outside (margin) is ours.
+   Nothing here reaches inside it (rule zero, amended). */
 .br-summary {
   margin: 0 0 0.5rem;
-  white-space: pre-line;
 }
 .br-list {
   margin: 0;

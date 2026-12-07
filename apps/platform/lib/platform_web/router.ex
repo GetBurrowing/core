@@ -977,6 +977,7 @@ defmodule PlatformWeb.Router do
     pipe_through([:proto_browser, :require_auth, :enforce_external_scope, :require_app_surface])
 
     get("/plugin-assets/:plugin/*path", PluginAssetController, :show)
+    get("/plugin-kit/kit.css", PluginAssetController, :kit_css)
   end
 
   # THE FENCED SCOPE. `:require_app_surface` is LAST in the pipeline on

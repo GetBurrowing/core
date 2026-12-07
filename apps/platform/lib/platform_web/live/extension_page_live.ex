@@ -28,11 +28,16 @@ defmodule PlatformWeb.ExtensionPageLive do
   ## A runtime plugin's page (ADR 0065, task 01a241aa stage 3)
 
   A page a runtime plugin contributes is served through this same route
-  (`Platform.Plugins.page_plugin/1` names the plugin). Three things differ:
+  (`Platform.Plugins.page_plugin/1` names the plugin). Four things differ:
 
     * when the plugin ships `assets/plugin.css`, a `<link rel="stylesheet">`
       to it (`/plugin-assets/<plugin>/plugin.css?v=<load time>`) renders
       ahead of the nested view;
+    * a `<link rel="stylesheet">` to the plugin kit's stylesheet
+      (`/plugin-kit/kit.css?v=<version>`, `Platform.Plugins.Kit`, task
+      01a24f2c) renders first, ahead of the plugin's own, so the plugin's
+      rules come later in the cascade. A page with no plugin links nothing
+      new;
     * the host element carries `data-plugin` and `data-plugin-v` (the load
       time), which the core `PluginHook` reads to cache-bust `plugin.js`;
     * the page subscribes to `Platform.Plugins.topic/0`. When ITS plugin is
@@ -55,6 +60,7 @@ defmodule PlatformWeb.ExtensionPageLive do
   alias Platform.Extensions
   alias Platform.Plugins
   alias Platform.Plugins.Assets
+  alias Platform.Plugins.Kit
   alias Platform.Tenancy
   alias PlatformWeb.ExtensionPageLive.NotFoundError
 
@@ -132,6 +138,12 @@ defmodule PlatformWeb.ExtensionPageLive do
       data-plugin={@plugin}
       data-plugin-v={@plugin_stamp}
     >
+      <link
+        :if={@plugin}
+        rel="stylesheet"
+        href={Kit.stylesheet_url()}
+        data-role="plugin-kit-css"
+      />
       <link
         :if={@plugin_css}
         rel="stylesheet"

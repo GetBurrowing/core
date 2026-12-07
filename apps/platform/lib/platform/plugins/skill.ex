@@ -34,7 +34,7 @@ defmodule Platform.Plugins.Skill do
       "How to write, load and fix a runtime plugin with the plugins tools: folder layout, " <>
         "the Plugins.<CamelName> namespace, every callback, the record store and its " <>
         "versions, background spaces and agents, declared tools, bundled skills, shipping JS " <>
-        "and CSS, " <>
+        "and CSS, the kit components, " <>
         "what is forbidden, and the seven visual rules."
 
   @doc "The skill's markdown body."
@@ -297,6 +297,126 @@ defmodule Platform.Plugins.Skill do
       `session["query"]` (string keys and values only, bounded). To keep
       state in the URL (an open record, say), set it from your script with
       `history.replaceState` and read `session["query"]` in `mount/3`.
+
+    ## Kit components
+
+    `Platform.Plugins.Kit` is core's own blocks for your page. Use them, and
+    agent-written text and canvases in your plugin look and behave exactly as
+    they do in core. Call them from your page's HEEx like any function
+    component. The kit's stylesheet is linked on your pages automatically,
+    ahead of your `plugin.css`.
+
+    ### `markdown/1`
+
+    Agent-written markdown, drawn by core's chat pipeline (sanitised as in
+    chat, code blocks and links as in chat). Empty or missing text draws
+    nothing at all: show your own empty state.
+
+    - `text` (required): the markdown, a string or `nil`.
+    - `density` (default `:compact`): `:compact` is core's chat look, for a
+      short note; `:reading` is base size, full ink and a 68ch measure, for a
+      document.
+    - `heading_level` (default `1`, 1 to 5): the level of the heading your
+      block sits under. Every heading in the text moves down by it, capped at
+      `h6`: at the default an agent's `#` becomes `h2`.
+    - `class` (default `nil`): added to the block's root element only.
+    - `id` (default `nil`): the root element's id.
+
+    ```elixir
+    defmodule Plugins.Notes.Page do
+      @moduledoc false
+      use Phoenix.LiveView
+
+      alias Platform.Plugins.Store
+
+      @impl true
+      def mount(_params, _session, socket) do
+        note =
+          case Store.get("notes", "notes", "latest") do
+            {:ok, %{body: %{"text" => text}}} -> text
+            _ -> nil
+          end
+
+        {:ok, assign(socket, :note, note)}
+      end
+
+      @impl true
+      def render(assigns) do
+        ~H"""
+        <div class="notes-page">
+          <h1 class="notes-title">Notes</h1>
+          <p :if={is_nil(@note)} class="notes-empty">No note yet. Ask an agent to write one.</p>
+          <Platform.Plugins.Kit.markdown text={@note} density={:reading} class="notes-body" />
+        </div>
+        """
+      end
+    end
+    ```
+
+    ### `canvas/1`
+
+    One canvas, live, read with the viewer's own access: it shows
+    `Loading canvas…` until it connects (and `Still loading.` with `Try
+    again` after 10 seconds), the canvas once it loads, and keeps it current
+    as people edit it. A canvas that is missing or that the viewer cannot open
+    shows `This canvas isn't available.`; a failed load shows `Couldn't load
+    this canvas.` with `Try again`.
+
+    - `socket` (required): your page's `@socket`.
+    - `id` (required): unique on your page.
+    - `canvas_id` (required): the canvas to show.
+    - `user_id` (required): the viewer, `session["user_id"]` from your
+      page's `mount/3`.
+    - `min_height` (default `240`): pixels reserved while it loads or cannot
+      show.
+    - `class` (default `nil`): added to the block's root element only.
+
+    ```elixir
+    defmodule Plugins.Boards.Page do
+      @moduledoc false
+      use Phoenix.LiveView
+
+      @impl true
+      def mount(_params, session, socket) do
+        query = session["query"] || %{}
+        {:ok, assign(socket, user_id: session["user_id"], canvas_id: query["canvas"])}
+      end
+
+      @impl true
+      def render(assigns) do
+        ~H"""
+        <div class="boards-page">
+          <h1 class="boards-title">Board</h1>
+          <p :if={is_nil(@canvas_id)} class="boards-empty">Open a board from its link.</p>
+          <Platform.Plugins.Kit.canvas
+            :if={@canvas_id}
+            socket={@socket}
+            id="board"
+            canvas_id={@canvas_id}
+            user_id={@user_id}
+            min_height={320}
+            class="boards-canvas"
+          />
+        </div>
+        """
+      end
+    end
+    ```
+
+    ### Using the kit
+
+    1. Use the kit's markdown block for any agent-written text, and its canvas
+       block for any canvas. Never build a lookalike.
+    2. Choose `reading` for a document and `compact` for a note.
+    3. Pass `heading_level` if your page title isn't `h1` (or the block sits
+       under a section heading), so agent text never adds a second `h1`.
+    4. Give a canvas a minimum height (`min_height`) that fits your layout.
+    5. Style the block's outside only: its width and margin through `class`.
+       Never write rules that reach inside it (rule zero).
+    6. A kit change can switch your plugin off with `Uses the markdown block,
+       which changed in this update.` (or the canvas block, or a kit
+       component). The fix is to update your call to the shape in this
+       section and load the plugin again.
 
     ## Background spaces
 
@@ -582,6 +702,10 @@ defmodule Platform.Plugins.Skill do
 
     Tailwind palette variables such as `--color-zinc-500` exist only because
     core happens to use them today: do not use them.
+
+    Plugin CSS is scoped to your plugin's own classes and never reaches inside
+    a kit block: no `h2`, `p`, `table` or `pre` rules under it (section "Kit
+    components").
 
     ### Rule 1: use the slots by meaning
 

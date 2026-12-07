@@ -74,6 +74,21 @@ defmodule PlatformWeb.ExtensionPageLivePluginTest do
     refute has_element?(view, "[data-role='plugin-notice']")
   end
 
+  test "the plugin kit stylesheet is linked once, ahead of the plugin's own (task 01a24f2c)",
+       %{conn: conn} do
+    {:ok, view, html} = live(conn, "/m/counter")
+
+    assert has_element?(
+             view,
+             "link[rel='stylesheet'][data-role='plugin-kit-css'][href='#{Platform.Plugins.Kit.stylesheet_url()}']"
+           )
+
+    assert length(String.split(html, ~s(data-role="plugin-kit-css"))) == 2
+    {kit_at, _} = :binary.match(html, ~s(data-role="plugin-kit-css"))
+    {plugin_at, _} = :binary.match(html, ~s(data-role="plugin-css"))
+    assert kit_at < plugin_at
+  end
+
   test "no stylesheet link when the plugin ships no plugin.css", %{conn: conn, root: root} do
     File.rm!(Path.join(root, "counter/assets/plugin.css"))
     {:ok, view, _html} = live(conn, "/m/counter")

@@ -262,6 +262,32 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     refute render(view) =~ ~r/<form|type="file"|phx-submit/
   end
 
+  test "K1: a kit change shows the component in words, the compiler's text behind the expander",
+       %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+    PluginFixtures.copy_fixture!(root, "kit_stale_attr")
+    assert {:error, _, _} = Loader.load(root, "kit_stale_attr")
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    assert view |> element("#plugin-kit_stale_attr [data-role='plugin-status']") |> render() =~
+             ">Off<"
+
+    reason = view |> element("#plugin-kit_stale_attr [data-role='plugin-reason']") |> render()
+    assert reason =~ "Uses the markdown block, which changed in this update."
+    # Words, never a module path, in the reason line.
+    refute reason =~ "Platform."
+    refute reason =~ "Kit.markdown"
+    refute reason =~ ~r/[A-Z]\w*\.[A-Z]/
+
+    # The compiler's diagnostic, relative to the plugin folder, stays in the
+    # error text.
+    head = view |> element("#plugin-kit_stale_attr [data-role='plugin-error-head']") |> render()
+    assert head =~ "lib/kit_stale_attr/page.ex"
+    assert head =~ "tone"
+    refute render(view) =~ root
+  end
+
   test "A5: off after a core update says it worked on the previous version", %{conn: conn} do
     PluginFixtures.plugins_dir!()
 

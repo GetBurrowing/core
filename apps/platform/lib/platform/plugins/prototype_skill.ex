@@ -221,6 +221,51 @@ defmodule Platform.Plugins.PrototypeSkill do
     9. **Never link into Chat.** A background space never appears in the Chat
        sidebar, search or notifications. Show what people need on your own
        page.
+    10. **Show the answer with the kit.** The prototype's mocked AI text block
+        becomes the kit markdown block in `reading` density, under the
+        provenance stamp (section "Kit components" of Writing a runtime
+        plugin). The stamp is yours; the text inside the block is core's to
+        draw. Pass `heading_level` for the headings above it:
+
+    ```elixir
+    defmodule Plugins.Shelf.Page do
+      @moduledoc false
+      use Phoenix.LiveView
+
+      alias Platform.Plugins.Store
+
+      @impl true
+      def mount(_params, _session, socket) do
+        summary =
+          case Store.get("shelf", "summaries", "book-1") do
+            {:ok, %{body: body}} -> body
+            _ -> nil
+          end
+
+        {:ok, assign(socket, :summary, summary)}
+      end
+
+      @impl true
+      def render(assigns) do
+        ~H"""
+        <div class="shelf-page">
+          <h1 class="shelf-title">Reading list</h1>
+          <h2 class="shelf-book">The first book</h2>
+          <p :if={is_nil(@summary)} class="shelf-empty">No summary yet.</p>
+          <div :if={@summary}>
+            <p class="shelf-stamp">Summarised by {@summary["agent_name"]}</p>
+            <Platform.Plugins.Kit.markdown
+              text={@summary["text"]}
+              density={:reading}
+              heading_level={2}
+              class="shelf-summary"
+            />
+          </div>
+        </div>
+        """
+      end
+    end
+    ```
 
     **Hidden is not a security boundary.** A background space is hidden from
     people surfaces only. Your plugin runs with core's full authority (section

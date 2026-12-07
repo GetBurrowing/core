@@ -189,6 +189,35 @@ defmodule PlatformWeb.BriefsExamplePluginTest do
     refute html =~ "Researched by"
   end
 
+  test "the summary is a kit markdown block in reading density: headings under the topic, no script (task 01a24f2c)",
+       %{conn: conn, agent: agent, runtime: runtime} do
+    choose(agent)
+    {_view, page} = page(conn)
+    id = ask!(page, "How bees make honey")
+
+    summary =
+      "# Colonies\n\nBees turn nectar into honey.\n\n## Frames\n\n" <>
+        "| Colony | Frames |\n|---|---|\n| North | 6 |\n\n<script>window.stung = true</script>"
+
+    assert {:ok, _} =
+             plugin_call(runtime, Spaces.get("briefs", id), Map.put(@good, "summary", summary))
+
+    eventually(fn -> render(page) =~ "Nectar is collected" end)
+
+    assert has_element?(page, "##{id} .pk-markdown.pk-reading.br-summary")
+    # The page's h1 and the topic's h2 sit above: an agent's # is an h3.
+    assert has_element?(page, "##{id} .pk-markdown h3", "Colonies")
+    assert has_element?(page, "##{id} .pk-markdown h4", "Frames")
+    refute has_element?(page, "##{id} .pk-markdown h1")
+    refute has_element?(page, "##{id} .pk-markdown h2")
+    assert has_element?(page, "##{id} .pk-markdown .pk-scroll table")
+
+    html = render(page)
+    refute html =~ "<script"
+    refute html =~ "window.stung"
+    assert html |> LazyHTML.from_fragment() |> LazyHTML.query("h1") |> Enum.count() == 1
+  end
+
   test "bad arguments show P7 and create no record", %{conn: conn, agent: agent, runtime: runtime} do
     choose(agent)
     {_view, page} = page(conn)

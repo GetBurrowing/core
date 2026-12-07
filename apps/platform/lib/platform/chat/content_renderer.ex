@@ -32,6 +32,10 @@ defmodule Platform.Chat.ContentRenderer do
       anchor whose href has a key in the map is replaced by the function's
       html, called with the sender's link text, or nil when the text was the
       bare URL. Runs last, so a chip's own text is never mention-decorated.
+    * `:headings` - `:chat` (default) caps every heading at `h3`, as chat
+      does. `:keep` leaves Earmark's levels as written, for a caller that
+      places headings under its own page heading (`Platform.Plugins.Kit`,
+      task 01a24f2c).
   """
   @spec render_message(String.t() | nil, keyword()) :: Phoenix.HTML.safe()
   def render_message(nil, _opts), do: raw("")
@@ -39,7 +43,7 @@ defmodule Platform.Chat.ContentRenderer do
 
   def render_message(content, opts) when is_binary(content) do
     content
-    |> sanitized_html()
+    |> sanitized_html(Keyword.get(opts, :headings, :chat))
     |> relativize_path_links()
     |> Platform.Chat.LinkTargets.strip_bare_lines(Keyword.get(opts, :cards, []), [])
     |> decorate_mentions()
@@ -53,14 +57,16 @@ defmodule Platform.Chat.ContentRenderer do
   html `Platform.Chat.LinkTargets` classifies, so a dangerous href is already
   `#blocked:` by the time any link is looked at.
   """
-  @spec sanitized_html(String.t() | nil) :: String.t()
-  def sanitized_html(content) when is_binary(content) and content != "" do
+  @spec sanitized_html(String.t() | nil, :chat | :keep) :: String.t()
+  def sanitized_html(content, headings \\ :chat)
+
+  def sanitized_html(content, headings) when is_binary(content) and content != "" do
     content
     |> parse_markdown()
-    |> sanitize_html()
+    |> sanitize_html(headings)
   end
 
-  def sanitized_html(_content), do: ""
+  def sanitized_html(_content, _headings), do: ""
 
   # ── Markdown Parsing ────────────────────────────────────────────────
 
@@ -82,9 +88,9 @@ defmodule Platform.Chat.ContentRenderer do
 
   # ── HTML Sanitization ──────────────────────────────────────────────
 
-  defp sanitize_html(html) do
+  defp sanitize_html(html, headings) do
     html
-    |> downgrade_headings()
+    |> downgrade_headings(headings)
     |> strip_dangerous_tags()
     |> strip_dangerous_attributes()
     |> neutralize_dangerous_urls()
@@ -93,7 +99,9 @@ defmodule Platform.Chat.ContentRenderer do
   end
 
   # Cap headings at h3 — no h1/h2 in chat
-  defp downgrade_headings(html) do
+  defp downgrade_headings(html, :keep), do: html
+
+  defp downgrade_headings(html, :chat) do
     html
     |> String.replace(~r/<h1(\s|>)/i, "<h3\\1")
     |> String.replace(~r/<\/h1>/i, "</h3>")
