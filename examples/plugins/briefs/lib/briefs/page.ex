@@ -14,7 +14,9 @@ defmodule Plugins.Briefs.Page do
   save (`ok`) shows the results; `invalid_arguments` shows that the answer
   couldn't be used; a failed or timed-out call shows that the agent couldn't
   finish. If no save arrives within 15 minutes, the page's own timer shows
-  that the agent couldn't finish, so the page never stays "working".
+  that the agent couldn't finish, so the page never stays "working". A later
+  save for an ask that already finished re-reads that brief, so the open page
+  matches a reload.
 
   A person's edit goes through the SAME tool and validation:
   `ToolCalls.invoke("briefs", "save_brief", args, %{kind: :person, ...})`.
@@ -193,7 +195,10 @@ defmodule Plugins.Briefs.Page do
       %{"status" => status} = ask when status in ["asked", "working"] ->
         {:noreply, outcome(socket, id, ask, o)}
 
-      _ ->
+      %{} ->
+        {:noreply, settled(socket, id, o)}
+
+      nil ->
         {:noreply, socket}
     end
   end
@@ -247,6 +252,11 @@ defmodule Plugins.Briefs.Page do
   end
 
   defp outcome(socket, _id, _ask, _other), do: socket
+
+  # An ask that already finished: a later save re-reads that brief (what a
+  # reload would show); anything else leaves the ask's status alone.
+  defp settled(socket, id, %{outcome: "ok", tool: "save_brief"}), do: reload_brief(socket, id)
+  defp settled(socket, _id, _o), do: socket
 
   defp reason("plugin_tool_timeout"), do: "Saving the brief took too long."
   defp reason(_code), do: "Saving the brief failed."

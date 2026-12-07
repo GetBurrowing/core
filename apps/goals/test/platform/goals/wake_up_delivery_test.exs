@@ -6,7 +6,11 @@ defmodule Platform.Goals.WakeUpDeliveryTest do
   alias Platform.Goals.WakeUps.Briefing
   alias Platform.Federation.DeadLetter
   @now ~U[2026-02-04 07:00:00.000000Z]
-  @secret_words ["ZEBRA-QUARTZ", "VIOLET-ANVIL", "florps", "4242"]
+  # The reading carries a decimal point so it cannot occur by chance in the
+  # signal's random ids: agent slugs end in an integer and ids are UUIDs, and
+  # neither contains a ".". A bare "4242" matched a slug like goals-agent-114242.
+  @reading "4242.75"
+  @secret_words ["ZEBRA-QUARTZ", "VIOLET-ANVIL", "florps", @reading]
 
   setup do
     enable_goals!()
@@ -62,7 +66,7 @@ defmodule Platform.Goals.WakeUpDeliveryTest do
         source_key: "self_reported"
       })
 
-    {:ok, _} = Goals.log_reading(c.owner, goal.id, %{value: "4242", measured_at: @now})
+    {:ok, _} = Goals.log_reading(c.owner, goal.id, %{value: @reading, measured_at: @now})
     Clock.tick(@now)
     slot = Repo.one!(from(cl in GoalClock, where: cl.goal_id == ^goal.id)).next_wake_at
     Application.put_env(:goals, :clock_now, fn -> slot end)

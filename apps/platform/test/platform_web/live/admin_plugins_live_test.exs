@@ -288,6 +288,28 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     refute render(view) =~ root
   end
 
+  test "a missing core call shows Off with the call named, the compiler's text behind the expander",
+       %{conn: conn} do
+    root = PluginFixtures.plugins_dir!()
+    PluginFixtures.copy_fixture!(root, "core_gone")
+    assert {:error, _, _} = Loader.load(root, "core_gone")
+
+    {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+    assert view |> element("#plugin-core_gone [data-role='plugin-status']") |> render() =~
+             ">Off<"
+
+    reason = view |> element("#plugin-core_gone [data-role='plugin-reason']") |> render()
+    assert reason =~ "Calls Platform.RetiredForTest.gone/1"
+    assert reason =~ "this version of core does not have."
+    # The call, never a file path, in the reason line.
+    refute reason =~ "lib/"
+
+    head = view |> element("#plugin-core_gone [data-role='plugin-error-head']") |> render()
+    assert head =~ "lib/core_gone/page.ex"
+    refute render(view) =~ root
+  end
+
   test "A5: off after a core update says it worked on the previous version", %{conn: conn} do
     PluginFixtures.plugins_dir!()
 

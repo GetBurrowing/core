@@ -61,13 +61,16 @@ defmodule Platform.Plugins.Loader.Checks do
         {:ok, modules, warnings} ->
           beams = Agent.get(collector, & &1)
 
-          kit_change(warning_list(warnings)) ||
+          warnings = warning_list(warnings)
+
+          kit_change(warnings) || core_change(warnings) ||
             {:ok, modules, Enum.filter(beams, fn {m, _} -> m in modules end)}
 
         {:error, errors, warnings} ->
-          kit_change(errors ++ warning_list(warnings)) ||
-            {:error, "Failed to compile", Enum.map_join(errors, "\n", &format_diagnostic/1),
-             :compiled}
+          diagnostics = errors ++ warning_list(warnings)
+
+          kit_change(diagnostics) ||
+            {:error, "Failed to compile", failed_text(errors, diagnostics), :compiled}
       end
     rescue
       error ->
@@ -85,7 +88,11 @@ defmodule Platform.Plugins.Loader.Checks do
   # and crash at render (task 01a24f2c stage 3). Any diagnostic, error or
   # warning, that names `Platform.Plugins.Kit` switches the plugin off with
   # the component in words. Warnings that do not name the kit change
-  # nothing: the plugin loads On, as before.
+  # nothing: the plugin loads On, as before. An unused import of the kit
+  # (`unused import Platform.Plugins.Kit`) names it too but is not a kit
+  # change: nothing the plugin calls has changed shape, so it must not
+  # switch the plugin off. Only that exact prefix is skipped; an undefined
+  # kit function or attribute is also only a warning and must still match.
   @kit_module ~r/\bPlatform\.Plugins\.Kit\b/
   @kit_component ~r/\bPlatform\.Plugins\.Kit\.([a-z_][A-Za-z0-9_]*[?!]?)/
 
@@ -101,6 +108,94 @@ defmodule Platform.Plugins.Loader.Checks do
     end
   end
 
+  # A call to a core function or component that this version of core does
+  # not have does not stop its caller compiling either: an undefined remote
+  # function is a runtime (verification) WARNING, so without this check the
+  # plugin would load On and crash the first time the call runs (task
+  # 01a25096).
+  #
+  # MATCH RULE: only an "is undefined or private" or "is undefined (module
+  # ... is not available ...)" diagnostic whose called module is a core
+  # module (`Platform.*` or `PlatformWeb.*`), matched at the START of the
+  # message. Not the plugin's own modules (`Plugins.*`; the namespace check
+  # keeps a plugin's modules out of `Platform`), not stdlib or dependencies
+  # (`Enum.*`, `Phoenix.*`), not deprecations, not unused variable, import or
+  # alias warnings, not behaviour-callback warnings that merely mention
+  # `Platform.Extension` mid-sentence. The `\A` anchor is what keeps that last
+  # group out; a substring match would not. `Platform.Plugins.Kit` and its
+  # submodules are left to `kit_change/1`, which runs first and names the
+  # component in words.
+  #
+  # DECISION: the plugin is switched OFF, not loaded On with a flag. Its page
+  # would crash when opened; Off is how the kit check already reports the
+  # same class of failure, so Admin > Plugins and `plugin_list` /
+  # `plugin_load` already carry the reason and the error text with no new
+  # status, UI or tool change. It goes through the loader's existing failure
+  # path: a first load is purged and recorded Off; a failed RELOAD over a
+  # running version keeps that version running with `last_error` set, so an
+  # agent iterating on a plugin never takes a working one down.
+  #
+  # The reason names the call (Module.fun/arity, never a file path): there
+  # are no words for an arbitrary core function, and whoever maintains the
+  # plugin needs the exact call to replace.
+  @core_call ~r/\A((?:Platform|PlatformWeb)(?:\.[A-Z][A-Za-z0-9_]*)*)\.([a-z_][A-Za-z0-9_]*[?!]?)\/(\d+) is undefined/
+
+  @doc false
+  def core_change(diagnostics) do
+    case diagnostics |> Enum.filter(&core_call/1) |> Enum.sort_by(&diagnostic_position/1) do
+      [] ->
+        nil
+
+      matching ->
+        {:error, core_reason(matching), Enum.map_join(matching, "\n", &format_diagnostic/1),
+         :compiled}
+    end
+  end
+
+  # A compile error is the first thing to fix: it keeps the "Failed to
+  # compile" reason and leads the text; any missing core calls follow it.
+  defp failed_text(errors, diagnostics) do
+    missing = diagnostics |> Enum.filter(&core_call/1) |> Enum.sort_by(&diagnostic_position/1)
+    Enum.map_join(errors ++ (missing -- errors), "\n", &format_diagnostic/1)
+  end
+
+  defp core_call(diag) do
+    case Regex.run(@core_call, diagnostic_message(diag)) do
+      [_, module, fun, arity] ->
+        if module == "Platform.Plugins.Kit" or
+             String.starts_with?(module, "Platform.Plugins.Kit."),
+           do: nil,
+           else: "#{module}.#{fun}/#{arity}"
+
+      _ ->
+        nil
+    end
+  end
+
+  defp core_reason(diagnostics) do
+    [first | rest] = diagnostics |> Enum.map(&core_call/1) |> Enum.uniq()
+
+    case rest do
+      [] ->
+        "Calls #{first}, which this version of core does not have."
+
+      more ->
+        "Calls #{first} and #{length(more)} more core functions this version of core does not have."
+    end
+  end
+
+  defp diagnostic_position(%{file: file, position: position}),
+    do: {to_string(file || ""), position_line(position)}
+
+  defp diagnostic_position({file, position, _message}),
+    do: {to_string(file || ""), position_line(position)}
+
+  defp diagnostic_position(_other), do: {"", 0}
+
+  defp position_line({line, _col}) when is_integer(line), do: line
+  defp position_line(line) when is_integer(line), do: line
+  defp position_line(_position), do: 0
+
   # `return_diagnostics: true` hands warnings back as a map of compile-time
   # and runtime (verification) warnings; an undefined remote function is a
   # runtime one.
@@ -110,7 +205,10 @@ defmodule Platform.Plugins.Loader.Checks do
   defp warning_list(warnings) when is_list(warnings), do: warnings
   defp warning_list(_warnings), do: []
 
-  defp kit_diagnostic?(diag), do: Regex.match?(@kit_module, diagnostic_message(diag))
+  defp kit_diagnostic?(diag) do
+    message = diagnostic_message(diag)
+    not String.starts_with?(message, "unused import") and Regex.match?(@kit_module, message)
+  end
 
   defp kit_reason(diagnostics) do
     label =
