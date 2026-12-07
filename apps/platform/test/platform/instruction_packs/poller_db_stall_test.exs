@@ -14,13 +14,12 @@ defmodule Platform.InstructionPacks.PollerDbStallTest do
   unrescued, spends that budget in milliseconds and the supervisor exits
   `shutdown`.
 
-  `async: false` because the poller registers the fixed name
-  `Platform.InstructionPacks.Poller` on a tree without the fix; it is passed
-  explicitly as `:name` so the same case keeps working once the option exists.
-  `boot_delay_ms`, `retry_base_ms` and `notify` are the fix's option names and
-  are ignored by a tree that does not know them. The stage that lands the fix
-  also asserts at least 4 `{:background_sweep_failed, Poller, exception_module}`
-  notifications in 5 s, so a green cannot come from a poller that never polled.
+  `async: false` because the poller registered the fixed name
+  `Platform.InstructionPacks.Poller` before the fix; it is passed explicitly
+  as `:name`. The case also asserts at least 4
+  `{:background_sweep_failed, Poller, DBConnection.OwnershipError}`
+  notifications in the window, so a green cannot come from a poller that
+  never polled.
   """
   use ExUnit.Case, async: false
 
@@ -35,18 +34,12 @@ defmodule Platform.InstructionPacks.PollerDbStallTest do
     {:ok, sup} = Supervisor.start_link([], strategy: :one_for_one)
     on_exit(fn -> stop_quietly(sup) end)
 
-    opts = [name: Poller, interval: 50, boot_delay_ms: 10, retry_base_ms: 50, notify: self()]
+    opts = [name: Poller, interval: 50, boot_delay_ms: 10, notify: self()]
     {:ok, first} = Supervisor.start_child(sup, {Poller, opts})
     worker_ref = Process.monitor(first)
 
-    receive do
-      {:EXIT, ^sup, reason} ->
-        flunk(
-          "supervisor died within #{@window_ms} ms of a DB fault: ** (EXIT) #{inspect(reason)}"
-        )
-    after
-      @window_ms -> :ok
-    end
+    deadline = System.monotonic_time(:millisecond) + @window_ms
+    failures = watch(sup, deadline, [])
 
     assert Process.alive?(sup), "supervisor is dead after #{@window_ms} ms"
 
@@ -54,6 +47,30 @@ defmodule Platform.InstructionPacks.PollerDbStallTest do
                     "poller (#{inspect(first)}) died and was restarted"
 
     assert Process.whereis(Poller) == first
+
+    assert length(failures) >= 4,
+           "expected >= 4 failed polls in #{@window_ms} ms (the fault was not exercised), " <>
+             "got #{length(failures)}"
+
+    assert Enum.all?(failures, &(&1 == DBConnection.OwnershipError))
+  end
+
+  # Collects failure notifications until the deadline; flunks if the
+  # supervisor exits first.
+  defp watch(sup, deadline, acc) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:EXIT, ^sup, reason} ->
+        flunk(
+          "supervisor died within #{@window_ms} ms of a DB fault: ** (EXIT) #{inspect(reason)}"
+        )
+
+      {:background_sweep_failed, Poller, exception} ->
+        watch(sup, deadline, [exception | acc])
+    after
+      remaining -> acc
+    end
   end
 
   defp stop_quietly(sup) do
