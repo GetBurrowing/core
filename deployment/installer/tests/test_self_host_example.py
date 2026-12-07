@@ -221,6 +221,60 @@ class GuideTest(unittest.TestCase):
         self.assertIn('"$(cat $wd/sign-in-link)"', blocks)
 
 
+LOG_LIMITS_HEADING = "## Container log limits on an install created before log limits"
+UPDATER = os.path.join(INSTALLER, "updater", "burrow_update.py")
+
+
+def log_limits_block(text):
+    """The one fenced block of the guide's log-limits section."""
+    start = text.index(LOG_LIMITS_HEADING)
+    end = text.index("\n## ", start + 1)
+    blocks = FENCE.findall(text[start:end])
+    if len(blocks) != 1:
+        raise AssertionError(f"want one command block in the log-limits section, got {len(blocks)}")
+    return blocks[0]
+
+
+class OlderInstallLogLimitsTest(unittest.TestCase):
+    """An install rendered before /etc/docker/daemon.json gets the limit only by hand."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(GUIDE, encoding="utf-8") as handle:
+            cls.text = handle.read()
+
+    def test_the_section_is_found(self):
+        # Positive control: a missing section fails here, never passes vacuously.
+        self.assertIn(LOG_LIMITS_HEADING, self.text)
+        self.assertIn("daemon.json", log_limits_block(self.text))
+
+    def test_the_json_written_is_the_rendered_config(self):
+        from burrow_install import templates
+
+        block = log_limits_block(self.text)
+        lines = [
+            ln for ln in block.splitlines() if ln.rstrip().endswith(templates.DOCKER_DAEMON_JSON)
+        ]
+        self.assertEqual(len(lines), 1, block)
+        written = re.search(r"'(\{.*\})'", lines[0])
+        self.assertIsNotNone(written, lines[0])
+        self.assertEqual(written.group(1), templates.DOCKER_DAEMON_CONFIG.strip())
+
+    def test_the_block_restarts_docker_and_recreates_the_containers(self):
+        block = log_limits_block(self.text)
+        self.assertIn("systemctl restart docker", block)
+        self.assertIn("docker compose up -d --force-recreate", block)
+        # Docker must restart before the recreate, or new containers keep json-file.
+        self.assertLess(block.index("systemctl restart docker"), block.index("--force-recreate"))
+
+    def test_the_updater_cannot_carry_the_setting(self):
+        with open(UPDATER, encoding="utf-8") as handle:
+            source = handle.read()
+        # Positive control: the reader sees what the updater does write.
+        self.assertIn("compose.override.yaml", source)
+        self.assertNotIn("daemon.json", source)
+
+
 class ReadmeTest(unittest.TestCase):
     """The repository README sends self-hosters to the guide and clones the public repo."""
 
