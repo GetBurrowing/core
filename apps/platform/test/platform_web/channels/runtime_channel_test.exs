@@ -3858,6 +3858,126 @@ defmodule PlatformWeb.RuntimeChannelTest do
     end
   end
 
+  # ── Join gate (task 01a2522c) ─────────────────────────────────────────────
+  describe "join gate" do
+    test "a join while another holds the gate is refused before any agent_runtimes query",
+         ctx do
+      holder = hold_join_gate(ctx.runtime.runtime_id)
+
+      {:ok, socket} =
+        connect(PlatformWeb.RuntimeSocket, %{
+          "runtime_id" => ctx.runtime.runtime_id,
+          "token" => ctx.raw_token
+        })
+
+      {result, queries} =
+        count_runtime_queries(ctx.runtime, fn ->
+          subscribe_and_join(socket, "runtime:#{ctx.runtime.runtime_id}", %{})
+        end)
+
+      assert {:error, %{reason: "join_in_progress", retry_after_ms: 5_000}} = result
+      assert queries == 0
+
+      send(holder, :release)
+      assert_receive {:gate_released, ^holder}
+
+      # Positive control: the same counter sees a join that gets through.
+      {:ok, after_release} =
+        count_runtime_queries(ctx.runtime, fn ->
+          {:ok, join_and_close(ctx.runtime, ctx.raw_token, nil)}
+        end)
+        |> then(fn {{:ok, :ok}, n} -> {:ok, n} end)
+
+      assert after_release > 0
+    end
+
+    test "a join that raises inside its database section still releases the gate", ctx do
+      Process.flag(:trap_exit, true)
+
+      {:ok, socket} =
+        connect(PlatformWeb.RuntimeSocket, %{
+          "runtime_id" => ctx.runtime.runtime_id,
+          "token" => ctx.raw_token
+        })
+
+      # After connect (which loads the row too): a jsonb array cannot load
+      # into the :map `metadata` field, so Federation.get_runtime/1 raises
+      # inside the gated section.
+      Repo.query!("UPDATE agent_runtimes SET metadata = '[1]'::jsonb WHERE id = $1", [
+        Ecto.UUID.dump!(ctx.runtime.id)
+      ])
+
+      result =
+        try do
+          subscribe_and_join(socket, "runtime:#{ctx.runtime.runtime_id}", %{})
+        catch
+          :exit, reason -> {:exit, reason}
+        end
+
+      refute match?({:ok, _, _}, result)
+
+      # Released, not merely abandoned by a dead holder.
+      assert :ets.lookup(Platform.Federation.JoinGate, ctx.runtime.runtime_id) == []
+
+      Repo.query!("UPDATE agent_runtimes SET metadata = '{}'::jsonb WHERE id = $1", [
+        Ecto.UUID.dump!(ctx.runtime.id)
+      ])
+
+      assert :ok = join_and_close(ctx.runtime, ctx.raw_token, nil)
+    end
+  end
+
+  # A live process holding the join gate for `runtime_id` until sent :release.
+  defp hold_join_gate(runtime_id) do
+    test_pid = self()
+
+    pid =
+      spawn(fn ->
+        send(test_pid, {:gate_acquired, self(), Platform.Federation.JoinGate.acquire(runtime_id)})
+
+        receive do
+          :release ->
+            Platform.Federation.JoinGate.release(runtime_id)
+            send(test_pid, {:gate_released, self()})
+        end
+      end)
+
+    assert_receive {:gate_acquired, ^pid, :ok}
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
+  # Count every agent_runtimes query (any verb, any process) whose params
+  # carry `runtime`'s primary key or runtime_id while `fun` runs.
+  defp count_runtime_queries(runtime, fun) do
+    test_pid = self()
+    ref = make_ref()
+    handler_id = {__MODULE__, ref}
+    {:ok, dumped_pk} = Ecto.UUID.dump(runtime.id)
+    keys = [dumped_pk, runtime.id, runtime.runtime_id]
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:platform, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          if meta[:source] == "agent_runtimes" and Enum.any?(meta[:params] || [], &(&1 in keys)) do
+            send(test_pid, {ref, :query})
+          end
+        end,
+        nil
+      )
+
+    result =
+      try do
+        fun.()
+      after
+        :telemetry.detach(handler_id)
+      end
+
+    {result, length(drain_updates(ref, []))}
+  end
+
   # Join with `client_info` (or none when nil), then leave, modelling one
   # connect/disconnect cycle of a rejoin loop.
   defp join_and_close(runtime, raw_token, client_info) do

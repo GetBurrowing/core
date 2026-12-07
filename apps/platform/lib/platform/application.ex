@@ -209,6 +209,10 @@ defmodule Platform.Application do
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
          Platform.Push.RelayRateLimit,
          Platform.Calendar.BookingRateLimit,
+         # Per-runtime single-flight gate for RuntimeChannel joins (task
+         # 01a2522c). Pure ETS owner; must exist before the Endpoint accepts
+         # a runtime socket.
+         Platform.Federation.JoinGate,
          Platform.SignIn.EmailSetupRateLimit,
          # Feedback broker per-IP counters (task 01a1a6a5 stage 3). Idle on
          # installs that do not run FEEDBACK_BROKER_SERVER.
