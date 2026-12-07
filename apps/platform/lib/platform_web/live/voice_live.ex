@@ -248,6 +248,7 @@ defmodule PlatformWeb.VoiceLive do
   alias Platform.Meetings.VoiceSession
   alias PlatformWeb.SpaceTopics
   alias PlatformWeb.Voice.DesktopNotice
+  alias PlatformWeb.VoiceLive.ClientState
   alias PlatformWeb.VoiceLive.Listening
 
   @default_slug "meeting-assistant"
@@ -260,19 +261,7 @@ defmodule PlatformWeb.VoiceLive do
   @answer_timeout_ms 20_000
   # A text agent is slower than the voice worker.
   @native_answer_timeout_ms 60_000
-  # Reply voices kept from the device: the system voices and, separately,
-  # the Pocket TTS rows (20 on the iPhone as of task 01a20fdd stage 4, 6 on
-  # Android as of task 01a21e4a stage 3), so
-  # Pocket rows never push a system voice out. 72 rows at most.
-  @max_system_voices 40
-  @max_pocket_voices 32
-  @voice_qualities ~w(neural premium enhanced default)
-  @model_states ~w(absent downloading compiling ready failed)
-  # Why the reply voice is not the one picked (task 01a22e7c): the Android
-  # plugin's `voice {chosen, speaking, reason}` event.
-  @fallback_reasons ~w(model_not_ready download_failed refused unsupported no_tts)
   @max_retired 8
-  @native_reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -313,34 +302,7 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(:answer_ref, nil)
       |> assign(:typing?, false)
       |> assign(:type_form, type_form())
-      |> assign(:on_device?, false)
-      |> assign(:on_device_caption, nil)
-      |> assign(:native_test_build?, false)
-      |> assign(:native_route, nil)
-      |> assign(:mic_permission, nil)
-      |> assign(:native_mic, :ready)
-      |> assign(:speaking_id, nil)
-      |> assign(:native_conn, nil)
-      |> assign(:native_turn_clock, nil)
-      |> assign(:native_turn_ids, %{})
-      |> assign(:native_replies, %{})
-      |> assign(:native_announce, nil)
-      |> assign(:native_voices, [])
-      |> assign(:native_voice, nil)
-      |> assign(:native_voice_missing?, false)
-      |> assign(:native_pocket_missing?, false)
-      |> assign(:native_speaking_voice, nil)
-      |> assign(:native_chosen_voice, nil)
-      |> assign(:native_fallback_reason, nil)
-      |> assign(:native_ready_announced, MapSet.new())
-      |> assign(:native_stream, nil)
-      |> assign(:native_retired, [])
-      |> assign(:voice_visible?, true)
-      |> assign(:voice_listening_space_id, nil)
-      |> assign(:desktop?, false)
-      |> assign(:desktop_notice, nil)
-      |> assign(:desktop_percent, nil)
-      |> assign(:desktop_live, "polite")
+      |> assign(ClientState.initial_assigns())
       |> assign(:ai_disclosure_ok?, AiDisclosure.acknowledged?(user))
       |> assign(:ai_disclosure, nil)
       |> SpaceTopics.ensure_holders()
@@ -698,20 +660,14 @@ defmodule PlatformWeb.VoiceLive do
       ) do
     reason = DesktopNotice.reason(params["reason"])
     Logger.info("[VoiceLive] Mac voice unavailable: #{reason}")
-    {:noreply, socket |> assign(:desktop?, true) |> desktop_notice(reason, params)}
+    {:noreply, client_state(socket, "voice_native_ready", params)}
   end
 
   def handle_event("voice_native_ready", %{"available" => true} = params, socket) do
-    test_build? = params["test_build"] == true
-
     socket =
       socket
-      |> desktop_ready(params)
-      |> assign(:native_test_build?, test_build?)
-      |> assign(:native_route, route_label(params["route"]))
-      |> assign(:on_device?, true)
+      |> client_state("voice_native_ready", params)
       |> assign_reachability()
-      |> assign_caption()
       |> Listening.set_visible(params["visible"] != false)
 
     {:noreply, if(socket.assigns.native_conn, do: socket, else: open_native(socket))}
@@ -719,24 +675,17 @@ defmodule PlatformWeb.VoiceLive do
 
   # The speech files never arrived after "preparing": back to today's tab.
   def handle_event("voice_native_ready", params, %{assigns: %{on_device?: true}} = socket) do
-    Logger.info("[VoiceLive] on-device voice unavailable: #{native_reason(params)}")
+    Logger.info("[VoiceLive] on-device voice unavailable: #{ClientState.native_reason(params)}")
 
     {:noreply,
      socket
      |> drop_native()
-     |> assign(:on_device?, false)
-     |> assign_reachability()
-     |> assign(:native_mic, :ready)
-     |> assign(:mic_permission, nil)
-     |> assign(:native_test_build?, false)
-     |> assign(:native_voices, [])
-     |> assign(:native_voice, nil)
-     |> assign(:native_voice_missing?, false)
-     |> assign_caption()}
+     |> client_state("voice_native_ready", params)
+     |> assign_reachability()}
   end
 
   def handle_event("voice_native_ready", params, socket) do
-    Logger.info("[VoiceLive] on-device voice unavailable: #{native_reason(params)}")
+    Logger.info("[VoiceLive] on-device voice unavailable: #{ClientState.native_reason(params)}")
     {:noreply, socket}
   end
 
@@ -775,138 +724,48 @@ defmodule PlatformWeb.VoiceLive do
 
   def handle_event(
         "voice_native_speaking",
-        %{"id" => id, "state" => state},
+        %{"id" => id, "state" => state} = params,
         %{assigns: %{on_device?: true}} = socket
       )
       when is_binary(id) do
-    {:noreply, native_speaking(socket, id, state)}
+    socket = client_state(socket, "voice_native_speaking", params)
+
+    socket =
+      case {state, Map.fetch(socket.assigns.native_replies, id)} do
+        {state, {:ok, turn}} when state in ["stopped", "unheard"] ->
+          stream_insert(socket, :turns, turn)
+
+        _ ->
+          socket
+      end
+
+    {:noreply, socket}
   end
 
   def handle_event("voice_native_speaking", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         "voice_native_mic",
-        %{"state" => state},
+        %{"state" => state} = params,
         %{assigns: %{on_device?: true}} = socket
       ) do
-    {:noreply, native_mic(socket, state)}
+    socket = if state == "held", do: cancel_answer_timer(socket), else: socket
+    {:noreply, client_state(socket, "voice_native_mic", params)}
   end
 
   def handle_event("voice_native_mic", _params, socket), do: {:noreply, socket}
 
-  # On the Mac a refusal is the notice line, not the iPhone's card.
-  def handle_event(
-        "voice_native_permission",
-        %{"mic" => mic} = params,
-        %{assigns: %{desktop?: true}} = socket
-      ) do
-    case {mic, socket.assigns.desktop_notice} do
-      {"denied", _} -> {:noreply, desktop_notice(socket, :mic_permission_denied, params)}
-      {_, :mic_permission_denied} -> {:noreply, desktop_notice(socket, nil, params)}
-      _ -> {:noreply, socket}
-    end
+  def handle_event(event, params, socket)
+      when event in [
+             "voice_native_permission",
+             "voice_desktop_progress",
+             "voice_native_route",
+             "voice_native_voices",
+             "voice_native_model",
+             "voice_native_speaking_voice"
+           ] do
+    {:noreply, client_state(socket, event, params)}
   end
-
-  def handle_event(
-        "voice_native_permission",
-        %{"mic" => mic},
-        %{assigns: %{on_device?: true}} = socket
-      ) do
-    permission = if mic == "denied", do: :denied, else: nil
-    {:noreply, assign(socket, :mic_permission, permission)}
-  end
-
-  def handle_event("voice_native_permission", _params, socket), do: {:noreply, socket}
-
-  # The Mac's first-use speech download (stage 1 M2: macOS reports progress).
-  def handle_event(
-        "voice_desktop_progress",
-        %{"percent" => percent},
-        %{assigns: %{desktop?: true, desktop_notice: :assets_missing}} = socket
-      )
-      when is_integer(percent) do
-    {:noreply, assign(socket, :desktop_percent, percent |> max(0) |> min(100))}
-  end
-
-  def handle_event("voice_desktop_progress", _params, socket), do: {:noreply, socket}
-
-  def handle_event("voice_native_route", params, %{assigns: %{on_device?: true}} = socket) do
-    {:noreply, socket |> assign(:native_route, route_label(params["label"])) |> assign_caption()}
-  end
-
-  def handle_event("voice_native_route", _params, socket), do: {:noreply, socket}
-
-  # The phone's on-device reply voices (best first) and the one in use; a
-  # remembered voice that is gone reads `missing` (the default reads instead).
-  def handle_event(
-        "voice_native_voices",
-        %{"voices" => voices} = params,
-        %{assigns: %{on_device?: true}} = socket
-      )
-      when is_list(voices) do
-    {pocket, system} =
-      voices |> Enum.flat_map(&voice_entry/1) |> Enum.split_with(&(&1.quality == "neural"))
-
-    voices = Enum.take(pocket, @max_pocket_voices) ++ Enum.take(system, @max_system_voices)
-    selected = params["selected"]
-    voice = if Enum.any?(voices, &(&1.id == selected)), do: selected, else: first_id(voices)
-
-    {:noreply,
-     socket
-     |> assign(:native_voices, voices)
-     |> assign(:native_voice, voice)
-     |> assign(:native_voice_missing?, params["missing"] == true)
-     |> assign(:native_pocket_missing?, params["missing_pocket"] == true)
-     |> assign_fallback_notice()}
-  end
-
-  def handle_event("voice_native_voices", _params, socket), do: {:noreply, socket}
-
-  # Pocket TTS's model while it downloads (task 01a20fdd stage 3).
-  def handle_event("voice_native_model", params, %{assigns: %{on_device?: true}} = socket)
-      when is_map(params) do
-    case model_entry(params) do
-      nil ->
-        {:noreply, socket}
-
-      model ->
-        voices =
-          Enum.map(socket.assigns.native_voices, fn
-            %{quality: "neural"} = v -> Map.put(v, :model, model)
-            v -> v
-          end)
-
-        {:noreply, assign(socket, :native_voices, voices)}
-    end
-  end
-
-  def handle_event("voice_native_model", _params, socket), do: {:noreply, socket}
-
-  # Which voice is really speaking (task 01a22e7c): `speaking` is the voice
-  # producing sound (nil when none can), `reason` why it is not `chosen`.
-  # The notice line under the partner name follows the reason; it clears with
-  # no extra notice when the reason goes back to nil, and a voice that was
-  # still downloading is announced once as ready.
-  def handle_event(
-        "voice_native_speaking_voice",
-        params,
-        %{assigns: %{on_device?: true}} = socket
-      )
-      when is_map(params) do
-    chosen = voice_id(params["chosen"])
-    reason = if params["reason"] in @fallback_reasons, do: params["reason"]
-    previous = socket.assigns.native_fallback_reason
-
-    {:noreply,
-     socket
-     |> assign(:native_chosen_voice, chosen)
-     |> assign(:native_speaking_voice, voice_id(params["speaking"]))
-     |> assign(:native_fallback_reason, reason)
-     |> assign_fallback_notice()
-     |> announce_ready(previous, reason, chosen)}
-  end
-
-  def handle_event("voice_native_speaking_voice", _params, socket), do: {:noreply, socket}
 
   # Time to first sound (test builds only): logged for the device report,
   # with no reply text.
@@ -924,16 +783,13 @@ defmodule PlatformWeb.VoiceLive do
 
   def handle_event(
         "voice_native_pick_voice",
-        %{"voice" => id},
+        %{"voice" => id} = params,
         %{assigns: %{on_device?: true}} = socket
       ) do
     if Enum.any?(socket.assigns.native_voices, &(&1.id == id)) do
       {:noreply,
        socket
-       |> assign(:native_voice, id)
-       |> assign(:native_voice_missing?, false)
-       |> assign(:native_pocket_missing?, false)
-       |> assign_fallback_notice()
+       |> client_state("voice_native_pick_voice", params)
        |> push_event("voice_native_voice", %{id: id})}
     else
       {:noreply, socket}
@@ -1260,40 +1116,8 @@ defmodule PlatformWeb.VoiceLive do
 
   # ── on-device helpers ─────────────────────────────────────────────────
 
-  # ── the Mac app (task 01a22e19) ───────────────────────────────────────
-
-  defp desktop_ready(socket, %{"host" => "macos"} = params),
-    do: socket |> assign(:desktop?, true) |> desktop_notice(nil, params)
-
-  defp desktop_ready(socket, _params), do: socket
-
-  # A notice from the hook's first probe (`initial: true`) was there when the
-  # tab opened: polite. Any other change happened while it was open:
-  # assertive. The same reason again changes nothing.
-  defp desktop_notice(%{assigns: %{desktop_notice: same}} = socket, same, _params), do: socket
-
-  defp desktop_notice(socket, reason, params) do
-    live = if params["initial"] == true, do: "polite", else: "assertive"
-
-    socket
-    |> assign(:desktop_notice, reason)
-    |> assign(:desktop_percent, nil)
-    |> assign(:desktop_live, live)
-  end
-
-  defp native_reason(%{"reason" => reason}) when reason in @native_reasons, do: reason
-  defp native_reason(_params), do: "unknown"
-
-  # The route label is generic ("Bluetooth"), never a device's own name.
-  defp route_label(label) when label in ["Bluetooth", "Headphones", "Car"], do: label
-  defp route_label(_label), do: nil
-
-  defp assign_caption(%{assigns: %{native_test_build?: true, native_route: route}} = socket) do
-    caption = if route, do: "On device · #{route}", else: "On device"
-    assign(socket, :on_device_caption, caption)
-  end
-
-  defp assign_caption(socket), do: assign(socket, :on_device_caption, nil)
+  defp client_state(socket, event, params),
+    do: assign(socket, ClientState.updates(event, params, socket.assigns))
 
   # Opens the partner's DM and holds its topic as `:voice`.
   defp open_native(%{assigns: %{partner: %{agent: agent}}} = socket) do
@@ -1607,13 +1431,6 @@ defmodule PlatformWeb.VoiceLive do
 
   defp finish_stream(socket), do: assign(socket, :native_stream, nil)
 
-  # The phone stopped the stream's speech (the mic, a route loss): the rest
-  # of it is never spoken.
-  defp stop_stream(%{assigns: %{native_stream: %{chunk_id: id} = stream}} = socket, id),
-    do: assign(socket, :native_stream, %{stream | stopped?: true})
-
-  defp stop_stream(socket, _id), do: socket
-
   # A new turn, a context change or a stop: the open stream's later chunks
   # and its posted message must not reach the next reply. The last
   # @max_retired are kept.
@@ -1625,101 +1442,9 @@ defmodule PlatformWeb.VoiceLive do
 
   defp retire_stream(socket), do: socket
 
-  defp native_speaking(socket, id, "started"), do: assign(socket, :speaking_id, id)
-
-  defp native_speaking(socket, id, "finished"), do: clear_speaking(socket, id)
-
-  defp native_speaking(socket, id, "stopped"),
-    do: socket |> clear_speaking(id) |> stop_stream(id) |> mark_reply(id, "Stopped")
-
-  defp native_speaking(socket, id, "unheard"),
-    do: socket |> clear_speaking(id) |> mark_reply(id, "Reply shown as text")
-
-  defp native_speaking(socket, _id, _state), do: socket
-
-  defp clear_speaking(%{assigns: %{speaking_id: id}} = socket, id),
-    do: assign(socket, :speaking_id, nil)
-
-  defp clear_speaking(socket, _id), do: socket
-
-  defp mark_reply(socket, id, note) do
-    case Map.fetch(socket.assigns.native_replies, id) do
-      {:ok, turn} ->
-        turn = Map.put(turn, :note, note)
-
-        socket
-        |> update(:native_replies, &Map.put(&1, id, turn))
-        |> stream_insert(:turns, turn)
-
-      :error ->
-        socket
-    end
-  end
-
-  defp native_mic(socket, "held") do
-    socket
-    |> cancel_answer_timer()
-    |> assign(:native_mic, :ready)
-    |> assign(:mic_state, :listening)
-  end
-
-  defp native_mic(%{assigns: %{mic_state: :listening}} = socket, "toggled"),
-    do: assign(socket, :mic_state, :toggled)
-
-  defp native_mic(socket, "toggled"), do: socket
-
-  defp native_mic(socket, "in_use"),
-    do: socket |> assign(:native_mic, :in_use) |> assign(:mic_state, :idle)
-
-  defp native_mic(socket, "preparing"),
-    do: socket |> assign(:native_mic, :preparing) |> assign(:mic_state, :idle)
-
-  defp native_mic(socket, "idle") do
-    state =
-      if socket.assigns.mic_state in [:listening, :toggled],
-        do: :idle,
-        else: socket.assigns.mic_state
-
-    socket |> assign(:native_mic, :ready) |> assign(:mic_state, state)
-  end
-
-  defp native_mic(socket, _state), do: socket
-
   # The hook draws the forming words itself on the on-device path.
   defp pending_state(true, state) when state in [:listening, :toggled], do: :idle
   defp pending_state(_on_device?, state), do: state
-
-  defp voice_entry(%{"id" => id, "name" => name} = v)
-       when is_binary(id) and is_binary(name) and id != "" and byte_size(id) <= 200 do
-    quality = if v["quality"] in @voice_qualities, do: v["quality"], else: "default"
-    entry = %{id: id, name: String.slice(name, 0, 60), quality: quality}
-
-    entry =
-      case quality == "neural" && model_entry(v["model"]) do
-        %{} = model -> Map.put(entry, :model, model)
-        _ -> entry
-      end
-
-    [pocket_extras(entry, v)]
-  end
-
-  defp voice_entry(_voice), do: []
-
-  # Android's Pocket rows (task 01a22e7c): the bytes a pick still downloads,
-  # and whether this phone refused the voice's output.
-  defp pocket_extras(%{quality: "neural"} = entry, v) do
-    entry
-    |> put_if(:size, v["size"], is_integer(v["size"]) and v["size"] >= 0)
-    |> put_if(:refused, v["refused"], is_boolean(v["refused"]))
-  end
-
-  defp pocket_extras(entry, _v), do: entry
-
-  defp put_if(map, key, value, true), do: Map.put(map, key, value)
-  defp put_if(map, _key, _value, false), do: map
-
-  defp voice_id(id) when is_binary(id) and id != "" and byte_size(id) <= 200, do: id
-  defp voice_id(_id), do: nil
 
   @doc """
   The Voice tab's notice line for a reply voice fallback (task 01a22e7c), the
@@ -1734,89 +1459,10 @@ defmodule PlatformWeb.VoiceLive do
       iex> PlatformWeb.VoiceLive.fallback_notice(nil, "Pocket TTS (Alba)", "Burrow")
       nil
   """
-  def fallback_notice("model_not_ready", voice, _partner),
-    do: "Spoken replies are using the system voice until #{voice} is ready."
+  defdelegate fallback_notice(reason, voice, partner), to: ClientState
 
-  def fallback_notice("download_failed", voice, _partner),
-    do: "Spoken replies are using the system voice. #{voice} didn't download."
-
-  def fallback_notice("refused", voice, _partner),
-    do:
-      "Spoken replies are using the system voice. #{voice} didn't sound right on this phone and wasn't played; pick another voice."
-
-  def fallback_notice("no_tts", _voice, partner),
-    do: "#{partner} can't speak right now. Replies appear in chat."
-
-  def fallback_notice(_reason, _voice, _partner), do: nil
-
-  # The plugin's reason stays as it reported it (Speaking now still follows
-  # it), but a line about one voice (still downloading, didn't download,
-  # refused) shows only while that voice is the one chosen now: a pick of
-  # another voice clears it until the plugin reports on that one (task
-  # 01a22e7c stage 5). "can't speak right now" is about the phone, not a
-  # voice, and stays.
-  defp assign_fallback_notice(socket) do
-    assign(
-      socket,
-      :service_notice,
-      fallback_notice(
-        current_fallback(socket),
-        chosen_voice_name(socket),
-        partner_name(socket)
-      )
-    )
-  end
-
-  defp current_fallback(%{assigns: assigns}) do
-    reason = assigns.native_fallback_reason
-    chosen = assigns.native_chosen_voice
-
-    if reason != "no_tts" and is_binary(chosen) and chosen != assigns.native_voice,
-      do: nil,
-      else: reason
-  end
-
-  defp chosen_voice_name(%{assigns: %{native_chosen_voice: id, native_voices: voices}}) do
-    case Enum.find(voices, &(&1.id == id)) do
-      %{name: name} -> name
-      nil -> "The chosen voice"
-    end
-  end
-
-  defp partner_name(%{assigns: %{partner: %{agent: %{name: name}}}}) when is_binary(name),
-    do: name
-
-  defp partner_name(_socket), do: "Your agent"
-
-  # "<Voice> is ready.", politely and once per voice, when a voice the
-  # system voice stood in for while it downloaded is the one speaking again.
-  defp announce_ready(socket, "model_not_ready", nil, chosen) when is_binary(chosen) do
-    announced = socket.assigns.native_ready_announced
-
-    if MapSet.member?(announced, chosen) do
-      socket
-    else
-      socket
-      |> assign(:native_announce, "#{chosen_voice_name(socket)} is ready.")
-      |> assign(:native_ready_announced, MapSet.put(announced, chosen))
-    end
-  end
-
-  defp announce_ready(socket, _previous, _reason, _chosen), do: socket
-
-  # Pocket TTS's model as the picker shows it; nil for anything malformed.
-  defp model_entry(%{"state" => state} = m) when state in @model_states do
-    %{state: state, received: count(m["received"]), total: count(m["total"])}
-  end
-
-  defp model_entry(_model), do: nil
-
-  defp count(n) when is_integer(n) and n >= 0, do: n
-  defp count(n) when is_float(n) and n >= 0, do: round(n)
-  defp count(_n), do: 0
-
-  defp first_id([%{id: id} | _]), do: id
-  defp first_id([]), do: nil
+  defp assign_fallback_notice(socket),
+    do: assign(socket, :service_notice, ClientState.refresh_notice(socket.assigns).service_notice)
 
   defp partner_key(%Phoenix.LiveView.Socket{} = socket),
     do: partner_key(socket.assigns[:current_user_record])
