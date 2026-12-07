@@ -1,8 +1,9 @@
 defmodule Platform.Social.ModuleAppStopAlertTest do
   @moduledoc """
   When Social's own supervisor gives up, core says so at `:error`
-  (`Platform.ModuleAppWatch`, task 01a2522c; ADR 0055 §3, "A module cannot
-  halt the node"), and a deliberate stop of `:social` says nothing.
+  (`Platform.ModuleAppWatch`, task 01a2522c), and a deliberate stop of
+  `:social` says nothing. The decision:
+  0055-extension-contract-and-build-time-modules.md § A module cannot halt the node.
 
   `async: false`: it takes the REAL `:social` application down and starts it
   again, so it must not overlap any case that uses Social's processes.

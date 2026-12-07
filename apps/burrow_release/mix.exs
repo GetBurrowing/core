@@ -78,8 +78,7 @@ defmodule BurrowRelease.MixProject do
         # Core is permanent; every optional module is temporary, so a module
         # whose supervisor gives up stops alone and the node keeps serving
         # (`:transient` would still halt the node on a `shutdown` exit).
-        # docs/decisions/0055-extension-contract-and-build-time-modules.md,
-        # section 3, "A module cannot halt the node".
+        # 0055-extension-contract-and-build-time-modules.md § A module cannot halt the node.
         applications: [
           platform: :permanent,
           game_stream: :temporary,

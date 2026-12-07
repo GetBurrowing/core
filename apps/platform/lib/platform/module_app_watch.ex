@@ -1,7 +1,8 @@
 defmodule Platform.ModuleAppWatch do
   @moduledoc """
   Says so, at `:error`, when a build-time module's OTP application stops on
-  its own (task 01a2522c; ADR 0055 §3, "A module cannot halt the node").
+  its own (task 01a2522c). The decision it serves:
+  0055-extension-contract-and-build-time-modules.md § A module cannot halt the node.
 
   The release starts every module application `:temporary`, so a module whose
   top supervisor gives up stops and stays down while core keeps serving. OTP
@@ -36,7 +37,8 @@ defmodule Platform.ModuleAppWatch do
 
   The applications are DERIVED, never named: each module listed in
   `config :platform, :extensions` (`Platform.Extensions.builtins/0`) maps to
-  the application that owns it. Core never names a module (ADR 0055 §1).
+  the application that owns it. Core never names a module:
+  0055-extension-contract-and-build-time-modules.md § 1. A module is its own Mix project; core takes no dependency on it
   With no modules configured this process only rescans an empty list.
 
   Options (tests): `:name`, `:apps` (a 0-arity function returning the
@@ -119,7 +121,7 @@ defmodule Platform.ModuleAppWatch do
     Logger.error(
       "[#{inspect(__MODULE__)}] module application stopped app=#{app} reason=#{inspect(reason)}: " <>
         "it stays down until the next restart; core keeps serving without it " <>
-        "(ADR 0055 section 3)"
+        "(ADR 0055, A module cannot halt the node)"
     )
 
     :telemetry.execute([:platform, :module_app, :stopped], %{count: 1}, %{
