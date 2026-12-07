@@ -396,6 +396,7 @@ defmodule Platform.Application do
     |> maybe_add_mail_triage_subscriber(flag)
     |> maybe_add_usage_batcher(flag)
     |> maybe_add_instruction_pack_poller(flag)
+    |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
     |> maybe_add_prototype_purger(flag)
@@ -752,6 +753,18 @@ defmodule Platform.Application do
   end
 
   # Pull only on the full node, after Repo/PubSub and content services exist.
+  # Task 01a2522c: logs at :error when a build-time module's application
+  # (started :temporary by the release) stops on its own. No DB, no timer
+  # beyond its own rescan; see Platform.ModuleAppWatch.
+  defp maybe_add_module_app_watch(children, flag) do
+    if flag.(:platform, :start_module_app_watch, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.ModuleAppWatch)
+    else
+      children
+    end
+  end
+
   defp maybe_add_instruction_pack_poller(children, flag) do
     if flag.(:platform, :start_instruction_pack_poller, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)

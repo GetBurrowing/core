@@ -252,6 +252,10 @@ defmodule Platform.Role do
     # served by every node, so each node compiles the plugins directory.
     Platform.Plugins.Supervisor,
     Platform.Plugins.Loader,
+    # Watches this node's own module applications and logs when one stops
+    # (task 01a2522c). Its only timer rescans node-local application state;
+    # no DB, no dispatch. A web node runs modules too, so it watches them.
+    Platform.ModuleAppWatch,
     PlatformWeb.Endpoint
   ]
 
