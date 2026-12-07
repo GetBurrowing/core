@@ -1111,6 +1111,57 @@ and load again. A fixed plugin returns to On with no extra badge (K2,
 today's behaviour). Fixtures `kit_stale_attr`, `kit_no_text`, `kit_gone` and
 `warns_only` and `test/platform/plugins/kit_change_test.exs` cover it.
 
+#### How a missing core call reaches plugins (task 01a25096)
+
+The same gap exists outside the kit. A plugin that calls a core function or
+component this version of core does not have (`Platform.*` or
+`PlatformWeb.*`, say one removed in an update) still compiles: the undefined
+remote function is only a runtime (verification) warning. Before this check
+such a plugin loaded On and crashed the first time the call ran.
+
+`Platform.Plugins.Loader.Checks.core_change/1` runs after the kit check. A
+plugin whose compile warns that a core function or component is undefined is
+switched off with:
+
+- `Calls Platform.Something.gone/1, which this version of core does not have.`
+  for one distinct call;
+- `Calls Platform.Something.gone/1 and N more core functions this version of
+  core does not have.` for more, naming the first by file, then line.
+
+The reason names the exact call (`Module.fun/arity`, never a file path):
+there are no words for an arbitrary core function, and the agent that
+maintains the plugin needs the call to replace. Every matching diagnostic,
+with paths relative to the plugin folder, is in the error text.
+
+The match rule: a diagnostic whose message STARTS with
+`<Module>.<fun>/<arity> is undefined` (`is undefined or private`, or `is
+undefined (module ... is not available ...)`) where the module is
+`Platform` or `PlatformWeb` or under them. Not matched:
+
+- the plugin's own modules (`Plugins.*`; the namespace check keeps a
+  plugin's modules out of `Platform`), stdlib or dependency calls (`Enum.*`,
+  `Phoenix.*`). These still crash only when used;
+- deprecations, and unused variable, import or alias warnings;
+- behaviour-callback warnings that only mention `Platform.Extension`
+  mid-sentence. The start anchor is what keeps these out;
+- `Platform.Plugins.Kit` and its submodules, which stay with the kit check,
+  so a kit change keeps its kit reason.
+
+A compile error keeps the reason `Failed to compile`; any missing core calls
+follow the errors in the text, since the error is the first thing to fix.
+
+Off, not On with a flag: the page would crash when opened, and Off is how
+the kit check already reports the same class of failure, so Admin > Plugins
+and `plugin_list` / `plugin_load` carry the reason and the text with no new
+status, UI or tool change. The plugin goes through the loader's existing
+failure path: a first load is purged and recorded Off; a failed reload over
+a running version keeps that version running with `last_error` set, so an
+agent iterating on a plugin never takes a working one down.
+
+The fix is the agents': replace the call with what core has now and load
+again. Fixtures `core_gone` and `own_missing` and
+`test/platform/plugins/core_change_test.exs` cover it.
+
 #### Known limit found on the way
 
 A plugin page taller than the viewport cannot scroll on main (section
