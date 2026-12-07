@@ -1074,6 +1074,13 @@ Premise corrections found while building stage 2:
   scrolls itself (`position: absolute; inset: 0; overflow-y: auto` on its
   root). The same limit applies to any plugin page, Briefs included, and is
   left for a follow-up.
+  **Fixed 2026-12-07 (task 01a24fcc):** a runtime plugin's page now scrolls
+  in the ExtensionPageLive host, which carries `overflow-y-auto
+  overflow-x-hidden overscroll-contain clears-tab-bar` on plugin pages only.
+  A plugin needs no scrolling root of its own. A plugin that still has one
+  (`kit_probe`) does not double-scroll: the host's scrollHeight equals its
+  clientHeight and only the plugin's root moves. Compiled extension pages
+  keep the host class `flex h-full min-h-0 flex-col` byte for byte.
 - The `:audit` flag uses LiveView's `_mounts` connect param. Each view sends
   its own join count, nested views included. LiveViewTest always joins with
   `_mounts` 0, so the reconnect case is tested against `mount/3` directly.
@@ -1111,12 +1118,95 @@ and load again. A fixed plugin returns to On with no extra badge (K2,
 today's behaviour). Fixtures `kit_stale_attr`, `kit_no_text`, `kit_gone` and
 `warns_only` and `test/platform/plugins/kit_change_test.exs` cover it.
 
-#### Known limit found on the way
+#### How a missing core call reaches plugins (task 01a25096)
 
-A plugin page taller than the viewport cannot scroll on main (section
-"Measured (stage 2)"). Briefs and every long plugin page are affected until
-a follow-up makes the ExtensionPageLive host (or the shell's main area for
-plugin pages) a scroll container.
+The same gap exists outside the kit. A plugin that calls a core function or
+component this version of core does not have (`Platform.*` or
+`PlatformWeb.*`, say one removed in an update) still compiles: the undefined
+remote function is only a runtime (verification) warning. Before this check
+such a plugin loaded On and crashed the first time the call ran.
+
+`Platform.Plugins.Loader.Checks.core_change/1` runs after the kit check. A
+plugin whose compile warns that a core function or component is undefined is
+switched off with:
+
+- `Calls Platform.Something.gone/1, which this version of core does not have.`
+  for one distinct call;
+- `Calls Platform.Something.gone/1 and N more core functions this version of
+  core does not have.` for more, naming the first by file, then line.
+
+The reason names the exact call (`Module.fun/arity`, never a file path):
+there are no words for an arbitrary core function, and the agent that
+maintains the plugin needs the call to replace. Every matching diagnostic,
+with paths relative to the plugin folder, is in the error text.
+
+The match rule: a diagnostic whose message STARTS with
+`<Module>.<fun>/<arity> is undefined` (`is undefined or private`, or `is
+undefined (module ... is not available ...)`) where the module is
+`Platform` or `PlatformWeb` or under them. Not matched:
+
+- the plugin's own modules (`Plugins.*`; the namespace check keeps a
+  plugin's modules out of `Platform`), stdlib or dependency calls (`Enum.*`,
+  `Phoenix.*`). These still crash only when used;
+- deprecations, and unused variable, import or alias warnings;
+- behaviour-callback warnings that only mention `Platform.Extension`
+  mid-sentence. The start anchor is what keeps these out;
+- `Platform.Plugins.Kit` and its submodules, which stay with the kit check,
+  so a kit change keeps its kit reason.
+
+A compile error keeps the reason `Failed to compile`; any missing core calls
+follow the errors in the text, since the error is the first thing to fix.
+
+Off, not On with a flag: the page would crash when opened, and Off is how
+the kit check already reports the same class of failure, so Admin > Plugins
+and `plugin_list` / `plugin_load` carry the reason and the text with no new
+status, UI or tool change. The plugin goes through the loader's existing
+failure path: a first load is purged and recorded Off; a failed reload over
+a running version keeps that version running with `last_error` set, so an
+agent iterating on a plugin never takes a working one down.
+
+The fix is the agents': replace the call with what core has now and load
+again. Fixtures `core_gone` and `own_missing` and
+`test/platform/plugins/core_change_test.exs` cover it.
+
+#### Plugin pages scroll in the host (2026-12-07, task 01a24fcc)
+
+The limit found in stage 2 is fixed. The shell's `main` stays
+`overflow-hidden` and no core page changed. The ExtensionPageLive host is the
+page root for every plugin, so for a runtime plugin it is the scroller, as
+every core page root is: `overflow-y-auto overflow-x-hidden
+overscroll-contain clears-tab-bar`. It is never `relative`, so a plugin root
+positioned absolutely keeps `main` as its containing block. The class is an
+inline if/else rather than a class list: a list renders a trailing space for
+pages that are not a plugin's, which would change compiled extension pages.
+
+Measured in headless Chrome with real mouse-wheel events (deltaY 600):
+
+- `/m/tall_page` (fixture `tall_page`: 150 plain rows, no scroll styling).
+  At 1280x800 the host is 3648/800 (scrollHeight/clientHeight). Its
+  scrollTop goes 600, 1200, 1800, 2400, 2848, and `#tall-page-end` ends at
+  776/800. At 375x812 the host is 3732/768 (`clears-tab-bar` adds 84px)
+  and its scrollTop reaches 2964. `#tall-page-end` ends with its bottom at
+  728, above the tab bar's top at 736. The sidebar, the phone top bar and
+  the tab bar do not move, and main's scrollTop stays 0. Sideways overflow
+  is 0 for the document, the body and the host, and a horizontal wheel moves
+  nothing. `#tall-page-wide` scrolls inside itself (2000 > 375). On main
+  d513a1dd the same wheels leave the host's scrollTop at 0, with
+  `#tall-page-end` at 3624/3648 (desktop) and 3668/3692 (375px).
+- `/m/kit_probe` (a root that scrolls itself). The host is 800/800 at
+  desktop and 768/768 at 375px, and its scrollTop stays 0. Only
+  `#kit-probe-root` moves (to 490 and 976).
+- Briefs, with 12 briefs. At desktop the host is 6819/800 and scrolls to
+  6019, and the last brief ends at 768 of 800. At 375px it is 8726/768 and
+  scrolls to 7958, and the last brief ends at 696, above the tab bar.
+- Byte-identical. The compiled app CSS has the same sha256 on main and on
+  the branch, both plain and with `--minify`, because every utility the
+  host adds was already in the stylesheet. `/admin`, `/more` and
+  `/m/fixture` (a compiled, non-plugin extension page) match after
+  normalisation, from servers with plugins loaded and with an empty plugins
+  folder. Normalisation covers csrf tokens, LiveView session and static
+  values and ids, asset digests, plugin load stamps and dev-only HEEx
+  annotations.
 
 ### Limits of stages 1 to 4
 
