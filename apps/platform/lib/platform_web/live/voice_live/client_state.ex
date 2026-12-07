@@ -15,6 +15,40 @@ defmodule PlatformWeb.VoiceLive.ClientState do
   @fallback_reasons ~w(model_not_ready download_failed refused unsupported no_tts)
   @native_reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
+  @doc "Initial client state for a newly mounted Voice tab."
+  def initial_assigns do
+    %{
+      on_device?: false,
+      on_device_caption: nil,
+      native_test_build?: false,
+      native_route: nil,
+      mic_permission: nil,
+      native_mic: :ready,
+      speaking_id: nil,
+      native_conn: nil,
+      native_turn_clock: nil,
+      native_turn_ids: %{},
+      native_replies: %{},
+      native_announce: nil,
+      native_voices: [],
+      native_voice: nil,
+      native_voice_missing?: false,
+      native_pocket_missing?: false,
+      native_speaking_voice: nil,
+      native_chosen_voice: nil,
+      native_fallback_reason: nil,
+      native_ready_announced: MapSet.new(),
+      native_stream: nil,
+      native_retired: [],
+      voice_visible?: true,
+      voice_listening_space_id: nil,
+      desktop?: false,
+      desktop_notice: nil,
+      desktop_percent: nil,
+      desktop_live: "polite"
+    }
+  end
+
   @doc "Returns changed assigns; unsupported or off-path events return an empty map."
   def updates(event, params, current) when is_map(current) do
     next = transition(event, params, current)
