@@ -14,6 +14,8 @@ defmodule Platform.PluginFixtures do
   alias Platform.Plugins.{Loader, Registry}
 
   @fixtures Path.expand("../fixtures/plugins", __DIR__)
+  # The repo's example plugins (`examples/plugins/`), outside every image.
+  @examples Path.expand("../../../../examples/plugins", __DIR__)
 
   @doc "The fixtures directory."
   def fixtures_dir, do: @fixtures
@@ -49,6 +51,12 @@ defmodule Platform.PluginFixtures do
   def copy_fixture!(root, name, as \\ nil) do
     File.cp_r!(Path.join(@fixtures, name), Path.join(root, as || name))
     Path.join(root, as || name)
+  end
+
+  @doc "Copies example plugin `name` (`examples/plugins/<name>`) into `root`."
+  def copy_example!(root, name) do
+    File.cp_r!(Path.join(@examples, name), Path.join(root, name))
+    Path.join(root, name)
   end
 
   @doc "Writes `files` (`[{relative_path, source}]`) into plugin `name` under `root`."

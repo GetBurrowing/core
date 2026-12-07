@@ -207,7 +207,9 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # plugin_write_file, plugin_delete_file, plugin_load, plugin_unload),
       # task 01a241aa stage 4.
       # +1 read-only `prototype_files` in `prototype` (task 01a246ee stage 1).
-      assert length(tools) == 167
+      # +1 `plugin_call` in `messaging` (task 01a249a1 stage 2): ONE generic
+      # entry however many plugins exist; no declared tool name is listed.
+      assert length(tools) == 168
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names

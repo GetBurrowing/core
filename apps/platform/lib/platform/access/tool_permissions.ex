@@ -7,8 +7,16 @@ defmodule Platform.Access.ToolPermissions do
   # Includes tools hidden by runtime flags, so bundle translation is stable.
   @core for {permission, names} <- [
               {"access.manage", ~w(access_explain access_propose access_apply access_undo)},
+              # `plugin_call` (task 01a249a1 stage 2) is here, not under
+              # chat.write: a guest holds chat.read and chat.write, so any
+              # chat.write tool reaches external principals, and plugin_call
+              # must not. Members and admins hold agents.manage_own, and the
+              # default `space` and `federation` bundles already translate
+              # it, so a default-profile runtime calls plugin_call with no
+              # grant change. The real gate is the seat check in
+              # `Platform.Plugins.ToolCalls`.
               {"agents.manage_own",
-               ~w(dm_create federation_status feedback_submit principal_search sharing_list sharing_set space_create space_leave space_list_agents space_rename)},
+               ~w(dm_create federation_status feedback_submit plugin_call principal_search sharing_list sharing_set space_create space_leave space_list_agents space_rename)},
               {"calendar.read", ~w(calendar_list)},
               {"calendar.write", ~w(calendar_propose calendar_draft)},
               {"canvas.read",
@@ -76,7 +84,7 @@ defmodule Platform.Access.ToolPermissions do
       ~w(meeting_create meeting_say meeting_scribe_complete meeting_triage_file meeting_summary_complete meeting_activity_push intent_ack),
     "memory" =>
       ~w(memory_view memory_create memory_str_replace memory_insert memory_delete memory_rename memory_search org_memory_recently_edited org_memory_recently_deleted org_memory_feedback_at_path rollup_search),
-    "messaging" => ~w(send_media react),
+    "messaging" => ~w(send_media react plugin_call),
     "plugins" =>
       ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload),
     "plan" =>

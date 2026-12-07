@@ -149,6 +149,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
       {"canvas_restore", "canvas"},
       {"send_media", "messaging"},
       {"react", "messaging"},
+      {"plugin_call", "messaging"},
       {"blocker_recheck", "task"},
       {"blocker_verify", "task"},
       {"project_list", "task"},
@@ -488,10 +489,14 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # `seeded_update_available`, so all six tool-definition digests move
     # (flag off and on). Bundles, kinds and metrics are unchanged. Measured by
     # CI 47598088358 on the PR #354 merge ref.
-    @previous_tool_digest_off "36e48ef32980cecb46dc0ac5068c00b665b0b4460644f1cccc059b193e0d8ece"
-    @previous_tool_digest_on "47caad4ccb22f32524c4ed7f4bfb7ef81a18ecfca2a3407ad482b5a49bb31118"
-    @main_tool_digest_off "bda3beeb4c29a4b83758ba88f469a67c0e7cb8b90d43636c38229d2aebe5df66"
-    @main_tool_digest_on "3c3896b9146ba04c7091fd60dccc2cf00bdccd10ac360b8af22ba8b30cd3bf41"
+    # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
+    # `messaging` bundle after `react`, so all six tool-definition digests
+    # move (flag off and on). Kinds and metrics are unchanged. Measured on
+    # the test host at the stage's branch.
+    @previous_tool_digest_off "dc64259913655267c13a7ccdc4ab1aa71bfc9c8603d02683ce0467a7a0cd976d"
+    @previous_tool_digest_on "0c4ada802a747e67662f38002a831f7e7675848ff3792d2ca4a6b598b66ff4d6"
+    @main_tool_digest_off "0c2ec87b94de58e92b9a4ecafe41e9313b07beac7347ea95d05ada1564e50d47"
+    @main_tool_digest_on "1fb356f8f07730966851c77f4af7446eaa7a92a16a303498bb433bd8d63b1d28"
     @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
     @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
     @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
@@ -781,7 +786,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "0d839b0b137e7a2532781d5d5e118cb62483d6cab1db69291c5529627a7c8c8d"
+               "11a1f88e938607fda078d59aeb80f8cc1896ad965f8ffe369c9bf7328f039eb4"
              ]
     end
 
@@ -808,7 +813,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "f35c124a5620038145950e22857c3497b02962ff237d641e50199c29ec9662dd"
+               "8f4b8b26f0a50619a5e156779c56884b4659bd9c9d13868e50327936d457b4fc"
              ]
     end
 

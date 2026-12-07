@@ -155,6 +155,134 @@ defmodule Platform.Plugins.Loader.Checks do
     end
   end
 
+  # ── Declared tools ───────────────────────────────────────────────────
+
+  @tool_name ~r/^[a-z][a-z0-9_]{0,47}$/
+  @description_max 2000
+  @timeout_range 100..30_000
+
+  @doc """
+  Checks `module.plugin_tools/0` when the module implements it: a list of
+  declarations, each with a valid unique name (`describe` is reserved), a
+  non-blank description of at most #{@description_max} characters, a JSON
+  Schema `input_schema` whose root type is `"object"` and that resolves, a
+  `run` fun of arity 2 and, when given, a `timeout_ms` in
+  #{inspect(@timeout_range)}. A module without the callback passes.
+  """
+  @spec check_tools(module()) :: :ok | {:error, String.t(), String.t(), :compiled}
+  def check_tools(module) do
+    if function_exported?(module, :plugin_tools, 0) do
+      case declared_tool_problems(module) do
+        [] ->
+          :ok
+
+        problems ->
+          {:error, "Invalid tool declaration",
+           "#{inspect(module)}.plugin_tools/0: " <> Enum.join(problems, "; ") <> ".", :compiled}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp declared_tool_problems(module) do
+    tool_problems(module.plugin_tools())
+  rescue
+    error -> ["raised " <> Exception.message(error)]
+  catch
+    kind, reason -> ["#{kind} #{inspect(reason, limit: 5)}"]
+  end
+
+  defp tool_problems(tools) when is_list(tools) do
+    {problems, _seen} =
+      tools
+      |> Enum.with_index()
+      |> Enum.reduce({[], MapSet.new()}, fn {tool, index}, {acc, seen} ->
+        label = tool_label(tool, index)
+        name = is_map(tool) && Map.get(tool, :name)
+        dup = if is_binary(name) and MapSet.member?(seen, name), do: ["#{label}: duplicate name"]
+        seen = if is_binary(name), do: MapSet.put(seen, name), else: seen
+        {acc ++ (dup || []) ++ Enum.map(tool_problem(tool), &"#{label}: #{&1}"), seen}
+      end)
+
+    problems
+  end
+
+  defp tool_problems(other),
+    do: ["must return a list of tool declarations, got #{inspect(other, limit: 5)}"]
+
+  defp tool_label(%{name: name}, _index) when is_binary(name), do: "tool #{inspect(name)}"
+  defp tool_label(_tool, index), do: "tool at position #{index + 1}"
+
+  defp tool_problem(tool) when is_map(tool) do
+    Enum.flat_map(
+      [
+        &tool_name_problem/1,
+        &tool_description_problem/1,
+        &tool_schema_problem/1,
+        &tool_run_problem/1,
+        &tool_timeout_problem/1
+      ],
+      fn check -> List.wrap(check.(tool)) end
+    )
+  end
+
+  defp tool_problem(other), do: ["is not a map: #{inspect(other, limit: 5)}"]
+
+  defp tool_name_problem(%{name: "describe"}), do: "the name describe is reserved"
+
+  defp tool_name_problem(%{name: name}) when is_binary(name) do
+    unless Regex.match?(@tool_name, name),
+      do: "name must match #{Regex.source(@tool_name)}"
+  end
+
+  defp tool_name_problem(_tool), do: "name must be a string matching #{Regex.source(@tool_name)}"
+
+  defp tool_description_problem(%{description: d}) when is_binary(d) do
+    cond do
+      String.trim(d) == "" -> "description is blank"
+      String.length(d) > @description_max -> "description is over #{@description_max} characters"
+      true -> nil
+    end
+  end
+
+  defp tool_description_problem(_tool), do: "description must be a string"
+
+  defp tool_schema_problem(%{input_schema: schema}) when is_map(schema) do
+    with {:ok, text} <- Jason.encode(schema),
+         {:ok, json} <- Jason.decode(text) do
+      if Map.get(json, "type") == "object" do
+        try do
+          ExJsonSchema.Schema.resolve(json)
+          nil
+        rescue
+          error -> "input_schema is not a valid JSON Schema: " <> Exception.message(error)
+        end
+      else
+        "input_schema must have root \"type\" \"object\""
+      end
+    else
+      _ -> "input_schema is not JSON"
+    end
+  rescue
+    error -> "input_schema is not JSON: " <> Exception.message(error)
+  end
+
+  defp tool_schema_problem(_tool), do: "input_schema must be a map"
+
+  defp tool_run_problem(%{run: run}) when is_function(run, 2), do: nil
+  defp tool_run_problem(_tool), do: "run must be a function of arity 2"
+
+  defp tool_timeout_problem(%{timeout_ms: ms}) when is_integer(ms) do
+    unless ms in @timeout_range,
+      do: "timeout_ms must be #{@timeout_range.first} to #{@timeout_range.last}"
+  end
+
+  defp tool_timeout_problem(%{timeout_ms: _}),
+    do: "timeout_ms must be an integer, #{@timeout_range.first} to #{@timeout_range.last}"
+
+  defp tool_timeout_problem(_tool), do: nil
+
   @doc false
   def check_clashes(name, module) do
     others = for {n, m} <- Registry.active_entries(), n != name, do: m

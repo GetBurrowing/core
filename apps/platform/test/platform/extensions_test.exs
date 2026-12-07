@@ -759,6 +759,7 @@ defmodule Platform.ExtensionsTest do
       {"canvas_restore", "canvas"},
       {"send_media", "messaging"},
       {"react", "messaging"},
+      {"plugin_call", "messaging"},
       {"project_list", "task"},
       {"org_list_descendants", "task"},
       {"project_update", "task"},
@@ -1077,7 +1078,12 @@ defmodule Platform.ExtensionsTest do
     # `seeded_update_available`, so both tool-definition digests move. Names,
     # bundles and the kind digests are unchanged. Measured on the test host
     # at the stage's branch.
-    @main_tool_digest_off "b91d0cb0a2a3d369340e30ab5892dc89b3fedfc51f152898fc463a308bea2818"
+    #
+    # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
+    # `messaging` bundle after `react`, so both tool-definition digests move.
+    # The kind digests are unchanged. Measured on the test host at the
+    # stage's branch.
+    @main_tool_digest_off "e32c2afb31dda4412d56d25c5848987c8a7c26ae5b9e07da1773592be260e09e"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
@@ -1433,7 +1439,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
              ] == [
                @main_tool_digest_off,
-               "36b53f5aac1cf6b7e6a702ac5fe1f10dec238e9a52df6e3c1f34627133e4ce08"
+               "cdb0f8f814f543b07293af72f2b9caa80d3675f59ff756f974d06bd4669300f0"
              ]
     end
 

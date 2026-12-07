@@ -1216,7 +1216,14 @@ defmodule Platform.Federation.ToolSurface do
   # (`priv/repo/migrations/20260924180000_agent_runtime_mail_bundle.exs`),
   # the same pattern already used for the `meetings`/`attachment`/`skill`
   # bundle additions.
-  defp messaging_tools, do: base_messaging_tools()
+  #
+  # `plugin_call` (task 01a249a1 stage 2, `Platform.Federation.PluginCallTool`)
+  # rides here too: messaging is in the default profile, so any agent a
+  # plugin seats can call it with no grant change; the seat check in
+  # `Platform.Plugins.ToolCalls` is the gate. It is ONE entry however many
+  # plugins exist, and no plugin's declared tool names are listed.
+  defp messaging_tools,
+    do: base_messaging_tools() ++ [Platform.Federation.PluginCallTool.definition()]
 
   # The Email module's agent tools (task 01a0cf21-29ba-7001-8690-3c59d6cb17c6
   # stage 5), defined in `Platform.Federation.MailDraftTools` and listed only
@@ -9015,7 +9022,16 @@ defmodule Platform.Federation.ToolSurface do
   def execute("admin_" <> _ = tool, args, context),
     do: Platform.Admin.Tools.execute(tool, args, context)
 
-  # Every `plugin_*` tool (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`); no other core tool name has this prefix.
+  # `plugin_call` (task 01a249a1 stage 2) must stay ABOVE the `plugin_*`
+  # clause below: that clause sends every `plugin_*` name to
+  # `Platform.Plugins.Tools`, which demands plugins.manage, and plugin_call
+  # is for any agent seated in a plugin's background space.
+  def execute("plugin_call", args, context),
+    do: Platform.Federation.PluginCallTool.execute(args, context)
+
+  # Every other `plugin_*` tool: the authoring tools
+  # (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`).
+  # `plugin_call`, the one other core tool with this prefix, is matched above.
   def execute("plugin_" <> _ = tool, args, context),
     do: Platform.Plugins.Tools.execute(tool, args, context)
 

@@ -789,7 +789,10 @@ defmodule Platform.Agents.SystemEventSchedulerT6E2ETest do
     # +1 `prototype_files` in the prototype bundle (task 01a246ee stage 1), a
     # read-only prototype source read; it adds no historian scheduler
     # endpoint or T6 trigger.
-    @t6_baseline_tool_count 167
+    # +1 `plugin_call` in the messaging bundle (task 01a249a1 stage 2), the
+    # one generic entry for plugin-declared tools; it adds no historian
+    # scheduler endpoint or T6 trigger.
+    @t6_baseline_tool_count 168
 
     defp t6_root, do: Mix.Project.project_file() |> Path.dirname()
 

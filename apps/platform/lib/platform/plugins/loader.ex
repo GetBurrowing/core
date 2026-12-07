@@ -338,6 +338,7 @@ defmodule Platform.Plugins.Loader do
          {:ok, modules, beams} <- Checks.compile(files),
          {:ok, module} <- Checks.extension_module(modules),
          :ok <- Checks.check_contract(module),
+         :ok <- Checks.check_tools(module),
          :ok <- Checks.check_clashes(name, module),
          :ok <- upgrade_data(name, module),
          {:ok, children_pid} <- start_children(name, module, previous) do
@@ -356,9 +357,8 @@ defmodule Platform.Plugins.Loader do
   # ── Data ─────────────────────────────────────────────────────────────
 
   # Upgrades the plugin's stored records to its collections' versions, one
-  # transaction per collection, before the plugin is switched on (ADR 0065,
-  # section 7). A failing step leaves that collection's records as they were
-  # and switches the plugin off.
+  # transaction per collection, before switching it on (ADR 0065, section 7).
+  # A failing step leaves that collection's records as is and switches it off.
   defp upgrade_data(name, module) do
     case Platform.Plugins.Store.upgrade_collections(name, module) do
       :ok -> :ok

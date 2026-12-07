@@ -271,7 +271,11 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # `Platform.Prototypes.Tools` reads it under its declared key only
   # (`fetch_in_scope/2` -> `require_string/2`) and refuses an absent value
   # with `invalid_argument` before any read. No alias, no context fallback.
-  @surveyed_required_count 246
+  # +2 adds `plugin_call`'s `space_id` and `plugin` (task 01a249a1 stage 2).
+  # HONEST: `Platform.Federation.PluginCallTool.execute/2` reads both under
+  # their declared keys only (no alias, no context fallback, never inferred);
+  # an absent `space_id` is refused here before the handler runs.
+  @surveyed_required_count 248
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather

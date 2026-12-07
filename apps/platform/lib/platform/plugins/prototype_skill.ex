@@ -170,10 +170,13 @@ defmodule Platform.Plugins.PrototypeSkill do
 
     ## Agent work
 
-    Every item you marked agent work is done by an agent in a **background
-    space**: a conversation your plugin mints for itself, outside Chat. The
-    calls are in section "Background spaces" and section "Working with agents"
-    of Writing a runtime plugin; this is the order to use them in.
+    Every item you marked agent work becomes three things: a **background
+    space** per item (a conversation your plugin mints for itself, outside
+    Chat), a **bundled skill** that tells the agent what to do, and a
+    **declared tool** the agent calls with its result. The calls are in
+    section "Background spaces", section "Working with agents" and section
+    "Declared tools" of Writing a runtime plugin; this is the order to use them
+    in.
 
     1. **One space per record, or one per operation.** Use one space per
        record when the conversation belongs to one item and someone may want it
@@ -191,28 +194,31 @@ defmodule Platform.Plugins.PrototypeSkill do
     3. **The request.** Post it with `Platform.Plugins.Spaces.post/3`. Say what
        you want and include every piece of data the agent needs: it reads
        nothing else of yours.
-    4. **Waiting.** While the page is open,
-       `Platform.Plugins.Spaces.subscribe/1` delivers the reply to your page as
-       `{:new_message, message}`. A reply that lands while nobody has the page
-       open is read with `Platform.Plugins.Spaces.messages/2` the next time the
-       page loads. Match a reply to the request it answers: keep the id of
-       the message `Platform.Plugins.Spaces.post/3` returned, and take the
-       first message after it whose `participant_id` is the seat `add_agent`
-       returned. The agent's seat is the same on every ask, so its answer to
-       an earlier ask is still in the space and must not count. Use one test
-       for both paths.
-    5. **Store the answer.** Turn the reply into a record of your own, with its
-       provenance (which agent, and when), and render that record. Your page
-       never re-reads the conversation to draw itself.
-    6. **Waiting, failed and nobody answering.** Every state an ask can be in
+    4. **The result comes back through a declared tool.** Declare one tool
+       with `plugin_tools/0` (section "Declared tools"), for example
+       `save_advice`, whose `input_schema` is the exact shape of the answer.
+       The agent calls it with `plugin_call` from the item's space; core checks
+       the arguments before your function runs, and `ctx.owner_key` tells your
+       function which item the answer is for. Do not parse the agent's chat
+       reply: replace any reply-matching the prototype implied with this tool.
+    5. **Store the answer.** Your tool's function writes a record of your own,
+       with its provenance (which agent, and when), and your page renders that
+       record. Your page never re-reads the conversation to draw itself.
+    6. **Waiting.** While the page is open,
+       `Platform.Plugins.ToolCalls.subscribe/1` delivers an outcome event after
+       every call: on `ok`, read the record your function wrote; on
+       `invalid_arguments`, the function never ran, so show that the answer
+       couldn't be used. A save that lands while nobody has the page open is
+       already in the record the next time the page loads.
+    7. **Waiting, failed and nobody answering.** Every state an ask can be in
        is drawn exactly as section "Rule 6: agent work stays visible, and
        conversations stay background" says. Follow it; do not invent your own
        states.
-    7. **Bundle a skill.** Ship a file in `skills/` (section "Bundling
-       skills") that tells the agent what the request means and the exact shape
-       to answer in. Your plugin defines that shape and parses it; core does
-       not.
-    8. **Never link into Chat.** A background space never appears in the Chat
+    8. **Bundle a skill.** Ship a file in `skills/` (section "Bundling
+       skills") that tells the agent what the request means, which tool to call
+       and the exact shape of its arguments. Your plugin defines that shape in
+       the tool's `input_schema`, and core checks it before your function runs.
+    9. **Never link into Chat.** A background space never appears in the Chat
        sidebar, search or notifications. Show what people need on your own
        page.
 
@@ -229,8 +235,9 @@ defmodule Platform.Plugins.PrototypeSkill do
     anything the prototype ran on a schedule under what was left out on purpose.
 
     For the Reading list: the canned "Summary" becomes one background space per
-    book (key `book-<id>`), the agent the install picks, and one record per
-    book in a collection of its own, which the detail view renders under the
+    book (key `book-<id>`), the agent the install picks, a declared tool
+    `save_summary` the agent calls with the summary, and one record per book in
+    a collection of its own, which the detail view renders under the
     provenance stamp.
 
     ## Proving it
@@ -261,11 +268,13 @@ defmodule Platform.Plugins.PrototypeSkill do
       plan keyed by the plan's id;
     - one background space per plan, key `plan-<plan id>`, because the
       conversation belongs to that plan and stays readable later;
-    - `Ask the coach` seats the plan's coach, posts the plan, and turns the
-      coach's reply into the plan's `advice` record, shown on the page under
-      `Advised by <agent> · <time>` and never in the Chat sidebar;
-    - a bundled skill that asks for one to three lines starting with "- ",
-      which is the shape the page parses.
+    - `Ask the coach` seats the plan's coach and posts the plan;
+    - a declared tool `save_advice` (`{"steps": [...]}`, one to three
+      strings) that the coach calls; it writes the plan's `advice` record,
+      shown on the page under `Advised by <agent> · <time>` and never in the
+      Chat sidebar, and the page learns of a refused call from the outcome
+      events;
+    - a bundled skill that tells the coach to call `save_advice`.
 
     `lib/practice/extension.ex` and `lib/practice/page.ex`:
 
@@ -342,7 +351,7 @@ defmodule Platform.Plugins.PrototypeSkill do
 
       # "plans": a title, a goal and the coach its author picked.
       # "advice": one record per plan, keyed by the plan's id, holding the ask
-      # and the coach's latest answer with its provenance.
+      # and the coach's latest saved advice with its provenance.
       @impl true
       def collections do
         [
@@ -374,17 +383,70 @@ defmodule Platform.Plugins.PrototypeSkill do
           }
         ]
       end
+
+      # The coach saves its advice with this tool (plugin_call, tool
+      # "save_advice"). Core checks the arguments against input_schema before
+      # save_advice runs, so the shape is enforced here, not parsed from a reply.
+      @impl true
+      def plugin_tools do
+        [
+          %{
+            name: "save_advice",
+            description:
+              "Save one to three next steps for the practice plan of this background space.",
+            input_schema: %{
+              "type" => "object",
+              "required" => ["steps"],
+              "properties" => %{
+                "steps" => %{
+                  "type" => "array",
+                  "minItems" => 1,
+                  "maxItems" => 3,
+                  "items" => %{"type" => "string", "minLength" => 1, "maxLength" => 300}
+                }
+              }
+            },
+            run: &__MODULE__.save_advice/2
+          }
+        ]
+      end
+
+      # ctx.owner_key is the key of the space the call came from ("plan-<id>").
+      def save_advice(%{"steps" => steps}, %{owner_key: "plan-" <> plan_id}) do
+        asked =
+          case Platform.Plugins.Store.get("practice", "advice", plan_id) do
+            {:ok, %{body: body}} -> body
+            _ -> %{}
+          end
+
+        body = %{
+          "status" => "done",
+          "coach_name" => asked["coach_name"],
+          "advice" => steps,
+          "advised_at" => DateTime.to_iso8601(DateTime.utc_now()),
+          "earlier" => asked["earlier"]
+        }
+
+        case Platform.Plugins.Store.put("practice", "advice", plan_id, body) do
+          {:ok, _} -> {:ok, %{"saved" => plan_id}}
+          {:error, _} -> {:error, "the advice could not be stored"}
+        end
+      end
+
+      def save_advice(_args, _ctx),
+        do: {:error, "call save_advice from a practice plan's background space"}
     end
 
     defmodule Plugins.Practice.Page do
       @moduledoc """
       The Practice page. Each plan gets one background space (key
-      `"plan-<id>"`); "Ask the coach" seats the plan's coach there, posts the
-      plan and turns the coach's reply into an "advice" record shown here.
+      `"plan-<id>"`); "Ask the coach" seats the plan's coach there and posts
+      the plan. The coach saves its advice with the declared tool
+      `save_advice`, which writes the "advice" record shown here.
       """
       use Phoenix.LiveView
 
-      alias Platform.Plugins.{Spaces, Store}
+      alias Platform.Plugins.{Spaces, Store, ToolCalls}
 
       @plugin "practice"
 
@@ -394,8 +456,13 @@ defmodule Platform.Plugins.PrototypeSkill do
 
         # The session carries only the user id: re-read the user yourself.
         case Platform.Accounts.get_user(user_id) do
-          nil -> {:ok, assign(socket, :state, :cant_load)}
-          _user -> {:ok, socket |> assign(:state, :idle) |> load()}
+          nil ->
+            {:ok, assign(socket, :state, :cant_load)}
+
+          _user ->
+            # One event per call of a declared tool, ok or refused.
+            if connected?(socket), do: ToolCalls.subscribe(@plugin)
+            {:ok, socket |> assign(:state, :idle) |> load() |> tick()}
         end
       end
 
@@ -406,33 +473,10 @@ defmodule Platform.Plugins.PrototypeSkill do
           # writes the plan picks one from the install's agents.
           coaches = Map.new(Platform.Chat.list_agents_for_picker(), &{&1.id, &1})
           advice = Map.new(rows, &{&1.id, &1.body})
-          socket = assign(socket, plans: plans, advice: advice, coaches: coaches)
-          if connected?(socket), do: catch_up(socket), else: socket
+          assign(socket, plans: plans, advice: advice, coaches: coaches)
         else
           {:error, _} -> assign(socket, :state, :cant_load)
         end
-      end
-
-      # An ask still waiting: listen to its space again, and read a reply that
-      # arrived while nobody had the page open.
-      defp catch_up(socket) do
-        socket.assigns.advice
-        |> Enum.filter(fn {_plan_id, a} -> a["status"] == "asked" end)
-        |> Enum.reduce(socket, fn {plan_id, _}, acc ->
-          case Spaces.get(@plugin, "plan-" <> plan_id) do
-            nil ->
-              acc
-
-            space ->
-              Spaces.subscribe(space)
-
-              case Enum.find(Spaces.messages(space), &reply?(acc, plan_id, &1)) do
-                nil -> acc
-                reply -> record_reply(acc, plan_id, reply)
-              end
-          end
-        end)
-        |> tick()
       end
 
       # Anyone who can open the page may write a plan and ask its coach.
@@ -464,15 +508,12 @@ defmodule Platform.Plugins.PrototypeSkill do
             plan.body["title"] <> "\nGoal: " <> plan.body["goal"]
 
         with {:ok, space} <- Spaces.get_or_create(@plugin, "plan-" <> plan.id),
-             {:ok, seat} <- Spaces.add_agent(space, coach.id),
-             :ok <- Spaces.subscribe(space),
-             {:ok, request} <- Spaces.post(space, text) do
+             {:ok, _seat} <- Spaces.add_agent(space, coach.id),
+             {:ok, _request} <- Spaces.post(space, text) do
           save(socket, plan.id, %{
             "status" => "asked",
             "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
             "coach_name" => coach.name,
-            "participant_id" => seat.id,
-            "request_id" => request.id,
             "earlier" => earlier(previous)
           })
           |> tick()
@@ -490,12 +531,16 @@ defmodule Platform.Plugins.PrototypeSkill do
       defp earlier(%{"earlier" => earlier}), do: earlier
       defp earlier(_), do: nil
 
-      # The coach's reply arrives as an ordinary chat event on the space's topic.
+      # What happened to the coach's call: a save means the record is written,
+      # so read it; a refusal means the function never ran, so say so. A save
+      # made while nobody had the page open is simply there on the next load.
       @impl true
-      def handle_info({:new_message, message}, socket) do
-        case Enum.find(Map.keys(socket.assigns.advice), &reply?(socket, &1, message)) do
-          nil -> {:noreply, socket}
-          plan_id -> {:noreply, record_reply(socket, plan_id, message)}
+      def handle_info({:plugin_tool_outcome, %{caller_kind: :agent} = event}, socket) do
+        with "plan-" <> plan_id <- event.owner_key,
+             %{"status" => "asked"} = asked <- socket.assigns.advice[plan_id] do
+          {:noreply, outcome(socket, plan_id, asked, event.outcome)}
+        else
+          _ -> {:noreply, socket}
         end
       end
 
@@ -504,47 +549,22 @@ defmodule Platform.Plugins.PrototypeSkill do
 
       def handle_info(_other, socket), do: {:noreply, socket}
 
-      # The one test of "this message answers the waiting ask", used both on
-      # mount and live. The coach's seat is the same on every ask, so its answer
-      # to an earlier ask is still in the space: only a message from that seat
-      # posted after this ask's request counts. Message ids sort in the order
-      # they were posted.
-      defp reply?(socket, plan_id, message) do
-        case socket.assigns.advice[plan_id] do
-          %{"status" => "asked", "participant_id" => seat, "request_id" => request_id} ->
-            message.participant_id == seat and message.id > request_id
-
-          _ ->
-            false
+      defp outcome(socket, plan_id, _asked, "ok") do
+        case Store.get(@plugin, "advice", plan_id) do
+          {:ok, %{body: body}} -> update(socket, :advice, &Map.put(&1, plan_id, body))
+          _ -> socket
         end
       end
 
-      # How the reply becomes data is this plugin's choice (the bundled skill
-      # asks for at most three lines starting "- "): an answer with no such line
-      # is unusable, otherwise those lines are the advice.
-      defp record_reply(socket, plan_id, message) do
-        asked = socket.assigns.advice[plan_id]
+      defp outcome(socket, plan_id, asked, "invalid_arguments"),
+        do: save(socket, plan_id, %{asked | "status" => "unusable"})
 
-        steps =
-          (message.content || "")
-          |> String.split("\n")
-          |> Enum.map(&String.trim/1)
-          |> Enum.filter(&String.starts_with?(&1, "- "))
-          |> Enum.map(&String.trim_leading(&1, "- "))
-          |> Enum.take(3)
-
-        body =
-          if steps == [],
-            do: %{"status" => "unusable", "coach_name" => asked["coach_name"]},
-            else: %{
-              "status" => "done",
-              "coach_name" => asked["coach_name"],
-              "advice" => steps,
-              "advised_at" => DateTime.to_iso8601(message.inserted_at)
-            }
-
-        save(socket, plan_id, Map.put(body, "earlier", asked["earlier"]))
+      defp outcome(socket, plan_id, asked, code)
+           when code in ["plugin_tool_failed", "plugin_tool_timeout", "plugin_tool_error"] do
+        save(socket, plan_id, Map.merge(asked, %{"status" => "failed", "reason" => "Saving failed."}))
       end
+
+      defp outcome(socket, _plan_id, _asked, _code), do: socket
 
       defp save(socket, plan_id, body) do
         case Store.put(@plugin, "advice", plan_id, body) do
@@ -668,14 +688,18 @@ defmodule Platform.Plugins.PrototypeSkill do
     practice plan and posts "Coach this practice plan." followed by the plan's
     title and goal.
 
-    - Reply once, in that conversation, with one to three next steps, each on
-      its own line starting with "- ". The plugin keeps only those lines and
-      shows them on its page as your advice.
-    - A reply with no line starting with "- " is shown as an answer that
-      couldn't be used, so always give at least one step.
+    - Save one to three next steps with `plugin_call`: this conversation's
+      `space_id`, `plugin: "practice"`, `tool: "save_advice"` and
+      `args: {"steps": ["...", "..."]}`. Call it without `tool` to see the
+      shape.
+    - The plugin shows only what you save, as your advice; a reply in the
+      conversation is not read.
     - Keep each step to one sentence, in plain words.
-    - Do not mention anyone in your reply, and do not ask follow-up questions:
-      nobody reads the conversation itself.
+    - If the call comes back `invalid_arguments`, fix the fields it names and
+      call again. Until a save succeeds the page says your answer couldn't be
+      used.
+    - Do not mention anyone, and do not ask follow-up questions: nobody reads
+      the conversation itself.
     ```
 
     Then `plugin_load("practice")` returns `status: "on"`, Practice appears in

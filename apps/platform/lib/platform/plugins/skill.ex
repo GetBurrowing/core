@@ -33,7 +33,8 @@ defmodule Platform.Plugins.Skill do
     do:
       "How to write, load and fix a runtime plugin with the plugins tools: folder layout, " <>
         "the Plugins.<CamelName> namespace, every callback, the record store and its " <>
-        "versions, background spaces and agents, bundled skills, shipping JS and CSS, " <>
+        "versions, background spaces and agents, declared tools, bundled skills, shipping JS " <>
+        "and CSS, " <>
         "what is forbidden, and the seven visual rules."
 
   @doc "The skill's markdown body."
@@ -136,6 +137,7 @@ defmodule Platform.Plugins.Skill do
     - `version/0`: the version string the admin's Plugins page shows. `def version, do: "1.0.0"`
     - `children/0`: child specs core supervises for the plugin (one supervisor per plugin); a raise or failed start switches the plugin off. `def children, do: []`
     - `collections/0`: the record collections the plugin keeps in `Platform.Plugins.Store` (see below). `def collections, do: []`
+    - `plugin_tools/0`: tools the plugin declares, each `%{name, description, input_schema, run}` (optional `timeout_ms`, 100 to 30000, default 10000); only agents seated in the plugin's background spaces (and the plugin's own pages, through `Platform.Plugins.ToolCalls.invoke/4`) can call them, and core validates the arguments against `input_schema` before `run.(args, ctx)` is called. `def plugin_tools, do: []`
 
     Two callbacks of the behaviour are for build-time modules only and are left
     out on purpose: `assets/0` (read when an image is built) must not be
@@ -366,6 +368,124 @@ defmodule Platform.Plugins.Skill do
     message an agent writes reaches no other agent there. To chain agents, read
     the first reply in your plugin's code and post the next request yourself.
 
+    To get structured results back, do not parse the agent's reply: declare a
+    tool the agent calls with the result (section "Declared tools"). Core checks
+    the result's shape before your code sees it.
+
+    ## Declared tools
+
+    A plugin declares tools with `plugin_tools/0`. An agent seated in one of
+    your background spaces calls them through one generic core tool,
+    `plugin_call`; your own page calls the same functions for a person. Each
+    declaration is a map:
+
+    ```elixir
+    @impl true
+    def plugin_tools do
+      [
+        %{
+          name: "save_summary",
+          description: "Save the summary of the document this background space is for.",
+          input_schema: %{
+            "type" => "object",
+            "required" => ["summary"],
+            "properties" => %{"summary" => %{"type" => "string", "minLength" => 1}}
+          },
+          run: &__MODULE__.save_summary/2,
+          timeout_ms: 10_000
+        }
+      ]
+    end
+    ```
+
+    - `name`: a lowercase letter, then up to 47 lowercase letters, digits or
+      `_`, unique within your plugin (another plugin may use the same name:
+      every call names the plugin too). `describe` is reserved.
+    - `description`: what the tool does, for the agent (1 to 2000 characters).
+    - `input_schema`: a JSON Schema whose root `"type"` is `"object"`.
+    - `run`: a function of two arguments, `(args, ctx)`, returning
+      `{:ok, json}` or `{:error, message}`.
+    - `timeout_ms`: optional, 100 to 30000, default 10000.
+
+    A bad declaration refuses the load with "Invalid tool declaration" and the
+    tool and problem named; a plugin already on keeps its previous version.
+    Declarations are read on every call, so a reload takes effect on the next
+    call with no agent reconnect, and an unloaded plugin's tools stop at once.
+
+    **Arguments are validated before your function runs.** A call whose
+    arguments do not match `input_schema` never reaches `run`; the caller gets
+    `invalid_arguments` with `fields`, one `"<path>: <message>"` per problem
+    (`#/summary: Type mismatch. ...`, `#/key_points: Required property
+    key_points was not present.`). `args` reaches `run` with string keys.
+    `ctx` is `%{plugin, tool, space, owner_key, caller, call_id}`: `owner_key`
+    is the key of the background space the call came from, which is how your
+    function knows which item it serves; `caller` is `%{kind: :agent,
+    agent_id}` or `%{kind: :person, user_id}`.
+
+    The bounds: arguments at most 256 KB of JSON, results at most 64 KB, and
+    the run stopped at its `timeout_ms`. Refusal codes: `plugins_off`,
+    `invalid_plugin`, `not_in_plugin_space`, `plugin_off`,
+    `unknown_plugin_tool`, `arguments_too_large`, `invalid_arguments`,
+    `plugin_tool_timeout`, `plugin_tool_failed` (a raise; the message is
+    scrubbed), `plugin_tool_error` (your `{:error, message}`) and
+    `result_too_large`. With `result_too_large` your function HAS run and core
+    rolls nothing back, so make each function idempotent per item.
+
+    **Who may call: only agents seated in your background spaces.** An agent
+    calls with the `space_id` of a background space your plugin owns where it
+    holds a seat (`add_agent/2`). Anywhere else, every call is refused
+    `not_in_plugin_space` with one identical message, whether the space is
+    missing, another plugin's, an ordinary channel or one the agent does not
+    sit in. Describing your tools (a call with no tool) is scoped the same
+    way, so an agent you never seated learns no tool name. `plugin_call` is
+    held by the agents of members and admins (permission `agents.manage_own`,
+    in the default profile), never by a guest's agent; locking the Agents
+    module hides it too. The space is never inferred: the agent always names
+    it.
+
+    How an agent calls:
+
+    - `plugin_call` with `space_id`, `plugin` (your folder name), `tool` and
+      `args`; without `tool` it describes your tools and their input shapes.
+    - In code mode, inside one `burrow_run` whose `inputs.space_id` is the
+      background space: `burrow.plugin.<name>.<tool>(args)` and
+      `burrow.plugin.<name>.describe()`, or the explicit
+      `burrow.plugin_call({space_id, plugin, tool, args})`. A script without
+      `inputs.space_id` is refused, never guessed.
+
+    Your declared tool names never appear in any agent's tool list: the list
+    holds `plugin_call` once however many plugins exist. Tell the agent your
+    tool names and shapes in your bundled skill.
+
+    **The person path.** Your page calls the SAME function for a person, so
+    validation and logic live in one place: `Platform.Plugins.ToolCalls.invoke/4`,
+    as `invoke(plugin, tool, args, %{kind: :person, user_id: id, owner_key: key})`
+    (and `Platform.Plugins.ToolCalls.describe/2` with the same caller). There
+    is no seat check for a person: your page has already applied its own
+    permission. This grants nothing new, since your code already runs with
+    core's full authority; the seat rule decides which AGENTS may call.
+
+    **Outcome events.** `Platform.Plugins.ToolCalls.subscribe/1` (topic
+    `Platform.Plugins.ToolCalls.topic/1`) sends your page
+    `{:plugin_tool_outcome, %{plugin, tool, space_id, owner_key, outcome,
+    fields, caller_kind}}` after every call, ok or refused. When an agent's
+    call is refused, your function never ran, so this event is the only way
+    your page learns of it: map `invalid_arguments` to the answer that
+    couldn't be used, and `plugin_tool_failed` or `plugin_tool_timeout` to the
+    agent that couldn't finish (section "Rule 6: agent work stays visible, and
+    conversations stay background"). The event carries no argument or result
+    values.
+
+    Every call writes one audit row (who, which tool, which space, the
+    outcome, sizes and a hash of the arguments, never their values), and an
+    agent's call also writes one tool-call ledger row.
+
+    **Results go into your records; your page renders from records.** Your
+    function writes the result to `Platform.Plugins.Store`; your page reads
+    the record, on mount and when an outcome event arrives. Never draw a page
+    from the conversation. The Briefs example in the repository,
+    `examples/plugins/briefs`, shows the whole loop.
+
     ## Bundling skills
 
     A plugin can ship skills for agents in `skills/*.md`. Each file starts with
@@ -515,12 +635,14 @@ defmodule Platform.Plugins.Skill do
       `info`, naming the agent and showing the minutes elapsed. It stays
       focusable with `aria-busy`, ignores further presses, and never becomes an
       endless spinner.
+    - Results arrive through a declared tool (section "Declared tools"):
+      the agent saves them, and your page renders the record it wrote.
     - Every outcome has a state:
       - results back: your own rendering, headed by the provenance stamp;
       - the agent couldn't finish: `<agent> couldn't finish.` in `error`, the
         reason if you have one, and `Ask again`;
       - the answer couldn't be used: `<agent>'s answer couldn't be used. Ask again.`
-        in `error`;
+        in `error`, when the agent's call came back `invalid_arguments`;
       - no agent to ask: `This needs an agent, and none is set up yet.` Hide the
         ask control (never disable it with no reason), and if a person picks the
         agent, link to where your plugin keeps that choice;
@@ -717,10 +839,13 @@ defmodule Platform.Plugins.Skill do
 
     Folder `summaries`. Members add documents and press `Summarise this doc`.
     The page mints one background space per document (key `doc-<id>`), seats
-    the agent the install chose, posts the request, and turns the agent's reply
-    into a record in its own `summaries` collection, which the page renders
-    under the provenance stamp. A reply that arrives while nobody has the page
-    open is read from the space the next time someone opens it.
+    the agent the install chose and posts the request. The agent saves the
+    summary with the declared tool `save_summary`, which writes the document's
+    record in the `summaries` collection; the page renders that record under
+    the provenance stamp and learns of refusals from the outcome events. A save
+    made while nobody has the page open is simply there the next time someone
+    opens it. For a fuller example (topics, key points, sources, a person's
+    edit through the same tool), see `examples/plugins/briefs`.
 
     `lib/summaries/extension.ex` and `lib/summaries/page.ex`:
 
@@ -728,7 +853,8 @@ defmodule Platform.Plugins.Skill do
     defmodule Plugins.Summaries.Extension do
       @moduledoc """
       Summaries: documents, each summarised by an agent in a background space
-      of its own (one space per document, keyed by the document's id).
+      of its own (one space per document, keyed by the document's id). The
+      agent saves its summary with the declared tool `save_summary`.
       """
       @behaviour Platform.Extension
 
@@ -795,7 +921,7 @@ defmodule Platform.Plugins.Skill do
       end
 
       # "docs": the documents. "summaries": one record per document, keyed by
-      # the document's id, holding the ask and the agent's reply as data.
+      # the document's id, holding the ask and the saved summary.
       # "settings": which agent this install chose (record id "agent").
       @impl true
       def collections do
@@ -830,17 +956,65 @@ defmodule Platform.Plugins.Skill do
           }
         ]
       end
+
+      # The one tool the seated agent calls (plugin_call, tool "save_summary").
+      # Core checks the arguments against input_schema before save_summary runs.
+      @impl true
+      def plugin_tools do
+        [
+          %{
+            name: "save_summary",
+            description: "Save the summary of the document this background space is for.",
+            input_schema: %{
+              "type" => "object",
+              "required" => ["summary"],
+              "properties" => %{
+                "summary" => %{"type" => "string", "minLength" => 1, "maxLength" => 2000}
+              }
+            },
+            run: &__MODULE__.save_summary/2
+          }
+        ]
+      end
+
+      # ctx.owner_key is the key of the space the call came from ("doc-<id>"),
+      # so the function knows which document it serves. Saving again replaces
+      # the summary.
+      def save_summary(%{"summary" => text}, %{owner_key: "doc-" <> doc_id}) do
+        asked =
+          case Platform.Plugins.Store.get("summaries", "summaries", doc_id) do
+            {:ok, %{body: body}} -> body
+            _ -> %{}
+          end
+
+        body = %{
+          "status" => "done",
+          "agent_name" => asked["agent_name"],
+          "summary" => text,
+          "summarised_at" => DateTime.to_iso8601(DateTime.utc_now()),
+          "earlier" => asked["earlier"]
+        }
+
+        case Platform.Plugins.Store.put("summaries", "summaries", doc_id, body) do
+          {:ok, _} -> {:ok, %{"saved" => doc_id}}
+          {:error, _} -> {:error, "the summary could not be stored"}
+        end
+      end
+
+      def save_summary(_args, _ctx),
+        do: {:error, "call save_summary from a document's background space"}
     end
 
     defmodule Plugins.Summaries.Page do
       @moduledoc """
       The Summaries page. Each document gets one background space (key
-      `"doc-<id>"`); the page seats the agent this install chose, posts the
-      request there and turns the agent's reply into a "summaries" record.
+      `"doc-<id>"`); the page seats the agent this install chose and posts the
+      request there. The agent saves the summary with the declared tool
+      `save_summary`, which writes the "summaries" record this page renders.
       """
       use Phoenix.LiveView
 
-      alias Platform.Plugins.{Spaces, Store}
+      alias Platform.Plugins.{Spaces, Store, ToolCalls}
 
       @plugin "summaries"
 
@@ -851,8 +1025,13 @@ defmodule Platform.Plugins.Skill do
 
         # The session carries only the user id: re-read the user yourself.
         case Platform.Accounts.get_user(user_id) do
-          nil -> {:ok, assign(socket, :state, :cant_load)}
-          _user -> {:ok, socket |> assign(:state, :idle) |> load()}
+          nil ->
+            {:ok, assign(socket, :state, :cant_load)}
+
+          _user ->
+            # One event per call of a declared tool, ok or refused.
+            if connected?(socket), do: ToolCalls.subscribe(@plugin)
+            {:ok, socket |> assign(:state, :idle) |> load() |> tick()}
         end
       end
 
@@ -863,8 +1042,7 @@ defmodule Platform.Plugins.Skill do
           agent = chosen_agent()
           # The agents this install could choose from, read only while none is chosen.
           agents = if agent, do: [], else: Platform.Chat.list_agents_for_picker()
-          socket = assign(socket, docs: docs, summaries: summaries, agent: agent, agents: agents)
-          if connected?(socket), do: catch_up(socket), else: socket
+          assign(socket, docs: docs, summaries: summaries, agent: agent, agents: agents)
         else
           {:error, _} -> assign(socket, :state, :cant_load)
         end
@@ -879,28 +1057,6 @@ defmodule Platform.Plugins.Skill do
         else
           _ -> nil
         end
-      end
-
-      # A request still waiting: listen to its space again, and read a reply
-      # that arrived while nobody had the page open.
-      defp catch_up(socket) do
-        socket.assigns.summaries
-        |> Enum.filter(fn {_doc_id, s} -> s["status"] == "asked" end)
-        |> Enum.reduce(socket, fn {doc_id, _}, acc ->
-          case Spaces.get(@plugin, "doc-" <> doc_id) do
-            nil ->
-              acc
-
-            space ->
-              Spaces.subscribe(space)
-
-              case Enum.find(Spaces.messages(space), &reply?(acc, doc_id, &1)) do
-                nil -> acc
-                reply -> record_reply(acc, doc_id, reply)
-              end
-          end
-        end)
-        |> tick()
       end
 
       @impl true
@@ -937,14 +1093,12 @@ defmodule Platform.Plugins.Skill do
         doc = Enum.find(socket.assigns.docs, &(&1.id == doc_id))
 
         with {:ok, space} <- Spaces.get_or_create(@plugin, "doc-" <> doc_id),
-             {:ok, seat} <- Spaces.add_agent(space, agent.id),
-             :ok <- Spaces.subscribe(space),
+             {:ok, _seat} <- Spaces.add_agent(space, agent.id),
              {:ok, _} <- Spaces.post(space, "Summarise this doc.\n\n" <> doc.body["text"]) do
           save(socket, doc_id, %{
             "status" => "asked",
             "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
             "agent_name" => agent.name,
-            "participant_id" => seat.id,
             "earlier" => earlier(previous)
           })
           |> tick()
@@ -962,12 +1116,15 @@ defmodule Platform.Plugins.Skill do
       defp earlier(%{"earlier" => earlier}), do: earlier
       defp earlier(_), do: nil
 
-      # The agent's reply arrives as an ordinary chat event on the space's topic.
+      # What happened to the agent's call: a save means the record is written,
+      # so read it; a refusal means the function never ran, so say so.
       @impl true
-      def handle_info({:new_message, message}, socket) do
-        case Enum.find(Map.keys(socket.assigns.summaries), &reply?(socket, &1, message)) do
-          nil -> {:noreply, socket}
-          doc_id -> {:noreply, record_reply(socket, doc_id, message)}
+      def handle_info({:plugin_tool_outcome, %{caller_kind: :agent} = event}, socket) do
+        with "doc-" <> doc_id <- event.owner_key,
+             %{"status" => "asked"} = asked <- socket.assigns.summaries[doc_id] do
+          {:noreply, outcome(socket, doc_id, asked, event.outcome)}
+        else
+          _ -> {:noreply, socket}
         end
       end
 
@@ -976,31 +1133,22 @@ defmodule Platform.Plugins.Skill do
 
       def handle_info(_other, socket), do: {:noreply, socket}
 
-      defp reply?(socket, doc_id, message) do
-        case socket.assigns.summaries[doc_id] do
-          %{"status" => "asked", "participant_id" => seat} -> message.participant_id == seat
-          _ -> false
+      defp outcome(socket, doc_id, _asked, "ok") do
+        case Store.get(@plugin, "summaries", doc_id) do
+          {:ok, %{body: body}} -> update(socket, :summaries, &Map.put(&1, doc_id, body))
+          _ -> socket
         end
       end
 
-      # How the reply becomes data is this plugin's choice: an empty reply is
-      # unusable, anything else is the summary.
-      defp record_reply(socket, doc_id, message) do
-        asked = socket.assigns.summaries[doc_id]
-        text = String.trim(message.content || "")
+      defp outcome(socket, doc_id, asked, "invalid_arguments"),
+        do: save(socket, doc_id, %{asked | "status" => "unusable"})
 
-        body =
-          if text == "",
-            do: %{"status" => "unusable", "agent_name" => asked["agent_name"]},
-            else: %{
-              "status" => "done",
-              "agent_name" => asked["agent_name"],
-              "summary" => text,
-              "summarised_at" => DateTime.to_iso8601(message.inserted_at)
-            }
-
-        save(socket, doc_id, Map.put(body, "earlier", asked["earlier"]))
+      defp outcome(socket, doc_id, asked, code)
+           when code in ["plugin_tool_failed", "plugin_tool_timeout", "plugin_tool_error"] do
+        save(socket, doc_id, Map.merge(asked, %{"status" => "failed", "reason" => "Saving failed."}))
       end
+
+      defp outcome(socket, _doc_id, _asked, _code), do: socket
 
       defp save(socket, doc_id, body) do
         case Store.put(@plugin, "summaries", doc_id, body) do
@@ -1127,13 +1275,18 @@ defmodule Platform.Plugins.Skill do
     The Summaries plugin seats you in a background conversation for one
     document and posts "Summarise this doc." followed by the document's text.
 
-    - Reply once, in that conversation, with the summary and nothing else: the
-      plugin stores your whole reply as the summary and shows it on its page.
-    - Keep it to five sentences or fewer, in plain words.
-    - An empty reply is shown as an answer that couldn't be used, so always
-      write something; if the text cannot be summarised, say why in one line.
-    - Do not mention anyone in your reply, and do not ask follow-up questions:
-      nobody reads the conversation itself.
+    - Save the summary with `plugin_call`: this conversation's `space_id`,
+      `plugin: "summaries"`, `tool: "save_summary"` and
+      `args: {"summary": "..."}`. Call it without `tool` to see the shape.
+    - The plugin shows only what you save; a reply in the conversation is not
+      read.
+    - Keep it to five sentences or fewer, in plain words, at most 2000
+      characters.
+    - If the call comes back `invalid_arguments`, fix the fields it names and
+      call again. Until a save succeeds the page says your answer couldn't be
+      used.
+    - Do not mention anyone, and do not ask follow-up questions: nobody reads
+      the conversation itself.
     ```
 
     Then `plugin_load("summaries")` returns `status: "on"`, Summaries appears in

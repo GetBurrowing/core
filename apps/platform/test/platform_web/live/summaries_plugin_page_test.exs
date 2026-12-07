@@ -7,8 +7,9 @@ defmodule PlatformWeb.SummariesPluginPageTest do
   skill's visual rule 6 over a real background space.
 
   The agent is a stub chat module (as in `spaces_test.exs`), dispatched
-  synchronously, so its reply comes back into the space through the normal
-  routing path, not one the test fakes.
+  synchronously; its chat reply is ignored. Results arrive only through the
+  declared tool `save_summary` (task 01a249a1 stage 5), called here as the
+  seated agent through `Platform.Plugins.ToolCalls.invoke/4`.
 
   NOT async: the plugins directory and the active plugin list are node-wide.
   """
@@ -17,11 +18,10 @@ defmodule PlatformWeb.SummariesPluginPageTest do
   import Phoenix.LiveViewTest
 
   alias Platform.Accounts.User
-  alias Platform.Chat
   alias Platform.Chat.AttentionRouter
   alias Platform.CodeModeFixtures
   alias Platform.PluginFixtures
-  alias Platform.Plugins.{Loader, Registry, Spaces, Store}
+  alias Platform.Plugins.{Loader, Registry, Spaces, Store, ToolCalls}
   alias Platform.Repo
   alias Platform.Skills.ToolHandlers
   alias Platform.Tenancy.OrgMembership
@@ -132,6 +132,16 @@ defmodule PlatformWeb.SummariesPluginPageTest do
     assert [request | _] = Spaces.messages(space)
     assert request.content == "Summarise this doc.\n\nWords."
 
+    # The stub's chat reply is not a result.
+    refute render(page) =~ "Summarised by"
+
+    assert {:ok, %{result: %{"saved" => "1"}}} =
+             ToolCalls.invoke("summaries", "save_summary", %{"summary" => "A short summary."}, %{
+               kind: :agent,
+               agent_id: agent.id,
+               space_id: space.id
+             })
+
     eventually(fn -> render(page) =~ "A short summary." end)
     html = render(page)
     assert html =~ "Summarised by"
@@ -148,7 +158,6 @@ defmodule PlatformWeb.SummariesPluginPageTest do
         "status" => "asked",
         "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
         "agent_name" => agent.name,
-        "participant_id" => Ecto.UUID.generate(),
         "earlier" => %{"summary" => "A short summary.", "summarised_at" => "2026-12-05T14:02:00Z"}
       })
 
@@ -163,30 +172,37 @@ defmodule PlatformWeb.SummariesPluginPageTest do
     assert Spaces.count("summaries") == 1
   end
 
-  test "an empty reply is shown as an answer that couldn't be used (P7)", %{conn: conn} do
+  test "a save_summary refused invalid_arguments is shown as an answer that couldn't be used (P7)",
+       %{conn: conn} do
     agent = CodeModeFixtures.insert_agent!()
     {:ok, _} = Store.put("summaries", "settings", "agent", %{"agent_id" => agent.id})
     {:ok, _} = Store.put("summaries", "docs", "2", %{"title" => "Notes", "text" => "More."})
     {:ok, space} = Spaces.get_or_create("summaries", "doc-2")
-    {:ok, seat} = Spaces.add_agent(space, agent.id)
+    {:ok, _seat} = Spaces.add_agent(space, agent.id)
 
     {:ok, _} =
       Store.put("summaries", "summaries", "2", %{
         "status" => "asked",
         "asked_at" => DateTime.to_iso8601(DateTime.utc_now()),
-        "agent_name" => agent.name,
-        "participant_id" => seat.id
+        "agent_name" => agent.name
       })
 
     {:ok, view, _html} = live(conn, "/m/summaries")
     page = find_live_child(view, "ext-page-summaries")
     assert render(page) =~ "#{agent.name} is working"
 
-    # Chat refuses a blank message, so the page's own handling of a reply it
-    # cannot use is driven with the event the space would deliver.
-    send(page.pid, {:new_message, %Chat.Message{participant_id: seat.id, content: "  "}})
+    assert {:error, %{code: "invalid_arguments", fields: fields}} =
+             ToolCalls.invoke("summaries", "save_summary", %{"summary" => ""}, %{
+               kind: :agent,
+               agent_id: agent.id,
+               space_id: space.id
+             })
 
+    assert Enum.any?(fields, &String.starts_with?(&1, "#/summary: "))
+
+    eventually(fn -> render(page) =~ "answer couldn&#39;t be used" end)
     assert render(page) =~ "#{agent.name}&#39;s answer couldn&#39;t be used. Ask again."
     assert has_element?(page, "#doc-2 button", "Ask again")
+    assert {:ok, %{body: %{"status" => "unusable"}}} = Store.get("summaries", "summaries", "2")
   end
 end

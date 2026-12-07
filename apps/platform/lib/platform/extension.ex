@@ -142,7 +142,7 @@ defmodule Platform.Extension do
     * `assets/0` — read at image build time only, so a runtime plugin must
       not implement it; it ships its own front-end files instead.
 
-  Three optional callbacks exist for runtime plugins, and built-in modules
+  Four optional callbacks exist for runtime plugins, and built-in modules
   keep using their own `Application` instead:
 
     * `version/0` — a version string shown in the plugin's status;
@@ -154,6 +154,13 @@ defmodule Platform.Extension do
       and upgrade steps. Records below the current version are upgraded when
       the plugin loads; a failing step switches the plugin off and leaves
       every record of that collection as it was.
+    * `plugin_tools/0` — the tools the plugin declares for agents seated in
+      its background spaces (and for its own pages). Core checks every
+      declaration at load, validates each call's arguments against the
+      declared schema before the function runs, bounds the run by a timeout
+      and size limits, and audits every call; `Platform.Plugins.ToolCalls`
+      is the one place a declared tool runs. A built-in module that
+      implements it is ignored.
 
   A runtime plugin runs with the core process's full authority (ADR 0065,
   "What a plugin can reach"): this contract is a convenience, not a boundary.
@@ -454,9 +461,46 @@ defmodule Platform.Extension do
   """
   @callback collections() :: [collection()]
 
+  @typedoc """
+  One tool a runtime plugin declares (`plugin_tools/0`).
+
+    * `:name` — matches `^[a-z][a-z0-9_]{0,47}$`, unique within the plugin
+      (two plugins may both declare `save`: a call names the plugin too).
+      `describe` is reserved;
+    * `:description` — what the tool does, for the agent (1 to 2000
+      characters, not blank);
+    * `:input_schema` — a JSON Schema map whose root `"type"` is
+      `"object"`. Every call's arguments are validated against it before
+      `:run` is called; a call that fails validation never runs;
+    * `:run` — `(args, ctx) -> {:ok, json_term} | {:error, String.t()}`.
+      `args` is the validated map with string keys; `ctx` is
+      `%{plugin, tool, space, owner_key, caller, call_id}` (see
+      `Platform.Plugins.ToolCalls`). `owner_key` is the key of the
+      background space the call came from, so the function knows which
+      item it serves;
+    * `:timeout_ms` — optional, 100 to 30_000, default 10_000.
+  """
+  @type plugin_tool :: %{
+          required(:name) => String.t(),
+          required(:description) => String.t(),
+          required(:input_schema) => map(),
+          required(:run) => (map(), map() -> {:ok, term()} | {:error, String.t()}),
+          optional(:timeout_ms) => pos_integer()
+        }
+
+  @doc """
+  The tools a RUNTIME plugin declares (optional). Read per call through
+  `Platform.Plugins.Registry.active_module/1`, so a reload or unload takes
+  effect on the next call. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_tools/1`; a bad declaration refuses
+  the load with "Invalid tool declaration".
+  """
+  @callback plugin_tools() :: [plugin_tool()]
+
   @optional_callbacks version: 0,
                       children: 0,
                       collections: 0,
+                      plugin_tools: 0,
                       calendar_day_entries: 4,
                       briefing_sections: 0,
                       claims_space_goal?: 1,

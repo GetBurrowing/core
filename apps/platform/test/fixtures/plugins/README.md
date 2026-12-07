@@ -14,6 +14,14 @@ test time. Each fixture is generic; core names no real plugin.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.
+- `tool_alpha` — declares tools (`plugin_tools/0`): `save` writes a record
+  keyed by the calling space's key; `slow` (timeout 100 ms) sleeps past it,
+  `boom` raises, `refuse` returns an error, `big` returns over 64 KB and
+  `whoami` echoes its context. `test/platform/plugins/tool_calls_test.exs`.
+- `tool_beta` — also declares a tool named `save`, writing its own records:
+  calls are keyed by (plugin, tool).
+- `tool_invalid` — a declaration with a blank description; the loader
+  refuses it as "Invalid tool declaration".
 
 The syntax-error case is written by the test into a temporary copy of
 `counter`, so no unparseable file is committed (the formatter reads `test/`).

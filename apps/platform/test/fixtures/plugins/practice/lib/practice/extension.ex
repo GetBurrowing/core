@@ -70,7 +70,7 @@ defmodule Plugins.Practice.Extension do
 
   # "plans": a title, a goal and the coach its author picked.
   # "advice": one record per plan, keyed by the plan's id, holding the ask
-  # and the coach's latest answer with its provenance.
+  # and the coach's latest saved advice with its provenance.
   @impl true
   def collections do
     [
@@ -102,4 +102,56 @@ defmodule Plugins.Practice.Extension do
       }
     ]
   end
+
+  # The coach saves its advice with this tool (plugin_call, tool
+  # "save_advice"). Core checks the arguments against input_schema before
+  # save_advice runs, so the shape is enforced here, not parsed from a reply.
+  @impl true
+  def plugin_tools do
+    [
+      %{
+        name: "save_advice",
+        description:
+          "Save one to three next steps for the practice plan of this background space.",
+        input_schema: %{
+          "type" => "object",
+          "required" => ["steps"],
+          "properties" => %{
+            "steps" => %{
+              "type" => "array",
+              "minItems" => 1,
+              "maxItems" => 3,
+              "items" => %{"type" => "string", "minLength" => 1, "maxLength" => 300}
+            }
+          }
+        },
+        run: &__MODULE__.save_advice/2
+      }
+    ]
+  end
+
+  # ctx.owner_key is the key of the space the call came from ("plan-<id>").
+  def save_advice(%{"steps" => steps}, %{owner_key: "plan-" <> plan_id}) do
+    asked =
+      case Platform.Plugins.Store.get("practice", "advice", plan_id) do
+        {:ok, %{body: body}} -> body
+        _ -> %{}
+      end
+
+    body = %{
+      "status" => "done",
+      "coach_name" => asked["coach_name"],
+      "advice" => steps,
+      "advised_at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "earlier" => asked["earlier"]
+    }
+
+    case Platform.Plugins.Store.put("practice", "advice", plan_id, body) do
+      {:ok, _} -> {:ok, %{"saved" => plan_id}}
+      {:error, _} -> {:error, "the advice could not be stored"}
+    end
+  end
+
+  def save_advice(_args, _ctx),
+    do: {:error, "call save_advice from a practice plan's background space"}
 end

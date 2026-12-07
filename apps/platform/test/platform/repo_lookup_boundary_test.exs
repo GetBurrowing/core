@@ -527,10 +527,16 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the
     # chat storage queries (`Platform.Chat.OwnedSpaces`).
+    {"platform/chat/owned_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a249a1 stage 3: `owners_seating_agent/2` guards `agent_id` (a runtime row's `agent_id`, read by `Platform.CodeMode.Bindings.tool_names/1`) before it reaches the binary_id `participant_id` column; a nil or malformed id returns `[]`, never a raise"},
     {"platform/chat/owned_spaces.ex", :get!, "Space", 1, :safe_internal,
      "`revive/1` re-reads `space.id` of the %Space{} `get_or_create/3` just selected by `(owner, owner_key)`, the row's own UUIDv7 primary key, so it cannot be malformed"},
     {"platform/chat/owned_spaces.ex", :get_by, "Participant", 1, :safe_internal,
      "`ensure_system_participant/3` pins `space_id: space.id` (a loaded %Space{} matched on `kind: \"background\"`, its primary key) and `participant_id`, which `Platform.Plugins.Spaces` formats as 8-4-4-4-12 hex from a SHA-256 digest; neither value comes from a caller"},
+    {"platform/plugins/tool_calls.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a249a1 stage 1: `plugin_space/2` guards the caller's `space_id` (an agent's tool argument from stage 2 on) before `Repo.get(Space)`, and `uuid_or_nil/1` guards the audit row's `actor_id` (an Ecto.UUID column) before it is written; a malformed space id is the identical `not_in_plugin_space` refusal, a malformed actor id is stored as nil"},
+    {"platform/plugins/tool_calls.ex", :get, "Space", 1, :must_cast,
+     "task 01a249a1 stage 1: `plugin_space/2` reaches `Repo.get(Space, space_id)` only after Platform.UUID.valid?/1 accepted the caller's `space_id`; a malformed id is nil and the call is refused `not_in_plugin_space`, never raised"},
     {"platform/plugins/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     {"platform/meetings/voice_ask.ex", :get, "Agent", 1, :safe_internal,

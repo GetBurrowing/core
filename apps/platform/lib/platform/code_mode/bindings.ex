@@ -39,11 +39,34 @@ defmodule Platform.CodeMode.Bindings do
   `$store.get / set / delete` go to `Platform.CodeMode.Store`, are not tool
   calls and are not ledgered.
 
+  ## Plugin calls (task 01a249a1 stage 3)
+
+  `plugin_call` is bound like any held tool, so
+  `burrow.plugin_call({space_id, plugin, tool, args})` needs nothing here.
+  The sugar `burrow.plugin.<name>.<tool>(args)` and
+  `burrow.plugin.<name>.describe()` needs no prelude change either:
+  `tool_names/1` adds `plugin.<name>.describe` for each ACTIVE plugin with a
+  live background space that seats the runtime's agent (one query,
+  `Platform.Chat.OwnedSpaces.owners_seating_agent/2`), the prelude nests it
+  into a `burrow.plugin.<name>` node, and that node's Proxy forwards any
+  other property to the host as `plugin.<name>.<tool>`. A plugin the agent
+  is not working for gets no node, so a script cannot enumerate it.
+
+  `handle/3` rewrites `plugin.<name>.<tool>` (and `.describe`) to the inner
+  call `plugin_call` with `space_id` from the run's `inputs.space_id` (lifted
+  into `attribution_hints`), then takes the SAME path as every inner call:
+  the call limit, the runtime reload, the reply-path check and
+  `ToolCall.invoke/4` with `parent_run_id`, so one ledger row per call. A run
+  without a UUID `inputs.space_id` is refused with kind `invalid_argument`
+  naming `inputs.space_id`; the space is never inferred. These dotted names
+  are never listed by `burrow_run_describe`.
+
   Results reach the script as the handler's data made JSON-safe
   (`Platform.Federation.Jsonable`), each capped at `inner_result_bytes`.
   Nothing here logs a name's arguments or a result.
   """
 
+  alias Platform.Chat.OwnedSpaces
   alias Platform.CodeMode.ReplyPath
   alias Platform.CodeMode.Store
   alias Platform.Federation
@@ -53,8 +76,12 @@ defmodule Platform.CodeMode.Bindings do
   alias Platform.Federation.ToolAuthorization
   alias Platform.Federation.ToolCall
   alias Platform.Federation.ToolCallLedger
+  alias Platform.Plugins.Registry
 
   @self_tools ~w(burrow_run suite_run)
+  @plugin_call "plugin_call"
+  # The owner prefix `Platform.Plugins.Spaces.owner/1` stores.
+  @plugin_owner_prefix "plugin:"
 
   @doc """
   Names a script may call: the runtime's effective tools minus burrow_run,
@@ -77,7 +104,20 @@ defmodule Platform.CodeMode.Bindings do
           MapSet.member?(held, canonical),
           do: legacy
 
-    names ++ legacy
+    names ++ legacy ++ plugin_names(runtime, held)
+  end
+
+  # `plugin.<name>.describe` for each active plugin whose live background
+  # space seats this runtime's agent, only when the runtime holds plugin_call.
+  defp plugin_names(runtime, held) do
+    if MapSet.member?(held, @plugin_call) do
+      for @plugin_owner_prefix <> plugin <-
+            OwnedSpaces.owners_seating_agent(@plugin_owner_prefix, runtime.agent_id),
+          Registry.active_module(plugin) != nil,
+          do: "plugin." <> plugin <> ".describe"
+    else
+      []
+    end
   end
 
   @doc """
@@ -120,15 +160,56 @@ defmodule Platform.CodeMode.Bindings do
     fail("forbidden", "#{name} cannot be called from inside burrow_run")
   end
 
+  defp handle("plugin." <> rest = name, args_json, run) do
+    case String.split(rest, ".") do
+      [plugin, tool] when plugin != "" and tool != "" ->
+        counted(run, fn ->
+          with {:ok, args} <- decode(args_json) do
+            plugin_call(plugin, tool, args, run)
+          end
+        end)
+
+      _ ->
+        counted(run, fn ->
+          with {:ok, args} <- decode(args_json), do: invoke(name, args, run)
+        end)
+    end
+  end
+
   defp handle(name, args_json, run) do
+    counted(run, fn ->
+      with {:ok, args} <- decode(args_json) do
+        invoke(name, args, run)
+      end
+    end)
+  end
+
+  defp counted(run, fun) do
     if :atomics.add_get(run.counter, 1, 1) > run.limits.max_calls do
       :atomics.put(run.counter, 3, 1)
       :atomics.sub(run.counter, 1, 1)
       fail("call_limit", "the run made more than #{run.limits.max_calls} tool calls")
     else
-      with {:ok, args} <- decode(args_json) do
-        invoke(name, args, run)
-      end
+      fun.()
+    end
+  end
+
+  # `burrow.plugin.<name>.<tool>(args)` is `plugin_call` for the space the
+  # run names in `inputs.space_id`, through the same invoke path.
+  defp plugin_call(plugin, tool, args, run) do
+    case Map.get(run, :attribution_hints, %{}) do
+      %{"space_id" => space_id} when is_binary(space_id) ->
+        call_args = %{"space_id" => space_id, "plugin" => plugin, "args" => args}
+        call_args = if tool == "describe", do: call_args, else: Map.put(call_args, "tool", tool)
+        invoke(@plugin_call, call_args, run)
+
+      _ ->
+        fail(
+          "invalid_argument",
+          "burrow.plugin.#{plugin}.#{tool} needs the background space: pass its UUID as " <>
+            "burrow_run inputs.space_id (it is never inferred)",
+          "invalid_argument"
+        )
     end
   end
 
