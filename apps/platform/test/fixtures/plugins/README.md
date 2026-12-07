@@ -34,6 +34,14 @@ test time. Each fixture is generic; core names no real plugin.
 - `kit_unused_import` — imports the kit and uses none of it; the compiler's
   `unused import Platform.Plugins.Kit` warning names the kit but is not a kit
   change, so it loads On.
+- `core_gone` — calls a core function that does not exist
+  (`Platform.RetiredForTest.gone/1`) and renders a core component that does
+  not exist (`PlatformWeb.CoreComponents.retired_for_test_badge/1`); the
+  loader switches it off naming the first call and "1 more".
+  `test/platform/plugins/core_change_test.exs`.
+- `own_missing` — calls a module of its own that does not exist
+  (`Plugins.OwnMissing.Helper.f/1`) and nothing else; it loads On, never
+  reported as a missing core call.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.
