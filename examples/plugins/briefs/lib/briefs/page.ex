@@ -435,7 +435,16 @@ defmodule Plugins.Briefs.Page do
           </span>
         </p>
 
-        <p :if={not @editing} class="br-summary">{@b["summary"]}</p>
+        <%!-- The agent's summary is markdown, drawn by the plugin kit in reading
+             density. The page's h1 and the topic's h2 sit above it, so the
+             agent's `#` becomes h3. The block's inside is core's to style. --%>
+        <Platform.Plugins.Kit.markdown
+          :if={not @editing}
+          text={@b["summary"]}
+          density={:reading}
+          heading_level={2}
+          class="br-summary"
+        />
         <form :if={@editing} phx-submit="save_edit" class="br-edit">
           <input type="hidden" name="brief_id" value={@id} />
           <label class="br-label" for={"edit-" <> @id}>Summary</label>

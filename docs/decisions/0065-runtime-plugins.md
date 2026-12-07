@@ -623,6 +623,11 @@ ignored. Its declaration shape (`name`, `description`, `input_schema`, `run`,
 `timeout_ms`) is now part of the contract: removing a key or changing what
 `run` receives (`args`, `ctx`) is breaking under the rules above.
 
+The plugin kit (`Platform.Plugins.Kit`, section 13) is exempt from this
+window: a kit change switches its callers off with the component named, and
+the install's agents fix the call. See section 13, "How a kit change reaches
+plugins".
+
 ### 10. Where a trust tier would hook in
 
 A signature or review check would sit **in the loader, between reading the
@@ -865,28 +870,126 @@ examples save through declared tools; `examples/plugins/briefs` shows the
 whole loop (ask, research in a background space, save through `save_brief`,
 render, and a person's edit through the same tool).
 
-### 13. Plugin kit (stub, task 01a24f2c)
+### 13. Plugin kit (task 01a24f2c, 2026-12-07)
 
-Stage 4 of task 01a24f2c writes this section. Stage 1 leaves the module, the
-stylesheet route and the raw measurements here.
+A plugin used to have no supported way to draw agent-written text or a
+canvas the way core does, so each one built a lookalike. The plugin kit is
+the one named front door for that: core's own blocks, for a plugin's page.
 
-- `Platform.Plugins.Kit` (`lib/platform/plugins/kit.ex`), `markdown/1`:
-  `text`, `density` (`:compact` | `:reading`), `heading_level` (1..5),
-  `class`, `id`. It renders through `ContentRenderer.render_message/2` with
-  a new `headings: :keep` option. Chat caps every heading at `h3`
-  (`downgrade_headings/1`), so without the option an agent's `#` would
-  arrive as `h3` and the kit could not shift it to `h2`. The default
-  (`:chat`) leaves chat unchanged.
-- The kit stylesheet is `priv/plugin_kit/kit.css`, served at
-  `/plugin-kit/kit.css`. `ExtensionPageLive` links it only when a plugin owns
-  the page, ahead of the plugin's own CSS.
-- Deliberate exception (architecture review): a `Phoenix.Component` under
-  `lib/platform/`, because Tailwind's `@source` does not scan that directory.
-- Premise found false: the design canvas says `compact` is core's chat
-  wrapper at 80% ink. On main, chat (`chat_message.ex`) and the canvas
-  markdown kind both use full `text-base-content`. `compact` matches main, so
-  it is full ink and the 80% exception is not needed. Measured: both
-  densities compute the same `color` in light and in dark.
+**Module and placement.** `Platform.Plugins.Kit` (`lib/platform/plugins/kit.ex`)
+sits beside `Platform.Plugins.Store` and `Platform.Plugins.Spaces`. Its canvas
+block is a nested LiveView, `Platform.Plugins.Kit.CanvasLive`
+(`lib/platform/plugins/kit/canvas_live.ex`). Both live under
+`lib/platform/plugins/` on purpose. Core's main stylesheet is built by
+Tailwind from the paths `assets/css/app.css` names with `@source`
+(`lib/platform_web`, the canvas kinds, one access component, and
+`assets/css` and `assets/js`). Nothing written under `lib/platform/plugins/`,
+whether classes or words, can reach that build and change the stylesheet's
+digest. This is a deliberate exception, from the architecture review: a
+`Phoenix.Component` and a LiveView outside `lib/platform_web/`, and a
+`lib/platform` module that depends on `PlatformWeb.Chat.CanvasRenderer`.
+What does not render stays callable without `PlatformWeb`: the fetch seam
+and `Kit.component_label/1`. `test/platform_web/plugin_kit_isolation_test.exs`
+pins the placement: no `@source` may cover the kit's source file.
+
+**Components and attributes.**
+
+- `markdown/1`: `text` (required, string or nil), `density` (`:compact`
+  default, or `:reading`), `heading_level` (1 to 5, default 1), `class`,
+  `id`.
+  - It renders through `ContentRenderer.render_message/2`, the chat
+    pipeline, with a new `headings: :keep` option. Chat caps every heading
+    at `h3`, so without the option an agent's `#` would arrive as `h3`.
+    Chat's default (`:chat`) is unchanged.
+  - Blank text renders no element.
+  - Every heading tag, opening and closing, moves down by `heading_level`,
+    capped at `h6`. Escaped text inside code is never touched.
+  - Each table is wrapped in a focusable `.pk-scroll` region, and each
+    `pre` is focusable and labelled.
+  - `:compact` carries core's chat wrapper classes exactly as the canvas
+    markdown kind renders them. `:reading` is styled only by the kit
+    stylesheet: base size, full ink, line height 1.6, `max-width: 68ch`.
+- `canvas/1`: `socket`, `id`, `canvas_id`, `user_id` (all required),
+  `min_height` (default 240), `class`. It `live_render`s `CanvasLive` as
+  `pk-canvas-<id>`. The states follow design canvas 01a24f33:
+  - C1: `Loading canvas…`. The disconnected render reads nothing.
+  - C1b: `Still loading.` with a `Try again` link to the current page. The
+    kit stylesheet reveals it after 10 s, so it shows with no socket and no
+    script.
+  - C2: core's renderer, with action and form events as logged read-only
+    no-ops, and no click-to-open.
+  - C3: subscribed, so `canvas_updated` and `canvas_patched` re-assign in
+    place.
+  - C4: `This canvas isn't available.` for a missing canvas and a denied one
+    alike.
+  - C4b: `Couldn't load this canvas.` with a `Try again` button.
+  - The read is audited only on the first connected mount (`_mounts` 0).
+  - `:plugin_kit_canvas_fetch` is a test seam.
+  - The second copy of the read-only `canvas_action_click` and
+    `canvas_form_submit` heads (the first is
+    `PlatformWeb.Tasks.SteeringComponent`) is noted: a third copy should
+    pull them into one helper.
+
+**The plugin-only stylesheet, and why `/admin` stays byte-identical.**
+
+- The kit stylesheet is `priv/plugin_kit/kit.css`, embedded at compile time
+  (`Kit.stylesheet/0`, `Kit.stylesheet_version/0`, the first 12 hex
+  characters of its sha256).
+- It is served at `GET /plugin-kit/kit.css` by
+  `PlatformWeb.PluginAssetController.kit_css/2`, with the same rules as a
+  plugin's files:
+  - `:require_auth`;
+  - 404 for an external user;
+  - `no-cache` with an ETag;
+  - 304 on a match;
+  - `nosniff`.
+- `ExtensionPageLive` links it only when a plugin owns the page, ahead of
+  the plugin's own `plugin.css`.
+- Every kit rule is scoped under `.pk-markdown` or `.pk-canvas` and uses
+  only core's CSS custom properties.
+- Anything added to app.css would change its digest, and with it the
+  `<link>` tag on every page. The kit adds nothing there. Measured
+  (section "Measured (stage 1)"): the built app.css sha256 is identical on
+  main 0b6a5a7f and on the branch:
+  - unminified `b466f40158eeff8a048c599d72971742c964957f5b60dd830819211e7104f866`;
+  - minified `f1f7bd25cd539ee8a4f1971b23c3b82166fb05872a99f6b645d4781c1a36119e`.
+- Stage 2's branch measured the same pair.
+- `plugin_kit_isolation_test.exs` pins the rest: `/admin` and a page with no
+  plugin carry no kit link, no `pk-` class and no `pk-canvas`.
+
+**Browser helpers and C5.** Neither was built. Every kit block is
+core-rendered and carries core's own hooks from `app.js`. Both hooks that
+could have failed inside a plugin page attach there: CodeBlock (stage 1) and
+MermaidDiagram (stage 2). So nothing is exported to plugin scripts, and the
+`Read-only here.` state has no cause to show. If a hook ever fails inside a
+plugin page, the fix belongs in core (the hook or the markup). If a plugin
+script itself must drive a kit block, the place for a helper is the existing
+`PluginHook` import path.
+
+**C6 deviation.** On `:off`, ExtensionPageLive stops rendering the whole
+nested plugin view, so a kit block disappears with it rather than freezing.
+
+**Compact ink: premise found false.** The design canvas says `compact` is
+core's chat wrapper at 80% ink. On main, chat (`chat_message.ex`) and the
+canvas markdown kind both use full `text-base-content`. `compact` matches
+main, so it is full ink, and the 80% opacity exception is not needed.
+Measured: both densities compute the same `color` in light and in dark.
+
+**Who uses it.** Briefs draws its summary with
+`<Platform.Plugins.Kit.markdown density={:reading} heading_level={2}>`, under
+its provenance stamp. Both seeded skills teach the kit:
+
+- "Writing a runtime plugin" has a `## Kit components` section, with every
+  attribute, its default and an example per component. The six usage lines
+  come from the design. Rule zero gains its clause: plugin CSS never reaches
+  inside a kit block.
+- "Turning a prototype into a plugin" turns a prototype's mocked AI text
+  into the kit markdown block in `reading`.
+
+Migration `20261207120000` refreshes both skills.
+`test/platform/plugins/kit_contract_test.exs` loads every kit example
+through the real loader, and checks that the section names every component
+and attribute, and no attribute a component lacks.
 
 #### Measured (stage 1, 2026-12-07)
 
@@ -974,6 +1077,46 @@ Premise corrections found while building stage 2:
 - The `:audit` flag uses LiveView's `_mounts` connect param. Each view sends
   its own join count, nested views included. LiveViewTest always joins with
   `_mounts` 0, so the reconnect case is tested against `mount/3` directly.
+
+#### How a kit change reaches plugins
+
+The kit is deliberately NOT under section 9's deprecation window. The
+sponsor's stated premise is that updating a plugin when a component changes
+is cheap: the install's own agents write and fix its plugins.
+
+A component that changes shape does not stop a caller compiling. An
+undefined kit function, or an unknown or missing attribute, is only a
+compiler warning. So `Platform.Plugins.Loader.Checks.compile/1` (stage 3)
+reads every diagnostic for one that names `Platform.Plugins.Kit`:
+
+- it reads errors, compile-time warnings and runtime (verification)
+  warnings;
+- an undefined remote function arrives as a runtime warning.
+
+When one does, the plugin is switched off. The reason names the component
+in words:
+
+- `Uses the markdown block, which changed in this update.`
+- `Uses the canvas block, which changed in this update.`
+- `Uses a kit component that changed in this update.`, when the diagnostic
+  names a kit function with no words, such as one that no longer exists.
+
+The words come from `Kit.component_label/1`. The matching diagnostics, with
+paths relative to the plugin folder, stay in the expandable error text on
+Admin > Plugins. Warnings that do not name the kit change nothing: such a
+plugin loads On, as before.
+
+The fix is the agents': update the call to the shape in the refreshed skill,
+and load again. A fixed plugin returns to On with no extra badge (K2,
+today's behaviour). Fixtures `kit_stale_attr`, `kit_no_text`, `kit_gone` and
+`warns_only` and `test/platform/plugins/kit_change_test.exs` cover it.
+
+#### Known limit found on the way
+
+A plugin page taller than the viewport cannot scroll on main (section
+"Measured (stage 2)"). Briefs and every long plugin page are affected until
+a follow-up makes the ExtensionPageLive host (or the shell's main area for
+plugin pages) a scroll container.
 
 ### Limits of stages 1 to 4
 

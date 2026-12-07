@@ -13,7 +13,7 @@ defmodule Platform.Plugins.Kit.CanvasLive do
   (`PlatformWeb.Chat.CanvasRenderer.canvas_document/1`), with core's classes
   and core's hooks: a deliberate dependency of this `lib/platform` module on
   `PlatformWeb`, recorded in
-  `0065-runtime-plugins.md § 13. Plugin kit (stub, task 01a24f2c)`.
+  `0065-runtime-plugins.md § 13. Plugin kit (task 01a24f2c, 2026-12-07)`.
 
   ## States (design canvas 01a24f33, "States > Canvas block")
 
