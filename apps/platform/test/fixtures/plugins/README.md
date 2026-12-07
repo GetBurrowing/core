@@ -18,6 +18,14 @@ test time. Each fixture is generic; core names no real plugin.
   for each canvas id its query names (`?c1=<id>&c2=<id>&c3=<id>`).
   `test/platform_web/plugin_kit_isolation_test.exs`,
   `test/platform/plugins/kit_canvas_test.exs`.
+- `kit_stale_attr` — calls the kit markdown block with an attribute it does not
+  declare (`tone`); the loader switches it off naming the markdown block.
+  `test/platform/plugins/kit_change_test.exs`.
+- `kit_no_text` — calls the kit markdown block without its required `text`.
+- `kit_gone` — calls a kit component that does not exist (`gallery/1`); the
+  reason says "a kit component".
+- `warns_only` — compiles with an unused-variable warning and no kit use; it
+  loads On, as any warning that does not name the kit.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.

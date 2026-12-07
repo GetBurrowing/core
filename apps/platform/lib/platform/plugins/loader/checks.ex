@@ -58,13 +58,16 @@ defmodule Platform.Plugins.Loader.Checks do
              return_diagnostics: true,
              each_module: each_module
            ) do
-        {:ok, modules, _warnings} ->
+        {:ok, modules, warnings} ->
           beams = Agent.get(collector, & &1)
-          {:ok, modules, Enum.filter(beams, fn {m, _} -> m in modules end)}
 
-        {:error, errors, _warnings} ->
-          {:error, "Failed to compile", Enum.map_join(errors, "\n", &format_diagnostic/1),
-           :compiled}
+          kit_change(warning_list(warnings)) ||
+            {:ok, modules, Enum.filter(beams, fn {m, _} -> m in modules end)}
+
+        {:error, errors, warnings} ->
+          kit_change(errors ++ warning_list(warnings)) ||
+            {:error, "Failed to compile", Enum.map_join(errors, "\n", &format_diagnostic/1),
+             :compiled}
       end
     rescue
       error ->
@@ -75,6 +78,63 @@ defmodule Platform.Plugins.Loader.Checks do
       Agent.stop(collector)
     end
   end
+
+  # A kit component that changed shape does not stop its caller compiling:
+  # an undefined function or an unknown or missing attribute on a kit
+  # component is only a WARNING, so without this the plugin would load On
+  # and crash at render (task 01a24f2c stage 3). Any diagnostic, error or
+  # warning, that names `Platform.Plugins.Kit` switches the plugin off with
+  # the component in words. Warnings that do not name the kit change
+  # nothing: the plugin loads On, as before.
+  @kit_module ~r/\bPlatform\.Plugins\.Kit\b/
+  @kit_component ~r/\bPlatform\.Plugins\.Kit\.([a-z_][A-Za-z0-9_]*[?!]?)/
+
+  @doc false
+  def kit_change(diagnostics) do
+    case Enum.filter(diagnostics, &kit_diagnostic?/1) do
+      [] ->
+        nil
+
+      matching ->
+        {:error, kit_reason(matching), Enum.map_join(matching, "\n", &format_diagnostic/1),
+         :compiled}
+    end
+  end
+
+  # `return_diagnostics: true` hands warnings back as a map of compile-time
+  # and runtime (verification) warnings; an undefined remote function is a
+  # runtime one.
+  defp warning_list(%{} = warnings),
+    do: Map.get(warnings, :compile_warnings, []) ++ Map.get(warnings, :runtime_warnings, [])
+
+  defp warning_list(warnings) when is_list(warnings), do: warnings
+  defp warning_list(_warnings), do: []
+
+  defp kit_diagnostic?(diag), do: Regex.match?(@kit_module, diagnostic_message(diag))
+
+  defp kit_reason(diagnostics) do
+    label =
+      Enum.find_value(diagnostics, fn diag ->
+        case Regex.run(@kit_component, diagnostic_message(diag)) do
+          [_, name] -> name |> component_atom() |> Platform.Plugins.Kit.component_label()
+          _ -> nil
+        end
+      end)
+
+    if label,
+      do: "Uses #{label}, which changed in this update.",
+      else: "Uses a kit component that changed in this update."
+  end
+
+  # Only names the kit defines become atoms: a plugin's diagnostic text
+  # never mints one.
+  defp component_atom(name) do
+    Enum.find(Map.keys(Platform.Plugins.Kit.__components__()), &(Atom.to_string(&1) == name))
+  end
+
+  defp diagnostic_message(%{message: message}) when is_binary(message), do: message
+  defp diagnostic_message({_file, _position, message}) when is_binary(message), do: message
+  defp diagnostic_message(_other), do: ""
 
   @doc false
   # `Kernel.ParallelCompiler` in production. A test injects a compiler that

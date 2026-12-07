@@ -56,6 +56,18 @@ defmodule Platform.Plugins.Kit do
   @spec stylesheet_version() :: String.t()
   def stylesheet_version, do: @stylesheet_version
 
+  @doc """
+  The words for a kit component, for a person reading the Admin > Plugins
+  row of a plugin a kit change switched off (`Platform.Plugins.Loader.Checks`):
+  `"the markdown block"`, `"the canvas block"`. A component without words
+  here answers nil, and the reason then says "a kit component". A new
+  component gets its words here, where it is defined. Never a module path.
+  """
+  @spec component_label(atom()) :: String.t() | nil
+  def component_label(:markdown), do: "the markdown block"
+  def component_label(:canvas), do: "the canvas block"
+  def component_label(_component), do: nil
+
   @doc "The path the stylesheet is served at, cache-busted by its version."
   @spec stylesheet_url() :: String.t()
   def stylesheet_url, do: "/plugin-kit/kit.css?v=" <> @stylesheet_version
