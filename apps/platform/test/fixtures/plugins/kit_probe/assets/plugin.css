@@ -1,5 +1,11 @@
 /* Outside of the kit blocks only (rule zero, amended). */
+
+/* The page scrolls itself: the shell's main area clips a nested page taller
+   than the viewport, so the root fills that area and scrolls inside it. */
 .kit-probe {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
   padding: 1rem;
 }
 

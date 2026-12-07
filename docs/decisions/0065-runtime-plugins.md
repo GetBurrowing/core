@@ -919,6 +919,62 @@ member, at `/m/kit_probe`.
   - minified: `f1f7bd25cd539ee8a4f1971b23c3b82166fb05872a99f6b645d4781c1a36119e`
     on both (676439 bytes).
 
+#### Measured (stage 2, 2026-12-07)
+
+`Kit.canvas/1` nests `Platform.Plugins.Kit.CanvasLive` inside the plugin's
+nested page, so the view chain is ExtensionPageLive > plugin page > kit
+canvas view. Measured on the same kind of dev server and headless Chrome,
+with `kit_probe` showing three canvases: one the member can read (markdown
+and a table), one in a space they are not in, and one holding a `mermaid`
+node.
+
+- MermaidDiagram inside the doubly nested view: **draws**. The hook element
+  holds an `svg` 442.875 x 70px with 3 `g.node` groups, and the loading
+  spinner is gone.
+- An edit from a second writer (three `Canvas.Server.apply_patches/3`
+  calls, revision 7 to 10, while the page was open with the block mid
+  viewport):
+  - the text updated in place, and the `.pk-canvas` element is the same DOM
+    node before and after;
+  - the page's scroll container `scrollTop` stayed at 994;
+  - the block's viewport top stayed at 280.30px, and `window.scrollY` stayed
+    at 0;
+  - no visible `role=alert` element appeared.
+- C1b with the socket blocked: `.pk-still` is `visibility: hidden` at about
+  2 to 3 s after load and `visible` at 11 s. The three blocks carry
+  `aria-busy="true"`, and the line reads `Still loading. Try again`.
+  `Network.setBlockedURLs` on `*/live/websocket*` did not stop the socket in
+  this Chrome (it still connected). The run therefore also replaced
+  `window.WebSocket` before any page script with one that never opens, and
+  blocked `*/live/longpoll*`.
+- C5 (`Read-only here.`) is not built, because no core hook failed.
+  CodeBlock (stage 1) and MermaidDiagram both attach inside a plugin page.
+- No browser-side helpers are exported to plugin scripts, because no
+  measurement showed a need.
+- C6 deviation from the canvas: on `:off`, ExtensionPageLive stops
+  rendering the whole nested plugin view. The block disappears with the view
+  rather than freezing.
+
+Premise corrections found while building stage 2:
+
+- `CanvasAccess.fetch_for_viewer/3` does NOT answer `:not_found` for a
+  denied canvas. It answers `{:error, :forbidden}` (`resolve_grant/3`),
+  and `:not_found` only for a missing or soft-deleted one. The block maps
+  both to the same C4 markup. The test pins that the two are byte-identical.
+- LiveView renders a nested view's container with `display: contents`. A
+  class on the container would style nothing, so `class` lands on the
+  block's `.pk-canvas` element instead.
+- A plugin page taller than the viewport does not scroll on main. The
+  shell's `main` is `overflow: hidden`, and the ExtensionPageLive host is
+  not a scroll container. A mouse wheel over `kit_probe` moved nothing: the
+  compact section stayed at top 832px in an 800px viewport. `kit_probe`
+  scrolls itself (`position: absolute; inset: 0; overflow-y: auto` on its
+  root). The same limit applies to any plugin page, Briefs included, and is
+  left for a follow-up.
+- The `:audit` flag uses LiveView's `_mounts` connect param. Each view sends
+  its own join count, nested views included. LiveViewTest always joins with
+  `_mounts` 0, so the reconnect case is tested against `mount/3` directly.
+
 ### Limits of stages 1 to 4
 
 - Each node loads plugins on its own at boot. Since task 01a243c5 stage 2,

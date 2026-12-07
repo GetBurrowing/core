@@ -173,3 +173,70 @@
   max-width: 100%;
   border-radius: var(--radius-box, 0.5rem);
 }
+
+/* Canvas block (Platform.Plugins.Kit.canvas/1). No frame of its own: the
+   reserved area is a still base-200 field only while there is no canvas to
+   show. No spinner, no shimmer. */
+.pk-canvas {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pk-canvas.pk-canvas-loading,
+.pk-canvas.pk-canvas-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 1rem;
+  background: var(--color-base-200);
+  border-radius: var(--radius-box, 0.5rem);
+}
+
+.pk-canvas .pk-canvas-line {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--color-secondary);
+}
+
+/* C1b: hidden, then shown after 10 seconds by CSS alone, so it appears even
+   when the socket never connects. */
+.pk-canvas .pk-still {
+  visibility: hidden;
+  animation: pk-still-reveal 0s linear 10s forwards;
+}
+
+@keyframes pk-still-reveal {
+  to {
+    visibility: visible;
+  }
+}
+
+/* Try again: a text button in primary, no underline until hover or focus,
+   with a 44px target. */
+.pk-canvas .pk-canvas-retry {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.5rem;
+  margin-left: 0.25rem;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.pk-canvas .pk-canvas-retry:hover,
+.pk-canvas .pk-canvas-retry:focus-visible {
+  text-decoration: underline;
+}
+
+.pk-canvas .pk-canvas-retry:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--color-primary));
+  outline-offset: 2px;
+}

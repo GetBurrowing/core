@@ -9,6 +9,8 @@ defmodule Platform.Plugins.Kit do
   ## Components
 
     * `markdown/1` - agent-written markdown through core's chat pipeline.
+    * `canvas/1` - one canvas, live, as a nested core LiveView
+      (`Platform.Plugins.Kit.CanvasLive`).
 
   ## Why this module lives under `lib/platform/plugins/`
 
@@ -91,6 +93,49 @@ defmodule Platform.Plugins.Kit do
 
     ~H"""
     <div :if={@html} id={@id} class={[root_classes(@density), @class]}>{@html}</div>
+    """
+  end
+
+  @doc """
+  One canvas, live, inside a plugin's page: a nested LiveView
+  (`Platform.Plugins.Kit.CanvasLive`) that reads the canvas for the viewer,
+  draws it with core's renderer and keeps it current as people edit it.
+
+    * `socket` - the plugin page's `@socket`.
+    * `id` - unique on the page; the nested view's id is `"pk-canvas-" <> id`.
+    * `canvas_id` - the canvas to show.
+    * `user_id` - the viewer: the `"user_id"` from the plugin page's session.
+      The canvas is read with that person's access, never more.
+    * `min_height` - pixels reserved while it loads and when it cannot show;
+      default 240.
+    * `class` - added to the block's root element only (the `.pk-canvas`
+      element inside the nested view: LiveView's own container for a nested
+      view is `display: contents`, so it has no box to style).
+
+  While loading it says `Loading canvas…`, and after 10 seconds adds
+  `Still loading.` with `Try again`. A canvas that is missing or that the
+  viewer cannot open shows `This canvas isn't available.`; a failed load
+  shows `Couldn't load this canvas.` with `Try again`. The block has no frame
+  of its own.
+  """
+  attr :socket, :any, required: true
+  attr :id, :string, required: true
+  attr :canvas_id, :string, required: true
+  attr :user_id, :string, required: true
+  attr :min_height, :integer, default: 240
+  attr :class, :string, default: nil
+
+  def canvas(assigns) do
+    ~H"""
+    {live_render(@socket, Platform.Plugins.Kit.CanvasLive,
+      id: "pk-canvas-" <> @id,
+      session: %{
+        "canvas_id" => @canvas_id,
+        "user_id" => @user_id,
+        "min_height" => @min_height,
+        "class" => @class
+      }
+    )}
     """
   end
 

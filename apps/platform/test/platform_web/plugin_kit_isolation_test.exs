@@ -75,6 +75,8 @@ defmodule PlatformWeb.PluginKitIsolationTest do
       refute html =~ "plugin-kit"
       assert kit_links(html) == 0
       assert kit_classes(html) == 0
+      # Stage 2: the canvas block never reaches a page without a plugin.
+      refute html =~ "pk-canvas"
     end
 
     test "an extension page that is not a plugin's carries no kit link", %{conn: conn} do
@@ -92,6 +94,7 @@ defmodule PlatformWeb.PluginKitIsolationTest do
       assert html =~ "ext-page-fixture-host"
       refute html =~ "plugin-kit"
       assert kit_classes(html) == 0
+      refute html =~ "pk-canvas"
 
       {:ok, view, live_html} = live(conn, "/m/fixture")
       refute live_html =~ "plugin-kit"

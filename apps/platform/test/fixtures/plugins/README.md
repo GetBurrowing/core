@@ -14,7 +14,10 @@ test time. Each fixture is generic; core names no real plugin.
 - `kit_probe` — a page rendering the plugin kit's markdown block
   (`Platform.Plugins.Kit.markdown/1`) in both densities, over beekeeping notes
   with every heading level, a wide table, a long URL, a long code line and a
-  `<script>` line. `test/platform_web/plugin_kit_isolation_test.exs`.
+  `<script>` line, plus a kit canvas block (`Platform.Plugins.Kit.canvas/1`)
+  for each canvas id its query names (`?c1=<id>&c2=<id>&c3=<id>`).
+  `test/platform_web/plugin_kit_isolation_test.exs`,
+  `test/platform/plugins/kit_canvas_test.exs`.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.

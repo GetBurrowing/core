@@ -31,8 +31,24 @@ defmodule Plugins.KitProbe.Page do
   <script>window.kitProbeScriptRan = true</script>
   """
 
+  # Canvases to show come from the page's query (`?c1=<id>&c2=<id>&c3=<id>`):
+  # the fixture creates nothing, so the test or the person checking the page
+  # names the canvases.
+  @canvas_keys ~w(c1 c2 c3)
+
   @impl true
-  def mount(_params, _session, socket), do: {:ok, assign(socket, :notes, @notes)}
+  def mount(_params, session, socket) do
+    query = if is_map(session["query"]), do: session["query"], else: %{}
+
+    canvases =
+      for key <- @canvas_keys, id = query[key], is_binary(id), do: {key, id}
+
+    {:ok,
+     socket
+     |> assign(:notes, @notes)
+     |> assign(:user_id, session["user_id"])
+     |> assign(:canvases, canvases)}
+  end
 
   @impl true
   def render(assigns) do
@@ -44,6 +60,15 @@ defmodule Plugins.KitProbe.Page do
       </section>
       <section id="kit-probe-compact" class="kit-probe-section">
         <Platform.Plugins.Kit.markdown id="kit-probe-md-compact" text={@notes} />
+      </section>
+      <section :for={{key, id} <- @canvases} id={"kit-probe-canvas-" <> key} class="kit-probe-section">
+        <Platform.Plugins.Kit.canvas
+          socket={@socket}
+          id={key}
+          canvas_id={id}
+          user_id={@user_id}
+          class="kit-probe-canvas"
+        />
       </section>
     </div>
     """
