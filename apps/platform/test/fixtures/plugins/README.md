@@ -26,6 +26,9 @@ test time. Each fixture is generic; core names no real plugin.
   reason says "a kit component".
 - `warns_only` — compiles with an unused-variable warning and no kit use; it
   loads On, as any warning that does not name the kit.
+- `kit_unused_import` — imports the kit and uses none of it; the compiler's
+  `unused import Platform.Plugins.Kit` warning names the kit but is not a kit
+  change, so it loads On.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.

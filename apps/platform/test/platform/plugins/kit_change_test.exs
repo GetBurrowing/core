@@ -66,6 +66,13 @@ defmodule Platform.Plugins.KitChangeTest do
     assert status("warns_only").status == :on
   end
 
+  test "an unused import of the kit leaves the plugin On", %{root: root} do
+    # The compiler warns "unused import Platform.Plugins.Kit", which names the
+    # kit, yet nothing the plugin calls has changed shape.
+    assert {:ok, Plugins.KitUnusedImport.Extension} = load(root, "kit_unused_import")
+    assert status("kit_unused_import").status == :on
+  end
+
   test "the words for each component come from one function on the kit" do
     assert Platform.Plugins.Kit.component_label(:markdown) == "the markdown block"
     assert Platform.Plugins.Kit.component_label(:canvas) == "the canvas block"
