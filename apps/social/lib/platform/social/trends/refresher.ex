@@ -7,10 +7,11 @@ defmodule Platform.Social.Trends.Refresher do
   alias Platform.Social.Trends.Wikimedia
   alias Platform.Social.Trends.SourceState
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+  def start_link(opts \\ []),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @impl true
-  def init(:ok) do
+  def init(opts) do
     config = Application.get_env(:social, :trends, [])
 
     if Keyword.get(config, :enabled, false) == true and
@@ -18,12 +19,14 @@ defmodule Platform.Social.Trends.Refresher do
       send(self(), :refresh)
     end
 
-    {:ok, nil}
+    # Fault seam (task 01a2522c): `:sweep`, a 0-arity function read from this
+    # instance's opts only (never app env), replaces the timed refresh.
+    {:ok, %{sweep: Keyword.get(opts, :sweep)}}
   end
 
   @impl true
   def handle_info(:refresh, state) do
-    refresh()
+    timed_refresh(state)
 
     case Keyword.get(Application.get_env(:social, :trends, []), :refresh_interval_ms, 3_600_000) do
       :infinity ->
@@ -38,6 +41,9 @@ defmodule Platform.Social.Trends.Refresher do
 
     {:noreply, state}
   end
+
+  defp timed_refresh(%{sweep: sweep}) when is_function(sweep, 0), do: sweep.()
+  defp timed_refresh(_state), do: refresh()
 
   def refresh(now \\ DateTime.utc_now()) do
     config = Application.get_env(:social, :trends, [])

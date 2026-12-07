@@ -130,7 +130,11 @@ defmodule Platform.Social.EpisodeDiscovery do
     state = %{
       profile_ids: Keyword.get(opts, :profile_ids),
       interval_ms: Keyword.get(opts, :interval_ms, Keyword.get(config(), :interval_ms, 15_000)),
-      notify: Keyword.get(opts, :notify)
+      notify: Keyword.get(opts, :notify),
+      # Fault seam (task 01a2522c): a 0-arity function that replaces the timed
+      # sweep for THIS instance only. Read from opts, never app env, so one
+      # test's fault cannot reach another test or the application's worker.
+      sweep: Keyword.get(opts, :sweep)
     }
 
     schedule(state)
@@ -142,19 +146,22 @@ defmodule Platform.Social.EpisodeDiscovery do
 
   @impl true
   def handle_continue(:sweep, state) do
-    reconcile(state)
+    timed_sweep(state)
     {:noreply, state}
   end
 
   @impl true
   def handle_info(:sweep, state) do
-    reconcile(state)
+    timed_sweep(state)
     schedule(state)
     {:noreply, state}
   end
 
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, reconcile(state), state}
+
+  defp timed_sweep(%{sweep: sweep}) when is_function(sweep, 0), do: sweep.()
+  defp timed_sweep(state), do: reconcile(state)
 
   defp reconcile(state) do
     EpisodePipeline.reconcile_jobs()

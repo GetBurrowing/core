@@ -40,17 +40,30 @@ defmodule Platform.Social.AnalyticsSync do
   @impl true
   def handle_info(:sweep, opts) do
     if opts[:start] == true do
-      for org <- connected_orgs() do
-        sync_org(org, opts)
-        sync_followers(org, opts)
-        sync_publications(org, opts)
-      end
+      timed_sweep(opts)
 
       Process.send_after(self(), :sweep, Keyword.get(opts, :interval_ms, @interval))
     end
 
     if opts[:notify], do: send(opts[:notify], {:analytics_swept, self()})
     {:noreply, opts}
+  end
+
+  # Fault seam (task 01a2522c): `:sweep`, a 0-arity function read from this
+  # instance's opts only (never app env), replaces the timed sweep body.
+  defp timed_sweep(opts) do
+    case Keyword.get(opts, :sweep) do
+      sweep when is_function(sweep, 0) -> sweep.()
+      _ -> sweep_orgs(opts)
+    end
+  end
+
+  defp sweep_orgs(opts) do
+    for org <- connected_orgs() do
+      sync_org(org, opts)
+      sync_followers(org, opts)
+      sync_publications(org, opts)
+    end
   end
 
   defp sync_publications(org_id, opts) do

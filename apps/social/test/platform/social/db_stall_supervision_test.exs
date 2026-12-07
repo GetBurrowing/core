@@ -31,6 +31,7 @@ defmodule Platform.Social.DbStallSupervisionTest do
   @moduletag :capture_log
 
   alias Platform.Social.{AnalyticsSync, EpisodeDiscovery, WeeklyNoteSweep}
+  alias Platform.Social.Trends.Refresher
 
   @window_ms 5_000
 
@@ -44,21 +45,39 @@ defmodule Platform.Social.DbStallSupervisionTest do
       [name: name, profile_ids: [], boot_sweep: true, interval_ms: 3_600_000, notify: self()] ++
         @fast
 
-    assert_supervisor_survives([{EpisodeDiscovery, opts}], name)
+    assert_supervisor_survives(
+      {EpisodeDiscovery, opts},
+      name,
+      EpisodeDiscovery,
+      DBConnection.OwnershipError,
+      0
+    )
   end
 
   test "AnalyticsSync survives a DB that refuses every call" do
     name = unique(:analytics_sync)
     opts = [name: name, start: true, boot_sweep: true, notify: self()] ++ @fast
 
-    assert_supervisor_survives([{AnalyticsSync, opts}], name)
+    assert_supervisor_survives(
+      {AnalyticsSync, opts},
+      name,
+      AnalyticsSync,
+      DBConnection.OwnershipError,
+      0
+    )
   end
 
   test "WeeklyNoteSweep survives a DB that refuses every call" do
     name = unique(:weekly_note_sweep)
     opts = [name: name, start: true, boot_sweep: true, notify: self()] ++ @fast
 
-    assert_supervisor_survives([{WeeklyNoteSweep, opts}], name)
+    assert_supervisor_survives(
+      {WeeklyNoteSweep, opts},
+      name,
+      WeeklyNoteSweep,
+      DBConnection.OwnershipError,
+      0
+    )
   end
 
   # NOT RED-provable on a tree without the fix: `Trends.Refresher.start_link/1`
@@ -80,7 +99,51 @@ defmodule Platform.Social.DbStallSupervisionTest do
         sweep: fn -> Platform.Repo.all(Platform.Social.Profile) end
       ] ++ @fast
 
-    assert_supervisor_survives([{Platform.Social.Trends.Refresher, opts}], name)
+    assert_supervisor_survives(
+      {Refresher, opts},
+      name,
+      Refresher,
+      DBConnection.OwnershipError,
+      0
+    )
+  end
+
+  # T2: the failure the incident log shows, a pool checkout timeout, injected
+  # through the per-instance `:sweep` seam (never app env).
+  @checkout_timeout "connection not available and request was dropped from queue after 15000ms"
+
+  defp connection_error, do: fn -> raise DBConnection.ConnectionError, @checkout_timeout end
+
+  test "EpisodeDiscovery keeps retrying through a pool checkout timeout" do
+    name = unique(:episode_discovery_conn)
+
+    opts =
+      [name: name, profile_ids: [], boot_sweep: true, interval_ms: 3_600_000, notify: self()] ++
+        @fast ++ [sweep: connection_error()]
+
+    assert_supervisor_survives(
+      {EpisodeDiscovery, opts},
+      name,
+      EpisodeDiscovery,
+      DBConnection.ConnectionError,
+      4
+    )
+  end
+
+  test "AnalyticsSync keeps retrying through a pool checkout timeout" do
+    name = unique(:analytics_sync_conn)
+
+    opts =
+      [name: name, start: true, boot_sweep: true, notify: self()] ++
+        @fast ++ [sweep: connection_error()]
+
+    assert_supervisor_survives(
+      {AnalyticsSync, opts},
+      name,
+      AnalyticsSync,
+      DBConnection.ConnectionError,
+      4
+    )
   end
 
   defp unique(tag), do: :"#{inspect(__MODULE__)}.#{tag}.#{System.unique_integer([:positive])}"
@@ -89,8 +152,10 @@ defmodule Platform.Social.DbStallSupervisionTest do
   # strategy: :one_for_one, ...)` call `Platform.Social.Application.start/2`
   # makes, without a name so async cases cannot collide. The worker is added
   # with `start_child/2` so its FIRST pid is known exactly, even if it crashes
-  # before this process could look its name up.
-  defp assert_supervisor_survives([spec], worker_name) do
+  # before this process could look its name up. `min_failures` is the number
+  # of `{:background_sweep_failed, worker, exception}` notifications the
+  # window must deliver, so a green cannot come from a worker that never swept.
+  defp assert_supervisor_survives(spec, worker_name, worker, exception, min_failures) do
     Process.flag(:trap_exit, true)
     {:ok, sup} = Supervisor.start_link([], strategy: :one_for_one)
     on_exit(fn -> stop_quietly(sup) end)
@@ -98,14 +163,8 @@ defmodule Platform.Social.DbStallSupervisionTest do
     {:ok, first} = Supervisor.start_child(sup, spec)
     worker_ref = Process.monitor(first)
 
-    receive do
-      {:EXIT, ^sup, reason} ->
-        flunk(
-          "supervisor died within #{@window_ms} ms of a DB fault: ** (EXIT) #{inspect(reason)}"
-        )
-    after
-      @window_ms -> :ok
-    end
+    deadline = System.monotonic_time(:millisecond) + @window_ms
+    failures = watch(sup, worker, deadline, [])
 
     assert Process.alive?(sup), "supervisor is dead after #{@window_ms} ms"
 
@@ -113,6 +172,31 @@ defmodule Platform.Social.DbStallSupervisionTest do
                     "worker #{inspect(worker_name)} (#{inspect(first)}) died and was restarted"
 
     assert Process.whereis(worker_name) == first
+
+    assert length(failures) >= min_failures,
+           "expected >= #{min_failures} failed sweeps in #{@window_ms} ms " <>
+             "(the fault was not exercised), got #{length(failures)}"
+
+    assert Enum.all?(failures, &(&1 == exception)),
+           "unexpected failure kinds: #{inspect(Enum.uniq(failures))}"
+  end
+
+  # Collects failure notifications until the deadline; flunks if the
+  # supervisor exits first.
+  defp watch(sup, worker, deadline, acc) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:EXIT, ^sup, reason} ->
+        flunk(
+          "supervisor died within #{@window_ms} ms of a DB fault: ** (EXIT) #{inspect(reason)}"
+        )
+
+      {:background_sweep_failed, ^worker, exception} ->
+        watch(sup, worker, deadline, [exception | acc])
+    after
+      remaining -> acc
+    end
   end
 
   defp stop_quietly(sup) do

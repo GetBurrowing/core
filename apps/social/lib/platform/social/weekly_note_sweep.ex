@@ -36,12 +36,21 @@ defmodule Platform.Social.WeeklyNoteSweep do
   @impl true
   def handle_info(:sweep, opts) do
     if opts[:start] do
-      sweep(opts)
+      timed_sweep(opts)
       ms = Keyword.get(opts, :interval_ms, 60_000)
       if ms != :infinity, do: Process.send_after(self(), :sweep, ms)
     end
 
     {:noreply, opts}
+  end
+
+  # Fault seam (task 01a2522c): `:sweep`, a 0-arity function read from this
+  # instance's opts only (never app env), replaces the timed sweep.
+  defp timed_sweep(opts) do
+    case Keyword.get(opts, :sweep) do
+      sweep when is_function(sweep, 0) -> sweep.()
+      _ -> sweep(opts)
+    end
   end
 
   def due_week(profile, now) do
