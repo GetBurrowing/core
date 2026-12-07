@@ -417,6 +417,12 @@ defmodule Platform.Plugins.Skill do
        which changed in this update.` (or the canvas block, or a kit
        component). The fix is to update your call to the shape in this
        section and load the plugin again.
+    7. An update can also switch your plugin off with a reason such as
+       "Calls Platform.Something.gone/1, which this version of core does not
+       have." (or "... and N more core functions ..."). Your plugin calls a
+       core function or component that core no longer has. `plugin_load`'s
+       `errors` lists each call with its file and line: replace each with
+       what core has now, then load the plugin again.
 
     ## Background spaces
 
