@@ -2,11 +2,23 @@ defmodule Platform.Social.Trends.Refresher do
   @moduledoc "Refreshes one published Wikipedia pageview day when explicitly enabled."
   use GenServer
   import Ecto.Query
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Social.{Profile, Trends}
   alias Platform.Social.Trends.Wikimedia
   alias Platform.Social.Trends.SourceState
 
+  @default_retry_base_ms 60_000
+
+  @doc """
+  Options: `:name`, `:notify` (sent `{:background_sweep_failed, #{inspect(__MODULE__)}, exception}`
+  on a failed refresh), `:boot_delay_ms` (base of the jittered first-refresh
+  delay, default 5 s), `:retry_base_ms` (base of the failure backoff, default
+  60 s), `:enabled` (this instance only; defaults to `config :social, :trends,
+  enabled:`) and `:sweep` (a 0-arity fault seam replacing the timed refresh,
+  read from opts only, never app env). `refresh/1` itself still refuses
+  unless trends is enabled in config.
+  """
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
@@ -14,20 +26,40 @@ defmodule Platform.Social.Trends.Refresher do
   def init(opts) do
     config = Application.get_env(:social, :trends, [])
 
-    if Keyword.get(config, :enabled, false) == true and
+    # Delayed (jittered), never immediate: a first refresh that raises during
+    # a database stall crash-loops the worker (task 01a2522c).
+    if Keyword.get(opts, :enabled, Keyword.get(config, :enabled, false)) == true and
          Keyword.get(config, :refresh_interval_ms) != :infinity do
-      send(self(), :refresh)
+      boot_delay = BackgroundSweep.boot_delay(Keyword.get(opts, :boot_delay_ms, 5_000))
+      Process.send_after(self(), :refresh, boot_delay)
     end
 
-    # Fault seam (task 01a2522c): `:sweep`, a 0-arity function read from this
-    # instance's opts only (never app env), replaces the timed refresh.
-    {:ok, %{sweep: Keyword.get(opts, :sweep)}}
+    {:ok,
+     %{
+       sweep: Keyword.get(opts, :sweep),
+       notify: Keyword.get(opts, :notify),
+       retry_base_ms: Keyword.get(opts, :retry_base_ms, @default_retry_base_ms),
+       failures: 0
+     }}
   end
 
   @impl true
   def handle_info(:refresh, state) do
-    timed_refresh(state)
+    case BackgroundSweep.run(__MODULE__, fn -> timed_refresh(state) end, notify(state)) do
+      {:ok, _} ->
+        schedule_next()
+        {:noreply, reset(state)}
 
+      {:error, _exception} ->
+        failures = failures(state) + 1
+        base = if is_map(state), do: state.retry_base_ms, else: @default_retry_base_ms
+        Process.send_after(self(), :refresh, BackgroundSweep.retry_delay(base, failures))
+        {:noreply, if(is_map(state), do: %{state | failures: failures}, else: state)}
+    end
+  end
+
+  # Success keeps the existing schedule, clamp included.
+  defp schedule_next do
     case Keyword.get(Application.get_env(:social, :trends, []), :refresh_interval_ms, 3_600_000) do
       :infinity ->
         :ok
@@ -38,9 +70,16 @@ defmodule Platform.Social.Trends.Refresher do
       _ ->
         Process.send_after(self(), :refresh, 3_600_000)
     end
-
-    {:noreply, state}
   end
+
+  # handle_info/2 tolerates a state that is not the init/1 map (callers that
+  # drive it directly), with no failure tracking.
+  defp notify(%{notify: notify}), do: notify
+  defp notify(_state), do: nil
+  defp failures(%{failures: failures}), do: failures
+  defp failures(_state), do: 0
+  defp reset(%{failures: _} = state), do: %{state | failures: 0}
+  defp reset(state), do: state
 
   defp timed_refresh(%{sweep: sweep}) when is_function(sweep, 0), do: sweep.()
   defp timed_refresh(_state), do: refresh()

@@ -1,7 +1,7 @@
 defmodule Platform.Social.DbStallSupervisionTest do
   @moduledoc """
   A database that is unreachable for a few seconds must not take Social's
-  supervisor down (task 01a2522c stage 1).
+  supervisor down (task 01a2522c).
 
   The fault is the REAL Repo, not a mock: this case is a plain
   `ExUnit.Case` that never checks out a sandbox connection, so every Repo
@@ -16,15 +16,14 @@ defmodule Platform.Social.DbStallSupervisionTest do
   budget in milliseconds, and the supervisor exits `shutdown`: that is the
   production failure, and these cases are RED on a tree that still has it.
 
-  The `boot_delay_ms`, `retry_base_ms`, `boot_sweep`, `interval_ms` and
-  `notify` options are the names the fix introduces; a tree without the fix
-  ignores the ones it does not know. Once the fix lands, each case must ALSO
-  assert the fault was exercised (at least 4
-  `{:background_sweep_failed, worker, exception_module}` notifications in
-  5 s), so a green cannot come from a worker that simply never swept. That
-  assertion is added by the stage that lands the fix, not here: on a tree
-  without the fix it would be red for a reason other than the one this file
-  exists to prove.
+  Each case also asserts the fault was exercised: at least 4
+  `{:background_sweep_failed, worker, exception_module}` notifications in the
+  window, so a green cannot come from a worker that simply never swept.
+
+  T2 injects the incident's pool checkout timeout
+  (`DBConnection.ConnectionError`) through each worker's per-instance `:sweep`
+  seam. T3 pins "no hammering": no sweep inside the default boot delay, and a
+  growing backoff. T4 pins that a success resets the backoff.
   """
   use ExUnit.Case, async: true
 
@@ -50,7 +49,7 @@ defmodule Platform.Social.DbStallSupervisionTest do
       name,
       EpisodeDiscovery,
       DBConnection.OwnershipError,
-      0
+      4
     )
   end
 
@@ -63,7 +62,7 @@ defmodule Platform.Social.DbStallSupervisionTest do
       name,
       AnalyticsSync,
       DBConnection.OwnershipError,
-      0
+      4
     )
   end
 
@@ -76,25 +75,24 @@ defmodule Platform.Social.DbStallSupervisionTest do
       name,
       WeeklyNoteSweep,
       DBConnection.OwnershipError,
-      0
+      4
     )
   end
 
-  # NOT RED-provable on a tree without the fix: `Trends.Refresher.start_link/1`
-  # drops its options there, registers the fixed name `Trends.Refresher` (which
-  # the running Social application already holds) and refreshes only under the
-  # GLOBAL `config :social, :trends, enabled: true`, which an async test cannot
-  # set without leaking into every other test. The stage that gives
-  # `start_link/1` its options (`:name`, `:notify`, `:boot_delay_ms`, `:sweep`)
-  # removes the skip and makes this case reach the Repo per instance.
+  # Not RED-provable on the tree before the fix (task 01a2522c stage 1): there
+  # `start_link/1` dropped its options, registered the fixed name the running
+  # Social application already holds, and refreshed only under the GLOBAL
+  # `config :social, :trends, enabled: true`. Now `:enabled` and `:sweep` are
+  # per instance; `refresh/1` still refuses without the config, so the
+  # real-Repo fault comes in through the seam.
   @tag :refresher_after_seam
-  @tag skip: "needs the per-instance Trends.Refresher options the fix adds"
   test "Trends.Refresher survives a DB that refuses every call" do
     name = unique(:trends_refresher)
 
     opts =
       [
         name: name,
+        enabled: true,
         notify: self(),
         sweep: fn -> Platform.Repo.all(Platform.Social.Profile) end
       ] ++ @fast
@@ -104,7 +102,7 @@ defmodule Platform.Social.DbStallSupervisionTest do
       name,
       Refresher,
       DBConnection.OwnershipError,
-      0
+      4
     )
   end
 
@@ -144,6 +142,116 @@ defmodule Platform.Social.DbStallSupervisionTest do
       DBConnection.ConnectionError,
       4
     )
+  end
+
+  # T3: no hammering. With the DEFAULT boot delay nothing sweeps in the first
+  # second (kills a restored synchronous boot sweep or a zero boot delay).
+  for {label, mod, extra} <- [
+        {"EpisodeDiscovery", EpisodeDiscovery, [profile_ids: [], interval_ms: 3_600_000]},
+        {"AnalyticsSync", AnalyticsSync, [start: true]},
+        {"WeeklyNoteSweep", WeeklyNoteSweep, [start: true]},
+        {"Trends.Refresher", Refresher, [enabled: true]}
+      ] do
+    @mod mod
+    @extra extra
+    test "#{label} does not sweep inside its default boot delay" do
+      name = unique(:default_boot)
+      parent = self()
+
+      sweep = fn ->
+        send(parent, :swept)
+        raise DBConnection.ConnectionError, @checkout_timeout
+      end
+
+      opts = [name: name, boot_sweep: true, notify: self(), sweep: sweep] ++ @extra
+      start_supervised!(Supervisor.child_spec({@mod, opts}, id: name))
+
+      refute_receive {:background_sweep_failed, _, _}, 1_000
+      refute_received :swept
+    end
+  end
+
+  # T3: the backoff grows. Base 100 ms from `interval_ms: 100`: an exponential
+  # backoff allows ~10 + 50..100 + 100..200 + 200..400 + 400..800 ms, so at most
+  # 6 failures in 2 s; a flat or zero backoff gives 20 or more.
+  for {label, mod, extra} <- [
+        {"EpisodeDiscovery", EpisodeDiscovery, [profile_ids: []]},
+        {"AnalyticsSync", AnalyticsSync, [start: true]}
+      ] do
+    @mod mod
+    @extra extra
+    test "#{label} backs off exponentially while the DB keeps failing" do
+      name = unique(:backoff)
+
+      opts =
+        [
+          name: name,
+          boot_sweep: true,
+          boot_delay_ms: 10,
+          interval_ms: 100,
+          notify: self(),
+          sweep: connection_error()
+        ] ++ @extra
+
+      start_supervised!(Supervisor.child_spec({@mod, opts}, id: name))
+      count = count_failures(@mod, System.monotonic_time(:millisecond) + 2_000, 0)
+
+      assert count >= 3, "the fault was not exercised: #{count} failures in 2 s"
+      assert count <= 6, "#{count} failures in 2 s: the backoff is not growing"
+    end
+  end
+
+  # T4: a success resets. Three failures, then a success: the next sweep waits
+  # the full `interval_ms` (not a backoff step), and the failure after it
+  # retries at the FIRST backoff step (25..50 ms), not the fifth (400..800 ms).
+  for {label, mod, extra} <- [
+        {"EpisodeDiscovery", EpisodeDiscovery, [profile_ids: []]},
+        {"AnalyticsSync", AnalyticsSync, [start: true]}
+      ] do
+    @mod mod
+    @extra extra
+    test "#{label} resets its backoff after a successful sweep" do
+      name = unique(:reset)
+      parent = self()
+      calls = :counters.new(1, [])
+
+      sweep = fn ->
+        :counters.add(calls, 1, 1)
+        n = :counters.get(calls, 1)
+        send(parent, {:sweep_call, n, System.monotonic_time(:millisecond)})
+        if n in [1, 2, 3, 5], do: raise(DBConnection.ConnectionError, @checkout_timeout)
+        :ok
+      end
+
+      opts =
+        [
+          name: name,
+          boot_sweep: true,
+          boot_delay_ms: 10,
+          retry_base_ms: 50,
+          interval_ms: 1_500,
+          notify: self(),
+          sweep: sweep
+        ] ++ @extra
+
+      start_supervised!(Supervisor.child_spec({@mod, opts}, id: name))
+
+      assert_receive {:sweep_call, 4, _}, 3_000
+      refute_receive {:sweep_call, 5, _}, 1_000
+      assert_receive {:sweep_call, 5, t5}, 2_000
+      assert_receive {:sweep_call, 6, t6}, 1_000
+      assert t6 - t5 < 300, "retry after a reset took #{t6 - t5} ms: the backoff was not reset"
+    end
+  end
+
+  defp count_failures(worker, deadline, n) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:background_sweep_failed, ^worker, _} -> count_failures(worker, deadline, n + 1)
+    after
+      remaining -> n
+    end
   end
 
   defp unique(tag), do: :"#{inspect(__MODULE__)}.#{tag}.#{System.unique_integer([:positive])}"

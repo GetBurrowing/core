@@ -19,6 +19,7 @@ defmodule Platform.Social.EpisodeDiscovery do
   import Ecto.Query
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Files.File, as: SourceFile
   alias Platform.Social.{Clip, ClipJob, ClipJobs, ClipRender, EpisodePipeline, Post, Profile}
@@ -127,36 +128,58 @@ defmodule Platform.Social.EpisodeDiscovery do
 
   @impl true
   def init(opts) do
+    interval_ms = Keyword.get(opts, :interval_ms, Keyword.get(config(), :interval_ms, 15_000))
+
     state = %{
       profile_ids: Keyword.get(opts, :profile_ids),
-      interval_ms: Keyword.get(opts, :interval_ms, Keyword.get(config(), :interval_ms, 15_000)),
+      interval_ms: interval_ms,
       notify: Keyword.get(opts, :notify),
       # Fault seam (task 01a2522c): a 0-arity function that replaces the timed
       # sweep for THIS instance only. Read from opts, never app env, so one
       # test's fault cannot reach another test or the application's worker.
-      sweep: Keyword.get(opts, :sweep)
+      sweep: Keyword.get(opts, :sweep),
+      retry_base_ms:
+        Keyword.get(
+          opts,
+          :retry_base_ms,
+          if(is_integer(interval_ms), do: interval_ms, else: 5_000)
+        ),
+      failures: 0
     }
 
-    schedule(state)
+    # The boot sweep is DELAYED (jittered) and never synchronous: a sweep in
+    # init/handle_continue that raises during a database stall crash-loops
+    # the worker and spends Social's whole restart budget (task 01a2522c).
+    if Keyword.get(opts, :boot_sweep, Keyword.get(config(), :boot_sweep, true)) do
+      boot_delay_ms =
+        Keyword.get(opts, :boot_delay_ms, Keyword.get(config(), :boot_delay_ms, 5_000))
 
-    if Keyword.get(opts, :boot_sweep, Keyword.get(config(), :boot_sweep, true)),
-      do: {:ok, state, {:continue, :sweep}},
-      else: {:ok, state}
-  end
+      Process.send_after(self(), :sweep, BackgroundSweep.boot_delay(boot_delay_ms))
+    else
+      schedule(state)
+    end
 
-  @impl true
-  def handle_continue(:sweep, state) do
-    timed_sweep(state)
-    {:noreply, state}
+    {:ok, state}
   end
 
   @impl true
   def handle_info(:sweep, state) do
-    timed_sweep(state)
-    schedule(state)
-    {:noreply, state}
+    case BackgroundSweep.run(__MODULE__, fn -> timed_sweep(state) end, state.notify) do
+      {:ok, _} ->
+        state = %{state | failures: 0}
+        schedule(state)
+        {:noreply, state}
+
+      {:error, _exception} ->
+        failures = state.failures + 1
+        delay = BackgroundSweep.retry_delay(state.retry_base_ms, failures)
+        Process.send_after(self(), :sweep, delay)
+        {:noreply, %{state | failures: failures}}
+    end
   end
 
+  # Synchronous and deliberately NOT rescued: sweep_now/1 callers and tests
+  # want the raise.
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, reconcile(state), state}
 
