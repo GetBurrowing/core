@@ -87,8 +87,10 @@ defmodule PlatformWeb.RuntimeChannel do
       {client_info, declared?} = resolve_client_info(params)
       socket = assign(socket, :client_info, client_info)
 
-      # Load the row ONCE and stash it. It drives the last_connected_at
-      # touch, the client_info persist and the connect log line below, and
+      # Load the row ONCE and stash it. It drives the throttled
+      # last_connected_at touch and the changed-only client_info persist
+      # (both compare against this struct, so an unchanged rejoin needs no
+      # write), the connect log line below, and
       # — via the `:runtime` assign — the bundle-scoped `capabilities`
       # push in handle_info(:send_capabilities, _). A nil here means the
       # row vanished between RuntimeSocket.connect/3 and join/3; the join
@@ -97,19 +99,18 @@ defmodule PlatformWeb.RuntimeChannel do
       runtime = Federation.get_runtime(socket.assigns.runtime_pk)
       socket = assign(socket, :runtime, runtime)
 
-      # Ensure the runtime's agent has a last_connected_at timestamp
       if runtime do
-        Platform.Agents.AgentRuntime.changeset(runtime, %{
-          last_connected_at: DateTime.utc_now()
-        })
-        |> Platform.Repo.update()
+        # At most one write per interval; a rejoin loop inside it issues no
+        # query here at all (task 01a2522c).
+        _ = Federation.touch_last_connected(runtime)
 
         # Persist client_info only when the joining runtime actually
         # declared something. Legacy bridges that connect without a
         # client_info payload stay "unknown"/absent so we can tell the
         # difference between "they explicitly said unknown" and "we
-        # haven't heard from them yet".
-        if declared? do
+        # haven't heard from them yet". A declaration identical to the
+        # stored one is not written again (task 01a2522c).
+        if declared? and client_info_changed?(runtime, client_info) do
           persist_client_info(runtime, client_info)
         end
 
@@ -1344,60 +1345,27 @@ defmodule PlatformWeb.RuntimeChannel do
 
   defp normalize_features(_), do: []
 
-  defp persist_client_info(runtime, %{
-         product: product,
-         version: version,
-         build: build,
-         build_error: build_error,
-         started_at: started_at,
-         features: features
-       }) do
+  # True when the declared client_info differs from the stored one in any
+  # key `persist_client_info/2` writes. `last_seen_at` is excluded: it is
+  # stamped fresh on every write, so comparing it would make every join a
+  # change. It therefore now means "when client_info last changed or was
+  # first recorded", not "the latest join". Nothing reads it for freshness;
+  # presence `last_seen_at` is a different field.
+  defp client_info_changed?(runtime, client_info) do
+    stored = (runtime.metadata || %{})["client_info"]
+
+    not is_map(stored) or
+      Map.delete(stored, "last_seen_at") != stored_client_info(client_info)
+  end
+
+  defp persist_client_info(runtime, client_info) do
     payload = %{
-      "client_info" => %{
-        "product" => product,
-        "version" => version,
-        # `build` and `started_at` together answer "is the capability we
-        # shipped actually loaded in this process?" — which `version`
-        # alone cannot, because a plugin release only takes effect when
-        # the client process restarts.
-        #
-        # Both are written unconditionally, including as nil, and both
-        # follow the replace-not-merge rule described below: a process
-        # that rejoins on an older build must LOSE its newer claim.
-        #
-        # `started_at` is stored as an ISO8601 string (jsonb has no
-        # timestamp type); `AgentRuntime.client_started_at/1` parses it
-        # back. It is the CLIENT PROCESS start time and is deliberately
-        # NOT the same fact as `last_seen_at` below, presence
-        # `connected_at`, or the `last_connected_at` column — those are
-        # connection ages and reset on a reconnect that never restarted
-        # anything.
-        "build" => build,
-        # Why there is no `build` (client-reported, or core's rejection of an
-        # unusable one); nil whenever `build` is set. Same replace-not-merge
-        # rule: a rejoin that reports a build clears a prior error, and a
-        # rejoin that reports an error LOSES the prior build.
-        # `AgentRuntime.client_build_status/1` reads the pair.
-        "build_error" => build_error,
-        "started_at" => started_at && DateTime.to_iso8601(started_at),
-        # `features` is ALWAYS written, including as `[]`.
-        #
-        # `Federation.update_metadata/2` is shallow at the top level, so
-        # setting "client_info" REPLACES the whole nested map. A runtime
-        # that downgrades to a build without the capability and rejoins
-        # therefore loses its recorded claim. That is CORRECT, not a bug:
-        # it genuinely no longer has the capability.
-        #
-        # Do NOT "fix" this by deep-merging to preserve `features` — that
-        # would let a stale claim outlive the build that earned it, which
-        # destroys the only property this record exists to provide. The
-        # separate case of a legacy client that sends no `client_info` at
-        # all is handled by the `declared?` gate in join/3, which skips
-        # this write entirely so "never told us" stays distinguishable
-        # from "told us it lacks the feature".
-        "features" => features,
-        "last_seen_at" => DateTime.utc_now() |> DateTime.to_iso8601()
-      }
+      "client_info" =>
+        Map.put(
+          stored_client_info(client_info),
+          "last_seen_at",
+          DateTime.utc_now() |> DateTime.to_iso8601()
+        )
     }
 
     case Federation.update_metadata(runtime, payload) do
@@ -1409,5 +1377,60 @@ defmodule PlatformWeb.RuntimeChannel do
 
         :ok
     end
+  end
+
+  # The client_info map as stored, minus `last_seen_at`.
+  defp stored_client_info(%{
+         product: product,
+         version: version,
+         build: build,
+         build_error: build_error,
+         started_at: started_at,
+         features: features
+       }) do
+    %{
+      "product" => product,
+      "version" => version,
+      # `build` and `started_at` together answer "is the capability we
+      # shipped actually loaded in this process?" — which `version`
+      # alone cannot, because a plugin release only takes effect when
+      # the client process restarts.
+      #
+      # Both are written unconditionally, including as nil, and both
+      # follow the replace-not-merge rule described below: a process
+      # that rejoins on an older build must LOSE its newer claim.
+      #
+      # `started_at` is stored as an ISO8601 string (jsonb has no
+      # timestamp type); `AgentRuntime.client_started_at/1` parses it
+      # back. It is the CLIENT PROCESS start time and is deliberately
+      # NOT the same fact as the stored `last_seen_at`, presence
+      # `connected_at`, or the `last_connected_at` column — those are
+      # connection ages and reset on a reconnect that never restarted
+      # anything.
+      "build" => build,
+      # Why there is no `build` (client-reported, or core's rejection of an
+      # unusable one); nil whenever `build` is set. Same replace-not-merge
+      # rule: a rejoin that reports a build clears a prior error, and a
+      # rejoin that reports an error LOSES the prior build.
+      # `AgentRuntime.client_build_status/1` reads the pair.
+      "build_error" => build_error,
+      "started_at" => started_at && DateTime.to_iso8601(started_at),
+      # `features` is ALWAYS written, including as `[]`.
+      #
+      # `Federation.update_metadata/2` is shallow at the top level, so
+      # setting "client_info" REPLACES the whole nested map. A runtime
+      # that downgrades to a build without the capability and rejoins
+      # therefore loses its recorded claim. That is CORRECT, not a bug:
+      # it genuinely no longer has the capability.
+      #
+      # Do NOT "fix" this by deep-merging to preserve `features` — that
+      # would let a stale claim outlive the build that earned it, which
+      # destroys the only property this record exists to provide. The
+      # separate case of a legacy client that sends no `client_info` at
+      # all is handled by the `declared?` gate in join/3, which skips
+      # this write entirely so "never told us" stays distinguishable
+      # from "told us it lacks the feature".
+      "features" => features
+    }
   end
 end
