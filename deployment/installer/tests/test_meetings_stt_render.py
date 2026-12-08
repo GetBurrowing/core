@@ -69,6 +69,8 @@ from burrow_install.validate import validate, warnings
 # versions.env's burrow-cli comment and BURROW_CLI_REF, neither a meetings name.
 # The core-postgres digest pin (core task 01a2557e) re-pinned all three: the
 # one changed line in each is the core-postgres image, not a meetings name.
+# Its stage 2 (the updater's db_safe guard) re-pinned the user-data hash: the
+# only new lines are in the embedded updater.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -78,7 +80,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "96f5fb9ae71272384b608a1651e4b2a6e114959a2472fead0e1959c512cfedaf",
+    ): "76dcc592fca5570e224a238fdea48056fd8f9f97bad53415ed2a9ee10d297feb",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

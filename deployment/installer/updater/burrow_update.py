@@ -56,6 +56,11 @@ CORE_MOUNT = CORE_DIR + ":/run/burrow/updater/core:rw"
 STATUS_MOUNT = OUTBOX + ":/run/burrow/updater/status:ro"
 CORE_SERVICE = "core-platform"
 PG_CONTAINER = "core-postgres"
+# The database service. This updater never moves it (core task 01a2557e):
+# db_safe() below refuses, inside docker(), every argv that could pull,
+# recreate, stop or remove it or its image.
+DB_SERVICE = "core-postgres"
+DB_IMAGE_MARK = "pgvector"
 PG_USER = "core_platform"
 PG_DB = "core_platform"
 CORE_UID = 1000
@@ -311,7 +316,87 @@ def run(argv, cwd=None, stdout=None, timeout=1800):
     return proc.returncode, out, proc.stderr.decode("utf-8", "replace")
 
 
+# compose subcommands that can create, recreate, stop or remove a container
+# or replace its image. Each must name its services; none may name DB_SERVICE.
+_COMPOSE_MOVES = {
+    "up", "pull", "create", "restart", "stop", "rm", "down", "kill", "start", "run",
+    "build", "pause", "unpause", "scale", "watch",
+}  # fmt: skip
+# Read-only top-level verbs that may name the database.
+_READ_ONLY = {"inspect", "ps", "logs", "top", "stats", "port", "version", "info"}
+# The configured core repo (set by Updater from updater.env): the only repo a
+# pull may name. None until a config is loaded, so no pull is allowed before.
+_CORE_REPO = None
+
+
+def db_safe(argv, core_repo=None):
+    """False for a docker argv (after ``docker``) that could move the database.
+
+    The database (DB_SERVICE, a pgvector image) changes only through the
+    installer's documented upgrade step, never through this updater. Refused:
+    a pull outside the configured core repo; a compose up/pull/create/restart/
+    stop/rm/down (and the like) that names DB_SERVICE or names no service;
+    compose up without --no-deps; compose down; rm/stop/restart/kill (any
+    non-read-only verb) naming DB_SERVICE; image rm/rmi/prune of a pgvector ref
+    or prune -a. Allowed against the database: ``exec core-postgres psql`` and
+    ``exec core-postgres pg_dump`` only.
+    """
+    argv = [str(a) for a in argv]
+    if not argv:
+        return True
+    repo = core_repo if core_repo is not None else _CORE_REPO
+    verb, rest = argv[0], argv[1:]
+
+    def names_db(args):
+        return any(DB_SERVICE in a or DB_IMAGE_MARK in a for a in args)
+
+    if verb == "exec":
+        operands = [a for a in rest if not a.startswith("-")]
+        if operands and operands[0] == DB_SERVICE:
+            return len(operands) > 1 and operands[1] in ("psql", "pg_dump")
+        return not names_db(operands[:1])
+    if verb == "pull":
+        refs = [a for a in rest if not a.startswith("-")]
+        return (
+            len(refs) == 1
+            and bool(repo)
+            and not names_db(refs)
+            and refs[0].startswith((repo + "@", repo + ":"))
+        )
+    if verb == "compose":
+        flags = [a for a in rest if a.startswith("-")]
+        operands = [a for a in rest if not a.startswith("-")]
+        if not operands:
+            return True
+        sub, services = operands[0], operands[1:]
+        if sub == "down":
+            return False
+        if sub in _COMPOSE_MOVES:
+            if not services or names_db(services):
+                return False
+            if sub == "up" and "--no-deps" not in flags:
+                return False
+            return True
+        return not names_db(rest)
+    if verb in ("image", "system", "container"):
+        sub = rest[0] if rest else ""
+        if sub == "prune" and any(a in ("-a", "--all") for a in rest):
+            return False
+        if verb == "image" and sub in ("inspect", "ls", "list", "history"):
+            return True
+        if verb == "container" and sub in ("inspect", "ls", "list", "logs", "top"):
+            return True
+        return not names_db(rest[1:])
+    if verb in _READ_ONLY:
+        return True
+    return not names_db(rest)
+
+
 def docker(*args, **kw):
+    if not db_safe(args):
+        verb = " ".join(str(a) for a in args[:2])
+        print(f"burrow-update: refused docker {verb}: database_untouchable", file=sys.stderr)
+        raise Refused("database_untouchable")
     return run([os.environ.get("BURROW_UPDATE_DOCKER", "/usr/bin/docker"), *args], **kw)
 
 
@@ -496,6 +581,8 @@ def remove_any(path):
 
 class Updater:
     def __init__(self, cfg, mode):
+        global _CORE_REPO
+        _CORE_REPO = cfg["repo"]  # the only repo docker() lets a pull name
         self.cfg = cfg
         self.mode = mode
         self.status = read_json(P(STATE + "/status.json"), None) or json.loads(
@@ -934,6 +1021,10 @@ def main(argv=None):
         updater = Updater(cfg, mode)
         try:
             updater.run()
+        except Refused as exc:
+            # docker() refused a database move (logged there) and ran nothing.
+            updater.status["error"] = str(exc)
+            return 1
         finally:
             updater.save()
         print(f"burrow-update: {updater.status['last_result']}")
