@@ -37,6 +37,45 @@ defmodule Platform.Regression.InstallIdentityShapeDiagnosticTest do
     assert apply(@diagnostic, :when_hits, ["abc", [{0, 3}], raises]) == "diagnostic unavailable"
   end
 
+  test "context names the enclosing tag and attribute without the hit bytes" do
+    context = fn html, hits -> apply(@diagnostic, :context, [html, hits]) end
+    org = Scanner.published_org_token()
+    token = "Zq" <> String.capitalize(org) <> "Qx7"
+
+    cases = [
+      {~s(<head><meta name="csrf-token" content="ab-#{token}-cd"></head>), "meta@content"},
+      {~s(<div id="phx-1" data-phx-session="SFMyNTY.#{token}.sig" class="x">),
+       "div@data-phx-session"},
+      {~s(<div id="phx-#{token}" data-phx-main>), "div@id"},
+      {~s(<p class="note">plain #{token} words</p>), "text"},
+      {~s(<p>plain</p><#{org}-tag class="x">), "unnamed@name"}
+    ]
+
+    for {html, expected} <- cases do
+      hits = Scanner.hits(html)
+      assert [_ | _] = hits, "no hit to label in #{expected} case"
+      output = context.(html, hits)
+      assert output == Enum.map_join(hits, "; ", fn _ -> expected end)
+      # booleans, so a failure message cannot print the term
+      discloses? = String.contains?(String.downcase(output), org) or output =~ token
+      refute discloses?, "context output carries the hit bytes in the #{expected} case"
+    end
+
+    html = ~s(<p class="note">plain #{token} words</p>)
+    [{start, len}] = hits = Scanner.hits(html)
+    at_plant? = binary_part(html, start, len) == String.capitalize(org)
+    assert at_plant?, "the plain-text hit is not the planted span"
+
+    discloses? =
+      apply(@diagnostic, :disclose, [html, hits]) ==
+        "bytes=#{String.capitalize(org)} run=#{token}"
+
+    assert discloses?, "disclose/2 did not return the hit bytes and their run"
+
+    assert context.(html, List.duplicate({start, len}, 10)) =~ "+more"
+    assert context.(html, [{byte_size(html), 3}]) == "unknown"
+  end
+
   test "run boundaries and truncated sides use fixed categories" do
     describe = fn html, hits -> apply(@diagnostic, :describe, [html, hits]) end
 
