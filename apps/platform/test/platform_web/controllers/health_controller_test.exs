@@ -471,12 +471,35 @@ defmodule PlatformWeb.HealthControllerTest do
     # restart intensity and gives up, as a module's top supervisor would.
     defp give_up!(app) do
       {:ok, sup} = :application.get_supervisor(app)
+      give_up_sup!(sup)
+    end
+
+    # Returns on the top supervisor's :DOWN only. The application controller
+    # drops the application later, a few process hops away (the master's
+    # loop_it process exits, the master exits, the controller handles the
+    # master's EXIT), so a read of Application.started_applications/0 right
+    # after this can still list the application. Use await_stopped!/2 for that.
+    defp give_up_sup!(sup) do
       ref = Process.monitor(sup)
 
       ExUnit.CaptureLog.capture_log(fn ->
         Enum.each(1..10, fn _ -> kill_child(sup) end)
         assert_receive {:DOWN, ^ref, :process, ^sup, :shutdown}, 2_000
       end)
+    end
+
+    # Waits until the application controller no longer lists `app` as started.
+    defp await_stopped!(app, timeout_ms \\ 2_000) do
+      Enum.find_value(1..max(div(timeout_ms, 10), 1), fn _ ->
+        if List.keymember?(Application.started_applications(), app, 0),
+          do: Process.sleep(10) && nil,
+          else: true
+      end) ||
+        flunk(
+          "#{inspect(app)} was still in Application.started_applications/0 #{timeout_ms} ms " <>
+            "after its top supervisor went DOWN: the application controller never handled " <>
+            "the application master's exit"
+        )
     end
 
     defp kill_child(sup) do
@@ -502,12 +525,48 @@ defmodule PlatformWeb.HealthControllerTest do
          %{conn: conn, app: app, key: key} do
       Application.put_env(:platform, :extensions, [ProbeExtension])
       give_up!(app)
-      refute List.keymember?(Application.started_applications(), app, 0)
+      # /health reads the application controller's started list, which lags
+      # the supervisor's :DOWN by a few process hops; wait on the controller.
+      await_stopped!(app)
 
       body = health_body(conn)
       assert body["status"] == "ok"
       assert body["modules"] == %{key => "stopped"}
       assert is_binary(body["commit"])
+    end
+
+    # /health reads the application controller's started list, so it can read
+    # "running" for an instant after the top supervisor dies, until the
+    # controller handles the master's exit. That lag is transient and the next
+    # read is right; do not "fix" ModuleAppWatch.states/0 by reading the
+    # supervisor instead. This holds the master to read the window
+    # deterministically.
+    test "/health reads running until the application master exits (control, task 01a2547d)",
+         %{conn: conn, app: app, key: key} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      # Both pids before the hold: get_supervisor is a call to the master.
+      master = :application_controller.get_master(app)
+      {:ok, sup} = :application.get_supervisor(app)
+
+      # The BIF, not :sys.suspend: the master's main loop is a bare receive.
+      # Suspending the controller instead would block /health itself. If this
+      # process dies mid-hold, its suspends are released automatically, so the
+      # on_exit Application.stop cannot wedge on a held master.
+      true = :erlang.suspend_process(master)
+
+      try do
+        give_up_sup!(sup)
+        assert health_body(conn)["modules"] == %{key => "running"}
+        assert_raise ExUnit.AssertionError, fn -> await_stopped!(app, 100) end
+      after
+        true = :erlang.resume_process(master)
+      end
+
+      await_stopped!(app)
+      body = health_body(conn)
+      assert body["status"] == "ok"
+      assert body["modules"] == %{key => "stopped"}
     end
 
     test "no modules configured omits the key", %{conn: conn} do
