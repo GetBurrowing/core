@@ -436,5 +436,31 @@ describe("PluginStyleHold", () => {
       mount(other, undefined, { win: history({ pluginHostScroll: { path: "/m/other", top: 600 } }) })
       expect(other.host.scrollTop).toBe(0)
     })
+
+    it("keeps trying on the next frames while the plugin's content has not arrived yet", () => {
+      const env = setup([], { holding: false })
+      env.host.addEventListener = () => {}
+      // A host that clamps scrollTop to what its content allows.
+      let max = 0
+      let top = 0
+      Object.defineProperty(env.host, "scrollTop", {
+        get: () => top,
+        set: (v) => {
+          top = Math.min(v, max)
+        },
+      })
+      const frames = []
+      mount(env, undefined, {
+        win: history({ pluginHostScroll: { path: "/m/sheets", top: 600 } }),
+        raf: (fn) => frames.push(fn),
+      })
+      expect(top).toBe(0)
+      frames.shift()()
+      expect(top).toBe(0)
+      max = 2000 // the nested view joined
+      frames.shift()()
+      expect(top).toBe(600)
+      expect(frames).toEqual([])
+    })
   })
 })

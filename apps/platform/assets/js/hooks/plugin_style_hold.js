@@ -39,6 +39,7 @@ export const HOLD_BOUND_MS = 15000
 const HOLD_ATTR = "data-plugin-hold"
 const SCROLL_KEY = "pluginHostScroll"
 const SCROLL_SAVE_MS = 150
+const RESTORE_FRAMES = 120
 
 function absoluteHref(link) {
   return link.href || link.getAttribute("href")
@@ -74,6 +75,7 @@ export function createPluginStyleHold({
   fetchFn = (...args) => globalThis.fetch(...args),
   setTimer = (fn, ms) => globalThis.setTimeout(fn, ms),
   clearTimer = (id) => globalThis.clearTimeout(id),
+  raf = globalThis.requestAnimationFrame?.bind(globalThis),
 } = {}) {
   return {
     mounted() {
@@ -215,10 +217,21 @@ export function createPluginStyleHold({
       return loc ? `${loc.pathname}${loc.search}` : ""
     },
 
+    // The nested plugin view joins on its own, so its content can arrive
+    // after this hook mounts or releases: retry on the next frames (up to
+    // RESTORE_FRAMES) until the host is tall enough to reach the position.
     restoreScroll() {
       const saved = win?.history?.state?.[SCROLL_KEY]
       if (!saved || saved.path !== this.entryPath() || !this.host) return
-      if (typeof saved.top === "number" && saved.top > 0) this.host.scrollTop = saved.top
+      if (typeof saved.top !== "number" || saved.top <= 0) return
+      let frames = 0
+      const attempt = () => {
+        if (this.destroyedAt) return
+        this.host.scrollTop = saved.top
+        if (Math.abs(this.host.scrollTop - saved.top) <= 1) return
+        if (frames++ < RESTORE_FRAMES && raf) raf(attempt)
+      }
+      attempt()
     },
 
     // F3c: the content in view stays where it was when a late stylesheet
