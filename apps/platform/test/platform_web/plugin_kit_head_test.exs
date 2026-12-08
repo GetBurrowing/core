@@ -90,11 +90,20 @@ defmodule PlatformWeb.PluginKitHeadTest do
        %{conn: conn} do
     admin = user!(Tenancy.get_org_by_slug!("acme").id, "admin")
 
+    # The plugins directory is set before the first render, with no plugin in
+    # it: /admin shows its Plugins card whenever runtime plugins are switched
+    # on (`Platform.Plugins.Config.enabled?/0`), so setting the directory
+    # between the renders would add that card to the difference. What is
+    # measured is loading one plugin, nothing else.
+    root = PluginFixtures.plugins_dir!()
+    assert Platform.Plugins.Registry.active_entries() == []
+
     before = conn |> admin_html(admin) |> normalise()
     assert before =~ "/assets/css/app"
     refute before =~ "plugin-kit"
 
-    load_kit_probe!()
+    PluginFixtures.copy_fixture!(root, "kit_probe")
+    {:ok, _module} = Loader.load(root, "kit_probe")
     after_ = conn |> admin_html(admin) |> normalise()
 
     diff = List.myers_difference(String.split(before, "\n"), String.split(after_, "\n"))
