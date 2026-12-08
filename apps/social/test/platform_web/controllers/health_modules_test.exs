@@ -3,8 +3,8 @@ defmodule PlatformWeb.HealthModulesTest do
   `GET /health` reports the REAL Social module's state (task 01a252b4):
   "running", then "stopped" once Social's own supervisor gives up, while the
   overall status stays "ok", the response stays 200 and core keeps running.
-  The decision: 0055-extension-contract-and-build-time-modules.md § A module
-  cannot halt the node.
+  The decision is in
+  0055-extension-contract-and-build-time-modules.md § A module cannot halt the node
 
   `async: false`: it takes the REAL `:social` application down and starts it
   again (as `Platform.Social.ModuleAppStopAlertTest` does), so it must not

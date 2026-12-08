@@ -50,12 +50,13 @@ defmodule PlatformWeb.HealthController do
   # and `Application.started_applications/0`. A module not in the build is
   # absent, never "stopped"; with no modules the key is omitted, so a
   # core-only body is unchanged. Status stays 200 and `status` stays "ok"
-  # whatever a module's state: a stopped module leaves core serving
-  # (0055-extension-contract-and-build-time-modules.md § A module cannot halt
-  # the node), so it must not make a status-only probe restart core. If the
-  # read itself raises, `modules` is "unavailable" (never dropped, which would
-  # read as a build with no modules) and one warning names only the exception
-  # module.
+  # whatever a module's state: a stopped module leaves core serving, so it
+  # must not make a status-only probe restart core. See
+  # 0055-extension-contract-and-build-time-modules.md § A module cannot halt the node
+  #
+  # If the read itself raises, `modules` is "unavailable" (never dropped, which
+  # would read as a build with no modules) and one warning names only the
+  # exception module.
   def index(conn, params) do
     body = %{
       status: "ok",
