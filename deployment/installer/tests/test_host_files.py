@@ -38,6 +38,14 @@ REGISTRY_AUTH = os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json")
 FIXTURE_REF = "0123456789abcdef0123456789abcdef01234567"
 FETCH_PATH = f"{templates.INSTALL_ROOT}/{host_files.FETCH_BIN}"
 STACK_UNIT_PATH = f"/etc/systemd/system/{templates.STACK_UNIT_NAME}"
+RETRY_UNIT_PATH = f"/etc/systemd/system/{host_files.RETRY_UNIT_NAME}"
+# runcmd[0] in fetch mode, exactly (task 01a2573f).
+FETCH_LINE = (
+    f"{FETCH_PATH} || {{ rc=$?; systemctl daemon-reload; "
+    "systemctl enable burrow-host-files.service; "
+    'if [ "$rc" = 75 ]; then systemctl start --no-block burrow-host-files.service; fi; '
+    "exit 1; }"
+)
 
 S3 = {
     "target": "s3-compatible",
@@ -192,6 +200,17 @@ echo "$1" >> "$FAKE_SLEEP_LOG"
 """
 
 
+FAKE_SYSTEMCTL = """#!/bin/sh
+# Test double: logs its argv, one call per line, to FAKE_SYSTEMCTL_LOG.
+echo "$*" >> "$FAKE_SYSTEMCTL_LOG"
+"""
+
+
+def unit_values(unit, key):
+    """Every value of ``key=`` in a unit's text, in order."""
+    return [line[len(key) + 1 :] for line in unit.split("\n") if line.startswith(key + "=")]
+
+
 def stat_or_none(path):
     return os.stat(path) if os.path.exists(path) else None
 
@@ -232,7 +251,7 @@ class FetchModeRender(unittest.TestCase):
                 self.assertNotIn(dest, self.fetch, "a fetched entry must leave write_files")
         # Everything else is unchanged, except the new script and the stack unit.
         rest_inline = {p: v for p, v in self.inline.items() if p not in bundled}
-        rest_fetch = {p: v for p, v in self.fetch.items() if p != FETCH_PATH}
+        rest_fetch = {p: v for p, v in self.fetch.items() if p not in (FETCH_PATH, RETRY_UNIT_PATH)}
         self.assertEqual(sorted(rest_inline), sorted(rest_fetch))
         for path in rest_inline:
             # Secret files (0600) hold values generated per render; never diffed.
@@ -242,7 +261,10 @@ class FetchModeRender(unittest.TestCase):
         self.assertEqual(self.fetch[FETCH_PATH][1], "0755")
 
     def test_fetch_runs_first_and_stack_checks_the_stamp_first(self):
-        self.assertEqual(runcmd(self.fetch_ud)[0], f"{FETCH_PATH} || exit 1")
+        # Was f"{FETCH_PATH} || exit 1" before task 01a2573f: the failure
+        # branch now enables (and after a download failure starts) the
+        # retry unit, still ending runcmd with exit 1.
+        self.assertEqual(runcmd(self.fetch_ud)[0], FETCH_LINE)
         self.assertEqual(runcmd(self.fetch_ud)[1:], runcmd(self.inline_ud))
         unit = self.fetch[STACK_UNIT_PATH][0].split("\n")
         pre = [line for line in unit if line.startswith("ExecStartPre=")]
@@ -254,28 +276,130 @@ class FetchModeRender(unittest.TestCase):
         # cloud-init writes runcmd as ONE sh script: a str entry verbatim, an
         # argv list shell-quoted. With the fetch failing, the script must exit
         # non-zero (cloud-init then reports the runcmd failure) and run
-        # nothing after it. Every other entry is replaced by a harmless echo.
+        # nothing after it. Every other entry is replaced by a harmless echo;
+        # a fake systemctl logs what the failure branch asks of systemd.
         with tempfile.TemporaryDirectory() as tmp:
             log = os.path.join(tmp, "ran")
-            lines = ["#!/bin/sh"]
-            for entry in runcmd(self.fetch_ud):
-                if isinstance(entry, str):
-                    lines.append(entry.replace(FETCH_PATH, "false"))
-                else:
-                    lines.append(f"echo {shlex.quote(shlex.join(entry))} >> {shlex.quote(log)}")
-            script = os.path.join(tmp, "runcmd")
-            with open(script, "w", encoding="utf-8") as handle:
-                handle.write("\n".join(lines) + "\n")
-            result = subprocess.run(["sh", script], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 1)
-            self.assertFalse(os.path.exists(log), "nothing after a failed fetch may run")
-            # Positive control: with the fetch succeeding, everything runs.
-            with open(script, "w", encoding="utf-8") as handle:
-                handle.write("\n".join(lines).replace("false || exit 1", "true || exit 1") + "\n")
-            result = subprocess.run(["sh", script], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0)
+            ctl_log = os.path.join(tmp, "systemctl")
+            bindir = os.path.join(tmp, "bin")
+            os.makedirs(bindir)
+            fake = os.path.join(bindir, "systemctl")
+            with open(fake, "w", encoding="utf-8") as handle:
+                handle.write(FAKE_SYSTEMCTL)
+            os.chmod(fake, 0o755)
+            env = dict(os.environ, FAKE_SYSTEMCTL_LOG=ctl_log)
+            env["PATH"] = bindir + os.pathsep + env["PATH"]
+
+            def run(fetch):
+                for path in (log, ctl_log):
+                    if os.path.exists(path):
+                        os.unlink(path)
+                lines = ["#!/bin/sh"]
+                for entry in runcmd(self.fetch_ud):
+                    if isinstance(entry, str):
+                        lines.append(entry.replace(FETCH_PATH, fetch))
+                    else:
+                        line = f"echo {shlex.quote(shlex.join(entry))} >> {shlex.quote(log)}"
+                        lines.append(line)
+                script = os.path.join(tmp, "runcmd")
+                with open(script, "w", encoding="utf-8") as handle:
+                    handle.write("\n".join(lines) + "\n")
+                result = subprocess.run(["sh", script], capture_output=True, text=True, env=env)
+                calls = []
+                if os.path.exists(ctl_log):
+                    with open(ctl_log, encoding="utf-8") as handle:
+                        calls = handle.read().splitlines()
+                return result.returncode, os.path.exists(log), calls
+
+            unit = host_files.RETRY_UNIT_NAME
+            # A download failure: enable the retry unit and start it now.
+            self.assertEqual(
+                run("sh -c 'exit 75'"),
+                (1, False, ["daemon-reload", f"enable {unit}", f"start --no-block {unit}"]),
+            )
+            # A mismatch: enable only; nothing retries this boot.
+            self.assertEqual(
+                run("sh -c 'exit 65'"), (1, False, ["daemon-reload", f"enable {unit}"])
+            )
+            # Positive control: with the fetch succeeding, everything runs and
+            # the failure branch never calls systemctl.
+            rc, ran, calls = run("true")
+            self.assertEqual((rc, calls), (0, []))
             with open(log, encoding="utf-8") as handle:
                 self.assertEqual(len(handle.read().splitlines()), len(runcmd(self.fetch_ud)) - 1)
+
+    def test_retry_unit_text(self):
+        self.assertIn(RETRY_UNIT_PATH, self.fetch)
+        self.assertNotIn(RETRY_UNIT_PATH, self.inline)
+        self_hosted = write_files(render_user_data(self_hosted_raw(), host_files_ref=FIXTURE_REF))
+        self.assertNotIn(RETRY_UNIT_PATH, self_hosted)
+        text, perms = self.fetch[RETRY_UNIT_PATH]
+        self.assertEqual(perms, "0644")
+        lines = text.split("\n")
+        self.assertIn(f"ConditionPathExists=!{host_files.OK_STAMP}", lines)
+        self.assertIn("Type=oneshot", lines)
+        self.assertIn(f"ExecStart={FETCH_PATH} --retry", lines)
+        self.assertEqual(unit_values(text, "After"), ["network-online.target"])
+        self.assertEqual(unit_values(text, "Wants"), ["network-online.target"])
+        self.assertEqual(unit_values(text, "WantedBy"), ["multi-user.target"])
+        self.assertEqual(unit_values(text, "Restart"), [], "the bound lives in --retry")
+        self.assertEqual(
+            unit_values(text, "ExecStartPost"),
+            ["-" + shlex.join(e) for e in runcmd(self.fetch_ud)[1:]],
+        )
+        # The tail ends by starting the stack, as first boot would have.
+        self.assertEqual(
+            unit_values(text, "ExecStartPost")[-1],
+            f"-systemctl start --no-block {templates.STACK_UNIT_NAME}",
+        )
+        for line in lines:
+            self.assertNotIn("%", line)
+            self.assertNotIn("$", line)
+
+    def test_retry_unit_starts_nothing_blocking_that_could_wait_on_it(self):
+        # ExecStartPost runs inside the retry unit's start job. A blocking
+        # start of a unit ordered after it (or after cloud-init's final
+        # stage, which waits for multi-user.target and so for this unit)
+        # would wait on its own job. No ExecStartPost line may be a blocking
+        # `systemctl start` or `restart`; every unit an `enable --now` starts
+        # must carry no ordering on the retry unit, cloud-init or the boot
+        # targets this unit is part of.
+        tail = unit_values(self.fetch[RETRY_UNIT_PATH][0], "ExecStartPost")
+        started = []
+        for line in tail:
+            argv = shlex.split(line[1:])
+            if argv[0] != "systemctl":
+                continue
+            verb = argv[1]
+            if verb in ("start", "restart", "reload-or-restart", "try-restart"):
+                self.assertIn("--no-block", argv, line)
+            if verb == "enable" and "--now" in argv and "--no-block" not in argv:
+                started += [a for a in argv[2:] if not a.startswith("-")]
+        self.assertTrue(started, "positive control: the worst plan starts timers")
+        for name in started:
+            with self.subTest(unit=name):
+                unit = self.fetch[f"/etc/systemd/system/{name}"][0]
+                for key in ("After", "Requires", "BindsTo", "Requisite"):
+                    for value in unit_values(unit, key):
+                        for bad in ("burrow-host-files", "cloud-", "multi-user.target"):
+                            self.assertNotIn(bad, value, f"{name}: {key}={value}")
+                self.assertEqual(unit_values(unit, "DefaultDependencies"), [])
+
+    def test_a_string_tail_entry_is_refused(self):
+        # A str entry is sh syntax under cloud-init; as an ExecStartPost line
+        # systemd would run it differently, so the render refuses it.
+        with (
+            mock.patch.object(templates, "updater_runcmd", return_value=["echo a && echo b"]),
+            self.assertRaises(AssertionError) as ctx,
+        ):
+            render_user_data(worst_raw(), host_files_ref=FIXTURE_REF)
+        self.assertIn("not an argv list", str(ctx.exception))
+        # Positive control: the same patch with an argv list renders.
+        with mock.patch.object(templates, "updater_runcmd", return_value=[["echo", "a"]]):
+            render_user_data(worst_raw(), host_files_ref=FIXTURE_REF)
+        for bad in (["echo", "100%"], ["echo", "$HOME"]):
+            with self.subTest(entry=bad), self.assertRaises(AssertionError):
+                templates.host_files_unit(mock.Mock(name="plan"), [bad])
 
     def test_fetch_mode_frees_user_data(self):
         self.assertLess(len(self.fetch_ud.encode()), len(self.inline_ud.encode()) - 20_000)
@@ -317,6 +441,7 @@ class FetchScriptRun(unittest.TestCase):
         }
         fetch = write_files(cls.render(host_files_ref=FIXTURE_REF))
         cls.script = fetch[FETCH_PATH][0]
+        cls.retry_unit = fetch[RETRY_UNIT_PATH][0]
         cls.pins = pins(cls.script)
 
     def victim(self):
@@ -585,6 +710,31 @@ class FetchScriptRun(unittest.TestCase):
         self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
         with open(self.stamp, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), text)
+
+    def test_rendered_unit_reboot_retries(self):
+        # Ties the RENDERED retry unit to the script's behaviour: a failed
+        # first boot leaves the unit's condition true; its ExecStart, run as
+        # systemd would on the next boot, completes the fetch; the condition
+        # is then false, so later boots skip the unit.
+        (condition,) = unit_values(self.retry_unit, "ConditionPathExists")
+        self.assertTrue(condition.startswith("!"))
+        guarded = self.root + condition[1:]
+
+        def would_run():
+            return not os.path.exists(guarded)
+
+        self.assertEqual(self.run_script(FAKE_EXIT="22").returncode, 75)
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertTrue(would_run())
+        (exec_start,) = unit_values(self.retry_unit, "ExecStart")
+        argv = shlex.split(exec_start)
+        self.assertEqual(argv[0], FETCH_PATH)
+        self.reset_fakes()
+        result = self.run_script(*argv[1:], timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(self.stamp))
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertFalse(would_run())
 
     def test_unknown_argument_is_refused(self):
         self.assertEqual(self.run_script("--bogus").returncode, 2)
@@ -871,7 +1021,8 @@ class GateAndResolution(unittest.TestCase):
                 inline = write_files(inline_ud)
                 files = write_files(ud)
                 self.assertIn(FETCH_PATH, files)
-                self.assertEqual(runcmd(ud)[0], f"{FETCH_PATH} || exit 1")
+                self.assertEqual(runcmd(ud)[0], FETCH_LINE)
+                self.assertIn(RETRY_UNIT_PATH, files)
                 self.assertIn(f"ExecStartPre={FETCH_PATH} --check", files[STACK_UNIT_PATH][0])
                 fetched = {dest for _sha, _mode, dest, _url in pins(files[FETCH_PATH][0])}
                 for rel in ("bin/burrow-update", "bin/burrow-migrate", *extra):

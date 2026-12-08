@@ -49,6 +49,9 @@ FAILED_MARKER = "/var/lib/burrow/host-files.failed"
 OK_STAMP = "/var/lib/burrow/host-files.ok"
 # --retry's progress: the last failed attempt's line and the next attempt.
 RETRY_STATE = "/var/lib/burrow/host-files.retry"
+# The unit that runs --retry at boot until a fetch completes, then finishes
+# first boot (templates.host_files_unit).
+RETRY_UNIT_NAME = "burrow-host-files.service"
 # Exit codes of a failed fetch (sysexits.h): a mismatch fails closed, a
 # download failure is worth retrying.
 EXIT_MISMATCH = 65  # EX_DATAERR
