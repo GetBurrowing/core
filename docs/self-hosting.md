@@ -62,10 +62,20 @@ images and starts the stack as `burrow-stack.service`. This takes a few minutes.
 A hosted render (`install.hosted = true`) or a render with vendor support access (a `[support]`
 block), with images not preloaded, keeps its user-data small by fetching its host scripts at first boot from the core commit it was rendered
 from, each checked against a sha256 written into user-data. The server needs outbound https at
-first boot for this, as it does for the images. A failed or mismatched fetch stops the install:
-`sudo systemctl status burrow-stack` and `/var/lib/burrow/host-files.failed` name the file. The
-stack starts only after a completed fetch (`/var/lib/burrow/host-files.ok`); it does not rehash
-the files on each start. To compare the installed files with their pins by hand, run
+first boot for this, as it does for the images. The stack starts only after a completed fetch
+(`/var/lib/burrow/host-files.ok`); it does not rehash the files on each start. While the fetch
+has not completed, `sudo systemctl status burrow-stack` and `/var/lib/burrow/host-files.failed`
+name the file that failed.
+
+A download failure is retried without anyone having to act: `burrow-host-files.service` tries
+again 30 s later, doubling the wait up to 15 minutes, for up to 24 attempts, and makes the same
+attempt again at every boot until a fetch completes. It then finishes first boot by enabling and
+starting the stack. A sha256 mismatch stops instead: nothing retries it during that boot, and
+each later boot makes one fresh attempt. `sudo systemctl status burrow-host-files` and
+`/var/lib/burrow/host-files.retry` show the attempt count and when the next attempt runs. To
+retry by hand, run `sudo systemctl start burrow-host-files`.
+
+To compare the installed files with their pins by hand, run
 `sudo /opt/burrow/bin/burrow-host-files --verify`. A fork
 renders with `--host-files-ref <commit sha>` and `--host-files-url-base <https raw-file URL>` so the
 server fetches from the fork instead. By default, first boot fetches the host scripts from the

@@ -12,6 +12,28 @@ later legitimate rewrite of one (``support enable-host`` from a newer
 installer, the agent host's unit template) cannot stop a restart; the full
 rehash, ``--verify``, is a manual diagnostic.
 
+A failed fetch tells its two failure kinds apart by exit code (the marker
+line names the file and says ``download failed`` or ``sha256 mismatch``):
+
+- ``EXIT_TRANSPORT`` (75, EX_TEMPFAIL): a download failed after curl's own
+  retries. Worth trying again later.
+- ``EXIT_MISMATCH`` (65, EX_DATAERR): every file downloaded but one did not
+  hash to its pin. Never retried within a run: it fails closed.
+
+``--check`` and ``--verify`` refuse with 1; a usage error is 2. A failure of
+any other command under ``set -e`` exits with that command's own code.
+
+``--retry`` runs the fetch as a child, again and again while it exits 75, with
+a backoff from ``RETRY_BASE_DELAY`` doubling to ``RETRY_MAX_DELAY`` seconds,
+for at most ``RETRY_MAX_ATTEMPTS`` attempts; any other failure (a mismatch
+included) stops it at once with that code. A stamp already present means
+there is nothing to do. Each failed attempt's line, with the attempt count
+and the time of the next attempt, goes to stderr, the console and
+``RETRY_STATE`` (removed after a success), so it is readable on the server.
+``RETRY_UNIT_NAME`` (templates.host_files_unit) runs ``--retry`` at every
+boot until a fetch completes, then finishes first boot; a failed first-boot
+fetch enables it, and starts it at once after a download failure.
+
 Only entries whose rendered text is exactly the repository file's bytes are
 in ``BUNDLE``; anything templated (plan name, header) stays inline.
 """
@@ -28,6 +50,20 @@ INSTALL_ROOT = "/opt/burrow"
 FETCH_BIN = "bin/burrow-host-files"
 FAILED_MARKER = "/var/lib/burrow/host-files.failed"
 OK_STAMP = "/var/lib/burrow/host-files.ok"
+# --retry's progress: the last failed attempt's line and the next attempt.
+RETRY_STATE = "/var/lib/burrow/host-files.retry"
+# The unit that runs --retry at boot until a fetch completes, then finishes
+# first boot (templates.host_files_unit).
+RETRY_UNIT_NAME = "burrow-host-files.service"
+# Exit codes of a failed fetch (sysexits.h): a mismatch fails closed, a
+# download failure is worth retrying.
+EXIT_MISMATCH = 65  # EX_DATAERR
+EXIT_TRANSPORT = 75  # EX_TEMPFAIL
+# --retry: attempts per run, and the backoff between them in seconds (the
+# delay starts at the base and doubles, capped at the max).
+RETRY_MAX_ATTEMPTS = 24
+RETRY_BASE_DELAY = 30
+RETRY_MAX_DELAY = 900
 # Tests only: the fetch script installs under this directory instead of /.
 ROOT_ENV = "BURROW_HOST_FILES_ROOT"
 
@@ -193,17 +229,31 @@ def fetch_script(pins, ref):
 # burrow-host-files: the install's static host scripts, fetched at first boot
 # from core commit {ref} and installed only when EVERY sha256
 # matches (all or nothing); then it writes the {OK_STAMP} stamp.
-#   (no argument)  fetch, check and install (cloud-init runcmd, first boot)
+#   (no argument)  fetch, check and install (cloud-init runcmd, first boot).
+#                  A failure writes {FAILED_MARKER} and
+#                  exits {EXIT_TRANSPORT} (a download failed) or {EXIT_MISMATCH} (a sha256 mismatch).
+#   --retry        fetch until it completes: retry only exit {EXIT_TRANSPORT}, at most
+#                  {RETRY_MAX_ATTEMPTS} attempts, {RETRY_BASE_DELAY}s doubling to {RETRY_MAX_DELAY}s apart. Any other
+#                  failure stops at once with its code. Progress goes to
+#                  stderr, the console and {RETRY_STATE}.
+#                  With the stamp present it does nothing.
 #   --check        the stack unit's start check: the stamp exists and
 #                  {FAILED_MARKER} does not. It does not rehash.
 #   --verify       manual diagnostic: rehash every installed file against
 #                  its pin. A file rewritten since first boot (support
 #                  enable-host, the agent host's unit template) shows here.
+# --check and --verify refuse with 1; a usage error exits 2.
 set -euo pipefail
 root="${{{ROOT_ENV}:-/}}"
 root="${{root%/}}"
 marker="$root{FAILED_MARKER}"
 stamp="$root{OK_STAMP}"
+retry_state="$root{RETRY_STATE}"
+exit_mismatch={EXIT_MISMATCH}
+exit_transport={EXIT_TRANSPORT}
+retry_max_attempts={RETRY_MAX_ATTEMPTS}
+retry_base_delay={RETRY_BASE_DELAY}
+retry_max_delay={RETRY_MAX_DELAY}
 # sha256 mode dest url
 files=(
 {lines}
@@ -220,13 +270,18 @@ fail() {{
     mkdir -p "${{marker%/*}}"
     printf '%s\\n' "$line" >"$marker"
   fi
-  exit 1
+  # $2 is the failure kind: transport, mismatch or verify.
+  case "${{2:-}}" in
+    transport) exit "$exit_transport" ;;
+    mismatch) exit "$exit_mismatch" ;;
+    *) exit 1 ;;
+  esac
 }}
 
 case "${{1:-}}" in
-  "" | --check | --verify) ;;
+  "" | --check | --verify | --retry) ;;
   *)
-    echo "usage: burrow-host-files [--check | --verify]" >&2
+    echo "usage: burrow-host-files [--check | --verify | --retry]" >&2
     exit 2
     ;;
 esac
@@ -258,6 +313,54 @@ if [ "${{1:-}}" = --verify ]; then
   exit 0
 fi
 
+if [ "${{1:-}}" = --retry ]; then
+  if [ -f "$stamp" ]; then
+    echo "burrow-host-files: fetch already complete ($stamp exists); nothing to do"
+    exit 0
+  fi
+  # One progress line to the journal, the console and the state file.
+  note() {{
+    echo "$1" >&2
+    if [ -z "$root" ] && [ -w /dev/console ]; then
+      echo "$1" >/dev/console || true
+    fi
+    mkdir -p "${{retry_state%/*}}"
+    printf '%s\\n' "$1" >"$retry_state.tmp"
+    mv -f "$retry_state.tmp" "$retry_state"
+  }}
+  attempt=0
+  delay=$retry_base_delay
+  while :; do
+    attempt=$((attempt + 1))
+    rc=0
+    "$BASH" "$0" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      rm -f "$retry_state"
+      exit 0
+    fi
+    why="exit $rc"
+    if [ -f "$marker" ]; then
+      why=$(cat "$marker")
+    fi
+    if [ "$rc" -ne "$exit_transport" ]; then
+      # A mismatch (or anything else) fails closed: no sleep, no new attempt.
+      note "burrow-host-files: attempt $attempt of $retry_max_attempts failed: $why; not retrying (exit $rc)"
+      exit "$rc"
+    fi
+    if [ "$attempt" -ge "$retry_max_attempts" ]; then
+      note "burrow-host-files: gave up after $attempt attempts; the next boot tries again"
+      exit "$exit_transport"
+    fi
+    next=$(date -u -d "@$(($(date -u +%s) + delay))" +%Y-%m-%dT%H:%M:%SZ)
+    note "burrow-host-files: attempt $attempt of $retry_max_attempts failed: $why; next attempt in ${{delay}}s at $next"
+    sleep "$delay"
+    delay=$((delay * 2))
+    if [ "$delay" -gt "$retry_max_delay" ]; then
+      delay=$retry_max_delay
+    fi
+  done
+fi
+
 # Until this run succeeds there is no completed fetch: a run that dies part
 # way (or fails below) never leaves the stamp behind.
 rm -f "$stamp"
@@ -275,7 +378,7 @@ for entry in "${{files[@]}}"; do
   if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \\
     --retry 8 --retry-delay 5 --retry-all-errors --max-time 60 \\
     --output "$tmp/$i" "$url" 2>"$tmp/err"; then
-    fail "$dest: download failed: $(tail -n 1 "$tmp/err") (want $want, got none) from $url"
+    fail "$dest: download failed: $(tail -n 1 "$tmp/err") (want $want, got none) from $url" transport
   fi
 done
 i=0
@@ -284,7 +387,7 @@ for entry in "${{files[@]}}"; do
   i=$((i + 1))
   got=$(sha256sum "$tmp/$i" | cut -d' ' -f1)
   if [ "$got" != "$want" ]; then
-    fail "$dest: sha256 mismatch (want $want, got $got) from $url"
+    fail "$dest: sha256 mismatch (want $want, got $got) from $url" mismatch
   fi
 done
 i=0

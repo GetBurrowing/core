@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import struct
 import zlib
 
@@ -601,6 +602,9 @@ def stack_unit(plan, fetch=False):
         # so a failed or tampered fetch never starts core and `systemctl
         # status` names the file. No rehash here: a later legitimate rewrite
         # of a fetched file must not stop a restart (--verify is manual).
+        # This check never fetches: after a failed first-boot fetch,
+        # burrow-host-files.service (host_files_unit) retries it and then
+        # enables and starts this unit.
         lines.append(f"ExecStartPre={INSTALL_ROOT}/{host_files.FETCH_BIN} --check")
     for rel in plan.host_files:
         lines.append(f"ExecStartPre=/usr/bin/test -s {INSTALL_ROOT}/{rel}")
@@ -616,6 +620,74 @@ def stack_unit(plan, fetch=False):
         "WantedBy=multi-user.target",
     ]
     return "\n".join(lines) + "\n"
+
+
+def host_files_unit(plan, tail):
+    """burrow-host-files.service: fetch mode's retry of a failed first-boot fetch.
+
+    ``tail``: the runcmd entries after the fetch line, in order. cloud-init's
+    runcmd stops at a failed fetch (``|| exit 1``), so nothing in the tail ran;
+    the runcmd branch enables this unit (and starts it now after a download
+    failure, exit 75). ``--retry`` retries download failures with a bounded
+    backoff; after it succeeds each ExecStartPost line runs one tail entry,
+    so first boot finishes exactly as it would have. ExecStartPost runs only
+    when ExecStart succeeded, and the stamp condition skips the unit on every
+    boot after a completed fetch, so the tail runs once. The ``-`` prefix
+    matches cloud-init's runcmd (sh without set -e): one failing step does
+    not skip the rest. No Restart=: the bound lives in --retry, and a
+    mismatch (65) is tried once per boot.
+
+    Every tail entry must be an argv list with no ``%`` or ``$``: systemd
+    expands specifiers and variables, and a str entry (sh syntax under
+    cloud-init) would mean something else as an ExecStartPost line.
+    """
+    for entry in tail:
+        if not isinstance(entry, list):
+            raise AssertionError(
+                f"runcmd tail entry {entry!r} is not an argv list; "
+                f"{host_files.RETRY_UNIT_NAME} cannot run it as cloud-init would"
+            )
+        for arg in entry:
+            if "%" in arg or "$" in arg:
+                raise AssertionError(
+                    f"runcmd tail entry {entry!r} has % or $, which systemd would expand"
+                )
+    lines = [
+        f"# {HEADER.format(name=plan.name)}",
+        "[Unit]",
+        "Description=Burrow host scripts: retry the first-boot fetch, then finish first boot",
+        "Wants=network-online.target",
+        "After=network-online.target",
+        f"ConditionPathExists=!{host_files.OK_STAMP}",
+        "[Service]",
+        "Type=oneshot",
+        "TimeoutStartSec=infinity",
+        f"ExecStart={INSTALL_ROOT}/{host_files.FETCH_BIN} --retry",
+    ]
+    lines += [f"ExecStartPost=-{shlex.join(entry)}" for entry in tail]
+    lines += [
+        "[Install]",
+        "WantedBy=multi-user.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def fetch_runcmd_line():
+    """runcmd[0] in fetch mode: the fetch, and its failure branch.
+
+    A failed fetch enables burrow-host-files.service so every later boot tries
+    again; a download failure (exit 75) also starts it now, without holding
+    cloud-init (--no-block). A mismatch, or any other failure, only enables
+    it: nothing retries this boot. ``exit 1`` still ends runcmd, so cloud-init
+    reports the failure and nothing after the line runs.
+    """
+    unit = host_files.RETRY_UNIT_NAME
+    return (
+        f"{INSTALL_ROOT}/{host_files.FETCH_BIN} || {{ rc=$?; systemctl daemon-reload; "
+        f"systemctl enable {unit}; "
+        f'if [ "$rc" = {host_files.EXIT_TRANSPORT} ]; then systemctl start --no-block {unit}; fi; '
+        "exit 1; }"
+    )
 
 
 # Shipped compressed (cloud-init write_files encoding gz+b64) to keep
@@ -883,6 +955,51 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
         pins = host_files.split(entries, ref, base)
         entries[host_files.FETCH_BIN] = (host_files.fetch_script(pins, ref), EXEC_MODE)
 
+    mkdirs = [f"{INSTALL_ROOT}/postgres-init"]
+    if plan.host_files:
+        mkdirs.append(f"{INSTALL_ROOT}/models")
+    runcmd = [["mkdir", "-p", *mkdirs], *updater_runcmd()]
+    if plan.tls == "internal":
+        runcmd.append([f"{INSTALL_ROOT}/bin/burrow-root-ca"])
+    runcmd += [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", STACK_UNIT_NAME],
+    ]
+    packages = ["docker.io", "docker-compose-v2"]
+    if plan.agents == "full_machine":
+        runcmd.append(["systemctl", "enable", *agents.FULL_MACHINE_UNITS])
+        packages += agents.FULL_MACHINE_PACKAGES
+    if plan.backup is not None:
+        runcmd.append(["systemctl", "enable", "--now", BACKUP_TIMER_NAME])
+    if plan.vapid_on_host:
+        # Ubuntu 24.04 cloud images ship it; bin/burrow-vapid cannot run without it.
+        packages.append("openssl")
+    if fetches_model(plan):
+        # Ubuntu 24.04 cloud images ship both; bin/burrow-fetch-model needs them.
+        packages += ["curl", "coreutils"]
+    if fetch:
+        # The same two for bin/burrow-host-files (curl, sha256sum).
+        packages += [p for p in ("curl", "coreutils") if p not in packages]
+    if support_files:
+        # Before the stack starts: it creates the state directory core-platform
+        # bind-mounts, and installs the sshd drop-in only if `sshd -t` passes.
+        runcmd.append([f"{INSTALL_ROOT}/{support.SETUP_BIN}"])
+    runcmd.append(["systemctl", "enable", "--now", UPDATER_TIMER_NAME, UPDATER_PATH_NAME])
+    runcmd.append(["systemctl", "start", "--no-block", STACK_UNIT_NAME])
+    if fetch:
+        # A shell string, not an argv list: cloud-init runs runcmd as ONE sh
+        # script, so `|| exit 1` ends it on a failed fetch and nothing after
+        # it runs; cloud-init reports the runcmd (scripts_user) failure. The
+        # failure branch enables burrow-host-files.service (and starts it now
+        # after a download failure, exit 75), which retries the fetch and
+        # then runs this same tail, runcmd[1:], as its ExecStartPost lines.
+        tail = list(runcmd)
+        entries[f"/etc/systemd/system/{host_files.RETRY_UNIT_NAME}"] = (
+            host_files_unit(plan, tail),
+            FILE_MODE,
+        )
+        runcmd.insert(0, fetch_runcmd_line())
+
     write_files = []
     for rel in sorted(entries, key=lambda r: _abs(r)):
         text, mode = entries[rel]
@@ -918,42 +1035,6 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
             entry["content"] = Literal(text)
         write_files.append(entry)
 
-    mkdirs = [f"{INSTALL_ROOT}/postgres-init"]
-    if plan.host_files:
-        mkdirs.append(f"{INSTALL_ROOT}/models")
-    runcmd = [["mkdir", "-p", *mkdirs], *updater_runcmd()]
-    if fetch:
-        # A shell string, not an argv list: cloud-init runs runcmd as ONE sh
-        # script, so `|| exit 1` ends it on a failed fetch. Nothing after it
-        # runs, and cloud-init reports the runcmd (scripts_user) failure.
-        runcmd.insert(0, f"{INSTALL_ROOT}/{host_files.FETCH_BIN} || exit 1")
-    if plan.tls == "internal":
-        runcmd.append([f"{INSTALL_ROOT}/bin/burrow-root-ca"])
-    runcmd += [
-        ["systemctl", "daemon-reload"],
-        ["systemctl", "enable", STACK_UNIT_NAME],
-    ]
-    packages = ["docker.io", "docker-compose-v2"]
-    if plan.agents == "full_machine":
-        runcmd.append(["systemctl", "enable", *agents.FULL_MACHINE_UNITS])
-        packages += agents.FULL_MACHINE_PACKAGES
-    if plan.backup is not None:
-        runcmd.append(["systemctl", "enable", "--now", BACKUP_TIMER_NAME])
-    if plan.vapid_on_host:
-        # Ubuntu 24.04 cloud images ship it; bin/burrow-vapid cannot run without it.
-        packages.append("openssl")
-    if fetches_model(plan):
-        # Ubuntu 24.04 cloud images ship both; bin/burrow-fetch-model needs them.
-        packages += ["curl", "coreutils"]
-    if fetch:
-        # The same two for bin/burrow-host-files (curl, sha256sum).
-        packages += [p for p in ("curl", "coreutils") if p not in packages]
-    if support_files:
-        # Before the stack starts: it creates the state directory core-platform
-        # bind-mounts, and installs the sshd drop-in only if `sshd -t` passes.
-        runcmd.append([f"{INSTALL_ROOT}/{support.SETUP_BIN}"])
-    runcmd.append(["systemctl", "enable", "--now", UPDATER_TIMER_NAME, UPDATER_PATH_NAME])
-    runcmd.append(["systemctl", "start", "--no-block", STACK_UNIT_NAME])
     doc = {
         "package_update": True,
         "packages": packages,
