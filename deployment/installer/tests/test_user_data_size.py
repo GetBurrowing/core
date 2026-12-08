@@ -6,23 +6,51 @@ breaks it fails here in CI, not at droplet create. LIMIT stays 65,024 (the
 cap minus 512 B): the guard is the cap, and the headroom test below asks for
 4,096 B more.
 
-Measured rendered ``user-data`` bytes (gz+b64 entries encoded, as sent; the
-golden files show them decoded) on the 01a252f0 tree at c73f59eb1 (start stamp),
-on Linux:
+The worst plan is a release shape, not a support plan. The provisioning
+service sends no [support] and no [backup] block, so until task 01a2566c its
+renders kept every host script inline. ReleaseShapedUserDataSize renders the
+six manifest shapes it builds (burrow-cloud lib/burrow_cloud/installs/render.ex)
+from the installer laid out as its image holds it (five installer directories
+and CORE_REF, no git), at the builder's maximum lengths (an 80-character
+org_name). Measured rendered ``user-data`` bytes (gz+b64 entries encoded, as
+sent), before (main 8dd0f5df1, every host script inline) and after (task
+01a2566c, a hosted render fetches them), on Linux, Python 3.12.14 with zlib
+1.3.2 (the stock zlib production and CI use):
+
+    release shape                                  before   headroom    after   headroom
+    customer, transcription on, registry auth      61,148      3,876   33,175     31,849
+    customer, transcription on, public             60,897      4,127   32,924     32,100
+    customer, transcription off, registry auth     60,149      4,875   32,176     32,848
+    customer, transcription off, public            59,898      5,126   31,925     33,099
+    vendor canary, public                          59,812      5,212   31,839     33,185
+    vendor canary, registry auth                   60,063      4,961   32,090     32,934
+
+Before, the worst shape fails the 4,096 B headroom bar (61,148 > 60,928);
+under Python 3.13.7 with zlib 1.3.1.zlib-ng it is 61,180, and the after
+numbers are the same under both. The margin is a few hundred bytes, so the
+test uses the builder's maximum lengths rather than typical ones.
+
+Provisioner pin order: the provisioning service's pin of core 8dd0f5df1 is
+safe before this fix (worst shape 61,148 B, 4,388 B under the 64 KiB cap) but
+inside the 4,096 B bar: 3,877 B more inline growth takes it past LIMIT and
+4,389 B past the cap, which fails droplet create. Picking up this fix needs a
+second pin bump in that service.
+
+The support plans, on the 01a252f0 tree at c73f59eb1 (start stamp), on Linux:
 
     plan                                            stock zlib   zlib-ng   headroom
-    do-droplet-support + hosted + s3 backup (worst)     25,950    25,950     39,074
+    do-droplet-support + hosted + s3 backup             25,950    25,950     39,074
     do-droplet-support golden as-is                     23,248    23,248     41,776
 
-    stock zlib: Python 3.12.14, zlib 1.3.2 (the zlib production and CI use)
+    stock zlib: Python 3.12.14, zlib 1.3.2
     zlib-ng:    Python 3.13.7, zlib 1.3.1.zlib-ng
 
-Before fetch mode, at main 97c6834fd, the worst plan was 64,943 B (stock) and
-65,003 B (zlib-ng): zlib-ng's deflate is larger on the big scripts.
+Before fetch mode, at main 97c6834fd, that support plan was 64,943 B (stock)
+and 65,003 B (zlib-ng): zlib-ng's deflate is larger on the big scripts.
 
-Fetch mode (burrow_install/host_files.py, task 01a252f0): a support render
-whose images are not preloaded leaves out the host scripts that are byte-for-
-byte copies of core repo files (the updater, the migrate, backup and support
+Fetch mode (burrow_install/host_files.py, task 01a252f0): a support render,
+and since task 01a2566c any hosted render, whose images are not preloaded
+leaves out the host scripts that are byte-for-byte copies of core repo files (the updater, the migrate, backup and support
 scripts, and the agent host's versions.env, sudoers file and units). User-data
 carries bin/burrow-host-files instead, which fetches them at first boot from
 the pinned core commit, each checked against a sha256 written in user-data.
@@ -35,9 +63,13 @@ interpreter, its zlib and the ten largest entries, so a red run says which
 input grew.
 """
 
+import base64
 import copy
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -195,6 +227,241 @@ class HostedUserDataSize(unittest.TestCase):
         self.assertIn(zlib.ZLIB_RUNTIME_VERSION, text)
         self.assertEqual(len(text.split("\n")) - 1, 10)
         self.assertIn("/opt/burrow/bin/burrow-host-files", text)
+
+
+# Release-shaped renders (task 01a2566c): the manifests the provisioning service
+# really sends, rendered from the installer laid out as its image holds it.
+INSTALLER = os.path.dirname(HERE)
+IMAGE_DIRS = ("burrow_install", "backup", "migrate", "updater", "support")
+# A fixed fixture core commit written to the image's CORE_REF. Not a real commit.
+IMAGE_CORE_REF = "fedcba9876543210fedcba9876543210fedcba98"
+
+# Realistic maxima, not short fixtures. All fixture values on reserved domains.
+ORG_NAME = ("Harbourside Community Bakery, Coffee Roasting and Catering Workers Co-operative")[:80]
+ORG_NAME += "." * (80 - len(ORG_NAME))  # the builder caps org_name at 80 characters
+SLUG = "harbourside-community-bakery-coffee-c"  # 37 characters
+PRIMARY_HOST = "harbourside-community-bakery-and-coffee-co.example"  # 50 characters
+ACME_EMAIL = "accounts-payable.infrastructure-notices+burrow-install@harbourside.example"
+SSH_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureFixtureFixtureFixtureFixtureFixture0"
+    " burrow-install"
+)
+LINK_TOKEN = "bcl_" + "f1x7ur3" * 6 + "q"  # 47 characters
+# A ghcr pull credential: base64 of "<username up to 39>:<ghp_ classic token, 40>".
+REGISTRY_AUTH_JSON = json.dumps(
+    {
+        "auths": {
+            "ghcr.io": {
+                "auth": base64.b64encode(
+                    ("f" * 39 + ":ghp_" + "F1xtureF1xtureF1xtureF1xtureF1xture0").encode()
+                ).decode()
+            }
+        }
+    }
+)
+TRANSCRIBER_IMAGE = "ghcr.io/getburrowing/meeting-transcriber:0.1.1"
+CLOUD_URL = "https://cloud.example"
+
+# (name, vendor canary, transcription on, public images)
+RELEASE_SHAPES = (
+    ("customer, transcription on, registry auth", False, True, False),
+    ("customer, transcription on, public", False, True, True),
+    ("customer, transcription off, registry auth", False, False, False),
+    ("customer, transcription off, public", False, False, True),
+    ("vendor canary, public", True, False, True),
+    ("vendor canary, registry auth", True, False, False),
+)
+
+
+def release_manifest(canary, transcription, public):
+    """The install manifest exactly as the provisioning service writes it.
+
+    Mirrors burrow-cloud lib/burrow_cloud/installs/render.ex, manifest/3 and
+    its stt_tables/1 and hosting_table/1 (lines 88-182 at the time of
+    writing): hosted = true, no [support], no [backup], [agents] full_machine,
+    a vendor canary with modules = ["play"], the candidate channel, [feedback]
+    and no [hosting]. livekit_host is set on every shape (the builder sets it
+    for a customer domain), the larger of its two cases.
+    """
+    q = json.dumps
+    transcription = transcription and not canary
+    modules_line = '\nmodules = ["play"]' if canary else ""
+    if canary:
+        channel_tables = '\n[day2]\nupgrade_channel = "candidate"\n\n[feedback]\nenabled = true\n'
+    else:
+        channel_tables = '\n[day2]\nupgrade_channel = "stable"\n'
+    public_line = "\npublic = true" if public else ""
+    ref_lines = [f"meeting-transcriber = {q(TRANSCRIBER_IMAGE)}"] if transcription else []
+    refs = "\n\n[images.refs]\n" + "\n".join(ref_lines) if ref_lines else ""
+    livekit_host = f"\nlivekit_host = {q('livekit.' + SLUG + '.zone.example')}"
+    if transcription:
+        stt_tables = (
+            '\n[meetings]\nmedia_reach = "public"\ntranscription = true\n'
+            'stt_endpoint = "install-relay"\nstt_model = "whisper-1"'
+        )
+    else:
+        stt_tables = '\n[meetings]\nmedia_reach = "public"\ntranscription = false'
+    hosting_table = (
+        ""
+        if canary
+        else f"\n\n[hosting]\ncloud_url = {q(CLOUD_URL)}\n"
+        f'link_token_ref = "BURROW_CLOUD_LINK_TOKEN"'
+    )
+    return (
+        f"""# Rendered by BurrowCloud.Installs for install 1234567.
+schema_version = 1
+
+[install]
+name = {q(SLUG)}
+size_tier = "small"
+hosted = true
+org_name = {q(ORG_NAME)}{modules_line}
+
+[domain]
+primary = {q(PRIMARY_HOST)}
+tls = "acme"
+acme_email = {q(ACME_EMAIL)}{livekit_host}
+
+[host]
+ssh_authorized_key = {q(SSH_KEY)}
+
+[services]
+files = true
+memory = true
+embeddings = true
+voice = false
+meetings = true
+
+[embeddings]
+mode = "local"
+model_source = "download"
+{stt_tables}{hosting_table}
+
+[auth]
+mode = "bundled-pocket-id"
+
+[images]
+registry = "ghcr.io/getburrowing"
+source = "registry"{public_line}{refs}
+
+[agents]
+profile = "full_machine"
+
+[push]
+vapid = "generate-on-host"
+"""
+        + channel_tables
+    )
+
+
+def write_file(path, text):
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+def image_layout(dest):
+    """Copy the installer as the provisioning image holds it: the five
+    installer directories plus CORE_REF, with no .git and no tests."""
+    for name in IMAGE_DIRS:
+        shutil.copytree(os.path.join(INSTALLER, name), os.path.join(dest, name))
+    write_file(os.path.join(dest, "CORE_REF"), IMAGE_CORE_REF + "\n")
+
+
+def render_release_shape(image, work, canary, transcription, public):
+    """Render one shape the way the service does: `python3 -m burrow_install
+    render` with PYTHONPATH at the image dir and NO --host-files-ref, so the
+    ref comes from CORE_REF. Returns (returncode, output, user-data or None)."""
+    os.makedirs(work)
+    manifest = write_file(
+        os.path.join(work, "install.toml"), release_manifest(canary, transcription, public)
+    )
+    out = os.path.join(work, "out")
+    args = [sys.executable, "-s", "-m", "burrow_install", "render", manifest, "--out", out]
+    if not canary:
+        secrets = os.path.join(work, "customer-secrets.env")
+        write_file(secrets, f"BURROW_CLOUD_LINK_TOKEN={LINK_TOKEN}\n")
+        args += ["--customer-secrets", secrets]
+    if not public:
+        args += ["--registry-auth", write_file(os.path.join(work, "auth.json"), REGISTRY_AUTH_JSON)]
+    # Only PATH and PYTHONPATH: no inherited PYTHON* setting and the test's
+    # own sys.path do not reach the render. cwd is the work dir, not the image.
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": image}
+    result = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, check=False)
+    user_data = None
+    if result.returncode == 0:
+        with open(os.path.join(out, "user-data"), encoding="utf-8") as handle:
+            user_data = handle.read()
+    return result.returncode, result.stdout + result.stderr, user_data
+
+
+class ReleaseShapedUserDataSize(unittest.TestCase):
+    """Every manifest shape the provisioning service builds fits with 4 KiB to
+    spare, rendered from the image-shaped installer (task 01a2566c).
+
+    The support-plan tests above never measured these: the service sends no
+    [support] block, and until task 01a2566c such a render kept every host
+    script inline (about 61 KB, docstring table)."""
+
+    # The same bound, floor and diagnosis() message as the support plans.
+    assert_fits = HostedUserDataSize.assert_fits
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="release-shaped-")
+        image = os.path.join(cls.tmp, "installer")
+        os.makedirs(image)
+        image_layout(image)
+        cls.rendered = {}
+        for index, (name, canary, transcription, public) in enumerate(RELEASE_SHAPES):
+            work = os.path.join(cls.tmp, f"shape-{index}")
+            cls.rendered[name] = render_release_shape(image, work, canary, transcription, public)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def user_data(self, name):
+        returncode, output, user_data = self.rendered[name]
+        # The CLI prints error codes and file names, never a value.
+        self.assertEqual(returncode, 0, f"{name}: render failed:\n{output[-2000:]}")
+        return user_data
+
+    def test_image_layout_has_no_git_and_a_core_ref(self):
+        image = os.path.join(self.tmp, "installer")
+        self.assertEqual(sorted(os.listdir(image)), sorted((*IMAGE_DIRS, "CORE_REF")))
+
+    def test_release_shapes_have_4096_headroom(self):
+        for name, *_ in RELEASE_SHAPES:
+            with self.subTest(shape=name):
+                self.assert_fits(
+                    f"release shape {name} (needs {HEADROOM_TARGET:,} B headroom)",
+                    self.user_data(name),
+                    limit=LIMIT - HEADROOM_TARGET,
+                )
+
+    def test_release_shapes_fetch_their_host_scripts(self):
+        # Positive control: fetch mode fired, from the CORE_REF commit.
+        for name, *_ in RELEASE_SHAPES:
+            with self.subTest(shape=name):
+                user_data = self.user_data(name)
+                paths = {path for _size, path, _encoding in entry_sizes(user_data)}
+                self.assertIn("/opt/burrow/bin/burrow-host-files", paths)
+                self.assertNotIn("/opt/burrow/bin/burrow-update", paths)
+                self.assertNotIn("/opt/burrow/bin/burrow-migrate", paths)
+                pins = re.findall(r"'[0-9a-f]{64} [0-7]{4} (\S+) (https://\S+)'", user_data)
+                self.assertGreaterEqual(len(pins), 6, f"{name}: too few pins")
+                for dest, url in pins:
+                    self.assertIn(f"/{IMAGE_CORE_REF}/", url, dest)
+                self.assertIn("/opt/burrow/bin/burrow-update", {dest for dest, _url in pins})
+
+    def test_release_shape_values_are_the_builder_maxima(self):
+        # The bar only bites at the builder's real maxima (docstring).
+        self.assertEqual(len(ORG_NAME), 80)
+        self.assertEqual(len(SLUG), 37)
+        self.assertEqual(len(LINK_TOKEN), 47)
+        self.assertTrue(ACME_EMAIL.endswith(".example") and len(ACME_EMAIL) >= 70)
+        self.assertTrue(PRIMARY_HOST.endswith(".example") and len(PRIMARY_HOST) >= 50)
 
 
 if __name__ == "__main__":

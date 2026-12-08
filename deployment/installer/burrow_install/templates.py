@@ -623,7 +623,8 @@ def stack_unit(plan, fetch=False):
 # to the same bytes and mode. Since task 01a252f0 the largest plans, the
 # support renders, fetch the biggest of these at first boot instead
 # (host_files.py) and leave about 44 KB of headroom, so compression is no
-# longer what makes them fit. A render without support access (or with
+# longer what makes them fit; since task 01a2566c every hosted render fetches
+# them too. A self-hosted render without support access (or any render with
 # preloaded images) still ships them inline, compressed.
 COMPRESSED_FILES = (
     "bin/burrow-migrate",
@@ -853,8 +854,8 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     # manifest's [support] block sets ssh_user_ca.
     support_files = support.host_files(plan.manifest, INSTALL_ROOT, FILE_MODE, EXEC_MODE)
     # Fetch mode (host_files.py): render.build sets plan.fetch_host_files for a
-    # support render whose images are not preloaded.
-    fetch = bool(support_files) and plan.fetch_host_files is not None
+    # hosted or support render whose images are not preloaded; it alone decides.
+    fetch = plan.fetch_host_files is not None
     entries[f"/etc/systemd/system/{STACK_UNIT_NAME}"] = (stack_unit(plan, fetch), FILE_MODE)
     entries[DOCKER_DAEMON_JSON] = (DOCKER_DAEMON_CONFIG, FILE_MODE)
     entries["bin/burrow-migrate"] = (migrate_script(), EXEC_MODE)

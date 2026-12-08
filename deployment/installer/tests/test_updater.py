@@ -565,7 +565,14 @@ class RenderTest(unittest.TestCase):
             supplied = os.path.join(tmp, "customer.env")
             with open(supplied, "w") as h:
                 h.write("BACKUP_ACCESS_KEY=fixture-a\nBACKUP_SECRET_KEY=fixture-b\n")
-            rendered = build(valid(raw), registry_auth=DROPLET_AUTH, customer_secrets=supplied)
+            # Inline (the shape a preloaded hosted render still ships); a
+            # registry-sourced hosted render fetches its host scripts instead.
+            rendered = build(
+                valid(raw),
+                registry_auth=DROPLET_AUTH,
+                customer_secrets=supplied,
+                host_files_inline=True,
+            )
         size = len(rendered.files["user-data"][0].encode())
         self.assertGreater(size, 32 * 1024)
         self.assertLessEqual(size, 64 * 1024 - 512)

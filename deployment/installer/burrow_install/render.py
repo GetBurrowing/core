@@ -360,6 +360,13 @@ def compose_text(manifest):
     return templates.compose(_plan_or_error(manifest))
 
 
+def _hosted_cloud_init(manifest):
+    """A hosted single-host render (``install.hosted``): fetch mode, with or
+    without a ``[support]`` block."""
+    install = manifest["install"]
+    return install["hosted"] is True and install["target"] == "single-host"
+
+
 def build(
     manifest,
     target=None,
@@ -378,8 +385,8 @@ def build(
     ``registry_auth`` are paths.
 
     ``host_files_ref`` / ``host_files_url_base``: the core commit and https
-    base a support render's static host scripts are fetched from at first
-    boot (host_files.py); the ref defaults to CORE_REF or git HEAD.
+    base a hosted or support render's static host scripts are fetched from
+    at first boot (host_files.py); the ref defaults to CORE_REF or git HEAD.
     ``host_files_inline`` keeps them in user-data (tests, and callers that
     use only compose.yaml).
     """
@@ -397,9 +404,18 @@ def build(
         host_files.resolve_ref(host_files_ref)
     if host_files_url_base is not None:
         host_files.resolve_url_base(host_files_url_base)
-    if not host_files_inline and not p.images_preloaded and support.host_enabled(manifest):
-        # The same gate as templates.user_data's support compression, minus an
-        # offline (preloaded) install, which keeps everything inline.
+    if (
+        not host_files_inline
+        and not p.images_preloaded
+        and (support.host_enabled(manifest) or _hosted_cloud_init(manifest))
+    ):
+        # A support render, or any hosted single-host render (the provisioning
+        # service's renders carry no [support] block), fetches its static host
+        # scripts at first boot; inline, a hosted render leaves too little of
+        # the 64 KiB user-data cap. An offline (preloaded) install keeps
+        # everything inline. A hosted render whose ref cannot be resolved fails
+        # with host_files_ref_required: it never falls back to inline, the
+        # shape this gate exists to remove.
         p.fetch_host_files = (
             host_files.resolve_ref(host_files_ref),
             host_files.resolve_url_base(host_files_url_base),
