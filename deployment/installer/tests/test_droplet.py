@@ -465,7 +465,13 @@ class DropletMeetingsRenderTest(unittest.TestCase):
                 handle.write(supplied.rstrip("\n") + "\n")
                 handle.write("BACKUP_ACCESS_KEY=" + "a" * 40 + "\n")
                 handle.write("BACKUP_SECRET_KEY=" + "b" * 60 + "\n")
-            worst = build(valid(raw), registry_auth=DO_AUTH, customer_secrets=path)
+            # Inline: a hosted render fetches its host scripts at first boot
+            # (host_files.py), but a preloaded one, and any render made with
+            # host_files_inline, still carries them, so the inline shape stays
+            # the one this guard measures.
+            worst = build(
+                valid(raw), registry_auth=DO_AUTH, customer_secrets=path, host_files_inline=True
+            )
         user_data = worst.files["user-data"][0]
         self.assertIn(
             "s3-compatible", worst.files["compose.yaml"][0] + user_data
@@ -1093,8 +1099,12 @@ class BootstrapAdminTest(unittest.TestCase):
         cases = {
             "usage": self.bootstrap("--durable-link-file", durable),
             "invalid_core_base": self.bootstrap(
-                "--primary", "acme.example.test", "--durable-link-file", durable,
-                "--core-base", "http://core.acme-bakery.test",
+                "--primary",
+                "acme.example.test",
+                "--durable-link-file",
+                durable,
+                "--core-base",
+                "http://core.acme-bakery.test",
             ),
         }
         for error, (code, out, _err) in cases.items():
@@ -1175,7 +1185,10 @@ class BootstrapBrandingTest(unittest.TestCase):
         self.assertEqual(doc["email_login_code"], "applied")
         self.assertEqual(
             self.config_requests(),
-            [("GET", "/api/application-configuration/all"), ("PUT", "/api/application-configuration")],
+            [
+                ("GET", "/api/application-configuration/all"),
+                ("PUT", "/api/application-configuration"),
+            ],
         )
         self.assertEqual(self.fake.logos, [])
         self.assertEqual(
@@ -1259,7 +1272,9 @@ class BootstrapBrandingTest(unittest.TestCase):
         code, out, _err = self.bootstrap("--app-name", "Legacy Pie")
         self.assertEqual(code, 0, out)
         doc = json.loads(out)
-        self.assertEqual((doc["branding"], doc["branding_error"]), ("failed", "pocketid_config_locked"))
+        self.assertEqual(
+            (doc["branding"], doc["branding_error"]), ("failed", "pocketid_config_locked")
+        )
         self.assertEqual(self.fake.config_puts, [])
         self.assertEqual(self.fake.config["smtpPassword"], pocketid.REDACTED)
 
@@ -1369,7 +1384,7 @@ class BootstrapEmailLoginCodeTest(unittest.TestCase):
             ("failed", "pocketid_email_login_code_not_saved"),
         )
 
- 
+
 if __name__ == "__main__":
     unittest.main()
 

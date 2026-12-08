@@ -1,7 +1,7 @@
 """Static host scripts fetched at first boot, pinned by sha256 (fetch mode).
 
-DigitalOcean caps user_data at 64 KiB. Most of a support render's user-data
-is host scripts that are byte-for-byte copies of files in the public core
+DigitalOcean caps user_data at 64 KiB. Most of a hosted or support render's
+user-data is host scripts that are byte-for-byte copies of files in the public core
 repository. In fetch mode those entries leave ``write_files``; user-data
 instead carries ``bin/burrow-host-files``, which downloads each one from the
 core commit the render was made from and installs them only after every
@@ -104,8 +104,8 @@ def resolve_ref(explicit=None):
     raise _error(
         "host_files_ref_required",
         "--host-files-ref",
-        "a render with vendor support access fetches its host scripts at first boot "
-        "from a core commit; pass --host-files-ref <40-hex sha> (no CORE_REF file and "
+        "a hosted render, or one with vendor support access, fetches its host scripts "
+        "at first boot from a core commit; pass --host-files-ref <40-hex sha> (no CORE_REF file and "
         "no git checkout to read it from)",
     )
 

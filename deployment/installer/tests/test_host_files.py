@@ -69,10 +69,37 @@ def worst_raw():
     return raw
 
 
+def hosted_raw():
+    """worst_raw without [support]: hosted, so it still fetches."""
+    raw = worst_raw()
+    del raw["support"]
+    return raw
+
+
+def self_hosted_raw():
+    """hosted_raw with install.hosted = false: no [support], so it stays inline."""
+    raw = hosted_raw()
+    raw["install"]["hosted"] = False
+    return raw
+
+
+RELAY_FIXTURE = os.path.join(RENDER_FIXTURES, "do-droplet-meetings-relay.toml")
+RELAY_SECRETS = os.path.join(RENDER_FIXTURES, "do-droplet-meetings-relay-customer.env")
+
+
+def release_raw():
+    """The hosted meetings-relay golden's manifest: no [support], no backup."""
+    return copy.deepcopy(load(RELAY_FIXTURE))
+
+
+def render_release(raw, **kwargs):
+    return render_user_data(raw, customer_secrets=RELAY_SECRETS, **kwargs)
+
+
 def render_user_data(raw, **kwargs):
     with tempfile.TemporaryDirectory() as tmp:
-        supplied = None
-        if raw.get("backup"):
+        supplied = kwargs.pop("customer_secrets", None)
+        if supplied is None and raw.get("backup", {}).get("target") == "s3-compatible":
             supplied = os.path.join(tmp, "customer.env")
             with open(supplied, "w", encoding="utf-8") as handle:
                 handle.write(CUSTOMER_SECRETS)
@@ -417,12 +444,13 @@ class FetchScriptRun(unittest.TestCase):
 
 class GateAndResolution(unittest.TestCase):
     def test_non_fetch_renders_unchanged(self):
-        # Every golden except do-droplet-support is byte-identical with or
-        # without a host-files ref: fetch mode only applies to support renders.
+        # The non-hosted, non-support goldens are byte-identical with or
+        # without a host-files ref: fetch mode applies only to hosted and
+        # support renders (do-droplet-meetings-relay is hosted).
         import test_render
 
         for case, path in sorted(test_render.GOLDEN_CASES.items()):
-            if case == "do-droplet-support":
+            if case in ("do-droplet-support", "do-droplet-meetings-relay"):
                 continue
             with self.subTest(case=case):
                 redacted = build(
@@ -470,13 +498,94 @@ class GateAndResolution(unittest.TestCase):
                     host_files.resolve_ref()
                 self.assertEqual(ctx.exception.code, "host_files_ref_required")
                 self.assertEqual(ctx.exception.path, "--host-files-ref")
-                # The render refuses too, but only when fetch mode applies.
+                # The render refuses too, but only when fetch mode applies:
+                # a support render, and a hosted one without [support].
                 with self.assertRaises(RenderError) as ctx:
                     render_user_data(worst_raw())
                 self.assertEqual(ctx.exception.code, "host_files_ref_required")
-                raw = worst_raw()
-                del raw["support"]
-                self.assertNotIn(host_files.FETCH_BIN, render_user_data(raw))
+                with self.assertRaises(RenderError) as ctx:
+                    render_user_data(hosted_raw())
+                self.assertEqual(ctx.exception.code, "host_files_ref_required")
+                self.assertNotIn(host_files.FETCH_BIN, render_user_data(self_hosted_raw()))
+
+    def test_hosted_render_without_a_ref_fails_and_never_falls_back_to_inline(self):
+        # Inline is the shape that left a hosted render under 5 KB of headroom,
+        # so a hosted render whose ref cannot be resolved refuses outright.
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(host_files, "CORE_REF_FILE", os.path.join(tmp, "absent")),
+                mock.patch.object(host_files, "_git_repo", return_value=False),
+            ):
+                for render, raw in (
+                    (render_user_data, hosted_raw()),
+                    (render_release, release_raw()),
+                ):
+                    with self.subTest(backup=raw.get("backup")):
+                        with self.assertRaises(RenderError) as ctx:
+                            render(raw)
+                        self.assertEqual(ctx.exception.code, "host_files_ref_required")
+                        self.assertEqual(ctx.exception.path, "--host-files-ref")
+                        self.assertIn("a hosted render", ctx.exception.message)
+
+    def test_hosted_render_without_support_fetches(self):
+        backup = ("bin/burrow-backup", "bin/burrow-restore-drill")
+        for name, render, raw, extra in (
+            ("release-shaped", render_release, release_raw(), ()),
+            ("hosted with backup", render_user_data, hosted_raw(), backup),
+        ):
+            with self.subTest(render=name):
+                self.assertNotIn("support", raw)
+                ud = render(raw, host_files_ref=FIXTURE_REF)
+                inline_ud = render(raw, host_files_inline=True)
+                inline = write_files(inline_ud)
+                files = write_files(ud)
+                self.assertIn(FETCH_PATH, files)
+                self.assertEqual(runcmd(ud)[0], f"{FETCH_PATH} || exit 1")
+                self.assertIn(f"ExecStartPre={FETCH_PATH} --check", files[STACK_UNIT_PATH][0])
+                fetched = {dest for _sha, _mode, dest, _url in pins(files[FETCH_PATH][0])}
+                for rel in ("bin/burrow-update", "bin/burrow-migrate", *extra):
+                    dest = f"{templates.INSTALL_ROOT}/{rel}"
+                    self.assertIn(dest, inline, "positive control: inline carries it")
+                    self.assertNotIn(dest, files)
+                    self.assertIn(dest, fetched)
+                for _sha, _mode, dest, url in pins(files[FETCH_PATH][0]):
+                    self.assertIn(f"/{FIXTURE_REF}/", url)
+                    # Each fetched entry is exactly what the inline render carries.
+                    self.assertEqual(_sha, hashlib.sha256(inline[dest][0].encode()).hexdigest())
+                self.assertLess(len(ud), len(inline_ud))
+
+    def test_self_hosted_render_without_support_is_unchanged(self):
+        # hosted = false, no [support]: a ref changes nothing (generated
+        # secret values aside, which differ per render and are redacted).
+        raw = self_hosted_raw()
+        with tempfile.TemporaryDirectory() as tmp:
+            supplied = os.path.join(tmp, "customer.env")
+            with open(supplied, "w", encoding="utf-8") as handle:
+                handle.write(CUSTOMER_SECRETS)
+
+            def redacted(**kwargs):
+                rendered = build(
+                    valid(raw), registry_auth=REGISTRY_AUTH, customer_secrets=supplied, **kwargs
+                )
+                return rendered.redacted()["user-data"]
+
+            inline = redacted(host_files_inline=True)
+            self.assertEqual(redacted(host_files_ref=FIXTURE_REF), inline)
+            with (
+                mock.patch.object(host_files, "CORE_REF_FILE", os.path.join(tmp, "absent")),
+                mock.patch.object(host_files, "_git_repo", return_value=False),
+            ):
+                # No CORE_REF and no git (a release tarball): it still renders.
+                self.assertEqual(redacted(), inline)
+        self.assertNotIn(host_files.FETCH_BIN, inline)
+        self.assertIn(f"{templates.INSTALL_ROOT}/bin/burrow-update", write_files(inline))
+
+    def test_preloaded_hosted_render_stays_inline(self):
+        raw = release_raw()
+        raw["images"]["source"] = "preloaded"
+        ud = render_release(raw, host_files_ref=FIXTURE_REF)
+        self.assertNotIn(host_files.FETCH_BIN, ud)
+        self.assertIn(f"{templates.INSTALL_ROOT}/bin/burrow-update", write_files(ud))
 
     def test_self_check_refuses_a_ref_whose_files_differ(self):
         if not host_files._git_repo():
