@@ -7,12 +7,12 @@ cap minus 512 B): the guard is the cap, and the headroom test below asks for
 4,096 B more.
 
 Measured rendered ``user-data`` bytes (gz+b64 entries encoded, as sent; the
-golden files show them decoded) on the 01a252f0 stage 2 tree, parent 414dd601a,
+golden files show them decoded) on the 01a252f0 tree at c73f59eb1 (start stamp),
 on Linux:
 
     plan                                            stock zlib   zlib-ng   headroom
-    do-droplet-support + hosted + s3 backup (worst)     24,389    24,389     40,635
-    do-droplet-support golden as-is                     21,687    21,687     43,337
+    do-droplet-support + hosted + s3 backup (worst)     25,950    25,950     39,074
+    do-droplet-support golden as-is                     23,248    23,248     41,776
 
     stock zlib: Python 3.12.14, zlib 1.3.2 (the zlib production and CI use)
     zlib-ng:    Python 3.13.7, zlib 1.3.1.zlib-ng
@@ -142,7 +142,7 @@ class HostedUserDataSize(unittest.TestCase):
     def assert_fits(self, plan, user_data, limit=LIMIT):
         size = len(user_data.encode())
         # Positive control: an empty or truncated render must not pass as
-        # "small". Fetch mode took the guarded plans to 21-25 KB (docstring),
+        # "small". Fetch mode took the guarded plans to 23-26 KB (docstring),
         # so the floor is 16 KiB; it was 32 KiB with every host script inline.
         self.assertGreater(size, 16 * 1024, f"{plan}: user-data implausibly small")
         self.assertLessEqual(
