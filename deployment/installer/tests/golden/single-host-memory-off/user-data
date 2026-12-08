@@ -23,6 +23,9 @@ write_files:
       HEALTH_TIMEOUT_S=600
       MEETING_STALE_HOURS=12
       AUTO_UPDATE_DEFAULT=true
+  - path: "/etc/docker/daemon.json"
+    content: |
+      {"log-driver":"local"}
   - path: "/etc/systemd/system/burrow-stack.service"
     owner: "root:root"
     permissions: "0644"

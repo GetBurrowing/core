@@ -63,6 +63,8 @@ from burrow_install.validate import validate, warnings
 # lines, none of them a meetings name.
 # The updater's cleanup of pulled images on a run that does not switch re-pinned
 # the user-data hash again: the only new lines are in the embedded updater.
+# Bounded container logs (/etc/docker/daemon.json, test_container_logs.py)
+# re-pinned it once more: three new write_files lines, none a meetings name.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
     (
@@ -72,7 +74,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "0b86d73bfaecce1904bdb14fd03ffae716ce79bcb54d115df7277735e7d07a23",
+    ): "1373a6be3210f52c82a3ec5eca4bdd546bbfd09896a613002fe7894e2c3c476e",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

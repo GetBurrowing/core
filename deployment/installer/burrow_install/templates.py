@@ -37,6 +37,14 @@ MIGRATE_SCRIPT = os.path.join(
 SECRET_MODE = 0o600
 FILE_MODE = 0o644
 EXEC_MODE = 0o755
+# Docker's default json-file log driver never rotates, so a chatty container can
+# fill the disk. Every cloud-init render writes this daemon.json: the local
+# driver rotates and compresses (20m x 5 per container by default) and keeps
+# `docker compose logs` working. It bounds every container on the host, not only
+# compose's. Written as path + content only (80 B): root:root 0644 are
+# write_files' defaults, and the worst hosted plan has ~160 B under its guard.
+DOCKER_DAEMON_JSON = "/etc/docker/daemon.json"
+DOCKER_DAEMON_CONFIG = '{"log-driver":"local"}\n'
 
 # ---------------------------------------------------------------------------
 # Minimal YAML writer.
@@ -836,6 +844,7 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     """
     entries = dict(install_files)
     entries[f"/etc/systemd/system/{STACK_UNIT_NAME}"] = (stack_unit(plan), FILE_MODE)
+    entries[DOCKER_DAEMON_JSON] = (DOCKER_DAEMON_CONFIG, FILE_MODE)
     entries["bin/burrow-migrate"] = (migrate_script(), EXEC_MODE)
     if plan.backup is not None:
         entries[f"/etc/systemd/system/{BACKUP_UNIT_NAME}"] = (backup_service_unit(plan), FILE_MODE)
@@ -861,6 +870,10 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     write_files = []
     for rel in sorted(entries, key=lambda r: _abs(r)):
         text, mode = entries[rel]
+        if rel == DOCKER_DAEMON_JSON:
+            # Defaulted keys left out, never gz (the literal is smaller).
+            write_files.append({"path": rel, "content": Literal(text)})
+            continue
         entry = {"path": _abs(rel), "owner": "root:root", "permissions": f"0{mode:o}"}
         if (
             rel in COMPRESSED_FILES

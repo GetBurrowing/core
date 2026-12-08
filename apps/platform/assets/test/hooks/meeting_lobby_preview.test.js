@@ -282,7 +282,7 @@ describe("the lobby's You'll join with block", () => {
   function row(kind) {
     const parts = [
       h("span", { "data-lobby-device-alert": "", hidden: "" }),
-      h("span", { "data-lobby-device-label": "" }),
+      h("span", { "data-lobby-device-label": "", class: "min-w-0 flex-1 truncate" }),
     ]
     if (kind === "audioinput") {
       parts.push(
@@ -521,6 +521,139 @@ describe("the lobby's You'll join with block", () => {
       q('[data-lobby-device="audioinput"]').querySelector("[data-lobby-device-alert]").hasAttribute("hidden"),
     ).toBe(false)
     expect(check().hasAttribute("hidden")).toBe(true)
+  })
+
+  // ── blocked copy: the browser and the Mac app (task 01a2522a stage 3) ──
+
+  const DESKTOP_MIC =
+    "Burrow can't use your microphone. Turn it on in System Settings → Privacy & Security → Microphone."
+  const DESKTOP_CAM =
+    "Burrow can't use your camera. Turn it on in System Settings → Privacy & Security → Camera."
+  const settingsButton = (kind) =>
+    q(`[data-lobby-device="${kind}"]`).querySelector('[data-role="meeting-device-open-settings"]')
+
+  function denyAll() {
+    devices = []
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(Object.assign(new Error("denied"), { name: "NotAllowedError" }))
+  }
+
+  async function mountQuiet() {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const mounted = mountLobby()
+    await flush()
+    warn.mockRestore()
+    return mounted
+  }
+
+  function macApp(voice) {
+    window.BurrowDesktop = voice === undefined ? { host: "macos" } : { host: "macos", Plugins: { BurrowVoice: voice } }
+  }
+
+  function openSettingsRecorder(calls, { reject = false } = {}) {
+    return {
+      openSettings(args) {
+        calls.push(args)
+        return reject
+          ? Promise.reject(Object.assign(new Error("unknown settings pane"), { code: "INVALID" }))
+          : Promise.resolve({ opened: true })
+      },
+    }
+  }
+
+  it("blocked in a browser: the browser strings exactly and no Open System Settings button", async () => {
+    denyAll()
+    await mountQuiet()
+
+    expect(label("audioinput")).toBe("Microphone blocked by browser")
+    expect(label("videoinput")).toBe("Camera blocked by browser")
+    expect(q('[data-role="meeting-device-open-settings"]')).toBeNull()
+
+    // Positive control: the same selector finds the button in the Mac app.
+    macApp(openSettingsRecorder([]))
+    await mountQuiet()
+    expect(settingsButton("videoinput")).not.toBeNull()
+    expect(settingsButton("audioinput")).not.toBeNull()
+  })
+
+  it("blocked in the Mac app: the System Settings sentences exactly, never 'browser'", async () => {
+    denyAll()
+    macApp(openSettingsRecorder([]))
+    await mountQuiet()
+
+    expect(label("audioinput")).toBe(DESKTOP_MIC)
+    expect(label("videoinput")).toBe(DESKTOP_CAM)
+    for (const kind of ["audioinput", "videoinput"]) {
+      expect(label(kind)).toContain("System Settings")
+      expect(label(kind)).not.toContain("browser")
+    }
+  })
+
+  it("the Mac app's Open System Settings button opens the camera and microphone panes", async () => {
+    denyAll()
+    const calls = []
+    macApp(openSettingsRecorder(calls))
+    await mountQuiet()
+
+    const cam = settingsButton("videoinput")
+    expect(cam.textContent).toBe("Open System Settings")
+    expect(cam.getAttribute("data-pane")).toBe("camera")
+    cam.fire("click", { preventDefault() {} })
+    await flush()
+    expect(calls).toEqual([{ pane: "camera" }])
+
+    const mic = settingsButton("audioinput")
+    expect(mic.textContent).toBe("Open System Settings")
+    expect(mic.getAttribute("data-pane")).toBe("microphone")
+    mic.fire("click", { preventDefault() {} })
+    await flush()
+    expect(calls).toEqual([{ pane: "camera" }, { pane: "microphone" }])
+    // Positive control for the next test: a resolved call keeps the button.
+    expect(settingsButton("videoinput")).not.toBeNull()
+  })
+
+  it("no plugin: the text without a button; a rejected openSettings removes the button and keeps the text", async () => {
+    denyAll()
+    macApp()
+    await mountQuiet()
+    expect(label("videoinput")).toBe(DESKTOP_CAM)
+    expect(settingsButton("videoinput")).toBeNull()
+
+    const calls = []
+    macApp(openSettingsRecorder(calls, { reject: true }))
+    await mountQuiet()
+    const cam = settingsButton("videoinput")
+    expect(cam).not.toBeNull()
+    cam.fire("click", { preventDefault() {} })
+    await flush()
+
+    expect(calls).toEqual([{ pane: "camera" }])
+    expect(settingsButton("videoinput")).toBeNull()
+    expect(label("videoinput")).toBe(DESKTOP_CAM)
+    // Only the clicked row lost its button.
+    expect(settingsButton("audioinput")).not.toBeNull()
+  })
+
+  it("shows the blocked sentence whole while a device name is still truncated", async () => {
+    devices = [...CAMS]
+    ClientState.set("meeting_devices", "videoinput", { deviceId: "cam-2", label: "Logitech BRIO 2 Ultra HD Pro Webcam" })
+    navigator.mediaDevices.getUserMedia = (c) =>
+      c.audio
+        ? Promise.reject(Object.assign(new Error("denied"), { name: "NotAllowedError" }))
+        : Promise.resolve({ getTracks: () => [] })
+    macApp(openSettingsRecorder([]))
+    await mountQuiet()
+
+    const mic = q('[data-lobby-device="audioinput"]').querySelector("[data-lobby-device-label]")
+    expect(DESKTOP_MIC.length).toBeGreaterThan(34)
+    expect(mic.textContent).toBe(DESKTOP_MIC)
+    expect(mic.hasAttribute("title")).toBe(false)
+    expect(mic.getAttribute("class") || "").not.toMatch(/\btruncate\b/)
+    // Positive control: the camera's name is cut in the middle as before.
+    expect(label("videoinput")).toBe(truncateMiddle("Logitech BRIO 2 Ultra HD Pro Webcam", 34))
+    expect(label("videoinput")).not.toBe("Logitech BRIO 2 Ultra HD Pro Webcam")
+    const cam = q('[data-lobby-device="videoinput"]').querySelector("[data-lobby-device-label]")
+    expect(cam.getAttribute("class")).toMatch(/\btruncate\b/)
   })
 
   // ── the mic stream ────────────────────────────────────────────────

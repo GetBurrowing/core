@@ -227,6 +227,35 @@ sign-in link included:
 deployment/installer/proof/vm-down.sh --name $id --workdir $wd
 ```
 
+## Container log limits on an install created before log limits
+
+A server rendered now writes `/etc/docker/daemon.json` before Docker starts, setting Docker's
+`local` log driver. It rotates and compresses each container's log, keeping at most about 100 MB
+per container (5 files of 20 MB), and `docker compose logs` still works. Without it Docker keeps
+every log line forever and a busy container can fill the disk.
+
+An install created before this change does not get it by itself:
+
+- The host updater only switches core versions. Cloud-init installed it once and it never updates
+  itself or writes Docker's settings.
+- Nothing re-renders `compose.yaml` or the user data on a running server.
+- Docker applies a log driver only to containers created after it restarts. Existing containers
+  keep the unlimited log until they are recreated.
+
+To add the limit to an older install, run this as root on the server. If
+`/etc/docker/daemon.json` already exists, merge the `log-driver` line into it instead of
+overwriting it. Restarting Docker stops every container for a moment, so pick a quiet time.
+
+```bash
+printf '%s\n' '{"log-driver":"local"}' > /etc/docker/daemon.json
+systemctl restart docker
+cd /opt/burrow && docker compose up -d --force-recreate
+systemctl start burrow-updater.service
+```
+
+The last line runs the updater once so it reapplies the core version it manages. Afterwards,
+`docker inspect -f '{{.HostConfig.LogConfig.Type}}' <container>` prints `local`.
+
 ## Runtime plugins
 
 Runtime plugins are **on by default**. Core loads them from `/data/platform/plugins` on its data
