@@ -55,6 +55,10 @@ defmodule PlatformWeb.PluginKitHeadTest do
     user
   end
 
+  defp tenant_org! do
+    Platform.TenancyFixtures.tenant_org_id("kit-head-#{System.unique_integer([:positive])}")
+  end
+
   defp login(conn, user), do: init_test_session(conn, current_user_id: user.id)
 
   defp load_kit_probe! do
@@ -173,12 +177,7 @@ defmodule PlatformWeb.PluginKitHeadTest do
     end
 
     test "an external user's page", %{conn: conn} do
-      guest =
-        user!(
-          Platform.TenancyFixtures.tenant_org_id("kit-head-#{System.unique_integer([:positive])}"),
-          "member",
-          true
-        )
+      guest = user!(tenant_org!(), "member", true)
 
       assert Tenancy.external_user?(guest)
       refute Platform.Plugins.kit_in_head?(guest)
@@ -193,11 +192,7 @@ defmodule PlatformWeb.PluginKitHeadTest do
 
   describe "kit_in_head?/1" do
     test "false for no user, and false for a member with no plugin on" do
-      member =
-        user!(
-          Platform.TenancyFixtures.tenant_org_id("kit-head-#{System.unique_integer([:positive])}"),
-          "member"
-        )
+      member = user!(tenant_org!(), "member")
 
       refute Platform.Plugins.kit_in_head?(nil)
       refute Platform.Plugins.kit_in_head?(member)
