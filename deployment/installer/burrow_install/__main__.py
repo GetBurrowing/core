@@ -37,6 +37,9 @@ Commands:
                         render ONLY the vendor support env and host files of the manifest's
                         [support] block onto a RUNNING install (as root on its host), then
                         run bin/burrow-support-setup and recreate core-platform. Idempotent.
+                        Reads no secrets: its compose comparison needs none, so no
+                        --customer-secrets. --reuse-secrets and --registry-auth are
+                        retained for existing runbooks and are not consumed.
                         See burrow_install/support.py.
   redact <render-dir> --out <dir>
                         copy a render with every secret value replaced by
@@ -102,8 +105,14 @@ def _parser():
     support_sub = cmd.add_subparsers(dest="support_command", required=True)
     cmd = support_sub.add_parser("enable-host", help="render the support pieces onto this host")
     cmd.add_argument("--manifest", required=True)
-    cmd.add_argument("--reuse-secrets", required=True, metavar="SECRETS_ENV")
-    cmd.add_argument("--registry-auth", metavar="CONFIG_JSON")
+    # Retained for existing runbooks; enable-host reads neither (support.enable_host).
+    cmd.add_argument(
+        "--reuse-secrets",
+        required=True,
+        metavar="SECRETS_ENV",
+        help="retained, not consumed",
+    )
+    cmd.add_argument("--registry-auth", metavar="CONFIG_JSON", help="retained, not consumed")
     cmd.add_argument("--install-root", default="/opt/burrow")
     # Tests and image staging only: write under this directory instead of /.
     cmd.add_argument("--fs-root", default="/", help=argparse.SUPPRESS)

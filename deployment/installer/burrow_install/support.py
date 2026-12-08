@@ -389,6 +389,12 @@ def enable_host(
     bin/burrow-support-setup and recreates core-platform. Idempotent. It never
     reruns cloud-init, never writes secrets.env, and never touches
     host.ssh_authorized_key or any authorized_keys file.
+
+    The ``note:`` comparison against a fresh compose.yaml reads no secrets
+    (``render.compose_text``): enable-host needs no ``--customer-secrets``,
+    even for a manifest whose [backup] names customer keys. ``reuse_secrets``
+    and ``registry_auth`` are kept for the CLI's existing flags and runbooks;
+    neither is read.
     """
     import subprocess
 
@@ -407,14 +413,9 @@ def enable_host(
     if fs_root == "/" and not dry_run and os.geteuid() != 0:
         raise SupportError("needs_root", "enable-host", "run as root on the install's host")
     try:
-        # Only compose.yaml is used here, so the host scripts stay inline: a
-        # running install's host needs no core commit to render it.
-        rendered = render.build(
-            manifest,
-            reuse_secrets=reuse_secrets,
-            registry_auth=registry_auth,
-            host_files_inline=True,
-        )
+        # Only compose.yaml is compared, and it carries no secret, so no secret
+        # (generated or customer, e.g. an S3 backup key) is resolved here.
+        fresh_compose = render.compose_text(manifest)
     except render.RenderError as exc:
         raise SupportError(exc.code, exc.path, exc.message) from exc
 
@@ -441,7 +442,7 @@ def enable_host(
     out(
         f"{verb if changed else 'unchanged'} {install_root}/compose.yaml (core-platform support env)"
     )
-    if patched != rendered.files["compose.yaml"][0]:
+    if patched != fresh_compose:
         out(
             "note: the live compose.yaml differs from a fresh render outside the support "
             "lines (an earlier installer wrote it); those lines were left as they are"

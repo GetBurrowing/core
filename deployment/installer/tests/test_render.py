@@ -49,8 +49,8 @@ from render_identity_scan import identity_scan_text
 from burrow_install import registry, templates
 from burrow_install.__main__ import main
 from burrow_install.manifest import SHARING_KEYS, load
-from burrow_install.render import TARGETS, RenderError, build, plan, render
-from burrow_install.secrets import parse_env_file
+from burrow_install.render import TARGETS, RenderError, build, compose_text, plan, render
+from burrow_install.secrets import markers, parse_env_file
 from burrow_install.validate import validate
 
 MEMORY_OFF = os.path.join(RENDER_FIXTURES, "single-host-memory-off.toml")
@@ -1746,3 +1746,37 @@ class SystemMailRenderTest(unittest.TestCase):
         self.assertIn(
             ("invalid_enum", "system_mail.smtp_tls"), self.invalid({**self.TABLE, "smtp_tls": "ssl"})
         )
+
+
+class ComposeTextTest(unittest.TestCase):
+    """render.compose_text (support enable-host's comparison) is build()'s compose.yaml.
+
+    Every single-host fixture that names no customer secret: the same text,
+    and no unresolved ``{secret:...}`` / ``{customer:...}`` marker in it.
+    """
+
+    REGISTRY_AUTH = os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json")
+
+    def fixtures(self):
+        out = []
+        for name in sorted(os.listdir(RENDER_FIXTURES)):
+            if not name.endswith(".toml"):
+                continue
+            m = manifest_from(os.path.join(RENDER_FIXTURES, name))
+            if m["install"]["target"] != "single-host" or plan(m).customer_refs:
+                continue
+            out.append((name, m))
+        return out
+
+    def test_compose_text_equals_the_rendered_compose_yaml(self):
+        cases = self.fixtures()
+        self.assertGreater(len(cases), 0, "no single-host fixture without customer secrets")
+        self.assertIn("do-droplet-support.toml", [name for name, _m in cases])
+        for name, m in cases:
+            with self.subTest(fixture=name):
+                text = compose_text(m)
+                rendered = build(
+                    m, registry_auth=self.REGISTRY_AUTH, host_files_ref=GOLDEN_HOST_FILES_REF
+                )
+                self.assertEqual(text, rendered.files["compose.yaml"][0])
+                self.assertEqual(markers(text), [])
