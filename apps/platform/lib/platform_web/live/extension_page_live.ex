@@ -56,6 +56,35 @@ defmodule PlatformWeb.ExtensionPageLive do
       view: its code is gone, so it could only crash on the next event.
       There is no admin detail here; members cannot act on it.
 
+  ## Holding a plugin's content until its stylesheets apply (task 01a25388)
+
+  A live navigation inserts the kit and plugin stylesheet links with a
+  patch, which does not block rendering, so a plugin's content could paint
+  as bare HTML until they arrived. On a plugin page the nested view sits in
+  a wrapper, `data-role="plugin-hold"`, with `display: contents` (no box,
+  no containing block, no scroller, so the host stays the plugin's scroller
+  and a plugin root positioned absolutely keeps main as its containing
+  block). On a LIVE NAVIGATION mount only (`_live_referer` in the connect
+  params) the wrapper carries `data-plugin-hold` and the host renders:
+
+    * an inline style hiding the held wrapper (`visibility: hidden`, out of
+      the paint, the accessibility tree and the tab order) and revealing it
+      after 3 s by a CSS animation even if no script runs;
+    * one still line, `Loading <Title>…`, shown after 400 ms and hidden
+      again at 3 s by the same kind of animation, so it can never
+      go stale.
+
+  The `PluginStyleHold` hook (`assets/js/hooks/plugin_style_hold.js`)
+  releases the hold as soon as both stylesheets have loaded (in the same
+  task when they already have), or on a failure, or at the timeout, and
+  pushes `"plugin_styles"` with one of `loaded | missing | error | slow |
+  late`. `missing`, `error` and `slow` render one sticky line on base-200:
+  "<Title> didn't load fully." (with a Reload button for `error` only) or
+  "<Title> is still loading."; `loaded` and `late` clear it. The plugin
+  notice above wins when both apply. A full page load never holds: its
+  stylesheet links are parser-inserted ahead of the content and block
+  rendering, and the stage 1 capture showed no unstyled frame there.
+
   The nested view runs in its own process, monitored by this one, so a
   nested view that crashes (its module purged mid-event, say) never takes
   this page down with it.
@@ -92,6 +121,8 @@ defmodule PlatformWeb.ExtensionPageLive do
      |> assign(:plugin_stamp, plugin && Assets.stamp(plugin))
      |> assign(:plugin_css, plugin && Assets.exists?(plugin, "plugin.css") && plugin)
      |> assign(:plugin_notice, nil)
+     |> assign(:plugin_hold, plugin != nil and live_navigation?(socket))
+     |> assign(:style_state, nil)
      |> assign(:title, title)
      |> assign(:page_title, title)
      |> assign(:active_module, title)
@@ -100,6 +131,17 @@ defmodule PlatformWeb.ExtensionPageLive do
      |> assign(:child_id, "ext-page-" <> prefix)
      |> assign(:child_session, child_session(user, params))}
   end
+
+  # The hold's timings (task 01a25388). The hook carries the same values
+  # (plugin_style_hold.js); a test pins that they match.
+  @loading_line_ms 400
+  @hold_ms 3_000
+  @hold_bound_ms 15_000
+  @style_states ~w(loaded missing error slow late)
+
+  @doc false
+  def hold_timings,
+    do: %{loading_line_ms: @loading_line_ms, hold_ms: @hold_ms, hold_bound_ms: @hold_bound_ms}
 
   @max_query_keys 16
   @max_key_bytes 64
@@ -126,6 +168,20 @@ defmodule PlatformWeb.ExtensionPageLive do
     |> Map.new()
   end
 
+  # A live navigation's join carries `_live_referer`; a full page load's
+  # (dead render, then connect) does not.
+  defp live_navigation?(socket) do
+    connected?(socket) and is_binary((get_connect_params(socket) || %{})["_live_referer"])
+  end
+
+  @impl true
+  def handle_event("plugin_styles", %{"state" => state}, socket) when state in @style_states do
+    style_state = Map.get(%{"missing" => :missing, "error" => :error, "slow" => :slow}, state)
+    {:noreply, socket |> assign(:plugin_hold, false) |> assign(:style_state, style_state)}
+  end
+
+  def handle_event("plugin_styles", _params, socket), do: {:noreply, socket}
+
   @impl true
   def handle_info({:plugin_changed, name, change}, %{assigns: %{plugin: name}} = socket)
       when change in [:reloaded, :off] do
@@ -133,6 +189,19 @@ defmodule PlatformWeb.ExtensionPageLive do
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # The no-script backstop: the held wrapper reveals itself at @hold_ms and
+  # the loading line shows from @loading_line_ms to @hold_ms, whatever the
+  # hook does. Mirrors the kit's `pk-still` / `pk-still-reveal`.
+  defp hold_css do
+    """
+    [data-plugin-hold]{visibility:hidden;animation:pk-hold-release 0s linear #{@hold_ms}ms forwards}
+    @keyframes pk-hold-release{to{visibility:visible}}
+    .plugin-loading-line{visibility:hidden;animation:pk-loading-show 0s linear #{@loading_line_ms}ms forwards,pk-loading-hide 0s linear #{@hold_ms}ms forwards}
+    @keyframes pk-loading-show{to{visibility:visible}}
+    @keyframes pk-loading-hide{to{visibility:hidden}}
+    """
+  end
 
   @impl true
   def render(assigns) do
@@ -153,6 +222,7 @@ defmodule PlatformWeb.ExtensionPageLive do
       }
       data-plugin={@plugin}
       data-plugin-v={@plugin_stamp}
+      aria-busy={@plugin_hold && "true"}
     >
       <link
         :if={@plugin}
@@ -166,6 +236,16 @@ defmodule PlatformWeb.ExtensionPageLive do
         href={Assets.url(@plugin_css, "plugin.css")}
         data-role="plugin-css"
       />
+      <style :if={@plugin_hold} data-role="plugin-hold-style">
+        <%= Phoenix.HTML.raw(hold_css()) %>
+      </style>
+      <p
+        :if={@plugin_hold}
+        class="plugin-loading-line shrink-0 px-4 py-3 text-sm text-secondary"
+        data-role="plugin-loading"
+      >
+        Loading {@title}…
+      </p>
       <div
         :if={@plugin_notice}
         id="plugin-notice"
@@ -189,8 +269,42 @@ defmodule PlatformWeb.ExtensionPageLive do
           Reload
         </button>
       </div>
+      <div
+        :if={@style_state && !@plugin_notice}
+        class="sticky top-0 z-10 flex w-full shrink-0 flex-wrap items-center gap-x-3 border-b border-edge bg-base-200 px-4 py-1 text-sm text-secondary"
+        data-role="plugin-style-notice"
+        data-state={@style_state}
+      >
+        <span class="min-w-0 flex-1 py-2">
+          {if @style_state == :slow,
+            do: "#{@title} is still loading.",
+            else: "#{@title} didn't load fully."}
+        </span>
+        <button
+          :if={@style_state == :error}
+          type="button"
+          phx-click={JS.dispatch("plugin:reload")}
+          class="inline-flex min-h-11 shrink-0 items-center px-2 text-primary hover:underline focus-visible:underline focus-visible:outline-none"
+          data-role="plugin-style-reload"
+        >
+          Reload
+        </button>
+      </div>
       <%= if @plugin_notice != :off do %>
-        {live_render(@socket, @page_view, id: @child_id, session: @child_session)}
+        <%= if @plugin do %>
+          <div
+            id={@child_id <> "-hold"}
+            data-role="plugin-hold"
+            data-plugin-hold={@plugin_hold}
+            data-title={@title}
+            phx-hook="PluginStyleHold"
+            style="display:contents"
+          >
+            {live_render(@socket, @page_view, id: @child_id, session: @child_session)}
+          </div>
+        <% else %>
+          {live_render(@socket, @page_view, id: @child_id, session: @child_session)}
+        <% end %>
       <% end %>
     </div>
     """
