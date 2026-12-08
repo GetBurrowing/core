@@ -18,9 +18,14 @@ defmodule PlatformWeb.PluginAssetController do
   ## Caching
 
   `cache-control: no-cache` with an ETag from the file's modification time
-  and size: the browser revalidates every time, so a reload is visible on
-  the next request rather than after a max-age. A matching `if-none-match`
-  answers 304. `x-content-type-options: nosniff` keeps the browser on the
+  and size: the browser revalidates every time. A matching `if-none-match`
+  answers 304. A request whose `?v=` is the plugin's current load stamp
+  (`Platform.Plugins.Assets.url/2`) is one version of the file, since a
+  reload changes the stamp and so the URL: it answers `private,
+  max-age=31536000, immutable` (task 01a25388), so a revisit to the plugin's
+  page applies its stylesheet without a revalidation round trip. A file
+  edited on disk without a reload keeps its cached copy until the plugin is
+  reloaded. `x-content-type-options: nosniff` keeps the browser on the
   allowlisted type, as `ChatAttachmentController` does.
 
   ## The kit stylesheet
@@ -44,7 +49,7 @@ defmodule PlatformWeb.PluginAssetController do
 
       conn =
         conn
-        |> put_resp_header("cache-control", "no-cache")
+        |> put_resp_header("cache-control", cache_control(conn, plugin))
         |> put_resp_header("etag", etag)
         |> put_resp_header("x-content-type-options", "nosniff")
 
@@ -61,6 +66,19 @@ defmodule PlatformWeb.PluginAssetController do
   end
 
   def show(conn, _params), do: not_found(conn)
+
+  # A request carrying the plugin's current load stamp (`?v=`, as
+  # `Assets.url/2` and the plugin hook build it) names one version of the
+  # file: a reload of the plugin changes the stamp and so the URL. The
+  # browser may keep that version (task 01a25388: a revisit to a plugin page
+  # then applies its stylesheet at once instead of waiting a revalidation
+  # round trip behind a blank region). Anything else revalidates every time.
+  defp cache_control(conn, plugin) do
+    if conn.query_params["v"] == Integer.to_string(Assets.stamp(plugin)) and
+         Assets.stamp(plugin) > 0,
+       do: "private, max-age=31536000, immutable",
+       else: "no-cache"
+  end
 
   def kit_css(conn, _params) do
     if external?(conn) do

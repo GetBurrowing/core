@@ -10,11 +10,14 @@
 // stylesheet links and removes the mark (with `this.js()`, so the removal
 // survives later patches) as soon as:
 //   * every link has applied: `loaded`, in the same task when they already
-//     have. A link counts as applied when its sheet is there, when this
-//     document already fetched the same URL successfully (a revisit: the
-//     browser applies a stylesheet it already holds before the next paint,
-//     so holding would only add blank frames), or, for the kit, when the
-//     head's kit link (`plugin-kit-css-head`, same href) has its sheet;
+//     have. A link counts as applied when its sheet is there, when the dead
+//     render's inline onload recorded it, or, for the kit, when the head's
+//     kit link (`plugin-kit-css-head`, same href) has its sheet. A link is
+//     never taken as applied from an earlier fetch of its URL: on a revisit
+//     the new link element still loads before it applies, and releasing then
+//     paints the content bare for those frames. A revisit is kept short by
+//     the server instead (a stamped plugin asset is cacheable, so its load
+//     needs no round trip);
 //   * a link failed: a HEAD request tells a missing file (404, `missing`)
 //     from anything else (`error`). On a full load the failure may have
 //     happened before this hook mounted; the dead render's inline handlers
@@ -41,32 +44,18 @@ function absoluteHref(link) {
   return link.href || link.getAttribute("href")
 }
 
-// An earlier, successful fetch of this URL in this document.
-function fetchedBefore(link, perf) {
-  const href = absoluteHref(link)
-  if (!href || !perf?.getEntriesByName) return false
-  return perf
-    .getEntriesByName(href, "resource")
-    .some(
-      (entry) =>
-        entry.responseStatus === undefined ||
-        entry.responseStatus === 0 ||
-        (entry.responseStatus >= 200 && entry.responseStatus < 400),
-    )
-}
-
 function recorded(link, win) {
   return win?.__pkCss?.[absoluteHref(link)]
 }
 
-function linkApplied(link, doc, perf, win) {
+function linkApplied(link, doc, win) {
   if (link.sheet) return true
   if (recorded(link, win) === "load") return true
   if (link.dataset?.role === "plugin-kit-css") {
     const head = doc?.head?.querySelector?.('link[data-role="plugin-kit-css-head"]')
     if (head && head.sheet && head.getAttribute("href") === link.getAttribute("href")) return true
   }
-  return fetchedBefore(link, perf)
+  return false
 }
 
 export async function classifyFailure(href, fetchFn) {
@@ -105,7 +94,7 @@ export function createPluginStyleHold({
           'link[data-role="plugin-kit-css"], link[data-role="plugin-css"]',
         ) ?? [],
       )
-      this.pending = new Set(links.filter((link) => !linkApplied(link, doc, perf, win)))
+      this.pending = new Set(links.filter((link) => !linkApplied(link, doc, win)))
 
       const failedEarly = [...this.pending].find((link) => recorded(link, win) === "error")
       if (failedEarly) {

@@ -326,29 +326,17 @@ describe("PluginStyleHold", () => {
     expect(env.host.scrollTop).toBe(-28)
   })
 
-  it("(item 4) a stylesheet this document already fetched counts as applied: a revisit releases synchronously", () => {
+  it("(item 4) a revisit is still held until the new link applies: an earlier fetch of the URL is not taken as applied", () => {
+    // Releasing on an earlier fetch painted the content bare for the
+    // frames the new link element took to apply (measured on a revisit).
     const css = link("plugin-css", "/plugin-assets/sheets/plugin.css?v=1")
     const env = setup([css])
-    const perf = {
-      now: () => 0,
-      getEntriesByName: (name, type) =>
-        name === "/plugin-assets/sheets/plugin.css?v=1" && type === "resource"
-          ? [{ responseStatus: 200 }]
-          : [],
-    }
-    const ctx = mount(env, undefined, { perf })
-    expect(env.el.hasAttribute("data-plugin-hold")).toBe(false)
-    expect(env.pushes).toEqual([["plugin_styles", "loaded"]])
-    expect(ctx.timers).toEqual([])
-  })
-
-  it("(item 4) an earlier failed fetch (404) does not count as applied", () => {
-    const css = link("plugin-css", "/p.css")
-    const env = setup([css])
-    const perf = { now: () => 0, getEntriesByName: () => [{ responseStatus: 404 }] }
+    const perf = { now: () => 0, getEntriesByName: () => [{ responseStatus: 200 }] }
     mount(env, undefined, { perf })
     expect(env.el.hasAttribute("data-plugin-hold")).toBe(true)
     expect(env.pushes).toEqual([])
+    css.fire("load")
+    expect(env.pushes).toEqual([["plugin_styles", "loaded"]])
   })
 
   it("(item 1) a full load's timers count from the navigation start", () => {
