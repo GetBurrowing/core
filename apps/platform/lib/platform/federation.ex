@@ -407,6 +407,56 @@ defmodule Platform.Federation do
     |> Repo.update()
   end
 
+  # How stale `last_connected_at` may get before a join writes it again
+  # (task 01a2522c). A runtime in a tight rejoin loop used to UPDATE its row on
+  # every join; while the database stalled on writes, each of those UPDATEs
+  # sat waiting on the row lock holding a pool connection, and one runtime
+  # emptied the pool. 300 s is safe for every reader: orphan-runtime revocation
+  # works in days, the wake report and dispatch metrics only order or age the
+  # value, and socket freshness comes from presence `connected_at`
+  # (federation_status), never from this column.
+  @last_connected_touch_interval_seconds 300
+
+  @doc """
+  Record that `runtime` connected, at most once per
+  #{@last_connected_touch_interval_seconds} seconds.
+
+  `last_connected_at` therefore means "connected at some point in the
+  interval ending here", not "the latest socket connect". Readers that need
+  socket freshness use presence `connected_at`.
+
+  Returns `:skipped` without touching the database when the already-loaded
+  struct shows a connect inside the interval. Otherwise issues one UPDATE
+  guarded in its WHERE clause, so concurrent joins holding the same stale
+  struct write at most once between them, and returns `{:ok, rows}`.
+  """
+  @spec touch_last_connected(AgentRuntime.t(), DateTime.t()) :: :skipped | {:ok, 0 | 1}
+  def touch_last_connected(%AgentRuntime{} = runtime, now \\ DateTime.utc_now()) do
+    cutoff = DateTime.add(now, -@last_connected_touch_interval_seconds, :second)
+
+    case runtime.last_connected_at do
+      %DateTime{} = at ->
+        if DateTime.compare(at, cutoff) == :gt,
+          do: :skipped,
+          else: guarded_touch(runtime.id, now, cutoff)
+
+      nil ->
+        guarded_touch(runtime.id, now, cutoff)
+    end
+  end
+
+  # `update_all` bypasses the changeset timestamps the previous
+  # `Repo.update` bumped, so `updated_at` is set explicitly.
+  defp guarded_touch(id, now, cutoff) do
+    {rows, _} =
+      from(r in AgentRuntime,
+        where: r.id == ^id and (is_nil(r.last_connected_at) or r.last_connected_at < ^cutoff)
+      )
+      |> Repo.update_all(set: [last_connected_at: now, updated_at: now])
+
+    {:ok, rows}
+  end
+
   @doc """
   Register and activate a second runtime row for an agent that will carry
   its voice — the "mouth" — without touching the row that carries its brain.
