@@ -597,9 +597,11 @@ def stack_unit(plan, fetch=False):
     ]
     if fetch:
         # Fetch mode: the static host scripts were downloaded at first boot.
-        # Rehash them first, so a failed or tampered fetch never starts core
-        # and `systemctl status` names the file.
-        lines.append(f"ExecStartPre={INSTALL_ROOT}/{host_files.FETCH_BIN} --verify")
+        # Start only after a completed fetch (its stamp, no failure marker),
+        # so a failed or tampered fetch never starts core and `systemctl
+        # status` names the file. No rehash here: a later legitimate rewrite
+        # of a fetched file must not stop a restart (--verify is manual).
+        lines.append(f"ExecStartPre={INSTALL_ROOT}/{host_files.FETCH_BIN} --check")
     for rel in plan.host_files:
         lines.append(f"ExecStartPre=/usr/bin/test -s {INSTALL_ROOT}/{rel}")
     if plan.tls == "internal":
@@ -920,7 +922,10 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
         mkdirs.append(f"{INSTALL_ROOT}/models")
     runcmd = [["mkdir", "-p", *mkdirs], *updater_runcmd()]
     if fetch:
-        runcmd.insert(0, [f"{INSTALL_ROOT}/{host_files.FETCH_BIN}"])
+        # A shell string, not an argv list: cloud-init runs runcmd as ONE sh
+        # script, so `|| exit 1` ends it on a failed fetch. Nothing after it
+        # runs, and cloud-init reports the runcmd (scripts_user) failure.
+        runcmd.insert(0, f"{INSTALL_ROOT}/{host_files.FETCH_BIN} || exit 1")
     if plan.tls == "internal":
         runcmd.append([f"{INSTALL_ROOT}/bin/burrow-root-ca"])
     runcmd += [
@@ -977,6 +982,7 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
 
 def _flow(cmd):
     # A runcmd entry is an argv list; JSON arrays are valid YAML flow sequences.
+    # A str entry (the fetch line) becomes a JSON string, a valid YAML scalar.
     return Flow(json.dumps(cmd))
 
 

@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -154,6 +155,10 @@ cp "$FAKE_SERVE/$rel" "$out"
 """
 
 
+def stat_or_none(path):
+    return os.stat(path) if os.path.exists(path) else None
+
+
 def _tools_missing():
     return [t for t in ("bash", "sha256sum", "install", "mktemp") if shutil.which(t) is None]
 
@@ -199,14 +204,41 @@ class FetchModeRender(unittest.TestCase):
                 self.assertTrue(same, f"{path} differs between inline and fetch mode")
         self.assertEqual(self.fetch[FETCH_PATH][1], "0755")
 
-    def test_fetch_runs_first_and_stack_verifies_first(self):
-        self.assertEqual(runcmd(self.fetch_ud)[0], [FETCH_PATH])
+    def test_fetch_runs_first_and_stack_checks_the_stamp_first(self):
+        self.assertEqual(runcmd(self.fetch_ud)[0], f"{FETCH_PATH} || exit 1")
         self.assertEqual(runcmd(self.fetch_ud)[1:], runcmd(self.inline_ud))
         unit = self.fetch[STACK_UNIT_PATH][0].split("\n")
         pre = [line for line in unit if line.startswith("ExecStartPre=")]
-        self.assertEqual(pre[0], f"ExecStartPre={FETCH_PATH} --verify")
+        self.assertEqual(pre[0], f"ExecStartPre={FETCH_PATH} --check")
         inline_unit = self.inline[STACK_UNIT_PATH][0].split("\n")
         self.assertEqual([line for line in unit if line != pre[0]], inline_unit)
+
+    def test_a_failed_fetch_ends_runcmd(self):
+        # cloud-init writes runcmd as ONE sh script: a str entry verbatim, an
+        # argv list shell-quoted. With the fetch failing, the script must exit
+        # non-zero (cloud-init then reports the runcmd failure) and run
+        # nothing after it. Every other entry is replaced by a harmless echo.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "ran")
+            lines = ["#!/bin/sh"]
+            for entry in runcmd(self.fetch_ud):
+                if isinstance(entry, str):
+                    lines.append(entry.replace(FETCH_PATH, "false"))
+                else:
+                    lines.append(f"echo {shlex.quote(shlex.join(entry))} >> {shlex.quote(log)}")
+            script = os.path.join(tmp, "runcmd")
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            result = subprocess.run(["sh", script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(os.path.exists(log), "nothing after a failed fetch may run")
+            # Positive control: with the fetch succeeding, everything runs.
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines).replace("false || exit 1", "true || exit 1") + "\n")
+            result = subprocess.run(["sh", script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0)
+            with open(log, encoding="utf-8") as handle:
+                self.assertEqual(len(handle.read().splitlines()), len(runcmd(self.fetch_ud)) - 1)
 
     def test_fetch_mode_frees_user_data(self):
         self.assertLess(len(self.fetch_ud.encode()), len(self.inline_ud.encode()) - 20_000)
@@ -268,6 +300,7 @@ class FetchScriptRun(unittest.TestCase):
         )
         self.env[host_files.ROOT_ENV] = self.root
         self.marker = self.root + host_files.FAILED_MARKER
+        self.stamp = self.root + host_files.OK_STAMP
 
     def run_script(self, *args, **env):
         e = dict(self.env)
@@ -288,6 +321,9 @@ class FetchScriptRun(unittest.TestCase):
                     self.assertEqual(handle.read(), self.texts[dest])
                 self.assertEqual(os.stat(self.root + dest).st_mode & 0o7777, int(mode, 8))
         self.assertFalse(os.path.exists(self.marker))
+        with open(self.stamp, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), f"core {FIXTURE_REF}\n")
+        self.assertEqual(self.run_script("--check").returncode, 0)
         self.assertEqual(self.run_script("--verify").returncode, 0)
 
     def test_tampered_file_refused(self):
@@ -306,6 +342,11 @@ class FetchScriptRun(unittest.TestCase):
         with open(self.marker, encoding="utf-8") as handle:
             self.assertIn(f"FAILED {victim[2]}", handle.read())
         self.assertEqual(self.installed(), [], "all or nothing: no file may land")
+        self.assertFalse(os.path.exists(self.stamp), "no stamp after a failed fetch")
+        # The start check refuses and names the tampered file, not the first missing one.
+        check = self.run_script("--check")
+        self.assertEqual(check.returncode, 1)
+        self.assertIn(f"refusing to start: burrow-host-files: FAILED {victim[2]}:", check.stderr)
 
     def test_fetch_failure_refused(self):
         result = self.run_script(FAKE_EXIT="22")
@@ -313,6 +354,43 @@ class FetchScriptRun(unittest.TestCase):
         self.assertIn(f"FAILED {self.pins[0][2]}: download failed", result.stderr)
         self.assertTrue(os.path.exists(self.marker))
         self.assertEqual(self.installed(), [])
+        self.assertFalse(os.path.exists(self.stamp))
+        self.assertEqual(self.run_script("--check").returncode, 1)
+
+    def test_rewritten_file_still_starts_and_verify_reports_it(self):
+        # A legitimate later rewrite (support enable-host from a newer
+        # installer) must not stop a restart; --verify, the manual
+        # diagnostic, still reports it.
+        self.assertEqual(self.run_script().returncode, 0)
+        shell = f"{templates.INSTALL_ROOT}/bin/burrow-support-shell"
+        with open(self.root + shell, "a", encoding="utf-8") as handle:
+            handle.write("# a newer installer changed this line\n")
+        self.assertEqual(self.run_script("--check").returncode, 0, "the stack must still start")
+        verify = self.run_script("--verify")
+        self.assertEqual(verify.returncode, 1)
+        self.assertIn(f"FAILED {shell}: sha256 mismatch", verify.stderr)
+
+    def test_start_check_refuses_when_the_fetch_never_ran(self):
+        check = self.run_script("--check")
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("no completed fetch", check.stderr)
+        self.assertIn(host_files.OK_STAMP, check.stderr)
+
+    def test_a_rerun_never_leaves_both_stamps(self):
+        def stamps():
+            return (os.path.exists(self.stamp), os.path.exists(self.marker))
+
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(stamps(), (True, False))
+        self.assertEqual(self.run_script(FAKE_EXIT="22").returncode, 1)
+        self.assertEqual(stamps(), (False, True))
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(stamps(), (True, False))
+        self.assertFalse(os.path.exists(self.stamp + ".tmp"))
+
+    def test_unknown_argument_is_refused(self):
+        self.assertEqual(self.run_script("--bogus").returncode, 2)
+        self.assertEqual(stat_or_none(self.stamp), None)
 
     def test_verify_refuses_missing_and_changed(self):
         self.assertEqual(self.run_script().returncode, 0)

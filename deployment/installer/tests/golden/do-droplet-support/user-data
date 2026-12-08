@@ -117,7 +117,7 @@ write_files:
       Type=oneshot
       RemainAfterExit=yes
       WorkingDirectory=/opt/burrow
-      ExecStartPre=/opt/burrow/bin/burrow-host-files --verify
+      ExecStartPre=/opt/burrow/bin/burrow-host-files --check
       ExecStartPre=/usr/bin/test -s /opt/burrow/models/Qwen3-Embedding-0.6B-Q8_0.gguf
       ExecStartPre=/opt/burrow/bin/burrow-vapid
       ExecStart=/usr/bin/docker compose up -d --remove-orphans
@@ -269,12 +269,18 @@ write_files:
       #!/bin/bash
       # burrow-host-files: the install's static host scripts, fetched at first boot
       # from core commit 0123456789abcdef0123456789abcdef01234567 and installed only when EVERY sha256
-      # matches (all or nothing). --verify rehashes the installed files; the stack
-      # unit runs it first, so a failed or tampered fetch never starts core.
+      # matches (all or nothing); then it writes the /var/lib/burrow/host-files.ok stamp.
+      #   (no argument)  fetch, check and install (cloud-init runcmd, first boot)
+      #   --check        the stack unit's start check: the stamp exists and
+      #                  /var/lib/burrow/host-files.failed does not. It does not rehash.
+      #   --verify       manual diagnostic: rehash every installed file against
+      #                  its pin. A file rewritten since first boot (support
+      #                  enable-host, the agent host's unit template) shows here.
       set -euo pipefail
       root="${BURROW_HOST_FILES_ROOT:-/}"
       root="${root%/}"
       marker="$root/var/lib/burrow/host-files.failed"
+      stamp="$root/var/lib/burrow/host-files.ok"
       # sha256 mode dest url
       files=(
         'ef88908769dfa5c08c13b1fc3db9d8b06f594429726c75319bf43dbe517b8ab7 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
@@ -296,11 +302,33 @@ write_files:
           echo "$line" >/dev/console || true
         fi
         if [ "${2:-}" != verify ]; then
+          rm -f "$stamp"
           mkdir -p "${marker%/*}"
           printf '%s\n' "$line" >"$marker"
         fi
         exit 1
       }
+
+      case "${1:-}" in
+        "" | --check | --verify) ;;
+        *)
+          echo "usage: burrow-host-files [--check | --verify]" >&2
+          exit 2
+          ;;
+      esac
+
+      if [ "${1:-}" = --check ]; then
+        if [ -e "$marker" ]; then
+          # The failed fetch's own line, so `systemctl status` names the file.
+          echo "burrow-host-files: refusing to start: $(cat "$marker")" >&2
+          exit 1
+        fi
+        if [ ! -f "$stamp" ]; then
+          echo "burrow-host-files: refusing to start: no completed fetch ($stamp is missing)" >&2
+          exit 1
+        fi
+        exit 0
+      fi
 
       if [ "${1:-}" = --verify ]; then
         for entry in "${files[@]}"; do
@@ -316,6 +344,9 @@ write_files:
         exit 0
       fi
 
+      # Until this run succeeds there is no completed fetch: a run that dies part
+      # way (or fails below) never leaves the stamp behind.
+      rm -f "$stamp"
       mkdir -p "$root/opt/burrow"
       tmp=$(mktemp -d "$root/opt/burrow/.host-files.XXXXXX")
       trap 'rm -rf "$tmp"' EXIT
@@ -349,7 +380,13 @@ write_files:
         mkdir -p "$(dirname "$root$dest")"
         install ${owner[@]+"${owner[@]}"} -m "$mode" "$tmp/$i" "$root$dest"
       done
+      # Every file is in place: clear an earlier failure, then write the stamp
+      # atomically (a reader never sees a partial one).
       rm -f "$marker"
+      mkdir -p "${stamp%/*}"
+      printf 'core 0123456789abcdef0123456789abcdef01234567
+      ' >"$stamp.tmp"
+      mv -f "$stamp.tmp" "$stamp"
       echo "burrow-host-files: installed ${#files[@]} files from core 0123456789abcdef0123456789abcdef01234567"
   - path: "/opt/burrow/bin/burrow-vapid"
     owner: "root:root"
@@ -684,7 +721,7 @@ write_files:
         "pending_irreversible": null
       }
 runcmd:
-  - ["/opt/burrow/bin/burrow-host-files"]
+  - "/opt/burrow/bin/burrow-host-files || exit 1"
   - ["mkdir", "-p", "/opt/burrow/postgres-init", "/opt/burrow/models"]
   - ["install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/var/lib/burrow-updater", "/var/lib/burrow-updater/outbox"]
   - ["install", "-d", "-o", "root", "-g", "root", "-m", "0700", "/var/lib/burrow-updater/state", "/var/lib/burrow-updater/state/consumed"]

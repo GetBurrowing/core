@@ -5,8 +5,12 @@ is host scripts that are byte-for-byte copies of files in the public core
 repository. In fetch mode those entries leave ``write_files``; user-data
 instead carries ``bin/burrow-host-files``, which downloads each one from the
 core commit the render was made from and installs them only after every
-sha256 matches (all or nothing). The stack unit runs ``--verify`` first, so a
-failed or tampered fetch never reaches a running core.
+sha256 matches (all or nothing), then writes the ``host-files.ok`` stamp.
+The stack unit runs ``--check`` first: no stamp, or a ``host-files.failed``
+marker, and core does not start. ``--check`` does not rehash the files, so a
+later legitimate rewrite of one (``support enable-host`` from a newer
+installer, the agent host's unit template) cannot stop a restart; the full
+rehash, ``--verify``, is a manual diagnostic.
 
 Only entries whose rendered text is exactly the repository file's bytes are
 in ``BUNDLE``; anything templated (plan name, header) stays inline.
@@ -23,6 +27,7 @@ from . import agents, support
 INSTALL_ROOT = "/opt/burrow"
 FETCH_BIN = "bin/burrow-host-files"
 FAILED_MARKER = "/var/lib/burrow/host-files.failed"
+OK_STAMP = "/var/lib/burrow/host-files.ok"
 # Tests only: the fetch script installs under this directory instead of /.
 ROOT_ENV = "BURROW_HOST_FILES_ROOT"
 
@@ -187,12 +192,18 @@ def fetch_script(pins, ref):
     return f"""#!/bin/bash
 # burrow-host-files: the install's static host scripts, fetched at first boot
 # from core commit {ref} and installed only when EVERY sha256
-# matches (all or nothing). --verify rehashes the installed files; the stack
-# unit runs it first, so a failed or tampered fetch never starts core.
+# matches (all or nothing); then it writes the {OK_STAMP} stamp.
+#   (no argument)  fetch, check and install (cloud-init runcmd, first boot)
+#   --check        the stack unit's start check: the stamp exists and
+#                  {FAILED_MARKER} does not. It does not rehash.
+#   --verify       manual diagnostic: rehash every installed file against
+#                  its pin. A file rewritten since first boot (support
+#                  enable-host, the agent host's unit template) shows here.
 set -euo pipefail
 root="${{{ROOT_ENV}:-/}}"
 root="${{root%/}}"
 marker="$root{FAILED_MARKER}"
+stamp="$root{OK_STAMP}"
 # sha256 mode dest url
 files=(
 {lines}
@@ -205,11 +216,33 @@ fail() {{
     echo "$line" >/dev/console || true
   fi
   if [ "${{2:-}}" != verify ]; then
+    rm -f "$stamp"
     mkdir -p "${{marker%/*}}"
     printf '%s\\n' "$line" >"$marker"
   fi
   exit 1
 }}
+
+case "${{1:-}}" in
+  "" | --check | --verify) ;;
+  *)
+    echo "usage: burrow-host-files [--check | --verify]" >&2
+    exit 2
+    ;;
+esac
+
+if [ "${{1:-}}" = --check ]; then
+  if [ -e "$marker" ]; then
+    # The failed fetch's own line, so `systemctl status` names the file.
+    echo "burrow-host-files: refusing to start: $(cat "$marker")" >&2
+    exit 1
+  fi
+  if [ ! -f "$stamp" ]; then
+    echo "burrow-host-files: refusing to start: no completed fetch ($stamp is missing)" >&2
+    exit 1
+  fi
+  exit 0
+fi
 
 if [ "${{1:-}}" = --verify ]; then
   for entry in "${{files[@]}}"; do
@@ -225,6 +258,9 @@ if [ "${{1:-}}" = --verify ]; then
   exit 0
 fi
 
+# Until this run succeeds there is no completed fetch: a run that dies part
+# way (or fails below) never leaves the stamp behind.
+rm -f "$stamp"
 mkdir -p "$root{INSTALL_ROOT}"
 tmp=$(mktemp -d "$root{INSTALL_ROOT}/.host-files.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -258,6 +294,11 @@ for entry in "${{files[@]}}"; do
   mkdir -p "$(dirname "$root$dest")"
   install ${{owner[@]+"${{owner[@]}}"}} -m "$mode" "$tmp/$i" "$root$dest"
 done
+# Every file is in place: clear an earlier failure, then write the stamp
+# atomically (a reader never sees a partial one).
 rm -f "$marker"
+mkdir -p "${{stamp%/*}}"
+printf 'core {ref}\n' >"$stamp.tmp"
+mv -f "$stamp.tmp" "$stamp"
 echo "burrow-host-files: installed ${{#files[@]}} files from core {ref}"
 """
