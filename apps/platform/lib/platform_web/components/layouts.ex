@@ -507,6 +507,13 @@ defmodule PlatformWeb.Layouts do
     end
   end
 
+  @doc """
+  Whether the root layout's head links the plugin kit stylesheet for this
+  render (task 01a25388): `Platform.Plugins.kit_in_head?/1` for the
+  signed-in person, read the same way as `theme_boot/1`.
+  """
+  def plugin_kit_in_head?(assigns), do: Platform.Plugins.kit_in_head?(signed_in_user(assigns))
+
   # The BRIDGE for LiveView routes (task 01a1557a stage 3). A LiveView's dead
   # render hands the root layout conn.assigns merged with the socket's
   # assigns, and `PlatformWeb.ShellLive.on_mount/4` overwrites

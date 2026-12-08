@@ -37,7 +37,12 @@ defmodule PlatformWeb.ExtensionPageLive do
       (`/plugin-kit/kit.css?v=<version>`, `Platform.Plugins.Kit`, task
       01a24f2c) renders first, ahead of the plugin's own, so the plugin's
       rules come later in the cascade. A page with no plugin links nothing
-      new;
+      new. The root layout also links the kit in the head on a plugins-on
+      install (`Platform.Plugins.kit_in_head?/1`, task 01a25388), so it is
+      already applied when a live navigation lands here; this body link
+      stays because live navigation does not re-render the root layout, so
+      a tab opened before a plugin was switched on has no head link. Same
+      URL, so the browser reuses the stylesheet it already has;
     * the host element carries `data-plugin` and `data-plugin-v` (the load
       time), which the core `PluginHook` reads to cache-bust `plugin.js`;
     * the page subscribes to `Platform.Plugins.topic/0`. When ITS plugin is

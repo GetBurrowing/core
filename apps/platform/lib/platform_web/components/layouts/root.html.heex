@@ -112,6 +112,21 @@
     >
       <%= Phoenix.HTML.raw(theme_boot.org_theme_css) %>
     </style>
+    <%!-- The plugin kit stylesheet (task 01a25388), on installs with a
+         runtime plugin on and for a signed-in, non-external person only
+         (PlatformWeb.Layouts.plugin_kit_in_head?/1). In the head so the kit
+         is applied before the first plugin paint: a live navigation inserts
+         the page's own body link with a patch, which does not block
+         rendering. Every kit rule is scoped under .pk-markdown / .pk-canvas,
+         so core pages look exactly as without it. ExtensionPageLive keeps
+         its body link (same URL) for a tab opened before a plugin was
+         switched on. Renders nothing on an install without plugins. --%>
+    <link
+      :if={PlatformWeb.Layouts.plugin_kit_in_head?(assigns)}
+      rel="stylesheet"
+      href={Platform.Plugins.Kit.stylesheet_url()}
+      data-role="plugin-kit-css-head"
+    />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
     <%!-- Theme boot (task 01a1557a stage 3). Applies the person's preset and
