@@ -2,7 +2,7 @@ defmodule Platform.Social.WeeklyNoteSweep do
   @moduledoc "Social-owned durable Monday 09:00 delivery. Expiring claims keep generation outside locks; unique outbox rows commit chat messages and sent flags together. Delivery week facts cover the preceding completed local week."
   use GenServer
   import Ecto.Query
-  alias Platform.{Chat, Repo}
+  alias Platform.{BackgroundSweep, Chat, Repo}
 
   alias Platform.Social.{
     Approvals,
@@ -27,21 +27,61 @@ defmodule Platform.Social.WeeklyNoteSweep do
       |> Keyword.merge(Application.get_env(:social, :weekly_note_sweep, []))
       |> Keyword.merge(opts)
 
-    if opts[:start] && Keyword.get(opts, :boot_sweep, true), do: send(self(), :sweep)
+    # Delayed (jittered), never immediate: a boot sweep that raises during a
+    # database stall crash-loops the worker (task 01a2522c).
+    if opts[:start] && Keyword.get(opts, :boot_sweep, true) do
+      boot_delay = BackgroundSweep.boot_delay(Keyword.get(opts, :boot_delay_ms, 5_000))
+      Process.send_after(self(), :sweep, boot_delay)
+    end
+
     {:ok, opts}
   end
 
+  # Synchronous and deliberately NOT rescued: sweep_now/1 callers want the raise.
   @impl true
   def handle_call(:sweep, _, opts), do: {:reply, sweep(opts), opts}
+
+  # The state stays the option list; failures are counted under
+  # `:sweep_failures`, which a successful sweep removes again.
   @impl true
   def handle_info(:sweep, opts) do
     if opts[:start] do
-      sweep(opts)
-      ms = Keyword.get(opts, :interval_ms, 60_000)
-      if ms != :infinity, do: Process.send_after(self(), :sweep, ms)
-    end
+      case BackgroundSweep.run(__MODULE__, fn -> timed_sweep(opts) end, opts[:notify]) do
+        {:ok, _} ->
+          ms = Keyword.get(opts, :interval_ms, 60_000)
+          if ms != :infinity, do: Process.send_after(self(), :sweep, ms)
+          {:noreply, Keyword.delete(opts, :sweep_failures)}
 
-    {:noreply, opts}
+        {:error, _exception} ->
+          failures = Keyword.get(opts, :sweep_failures, 0) + 1
+
+          Process.send_after(
+            self(),
+            :sweep,
+            BackgroundSweep.retry_delay(retry_base(opts), failures)
+          )
+
+          {:noreply, Keyword.put(opts, :sweep_failures, failures)}
+      end
+    else
+      {:noreply, opts}
+    end
+  end
+
+  defp retry_base(opts) do
+    case Keyword.get(opts, :retry_base_ms, Keyword.get(opts, :interval_ms, 60_000)) do
+      ms when is_integer(ms) -> ms
+      _ -> 60_000
+    end
+  end
+
+  # Fault seam (task 01a2522c): `:sweep`, a 0-arity function read from this
+  # instance's opts only (never app env), replaces the timed sweep.
+  defp timed_sweep(opts) do
+    case Keyword.get(opts, :sweep) do
+      sweep when is_function(sweep, 0) -> sweep.()
+      _ -> sweep(opts)
+    end
   end
 
   def due_week(profile, now) do

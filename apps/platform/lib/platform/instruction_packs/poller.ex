@@ -5,23 +5,54 @@ defmodule Platform.InstructionPacks.Poller do
   Missing releases/network errors leave the last good contents active.
   """
   use GenServer
+  alias Platform.BackgroundSweep
   alias Platform.InstructionPacks.{Check, Download, Installer, State}
   alias Platform.Repo
 
-  def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
+  @default_interval 900_000
+  @default_boot_delay_ms 30_000
+  @max_retry_base_ms 60_000
+
+  @doc """
+  Options: `:interval` (ms between successful polls, default 15 min),
+  `:boot_delay_ms` (base of the jittered delay before the first poll,
+  default 30 s), `:name` (default `#{inspect(__MODULE__)}`) and `:notify`
+  (a pid sent `{:background_sweep_failed, #{inspect(__MODULE__)}, exception_module}`
+  on every failed poll).
+
+  The first poll is delayed and every timed poll is rescued
+  (`Platform.BackgroundSweep`), so a database stall backs the poller off
+  instead of crash-looping it through `Platform.Supervisor`'s restart budget.
+  """
+  def start_link(options),
+    do: GenServer.start_link(__MODULE__, options, name: Keyword.get(options, :name, __MODULE__))
 
   @impl true
   def init(options) do
-    interval = Keyword.get(options, :interval, 900_000)
-    send(self(), :poll)
-    {:ok, interval}
+    state = %{
+      interval: Keyword.get(options, :interval, @default_interval),
+      notify: Keyword.get(options, :notify),
+      failures: 0
+    }
+
+    boot_delay_ms = Keyword.get(options, :boot_delay_ms, @default_boot_delay_ms)
+    Process.send_after(self(), :poll, BackgroundSweep.boot_delay(boot_delay_ms))
+    {:ok, state}
   end
 
   @impl true
-  def handle_info(:poll, interval) do
-    poll()
-    Process.send_after(self(), :poll, interval)
-    {:noreply, interval}
+  def handle_info(:poll, state) do
+    case BackgroundSweep.run(__MODULE__, fn -> poll() end, state.notify) do
+      {:ok, _} ->
+        Process.send_after(self(), :poll, state.interval)
+        {:noreply, %{state | failures: 0}}
+
+      {:error, _exception} ->
+        failures = state.failures + 1
+        base = min(state.interval, @max_retry_base_ms)
+        Process.send_after(self(), :poll, BackgroundSweep.retry_delay(base, failures))
+        {:noreply, %{state | failures: failures}}
+    end
   end
 
   def poll(options \\ []) do

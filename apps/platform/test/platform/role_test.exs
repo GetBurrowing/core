@@ -212,6 +212,7 @@ defmodule Platform.RoleTest do
                Platform.Experiments.Signals.MailSubscriber,
                Platform.Sharing.UsageBatcher,
                Platform.InstructionPacks.Poller,
+               Platform.ModuleAppWatch,
                Platform.Tenancy.ContainerPurger,
                Platform.Files.Purger,
                Platform.Prototypes.Purger,

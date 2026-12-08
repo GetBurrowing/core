@@ -3,6 +3,11 @@ import Config
 # Instruction pulls are explicit in tests; never start a background broker request.
 config :platform, :start_instruction_pack_poller, false
 
+# Module application watch (task 01a2522c): tests start their own instance
+# with explicit apps; the singleton would watch the module apps a module's
+# suite stops and starts on purpose.
+config :platform, :start_module_app_watch, false
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :platform, PlatformWeb.Endpoint,
