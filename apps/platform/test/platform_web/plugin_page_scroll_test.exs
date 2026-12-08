@@ -12,7 +12,11 @@ defmodule PlatformWeb.PluginPageScrollTest do
     (2) `/m/kit_probe` (a plugin whose root scrolls itself): the same host;
     (3) `/m/fixture` (a compiled extension page, not a plugin's): the host
         class is exactly what it was, `flex h-full min-h-0 flex-col`;
-    (4) `/admin`: no plugin host and no scrolling host, with plugins loaded.
+    (4) `/admin`: no plugin host and no scrolling host, with plugins loaded;
+    (5) the hold wrapper (task 01a25388 stage 2) adds no box: it is
+        `display:contents` with no class, so it is never positioned and
+        never scrolls, and `#kit-probe-root` / `#tall-page-end` stay inside
+        the scrolling host, on a full load and on a live navigation.
 
   MUTATION: reverting only the host class turns (1) and (2) red while (3)
   and (4) stay green.
@@ -145,5 +149,36 @@ defmodule PlatformWeb.PluginPageScrollTest do
     assert html =~ "/assets/css/app"
     assert count(html, "[id$='-host'][data-plugin]") == 0
     assert count(html, "[id$='-host'].overflow-x-hidden.overscroll-contain") == 0
+  end
+
+  test "(5) the hold wrapper is not positioned, has no overflow, and keeps content in the host",
+       %{conn: conn} do
+    conn = login(conn, member!())
+
+    for {prefix, inner} <- [{"tall_page", "#tall-page-end"}, {"kit_probe", "#kit-probe-root"}] do
+      hold = "#ext-page-#{prefix}-host > #ext-page-#{prefix}-hold"
+
+      html = conn |> get("/m/#{prefix}") |> html_response(200)
+      assert_contents_only(html, hold)
+      assert count(html, "#{hold} #{inner}") == 1
+
+      {:ok, view, _html} =
+        conn
+        |> put_connect_params(%{"_live_referer" => "http://www.example.com/tasks"})
+        |> live("/m/#{prefix}")
+
+      live_html = render(view)
+      assert count(live_html, "#{hold}[data-plugin-hold]") == 1
+      assert_contents_only(live_html, hold)
+      assert_scrolling_host(host_class(live_html, "#ext-page-#{prefix}-host"))
+      assert count(live_html, "#ext-page-#{prefix}-host #{inner}") == 1
+    end
+  end
+
+  defp assert_contents_only(html, selector) do
+    nodes = html |> LazyHTML.from_document() |> LazyHTML.query(selector)
+    assert Enum.count(nodes) == 1, "expected exactly one #{selector}"
+    assert LazyHTML.attribute(nodes, "style") == ["display:contents"]
+    assert LazyHTML.attribute(nodes, "class") == []
   end
 end
