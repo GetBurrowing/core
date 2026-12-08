@@ -68,7 +68,11 @@ stack starts only after a completed fetch (`/var/lib/burrow/host-files.ok`); it 
 the files on each start. To compare the installed files with their pins by hand, run
 `sudo /opt/burrow/bin/burrow-host-files --verify`. A fork
 renders with `--host-files-ref <commit sha>` and `--host-files-url-base <https raw-file URL>` so the
-server fetches from the fork instead.
+server fetches from the fork instead. By default, first boot fetches the host scripts from the
+public core repository's raw-file host, so the default only works while that repository is public.
+The fetch sends no credentials, so a private fork must pass a `--host-files-url-base` that the
+server can read without authentication, such as a public mirror or an internal file server. A
+private repository's raw URL will not work.
 
 ## 6. Check it is up
 
