@@ -43,6 +43,16 @@ more small units ship compressed:
 
 Headroom under the guard is about 250 bytes. The next support addition
 has to move content out of user-data, not compress it.
+
+Bounded container logs (/etc/docker/daemon.json, written as path + content
+only, 80 bytes; test_container_logs.py) added one entry to every render.
+Measured on Linux in the CI image (python 3.12), the same on macOS:
+
+    plan                                                     bytes
+    do-droplet-support + hosted + s3-compatible backup      64,943  <- guarded
+    do-droplet-support golden as-is (not hosted, no backup) 57,476  <- guarded
+
+Headroom under the guard is now 81 bytes.
 """
 
 import copy
