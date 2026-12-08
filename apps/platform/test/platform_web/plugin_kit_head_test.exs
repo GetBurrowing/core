@@ -72,7 +72,7 @@ defmodule PlatformWeb.PluginKitHeadTest do
     |> String.replace(~r/(name="csrf-token" content=")[^"]*"/, "\\1CSRF\"")
     |> String.replace(~r/(data-phx-session=")[^"]*"/, "\\1SESSION\"")
     |> String.replace(~r/(data-phx-static=")[^"]*"/, "\\1STATIC\"")
-    |> String.replace(~r/phx-F[A-Za-z0-9_-]+/, "phx-ID")
+    |> String.replace(~r/\bphx-[A-Za-z0-9_-]{16,}\b/, "phx-ID")
   end
 
   defp head_links(html) do
@@ -101,7 +101,11 @@ defmodule PlatformWeb.PluginKitHeadTest do
     removed = for {:del, lines} <- diff, line <- lines, do: line
     added = for {:ins, lines} <- diff, line <- lines, do: line
 
-    assert removed == []
+    # With no plugin on, the `:if` link renders nothing and leaves its line's
+    # indentation behind; that whitespace-only line is the only one replaced.
+    assert Enum.all?(removed, &(String.trim(&1) == "")) and length(removed) <= 1,
+           "lines removed or changed besides the head link: #{inspect(removed)}"
+
     assert [line] = added
     assert String.trim(line) =~ ~r/^<link [^>]*#{Regex.escape(@head_role)}[^>]*>$/
     assert line =~ ~s(href="#{Kit.stylesheet_url()}")
@@ -132,7 +136,26 @@ defmodule PlatformWeb.PluginKitHeadTest do
       load_kit_probe!()
     end
 
+    # `/auth/sign-in` renders a full page signed out once email sign-in
+    # setup is on (`PlatformWeb.SignInSetupController`).
     test "a signed-out page", %{conn: conn} do
+      keys = [:sign_in_admin_enabled, :sign_in_admin_url, :sign_in_admin_api_key]
+      saved = for key <- keys, do: {key, Application.fetch_env(:platform, key)}
+
+      on_exit(fn ->
+        for {key, old} <- saved do
+          case old do
+            {:ok, value} -> Application.put_env(:platform, key, value)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end
+      end)
+
+      Application.put_env(:platform, :sign_in_admin_enabled, true)
+      Application.put_env(:platform, :sign_in_admin_url, "http://sign-in-admin.test")
+      Application.put_env(:platform, :sign_in_admin_api_key, "test-key-not-a-secret")
+
+      assert Platform.Plugins.Registry.active_entries() != []
       conn = get(conn, "/auth/sign-in")
       html = html_response(conn, 200)
       assert html =~ "<head>"
