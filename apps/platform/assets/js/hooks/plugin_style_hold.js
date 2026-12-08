@@ -142,16 +142,18 @@ export function createPluginStyleHold({
     },
 
     // F3c: the content in view stays where it was when a late stylesheet
-    // restyles it and the line above it leaves. The first element at the
-    // host's top edge is recorded at the release and on each scroll; after
+    // restyles it and the line above it leaves. The first leaf element at
+    // the host's top edge is recorded at the release and on each scroll; after
     // the server's reply to `late`, the host is scrolled back so that
     // element sits where it was.
     rememberView() {
       if (!this.host?.getBoundingClientRect) return
       const record = () => {
         const top = this.host.getBoundingClientRect().top
+        // A leaf: a container's top moves only with what is above the
+        // container, not with what is restyled inside it.
         const child = Array.from(this.el.querySelectorAll?.("*") ?? []).find(
-          (node) => node.getBoundingClientRect().bottom > top,
+          (node) => node.childElementCount === 0 && node.getBoundingClientRect().bottom > top,
         )
         this.anchor = child ? { node: child, offset: child.getBoundingClientRect().top - top } : null
       }

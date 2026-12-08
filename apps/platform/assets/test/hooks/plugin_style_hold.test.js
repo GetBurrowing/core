@@ -238,4 +238,43 @@ describe("PluginStyleHold", () => {
     vi.advanceTimersByTime(HOLD_BOUND_MS)
     expect(env.pushes).toEqual([])
   })
+
+  it("F3c: after late, the host scrolls so the leaf in view keeps its offset", () => {
+    const css = link("plugin-css", "/p.css")
+    const env = setup([css])
+    const scrollListeners = []
+    env.host.scrollTop = 0
+    env.host.getBoundingClientRect = () => ({ top: 100 })
+    env.host.addEventListener = (type, fn) => type === "scroll" && scrollListeners.push(fn)
+    env.host.removeEventListener = () => {}
+    // A container (moves with the line above) and a leaf inside it (moves
+    // with the restyle too). Positions are viewport tops.
+    const geometry = { container: 60, leaf: 160 }
+    const container = { childElementCount: 1, getBoundingClientRect: () => ({ top: geometry.container, bottom: 5000 }) }
+    const leaf = {
+      childElementCount: 0,
+      isConnected: true,
+      getBoundingClientRect: () => ({ top: geometry.leaf, bottom: geometry.leaf + 20 }),
+    }
+    env.el.querySelectorAll = () => [container, leaf]
+    const ctx = mount(env)
+    let reply = null
+    ctx.pushEvent = (event, payload, onReply) => {
+      env.pushes.push([event, payload.state])
+      reply = onReply
+    }
+
+    vi.advanceTimersByTime(HOLD_MS)
+    // The person scrolls; the leaf now sits 60px below the host's top.
+    for (const fn of scrollListeners) fn()
+    expect(ctx.anchor.node).toBe(leaf)
+    expect(ctx.anchor.offset).toBe(60)
+
+    // The late stylesheet pushes the leaf down 300px; the line leaving pulls it up 40px.
+    css.fire("load")
+    expect(env.pushes.at(-1)).toEqual(["plugin_styles", "late"])
+    geometry.leaf += 300 - 40
+    reply()
+    expect(env.host.scrollTop).toBe(260)
+  })
 })
