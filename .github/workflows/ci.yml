@@ -46,6 +46,24 @@ on:
   pull_request:
     branches: [main, "feat/**", "stack/**"]
 
+# JOB TIMEOUTS. Every job carries a job-level `timeout-minutes`, set from a
+# measurement, not a guess: 60 green CI runs of this workflow between
+# 2026-12-05T23:02Z and 2026-12-08T12:14Z (36 pull_request, 24 push), job
+# duration = completed_at - started_at over success-concluded jobs from the
+# Actions jobs API. The rule: at least 2x the slowest green duration seen,
+# with a floor of 10 minutes (5 for `first-run-green`, which takes seconds).
+# Without a limit GitHub waits 360 minutes; one hung compile step held a
+# `Test (with Play)` job for 83 minutes before it was cancelled by hand.
+# `Platform.CiJobTimeoutsTest` pins that every job has an integer limit of
+# at most 60.
+#
+# A toolchain-key bump compiles everything cold and is the most likely reason
+# a limit trips. Raise the limit with a fresh measurement of green runs;
+# never remove it.
+#
+# How to read a timed-out job ("exceeded the maximum execution time"): it is
+# an infrastructure failure, cleared by a fresh run, not a red head. A head
+# is red only when a job fails on its own work inside its limit.
 jobs:
   # THE `Test` CHECK IS THREE JOBS (sharding). `test-checks` runs everything
   # that runs once (static checks, JS suites, warnings-as-errors compile,
@@ -63,6 +81,7 @@ jobs:
     # any other job: no workspace, no Docker config, no caches outside
     # actions/cache, and no host Postgres.
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # This container runs as root, which it must — `Install system packages`
     # below calls apt-get, and a non-root container fails there with
     # "List directory /var/lib/apt/lists/partial is missing". On a fresh VM
@@ -459,6 +478,7 @@ jobs:
   test-shard:
     name: Test (shard ${{ matrix.partition }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # One leg per partition: `mix test --partitions $TEST_PARTITIONS` with
     # MIX_TEST_PARTITION from the matrix. The list must be 1..TEST_PARTITIONS
     # (Platform.CiTestShardsTest); `Test` refuses a run with any shard missing.
@@ -823,6 +843,7 @@ jobs:
     # keeps `Test` red when any shard or the checks are red.
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Read by the `first-run-green` job below. Task 01a08d81: a shard's
     # CONCLUSION is `success` for both first-run-green and failed-then-
     # retry-green, so branch protection requiring "Test" cannot tell them
@@ -916,10 +937,18 @@ jobs:
   # job: branch protection matches the check by name.
   # `Platform.CiFirstRunGreenTest` pins this job's presence, the literals it
   # depends on, and both clauses of the `continue-on-error` expression.
+  #
+  # Task 01a25417. It reads only `Test`, because `Test (with Play)`,
+  # `Test (with Social)` and `Test (with Goals)` have no serial retry: each
+  # runs its module's `mix test` once, so a first-pass failure there is that
+  # job's own red check, and there is no retry outcome to read.
+  # `Platform.CiFirstRunGreenTest` pins that those jobs never retry; adding a
+  # retry to one means writing a `retry_fired` output and reading it here.
   first-run-green:
     name: first-run-green
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     continue-on-error: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - name: Fail iff the Test job's serial retry fired on this run
@@ -959,6 +988,7 @@ jobs:
   test-with-play:
     name: Test (with Play)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # Root container for apt, as in `test` above.
     container:
       image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
@@ -1231,6 +1261,7 @@ jobs:
   test-with-social:
     name: Test (with Social)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     container:
       image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
       credentials:
@@ -1426,9 +1457,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # `Test (with Goals)` is meant to be a required check too; it must never gain
+  # an `if:` or a paths filter, because a skipped required check never reports.
   test-with-goals:
     name: Test (with Goals)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
       credentials:
@@ -1629,6 +1663,7 @@ jobs:
             platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -1735,6 +1770,7 @@ jobs:
     if: github.event_name == 'push'
     needs: build-and-push
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -1843,6 +1879,7 @@ jobs:
     if: github.event_name == 'push'
     needs: publish-manifest
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -1947,6 +1984,7 @@ jobs:
     name: Build and push agent-host image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -2020,6 +2058,7 @@ jobs:
     name: Agent host (typecheck + unit tests)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: read
@@ -2043,6 +2082,7 @@ jobs:
   meeting-voice-agent:
     name: Meeting voice agent (pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: ghcr.io/getburrowing/python:3.12-slim@sha256:5b8b1421ccb6a525860a77863c049eab5847076cda34e030c75a80c58faf3f3c
       credentials:
@@ -2072,6 +2112,7 @@ jobs:
   installer:
     name: Installer (validate + render)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: ghcr.io/getburrowing/python:3.12-slim@sha256:5b8b1421ccb6a525860a77863c049eab5847076cda34e030c75a80c58faf3f3c
       credentials:
@@ -2103,6 +2144,7 @@ jobs:
   fetch-script-tests:
     name: Fetch script (shellcheck + harness)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
