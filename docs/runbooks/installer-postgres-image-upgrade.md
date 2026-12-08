@@ -26,21 +26,36 @@ dump and restore into a new data directory. Do not do it by changing the image.
   about a collation version mismatch, but it does not fix the indexes.
 - The host updater never moves the database. It recreates `core-platform`
   only, with `--no-deps` (`updater/burrow_update.py`, `db_safe`).
-- Every path that brings an existing install up from a compose.yaml refuses
-  with `db_image_would_change` when the running `core-postgres` image is not
-  the one compose.yaml names. That check is `burrow_install/db_image.py`, and
-  the paths are `setup run up`, `setup run migrate`, `burrow_install support
-  enable-host` and `bin/burrow-migrate`.
-- The refusal message prints the line that keeps the running image:
+- An existing install keeps the database image it runs. Every path that
+  brings an existing install up from a compose.yaml checks the running
+  `core-postgres` first (`burrow_install/db_image.py`). The paths are `setup
+  run up`, `setup run migrate`, `burrow_install support enable-host` and
+  `bin/burrow-migrate`. When the running image is not the one compose.yaml
+  names, the path:
+  - rewrites `core-postgres`'s `image:` line in the compose.yaml it leaves on
+    disk to the running image, using the reference the container was created
+    from (or its repo digest), so the next plain `docker compose up`, such as
+    the stack unit at boot, leaves the database alone;
+  - brings up every other service as usual, and never pulls, stops, removes
+    or recreates `core-postgres`. `bin/burrow-migrate` restarts the whole
+    stack under its new unit name, so `core-postgres` comes back on that same
+    image;
+  - prints one notice that names the running digest and points here.
+- A Mac `setup run render` writes the pin into compose.yaml again. The next
+  `setup run up` keeps the running image again and repeats the notice. To
+  silence the notice without upgrading, pin the running image in the
+  manifest:
 
   ```toml
   [images.refs]
   core-postgres = "docker.io/pgvector/pgvector@sha256:<running digest>"
   ```
 
-  Adding that line, re-rendering and re-running is how an existing install
-  takes a new installer without taking a new database image. This runbook is
-  how it later takes one on purpose.
+  If the container was created from the `pg16` tag, the next `up` restarts it
+  once, on the same image, because the image string changed. Do that in a
+  quiet moment.
+- The paths fail closed only when the running image cannot be read
+  (`db_image_unreadable`). Nothing is changed in that case.
 
 Nothing in this runbook runs by itself. Each step is an operator action, in a
 maintenance window, on one install at a time.
@@ -134,9 +149,10 @@ In the window, set the new image in the manifest:
 core-postgres = "docker.io/pgvector/pgvector@sha256:<new index digest>"
 ```
 
-Then re-render, and replace the database container on purpose. The guard
-refuses any `up` while the old container runs a different image, so the
-deliberate step is to remove that container first. Its data volume
+Then re-render, and replace the database container on purpose. While the old
+container runs, `setup run up` would keep it on its image (and name that image
+in compose.yaml again), so the deliberate step is to remove that container
+first, with plain `docker compose` commands. Its data volume
 (`core-postgres-data`) is kept: `rm` without `-v` never deletes a volume.
 
 - **Mac:** `setup run render`, then from the install dir
@@ -196,7 +212,7 @@ docker compose logs --since 15m core-postgres | grep -i 'collation version' || e
 
 ## 7. Bring the rest back and verify
 
-- **Mac:** `setup run up`, then `setup run verify`. The guard now passes: the
+- **Mac:** `setup run up`, then `setup run verify`. No notice this time: the
   running `core-postgres` carries the digest compose.yaml names.
 - **Server installs:** `docker compose up -d`. Check `/health`, sign in, and
   open a few channels with long histories (their ordering uses text indexes).

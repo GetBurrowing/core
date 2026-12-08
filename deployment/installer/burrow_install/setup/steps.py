@@ -603,27 +603,29 @@ def _recreate_stale_mounts(ctx):
     return recreated
 
 
-def guard_db_image(ctx):
-    """Refuse, before any compose up, to recreate the database on another image.
+def keep_db_image(ctx):
+    """Keep an existing database on the image it runs (core task 01a2557e).
 
-    db_image.check against the compose.yaml on disk (what compose would run)
-    and this project's core-postgres container: exit 2 with
-    ``db_image_would_change`` and nothing brought up. ``setup run up`` and
-    ``setup run migrate`` call it (core task 01a2557e stage 3).
+    db_image.decide against the compose.yaml on disk (what compose would run)
+    and this project's core-postgres container. When the running image differs,
+    core-postgres's ``image:`` in compose.yaml is rewritten to the running
+    image, so neither this run nor a later plain ``compose up`` recreates it.
+    Returns the decision; the caller brings up the other services only and
+    shows ``notice`` once. Fails closed (exit 2) only when the running image
+    cannot be read. ``setup run up`` and ``setup run migrate`` call it.
     """
     path = ctx.install.file("compose.yaml")
     if not os.path.exists(path):
-        return "no_compose"
+        return {"action": "proceed", "reason": "no_compose"}
     with open(path, encoding="utf-8") as handle:
-        rendered = db_image.compose_db_ref(handle.read())
+        text = handle.read()
 
     def ps():
         result = ctx.compose("ps", "--all", "-q", db_image.DB_SERVICE, timeout=60)
         if not result.ok:
-            raise db_image.DbImageWouldChange(
+            raise db_image.DbImageUnreadable(
                 f"could not list the {db_image.DB_SERVICE} container "
-                f"(docker compose ps exited {result.returncode}); refusing to bring the stack up",
-                rendered=rendered,
+                f"(docker compose ps exited {result.returncode}); nothing was changed"
             )
         return result.stdout
 
@@ -632,14 +634,17 @@ def guard_db_image(ctx):
         return result.returncode, result.stdout
 
     try:
-        return db_image.check(rendered, ps, docker)
-    except db_image.DbImageWouldChange as exc:
+        decision = db_image.decide(db_image.compose_db_ref(text), ps, docker)
+    except db_image.DbImageUnreadable as exc:
         raise SetupError(
-            exc.code,
-            exc.message,
-            f"see {db_image.RUNBOOK}; nothing was brought up",
-            exit_code=2,
+            exc.code, exc.message, f"see {db_image.RUNBOOK}; nothing was changed", exit_code=2
         ) from exc
+    if decision["action"] == "keep":
+        kept = db_image.set_compose_db_ref(text, decision["keep_ref"])
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(kept)
+        decision["services"] = db_image.services_except_db(kept)
+    return decision
 
 
 def up(ctx, poll=5):
@@ -649,8 +654,20 @@ def up(ctx, poll=5):
 
     if not os.path.exists(ctx.install.file("compose.yaml")):
         raise SetupError("step_order", "no compose.yaml", "run `setup run render`", exit_code=2)
-    guard_db_image(ctx)
-    result = ctx.compose("up", "-d", "--remove-orphans", env=_docker_env(ctx), timeout=3600)
+    db = keep_db_image(ctx)
+    if db["action"] == "keep" and not db["services"]:
+        raise SetupError(
+            "compose_unrecognised",
+            f"compose.yaml lists no service besides {db_image.DB_SERVICE}",
+            "re-run `setup run render`",
+            exit_code=2,
+        )
+    if db["action"] == "keep":
+        # Every other service, as a plain up would; core-postgres is left as it runs.
+        args = ("up", "-d", "--remove-orphans", "--no-deps", *db["services"])
+    else:
+        args = ("up", "-d", "--remove-orphans")
+    result = ctx.compose(*args, env=_docker_env(ctx), timeout=3600)
     if not result.ok:
         tail = "\n".join((result.stderr or "").strip().splitlines()[-8:])
         code = (
@@ -679,6 +696,9 @@ def up(ctx, poll=5):
     outputs = {
         "services": {s: (f"{st}/{h}" if h else st) for s, (st, h) in sorted(services.items())}
     }
+    if db["action"] == "keep":
+        outputs["db_image_kept"] = db["keep_ref"]
+        outputs["notice"] = db["notice"]
     if recreated:
         outputs["recreated_for_config"] = recreated
     if not ready:

@@ -1039,27 +1039,37 @@ class EnableHostTest(unittest.TestCase):
             self.enable(without_support(raw()))
         self.assertEqual(self.ran, [])
 
-    # -- the database image (core task 01a2557e stage 3) ------------------------
+    # -- the database image (core task 01a2557e) -------------------------------
 
-    def db_world(self, running_digest, local_tag_id=None):
-        """A fake docker where core-postgres runs an image carrying ``running_digest``."""
-        cid, image_id = "c0ffee01", "sha256:" + "ab" * 32
+    DB_TAG = "docker.io/pgvector/pgvector:pg16"
+    DB_IMG = "sha256:" + "ab" * 32
+
+    def db_world(self, running_digest, local_tag_id=None, created_from=None):
+        """A fake docker where core-postgres runs an image carrying ``running_digest``.
+
+        Its container was created from ``created_from`` (default: the pg16 tag,
+        as every install made before the pin was).
+        """
+        cid = "c0ffee01"
+        created_from = created_from or self.DB_TAG
 
         def read(argv, cwd):
             self.reads.append(argv)
             if argv[:6] == ["docker", "compose", "ps", "--all", "-q", "core-postgres"]:
                 return 0, cid + "\n"
             if argv[:4] == ["docker", "inspect", "--format", "{{.Image}}"]:
-                return 0, image_id + "\n"
+                return 0, self.DB_IMG + "\n"
+            if argv[:4] == ["docker", "inspect", "--format", "{{.Config.Image}}"]:
+                return 0, created_from + "\n"
             if argv[:5] == ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}"]:
                 return 0, json.dumps([f"pgvector/pgvector@{running_digest}"]) + "\n"
             if argv[:5] == ["docker", "image", "inspect", "--format", "{{.Id}}"]:
-                return (0, image_id + "\n") if local_tag_id == image_id else (1, "")
+                return (0, self.DB_IMG + "\n") if local_tag_id == self.DB_IMG else (1, "")
             raise AssertionError(f"unexpected read {argv}")
 
-        return read, image_id
+        return read
 
-    def enable_with(self, read, compose_ref=None):
+    def enable_with(self, read, compose_ref=None, lines=None):
         if compose_ref is not None:
             path = os.path.join(self.install, "compose.yaml")
             with open(path, encoding="utf-8") as handle:
@@ -1072,40 +1082,86 @@ class EnableHostTest(unittest.TestCase):
             registry_auth=REGISTRY_AUTH,
             fs_root=self.root,
             run=self.fake_run,
-            out=lambda _l: None,
+            out=(lines if lines is not None else []).append,
             docker_read=read,
         )
 
-    def test_a_different_running_database_image_refuses_and_changes_nothing(self):
-        read, _ = self.db_world("sha256:" + "0d" * 32)
-        before = self.tree()
-        with self.assertRaises(support.SupportError) as caught:
-            self.enable_with(read)
-        self.assertEqual(caught.exception.code, "db_image_would_change")
-        self.assertIn("sha256:" + "0d" * 32, caught.exception.message)
-        self.assertEqual(self.ran, [])  # no setup script, no compose up
-        self.assertEqual(self.tree(), before)  # nothing written
-        self.assertTrue(self.reads)  # positive control: the guard read docker
+    def live_compose(self):
+        with open(os.path.join(self.install, "compose.yaml"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_enable_host_keeps_the_running_database_image(self):
+        from burrow_install import db_image
+
+        runbook = "docs/runbooks/installer-postgres-image-upgrade.md"
+        old = "sha256:" + "0d" * 32
+        read = self.db_world(old, local_tag_id=self.DB_IMG)
+        self.assertEqual(db_image.compose_db_ref(self.live_compose()), registry.POSTGRES_IMAGE)
+        lines = []
+        # (a) it completes and does its job: support pieces written, setup run.
+        self.assertEqual(self.enable_with(read, lines=lines), 0)
+        self.assertTrue(os.path.exists(os.path.join(self.install, "bin", "burrow-support-setup")))
+        # (b) core-platform, the one service it brings up, comes up.
+        self.assertEqual(
+            self.ran,
+            [
+                (["/opt/burrow/bin/burrow-support-setup"], None),
+                (["docker", "compose", "up", "-d", "--no-deps", "core-platform"], "/opt/burrow"),
+            ],
+        )
+        # (c) only reads touched docker about the database.
+        for argv in self.reads:
+            self.assertTrue(argv[1] == "inspect" or argv[1:3] in (["image", "inspect"],
+                                                                  ["compose", "ps"]), argv)  # fmt: skip
+        # (d) compose.yaml names the running image by the string it was created
+        # from, so the stack unit's next plain `compose up` leaves it alone.
+        left = self.live_compose()
+        self.assertEqual(db_image.compose_db_ref(left), self.DB_TAG)
+        self.assertIn("SUPPORT_VENDOR_NAME", left)  # the support lines were still written
+        # (e) exactly one notice, and no drift note for the kept line.
+        notices = [line for line in lines if runbook in line]
+        self.assertEqual(len(notices), 1, lines)
+        self.assertIn(f"docker.io/pgvector/pgvector@{old}", notices[0])
+        self.assertIn("kept on its current image", notices[0])
+        self.assertFalse([line for line in lines if line.startswith("note: the live compose")])
 
     def test_the_running_pinned_image_proceeds(self):
-        read, _ = self.db_world(registry.POSTGRES_IMAGE.rpartition("@")[2])
-        self.assertEqual(self.enable_with(read), 0)
+        read = self.db_world(registry.POSTGRES_IMAGE.rpartition("@")[2])
+        lines = []
+        self.assertEqual(self.enable_with(read, lines=lines), 0)
         self.assertEqual(
             self.ran[-1],
             (["docker", "compose", "up", "-d", "--no-deps", "core-platform"], "/opt/burrow"),
         )
+        self.assertFalse([line for line in lines if "installer-postgres-image-upgrade" in line])
+        self.assertIn(registry.POSTGRES_IMAGE, self.live_compose())
 
     def test_an_older_install_on_the_tag_keeps_running_its_local_image(self):
         # A compose.yaml written before the pin names the tag; enable-host keeps
         # that line, and the tag resolves locally to the running image.
-        read, image_id = self.db_world("sha256:" + "0d" * 32, local_tag_id="sha256:" + "ab" * 32)
-        self.assertEqual(self.enable_with(read, "docker.io/pgvector/pgvector:pg16"), 0)
-        with open(os.path.join(self.install, "compose.yaml"), encoding="utf-8") as handle:
-            self.assertIn('image: "docker.io/pgvector/pgvector:pg16"\n', handle.read())
+        read = self.db_world("sha256:" + "0d" * 32, local_tag_id=self.DB_IMG)
+        lines = []
+        self.assertEqual(self.enable_with(read, self.DB_TAG, lines=lines), 0)
+        self.assertIn(f'image: "{self.DB_TAG}"\n', self.live_compose())
         self.assertEqual(len(self.ran), 2)
+        self.assertFalse([line for line in lines if "installer-postgres-image-upgrade" in line])
+
+    def test_an_unreadable_running_image_fails_closed_and_changes_nothing(self):
+        def read(argv, cwd):
+            self.reads.append(argv)
+            if argv[:3] == ["docker", "compose", "ps"]:
+                return 0, "c0ffee01\n"
+            return 1, ""
+
+        before = self.tree()
+        with self.assertRaises(support.SupportError) as caught:
+            self.enable_with(read)
+        self.assertEqual(caught.exception.code, "db_image_unreadable")
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.tree(), before)
 
     def test_a_dry_run_reads_no_docker(self):
-        read, _ = self.db_world("sha256:" + "0d" * 32)
+        read = self.db_world("sha256:" + "0d" * 32)
         lines = []
         support.enable_host(
             valid(raw()), self.secrets, registry_auth=REGISTRY_AUTH, fs_root=self.root,

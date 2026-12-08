@@ -41,5 +41,5 @@ rollback, verification.
   — Move an installer-rendered install's `core-postgres` to a new pg16 digest
   on purpose: registry-read digest, backup and restore drill, C library and
   collation-version check, `REINDEX` and `REFRESH COLLATION VERSION`
-  (task `01a2557e`). Why the image is pinned and what `db_image_would_change`
-  means.
+  (task `01a2557e`). Why the image is pinned, and why an existing install
+  keeps its running database image (with one notice) until this is done.

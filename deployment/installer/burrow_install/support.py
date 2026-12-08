@@ -397,10 +397,11 @@ def enable_host(
     and ``registry_auth`` are kept for the CLI's existing flags and runbooks;
     neither is read.
 
-    Before it writes anything it refuses (``db_image_would_change``) when the
-    running core-postgres is not the image the compose.yaml it leaves behind
-    names (burrow_install.db_image), so neither its own up nor the stack
-    unit's next one moves the database. ``docker_read(argv, cwd)`` runs a
+    When the running core-postgres is not the image the live compose.yaml
+    names, the compose.yaml it writes names the RUNNING image instead
+    (burrow_install.db_image), so the stack unit's next ``compose up`` leaves
+    the database alone, and it prints one notice. It fails closed only when
+    the running image cannot be read. ``docker_read(argv, cwd)`` runs a
     read-only command and returns ``(returncode, stdout)``.
     """
     import subprocess
@@ -440,6 +441,7 @@ def enable_host(
         raise SupportError("compose_unrecognised", compose_path, str(exc)) from exc
 
     rendered_db = db_image.compose_db_ref(patched)
+    db = {"action": "proceed"}
     if dry_run:
         out(f"would check the running {db_image.DB_SERVICE} image against {rendered_db}")
     else:
@@ -455,18 +457,19 @@ def enable_host(
             rc, text = read(argv, install_root)
             if rc != 0:
                 raise SupportError(
-                    db_image.CODE,
+                    db_image.UNREADABLE,
                     compose_path,
                     f"{' '.join(argv)} exited {rc}; nothing was changed",
                 )
             return text
 
         try:
-            db_image.check(rendered_db, ps, lambda *args: read(["docker", *args], None))
-        except db_image.DbImageWouldChange as exc:
-            raise SupportError(
-                exc.code, compose_path, exc.message + " Nothing was changed."
-            ) from exc
+            db = db_image.decide(rendered_db, ps, lambda *args: read(["docker", *args], None))
+        except db_image.DbImageUnreadable as exc:
+            raise SupportError(exc.code, compose_path, exc.message) from exc
+        if db["action"] == "keep":
+            patched = db_image.set_compose_db_ref(patched, db["keep_ref"])
+            out(db["notice"])
 
     files = host_files(manifest, install_root, templates.FILE_MODE, templates.EXEC_MODE)
     verb = "would write" if dry_run else "wrote"
@@ -478,6 +481,9 @@ def enable_host(
     out(
         f"{verb if changed else 'unchanged'} {install_root}/compose.yaml (core-platform support env)"
     )
+    if db["action"] == "keep":
+        # The kept database line is not drift: the notice above already said so.
+        fresh_compose = db_image.set_compose_db_ref(fresh_compose, db["keep_ref"])
     if patched != fresh_compose:
         out(
             "note: the live compose.yaml differs from a fresh render outside the support "

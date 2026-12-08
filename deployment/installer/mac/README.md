@@ -164,13 +164,21 @@ moves nothing, and it refuses (exit 2) when both directories exist.
 ### The database image
 
 `core-postgres` runs a digest-pinned pgvector image, never a moving tag. The
-installer will not recreate an existing database on a different image.
-`setup run up` and `setup run migrate` refuse with `db_image_would_change`
-(exit 2), before anything comes up, when the running `core-postgres` is not the
-image compose.yaml names. The message prints the `images.refs.core-postgres`
-line that keeps the running image. Add it to the manifest, then re-run
-`setup run render` and `setup run up`. To move to a new image on purpose,
-follow [`docs/runbooks/installer-postgres-image-upgrade.md`](../../../docs/runbooks/installer-postgres-image-upgrade.md).
+installer never moves an existing database to a different image.
+`setup run up` and `setup run migrate` keep a running `core-postgres` on its
+current image when compose.yaml names another one. They:
+
+- rewrite its `image:` line in compose.yaml to the running image;
+- bring up every other service as usual, and never restart the database;
+- report one `notice` in the step's output, naming the running digest.
+
+A later `setup run render` writes the pin again, and the next `up` keeps the
+running image again. To stop the notice without upgrading, pin the running
+image under `[images.refs]` as `core-postgres = "<running digest ref>"`. If
+the container was created from the old tag, the next `up` restarts it once,
+on the same image, because the string changed. To move to the new image on
+purpose, follow
+[`docs/runbooks/installer-postgres-image-upgrade.md`](../../../docs/runbooks/installer-postgres-image-upgrade.md).
 
 ## Secrets: what travels where
 

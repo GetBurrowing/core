@@ -73,6 +73,8 @@ from burrow_install.validate import validate, warnings
 # only new lines are in the embedded updater.
 # Its stage 3 (the database-image guard in bin/burrow-migrate) re-pinned it
 # again: the only new lines are in the embedded migrate script.
+# Its stage 4 (keep the running database image) re-pinned it once more: the
+# only changed lines are in the embedded migrate script.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -82,7 +84,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "701b554e0c839c1fad45782c3ab2f99126d825671803de400ffe9e5bf69c9545",
+    ): "8f2f3093e43ff990f6208d81d68e954d506d9a8edba987fd283e5d681bdf4d3a",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",
