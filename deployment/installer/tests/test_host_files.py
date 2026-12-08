@@ -164,6 +164,8 @@ def pins(script):
 
 FAKE_CURL = """#!/bin/bash
 # Test double: serves <FAKE_SERVE>/<path after base/ref/> or exits FAKE_EXIT.
+# With FAKE_FAIL_FIRST=N the first N invocations (counted in FAKE_COUNTER)
+# fail with 22. Every invocation's url is appended to FAKE_CURL_LOG.
 out=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -173,12 +175,20 @@ while [ $# -gt 0 ]; do
     *) url="$1"; shift;;
   esac
 done
-if [ -n "${FAKE_EXIT:-}" ]; then
+echo "$url" >> "$FAKE_CURL_LOG"
+n=$(( $(cat "$FAKE_COUNTER" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$FAKE_COUNTER"
+if [ -n "${FAKE_EXIT:-}" ] || [ "$n" -le "${FAKE_FAIL_FIRST:-0}" ]; then
   echo "curl: (22) The requested URL returned error: 404" >&2
-  exit "$FAKE_EXIT"
+  exit "${FAKE_EXIT:-22}"
 fi
 rel="${url#"$FAKE_PREFIX"/}"
 cp "$FAKE_SERVE/$rel" "$out"
+"""
+
+FAKE_SLEEP = """#!/bin/bash
+# Test double: logs the delay to FAKE_SLEEP_LOG and returns at once.
+echo "$1" >> "$FAKE_SLEEP_LOG"
 """
 
 
@@ -333,6 +343,12 @@ class FetchScriptRun(unittest.TestCase):
         with open(curl, "w", encoding="utf-8") as handle:
             handle.write(FAKE_CURL)
         os.chmod(curl, 0o755)
+        sleep = os.path.join(bindir, "sleep")
+        with open(sleep, "w", encoding="utf-8") as handle:
+            handle.write(FAKE_SLEEP)
+        os.chmod(sleep, 0o755)
+        self.curl_log = os.path.join(self.tmp, "curl.log")
+        self.sleep_log = os.path.join(self.tmp, "sleep.log")
         self.script_path = os.path.join(self.tmp, "burrow-host-files")
         with open(self.script_path, "w", encoding="utf-8") as handle:
             handle.write(self.script)
@@ -342,17 +358,53 @@ class FetchScriptRun(unittest.TestCase):
             PATH=bindir + os.pathsep + os.environ["PATH"],
             FAKE_SERVE=self.serve,
             FAKE_PREFIX=self.prefix,
+            FAKE_CURL_LOG=self.curl_log,
+            FAKE_COUNTER=os.path.join(self.tmp, "curl.count"),
+            FAKE_SLEEP_LOG=self.sleep_log,
         )
         self.env[host_files.ROOT_ENV] = self.root
         self.marker = self.root + host_files.FAILED_MARKER
         self.stamp = self.root + host_files.OK_STAMP
+        self.retry_state = self.root + host_files.RETRY_STATE
 
-    def run_script(self, *args, **env):
+    def run_script(self, *args, timeout=None, **env):
         e = dict(self.env)
         e.update(env)
         return subprocess.run(
-            ["bash", self.script_path, *args], env=e, capture_output=True, text=True
+            ["bash", self.script_path, *args],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
         )
+
+    def log_lines(self, path):
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+    def reset_fakes(self):
+        for name in ("curl.log", "curl.count", "sleep.log"):
+            path = os.path.join(self.tmp, name)
+            if os.path.exists(path):
+                os.unlink(path)
+
+    def tamper(self):
+        """Flip one byte of the victim's served file; return the victim pin."""
+        victim = self.victim()
+        path = os.path.join(self.serve, victim[3][len(self.prefix) + 1 :])
+        with open(path, "rb") as handle:
+            data = bytearray(handle.read())
+        data[len(data) // 2] ^= 0x01
+        with open(path, "wb") as handle:
+            handle.write(bytes(data))
+        return victim
+
+    def untamper(self, victim):
+        path = os.path.join(self.serve, victim[3][len(self.prefix) + 1 :])
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(self.texts[victim[2]])
 
     def installed(self):
         return [dest for _s, _m, dest, _u in self.pins if os.path.exists(self.root + dest)]
@@ -372,17 +424,13 @@ class FetchScriptRun(unittest.TestCase):
         self.assertEqual(self.run_script("--verify").returncode, 0)
 
     def test_tampered_file_refused(self):
-        victim = self.victim()
+        victim = self.tamper()
         # The victim is a file this render fetches, not one it never pins.
         self.assertIn(victim, self.pins)
-        path = os.path.join(self.serve, victim[3][len(self.prefix) + 1 :])
-        with open(path, "rb") as handle:
-            data = bytearray(handle.read())
-        data[len(data) // 2] ^= 0x01
-        with open(path, "wb") as handle:
-            handle.write(bytes(data))
         result = self.run_script()
-        self.assertEqual(result.returncode, 1, result.stderr)
+        # Was 1 before task 01a2573f: a mismatch now exits EXIT_MISMATCH (65)
+        # so --retry can tell it from a download failure and fail closed.
+        self.assertEqual(result.returncode, host_files.EXIT_MISMATCH, result.stderr)
         self.assertIn(f"burrow-host-files: FAILED {victim[2]}: sha256 mismatch", result.stderr)
         self.assertIn(f"(want {victim[0]}, got ", result.stderr)
         self.assertTrue(os.path.exists(self.marker))
@@ -397,7 +445,9 @@ class FetchScriptRun(unittest.TestCase):
 
     def test_fetch_failure_refused(self):
         result = self.run_script(FAKE_EXIT="22")
-        self.assertEqual(result.returncode, 1)
+        # Was 1 before task 01a2573f: a download failure now exits
+        # EXIT_TRANSPORT (75), the one failure --retry tries again.
+        self.assertEqual(result.returncode, host_files.EXIT_TRANSPORT)
         self.assertIn(f"FAILED {self.pins[0][2]}: download failed", result.stderr)
         self.assertTrue(os.path.exists(self.marker))
         self.assertEqual(self.installed(), [])
@@ -430,11 +480,111 @@ class FetchScriptRun(unittest.TestCase):
 
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(stamps(), (True, False))
-        self.assertEqual(self.run_script(FAKE_EXIT="22").returncode, 1)
+        # Was 1 before task 01a2573f: a download failure exits EXIT_TRANSPORT.
+        self.assertEqual(self.run_script(FAKE_EXIT="22").returncode, host_files.EXIT_TRANSPORT)
         self.assertEqual(stamps(), (False, True))
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(stamps(), (True, False))
         self.assertFalse(os.path.exists(self.stamp + ".tmp"))
+
+    def test_download_failure_exits_transport_code(self):
+        result = self.run_script(FAKE_EXIT="22")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        with open(self.marker, encoding="utf-8") as handle:
+            self.assertIn("download failed", handle.read())
+        self.assertFalse(os.path.exists(self.stamp))
+
+    def test_mismatch_exits_mismatch_code(self):
+        self.tamper()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 65, result.stderr)
+        with open(self.marker, encoding="utf-8") as handle:
+            self.assertIn("sha256 mismatch", handle.read())
+        self.assertEqual(self.installed(), [], "all or nothing: no file may land")
+        self.assertFalse(os.path.exists(self.stamp))
+
+    def test_retry_recovers_after_transient_failures(self):
+        result = self.run_script("--retry", FAKE_FAIL_FIRST="3", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(self.stamp))
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertFalse(os.path.exists(self.retry_state))
+        self.assertEqual(self.log_lines(self.sleep_log), ["30", "60", "120"])
+        for _sha, _mode, dest, _url in self.pins:
+            with self.subTest(dest=dest):
+                with open(self.root + dest, encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), self.texts[dest])
+        # The stack is allowed to start.
+        self.assertEqual(self.run_script("--check").returncode, 0)
+        self.assertIn("attempt 1 of 24 failed: burrow-host-files: FAILED", result.stderr)
+        self.assertIn("next attempt in 30s at", result.stderr)
+
+    def test_retry_stops_on_mismatch(self):
+        self.tamper()
+        result = self.run_script("--retry", timeout=60)
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.assertEqual(self.log_lines(self.sleep_log), [], "a mismatch never sleeps")
+        self.assertEqual(len(self.log_lines(self.curl_log)), len(self.pins), "one attempt only")
+        self.assertFalse(os.path.exists(self.stamp))
+        with open(self.marker, encoding="utf-8") as handle:
+            self.assertIn("sha256 mismatch", handle.read())
+        self.assertEqual(self.run_script("--check").returncode, 1)
+
+    def test_retry_is_bounded(self):
+        result = self.run_script("--retry", FAKE_EXIT="22", timeout=60)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        delays = [int(d) for d in self.log_lines(self.sleep_log)]
+        expected, d = [], host_files.RETRY_BASE_DELAY
+        for _ in range(host_files.RETRY_MAX_ATTEMPTS - 1):
+            expected.append(d)
+            d = min(d * 2, host_files.RETRY_MAX_DELAY)
+        self.assertEqual(delays[:7], [30, 60, 120, 240, 480, 900, 900])
+        self.assertEqual(delays, expected)
+        self.assertEqual(len(delays), host_files.RETRY_MAX_ATTEMPTS - 1)
+        self.assertEqual(max(delays), host_files.RETRY_MAX_DELAY)
+        # The first file fails each attempt, so curl runs once per attempt.
+        self.assertEqual(len(self.log_lines(self.curl_log)), host_files.RETRY_MAX_ATTEMPTS)
+        self.assertIn("gave up after 24 attempts", self.log_lines(self.retry_state)[-1])
+        self.assertFalse(os.path.exists(self.stamp))
+
+    def test_retry_with_marker_present_retries(self):
+        # A reboot after a failed first boot: the marker is present, the
+        # stamp absent; --retry fetches afresh and clears the marker.
+        self.assertEqual(self.run_script(FAKE_EXIT="22").returncode, 75)
+        self.assertTrue(os.path.exists(self.marker))
+        self.reset_fakes()
+        result = self.run_script("--retry", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(self.stamp))
+        self.assertFalse(os.path.exists(self.marker))
+        # From a MISMATCH marker: one fresh attempt, which succeeds on good bytes.
+        os.unlink(self.stamp)
+        victim = self.tamper()
+        self.assertEqual(self.run_script().returncode, 65)
+        with open(self.marker, encoding="utf-8") as handle:
+            self.assertIn("sha256 mismatch", handle.read())
+        self.untamper(victim)
+        self.reset_fakes()
+        result = self.run_script("--retry", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.log_lines(self.curl_log)), len(self.pins))
+        self.assertEqual(self.log_lines(self.sleep_log), [])
+        self.assertTrue(os.path.exists(self.stamp))
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_retry_with_stamp_present_fetches_nothing(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        before = os.stat(self.stamp)
+        with open(self.stamp, encoding="utf-8") as handle:
+            text = handle.read()
+        self.reset_fakes()
+        result = self.run_script("--retry", FAKE_EXIT="22", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log_lines(self.curl_log), [])
+        after = os.stat(self.stamp)
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+        with open(self.stamp, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), text)
 
     def test_unknown_argument_is_refused(self):
         self.assertEqual(self.run_script("--bogus").returncode, 2)
@@ -517,13 +667,67 @@ class FetchScriptUnchanged(unittest.TestCase):
     """The fetch script's all-or-nothing sha256 check and host-files.ok stamp
     stay exactly as they were (task 01a2566c widened who fetches, not how)."""
 
-    # Measured on core main 8dd0f5df1 (before task 01a2566c) under Python
-    # 3.12.14 and 3.13.7: the same digest. Any edit to the download, hash,
-    # install or stamp logic of fetch_script moves it.
-    GOLDEN_DIGEST = "b2152bbec8458131b109f8ee92b66631e5af43d0029f69be02500806c74dc3bc"
+    # Re-measured for task 01a2573f on its branch (first commit on top of
+    # core main 79f372a0d) under Python 3.12.14.
+    # It moved deliberately from b2152bbec8458131b109f8ee92b66631e5af43d0029f69be02500806c74dc3bc
+    # (core main 8dd0f5df1, unchanged through 79f372a0d): fail() now exits 75
+    # for a download failure and 65 for a sha256 mismatch, and --retry was
+    # added. The download, hash, install and stamp steps are otherwise
+    # byte-unchanged; test_fetch_region_unchanged_but_for_fail_kinds pins
+    # that. Any edit to the download, hash, install or stamp logic of
+    # fetch_script moves it.
+    GOLDEN_DIGEST = "8b8ab1e187de240394adecbd5c5447263430774d572c9eb56e8f373a732c73b7"
 
-    def test_fetch_script_digest(self):
-        script = host_files.fetch_script(
+    # The fetch path of the script rendered by core main 79f372a0d for
+    # script() below: from the fetch's `rm -f "$stamp"` up to the closing
+    # `echo "burrow-host-files: installed`. Frozen; never regenerate it.
+    MAIN_FETCH_REGION = (
+        'rm -f "$stamp"\n'
+        'mkdir -p "$root/opt/burrow"\n'
+        'tmp=$(mktemp -d "$root/opt/burrow/.host-files.XXXXXX")\n'
+        "trap 'rm -rf \"$tmp\"' EXIT\n"
+        "owner=(-o root -g root)\n"
+        'if [ -n "$root" ]; then\n'
+        "  owner=()\n"
+        "fi\n"
+        "i=0\n"
+        'for entry in "${files[@]}"; do\n'
+        '  read -r want mode dest url <<<"$entry"\n'
+        "  i=$((i + 1))\n"
+        "  if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \\\n"
+        "    --retry 8 --retry-delay 5 --retry-all-errors --max-time 60 \\\n"
+        '    --output "$tmp/$i" "$url" 2>"$tmp/err"; then\n'
+        '    fail "$dest: download failed: $(tail -n 1 "$tmp/err") (want $want, got none) from $url"\n'
+        "  fi\n"
+        "done\n"
+        "i=0\n"
+        'for entry in "${files[@]}"; do\n'
+        '  read -r want mode dest url <<<"$entry"\n'
+        "  i=$((i + 1))\n"
+        "  got=$(sha256sum \"$tmp/$i\" | cut -d' ' -f1)\n"
+        '  if [ "$got" != "$want" ]; then\n'
+        '    fail "$dest: sha256 mismatch (want $want, got $got) from $url"\n'
+        "  fi\n"
+        "done\n"
+        "i=0\n"
+        'for entry in "${files[@]}"; do\n'
+        '  read -r want mode dest url <<<"$entry"\n'
+        "  i=$((i + 1))\n"
+        '  mkdir -p "$(dirname "$root$dest")"\n'
+        '  install ${owner[@]+"${owner[@]}"} -m "$mode" "$tmp/$i" "$root$dest"\n'
+        "done\n"
+        "# Every file is in place: clear an earlier failure, then write the stamp\n"
+        "# atomically (a reader never sees a partial one).\n"
+        'rm -f "$marker"\n'
+        'mkdir -p "${stamp%/*}"\n'
+        "printf 'core 0000000000000000000000000000000000000000\n"
+        '\' >"$stamp.tmp"\n'
+        'mv -f "$stamp.tmp" "$stamp"\n'
+    )
+
+    @staticmethod
+    def script():
+        return host_files.fetch_script(
             [
                 (
                     "a" * 64,
@@ -534,10 +738,36 @@ class FetchScriptUnchanged(unittest.TestCase):
             ],
             "0" * 40,
         )
-        self.assertEqual(hashlib.sha256(script.encode()).hexdigest(), self.GOLDEN_DIGEST)
+
+    def test_fetch_script_digest(self):
+        self.assertEqual(hashlib.sha256(self.script().encode()).hexdigest(), self.GOLDEN_DIGEST)
+
+    def test_fetch_region_unchanged_but_for_fail_kinds(self):
+        script = self.script()
+        # The fetch path's own stamp removal: the one in fail() is indented.
+        self.assertEqual(script.count('\nrm -f "$stamp"\n'), 1)
+        start = script.index('\nrm -f "$stamp"\n') + 1
+        end = script.index('echo "burrow-host-files: installed')
+        region = script[start:end]
+        # The only difference from main: the kind argument on the two fetch
+        # failures, one each.
+        kinds = {
+            ' from $url" transport\n': ' from $url"\n',
+            ' from $url" mismatch\n': ' from $url"\n',
+        }
+        for tagged, plain in kinds.items():
+            self.assertEqual(region.count(tagged), 1, tagged)
+            region = region.replace(tagged, plain)
+        self.assertEqual(region, self.MAIN_FETCH_REGION)
 
     def test_constants(self):
         self.assertEqual(host_files.OK_STAMP, "/var/lib/burrow/host-files.ok")
+        self.assertEqual(host_files.RETRY_STATE, "/var/lib/burrow/host-files.retry")
+        self.assertEqual(host_files.EXIT_MISMATCH, 65)
+        self.assertEqual(host_files.EXIT_TRANSPORT, 75)
+        self.assertEqual(host_files.RETRY_MAX_ATTEMPTS, 24)
+        self.assertEqual(host_files.RETRY_BASE_DELAY, 30)
+        self.assertEqual(host_files.RETRY_MAX_DELAY, 900)
         self.assertEqual(host_files.FAILED_MARKER, "/var/lib/burrow/host-files.failed")
         self.assertEqual(host_files.FETCH_BIN, "bin/burrow-host-files")
         self.assertEqual(host_files.ROOT_ENV, "BURROW_HOST_FILES_ROOT")

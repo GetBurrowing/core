@@ -270,17 +270,31 @@ write_files:
       # burrow-host-files: the install's static host scripts, fetched at first boot
       # from core commit 0123456789abcdef0123456789abcdef01234567 and installed only when EVERY sha256
       # matches (all or nothing); then it writes the /var/lib/burrow/host-files.ok stamp.
-      #   (no argument)  fetch, check and install (cloud-init runcmd, first boot)
+      #   (no argument)  fetch, check and install (cloud-init runcmd, first boot).
+      #                  A failure writes /var/lib/burrow/host-files.failed and
+      #                  exits 75 (a download failed) or 65 (a sha256 mismatch).
+      #   --retry        fetch until it completes: retry only exit 75, at most
+      #                  24 attempts, 30s doubling to 900s apart. Any other
+      #                  failure stops at once with its code. Progress goes to
+      #                  stderr, the console and /var/lib/burrow/host-files.retry.
+      #                  With the stamp present it does nothing.
       #   --check        the stack unit's start check: the stamp exists and
       #                  /var/lib/burrow/host-files.failed does not. It does not rehash.
       #   --verify       manual diagnostic: rehash every installed file against
       #                  its pin. A file rewritten since first boot (support
       #                  enable-host, the agent host's unit template) shows here.
+      # --check and --verify refuse with 1; a usage error exits 2.
       set -euo pipefail
       root="${BURROW_HOST_FILES_ROOT:-/}"
       root="${root%/}"
       marker="$root/var/lib/burrow/host-files.failed"
       stamp="$root/var/lib/burrow/host-files.ok"
+      retry_state="$root/var/lib/burrow/host-files.retry"
+      exit_mismatch=65
+      exit_transport=75
+      retry_max_attempts=24
+      retry_base_delay=30
+      retry_max_delay=900
       # sha256 mode dest url
       files=(
         '6c255a31565a4dd9c48fde9e574a37d21baab3a4449aa5ce4929d68e96a324c3 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
@@ -306,13 +320,18 @@ write_files:
           mkdir -p "${marker%/*}"
           printf '%s\n' "$line" >"$marker"
         fi
-        exit 1
+        # $2 is the failure kind: transport, mismatch or verify.
+        case "${2:-}" in
+          transport) exit "$exit_transport" ;;
+          mismatch) exit "$exit_mismatch" ;;
+          *) exit 1 ;;
+        esac
       }
 
       case "${1:-}" in
-        "" | --check | --verify) ;;
+        "" | --check | --verify | --retry) ;;
         *)
-          echo "usage: burrow-host-files [--check | --verify]" >&2
+          echo "usage: burrow-host-files [--check | --verify | --retry]" >&2
           exit 2
           ;;
       esac
@@ -344,6 +363,54 @@ write_files:
         exit 0
       fi
 
+      if [ "${1:-}" = --retry ]; then
+        if [ -f "$stamp" ]; then
+          echo "burrow-host-files: fetch already complete ($stamp exists); nothing to do"
+          exit 0
+        fi
+        # One progress line to the journal, the console and the state file.
+        note() {
+          echo "$1" >&2
+          if [ -z "$root" ] && [ -w /dev/console ]; then
+            echo "$1" >/dev/console || true
+          fi
+          mkdir -p "${retry_state%/*}"
+          printf '%s\n' "$1" >"$retry_state.tmp"
+          mv -f "$retry_state.tmp" "$retry_state"
+        }
+        attempt=0
+        delay=$retry_base_delay
+        while :; do
+          attempt=$((attempt + 1))
+          rc=0
+          "$BASH" "$0" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            rm -f "$retry_state"
+            exit 0
+          fi
+          why="exit $rc"
+          if [ -f "$marker" ]; then
+            why=$(cat "$marker")
+          fi
+          if [ "$rc" -ne "$exit_transport" ]; then
+            # A mismatch (or anything else) fails closed: no sleep, no new attempt.
+            note "burrow-host-files: attempt $attempt of $retry_max_attempts failed: $why; not retrying (exit $rc)"
+            exit "$rc"
+          fi
+          if [ "$attempt" -ge "$retry_max_attempts" ]; then
+            note "burrow-host-files: gave up after $attempt attempts; the next boot tries again"
+            exit "$exit_transport"
+          fi
+          next=$(date -u -d "@$(($(date -u +%s) + delay))" +%Y-%m-%dT%H:%M:%SZ)
+          note "burrow-host-files: attempt $attempt of $retry_max_attempts failed: $why; next attempt in ${delay}s at $next"
+          sleep "$delay"
+          delay=$((delay * 2))
+          if [ "$delay" -gt "$retry_max_delay" ]; then
+            delay=$retry_max_delay
+          fi
+        done
+      fi
+
       # Until this run succeeds there is no completed fetch: a run that dies part
       # way (or fails below) never leaves the stamp behind.
       rm -f "$stamp"
@@ -361,7 +428,7 @@ write_files:
         if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
           --retry 8 --retry-delay 5 --retry-all-errors --max-time 60 \
           --output "$tmp/$i" "$url" 2>"$tmp/err"; then
-          fail "$dest: download failed: $(tail -n 1 "$tmp/err") (want $want, got none) from $url"
+          fail "$dest: download failed: $(tail -n 1 "$tmp/err") (want $want, got none) from $url" transport
         fi
       done
       i=0
@@ -370,7 +437,7 @@ write_files:
         i=$((i + 1))
         got=$(sha256sum "$tmp/$i" | cut -d' ' -f1)
         if [ "$got" != "$want" ]; then
-          fail "$dest: sha256 mismatch (want $want, got $got) from $url"
+          fail "$dest: sha256 mismatch (want $want, got $got) from $url" mismatch
         fi
       done
       i=0
