@@ -67,16 +67,24 @@ from burrow_install.validate import validate, warnings
 # re-pinned it once more: three new write_files lines, none a meetings name.
 # The burrow-cli 0.27.3 re-pin re-pinned it again: the two changed lines are
 # versions.env's burrow-cli comment and BURROW_CLI_REF, neither a meetings name.
+# The core-postgres digest pin (core task 01a2557e) re-pinned all three: the
+# one changed line in each is the core-postgres image, not a meetings name.
+# Its stage 2 (the updater's db_safe guard) re-pinned the user-data hash: the
+# only new lines are in the embedded updater.
+# Its stage 3 (the database-image guard in bin/burrow-migrate) re-pinned it
+# again: the only new lines are in the embedded migrate script.
+# Its stage 4 (keep the running database image) re-pinned it once more: the
+# only changed lines are in the embedded migrate script.
 PRE_STAGE2_SHA256 = {
-    ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
+    ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
         "do-droplet-meetings",
         "compose.yaml",
-    ): "a6a898b359e6f6e25f63485aa713da4751614d48d447b21b5d3483b0e330b701",
+    ): "0ac7fee7f63869ea1b4924725b753eea84749e66f2c2ac2aee3ad2e70a0b2c04",
     (
         "do-droplet-meetings",
         "user-data",
-    ): "a355bb50ffffe1f06f106852b2fb78380f405a82bec0fd295d68d9b7fd5c5b0b",
+    ): "8f2f3093e43ff990f6208d81d68e954d506d9a8edba987fd283e5d681bdf4d3a",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

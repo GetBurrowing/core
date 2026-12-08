@@ -283,8 +283,8 @@ write_files:
       stamp="$root/var/lib/burrow/host-files.ok"
       # sha256 mode dest url
       files=(
-        'ef88908769dfa5c08c13b1fc3db9d8b06f594429726c75319bf43dbe517b8ab7 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
-        'f7780e605c0d24fd3b66004d73703cfe06820ff8f8075e589043c5f49d3fbe05 0755 /opt/burrow/bin/burrow-migrate https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/migrate/suite-to-burrow.sh'
+        '6c255a31565a4dd9c48fde9e574a37d21baab3a4449aa5ce4929d68e96a324c3 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
+        '6ac45006226cbfa476dabfb6607a96198bdcad8776b86161c9e53bc4d6a05c0f 0755 /opt/burrow/bin/burrow-migrate https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/migrate/suite-to-burrow.sh'
         'c9a222ea6e3a2248bb633ece10fed2120b3e0d4ca27b07ad5ecdf0ca11002d96 0755 /opt/burrow/bin/burrow-support-shell https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/support/burrow-support-shell'
         '577be095fcb2cd94501c05cc7f1d0d422147002bb2a081e3eff51b0286719f61 0755 /opt/burrow/bin/burrow-support-principals https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/support/burrow-support-principals'
         'a45a128dcb9044d3467d9f5317299b3d6a34b3a488f504d79c0b9028365acb72 0755 /opt/burrow/bin/burrow-support-setup https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/support/burrow-support-setup.sh'
@@ -510,7 +510,7 @@ write_files:
             start_period: "30s"
         core-postgres:
           container_name: "core-postgres"
-          image: "docker.io/pgvector/pgvector:pg16"
+          image: "docker.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
           restart: "unless-stopped"
           env_file:
             - "secrets.env"

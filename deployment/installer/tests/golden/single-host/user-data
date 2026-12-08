@@ -338,6 +338,72 @@ write_files:
       	fi
       }
 
+      # db_ref_is_running <ref>: true when <ref> names the running core-postgres image
+      # ($dbk_img, whose repo digests are $dbk_digests) on this host.
+      db_ref_is_running() {
+      	case $1 in
+      	*@sha256:*) printf '%s\n' "$dbk_digests" | grep -q "@${1##*@}\$" ;;
+      	*) [ "$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null)" = "$dbk_img" ] ;;
+      	esac
+      }
+
+      # db_image_keep <install dir>: keep core-postgres on the image it runs. When
+      # <install dir>/compose.yaml names another image, rewrite its core-postgres
+      # image line to the running one (the reference the container was created
+      # from when that still resolves to it, else its repo digest), so the stack
+      # comes back on the same image, and print one notice. Fails only when the
+      # running image cannot be read. A POSIX sh port of the installer's
+      # burrow_install/db_image.py (core task 01a2557e); tests/test_db_image.py
+      # holds the two to the same decisions.
+      db_image_keep() {
+      	dbk_file="$1/compose.yaml"
+      	dbk_ref=$(awk '
+      		/^  core-postgres:$/ { inblock = 1; next }
+      		inblock && /^  [^ ]/ { exit }
+      		inblock && /^    image: / { sub(/^    image: "?/, ""); sub(/"$/, ""); print; exit }
+      	' "$dbk_file" 2>/dev/null) || dbk_ref=""
+      	[ -n "$dbk_ref" ] || return 0
+      	dbk_ctr=$(cd "$1" && docker compose ps --all -q core-postgres) ||
+      		die "db_image_unreadable: could not list the core-postgres container; nothing was changed"
+      	dbk_ctr=$(printf '%s\n' "$dbk_ctr" | sed -n '1p')
+      	[ -n "$dbk_ctr" ] || return 0
+      	dbk_img=$(docker inspect --format '{{.Image}}' "$dbk_ctr") && [ -n "$dbk_img" ] ||
+      		die "db_image_unreadable: the core-postgres image could not be read; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+      	dbk_digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$dbk_img") ||
+      		dbk_digests=""
+      	if db_ref_is_running "$dbk_ref"; then return 0; fi
+      	dbk_from=$(docker inspect --format '{{.Config.Image}}' "$dbk_ctr" 2>/dev/null) || dbk_from=""
+      	dbk_first=$(printf '%s\n' "$dbk_digests" | sed -n '/@sha256:/{p;q;}')
+      	if [ -n "$dbk_first" ]; then
+      		dbk_name=${dbk_first%@*}
+      		case $dbk_name in
+      		*/*)
+      			case ${dbk_name%%/*} in
+      			*.* | *:* | localhost) ;;
+      			*) dbk_name="docker.io/$dbk_name" ;;
+      			esac
+      			;;
+      		*) dbk_name="docker.io/library/$dbk_name" ;;
+      		esac
+      		dbk_first="$dbk_name@${dbk_first##*@}"
+      	fi
+      	if [ -n "$dbk_from" ] && db_ref_is_running "$dbk_from"; then
+      		dbk_keep=$dbk_from
+      	elif [ -n "$dbk_first" ]; then
+      		dbk_keep=$dbk_first
+      	else
+      		die "db_image_unreadable: the running core-postgres image ($dbk_img) has no repo digest to name in compose.yaml; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+      	fi
+      	if [ -n "${rb:-}" ] && [ -d "$rb" ]; then cp -p "$dbk_file" "$rb/compose.yaml.before-db-keep"; fi
+      	awk -v ref="$dbk_keep" '
+      		/^  core-postgres:$/ { inblock = 1; print; next }
+      		inblock && /^  [^ ]/ { inblock = 0 }
+      		inblock && !done && /^    image: / { print "    image: \"" ref "\""; done = 1; next }
+      		{ print }
+      	' "$dbk_file" >"$dbk_file.db-keep" && cat "$dbk_file.db-keep" >"$dbk_file" && rm -f "$dbk_file.db-keep"
+      	log "notice: the database was kept on its current image (${dbk_first:-$dbk_img}); compose.yaml names it as $dbk_keep instead of $dbk_ref, so the stack comes back on that same image. To move it to a new image on purpose, follow docs/runbooks/installer-postgres-image-upgrade.md."
+      }
+
       preflight() {
       	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] ||
       		die "$OLD_ROOT is not a directory: there is no pre-rename install here to migrate"
@@ -410,6 +476,9 @@ write_files:
       stop_and_move() {
       	moved && return 0
       	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] || die "neither $OLD_ROOT nor $NEW_ROOT holds the install"
+      	# Before the stack stops: the running database image is visible only while
+      	# its container exists, and the stack must come back on that same image.
+      	db_image_keep "$OLD_ROOT"
       	if [ -f "$UNITS/$OLD_STACK" ]; then
       		log "stopping $OLD_STACK (compose down, volumes kept)"
       		systemctl stop "$OLD_STACK"
@@ -688,6 +757,11 @@ write_files:
       STATUS_MOUNT = OUTBOX + ":/run/burrow/updater/status:ro"
       CORE_SERVICE = "core-platform"
       PG_CONTAINER = "core-postgres"
+      # The database service. This updater never moves it (core task 01a2557e):
+      # db_safe() below refuses, inside docker(), every argv that could pull,
+      # recreate, stop or remove it or its image.
+      DB_SERVICE = "core-postgres"
+      DB_IMAGE_MARK = "pgvector"
       PG_USER = "core_platform"
       PG_DB = "core_platform"
       CORE_UID = 1000
@@ -943,7 +1017,87 @@ write_files:
           return proc.returncode, out, proc.stderr.decode("utf-8", "replace")
 
 
+      # compose subcommands that can create, recreate, stop or remove a container
+      # or replace its image. Each must name its services; none may name DB_SERVICE.
+      _COMPOSE_MOVES = {
+          "up", "pull", "create", "restart", "stop", "rm", "down", "kill", "start", "run",
+          "build", "pause", "unpause", "scale", "watch",
+      }  # fmt: skip
+      # Read-only top-level verbs that may name the database.
+      _READ_ONLY = {"inspect", "ps", "logs", "top", "stats", "port", "version", "info"}
+      # The configured core repo (set by Updater from updater.env): the only repo a
+      # pull may name. None until a config is loaded, so no pull is allowed before.
+      _CORE_REPO = None
+
+
+      def db_safe(argv, core_repo=None):
+          """False for a docker argv (after ``docker``) that could move the database.
+
+          The database (DB_SERVICE, a pgvector image) changes only through the
+          installer's documented upgrade step, never through this updater. Refused:
+          a pull outside the configured core repo; a compose up/pull/create/restart/
+          stop/rm/down (and the like) that names DB_SERVICE or names no service;
+          compose up without --no-deps; compose down; rm/stop/restart/kill (any
+          non-read-only verb) naming DB_SERVICE; image rm/rmi/prune of a pgvector ref
+          or prune -a. Allowed against the database: ``exec core-postgres psql`` and
+          ``exec core-postgres pg_dump`` only.
+          """
+          argv = [str(a) for a in argv]
+          if not argv:
+              return True
+          repo = core_repo if core_repo is not None else _CORE_REPO
+          verb, rest = argv[0], argv[1:]
+
+          def names_db(args):
+              return any(DB_SERVICE in a or DB_IMAGE_MARK in a for a in args)
+
+          if verb == "exec":
+              operands = [a for a in rest if not a.startswith("-")]
+              if operands and operands[0] == DB_SERVICE:
+                  return len(operands) > 1 and operands[1] in ("psql", "pg_dump")
+              return not names_db(operands[:1])
+          if verb == "pull":
+              refs = [a for a in rest if not a.startswith("-")]
+              return (
+                  len(refs) == 1
+                  and bool(repo)
+                  and not names_db(refs)
+                  and refs[0].startswith((repo + "@", repo + ":"))
+              )
+          if verb == "compose":
+              flags = [a for a in rest if a.startswith("-")]
+              operands = [a for a in rest if not a.startswith("-")]
+              if not operands:
+                  return True
+              sub, services = operands[0], operands[1:]
+              if sub == "down":
+                  return False
+              if sub in _COMPOSE_MOVES:
+                  if not services or names_db(services):
+                      return False
+                  if sub == "up" and "--no-deps" not in flags:
+                      return False
+                  return True
+              return not names_db(rest)
+          if verb in ("image", "system", "container"):
+              sub = rest[0] if rest else ""
+              if sub == "prune" and any(a in ("-a", "--all") for a in rest):
+                  return False
+              if verb == "image" and sub in ("inspect", "ls", "list", "history"):
+                  return True
+              if verb == "container" and sub in ("inspect", "ls", "list", "logs", "top"):
+                  return True
+              return not names_db(rest[1:])
+          if verb in _READ_ONLY:
+              return True
+          return not names_db(rest)
+
+
       def docker(*args, **kw):
+          if not db_safe(args):
+              verb = " ".join(str(a) for a in args[:2])
+              print(f"burrow-update: refused docker {verb}: database_untouchable", file=sys.stderr)
+              raise Refused("database_untouchable")
           return run([os.environ.get("BURROW_UPDATE_DOCKER", "/usr/bin/docker"), *args], **kw)
 
 
@@ -1128,6 +1282,8 @@ write_files:
 
       class Updater:
           def __init__(self, cfg, mode):
+              global _CORE_REPO
+              _CORE_REPO = cfg["repo"]  # the only repo docker() lets a pull name
               self.cfg = cfg
               self.mode = mode
               self.status = read_json(P(STATE + "/status.json"), None) or json.loads(
@@ -1566,6 +1722,10 @@ write_files:
               updater = Updater(cfg, mode)
               try:
                   updater.run()
+              except Refused as exc:
+                  # docker() refused a database move (logged there) and ran nothing.
+                  updater.status["error"] = str(exc)
+                  return 1
               finally:
                   updater.save()
               print(f"burrow-update: {updater.status['last_result']}")
@@ -1656,7 +1816,7 @@ write_files:
             start_period: "30s"
         core-postgres:
           container_name: "core-postgres"
-          image: "docker.io/pgvector/pgvector:pg16"
+          image: "docker.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
           pull_policy: "never"
           restart: "unless-stopped"
           env_file:

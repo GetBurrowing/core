@@ -37,3 +37,9 @@ rollback, verification.
   — Two dev installs on the test-rig host pair, share a channel, exchange messages both
   ways, catch up after one goes offline and stop after a unilateral revoke
   (ADR 0054, task `01a199b2`). States where the catch-up cursor lives.
+- [`installer-postgres-image-upgrade.md`](installer-postgres-image-upgrade.md)
+  — Move an installer-rendered install's `core-postgres` to a new pg16 digest
+  on purpose: registry-read digest, backup and restore drill, C library and
+  collation-version check, `REINDEX` and `REFRESH COLLATION VERSION`
+  (task `01a2557e`). Why the image is pinned, and why an existing install
+  keeps its running database image (with one notice) until this is done.

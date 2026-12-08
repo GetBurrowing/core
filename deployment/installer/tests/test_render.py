@@ -32,6 +32,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.dirname(HERE)
@@ -1780,3 +1781,109 @@ class ComposeTextTest(unittest.TestCase):
                 )
                 self.assertEqual(text, rendered.files["compose.yaml"][0])
                 self.assertEqual(markers(text), [])
+
+
+# ---------------------------------------------------------------------------
+# database image pinned by digest (core task 01a2557e stage 1)
+# ---------------------------------------------------------------------------
+
+MAC_LITE_EXAMPLE = os.path.join(REPO, "deployment", "examples", "mac-lite.install.toml")
+PINNED_POSTGRES = re.compile(r"^docker\.io/pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$")
+# A deliberate upgrade's override: any other digest (a fixture value).
+OVERRIDE_POSTGRES = "docker.io/pgvector/pgvector@sha256:" + "0123456789abcdef" * 4
+LOCAL_BACKUP = {"target": "local-path", "path": "/var/backups/burrow"}
+
+
+class DatabaseImagePinTest(TempDirMixin, unittest.TestCase):
+    """core-postgres runs a digest, never a floating tag.
+
+    A stateful service changes image only through the deliberate upgrade step
+    (images.refs.core-postgres). The pg16 tag was republished on a new Debian
+    base, so a tag would let a fresh pull put a different C library under an
+    existing data directory. The backup helper runs the same image.
+    """
+
+    def renders(self, refs=None):
+        """{case: Rendered} for every render fixture (each also with a
+        local-path backup, so backup.conf renders) and both mac examples."""
+        byo_secrets = os.path.join(self.tmp, "byo-customer.env")
+        with open(byo_secrets, "w", encoding="utf-8") as handle:
+            handle.write("OWN_LLM_API_KEY=k\n")
+        out = {}
+        for name in sorted(os.listdir(RENDER_FIXTURES)):
+            if not name.endswith(".toml"):
+                continue
+            case = name[: -len(".toml")]
+            raw = copy.deepcopy(load(os.path.join(RENDER_FIXTURES, name)))
+            if refs:
+                raw.setdefault("images", {}).setdefault("refs", {}).update(refs)
+            kwargs = {
+                "registry_auth": GOLDEN_REGISTRY_AUTH.get(case)
+                or os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
+                "customer_secrets": GOLDEN_CUSTOMER_SECRETS.get(case)
+                or (byo_secrets if case == "byo-endpoint" else None),
+                "host_files_ref": GOLDEN_HOST_FILES_REF,
+            }
+            out[case] = build(valid(raw), **kwargs)
+            raw["backup"] = dict(LOCAL_BACKUP)
+            out[case + "+backup"] = build(valid(raw), **kwargs)
+        detectors = {"lan": lambda: "192.0.2.10", "tailnet": lambda: "100.64.0.10"}
+        with mock.patch.dict(registry.MEDIA_IP_DETECTORS, detectors):
+            for case, path in (("mac", MAC_EXAMPLE), ("mac-lite", MAC_LITE_EXAMPLE)):
+                raw = copy.deepcopy(load(path))
+                if refs:
+                    raw.setdefault("images", {}).setdefault("refs", {}).update(refs)
+                out[case] = build(
+                    valid(raw),
+                    customer_secrets=os.path.join(RENDER_FIXTURES, "mac-customer.env"),
+                    registry_auth=os.path.join(RENDER_FIXTURES, "mac-registry-auth.json"),
+                )
+        return out
+
+    @staticmethod
+    def postgres_image(rendered):
+        block = compose_service_block(rendered.files["compose.yaml"][0], "core-postgres")
+        match = re.search(r'^    image: "([^"]*)"$', block, re.MULTILINE)
+        if not match:
+            raise AssertionError("no image line in the core-postgres service")
+        return match.group(1)
+
+    @staticmethod
+    def helper_image(rendered):
+        conf = rendered.files.get("backup.conf")
+        if conf is None:
+            return None
+        lines = [line for line in conf[0].split("\n") if line.startswith("HELPER_IMAGE=")]
+        if len(lines) != 1:
+            raise AssertionError(f"backup.conf has {len(lines)} HELPER_IMAGE lines")
+        return lines[0].split("=", 1)[1]
+
+    def test_core_postgres_image_is_digest_pinned(self):
+        renders = self.renders()
+        # Positive controls: every fixture rendered, the mac pair rendered, and
+        # the backup variants carried a backup.conf to check.
+        fixtures = [n for n in os.listdir(RENDER_FIXTURES) if n.endswith(".toml")]
+        self.assertEqual(len(renders), 2 * len(fixtures) + 2)
+        self.assertIn("mac-lite", renders)
+        with_backup = [case for case, r in renders.items() if "backup.conf" in r.files]
+        self.assertGreaterEqual(len(with_backup), len(fixtures))
+        for case, rendered in sorted(renders.items()):
+            with self.subTest(render=case):
+                image = self.postgres_image(rendered)
+                self.assertRegex(image, PINNED_POSTGRES)
+                self.assertEqual(image, getattr(registry, "POSTGRES_IMAGE", None))
+                helper = self.helper_image(rendered)
+                if helper is not None:
+                    self.assertEqual(helper, image)
+
+    def test_images_refs_core_postgres_still_overrides_the_pin(self):
+        # The override is the deliberate-upgrade knob (render.plan): it must win
+        # over the pin in compose.yaml and in the backup helper alike.
+        renders = self.renders(refs={"core-postgres": OVERRIDE_POSTGRES})
+        self.assertGreater(len(renders), 2)
+        for case, rendered in sorted(renders.items()):
+            with self.subTest(render=case):
+                self.assertEqual(self.postgres_image(rendered), OVERRIDE_POSTGRES)
+                helper = self.helper_image(rendered)
+                if helper is not None:
+                    self.assertEqual(helper, OVERRIDE_POSTGRES)
