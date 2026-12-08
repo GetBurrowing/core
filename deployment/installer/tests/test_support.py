@@ -38,7 +38,7 @@ sys.path.insert(0, INSTALLER)
 from identity_terms import identity_hits
 from test_user_data_size import CUSTOMER_SECRETS, S3  # noqa: E402 (fixture values, one source)
 
-from burrow_install import support, templates
+from burrow_install import registry, support, templates
 from burrow_install.__main__ import main
 from burrow_install.manifest import load
 from burrow_install.render import RenderError, build
@@ -858,6 +858,7 @@ class EnableHostTest(unittest.TestCase):
             os.chmod(os.path.join(self.install, rel), mode)
         self.secrets = os.path.join(self.install, "secrets.env")
         self.ran = []
+        self.reads = []
 
     def fake_run(self, argv, cwd=None, check=False):
         self.ran.append((argv, cwd))
@@ -873,8 +874,14 @@ class EnableHostTest(unittest.TestCase):
             dry_run=dry_run,
             run=self.fake_run,
             out=lines.append,
+            docker_read=self.fake_read,
         )
         return code, lines
+
+    def fake_read(self, argv, cwd):
+        """No core-postgres container (core task 01a2557e's guard reads only)."""
+        self.reads.append(argv)
+        return 0, ""
 
     def tree(self):
         out = {}
@@ -1032,6 +1039,83 @@ class EnableHostTest(unittest.TestCase):
             self.enable(without_support(raw()))
         self.assertEqual(self.ran, [])
 
+    # -- the database image (core task 01a2557e stage 3) ------------------------
+
+    def db_world(self, running_digest, local_tag_id=None):
+        """A fake docker where core-postgres runs an image carrying ``running_digest``."""
+        cid, image_id = "c0ffee01", "sha256:" + "ab" * 32
+
+        def read(argv, cwd):
+            self.reads.append(argv)
+            if argv[:6] == ["docker", "compose", "ps", "--all", "-q", "core-postgres"]:
+                return 0, cid + "\n"
+            if argv[:4] == ["docker", "inspect", "--format", "{{.Image}}"]:
+                return 0, image_id + "\n"
+            if argv[:5] == ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}"]:
+                return 0, json.dumps([f"pgvector/pgvector@{running_digest}"]) + "\n"
+            if argv[:5] == ["docker", "image", "inspect", "--format", "{{.Id}}"]:
+                return (0, image_id + "\n") if local_tag_id == image_id else (1, "")
+            raise AssertionError(f"unexpected read {argv}")
+
+        return read, image_id
+
+    def enable_with(self, read, compose_ref=None):
+        if compose_ref is not None:
+            path = os.path.join(self.install, "compose.yaml")
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text.replace(registry.POSTGRES_IMAGE, compose_ref))
+        return support.enable_host(
+            valid(raw()),
+            self.secrets,
+            registry_auth=REGISTRY_AUTH,
+            fs_root=self.root,
+            run=self.fake_run,
+            out=lambda _l: None,
+            docker_read=read,
+        )
+
+    def test_a_different_running_database_image_refuses_and_changes_nothing(self):
+        read, _ = self.db_world("sha256:" + "0d" * 32)
+        before = self.tree()
+        with self.assertRaises(support.SupportError) as caught:
+            self.enable_with(read)
+        self.assertEqual(caught.exception.code, "db_image_would_change")
+        self.assertIn("sha256:" + "0d" * 32, caught.exception.message)
+        self.assertEqual(self.ran, [])  # no setup script, no compose up
+        self.assertEqual(self.tree(), before)  # nothing written
+        self.assertTrue(self.reads)  # positive control: the guard read docker
+
+    def test_the_running_pinned_image_proceeds(self):
+        read, _ = self.db_world(registry.POSTGRES_IMAGE.rpartition("@")[2])
+        self.assertEqual(self.enable_with(read), 0)
+        self.assertEqual(
+            self.ran[-1],
+            (["docker", "compose", "up", "-d", "--no-deps", "core-platform"], "/opt/burrow"),
+        )
+
+    def test_an_older_install_on_the_tag_keeps_running_its_local_image(self):
+        # A compose.yaml written before the pin names the tag; enable-host keeps
+        # that line, and the tag resolves locally to the running image.
+        read, image_id = self.db_world("sha256:" + "0d" * 32, local_tag_id="sha256:" + "ab" * 32)
+        self.assertEqual(self.enable_with(read, "docker.io/pgvector/pgvector:pg16"), 0)
+        with open(os.path.join(self.install, "compose.yaml"), encoding="utf-8") as handle:
+            self.assertIn('image: "docker.io/pgvector/pgvector:pg16"\n', handle.read())
+        self.assertEqual(len(self.ran), 2)
+
+    def test_a_dry_run_reads_no_docker(self):
+        read, _ = self.db_world("sha256:" + "0d" * 32)
+        lines = []
+        support.enable_host(
+            valid(raw()), self.secrets, registry_auth=REGISTRY_AUTH, fs_root=self.root,
+            dry_run=True, run=self.fake_run, out=lines.append, docker_read=read,
+        )  # fmt: skip
+        self.assertEqual(self.reads, [])
+        self.assertTrue(
+            any(line.startswith("would check the running core-postgres") for line in lines)
+        )
+
     def test_a_failed_setup_stops_before_core_restarts(self):
         def failing(argv, cwd=None, check=False):
             self.ran.append((argv, cwd))
@@ -1045,6 +1129,7 @@ class EnableHostTest(unittest.TestCase):
                 fs_root=self.root,
                 run=failing,
                 out=lambda _l: None,
+                docker_read=self.fake_read,
             )
         self.assertEqual(caught.exception.code, "host_command_failed")
         self.assertEqual(len(self.ran), 1)

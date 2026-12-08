@@ -16,7 +16,7 @@ import os
 import shutil
 import sys
 
-from .. import registry
+from .. import db_image, registry
 from .. import render as render_mod
 from ..secrets import SecretsError, parse_env_file
 from . import cloudflare, inputs, macos, pocketid, web
@@ -603,6 +603,45 @@ def _recreate_stale_mounts(ctx):
     return recreated
 
 
+def guard_db_image(ctx):
+    """Refuse, before any compose up, to recreate the database on another image.
+
+    db_image.check against the compose.yaml on disk (what compose would run)
+    and this project's core-postgres container: exit 2 with
+    ``db_image_would_change`` and nothing brought up. ``setup run up`` and
+    ``setup run migrate`` call it (core task 01a2557e stage 3).
+    """
+    path = ctx.install.file("compose.yaml")
+    if not os.path.exists(path):
+        return "no_compose"
+    with open(path, encoding="utf-8") as handle:
+        rendered = db_image.compose_db_ref(handle.read())
+
+    def ps():
+        result = ctx.compose("ps", "--all", "-q", db_image.DB_SERVICE, timeout=60)
+        if not result.ok:
+            raise db_image.DbImageWouldChange(
+                f"could not list the {db_image.DB_SERVICE} container "
+                f"(docker compose ps exited {result.returncode}); refusing to bring the stack up",
+                rendered=rendered,
+            )
+        return result.stdout
+
+    def docker(*args):
+        result = ctx.host.run(["docker", *args], timeout=60)
+        return result.returncode, result.stdout
+
+    try:
+        return db_image.check(rendered, ps, docker)
+    except db_image.DbImageWouldChange as exc:
+        raise SetupError(
+            exc.code,
+            exc.message,
+            f"see {db_image.RUNBOOK}; nothing was brought up",
+            exit_code=2,
+        ) from exc
+
+
 def up(ctx, poll=5):
     import time
 
@@ -610,6 +649,7 @@ def up(ctx, poll=5):
 
     if not os.path.exists(ctx.install.file("compose.yaml")):
         raise SetupError("step_order", "no compose.yaml", "run `setup run render`", exit_code=2)
+    guard_db_image(ctx)
     result = ctx.compose("up", "-d", "--remove-orphans", env=_docker_env(ctx), timeout=3600)
     if not result.ok:
         tail = "\n".join((result.stderr or "").strip().splitlines()[-8:])

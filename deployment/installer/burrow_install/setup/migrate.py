@@ -25,7 +25,7 @@ both directories exist, and moves nothing in that case.
 import os
 import plistlib
 
-from . import macos
+from . import macos, steps
 from .state import Install, SetupError, default_root, legacy_root, now
 
 STEP = "migrate"
@@ -118,6 +118,9 @@ def run(install, make_ctx):
         outputs["launch_agents_swapped"] = _swap_labels(host, name, old.path, new.path)
     else:
         if os.path.exists(old.file("compose.yaml")):
+            # Before down: the running database's image is only visible while
+            # its container exists, and up must not recreate it on another.
+            steps.guard_db_image(ctx)
             down = ctx.compose("down", timeout=600)
             if not down.ok:
                 raise SetupError(

@@ -380,6 +380,7 @@ def enable_host(
     dry_run=False,
     run=None,
     out=print,
+    docker_read=None,
 ):
     """Render ONLY the support env and host files onto a running install.
 
@@ -395,10 +396,16 @@ def enable_host(
     even for a manifest whose [backup] names customer keys. ``reuse_secrets``
     and ``registry_auth`` are kept for the CLI's existing flags and runbooks;
     neither is read.
+
+    Before it writes anything it refuses (``db_image_would_change``) when the
+    running core-postgres is not the image the compose.yaml it leaves behind
+    names (burrow_install.db_image), so neither its own up nor the stack
+    unit's next one moves the database. ``docker_read(argv, cwd)`` runs a
+    read-only command and returns ``(returncode, stdout)``.
     """
     import subprocess
 
-    from . import render, templates
+    from . import db_image, render, templates
 
     if block(manifest) is None or block(manifest)["ssh_user_ca"] is None:
         raise SupportError(
@@ -431,6 +438,35 @@ def enable_host(
         )
     except PatchError as exc:
         raise SupportError("compose_unrecognised", compose_path, str(exc)) from exc
+
+    rendered_db = db_image.compose_db_ref(patched)
+    if dry_run:
+        out(f"would check the running {db_image.DB_SERVICE} image against {rendered_db}")
+    else:
+
+        def read(argv, cwd):
+            if docker_read is not None:
+                return docker_read(argv, cwd)
+            proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+            return proc.returncode, proc.stdout
+
+        def ps():
+            argv = ["docker", "compose", "ps", "--all", "-q", db_image.DB_SERVICE]
+            rc, text = read(argv, install_root)
+            if rc != 0:
+                raise SupportError(
+                    db_image.CODE,
+                    compose_path,
+                    f"{' '.join(argv)} exited {rc}; nothing was changed",
+                )
+            return text
+
+        try:
+            db_image.check(rendered_db, ps, lambda *args: read(["docker", *args], None))
+        except db_image.DbImageWouldChange as exc:
+            raise SupportError(
+                exc.code, compose_path, exc.message + " Nothing was changed."
+            ) from exc
 
     files = host_files(manifest, install_root, templates.FILE_MODE, templates.EXEC_MODE)
     verb = "would write" if dry_run else "wrote"

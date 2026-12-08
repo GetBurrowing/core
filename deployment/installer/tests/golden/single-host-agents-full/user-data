@@ -510,6 +510,43 @@ write_files:
       	fi
       }
 
+      # db_image_guard <install dir>: refuse (db_image_would_change) when bringing the
+      # stack up from <install dir>/compose.yaml would recreate core-postgres on an
+      # image other than the one it runs now. A POSIX sh port of the installer's
+      # burrow_install/db_image.py rule (core task 01a2557e), kept to the same
+      # verdicts by tests/test_db_image.py: no container, proceed; a digest ref,
+      # proceed when the running image's RepoDigests carry it; a tag ref, proceed
+      # when it resolves locally to the running image. Read-only.
+      db_image_guard() {
+      	dbg_ref=$(awk '
+      		/^  core-postgres:$/ { inblock = 1; next }
+      		inblock && /^  [^ ]/ { exit }
+      		inblock && /^    image: / { sub(/^    image: "?/, ""); sub(/"$/, ""); print; exit }
+      	' "$1/compose.yaml" 2>/dev/null) || dbg_ref=""
+      	[ -n "$dbg_ref" ] || return 0
+      	dbg_ctr=$(cd "$1" && docker compose ps --all -q core-postgres) ||
+      		die "db_image_would_change: could not list the core-postgres container; nothing was changed"
+      	dbg_ctr=$(printf '%s\n' "$dbg_ctr" | sed -n '1p')
+      	[ -n "$dbg_ctr" ] || return 0
+      	dbg_img=$(docker inspect --format '{{.Image}}' "$dbg_ctr") && [ -n "$dbg_img" ] ||
+      		die "db_image_would_change: the core-postgres image could not be read; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+      	case $dbg_ref in
+      	*@sha256:*)
+      		dbg_want=${dbg_ref##*@}
+      		if docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$dbg_img" |
+      			grep -q "@$dbg_want\$"; then
+      			return 0
+      		fi
+      		;;
+      	*)
+      		if [ "$(docker image inspect --format '{{.Id}}' "$dbg_ref" 2>/dev/null)" = "$dbg_img" ]; then
+      			return 0
+      		fi
+      		;;
+      	esac
+      	die "db_image_would_change: the running core-postgres image ($dbg_img) is not $dbg_ref, which $1/compose.yaml would run; bringing the stack up would recreate the database on a different image. Nothing was changed; see docs/runbooks/installer-postgres-image-upgrade.md"
+      }
+
       preflight() {
       	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] ||
       		die "$OLD_ROOT is not a directory: there is no pre-rename install here to migrate"
@@ -521,6 +558,7 @@ write_files:
       	fi
       	command -v docker >/dev/null || die "docker not found"
       	command -v systemctl >/dev/null || die "systemctl not found"
+      	db_image_guard "$OLD_ROOT"
       	if [ "$profile" = full_machine ]; then
       		[ -f "$OLD_ROOT/bin/$OLD_HOST-setup" ] || die "$OLD_ROOT/bin/$OLD_HOST-setup not found"
       		if [ -z "$agent_image" ]; then

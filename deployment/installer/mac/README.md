@@ -161,6 +161,17 @@ directory, recorded in state.json as `ids.legacy_backup_dir`. Running it again
 moves nothing, and it refuses (exit 2) when both directories exist.
 `docs/runbooks/burrow-rename-deferred.md` lists every name kept for old installs.
 
+### The database image
+
+`core-postgres` runs a digest-pinned pgvector image, never a moving tag. The
+installer will not recreate an existing database on a different image.
+`setup run up` and `setup run migrate` refuse with `db_image_would_change`
+(exit 2), before anything comes up, when the running `core-postgres` is not the
+image compose.yaml names. The message prints the `images.refs.core-postgres`
+line that keeps the running image. Add it to the manifest, then re-run
+`setup run render` and `setup run up`. To move to a new image on purpose,
+follow [`docs/runbooks/installer-postgres-image-upgrade.md`](../../../docs/runbooks/installer-postgres-image-upgrade.md).
+
 ## Secrets: what travels where
 
 - **Inputs are references.** They take one of three forms: `@/path` (a file,
