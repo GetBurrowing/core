@@ -212,6 +212,9 @@ defmodule Platform.Role do
     Platform.CodeMode.Store,
     Platform.Push.RelayRateLimit,
     Platform.Calendar.BookingRateLimit,
+    # Runtime-channel join gate (task 01a2522c): read by RuntimeChannel.join/3,
+    # so it serves requests.
+    Platform.Federation.JoinGate,
     Platform.SignIn.EmailSetupRateLimit,
     Platform.Feedback.BrokerRateLimit,
     # Grant-request junk counters (task 01a1b362): read by the grant

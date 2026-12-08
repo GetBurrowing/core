@@ -156,6 +156,7 @@ defmodule Platform.RoleTest do
                Platform.CodeMode.Store,
                Platform.Push.RelayRateLimit,
                Platform.Calendar.BookingRateLimit,
+               Platform.Federation.JoinGate,
                Platform.SignIn.EmailSetupRateLimit,
                Platform.Feedback.BrokerRateLimit,
                Platform.SupportAccess.JunkLimit,
