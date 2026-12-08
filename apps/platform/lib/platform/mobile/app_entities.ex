@@ -11,9 +11,11 @@ defmodule Platform.Mobile.AppEntities do
 
   ## Approvals
 
-  `list_approvals/1` is built from `Platform.Inbox.reachable_unread_scope/1`
-  (the list scope) with the same kind predicate `Platform.Mobile.counts_for_user/1`
-  counts. The count is built on `Platform.Inbox.reachable_badge_scope/1`, which
+  `list_approvals/1` reads `approvals_scope/1`, built from
+  `Platform.Inbox.reachable_unread_scope/3` (the list scope) with the same kind
+  predicate `Platform.Mobile.counts_for_user/1` counts, after
+  `Platform.Inbox.reconcile_for_user/1`. The widget feed's Waiting on you
+  counts the same scope (task 01a23870). The count is built on `Platform.Inbox.reachable_badge_scope/1`, which
   composes on that scope and adds `is_nil(read_at)`, so the badge number is the
   unopened subset of this list: every counted approval is listed, and an
   approval the user has opened but not settled is listed and not counted.
@@ -79,20 +81,52 @@ defmodule Platform.Mobile.AppEntities do
   def approval_kinds, do: @approval_kinds
 
   @doc """
+  The ONE "waiting on you" approvals query (task 01a23870): the user's
+  reachable inbox LIST (`Platform.Inbox.reachable_unread_scope/3`:
+  undismissed and grant-filtered; an opened row stays) narrowed to
+  `approval_kinds/0`. No joins to tasks, plans or review requests and no
+  liveness predicate: clearing a settled approval is
+  `Platform.Inbox.reconcile_for_user/1`'s job (ADR 0049), so a caller that
+  wants settled rows gone runs that first, as `list_approvals/1` and
+  `Platform.Mobile.WidgetFeed` do. Both read this scope, so the app's list
+  and the widget's Waiting on you cannot disagree.
+  """
+  @spec approvals_scope(User.t()) :: Ecto.Query.t()
+  def approvals_scope(%User{id: user_id} = user) do
+    user_id
+    |> Inbox.reachable_unread_scope(
+      Platform.Tenancy.external_user?(user),
+      Access.Scope.for_user(user)
+    )
+    |> where([i], i.kind in @approval_kinds)
+  end
+
+  @doc """
   The user's reachable, unread approval inbox items, newest first.
+
+  Runs `Platform.Inbox.reconcile_for_user/1` first, so a row whose plan was
+  since decided or whose reviews were since resolved is gone, exactly as
+  /inbox drops it on mount; then reads `approvals_scope/1`.
   """
   @spec list_approvals(User.t()) :: [map()]
-  def list_approvals(%User{id: user_id} = user) do
-    items =
-      user_id
-      |> Inbox.reachable_unread_scope(
-        Platform.Tenancy.external_user?(user),
-        Platform.Access.Scope.for_user(user)
-      )
-      |> where([i], i.kind in @approval_kinds)
-      |> order_by([i], desc: i.inserted_at, desc: i.id)
-      |> Repo.all()
+  def list_approvals(%User{} = user) do
+    Inbox.reconcile_for_user(user.id)
 
+    user
+    |> approvals_scope()
+    |> order_by([i], desc: i.inserted_at, desc: i.id)
+    |> Repo.all()
+    |> describe_approvals()
+  end
+
+  @doc """
+  The app's view of approval inbox `items` (rows of `approvals_scope/1`), in
+  the given order: the task title (else the row's own title), the task's
+  execution space, and the plan summary. `list_approvals/1` and the widget
+  feed both describe their rows through this.
+  """
+  @spec describe_approvals([Item.t()]) :: [map()]
+  def describe_approvals(items) do
     task_ids = items |> Enum.map(&item_task_id/1) |> Enum.filter(&is_binary/1) |> Enum.uniq()
     titles = task_titles(task_ids)
 

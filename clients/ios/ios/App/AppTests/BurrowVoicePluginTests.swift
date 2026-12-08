@@ -196,6 +196,7 @@ final class BurrowVoicePluginTests: XCTestCase {
         // Pocket TTS off: these tests cover the system voice (task 01a20fdd
         // stage 2 has its own suite, PocketSpeakerTests).
         plugin.pocketGate = { (false, "simulator") }
+        plugin.autoStart = VoiceAutoStart(defaults: UserDefaults(suiteName: "voice-plugin-autostart-tests"))
         plugin.load()
         return plugin
     }
@@ -216,7 +217,10 @@ final class BurrowVoicePluginTests: XCTestCase {
         XCTAssertEqual(plugin.jsName, "BurrowVoice")
         XCTAssertEqual(
             plugin.pluginMethods.map(\.name),
-            ["capabilities", "prepare", "start", "stop", "cancel", "speak", "stopSpeaking", "openSettings", "voices", "speakPart", "prepareModel"])
+            [
+                "capabilities", "prepare", "start", "stop", "cancel", "speak", "stopSpeaking", "openSettings", "voices", "speakPart", "prepareModel",
+                "rememberVoice",
+            ])
         XCTAssertEqual(BurrowVoicePlugin.events, ["partial", "final", "ended", "speech", "route", "model"])
     }
 

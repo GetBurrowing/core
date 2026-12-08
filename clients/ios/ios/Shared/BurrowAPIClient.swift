@@ -284,8 +284,15 @@ struct BurrowAPIClient {
             var request = try authorizedRequest(host: host, path: path)
             request.httpMethod = "GET"
             request.timeoutInterval = 20
+            #if DEBUG
+                // Read here, in the caller's task: the callback runs outside it.
+                let probe = WidgetTrace.probe
+            #endif
             run(
                 session.dataTask(with: request) { data, response, error in
+                    #if DEBUG
+                        if let status = (response as? HTTPURLResponse)?.statusCode { probe?.status = status }
+                    #endif
                     completion(Self.check(data, response, error))
                 })
         } catch {
@@ -427,7 +434,7 @@ enum ApprovalOutcome: Equatable {
     case alreadyHandled(by: String?)
 }
 
-struct BurrowTask: Decodable, Equatable {
+struct BurrowTask: Codable, Equatable {
     let id: String
     let title: String
     let status: String?
@@ -518,7 +525,11 @@ extension BurrowAPIClient {
             request.httpBody = try JSONSerialization.data(withJSONObject: json)
         }
         let (data, response) = try await session.data(for: request)
-        return Response(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        #if DEBUG
+            WidgetTrace.probe?.status = status
+        #endif
+        return Response(status: status, data: data)
     }
 
     /// `send`, requiring a 2xx and decoding the body as `T`.

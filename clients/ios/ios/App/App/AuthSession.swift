@@ -80,8 +80,9 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
                 return
             }
             guard let callback,
-                  let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "code" })?.value else {
+                let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "code" })?.value
+            else {
                 DispatchQueue.main.async { completion(.failure(Failure.noCode)) }
                 return
             }
@@ -116,7 +117,7 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
             "code": code,
             "code_verifier": verifier,
             "app_install_id": InstallStore.shared.appInstallID,
-            "device_name": UIDevice.current.name
+            "device_name": UIDevice.current.name,
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
@@ -125,15 +126,16 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else { return completion(.failure(Failure.exchangeFailed(status))) }
             guard let data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let token = json["token"] as? String,
-                  let handoff = (json["handoff_url"] as? String).flatMap(URL.init(string:)) else {
+                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let token = json["token"] as? String,
+                let handoff = (json["handoff_url"] as? String).flatMap(URL.init(string:))
+            else {
                 return completion(.failure(Failure.badResponse))
             }
             guard KeychainTokenStore.shared.store(token, for: host) else {
                 return completion(.failure(Failure.badResponse))
             }
-            WidgetCountsRefresher.refresh(host: host)
+            WidgetCountsRefresher.refresh()
             IntentAppHooks.didSignIn(host: host)
             completion(.success(handoff))
         }.resume()

@@ -29,7 +29,7 @@ packages:
 
 settings:
   base:
-    MARKETING_VERSION: "1.4"
+    MARKETING_VERSION: "1.5"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     # iOS 17: App Intents (interactive widgets, AppIntentConfiguration);
@@ -239,6 +239,20 @@ targets:
       - path: ../BurrowWidgets/ApprovalsWidget.swift
       - path: ../BurrowWidgets/ApprovalsProvider.swift
       - path: ../BurrowWidgets/Controls.swift
+      # The feed widgets (task 01a21e75 stage 4).
+      - path: ../BurrowWidgets/FeedProvider.swift
+      - path: ../BurrowWidgets/FeedWidgetParts.swift
+      - path: ../BurrowWidgets/WaitingWidget.swift
+      - path: ../BurrowWidgets/BlockedWidget.swift
+      - path: ../BurrowWidgets/RecentWidget.swift
+      - path: ../BurrowWidgets/ShippedWidget.swift
+      # The Voice tile and Live Activity (task 01a21e75 stage 5).
+      - path: ../BurrowWidgets/VoiceWidget.swift
+      - path: ../BurrowWidgets/VoiceLiveActivity.swift
+      # The fit probes the render tests assert (task 01a21e75 stage 7).
+      - path: ../BurrowWidgets/FitProbe.swift
+      # Agents now (device rev 5).
+      - path: ../BurrowWidgets/AgentsNowWidget.swift
       - path: App/InstallPickerView.swift
       # The "Switched to" banner (task 01a1261e stage 4 evidence).
       - path: App/SwitchBanner.swift

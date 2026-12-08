@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import UIKit
 
 /// Wires the shared intent code to the app process: Spotlight indexing
 /// (proactive per host after sign-in and on foreground, PersonalIndex);
@@ -22,6 +23,21 @@ enum IntentAppHooks {
         // run is not donated again (`donates: false`).
         MeetingLauncher.start = { host, meetingID in
             Task { @MainActor in CallController.shared.start(host: host, meetingID: meetingID, donates: false) }
+        }
+        // The one-tap Voice mic (task 01a21e75 stage 5): the Voice control,
+        // the Action button and the Voice widget run StartVoiceTurnIntent in
+        // THIS process (it is a LiveActivityIntent), where the native turn
+        // lives. The widget process never sets these, so a tap that lands
+        // there opens Voice already listening instead.
+        VoiceLauncher.start = { chosen in await VoiceTurnRunner.shared.start(with: chosen) }
+        VoiceLauncher.send = { await VoiceTurnRunner.shared.send() }
+        VoiceLauncher.cancel = { VoiceTurnRunner.shared.cancel() }
+        // A turn iOS would not start in the background (device rev 4)
+        // starts natively the moment the app it opened is in front. Only a
+        // runner a tap already built can hold one: an ordinary launch or
+        // foreground does not build it.
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in await VoiceTurnRunner.existing?.appDidBecomeActive() }
         }
     }
 
