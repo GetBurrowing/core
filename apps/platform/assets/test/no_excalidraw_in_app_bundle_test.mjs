@@ -158,7 +158,17 @@ const ASSETS = resolve(HERE, "..");
 // hooks/meeting_device_panel.js, used by hooks/meeting_lobby_preview.js. One
 // 1 KB step covers the overage; one more leaves room for main's next merge.
 // 1148 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1148 * 1024;
+//
+// Raised from 1148 KB to 1153 KB by task 01a25388 (plugin pages flash
+// unstyled on first load): the WITH-Play app.js measured 1,179,096 bytes in
+// CI run 48025216518, 3,544 over 1148 KB, against main 172da926's 1,174,339
+// in run 48019262249. The 4,757 bytes are first-party hook code with no new
+// dependency: hooks/plugin_style_hold.js (the PluginStyleHold hook that holds
+// a plugin's content until its stylesheets apply, anchors the view on a late
+// stylesheet and restores the host's scroll on back/forward). Four 1 KB steps
+// cover the overage; one more leaves room for main's next merge. 1153 KB
+// still catches the ~8.2 MB leak.
+const MAX_BYTES = 1153 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
