@@ -937,6 +937,13 @@ jobs:
   # job: branch protection matches the check by name.
   # `Platform.CiFirstRunGreenTest` pins this job's presence, the literals it
   # depends on, and both clauses of the `continue-on-error` expression.
+  #
+  # Task 01a25417. It reads only `Test`, because `Test (with Play)`,
+  # `Test (with Social)` and `Test (with Goals)` have no serial retry: each
+  # runs its module's `mix test` once, so a first-pass failure there is that
+  # job's own red check, and there is no retry outcome to read.
+  # `Platform.CiFirstRunGreenTest` pins that those jobs never retry; adding a
+  # retry to one means writing a `retry_fired` output and reading it here.
   first-run-green:
     name: first-run-green
     needs: test
@@ -1450,6 +1457,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # `Test (with Goals)` is meant to be a required check too; it must never gain
+  # an `if:` or a paths filter, because a skipped required check never reports.
   test-with-goals:
     name: Test (with Goals)
     runs-on: ubuntu-latest
