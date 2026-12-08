@@ -78,7 +78,9 @@ def write_files(user_data):
     for entry in entries:
         lines = entry.split("\n")
         path = lines[0].strip('"')
-        perms = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE).group(1)
+        found = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE)
+        # An entry may leave permissions to cloud-init's write_files default (0644).
+        perms = found.group(1) if found else "0644"
         if '    encoding: "gz+b64"' in lines:
             # A compressed entry (templates.COMPRESSED_FILES): one quoted base64 line.
             b64 = next(ln for ln in lines if ln.startswith("    content: "))[13:].strip('"')
