@@ -526,5 +526,26 @@ defmodule PlatformWeb.HealthControllerTest do
       Application.put_env(:platform, :extensions, [UnownedExtension, ProbeExtension])
       assert health_body(conn)["modules"] == %{key => "running"}
     end
+
+    test "a failed module state read reports unavailable, and status stays ok and 200",
+         %{conn: conn} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      Application.put_env(:platform, :health_module_states_reader, fn ->
+        raise RuntimeError, "secret-detail-never-logged"
+      end)
+
+      on_exit(fn -> Application.delete_env(:platform, :health_module_states_reader) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          body = health_body(conn)
+          assert body["modules"] == "unavailable"
+          assert body["status"] == "ok"
+        end)
+
+      assert log =~ "RuntimeError"
+      refute log =~ "secret-detail-never-logged"
+    end
   end
 end

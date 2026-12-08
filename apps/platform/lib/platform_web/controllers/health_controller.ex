@@ -1,6 +1,8 @@
 defmodule PlatformWeb.HealthController do
   use PlatformWeb, :controller
 
+  require Logger
+
   alias Platform.Meetings.Readiness
   alias Platform.SignInAdmin.Config, as: KeyConfig
 
@@ -50,7 +52,10 @@ defmodule PlatformWeb.HealthController do
   # core-only body is unchanged. Status stays 200 and `status` stays "ok"
   # whatever a module's state: a stopped module leaves core serving
   # (0055-extension-contract-and-build-time-modules.md § A module cannot halt
-  # the node), so it must not make a status-only probe restart core.
+  # the node), so it must not make a status-only probe restart core. If the
+  # read itself raises, `modules` is "unavailable" (never dropped, which would
+  # read as a build with no modules) and one warning names only the exception
+  # module.
   def index(conn, params) do
     body = %{
       status: "ok",
@@ -66,6 +71,7 @@ defmodule PlatformWeb.HealthController do
 
     body =
       case module_states() do
+        :unavailable -> Map.put(body, :modules, "unavailable")
         states when map_size(states) > 0 -> Map.put(body, :modules, states)
         _ -> body
       end
@@ -98,10 +104,21 @@ defmodule PlatformWeb.HealthController do
     _ -> %{status: "down", pieces: %{}}
   end
 
+  # The reader is `Platform.ModuleAppWatch.states/0`; the app-env override
+  # exists only so a test can inject a failing read.
   defp module_states do
-    Platform.ModuleAppWatch.states()
+    reader =
+      Application.get_env(
+        :platform,
+        :health_module_states_reader,
+        &Platform.ModuleAppWatch.states/0
+      )
+
+    reader.()
   rescue
-    _ -> %{}
+    e ->
+      Logger.warning("health: module state read failed: #{inspect(e.__struct__)}")
+      :unavailable
   end
 
   defp key_matches?(conn),
