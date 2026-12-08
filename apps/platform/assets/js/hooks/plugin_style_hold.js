@@ -1,7 +1,8 @@
 // Holds a runtime plugin's content until its stylesheets apply (task
 // 01a25388). ExtensionPageLive wraps the plugin's nested view in
-// `data-role="plugin-hold"` (display: contents) and, on a live navigation,
-// marks it `data-plugin-hold`; an inline rule keeps the marked wrapper
+// `data-role="plugin-hold"` (display: contents) and, on a live navigation
+// or on a full load of a plugin that ships plugin.css, marks it
+// `data-plugin-hold`; an inline rule keeps the marked wrapper
 // `visibility: hidden` and reveals it at HOLD_MS by itself, so content
 // always shows even if this hook never runs.
 //
@@ -9,26 +10,63 @@
 // stylesheet links and removes the mark (with `this.js()`, so the removal
 // survives later patches) as soon as:
 //   * every link has applied: `loaded`, in the same task when they already
-//     have (a cached visit adds no blank frame);
+//     have. A link counts as applied when its sheet is there, when this
+//     document already fetched the same URL successfully (a revisit: the
+//     browser applies a stylesheet it already holds before the next paint,
+//     so holding would only add blank frames), or, for the kit, when the
+//     head's kit link (`plugin-kit-css-head`, same href) has its sheet;
 //   * a link failed: a HEAD request tells a missing file (404, `missing`)
-//     from anything else (`error`);
+//     from anything else (`error`). On a full load the failure may have
+//     happened before this hook mounted; the dead render's inline handlers
+//     record it in `window.__pkCss`;
 //   * HOLD_MS passed with a link still pending: `slow`. At HOLD_BOUND_MS
 //     with it still pending: `error`. A stylesheet that applies after the
-//     release: `late`.
+//     release: `late`. On a full load (`data-hold-entry="load"`) both are
+//     counted from the navigation start, as the inline rule is.
 // Each outcome is pushed as `"plugin_styles"` so the server shows the
-// matching line. The kit link counts as applied when the head's kit link
-// (`plugin-kit-css-head`, same href) has its sheet.
+// matching line.
+//
+// It also keeps the host scroller's position per history entry (in
+// `history.state`), so back/forward lands where the person was, after the
+// content shows.
 export const LOADING_LINE_MS = 400
 export const HOLD_MS = 3000
 export const HOLD_BOUND_MS = 15000
 
 const HOLD_ATTR = "data-plugin-hold"
+const SCROLL_KEY = "pluginHostScroll"
+const SCROLL_SAVE_MS = 150
 
-function linkApplied(link, doc) {
+function absoluteHref(link) {
+  return link.href || link.getAttribute("href")
+}
+
+// An earlier, successful fetch of this URL in this document.
+function fetchedBefore(link, perf) {
+  const href = absoluteHref(link)
+  if (!href || !perf?.getEntriesByName) return false
+  return perf
+    .getEntriesByName(href, "resource")
+    .some(
+      (entry) =>
+        entry.responseStatus === undefined ||
+        entry.responseStatus === 0 ||
+        (entry.responseStatus >= 200 && entry.responseStatus < 400),
+    )
+}
+
+function recorded(link, win) {
+  return win?.__pkCss?.[absoluteHref(link)]
+}
+
+function linkApplied(link, doc, perf, win) {
   if (link.sheet) return true
-  if (link.dataset?.role !== "plugin-kit-css") return false
-  const head = doc?.head?.querySelector?.('link[data-role="plugin-kit-css-head"]')
-  return !!(head && head.sheet && head.getAttribute("href") === link.getAttribute("href"))
+  if (recorded(link, win) === "load") return true
+  if (link.dataset?.role === "plugin-kit-css") {
+    const head = doc?.head?.querySelector?.('link[data-role="plugin-kit-css-head"]')
+    if (head && head.sheet && head.getAttribute("href") === link.getAttribute("href")) return true
+  }
+  return fetchedBefore(link, perf)
 }
 
 export async function classifyFailure(href, fetchFn) {
@@ -42,6 +80,8 @@ export async function classifyFailure(href, fetchFn) {
 
 export function createPluginStyleHold({
   doc = globalThis.document,
+  win = globalThis.window,
+  perf = globalThis.performance,
   fetchFn = (...args) => globalThis.fetch(...args),
   setTimer = (fn, ms) => globalThis.setTimeout(fn, ms),
   clearTimer = (id) => globalThis.clearTimeout(id),
@@ -52,18 +92,25 @@ export function createPluginStyleHold({
       this.listeners = []
       this.released = false
       this.failed = false
-      if (!this.el.hasAttribute(HOLD_ATTR)) return
-
       this.host = this.el.parentElement
+      this.watchScroll()
+      if (!this.el.hasAttribute(HOLD_ATTR)) {
+        this.restoreScroll()
+        return
+      }
+
       this.focusAtMount = doc?.activeElement ?? null
       const links = Array.from(
         this.host?.querySelectorAll?.(
           'link[data-role="plugin-kit-css"], link[data-role="plugin-css"]',
         ) ?? [],
       )
-      this.pending = new Set(links.filter((link) => !linkApplied(link, doc)))
+      this.pending = new Set(links.filter((link) => !linkApplied(link, doc, perf, win)))
 
-      if (this.pending.size === 0) {
+      const failedEarly = [...this.pending].find((link) => recorded(link, win) === "error")
+      if (failedEarly) {
+        this.fail(failedEarly)
+      } else if (this.pending.size === 0) {
         this.release("loaded")
         return
       }
@@ -76,16 +123,24 @@ export function createPluginStyleHold({
         this.listeners.push([link, onLoad, onError])
       }
 
+      // A full load's hold started at the navigation, not at this mount.
+      const elapsed = this.el.dataset?.holdEntry === "load" ? Math.max(0, perf?.now?.() ?? 0) : 0
       this.timers.push(
-        setTimer(() => {
-          if (!this.released) this.release("slow")
-        }, HOLD_MS),
+        setTimer(
+          () => {
+            if (!this.released) this.release("slow")
+          },
+          Math.max(0, HOLD_MS - elapsed),
+        ),
       )
       this.timers.push(
-        setTimer(() => {
-          // Not `failed`: a stylesheet that still arrives clears the line.
-          if (this.pending.size > 0 && !this.failed) this.report("error")
-        }, HOLD_BOUND_MS),
+        setTimer(
+          () => {
+            // Not `failed`: a stylesheet that still arrives clears the line.
+            if (this.pending.size > 0 && !this.failed) this.report("error")
+          },
+          Math.max(0, HOLD_BOUND_MS - elapsed),
+        ),
       )
     },
 
@@ -119,9 +174,10 @@ export function createPluginStyleHold({
       this.report(state)
     },
 
-    // Focus and anchors land once the content shows: an autofocus inside
-    // the plugin only if focus has not moved since the navigation, and the
-    // URL's #anchor scrolled to inside the host.
+    // Focus, anchors and the history scroll position land once the content
+    // shows: an autofocus inside the plugin only if focus has not moved since
+    // the navigation, the URL's #anchor scrolled to inside the host, else the
+    // position this history entry was left at.
     afterRelease() {
       const active = doc?.activeElement ?? null
       if (active === this.focusAtMount || active === doc?.body) {
@@ -129,36 +185,80 @@ export function createPluginStyleHold({
         if (target?.focus) target.focus()
       }
       const hash = globalThis.location?.hash
+      let anchor = null
       if (hash && hash.length > 1) {
-        let anchor = null
         try {
           anchor = this.el.querySelector?.(`[id="${CSS.escape(decodeURIComponent(hash.slice(1)))}"]`)
         } catch (_error) {
           anchor = null
         }
-        if (anchor?.scrollIntoView) anchor.scrollIntoView({ block: "start" })
       }
+      if (anchor?.scrollIntoView) anchor.scrollIntoView({ block: "start" })
+      else this.restoreScroll()
       this.rememberView()
     },
 
+    // F9: the host's scrollTop, saved on this history entry as the person
+    // scrolls, and restored when the entry is shown again (back/forward).
+    watchScroll() {
+      if (!this.host?.addEventListener || !win?.history) return
+      const save = () => {
+        if (this.scrollTimer) clearTimer(this.scrollTimer)
+        this.scrollTimer = setTimer(() => {
+          this.scrollTimer = null
+          const state = win.history.state && typeof win.history.state === "object" ? win.history.state : {}
+          try {
+            win.history.replaceState(
+              { ...state, [SCROLL_KEY]: { path: this.entryPath(), top: this.host.scrollTop } },
+              "",
+            )
+          } catch (_error) {
+            // A browser refusing replaceState (rate limit) only loses the restore.
+          }
+        }, SCROLL_SAVE_MS)
+      }
+      this.host.addEventListener("scroll", save, { passive: true })
+      this.listeners.push([this.host, save, null, "scroll"])
+    },
+
+    entryPath() {
+      const loc = win?.location
+      return loc ? `${loc.pathname}${loc.search}` : ""
+    },
+
+    restoreScroll() {
+      const saved = win?.history?.state?.[SCROLL_KEY]
+      if (!saved || saved.path !== this.entryPath() || !this.host) return
+      if (typeof saved.top === "number" && saved.top > 0) this.host.scrollTop = saved.top
+    },
+
     // F3c: the content in view stays where it was when a late stylesheet
-    // restyles it and the line above it leaves. The first leaf element at
-    // the host's top edge is recorded at the release and on each scroll; after
-    // the server's reply to `late`, the host is scrolled back so that
-    // element sits where it was.
+    // restyles it and the line above it leaves. The anchor is the first leaf
+    // element whose top is at or below the visible top: the host's top edge,
+    // or the bottom of the sticky style line while it covers the host's top
+    // (a leaf under the line is not what the person sees). Its position from
+    // the host's top is recorded at the release and on each scroll; after
+    // the server's reply to `late`, the host is scrolled so that element
+    // sits where it was on screen, which compensates both the restyle above
+    // it and the line leaving.
     rememberView() {
       if (!this.host?.getBoundingClientRect) return
       const record = () => {
-        const top = this.host.getBoundingClientRect().top
-        // A leaf: a container's top moves only with what is above the
-        // container, not with what is restyled inside it.
+        const hostTop = this.host.getBoundingClientRect().top
+        const notice = this.host.querySelector?.('[data-role="plugin-style-notice"]')
+        const floor = notice?.getBoundingClientRect
+          ? Math.max(hostTop, notice.getBoundingClientRect().bottom)
+          : hostTop
         const child = Array.from(this.el.querySelectorAll?.("*") ?? []).find(
-          (node) => node.childElementCount === 0 && node.getBoundingClientRect().bottom > top,
+          (node) => node.childElementCount === 0 && node.getBoundingClientRect().top >= floor,
         )
-        this.anchor = child ? { node: child, offset: child.getBoundingClientRect().top - top } : null
+        this.anchor = child
+          ? { node: child, offset: child.getBoundingClientRect().top - hostTop }
+          : null
       }
+      this.recordView = record
       record()
-      this.host.addEventListener("scroll", record, { passive: true })
+      this.host.addEventListener?.("scroll", record, { passive: true })
       this.listeners.push([this.host, record, null, "scroll"])
     },
 
@@ -170,11 +270,15 @@ export function createPluginStyleHold({
       this.host.scrollTop += offset - anchor.offset
     },
 
+    // `late` restores the view once the server has removed the line. Every
+    // other state may put the line up, so the view is recorded again once
+    // the server's reply has been applied. Never at `late` itself: by its
+    // load event the stylesheet has already restyled what is in view.
     report(state) {
       if (state === "late") {
         this.pushEvent("plugin_styles", { state }, () => this.restoreView())
       } else {
-        this.pushEvent("plugin_styles", { state })
+        this.pushEvent("plugin_styles", { state }, () => this.recordView?.())
       }
     },
 
@@ -182,6 +286,7 @@ export function createPluginStyleHold({
       this.destroyedAt = true
       for (const id of this.timers ?? []) clearTimer(id)
       this.timers = []
+      if (this.scrollTimer) clearTimer(this.scrollTimer)
       for (const [target, a, b, kind] of this.listeners ?? []) {
         if (kind === "scroll") {
           target.removeEventListener("scroll", a)

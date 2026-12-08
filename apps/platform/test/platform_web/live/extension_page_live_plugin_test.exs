@@ -322,23 +322,87 @@ defmodule PlatformWeb.ExtensionPageLivePluginTest do
       refute has_element?(view, "[data-role='plugin-style-notice']")
     end
 
-    test "a full page load never holds: dead render and its connected mount", %{conn: conn} do
+    # Stage 4 (review round 1, row 13): a full load is bounded too. The dead
+    # render's body links are `media="print"`, so a stalled plugin.css can no
+    # longer block the parser; the hold, its inline 3 s rule and the loading
+    # line are there, and the plugin link's inline onload applies it and
+    # releases the hold.
+    test "a full page load holds when the plugin ships plugin.css, with links that cannot block the parser",
+         %{conn: conn} do
       html = conn |> get("/m/counter") |> html_response(200)
       doc = LazyHTML.from_document(html)
 
-      assert doc
-             |> LazyHTML.query("#ext-page-counter-hold[data-role='plugin-hold']")
-             |> Enum.count() == 1
+      hold =
+        LazyHTML.query(doc, "#ext-page-counter-hold[data-role='plugin-hold'][data-plugin-hold]")
 
+      assert Enum.count(hold) == 1
+      assert LazyHTML.attribute(hold, "data-hold-entry") == ["load"]
+
+      assert html =~
+               "[data-plugin-hold]{visibility:hidden;animation:pk-hold-release 0s linear 3000ms forwards}"
+
+      assert doc |> LazyHTML.query("#ext-page-counter-host[aria-busy='true']") |> Enum.count() ==
+               1
+
+      assert doc |> LazyHTML.query("[data-role='plugin-loading']") |> Enum.count() == 1
+
+      for role <- ["plugin-kit-css", "plugin-css"] do
+        link = LazyHTML.query(doc, "link[data-role='#{role}']")
+        assert LazyHTML.attribute(link, "media") == ["print"], "#{role} must not block the parser"
+        [onload] = LazyHTML.attribute(link, "onload")
+        assert onload =~ "this.media='all'"
+        assert onload =~ "window.__pkCss"
+      end
+
+      [plugin_onload] =
+        doc |> LazyHTML.query("link[data-role='plugin-css']") |> LazyHTML.attribute("onload")
+
+      assert plugin_onload =~ "removeAttribute('data-plugin-hold')"
+      assert plugin_onload =~ "ext-page-counter-hold"
+
+      [kit_onload] =
+        doc |> LazyHTML.query("link[data-role='plugin-kit-css']") |> LazyHTML.attribute("onload")
+
+      refute kit_onload =~ "data-plugin-hold"
+
+      assert doc
+             |> LazyHTML.query("link[data-role='plugin-css']")
+             |> LazyHTML.attribute("onerror") == [
+               "(window.__pkCss=window.__pkCss||{})[this.href]='error'"
+             ]
+
+      # The connected mount of the same load keeps the hold (the hook bounds
+      # it from the navigation start) and renders plain links.
+      {:ok, view, _html} = live(conn, "/m/counter")
+
+      assert has_element?(
+               view,
+               "#ext-page-counter-hold[data-plugin-hold][data-hold-entry='load']"
+             )
+
+      assert has_element?(
+               view,
+               "link[data-role='plugin-css']:not([media]):not([onload]):not([onerror])"
+             )
+
+      assert has_element?(view, "link[data-role='plugin-kit-css']:not([media]):not([onload])")
+    end
+
+    test "a full load of a plugin with no plugin.css is not held", %{conn: conn, root: root} do
+      File.rm!(Path.join(root, "counter/assets/plugin.css"))
+      html = conn |> get("/m/counter") |> html_response(200)
+      doc = LazyHTML.from_document(html)
+
+      assert doc |> LazyHTML.query("#ext-page-counter-hold") |> Enum.count() == 1
       assert doc |> LazyHTML.query("[data-plugin-hold]") |> Enum.count() == 0
       refute html =~ "plugin-hold-style"
       refute html =~ "Loading Counter"
-      assert doc |> LazyHTML.query("#ext-page-counter-host[aria-busy]") |> Enum.count() == 0
 
       {:ok, view, _html} = live(conn, "/m/counter")
-      assert has_element?(view, "#ext-page-counter-hold")
       refute has_element?(view, "[data-plugin-hold]")
-      refute has_element?(view, "[data-role='plugin-loading']")
+
+      {:ok, live_view, _html} = live_navigated(conn, "/m/counter")
+      assert has_element?(live_view, "[data-plugin-hold][data-hold-entry='live']")
     end
 
     test "a built-in module's page has no hold wrapper and no inline style", %{conn: conn} do

@@ -13,7 +13,7 @@
      chosen preset in its first frame. Absent for a signed-out page, for
      "system" mode (data-theme) and for the base Burrow preset
      (data-preset); the theme-boot script below fills them in. --%>
-<% theme_boot = PlatformWeb.Layouts.theme_boot(assigns) %>
+<% theme_boot = PlatformWeb.Layouts.theme_boot(assigns, branding) %>
 <html
   lang="en"
   class={if branding.experience == "gaming", do: "console-glass"}
@@ -92,10 +92,29 @@
          rest. Read from the same uncached row as everything above: a save
          shows on the next FULL page load in every tab. LiveView live
          navigation does not re-render this root layout, so an already-open
-         tab keeps its old colours until its next full load. --%>
-    <% install_theme_css = Platform.Branding.ThemeCss.render(branding) %>
-    <style :if={install_theme_css} id="install-theme" data-role="install-theme">
-      <%= Phoenix.HTML.raw(install_theme_css) %>
+         tab keeps its old colours until its next full load.
+
+         The link right below is the plugin kit stylesheet (task 01a25388),
+         on installs with a runtime plugin on and for a signed-in,
+         non-external person only (PlatformWeb.Layouts.plugin_kit_in_head?/1).
+         In the head so the kit applies before a plugin page's first paint;
+         every kit rule is scoped under .pk-markdown / .pk-canvas, so core
+         pages look as without it. It takes the line the install theme css
+         statement had (now theme_boot.install_theme_css), so a false :if
+         adds no text and an install without plugins renders byte-identically
+         (pinned by plugin_kit_head_test.exs). --%>
+    <link
+      :if={PlatformWeb.Layouts.plugin_kit_in_head?(assigns)}
+      rel="stylesheet"
+      href={Platform.Plugins.Kit.stylesheet_url()}
+      data-role="plugin-kit-css-head"
+    />
+    <style
+      :if={theme_boot.install_theme_css}
+      id="install-theme"
+      data-role="install-theme"
+    >
+      <%= Phoenix.HTML.raw(theme_boot.install_theme_css) %>
     </style>
     <%!-- Published org themes (task 01a1557a-fe9b stage 3), signed-in only:
          one (0,3,0) block per mode for each theme the viewer can see. After
@@ -112,21 +131,6 @@
     >
       <%= Phoenix.HTML.raw(theme_boot.org_theme_css) %>
     </style>
-    <%!-- The plugin kit stylesheet (task 01a25388), on installs with a
-         runtime plugin on and for a signed-in, non-external person only
-         (PlatformWeb.Layouts.plugin_kit_in_head?/1). In the head so the kit
-         is applied before the first plugin paint: a live navigation inserts
-         the page's own body link with a patch, which does not block
-         rendering. Every kit rule is scoped under .pk-markdown / .pk-canvas,
-         so core pages look exactly as without it. ExtensionPageLive keeps
-         its body link (same URL) for a tab opened before a plugin was
-         switched on. Renders nothing on an install without plugins. --%>
-    <link
-      :if={PlatformWeb.Layouts.plugin_kit_in_head?(assigns)}
-      rel="stylesheet"
-      href={Platform.Plugins.Kit.stylesheet_url()}
-      data-role="plugin-kit-css-head"
-    />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
     <%!-- Theme boot (task 01a1557a stage 3). Applies the person's preset and

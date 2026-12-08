@@ -57,8 +57,8 @@ function setup(links, { holding = true, headKit = null } = {}) {
   return { el, host, line, doc, pushes, jsCalls }
 }
 
-function mount(env, fetchFn = async () => ({ status: 200 })) {
-  const hook = createPluginStyleHold({ doc: env.doc, fetchFn })
+function mount(env, fetchFn = async () => ({ status: 200 }), deps = {}) {
+  const hook = createPluginStyleHold({ doc: env.doc, fetchFn, win: undefined, perf: undefined, ...deps })
   const ctx = Object.create(hook)
   ctx.el = env.el
   ctx.pushEvent = (event, payload) => env.pushes.push([event, payload.state])
@@ -276,5 +276,177 @@ describe("PluginStyleHold", () => {
     geometry.leaf += 300 - 40
     reply()
     expect(env.host.scrollTop).toBe(260)
+  })
+
+  it("F3c with the sticky line up: the anchor is the first leaf below the line, not one hidden under it", () => {
+    const css = link("plugin-css", "/p.css")
+    const env = setup([css])
+    const scrollListeners = []
+    env.host.scrollTop = 0
+    env.host.getBoundingClientRect = () => ({ top: 100 })
+    env.host.addEventListener = (type, fn) => type === "scroll" && scrollListeners.push(fn)
+    env.host.removeEventListener = () => {}
+    // The sticky line covers the host's top 53px (100..153).
+    const notice = { getBoundingClientRect: () => ({ top: 100, bottom: 153 }) }
+    const line = env.line
+    env.host.querySelector = (selector) =>
+      selector.includes("plugin-style-notice") ? notice : selector.includes("plugin-loading") ? line : null
+    // Rows are viewport tops; `hidden` sits under the line, `seen` is the
+    // first row the person sees.
+    const geometry = { hidden: 120, seen: 168 }
+    const row = (key) => ({
+      childElementCount: 0,
+      isConnected: true,
+      getBoundingClientRect: () => ({ top: geometry[key], bottom: geometry[key] + 24 }),
+    })
+    const hidden = row("hidden")
+    const seen = row("seen")
+    env.el.querySelectorAll = () => [hidden, seen]
+    const ctx = mount(env)
+    let reply = null
+    ctx.pushEvent = (event, payload, onReply) => {
+      env.pushes.push([event, payload.state])
+      reply = onReply
+    }
+
+    vi.advanceTimersByTime(HOLD_MS)
+    for (const fn of scrollListeners) fn()
+    expect(ctx.anchor.node).toBe(seen)
+    expect(ctx.anchor.offset).toBe(68)
+
+    // The late sheet: each row above `seen` grows (hidden 24px -> 49px),
+    // and the line leaving pulls everything up 53px.
+    css.fire("load")
+    expect(env.pushes.at(-1)).toEqual(["plugin_styles", "late"])
+    geometry.hidden += 0 - 53
+    geometry.seen += 25 - 53
+    reply()
+    // `seen` is now 40px below the host's top; scrolling the host up by 28px
+    // puts it back at 68px, where the person saw it.
+    expect(env.host.scrollTop).toBe(-28)
+  })
+
+  it("(item 4) a stylesheet this document already fetched counts as applied: a revisit releases synchronously", () => {
+    const css = link("plugin-css", "/plugin-assets/sheets/plugin.css?v=1")
+    const env = setup([css])
+    const perf = {
+      now: () => 0,
+      getEntriesByName: (name, type) =>
+        name === "/plugin-assets/sheets/plugin.css?v=1" && type === "resource"
+          ? [{ responseStatus: 200 }]
+          : [],
+    }
+    const ctx = mount(env, undefined, { perf })
+    expect(env.el.hasAttribute("data-plugin-hold")).toBe(false)
+    expect(env.pushes).toEqual([["plugin_styles", "loaded"]])
+    expect(ctx.timers).toEqual([])
+  })
+
+  it("(item 4) an earlier failed fetch (404) does not count as applied", () => {
+    const css = link("plugin-css", "/p.css")
+    const env = setup([css])
+    const perf = { now: () => 0, getEntriesByName: () => [{ responseStatus: 404 }] }
+    mount(env, undefined, { perf })
+    expect(env.el.hasAttribute("data-plugin-hold")).toBe(true)
+    expect(env.pushes).toEqual([])
+  })
+
+  it("(item 1) a full load's timers count from the navigation start", () => {
+    const css = link("plugin-css", "/p.css")
+    const env = setup([css])
+    env.el.dataset = { holdEntry: "load" }
+    const perf = { now: () => 2500, getEntriesByName: () => [] }
+    mount(env, undefined, { perf })
+    vi.advanceTimersByTime(499)
+    expect(env.pushes).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(env.pushes).toEqual([["plugin_styles", "slow"]])
+    vi.advanceTimersByTime(HOLD_BOUND_MS - HOLD_MS)
+    expect(env.pushes.at(-1)).toEqual(["plugin_styles", "error"])
+  })
+
+  it("(item 1) a live navigation's timers count from the mount", () => {
+    const css = link("plugin-css", "/p.css")
+    const env = setup([css])
+    env.el.dataset = { holdEntry: "live" }
+    const perf = { now: () => 2500, getEntriesByName: () => [] }
+    mount(env, undefined, { perf })
+    vi.advanceTimersByTime(HOLD_MS - 1)
+    expect(env.pushes).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(env.pushes).toEqual([["plugin_styles", "slow"]])
+  })
+
+  describe("(item 1) a full load whose stylesheet settled before the hook mounted", () => {
+    beforeEach(() => vi.useRealTimers())
+
+    it("a failure the dead render recorded is handled at mount", async () => {
+      const css = link("plugin-css", "/p.css")
+      const env = setup([css])
+      const win = { __pkCss: { "/p.css": "error" } }
+      mount(env, async () => ({ status: 404 }), { win })
+      await flush()
+      expect(env.el.hasAttribute("data-plugin-hold")).toBe(false)
+      expect(env.pushes).toEqual([["plugin_styles", "missing"]])
+    })
+
+    it("a load the dead render recorded releases at mount", () => {
+      const css = link("plugin-css", "/p.css")
+      const env = setup([css])
+      mount(env, undefined, { win: { __pkCss: { "/p.css": "load" } } })
+      expect(env.pushes).toEqual([["plugin_styles", "loaded"]])
+    })
+  })
+
+  describe("(item 5) back/forward lands on the host position this entry was left at", () => {
+    function history(state, path = "/m/sheets") {
+      const h = {
+        state,
+        replaceState(next) {
+          h.state = next
+        },
+      }
+      return { history: h, location: { pathname: path, search: "" } }
+    }
+
+    it("saves the host's scrollTop on this history entry as the person scrolls", () => {
+      const env = setup([], { holding: false })
+      let onScroll = null
+      env.host.addEventListener = (type, fn) => type === "scroll" && (onScroll = fn)
+      env.host.removeEventListener = () => {}
+      const win = history({ type: "patch", id: "x" })
+      mount(env, undefined, { win })
+      env.host.scrollTop = 600
+      onScroll()
+      vi.advanceTimersByTime(200)
+      expect(win.history.state).toEqual({ type: "patch", id: "x", pluginHostScroll: { path: "/m/sheets", top: 600 } })
+    })
+
+    it("restores it after the release on a held mount", () => {
+      const css = link("plugin-css", "/p.css")
+      const env = setup([css])
+      env.host.addEventListener = () => {}
+      env.host.removeEventListener = () => {}
+      env.host.scrollTop = 0
+      const win = history({ pluginHostScroll: { path: "/m/sheets", top: 600 } })
+      mount(env, undefined, { win })
+      expect(env.host.scrollTop).toBe(0)
+      css.fire("load")
+      expect(env.host.scrollTop).toBe(600)
+    })
+
+    it("restores it at once on a mount that is not held, and never across pages", () => {
+      const env = setup([], { holding: false })
+      env.host.addEventListener = () => {}
+      env.host.scrollTop = 0
+      mount(env, undefined, { win: history({ pluginHostScroll: { path: "/m/sheets", top: 600 } }) })
+      expect(env.host.scrollTop).toBe(600)
+
+      const other = setup([], { holding: false })
+      other.host.addEventListener = () => {}
+      other.host.scrollTop = 0
+      mount(other, undefined, { win: history({ pluginHostScroll: { path: "/m/other", top: 600 } }) })
+      expect(other.host.scrollTop).toBe(0)
+    })
   })
 })

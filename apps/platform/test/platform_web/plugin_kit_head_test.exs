@@ -21,6 +21,8 @@ defmodule PlatformWeb.PluginKitHeadTest do
   """
   use PlatformWeb.ConnCase, async: false
 
+  import Ecto.Query, only: [where: 2]
+
   alias Platform.Accounts.User
   alias Platform.PluginFixtures
   alias Platform.Plugins.{Kit, Loader}
@@ -190,6 +192,29 @@ defmodule PlatformWeb.PluginKitHeadTest do
     end
   end
 
+  # The root layout's head text from the app.css link up to the app.js
+  # script, as main renders it for a signed-in admin on an install without
+  # plugins (fixture taken from origin/main by running this test there).
+  @main_head_segment_path Path.expand("../fixtures/root_head_no_plugins_segment.html", __DIR__)
+  @external_resource @main_head_segment_path
+
+  defp head_segment(html) do
+    {from, _} =
+      :binary.match(html, ~s(<link phx-track-static rel="stylesheet" href="/assets/css/app))
+
+    {to, _} = :binary.match(html, ~s(<script defer phx-track-static))
+    binary_part(html, from, to - from)
+  end
+
+  test "4. no plugins: the head between app.css and app.js is byte-identical to main",
+       %{conn: conn} do
+    admin = user!(Tenancy.get_org_by_slug!("acme").id, "admin")
+    segment = conn |> admin_html(admin) |> head_segment()
+
+    # A false `:if` must add no text at all, whitespace included.
+    assert segment == File.read!(@main_head_segment_path)
+  end
+
   describe "kit_in_head?/1" do
     test "false for no user, and false for a member with no plugin on" do
       member = user!(tenant_org!(), "member")
@@ -200,6 +225,38 @@ defmodule PlatformWeb.PluginKitHeadTest do
       load_kit_probe!()
       assert Platform.Plugins.kit_in_head?(member)
       refute Platform.Plugins.kit_in_head?(nil)
+    end
+
+    # Externality comes from the user's preloaded memberships (the root
+    # layout's signed-in user is `Accounts.get_user/1`'s, which preloads
+    # them), never from a query: the database is made to disagree with the
+    # struct, and the struct wins.
+    test "reads externality from the preloaded memberships, with no query" do
+      load_kit_probe!()
+      guest = user!(tenant_org!(), "member", true)
+      member = user!(tenant_org!(), "member")
+
+      guest_loaded = Repo.preload(guest, :org_memberships)
+      member_loaded = Repo.preload(member, :org_memberships)
+      refute Platform.Plugins.kit_in_head?(guest_loaded)
+      assert Platform.Plugins.kit_in_head?(member_loaded)
+
+      # Flip the rows under the structs: the answers do not move.
+      Repo.update_all(OrgMembership |> where(user_id: ^guest.id), set: [external: false])
+      Repo.update_all(OrgMembership |> where(user_id: ^member.id), set: [external: true])
+      refute Platform.Plugins.kit_in_head?(guest_loaded)
+      assert Platform.Plugins.kit_in_head?(member_loaded)
+
+      # Without loaded memberships it falls back to the query.
+      assert Platform.Plugins.kit_in_head?(%{
+               guest
+               | org_memberships: %Ecto.Association.NotLoaded{}
+             })
+
+      refute Platform.Plugins.kit_in_head?(%{
+               member
+               | org_memberships: %Ecto.Association.NotLoaded{}
+             })
     end
   end
 end

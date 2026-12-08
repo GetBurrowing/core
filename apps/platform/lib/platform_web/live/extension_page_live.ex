@@ -64,8 +64,9 @@ defmodule PlatformWeb.ExtensionPageLive do
   a wrapper, `data-role="plugin-hold"`, with `display: contents` (no box,
   no containing block, no scroller, so the host stays the plugin's scroller
   and a plugin root positioned absolutely keeps main as its containing
-  block). On a LIVE NAVIGATION mount only (`_live_referer` in the connect
-  params) the wrapper carries `data-plugin-hold` and the host renders:
+  block). On a live navigation mount, and on a full page load of a plugin
+  that ships `plugin.css`, the wrapper carries `data-plugin-hold` and the
+  host renders:
 
     * an inline style hiding the held wrapper (`visibility: hidden`, out of
       the paint, the accessibility tree and the tab order) and revealing it
@@ -81,9 +82,11 @@ defmodule PlatformWeb.ExtensionPageLive do
   late`. `missing`, `error` and `slow` render one sticky line on base-200:
   "<Title> didn't load fully." (with a Reload button for `error` only) or
   "<Title> is still loading."; `loaded` and `late` clear it. The plugin
-  notice above wins when both apply. A full page load never holds: its
-  stylesheet links are parser-inserted ahead of the content and block
-  rendering, and the stage 1 capture showed no unstyled frame there.
+  notice above wins when both apply. A full page load holds too when the
+  plugin ships `plugin.css`: on the dead render that link is `media="print"`
+  with an inline `onload` that applies it and releases the hold, so a
+  stalled stylesheet can no longer block the parser and leave the region
+  blank with no bound (see `assign_hold/3`).
 
   The nested view runs in its own process, monitored by this one, so a
   nested view that crashes (its module purged mid-event, say) never takes
@@ -121,7 +124,7 @@ defmodule PlatformWeb.ExtensionPageLive do
      |> assign(:plugin_stamp, plugin && Assets.stamp(plugin))
      |> assign(:plugin_css, plugin && Assets.exists?(plugin, "plugin.css") && plugin)
      |> assign(:plugin_notice, nil)
-     |> assign(:plugin_hold, plugin != nil and live_navigation?(socket))
+     |> assign_hold(plugin, socket)
      |> assign(:style_state, nil)
      |> assign(:title, title)
      |> assign(:page_title, title)
@@ -168,6 +171,29 @@ defmodule PlatformWeb.ExtensionPageLive do
     |> Map.new()
   end
 
+  # Which mounts hold the plugin's content (task 01a25388):
+  #
+  #   * a live navigation (`_live_referer` in the connect params): always,
+  #     because its stylesheet links arrive in a patch, which never blocks
+  #     rendering;
+  #   * a full page load (the dead render and its connect): only when the
+  #     plugin ships `plugin.css`. On the dead render that link is rendered
+  #     `media="print"` so it cannot block the parser (an unbounded blank
+  #     region when the stylesheet stalls); its inline `onload` applies it
+  #     and releases the hold, the inline 3 s rule bounds it with no script,
+  #     and once connected the hook times it from the navigation start. The
+  #     kit itself is already applied by then: the root layout links it in
+  #     the head, which blocks the first paint as any head stylesheet does.
+  defp assign_hold(socket, plugin, mount_socket) do
+    live? = live_navigation?(mount_socket)
+    css? = plugin != nil and Assets.exists?(plugin, "plugin.css")
+
+    socket
+    |> assign(:plugin_hold, plugin != nil and (live? or css?))
+    |> assign(:hold_entry, if(live?, do: "live", else: "load"))
+    |> assign(:dead_render, not connected?(mount_socket))
+  end
+
   # A live navigation's join carries `_live_referer`; a full page load's
   # (dead render, then connect) does not.
   defp live_navigation?(socket) do
@@ -203,6 +229,33 @@ defmodule PlatformWeb.ExtensionPageLive do
     """
   end
 
+  # The dead render's inline handlers on the body stylesheet links (task
+  # 01a25388). `media="print"` keeps a link from blocking the parser;
+  # `onload` applies it, records it for the hook (`window.__pkCss`, read when
+  # the hook mounts after the socket connects) and, on the plugin's own
+  # stylesheet, releases the hold. They run without app.js. The connected
+  # render drops all three attributes (a link not yet loaded then simply
+  # applies when it loads, watched by the hook).
+  defp dead_onload(child_id, release?) do
+    record = "this.media='all';(window.__pkCss=window.__pkCss||{})[this.href]='load'"
+
+    if release? do
+      ids = Jason.encode!(%{"hold" => child_id <> "-hold", "host" => child_id <> "-host"})
+
+      # The wrapper follows the link in the document; if the sheet loads
+      # before the parser has reached it, retry on the next frames.
+      record <>
+        ";var i=#{ids},n=0,f=function(){var w=document.getElementById(i.hold)," <>
+        "h=document.getElementById(i.host);if(!w){if(n++<120)requestAnimationFrame(f);return}" <>
+        "w.removeAttribute('data-plugin-hold');if(h){h.removeAttribute('aria-busy');" <>
+        "var l=h.querySelector('[data-role=plugin-loading]');if(l)l.hidden=true}};f()"
+    else
+      record
+    end
+  end
+
+  defp dead_onerror, do: "(window.__pkCss=window.__pkCss||{})[this.href]='error'"
+
   @impl true
   def render(assigns) do
     # A runtime plugin's page scrolls in this host, as every core page root
@@ -229,12 +282,17 @@ defmodule PlatformWeb.ExtensionPageLive do
         rel="stylesheet"
         href={Kit.stylesheet_url()}
         data-role="plugin-kit-css"
+        media={@dead_render && "print"}
+        onload={@dead_render && dead_onload(@child_id, false)}
       />
       <link
         :if={@plugin_css}
         rel="stylesheet"
         href={Assets.url(@plugin_css, "plugin.css")}
         data-role="plugin-css"
+        media={@dead_render && "print"}
+        onload={@dead_render && dead_onload(@child_id, @plugin_hold)}
+        onerror={@dead_render && dead_onerror()}
       />
       <style :if={@plugin_hold} data-role="plugin-hold-style">
         <%= Phoenix.HTML.raw(hold_css()) %>
@@ -296,6 +354,7 @@ defmodule PlatformWeb.ExtensionPageLive do
             id={@child_id <> "-hold"}
             data-role="plugin-hold"
             data-plugin-hold={@plugin_hold}
+            data-hold-entry={@hold_entry}
             data-title={@title}
             phx-hook="PluginStyleHold"
             style="display:contents"

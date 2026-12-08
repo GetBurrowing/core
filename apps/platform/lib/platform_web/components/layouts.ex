@@ -469,6 +469,17 @@ defmodule PlatformWeb.Layouts do
   re-render the root layout, so a newly published theme reaches a member on
   their next full page load, and an already-open tab keeps what it loaded.
   """
+  @spec theme_boot(map(), map()) :: map()
+  def theme_boot(assigns, branding) do
+    # The install theme block's css (`Platform.Branding.ThemeCss.render/1`),
+    # computed here rather than in its own template statement so the root
+    # layout's head keeps the same text lines as before the plugin kit link
+    # (task 01a25388): an install without plugins renders byte-identically.
+    assigns
+    |> theme_boot()
+    |> Map.put(:install_theme_css, Platform.Branding.ThemeCss.render(branding))
+  end
+
   @spec theme_boot(map()) :: map()
   def theme_boot(assigns) do
     registry = %{
