@@ -3757,4 +3757,293 @@ defmodule PlatformWeb.RuntimeChannelTest do
       assert Repo.get!(Chat.Message, ack.message_id).thread_id == nil
     end
   end
+
+  # ── Join write throttling (task 01a2522c) ─────────────────────────────────
+  #
+  # A runtime in a tight rejoin loop used to write its agent_runtimes row
+  # twice per join (last_connected_at, then client_info). During a database
+  # write stall every one of those UPDATEs held a pool connection while it
+  # waited on the row lock. These tests count the UPDATEs a join issues
+  # against this test's runtime row only.
+  describe "join write throttling" do
+    @throttle_ci %{
+      "product" => "claude_channel",
+      "version" => "1.0.0",
+      "build" => "abc1234",
+      "started_at" => "2026-01-02T03:04:05Z",
+      "features" => ["system_event_prompt"]
+    }
+
+    test "rapid identical rejoins write last_connected_at and client_info once each", ctx do
+      {_, writes} =
+        count_runtime_updates(ctx.runtime, fn ->
+          for _ <- 1..10, do: join_and_close(ctx.runtime, ctx.raw_token, @throttle_ci)
+        end)
+
+      assert writes == %{last_connected_at: 1, metadata: 1}
+    end
+
+    test "the first join writes both columns", ctx do
+      {_, writes} =
+        count_runtime_updates(ctx.runtime, fn ->
+          join_and_close(ctx.runtime, ctx.raw_token, @throttle_ci)
+        end)
+
+      assert writes == %{last_connected_at: 1, metadata: 1}
+
+      row = Repo.get(AgentRuntime, ctx.runtime.id)
+      assert %DateTime{} = row.last_connected_at
+      assert row.metadata["client_info"]["build"] == "abc1234"
+    end
+
+    test "a join after the interval writes last_connected_at again", ctx do
+      join_and_close(ctx.runtime, ctx.raw_token, @throttle_ci)
+
+      stale = DateTime.add(DateTime.utc_now(), -3_600, :second)
+
+      Repo.update_all(from(r in AgentRuntime, where: r.id == ^ctx.runtime.id),
+        set: [last_connected_at: stale]
+      )
+
+      {_, writes} =
+        count_runtime_updates(ctx.runtime, fn ->
+          join_and_close(ctx.runtime, ctx.raw_token, @throttle_ci)
+        end)
+
+      assert writes == %{last_connected_at: 1, metadata: 0}
+      row = Repo.get(AgentRuntime, ctx.runtime.id)
+      assert DateTime.compare(row.last_connected_at, stale) == :gt
+    end
+
+    test "a join with a changed build writes client_info", ctx do
+      join_and_close(ctx.runtime, ctx.raw_token, @throttle_ci)
+
+      {_, writes} =
+        count_runtime_updates(ctx.runtime, fn ->
+          join_and_close(ctx.runtime, ctx.raw_token, Map.put(@throttle_ci, "build", "def5678"))
+        end)
+
+      assert writes.metadata == 1
+      row = Repo.get(AgentRuntime, ctx.runtime.id)
+      assert row.metadata["client_info"]["build"] == "def5678"
+    end
+
+    test "a join with changed features writes client_info", ctx do
+      join_and_close(ctx.runtime, ctx.raw_token, @throttle_ci)
+
+      {_, writes} =
+        count_runtime_updates(ctx.runtime, fn ->
+          join_and_close(
+            ctx.runtime,
+            ctx.raw_token,
+            Map.put(@throttle_ci, "features", ["system_event_prompt", "other"])
+          )
+        end)
+
+      assert writes.metadata == 1
+      row = Repo.get(AgentRuntime, ctx.runtime.id)
+      # Features are stored normalized (sorted).
+      assert row.metadata["client_info"]["features"] == ["other", "system_event_prompt"]
+    end
+
+    test "a legacy join with no client_info writes no metadata", ctx do
+      {_, writes} =
+        count_runtime_updates(ctx.runtime, fn ->
+          for _ <- 1..3, do: join_and_close(ctx.runtime, ctx.raw_token, nil)
+        end)
+
+      assert writes.metadata == 0
+      row = Repo.get(AgentRuntime, ctx.runtime.id)
+      refute Map.has_key?(row.metadata || %{}, "client_info")
+    end
+  end
+
+  # ── Join gate (task 01a2522c) ─────────────────────────────────────────────
+  describe "join gate" do
+    test "a join while another holds the gate is refused before any agent_runtimes query",
+         ctx do
+      holder = hold_join_gate(ctx.runtime.runtime_id)
+
+      {:ok, socket} =
+        connect(PlatformWeb.RuntimeSocket, %{
+          "runtime_id" => ctx.runtime.runtime_id,
+          "token" => ctx.raw_token
+        })
+
+      {result, queries} =
+        count_runtime_queries(ctx.runtime, fn ->
+          subscribe_and_join(socket, "runtime:#{ctx.runtime.runtime_id}", %{})
+        end)
+
+      assert {:error, %{reason: "join_in_progress", retry_after_ms: 5_000}} = result
+      assert queries == 0
+
+      send(holder, :release)
+      assert_receive {:gate_released, ^holder}
+
+      # Positive control: the same counter sees a join that gets through.
+      {:ok, after_release} =
+        count_runtime_queries(ctx.runtime, fn ->
+          {:ok, join_and_close(ctx.runtime, ctx.raw_token, nil)}
+        end)
+        |> then(fn {{:ok, :ok}, n} -> {:ok, n} end)
+
+      assert after_release > 0
+    end
+
+    test "a join that raises inside its database section still releases the gate", ctx do
+      Process.flag(:trap_exit, true)
+
+      {:ok, socket} =
+        connect(PlatformWeb.RuntimeSocket, %{
+          "runtime_id" => ctx.runtime.runtime_id,
+          "token" => ctx.raw_token
+        })
+
+      # After connect (which loads the row too): a jsonb array cannot load
+      # into the :map `metadata` field, so Federation.get_runtime/1 raises
+      # inside the gated section.
+      Repo.query!("UPDATE agent_runtimes SET metadata = '[1]'::jsonb WHERE id = $1", [
+        Ecto.UUID.dump!(ctx.runtime.id)
+      ])
+
+      result =
+        try do
+          subscribe_and_join(socket, "runtime:#{ctx.runtime.runtime_id}", %{})
+        catch
+          :exit, reason -> {:exit, reason}
+        end
+
+      refute match?({:ok, _, _}, result)
+
+      # Released, not merely abandoned by a dead holder.
+      assert :ets.lookup(Platform.Federation.JoinGate, ctx.runtime.runtime_id) == []
+
+      Repo.query!("UPDATE agent_runtimes SET metadata = '{}'::jsonb WHERE id = $1", [
+        Ecto.UUID.dump!(ctx.runtime.id)
+      ])
+
+      assert :ok = join_and_close(ctx.runtime, ctx.raw_token, nil)
+    end
+  end
+
+  # A live process holding the join gate for `runtime_id` until sent :release.
+  defp hold_join_gate(runtime_id) do
+    test_pid = self()
+
+    pid =
+      spawn(fn ->
+        send(test_pid, {:gate_acquired, self(), Platform.Federation.JoinGate.acquire(runtime_id)})
+
+        receive do
+          :release ->
+            Platform.Federation.JoinGate.release(runtime_id)
+            send(test_pid, {:gate_released, self()})
+        end
+      end)
+
+    assert_receive {:gate_acquired, ^pid, :ok}
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
+  # Count every agent_runtimes query (any verb, any process) whose params
+  # carry `runtime`'s primary key or runtime_id while `fun` runs.
+  defp count_runtime_queries(runtime, fun) do
+    test_pid = self()
+    ref = make_ref()
+    handler_id = {__MODULE__, ref}
+    {:ok, dumped_pk} = Ecto.UUID.dump(runtime.id)
+    keys = [dumped_pk, runtime.id, runtime.runtime_id]
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:platform, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          if meta[:source] == "agent_runtimes" and Enum.any?(meta[:params] || [], &(&1 in keys)) do
+            send(test_pid, {ref, :query})
+          end
+        end,
+        nil
+      )
+
+    result =
+      try do
+        fun.()
+      after
+        :telemetry.detach(handler_id)
+      end
+
+    {result, length(drain_updates(ref, []))}
+  end
+
+  # Join with `client_info` (or none when nil), then leave, modelling one
+  # connect/disconnect cycle of a rejoin loop.
+  defp join_and_close(runtime, raw_token, client_info) do
+    {:ok, socket} =
+      connect(PlatformWeb.RuntimeSocket, %{
+        "runtime_id" => runtime.runtime_id,
+        "token" => raw_token
+      })
+
+    params = if client_info, do: %{"client_info" => client_info}, else: %{}
+
+    {:ok, _reply, joined} =
+      subscribe_and_join(socket, "runtime:#{runtime.runtime_id}", params)
+
+    Process.unlink(joined.channel_pid)
+    ref = leave(joined)
+    assert_reply(ref, :ok)
+    :ok
+  end
+
+  # Count agent_runtimes UPDATEs that carry `runtime`'s primary key while
+  # `fun` runs, split by which column they set. The join runs in the channel
+  # process, so the filter is the row's key rather than the caller's pid;
+  # that keeps other tests' runtimes out of the count.
+  defp count_runtime_updates(runtime, fun) do
+    test_pid = self()
+    ref = make_ref()
+    handler_id = {__MODULE__, ref}
+    {:ok, dumped_pk} = Ecto.UUID.dump(runtime.id)
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:platform, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          query = meta[:query] || ""
+
+          if meta[:source] == "agent_runtimes" and String.starts_with?(query, "UPDATE") and
+               Enum.any?(meta[:params] || [], &(&1 == dumped_pk or &1 == runtime.id)) do
+            send(test_pid, {ref, query})
+          end
+        end,
+        nil
+      )
+
+    result =
+      try do
+        fun.()
+      after
+        :telemetry.detach(handler_id)
+      end
+
+    queries = drain_updates(ref, [])
+
+    {result,
+     %{
+       last_connected_at: Enum.count(queries, &String.contains?(&1, "\"last_connected_at\"")),
+       metadata: Enum.count(queries, &String.contains?(&1, "\"metadata\""))
+     }}
+  end
+
+  defp drain_updates(ref, acc) do
+    receive do
+      {^ref, query} -> drain_updates(ref, [query | acc])
+    after
+      0 -> acc
+    end
+  end
 end
