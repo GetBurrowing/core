@@ -101,12 +101,16 @@ import FirstRunGoal from "./first_run_goal"
 // The one hook a runtime plugin's markup names (ADR 0065): it loads the
 // plugin's own script at run time; see plugin_hook.js.
 import PluginHook from "./plugin_hook"
+// Holds a plugin page's content until its stylesheets apply (task
+// 01a25388); see plugin_style_hold.js.
+import PluginStyleHold from "./plugin_style_hold"
 
 export default {
   // First, so a core hook of the same name wins over a module's.
   ...extensionHooks,
   AppBadge,
   PluginHook,
+  PluginStyleHold,
   AttachFailedPreview,
   AttachSheet,
   ButtonLoading,

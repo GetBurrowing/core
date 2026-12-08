@@ -19,16 +19,23 @@ defmodule Platform.Plugins.Kit do
   nothing written here, classes or words, can reach that build or change the
   stylesheet's digest, and `/admin` and every page of an install without
   plugins stay byte-identical. The kit's own rules live in
-  `priv/plugin_kit/kit.css`, served at `/plugin-kit/kit.css` and linked only
-  on a plugin's page (`PlatformWeb.ExtensionPageLive`). It is a
+  `priv/plugin_kit/kit.css`, served at `/plugin-kit/kit.css`. On an install
+  with a runtime plugin on, the root layout links it in the document head
+  for a signed-in, non-external person (`Platform.Plugins.kit_in_head?/1`,
+  task 01a25388), so the kit is applied before a plugin's page first paints;
+  a plugin's page links it again in its body (`PlatformWeb.ExtensionPageLive`,
+  same URL). An install without plugins links it nowhere. It is a
   `Phoenix.Component` outside `lib/platform_web/` on purpose: a deliberate
   exception to the web/non-web split, pinned by
   `test/platform_web/plugin_kit_isolation_test.exs`.
 
   ## The stylesheet
 
-  Every rule is scoped under `.pk-markdown` (or `.pk-canvas`) and uses only
-  core's CSS custom properties. A plugin's own stylesheet links after it and
+  Every rule is scoped under `.pk-markdown` (or `.pk-canvas`), plus one
+  `@keyframes pk-still-reveal`, and uses only core's CSS custom properties.
+  Nothing in it matches outside a kit block, which is what lets the head link
+  above sit on every core page of a plugins-on install without changing how
+  that page looks. A plugin's own stylesheet links after it and
   styles the outside of a kit block only (its root's width and margin),
   never what is inside.
   """

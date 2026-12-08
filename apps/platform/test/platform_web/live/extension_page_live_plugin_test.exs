@@ -187,4 +187,250 @@ defmodule PlatformWeb.ExtensionPageLivePluginTest do
     refute has_element?(view, "#ext-page-fixture-host[data-plugin]")
     refute has_element?(view, "[data-role='plugin-css']")
   end
+
+  @hook_js Path.expand("../../../assets/js/hooks/plugin_style_hold.js", __DIR__)
+
+  # LiveView sends `_live_referer` in the connect params of a live navigation
+  # only; a full page load's connect does not carry it.
+  defp live_navigated(conn, path) do
+    conn
+    |> put_connect_params(%{"_live_referer" => "http://www.example.com/tasks"})
+    |> live(path)
+  end
+
+  describe "holding the content until its stylesheets apply (task 01a25388 stage 2)" do
+    test "a live-navigated mount holds the nested view and shows the loading line",
+         %{conn: conn} do
+      {:ok, view, _html} = live_navigated(conn, "/m/counter")
+
+      assert has_element?(
+               view,
+               "#ext-page-counter-host > #ext-page-counter-hold[data-role='plugin-hold'][data-plugin-hold][phx-hook='PluginStyleHold'][style='display:contents']"
+             )
+
+      assert has_element?(view, "#ext-page-counter-hold #ext-page-counter")
+      assert has_element?(view, "#ext-page-counter-host[aria-busy='true']")
+
+      assert has_element?(
+               view,
+               "#ext-page-counter-host > [data-role='plugin-loading']",
+               "Loading Counter…"
+             )
+
+      assert has_element?(view, "#ext-page-counter-host > style[data-role='plugin-hold-style']")
+      refute has_element?(view, "[data-role='plugin-style-reload']")
+      refute has_element?(view, "[data-role='plugin-style-notice']")
+
+      html = render(view)
+
+      assert html =~
+               "[data-plugin-hold]{visibility:hidden;animation:pk-hold-release 0s linear 3000ms forwards}"
+
+      assert html =~
+               "pk-loading-show 0s linear 400ms forwards,pk-loading-hide 0s linear 3000ms forwards"
+    end
+
+    for {state, copy, reload?} <- [
+          {"missing", "Counter didn&#39;t load fully.", false},
+          {"error", "Counter didn&#39;t load fully.", true},
+          {"slow", "Counter is still loading.", false}
+        ] do
+      test "the #{state} state ends the hold and shows its line", %{conn: conn} do
+        {:ok, view, _html} = live_navigated(conn, "/m/counter")
+
+        html =
+          view
+          |> element("#ext-page-counter-hold")
+          |> render_hook("plugin_styles", %{"state" => unquote(state)})
+
+        assert html =~ unquote(copy)
+
+        assert has_element?(
+                 view,
+                 "[data-role='plugin-style-notice'][data-state='#{unquote(state)}']"
+               )
+
+        assert has_element?(
+                 view,
+                 "[data-role='plugin-style-notice'].sticky.bg-base-200.text-secondary"
+               )
+
+        assert has_element?(view, "[data-role='plugin-style-reload']") == unquote(reload?)
+        refute has_element?(view, "[data-plugin-hold]")
+        refute has_element?(view, "[data-role='plugin-loading']")
+        refute has_element?(view, "[data-role='plugin-hold-style']")
+        refute has_element?(view, "#ext-page-counter-host[aria-busy]")
+        assert has_element?(view, "#ext-page-counter-hold #ext-page-counter")
+      end
+    end
+
+    test "the Reload button dispatches the existing plugin:reload", %{conn: conn} do
+      {:ok, view, _html} = live_navigated(conn, "/m/counter")
+
+      element(view, "#ext-page-counter-hold")
+      |> render_hook("plugin_styles", %{"state" => "error"})
+
+      [click] =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("[data-role='plugin-style-reload']")
+        |> LazyHTML.attribute("phx-click")
+
+      assert click =~ "plugin:reload"
+
+      assert has_element?(
+               view,
+               "[data-role='plugin-style-reload'].text-primary.min-h-11",
+               "Reload"
+             )
+    end
+
+    test "loaded and late clear the hold and any line", %{conn: conn} do
+      {:ok, view, _html} = live_navigated(conn, "/m/counter")
+      hold = element(view, "#ext-page-counter-hold")
+
+      render_hook(hold, "plugin_styles", %{"state" => "loaded"})
+      refute has_element?(view, "[data-plugin-hold]")
+      refute has_element?(view, "[data-role='plugin-style-notice']")
+
+      render_hook(hold, "plugin_styles", %{"state" => "slow"})
+      assert has_element?(view, "[data-role='plugin-style-notice']")
+      render_hook(hold, "plugin_styles", %{"state" => "late"})
+      refute has_element?(view, "[data-role='plugin-style-notice']")
+    end
+
+    test "an unknown state is ignored", %{conn: conn} do
+      {:ok, view, _html} = live_navigated(conn, "/m/counter")
+      hold = element(view, "#ext-page-counter-hold")
+
+      render_hook(hold, "plugin_styles", %{"state" => "exploded"})
+      render_hook(hold, "plugin_styles", %{"nope" => true})
+      assert has_element?(view, "[data-plugin-hold]")
+      refute has_element?(view, "[data-role='plugin-style-notice']")
+    end
+
+    test "the plugin notice wins over the style line", %{conn: conn} do
+      {:ok, view, _html} = live_navigated(conn, "/m/counter")
+
+      element(view, "#ext-page-counter-hold")
+      |> render_hook("plugin_styles", %{"state" => "slow"})
+
+      send(view.pid, {:plugin_changed, "counter", :reloaded})
+
+      assert has_element?(view, "[data-role='plugin-notice']")
+      refute has_element?(view, "[data-role='plugin-style-notice']")
+    end
+
+    # Stage 4 (review round 1, row 13): a full load is bounded too. The dead
+    # render's body links are `media="print"`, so a stalled plugin.css can no
+    # longer block the parser; the hold, its inline 3 s rule and the loading
+    # line are there, and the plugin link's inline onload applies it and
+    # releases the hold.
+    test "a full page load holds when the plugin ships plugin.css, with links that cannot block the parser",
+         %{conn: conn} do
+      html = conn |> get("/m/counter") |> html_response(200)
+      doc = LazyHTML.from_document(html)
+
+      hold =
+        LazyHTML.query(doc, "#ext-page-counter-hold[data-role='plugin-hold'][data-plugin-hold]")
+
+      assert Enum.count(hold) == 1
+      assert LazyHTML.attribute(hold, "data-hold-entry") == ["load"]
+
+      assert html =~
+               "[data-plugin-hold]{visibility:hidden;animation:pk-hold-release 0s linear 3000ms forwards}"
+
+      assert doc |> LazyHTML.query("#ext-page-counter-host[aria-busy='true']") |> Enum.count() ==
+               1
+
+      assert doc |> LazyHTML.query("[data-role='plugin-loading']") |> Enum.count() == 1
+
+      for role <- ["plugin-kit-css", "plugin-css"] do
+        link = LazyHTML.query(doc, "link[data-role='#{role}']")
+        assert LazyHTML.attribute(link, "media") == ["print"], "#{role} must not block the parser"
+        [onload] = LazyHTML.attribute(link, "onload")
+        assert onload =~ "this.media='all'"
+        assert onload =~ "window.__pkCss"
+      end
+
+      [plugin_onload] =
+        doc |> LazyHTML.query("link[data-role='plugin-css']") |> LazyHTML.attribute("onload")
+
+      assert plugin_onload =~ "removeAttribute('data-plugin-hold')"
+      assert plugin_onload =~ "ext-page-counter-hold"
+
+      [kit_onload] =
+        doc |> LazyHTML.query("link[data-role='plugin-kit-css']") |> LazyHTML.attribute("onload")
+
+      refute kit_onload =~ "data-plugin-hold"
+
+      assert doc
+             |> LazyHTML.query("link[data-role='plugin-css']")
+             |> LazyHTML.attribute("onerror") == [
+               "(window.__pkCss=window.__pkCss||{})[this.href]='error'"
+             ]
+
+      # The connected mount of the same load keeps the hold (the hook bounds
+      # it from the navigation start) and renders plain links.
+      {:ok, view, _html} = live(conn, "/m/counter")
+
+      assert has_element?(
+               view,
+               "#ext-page-counter-hold[data-plugin-hold][data-hold-entry='load']"
+             )
+
+      assert has_element?(
+               view,
+               "link[data-role='plugin-css']:not([media]):not([onload]):not([onerror])"
+             )
+
+      assert has_element?(view, "link[data-role='plugin-kit-css']:not([media]):not([onload])")
+    end
+
+    test "a full load of a plugin with no plugin.css is not held", %{conn: conn, root: root} do
+      File.rm!(Path.join(root, "counter/assets/plugin.css"))
+      html = conn |> get("/m/counter") |> html_response(200)
+      doc = LazyHTML.from_document(html)
+
+      assert doc |> LazyHTML.query("#ext-page-counter-hold") |> Enum.count() == 1
+      assert doc |> LazyHTML.query("[data-plugin-hold]") |> Enum.count() == 0
+      refute html =~ "plugin-hold-style"
+      refute html =~ "Loading Counter"
+
+      {:ok, view, _html} = live(conn, "/m/counter")
+      refute has_element?(view, "[data-plugin-hold]")
+
+      {:ok, live_view, _html} = live_navigated(conn, "/m/counter")
+      assert has_element?(live_view, "[data-plugin-hold][data-hold-entry='live']")
+    end
+
+    test "a built-in module's page has no hold wrapper and no inline style", %{conn: conn} do
+      Platform.FixtureExtension.register()
+      {:ok, view, html} = live_navigated(conn, "/m/fixture")
+
+      refute has_element?(view, "[data-role='plugin-hold']")
+      refute has_element?(view, "[data-plugin-hold]")
+      refute has_element?(view, "[data-role='plugin-loading']")
+      refute html =~ "plugin-hold-style"
+    end
+
+    test "the hook's timings match the server's" do
+      source = File.read!(@hook_js)
+
+      js =
+        for name <- ~w(LOADING_LINE_MS HOLD_MS HOLD_BOUND_MS), into: %{} do
+          [_, value] = Regex.run(~r/export const #{name} = (\d+)/, source)
+          {name, String.to_integer(value)}
+        end
+
+      timings = PlatformWeb.ExtensionPageLive.hold_timings()
+
+      assert js == %{
+               "LOADING_LINE_MS" => timings.loading_line_ms,
+               "HOLD_MS" => timings.hold_ms,
+               "HOLD_BOUND_MS" => timings.hold_bound_ms
+             }
+    end
+  end
 end

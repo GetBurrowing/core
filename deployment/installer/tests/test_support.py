@@ -36,11 +36,12 @@ INSTALLER = os.path.dirname(HERE)
 sys.path.insert(0, INSTALLER)
 
 from identity_terms import identity_hits
+from test_user_data_size import CUSTOMER_SECRETS, S3  # noqa: E402 (fixture values, one source)
 
 from burrow_install import support, templates
 from burrow_install.__main__ import main
 from burrow_install.manifest import load
-from burrow_install.render import build
+from burrow_install.render import RenderError, build
 from burrow_install.validate import validate
 
 RENDER_FIXTURES = os.path.join(HERE, "render_fixtures")
@@ -920,6 +921,92 @@ class EnableHostTest(unittest.TestCase):
         )
         self.assertFalse(any("authorized_keys" in p for p in after))
         self.assertFalse(any(line.startswith("note:") for line in lines), lines)
+
+    def s3_backup(self):
+        """raw() with the size test's S3 backup block, and its customer secrets file."""
+        s3 = raw()
+        s3["backup"] = dict(S3)
+        supplied = os.path.join(self.root, "customer.env")
+        if not os.path.exists(supplied):
+            with open(supplied, "w", encoding="utf-8") as handle:
+                handle.write(CUSTOMER_SECRETS)
+        return s3, supplied
+
+    def test_s3_backup_manifest_enables_without_customer_secrets(self):
+        s3, supplied = self.s3_backup()
+        # An S3-backup install that never had support: its own render, staged
+        # like setUp's (the customer secrets file is the operator's, not the host's).
+        plain = render(without_support(s3), customer_secrets=supplied)
+        for rel in ("compose.yaml", "secrets.env"):
+            text, mode = plain.files[rel]
+            with open(os.path.join(self.install, rel), "w") as handle:
+                handle.write(text)
+            os.chmod(os.path.join(self.install, rel), mode)
+        os.remove(supplied)
+        before = self.tree()
+        code, lines = self.enable(s3)
+        self.assertEqual(code, 0)
+        after = self.tree()
+        self.assertEqual(
+            sorted(set(after) - set(before)),
+            [
+                "/etc/ssh/burrow-support-ca.pub",
+                "/opt/burrow/bin/burrow-support-agent-shell",
+                "/opt/burrow/bin/burrow-support-principals",
+                "/opt/burrow/bin/burrow-support-setup",
+                "/opt/burrow/bin/burrow-support-shell",
+                "/opt/burrow/support/60-burrow-support.conf",
+            ],
+        )
+        self.assertEqual(
+            sorted(p for p in before if before[p] != after[p]), ["/opt/burrow/compose.yaml"]
+        )
+        _s3, supplied = self.s3_backup()
+        full = render(s3, customer_secrets=supplied)
+        self.assertEqual(after["/opt/burrow/compose.yaml"][0], full.files["compose.yaml"][0])
+        self.assertFalse(any(line.startswith("note:") for line in lines), lines)
+        self.assertEqual(
+            self.ran,
+            [
+                (["/opt/burrow/bin/burrow-support-setup"], None),
+                (["docker", "compose", "up", "-d", "--no-deps", "core-platform"], "/opt/burrow"),
+            ],
+        )
+
+    def test_render_still_requires_backup_secrets(self):
+        s3, _supplied = self.s3_backup()
+        with self.assertRaises(RenderError) as caught:
+            build(valid(s3), registry_auth=REGISTRY_AUTH, host_files_ref=HOST_FILES_REF)
+        self.assertEqual(caught.exception.code, "customer_secret_missing")
+        self.assertEqual(caught.exception.path, "backup.access_key_ref")
+        manifest_path = os.path.join(self.root, "s3.toml")
+        with open(SUPPORT_FIXTURE, encoding="utf-8") as handle:
+            text = handle.read()
+        backup = '[backup]\ntarget = "none"\n'
+        self.assertIn(backup, text)
+        table = "".join(f"{k} = {json.dumps(v)}\n" for k, v in S3.items())
+        with open(manifest_path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace(backup, "[backup]\n" + table))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(
+                [
+                    "render",
+                    manifest_path,
+                    "--out",
+                    os.path.join(self.root, "out"),
+                    "--registry-auth",
+                    REGISTRY_AUTH,
+                    "--host-files-ref",
+                    HOST_FILES_REF,
+                ]
+            )
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn(
+            "error customer_secret_missing at backup.access_key_ref: BACKUP_ACCESS_KEY must be "
+            "supplied in --customer-secrets (it is never generated)",
+            out.getvalue(),
+        )
 
     def test_second_run_changes_nothing(self):
         self.enable()

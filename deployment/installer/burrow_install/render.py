@@ -320,6 +320,46 @@ class Rendered:
         return {path: redact(text, values) for path, (text, _mode) in self.files.items()}
 
 
+def _plan_or_error(manifest):
+    """``plan(manifest)`` with the planner's refusals translated to RenderError."""
+    try:
+        return plan(manifest)
+    except registry.MediaIpUndetected as exc:
+        raise RenderError(
+            "media_ip_undetected",
+            "meetings.node_ip",
+            f"media_reach = {exc.reach!r} could not detect this machine's address; "
+            "set [meetings] node_ip",
+        ) from exc
+    except registry.ImageNamespaceMissing as exc:
+        raise RenderError("missing_required", registry.IMAGE_REGISTRY_INPUT, str(exc)) from exc
+    except registry.ImageUnpublished as exc:
+        raise RenderError("missing_required", f"images.refs.{exc.container}", str(exc)) from exc
+
+
+def compose_text(manifest):
+    """The single-host ``compose.yaml`` text of a validated manifest, and nothing else.
+
+    INSTALLER-PRIVATE: ``support.enable_host`` is its only caller, to compare
+    the patched live compose.yaml with a fresh render. It is NOT a validated
+    render: it resolves no secret (generated or customer), checks no registry
+    auth and makes no ``target_mismatch`` check, all of which ``build()`` does.
+    compose.yaml needs none of them, because secrets reach containers through
+    ``env_file``, never inline. Anything that writes an install calls
+    ``build()``. The text equals ``build(manifest, ...).files["compose.yaml"]``
+    (tests/test_render.py pins that for every single-host fixture); the host
+    scripts' inline-or-fetched choice does not reach compose.yaml.
+    """
+    target = manifest["install"]["target"]
+    if TARGETS.get(target) is not templates.SingleHost:
+        raise RenderError(
+            "field_not_applicable",
+            "install.target",
+            f'compose_text renders target = "single-host" only, not {target!r}',
+        )
+    return templates.compose(_plan_or_error(manifest))
+
+
 def build(
     manifest,
     target=None,
@@ -351,19 +391,7 @@ def build(
             f"the manifest declares install.target = {declared!r}; set it there instead",
         )
     target = declared
-    try:
-        p = plan(manifest)
-    except registry.MediaIpUndetected as exc:
-        raise RenderError(
-            "media_ip_undetected",
-            "meetings.node_ip",
-            f"media_reach = {exc.reach!r} could not detect this machine's address; "
-            "set [meetings] node_ip",
-        ) from exc
-    except registry.ImageNamespaceMissing as exc:
-        raise RenderError("missing_required", registry.IMAGE_REGISTRY_INPUT, str(exc)) from exc
-    except registry.ImageUnpublished as exc:
-        raise RenderError("missing_required", f"images.refs.{exc.container}", str(exc)) from exc
+    p = _plan_or_error(manifest)
 
     if host_files_ref is not None:
         host_files.resolve_ref(host_files_ref)
