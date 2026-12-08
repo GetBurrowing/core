@@ -390,4 +390,162 @@ defmodule PlatformWeb.HealthControllerTest do
       assert body["meetings"]["status"] == "down"
     end
   end
+
+  describe "modules (task 01a252b4)" do
+    defmodule ProbeApp do
+      @moduledoc false
+      use Application
+
+      @impl true
+      def start(_type, _args),
+        do: Supervisor.start_link([{Agent, fn -> :idle end}], strategy: :one_for_one)
+    end
+
+    defmodule ProbeExtension do
+      @moduledoc false
+      @behaviour Platform.Extension
+      def canvas_kinds, do: []
+      def mcp_tool_bundles, do: []
+      def runtime_channel_events, do: []
+      def handle_runtime_event(_e, _r, _p), do: :ok
+      def runtime_disconnected(_r), do: :ok
+      def live_hooks, do: []
+      def experiment_surfaces, do: []
+      def experiment_metrics, do: %{}
+      def migrations_path, do: nil
+    end
+
+    # Configured but owned by no loaded application: not in the build.
+    defmodule UnownedExtension do
+      @moduledoc false
+      @behaviour Platform.Extension
+      def canvas_kinds, do: []
+      def mcp_tool_bundles, do: []
+      def runtime_channel_events, do: []
+      def handle_runtime_event(_e, _r, _p), do: :ok
+      def runtime_disconnected(_r), do: :ok
+      def live_hooks, do: []
+      def experiment_surfaces, do: []
+      def experiment_metrics, do: %{}
+      def migrations_path, do: nil
+    end
+
+    setup do
+      previous = Application.fetch_env(:platform, :extensions)
+      app = :"health_module_probe_#{System.unique_integer([:positive])}"
+
+      :ok =
+        :application.load(
+          {:application, app,
+           [
+             description: ~c"probe",
+             vsn: ~c"1",
+             modules: [ProbeExtension],
+             registered: [],
+             applications: [:kernel, :stdlib],
+             mod: {ProbeApp, []}
+           ]}
+        )
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :extensions, value)
+          :error -> Application.delete_env(:platform, :extensions)
+        end
+
+        _ = Application.stop(app)
+        _ = :application.unload(app)
+      end)
+
+      {:ok, _} = Application.ensure_all_started(app, :temporary)
+      %{app: app, key: Atom.to_string(app)}
+    end
+
+    defp health_body(conn) do
+      conn = get(conn, "/health")
+      assert conn.status == 200
+      Jason.decode!(conn.resp_body)
+    end
+
+    # Kills the probe's only child until its supervisor reaches the default
+    # restart intensity and gives up, as a module's top supervisor would.
+    defp give_up!(app) do
+      {:ok, sup} = :application.get_supervisor(app)
+      ref = Process.monitor(sup)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Enum.each(1..10, fn _ -> kill_child(sup) end)
+        assert_receive {:DOWN, ^ref, :process, ^sup, :shutdown}, 2_000
+      end)
+    end
+
+    defp kill_child(sup) do
+      case Supervisor.which_children(sup) do
+        [{_, child, _, _}] when is_pid(child) -> Process.exit(child, :kill)
+        _ -> :ok
+      end
+
+      Process.sleep(20)
+    catch
+      :exit, _ -> :ok
+    end
+
+    test "a configured, started module reads running", %{conn: conn, key: key} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      body = health_body(conn)
+      assert body["status"] == "ok"
+      assert body["modules"] == %{key => "running"}
+    end
+
+    test "a module whose supervisor gave up reads stopped, and status stays ok and 200",
+         %{conn: conn, app: app, key: key} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+      give_up!(app)
+      refute List.keymember?(Application.started_applications(), app, 0)
+
+      body = health_body(conn)
+      assert body["status"] == "ok"
+      assert body["modules"] == %{key => "stopped"}
+      assert is_binary(body["commit"])
+    end
+
+    test "no modules configured omits the key", %{conn: conn} do
+      Application.put_env(:platform, :extensions, [])
+      refute Map.has_key?(health_body(conn), "modules")
+
+      Application.delete_env(:platform, :extensions)
+      refute Map.has_key?(health_body(conn), "modules")
+    end
+
+    test "a configured module no application owns is absent, never stopped",
+         %{conn: conn, key: key} do
+      Application.put_env(:platform, :extensions, [UnownedExtension])
+      refute Map.has_key?(health_body(conn), "modules")
+
+      Application.put_env(:platform, :extensions, [UnownedExtension, ProbeExtension])
+      assert health_body(conn)["modules"] == %{key => "running"}
+    end
+
+    test "a failed module state read reports unavailable, and status stays ok and 200",
+         %{conn: conn} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      Application.put_env(:platform, :health_module_states_reader, fn ->
+        raise RuntimeError, "secret-detail-never-logged"
+      end)
+
+      on_exit(fn -> Application.delete_env(:platform, :health_module_states_reader) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          body = health_body(conn)
+          assert body["modules"] == "unavailable"
+          assert body["status"] == "ok"
+        end)
+
+      assert log =~ "RuntimeError"
+      refute log =~ "secret-detail-never-logged"
+    end
+  end
 end
