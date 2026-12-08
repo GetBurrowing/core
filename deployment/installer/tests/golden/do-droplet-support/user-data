@@ -265,8 +265,7 @@ write_files:
   - path: "/opt/burrow/bin/burrow-host-files"
     owner: "root:root"
     permissions: "0755"
-    encoding: "gz+b64"
-    content (gz+b64, shown decoded): |
+    content: |
       #!/bin/bash
       # burrow-host-files: the install's static host scripts, fetched at first boot
       # from core commit 0123456789abcdef0123456789abcdef01234567 and installed only when EVERY sha256

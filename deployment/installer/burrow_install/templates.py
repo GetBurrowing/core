@@ -616,14 +616,13 @@ def stack_unit(plan, fetch=False):
     return "\n".join(lines) + "\n"
 
 
-# Shipped compressed (cloud-init write_files encoding gz+b64): DigitalOcean
-# caps user_data at 64 KiB, and the largest hosted plan (meetings on, an
-# s3-compatible backup) only fits with the embedded migrate script, the host
-# updater and the two backup scripts compressed. cloud-init decodes each to
-# the same bytes and mode. The VAPID and agent-host setup scripts joined when the
-# host updater and the support access block met in one render (core task
-# 01a232d8 stage 3, merging task 01a1b362): the hosted support plan with an
-# s3-compatible backup was 564 bytes over the guard without them.
+# Shipped compressed (cloud-init write_files encoding gz+b64) to keep
+# user-data under DigitalOcean's 64 KiB user_data cap; cloud-init decodes each
+# to the same bytes and mode. Since task 01a252f0 the largest plans, the
+# support renders, fetch the biggest of these at first boot instead
+# (host_files.py) and leave about 44 KB of headroom, so compression is no
+# longer what makes them fit. A render without support access (or with
+# preloaded images) still ships them inline, compressed.
 COMPRESSED_FILES = (
     "bin/burrow-migrate",
     "bin/burrow-update",
@@ -895,6 +894,10 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
             or (
                 support_files
                 and mode != SECRET_MODE
+                # The fetch script ships as a literal: it is mostly sha256 pins,
+                # and a literal's size does not move when a pinned file's bytes
+                # (and so its hash) change. gz+b64 of hex varies by a few bytes.
+                and rel != host_files.FETCH_BIN
                 and gz_entry_smaller(text)
             )
         ):
