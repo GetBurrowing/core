@@ -30,6 +30,9 @@ included) stops it at once with that code. A stamp already present means
 there is nothing to do. Each failed attempt's line, with the attempt count
 and the time of the next attempt, goes to stderr, the console and
 ``RETRY_STATE`` (removed after a success), so it is readable on the server.
+``RETRY_UNIT_NAME`` (templates.host_files_unit) runs ``--retry`` at every
+boot until a fetch completes, then finishes first boot; a failed first-boot
+fetch enables it, and starts it at once after a download failure.
 
 Only entries whose rendered text is exactly the repository file's bytes are
 in ``BUNDLE``; anything templated (plan name, header) stays inline.
