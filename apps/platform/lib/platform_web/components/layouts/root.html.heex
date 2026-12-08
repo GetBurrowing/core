@@ -99,16 +99,12 @@
          non-external person only (PlatformWeb.Layouts.plugin_kit_in_head?/1).
          In the head so the kit applies before a plugin page's first paint;
          every kit rule is scoped under .pk-markdown / .pk-canvas, so core
-         pages look as without it. It takes the line the install theme css
-         statement had (now theme_boot.install_theme_css), so a false :if
-         adds no text and an install without plugins renders byte-identically
-         (pinned by plugin_kit_head_test.exs). --%>
-    <link
-      :if={PlatformWeb.Layouts.plugin_kit_in_head?(assigns)}
-      rel="stylesheet"
-      href={Platform.Plugins.Kit.stylesheet_url()}
-      data-role="plugin-kit-css-head"
-    />
+         pages look as without it. It is an EEx expression on the line the
+         install theme css statement had (now theme_boot.install_theme_css):
+         HEEx drops the indentation before an EEx tag, so when it renders
+         nothing an install without plugins gets the same head text as
+         before, byte for byte (pinned by plugin_kit_head_test.exs). --%>
+    {PlatformWeb.Layouts.plugin_kit_head_link(assigns)}
     <style
       :if={theme_boot.install_theme_css}
       id="install-theme"
