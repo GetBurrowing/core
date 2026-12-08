@@ -72,11 +72,34 @@ defmodule Platform.ModuleAppWatchTest do
   # restart intensity (3 in 5 s) and gives up, the incident's failure.
   defp give_up!(app) do
     {:ok, sup} = :application.get_supervisor(app)
+    give_up_sup!(sup)
+  end
+
+  # Returns on the top supervisor's :DOWN only. The application controller
+  # drops the application later, a few process hops away (the master's
+  # loop_it process exits, the master exits, the controller handles the
+  # master's EXIT), so a read of Application.started_applications/0 right
+  # after this can still list the application. Use await_stopped!/2 for that.
+  defp give_up_sup!(sup) do
     ref = Process.monitor(sup)
 
     Enum.each(1..10, fn _ -> kill_child(sup) end)
 
     assert_receive {:DOWN, ^ref, :process, ^sup, :shutdown}, 2_000
+  end
+
+  # Waits until the application controller no longer lists `app` as started.
+  defp await_stopped!(app, timeout_ms \\ 2_000) do
+    Enum.find_value(1..max(div(timeout_ms, 10), 1), fn _ ->
+      if List.keymember?(Application.started_applications(), app, 0),
+        do: Process.sleep(10) && nil,
+        else: true
+    end) ||
+      flunk(
+        "#{inspect(app)} was still in Application.started_applications/0 #{timeout_ms} ms " <>
+          "after its top supervisor went DOWN: the application controller never handled " <>
+          "the application master's exit"
+      )
   end
 
   defp kill_child(sup) do
@@ -103,7 +126,10 @@ defmodule Platform.ModuleAppWatchTest do
 
     assert log =~ "[error]"
     assert log =~ "module application stopped app=#{app} reason=:shutdown"
-    refute List.keymember?(Application.started_applications(), app, 0)
+    # The watcher's message comes from its monitor on the master; the
+    # controller gets a separate link EXIT from the same master, unordered
+    # against it, so wait on the controller rather than read it once.
+    await_stopped!(app)
   end
 
   test "a killed top supervisor alerts with its reason", %{app: app} do
@@ -168,7 +194,9 @@ defmodule Platform.ModuleAppWatchTest do
       @moduledoc false
     end
 
-    test "a configured module's application reads running, then stopped after a give-up" do
+    # Loads a throwaway application owning StatesProbe. Both cases below own
+    # StatesProbe, which is safe because tests in one module run serially.
+    defp load_states_probe! do
       app = :"module_app_states_probe_#{System.unique_integer([:positive])}"
 
       :ok =
@@ -189,6 +217,11 @@ defmodule Platform.ModuleAppWatchTest do
         _ = :application.unload(app)
       end)
 
+      app
+    end
+
+    test "a configured module's application reads running, then stopped after a give-up" do
+      app = load_states_probe!()
       key = Atom.to_string(app)
 
       # Loaded but not started: in the build, not running.
@@ -198,6 +231,40 @@ defmodule Platform.ModuleAppWatchTest do
       assert ModuleAppWatch.states([StatesProbe]) == %{key => "running"}
 
       capture_log(fn -> give_up!(app) end)
+      await_stopped!(app)
+      assert ModuleAppWatch.states([StatesProbe]) == %{key => "stopped"}
+    end
+
+    # states/1 reads the application controller's started list, as /health
+    # does, so it can read "running" for an instant after the top supervisor
+    # dies, until the controller handles the master's exit. That lag is
+    # transient and the next read is right; do not "fix" states/1 by reading
+    # the supervisor instead. This holds the master to read the window
+    # deterministically.
+    test "states/1 reads running until the application master exits (control, task 01a2544a)" do
+      app = load_states_probe!()
+      key = Atom.to_string(app)
+      start_app!(app)
+
+      # Both pids before the hold: get_supervisor is a call to the master.
+      master = :application_controller.get_master(app)
+      {:ok, sup} = :application.get_supervisor(app)
+
+      # The BIF, not :sys.suspend: the master's main loop is a bare receive.
+      # Suspending the controller instead would block states/1 itself. If this
+      # process dies mid-hold, its suspends are released automatically, so the
+      # on_exit Application.stop cannot wedge on a held master.
+      true = :erlang.suspend_process(master)
+
+      try do
+        capture_log(fn -> give_up_sup!(sup) end)
+        assert ModuleAppWatch.states([StatesProbe]) == %{key => "running"}
+        assert_raise ExUnit.AssertionError, fn -> await_stopped!(app, 100) end
+      after
+        true = :erlang.resume_process(master)
+      end
+
+      await_stopped!(app)
       assert ModuleAppWatch.states([StatesProbe]) == %{key => "stopped"}
     end
 
