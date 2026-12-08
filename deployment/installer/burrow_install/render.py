@@ -25,7 +25,7 @@ an earlier render with more services on cannot survive into this one.
 import json
 import os
 
-from . import mac, registry, templates
+from . import host_files, mac, registry, support, templates
 from .secrets import (
     SecretsError,
     markers,
@@ -101,6 +101,9 @@ class Plan:
         self.config_files = {}
         self.secret_files = {}
         self.secret_file_values = {}  # filled by build(): {path: substituted value}
+        # Fetch mode (filled by build()): (core commit sha, https URL base)
+        # when the static host scripts are fetched at first boot, else None.
+        self.fetch_host_files = None
         self.generated_secrets = []
         self.customer_refs = {}
         self.endpoints = manifest["models"]["endpoints"]
@@ -323,6 +326,9 @@ def build(
     reuse_secrets=None,
     customer_secrets=None,
     registry_auth=None,
+    host_files_ref=None,
+    host_files_url_base=None,
+    host_files_inline=False,
 ):
     """Return a ``Rendered`` for a valid manifest without touching the disk.
 
@@ -330,6 +336,12 @@ def build(
     one is ``target_mismatch`` (the validator's per-target rules ran against
     the manifest's). ``reuse_secrets`` / ``customer_secrets`` /
     ``registry_auth`` are paths.
+
+    ``host_files_ref`` / ``host_files_url_base``: the core commit and https
+    base a support render's static host scripts are fetched from at first
+    boot (host_files.py); the ref defaults to CORE_REF or git HEAD.
+    ``host_files_inline`` keeps them in user-data (tests, and callers that
+    use only compose.yaml).
     """
     declared = manifest["install"]["target"]
     if target is not None and target != declared:
@@ -352,6 +364,18 @@ def build(
         raise RenderError("missing_required", registry.IMAGE_REGISTRY_INPUT, str(exc)) from exc
     except registry.ImageUnpublished as exc:
         raise RenderError("missing_required", f"images.refs.{exc.container}", str(exc)) from exc
+
+    if host_files_ref is not None:
+        host_files.resolve_ref(host_files_ref)
+    if host_files_url_base is not None:
+        host_files.resolve_url_base(host_files_url_base)
+    if not host_files_inline and not p.images_preloaded and support.host_enabled(manifest):
+        # The same gate as templates.user_data's support compression, minus an
+        # offline (preloaded) install, which keeps everything inline.
+        p.fetch_host_files = (
+            host_files.resolve_ref(host_files_ref),
+            host_files.resolve_url_base(host_files_url_base),
+        )
 
     private_defaults = [
         c

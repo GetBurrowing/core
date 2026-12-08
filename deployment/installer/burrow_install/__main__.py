@@ -9,8 +9,15 @@ Commands:
                         (exit 2 with the same error lines if the manifest is invalid).
   render <manifest> --out <dir> [--target <install.target>] [--reuse-secrets <secrets.env>]
          [--customer-secrets <file>] [--registry-auth <config.json>]
+         [--host-files-ref <40-hex sha>] [--host-files-url-base <https url>]
                         write the install files; print the file list and the secret
-                        NAMES (never a value).
+                        NAMES (never a value). A render with vendor support access
+                        (and images not preloaded) fetches its static host scripts at
+                        first boot from core commit --host-files-ref (default: the
+                        CORE_REF file next to burrow_install, else git HEAD), each
+                        pinned by sha256 in user-data; --host-files-url-base (https
+                        only) points a fork at its own raw-file host. See
+                        burrow_install/host_files.py.
   setup <command> ...   the agent-driven setup CLI (init, status, run, secret,
                         teardown); see burrow_install/setup/cli.py and
                         deployment/installer/mac/README.md.
@@ -86,6 +93,10 @@ def _parser():
     cmd.add_argument("--reuse-secrets", metavar="SECRETS_ENV")
     cmd.add_argument("--customer-secrets", metavar="FILE")
     cmd.add_argument("--registry-auth", metavar="CONFIG_JSON")
+    cmd.add_argument("--host-files-ref", metavar="SHA")
+    cmd.add_argument("--host-files-url-base", metavar="HTTPS_URL")
+    # Tests and comparisons only: keep the host scripts inline in user-data.
+    cmd.add_argument("--host-files-inline", action="store_true", help=argparse.SUPPRESS)
 
     cmd = sub.add_parser("support", help="vendor support access on a running install")
     support_sub = cmd.add_subparsers(dest="support_command", required=True)
@@ -159,6 +170,9 @@ def main(argv=None):
                 reuse_secrets=args.reuse_secrets,
                 customer_secrets=args.customer_secrets,
                 registry_auth=args.registry_auth,
+                host_files_ref=args.host_files_ref,
+                host_files_url_base=args.host_files_url_base,
+                host_files_inline=args.host_files_inline,
             )
         except RenderError as exc:
             print(exc.line())

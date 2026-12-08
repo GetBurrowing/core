@@ -407,7 +407,14 @@ def enable_host(
     if fs_root == "/" and not dry_run and os.geteuid() != 0:
         raise SupportError("needs_root", "enable-host", "run as root on the install's host")
     try:
-        rendered = render.build(manifest, reuse_secrets=reuse_secrets, registry_auth=registry_auth)
+        # Only compose.yaml is used here, so the host scripts stay inline: a
+        # running install's host needs no core commit to render it.
+        rendered = render.build(
+            manifest,
+            reuse_secrets=reuse_secrets,
+            registry_auth=registry_auth,
+            host_files_inline=True,
+        )
     except render.RenderError as exc:
         raise SupportError(exc.code, exc.path, exc.message) from exc
 

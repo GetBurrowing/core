@@ -1,0 +1,438 @@
+"""Fetch mode: static host scripts fetched at first boot, pinned by sha256.
+
+A support render (the hosted worst case for DigitalOcean's 64 KiB user_data
+cap) drops the BUNDLE entries from cloud-init write_files and carries
+bin/burrow-host-files instead. These tests run the rendered script against a
+fake curl in a temp root; nothing touches the network or /.
+"""
+
+import base64
+import copy
+import gzip
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INSTALLER = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(INSTALLER))
+sys.path.insert(0, INSTALLER)
+sys.path.insert(0, HERE)
+
+from burrow_install import host_files, templates  # noqa: E402
+from burrow_install.manifest import load  # noqa: E402
+from burrow_install.render import RenderError, build  # noqa: E402
+from burrow_install.validate import validate  # noqa: E402
+
+RENDER_FIXTURES = os.path.join(HERE, "render_fixtures")
+SUPPORT_FIXTURE = os.path.join(RENDER_FIXTURES, "do-droplet-support.toml")
+REGISTRY_AUTH = os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json")
+# A fixed fixture commit, so renders do not move per commit. Not a real commit.
+FIXTURE_REF = "0123456789abcdef0123456789abcdef01234567"
+FETCH_PATH = f"{templates.INSTALL_ROOT}/{host_files.FETCH_BIN}"
+STACK_UNIT_PATH = f"/etc/systemd/system/{templates.STACK_UNIT_NAME}"
+
+S3 = {
+    "target": "s3-compatible",
+    "bucket": "example-bucket",
+    "endpoint": "https://s3.example.test",
+    "region": "r1",
+    "access_key_ref": "BACKUP_ACCESS_KEY",
+    "secret_key_ref": "BACKUP_SECRET_KEY",
+}
+# Fixture values, not anyone's credentials.
+CUSTOMER_SECRETS = (
+    "BACKUP_ACCESS_KEY=AKIA-fixture-access-value-7d41\n"
+    "BACKUP_SECRET_KEY=fixture-secret-value-93bb0c5e\n"
+)
+
+
+def valid(raw):
+    errors, normalized = validate(raw)
+    if errors:
+        raise AssertionError([e.line() for e in errors])
+    return normalized
+
+
+def worst_raw():
+    """do-droplet-support + hosted + an s3-compatible backup (the size test's worst plan)."""
+    raw = copy.deepcopy(load(SUPPORT_FIXTURE))
+    raw["install"]["hosted"] = True
+    raw["backup"] = dict(S3)
+    return raw
+
+
+def render_user_data(raw, **kwargs):
+    with tempfile.TemporaryDirectory() as tmp:
+        supplied = None
+        if raw.get("backup"):
+            supplied = os.path.join(tmp, "customer.env")
+            with open(supplied, "w", encoding="utf-8") as handle:
+                handle.write(CUSTOMER_SECRETS)
+        rendered = build(
+            valid(raw), registry_auth=REGISTRY_AUTH, customer_secrets=supplied, **kwargs
+        )
+    return rendered.files["user-data"][0]
+
+
+def write_files(user_data):
+    """{path: (decoded content, permissions)} from rendered user-data."""
+    lines = user_data.split("\n")
+    start = lines.index("write_files:") + 1
+    entries, current, block = {}, None, None
+    for line in lines[start:]:
+        if line and not line.startswith(" "):
+            break
+        if line.startswith("  - path: "):
+            current = {"path": json.loads(line[len("  - path: ") :])}
+            entries[current["path"]] = current
+            block = None
+        elif block is not None and (line.startswith("      ") or line == ""):
+            block.append(line[6:])
+        elif line.startswith("    "):
+            key, _, value = line[4:].partition(": ")
+            if key == "content" and value == "|":
+                block = current["content_lines"] = []
+            else:
+                current[key] = json.loads(value)
+                block = None
+    out = {}
+    for path, e in entries.items():
+        if "content_lines" in e:
+            body = e["content_lines"]
+            while body and body[-1] == "":
+                body.pop()
+            text = "\n".join(body) + "\n"
+        elif e.get("encoding") == "gz+b64":
+            text = gzip.decompress(base64.b64decode(e["content"])).decode("utf-8")
+        else:
+            text = e["content"]
+        out[path] = (text, e.get("permissions"))
+    return out
+
+
+def runcmd(user_data):
+    lines = user_data.split("\n")
+    start = lines.index("runcmd:") + 1
+    cmds = []
+    for line in lines[start:]:
+        if not line.startswith("  - "):
+            break
+        cmds.append(json.loads(line[4:]))
+    return cmds
+
+
+def pins(script):
+    """[(sha256, mode, dest, url)] embedded in a rendered fetch script."""
+    body = script.split("files=(\n", 1)[1].split("\n)\n", 1)[0]
+    return [tuple(line.strip().strip("'").split(" ")) for line in body.split("\n")]
+
+
+FAKE_CURL = """#!/bin/bash
+# Test double: serves <FAKE_SERVE>/<path after base/ref/> or exits FAKE_EXIT.
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output) out="$2"; shift 2;;
+    --proto|--retry|--retry-delay|--max-time) shift 2;;
+    -*) shift;;
+    *) url="$1"; shift;;
+  esac
+done
+if [ -n "${FAKE_EXIT:-}" ]; then
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit "$FAKE_EXIT"
+fi
+rel="${url#"$FAKE_PREFIX"/}"
+cp "$FAKE_SERVE/$rel" "$out"
+"""
+
+
+def _tools_missing():
+    return [t for t in ("bash", "sha256sum", "install", "mktemp") if shutil.which(t) is None]
+
+
+class FetchModeRender(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.inline_ud = render_user_data(worst_raw(), host_files_inline=True)
+        cls.fetch_ud = render_user_data(worst_raw(), host_files_ref=FIXTURE_REF)
+        cls.inline = write_files(cls.inline_ud)
+        cls.fetch = write_files(cls.fetch_ud)
+        cls.script = cls.fetch[FETCH_PATH][0]
+
+    def test_bundle_entries_are_repo_bytes(self):
+        for rel, repo_path, mode in host_files.BUNDLE:
+            with self.subTest(path=rel):
+                dest = host_files._abs(rel)
+                self.assertIn(dest, self.inline, "the worst plan renders every bundled entry")
+                with open(os.path.join(REPO, repo_path), encoding="utf-8") as handle:
+                    self.assertEqual(self.inline[dest][0], handle.read())
+                self.assertEqual(self.inline[dest][1], f"0{mode:o}")
+
+    def test_fetch_mode_files_byte_identical_to_inline(self):
+        bundled = {host_files._abs(rel) for rel, _repo, _mode in host_files.BUNDLE}
+        found = pins(self.script)
+        self.assertEqual([p[2] for p in found], [host_files._abs(b[0]) for b in host_files.BUNDLE])
+        for sha, mode, dest, url in found:
+            with self.subTest(dest=dest):
+                text, perms = self.inline[dest]
+                self.assertEqual(sha, hashlib.sha256(text.encode("utf-8")).hexdigest())
+                self.assertEqual(int(mode, 8), int(perms, 8))
+                self.assertTrue(url.startswith("https://"))
+                self.assertIn(f"/{FIXTURE_REF}/", url)
+                self.assertNotIn(dest, self.fetch, "a fetched entry must leave write_files")
+        # Everything else is unchanged, except the new script and the stack unit.
+        rest_inline = {p: v for p, v in self.inline.items() if p not in bundled}
+        rest_fetch = {p: v for p, v in self.fetch.items() if p != FETCH_PATH}
+        self.assertEqual(sorted(rest_inline), sorted(rest_fetch))
+        for path in rest_inline:
+            # Secret files (0600) hold values generated per render; never diffed.
+            if path != STACK_UNIT_PATH and rest_inline[path][1] != "0600":
+                same = rest_inline[path] == rest_fetch[path]
+                self.assertTrue(same, f"{path} differs between inline and fetch mode")
+        self.assertEqual(self.fetch[FETCH_PATH][1], "0755")
+
+    def test_fetch_runs_first_and_stack_verifies_first(self):
+        self.assertEqual(runcmd(self.fetch_ud)[0], [FETCH_PATH])
+        self.assertEqual(runcmd(self.fetch_ud)[1:], runcmd(self.inline_ud))
+        unit = self.fetch[STACK_UNIT_PATH][0].split("\n")
+        pre = [line for line in unit if line.startswith("ExecStartPre=")]
+        self.assertEqual(pre[0], f"ExecStartPre={FETCH_PATH} --verify")
+        inline_unit = self.inline[STACK_UNIT_PATH][0].split("\n")
+        self.assertEqual([line for line in unit if line != pre[0]], inline_unit)
+
+    def test_fetch_mode_frees_user_data(self):
+        self.assertLess(len(self.fetch_ud.encode()), len(self.inline_ud.encode()) - 20_000)
+
+    def test_shellcheck(self):
+        if shutil.which("shellcheck") is None:
+            self.skipTest("shellcheck is not on PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "burrow-host-files")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(self.script)
+            result = subprocess.run(["shellcheck", path], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+
+class FetchScriptRun(unittest.TestCase):
+    """Run the rendered bin/burrow-host-files against a fake curl and a temp root."""
+
+    @classmethod
+    def setUpClass(cls):
+        missing = _tools_missing()
+        if missing:
+            raise unittest.SkipTest(f"needs {', '.join(missing)}")
+        inline = write_files(render_user_data(worst_raw(), host_files_inline=True))
+        cls.texts = {
+            host_files._abs(rel): inline[host_files._abs(rel)][0] for rel, *_ in host_files.BUNDLE
+        }
+        fetch = write_files(render_user_data(worst_raw(), host_files_ref=FIXTURE_REF))
+        cls.script = fetch[FETCH_PATH][0]
+        cls.pins = pins(cls.script)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, "root")
+        self.serve = os.path.join(self.tmp, "serve")
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(self.root)
+        os.makedirs(bindir)
+        self.prefix = f"{host_files.default_url_base()}/{FIXTURE_REF}"
+        for _sha, _mode, dest, url in self.pins:
+            path = os.path.join(self.serve, url[len(self.prefix) + 1 :])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(self.texts[dest])
+        curl = os.path.join(bindir, "curl")
+        with open(curl, "w", encoding="utf-8") as handle:
+            handle.write(FAKE_CURL)
+        os.chmod(curl, 0o755)
+        self.script_path = os.path.join(self.tmp, "burrow-host-files")
+        with open(self.script_path, "w", encoding="utf-8") as handle:
+            handle.write(self.script)
+        os.chmod(self.script_path, 0o755)
+        self.env = dict(os.environ)
+        self.env.update(
+            PATH=bindir + os.pathsep + os.environ["PATH"],
+            FAKE_SERVE=self.serve,
+            FAKE_PREFIX=self.prefix,
+        )
+        self.env[host_files.ROOT_ENV] = self.root
+        self.marker = self.root + host_files.FAILED_MARKER
+
+    def run_script(self, *args, **env):
+        e = dict(self.env)
+        e.update(env)
+        return subprocess.run(
+            ["bash", self.script_path, *args], env=e, capture_output=True, text=True
+        )
+
+    def installed(self):
+        return [dest for _s, _m, dest, _u in self.pins if os.path.exists(self.root + dest)]
+
+    def test_installs_every_file_byte_identical(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for _sha, mode, dest, _url in self.pins:
+            with self.subTest(dest=dest):
+                with open(self.root + dest, encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), self.texts[dest])
+                self.assertEqual(os.stat(self.root + dest).st_mode & 0o7777, int(mode, 8))
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.run_script("--verify").returncode, 0)
+
+    def test_tampered_file_refused(self):
+        victim = self.pins[3]
+        path = os.path.join(self.serve, victim[3][len(self.prefix) + 1 :])
+        with open(path, "rb") as handle:
+            data = bytearray(handle.read())
+        data[len(data) // 2] ^= 0x01
+        with open(path, "wb") as handle:
+            handle.write(bytes(data))
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"burrow-host-files: FAILED {victim[2]}: sha256 mismatch", result.stderr)
+        self.assertIn(f"(want {victim[0]}, got ", result.stderr)
+        self.assertTrue(os.path.exists(self.marker))
+        with open(self.marker, encoding="utf-8") as handle:
+            self.assertIn(f"FAILED {victim[2]}", handle.read())
+        self.assertEqual(self.installed(), [], "all or nothing: no file may land")
+
+    def test_fetch_failure_refused(self):
+        result = self.run_script(FAKE_EXIT="22")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"FAILED {self.pins[0][2]}: download failed", result.stderr)
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertEqual(self.installed(), [])
+
+    def test_verify_refuses_missing_and_changed(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        changed, missing = self.pins[0][2], self.pins[-1][2]
+        with open(self.root + changed, "a", encoding="utf-8") as handle:
+            handle.write("# edited\n")
+        result = self.run_script("--verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"FAILED {changed}: sha256 mismatch", result.stderr)
+        with open(self.root + changed, "w", encoding="utf-8") as handle:
+            handle.write(self.texts[changed])
+        self.assertEqual(self.run_script("--verify").returncode, 0)
+        os.unlink(self.root + missing)
+        result = self.run_script("--verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"FAILED {missing}: missing", result.stderr)
+        self.assertFalse(os.path.exists(self.marker), "--verify reports; it writes no marker")
+
+    def test_verify_before_any_fetch_refuses(self):
+        result = self.run_script("--verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"FAILED {self.pins[0][2]}: missing", result.stderr)
+
+
+class GateAndResolution(unittest.TestCase):
+    def test_non_fetch_renders_unchanged(self):
+        # Every golden except do-droplet-support is byte-identical with or
+        # without a host-files ref: fetch mode only applies to support renders.
+        import test_render
+
+        for case, path in sorted(test_render.GOLDEN_CASES.items()):
+            if case == "do-droplet-support":
+                continue
+            with self.subTest(case=case):
+                redacted = build(
+                    test_render.manifest_from(path),
+                    registry_auth=test_render.GOLDEN_REGISTRY_AUTH.get(case),
+                    customer_secrets=test_render.GOLDEN_CUSTOMER_SECRETS.get(case),
+                    host_files_ref=FIXTURE_REF,
+                ).redacted()
+                ud = test_render.decode_gz_entries(redacted["user-data"])
+                with open(
+                    os.path.join(test_render.GOLDEN, case, "user-data"), encoding="utf-8"
+                ) as handle:
+                    self.assertEqual(ud, handle.read())
+                self.assertNotIn(host_files.FETCH_BIN, ud)
+
+    def test_preloaded_support_render_stays_inline(self):
+        raw = worst_raw()
+        raw["images"]["source"] = "preloaded"
+        ud = render_user_data(raw, host_files_ref=FIXTURE_REF)
+        self.assertNotIn(host_files.FETCH_BIN, ud)
+        self.assertIn(f"{templates.INSTALL_ROOT}/bin/burrow-update", write_files(ud))
+
+    def test_ref_resolution(self):
+        self.assertEqual(host_files.resolve_ref(FIXTURE_REF), FIXTURE_REF)
+        for bad in ("main", FIXTURE_REF[:12], FIXTURE_REF.upper()):
+            with self.subTest(ref=bad), self.assertRaises(RenderError) as ctx:
+                host_files.resolve_ref(bad)
+            self.assertEqual(ctx.exception.code, "invalid_value")
+        with tempfile.TemporaryDirectory() as tmp:
+            core_ref = os.path.join(tmp, "CORE_REF")
+            with open(core_ref, "w", encoding="utf-8") as handle:
+                handle.write("fedcba9876543210fedcba9876543210fedcba98\n")
+            with mock.patch.object(host_files, "CORE_REF_FILE", core_ref):
+                self.assertEqual(
+                    host_files.resolve_ref(), "fedcba9876543210fedcba9876543210fedcba98"
+                )
+                # An explicit ref wins over the file.
+                self.assertEqual(host_files.resolve_ref(FIXTURE_REF), FIXTURE_REF)
+            absent = os.path.join(tmp, "absent")
+            with (
+                mock.patch.object(host_files, "CORE_REF_FILE", absent),
+                mock.patch.object(host_files, "_git_repo", return_value=False),
+            ):
+                with self.assertRaises(RenderError) as ctx:
+                    host_files.resolve_ref()
+                self.assertEqual(ctx.exception.code, "host_files_ref_required")
+                self.assertEqual(ctx.exception.path, "--host-files-ref")
+                # The render refuses too, but only when fetch mode applies.
+                with self.assertRaises(RenderError) as ctx:
+                    render_user_data(worst_raw())
+                self.assertEqual(ctx.exception.code, "host_files_ref_required")
+                raw = worst_raw()
+                del raw["support"]
+                self.assertNotIn(host_files.FETCH_BIN, render_user_data(raw))
+
+    def test_self_check_refuses_a_ref_whose_files_differ(self):
+        if not host_files._git_repo():
+            self.skipTest("no git checkout (the installer CI container has none)")
+        result = subprocess.run(
+            ["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, text=True
+        )
+        ref = result.stdout.strip()
+        repo_path = host_files.BUNDLE[0][1]
+        with self.assertRaises(RenderError) as ctx:
+            host_files.self_check(ref, {repo_path: "not the committed bytes\n"})
+        self.assertEqual(ctx.exception.code, "host_files_ref_mismatch")
+        self.assertEqual(ctx.exception.path, repo_path)
+        # An unknown commit (a fixture ref) is skipped: the boot fetch still checks.
+        host_files.self_check(FIXTURE_REF, {repo_path: "anything\n"})
+
+    def test_https_only_url_base(self):
+        self.assertTrue(host_files.default_url_base().startswith("https://"))
+        self.assertEqual(
+            host_files.resolve_url_base("https://mirror.example.test/core/"),
+            "https://mirror.example.test/core",
+        )
+        for bad in ("http://mirror.example.test/core", "ftp://x", "file:///srv", "https://"):
+            with self.subTest(base=bad), self.assertRaises(RenderError) as ctx:
+                host_files.resolve_url_base(bad)
+            self.assertEqual(ctx.exception.path, "--host-files-url-base")
+        ud = render_user_data(
+            worst_raw(),
+            host_files_ref=FIXTURE_REF,
+            host_files_url_base="https://mirror.example.test/core",
+        )
+        for _sha, _mode, _dest, url in pins(write_files(ud)[FETCH_PATH][0]):
+            self.assertTrue(url.startswith(f"https://mirror.example.test/core/{FIXTURE_REF}/"))
+
+
+if __name__ == "__main__":
+    unittest.main()

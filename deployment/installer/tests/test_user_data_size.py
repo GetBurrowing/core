@@ -98,15 +98,28 @@ def valid(raw):
     return normalized
 
 
+# A fixed fixture core commit for fetch mode (burrow_install/host_files.py):
+# the installer CI container has no git to read one from. Not a real commit.
+HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
+
+
 def user_data_bytes(raw, customer_secrets=None):
-    rendered = build(valid(raw), registry_auth=REGISTRY_AUTH, customer_secrets=customer_secrets)
+    rendered = build(
+        valid(raw),
+        registry_auth=REGISTRY_AUTH,
+        customer_secrets=customer_secrets,
+        host_files_ref=HOST_FILES_REF,
+    )
     return len(rendered.files["user-data"][0].encode())
 
 
 class HostedUserDataSize(unittest.TestCase):
     def assert_fits(self, plan, size):
         # Positive control: an empty or truncated render must not pass as "small".
-        self.assertGreater(size, 32 * 1024, f"{plan}: user-data implausibly small")
+        # Fetch mode (burrow_install/host_files.py) took both guarded plans to
+        # 18-21 KB, so the floor is 16 KiB (it was 32 KiB with every host
+        # script inline).
+        self.assertGreater(size, 16 * 1024, f"{plan}: user-data implausibly small")
         self.assertLessEqual(
             size,
             LIMIT,
