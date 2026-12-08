@@ -29,6 +29,7 @@ from test_render import (
     GOLDEN,
     GOLDEN_CASES,
     GOLDEN_CUSTOMER_SECRETS,
+    GOLDEN_HOST_FILES_REF,
     GOLDEN_REGISTRY_AUTH,
     manifest_from,
 )
@@ -113,6 +114,7 @@ def render_case(case):
         manifest_from(GOLDEN_CASES[case]),
         registry_auth=GOLDEN_REGISTRY_AUTH.get(case),
         customer_secrets=GOLDEN_CUSTOMER_SECRETS.get(case),
+        host_files_ref=GOLDEN_HOST_FILES_REF,
     )
     return rendered.files["user-data"][0]
 
@@ -125,7 +127,12 @@ def render_worst_hosted_plan():
         supplied = os.path.join(tmp, "customer.env")
         with open(supplied, "w", encoding="utf-8") as handle:
             handle.write(CUSTOMER_SECRETS)
-        rendered = build(valid(raw), registry_auth=REGISTRY_AUTH, customer_secrets=supplied)
+        rendered = build(
+            valid(raw),
+            registry_auth=REGISTRY_AUTH,
+            customer_secrets=supplied,
+            host_files_ref=GOLDEN_HOST_FILES_REF,
+        )
     return rendered.files["user-data"][0]
 
 

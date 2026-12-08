@@ -61,6 +61,9 @@ CA_LINE = (
 CA_LINE_2 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f next"
 GRANT_KEY = "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8="
 DO_USER_DATA_MAX = 65536
+# A fixed fixture core commit for fetch mode (burrow_install/host_files.py);
+# the installer CI container has no git to read one from. Not a real commit.
+HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
 
 
 def raw(path=SUPPORT_FIXTURE):
@@ -80,6 +83,7 @@ def codes(manifest_raw):
 
 
 def render(manifest_raw, **kwargs):
+    kwargs.setdefault("host_files_ref", HOST_FILES_REF)
     return build(valid(manifest_raw), registry_auth=REGISTRY_AUTH, **kwargs)
 
 
@@ -271,6 +275,9 @@ class RenderTest(unittest.TestCase):
     def setUpClass(cls):
         cls.with_ = render(raw())
         cls.without = render(without_support(raw()))
+        # The same render with the host scripts kept in user-data, as an
+        # images.source = "preloaded" install ships them (no fetch mode).
+        cls.inline = render(raw(), host_files_inline=True)
 
     def test_00_positive_control_support_renders_env_and_host_files(self):
         env, _ = core_env(self.with_)
@@ -329,10 +336,11 @@ class RenderTest(unittest.TestCase):
 
     def test_compressed_scripts_decode_to_the_shipped_files(self):
         # Only the support scripts: the render compresses other host files
-        # too (templates.COMPRESSED_FILES).
+        # too (templates.COMPRESSED_FILES). Inline only: in fetch mode they
+        # are fetched at first boot (test_host_files.py).
         entries = {
             path: text
-            for path, text in gz_entries(self.with_.files["user-data"][0]).items()
+            for path, text in gz_entries(self.inline.files["user-data"][0]).items()
             if "/burrow-support-" in path
         }
         expected = {
@@ -344,7 +352,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn(
             '"/opt/burrow/bin/burrow-support-agent-shell"\n    owner: "root:root"\n'
             '    permissions: "0755"\n    content: |',
-            self.with_.files["user-data"][0],
+            self.inline.files["user-data"][0],
         )
         self.assertEqual(sorted(entries), sorted(expected))
         for path, source in expected.items():
@@ -356,7 +364,8 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(gzip.decompress(base64.b64decode(templates.gzip_b64("abc\n"))), b"abc\n")
 
     def test_scripts_are_root_owned_executables_and_the_ca_is_public(self):
-        user_data = self.with_.files["user-data"][0]
+        # Inline; fetch mode installs the scripts root 0755 (test_host_files.py).
+        user_data = self.inline.files["user-data"][0]
         for path, mode in (
             ("/opt/burrow/bin/burrow-support-principals", "0755"),
             ("/opt/burrow/bin/burrow-support-shell", "0755"),
@@ -810,7 +819,9 @@ class ComposePatchTest(unittest.TestCase):
                     with_ = copy.deepcopy(base)
                     with_["support"] = raw()["support"]
                     m = valid(with_)
-                    fresh = build(m, registry_auth=REGISTRY_AUTH).files["compose.yaml"][0]
+                    fresh = build(
+                        m, registry_auth=REGISTRY_AUTH, host_files_ref=HOST_FILES_REF
+                    ).files["compose.yaml"][0]
                     patched = patch(plain.files["compose.yaml"][0], m)
                     self.assertNotEqual(patched, plain.files["compose.yaml"][0])
                     self.assertEqual(patched, fresh)

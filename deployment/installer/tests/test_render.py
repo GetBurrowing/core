@@ -91,6 +91,10 @@ GOLDEN_CASES = {
     # test_meetings_relay_render.py covers the rest.
     "do-droplet-meetings-relay": os.path.join(RENDER_FIXTURES, "do-droplet-meetings-relay.toml"),
 }
+# The core commit a support render fetches its host scripts from at first
+# boot (burrow_install/host_files.py): fixed, so goldens do not move per
+# commit, and the installer CI container has no git to read one from.
+GOLDEN_HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
 # images.source = "registry" cases need a (fake) pull credential to render.
 GOLDEN_REGISTRY_AUTH = {
     "do-droplet": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
@@ -220,6 +224,7 @@ class GoldenTest(PositiveControlMixin, unittest.TestCase):
             manifest_from(GOLDEN_CASES[case]),
             registry_auth=GOLDEN_REGISTRY_AUTH.get(case),
             customer_secrets=GOLDEN_CUSTOMER_SECRETS.get(case),
+            host_files_ref=GOLDEN_HOST_FILES_REF,
         ).redacted()
         redacted = {rel: decode_gz_entries(text) for rel, text in redacted.items()}
         golden_dir = os.path.join(GOLDEN, case)
@@ -1414,14 +1419,13 @@ class FeedbackRenderTest(PositiveControlMixin, unittest.TestCase):
     def build_kwargs(self, path):
         for case, fixture in GOLDEN_CASES.items():
             if fixture == path:
-                kwargs = {}
+                kwargs = {"host_files_ref": GOLDEN_HOST_FILES_REF}
                 if case in GOLDEN_REGISTRY_AUTH:
                     kwargs["registry_auth"] = GOLDEN_REGISTRY_AUTH[case]
                 if case in GOLDEN_CUSTOMER_SECRETS:
                     kwargs["customer_secrets"] = GOLDEN_CUSTOMER_SECRETS[case]
-                if kwargs:
-                    return kwargs
-        return {}
+                return kwargs
+        return {"host_files_ref": GOLDEN_HOST_FILES_REF}
 
     def core_block(self, rendered):
         return _compose_services(rendered.files["compose.yaml"][0])["core-platform"]
@@ -1579,7 +1583,7 @@ class SharingRenderTest(PositiveControlMixin, unittest.TestCase):
             raw.setdefault("backup", {})["hosted_opt_out"] = True
         if sharing is not None:
             raw["sharing"] = sharing
-        return build(valid(raw))
+        return build(valid(raw), host_files_ref=GOLDEN_HOST_FILES_REF)
 
     def core_block(self, rendered):
         return _compose_services(rendered.files["compose.yaml"][0])["core-platform"]

@@ -59,6 +59,17 @@ provider's **user data** (cloud-init) field. Add your ssh key in the provider's 
 At first boot the server installs Docker, writes the install under `/opt/burrow`, pulls the
 images and starts the stack as `burrow-stack.service`. This takes a few minutes.
 
+A render with vendor support access (a `[support]` block, images not preloaded) keeps its
+user-data small by fetching its host scripts at first boot from the core commit it was rendered
+from, each checked against a sha256 written into user-data. The server needs outbound https at
+first boot for this, as it does for the images. A failed or mismatched fetch stops the install:
+`sudo systemctl status burrow-stack` and `/var/lib/burrow/host-files.failed` name the file. The
+stack starts only after a completed fetch (`/var/lib/burrow/host-files.ok`); it does not rehash
+the files on each start. To compare the installed files with their pins by hand, run
+`sudo /opt/burrow/bin/burrow-host-files --verify`. A fork
+renders with `--host-files-ref <commit sha>` and `--host-files-url-base <https raw-file URL>` so the
+server fetches from the fork instead.
+
 ## 6. Check it is up
 
 ```bash
