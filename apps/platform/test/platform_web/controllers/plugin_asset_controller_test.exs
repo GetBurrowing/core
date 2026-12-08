@@ -105,6 +105,29 @@ defmodule PlatformWeb.PluginAssetControllerTest do
       assert again.resp_body == ""
     end
 
+    # Task 01a25388 stage 4: a request carrying the plugin's current load
+    # stamp names one version of the file, so a revisit to the plugin's page
+    # can apply its stylesheet without a revalidation round trip.
+    test "a request with the current load stamp is cacheable; any other revalidates",
+         %{conn: conn} do
+      stamp = Platform.Plugins.Assets.stamp("counter")
+      assert stamp > 0
+      url = Platform.Plugins.Assets.url("counter", "plugin.css")
+      assert url == "/plugin-assets/counter/plugin.css?v=#{stamp}"
+
+      current = get(conn, url)
+      assert current.status == 200
+      assert get_resp_header(current, "cache-control") == ["private, max-age=31536000, immutable"]
+
+      for other <- [
+            "/plugin-assets/counter/plugin.css",
+            "/plugin-assets/counter/plugin.css?v=#{stamp - 1}",
+            "/plugin-assets/counter/plugin.css?v=x"
+          ] do
+        assert conn |> get(other) |> get_resp_header("cache-control") == ["no-cache"], other
+      end
+    end
+
     test "the ETag changes when the plugin is reloaded with a changed file",
          %{conn: conn, root: root} do
       [before] = conn |> get("/plugin-assets/counter/plugin.js") |> get_resp_header("etag")

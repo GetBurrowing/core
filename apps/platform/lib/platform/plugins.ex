@@ -72,6 +72,36 @@ defmodule Platform.Plugins do
     end
   end
 
+  @doc """
+  Whether the root layout links the plugin kit stylesheet
+  (`Platform.Plugins.Kit.stylesheet_url/0`) in the document head for `user`
+  (task 01a25388).
+
+  True only when (a) at least one runtime plugin is on and (b) `user` is a
+  signed-in, non-external user. (a) is a `:persistent_term` read and is
+  checked first, so an install without plugins pays nothing more and its
+  pages stay byte-identical. (b) because `GET /plugin-kit/kit.css` sits
+  behind sign-in and answers 404 to an external user
+  (`PlatformWeb.PluginAssetController`): linking it on a signed-out page or
+  for a guest would fetch a redirect or a 404 on every page.
+
+  (b) reads the user's preloaded `org_memberships` (the signed-in user in
+  the root layout's assigns comes from `Platform.Accounts.get_user/1`, which
+  preloads them), so it issues no query. Only a user struct whose
+  memberships are not loaded falls back to `Platform.Tenancy.external_user?/1`.
+  """
+  @spec kit_in_head?(term()) :: boolean()
+  def kit_in_head?(%{id: id} = user) when is_binary(id) do
+    Registry.active_entries() != [] and not external?(user)
+  end
+
+  def kit_in_head?(_user), do: false
+
+  defp external?(%{org_memberships: memberships}) when is_list(memberships),
+    do: Enum.any?(memberships, &(Map.get(&1, :external) == true))
+
+  defp external?(user), do: Platform.Tenancy.external_user?(user)
+
   @doc "Whether plugin `name` is known to this install (on, off, or stored)."
   @spec known?(String.t()) :: boolean()
   def known?(name) when is_binary(name), do: Registry.status(name) != nil
