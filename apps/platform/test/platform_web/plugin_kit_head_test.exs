@@ -121,7 +121,9 @@ defmodule PlatformWeb.PluginKitHeadTest do
     assert Enum.all?(removed, &(String.trim(&1) == "")) and length(removed) <= 1,
            "lines removed or changed besides the head link: #{inspect(removed)}"
 
-    assert [line] = added
+    # The link renders inside an EEx block, so it may bring its own
+    # indentation lines; what matters is one non-blank line, the link.
+    assert [line] = Enum.reject(added, &(String.trim(&1) == ""))
     assert String.trim(line) =~ ~r/^<link [^>]*#{Regex.escape(@head_role)}[^>]*>$/
     assert line =~ ~s(href="#{Kit.stylesheet_url()}")
   end

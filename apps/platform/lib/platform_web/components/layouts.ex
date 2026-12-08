@@ -525,22 +525,6 @@ defmodule PlatformWeb.Layouts do
   """
   def plugin_kit_in_head?(assigns), do: Platform.Plugins.kit_in_head?(signed_in_user(assigns))
 
-  @doc """
-  The root layout head's plugin kit link (task 01a25388): the `<link>` when
-  `plugin_kit_in_head?/1`, else nothing at all, not even whitespace.
-  """
-  def plugin_kit_head_link(assigns) do
-    if plugin_kit_in_head?(assigns) do
-      assigns = %{href: Platform.Plugins.Kit.stylesheet_url()}
-
-      ~H"""
-      <link rel="stylesheet" href={@href} data-role="plugin-kit-css-head" />
-      """
-    else
-      ""
-    end
-  end
-
   # The BRIDGE for LiveView routes (task 01a1557a stage 3). A LiveView's dead
   # render hands the root layout conn.assigns merged with the socket's
   # assigns, and `PlatformWeb.ShellLive.on_mount/4` overwrites
