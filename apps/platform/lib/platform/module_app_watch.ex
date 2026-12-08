@@ -69,6 +69,29 @@ defmodule Platform.ModuleAppWatch do
     |> Enum.uniq()
   end
 
+  @doc """
+  Each module application's state, `%{app_name => "running" | "stopped"}`
+  (task 01a252b4), read by `GET /health`.
+
+  The applications are `module_apps(modules)`, so a module that is not in the
+  build (not configured, or no loaded application owns it) is ABSENT, never
+  "stopped". "running" iff the application is in
+  `Application.started_applications/0`; a configured, loaded application that
+  is not started (its top supervisor gave up) reads "stopped". Pure: no call
+  to the watcher process, which is not started everywhere and holds no state
+  for a stopped application.
+  """
+  @spec states([module()]) :: %{String.t() => String.t()}
+  def states(modules \\ Platform.Extensions.builtins()) do
+    started = Application.started_applications()
+
+    modules
+    |> module_apps()
+    |> Map.new(fn app ->
+      {Atom.to_string(app), if(List.keymember?(started, app, 0), do: "running", else: "stopped")}
+    end)
+  end
+
   @impl true
   def init(opts) do
     state = %{
