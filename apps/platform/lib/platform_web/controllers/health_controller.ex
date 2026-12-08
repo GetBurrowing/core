@@ -41,6 +41,16 @@ defmodule PlatformWeb.HealthController do
   # `%{state, reason}`. A wrong key gets the plain body. Status stays 200 and
   # `status` stays "ok" whatever the meetings state: a broken meeting piece
   # must never make a status-only probe restart a working core.
+  #
+  # Optional modules (task 01a252b4): when the build configures modules, the
+  # body also carries `modules: %{app_name => "running" | "stopped"}`
+  # (`Platform.ModuleAppWatch.states/0`), read from the configured extensions
+  # and `Application.started_applications/0`. A module not in the build is
+  # absent, never "stopped"; with no modules the key is omitted, so a
+  # core-only body is unchanged. Status stays 200 and `status` stays "ok"
+  # whatever a module's state: a stopped module leaves core serving
+  # (0055-extension-contract-and-build-time-modules.md § A module cannot halt
+  # the node), so it must not make a status-only probe restart core.
   def index(conn, params) do
     body = %{
       status: "ok",
@@ -52,6 +62,12 @@ defmodule PlatformWeb.HealthController do
       case Platform.Updates.health_summary() do
         %{} = update -> Map.put(body, :update, update)
         nil -> body
+      end
+
+    body =
+      case module_states() do
+        states when map_size(states) > 0 -> Map.put(body, :modules, states)
+        _ -> body
       end
 
     body =
@@ -80,6 +96,12 @@ defmodule PlatformWeb.HealthController do
     Readiness.public_view(Readiness.summary())
   rescue
     _ -> %{status: "down", pieces: %{}}
+  end
+
+  defp module_states do
+    Platform.ModuleAppWatch.states()
+  rescue
+    _ -> %{}
   end
 
   defp key_matches?(conn),

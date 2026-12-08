@@ -160,4 +160,52 @@ defmodule Platform.ModuleAppWatchTest do
     assert ModuleAppWatch.module_apps([Platform.Extensions, NoSuchModule.Extension]) == []
     assert ModuleAppWatch.module_apps([ExUnit.Case, ExUnit.Assertions]) == [:ex_unit]
   end
+
+  describe "states/1 (task 01a252b4)" do
+    # Its own owning module: the other cases load concurrent probe apps that
+    # all list ProbeApp, so :application.get_application(ProbeApp) is shared.
+    defmodule StatesProbe do
+      @moduledoc false
+    end
+
+    test "a configured module's application reads running, then stopped after a give-up" do
+      app = :"module_app_states_probe_#{System.unique_integer([:positive])}"
+
+      :ok =
+        :application.load(
+          {:application, app,
+           [
+             description: ~c"probe",
+             vsn: ~c"1",
+             modules: [StatesProbe],
+             registered: [],
+             applications: [:kernel, :stdlib],
+             mod: {ProbeApp, []}
+           ]}
+        )
+
+      on_exit(fn ->
+        _ = Application.stop(app)
+        _ = :application.unload(app)
+      end)
+
+      key = Atom.to_string(app)
+
+      # Loaded but not started: in the build, not running.
+      assert ModuleAppWatch.states([StatesProbe]) == %{key => "stopped"}
+
+      start_app!(app)
+      assert ModuleAppWatch.states([StatesProbe]) == %{key => "running"}
+
+      capture_log(fn -> give_up!(app) end)
+      assert ModuleAppWatch.states([StatesProbe]) == %{key => "stopped"}
+    end
+
+    test "a module no application owns is absent, and no modules is an empty map" do
+      assert ModuleAppWatch.states([NoSuchModule.Extension]) == %{}
+      assert ModuleAppWatch.states([Platform.Extensions]) == %{}
+      assert ModuleAppWatch.states([]) == %{}
+      assert ModuleAppWatch.states([ExUnit.Case]) == %{"ex_unit" => "running"}
+    end
+  end
 end
