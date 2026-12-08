@@ -2144,8 +2144,10 @@ jobs:
   fetch-script-tests:
     name: Fetch script (shellcheck + harness)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 1
     steps:
+      - name: Scratch control - overrun the job limit
+        run: sleep 150
       - uses: actions/checkout@v5
 
       # Preinstalled on the GitHub-hosted image. Absent is a failure, never a
