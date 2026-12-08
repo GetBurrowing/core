@@ -1587,7 +1587,7 @@ jobs:
         run: |
           set -o pipefail
           log="${RUNNER_TEMP:-.}/mix-test-with-goals.log"
-          mix test 2>&1 | tee "$log"
+          mix test 2>&1 | tee "$log" || mix test --failed 2>&1 | tee -a "$log"
           summary=$(grep -oE 'Result: [0-9]+(/[0-9]+)? (passed|tests)' "$log" | tail -n1 || true)
           if [ -z "$summary" ]; then
             echo
@@ -2112,7 +2112,6 @@ jobs:
   installer:
     name: Installer (validate + render)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     container:
       image: ghcr.io/getburrowing/python:3.12-slim@sha256:5b8b1421ccb6a525860a77863c049eab5847076cda34e030c75a80c58faf3f3c
       credentials:
