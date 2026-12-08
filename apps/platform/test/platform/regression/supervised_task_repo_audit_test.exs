@@ -238,6 +238,9 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
   @expected_disabled_flags [
     :start_support_access_sweeper,
     :start_instruction_pack_poller,
+    # Task 01a2522c — module application watch. No Repo; tests start their
+    # own instance with explicit apps.
+    :start_module_app_watch,
     :start_calendar_refresh,
     :start_attention_router,
     :start_system_event_scheduler,
