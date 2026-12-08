@@ -12,15 +12,16 @@ defmodule Platform.Rollup.LinkOwnerExitControlTest do
   proxy's `:DOWN`. A checkout queued at the manager AHEAD of that `:DOWN` is
   redirected to a proxy that is already gone, and
   `DBConnection.Holder.checkout/3` exits `{:noproc, {DBConnection.Holder,
-  :checkout, _}}`. `Link.load/0` rescues raises only, so the exit reaches the
-  caller.
+  :checkout, _}}`. Before stage 2 `Link.load/0` rescued raises only, so the
+  exit reached the caller and crashed the render.
 
   The control makes that ordering deterministic: it suspends the manager
   (`:sys.suspend/1`), waits until the client's checkout message sits in the
   manager's mailbox, stops the owner, waits for the proxy to die, and only
-  then resumes the manager. Test 1 asserts the CURRENT behaviour (the exit);
-  the two negative controls show the exit needs both the dead owner and the
-  cold cache.
+  then resumes the manager. Test 1 is the regression test: the exit now
+  degrades to `false`, caches nothing and logs one `load_failed exit` line
+  (stage 1 asserted the exit itself on the same sequence). The two negative
+  controls show the failure needs both the dead owner and the cold cache.
 
   This reaches into internals on purpose: the pool manager pid is the adapter
   meta's `:pid` (what `Ecto.Adapters.SQL.Sandbox` itself hands to
@@ -36,6 +37,8 @@ defmodule Platform.Rollup.LinkOwnerExitControlTest do
   """
 
   use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Platform.Repo
@@ -72,38 +75,44 @@ defmodule Platform.Rollup.LinkOwnerExitControlTest do
     {:ok, manager: manager}
   end
 
-  test "owner exits under a queued checkout: Link.parent?/0 exits no process", %{
+  test "owner exits under a queued checkout: Link.parent?/0 degrades to false", %{
     manager: manager
   } do
     owner = Sandbox.start_owner!(Repo, shared: true)
     proxy = proxy_for(manager, owner)
     Link.reset_cache()
+    parent = self()
 
-    task =
-      try do
-        :ok = :sys.suspend(manager)
-        task = Task.async(&catching_parent?/0)
-        await_queued_checkout(manager, task.pid)
+    log =
+      capture_log(fn ->
+        task =
+          try do
+            :ok = :sys.suspend(manager)
+            task = Task.async(&catching_parent?/0)
+            await_queued_checkout(manager, task.pid)
 
-        proxy_ref = Process.monitor(proxy)
-        :ok = Sandbox.stop_owner(owner)
-        assert_receive {:DOWN, ^proxy_ref, :process, ^proxy, _}, 1_000
+            proxy_ref = Process.monitor(proxy)
+            :ok = Sandbox.stop_owner(owner)
+            assert_receive {:DOWN, ^proxy_ref, :process, ^proxy, _}, 1_000
 
-        task
-      after
-        safe_resume(manager)
-      end
+            task
+          after
+            safe_resume(manager)
+          end
 
-    assert {:exit, {:noproc, {DBConnection.Holder, :checkout, _}}, stack} =
-             Task.await(task, 5_000)
+        send(parent, {:result, Task.await(task, 5_000)})
+      end)
 
-    assert Enum.any?(stack, &match?({Platform.Rollup.Link, :load, 0, _}, &1)),
-           "no Platform.Rollup.Link.load/0 frame in:\n" <> Exception.format_stacktrace(stack)
+    assert_received {:result, result}
 
-    assert Enum.any?(stack, &match?({Platform.Vault, :get, 2, _}, &1)),
-           "no Platform.Vault.get/2 frame in:\n" <> Exception.format_stacktrace(stack)
+    # Before the fix this was {:exit, {:noproc, {DBConnection.Holder, :checkout, _}}, stack}
+    # raised through Platform.Vault.get/2 and Platform.Rollup.Link.load/0.
+    assert result == {:ok, false}, "expected {:ok, false}, got: " <> describe(result)
 
+    # A failed read caches nothing, so the next read retries.
     assert :persistent_term.get(@cache_key, :unset) == :unset
+
+    assert length(Regex.scan(~r/\[rollup\] link load_failed exit :noproc/, log)) == 1, log
   end
 
   test "negative control: a live owner does not exit", %{manager: manager} do
@@ -158,6 +167,25 @@ defmodule Platform.Rollup.LinkOwnerExitControlTest do
   catch
     :exit, reason -> {:exit, reason, __STACKTRACE__}
   end
+
+  # On failure, name the exit and its frames (module/function/arity only:
+  # the exit term's own detail carries the pool's options).
+  defp describe({:exit, reason, stack}) do
+    tag =
+      case reason do
+        {r, {m, f, _args}} -> {r, {m, f}}
+        {r, _} when is_atom(r) -> r
+        r when is_atom(r) -> r
+        _ -> :other
+      end
+
+    frames =
+      Enum.map(stack, fn {m, f, a, _} -> {m, f, if(is_list(a), do: length(a), else: a)} end)
+
+    "exit " <> inspect(tag) <> " via " <> inspect(frames, limit: :infinity)
+  end
+
+  defp describe(other), do: inspect(other)
 
   defp proxy_for(manager, owner) do
     assert {:owner, _ref, proxy} = Map.fetch!(:sys.get_state(manager).checkouts, owner)

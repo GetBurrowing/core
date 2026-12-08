@@ -36,6 +36,10 @@ defmodule Platform.Rollup.Link do
   goes back to `null` (an unlinked record is answered for 30 days, then
   `null`), the row is rewritten to the empty state and `state/0` is `:none`.
 
+  A failed read (the database unreachable, whether the pool raises or exits
+  the caller) answers the empty state and caches nothing, so the next read
+  retries.
+
   ## The licence
 
   `licensed?/0` is for the screens only. The curator refuses an unlicensed
@@ -266,10 +270,25 @@ defmodule Platform.Rollup.Link do
 
     cache(state)
   rescue
+    # The database is unreachable: answer from nothing held, cache nothing,
+    # so the next read retries. A raise and an exit are the same failure
+    # arriving by two channels: the pool can also EXIT the caller (e.g. a
+    # checkout redirected to an ownership proxy that has already stopped),
+    # and a render of the rail must not crash on either.
     error ->
       Logger.warning("[rollup] link load_failed #{inspect(error.__struct__)}")
       @empty
+  catch
+    :exit, reason ->
+      Logger.warning("[rollup] link load_failed exit #{inspect(exit_tag(reason))}")
+      @empty
   end
+
+  # Only the reason's leading atom is logged: the full exit term carries the
+  # pool's options.
+  defp exit_tag(reason) when is_atom(reason), do: reason
+  defp exit_tag({reason, _detail}) when is_atom(reason), do: reason
+  defp exit_tag(_reason), do: :other
 
   defp update(fun) do
     :global.trans(@lock, fn ->
