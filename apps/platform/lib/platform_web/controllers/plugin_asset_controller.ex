@@ -32,7 +32,8 @@ defmodule PlatformWeb.PluginAssetController do
 
   `GET /plugin-kit/kit.css` (`kit_css/2`, task 01a24f2c): the plugin kit's
   stylesheet (`Platform.Plugins.Kit.stylesheet/0`), which
-  `PlatformWeb.ExtensionPageLive` links only on a plugin's page. Same rules
+  `PlatformWeb.ExtensionPageLive` links on a plugin's page and the root
+  layout links in the head on a plugins-on install (task 01a25388). Same rules
   as a plugin file: 404 for an external user, `no-cache` with an ETag (the
   stylesheet's version), 304 on a match, `nosniff`.
   """
