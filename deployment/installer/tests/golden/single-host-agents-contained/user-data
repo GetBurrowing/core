@@ -849,16 +849,34 @@ write_files:
 
 
       def write_atomic(path, text, mode):
-          """Write ``text`` beside ``path``, fsync, rename over it, fsync the directory."""
+          """Write ``text`` beside ``path``, fsync, rename over it, fsync the directory.
+
+          When the write, the fsync or the rename fails (ENOSPC on a full disk),
+          the temp file is unlinked and the error re-raised: ``path`` keeps its old
+          bytes and no ``*.tmp.*`` is left behind. A short write is retried until
+          every byte is written, so a truncated temp file is never renamed in.
+          """
           tmp = f"{path}.tmp.{os.getpid()}"
+          data = memoryview(text.encode("utf-8"))
           fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
           try:
-              os.fchmod(fd, mode)
-              os.write(fd, text.encode("utf-8"))
-              os.fsync(fd)
-          finally:
-              os.close(fd)
-          os.replace(tmp, path)
+              try:
+                  os.fchmod(fd, mode)
+                  while data:
+                      written = os.write(fd, data)
+                      if written <= 0:
+                          raise OSError(f"short write to {tmp}")
+                      data = data[written:]
+                  os.fsync(fd)
+              finally:
+                  os.close(fd)
+              os.replace(tmp, path)
+          except BaseException:
+              try:
+                  os.unlink(tmp)
+              except OSError:
+                  pass
+              raise
           dfd = os.open(os.path.dirname(path), os.O_RDONLY)
           try:
               os.fsync(dfd)
@@ -1459,15 +1477,86 @@ write_files:
               self.pin(ref)
               return self.compose_up() and self.healthy(self.commit_of(ref))
 
-          def cleanup_images(self, keep):
-              rc, out, _ = docker(
-                  "image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}", self.cfg["repo"]
-              )
-              if rc != 0:
-                  return
-              for ref in out.split():
-                  if self.cfg["ref_re"].match(ref) and ref not in keep:
-                      docker("image", "rm", ref)  # never `prune -a`
+          def retained_ids(self):
+              """Image IDs prune_images keeps, or None when core-platform cannot be inspected.
+
+              The running image: ``.Image`` of the core-platform container (the
+              argv running_ref runs first). The rollback target: the image ID of
+              state/previous_digest, when that is a configured-repo ref and the
+              image is local.
+              """
+              rc, out, _ = docker("inspect", "--format", "{{.Image}}", CORE_SERVICE)
+              running = out.strip()
+              if rc != 0 or not running:
+                  return None
+              ids = {running}
+              previous = self.previous()
+              if previous and self.cfg["ref_re"].match(previous):
+                  rc, out, _ = docker("image", "inspect", "--format", "{{.Id}}", previous)
+                  if rc == 0 and out.strip():
+                      ids.add(out.strip())
+              return ids
+
+          def prune_images(self):
+              """Remove every superseded core image; runs after every run, never raises.
+
+              IMAGE-RETENTION RULE. Retained = { the image ID of the core-platform
+              container (``docker inspect --format {{.Image}} core-platform``), and
+              the image ID of the rollback target, state/previous_digest (what
+              requested_rollback and auto_rollback switch to), resolved by
+              ``docker image inspect --format {{.Id}} <ref>`` when it is a valid ref
+              and the image is local }. Nothing else survives: after a hold the
+              candidate is deleted. The rule is keyed by image ID, not by
+              ``<repo>@<digest>`` string, so a running image that is untagged,
+              carries no RepoDigest for the configured repo, or is referenced only
+              by digest is still kept, as is every other ref of a retained ID.
+
+              Candidates are the ``<repo>@<digest>`` rows docker lists for the core
+              repo and each rollback repo. One is removed, by that ref (never by
+              bare ID, never ``image prune``, so db_safe still sees the ref), only
+              when it matches the configured refs and its ID is not retained. A
+              ``<none>`` digest row fails the ref match and is left alone.
+
+              FAIL CLOSED: when core-platform cannot be inspected nothing is
+              removed. Records status["last_prune"] = {removed, kept, error}.
+              """
+              removed = kept = 0
+              error = None
+              try:
+                  retained = self.retained_ids()
+                  if retained is None:
+                      error = "core-platform could not be inspected; nothing removed"
+                  else:
+                      seen = set()
+                      failed = 0
+                      for repo in dict.fromkeys([self.cfg["repo"], *self.cfg["rollback_repos"]]):
+                          rc, out, _ = docker(
+                              "image", "ls", "--no-trunc", "--digests",
+                              "--format", "{{.ID}} {{.Repository}}@{{.Digest}}", repo,
+                          )  # fmt: skip
+                          if rc != 0:
+                              error = f"image ls failed for {repo}"
+                              continue
+                          for line in out.splitlines():
+                              image_id, _, name = line.strip().partition(" ")
+                              ref = full_ref(name.strip()) if name.strip() else ""
+                              if not image_id or not self.cfg["ref_re"].match(ref) or ref in seen:
+                                  continue
+                              seen.add(ref)
+                              if image_id in retained:
+                                  kept += 1
+                                  continue
+                              rc, _, _ = docker("image", "rm", ref)
+                              if rc == 0:
+                                  removed += 1
+                              else:
+                                  kept += 1
+                                  failed += 1
+                      if failed and error is None:
+                          error = f"image rm failed for {failed} ref(s)"
+              except Exception as exc:  # noqa: BLE001  a prune never fails the run
+                  error = f"prune failed: {exc}"
+              self.status["last_prune"] = {"removed": removed, "kept": kept, "error": error}
 
           def current_info(self, ref):
               return {"digest": ref, "commit": self.commit_of(ref)} if ref else None
@@ -1534,6 +1623,14 @@ write_files:
           # -- flows ----------------------------------------------------------------
 
           def run(self):
+              """One updater run; prune_images runs after it whatever the result,
+              also when docker() raised Refused (main records that error)."""
+              try:
+                  self.run_once()
+              finally:
+                  self.prune_images()
+
+          def run_once(self):
               if self.mode == "timer":
                   # A path unit that hit its trigger limit stays failed until reset.
                   systemctl("reset-failed", PATH_UNIT)
@@ -1609,7 +1706,6 @@ write_files:
               rc, _, _ = docker("pull", new)
               if rc != 0:
                   self.result("checked", error="pull_failed")
-                  self.cleanup_images({current, self.previous()})
                   return "pull_failed"
               # Irreversible migrations (stage 2's list): new minus running. The new
               # image is read after the pull: there is no way to read a file in an
@@ -1621,24 +1717,19 @@ write_files:
               else:
                   crossing = sorted(new_list - old_list)
               crossed = False
-              # No switch: keep one pull, or each held release stays on disk.
-              keep = {current, self.previous(), new}
               if crossing:
                   if not requested:
+                      # prune_images (run's finally) deletes the pulled candidate.
                       self.result("held_irreversible", pending_irreversible=crossing)
-                      self.cleanup_images(keep)
                       return None
                   # Only Update now crosses, and only after a dump of the database.
                   if self.meeting_hold():
-                      self.cleanup_images(keep)
                       return
                   if self.dump_database() is None:
                       self.result("refused")
-                      self.cleanup_images(keep)
                       return "dump_failed"
                   crossed = True
               if self.meeting_hold():
-                  self.cleanup_images(keep)
                   return
               # previous_digest BEFORE the override changes (fsync in write_atomic).
               write_atomic(self.state_path("previous_digest"), current + "\n", 0o600)
@@ -1653,7 +1744,6 @@ write_files:
                   self.meta["crossed_into"] = new if crossed else None
                   self.result("ok", available=None, pending_irreversible=None, dump=None)
                   self.status["current"] = self.current_info(new)
-                  self.cleanup_images({new, current})
                   return
               self.mark_bad(new)
               if crossed:
