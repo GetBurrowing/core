@@ -1871,17 +1871,11 @@ class LabelTest(UpdaterCase):
         # both go through registry_request (architecture review, stage 2).
         with open(UPDATER, encoding="utf-8") as h:
             tree = ast.parse(h.read())
-        funcs = {
-            n.name: ast.unparse(n)
-            for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef)
-        }
+        funcs = {n.name: ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
         def using(text):
             # A function's own `def name(` line is not a use of it.
-            return {
-                name for name, src in funcs.items() if text in src and text != f"{name}("
-            }
+            return {name for name, src in funcs.items() if text in src and text != f"{name}("}
 
         self.assertEqual(using("urllib.request."), {"_bearer", "_http"})
         self.assertEqual(using("urlopen"), {"_bearer"})

@@ -63,7 +63,7 @@ class ReleaseLabelsTest(unittest.TestCase):
                 self.assertRegex(runtime, r"(?m)^ARG BURROW_IRREVERSIBLE_MIGRATIONS$")
                 self.assertRegex(
                     runtime,
-                    r'(?m)^LABEL burrow\.release\.irreversible-migrations='
+                    r"(?m)^LABEL burrow\.release\.irreversible-migrations="
                     r'"\$\{BURROW_IRREVERSIBLE_MIGRATIONS\}"$',
                 )
 
