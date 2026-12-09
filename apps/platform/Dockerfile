@@ -126,6 +126,13 @@ FROM ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6bae
 # answers without dumping the environment.
 ARG GIT_SHA
 LABEL org.opencontainers.image.revision="${GIT_SHA:-unknown}"
+# The release's irreversible-migrations list as a label, "v1:<versions>"
+# (deployment/release/release_labels.py in CI). The host updater reads it
+# from the image config over the registry API and decides a hold without
+# pulling the image. Built without the arg it is empty, which the updater
+# treats as absent: it pulls and reads /app/release/irreversible-migrations.txt.
+ARG BURROW_IRREVERSIBLE_MIGRATIONS
+LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
 
 # ffmpeg: clip rendering (9:16 crop, burned-in captions, end card) shells
 # out to ffmpeg/ffprobe at runtime. The static build from the `ffmpeg` stage

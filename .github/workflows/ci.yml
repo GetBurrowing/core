@@ -1685,6 +1685,12 @@ jobs:
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # The irreversible-migrations list as an image label (task 01a25c59): the
+      # host updater decides a hold from it without pulling the image.
+      - name: Release labels
+        id: release-labels
+        run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7
@@ -1700,6 +1706,7 @@ jobs:
           # /health reports. On a push event github.sha is the commit being built.
           build-args: |
             GIT_SHA=${{ github.sha }}
+            BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
           # Task 01a1449b: optional BuildKit secret for the ffmpeg stage, which
           # fetches the static tarball from the private vendor-ffmpeg-7.0.2
           # release (falls back to johnvansickle without it).
@@ -1920,6 +1927,12 @@ jobs:
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # The irreversible-migrations list as an image label (task 01a25c59): the
+      # host updater decides a hold from it without pulling the image.
+      - name: Release labels
+        id: release-labels
+        run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"
+
       - name: Build play by digest (no public tags yet)
         id: play-build
         uses: docker/build-push-action@v7
@@ -1930,6 +1943,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=play
           build-args: |
             GIT_SHA=${{ github.sha }}
+            BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
           secrets: |
             gh_token=${{ secrets.GITHUB_TOKEN }}
           outputs: type=image,"name=ghcr.io/getburrowing/core",push-by-digest=true,name-canonical=true,push=true

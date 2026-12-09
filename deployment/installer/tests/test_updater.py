@@ -10,11 +10,13 @@ replaced by a stdlib http.server that answers HEAD with Docker-Content-Digest
 behind an anonymous bearer token.
 """
 
+import ast
 import base64
 import contextlib
 import copy
 import errno
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -192,46 +194,107 @@ out("unhandled\n", 99)
 """
 
 
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
+
+
+def sha(body):
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
 class FakeRegistry:
-    """HEAD /v2/<path>/manifests/<tag> behind an anonymous bearer token."""
+    """An OCI registry behind an anonymous bearer token.
+
+    HEAD /v2/<path>/manifests/<tag> answers Docker-Content-Digest; GET
+    manifests (by tag or digest) serves stored bytes; GET blobs answers 307 to
+    a blob store path (/storage/<digest>) that records whether an
+    Authorization header arrived. ``tamper`` maps a digest to bytes served in
+    its place (bytes that do not hash to the requested digest).
+    """
 
     def __init__(self):
         self.tags = {}
+        self.manifests = {}  # digest -> (media type, bytes)
+        self.blobs = {}  # digest -> bytes
+        self.tamper = {}  # digest -> bytes served instead
         self.requests = []
+        self.blob_auth = []  # Authorization on /v2/.../blobs/<d> (before the redirect)
+        self.storage_auth = []  # Authorization on /storage/<d> (after it)
         registry = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
+            def send_body(self, body, content_type=None):
+                self.send_response(200)
+                if content_type:
+                    self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command == "GET":
+                    self.wfile.write(body)
+
+            def authorized(self):
+                if self.headers.get("Authorization") == "Bearer anon-token":
+                    return True
+                self.send_response(401)
+                realm = f"http://127.0.0.1:{registry.port}/token"
+                self.send_header(
+                    "WWW-Authenticate",
+                    f'Bearer realm="{realm}",service="fake",scope="repository:acme/core:pull"',
+                )
+                self.end_headers()
+                return False
+
+            def not_found(self):
+                self.send_response(404)
+                self.end_headers()
+
             def do_GET(self):
                 registry.requests.append(("GET", self.path))
                 if self.path.startswith("/token"):
-                    body = json.dumps({"token": "anon-token"}).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                    self.send_body(json.dumps({"token": "anon-token"}).encode())
                     return
+                m = re.match(r"^/storage/(sha256:[0-9a-f]{64})$", self.path)
+                if m:
+                    registry.storage_auth.append(self.headers.get("Authorization"))
+                    dg = m.group(1)
+                    if dg not in registry.blobs:
+                        return self.not_found()
+                    return self.send_body(registry.tamper.get(dg, registry.blobs[dg]))
+                m = re.match(r"^/v2/(.+)/blobs/(sha256:[0-9a-f]{64})$", self.path)
+                if m:
+                    registry.blob_auth.append(self.headers.get("Authorization"))
+                    if not self.authorized():
+                        return
+                    self.send_response(307)
+                    location = f"http://127.0.0.1:{registry.port}/storage/{m.group(2)}"
+                    self.send_header("Location", location)
+                    self.end_headers()
+                    return
+                m = re.match(r"^/v2/(.+)/manifests/([^/]+)$", self.path)
+                if m:
+                    if not self.authorized():
+                        return
+                    ref = m.group(2)
+                    dg = ref if ref.startswith("sha256:") else registry.tags.get(ref)
+                    if dg not in registry.manifests:
+                        return self.not_found()
+                    media, body = registry.manifests[dg]
+                    return self.send_body(registry.tamper.get(dg, body), media)
                 self.send_response(405)
                 self.end_headers()
 
             def do_HEAD(self):
                 registry.requests.append(("HEAD", self.path))
-                if self.headers.get("Authorization") != "Bearer anon-token":
-                    self.send_response(401)
-                    realm = f"http://127.0.0.1:{registry.port}/token"
-                    self.send_header(
-                        "WWW-Authenticate",
-                        f'Bearer realm="{realm}",service="fake",scope="repository:acme/core:pull"',
-                    )
-                    self.end_headers()
+                if not self.authorized():
                     return
                 m = re.match(r"^/v2/(.+)/manifests/([^/]+)$", self.path)
                 found = m and registry.tags.get(m.group(2))
                 if not found:
-                    self.send_response(404)
-                    self.end_headers()
+                    self.not_found()
                     return
                 self.send_response(200)
                 self.send_header("Docker-Content-Digest", found)
@@ -248,6 +311,60 @@ class FakeRegistry:
 
     def heads(self):
         return [p for m, p in self.requests if m == "HEAD"]
+
+    def gets(self, kind):
+        """GET paths of ``kind`` ("manifests" or "blobs") under /v2."""
+        return [p for m, p in self.requests if m == "GET" and f"/{kind}/" in p]
+
+    def config_blob(self, labels):
+        body = json.dumps(
+            {"architecture": "amd64", "os": "linux", "config": {"Labels": labels}}
+        ).encode()
+        self.blobs[sha(body)] = body
+        return sha(body)
+
+    def arch_manifest(self, config_digest, arch, layers=(1000, 2000)):
+        body = json.dumps({
+            "schemaVersion": 2,
+            "mediaType": OCI_MANIFEST,
+            "config": {"mediaType": OCI_CONFIG, "digest": config_digest, "size": 1},
+            "layers": [
+                {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                 "digest": digest(str(i)), "size": size}
+                for i, size in enumerate(layers)
+            ],
+            "annotations": {"arch": arch},
+        }).encode()  # fmt: skip
+        self.manifests[sha(body)] = (OCI_MANIFEST, body)
+        return sha(body)
+
+    def publish(self, tag, labels):
+        """A multi-arch release whose image config carries ``labels``.
+
+        Returns {"index", "config", <arch>: manifest digest}; the tag points
+        at the index, whose first entry is an attestation (unknown/unknown).
+        """
+        config = self.config_blob(labels)
+        out = {"config": config}
+        entries = [{
+            "mediaType": OCI_MANIFEST,
+            "digest": self.arch_manifest(self.config_blob({}), "attestation"),
+            "size": 1,
+            "platform": {"os": "unknown", "architecture": "unknown"},
+        }]  # fmt: skip
+        for arch in ("amd64", "arm64"):
+            out[arch] = self.arch_manifest(config, arch)
+            entries.append({
+                "mediaType": OCI_MANIFEST, "digest": out[arch], "size": 1,
+                "platform": {"os": "linux", "architecture": arch},
+            })  # fmt: skip
+        index = json.dumps(
+            {"schemaVersion": 2, "mediaType": OCI_INDEX, "manifests": entries}
+        ).encode()
+        self.manifests[sha(index)] = (OCI_INDEX, index)
+        out["index"] = sha(index)
+        self.tags[tag] = out["index"]
+        return out
 
 
 def env_text(channel="stable", flavour="core", repo=REPO, rollback="", health=0, stale=12):
@@ -1602,6 +1719,178 @@ class PruneTest(UpdaterCase):
         self.assertEqual(status["last_prune"], {"removed": 1, "kept": 1, "error": None})
 
 
+class LabelTest(UpdaterCase):
+    """A hold decided from release labels, without a pull (core task 01a25c59 stage 2).
+
+    The release names its irreversible migrations in an image config label;
+    the updater reads the config over the registry API (every hop
+    sha256-verified) and holds without pulling. Without the label it pulls,
+    reads the file, and caches the verdict for that digest.
+    """
+
+    CROSSING = "v1:20260101_a,20261101_b"
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def release(self, labels, irreversible=("20260101_a", "20261101_b")):
+        """Publish a release with ``labels``; its image is in the registry only."""
+        rel = self.registry.publish("core-stable", labels)
+        ref = f"{REPO}@{rel['index']}"
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.world.setdefault("remote", {})["id-rel"] = image(ref, "re1ea5e", list(irreversible))
+        self.save_world()
+        return rel, ref
+
+    def runs_naming(self, ref):
+        return [c["argv"] for c in self.calls(["run"]) if ref in c["argv"]]
+
+    def local_refs(self):
+        return {r for img in self.load_world()["images"].values() for r in img["refs"]}
+
+    def test_a_hold_decided_from_labels_pulls_nothing(self):
+        rel, ref = self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING, upd.REVISION_LABEL: "x"})
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(status["available"], {"digest": ref})
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.runs_naming(ref), [])
+        # Positive control: the running image's list was read (locally).
+        self.assertEqual(len(self.runs_naming(OLD)), 1)
+        base = "/v2/acme/core"
+        self.assertEqual(
+            self.registry.gets("manifests"),
+            [f"{base}/manifests/{rel['index']}"] * 2
+            + [f"{base}/manifests/{rel[upd.host_arch()]}"] * 2,
+        )  # each GET: 401, then the same GET with the anonymous token
+        self.assertEqual(self.registry.gets("blobs"), [f"{base}/blobs/{rel['config']}"] * 2)
+        # The next run reads the release once more from the cache: no registry GET.
+        status = self.run_updater(now=1_004_000)
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(len(self.registry.gets("manifests")), 4)
+        self.assertEqual(self.calls(["pull"]), [])
+
+    def test_a_labelled_release_with_no_crossing_pulls_and_switches(self):
+        _, ref = self.release({upd.IRREVERSIBLE_LABEL: "v1:20260101_a"}, ["20260101_a"])
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", ref]])
+        self.assertEqual(self.runs_naming(ref), [])  # decided from the label
+        self.assertEqual(self.load_world()["running"], "id-rel")
+
+    def test_an_unlabelled_release_is_pulled_decided_and_deleted(self):
+        rel, ref = self.release({upd.REVISION_LABEL: "x"})
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(len(self.calls(["pull"])), 1)
+        self.assertEqual(len(self.runs_naming(ref)), 1)
+        self.assertNotIn(ref, self.local_refs())  # prune deleted the candidate
+        verdict = json.loads(self.read(self.p(f"{upd.STATE}/meta.json")))["verdict"]
+        self.assertEqual(verdict["digest"], rel["index"])
+        # Same digest an hour later: the verdict holds it, no pull.
+        status = self.run_updater(now=1_004_000)
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(len(self.calls(["pull"])), 1)
+        self.assertNotIn(ref, self.local_refs())
+
+    def test_an_empty_label_is_absent_not_empty(self):
+        for value, want, pulls, file_reads in (
+            ("", "held_irreversible", 1, 1),  # absent: pull and read the file
+            ("v1:", "ok", 1, 0),  # a real empty list: no crossing, no file read
+        ):
+            with self.subTest(label=value):
+                self.fresh()
+                _, ref = self.release({upd.IRREVERSIBLE_LABEL: value})
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], want)
+                self.assertEqual(len(self.calls(["pull"])), pulls)
+                self.assertEqual(len(self.runs_naming(ref)), file_reads)
+        self.assertIsNone(upd.parse_irreversible_label(""))
+        self.assertIsNone(upd.parse_irreversible_label(None))
+        self.assertIsNone(upd.parse_irreversible_label("v2:20260101_a"))
+        self.assertEqual(upd.parse_irreversible_label("v1:"), set())
+        self.assertEqual(upd.parse_irreversible_label("v1:a,b"), {"a", "b"})
+
+    def test_bytes_that_do_not_match_the_digest_are_ignored(self):
+        # The served bytes claim no crossing; the real release crosses. They
+        # must never be trusted: the updater falls back to the pull path.
+        for hop in ("manifest", "config"):
+            with self.subTest(hop=hop):
+                self.fresh()
+                rel, ref = self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING})
+                lie = {upd.IRREVERSIBLE_LABEL: "v1:20260101_a"}
+                if hop == "config":
+                    body = json.dumps(
+                        {"architecture": "amd64", "os": "linux", "config": {"Labels": lie}}
+                    ).encode()
+                    self.registry.tamper[rel["config"]] = body
+                else:
+                    forged = self.registry.arch_manifest(
+                        self.registry.config_blob(lie), upd.host_arch()
+                    )
+                    arch_digest = rel[upd.host_arch()]
+                    self.registry.tamper[arch_digest] = self.registry.manifests[forged][1]
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], "held_irreversible")
+                self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+                self.assertEqual(len(self.calls(["pull"])), 1)
+                self.assertEqual(len(self.runs_naming(ref)), 1)
+                meta = json.loads(self.read(self.p(f"{upd.STATE}/meta.json")))
+                self.assertNotIn("release", meta)
+
+    def test_the_blob_redirect_drops_the_authorization_header(self):
+        self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING})
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        # Positive control: the registry's blob GET carried the token.
+        self.assertIn("Bearer anon-token", self.registry.blob_auth)
+        self.assertEqual(self.registry.storage_auth, [None])
+
+    def test_update_now_still_pulls_and_crosses_after_a_dump(self):
+        _, ref = self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING})
+        self.request("update")
+        status = self.run_updater(mode="path")
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", ref]])
+        self.assertEqual(len(self.calls(["exec", "core-postgres", "pg_dump"])), 1)
+        dump_at = next(i for i, c in enumerate(self.calls()) if "pg_dump" in c["argv"])
+        up_at = next(i for i, c in enumerate(self.calls()) if c["argv"][:2] == ["compose", "up"])
+        self.assertLess(dump_at, up_at)
+        self.assertEqual(self.load_world()["running"], "id-rel")
+        self.request("rollback", request_id="r2")
+        status = self.run_updater(mode="path", now=1_000_100)
+        self.assertEqual(status["last_request"]["reason"], "rollback_blocked_irreversible")
+
+    def test_there_is_one_registry_client(self):
+        # One token flow, one HTTP client: resolve_digest and release_config
+        # both go through registry_request (architecture review, stage 2).
+        with open(UPDATER, encoding="utf-8") as h:
+            tree = ast.parse(h.read())
+        funcs = {
+            n.name: ast.unparse(n)
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef)
+        }
+
+        def using(text):
+            return {name for name, src in funcs.items() if text in src}
+
+        self.assertEqual(using("urllib.request."), {"_bearer", "_http"})
+        self.assertEqual(using("urlopen"), {"_bearer"})
+        self.assertEqual(using("_bearer("), {"registry_request"})
+        self.assertEqual(using("WWW-Authenticate"), {"registry_request"})
+        self.assertEqual(using("_http("), {"registry_request"})
+        self.assertIn("registry_request(", funcs["resolve_digest"])
+        self.assertIn("_get_verified(", funcs["release_config"])
+        self.assertIn("registry_request(", funcs["_get_verified"])
+        self.assertIn("verify_digest(", funcs["_get_verified"])
+
+
 class AtomicWriteTest(unittest.TestCase):
     def test_a_failed_atomic_write_leaves_no_temp_file(self):
         # A full disk (ENOSPC) injected at each step of the write path, not a
@@ -1643,8 +1932,8 @@ class ScriptHygieneTest(unittest.TestCase):
             source = h.read()
         imports = set(re.findall(r"^(?:import|from) ([a-z_.]+)", source, re.MULTILINE))
         allowed = {
-            "argparse", "fcntl", "json", "os", "re", "shutil", "stat", "subprocess", "sys",
-            "time", "urllib.error", "urllib.parse", "urllib.request",
+            "argparse", "fcntl", "hashlib", "json", "os", "platform", "re", "shutil", "stat",
+            "subprocess", "sys", "time", "urllib.error", "urllib.parse", "urllib.request",
         }  # fmt: skip
         self.assertEqual(imports - allowed, set())
 
