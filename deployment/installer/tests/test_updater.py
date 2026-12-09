@@ -13,6 +13,7 @@ behind an anonymous bearer token.
 import base64
 import contextlib
 import copy
+import errno
 import gzip
 import io
 import json
@@ -57,6 +58,7 @@ def digest(ch):
 
 D_OLD, D_NEW, D_OTHER, D_THIRD = digest("a"), digest("b"), digest("c"), digest("d")
 OLD, NEW, OTHER, THIRD = (f"{REPO}@{d}" for d in (D_OLD, D_NEW, D_OTHER, D_THIRD))
+STALE = f"{REPO}@{digest('5')}"
 
 FAKE_DOCKER = r"""
 import json, os, re, sys
@@ -96,10 +98,17 @@ def out(text, rc=0):
 running = world.get("running")
 cur = images.get(running) if running else None
 if argv[:3] == ["inspect", "--format", "{{.Image}}"]:
+    if world.get("inspect_fails"):
+        out("", 1)
     out(running + "\n") if running else out("", 1)
 if argv[:2] == ["image", "inspect"] and argv[3] == "{{json .RepoDigests}}":
     _, img = find(argv[4])
-    out(json.dumps(img["refs"]) + "\n") if img else out("", 1)
+    # "digests" overrides what RepoDigests shows (an image can be listed by a
+    # ref yet carry no RepoDigest for the configured repo).
+    out(json.dumps(img.get("digests", img["refs"])) + "\n") if img else out("", 1)
+if argv[:2] == ["image", "inspect"] and argv[3] == "{{.Id}}":
+    iid, _ = find(argv[4])
+    out(iid + "\n") if iid else out("", 1)
 if argv[:2] == ["image", "inspect"] and argv[3].startswith("{{index .Config.Labels"):
     _, img = find(argv[4])
     if not img:
@@ -152,10 +161,22 @@ if argv[:4] == ["compose", "up", "-d", "--no-deps"]:
         if kill_at == "after_switch":
             os.kill(os.getppid(), 9)
     out("")
+def familiar(name):
+    # docker shows a Docker Hub repository by its familiar name.
+    for prefix in ("docker.io/library/", "docker.io/"):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
 if argv[:2] == ["image", "ls"]:
+    assert argv[2:-1] == ["--no-trunc", "--digests", "--format",
+                          "{{.ID}} {{.Repository}}@{{.Digest}}"], argv
     repo = argv[-1]
-    refs = [r for img in images.values() for r in img["refs"] if r.startswith(repo + "@")]
-    out("".join(r + "\n" for r in refs))
+    rows = []
+    for iid, img in images.items():
+        rows += [f"{iid} {familiar(r)}" for r in img["refs"] if r.startswith(repo + "@")]
+        if img.get("none_repo") == repo:
+            rows.append(f"{iid} {familiar(repo)}@<none>")
+    out("".join(r + "\n" for r in rows))
 if argv[:2] == ["image", "rm"]:
     iid, img = find(argv[2])
     if not iid or iid == running or argv[2] not in img["refs"]:
@@ -316,7 +337,9 @@ class UpdaterCase(unittest.TestCase):
         with open(self.world_path) as h:
             return json.load(h)
 
-    def run_updater(self, mode="timer", now=1_000_000, extra_env=None, timeout=60, killed=False):
+    def run_updater(
+        self, mode="timer", now=1_000_000, extra_env=None, timeout=60, killed=False, rc=0
+    ):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "BURROW_UPDATE_ROOT": self.root,
@@ -332,7 +355,7 @@ class UpdaterCase(unittest.TestCase):
         proc = subprocess.run(
             argv, env=env, capture_output=True, text=True, timeout=timeout, check=False
         )
-        self.assertEqual(proc.returncode, -9 if killed else 0, proc.stderr)
+        self.assertEqual(proc.returncode, -9 if killed else rc, proc.stderr)
         return self.status()
 
     def status(self):
@@ -734,8 +757,12 @@ class SwitchTest(UpdaterCase):
         self.assertEqual(self.state("previous_digest"), OLD)
         self.assertEqual(self.override_image(), NEW)
         self.assertEqual(self.calls(["pull"])[0]["argv"], ["pull", NEW])
+        # The pinning run kept only the running image; the switch keeps the
+        # new running image and its rollback target.
         removed = [c["argv"][2] for c in self.calls(["image", "rm"])]
-        self.assertEqual(sorted(removed), sorted([OTHER, THIRD]))
+        self.assertEqual(sorted(removed), sorted([NEW, OTHER, THIRD]))
+        local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
+        self.assertEqual(local, {OLD, NEW})
 
     def test_health_requires_the_new_commit(self):
         self.world["images"]["id-new"]["health_commit"] = "c0ffee1"  # old code answering
@@ -869,9 +896,10 @@ class IrreversibleTest(UpdaterCase):
         self.assertEqual(self.compose_ups(), [])
         self.assertIsNone(self.state("previous_digest"))
 
-    def test_a_held_install_keeps_one_pulled_image_and_its_rollback_target(self):
+    def test_a_hold_leaves_only_the_running_and_rollback_images(self):
         # The channel moves three times while the timer holds each crossing.
-        # Only the running image, previous_digest and the latest pull stay.
+        # Only the running image and previous_digest stay: the pulled
+        # candidate is deleted at the end of every held run.
         prev = f"{REPO}@{digest('9')}"
         releases = [f"{REPO}@{digest(ch)}" for ch in "ef1"]
         self.world["images"] = {
@@ -890,8 +918,11 @@ class IrreversibleTest(UpdaterCase):
             status = self.run_updater(now=1_000_100 + 4_000 * i)
             self.assertEqual(status["last_result"], "held_irreversible")
             self.assertEqual(status["available"], {"digest": ref})
+            self.assertEqual(status["pending_irreversible"], [f"2026110{i}_b"])
             local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
-            self.assertEqual(local, {OLD, prev, ref})
+            self.assertEqual(local, {OLD, prev})
+            self.assertEqual(status["last_prune"], {"removed": 1, "kept": 2, "error": None})
+        self.assertEqual(len(self.calls(["pull"])), 3)
         self.assertEqual(self.compose_ups(), [])
         self.assertEqual(self.load_world()["running"], "id-old")
         # The rollback target survived the holds.
@@ -1379,6 +1410,231 @@ class DatabaseUntouchableTest(UpdaterCase):
                 os.environ.pop("BURROW_UPDATE_DOCKER", None)
             else:
                 os.environ["BURROW_UPDATE_DOCKER"] = old
+
+
+class PruneTest(UpdaterCase):
+    """prune_images (core task 01a25c59 stage 1).
+
+    After every run, whatever its result, the updater keeps the running image
+    and the rollback target BY IMAGE ID and removes every other configured
+    core ref, by ref. The assertions read the docker argv log, not only the
+    world: real docker and the fake both refuse to remove an image a
+    container uses, so world state alone cannot show that the updater never
+    asked.
+    """
+
+    def local_refs(self):
+        return {r for img in self.load_world()["images"].values() for r in img["refs"]}
+
+    def removed(self):
+        return [c["argv"][2] for c in self.calls(["image", "rm"])]
+
+    def previous_digest(self, ref):
+        self.write(self.p(f"{upd.STATE}/previous_digest"), ref + "\n")
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def test_prune_never_issues_rm_for_a_retained_id(self):
+        old2 = f"{REPO}@{digest('6')}"
+        pa, pb = f"{REPO}@{digest('7')}", f"{REPO}@{digest('8')}"
+        self.world["images"] = {
+            # The running image is listed by two refs; RepoDigests names one.
+            "id-old": dict(image(OLD, "c0ffee1"), refs=[OLD, old2], digests=[OLD]),
+            "id-prev": dict(image(pa, "9rev000"), refs=[pa, pb]),
+            "id-stale": image(STALE, "57a1e00"),
+        }
+        self.save_world()
+        self.previous_digest(pa)
+        self.registry.tags = {"core-stable": D_OLD}
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        removed = self.removed()
+        self.assertEqual(set(removed) & {OLD, old2, pa, pb}, set())
+        self.assertEqual(removed, [STALE])  # positive control: prune did remove
+        self.assertEqual(status["last_prune"], {"removed": 1, "kept": 4, "error": None})
+
+    def test_prune_keeps_the_running_image_with_no_repo_digest(self):
+        r2 = f"{REPO}@{digest('6')}"
+        self.world["running"] = "id-run"
+        self.world["images"] = {
+            # RepoDigests is empty; the same ID is still listed as R2.
+            "id-run": dict(image(r2, "c0ffee1"), digests=[]),
+            "id-stale": image(STALE, "57a1e00"),
+        }
+        self.save_world()
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "not_pinnable")
+        self.assertNotIn(r2, self.removed())
+        self.assertIn(r2, self.local_refs())
+        self.assertEqual(self.removed(), [STALE])
+        self.assertEqual(status["last_prune"], {"removed": 1, "kept": 1, "error": None})
+
+    def test_prune_keeps_the_rollback_image_by_id(self):
+        pa, pb = f"{REPO}@{digest('7')}", f"{REPO}@{digest('8')}"
+        self.world["images"]["id-prev"] = dict(image(pa, "9rev000"), refs=[pa, pb])
+        self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+        self.save_world()
+        self.previous_digest(pa)
+        self.registry.tags = {"core-stable": D_OLD}
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        self.assertEqual({pa, pb} & set(self.removed()), set())
+        self.assertLessEqual({pa, pb}, self.local_refs())
+        self.assertEqual(sorted(self.removed()), sorted([NEW, OTHER, STALE]))
+
+    def test_prune_removes_nothing_when_the_container_cannot_be_inspected(self):
+        for case in ("no_container", "inspect_fails"):
+            with self.subTest(case=case):
+                self.fresh()
+                self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+                if case == "no_container":
+                    self.world["running"] = None
+                else:
+                    self.world["inspect_fails"] = True
+                self.save_world()
+                before = self.local_refs()
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], "not_pinnable")
+                self.assertEqual(self.calls(["image", "rm"]), [])
+                self.assertEqual(self.calls(["image", "ls"]), [])
+                self.assertEqual(self.local_refs(), before)
+                prune = status["last_prune"]
+                self.assertEqual((prune["removed"], prune["kept"]), (0, 0))
+                self.assertIn("could not be inspected", prune["error"])
+
+    def drive(self, result):
+        """Set this world up to end in ``result``; returns (mode, request, rc)."""
+        images = self.world["images"]
+        mode, request, rc = "timer", None, 0
+        if result == "up_to_date":
+            self.registry.tags = {"core-stable": D_OLD}
+        elif result == "held_irreversible":
+            images["id-old"]["irreversible"] = ["20260101_a"]
+            images["id-new"]["irreversible"] = ["20260101_a", "20261101_b"]
+        elif result == "checked":
+            mode, request = "path", "check"
+        elif result == "no_release_on_channel":
+            self.registry.tags = {}
+        elif result == "deferred_meeting_live":
+            self.world["psql"] = [[0, "1"]]
+        elif result == "refused":
+            mode, request = "path", "rollback"  # no previous_digest
+        elif result == "pinned":
+            self.write_env(env_text(channel="pinned"))
+        elif result == "not_pinnable":
+            images["id-old"]["digests"] = []
+        elif result == "rolled_back":
+            images["id-new"]["health"] = "unhealthy"
+        elif result == "rollback_failed":
+            images["id-new"]["health"] = "unhealthy"
+            images["id-old"]["health_ok"] = False
+        elif result == "failed_rollback_blocked":
+            images["id-new"]["irreversible"] = ["20261101_b"]
+            images["id-new"]["health"] = "unhealthy"
+            mode, request = "path", "update"
+        elif result == "database_untouchable":
+            # The running image is in a rollback repo whose name db_safe reads
+            # as the database's: irreversible_list(current) raises Refused.
+            legacy = "registry.example.test/acme/pgvector-legacy"
+            images["id-old"]["refs"] = [f"{legacy}@{D_OLD}"]
+            self.write_env(env_text(rollback=legacy))
+            rc = 1
+        return mode, request, rc
+
+    def test_prune_runs_after_every_result(self):
+        results = [
+            "ok", "up_to_date", "held_irreversible", "checked", "no_release_on_channel",
+            "deferred_meeting_live", "refused", "pinned", "not_pinnable", "rolled_back",
+            "rollback_failed", "failed_rollback_blocked", "database_untouchable",
+        ]  # fmt: skip
+        prune_calls = (["inspect", "--format"], ["image", "inspect"], ["image", "ls"],
+                       ["image", "rm"])  # fmt: skip
+        for result in results:
+            with self.subTest(result=result):
+                self.fresh()
+                self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+                mode, request, rc = self.drive(result)
+                self.save_world()
+                if request:
+                    self.request(request)
+                status = self.run_updater(mode=mode, rc=rc)
+                if result == "database_untouchable":
+                    self.assertEqual(status["error"], "database_untouchable")
+                else:
+                    self.assertEqual(status["last_result"], result)
+                self.assertIn(STALE, self.removed())
+                self.assertNotIn(STALE, self.local_refs())
+                self.assertIsNone(status["last_prune"]["error"])
+                self.assertGreaterEqual(status["last_prune"]["removed"], 1)
+                # The prune is the run's last act: after its first `image ls`
+                # nothing but prune calls follow.
+                calls = [c["argv"] for c in self.calls() if c["tool"] == "docker"]
+                ls_at = calls.index(next(a for a in calls if a[:2] == ["image", "ls"]))
+                for argv in calls[ls_at:]:
+                    self.assertIn(argv[:2], prune_calls, argv)
+
+    def test_prune_skips_a_none_digest_row_and_foreign_repos(self):
+        legacy_stale = f"{LEGACY}@{digest('4')}"
+        foreign = f"ghcr.io/other/core@{D_THIRD}"
+        self.write_env(env_text(rollback=LEGACY))
+        self.world["images"] = {
+            "id-old": image(OLD, "c0ffee1"),
+            "id-none": dict(image(None, "n0ne000"), none_repo=REPO),
+            "id-foreign": image(foreign, "f0re190"),
+            "id-legacy": image(legacy_stale, "1egacy0"),  # listed as acme/legacy-core@
+        }
+        self.save_world()
+        self.registry.tags = {"core-stable": D_OLD}
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        # Both configured repos were listed; the Docker Hub one by its full name.
+        self.assertEqual([c["argv"][-1] for c in self.calls(["image", "ls"])], [REPO, LEGACY])
+        self.assertEqual(self.removed(), [legacy_stale])
+        world = self.load_world()["images"]
+        self.assertIn("id-none", world)
+        self.assertEqual(world["id-foreign"]["refs"], [foreign])
+        ref_re = re.compile(rf"^({re.escape(REPO)}|{re.escape(LEGACY)})@sha256:[0-9a-f]{{64}}$")
+        for argv in (c["argv"] for c in self.calls(["image", "rm"])):
+            self.assertRegex(argv[2], ref_re)  # never a bare ID, never <none>
+        self.assertEqual(status["last_prune"], {"removed": 1, "kept": 1, "error": None})
+
+
+class AtomicWriteTest(unittest.TestCase):
+    def test_a_failed_atomic_write_leaves_no_temp_file(self):
+        # A full disk (ENOSPC) injected at each step of the write path, not a
+        # real full disk: the target keeps its bytes and no *.tmp.* remains.
+        tmp = tempfile.mkdtemp(prefix="burrow-update-atomic-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        enospc = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        steps = {
+            "write": ("write", enospc),
+            "short write, then ENOSPC": ("write", [3, enospc]),
+            "fsync": ("fsync", enospc),
+            "rename": ("replace", enospc),
+        }
+        for name in ("meta.json", "compose.override.yaml"):
+            target = os.path.join(tmp, name)
+            with open(target, "w") as h:
+                h.write("old\n")
+            for step, (func, effect) in steps.items():
+                with self.subTest(target=name, step=step):
+                    with (
+                        mock.patch.object(upd.os, func, side_effect=effect),
+                        self.assertRaises(OSError) as caught,
+                    ):
+                        upd.write_atomic(target, '{"new": "contents"}\n', 0o600)
+                    self.assertEqual(caught.exception.errno, errno.ENOSPC)
+                    with open(target) as h:
+                        self.assertEqual(h.read(), "old\n")
+                    self.assertEqual([n for n in os.listdir(tmp) if ".tmp." in n], [])
+        # Positive control: the same call without the fault replaces the file.
+        upd.write_atomic(os.path.join(tmp, "meta.json"), "new\n", 0o600)
+        with open(os.path.join(tmp, "meta.json")) as h:
+            self.assertEqual(h.read(), "new\n")
+        self.assertEqual(sorted(os.listdir(tmp)), ["compose.override.yaml", "meta.json"])
 
 
 class ScriptHygieneTest(unittest.TestCase):
