@@ -1878,7 +1878,10 @@ class LabelTest(UpdaterCase):
         }
 
         def using(text):
-            return {name for name, src in funcs.items() if text in src}
+            # A function's own `def name(` line is not a use of it.
+            return {
+                name for name, src in funcs.items() if text in src and text != f"{name}("
+            }
 
         self.assertEqual(using("urllib.request."), {"_bearer", "_http"})
         self.assertEqual(using("urlopen"), {"_bearer"})
