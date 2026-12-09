@@ -1889,9 +1889,9 @@ class LabelTest(UpdaterCase):
         self.assertEqual(using("WWW-Authenticate"), {"registry_request"})
         self.assertEqual(using("_http("), {"registry_request"})
         self.assertIn("registry_request(", funcs["resolve_digest"])
-        self.assertIn("_get_verified(", funcs["release_config"])
-        self.assertIn("registry_request(", funcs["_get_verified"])
-        self.assertIn("verify_digest(", funcs["_get_verified"])
+        self.assertEqual(using("verified_get("), {"release_config"})
+        self.assertIn("registry_request(", funcs["verified_get"])
+        self.assertIn("hashlib.sha256(", funcs["verified_get"])
 
 
 class AtomicWriteTest(unittest.TestCase):
