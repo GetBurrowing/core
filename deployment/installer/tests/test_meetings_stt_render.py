@@ -75,6 +75,9 @@ from burrow_install.validate import validate, warnings
 # again: the only new lines are in the embedded migrate script.
 # Its stage 4 (keep the running database image) re-pinned it once more: the
 # only changed lines are in the embedded migrate script.
+# Core task 01a25c59 stage 1 (prune superseded core images by image ID after
+# every updater run) re-pinned the user-data hash: the only changed lines are
+# in the embedded updater.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -84,7 +87,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "8f2f3093e43ff990f6208d81d68e954d506d9a8edba987fd283e5d681bdf4d3a",
+    ): "3c0b4056032ba0d4b5ffcebd244c069268fe4a5bb548d8e6f20e0018c09222aa",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",
