@@ -277,6 +277,16 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # {:task_pin_removed, _}. See the verdict test below.
     {"chat:spaces", :global},
     {"external_admissions:admin", :global},
+    # Task 01a249a1 stage 1. `Platform.Plugins.ToolCalls` broadcasts one
+    # `{:plugin_tool_outcome, %{plugin, tool, space_id, owner_key, outcome,
+    # fields, caller_kind}}` per declared-tool call, keyed by the plugin's
+    # folder name; the subscriber is that plugin's own code (its page), which
+    # already runs with core's full authority. It carries NO argument or
+    # result value: a non-member who received it would learn only that a
+    # call to a named tool happened for one background space id and key,
+    # its outcome code and, for invalid_arguments, which fields failed.
+    # A plugin page rendering it must gate on its own item and permission.
+    {"plugin_tools:<id>", :global},
     # The six classified-intent topics are global on purpose: the
     # Responsibilities Router subscribes once at boot and cannot subscribe to a
     # topic whose name embeds a runtime meeting id.

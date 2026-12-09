@@ -8,8 +8,16 @@
     <div class="mx-auto max-w-3xl">
       <h1 class="mb-3 text-xl font-bold text-base-content" data-role="admin-heading">Admin</h1>
 
-      <div class="flex flex-col gap-2" data-role="admin-card-list">
+      <div class="flex flex-col gap-2" data-role="admin-card-list" phx-no-format>
         <.link
+          :if={@plugins_off_line}
+          navigate="/admin/plugins"
+          class="flex items-center gap-2 rounded-box border border-edge bg-base-200 px-4 py-3 text-sm text-base-content transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-plugins-off-notice"
+        >
+          <span class="inline-block size-2 shrink-0 rounded-full bg-error" aria-hidden="true"></span>
+          <span>{@plugins_off_line}</span>
+        </.link><.link
           :if={@connect_ai?}
           navigate="/setup/connect-ai"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
@@ -307,6 +315,25 @@
         </.link>
 
         <.link
+          :if={@plugins_enabled?}
+          navigate="/admin/plugins"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-plugins-link"
+          data-admin-card="plugins"
+        >
+          <h3 class="text-base font-semibold text-base-content">Plugins</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See which runtime plugins are on, which are off, and why.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link><.link
           navigate="/admin/insights"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
           data-role="admin-insights-link"
@@ -335,6 +362,27 @@
           <h3 class="text-base font-semibold text-base-content">Link previews</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
             Choose whether outside links in chat show a fetched title, image and description.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
+          :if={@root_admin?}
+          navigate="/admin/agents-across-orgs"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-agents-across-orgs-link"
+          data-admin-card="agents-across-orgs"
+        >
+          <h3 class="text-base font-semibold text-base-content">Agents across organisations</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See which agents sit in another organisation's channels. Read-only.
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span
@@ -420,6 +468,25 @@
           <h3 class="text-base font-semibold text-base-content">Recovery</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
             Restore archived orgs and projects, or cancel a scheduled deletion before the retention window closes.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link><.link
+          :if={@rollup_child?}
+          navigate="/admin/headquarters"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-headquarters-link"
+          data-admin-card="headquarters"
+        >
+          <h3 class="text-base font-semibold text-base-content">Headquarters</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            The headquarters this location sends to, what it receives, and its limits.
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span

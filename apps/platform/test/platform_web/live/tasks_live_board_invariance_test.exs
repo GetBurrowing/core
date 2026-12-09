@@ -1029,7 +1029,16 @@ defmodule PlatformWeb.TasksLiveShellNonAccretionTest do
   # function with its comment and trailing blank (11), deleted with the
   # client hook it fed. The rewritten comments kept their line counts.
   # Down, so the promise above holds.
-  @shell_line_count 637
+  #
+  # RAISED 637 -> 648 (+11), task 01a23eab stage 3. ARITHMETIC: 637 + 11 =
+  # 648: the in_review Mark Done confirm's three handle_info heads in the
+  # shell (`:mark_done_flash`, `:mark_done_completed`, `:mark_done_stale`,
+  # two lines each plus a blank between them, 8) and their two-line comment
+  # with its trailing blank (3). The stage required these heads beside
+  # `:supersede_completed`; the dialog itself lives in
+  # PlatformWeb.Tasks.MarkDoneComponent. No planning_step reference added,
+  # and tasks_live.ex stays under its surface budget (653).
+  @shell_line_count 648
 
   defp line_count(source), do: source |> :binary.matches("\n") |> length()
 

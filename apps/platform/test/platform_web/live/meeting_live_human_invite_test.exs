@@ -454,4 +454,83 @@ defmodule PlatformWeb.MeetingLiveHumanInviteTest do
       refute Meetings.human_inviter?(nil, viewer)
     end
   end
+
+  # ── A room started by `start_instant_room/3` (task 01a23a8a stage 1) ──
+
+  describe "a room started by MeetingLive.start_instant_room/3" do
+    # The socket shape Calendar's Meet now hands it: `:current_user_record`
+    # and no `:user_id` assign.
+    defp calendar_socket(user) do
+      %Phoenix.LiveView.Socket{
+        assigns: %{__changed__: %{}, flash: %{}, current_user_record: user}
+      }
+    end
+
+    test "its creator invites a second project member from inside the room, and they ring",
+         %{conn: conn, viewer: viewer} do
+      second = member!("second")
+
+      {:ok, project} =
+        Platform.Tasks.create_project(%{
+          name: "Instant Room Project #{System.unique_integer([:positive])}",
+          org_id: Platform.TenancyFixtures.acme_org_id()
+        })
+
+      name = Platform.Mobile.AppEntities.meet_now_name(DateTime.utc_now())
+
+      assert {:noreply, socket} =
+               PlatformWeb.MeetingLive.start_instant_room(
+                 calendar_socket(viewer),
+                 name,
+                 project.id
+               )
+
+      meeting = Repo.get_by!(Meetings.Meeting, project_id: project.id, name: name)
+      assert meeting.created_by_user_id == viewer.id
+      assert {:live, :redirect, %{to: to}} = socket.redirected
+      assert to == "/meetings/#{meeting.slug}"
+
+      {:ok, _live} = Meetings.start_meeting(meeting, started_by_user_id: viewer.id)
+
+      view = mount(conn, meeting)
+      assert has_element?(view, @control)
+
+      type(view, second.name)
+
+      assert has_element?(
+               view,
+               ~s([data-role="meeting-human-invite-user"][data-user-id="#{second.id}"])
+             )
+
+      render_click(view, "meeting_human_invite_user", %{"id" => second.id})
+
+      assert [%Invite{user_id: user_id}] = invites(meeting)
+      assert user_id == second.id
+
+      assert [%Platform.Meetings.Ring{inviter_user_id: inviter, trigger: "live_invite"}] =
+               Repo.all(
+                 from(r in Platform.Meetings.Ring,
+                   where: r.meeting_id == ^meeting.id and r.user_id == ^second.id
+                 )
+               )
+
+      assert inviter == viewer.id
+    end
+
+    test "a failed create flashes on a socket with no sheet and writes nothing",
+         %{viewer: viewer} do
+      before = Repo.aggregate(Meetings.Meeting, :count)
+
+      assert {:noreply, socket} =
+               PlatformWeb.MeetingLive.start_instant_room(
+                 calendar_socket(viewer),
+                 "Meeting",
+                 Ecto.UUID.generate()
+               )
+
+      assert socket.assigns.flash["error"] == "Couldn't start a room. Try again."
+      refute socket.redirected
+      assert Repo.aggregate(Meetings.Meeting, :count) == before
+    end
+  end
 end

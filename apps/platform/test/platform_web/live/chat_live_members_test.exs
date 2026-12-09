@@ -1091,7 +1091,17 @@ defmodule PlatformWeb.ChatLiveMembersTest do
         |> Repo.insert!()
 
       agent = agent!("Authority")
-      view = conn |> live_as(actor, ~p"/chat/#{space.slug}") |> open_members()
+
+      # The root-admin case tests authority on this space, rather than the
+      # unordered membership choice used to resolve an ambiguous slug.
+      path =
+        if unquote(authority) == :root_admin,
+          do: ~p"/chat/#{space.id}",
+          else: ~p"/chat/#{space.slug}"
+
+      view = live_as(conn, actor, path)
+      assert :sys.get_state(view.pid).socket.assigns.active_space.id == space.id
+      view = open_members(view)
       assert has_element?(view, @add_form)
 
       view

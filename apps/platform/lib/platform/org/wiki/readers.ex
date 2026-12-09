@@ -80,7 +80,16 @@ defmodule Platform.Org.Wiki.Readers do
     )
   end
 
-  def restrict(query, %Scope{}) do
+  def restrict(query, %Scope{}), do: unrestricted_only(query)
+
+  @doc """
+  Keep only the pages that carry NO `readers:` key: the pages everyone may
+  read. The query any caller that has no reader to ask about (an export, a
+  feed that leaves the install) composes, so a restricted page never leaves
+  through it whoever is asking.
+  """
+  @spec unrestricted_only(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def unrestricted_only(query) do
     where(query, [p], is_nil(fragment("? -> ?", p.frontmatter, ^@readers_key)))
   end
 

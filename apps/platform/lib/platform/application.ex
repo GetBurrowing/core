@@ -50,7 +50,9 @@ defmodule Platform.Application do
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
-    # shadow the other. Raises naming both owners.
+    # shadow the other. Raises naming both owners. Built-in modules only: a
+    # runtime plugin that clashes is switched off by Platform.Plugins.Loader
+    # instead (ADR 0065).
     Platform.Extensions.validate!()
 
     role = Platform.Role.role()
@@ -207,10 +209,18 @@ defmodule Platform.Application do
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
          Platform.Push.RelayRateLimit,
          Platform.Calendar.BookingRateLimit,
+         # Per-runtime single-flight gate for RuntimeChannel joins (task
+         # 01a2522c). Pure ETS owner; must exist before the Endpoint accepts
+         # a runtime socket.
+         Platform.Federation.JoinGate,
          Platform.SignIn.EmailSetupRateLimit,
          # Feedback broker per-IP counters (task 01a1a6a5 stage 3). Idle on
          # installs that do not run FEEDBACK_BROKER_SERVER.
          Platform.Feedback.BrokerRateLimit,
+         # Vendor support grant junk counters (task 01a1b362 stage 1, ADR
+         # 0059). Pure ETS owner; must exist before the Endpoint takes a
+         # grant POST.
+         Platform.SupportAccess.JunkLimit,
          # Dedicated HTTP/2 pool for APNs (task 01a10882 stage 2). Apple
          # requires HTTP/2 and multiplexes every push for one provider
          # over a connection, so the pool is its own and HTTP/2 only.
@@ -309,6 +319,15 @@ defmodule Platform.Application do
          # self-hosted or team install never starts it. Polls the cloud; no
          # request path waits on it.
          Platform.Hosting.CloudLink,
+         # Franchise rollup (task 01a23287 stage 3, ADR 0062): each returns
+         # `:ignore` unless `Platform.Rollup.Link` holds its role (a
+         # location pushes, headquarters sweeps), so a never-linked install
+         # runs neither. `Platform.Rollup.Supervision` starts one when the
+         # role appears at runtime. Stage 4: headquarters' curator calls,
+         # `:ignore` unless the role is parent; no request path waits on it.
+         Platform.Rollup.Pusher,
+         Platform.Rollup.Sweeper,
+         Platform.Rollup.Curation,
          # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
          # ETS counters the LLM relay admits and records calls against.
          Platform.Hosting.AgentGuard,
@@ -336,6 +355,20 @@ defmodule Platform.Application do
          # subscribes to "chat:agent_runtime" and freezes in-context
          # messages on :agent_first_state_op signals. Needs Repo + PubSub.
          Platform.Chat.AdHocFreezeListener,
+         # Vendor support sweeper (task 01a1b362 stage 1, ADR 0059): ends
+         # expired support sessions, rewrites the host state file, ingests
+         # shell events. Needs Repo + PubSub. Off in config/test.exs.
+         if(flag.(:platform, :start_support_access_sweeper, true),
+           do: Platform.SupportAccess.Sweeper,
+           else: []
+         ),
+         # Runtime plugins (ADR 0065): the parent of plugin processes, then
+         # the loader, which compiles the plugins directory synchronously in
+         # its init and never returns an error from it, so a plugin can never
+         # stop the boot. After Repo and PubSub, before the Endpoint serves a
+         # page a plugin contributes. Reads nothing when the directory is unset.
+         Platform.Plugins.Supervisor,
+         Platform.Plugins.Loader,
          # Start to serve requests, typically the last entry
          PlatformWeb.Endpoint
        ]))
@@ -359,6 +392,7 @@ defmodule Platform.Application do
     |> maybe_add_summarizer_sweeper(flag)
     |> maybe_add_candidate_sweeper(flag)
     |> maybe_add_feedback_intake_sweeper(flag)
+    |> maybe_add_update_hold_watcher(flag)
     |> maybe_add_meeting_completion_sweeper(flag)
     |> maybe_add_security_sweeper(flag)
     |> maybe_add_space_purger(flag)
@@ -366,6 +400,7 @@ defmodule Platform.Application do
     |> maybe_add_mail_triage_subscriber(flag)
     |> maybe_add_usage_batcher(flag)
     |> maybe_add_instruction_pack_poller(flag)
+    |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
     |> maybe_add_prototype_purger(flag)
@@ -722,6 +757,18 @@ defmodule Platform.Application do
   end
 
   # Pull only on the full node, after Repo/PubSub and content services exist.
+  # Task 01a2522c: logs at :error when a build-time module's application
+  # (started :temporary by the release) stops on its own. No DB, no timer
+  # beyond its own rescan; see Platform.ModuleAppWatch.
+  defp maybe_add_module_app_watch(children, flag) do
+    if flag.(:platform, :start_module_app_watch, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.ModuleAppWatch)
+    else
+      children
+    end
+  end
+
   defp maybe_add_instruction_pack_poller(children, flag) do
     if flag.(:platform, :start_instruction_pack_poller, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
@@ -1017,6 +1064,19 @@ defmodule Platform.Application do
     if flag.(:platform, :start_feedback_intake_sweeper, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Feedback.IntakeSweeper)
+    else
+      children
+    end
+  end
+
+  # HoldWatcher (task 01a24683 stage 1): records a release the host updater
+  # holds, from its status.json. A Repo writer, so it starts before the
+  # Endpoint like the sweeper above. Off in test (tests call `sweep/1`) and
+  # when runtime env BURROW_UPDATE_HOLD_NOTICES is `off`.
+  defp maybe_add_update_hold_watcher(children, flag) do
+    if flag.(:platform, :start_update_hold_watcher, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.Updates.HoldWatcher)
     else
       children
     end

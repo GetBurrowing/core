@@ -3,6 +3,11 @@ import Config
 # Instruction pulls are explicit in tests; never start a background broker request.
 config :platform, :start_instruction_pack_poller, false
 
+# Module application watch (task 01a2522c): tests start their own instance
+# with explicit apps; the singleton would watch the module apps a module's
+# suite stops and starts on purpose.
+config :platform, :start_module_app_watch, false
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :platform, PlatformWeb.Endpoint,
@@ -482,6 +487,10 @@ config :platform, :github_webhook_secret, "test-github-webhook-secret"
 # tests.
 config :platform, :start_summarizer_sweeper, false
 
+# Vendor support sweeper (task 01a1b362 stage 1): a DB-touching tick would
+# run outside the sandbox. Tests call `Platform.SupportAccess.sweep/1`.
+config :platform, :start_support_access_sweeper, false
+
 # CandidateSweeper (task 01a03fba stage 3). Off in test: it is a
 # one-second tick that mints tasks and canvases, so an ambient instance
 # would fire other suites' candidates from outside their DataCase
@@ -495,6 +504,11 @@ config :platform, :start_candidate_sweeper, false
 # their DataCase sandbox. Tests call `Intake.retry_pending/1` directly or
 # start their own named instance.
 config :platform, :start_feedback_intake_sweeper, false
+
+# Updates HoldWatcher (task 01a24683 stage 1). Off in test: an ambient
+# instance would write update_holds from outside the DataCase sandbox. Tests
+# call `HoldWatcher.sweep/1` with a `:status` and a `:now`.
+config :platform, :start_update_hold_watcher, false
 
 # StallRegistry (task 019f2566 stage 6): tests start their own per-case
 # instance so registry state is isolated per test — otherwise a callback
@@ -698,6 +712,14 @@ config :platform, :designer_loop_mode, :sync
 # outbound request goes to a `Req.Test` stub of the module's name; no host
 # ever resolves in a test.
 config :platform, :burrow_cloud_link_req_options, plug: {Req.Test, Platform.Hosting.CloudLink}
+
+# Franchise rollup (task 01a23287 stage 3): a location's push to its
+# headquarters goes to a `Req.Test` stub, and linking does not start
+# processes under the application supervisor (tests start their own).
+config :platform, :rollup_req_options, plug: {Req.Test, Platform.Rollup.Pusher}
+# Stage 4: headquarters' curator calls go to a `Req.Test` stub too.
+config :platform, :rollup_curator_req_options, plug: {Req.Test, Platform.Rollup.Curation}
+config :platform, :rollup_supervise_on_link, false
 
 config :platform, :meetings_stt_relay_req_options,
   plug: {Req.Test, PlatformWeb.MeetingSttRelayController}

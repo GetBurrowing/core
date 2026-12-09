@@ -24,11 +24,15 @@
 # not "known-red", and borrowing either label to gain excludability is the lie
 # both moduledocs forbid. CI runs `mix test --include slow`, so excluding here
 # shortens the LOCAL default only; nothing stops running where it is enforced.
+# `:plugin_dir` (task 01a241aa stage 5) runs a runtime plugin's own tests
+# from the folder named by the `PLUGIN_DIR` env var; it has nothing to run
+# without one, so it is opt-in (`--include plugin_dir`), not a registry entry.
 ExUnit.start(
   exclude:
     Platform.TestQuarantine.excluded_tags() ++
       Platform.PendingFix.excluded_tags() ++
-      Platform.SlowTests.excluded_tags() ++ Platform.IsolatedBeamTests.excluded_tags()
+      Platform.SlowTests.excluded_tags() ++
+      Platform.IsolatedBeamTests.excluded_tags() ++ [:plugin_dir]
 )
 
 # Task 01a17ac3: on CI, print the 100 slowest tests and 50 slowest modules at

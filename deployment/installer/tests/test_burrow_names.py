@@ -169,10 +169,21 @@ ALLOWLIST = (
     Allow("tests/golden/do-droplet/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
     Allow("tests/golden/do-droplet-8gb/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
     Allow("tests/golden/do-droplet-meetings/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
-    Allow("tests/golden/do-droplet-meetings-relay/", "_AGENT_SESSION=suite-agent", CLI_SESSION),
     # The pre-rename upgrade (stage 4). The scripts define each legacy name once,
-    # on a line carrying MIGRATE_MARK. Every render embeds the script, but gz+b64
-    # (templates.COMPRESSED_FILES), so the goldens carry none of those lines.
+    # on a line carrying MIGRATE_MARK. Every render embeds the script gz+b64
+    # (templates.COMPRESSED_FILES); the goldens store it decoded (task 01a1b362
+    # stage 3), so each golden dir carries those lines. do-droplet-support and
+    # the hosted do-droplet-meetings-relay are fetch-mode renders
+    # (burrow_install/host_files.py): the script and the agent units are
+    # fetched at first boot, so their goldens carry neither.
+    Allow("tests/golden/single-host/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/single-host-agents-contained/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/single-host-agents-full/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/single-host-memory-off/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/single-host-sharing-on/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/do-droplet/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/do-droplet-8gb/", MIGRATE_MARK, MIGRATE),
+    Allow("tests/golden/do-droplet-meetings/", MIGRATE_MARK, MIGRATE),
     Allow("migrate/suite-to-burrow.sh", MIGRATE_MARK, MIGRATE),
     Allow("migrate/burrow-to-suite-rollback.sh", MIGRATE_MARK, MIGRATE),
     Allow(

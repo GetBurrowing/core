@@ -7,6 +7,8 @@
 - **Extends:** [ADR 0053](0053-install-manifest-and-renderers.md) (the install manifest gains a
   module selection; not superseded)
 - **Related:** [ADR 0001](0001-repository-shape-and-boundary.md), [ADR 0048](0048-experimentation-substrate.md)
+- **Extended by:** [ADR 0065](0065-runtime-plugins.md) (runtime plugins: the same contract, loaded
+  from the install's data volume with no rebuild)
 
 ## Context
 
@@ -259,6 +261,58 @@ into `apps/game_stream/test/platform/game_stream/extension_parity_test.exs`, whe
 `Platform.GameStream.Application.Supervisor`). The ordering itself is asserted in
 `application_test.exs`: `:game_stream` starts after `:platform`, and core's supervisor has no
 Play child.
+
+#### A module cannot halt the node
+
+Added by task 01a2522c, after a 30 s host-wide database stall in production took the whole
+node down. A Social sweep worker ran its first database sweep synchronously at every
+(re)start and let the error escape, so each restart crashed again at once. Social's top
+supervisor spent its default budget (3 restarts in 5 s) in about 4 seconds and exited
+`shutdown`, and because the release started `:social` as `:permanent`, OTP halted the node.
+Chat and meetings went down with it.
+
+**Decision.** In the release (`apps/burrow_release/mix.exs`) `platform` stays `:permanent`.
+Every optional module, `social`, `goals` and `game_stream`, starts `:temporary`. Each module's
+own supervisor keeps the default restart budget.
+
+- `:transient` does not help. OTP halts the node when a transient application exits with any
+  reason other than `normal`, and a supervisor that gives up exits `shutdown`.
+- `:temporary` means a module whose supervisor gives up is reported and stays down until the
+  next restart, and nothing else stops. Core is already built for that state. Core names no
+  module (`grep -rl 'Platform\.Social' apps/platform/lib` finds nothing), and a
+  without-modules image runs chat and meetings with no Social at all. This section already
+  obliges every extension callback to tolerate the module's processes being absent, because a
+  module starts after the Endpoint. `mix phx.server` and `mix test` start every application
+  `:temporary`, so dev and CI have always run in this mode.
+- The blast radius while a module is down is that module only. Social's named processes are
+  gone. `Platform.Social.RateLimit.check/2` (an `:ets.update_counter` on a missing table)
+  raises in the publishing request that called it, which crashes that request or LiveView
+  only. `RenderQueue.enqueue/2` and `ClipPublish.schedule/3` cast to a missing name, which is
+  a silent no-op. Discovery, analytics, weekly notes and publish retries stop until the next
+  restart. The routes are still compiled in, and PubSub is core's. Chat and meetings are
+  untouched.
+- Keeping `:permanent` and making the children robust also fixes the failure that happened,
+  and the same task does that: every background sweep goes through
+  `Platform.BackgroundSweep`, which delays the first sweep with jitter, rescues each sweep,
+  and backs off exponentially. It would still let the next unknown module bug take chat and
+  meetings down, so both measures apply. Goals and Play are optional modules on the same
+  footing (Goals' clock scheduler already delays and rescues; Play's supervisor has no
+  database or timer), so they follow the same rule instead of waiting for their own incident.
+- The restart budget is not widened. A crash loop paced by a 15 s checkout timeout outlasts a
+  wider budget only by luck, and a wider budget only moves the cliff. With every background
+  child rescuing database errors, a stall produces zero restarts, so the default 3 in 5 s
+  stays.
+
+**A stopped module is not quiet.** OTP reports a temporary application's exit only as a
+`notice`, which the primary logger level drops whenever it is `:warning` or higher. So core
+runs `Platform.ModuleAppWatch` under `Platform.Supervisor`. It monitors the application master
+of each module application (derived from `config :platform, :extensions`, never named) and
+logs one error line, `[Platform.ModuleAppWatch] module application stopped app=<app>
+reason=<reason>`, plus a `[:platform, :module_app, :stopped]` telemetry event, whenever a
+module application stops on its own. It stays silent for a deliberate `Application.stop/1`
+(the master exits `normal`) and during a node shutdown (`:init.get_status/0` is
+`{:stopping, _}`). A monitor was chosen over a logger handler on OTP's exit report because a
+handler never sees a `notice` that the logger level has already dropped.
 
 ### 4. Assets
 

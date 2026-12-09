@@ -76,8 +76,18 @@ def env_of(block):
     return out
 
 
+# A hosted render fetches its host scripts from a core commit (host_files.py);
+# a fixed fixture commit, so the test needs no git checkout or CORE_REF.
+HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
+
+
 def built(raw, customer=RELAY_CUSTOMER):
-    return build(valid(raw), registry_auth=DO_AUTH, customer_secrets=customer)
+    return build(
+        valid(raw),
+        registry_auth=DO_AUTH,
+        customer_secrets=customer,
+        host_files_ref=HOST_FILES_REF,
+    )
 
 
 def env_text(text):

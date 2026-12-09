@@ -25,7 +25,8 @@ both directories exist, and moves nothing in that case.
 import os
 import plistlib
 
-from . import macos
+from . import macos, steps
+from .host import Result
 from .state import Install, SetupError, default_root, legacy_root, now
 
 STEP = "migrate"
@@ -117,8 +118,24 @@ def run(install, make_ctx):
         outputs["moved"] = False
         outputs["launch_agents_swapped"] = _swap_labels(host, name, old.path, new.path)
     else:
+        db = {"action": "proceed"}
         if os.path.exists(old.file("compose.yaml")):
-            down = ctx.compose("down", timeout=600)
+            # Before down: the running database's image is only visible while
+            # its container exists. When it differs from compose.yaml's, it is
+            # kept: compose.yaml is rewritten to name it, and core-postgres is
+            # neither stopped nor brought up; only the other services move.
+            db = steps.keep_db_image(ctx)
+            if db["action"] == "keep":
+                outputs["db_image_kept"] = db["keep_ref"]
+                outputs["notice"] = db["notice"]
+                # An empty list would make rm act on every service: never.
+                down = (
+                    ctx.compose("rm", "--stop", "--force", *db["services"], timeout=600)
+                    if db["services"]
+                    else Result(0, "", "")
+                )
+            else:
+                down = ctx.compose("down", timeout=600)
             if not down.ok:
                 raise SetupError(
                     "migrate_compose_down_failed",
@@ -131,7 +148,14 @@ def run(install, make_ctx):
         outputs["moved_from"] = old.path
         ctx = make_ctx(new)
         if os.path.exists(new.file("compose.yaml")):
-            up = ctx.compose("up", "-d", timeout=900)
+            if db["action"] == "keep":
+                up = (
+                    ctx.compose("up", "-d", "--no-deps", *db["services"], timeout=900)
+                    if db["services"]
+                    else Result(0, "", "")
+                )
+            else:
+                up = ctx.compose("up", "-d", timeout=900)
             if not up.ok:
                 raise SetupError(
                     "migrate_compose_up_failed",

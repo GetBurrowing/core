@@ -213,6 +213,67 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     assert ServiceNotice.camera_audio_only_label() == "Camera, audio only for now"
   end
 
+  describe "the install's normal setup is quiet (task 01a23a63)" do
+    test "baseline device tier: no notice, no mark, no condition label" do
+      t = %{tier: :reduced, source: "device", reason: :stt_not_rendered, baseline: true}
+      assert ids(ServiceNotice.notices(state(t))) == []
+      assert ServiceNotice.mark_tier(t) == nil
+      assert ServiceNotice.transcription_label(t) == nil
+    end
+
+    test "a reduced tier that is not the baseline keeps its notice, mark and label" do
+      # A fall: the device took over from server transcription.
+      t = %{tier: :reduced, source: "device", reason: :no_server_transcription}
+      assert ids(ServiceNotice.notices(state(t))) == [:transcription_device]
+      assert ServiceNotice.mark_tier(t) == :reduced
+      assert ServiceNotice.transcription_label(t) =~ "running on your device"
+
+      # A stray flag on anything but the device tier changes nothing.
+      backup = %{tier: :reduced, source: "backup", baseline: true}
+      assert ids(ServiceNotice.notices(state(backup))) == [:transcription_device]
+      assert ServiceNotice.mark_tier(backup) == :reduced
+      assert ServiceNotice.transcription_label(backup) =~ "running on your device"
+    end
+
+    test "down is always said, whatever flag it carries" do
+      for t <- [
+            %{tier: :down, reason: :device_transcription_unavailable},
+            %{tier: :down, reason: :device_transcription_unavailable, baseline: true}
+          ] do
+        assert ids(ServiceNotice.notices(state(t))) == [:transcription_down]
+        assert ServiceNotice.mark_tier(t) == :down
+        assert ServiceNotice.transcription_label(t) == "Transcription, stopped"
+      end
+    end
+
+    test "an assistant that was never set up: no notice, no mark, no label" do
+      a = %{tier: :down, reason: :no_backup, baseline: true}
+      assert ids(ServiceNotice.notices(state(%{}, %{tier: :normal}, a))) == []
+      assert ServiceNotice.mark_tier(a) == nil
+      assert ServiceNotice.assistant_label(a) == nil
+    end
+
+    test "an assistant that was set up and is offline keeps its notice, mark and label" do
+      a = %{tier: :down, reason: :no_backup}
+      assert ids(ServiceNotice.notices(state(%{}, %{tier: :normal}, a))) == [:assistant_offline]
+      assert ServiceNotice.mark_tier(a) == :down
+      assert ServiceNotice.assistant_label(a) == "Meeting Assistant, offline"
+    end
+
+    test "both baselines together: an empty strap" do
+      s =
+        state(
+          %{tier: :reduced, source: "device", reason: :stt_not_rendered, baseline: true},
+          %{tier: :normal},
+          %{tier: :down, reason: :no_backup, baseline: true}
+        )
+
+      notices = ServiceNotice.notices(s)
+      assert notices == []
+      assert render_component(&ServiceNotice.strap/1, id: "s", notices: notices) == ""
+    end
+  end
+
   test "the server transcriber gone with the device taking over reads as the device line" do
     t = %{tier: :down, reason: :transcriber_absent}
     assert ids(ServiceNotice.notices(state(t))) == [:transcription_device]

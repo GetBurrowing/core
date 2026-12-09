@@ -59,6 +59,31 @@ provider's **user data** (cloud-init) field. Add your ssh key in the provider's 
 At first boot the server installs Docker, writes the install under `/opt/burrow`, pulls the
 images and starts the stack as `burrow-stack.service`. This takes a few minutes.
 
+A hosted render (`install.hosted = true`) or a render with vendor support access (a `[support]`
+block), with images not preloaded, keeps its user-data small by fetching its host scripts at first boot from the core commit it was rendered
+from, each checked against a sha256 written into user-data. The server needs outbound https at
+first boot for this, as it does for the images. The stack starts only after a completed fetch
+(`/var/lib/burrow/host-files.ok`); it does not rehash the files on each start. While the fetch
+has not completed, `sudo systemctl status burrow-stack` and `/var/lib/burrow/host-files.failed`
+name the file that failed.
+
+A download failure is retried without anyone having to act: `burrow-host-files.service` tries
+again 30 s later, doubling the wait up to 15 minutes, for up to 24 attempts, and makes the same
+attempt again at every boot until a fetch completes. It then finishes first boot by enabling and
+starting the stack. A sha256 mismatch stops instead: nothing retries it during that boot, and
+each later boot makes one fresh attempt. `sudo systemctl status burrow-host-files` and
+`/var/lib/burrow/host-files.retry` show the attempt count and when the next attempt runs. To
+retry by hand, run `sudo systemctl start burrow-host-files`.
+
+To compare the installed files with their pins by hand, run
+`sudo /opt/burrow/bin/burrow-host-files --verify`. A fork
+renders with `--host-files-ref <commit sha>` and `--host-files-url-base <https raw-file URL>` so the
+server fetches from the fork instead. By default, first boot fetches the host scripts from the
+public core repository's raw-file host, so the default only works while that repository is public.
+The fetch sends no credentials, so a private fork must pass a `--host-files-url-base` that the
+server can read without authentication, such as a public mirror or an internal file server. A
+private repository's raw URL will not work.
+
 ## 6. Check it is up
 
 ```bash
@@ -226,6 +251,52 @@ sign-in link included:
 ```bash
 deployment/installer/proof/vm-down.sh --name $id --workdir $wd
 ```
+
+## Container log limits on an install created before log limits
+
+A server rendered now writes `/etc/docker/daemon.json` before Docker starts, setting Docker's
+`local` log driver. It rotates and compresses each container's log, keeping at most about 100 MB
+per container (5 files of 20 MB), and `docker compose logs` still works. Without it Docker keeps
+every log line forever and a busy container can fill the disk.
+
+An install created before this change does not get it by itself:
+
+- The host updater only switches core versions. Cloud-init installed it once and it never updates
+  itself or writes Docker's settings.
+- Nothing re-renders `compose.yaml` or the user data on a running server.
+- Docker applies a log driver only to containers created after it restarts. Existing containers
+  keep the unlimited log until they are recreated.
+
+To add the limit to an older install, run this as root on the server. If
+`/etc/docker/daemon.json` already exists, merge the `log-driver` line into it instead of
+overwriting it. Restarting Docker stops every container for a moment, so pick a quiet time.
+
+```bash
+printf '%s\n' '{"log-driver":"local"}' > /etc/docker/daemon.json
+systemctl restart docker
+cd /opt/burrow && docker compose up -d --force-recreate
+systemctl start burrow-updater.service
+```
+
+The last line runs the updater once so it reapplies the core version it manages. Afterwards,
+`docker inspect -f '{{.HostConfig.LogConfig.Type}}' <container>` prints `local`.
+
+## Runtime plugins
+
+Runtime plugins are **on by default**. Core loads them from `/data/platform/plugins` on its data
+volume. The folder is empty at first (core creates it), so nothing runs until a plugin is put
+there.
+
+- A plugin runs with **core's full authority**. It compiles into core and can read core's
+  environment and database. Loading one is the same trust decision as deploying a core change.
+- Only an agent owned by a root-org admin and holding `plugins.manage` can write one.
+- Every member can see every plugin record. The plugin record store has no org, space or owner
+  column and is not a boundary.
+- **To turn them off**, set `[plugins] enabled = false` in your manifest and re-render (see
+  [install-manifest.md](../deployment/schema/install-manifest.md)), or set
+  `PLATFORM_PLUGINS_DIR=off` in core-platform's environment. An empty or unset value means on.
+- An install on an update channel gets this default at its next core update, which recreates
+  core (held while a meeting is live).
 
 ## Next
 

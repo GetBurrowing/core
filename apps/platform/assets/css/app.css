@@ -5883,10 +5883,16 @@ body, .font-suite {
    var(--bottom-nav-clearance): 544px in Safari's 390x664 on a 390x844
    phone, 547px at 375x667 (iPhone SE). The 44px handle, ten 44px rows and
    the 53px Settings footer (44px row, 4px padding each side, 1px divider)
-   need 541px, so the body pads only 4px below the list and nothing above it
-   (the handle's own 44px already spaces the first row from the top). */
+   need 541px, so the body pads only 4px below the list.
+   Above it, the body pads 4px and pulls itself 4px up into the handle's 44px
+   (whose bar is centred, so the overlap is empty space): the body scrolls
+   (`overflow-y: auto`), which clips anything painted outside it, and the
+   focus ring (`.focus-visible-ring`, 2px spacer + 2px band = 4px outside the
+   row) lost its top edge on the first row. The first row does not move and
+   the fit above is unchanged. */
 .more-sheet .sheet-body {
-  padding: 0 1.5rem 4px;
+  margin-top: -4px;
+  padding: 4px 1.5rem 4px;
 }
 
 .more-sheet-row,
@@ -5973,6 +5979,19 @@ body, .font-suite {
   height: 22px;
   flex-shrink: 0;
   color: var(--color-base-content);
+}
+
+/* A runtime plugin's own rail icon (ADR 0065, task 01a241aa stage 3): an SVG
+   from /plugin-assets/<plugin>/..., painted as a currentColor mask exactly as
+   a heroicon class is (vendor/heroicons.js), so it takes the row's ink and
+   size. The URL arrives in the element's --plugin-icon. */
+.plugin-icon {
+  -webkit-mask: var(--plugin-icon) no-repeat center / 100% 100%;
+  mask: var(--plugin-icon) no-repeat center / 100% 100%;
+  background-color: currentColor;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
 }
 
 /* The More page (`/more`, the open iPhone Duo's More tab, task 01a1fc7f

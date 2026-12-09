@@ -23,6 +23,92 @@ defmodule Platform.Regression.InstallIdentityShapeDiagnostic do
     Enum.join(shapes ++ if(rest == [], do: [], else: ["+more"]), "; ")
   end
 
+  @doc """
+  Where each hit sits in an HTML page, without its bytes: `tag@attr` for a
+  hit inside an attribute value (`meta@content`, `div@data-phx-session`,
+  `div@id`), `tag@name` for one inside a tag or attribute name, and `text`
+  for one outside any tag. A label that is not a plain short name, or that
+  the scanner itself would flag, is reported as `unnamed`.
+  """
+  def context(html, hits) do
+    {selected, rest} = Enum.split(hits, @max_hits)
+    labels = Enum.map(selected, &locate(html, &1))
+    Enum.join(labels ++ if(rest == [], do: [], else: ["+more"]), "; ")
+  end
+
+  @doc """
+  The matched bytes of each hit and the alphanumeric run around them. This
+  DISCLOSES the hit, so it is for a private rig only: a caller prints it
+  only on an explicit opt-in, never by default, because a denied term in a
+  public CI log is the leak the guard exists to catch.
+  """
+  def disclose(html, hits) do
+    {selected, rest} = Enum.split(hits, @max_hits)
+    shown = Enum.map(selected, &disclose_one(html, &1))
+    Enum.join(shown ++ if(rest == [], do: [], else: ["+more"]), "; ")
+  end
+
+  defp disclose_one(html, {start, len})
+       when is_binary(html) and is_integer(start) and is_integer(len) and start >= 0 and len > 0 and
+              start + len <= byte_size(html) do
+    {left, _} = boundary(html, start - 1, -1, @radius)
+    {right, _} = boundary(html, start + len, 1, @radius)
+    "bytes=#{binary_part(html, start, len)} run=#{binary_part(html, left, right - left)}"
+  end
+
+  defp disclose_one(_, _), do: "unknown"
+
+  defp locate(html, {start, len})
+       when is_binary(html) and is_integer(start) and is_integer(len) and start >= 0 and len > 0 and
+              start + len <= byte_size(html) do
+    prefix = binary_part(html, 0, start)
+    open = last_index(prefix, "<")
+    close = last_index(prefix, ">")
+
+    if open > close do
+      tag_body = binary_part(prefix, open + 1, start - open - 1)
+      in_tag(tag_body)
+    else
+      "text"
+    end
+  end
+
+  defp locate(_, _), do: "unknown"
+
+  # `tag_body` is everything between the tag's `<` and the hit.
+  defp in_tag(tag_body) do
+    tag = name(Regex.run(~r/\A[^\s>\/]*/, tag_body) |> hd())
+    quotes = length(:binary.matches(tag_body, "\""))
+
+    attr =
+      if rem(quotes, 2) == 1 do
+        case Regex.run(~r/([^\s"'=<>\/]+)="[^"]*\z/, tag_body) do
+          [_, attr] -> name(attr)
+          _ -> "unnamed"
+        end
+      else
+        "name"
+      end
+
+    tag <> "@" <> attr
+  end
+
+  defp name(candidate) do
+    down = String.downcase(candidate, :ascii)
+
+    if down =~ ~r/\A[a-z][a-z0-9-]{0,39}\z/ and
+         Platform.Regression.InstallIdentityScanner.hits(down) == [],
+       do: down,
+       else: "unnamed"
+  end
+
+  defp last_index(bin, pattern) do
+    case :binary.matches(bin, pattern) do
+      [] -> -1
+      matches -> matches |> List.last() |> elem(0)
+    end
+  end
+
   defp shape(html, {start, len})
        when is_binary(html) and is_integer(start) and is_integer(len) and start >= 0 and len > 0 and
               len <= @radius and start + len <= byte_size(html) do

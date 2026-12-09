@@ -19,6 +19,10 @@
     calendars={@calendars}
     calendars_shown={@calendars_shown}
     past_open={@past != nil}
+    meetings_on={@meetings_on}
+    meet_now_projects={@meet_now_projects}
+    meet_now_default_id={@meet_now_default_id}
+    meet_now_filter={@meet_now_filter}
   />
 
   <section
@@ -53,7 +57,16 @@
     class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-base-200"
     aria-live="polite"
   >
-    <.cal_header view={@view} cursor={@cursor} sel_day={@sel_day} zone={@zone} />
+    <.cal_header
+      view={@view}
+      cursor={@cursor}
+      sel_day={@sel_day}
+      zone={@zone}
+      meetings_on={@meetings_on}
+      meet_now_projects={@meet_now_projects}
+      meet_now_default_id={@meet_now_default_id}
+      meet_now_filter={@meet_now_filter}
+    />
     <%!-- Below lg (canvas 01a2111c): two rows of controls, the month pushed
          open under them, then the agenda or the Day view. --%>
     <Mobile.controls
@@ -67,6 +80,9 @@
       busy={@m_busy}
       ext={@m_ext_counts}
       week_start={@m_week_start}
+      meetings_on={@meetings_on}
+      meet_now_projects={@meet_now_projects}
+      meet_now_default_id={@meet_now_default_id}
     />
     <%!-- Static slots around everything that comes and goes: morphdom
          re-inserting a sibling would detach #m-agenda and drop its scroll. --%>
@@ -128,6 +144,14 @@
           >
             <.icon name="hero-calendar" class="size-4" /> New event
           </button>
+          <.meet_now_button
+            :if={@meetings_on}
+            id="calendar-m-meet-now"
+            variant={:sheet}
+            projects={@meet_now_projects}
+            default_project_id={@meet_now_default_id}
+            filter={@meet_now_filter}
+          />
           <p class="mt-3 pb-2 text-sm text-subtle" data-role="m-create-no-agent">
             No agent can draft events for you yet. Give one access in
             <.link patch={~p"/calendar/settings"} class="underline">Calendar settings</.link>
@@ -146,9 +170,27 @@
           >
             <.icon name="hero-calendar" class="size-4" /> New event
           </button>
+          <.meet_now_button
+            :if={@meetings_on}
+            id="calendar-m-meet-now"
+            variant={:sheet}
+            projects={@meet_now_projects}
+            default_project_id={@meet_now_default_id}
+            filter={@meet_now_filter}
+          />
         </div>
       </div>
     </div>
+    <%!-- Meet now's failure line (canvas 01a23c30, state 4): one line, so
+         one announcement and one focus target. At lg it sits on top of the
+         week or month grid; below lg the grid is hidden and it sits on top
+         of the agenda. --%>
+    <.meet_now_failure
+      :if={@meetings_on}
+      id="calendar-meet-now-failure"
+      failure={@meet_now_failure}
+      class="shrink-0"
+    />
     <div
       id="calendar-body"
       phx-hook="CalendarScroll"
@@ -278,7 +320,11 @@
     }
     cancel={%{state: @meeting_cancel_state}}
     delete={%{state: @meeting_delete_state}}
+    move={@meeting_move}
   />
+  <%!-- The Move dialog (task 01a23c2b stage 3). Escape is this page's one
+     `escape` binding, which closes it first. --%>
+  <PlatformWeb.Components.Meetings.MoveMeeting.move_dialog move={@meeting_move} escape={false} />
 
   <.past_events :if={@past && @live_action != :settings} past={@past} zone={@zone} view={@view} />
 

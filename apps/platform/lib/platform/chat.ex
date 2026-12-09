@@ -63,6 +63,7 @@ defmodule Platform.Chat do
   alias Platform.Chat.Canvas.Versions, as: CanvasVersions
   alias Platform.Chat.MentionIdentity
   alias Platform.Chat.MessageVersions
+  alias Platform.Chat.PeopleVisible
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Chat.SpaceAccess
   alias Platform.Repo
@@ -487,11 +488,82 @@ defmodule Platform.Chat do
   def get_orgless_space_by_slug(_), do: nil
 
   @doc """
+  Whether an agent of org `agent_org_id` may be in a space of org
+  `space_org_id`. The single agent-to-space org rule; see
+  `Platform.Chat.AgentOrgRule` for its nil table.
+  """
+  defdelegate agent_org_admissible?(agent_org_id, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :admissible?
+
+  @doc """
+  Narrow an agents query to the agents admissible in a space of org
+  `space_org_id`. Query form of `agent_org_admissible?/2`; see
+  `Platform.Chat.AgentOrgRule`.
+  """
+  defdelegate scope_agents_to_space_org(query, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :scope_agents
+
+  @doc """
+  Every agent participant row in a non-archived `channel` or `group` space,
+  as `%{agent: %Agent{}, space: %Space{}, joined_at: DateTime.t() | nil}`,
+  ordered by agent name, then space name (task 01a23366). Read-only; the
+  cross-organisation report (`Platform.Agents.CrossOrgReport`) reads
+  participations through this instead of querying Chat's tables itself.
+  """
+  @spec list_agent_participations() :: [
+          %{agent: Agent.t(), space: Space.t(), joined_at: DateTime.t() | nil}
+        ]
+  def list_agent_participations do
+    from(p in Participant,
+      join: s in Space,
+      on: s.id == p.space_id,
+      join: a in Agent,
+      on: a.id == p.participant_id,
+      where:
+        p.participant_type == "agent" and s.kind in ["channel", "group"] and
+          is_nil(s.archived_at),
+      order_by: [asc: a.name, asc: a.id, asc: s.name, asc: s.id],
+      select: %{agent: a, space: s, joined_at: p.joined_at}
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  For each of `agent_ids`, how many non-archived `channel` spaces it is a
+  participant of, as `%{agent_id => count}`. Every requested id is present;
+  an agent in no channel maps to 0 (task 01a23366: the Agents list reads
+  "In no channels" for it).
+  """
+  @spec agent_channel_counts([binary()]) :: %{binary() => non_neg_integer()}
+  def agent_channel_counts([]), do: %{}
+
+  def agent_channel_counts(agent_ids) when is_list(agent_ids) do
+    counts =
+      from(p in Participant,
+        join: s in Space,
+        on: s.id == p.space_id,
+        where:
+          p.participant_type == "agent" and p.participant_id in ^agent_ids and
+            s.kind == "channel" and is_nil(s.archived_at),
+        group_by: p.participant_id,
+        select: {p.participant_id, count(p.id)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    Map.new(agent_ids, &{&1, Map.get(counts, &1, 0)})
+  end
+
+  @doc """
   List spaces with optional filters.
 
   ## Options
 
     * `:workspace_id` — filter by workspace
+    * `:org_id`       — filter by organisation; `nil` matches only spaces
+      with no org (task 01a23366)
     * `:kind`         — filter by kind ("channel", "dm", "group")
     * `:archived`     — `true` for archived only, `false` (default) for active only
     * `:scope`        — optional `%Platform.Chat.ExternalScope{}` or `%Platform.Access.Scope{}`. For an
@@ -508,6 +580,26 @@ defmodule Platform.Chat do
   """
   @spec list_spaces(keyword()) :: [Space.t()]
   def list_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> Repo.all()
+  end
+
+  @doc """
+  Count the spaces `list_spaces/1` would return for the same options. Both
+  build on `spaces_query/1`, so a count and a list taken with the same
+  options cannot disagree (task 01a23366).
+  """
+  @spec count_spaces(keyword()) :: non_neg_integer()
+  def count_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> exclude(:order_by)
+    |> Repo.aggregate(:count)
+  end
+
+  # The one base query behind `list_spaces/1` and `count_spaces/1`.
+  defp spaces_query(opts) do
     {archived, opts} = Keyword.pop(opts, :archived, false)
     {include_execution, opts} = Keyword.pop(opts, :include_execution, false)
     {scope, opts} = Keyword.pop(opts, :scope)
@@ -515,20 +607,22 @@ defmodule Platform.Chat do
     base =
       if archived do
         from(s in Space,
+          as: :space,
           where: not is_nil(s.archived_at) and is_nil(s.deletion_scheduled_at),
           order_by: [asc: s.inserted_at]
         )
       else
-        from(s in Space, where: is_nil(s.archived_at), order_by: [asc: s.inserted_at])
+        from(s in Space, as: :space, where: is_nil(s.archived_at), order_by: [asc: s.inserted_at])
       end
 
-    # Exclude execution spaces by default
-    base =
-      if include_execution do
-        base
-      else
-        where(base, [s], s.kind != "execution")
-      end
+    # Only kinds people may see (`PeopleVisible`, task 01a246e2 stage 2):
+    # execution spaces only on request, a hidden kind (background) never.
+    kinds =
+      if include_execution,
+        do: PeopleVisible.reachable_kinds(),
+        else: PeopleVisible.reachable_kinds() -- ["execution"]
+
+    base = PeopleVisible.scope(base, kinds: kinds, marker: false)
 
     opts
     |> Enum.reduce(base, fn
@@ -537,11 +631,13 @@ defmodule Platform.Chat do
       # to compare against nil so we must branch to `is_nil/1`.
       {:workspace_id, nil}, q -> where(q, [s], is_nil(s.workspace_id))
       {:workspace_id, wid}, q -> where(q, [s], s.workspace_id == ^wid)
+      # Same nil semantics for the org: `org_id: nil` is the no-org spaces.
+      {:org_id, nil}, q -> where(q, [s], is_nil(s.org_id))
+      {:org_id, org_id}, q -> where(q, [s], s.org_id == ^org_id)
       {:kind, kind}, q -> where(q, [s], s.kind == ^kind)
       _other, q -> q
     end)
     |> ExternalScope.scope_spaces(scope)
-    |> Repo.all()
   end
 
   @doc """
@@ -719,6 +815,10 @@ defmodule Platform.Chat do
           p.participant_id == ^user_id and
           is_nil(s.archived_at)
     )
+    # Every kind a person reaches stays in the set (meeting and execution
+    # presence need it), but a hidden kind never reaches the shell
+    # (`PeopleVisible`, task 01a246e2 stage 2).
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
   end
 
   # The org-fenced projection of the seam: "participates in AND is allowed to
@@ -1722,6 +1822,7 @@ defmodule Platform.Chat do
       )
 
     from(s in Space,
+      as: :space,
       join: p in Participant,
       on: p.space_id == s.id,
       left_join: m in Message,
@@ -1734,6 +1835,10 @@ defmodule Platform.Chat do
       select: s,
       select_merge: ^%{last_activity_at: last_activity}
     )
+    # Every caller is a person's surface (the Direct list, the canvas
+    # explorer and picker, Files, Voice), so a hidden kind never comes back
+    # (`PeopleVisible`, task 01a246e2 stage 2).
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> ExternalScope.scope_spaces(scope)
     |> Repo.all()
   end
@@ -1748,15 +1853,15 @@ defmodule Platform.Chat do
   rail-visible. The value is never compared; core only reads whether it is
   set (task 01a1eab6 stage 3).
 
-  Access is unaffected: `list_user_conversations/2` stays unfiltered, so the
-  person still reaches the space wherever participation decides access.
+  Access is unaffected: `list_user_conversations/2` keeps marked spaces, so
+  the person still reaches the space wherever participation decides access.
+
+  Since task 01a246e2 stage 2 this is `Platform.Chat.PeopleVisible.visible?/1`:
+  the chat kinds only (a background space is never on the rail), minus a
+  marked space.
   """
   @spec rail_visible?(Space.t()) :: boolean()
-  def rail_visible?(%Space{metadata: %{"surface" => surface}})
-      when not is_nil(surface) and surface != "",
-      do: false
-
-  def rail_visible?(%Space{}), do: true
+  def rail_visible?(%Space{} = space), do: PeopleVisible.visible?(space)
 
   @doc """
   Compute a display name for a space relative to the current user.
@@ -1950,7 +2055,12 @@ defmodule Platform.Chat do
 
   defp filter_agent_ids(agents, _ids), do: agents
 
-  defp user_display_name(user_id) do
+  @doc """
+  The name a user's chat participant row carries: their name, else their
+  email, else `"User"`.
+  """
+  @spec user_display_name(binary()) :: String.t()
+  def user_display_name(user_id) do
     case Platform.Accounts.get_user(user_id) do
       %{name: name} when is_binary(name) and name != "" -> name
       %{email: email} when is_binary(email) -> email
@@ -2571,6 +2681,7 @@ defmodule Platform.Chat do
     attrs =
       attrs
       |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2746,6 +2857,7 @@ defmodule Platform.Chat do
     attrs =
       attrs
       |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2952,6 +3064,7 @@ defmodule Platform.Chat do
       attrs =
         attrs
         |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
 
       Multi.new()
@@ -3048,6 +3161,7 @@ defmodule Platform.Chat do
       attrs =
         attrs
         |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
         |> Map.update(
           :metadata,
@@ -3733,7 +3847,9 @@ defmodule Platform.Chat do
   """
   @spec digest_eligible_messages_query(keyword()) :: Ecto.Query.t()
   def digest_eligible_messages_query(opts \\ []) do
-    include_kinds = Keyword.get(opts, :include_kinds, ~w(channel group))
+    # Channels and groups by default; any kind asked for is still bounded by
+    # the people-visible rule (`PeopleVisible`, task 01a246e2 stage 2).
+    include_kinds = Keyword.get(opts, :include_kinds, PeopleVisible.kinds() -- ["dm"])
     content_types = Keyword.get(opts, :content_types, ~w(text agent_action))
     include_archived = Keyword.get(opts, :include_archived, false)
     scope = Keyword.get(opts, :scope, :internal)
@@ -3741,13 +3857,14 @@ defmodule Platform.Chat do
     query =
       from(m in Message,
         join: s in Space,
+        as: :space,
         on: s.id == m.space_id,
         where:
           is_nil(m.deleted_at) and
             m.log_only == false and
-            m.content_type in ^content_types and
-            s.kind in ^include_kinds
+            m.content_type in ^content_types
       )
+      |> PeopleVisible.scope(kinds: include_kinds, marker: false)
 
     query =
       query
@@ -3761,6 +3878,66 @@ defmodule Platform.Chat do
     else
       where(query, [m, s], is_nil(s.archived_at))
     end
+  end
+
+  @doc """
+  The spaces whose messages a rollup feed may carry (ADR 0062, task 01a23287
+  stage 1). This is an ALLOW-LIST owned here, beside `Space`'s kinds, so a
+  kind added later is excluded until someone adds it on purpose:
+
+    * `kind == "channel"` AND `is_direct == false`. Both are required: a
+      space whose kind was changed to `"channel"` while it stays direct is
+      still a DM and is never carried. Every other kind (dm, group,
+      execution, system, meeting, guest_meeting) is out.
+    * not archived and not scheduled for deletion;
+    * not withheld by a restriction provider (a mail-bound space,
+      `Platform.Access.provider_restricted_space_ids/2`);
+    * not external or mixed (`external_space_ids/0`): content an external
+      party already shares is not the location's to forward.
+
+  `Platform.Rollup.Feed` composes this and `rollup_eligible_messages_query/1`;
+  do not restate the filter list there.
+  """
+  @spec rollup_eligible_spaces_query() :: Ecto.Query.t()
+  def rollup_eligible_spaces_query do
+    query =
+      from(s in Space,
+        where:
+          s.kind == "channel" and s.is_direct == false and is_nil(s.archived_at) and
+            is_nil(s.deletion_scheduled_at)
+      )
+
+    query =
+      case external_space_ids() do
+        [] -> query
+        ids -> where(query, [s], s.id not in ^ids)
+      end
+
+    case Platform.Access.provider_restricted_space_ids(%Platform.Access.Scope{}, :all)
+         |> MapSet.to_list() do
+      [] -> query
+      ids -> where(query, [s], s.id not in ^ids)
+    end
+  end
+
+  @doc """
+  Messages a rollup feed may carry: text and agent_action rows, not
+  log-only, in a space `rollup_eligible_spaces_query/0` allows. Bindings are
+  `[m, s]` (message, space). Deleted rows are excluded unless
+  `include_deleted: true`, which the feed uses to emit tombstones.
+  """
+  @spec rollup_eligible_messages_query(keyword()) :: Ecto.Query.t()
+  def rollup_eligible_messages_query(opts \\ []) do
+    query =
+      from(m in Message,
+        join: s in subquery(rollup_eligible_spaces_query()),
+        on: s.id == m.space_id,
+        where: m.log_only == false and m.content_type in ["text", "agent_action"]
+      )
+
+    if Keyword.get(opts, :include_deleted, false),
+      do: query,
+      else: where(query, [m, _s], is_nil(m.deleted_at))
   end
 
   @doc """
@@ -6811,16 +6988,22 @@ defmodule Platform.Chat do
   @doc """
   The agents eligible to be brought into `space` by name: every non-archived
   agent, scoped to the space's workspace when it has one (agents with no
-  workspace stay eligible everywhere).
+  workspace stay eligible everywhere), and to the agents the agent/space org
+  rule admits in the space's org (`scope_agents_to_space_org/2`, task
+  01a23366): in an org-X space, legacy agents with no org and X's agents; in
+  a no-org space, legacy agents only.
 
   This is the set the mention-summon path matches `@[…]` tokens against, and
   the one any member picker must offer, so the two cannot disagree about who
-  can be summoned (task 01a0fd62).
+  can be summoned (task 01a0fd62). An agent outside it is simply not a
+  candidate: a mention of it summons nothing and raises no refusal, so the
+  reply does not confirm that the agent exists.
   """
   @spec summonable_agents_query(Space.t()) :: Ecto.Query.t()
   def summonable_agents_query(%Space{} = space) do
     from(a in Platform.Agents.Agent, where: a.status != "archived")
     |> maybe_scope_to_workspace(space.workspace_id)
+    |> scope_agents_to_space_org(space.org_id)
   end
 
   @doc """
@@ -6960,7 +7143,16 @@ defmodule Platform.Chat do
   # may read the space. Shared by the post path's mentions and added
   # attention (task 01a1557a-a30a stage 1), so the `chat.read` check, the body
   # and the deep link cannot drift between the two.
+  # A space of a hidden kind (background) never produces a row: a person
+  # seated there is not told about it on any surface (`PeopleVisible`, task
+  # 01a246e2 stage 2).
   defp emit_chat_mention_inbox(participants, %Message{} = msg, %Space{} = space, title) do
+    if PeopleVisible.visible?(space, kinds: PeopleVisible.reachable_kinds(), marker: false),
+      do: do_emit_chat_mention_inbox(participants, msg, space, title),
+      else: :ok
+  end
+
+  defp do_emit_chat_mention_inbox(participants, %Message{} = msg, %Space{} = space, title) do
     hiders = mention_hiders(msg)
 
     participants
@@ -8684,9 +8876,15 @@ defmodule Platform.Chat do
   @spec unread_counts_for_user(binary()) :: %{binary() => non_neg_integer()}
   def unread_counts_for_user(user_id) do
     from(p in Participant,
+      join: s in Space,
+      as: :space,
+      on: s.id == p.space_id,
       where: p.participant_id == ^user_id and p.participant_type == "user",
       select: {p.space_id, p.last_read_message_id, p.id}
     )
+    # A hidden kind never shows an unread pill (`PeopleVisible`, task 01a246e2
+    # stage 2); every kind a person reaches keeps its count.
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> Repo.all()
     |> Enum.map(fn {space_id, last_read_id, participant_pk} ->
       {space_id, count_unread(space_id, last_read_id, participant_pk, user_id)}
@@ -8715,16 +8913,17 @@ defmodule Platform.Chat do
   # Membership in that set is a row in `task_chat_pins` rather than a kind, so
   # no kind predicate can cover it, and pulling it in would couple the badge to
   # the Tasks context.
-  @chat_surface_kinds ~w(channel dm group)
+  #
+  # The list itself is `Platform.Chat.PeopleVisible.kinds/0` (task 01a246e2
+  # stage 2), the one people-visible rule.
 
   @doc """
   The space kinds the Chat surface renders as conversations
-  (`#{Enum.join(@chat_surface_kinds, "`, `")}`). Read this rather than
-  restating the list (the app's Recent widget, `Platform.Mobile.WidgetFeed`,
-  lists the same set the rail badge counts).
+  (`Platform.Chat.PeopleVisible.kinds/0`). Read this rather than restating
+  the list.
   """
   @spec chat_surface_kinds() :: [String.t()]
-  def chat_surface_kinds, do: @chat_surface_kinds
+  def chat_surface_kinds, do: PeopleVisible.kinds()
 
   @doc """
   A correlated subquery for "`user_id` has posted in this message's space
@@ -8763,12 +8962,12 @@ defmodule Platform.Chat do
   Counting exactly the set Chat RENDERS is what makes the badge honest, and three
   predicates do that work:
 
-    * **kind**: only `#{Enum.join(@chat_surface_kinds, "`, `")}`. Every other
+    * **kind**: only `Platform.Chat.PeopleVisible.kinds/0`. Every other
       kind seats real `participant_type: "user"` rows (`meeting` and
       `guest_meeting` via `Meetings.ensure_delivery_invitee/2`, `execution` via
       `ChatLive.ensure_participant/2` on every space the viewer opens) while
       rendering nowhere in Chat, so counting them produced a badge that could
-      not be cleared by reading. See `@chat_surface_kinds` for the allow-list
+      not be cleared by reading. See `PeopleVisible` for the allow-list
       rationale and the one deliberate gap in it.
     * **archived**: `unread_counts_for_user/1` does NOT filter archived spaces
       and the member query does, so the `Map.take/2` intersection below is
@@ -8870,18 +9069,15 @@ defmodule Platform.Chat do
   defp countable_participant_rows(user_id) do
     user_id
     |> participant_spaces_query()
-    |> where([space: s], s.kind in @chat_surface_kinds)
-    |> select([participant: p, space: s], %{
+    # The chat kinds only, and not a space another surface owns
+    # (`PeopleVisible`, which `rail_visible?/1` delegates to).
+    |> PeopleVisible.scope()
+    |> select([participant: p], %{
       participant_id: p.id,
       space_id: p.space_id,
-      last_read_message_id: p.last_read_message_id,
-      metadata: s.metadata
+      last_read_message_id: p.last_read_message_id
     })
     |> Repo.all()
-    # A space owned by another surface is not on the rail, so the badge does
-    # not count it (`rail_visible?/1`, task 01a1eab6 stage 3).
-    |> Enum.filter(&rail_visible?(%Space{metadata: &1.metadata}))
-    |> Enum.map(&Map.delete(&1, :metadata))
   end
 
   @excerpt_max_graphemes 140
@@ -9107,9 +9303,14 @@ defmodule Platform.Chat do
   def space_accessible?(space_id) when is_binary(space_id) do
     query =
       from(s in Space,
-        where: s.id == ^space_id and is_nil(s.archived_at) and s.kind != "execution",
+        as: :space,
+        where: s.id == ^space_id and is_nil(s.archived_at),
         limit: 1,
         select: 1
+      )
+      |> PeopleVisible.scope(
+        kinds: PeopleVisible.reachable_kinds() -- ["execution"],
+        marker: false
       )
 
     Repo.one(query) != nil

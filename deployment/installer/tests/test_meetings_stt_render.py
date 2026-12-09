@@ -55,17 +55,36 @@ from burrow_install.validate import validate, warnings
 # substituted. Its user-data pin also carries core task 01a2337d's
 # full_machine agent-host lines (the bubblewrap package, the
 # PI_CODING_AGENT_VERSION pin and the BURROW_CLI_REF bump in versions.env, later
-# re-pinned to the burrow-cli main sha of 0.26.0), none of them a meetings name.
+# re-pinned to burrow-cli 0.26.1), none of them a meetings name.
+# Core task 01a232d8 stage 3 re-pinned the user-data hash when the goldens moved
+# to storing gz+b64 entries decoded (task 01a1b362's check_golden) and the VAPID
+# and agent-host setup scripts joined the compressed set: the golden decoded
+# from main's copy differs only in those entries' encoding and content-label
+# lines, none of them a meetings name.
+# The updater's cleanup of pulled images on a run that does not switch re-pinned
+# the user-data hash again: the only new lines are in the embedded updater.
+# Bounded container logs (/etc/docker/daemon.json, test_container_logs.py)
+# re-pinned it once more: three new write_files lines, none a meetings name.
+# The burrow-cli 0.27.3 re-pin re-pinned it again: the two changed lines are
+# versions.env's burrow-cli comment and BURROW_CLI_REF, neither a meetings name.
+# The core-postgres digest pin (core task 01a2557e) re-pinned all three: the
+# one changed line in each is the core-postgres image, not a meetings name.
+# Its stage 2 (the updater's db_safe guard) re-pinned the user-data hash: the
+# only new lines are in the embedded updater.
+# Its stage 3 (the database-image guard in bin/burrow-migrate) re-pinned it
+# again: the only new lines are in the embedded migrate script.
+# Its stage 4 (keep the running database image) re-pinned it once more: the
+# only changed lines are in the embedded migrate script.
 PRE_STAGE2_SHA256 = {
-    ("mac", "compose.yaml"): "82091e1e6d89ff3c49a86ee55847ce0ace78a578ebbac09178b7fd7acdef9805",
+    ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
         "do-droplet-meetings",
         "compose.yaml",
-    ): "a6a898b359e6f6e25f63485aa713da4751614d48d447b21b5d3483b0e330b701",
+    ): "0ac7fee7f63869ea1b4924725b753eea84749e66f2c2ac2aee3ad2e70a0b2c04",
     (
         "do-droplet-meetings",
         "user-data",
-    ): "9e13f968bc5229d285869db670a1188ca65e66e641572853740db486df337469",
+    ): "8f2f3093e43ff990f6208d81d68e954d506d9a8edba987fd283e5d681bdf4d3a",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

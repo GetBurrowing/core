@@ -196,11 +196,15 @@ defmodule Platform.Federation do
   def get_runtime_by_token(raw_token) when is_binary(raw_token) do
     hash = AgentRuntime.hash_token(raw_token)
 
-    Repo.one(
-      from(r in AgentRuntime,
-        where: r.auth_token_hash == ^hash and r.status == "active" and not is_nil(r.agent_id)
-      )
+    from(r in AgentRuntime,
+      where: r.auth_token_hash == ^hash and r.status == "active" and not is_nil(r.agent_id)
     )
+    |> Repo.one()
+    |> then(fn runtime ->
+      # A vendor support agent's runtime only while its session is active
+      # (task 01a232d8 stage 3, ADR 0064).
+      if runtime && Platform.SupportAccess.runtime_allowed?(runtime), do: runtime
+    end)
   end
 
   @doc "List all runtimes owned by a user."
@@ -403,6 +407,56 @@ defmodule Platform.Federation do
     |> Repo.update()
   end
 
+  # How stale `last_connected_at` may get before a join writes it again
+  # (task 01a2522c). A runtime in a tight rejoin loop used to UPDATE its row on
+  # every join; while the database stalled on writes, each of those UPDATEs
+  # sat waiting on the row lock holding a pool connection, and one runtime
+  # emptied the pool. 300 s is safe for every reader: orphan-runtime revocation
+  # works in days, the wake report and dispatch metrics only order or age the
+  # value, and socket freshness comes from presence `connected_at`
+  # (federation_status), never from this column.
+  @last_connected_touch_interval_seconds 300
+
+  @doc """
+  Record that `runtime` connected, at most once per
+  #{@last_connected_touch_interval_seconds} seconds.
+
+  `last_connected_at` therefore means "connected at some point in the
+  interval ending here", not "the latest socket connect". Readers that need
+  socket freshness use presence `connected_at`.
+
+  Returns `:skipped` without touching the database when the already-loaded
+  struct shows a connect inside the interval. Otherwise issues one UPDATE
+  guarded in its WHERE clause, so concurrent joins holding the same stale
+  struct write at most once between them, and returns `{:ok, rows}`.
+  """
+  @spec touch_last_connected(AgentRuntime.t(), DateTime.t()) :: :skipped | {:ok, 0 | 1}
+  def touch_last_connected(%AgentRuntime{} = runtime, now \\ DateTime.utc_now()) do
+    cutoff = DateTime.add(now, -@last_connected_touch_interval_seconds, :second)
+
+    case runtime.last_connected_at do
+      %DateTime{} = at ->
+        if DateTime.compare(at, cutoff) == :gt,
+          do: :skipped,
+          else: guarded_touch(runtime.id, now, cutoff)
+
+      nil ->
+        guarded_touch(runtime.id, now, cutoff)
+    end
+  end
+
+  # `update_all` bypasses the changeset timestamps the previous
+  # `Repo.update` bumped, so `updated_at` is set explicitly.
+  defp guarded_touch(id, now, cutoff) do
+    {rows, _} =
+      from(r in AgentRuntime,
+        where: r.id == ^id and (is_nil(r.last_connected_at) or r.last_connected_at < ^cutoff)
+      )
+      |> Repo.update_all(set: [last_connected_at: now, updated_at: now])
+
+    {:ok, rows}
+  end
+
   @doc """
   Register and activate a second runtime row for an agent that will carry
   its voice — the "mouth" — without touching the row that carries its brain.
@@ -502,16 +556,44 @@ defmodule Platform.Federation do
   """
   @spec provision_agent_runtime(binary() | Scope.t(), map(), map()) ::
           {:ok, Agent.t(), AgentRuntime.t(), String.t()} | {:error, term()}
-  def provision_agent_runtime(%Scope{} = scope, agent_attrs, runtime_attrs) do
+  def provision_agent_runtime(scope_or_owner, agent_attrs, runtime_attrs),
+    do: provision_agent_runtime(scope_or_owner, agent_attrs, runtime_attrs, [])
+
+  @doc """
+  `provision_agent_runtime/3` with options (task 01a23366 stage 2).
+
+    * `:org_id` — the organisation the new agent belongs to. It must be one
+      of the actor's (or owner's) membership orgs, otherwise the call
+      returns `{:error, :org_not_permitted}` and nothing is written. Absent,
+      the org is the scope's org (`scope.org`); the binary-owner clause
+      builds that scope with `Scope.for_user/1`. The resolved org is
+      written to `agents.org_id`; an `org_id` inside `agent_attrs` is
+      ignored, so the org always goes through this check.
+    * `:roster` — `:org_channels` (default) joins every channel of the
+      agent's org, as `auto_roster_federated_agent/1` defines it; `:none`
+      joins none. When no org resolves, the roster is `:none` whatever was
+      asked (fail closed): an agent with no org is never placed in a
+      channel at creation.
+  """
+  @spec provision_agent_runtime(binary() | Scope.t(), map(), map(), keyword()) ::
+          {:ok, Agent.t(), AgentRuntime.t(), String.t()} | {:error, term()}
+  def provision_agent_runtime(%Scope{} = scope, agent_attrs, runtime_attrs, opts)
+      when is_list(opts) do
     if Agents.may_federate?(scope) and match?(%{id: id} when is_binary(id), scope.actor) do
-      provision_agent_runtime(scope.actor.id, agent_attrs, runtime_attrs)
+      do_provision(scope.actor.id, scope, agent_attrs, runtime_attrs, opts)
     else
       {:error, :unauthorized}
     end
   end
 
-  def provision_agent_runtime(owner_user_id, agent_attrs, runtime_attrs)
-      when is_map(agent_attrs) and is_map(runtime_attrs) do
+  def provision_agent_runtime(owner_user_id, agent_attrs, runtime_attrs, opts)
+      when is_map(agent_attrs) and is_map(runtime_attrs) and is_list(opts) do
+    scope = owner_user_id |> Platform.Accounts.get_user() |> Scope.for_user()
+    do_provision(owner_user_id, scope, agent_attrs, runtime_attrs, opts)
+  end
+
+  defp do_provision(owner_user_id, %Scope{} = scope, agent_attrs, runtime_attrs, opts)
+       when is_map(agent_attrs) and is_map(runtime_attrs) do
     # Atom keys: `register_runtime/2` merges an atom `owner_user_id` in, and a
     # changeset refuses mixed keys.
     runtime_attrs = Map.new(runtime_attrs, fn {k, v} -> {runtime_attr_key(k), v} end)
@@ -524,8 +606,11 @@ defmodule Platform.Federation do
         |> Map.put_new(:status, "pending")
         |> apply_first_agent_grant()
 
-      with {:ok, runtime} <- register_runtime(owner_user_id, runtime_attrs),
-           {:ok, agent} <- link_agent(runtime, agent_attrs),
+      with {:ok, org_id} <- resolve_provision_org(owner_user_id, scope, opts),
+           agent_attrs = put_provision_org(agent_attrs, org_id),
+           roster = provision_roster(org_id, Keyword.get(opts, :roster, :org_channels)),
+           {:ok, runtime} <- register_runtime(owner_user_id, runtime_attrs),
+           {:ok, agent} <- link_agent(runtime, agent_attrs, roster: roster),
            {:ok, runtime, raw_token} <- activate_runtime(runtime) do
         {agent, %{runtime | agent_id: agent.id}, raw_token}
       else
@@ -537,6 +622,63 @@ defmodule Platform.Federation do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # An explicit org must be one of the owner's membership orgs; absent, the
+  # scope's org (nil when none resolves).
+  defp resolve_provision_org(owner_user_id, %Scope{} = scope, opts) do
+    case Keyword.fetch(opts, :org_id) do
+      {:ok, org_id} when is_binary(org_id) ->
+        if member_org?(owner_user_id, org_id),
+          do: {:ok, org_id},
+          else: {:error, :org_not_permitted}
+
+      {:ok, nil} ->
+        {:ok, default_provision_org_id(scope)}
+
+      {:ok, _other} ->
+        {:error, :org_not_permitted}
+
+      :error ->
+        {:ok, default_provision_org_id(scope)}
+    end
+  end
+
+  defp member_org?(owner_user_id, org_id) when is_binary(owner_user_id) do
+    Platform.UUID.valid?(owner_user_id) and Platform.UUID.valid?(org_id) and
+      owner_user_id
+      |> Platform.Tenancy.viewer_org_ids_query()
+      |> where([om], om.org_id == ^org_id)
+      |> Repo.exists?()
+  end
+
+  defp member_org?(_owner_user_id, _org_id), do: false
+
+  defp default_provision_org_id(%Scope{org: %{id: org_id}}) when is_binary(org_id), do: org_id
+  defp default_provision_org_id(_scope), do: nil
+
+  defp put_provision_org(agent_attrs, org_id) do
+    agent_attrs
+    |> Map.drop([:org_id, "org_id"])
+    |> Map.put(:org_id, org_id)
+  end
+
+  defp provision_roster(nil, _requested), do: :none
+  defp provision_roster(_org_id, :none), do: :none
+  defp provision_roster(_org_id, _requested), do: :org_channels
+
+  @doc """
+  How many channels `auto_roster_federated_agent/1` would place a new agent
+  of `org_id` in (task 01a23366): the same `Chat` options as the roster, so
+  the count and the roster agree. `workspace_id` defaults to nil, which is
+  what a newly provisioned agent carries.
+  """
+  @spec roster_channel_count(binary(), binary() | nil) :: non_neg_integer()
+  def roster_channel_count(org_id, workspace_id \\ nil) when is_binary(org_id) do
+    Chat.count_spaces(roster_space_opts(org_id, workspace_id))
+  end
+
+  defp roster_space_opts(org_id, workspace_id),
+    do: [kind: "channel", org_id: org_id, workspace_id: workspace_id]
 
   @doc """
   The modules loaded for the first agent on an install. Read per call from
@@ -693,8 +835,16 @@ defmodule Platform.Federation do
 
   # ── Runtime ↔ Agent linking ─────────────────────────────────────────
 
-  @doc "Link an agent to a runtime, setting it as external."
-  def link_agent(%AgentRuntime{} = runtime, %Agent{} = agent) do
+  @doc """
+  Link an agent to a runtime, setting it as external.
+
+  Options: `:roster` — `:org_channels` (default) runs
+  `auto_roster_federated_agent/1` after the link; `:none` skips it, so the
+  agent joins no channel (task 01a23366).
+  """
+  def link_agent(runtime, agent_or_attrs, opts \\ [])
+
+  def link_agent(%AgentRuntime{} = runtime, %Agent{} = agent, opts) when is_list(opts) do
     Ecto.Multi.new()
     |> Ecto.Multi.update(
       :agent,
@@ -707,7 +857,7 @@ defmodule Platform.Federation do
     |> Repo.transaction()
     |> case do
       {:ok, %{agent: agent}} ->
-        auto_roster_federated_agent(agent)
+        maybe_auto_roster(agent, Keyword.get(opts, :roster, :org_channels))
         {:ok, agent}
 
       {:error, _step, changeset, _} ->
@@ -715,7 +865,8 @@ defmodule Platform.Federation do
     end
   end
 
-  def link_agent(%AgentRuntime{} = runtime, agent_attrs) when is_map(agent_attrs) do
+  def link_agent(%AgentRuntime{} = runtime, agent_attrs, opts)
+      when is_map(agent_attrs) and is_list(opts) do
     attrs =
       agent_attrs
       |> Map.put(:runtime_type, "external")
@@ -731,7 +882,7 @@ defmodule Platform.Federation do
     |> Repo.transaction()
     |> case do
       {:ok, %{agent: agent}} ->
-        auto_roster_federated_agent(agent)
+        maybe_auto_roster(agent, Keyword.get(opts, :roster, :org_channels))
         {:ok, agent}
 
       {:error, _step, changeset, _} ->
@@ -742,6 +893,12 @@ defmodule Platform.Federation do
   @doc """
   Add a federated agent to the roster of every non-archived channel space
   in its workspace.
+
+  An agent with an org (`agents.org_id`, task 01a23366) joins only the
+  channels of that org, read through `Chat.list_spaces/1` and checked with
+  `Chat.agent_org_admissible?/2`: never another org's channel and never a
+  no-org channel. A legacy agent (org nil) keeps the behaviour below.
+  Channels created later are not joined; the roster runs once, at link.
 
   Runs best-effort: idempotent via `Chat.ensure_space_agent/3` (no-op when
   the agent is already on a space's roster), logs-but-ignores per-space
@@ -759,11 +916,7 @@ defmodule Platform.Federation do
   """
   @spec auto_roster_federated_agent(Agent.t()) :: :ok
   def auto_roster_federated_agent(%Agent{id: agent_id, workspace_id: workspace_id} = agent) do
-    # `workspace_id` may be nil in single-tenant / default-org setups; in that
-    # case we roster against the channel spaces that also have a nil
-    # workspace_id. `Chat.list_spaces/1` handles the nil semantics with
-    # `is_nil/1` internally.
-    spaces = Chat.list_spaces(workspace_id: workspace_id, kind: "channel")
+    spaces = roster_spaces(agent, workspace_id)
 
     Enum.each(spaces, fn %Space{id: space_id} ->
       case Chat.ensure_space_agent(space_id, agent_id, role: "member") do
@@ -779,6 +932,29 @@ defmodule Platform.Federation do
 
     :ok
   end
+
+  defp maybe_auto_roster(_agent, :none), do: :ok
+  defp maybe_auto_roster(agent, _roster), do: auto_roster_federated_agent(agent)
+
+  # An agent with an org joins only its org's channels, through Chat, and
+  # every candidate is checked against the agent/space org rule
+  # (`Chat.agent_org_admissible?/2`). The filter is a no-op on this input by
+  # construction; it is there so the roster cannot place an inadmissible row
+  # even if the options above change.
+  defp roster_spaces(%Agent{org_id: org_id}, workspace_id) when is_binary(org_id) do
+    org_id
+    |> roster_space_opts(workspace_id)
+    |> Chat.list_spaces()
+    |> Enum.filter(&Chat.agent_org_admissible?(org_id, &1.org_id))
+  end
+
+  # A legacy agent (no org) keeps the behaviour that predates the column.
+  # `workspace_id` may be nil in single-tenant / default-org setups; in that
+  # case we roster against the channel spaces that also have a nil
+  # workspace_id. `Chat.list_spaces/1` handles the nil semantics with
+  # `is_nil/1` internally.
+  defp roster_spaces(%Agent{}, workspace_id),
+    do: Chat.list_spaces(workspace_id: workspace_id, kind: "channel")
 
   @doc "Ensure the runtime's linked agent has a participant in the given space."
   def ensure_runtime_agent_participant(%AgentRuntime{agent_id: agent_id} = _runtime, space_id)

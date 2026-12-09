@@ -400,10 +400,10 @@ defmodule Platform.Meetings.GuestShortCodeTest do
       assert {"is reserved", _} = changeset.errors[:slug]
     end
 
-    test "a meeting named \"G\" is given another slug instead of failing" do
+    test "a meeting named \"G\" gets its id as its slug instead of failing" do
       project = project!()
       assert {:ok, meeting} = Meetings.create_meeting(%{project_id: project.id, name: "G"})
-      refute meeting.slug == "g"
+      assert meeting.slug == meeting.id
     end
   end
 

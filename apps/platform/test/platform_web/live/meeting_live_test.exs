@@ -280,6 +280,48 @@ defmodule PlatformWeb.MeetingLiveTest do
       assert {:error, {:live_redirect, %{to: "/meetings"}}} =
                live(conn, ~p"/meetings/does-not-exist")
     end
+
+    # Task 01a23daf stage 3: `/meetings/<id>` opens a legacy name-slug
+    # meeting, and the URL is replaced with the canonical slug link, keeping
+    # the `?tab=` deep-link. `handle_params/3` answers with a replacing
+    # `push_patch`; on the first (disconnected) render LiveView turns that
+    # patch into a redirect to the same URL, and on a connected socket (a
+    # live navigation from another meeting) it stays a patch. Both are
+    # pinned.
+    test "/meetings/<legacy id>?tab= opened cold lands on the canonical slug with the tab",
+         %{conn: conn} do
+      {meeting, _space} = create_meeting(%{slug: "legacy-id-route", name: "Legacy Id Route"})
+      refute meeting.slug == meeting.id
+      {conn, _user} = authenticated_conn(conn)
+
+      assert {:error, {:live_redirect, %{to: "/meetings/legacy-id-route?tab=transcript"}}} =
+               result = live(conn, ~p"/meetings/#{meeting.id}?tab=transcript")
+
+      {:ok, view, html} = follow_redirect(result, conn)
+      assert html =~ meeting.name
+      assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
+    end
+
+    # Patched from the meeting's own slug page, so the connected socket
+    # already holds this meeting: the id patch is answered with the slug
+    # patch and the same-meeting clause then keeps the room as it is.
+    test "a live patch to /meetings/<legacy id> is replaced by the canonical slug patch",
+         %{conn: conn} do
+      {meeting, _space} = create_meeting(%{slug: "legacy-id-bare", name: "Legacy Id Bare"})
+      {conn, _user} = authenticated_conn(conn)
+
+      {:ok, view, _html} = live(conn, ~p"/meetings/#{meeting.slug}")
+      pid = view.pid
+
+      render_patch(view, ~p"/meetings/#{meeting.id}?tab=transcript")
+      assert_patch(view, "/meetings/legacy-id-bare?tab=transcript")
+      assert render(view) =~ meeting.name
+      assert view.pid == pid
+      assert :sys.get_state(view.pid).socket.assigns.meeting.id == meeting.id
+
+      render_patch(view, ~p"/meetings/#{meeting.id}")
+      assert_patch(view, "/meetings/legacy-id-bare")
+    end
   end
 
   # Task 01a18d0a stage 1: "Going to Meetings opens the meetings top-level

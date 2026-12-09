@@ -207,7 +207,16 @@ defmodule PlatformWeb.OrgMemoryLiveScopeTest do
   # key does not admit. Without `:access_scope` every query is byte-identical
   # to before; a page without `readers:` is unchanged for every scope. One
   # alias added; no write path moved.
-  @wiki_ex_sha256_2026_09_08 "0dd985e4f2be8e6ab55c6b9198b5d81362d4ed00bbc694f1142ad5c9d1e68204"
+  #
+  # Re-pinned 2026-12-03 (task 01a23287 stage 3, franchise rollup, authorized
+  # by the stage's review finding that the rollup feed read pages and
+  # journal entries through Platform.Org.Wiki's public readers):
+  # `list_pages_updated_since/2` gains `:readers` (`:unrestricted`, built on
+  # the new `Readers.unrestricted_only/1`), `:namespace` and
+  # `:exclude_namespaces`; `list_journal_entries_since/2` gains `:namespace`
+  # and `:exclude_namespaces`. Read-only options; absent, every query is
+  # byte-identical to before. No write path moved.
+  @wiki_ex_sha256_2026_09_08 "8f307984a27553bfd847f68840e909573027a8e5bca5e1a2113ea14873a42b94"
 
   test "wiki.ex matches the 2026-09-08 authorized domain surface (sha256 pin)" do
     rel_path = "lib/platform/org/wiki.ex"

@@ -430,6 +430,22 @@ defmodule PlatformWeb.AppIntentsControllerTest do
       assert %Meeting{project_id: project_id} = Repo.get!(Meeting, id)
       assert Repo.get!(Tasks.Project, project_id).org_id == project.org_id
 
+      # Task 01a23ce3: the app's Meet now seats its creator in the meeting's
+      # chat space at creation, exactly once, so the chat is writable before
+      # any join.
+      chat_space_id = Repo.get!(Meeting, id).chat_space_id
+
+      assert [%Chat.Participant{display_name: display_name}] =
+               Repo.all(
+                 from(p in Chat.Participant,
+                   where:
+                     p.space_id == ^chat_space_id and p.participant_type == "user" and
+                       p.participant_id == ^user.id
+                 )
+               )
+
+      assert display_name == Chat.user_display_name(user.id)
+
       listed = conn |> bearer(token) |> get("/api/app/meetings") |> json_response(200)
       assert Enum.any?(listed["meetings"], &(&1["id"] == id and &1["slug"] == slug))
     end

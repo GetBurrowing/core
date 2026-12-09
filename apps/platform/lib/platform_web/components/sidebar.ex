@@ -189,7 +189,8 @@ defmodule PlatformWeb.Components.Sidebar do
           :for={dest <- @more}
           :if={!@gaming}
           dest={dest}
-          icon={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
+          icon={IconRail.dest_hero_icon(dest)}
+          icon_url={Map.get(dest, :icon_url)}
           current?={dest.key == @current_key}
           inbox_count={if dest.key == :inbox, do: @inbox_unread_count}
         />
@@ -203,7 +204,8 @@ defmodule PlatformWeb.Components.Sidebar do
           <.row
             :for={dest <- @more}
             dest={dest}
-            icon={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
+            icon={IconRail.dest_hero_icon(dest)}
+            icon_url={Map.get(dest, :icon_url)}
             current?={dest.key == @current_key}
             inbox_count={if dest.key == :inbox, do: @inbox_unread_count}
           />
@@ -310,6 +312,7 @@ defmodule PlatformWeb.Components.Sidebar do
 
   attr :dest, :map, required: true
   attr :icon, :string, required: true
+  attr :icon_url, :string, default: nil, doc: "a runtime plugin's own SVG (ADR 0065)"
   attr :current?, :boolean, default: false
 
   attr :inbox_count, :any,
@@ -336,7 +339,10 @@ defmodule PlatformWeb.Components.Sidebar do
       aria-current={if @current?, do: "page"}
     >
       <span class="icon-badge-anchor">
-        <.icon name={@icon} class="size-[18px] shrink-0" />
+        <IconRail.dest_icon
+          dest={%{hero_icon: @icon, icon_url: @icon_url}}
+          class="size-[18px] shrink-0"
+        />
         <IconRail.inbox_badge :if={@inbox_count} id_prefix="inbox-badge" count={@inbox_count} />
       </span>
       <span class="min-w-0 truncate">{@dest.label}</span>

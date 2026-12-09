@@ -22,6 +22,7 @@ defmodule PlatformWeb.MeetingLive.ListComponents do
     only: [cancel_meeting: 1, cancelled_chip: 1]
 
   import PlatformWeb.Components.Meetings.DeleteMeeting, only: [delete_meeting: 1]
+  import PlatformWeb.Components.Meetings.MoveMeeting, only: [project_row: 1]
 
   @sections [{:live, "Live now"}, {:upcoming, "Upcoming"}, {:ended, "Past"}]
 
@@ -327,6 +328,12 @@ defmodule PlatformWeb.MeetingLive.ListComponents do
       "`%{can_delete, state}` for the selected row (task 01a1b281 stage 4); nil draws no Delete"
   )
 
+  attr(:move, :map,
+    default: nil,
+    doc:
+      "the `:meeting_move` for the selected row (task 01a23c2b stage 3); nil draws no Project row"
+  )
+
   def detail(assigns) do
     ~H"""
     <section
@@ -354,6 +361,8 @@ defmodule PlatformWeb.MeetingLive.ListComponents do
           <.cancelled_chip :if={@row.meeting.status == "cancelled"} />
         </div>
         <div :if={@row.when} class="cal-sub">{@row.when} · {@zone}</div>
+        <%!-- Project and Move… (task 01a23c2b stage 3). --%>
+        <.project_row move={@move} id_prefix="meetings-detail" class="my-2" />
         <div class="cal-panel">
           <h3>People</h3>
           <p>

@@ -127,6 +127,38 @@ defmodule Platform.Chat.AiDisclosureTest do
       refute AiDisclosure.reaches_agent?(space, "@[#{name}] hi")
     end
 
+    # Task 01a23366 stage 3: the summonable set is org-scoped, so which
+    # @slug mentions raise the disclosure follows the org rule too.
+    test "mentioning another org's agent does not; the same mention in its own org does" do
+      n = System.unique_integer([:positive])
+      org_a = Platform.TenancyFixtures.tenant_org_id("ai-disc-org-a-#{n}")
+      org_b = Platform.TenancyFixtures.tenant_org_id("ai-disc-org-b-#{n}")
+
+      {:ok, agent_a} =
+        "Org Agent #{n}" |> agent!() |> Ecto.Changeset.change(org_id: org_a) |> Repo.update()
+
+      {:ok, a_channel} =
+        Chat.create_space(%{
+          name: "AI A #{n}",
+          slug: "ai-disc-a-#{n}",
+          kind: "channel",
+          org_id: org_a
+        })
+
+      {:ok, b_channel} =
+        Chat.create_space(%{
+          name: "AI B #{n}",
+          slug: "ai-disc-b-#{n}",
+          kind: "channel",
+          org_id: org_b
+        })
+
+      content = "@[#{agent_a.slug}] hi"
+      refute AiDisclosure.reaches_agent?(b_channel, content)
+      # Positive control: A's channel, also with no agents in it.
+      assert AiDisclosure.reaches_agent?(a_channel, content)
+    end
+
     test "no space does not" do
       refute AiDisclosure.reaches_agent?(nil, "hi")
     end

@@ -54,6 +54,48 @@ defmodule Platform.Meetings.ServiceState do
   @source_tier %{"primary" => :normal, "backup" => :switched, "device" => :reduced}
   @default_threshold_s 120
 
+  # Why a room seeded on the device tier is the install's DESIGNED mode, not
+  # a fault (task 01a23a63 stage 1): no server route was ever set up, or the
+  # install declares on-device transcription. Closed list. NOT here:
+  # `:stt_key_source_missing` (a hosted route was rendered and its key went
+  # missing: configured, then lost) and any `transcription_primary :down`
+  # reason (set up, not answering).
+  @baseline_reasons [
+    :stt_not_rendered,
+    :stt_primary_none,
+    :no_stt_route,
+    :no_server_transcription,
+    :stt_endpoint_required,
+    :local_speech_tier_too_small,
+    :local_speech_off,
+    :pending_key,
+    :mac_voice_unsupported,
+    :transcription_off
+  ]
+
+  # Readiness reasons that positively declare, at the moment the transcriber
+  # joins, that the install has no server route: the join is then not a
+  # switch back (a relay install with credits off still gets a transcriber
+  # dispatched, and its relay answers `no_stt_route`).
+  @declared_no_route_reasons [
+    :no_stt_route,
+    :stt_primary_none,
+    :stt_endpoint_required,
+    :local_speech_tier_too_small,
+    :local_speech_off,
+    :pending_key,
+    :mac_voice_unsupported,
+    :transcription_off
+  ]
+
+  # Why an assistant seeded offline is the install's normal setup, not an
+  # outage (task 01a23a63): no meeting voice runtime was ever connected (or
+  # the assistant was never created) AND there is no text backup at all.
+  # Closed list. NOT here: `:voice_runtime_offline` (a runtime exists and is
+  # not answering), `:assistant_ambiguous`, and a backup that exists but
+  # cannot answer (`:backup_not_answerable`).
+  @assistant_baseline_runtime_reasons [:voice_runtime_missing, :assistant_not_seeded]
+
   @type tier :: :normal | :switched | :reduced | :down
 
   # ── Client API ────────────────────────────────────────────────────────
@@ -77,6 +119,30 @@ defmodule Platform.Meetings.ServiceState do
   @doc "True when server transcription is serving normally (device segments are then refused)."
   @spec server_transcription_normal?(binary()) :: boolean()
   def server_transcription_normal?(room_id), do: get(room_id).transcription.tier == :normal
+
+  @doc """
+  True when a transcription map is on the device tier as the install's
+  baseline: seeded there because the install was never given a server route,
+  or declares on-device transcription (task 01a23a63 stage 1). False for a
+  real fall from server transcription (a device segment after primary, the
+  route going away, the transcriber absent past the threshold), for a lost
+  key, and for every stop. The tier is `:reduced` either way, so what
+  transcribes is unchanged; this only says whether it is the normal setup.
+  """
+  @spec baseline?(map()) :: boolean()
+  def baseline?(%{tier: :reduced, source: "device", baseline: true}), do: true
+  def baseline?(_transcription), do: false
+
+  @doc """
+  True when an assistant map is offline as the install's baseline: seeded
+  there because the install has no meeting voice runtime and no text backup
+  at all (task 01a23a63). False for a runtime that exists and is not
+  answering, for a backup that cannot answer, and after any later report
+  about the assistant (a failed hand-off included), which drops the flag.
+  """
+  @spec assistant_baseline?(map()) :: boolean()
+  def assistant_baseline?(%{tier: :down, reason: :no_backup, baseline: true}), do: true
+  def assistant_baseline?(_assistant), do: false
 
   @doc "First sight of a room: seed it from Readiness, once."
   def open(%Room{id: room_id}), do: call({:open, room_id})
@@ -274,23 +340,35 @@ defmodule Platform.Meetings.ServiceState do
 
           %{
             current
-            | transcription: %{
+            | transcription:
                 transcription
-                | tier: :normal,
+                |> Map.delete(:baseline)
+                |> Map.merge(%{
+                  tier: :normal,
                   since: now,
                   source: "primary",
                   reason: nil,
                   recovered_at: now
-              },
+                }),
               gap: nil
           }
 
         # The device was transcribing while the server transcriber was gone:
         # its return is the switch back, logged now rather than on the next
         # primary segment (v3 stage 5, review F3b). Quiet, like every
-        # recovery from reduced.
+        # recovery from reduced. Whatever Readiness says.
         %{source: "device", reason: :no_server_transcription} ->
           apply_source(room, %{current | transcription: transcription}, "primary")
+
+        # Any other device-tier room (seeded `:stt_not_rendered`, a lost key,
+        # ...) switches back on the join too, unless the install declares
+        # right now that it has no server route (task 01a23a63 stage 1).
+        # Otherwise device segments would be accepted while the transcriber
+        # also transcribes, until its first primary segment.
+        %{tier: :reduced, source: "device"} ->
+          if declared_no_route?(),
+            do: %{current | transcription: transcription},
+            else: apply_source(room, %{current | transcription: transcription}, "primary")
 
         _ ->
           %{current | transcription: transcription}
@@ -328,8 +406,13 @@ defmodule Platform.Meetings.ServiceState do
     current = ensure_opened(room_id)
     service = Map.fetch!(current, key)
 
+    # A report about a baseline service is a real event even when the tier
+    # and reason repeat (a hand-off that found no backup): it replaces the
+    # map, which drops `baseline` (task 01a23a63).
+    baseline? = Map.has_key?(service, :baseline)
+
     next =
-      if service.tier == tier and service.reason == reason,
+      if service.tier == tier and service.reason == reason and not baseline?,
         do: current,
         else: Map.put(current, key, %{tier: tier, since: DateTime.utc_now(), reason: reason})
 
@@ -348,15 +431,18 @@ defmodule Platform.Meetings.ServiceState do
       else
         now = DateTime.utc_now()
 
+        # Stopped, never baseline.
         %{
           current
-          | transcription: %{
+          | transcription:
               current.transcription
-              | tier: :down,
+              |> Map.delete(:baseline)
+              |> Map.merge(%{
+                tier: :down,
                 since: now,
                 reason: :device_transcription_unavailable,
                 recovered_at: nil
-            },
+              }),
             gap: current.gap || %{started_at: now}
         }
       end
@@ -374,7 +460,7 @@ defmodule Platform.Meetings.ServiceState do
       unless t.tier == :down and t.reason == code and Map.get(t, :refusal) == details do
         transcription =
           t
-          |> Map.delete(:absent_since)
+          |> Map.drop([:absent_since, :baseline])
           |> Map.merge(%{
             tier: :down,
             since: if(t.tier == :down and t.reason == code, do: t.since, else: now),
@@ -438,7 +524,7 @@ defmodule Platform.Meetings.ServiceState do
 
       transcription =
         current.transcription
-        |> Map.drop([:absent_since, :refusal])
+        |> Map.drop([:absent_since, :refusal, :baseline])
         |> Map.merge(%{
           tier: :reduced,
           since: now,
@@ -471,7 +557,7 @@ defmodule Platform.Meetings.ServiceState do
         current
         | transcription:
             current.transcription
-            |> Map.delete(:absent_since)
+            |> Map.drop([:absent_since, :baseline])
             |> Map.merge(%{
               tier: :down,
               since: DateTime.utc_now(),
@@ -518,7 +604,7 @@ defmodule Platform.Meetings.ServiceState do
 
       transcription =
         t
-        |> Map.drop([:absent_since, :refusal])
+        |> Map.drop([:absent_since, :refusal, :baseline])
         |> Map.merge(%{
           tier: tier,
           since: now,
@@ -589,11 +675,11 @@ defmodule Platform.Meetings.ServiceState do
     end
   end
 
-  # The device tier at once when the install has no server route; down when
-  # the owner switched transcription off.
   # The device tier at once for every "no server route" reason; down only
   # when the owner switched transcription off. The assistant starts from its
-  # runtime and backup pieces (task 01a223a2 stage 6).
+  # runtime and backup pieces (task 01a223a2 stage 6). A device-tier room
+  # seeded for one of `@baseline_reasons` carries `baseline: true` (task
+  # 01a23a63 stage 1): the install's normal setup, not a fall.
   defp seed(now) do
     base = initial(now)
     pieces = readiness_pieces()
@@ -612,7 +698,12 @@ defmodule Platform.Meetings.ServiceState do
               |> Map.merge(%{tier: :down, reason: reason, refusal: standing_refusal()}),
             else: %{base.transcription | tier: :reduced, source: "device", reason: piece.reason}
 
-        %{state: state, reason: reason} when state in [:missing, :reduced, :down] ->
+        %{state: state, reason: reason} when state in [:missing, :reduced] ->
+          base.transcription
+          |> Map.merge(%{tier: :reduced, source: "device", reason: reason})
+          |> put_baseline(reason)
+
+        %{state: :down, reason: reason} ->
           %{base.transcription | tier: :reduced, source: "device", reason: reason}
 
         _ ->
@@ -625,13 +716,41 @@ defmodule Platform.Meetings.ServiceState do
     # start.
     assistant =
       case {pieces[:assistant_runtime], pieces[:assistant_backup]} do
-        {%{state: :ok}, _} -> base.assistant
-        {_, %{state: :ok}} -> base.assistant
-        {%{}, %{}} -> %{base.assistant | tier: :down, reason: :no_backup}
-        _ -> base.assistant
+        {%{state: :ok}, _} ->
+          base.assistant
+
+        {_, %{state: :ok}} ->
+          base.assistant
+
+        # Never set up: no runtime, no backup. Offline, as the baseline.
+        {%{state: :missing, reason: runtime}, %{state: :missing, reason: :no_backup}}
+        when runtime in @assistant_baseline_runtime_reasons ->
+          Map.merge(base.assistant, %{tier: :down, reason: :no_backup, baseline: true})
+
+        {%{}, %{}} ->
+          %{base.assistant | tier: :down, reason: :no_backup}
+
+        _ ->
+          base.assistant
       end
 
     %{base | transcription: transcription, assistant: assistant}
+  end
+
+  defp put_baseline(transcription, reason) when reason in @baseline_reasons,
+    do: Map.put(transcription, :baseline, true)
+
+  defp put_baseline(transcription, _reason), do: transcription
+
+  # The install positively declares, right now, that it has no server route.
+  defp declared_no_route? do
+    case readiness_pieces()[:transcription_primary] do
+      %{state: state, reason: reason} when state in [:reduced, :missing] ->
+        reason in @declared_no_route_reasons
+
+      _ ->
+        false
+    end
   end
 
   defp standing_refusal do

@@ -261,17 +261,20 @@ defmodule Platform.Mobile.WidgetFeed do
     spaces =
       from(p in Participant,
         join: s in Space,
+        as: :space,
         on: s.id == p.space_id,
         join: l in subquery(latest),
         on: l.space_id == s.id,
         where: p.participant_type == "user" and p.participant_id == ^user_id,
-        where: is_nil(s.archived_at) and s.kind in ^Chat.chat_surface_kinds(),
+        where: is_nil(s.archived_at),
         order_by: [desc: l.at, desc: s.id],
         select: s
       )
+      # The chat kinds, minus spaces another surface owns: the one
+      # people-visible rule (task 01a246e2 stage 2).
+      |> Platform.Chat.PeopleVisible.scope()
+      |> limit(@recent_rows)
       |> Repo.all()
-      |> Enum.filter(&Chat.rail_visible?/1)
-      |> Enum.take(@recent_rows)
 
     space_ids = Enum.map(spaces, & &1.id)
 

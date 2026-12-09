@@ -116,7 +116,7 @@ defmodule Platform.Designer do
   # The tools the lead needs on its runtime. Missing ones are a warning.
   @required_tools ~w(
     canvas_create canvas_patch canvas_get task_attach_canvas task_design_decline task_get
-    task_create prototype_publish prototype_versions memory_view memory_create memory_search
+    task_create prototype_publish prototype_versions prototype_files memory_view memory_create memory_search
     memory_str_replace experiment_goal_list design_critique_complete
   )
 

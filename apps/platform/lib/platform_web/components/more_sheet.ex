@@ -213,10 +213,7 @@ defmodule PlatformWeb.Components.MoreSheet do
           aria-current={if dest.key == @current_key, do: "page"}
           aria-label={dest.label}
         >
-          <.icon
-            name={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
-            class="more-sheet-icon size-5"
-          />
+          <IconRail.dest_icon dest={dest} class="more-sheet-icon size-5" />
           <span class={["min-w-0", @label_class]}>{dest.label}</span>
           <.icon
             :if={dest.key == @current_key}

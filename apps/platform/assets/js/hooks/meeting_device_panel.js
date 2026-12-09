@@ -51,6 +51,7 @@
 import * as MD from "../lib/media_devices.js"
 import { openLayer } from "../lib/dismissable_overlay.js"
 import { paintBars } from "./lib/ptt_waveform.js"
+import { desktopHost } from "../lib/on_device_voice.js"
 
 // The switched-tier strap's icon (task 01a223a2 stage 4): an aria-hidden
 // glyph beside base-content text, the info hue on the icon only.
@@ -69,6 +70,84 @@ export const COPY = {
   audioinput: { empty: "No microphone found", blocked: "Microphone blocked by browser" },
   videoinput: { empty: "No camera found", blocked: "Camera blocked by browser" },
   audiooutput: { empty: "No speaker found", blocked: "No speaker found" },
+}
+
+// Inside the Mac app the browser wording is wrong: the person turns the
+// device on in System Settings, not in a browser (task 01a2522a stage 3).
+// The arrow is U+2192 and the apostrophes are straight.
+export const DESKTOP_BLOCKED = {
+  audioinput:
+    "Burrow can't use your microphone. Turn it on in System Settings → Privacy & Security → Microphone.",
+  videoinput: "Burrow can't use your camera. Turn it on in System Settings → Privacy & Security → Camera.",
+}
+
+// The one place a blocked row's sentence comes from, for the panel and the
+// lobby alike. `desktopHost` (the Mac app's `window.BurrowDesktop` marker)
+// decides; there is no user-agent sniff.
+export function blockedText(kind, win) {
+  if (desktopHost(win) && DESKTOP_BLOCKED[kind]) return DESKTOP_BLOCKED[kind]
+  return COPY[kind] ? COPY[kind].blocked : ""
+}
+
+// The Mac app's System Settings pane per kind (the Mac bridge's
+// `openSettings({pane})` names).
+const SETTINGS_PANE = { audioinput: "microphone", videoinput: "camera" }
+// The Mac app's capabilities key per kind.
+const DESKTOP_PERMISSION_KEY = { audioinput: "micPermission", videoinput: "cameraPermission" }
+export const OPEN_SETTINGS_ROLE = "meeting-device-open-settings"
+const OPEN_SETTINGS_CLASS = "btn btn-ghost btn-xs shrink-0 font-normal text-base-content pointer-coarse:min-h-11"
+
+function desktopVoice(win) {
+  if (!desktopHost(win)) return null
+  const plugins = win.BurrowDesktop.Plugins
+  const voice = plugins && typeof plugins === "object" ? plugins.BurrowVoice : null
+  return voice && typeof voice === "object" ? voice : null
+}
+
+// "Open System Settings" beside a blocked sentence: the Mac app only, and
+// only when its bridge can open a settings pane. A Mac build that cannot
+// open this pane rejects the call; the button then removes itself and the
+// sentence stays. Returns null everywhere else (always in a browser).
+export function openSettingsButton(doc, kind, win) {
+  const pane = SETTINGS_PANE[kind]
+  const voice = desktopVoice(win)
+  if (!pane || !doc || !voice || typeof voice.openSettings !== "function") return null
+  const button = el(
+    doc,
+    "button",
+    { type: "button", class: OPEN_SETTINGS_CLASS, "data-role": OPEN_SETTINGS_ROLE, "data-pane": pane },
+    ["Open System Settings"],
+  )
+  const drop = () => detach(button)
+  button.addEventListener("click", (e) => {
+    if (e && typeof e.preventDefault === "function") e.preventDefault()
+    let result
+    try {
+      result = voice.openSettings({ pane })
+    } catch (_e) {
+      drop()
+      return
+    }
+    if (result && typeof result.then === "function") result.then(null, drop)
+  })
+  return button
+}
+
+// The Mac app's own answer for a kind: true (denied or restricted), false
+// (granted or undetermined), or null when it has none (no bridge, an older
+// build without the key, or the call threw).
+export async function desktopDenied(kind, win) {
+  const key = DESKTOP_PERMISSION_KEY[kind]
+  const voice = desktopVoice(win)
+  if (!key || !voice || typeof voice.capabilities !== "function") return null
+  try {
+    const caps = await voice.capabilities()
+    const value = caps && typeof caps === "object" ? caps[key] : undefined
+    if (typeof value !== "string") return null
+    return value === "denied" || value === "restricted"
+  } catch (_e) {
+    return null
+  }
 }
 
 // The blocked / switch-failed glyph: `text-error` on an aria-hidden icon,
@@ -546,7 +625,8 @@ const MeetingDevicePanel = {
       const blocked = await this._permissionDenied(kind)
       if (this._open !== open) return
       for (const row of this._rows(list)) this._removeRow(row, { immediate: true })
-      this._setStatus(status, blocked ? COPY[kind].blocked : COPY[kind].empty, blocked ? "blocked" : "empty")
+      if (blocked) this._setStatus(status, blockedText(kind, this._win), "blocked", kind)
+      else this._setStatus(status, COPY[kind].empty, "empty")
       return
     }
     if (status && status.getAttribute("data-state") !== "failed") this._setStatus(status, null)
@@ -583,6 +663,10 @@ const MeetingDevicePanel = {
   },
 
   async _permissionDenied(kind) {
+    // The Mac app answers for itself when it can; otherwise (a browser, or
+    // a Mac build without the key) the web permission decides.
+    const fromDesktop = await desktopDenied(kind, this._win)
+    if (fromDesktop !== null) return fromDesktop
     const name = PERMISSION[kind]
     const perms = typeof navigator !== "undefined" && navigator.permissions
     if (!name || !perms || typeof perms.query !== "function") return false
@@ -594,7 +678,7 @@ const MeetingDevicePanel = {
     }
   },
 
-  _setStatus(status, text, state = null) {
+  _setStatus(status, text, state = null, kind = null) {
     if (!status) return
     const doc = this._doc()
     if (!text) {
@@ -610,8 +694,14 @@ const MeetingDevicePanel = {
       )
     }
     children.push(
-      el(doc, "span", { class: state === "empty" ? "text-subtle" : "text-base-content" }, [text]),
+      el(doc, "span", { class: state === "empty" ? "text-subtle" : "text-base-content", "data-device-status-text": true }, [
+        text,
+      ]),
     )
+    if (state === "blocked" && kind) {
+      const button = openSettingsButton(doc, kind, this._win)
+      if (button) children.push(button)
+    }
     status.replaceChildren(...children)
     status.setAttribute("data-state", state || "")
     status.removeAttribute("hidden")

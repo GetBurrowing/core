@@ -173,17 +173,7 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     # scope) sessions, so this only ever narrows external users — no regression.
     # Call site 1 of 4: the mount-path track. This is the crash this task is
     # filed for — an unguarded tracker call here took down every chat route.
-    track_result =
-      if connected?(socket) && participant && space_in_external_scope?(socket, space.id) do
-        display_name = resolve_display_name(user_id, participant)
-
-        ChatPresence.safe_track_in_space(self(), space.id, user_id, %{
-          display_name: display_name,
-          participant_type: "user"
-        })
-      else
-        :skipped
-      end
+    track_result = track_viewer(socket, space.id, user_id, participant)
 
     # Explicit archived-user override (task 019f671f Stage 3): the
     # `enter_space` participant map is the identity source for EVERY
@@ -242,9 +232,77 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     |> schedule_refresh()
   end
 
+  # Presence track for the viewer in `space_id`. Only a seated viewer is
+  # tracked: `participant` nil (a read-only embed) returns `:skipped`. Shared by
+  # `enter_space/4` and `adopt_own_participant/2`, which seats the viewer later.
+  defp track_viewer(socket, space_id, user_id, participant) do
+    if connected?(socket) && participant && space_in_external_scope?(socket, space_id) do
+      display_name = resolve_display_name(user_id, participant)
+
+      ChatPresence.safe_track_in_space(self(), space_id, user_id, %{
+        display_name: display_name,
+        participant_type: "user"
+      })
+    else
+      :skipped
+    end
+  end
+
+  # The embed contract (`ChatLive.bootstrap_embedded_space/2`, the comment above
+  # it): the meeting page's chat embed mounts read-only, with a nil
+  # `:current_participant`, and its composer lights up once the viewer joins.
+  # The join seats the viewer on the PARENT LiveView, which a nested LiveView
+  # never sees, but the row insert (`Chat.add_participant/2`, reached only
+  # through `Meetings.Membership.ensure_chat_space_participant/3` behind the
+  # join gate) broadcasts `{:participant_joined, row}` on the space topic this
+  # embed holds. So the row is adopted here, from any join surface: this tab,
+  # a second tab, the native app, the LiveKit webhook.
+  #
+  # It adopts only a row that already exists, and only when ALL of:
+  #   (a) it is a user row,
+  #   (b) for THIS viewer,
+  #   (c) in the ACTIVE space,
+  #   (d) and the viewer has no participant yet (a re-broadcast never swaps it).
+  # Anyone else's join, or a row for another space, changes nothing.
+  #
+  # Mount seeds two things from the participant that a nil one skipped, and the
+  # adoption seeds them now: the read cursor at the channel tip (the viewer is
+  # looking at it) and the viewer's presence track in the space.
+  defp adopt_own_participant(socket, participant) do
+    space_id = MessagesHooks.active_space_id(socket)
+
+    if participant.participant_type == "user" and
+         participant.participant_id == socket.assigns[:user_id] and
+         participant.space_id == space_id and
+         is_nil(socket.assigns[:current_participant]) do
+      socket = assign(socket, :current_participant, participant)
+      mark_read_at_tip(participant, space_id)
+
+      case track_viewer(socket, space_id, socket.assigns[:user_id], participant) do
+        {:error, _reason} -> mark_presence_unavailable(socket)
+        _tracked_or_skipped -> socket
+      end
+    else
+      socket
+    end
+  end
+
+  # Move the adopted participant's read cursor to the newest top-level message
+  # of `space_id`: the seed `MessagesHooks.enter_space/3` gives a participant
+  # present at mount. Lives here, not in MessagesHooks, which is held to its
+  # surface budget (scripts/surface-budgets.txt).
+  defp mark_read_at_tip(%{id: participant_id}, space_id) do
+    case Chat.list_messages(space_id, limit: 1, top_level_only: true) do
+      [%{id: message_id} | _] -> Chat.mark_space_read(participant_id, message_id)
+      _ -> :ok
+    end
+  end
+
   # ── Hook callbacks ────────────────────────────────────────────────────
 
   defp handle_info({:participant_joined, participant}, socket) do
+    socket = adopt_own_participant(socket, participant)
+
     user =
       if participant.participant_type == "user" do
         Accounts.get_user(participant.participant_id)

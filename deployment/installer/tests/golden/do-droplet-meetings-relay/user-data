@@ -27,32 +27,6 @@ write_files:
       AGENT_HOST_PROFILE=full_machine
       AGENT_HOST_TOKEN=<secret:AGENT_HOST_TOKEN>
       BURROW_CORE_URL=https://burrow-01a0d69d.test
-  - path: "/etc/burrow-agent-host/versions.env"
-    owner: "root:root"
-    permissions: "0644"
-    content: |
-      # Tool versions the agent host installs, in BOTH capability profiles
-      # (core task 01a10322 stage 3). One value per line, NAME=value, no quotes.
-      #
-      #   contained     Dockerfile runs packaging/install-tools.sh against this file.
-      #   full_machine  burrow_install renders this file verbatim into cloud-init
-      #                 user-data (/etc/burrow-agent-host/versions.env), and the host's
-      #                 setup unit runs the same install-tools.sh against it.
-      #
-      # deployment/installer/tests/test_agents_render.py fails if the installer's
-      # copy (burrow_install/agents.py VERSIONS_ENV) differs from this file by a byte.
-      #
-      # Claude Code 2.x needs node >= 22 (npm view @anthropic-ai/claude-code engines),
-      # which neither Debian bookworm nor Ubuntu noble ship, so node is pinned here
-      # and installed from nodejs.org, not apt.
-      NODE_VERSION=22.23.3
-      BUN_VERSION=1.4.2
-      CLAUDE_CODE_VERSION=2.1.295
-      CODEX_VERSION=0.162.0
-      # The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
-      PI_CODING_AGENT_VERSION=1.7.0
-      # burrow-cli v0.26.0 (GetBurrowing/burrow-cli f8ff080, PR #69): status --json reports each Claude session's real channel state, a live session restarts on a changed token, one watchdog per init; 0.25.0 (d38d83e, PR #68): launch-warnings consent, UTF-8 tmux. v0.24.0 (6f905f1, PR #67): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
-      BURROW_CLI_REF=f8ff08028882e1fbaa15ddd6f8a3d0c14da480c9
   - path: "/etc/burrow-updater/updater.env"
     owner: "root:root"
     permissions: "0644"
@@ -68,15 +42,9 @@ write_files:
       HEALTH_TIMEOUT_S=600
       MEETING_STALE_HOURS=12
       AUTO_UPDATE_DEFAULT=true
-  - path: "/etc/sudoers.d/burrow-agents"
-    owner: "root:root"
-    permissions: "0440"
+  - path: "/etc/docker/daemon.json"
     content: |
-      # Installed by Burrow's agent host packaging (core task 01a10322 stage 3).
-      # Native agents do anything that needs root themselves, with this grant.
-      # An install is ONE trust group: an agent with this grant can read every other
-      # agent's home, env file and tokens. Per-agent users are not a security boundary.
-      %burrow-agents ALL=(ALL) NOPASSWD:ALL
+      {"log-driver":"local"}
   - path: "/etc/systemd/system/burrow-agent-host-setup.service"
     owner: "root:root"
     permissions: "0644"
@@ -96,36 +64,6 @@ write_files:
 
       [Install]
       WantedBy=multi-user.target
-  - path: "/etc/systemd/system/burrow-agent-host.service"
-    owner: "root:root"
-    permissions: "0644"
-    content: |
-      # Burrow's agent host (core task 01a10322). The same unit in both capability
-      # profiles: on full_machine it is a host service, on contained it runs under
-      # the agent-host container's systemd.
-      #
-      # Configuration comes from /etc/burrow-agent-host.env (full_machine: written by
-      # burrow_install, 0600 root) or, on contained, from the container's environment,
-      # which PassEnvironment hands through from systemd. The image sets
-      # AGENT_HOST_PROFILE=contained; Environment/EnvironmentFile win over it.
-      [Unit]
-      Description=Burrow agent host
-      After=network-online.target
-      Wants=network-online.target
-
-      [Service]
-      Type=simple
-      PassEnvironment=BURROW_CORE_URL AGENT_HOST_TOKEN AGENT_HOST_PROFILE AGENT_HOST_FULL_ROOT
-      EnvironmentFile=-/etc/burrow-agent-host.env
-      # Node and bun read only their bundled roots without this; the system bundle
-      # carries an install's internal root CA once update-ca-certificates has run.
-      Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
-      ExecStart=/usr/local/bin/bun run /opt/burrow/agent-host/src/main.ts
-      Restart=always
-      RestartSec=5
-
-      [Install]
-      WantedBy=multi-user.target
   - path: "/etc/systemd/system/burrow-agent-host.service.d/10-full-machine.conf"
     owner: "root:root"
     permissions: "0644"
@@ -135,33 +73,29 @@ write_files:
       [Unit]
       Requires=burrow-agent-host-setup.service
       After=burrow-agent-host-setup.service burrow-stack.service
-  - path: "/etc/systemd/system/burrow-agent@.service"
+  - path: "/etc/systemd/system/burrow-host-files.service"
     owner: "root:root"
     permissions: "0644"
     content: |
-      # Managed by Burrow's agent host. One instance per native agent; %i is the agent id.
-      # The per-agent drop-in in burrow-agent@<id>.service.d/ sets User, Group and paths.
+      # Generated by burrow_install (ADR 0053) for install 'burrow-01a0d69d'. Do not edit; re-render.
       [Unit]
-      Description=Burrow native agent %i
-      After=network-online.target
+      Description=Burrow host scripts: retry the first-boot fetch, then finish first boot
       Wants=network-online.target
-      StartLimitIntervalSec=300
-      StartLimitBurst=5
-
+      After=network-online.target
+      ConditionPathExists=!/var/lib/burrow/host-files.ok
       [Service]
-      Type=simple
-      EnvironmentFile=/etc/burrow-agents/%i.env
-      Environment=BURROW_AGENT_ID=%i
-      Environment=BURROW_AGENT_SESSION=suite-agent
-      Environment=BURROW_UNATTENDED=1
-      Environment=DISABLE_AUTOUPDATER=1
-      Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
-      ExecStart=/usr/local/bin/bun run /opt/burrow/agent-host/src/runner.ts
-      Restart=on-failure
-      RestartSec=5
-      KillMode=control-group
-      TimeoutStopSec=30
-
+      Type=oneshot
+      TimeoutStartSec=infinity
+      ExecStart=/opt/burrow/bin/burrow-host-files --retry
+      ExecStartPost=-mkdir -p /opt/burrow/postgres-init /opt/burrow/models
+      ExecStartPost=-install -d -o root -g root -m 0755 /var/lib/burrow-updater /var/lib/burrow-updater/outbox
+      ExecStartPost=-install -d -o root -g root -m 0700 /var/lib/burrow-updater/state /var/lib/burrow-updater/state/consumed
+      ExecStartPost=-install -d -o 1000 -g 1000 -m 0700 /var/lib/burrow-updater/core /var/lib/burrow-updater/core/staging /var/lib/burrow-updater/core/inbox
+      ExecStartPost=-systemctl daemon-reload
+      ExecStartPost=-systemctl enable burrow-stack.service
+      ExecStartPost=-systemctl enable burrow-agent-host-setup.service burrow-agent-host.service
+      ExecStartPost=-systemctl enable --now burrow-updater.timer burrow-updater.path
+      ExecStartPost=-systemctl start --no-block burrow-stack.service
       [Install]
       WantedBy=multi-user.target
   - path: "/etc/systemd/system/burrow-model.service"
@@ -198,6 +132,7 @@ write_files:
       Type=oneshot
       RemainAfterExit=yes
       WorkingDirectory=/opt/burrow
+      ExecStartPre=/opt/burrow/bin/burrow-host-files --check
       ExecStartPre=/usr/bin/test -s /opt/burrow/models/Qwen3-Embedding-0.6B-Q8_0.gguf
       ExecStartPre=/opt/burrow/bin/burrow-vapid
       ExecStart=/usr/bin/docker compose up -d --remove-orphans
@@ -290,7 +225,8 @@ write_files:
   - path: "/opt/burrow/bin/burrow-agent-host-setup"
     owner: "root:root"
     permissions: "0755"
-    content: |
+    encoding: "gz+b64"
+    content (gz+b64, shown decoded): |
       #!/bin/sh
       # Generated by burrow_install (ADR 0053) for install 'burrow-01a0d69d'. Do not edit; re-render.
       # Installs Burrow's agent host on THIS host (full_machine, task 01a10322).
@@ -349,20 +285,200 @@ write_files:
       rm -f "$part"
       echo "burrow-fetch-model: giving up; the stack will not start without the model" >&2
       exit 1
-  - path: "/opt/burrow/bin/burrow-migrate"
-    owner: "root:root"
-    permissions: "0755"
-    encoding: "gz+b64"
-    content: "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"
-  - path: "/opt/burrow/bin/burrow-update"
-    owner: "root:root"
-    permissions: "0755"
-    encoding: "gz+b64"
-    content: "H4sIAAAAAAAC/+V9/VfbRtbw7/4rZtXtiZTYwmSTdB+nzpYEp+FZArwG2uZhWSFsGVRkyZVkCEv539/7MTOakWRD+qTnvOe8ObvF0nzduXPnfs/om79sLIt84zxON6L0Wixuy8ss/VvHcZzzZZ5nN73lYhqW0UCUl5GYZHkk+EUuspkIRRGnF0nUu8yKUsRpUYZJItyinCbxucjS5NbzO51xlE6jPJqK89syErMs5x9lJjayRbnB4xAE1pDCzbOsFP3vXr70oEWHCwM1ShnNFwlUK3wJUBClZR5HhXDDVMNSXoalWMDgWFPEpbiIyqIDf2d5NldT2TiHgYoyDxd+cdkV0PIiEi+81yJfpjCysMDK/SLKr+NJRF1AV4Xwy3gOCHEvs2UOUxZhOhX+IiwvhYsYewIDp+fZZ88XH7NrAANf9hB4wMVcnEflTRSlnWl8ERXQG+D17Pt3++NRMB4d7L8ZfP9+d+un/ePxm9737z5s7e2Ndt+cCVcBg4tGiO6KyyyZFuLmMk4iEXbmUVTC4oi4EEl8HXVFHsG4UAEXEjByHWfLQvCgAMMMlxbwUtzE5eQSgMRJ5FmSFJ3zcHIF3Uap2LiMwgSmNc2gQgqLM8nmSBAwsfgiD8s4SwtCWpZCUVqGcQp4AXzmpXBh3E48B9QCPt593Ab0wjrJpQYgQwQwj+Cpi11fIuxzAAoI6Gh8fHgk3u4f721vjT/54kiR4rv9vaOtnb3RmJYVmgkkGWwPIE6ucK3gj8jyziKbzsOUHql4kcfXgKeLaEqPZ0tY1AG1PuPyeDoQSNX0NAkXQTid+mIHiAexLdLoBqBbpjBqSIiTawwIBULIb5gIYBaFIjKYNSCiJJxjlQy2xjucxE0eI21St3n02xLWw/+1AAzehRPEaFe9DeKp/h1Ng7C8x0E6RVTiQheq0bLMAh7znmkZMdl7w/D5Yi9TfcC0UpGGsIK4YXBlBh0kDiCFmzAH6MMc0CqqKSCxPSm6REFIGkQYshaC38EJRhuKuAImLl/sL0uk6mKSLYCRAJCzZZIE83ACixyprcqECUCkJSG+A3QEyC1oUQibETQAeEugZlUPiovlNIN5ZkBARBPhdB6nIkyAlKaI0BCpmeZFTKq8zLPlxSVOmfp4zYukKfomngKhI9tAwgPwe7QwMPOBeHs8Hu//HBwfbG8dwe7c3z8SLkx2Fn/G6UXXUX4rcNvDXrSrbu+/++do3O3Ybw8/HR6NPr472q1XH49+3Dk8Gn8KjseNsr39n4UbLTJARQEUBHy6A7tqkcEOg4VYhHkRqefZJC0T9YDEoX5nhfqV68rF5bKMdW1cSP17eb7Is0lU6FbFrf6JnE/9BuYHbN+PgFnmtXcWXPKdpMJOZ7T3U/B+Z3ckhsLZiMqJLQbyDYP6nM7O3uHR1u4uYx8bVCLE6ez/NBqPd7axJ6veM6gHrGqRFZEPHDjPYZH923CeOJ23W4c88HWYbwBYtcGdDnRzhDWoInZERO50gPccHn8cbUMRV+FB0mI5j6ZYDAx8e2dstkT6pA5/3Nn7EQp0Hdkt7lSc4dv9X+qltHlhgsdHXKj7zJYllSAMx4dQIqsoSJfMF5zOLtAgTRT2VW2SfgJs0elsH388sGYDtC2r+NPlfAGURjB9BEZ8VANwYHSrFozmO8hvFHC6YQViazMGe5BnEouHo/FPO+9olSzJ6XQOfgwqEaCLYZtf5FFBxceHVUlgNdx+2/KexjvewUXd7Pf7nYOtow/B8d4OkVoNabjTYbXG4xFQ3eHO291RsAvblnAcLhYbeZREYRFtxHmOrKGIz0FRmms56ZefS6cDjXcOd/b3gt2tt6NdbJvlFz7wyVTLz8In3uwjVy1iXMrOx61fgrefjka43i/6//WqM0bWsLvzcecowHev+po8g3+ORriqz2Ey+7AfsPhlpyN1CnxyCQlOVziAh1vH60gtg8tgMQBuLI2mF/QXpMY0RhRQkzhNgdy9zta7I5iG7O8yAnqCUkYV/lLiAmqOR//neHR4BIB9wup3Dos5qqUFnfFEos657xyOjo5g3xwaDStRB+Xj0eHx7hFB0BHwz0kR7QEQmNPlF9mV+rVcBNCUgeM3xVW8WMBQ5+FUyi1VkmaBXMogS4PJZQgzTlThNJoBO4F2Ut0KUNdShZdRMg3M5VcFiA0aa3JlvsLnYBaCXjJVr/kp0KXnuFWrYol+DWkZ4JvQHCqagW6jq9DS0KPX+UZsgQCA7RKXWX7bRVl7HSa0tP7iFvSVEyK84hRqXcSgH4M4XSYgwcPqBUnqb4QLWiPIVBCjoDCBgg9QhgmWvRbAn2F1w0Qg72e1KMluonwCCCVpKYgzpyCLC7+DKi/IP1hE0PywAKbPy5k7/3b/MdAd/34S9v7T7/1X7/QZvP6XXz16zzx4MziBp9O7ze7Le+8fjuwB3m/IitQM/nfiB6e/B8HvvWeeLvGees/+6gCGtnd+REqtwwOgFJfh85evaJCwNzu9e/Xi/q8Gbe9stzU62er9D4/hB4MeAiebfdza23mP7Y4+HYwMCgY2ksQT4hcb1+nUzyaxZAYxmFSf/evNZ8jcYa+015dK8BTXKj5f4nsf1OB4hmpZAm/96+fre6hG1O3+V4PK8RC5nc4kCYtCjJlC3dHnSUS04g24Y8fZEjM0ZuKUdEOSgUReoVJhu2zgxay7ASMBKxOGI61Idv8uS2fxxQiVksYQC6hgwME0vbbqN6L39f5BbwewAUCjniRkmOBsYRN83UE6HWBS4sAlzZQnk0flMgcrrUCdKs4BY6DCu05Tv0U27HggqbGx7CnNblzZD2i+gPDhAx2Bygo0bow7S7KwdKmxJ+KZ7CZKgCGgPknmtOvJ4eIic8vCBpxqwVrNqKbz7afet/Pet9Ojbz8Mvv04+PbwfwBuqnMxpxrQXnVH1hYIlGweTwglUDP6DIQ0z6ZRRXk/YzVxdoZlZ2dgHxegMsIztjgDE3FW3KYTtMbIfkKdEmxA+ZqIFYy8aIJ8lYgRey3nC0DVzLnDPu59ePTvAHGAMDA2Xe+ea80kPlEFcKFOFx/2g5/H+3u7n8Tv/PRuPNo6Ug9gHe+9Uw97++9Byu//LOfDA+e3PC/8B7Vmk0sodGdTs5IsI/RQEc7cRzVkChhelrPe3x3PqkpzhaqeJAXg8Yk9EFB1Eeka8AKkTRJOIp4X0SOVTK1Jw18sAgaSI3JdaVHR9MbbiIYV0yJ4pg8DRFWYGtBIDHCm5u6wOibBRnAxsRBGQNAPFU5QbIJOMAXBqBsZpMpFPg7kMmARcRbxHvb6Xla+z5bplFhO1Vw23QOhaMKJjFNCAe/CZVIqgGECJGysyVAR7C4qBQ6J3TXGkB015y3LcUwwD8Jp4WI/1gx+CpNl1A666pahj8AoAjUbFrRwqy2GXpycXIOC/T7kASjQ77dMJ3MgQemVwu0Eaujkij1JBTrmoh7w4wgN0MtorrdYXATkLSBigo0VLXFnieFQ9JkmQHYwApHwu+QwCLIbUKFQxrh6Fi6aV13Rz757+bIr3ofAmbxuVUoWEhX3+y3FSvVeV4MtJ13jKF/WR0AbcWU52YgrS9m+aoXfq5YKnTCAqQODWuQ2mYegIuJiYRUg+c8gF4PsakjjWPuJGQnVsllJPFOLYe8KWBBlOaKZBdWMNSAJ0Lfq0yBQKgdZogsM/uP9CaKYFYUlm2eWg7VLUqOMyBlcarJ9zQ4nsIdQ+SBPEwgB78+R3+RBCQAY3oeMVTD+0RC618SdsEONmXcBelmJb/Suw39UZUh/UITGC9daNZwKVZG9+bznkA26zjeOZy8nGqlxuoz0y6sIDIkiAvZ+jdxBDQTQlzHi1XWGTmM8qF/jnWEMlGBqbjM0bgRYfkPqdyDusN+/5PdGb4CNExhfzeoUBqfK1jSV6rNUzAmZWzChodxV/PTAVT4q7yG22gL5nWp8j/XncYFBEwk3uu+H9cWlksnsAtdW9+woy3OAjVjPkpY6a2kVA3DQqrPqqWhCs6YyLMkQNNuMQY94u/Xun9TukBsySblmB7MkvM6WudlS+hbMse4V1mBWJ3omp7T6QK7K47AOj2qyYr6kgIVgzwSwp+kFsnLllUDC1V4Jc1QFqR5V+UDWjior6VFpy+MQ7CtRGw/Rh32e0FCE/9OueMpPNo5PTwf1DSCtXmC85eTSxWre4zZEaBjwsCfwodoTljwnSDh8E6BODBvAwR0Sp6WrV+7DaGv36ENwtPNxBDIkoFV/1e+bih/1gw77KMBwV9Hs5ONohH6aAP2vo+ADYhj72XyuummoD6hCwcu161AHjRwJLUNxOCYto4sIgPM4zgeddwx098X3wxUIgYK/v3rR7+MSY9VNXdWeM7z97nn/yyCGLtsAzjg6kofpRSRXTqpPgFmN1a3jo30dThi93zreJeOsBJFc0blqJwnc5eIuupFAtJrMuwXelhE01WM/CL/sp6MpwXDBBXJ0ogg9g6GEUTJfIFZ0cv7u+L9mcQqk7kfFJFxEbu7xPnr0JjKAyKMZvKZxTYfLzPm3S1uiuPd+qDts0GNDvhdDKEBnf4Je0Rp4GAhWeUihqCJs3VpsGGNPf44+oaBhAUcuniGKMls/v7nMkkjX9cUW7KeouFR6uwxdxiWbSWdnVT9nZ1orJxUE1uakkhrfiH01/Ubc3xfjSOlboIhxWE0lHYBpwME+p2v2BjiTIJE/SNqZBBmafIWKKPst+B1g9NbujkO5Rhg3akZxMYILRmyylBF1Ejkynu6b3cl0gWJgvJw5QtyZwY17VXqq9jKhUnm2bCWDEOqHC7BKQft2qAGFb8Ud2WsYrCl4TT0lDHgRnlmrgP+5zpLlvAkc/utZ3VWhH+jzocpmwEdXPzX3mvOvVPIAggx9TPhKOX1S0BbDJGBcu1Jh6AqD3VSEaoS5TJNxBhZMSdkIbqWzVyTrafqUEHE3vB/09O4sMWzoYAoku9yMSAxMaGv1khAsKthJyC4HzUiFXU/67DEKMiBKqFXSMQjQKydRe50J7LAoXdFBeB3GCQUNWosZWBXAaa2ClIjRDyvYsaYz9t42arCaqJwz5oLwb9sLaNAbF3cFusXTcvgceUReBmANFGy1VuT1tdn76DOwBYxvAJ+fA7cAzsAe8C7GyctoPimTio2owMmfw9SBgtwwvwCDdXIzJTaMGSBT0DDkg1R0hpt/7/fbvF0Y6AdOXYX8fezSWkHq3zYCYSz4v/1SDst/kJ+pXxVDY3vfGOtg52DU6AVIe/hQnTg1q2yPfto73t21a6mZy7+1GeAOG5KfpCqwlFV3/5DUpK4J76H+SWVeU49lQt18/h3aQrgWuQsVPMN4xw58xo0/jUxvK0VASY45no3ACnk2B6O++PeE/Fs4UT0CIHLNCJKCmHTdp7DKsJ2ePr26sfccksPJenc/J7tg5zqzkHsFY1BQx6eyZ7XP1TbhYb94QJ1HY42pe62Grby+vAmD87CITHNLKToPhjTMDB0pYDlZLGC/Nmmii8z0e2xUaroapkEoWtHK2WWBjbhD1ZRymFCpllG2GOx83QsX4qLy/HqbflXNCsA4l2W5KAYbG3fYBgS0GeAJziMwonKUukkSgVUisSOtJ/3apziu61kuIm4rmraGHV7TMMKeAdlGun+apT3ZHCTnpcQXoDCco/o4jSclGgwzYPIAgZs/cf9188wbOu7Jv53Tp57zpFvB5inFPkzm7GCBTvxFtsCR4R3MmLRdc2JcGQAxk5Z8eGCvBxXDZIFZzKPKxEJMIuERRh8/7TK7Av2Wh5Q8EXtwC0/OG8ZlHxRUAOH1Dwf+WwdMhmd4dtyMFHE7wwprUgQD/lYi4G994leghBjOt/NsegujGl5/LOfoxauXL//2SuKVoR9Sfd4f9AYYFWb36pfhBJljIMtMXMcFpf2lGAzCUuKNX4y8YpGlUA3TANNMmMOoQCG+0ru+yJLrSGZ30LYHbIQXtsUj9ToseFKlx96KD0dHBwJM+m1ML87S2zlmz1L3HieMLpPkNXNmmGJ4XoAeojVM5DMGY2hwH2PBZ84dvr/fuH6+wZHCDRU8LzbuLAL4bZmVgD6YgYwdXsIygfJFuTFbE5RboGHZuQWVqzgsMYOaiXizK56byI9+gz5qRDTmv0xE86i8zKZD9HFsA/HLgYfyb+UtspSLh8gTnh8gT/VPLsuQin05KpPcNjG83rssBfux7G3LVB50RTa6kbSoszyk/41795rDPoKZpcUNpbrjPFFah4IdDxLkFiBUxIzKdalUO8yUSh9JsN1fJicD73xkCCggXvRfDFaNRYHFtW03SWFVJAKvNpudKR6gxAX2YC3Fzz//3NsCRg7rgPkhEa9CEwOy0YmDlbM8/g9FYMidM3PeskC4o9Ekna+NQKxapFm1SrSN9VLdqanf192Fpv5nrQRIfakNarWw8mZ6rcvzAEjLlOJHaIQNCKIGMOsJT6Z5cQ61zZ+0boepaSpPrQhQI3INp2bFBllnIEUfmN0M3S5nZ/zy7MwDjC9TOlmA/QnVH1G8TNShXkEMLNOp32EGWHfy5D195gLMc9ABRH8z3Dz/7vyVPn4hKAGc+sMcC+AVaDZJGOlv8Vuic6WkqyWJJiVD6D6VCKwgvIT1Vu6boXiC8D8hQicFhixs8YbzW0RPOIaPAx3K+TUYeU/u0Ndtou1e0N8nTqcyGuQ+M1wt0edoAvRvJqxi9iTMAHdF75jLMFsVH6f8uP3WcCP1yq3ffqHK1/jf/b1gBBrpODg82j8YblIBjgA9Sm+LEN+I2bwcCExtlCRAifdAK8BrZ9WCn53B49kZM2c8ysBMVHxYnhvxBR0EJSuEk/jl8kqKKS6zGzzIYTQfQ/NtLUSx71k4j5M4zOnkAbV2z86iz+F8kUSUMaxctb6PiTZnZ+lFnH42X4LA5UMuRoiWOlJGtlbji0WUJOgEVPQLivCGOdbZmU1RCJOMX+ZKwsxMLf4HFfMh59KQGsioGCjrXbHpnfS1Cw/eKD0R61UMgZKGTCUeM8/zML/dQC1PIyZKpIRyHd8hlNOoIACcgf0swYEudYKkqYo2x7PGkeRKtZ7h7OG/OaXmf3VvyZHK4xuwY5fP+UyMczDoDE/LfImJv3+OlyRIMwz4ovpZFi7OWpmcxGIrTk5BtrT334f7e0I1EHfY4F4z1WCZxsCagkWICRP031XBeYqNc1gc1o6qWpFAKMcCaNcmOgywnOmSUy4jbNOMgOvId3vEm+LaGsdm5hNsgwT5Y5cynkSVTvY7/tx7i2cIMMkNqojDYOcQzOAudYfxsCop/ZnY7HJMu8rMkZF+aOnLlpjoRaMxBGBFBkYOninyOD+U0ptB4C2TMA8wU1JtRTN5jLN7jFyxemJc9czT0Sl1u/ujX0bvWiKnK0AnLGByWwvgjweeuGdYhmhLOZXEYf4G9p2LhZ6F3loGxuUyvWIEkJWGqXvWSoAk0/14nRb1l3poqnfn0N2V9ZbgfDbkBo9M+oMxqlm8aZtEDU8ZuY//E7XFsLPzX23jtAFezcGFaYPnv4JKwNsTJHZ2NbR2rKRTzQ+GFnNo9wWOowkIfBAH64LX1cIDI6V8D1ude2wQXPdzLjMAV8S0DYMaptwlb8n6rRSmASOnsszD9NY1OrrmbmCLYK44B2iviUWd/+oTgylcz3t45hYbOv9VsiF11kBFAxDuytNURPwCyNc8MLJyMCBJUNzSoGKI6GgDOKUjgkwKT4ljeVplLbJVGwm9OpmCe011a5xX0WMaNU1fN+omJMorvlIh2jzgiX4Qqm2dJdCpIaqiV0/na5lBAzzzRE3LPDjGVJ8J1/7SuVArYzYJG/i6iHjaqxd8zNh478fFIgcdGy0h9wsmacIuSU2fLBrgTE/U06l90GhgrNh9nTTV2doVtPmXobBOJX0ZdTa3rZVPgYCCkZSsn77ZoD57KxjZ7P5e6wNz4LoBbv5VWdDxrJJ/2zvjh0U3mWd0pNTP52UeRbUsU4xeDOqZnss0idMro+bDqdJ/0rGMoyri//V1UD5ucszdD1TCjwgCjHoHgQtW7KyLySjWoQTCKJT4nBiIuSrW6zk5b6iFXaAN3iqJ/MCtDnmah0Q96RVHk2KVmK2H5q2Evu6arCCvJk0ryCPSf9rBw0IN3N292ZS35uqJyQrNhjCmASHGO9URehYWxiZZOyFkihhdruGbvKd9toyRdmjrROJ/TzmKUqi/ALeJpBXDhjE4wAHmnhI+7jcqq0V1ok7pUxdG40byqyYiOaRTO99vuvSU253SjznrVufKUsCSzzRoGChp5g9AIPM7zYFn0OSBcWtQYhsSczN2AsnNVeWTaaE789qgr46KNpCokp8rymzMwWiNFHpy2sDiCYfF6GyCNBtnpsAwlYWGD9s7rQCdh/kVHmyV1FL5fjg2MaUdAOCZEzLMk8rZPvNz2xdy8vzUlBGyqlSyoDubxcMLlbUkfeyVwWMey3oIV0biB5So3A487/Cq3/cs8mqd8vrBFHFRq3rfrV0cuOriATQ4rMQ6HJgav3hhAAZkQadXAlW5Tj+P7Z6Al7vIax0IU4wkEoiGMPQ+i6NkWhjDybM02jchj1J3DS9CTZycWClMtsOhVlXez+PKUetUzu0q3haSk7oM16KksWiWmDATg5SAWU0lOGJ9MGumVbr60GAS+m17I0vTUg2Nl+2taqlcuiFNj4RTrUZNrFXYe+zWqol/K+eqgsx7aANwwt9DHWjaJLEovcZfTSzmyzTFJDT0b9fWk5zc36Mv+43pSca8a8rK4pbsh6S8STpmTMaOi9xMnaqvkgaJgiddrk2GW4A5Cpw+4wCPXqBljV75HmaahvT77s7fwfr3mHFhpn9aR2LyCRoWOgVdjaAEW+sxQ1u+TWTqjwGSnYVHfSJEKwGlbEq/ct8XBHMdlhaVrprAw4A2wsPqDizLywNT8erxuLazhyvREc0o/VgHP6ZeJVj1rVs5iOB2AVvtcJKtSChDSzjTAGQXrtAgpkYf1mkRs4XMdjderT43UnWEubIarkFbiBvFtpGhQ2MDL/zBWRXh1tpR+4FUtd0w3xHslWzWKmOT8DzC6ByQEt1VIHw+bODvYkEhMABh8Gn7HhRi1vf3zlqKfoiICQIGq6GXYbZdy+E3Y+dpWeg6dJMJG/D48/s049I3zmP2YquUM/NkA3SuteLw4X1MKcM463zOfzENBX9RRjG/SqPyJsvpPpYUIKunGPd6eG/e7SKL05Kvd8E/AEhXNO62MZIj7ejiH9n8yk+RpFplpyOMqQyCWOcXyZFcVVQeKHplnU+8r5BsxbtbJMI7DBOjCLAD2a6MBq+IaHsyywfY49beJ8EJAXWpUF+1p22xd73RraNF3jpZgOlvsMLSLnH+NX3mdE1ifjxBYhjbbGhYC/ImG7xOsAVraPBiDtRUX2fXdgWOxxcGhqJ2DSGl19FeQnFq4Y2i9krhsdfOQgnXU2mw0B+/eFOnOX24dK3+1OSBukGrOobXUVCGAO2AK5RF4STPCoWHMCk6jd6kGr7itiCvbc2afoWVILUtL+UyV2uKTBavOwop56xub9PFFAcu3v9FnBfvpjCyH77WjRR1DZJuVij82ZR6xsCVc3O+5kKFCaXXruKF69IsLgK6v2xtpgU8vJ/UmKORyM4Q2cUrmCDlNPG1D7NkWVy6Xt3RyVdVqDpxEqWZ6z2sQlUuUlgG78GdXr9wQ66wJNxoITbrVIPlFdHw4chbKZqizyhjIzwrjXLfZgofqKp/yBxBNgT+uK2vDM2u6JEbs8ISFV2Tx8rMP4snTKNwKg+s030u8wy2dJaCyeFRpoLioPVznBXxzkuphMwEgRf5DOv9PSjj5gsJPL6P0qmpfHAwFjdkkyCbSkmrLgJgrFL4qwXHaypIshl8mXI6JD6dloS+SZfSbddvC3NrmEDghgOmSLD+tt9TWcyDjQ2dRTJ40e/35Ro2k++auXwNjd5I8kso/dVQ7BFyz5w8OdlkxoT57wGlvzFGSxcwSjtiDH2f28vYaWtlXB2uxdKERaDDy5RdOSsbubXtY8ovs0Mu5Q7rO66J/rUKvCVB+P08jFM2X/TG6jU2VoMydbPvGxypIXHqR278IgFO487j1OXrB7tVf6bSIQ/JBstFXTo12b4jK/MNg45i46jqZr1ptCgaZI4nlA5c80rQps9a0qDhF6KbkIMya9XNgUvtqzSz3hsFv1gu8EkS4k0Ylz6tA2tDch9bHE558FzLTlFHEonBVajxKke1yZz9yhTDXky0JlGYLhcBX+QnJ4K8/4usDG1oJQXjWflim+6NsU4XvL//AZ7ZeUC+g7qt+8W+g06L5avthLpfZJ05Tg59DjzPlLMakdKSaF43NcnOovYgRMnIEmcLsMKACMIzA+983DKI01k7+eggrYyhDNjiUvt/IFrW9V5FK2qxCHKm6QvyxNdxpk1z2KQB9dhiBByq4BvetkAXAEbIGPPotZyZvM2ZDiFE0+q6PulVs7ZAQ2ZgrKpgpRNt42mcuwd85ZHXcAStiQ2vtoD4+uua5kxHkDAFEqgBT49GU8oNLHDD3A6TcH4+DUU6EG6KFOpY124DUaR146tAjiLUbWZ01FnNQkbsGuZKaB4sMu8CR9KzB/TaGLGO48PYXrthw4niLh8HdYBwlZCpJaWtza/Xcc5nQ0OJZNIpyuas1Y1YMPGZQxnUnGT9lG7Z9Qb9zZfT+96d6nbQf46PKmT5oH5Bii7dFVcgM0MYaH/KmzXkHfx8QVN1031Mr6adFkVDZvV/OYpbsdUOM+Wy1VIxp1ZMrE4ZwwbVtct/IzLensjS2uqBMIERTLfCK/zaWxUna1BNe+C9Fi9pbd6K2+q4Ums6WaMuRq2aQRXzUHqVRlRbA0NRxPp42BxT4+gyS+WR4pMDNMj3wryUebAaI3JHwvAnZl4SpSnhfJIYZIC+zWgNRbZTz1rUGY6FOg7Qs0ATasP3UkWEf2vbPjJBqfUczKNgbnIqdXLaaxtP39U6IKmc/RYOxNvdUb+/KeT1IXiN8jInp53ebbB+Cz5PHfLxmTD5GpA6dJRnStcp1KJz+BkJdUO821RA1X34Wokwq9dksBKRUlBZklJzWwNbpnCjticDMMI/u/0uZebRKyRd69pw77QuTDU2VjN4kmxWCJqQo5Qg80sWYaGv110VXuZ7Ik6tm9DkFWetGXzdei11xYZ9D7ZRISRGKqGpX0XR8OCpbsw4JnCAm+Irpvfgkffacittdi5P6Dn0xZka/8f7vOmM6TKNS74I5xLlXAnKWB5fXER4ox/anoDj20Lw1eK4H+IEEwWi0reFvD6W71BpT91MLvSt+N6qBuRCb69prTJ5z5tOTInyepKE16LCUVVTWTWuKmMlXFUyw8PeGqIzrluxHb6WE1r23bgAkBdiLzNPPrkhZluhzwO5DoeXQ9ySUXyRCr5/QBoTbHT6q13I9h3vCo5hdZjdstwJS4NVXAu/B6TFpVbRq61Su1HeW2eTKQpVySirMPNe38oDmhkGUGQexQBj7GAmh1RY8Ed+6PZvvKPpNSpsZXgVFbXuotkMT/yFdBEs4PBzaZjidFMUAoTOCzzQhJEifRVUE8dohkuEriAQdY1OlQpiGnqNttUatF/kJK8owFC77I99ws1FaXTNTQu+JW51Yk6TJAp1LZvMc2oTz7JbTQmdRxMPt9XM3cj3fRQLs6x2I+9mHbjW9lDJW0gbyqmcy70lLwBAeV+GF7Yi0UhH1j3LryGpxTW+wMQXxliizkKKJfLqqDEvW/sqwq+mPK6QgxKIRwvBKhhgE2Ztboo8jZQySrZnHZHBU+n35u5QtYbGF0JaDXi5yCrVX1Vu3XJfREErqUd9hA4VexIJnjpk/br6+FV4DsKJVMgEL0OZtoGuel0xb/5YyupJP0R/XYYuQDZZu6H5kd1wI73SqqZMQ2/UtwbkLWCH1asbNNAX6tJn6Tz8ycLNcJDCr+yKPugA1l9PYRUvAGQfUigp0o6vq4s7rHQ8lT8zc+70yyfyytcnp8q5QG8lVcBb56FMJL5iov3akE7D6jGO5rfaPjVB3vpZGU4oGLbbO4qi9BUirD+1pOC2St9Hja8vg2vRKWoyHz+CRzeWIFLuf7jjse8teKjOUOtLmDIlMatftiQVr4Hb/HRPDdiuaLuH7uF5GGhLWzKh1wDT9tWgL8GgnTKqr+Ejll+5hgGH95byqfcf4tPVWQ6mb0UHCmrydt1s1MeB1oLcEo+RSUcA5sOu/NYBFdVTT+oLSO2kb9boVHrgjrHgovrIFiXzXETi+ZOCzzAO+MuNcbosVNYnq5rw2uhOX75Jh5v5Dgy65RNGp0+h5vJqTnET4nVEsp7+XE2YNjpTN8LEhpkFg1L2l+JkzbQwC6fASB+orsQh0gWeUvNqW5GbtzIHSmKRuY3O94glhlterrTiK2aE1TeGUG9qUkbHyq2uAOnpKRlWG1anr8rYEUWke9lTa56Plk8PaIgtH+VqZxtqNO/R1+h8I/ZxT/LJLnSeyckUXQ7rYyHTUkgZOSr9WCXm+K26sJWP5a2Kv7Y2tdN+Vthka3wcKybuUL/1TWgvnhV9fsxUatP4RtSOGYm3o/f745F9wQeKrQv85C9/eActSMON7fmPPfJRP9Gk9Z5Vfm1FjXVy46ODmuTLLKPPpYG5exXjN9+A9Ux7Ug9SVgl9oZSPIXjdWm90DZOhb+rL8oiOUE8r+JLuooT+8apuuXrE1Wqd4Tkg/HAz0iF9SE59LfjsDLbk2RnSh5kOL10VYEQ3KT2JZnSlS6i0OvI38ZQu6ZAPXu/Mg6y2uNn1LDEJRnSZsd/ZYMZrzzYowqpi9cgwB18ykLGULUfFGpsDvyH4eLWjS/u8RQ/4Aq+CJQIqX7Id2b+DWppo7x/WOfSRsLrQXkPVdPNhKNAHPFVWwmvej4n0azEtEjte4gd2QwyZWCLvDy29Qv7KryEymjF97YuYeRtmSInS9qWJVm99PrzdkK0nwHBXMzLbTBrj7Vajn0Z7Yud9M092IM+i4JeJb1CfuAVFwxd7tL+SLFsUlk2kMu6G9e2gx17naFCWd4unge6crlygNccBXkTRzFWgM3l4D2RYd8eXWbO2hpC+qiEf2vzwsc5IXKNRml/W/MM7rom0plbTGNX8eKflE2r4LCzD2jMvX5YfZZcw6RO6jQ/m6JoyLXxlpksL6T1S3CtRD2ZiXTqa0FQwa3PuDw8lv9mN5qjq1mlRIVTQ1mId3tcAoM5XbDXxD2gztixhLsoU2qM7XCpjnRgFCFrtxWbHJXJR9Wlyox/8/NlikeCFaq8behL0hmnp/gqG32Bm/0/xDtOAUa6n/195SKu06fCB7pgveje9yHSRUQ7AqO/A+1v5xXIOEB1QCYCUXQztr1hXdyxDBT+cTvFoCrUxblXs9dCHYEROJ5cZftBi6EqfAqbY48ewjSUGK2sxdORVCQMOS1IOpDpcg1/+aH5PW7h/PRrv/PjjaMxRw271VdBcAsAQ4wka9eGsnO/D5VM1iBWuIi/EwLfsBEFfCQNKdwPVLvg2x2V2Un38m+9alw4U9TFL/ZW8+gcrD1y8WAyPY7d8Oa/6nqSsBsgL+dADMh3j83yTtEz8Gb505ddh6Q02Cka/cIJTGrGihRfNInhdyTfkdw4r2jO/wLja6clXi1hfRKt7OY1PBrX6OOnyHndmk5m60pS/cDssbgt5IX0rH36uX6qvvgzVbSludSvK6lkogsI4upEBUb+rzKzKxlfnoUno6swCnhihNvQmW/fv9GGvxnirC9JEEJALLghw5waBdPcjHoBESpf2s+d1/i/yfI6njYcAAA=="
-  - path: "/opt/burrow/bin/burrow-vapid"
+  - path: "/opt/burrow/bin/burrow-host-files"
     owner: "root:root"
     permissions: "0755"
     content: |
+      #!/bin/bash
+      # burrow-host-files: the install's static host scripts, fetched at first boot
+      # from core commit 0123456789abcdef0123456789abcdef01234567 and installed only when EVERY sha256
+      # matches (all or nothing); then it writes the /var/lib/burrow/host-files.ok stamp.
+      #   (no argument)  fetch, check and install (cloud-init runcmd, first boot).
+      #                  A failure writes /var/lib/burrow/host-files.failed and
+      #                  exits 75 (a download failed) or 65 (a sha256 mismatch).
+      #   --retry        fetch until it completes: retry only exit 75, at most
+      #                  24 attempts, 30s doubling to 900s apart. Any other
+      #                  failure stops at once with its code. Progress goes to
+      #                  stderr, the console and /var/lib/burrow/host-files.retry.
+      #                  With the stamp present it does nothing.
+      #   --check        the stack unit's start check: the stamp exists and
+      #                  /var/lib/burrow/host-files.failed does not. It does not rehash.
+      #   --verify       manual diagnostic: rehash every installed file against
+      #                  its pin. A file rewritten since first boot (support
+      #                  enable-host, the agent host's unit template) shows here.
+      # --check and --verify refuse with 1; a usage error exits 2.
+      set -euo pipefail
+      root="${BURROW_HOST_FILES_ROOT:-/}"
+      root="${root%/}"
+      marker="$root/var/lib/burrow/host-files.failed"
+      stamp="$root/var/lib/burrow/host-files.ok"
+      retry_state="$root/var/lib/burrow/host-files.retry"
+      exit_mismatch=65
+      exit_transport=75
+      retry_max_attempts=24
+      retry_base_delay=30
+      retry_max_delay=900
+      # sha256 mode dest url
+      files=(
+        '6c255a31565a4dd9c48fde9e574a37d21baab3a4449aa5ce4929d68e96a324c3 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
+        '6ac45006226cbfa476dabfb6607a96198bdcad8776b86161c9e53bc4d6a05c0f 0755 /opt/burrow/bin/burrow-migrate https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/migrate/suite-to-burrow.sh'
+        'bac745c5f55118ac822b532804aa3a392367c8bea56c508912d5959ceece201e 0644 /etc/burrow-agent-host/versions.env https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/versions.env'
+        '03fa158199b10a673b7351158467d0bf5d26a178b7a10cadb9a57fdacb103534 0440 /etc/sudoers.d/burrow-agents https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/sudoers-burrow-agents'
+        '367bcd83a0d574a7b2d609f55619328c9708fa9a5ade3eb06a6b2876204d2569 0644 /etc/systemd/system/burrow-agent-host.service https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/burrow-agent-host.service'
+        'a9154983143caceeae3c3197548fd28cc95f09907ac5447dfbe04cc58a6568c4 0644 /etc/systemd/system/burrow-agent@.service https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/burrow-agent@.service'
+      )
+
+      fail() {
+        local line="burrow-host-files: FAILED $1"
+        echo "$line" >&2
+        if [ -z "$root" ] && [ -w /dev/console ]; then
+          echo "$line" >/dev/console || true
+        fi
+        if [ "${2:-}" != verify ]; then
+          rm -f "$stamp"
+          mkdir -p "${marker%/*}"
+          printf '%s\n' "$line" >"$marker"
+        fi
+        # $2 is the failure kind: transport, mismatch or verify.
+        case "${2:-}" in
+          transport) exit "$exit_transport" ;;
+          mismatch) exit "$exit_mismatch" ;;
+          *) exit 1 ;;
+        esac
+      }
+
+      case "${1:-}" in
+        "" | --check | --verify | --retry) ;;
+        *)
+          echo "usage: burrow-host-files [--check | --verify | --retry]" >&2
+          exit 2
+          ;;
+      esac
+
+      if [ "${1:-}" = --check ]; then
+        if [ -e "$marker" ]; then
+          # The failed fetch's own line, so `systemctl status` names the file.
+          echo "burrow-host-files: refusing to start: $(cat "$marker")" >&2
+          exit 1
+        fi
+        if [ ! -f "$stamp" ]; then
+          echo "burrow-host-files: refusing to start: no completed fetch ($stamp is missing)" >&2
+          exit 1
+        fi
+        exit 0
+      fi
+
+      if [ "${1:-}" = --verify ]; then
+        for entry in "${files[@]}"; do
+          read -r want mode dest url <<<"$entry"
+          if [ ! -f "$root$dest" ]; then
+            fail "$dest: missing (want $want, got none) from $url" verify
+          fi
+          got=$(sha256sum "$root$dest" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then
+            fail "$dest: sha256 mismatch (want $want, got $got) from $url" verify
+          fi
+        done
+        exit 0
+      fi
+
+      if [ "${1:-}" = --retry ]; then
+        if [ -f "$stamp" ]; then
+          echo "burrow-host-files: fetch already complete ($stamp exists); nothing to do"
+          exit 0
+        fi
+        # One progress line to the journal, the console and the state file.
+        note() {
+          echo "$1" >&2
+          if [ -z "$root" ] && [ -w /dev/console ]; then
+            echo "$1" >/dev/console || true
+          fi
+          mkdir -p "${retry_state%/*}"
+          printf '%s\n' "$1" >"$retry_state.tmp"
+          mv -f "$retry_state.tmp" "$retry_state"
+        }
+        attempt=0
+        delay=$retry_base_delay
+        while :; do
+          attempt=$((attempt + 1))
+          rc=0
+          "$BASH" "$0" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            rm -f "$retry_state"
+            exit 0
+          fi
+          why="exit $rc"
+          if [ -f "$marker" ]; then
+            why=$(cat "$marker")
+          fi
+          if [ "$rc" -ne "$exit_transport" ]; then
+            # A mismatch (or anything else) fails closed: no sleep, no new attempt.
+            note "burrow-host-files: attempt $attempt of $retry_max_attempts failed: $why; not retrying (exit $rc)"
+            exit "$rc"
+          fi
+          if [ "$attempt" -ge "$retry_max_attempts" ]; then
+            note "burrow-host-files: gave up after $attempt attempts; the next boot tries again"
+            exit "$exit_transport"
+          fi
+          next=$(date -u -d "@$(($(date -u +%s) + delay))" +%Y-%m-%dT%H:%M:%SZ)
+          note "burrow-host-files: attempt $attempt of $retry_max_attempts failed: $why; next attempt in ${delay}s at $next"
+          sleep "$delay"
+          delay=$((delay * 2))
+          if [ "$delay" -gt "$retry_max_delay" ]; then
+            delay=$retry_max_delay
+          fi
+        done
+      fi
+
+      # Until this run succeeds there is no completed fetch: a run that dies part
+      # way (or fails below) never leaves the stamp behind.
+      rm -f "$stamp"
+      mkdir -p "$root/opt/burrow"
+      tmp=$(mktemp -d "$root/opt/burrow/.host-files.XXXXXX")
+      trap 'rm -rf "$tmp"' EXIT
+      owner=(-o root -g root)
+      if [ -n "$root" ]; then
+        owner=()
+      fi
+      i=0
+      for entry in "${files[@]}"; do
+        read -r want mode dest url <<<"$entry"
+        i=$((i + 1))
+        if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          --retry 8 --retry-delay 5 --retry-all-errors --max-time 60 \
+          --output "$tmp/$i" "$url" 2>"$tmp/err"; then
+          fail "$dest: download failed: $(tail -n 1 "$tmp/err") (want $want, got none) from $url" transport
+        fi
+      done
+      i=0
+      for entry in "${files[@]}"; do
+        read -r want mode dest url <<<"$entry"
+        i=$((i + 1))
+        got=$(sha256sum "$tmp/$i" | cut -d' ' -f1)
+        if [ "$got" != "$want" ]; then
+          fail "$dest: sha256 mismatch (want $want, got $got) from $url" mismatch
+        fi
+      done
+      i=0
+      for entry in "${files[@]}"; do
+        read -r want mode dest url <<<"$entry"
+        i=$((i + 1))
+        mkdir -p "$(dirname "$root$dest")"
+        install ${owner[@]+"${owner[@]}"} -m "$mode" "$tmp/$i" "$root$dest"
+      done
+      # Every file is in place: clear an earlier failure, then write the stamp
+      # atomically (a reader never sees a partial one).
+      rm -f "$marker"
+      mkdir -p "${stamp%/*}"
+      printf 'core 0123456789abcdef0123456789abcdef01234567
+      ' >"$stamp.tmp"
+      mv -f "$stamp.tmp" "$stamp"
+      echo "burrow-host-files: installed ${#files[@]} files from core 0123456789abcdef0123456789abcdef01234567"
+  - path: "/opt/burrow/bin/burrow-vapid"
+    owner: "root:root"
+    permissions: "0755"
+    encoding: "gz+b64"
+    content (gz+b64, shown decoded): |
       #!/bin/sh
       # Generated by burrow_install (ADR 0053) for install 'burrow-01a0d69d'. Do not edit; re-render.
       # Appends VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY to secrets.env unless it holds
@@ -483,7 +599,7 @@ write_files:
             start_period: "30s"
         core-postgres:
           container_name: "core-postgres"
-          image: "docker.io/pgvector/pgvector:pg16"
+          image: "docker.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
           restart: "unless-stopped"
           env_file:
             - "secrets.env"
@@ -739,6 +855,7 @@ write_files:
         "pending_irreversible": null
       }
 runcmd:
+  - "/opt/burrow/bin/burrow-host-files || { rc=$?; systemctl daemon-reload; systemctl enable burrow-host-files.service; if [ \"$rc\" = 75 ]; then systemctl start --no-block burrow-host-files.service; fi; exit 1; }"
   - ["mkdir", "-p", "/opt/burrow/postgres-init", "/opt/burrow/models"]
   - ["install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/var/lib/burrow-updater", "/var/lib/burrow-updater/outbox"]
   - ["install", "-d", "-o", "root", "-g", "root", "-m", "0700", "/var/lib/burrow-updater/state", "/var/lib/burrow-updater/state/consumed"]

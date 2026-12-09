@@ -149,6 +149,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
       {"canvas_restore", "canvas"},
       {"send_media", "messaging"},
       {"react", "messaging"},
+      {"plugin_call", "messaging"},
       {"blocker_recheck", "task"},
       {"blocker_verify", "task"},
       {"project_list", "task"},
@@ -281,6 +282,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
       {"burrow_run_describe", "code_mode"},
       {"prototype_publish", "prototype"},
       {"prototype_versions", "prototype"},
+      {"prototype_files", "prototype"},
       {"prototype_rollback", "prototype"},
       {"access_explain", "access"},
       {"access_propose", "access"},
@@ -470,10 +472,31 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # the flag, so all six tool-definition digests move (flag off and on).
     # Names, bundles, kinds and metrics are unchanged. Measured by CI
     # 46842790319 on the PR #326 merge ref.
-    @previous_tool_digest_off "780628a4ff554b7e2d4b2f25c94a0eff23d5c957e140c0d904700c55339bc560"
-    @previous_tool_digest_on "cb1c9eae1d9f5e14a747ec0d6acdc9245415951ea988a221372cf7ea692745d9"
-    @main_tool_digest_off "11a4dd168d2bb4bc51b2eddcbe5c5671dbc5b31e50b7195715be05dee9e5f234"
-    @main_tool_digest_on "7ae2944c4f6abd8195176cfbf6d0723802c12fe6a26cdbdd192be4bebae44d0d"
+    # Re-pinned by task 01a23daf: `meeting_create` drops its `slug` parameter
+    # and its description now says the slug is always the meeting's id and a
+    # passed `slug` is refused (slug_not_accepted), so all six tool-definition
+    # digests move again (flag off and on). Names, bundles, kinds and metrics
+    # are unchanged. Measured by CI 47242206265 on the PR #342 merge ref.
+    # Re-pinned by task 01a23eab: `task_complete`'s returns now name `left`
+    # and `leases_released`, and its limitations say unpassed validations are
+    # stamped as left (never passed) and leases are released, so all six
+    # tool-definition digests move (flag off and on). Names, bundles, kinds
+    # and metrics are unchanged. Measured by CI 47306760637 on the PR #344
+    # merge ref.
+    # Re-pinned by task 01a246ee: the read-only `prototype_files` joins the
+    # `prototype` bundle after `prototype_versions`, and the `returns` text of
+    # `skill_list`, `skill_get` and `skill_upsert` now names `plugin` and
+    # `seeded_update_available`, so all six tool-definition digests move
+    # (flag off and on). Bundles, kinds and metrics are unchanged. Measured by
+    # CI 47598088358 on the PR #354 merge ref.
+    # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
+    # `messaging` bundle after `react`, so all six tool-definition digests
+    # move (flag off and on). Kinds and metrics are unchanged. Measured on
+    # the test host at the stage's branch.
+    @previous_tool_digest_off "dc64259913655267c13a7ccdc4ab1aa71bfc9c8603d02683ce0467a7a0cd976d"
+    @previous_tool_digest_on "0c4ada802a747e67662f38002a831f7e7675848ff3792d2ca4a6b598b66ff4d6"
+    @main_tool_digest_off "0c2ec87b94de58e92b9a4ecafe41e9313b07beac7347ea95d05ada1564e50d47"
+    @main_tool_digest_on "1fb356f8f07730966851c77f4af7446eaa7a92a16a303498bb433bd8d63b1d28"
     @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
     @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
     @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
@@ -489,8 +512,10 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # Task 01a1f048 adds ux_friction_drop (the UX super agent's north star),
     # re-pinned from ef621bde....
     @main_metrics_catalog_digest "a1ca862e36cb1e4480f123ce10fe81a025d06b4b2dfdbc7b865fabda15b9034d"
-    @main_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask play)
-    @main_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask play)
+    # Task 01a241aa adds the `plugins` bundle (gated by plugins.manage) after
+    # voice_ask; its tools are set aside in the tool-definition pins above.
+    @main_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins play)
+    @main_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins play)
     # Activity left the rail with its page (task 01a1557a-7a71 stage 4).
     # Canvases joined it as the More sheet's row into the Files browser
     # (task 01a1557a-b5f9 stage 3).
@@ -746,10 +771,10 @@ defmodule Platform.GameStream.ExtensionParityTest do
     test "flag off: tool_definitions/0 is main's, name for name and byte for byte" do
       # Task 01a17b10 stages 3 and 4: the `admin` and `voice_ask` bundles are
       # additive to main's list, set aside here (and asserted by name in the
-      # core extensions_test).
+      # core extensions_test). Task 01a241aa: the `plugins` bundle likewise.
       defs =
         pre_calendar_tool_definitions()
-        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
+        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask", "plugins"]))
         |> with_main_code_mode()
 
       assert Enum.map(defs, &{&1.name, &1.bundle}) == @main_tool_names_off
@@ -761,7 +786,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "8df6840c722745fdad305b7b83157362e6c212905b6d660e12e73ee9d1aa8ec3"
+               "11a1f88e938607fda078d59aeb80f8cc1896ad965f8ffe369c9bf7328f039eb4"
              ]
     end
 
@@ -770,7 +795,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
 
       defs =
         pre_calendar_tool_definitions()
-        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
+        |> Enum.reject(&(&1.bundle in ["admin", "voice_ask", "plugins"]))
         |> with_main_code_mode()
 
       assert Enum.map(defs, &{&1.name, &1.bundle}) ==
@@ -788,7 +813,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "62b844a7d349a0b80cc3dbf19a74ade61c0e76398d61b7f3498be8752cf6bbb0"
+               "8f4b8b26f0a50619a5e156779c56884b4659bd9c9d13868e50327936d457b4fc"
              ]
     end
 

@@ -47,6 +47,8 @@ import shutil
 import socket
 import subprocess
 
+from . import support
+
 # ---------------------------------------------------------------------------
 # Service set (stage 1). `services` prints exactly this set.
 # ---------------------------------------------------------------------------
@@ -377,6 +379,25 @@ EMBEDDINGS_MODEL_SOURCE = {k: v for k, v in EMBEDDINGS_MODELS["f16"].items() if 
 EMBEDDINGS_IMAGE = (
     "ghcr.io/ggml-org/llama.cpp:server"
     "@sha256:b32890309c1a33a534a01b0b461e953dc2c5a6bac20213abcf48e22847a19c85"
+)
+
+# The database image, pinned BY DIGEST (core task 01a2557e). A stateful service
+# is pinned by digest and changes only through the documented upgrade step
+# (images.refs.core-postgres, then the Postgres image upgrade runbook), never
+# by a tag moving: the pg16 tag was republished on 2026-12-08 on a new Debian
+# base, so a fresh pull of the same tag could put a different C library under
+# an existing data directory and change its collation order.
+#
+# Tag pg16, digest sha256:e6d8e5e3...4c30: the multi-arch OCI image index
+# (linux/amd64 and linux/arm64; Mac installs are arm64), resolved 2026-12-08T14:06Z
+# by an anonymous registry HEAD of the pg16 manifest (docker-content-digest),
+# and its index fetched by digest; no pull, no run. Both platform configs
+# read PG_VERSION 16.16-1.pgdg13+1 on a Debian 13 (trixie, glibc 2.41) base.
+# The tag stays in the string for readability; Docker and compose resolve by
+# the digest.
+POSTGRES_IMAGE = (
+    "docker.io/pgvector/pgvector:pg16"
+    "@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
 )
 
 # memory-service's largest SINGLE input to POST /v1/embeddings on the local
@@ -1175,6 +1196,12 @@ def feedback_enabled(m):
     return m["install"]["hosted"] is True
 
 
+def plugins_off(m):
+    """True only when ``[plugins] enabled = false``. Absent or true means
+    on, which core's prod release already is with nothing rendered."""
+    return m.get("plugins", {}).get("enabled") is False
+
+
 def sharing_env(m):
     """The core env for each ``[sharing]`` key the manifest sets explicitly.
     An absent key renders nothing (core reads unset as off)."""
@@ -1281,12 +1308,19 @@ def _core_env(ctx):
         # and an install never holds a GitHub or broker credential, so this
         # is the ONE feedback variable an install is ever rendered.
         env["FEEDBACK_POLICY"] = "quarantined"
+    if plugins_off(ctx.m):
+        # Runtime plugins (core ADR 0065) are on by default in core's prod
+        # release; this is the owner's off switch. Absent or true renders
+        # nothing, because an empty or unset value means on.
+        env["PLATFORM_PLUGINS_DIR"] = "off"
     # Core task 01a1b678 stage 1: seeds the install's sharing switches once.
     env.update(sharing_env(ctx.m))
     env.update(system_mail_env(ctx.m))
     env.update(meetings_intent_env(ctx.m))
     env.update(meetings_render_env(ctx.m))
     env.update(hosting_env(ctx.m))
+    # Vendor support access (core task 01a1b362 stage 3): {} without [support].
+    env.update(support.core_env(ctx.m))
     auth = ctx.m["auth"]
     if not ctx.bundled_auth:
         env["OIDC_ISSUER"] = auth["issuer"]
@@ -1342,9 +1376,15 @@ def _agent_host_mounts(ctx):
 
 
 def _core_mounts(ctx):
-    if not ctx.tls_internal:
-        return []
-    return [("tls/ca-bundle.pem", CASTORE_PATH, True)]
+    mounts = []
+    if ctx.tls_internal:
+        mounts.append(("tls/ca-bundle.pem", CASTORE_PATH, True))
+    if support.host_enabled(ctx.m):
+        # Vendor support access (core task 01a1b362 stage 3): core writes the
+        # state file the host's principals command reads, and reads the
+        # repair shell's event file, both under this host directory.
+        mounts.append(support.CORE_MOUNT)
+    return mounts
 
 
 def _postgres_injects(ctx):
@@ -1759,7 +1799,7 @@ SERVICES = {
         ),
         Service(
             "core-postgres",
-            "docker.io/pgvector/pgvector:pg16",
+            POSTGRES_IMAGE,
             env=lambda ctx: {
                 "POSTGRES_USER": POSTGRES_USER,
                 "POSTGRES_DB": POSTGRES_DB,

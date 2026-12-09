@@ -1,0 +1,139 @@
+{
+  "_source": "Copied from burrow-cloud test/fixtures/support_grant_contract.json at 90e3ef8 (task 01a232d8 stage 2), extended by core task 01a232d8 stage 3 with `actions` (the signed end and record requests). Core's Platform.SupportAccess.ContractTest asserts every value here against the implementation; the vendor side asserts the same file, so the two cannot drift. Re-copy it there after a change.",
+  "path": "/api/support-access/v1/grants",
+  "prefix": "burrow-support-grant/1\n",
+  "signature_header": "x-burrow-support-signature",
+  "signature_encoding": "base64url-nopad",
+  "max_validity_s": 300,
+  "max_duration_s": 14400,
+  "nonce_bytes": [
+    16,
+    128
+  ],
+  "required_fields": [
+    "install_id",
+    "kind",
+    "operator",
+    "duration_s",
+    "nonce",
+    "issued_at",
+    "expires_at",
+    "kid"
+  ],
+  "agent_fields": [
+    "invitation"
+  ],
+  "invitation_fields": [
+    "id",
+    "owner_email",
+    "invited_at"
+  ],
+  "success_status": 201,
+  "agent_response_fields": [
+    "session_id",
+    "runtime_id",
+    "runtime_token",
+    "principal",
+    "not_after"
+  ],
+  "refusals": [
+    {
+      "reason": "not_found",
+      "status": 404
+    },
+    {
+      "reason": "bad_signature",
+      "status": 401
+    },
+    {
+      "reason": "malformed_grant",
+      "status": 400
+    },
+    {
+      "reason": "wrong_install",
+      "status": 421
+    },
+    {
+      "reason": "grant_expired",
+      "status": 410
+    },
+    {
+      "reason": "replayed_nonce",
+      "status": 409
+    },
+    {
+      "reason": "duration_too_long",
+      "status": 422
+    },
+    {
+      "reason": "support_access_off",
+      "status": 403
+    },
+    {
+      "reason": "invitation_required",
+      "status": 403
+    },
+    {
+      "reason": "too_large",
+      "status": 413
+    },
+    {
+      "reason": "rate_limited",
+      "status": 429
+    },
+    {
+      "reason": "unknown_session",
+      "status": 404
+    }
+  ],
+  "actions": {
+    "end": {
+      "path": "/api/support-access/v1/sessions/end",
+      "prefix": "burrow-support-end/1\n",
+      "required_fields": [
+        "install_id",
+        "session_id",
+        "nonce",
+        "issued_at",
+        "expires_at",
+        "kid",
+        "reason"
+      ],
+      "success_status": 200,
+      "response_fields": [
+        "session_id",
+        "kind",
+        "ended_at",
+        "end_reason",
+        "runtime_revoked",
+        "principal_removed",
+        "revoke_confirmed"
+      ]
+    },
+    "record": {
+      "path": "/api/support-access/v1/sessions/record",
+      "prefix": "burrow-support-record/1\n",
+      "required_fields": [
+        "install_id",
+        "session_id",
+        "nonce",
+        "issued_at",
+        "expires_at",
+        "kid"
+      ],
+      "success_status": 200,
+      "response_fields": [
+        "session_id",
+        "kind",
+        "not_before",
+        "not_after",
+        "ended_at",
+        "end_reason",
+        "invitation",
+        "chain_verified",
+        "drift",
+        "events"
+      ]
+    }
+  }
+}

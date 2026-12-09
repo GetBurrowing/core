@@ -53,16 +53,26 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.AdminMeetingCohostLive => {:admin, nil},
     PlatformWeb.AdminThemesLive => {:admin, nil},
     PlatformWeb.AdminPrototypesLive => {:admin, nil},
+    PlatformWeb.AdminPluginsLive => {:admin, nil},
     PlatformWeb.AdminInsightsLive => {:admin, nil},
     PlatformWeb.AdminLinkUnfurlsLive => {:admin, nil},
     PlatformWeb.AdminUpdatesLive => {:admin, nil},
+    # Task 01a23366 stage 4; the view re-checks root admin on mount.
+    PlatformWeb.AdminAgentsAcrossOrgsLive => {:admin, nil},
     PlatformWeb.AdminVaultLive => {:admin, nil},
     PlatformWeb.ConnectAiLive => {:admin, nil},
     PlatformWeb.GettingStartedLive => {:admin, nil},
     PlatformWeb.AdminPromptsLive => {:prompts, "prompts.manage"},
     PlatformWeb.AdminFederationLive => {:admin, nil},
     PlatformWeb.PipelineLive => {:tasks, "tasks.manage"},
-    PlatformWeb.AdminSignInUsersLive => {:admin, nil}
+    PlatformWeb.AdminSignInUsersLive => {:admin, nil},
+    # Franchise rollup (task 01a23287 stage 5). Headquarters' rolled-up
+    # knowledge reads like org memory, so members holding memory.read may
+    # open it; the location's Headquarters page is an admin screen and
+    # re-checks root admin on mount and on every event. Both routes exist
+    # only on an install of their role (`RollupRoleGate`).
+    PlatformWeb.RollupLive => {:locations, nil},
+    PlatformWeb.AdminHeadquartersLive => {:admin, nil}
   }
 
   # Every current gated-session view has a module. Keep an explicit list so

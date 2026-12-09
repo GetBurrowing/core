@@ -2,8 +2,8 @@ defmodule Platform.Meetings.Scheduling do
   @moduledoc """
   The scheduling sheet's create path, extracted from `PlatformWeb.MeetingLive`
   (task 01a1b8a5 stage 1) so `Platform.Calendar.Authoring` commits a new call
-  the same way the retired Meetings sheet did. MeetingLive's instant room
-  (`start_instant_room/3`) is its other caller.
+  the same way the retired Meetings sheet did. Instant rooms do not come
+  through here: they have their own path, `Platform.Meetings.create_instant_room/1`.
 
   Two steps and nothing else:
 

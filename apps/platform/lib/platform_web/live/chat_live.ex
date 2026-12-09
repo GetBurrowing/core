@@ -44,6 +44,7 @@ defmodule PlatformWeb.ChatLive do
   alias Platform.Chat.Sidebar
 
   alias PlatformWeb.ChatLive.AgentsSheetHooks
+  alias PlatformWeb.ChatLive.BackgroundNotice
   alias PlatformWeb.ChatLive.CanvasHooks
   alias PlatformWeb.ChatLive.ChatListData
   alias PlatformWeb.ChatLive.ChatListHooks
@@ -622,6 +623,10 @@ defmodule PlatformWeb.ChatLive do
       |> assign(:reassign_confirm, nil)
       |> assign_active_space(nil)
       |> assign(:current_participant, nil)
+      # A background space reached by link (task 01a246e2 stage 2): nil, or
+      # the X1/X2 notice `BackgroundNotice.landing/3` returned, rendered in
+      # place of the chat template (`render_with/2`).
+      |> assign(:background_notice, nil)
       # M5b (task 019f6e2c) Stage 4 — junk-batch confirmation modal state.
       # Opened by `PlatformWeb.ChatLive.CanvasHooks` when a `junk_batch:*`
       # canvas action_row is clicked; carries the source canvas id + a
@@ -855,7 +860,12 @@ defmodule PlatformWeb.ChatLive do
   #     hook owns explicit join in MeetingLive, and a side-effecting
   #     embed mount would step on that contract. We do a read-only
   #     `find_user_participant/2` instead; the composer renders disabled
-  #     when nil and lights up after the user joins through the bar.
+  #     when nil. The join seats the user on the PARENT socket, which this
+  #     nested LiveView never sees; the composer lights up because the
+  #     join's row insert broadcasts `{:participant_joined, row}` on the
+  #     space topic subscribed below, and `PresenceHooks` adopts the
+  #     viewer's own row as `:current_participant`
+  #     (`adopt_own_participant/2`, task 01a23ce3).
   #
   # Standalone surface still uses `ensure_participant/2` via
   # `handle_params/3` because entering a channel via the URL is the
@@ -932,7 +942,7 @@ defmodule PlatformWeb.ChatLive do
 
   @impl true
   def handle_params(%{"space_slug" => slug_or_id} = params, _url, socket) do
-    socket = leave_active_space(socket)
+    socket = socket |> leave_active_space() |> BackgroundNotice.clear(&render/1)
 
     # Try slug first, then ID fallback (for DM/group spaces without slugs).
     # The `:org_id` opt scopes ambiguous slugs (e.g. "general", which now
@@ -957,6 +967,53 @@ defmodule PlatformWeb.ChatLive do
         system_prefix_fallback(slug_or_id) ||
         maybe_bootstrap_space(params, slug_or_id, active_org_id, socket)
 
+    # A BACKGROUND space (a runtime plugin's, task 01a246e2 stage 2) is never
+    # opened as a chat. Decided here, ahead of every load below (subscribe,
+    # `ensure_participant/2`, the roster read), so a visit inserts no
+    # participant row, takes no subscription and leaves no unread dot. An
+    # external session, an unknown plugin or a viewer without the plugin's
+    # page permission gets exactly the missing-conversation path (X3), which
+    # never names the plugin.
+    case BackgroundNotice.landing(space, socket.assigns[:access_scope], external_session?(socket)) do
+      nil -> open_space_route(params, space, socket)
+      :hidden -> {:noreply, socket |> handle_route_stale("chat") |> push_navigate(to: ~p"/chat")}
+      notice -> {:noreply, BackgroundNotice.show(socket, notice)}
+    end
+  end
+
+  # `/chat` (`:index`). Since task 01a1557a-8562 stage 2 this is the phone
+  # Chat list (`Partials.ChatList`), not a redirect to the first channel:
+  # the open space is released and the list's data loaded, and nothing
+  # navigates. Desktop still lands in a channel, but through
+  # `handle_event("chat_viewport", ...)` once the `ViewportBreakpoint` hook
+  # reports `below: false`. The deliberate cost: a desktop GET /chat no longer
+  # 302s on the dead render; it patches after connect.
+  #
+  # External users land here too, on their own list: with no active space the
+  # external mobile switcher (`ExternalRail.external_mobile_switcher/1`) is
+  # what a phone shows at /chat, and a desktop patches into its first channel
+  # through the same `chat_viewport` report (task 01a1557a-8562 stage 5).
+  def handle_params(_params, _url, socket) do
+    restricted_ids =
+      restricted_channel_ids(socket, socket.assigns.channels, socket.assigns.archived_channels)
+
+    socket =
+      socket
+      |> assign(:restricted_channel_ids, restricted_ids)
+      |> BackgroundNotice.clear(&render/1)
+      |> leave_active_space()
+      |> ChatListHooks.clear_floated()
+      |> PlatformWeb.ChatLive.ExecutionActivityHooks.assign_space(nil)
+      |> assign(:current_participant, nil)
+
+    if socket.assigns.external? do
+      {:noreply, socket}
+    else
+      {:noreply, socket |> assign(:page_title, "Chat") |> ChatListData.assign_all()}
+    end
+  end
+
+  defp open_space_route(params, space, socket) do
     # EXTERNAL ADMISSION GATE (task 01a011ed). Folded into the SAME condition as
     # "did not resolve" on purpose: one branch and one outcome, so an off-limits
     # slug stays indistinguishable from a missing one and the denial is not an
@@ -1136,37 +1193,6 @@ defmodule PlatformWeb.ChatLive do
        # `:highlighted_message_id` — setting the arrival highlight any
        # earlier in this pipeline would be wiped a line later.
        |> apply_anchor_arrival(anchor)}
-    end
-  end
-
-  # `/chat` (`:index`). Since task 01a1557a-8562 stage 2 this is the phone
-  # Chat list (`Partials.ChatList`), not a redirect to the first channel:
-  # the open space is released and the list's data loaded, and nothing
-  # navigates. Desktop still lands in a channel, but through
-  # `handle_event("chat_viewport", ...)` once the `ViewportBreakpoint` hook
-  # reports `below: false`. The deliberate cost: a desktop GET /chat no longer
-  # 302s on the dead render; it patches after connect.
-  #
-  # External users land here too, on their own list: with no active space the
-  # external mobile switcher (`ExternalRail.external_mobile_switcher/1`) is
-  # what a phone shows at /chat, and a desktop patches into its first channel
-  # through the same `chat_viewport` report (task 01a1557a-8562 stage 5).
-  def handle_params(_params, _url, socket) do
-    restricted_ids =
-      restricted_channel_ids(socket, socket.assigns.channels, socket.assigns.archived_channels)
-
-    socket =
-      socket
-      |> assign(:restricted_channel_ids, restricted_ids)
-      |> leave_active_space()
-      |> ChatListHooks.clear_floated()
-      |> PlatformWeb.ChatLive.ExecutionActivityHooks.assign_space(nil)
-      |> assign(:current_participant, nil)
-
-    if socket.assigns.external? do
-      {:noreply, socket}
-    else
-      {:noreply, socket |> assign(:page_title, "Chat") |> ChatListData.assign_all()}
     end
   end
 

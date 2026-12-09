@@ -1,0 +1,1360 @@
+status: 200
+ <!DOCTYPE html>
+
+
+<html lang="en" class="" style="background-color: #191b20" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+
+    <meta name="csrf-token" content="MASKED">
+
+    <title data-default="Burrow">
+      Admin
+    </title>
+    <link rel="manifest" href="/manifest.json">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Burrow">
+    <link rel="icon" type="image/x-icon" href="/images/favicon.ico">
+    <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon-16.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/images/apple-touch-icon.png">
+    <meta name="theme-color" content="#191b20">
+    <meta name="vapid-public-key">
+    <meta name="webmcp-enabled" content="false">
+
+    <meta name="reconnect-escalation" data-attempts="11" data-seconds="10">
+    <link phx-track-static rel="stylesheet" href="/assets/css/app.css">
+
+
+    
+
+    
+    <script defer phx-track-static type="text/javascript" src="/assets/js/app.js">
+    </script>
+
+    <script data-role="theme-boot" data-presets="burrow burrow-midnight burrow-sand burrow-forest high-contrast sage" data-modes="light dark system" data-base-preset="burrow" data-default-preset="burrow" data-default-mode="dark" data-server-preset="burrow" data-server-mode="dark">
+      (() => {
+        const KEY = "burrow-theme-v1";
+        const root = document.documentElement;
+        const config = (document.currentScript && document.currentScript.dataset) || {};
+        const words = (value) => (value || "").split(" ").filter(Boolean);
+        const PRESETS = words(config.presets);
+        const MODES = words(config.modes);
+        const BASE = config.basePreset;
+        const DEFAULT = {preset: config.defaultPreset, mode: config.defaultMode};
+        const ORG_ID = /^org-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+        const normalize = (value) => {
+          const pref = value && typeof value === "object" ? value : {};
+          return {
+            preset: PRESETS.includes(pref.preset) ? pref.preset : DEFAULT.preset,
+            mode: MODES.includes(pref.mode) ? pref.mode : DEFAULT.mode
+          };
+        };
+
+        const parse = (raw) => {
+          try {
+            return raw ? JSON.parse(raw) : null;
+          } catch (_error) {
+            return null;
+          }
+        };
+
+        const readCache = () => {
+          try {
+            return parse(localStorage.getItem(KEY));
+          } catch (_error) {
+            return null;
+          }
+        };
+
+        const writeCache = (pref) => {
+          try {
+            localStorage.setItem(KEY, JSON.stringify(pref));
+          } catch (_error) {
+            // Private mode or a full quota: the server render still paints.
+          }
+        };
+
+        const scheme =
+          typeof window.matchMedia === "function"
+            ? window.matchMedia("(prefers-color-scheme: dark)")
+            : null;
+
+        let current = normalize(null);
+
+        const resolvedMode = () =>
+          current.mode === "system" ? (scheme && scheme.matches ? "dark" : "light") : current.mode;
+
+        const snapshot = () => ({
+          preset: current.preset,
+          mode: current.mode,
+          resolved: resolvedMode()
+        });
+
+        const syncThemeColor = () => {
+          const meta = document.querySelector('meta[name="theme-color"]');
+          const ground = getComputedStyle(root).getPropertyValue("--color-base-200").trim();
+          if (!meta || !ground) return false;
+          meta.setAttribute("content", ground);
+          return true;
+        };
+
+        const paint = () => {
+          root.setAttribute("data-theme", resolvedMode());
+
+          if (current.preset === BASE) {
+            root.removeAttribute("data-preset");
+          } else {
+            root.setAttribute("data-preset", current.preset);
+          }
+
+          if (!syncThemeColor()) {
+            document.addEventListener("DOMContentLoaded", syncThemeColor, {once: true});
+          }
+
+          window.dispatchEvent(new CustomEvent("burrow:theme", {detail: snapshot()}));
+        };
+
+        window.burrowTheme = {
+          get: snapshot,
+          apply: (pref) => {
+            const next = pref || {};
+            current = {
+              preset: PRESETS.includes(next.preset) ? next.preset : current.preset,
+              mode: MODES.includes(next.mode) ? next.mode : current.mode
+            };
+            writeCache(current);
+            paint();
+            return snapshot();
+          },
+          // An org theme published after this page loaded (task 01a1557a
+          // stage 5): the ThemePicker hook registers its id once the server
+          // has delivered its CSS into #org-themes. Only an org-<uuid> id.
+          has: (id) => PRESETS.includes(id),
+          register: (id) => {
+            if (typeof id !== "string" || !ORG_ID.test(id)) return false;
+            if (!PRESETS.includes(id)) PRESETS.push(id);
+            return true;
+          }
+        };
+
+        if (config.serverPreset || config.serverMode) {
+          current = normalize({preset: config.serverPreset, mode: config.serverMode});
+          writeCache(current);
+        } else {
+          current = normalize(readCache());
+        }
+
+        paint();
+
+        if (scheme) {
+          const onScheme = () => current.mode === "system" && paint();
+          if (typeof scheme.addEventListener === "function") {
+            scheme.addEventListener("change", onScheme);
+          } else if (typeof scheme.addListener === "function") {
+            scheme.addListener(onScheme);
+          }
+        }
+
+        window.addEventListener("storage", (event) => {
+          if (event.key !== KEY) return;
+          current = normalize(parse(event.newValue));
+          paint();
+        });
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="phx-MASKED" data-phx-main data-phx-session="MASKED" data-phx-static="MASKED">
+
+<div class="app-shell-root flex h-[100dvh] overflow-hidden bg-base-100 safe-area-top">
+
+  <style id="org-scope-colors" data-role="org-scope-colors">
+  [data-scope="initech"]{--scope-fill:oklch(65% 0.2 295);--scope-active-content:oklch(15% 0 0);--scope-tint-100:#f3eefe;--scope-tint-200:#e7e2f3;--scope-label-100:#7f50d9;--scope-label-200:#7847d0;--scope-edge-100:#9b6efa;--scope-edge-200:#9b6efa;--scope-edge-hover-100:#996df8;--scope-edge-hover-200:#996df8}
+[data-theme=dark] [data-scope="initech"]{--scope-tint-100:#27253f;--scope-tint-200:#131023;--scope-label-100:#a175ff;--scope-label-200:#9b6efa;--scope-edge-100:#9b6efa;--scope-edge-200:#9b6efa;--scope-edge-hover-100:#996df8;--scope-edge-hover-200:#996df8}
+[data-scope="vandelay_ind"]{--scope-fill:oklch(68% 0.15 240);--scope-active-content:oklch(15% 0 0);--scope-tint-100:#e3f4fd;--scope-tint-200:#d8e8f1;--scope-label-100:#0072b7;--scope-label-200:#0069ad;--scope-edge-100:#069ce4;--scope-edge-200:#0092da;--scope-edge-hover-100:#009ae2;--scope-edge-hover-200:#0091d8}
+[data-theme=dark] [data-scope="vandelay_ind"]{--scope-tint-100:#172b3d;--scope-tint-200:#031621;--scope-label-100:#1aa2eb;--scope-label-200:#1aa2eb;--scope-edge-100:#1aa2eb;--scope-edge-200:#1aa2eb;--scope-edge-hover-100:#16a1e9;--scope-edge-hover-200:#16a1e9}
+[data-scope="globex"]{--scope-fill:oklch(70% 0.15 162);--scope-active-content:oklch(15% 0 0);--scope-tint-100:#e3f7f0;--scope-tint-200:#d7ebe4;--scope-label-100:#007d49;--scope-label-200:#007642;--scope-edge-100:#00a971;--scope-edge-200:#009f68;--scope-edge-hover-100:#00a76f;--scope-edge-hover-200:#009e67}
+[data-theme=dark] [data-scope="globex"]{--scope-tint-100:#172e30;--scope-tint-200:#031915;--scope-label-100:#15ba81;--scope-label-200:#15ba81;--scope-edge-100:#15ba81;--scope-edge-200:#15ba81;--scope-edge-hover-100:#10b980;--scope-edge-hover-200:#10b980}
+[data-scope="hooli"]{--scope-fill:oklch(80% 0.16 95);--scope-active-content:oklch(15% 0 0);--scope-tint-100:#fbf7e3;--scope-tint-200:#efebd8;--scope-label-100:#8c6a00;--scope-label-200:#866400;--scope-edge-100:#b39000;--scope-edge-200:#a98700;--scope-edge-hover-100:#b18f00;--scope-edge-hover-200:#a88600}
+[data-theme=dark] [data-scope="hooli"]{--scope-tint-100:#2f2e24;--scope-tint-200:#1b1908;--scope-label-100:#debb19;--scope-label-200:#debb19;--scope-edge-100:#debb19;--scope-edge-200:#debb19;--scope-edge-hover-100:#dcba14;--scope-edge-hover-200:#dcba14}
+</style>
+
+  <div id="route-resume" phx-hook="RouteResume" class="hidden"></div>
+
+  <div id="tab-switch-cache" phx-hook="TabSwitchCache" class="hidden" aria-hidden="true" data-current="admin" data-user="01a23287-0000-7000-8000-00000000ad01" data-masked="false">
+  <template data-skeleton="chat">
+    <div class="tsc-head">
+      <div class="tsc-sk h-4 w-24"></div>
+    </div>
+    
+      <div class="px-4.5 pt-4 pb-2" data-skeleton-section="pinned">
+        <div class="tsc-sk h-2.5 w-16"></div>
+      </div>
+      <div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 38%"></div>
+          <div class="tsc-sk h-3" style="width: 62%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div><div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 52%"></div>
+          <div class="tsc-sk h-3" style="width: 30%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div>
+    
+      <div class="px-4.5 pt-4 pb-2" data-skeleton-section="spaces">
+        <div class="tsc-sk h-2.5 w-16"></div>
+      </div>
+      <div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 30%"></div>
+          <div class="tsc-sk h-3" style="width: 78%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div><div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 34%"></div>
+          <div class="tsc-sk h-3" style="width: 70%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div><div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 40%"></div>
+          <div class="tsc-sk h-3" style="width: 58%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div><div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 26%"></div>
+          <div class="tsc-sk h-3" style="width: 64%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div>
+    
+      <div class="px-4.5 pt-4 pb-2" data-skeleton-section="direct">
+        <div class="tsc-sk h-2.5 w-16"></div>
+      </div>
+      <div class="tsc-row" data-skeleton-row>
+        <div class="tsc-sk size-10.5 shrink-0 rounded-full"></div>
+        <div class="tsc-lines">
+          <div class="tsc-sk h-3.5" style="width: 22%"></div>
+          <div class="tsc-sk h-3" style="width: 72%"></div>
+        </div>
+        <div class="tsc-sk mt-1 h-2.5 w-8.5 self-start"></div>
+      </div>
+    
+  </template>
+
+  <template data-skeleton="tasks">
+    <div class="tsc-head">
+      <div class="tsc-sk h-4 w-36"></div>
+    </div>
+    <div class="tsc-sk mx-4 mb-2 h-10 rounded-box"></div>
+    <div class="flex gap-1.5 pb-2 pl-4">
+      <div class="tsc-sk h-8 w-24 rounded-box"></div>
+      <div class="tsc-sk h-8 w-16 rounded-box"></div>
+      <div class="tsc-sk h-8 w-20 rounded-box"></div>
+    </div>
+    <div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 58%"></div>
+        <div class="tsc-sk h-3" style="width: 36%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 44%"></div>
+        <div class="tsc-sk h-3" style="width: 30%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 62%"></div>
+        <div class="tsc-sk h-3" style="width: 38%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 50%"></div>
+        <div class="tsc-sk h-3" style="width: 34%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 70%"></div>
+        <div class="tsc-sk h-3" style="width: 28%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 46%"></div>
+        <div class="tsc-sk h-3" style="width: 40%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 56%"></div>
+        <div class="tsc-sk h-3" style="width: 32%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 40%"></div>
+        <div class="tsc-sk h-3" style="width: 36%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div><div class="tsc-row items-start" data-skeleton-row>
+      <div class="tsc-sk mt-1.5 size-2.5 shrink-0 rounded-full"></div>
+      <div class="tsc-lines">
+        <div class="tsc-sk h-3.5" style="width: 64%"></div>
+        <div class="tsc-sk h-3" style="width: 30%"></div>
+      </div>
+      <div class="tsc-sk mt-1 h-3 w-11"></div>
+    </div>
+  </template>
+
+  <template data-skeleton="inbox">
+    <div class="tsc-head">
+      <div class="tsc-sk h-4 w-20"></div>
+    </div>
+    <div class="flex flex-col gap-2.5 px-3.5 py-1">
+      <div class="rounded-box border border-edge bg-base-200 px-3.5 py-3" data-skeleton-row>
+        <div class="flex items-center gap-2">
+          <div class="tsc-sk size-6 rounded-full"></div>
+          <div class="tsc-sk h-3 w-30"></div>
+          <div class="tsc-sk ml-auto h-3 w-8.5"></div>
+        </div>
+        <div class="tsc-lines my-3">
+          <div class="tsc-sk h-3" style="width: 84%"></div>
+          <div class="tsc-sk h-3" style="width: 52%"></div>
+        </div>
+        <div class="flex gap-1.5">
+          <div class="tsc-sk h-7 w-15.5 rounded-full"></div>
+          <div class="tsc-sk h-7 w-14 rounded-full"></div>
+        </div>
+      </div><div class="rounded-box border border-edge bg-base-200 px-3.5 py-3" data-skeleton-row>
+        <div class="flex items-center gap-2">
+          <div class="tsc-sk size-6 rounded-full"></div>
+          <div class="tsc-sk h-3 w-30"></div>
+          <div class="tsc-sk ml-auto h-3 w-8.5"></div>
+        </div>
+        <div class="tsc-lines my-3">
+          <div class="tsc-sk h-3" style="width: 90%"></div>
+          <div class="tsc-sk h-3" style="width: 40%"></div>
+        </div>
+        <div class="flex gap-1.5">
+          <div class="tsc-sk h-7 w-15.5 rounded-full"></div>
+          <div class="tsc-sk h-7 w-14 rounded-full"></div>
+        </div>
+      </div><div class="rounded-box border border-edge bg-base-200 px-3.5 py-3" data-skeleton-row>
+        <div class="flex items-center gap-2">
+          <div class="tsc-sk size-6 rounded-full"></div>
+          <div class="tsc-sk h-3 w-30"></div>
+          <div class="tsc-sk ml-auto h-3 w-8.5"></div>
+        </div>
+        <div class="tsc-lines my-3">
+          <div class="tsc-sk h-3" style="width: 70%"></div>
+          
+        </div>
+        <div class="flex gap-1.5">
+          <div class="tsc-sk h-7 w-15.5 rounded-full"></div>
+          <div class="tsc-sk h-7 w-14 rounded-full"></div>
+        </div>
+      </div><div class="rounded-box border border-edge bg-base-200 px-3.5 py-3" data-skeleton-row>
+        <div class="flex items-center gap-2">
+          <div class="tsc-sk size-6 rounded-full"></div>
+          <div class="tsc-sk h-3 w-30"></div>
+          <div class="tsc-sk ml-auto h-3 w-8.5"></div>
+        </div>
+        <div class="tsc-lines my-3">
+          <div class="tsc-sk h-3" style="width: 88%"></div>
+          <div class="tsc-sk h-3" style="width: 60%"></div>
+        </div>
+        <div class="flex gap-1.5">
+          <div class="tsc-sk h-7 w-15.5 rounded-full"></div>
+          <div class="tsc-sk h-7 w-14 rounded-full"></div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <template data-skeleton="generic">
+    <div class="tsc-head">
+      <div class="tsc-sk h-4 w-28"></div>
+    </div>
+    <div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 30%"></div>
+    </div><div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 40%"></div>
+    </div><div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 22%"></div>
+    </div><div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 36%"></div>
+    </div><div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 28%"></div>
+    </div><div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 34%"></div>
+    </div><div class="tsc-row gap-3.5 px-5 py-3.5" data-skeleton-row>
+      <div class="tsc-sk size-5.5 shrink-0"></div>
+      <div class="tsc-sk h-3" style="width: 30%"></div>
+    </div>
+  </template>
+</div>
+
+  <div id="app-badge" phx-hook="AppBadge" class="hidden"></div>
+
+  <div id="push-subscribe" phx-hook="PushSubscribe" data-permission="unknown" class="hidden">
+  </div>
+
+  <aside id="sidebar" class="sidebar hidden lg:flex w-[var(--sidebar-width)] shrink-0 min-h-0 flex-col gap-0.5 border-r border-edge bg-base-200 px-2 py-3" aria-label="Sidebar" data-sidebar>
+  <div id="sidebar-brand" class="flex h-9 shrink-0 items-center gap-2 px-2 pb-1" data-role="sidebar-brand">
+    
+    <button id="sidebar-install-switch" type="button" data-role="sidebar-install-switch" data-variant="sidebar" data-install-name="Burrow" data-current-unread="0" phx-hook="NativeInstallSwitch" aria-label="Switch install, current: Burrow" class="flex min-w-0 shrink items-center gap-2 rounded-md px-1.5 py-1 -ml-1.5 text-base-content lg:hover:bg-base-300 aria-expanded:bg-base-300 focus-visible-ring">
+  <img src="/images/burrow-mark.svg" alt="Burrow" class="size-5 shrink-0">
+  <span class="min-w-0 truncate text-sm font-semibold text-base-content">Burrow</span>
+  <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
+  <span data-role="install-unread-dot" class="hidden size-2 shrink-0 rounded-full bg-primary" aria-hidden="true">
+  </span>
+</button>
+<div id="sidebar-install-switch-menu" data-role="install-switch-menu" phx-update="ignore"></div>
+    <span class="flex-1"></span>
+    
+    <button id="cmdk-btn" type="button" title="Jump anywhere (⌘K)" aria-label="Command palette" phx-click="[[&quot;push&quot;,{&quot;target&quot;:&quot;#command-palette&quot;,&quot;event&quot;:&quot;palette_open&quot;}]]" class="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full text-subtle lg:hover:bg-base-300 lg:hover:text-base-content focus-visible-ring">
+      <span class="hero-magnifying-glass size-4"></span>
+    </button>
+  </div>
+
+  
+
+  <nav id="sidebar-nav" class="-mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Main navigation">
+    <a href="/chat" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="chat" data-module-id="chat" data-nav-label="Chat">
+  <span class="icon-badge-anchor">
+    <span class="hero-chat-bubble-oval-left-ellipsis size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Chat</span>
+  
+      
+      
+      
+    
+</a><a href="/voice" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="voice" data-module-id="voice" data-nav-label="Voice">
+  <span class="icon-badge-anchor">
+    <span class="hero-microphone size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Voice</span>
+  
+      
+      
+      
+    
+</a><a href="/tasks" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks">
+  <span class="icon-badge-anchor">
+    <span class="hero-list-bullet size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Tasks</span>
+  
+      
+      
+      
+    
+</a><a href="/calendar" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar">
+  <span class="icon-badge-anchor">
+    <span class="hero-calendar size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Calendar</span>
+  
+      
+      
+      
+    
+</a>
+
+    <div class="px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle" data-role="sidebar-more-label">
+      More
+    </div>
+
+    <a href="/inbox" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" aria-label="Inbox" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox">
+  <span class="icon-badge-anchor">
+    <span class="hero-inbox size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Inbox</span>
+  
+</a><a href="/files" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="files" data-module-id="files" data-nav-label="Files">
+  <span class="icon-badge-anchor">
+    <span class="hero-document-text size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Files</span>
+  
+</a><a href="/files?tab=browse&amp;type=canvas" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="canvases" data-module-id="canvases" data-nav-label="Canvases">
+  <span class="icon-badge-anchor">
+    <span class="hero-rectangle-group size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Canvases</span>
+  
+</a><a href="/skills" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-label="Skills">
+  <span class="icon-badge-anchor">
+    <span class="hero-book-open size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Skills</span>
+  
+</a><a href="/org_memory" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="context" data-module-id="context" data-nav-label="Org memory">
+  <span class="icon-badge-anchor">
+    <span class="hero-building-library size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Org memory</span>
+  
+</a><a href="/control" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="agents" data-module-id="agents" data-nav-label="Agents">
+  <span class="icon-badge-anchor">
+    <span class="hero-cpu-chip size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Agents</span>
+  
+</a><a href="/control/experiments" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="experiments" data-module-id="experiments" data-nav-label="Experiments">
+  <span class="icon-badge-anchor">
+    <span class="hero-beaker size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Experiments</span>
+  
+</a><a href="/changelog" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="changelog" data-module-id="changelog" data-nav-label="Changelog">
+  <span class="icon-badge-anchor">
+    <span class="hero-newspaper size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Changelog</span>
+  
+</a>
+    
+  </nav>
+
+  <div class="flex shrink-0 flex-col gap-0.5 pt-2">
+    <a href="/settings" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring sidebar-row--current bg-base-300 text-base-content" aria-current="page" data-destination="settings" data-module-id="settings" data-nav-label="Settings">
+  <span class="icon-badge-anchor">
+    <span class="hero-cog-6-tooth size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Settings</span>
+  
+</a>
+
+    <div class="relative">
+      <button id="mode-toggle" type="button" phx-hook="ModeToggle" data-resolved="dark" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content">
+        
+        <svg data-mode-icon="dark" class="size-[18px] shrink-0 " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a9 9 0 1 0 9 9c0-.5 0-1-.1-1.4A5.5 5.5 0 0 1 13.4 3.1C13 3 12.5 3 12 3z"></path>
+        </svg>
+        <span data-mode-icon="light" class="hero-sun size-[18px] shrink-0 hidden" aria-hidden="true">
+        </span>
+        <span id="mode-label" data-mode-label class="min-w-0 truncate">
+          Light mode
+        </span>
+      </button>
+      <div id="theme-picker" class="max-lg:hidden">
+  <div id="theme-picker-popover" role="dialog" aria-label="Theme" class="absolute left-0 bottom-full mb-1 z-50 w-72 max-w-[calc(100vw-1rem)] rounded-box border border-edge bg-base-100 p-3 shadow-lg hidden">
+    <div id="theme-picker-popover-body" phx-hook="ThemePicker" phx-update="ignore" class="theme-picker flex flex-col gap-4">
+  <div class="flex flex-col gap-1.5">
+    <p id="theme-picker-popover-body-mode-label" class="text-xs font-medium text-base-content">Mode</p>
+    <div role="radiogroup" aria-labelledby="theme-picker-popover-body-mode-label" data-theme-group="mode" class="grid grid-cols-3 gap-1 rounded-field bg-base-200 p-1">
+      <button type="button" role="radio" data-theme-option="mode" data-value="light" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        Light
+      </button><button type="button" role="radio" data-theme-option="mode" data-value="dark" aria-checked="true" tabindex="0" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        Dark
+      </button><button type="button" role="radio" data-theme-option="mode" data-value="system" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        System
+      </button>
+    </div>
+  </div>
+
+  <div class="flex flex-col gap-1.5">
+    <p id="theme-picker-popover-body-preset-label" class="text-xs font-medium text-base-content">Theme</p>
+    <div role="radiogroup" aria-labelledby="theme-picker-popover-body-preset-label" data-theme-group="preset" class="flex flex-col gap-0.5">
+      <button type="button" role="radio" data-theme-option="preset" data-value="burrow" aria-checked="true" tabindex="0" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow</span>
+  <span data-role="theme-install-default" class="badge badge-sm shrink-0 whitespace-nowrap rounded-selector border-edge bg-base-100 text-xs font-medium text-base-content">
+    Install default
+  </span>
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary " aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-midnight" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-midnight" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow midnight</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-sand" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-sand" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow sand</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-forest" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-forest" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow forest</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="high-contrast" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="high-contrast" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">High contrast</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="sage" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="sage" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Sage</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button>
+    </div>
+    
+    <button type="button" data-role="theme-use-install-default" hidden class="self-start rounded-field px-2 py-1 text-sm text-interactive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      Use install default
+    </button>
+  </div>
+
+  
+
+  <div data-role="theme-helper" class="text-xs text-subtle">
+    Your theme follows you to every device you sign in on.
+  </div>
+  <div data-role="theme-save-error" role="alert" hidden class="text-xs text-error">
+    Couldn't save your theme. Try again.
+  </div>
+</div>
+  </div>
+</div>
+    </div>
+
+    
+
+    <a href="/settings" data-phx-link="redirect" data-phx-link-state="push" id="sidebar-user" class="flex items-center gap-2 rounded-field p-2 text-sm text-base-content lg:hover:bg-base-300 focus-visible-ring" data-nav-label="Settings">
+      <div class="avatar human-avatar rounded-full select-none avatar-placeholder" data-avatar-kind="human" data-avatar-mode="fallback" data-avatar-palette="avatar-fallback-7">
+  <div class="rounded-full overflow-hidden flex items-center justify-center font-semibold uppercase tracking-wide size-6 text-xs avatar-fallback avatar-fallback-7">
+    
+    <span aria-hidden="true">GA</span>
+  </div>
+</div>
+      <span class="min-w-0">
+        <b class="block truncate font-semibold" data-role="sidebar-user-name">Goldens Admin</b>
+        <small class="block truncate text-xs text-subtle" data-role="sidebar-user-org">
+          Acme
+        </small>
+      </span>
+    </a>
+
+    
+    <div id="sidebar-cmdk-hint" data-role="sidebar-cmdk-hint" class="flex items-center gap-1.5 px-2 py-1 text-xs text-subtle">
+      <kbd class="rounded border border-edge px-[5px] font-mono text-xs text-subtle">⌘K</kbd> jump · <kbd class="rounded border border-edge px-[5px] font-mono text-xs text-subtle">Esc</kbd> close
+    </div>
+  </div>
+</aside>
+
+  <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0">
+
+    <div id="meeting-bar-mount" class="contents">
+  
+  
+</div>
+
+    <header id="phone-top-bar" class="relative flex h-11 items-center justify-between border-b border-edge bg-base-200/60 px-4 lg:hidden">
+
+
+      <div class="@container flex min-w-0 flex-1 items-center gap-2">
+
+
+
+        <button id="native-install-switch" type="button" data-role="native-install-switch" data-variant="phone" data-install-name="Burrow" data-current-unread="0" phx-hook="NativeInstallSwitch" aria-label="Switch install, current: Burrow" class="hidden -ml-1 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-base-300/60 aria-expanded:bg-base-300">
+  <img src="/branding/current/apple_touch" alt="" class="size-5 shrink-0 rounded" data-role="install-logo">
+  
+  <span class="max-w-[7rem] truncate text-sm font-semibold @max-[12rem]:hidden" data-role="install-name">
+    Burrow
+  </span>
+  <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
+  <span data-role="install-unread-dot" class="hidden size-2 shrink-0 rounded-full bg-primary" aria-hidden="true">
+  </span>
+</button>
+<div id="native-install-switch-menu" data-role="install-switch-menu" phx-update="ignore"></div>
+
+        
+        <span class="min-w-0 truncate text-sm font-semibold" data-role="phone-top-bar-title">
+          Admin
+        </span>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+
+        
+      </div>
+    </header>
+    
+
+    
+
+    <div id="flash-group" aria-live="polite">
+  
+  
+
+  <div id="client-error" phx-click="[[&quot;push&quot;,{&quot;value&quot;:{&quot;key&quot;:&quot;error&quot;},&quot;event&quot;:&quot;lv:clear-flash&quot;}],[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}]]" role="alert" class="toast toast-top toast-end z-50" hidden data-clear="[[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}],[&quot;set_attr&quot;,{&quot;attr&quot;:[&quot;hidden&quot;,&quot;&quot;]}]]" data-escalate="[[&quot;show&quot;,{&quot;time&quot;:300,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-out&quot;,&quot;duration-300&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;]]}],[&quot;remove_attr&quot;,{&quot;attr&quot;:&quot;hidden&quot;}]]">
+  <div class="alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap alert-error">
+    
+    <span class="hero-exclamation-circle size-5 shrink-0"></span>
+    <div>
+      <p class="font-semibold">We can&#39;t find the internet</p>
+      <p>
+    Attempting to reconnect
+    <span class="hero-arrow-path ml-1 size-3 motion-safe:animate-spin"></span>
+  </p>
+    </div>
+    <div class="flex-1"></div>
+    <button type="button" class="group self-start cursor-pointer" aria-label="close">
+      <span class="hero-x-mark size-5 opacity-40 group-hover:opacity-70"></span>
+    </button>
+  </div>
+</div>
+
+  <div id="server-error" phx-click="[[&quot;push&quot;,{&quot;value&quot;:{&quot;key&quot;:&quot;error&quot;},&quot;event&quot;:&quot;lv:clear-flash&quot;}],[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}]]" role="alert" class="toast toast-top toast-end z-50" hidden data-clear="[[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}],[&quot;set_attr&quot;,{&quot;attr&quot;:[&quot;hidden&quot;,&quot;&quot;]}]]" data-escalate="[[&quot;show&quot;,{&quot;time&quot;:300,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-out&quot;,&quot;duration-300&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;]]}],[&quot;remove_attr&quot;,{&quot;attr&quot;:&quot;hidden&quot;}]]">
+  <div class="alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap alert-error">
+    
+    <span class="hero-exclamation-circle size-5 shrink-0"></span>
+    <div>
+      <p class="font-semibold">Something went wrong!</p>
+      <p>
+    Attempting to reconnect
+    <span class="hero-arrow-path ml-1 size-3 motion-safe:animate-spin"></span>
+  </p>
+    </div>
+    <div class="flex-1"></div>
+    <button type="button" class="group self-start cursor-pointer" aria-label="close">
+      <span class="hero-x-mark size-5 opacity-40 group-hover:opacity-70"></span>
+    </button>
+  </div>
+</div>
+</div>
+
+
+    <main data-scroll-container class="relative flex-1 min-h-0 overflow-hidden overscroll-contain">
+
+      <div id="connection-status" phx-update="ignore" role="status" aria-live="polite" data-state="idle" class="connection-status inset-x-0 top-0 pointer-events-none z-40 absolute">
+  <div class="reconnect-track h-0.5 overflow-hidden" aria-hidden="true">
+    <div class="reconnect-line h-full bg-primary"></div>
+  </div>
+  <div class="reconnect-pill-wrap flex justify-center pt-2">
+    <span class="reconnect-pill inline-flex items-center gap-1.5 rounded-full bg-base-300 text-base-content px-3 py-1 text-xs font-medium shadow-sm">
+      <span class="reconnect-spinner hero-arrow-path size-3 text-subtle motion-safe:animate-spin" aria-hidden="true">
+      </span>
+      <span data-connection-status-text></span>
+    </span>
+  </div>
+</div>
+      <div class="flex h-full min-h-0 flex-col">
+  <div class="flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 clears-tab-bar">
+    <div class="mx-auto max-w-3xl">
+      <h1 class="mb-3 text-xl font-bold text-base-content" data-role="admin-heading">Admin</h1>
+
+      <div class="flex flex-col gap-2" data-role="admin-card-list">
+        <a href="/setup/connect-ai" data-phx-link="redirect" data-phx-link-state="push" id="admin-connect-ai-card" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="connect-ai">
+          <h3 class="text-base font-semibold text-base-content">Connect your AI</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Connect the AI subscription your first agent uses. It then helps you finish setting up.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/access" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-access-link" data-admin-card="access">
+          <h3 class="text-base font-semibold text-base-content">Access</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Inspect effective access and undo access changes.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/control" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="agents">
+          <h3 class="text-base font-semibold text-base-content">Agents</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Connect, manage, and federate agents across Burrow runtimes.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/federation" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="federation">
+          <h3 class="text-base font-semibold text-base-content">Agent Federation</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Federation health dashboard — runtime connections, dead-letter buffer, manual ping.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/control/usage" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="usage">
+          <h3 class="text-base font-semibold text-base-content">Usage / Cost Metering</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Per-task and per-agent usage events, latency, and cost rollups.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/users" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="users">
+          <h3 class="text-base font-semibold text-base-content">User Access</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Manage Burrow users — archive and unarchive root-org membership.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/reports" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="reports">
+          <h3 class="text-base font-semibold text-base-content">Reports</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Messages people reported. Delete them, or remove the person from a space or this install.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        
+
+        <a href="/admin/games" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="games">
+          <h3 class="text-base font-semibold text-base-content">Games</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Publish game downloads, updates and player communities.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/orgs" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-orgs-link" data-admin-card="orgs">
+          <h3 class="text-base font-semibold text-base-content">Orgs</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Onboard a tenant org without a migration. Scope colour and scope-rail visibility still need a follow-up code change.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/vault" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-vault-link" data-admin-card="vault">
+          <h3 class="text-base font-semibold text-base-content">Vault</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Paste a secret once and grant it to agents. They fetch it with vault_fetch; it never enters chat.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/branding" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-branding-link" data-admin-card="branding">
+          <h3 class="text-base font-semibold text-base-content">Branding</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            This install's app name, manifest colours, and home-screen icons — derived from one square upload.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/meeting-cohost" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-meeting-cohost-link" data-admin-card="meeting-cohost">
+          <h3 class="text-base font-semibold text-base-content">Cohost</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Whether meetings offer an agent cohost, and the name, persona and briefing it uses.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/themes" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring max-lg:hidden" data-role="admin-themes-link" data-admin-card="themes">
+          <h3 class="text-base font-semibold text-base-content">Themes</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Edit colour tokens, shape, density, font and glass, then make a theme available in Appearance.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/prototypes" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-prototypes-link" data-admin-card="prototypes">
+          <h3 class="text-base font-semibold text-base-content">Prototypes</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Turn prototype publishing on or off, choose who may publish, and set size, file and retention limits.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/insights" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-insights-link" data-admin-card="insights">
+          <h3 class="text-base font-semibold text-base-content">Insights</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Choose whether dreaming insights are sent beyond the Org memory Insights tab, and which kinds.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/link-unfurls" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-link-unfurls-link" data-admin-card="link-unfurls">
+          <h3 class="text-base font-semibold text-base-content">Link previews</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Choose whether outside links in chat show a fetched title, image and description.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/agents-across-orgs" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-agents-across-orgs-link" data-admin-card="agents-across-orgs">
+          <h3 class="text-base font-semibold text-base-content">Agents across organisations</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See which agents sit in another organisation's channels. Read-only.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/updates" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-updates-link" data-admin-card="updates">
+          <h3 class="text-base font-semibold text-base-content">Updates</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Turn automatic updates on or off, update now, and see how the last update went.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        
+
+        <a href="/health" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-meetings-link" data-admin-card="meetings">
+          <h3 class="text-base font-semibold text-base-content">Meetings</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle" data-role="admin-meetings-status">
+            Meetings: transcription runs on each person&#39;s device; calls are not set up
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/external-logins" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-external-logins-link" data-admin-card="external-logins">
+          <h3 class="text-base font-semibold text-base-content">External Logins</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Recover external users awaiting setup — one-click grant of org, channels, and DM allowlist.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
+        <a href="/admin/recovery" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="recovery">
+          <h3 class="text-base font-semibold text-base-content">Recovery</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Restore archived orgs and projects, or cancel a scheduled deletion before the retention window closes.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
+    </main>
+
+    <nav id="bottom-nav" class="bottom-nav lg:hidden" role="navigation" aria-label="Main navigation" data-bottom-rail phx-hook="TabPill">
+  <div id="bottom-nav-pill-layer" class="bottom-nav-pill-layer" phx-update="ignore" aria-hidden="true">
+    <span class="bottom-nav-pill" data-tab-pill></span>
+  </div>
+  <a href="/chat" data-phx-link="redirect" data-phx-link-state="push" class="bottom-nav-tab" aria-label="Chat" data-destination="chat" data-module-id="chat" data-nav-label="Chat">
+    <span class="icon-badge-anchor">
+      <span class="hero-chat-bubble-oval-left-ellipsis bottom-nav-icon size-5"></span>
+      
+    </span>
+    <span class="bottom-nav-label">Chat</span>
+  </a><a href="/calendar" data-phx-link="redirect" data-phx-link-state="push" class="bottom-nav-tab" aria-label="Calendar" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar">
+    <span class="icon-badge-anchor">
+      <span class="hero-calendar bottom-nav-icon size-5"></span>
+      
+    </span>
+    <span class="bottom-nav-label">Calendar</span>
+  </a><a href="/inbox" data-phx-link="redirect" data-phx-link-state="push" class="bottom-nav-tab" aria-label="Inbox" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox">
+    <span class="icon-badge-anchor">
+      <span class="hero-inbox bottom-nav-icon size-5"></span>
+      
+    </span>
+    <span class="bottom-nav-label">Inbox</span>
+  </a>
+
+  
+  <button type="button" phx-click="open_more_sheet" class="bottom-nav-tab press-hold bottom-nav-tab--active" data-destination="more" aria-label="More" aria-expanded="false" aria-haspopup="dialog">
+    <span class="hero-ellipsis-horizontal-solid bottom-nav-icon size-5"></span>
+    <span class="bottom-nav-label">More</span>
+  </button>
+
+  
+  <span id="native-tab-bridge" phx-hook="NativeTabBar" hidden data-items="chat,calendar,inbox,more" data-active-key="more" data-inbox-unread="false" data-more-open="false">
+    <span data-native-ink="selected"></span>
+    <span data-native-ink="unselected"></span>
+  </span>
+</nav>
+
+    <div id="more-sheet" class="sheet sheet-bottom more-sheet lg:hidden" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title" phx-hook="Sheet" data-open="false" data-on-close="close_more_sheet" data-swipe-dismiss="true">
+  <div class="sheet-backdrop" phx-click="close_more_sheet"></div>
+  <div class="sheet-panel">
+    
+    <button type="button" class="sheet-handle-button press-hold focus-visible-ring" aria-label="Close" phx-click="close_more_sheet">
+      <span class="sheet-handle" aria-hidden="true"></span>
+    </button>
+    
+
+    <header class="sheet-header sr-only">
+      <h2 id="more-sheet-title" class="sheet-title sr-only">
+        More
+      </h2>
+      
+    </header>
+
+    <div class="sheet-body">
+      
+  <nav class="more-sheet-list" aria-label="More destinations">
+  
+    
+    
+    <a href="/voice" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Voice" data-destination="voice" data-nav-label="Voice">
+      <span class="hero-microphone more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Voice</span>
+      
+    </a>
+  
+    
+    
+    <a href="/tasks" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Tasks" data-destination="tasks" data-nav-label="Tasks">
+      <span class="hero-rectangle-stack more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Tasks</span>
+      
+    </a>
+  
+    
+    
+    <a href="/files" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Files" data-destination="files" data-nav-label="Files">
+      <span class="hero-document-text more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Files</span>
+      
+    </a>
+  
+    
+    
+    <a href="/files?tab=browse&amp;type=canvas" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Canvases" data-destination="canvases" data-nav-label="Canvases">
+      <span class="hero-rectangle-group more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Canvases</span>
+      
+    </a>
+  
+    
+    
+    <a href="/skills" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Skills" data-destination="skills" data-nav-label="Skills">
+      <span class="hero-book-open more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Skills</span>
+      
+    </a>
+  
+    
+    
+    <a href="/org_memory" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Org memory" data-destination="context" data-nav-label="Org memory">
+      <span class="hero-building-library more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Org memory</span>
+      
+    </a>
+  
+    
+    
+    <a href="/control" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Agents" data-destination="agents" data-nav-label="Agents">
+      <span class="hero-cpu-chip more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Agents</span>
+      
+    </a>
+  
+    
+    
+    <a href="/control/experiments" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Experiments" data-destination="experiments" data-nav-label="Experiments">
+      <span class="hero-beaker more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Experiments</span>
+      
+    </a>
+  
+    
+    <div class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle" data-role="more-sheet-cue" aria-hidden="true">
+      <span class="hero-chevron-down size-4"></span>
+    </div>
+    <a href="/changelog" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Changelog" data-destination="changelog" data-nav-label="Changelog">
+      <span class="hero-newspaper more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Changelog</span>
+      
+    </a>
+  
+</nav>
+
+  
+    </div>
+
+    <footer class="sheet-actions">
+      
+    
+    <a href="/settings" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-settings focus-visible-ring w-full more-sheet-row--current" aria-current="page" data-destination="settings" data-nav-label="Settings">
+  <div class="avatar human-avatar rounded-full select-none avatar-placeholder" data-avatar-kind="human" data-avatar-mode="fallback" data-avatar-palette="avatar-fallback-7">
+  <div class="rounded-full overflow-hidden flex items-center justify-center font-semibold uppercase tracking-wide size-6 text-xs avatar-fallback avatar-fallback-7">
+    
+    <span aria-hidden="true">GA</span>
+  </div>
+</div>
+  <span class="min-w-0 flex-1">
+    <span class="block truncate text-[15px]">Settings</span>
+    <span class="block truncate text-xs text-subtle" data-role="more-sheet-settings-subtitle">
+      Goldens Admin · profile, appearance, admin
+    </span>
+  </span>
+  <span class="hero-check more-sheet-check size-5 shrink-0"></span>
+  
+</a>
+  
+    </footer>
+  </div>
+</div>
+
+    <div id="theme-picker-sheet" class="sheet sheet-bottom lg:hidden" role="dialog" aria-modal="true" aria-labelledby="theme-picker-sheet-title" phx-hook="Sheet" data-open="false" data-on-close="close_theme_picker">
+  <div class="sheet-backdrop" phx-click="close_theme_picker"></div>
+  <div class="sheet-panel">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    
+    
+
+    <header class="sheet-header">
+      <h2 id="theme-picker-sheet-title" class="sheet-title">
+        Theme
+      </h2>
+      <button type="button" aria-label="Close" phx-click="close_theme_picker" class="sheet-close-button press-hold rounded-full p-1 text-subtle active:bg-base-200 phx-click-loading:bg-base-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        <span class="hero-x-mark size-5"></span>
+      </button>
+    </header>
+
+    <div class="sheet-body">
+      
+  <div id="theme-picker-sheet-body" phx-hook="ThemePicker" phx-update="ignore" class="theme-picker flex flex-col gap-4">
+  <div class="flex flex-col gap-1.5">
+    <p id="theme-picker-sheet-body-mode-label" class="text-xs font-medium text-base-content">Mode</p>
+    <div role="radiogroup" aria-labelledby="theme-picker-sheet-body-mode-label" data-theme-group="mode" class="grid grid-cols-3 gap-1 rounded-field bg-base-200 p-1">
+      <button type="button" role="radio" data-theme-option="mode" data-value="light" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        Light
+      </button><button type="button" role="radio" data-theme-option="mode" data-value="dark" aria-checked="true" tabindex="0" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        Dark
+      </button><button type="button" role="radio" data-theme-option="mode" data-value="system" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+        System
+      </button>
+    </div>
+  </div>
+
+  <div class="flex flex-col gap-1.5">
+    <p id="theme-picker-sheet-body-preset-label" class="text-xs font-medium text-base-content">Theme</p>
+    <div role="radiogroup" aria-labelledby="theme-picker-sheet-body-preset-label" data-theme-group="preset" class="flex flex-col gap-0.5">
+      <button type="button" role="radio" data-theme-option="preset" data-value="burrow" aria-checked="true" tabindex="0" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow</span>
+  <span data-role="theme-install-default" class="badge badge-sm shrink-0 whitespace-nowrap rounded-selector border-edge bg-base-100 text-xs font-medium text-base-content">
+    Install default
+  </span>
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary " aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-midnight" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-midnight" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow midnight</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-sand" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-sand" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow sand</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-forest" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-forest" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Burrow forest</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="high-contrast" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="high-contrast" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">High contrast</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button><button type="button" role="radio" data-theme-option="preset" data-value="sage" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="sage" data-theme="dark" aria-hidden="true">
+    <span class="size-3 shrink-0 rounded-full bg-primary"></span>
+    <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
+  </span>
+  <span class="flex-1">Sage</span>
+  
+  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  </span>
+</button>
+    </div>
+    
+    <button type="button" data-role="theme-use-install-default" hidden class="self-start rounded-field px-2 py-1 text-sm text-interactive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      Use install default
+    </button>
+  </div>
+
+  
+
+  <div data-role="theme-helper" class="text-xs text-subtle">
+    Your theme follows you to every device you sign in on.
+  </div>
+  <div data-role="theme-save-error" role="alert" hidden class="text-xs text-error">
+    Couldn't save your theme. Try again.
+  </div>
+</div>
+
+    </div>
+
+    
+  </div>
+</div>
+
+    
+
+    <div id="command-palette" phx-hook="CommandPalette" role="dialog" aria-modal="true" aria-label="Command palette" data-open="false" class="hidden ">
+  
+</div>
+
+
+    <div id="meeting-presence" phx-hook="MeetingPresence" class="hidden" data-call-active="false" data-return-path="/meetings" data-call-room="false" data-others-count="0" data-can-end="false" data-other-names="[]" data-path="/admin" data-auth-routes="[&quot;/switcher/connected&quot;,&quot;/access/view-as/role/:id/:key&quot;,&quot;/access/view-as/:type/:id&quot;,&quot;/access&quot;,&quot;/access/roles&quot;,&quot;/access/roles/:key&quot;,&quot;/access/:type/:id&quot;,&quot;/studio&quot;,&quot;/studio/chat&quot;,&quot;/studio/playtest&quot;,&quot;/chat&quot;,&quot;/chat/:space_slug&quot;,&quot;/inbox&quot;,&quot;/inbox/briefing/:date&quot;,&quot;/inbox/meeting/:meeting_id&quot;,&quot;/inbox/ux/:finding_id&quot;,&quot;/tasks&quot;,&quot;/tasks/pipeline&quot;,&quot;/tasks/:task_id&quot;,&quot;/files&quot;,&quot;/files/:project_id&quot;,&quot;/meetings&quot;,&quot;/meetings/:slug&quot;,&quot;/voice&quot;,&quot;/email&quot;,&quot;/email/messages/:id&quot;,&quot;/email/drafts/new&quot;,&quot;/email/drafts/:id&quot;,&quot;/email/accounts&quot;,&quot;/email/accounts/new&quot;,&quot;/email/accounts/:id&quot;,&quot;/calendar&quot;,&quot;/calendar/settings&quot;,&quot;/calendar/booking&quot;,&quot;/skills&quot;,&quot;/skills/:slug&quot;,&quot;/changelog&quot;,&quot;/settings&quot;,&quot;/more&quot;,&quot;/start&quot;,&quot;/admin/prompts&quot;,&quot;/admin/prompts/:slug&quot;,&quot;/control&quot;,&quot;/control/usage&quot;,&quot;/control/experiments&quot;,&quot;/control/experiments/:slug&quot;,&quot;/control/:agent_slug&quot;,&quot;/control/:agent_slug/config&quot;,&quot;/terminal/:runtime_id&quot;,&quot;/org_memory&quot;,&quot;/memory/insights&quot;,&quot;/memory/proposals&quot;,&quot;/org_memory/*file_key&quot;,&quot;/m/:prefix&quot;]">
+    </div>
+
+    
+  </div>
+</div></div>
+  </body>
+</html>

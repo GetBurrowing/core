@@ -15,6 +15,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   attr :template_form, :map, required: true
   attr :federate_form, :map, required: true
   attr :federate_result, :map, default: nil
+  attr :federate_join, :map, default: nil
   attr :import_agents, :list, default: []
   attr :import_selected, :any, required: true
   attr :create_agent_form, :map, required: true
@@ -95,6 +96,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
             :if={@onboarding_flow == :federate}
             federate_form={@federate_form}
             federate_result={@federate_result}
+            federate_join={@federate_join}
           />
 
           <.import_flow
@@ -451,8 +453,104 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
     """
   end
 
+  # "Where it joins" (task 01a23366 stage 5, design canvas 01a23369): the
+  # admin sees which channels the agent enters before connecting it. One
+  # membership: no picker, the org named in option 1. Several: an
+  # "Organisation" select above the fieldset, listing only the actor's
+  # membership orgs. The count is `Federation.roster_channel_count/1`, the
+  # roster's own options, recomputed on the select's change.
+  attr :join, :map, required: true
+  attr :form, :map, required: true
+
+  defp where_it_joins(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :roster,
+        if(assigns.form[:roster].value == "none" or is_nil(assigns.join.org_id),
+          do: "none",
+          else: "org_channels"
+        )
+      )
+
+    ~H"""
+    <label :if={length(@join.orgs) > 1} class="form-control" data-role="federate-org">
+      <span class="mb-1 text-xs font-semibold uppercase tracking-widest text-base-content">
+        Organisation
+      </span>
+      <select id="federate-org" name="federate[org_id]" class="select select-bordered w-full">
+        <option :for={org <- @join.orgs} value={org.id} selected={org.id == @join.org_id}>
+          {org.name}
+        </option>
+      </select>
+    </label>
+
+    <fieldset class="space-y-3" data-role="where-it-joins">
+      <legend class="mb-2 text-xs font-semibold uppercase tracking-widest text-base-content">
+        Where it joins
+      </legend>
+
+      <label :if={@join.org_id} class="flex cursor-pointer items-start gap-3">
+        <input
+          type="radio"
+          id="federate-roster-org-channels"
+          name="federate[roster]"
+          value="org_channels"
+          checked={@roster == "org_channels"}
+          aria-describedby="federate-roster-org-channels-desc"
+          class="radio radio-sm mt-0.5"
+        />
+        <span class="min-w-0">
+          <span class="block text-sm font-semibold text-base-content">
+            All channels in {@join.org_name}
+          </span>
+          <span
+            id="federate-roster-org-channels-desc"
+            class="block text-sm text-secondary tabular-nums"
+            aria-live="polite"
+            data-role="roster-count"
+          >
+            <%= case @join.count do %>
+              <% 0 -> %>
+                Joins no channels now.
+              <% 1 -> %>
+                Joins <span class="font-semibold text-base-content">1</span> channel now.
+              <% n -> %>
+                Joins <span class="font-semibold text-base-content">{n}</span> channels now.
+            <% end %>
+          </span>
+        </span>
+      </label>
+
+      <label class="flex cursor-pointer items-start gap-3">
+        <input
+          type="radio"
+          id="federate-roster-none"
+          name="federate[roster]"
+          value="none"
+          checked={@roster == "none"}
+          aria-describedby="federate-roster-none-desc"
+          class="radio radio-sm mt-0.5"
+        />
+        <span class="min-w-0">
+          <span class="block text-sm font-semibold text-base-content">No channels</span>
+          <span id="federate-roster-none-desc" class="block text-sm text-secondary">
+            Reachable by direct message and by mention. Add it to a channel yourself when it's ready.
+          </span>
+        </span>
+      </label>
+
+      <p class="flex items-start gap-2 text-sm text-info" data-role="roster-scope-note">
+        <span class="hero-information-circle mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        Never added to another organisation's channels.
+      </p>
+    </fieldset>
+    """
+  end
+
   attr :federate_form, :map, required: true
   attr :federate_result, :map, default: nil
+  attr :federate_join, :map, default: nil
 
   defp federate_flow(assigns) do
     ~H"""
@@ -461,6 +559,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         for={@federate_form}
         id="federate-form"
         phx-submit="submit_federate"
+        phx-change="federate_change"
         class="space-y-4"
       >
         <label class="form-control">
@@ -500,6 +599,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
             placeholder="Zip"
           />
         </label>
+        <.where_it_joins :if={@federate_join} join={@federate_join} form={@federate_form} />
         <button type="submit" class="btn btn-primary w-full">Federate Agent</button>
       </.form>
     </div>

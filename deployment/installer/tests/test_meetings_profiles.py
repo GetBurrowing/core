@@ -30,6 +30,7 @@ sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
 from test_droplet import block_list, compose_blocks
+from test_render import decode_gz_entries
 
 from burrow_install import registry
 from burrow_install.manifest import load
@@ -185,7 +186,8 @@ class MeetingsProfileTest(unittest.TestCase):
                 self.subTest(file=rel),
                 open(os.path.join(golden_dir, rel), encoding="utf-8") as handle,
             ):
-                self.assertEqual(text, handle.read())
+                # Goldens store gz+b64 entries decoded (test_render.check_golden).
+                self.assertEqual(decode_gz_entries(text), handle.read())
 
     def test_mac_renders_no_meetings_mem_limit_or_idle_setting(self):
         raw = load(MAC)

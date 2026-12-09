@@ -11,8 +11,10 @@ behind an anonymous bearer token.
 """
 
 import base64
+import contextlib
 import copy
 import gzip
+import io
 import json
 import os
 import re
@@ -24,6 +26,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.dirname(HERE)
@@ -119,6 +122,11 @@ if argv[:3] == ["exec", "core-postgres", "pg_dump"]:
     out("PGDMP-fake")
 if argv[0] == "pull":
     iid, _ = find(argv[1])
+    remote = world.setdefault("remote", {})
+    for rid in [k for k, v in remote.items() if not iid and argv[1] in v["refs"]]:
+        images[rid] = remote.pop(rid)  # on disk from now on
+        iid = rid
+        save()
     out("", 0 if iid else 1)
 if argv[0] == "run" and "--entrypoint" in argv:
     _, img = find(argv[argv.index("--entrypoint") + 2])
@@ -149,6 +157,15 @@ if argv[:2] == ["image", "ls"]:
     refs = [r for img in images.values() for r in img["refs"] if r.startswith(repo + "@")]
     out("".join(r + "\n" for r in refs))
 if argv[:2] == ["image", "rm"]:
+    iid, img = find(argv[2])
+    if not iid or iid == running or argv[2] not in img["refs"]:
+        out("", 1)  # docker refuses an image a container uses
+    img["refs"].remove(argv[2])
+    gone = world.setdefault("remote", {}).setdefault(iid, dict(img, refs=[]))
+    gone["refs"].append(argv[2])  # still in the registry; a pull brings it back
+    if not img["refs"]:
+        del images[iid]
+    save()
     out("")
 out("unhandled\n", 99)
 """
@@ -548,7 +565,14 @@ class RenderTest(unittest.TestCase):
             supplied = os.path.join(tmp, "customer.env")
             with open(supplied, "w") as h:
                 h.write("BACKUP_ACCESS_KEY=fixture-a\nBACKUP_SECRET_KEY=fixture-b\n")
-            rendered = build(valid(raw), registry_auth=DROPLET_AUTH, customer_secrets=supplied)
+            # Inline (the shape a preloaded hosted render still ships); a
+            # registry-sourced hosted render fetches its host scripts instead.
+            rendered = build(
+                valid(raw),
+                registry_auth=DROPLET_AUTH,
+                customer_secrets=supplied,
+                host_files_inline=True,
+            )
         size = len(rendered.files["user-data"][0].encode())
         self.assertGreater(size, 32 * 1024)
         self.assertLessEqual(size, 64 * 1024 - 512)
@@ -844,6 +868,37 @@ class IrreversibleTest(UpdaterCase):
         self.assertEqual(status["pending_irreversible"], ["20261101_b"])
         self.assertEqual(self.compose_ups(), [])
         self.assertIsNone(self.state("previous_digest"))
+
+    def test_a_held_install_keeps_one_pulled_image_and_its_rollback_target(self):
+        # The channel moves three times while the timer holds each crossing.
+        # Only the running image, previous_digest and the latest pull stay.
+        prev = f"{REPO}@{digest('9')}"
+        releases = [f"{REPO}@{digest(ch)}" for ch in "ef1"]
+        self.world["images"] = {
+            "id-old": image(OLD, "c0ffee1", ["20260101_a"]),
+            "id-prev": image(prev, "9rev000", ["20260101_a"]),
+        }
+        self.world["remote"] = {
+            f"id-r{i}": image(ref, f"rel000{i}", ["20260101_a", f"2026110{i}_b"])
+            for i, ref in enumerate(releases)
+        }
+        self.save_world()
+        self.write(self.p(f"{upd.STATE}/previous_digest"), prev + "\n")
+        self.pinned_first_run()
+        for i, ref in enumerate(releases):
+            self.registry.tags = {"core-stable": ref.rpartition("@")[2]}
+            status = self.run_updater(now=1_000_100 + 4_000 * i)
+            self.assertEqual(status["last_result"], "held_irreversible")
+            self.assertEqual(status["available"], {"digest": ref})
+            local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
+            self.assertEqual(local, {OLD, prev, ref})
+        self.assertEqual(self.compose_ups(), [])
+        self.assertEqual(self.load_world()["running"], "id-old")
+        # The rollback target survived the holds.
+        self.request("rollback")
+        status = self.run_updater(mode="path", now=1_020_000)
+        self.assertEqual(status["last_result"], "rolled_back")
+        self.assertEqual(self.load_world()["running"], "id-prev")
 
     def test_a_missing_list_on_the_new_image_holds(self):
         self.world["images"]["id-new"]["irreversible"] = None
@@ -1141,6 +1196,189 @@ class InboxTest(UpdaterCase):
             self.run_updater(mode="path", now=1_000_000 + i)
         self.assertEqual(len(os.listdir(self.p(upd.CONSUMED))), 20)
         self.assertEqual(os.listdir(self.p(upd.INBOX)), [])
+
+
+class DatabaseUntouchableTest(UpdaterCase):
+    """The updater never moves the database (core task 01a2557e stage 2).
+
+    core-postgres and its image change only through the installer's documented
+    upgrade step. The updater may read the database (the live-meeting psql
+    count, the pre-crossing pg_dump) and nothing else: one compose up shape,
+    pulls of the configured core repo only. db_safe() enforces it inside
+    docker(), before anything runs.
+    """
+
+    UP = ["compose", "up", "-d", "--no-deps", "core-platform"]
+
+    def fresh(self):
+        """Keep this world's docker calls, then start a new world."""
+        kept = [c for c in self.calls() if c["tool"] == "docker"]
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+        return kept
+
+    def first_run_pin(self):
+        self.write_env(env_text(channel="pinned"))
+        return [self.run_updater()["last_result"]]
+
+    def forward_ok(self):
+        self.pinned_first_run()
+        return [self.run_updater(now=1_000_100)["last_result"]]
+
+    def auto_rollback(self):
+        self.world["images"]["id-new"]["health"] = "unhealthy"
+        self.save_world()
+        self.pinned_first_run()
+        return [self.run_updater(now=1_000_100)["last_result"]]
+
+    def requested_rollback(self):
+        self.pinned_first_run()
+        self.run_updater(now=1_000_100)
+        self.request("rollback")
+        return [self.run_updater(mode="path", now=1_000_200)["last_result"]]
+
+    def held_irreversible_then_crossed(self):
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.world["images"]["id-new"]["irreversible"] = ["20260101_a", "20261101_b"]
+        self.save_world()
+        held = self.run_updater()["last_result"]
+        self.request("update")
+        return [held, self.run_updater(mode="path", now=1_000_100)["last_result"]]
+
+    def deferred_meeting(self):
+        self.world["psql"] = [[0, "1"]]
+        self.save_world()
+        return [self.run_updater()["last_result"]]
+
+    def test_no_updater_path_touches_the_database(self):
+        paths = {
+            "first_run_pin": (self.first_run_pin, ["pinned"]),
+            "forward_ok": (self.forward_ok, ["ok"]),
+            "auto_rollback": (self.auto_rollback, ["rolled_back"]),
+            "requested_rollback": (self.requested_rollback, ["rolled_back"]),
+            "held_irreversible": (self.held_irreversible_then_crossed, ["held_irreversible", "ok"]),
+            "deferred_meeting": (self.deferred_meeting, ["deferred_meeting_live"]),
+        }
+        calls = {}
+        for name, (drive, want) in paths.items():
+            with self.subTest(path=name):
+                self.assertEqual(drive(), want)
+            calls[name] = self.fresh()
+        every = [c["argv"] for kept in calls.values() for c in kept]
+        # Positive controls: the paths reached every kind of call this checks.
+        self.assertTrue(any(a[:2] == ["compose", "up"] for a in every))
+        self.assertTrue(any(a[0] == "pull" for a in every))
+        self.assertTrue(any(a[:3] == ["exec", "core-postgres", "psql"] for a in every))
+        self.assertTrue(any(a[:3] == ["exec", "core-postgres", "pg_dump"] for a in every))
+        self.assertEqual(
+            [a for a in calls["first_run_pin"] if a["argv"][:2] == ["compose", "up"]], []
+        )
+        for name, kept in calls.items():
+            for argv in (c["argv"] for c in kept):
+                with self.subTest(path=name, argv=argv):
+                    if argv[:2] == ["compose", "up"]:
+                        self.assertEqual(argv, self.UP)
+                    if "pull" in argv[:2]:
+                        self.assertEqual(argv[0], "pull")
+                        self.assertTrue(argv[1].startswith(REPO + "@"), argv)
+                    if argv[:3] in (
+                        ["exec", "core-postgres", "psql"],
+                        ["exec", "core-postgres", "pg_dump"],
+                    ):
+                        continue
+                    joined = " ".join(argv)
+                    self.assertNotIn("core-postgres", joined)
+                    self.assertNotIn("pgvector", joined)
+
+    def test_db_safe_refuses_database_moves(self):
+        pg = "docker.io/pgvector/pgvector:pg16"
+        allowed = [
+            ["compose", "up", "-d", "--no-deps", "core-platform"],
+            ["pull", NEW],
+            ["exec", "core-postgres", "psql", "-U", "core_platform", "-c", "select 1"],
+            ["exec", "core-postgres", "pg_dump", "-U", "core_platform", "-Fc"],
+            ["exec", "core-platform", "wget", "-qO-", "http://localhost:4000/health"],
+            ["inspect", "--format", "{{.Image}}", "core-platform"],
+            ["inspect", "--format", "{{.Image}}", "core-postgres"],
+            ["image", "inspect", "--format", "{{json .RepoDigests}}", "sha256:" + "f" * 64],
+            ["image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}", REPO],
+            ["image", "rm", OTHER],
+            ["run", "--rm", "--pull", "never", "--entrypoint", "cat", NEW, "/app/x.txt"],
+        ]
+        refused = [
+            ["pull", pg],
+            ["pull", "docker.io/library/postgres:16"],
+            ["pull", f"{REPO}-evil@{D_NEW}"],
+            ["pull"],
+            ["compose", "up", "-d", "core-platform"],
+            ["compose", "up", "-d"],
+            ["compose", "up", "-d", "--no-deps"],
+            ["compose", "up", "-d", "--no-deps", "core-postgres"],
+            ["compose", "up", "-d", "--no-deps", "core-platform", "core-postgres"],
+            ["compose", "pull"],
+            ["compose", "pull", "core-postgres"],
+            ["compose", "create", "core-postgres"],
+            ["compose", "restart"],
+            ["compose", "restart", "core-postgres"],
+            ["compose", "stop", "core-postgres"],
+            ["compose", "rm", "-f", "core-postgres"],
+            ["compose", "down"],
+            ["compose", "down", "core-platform"],
+            ["rm", "-f", "core-postgres"],
+            ["stop", "core-postgres"],
+            ["restart", "core-postgres"],
+            ["kill", "core-postgres"],
+            ["container", "rm", "core-postgres"],
+            ["image", "rm", pg],
+            ["rmi", pg],
+            ["image", "prune", "-a"],
+            ["system", "prune", "-a", "-f"],
+            ["exec", "core-postgres", "sh", "-c", "pg_ctl stop"],
+            ["exec", "core-postgres"],
+            ["run", "--rm", pg, "postgres", "--version"],
+        ]
+        for argv in allowed:
+            with self.subTest(allowed=argv):
+                self.assertTrue(upd.db_safe(argv, REPO))
+        for argv in refused:
+            with self.subTest(refused=argv):
+                self.assertFalse(upd.db_safe(argv, REPO))
+        # Without an explicit repo it reads the one Updater loaded from
+        # updater.env; before any config is loaded no pull is allowed at all.
+        with mock.patch.object(upd, "_CORE_REPO", None):
+            self.assertFalse(upd.db_safe(["pull", NEW]))
+        with mock.patch.object(upd, "_CORE_REPO", REPO):
+            self.assertTrue(upd.db_safe(["pull", NEW]))
+            self.assertFalse(upd.db_safe(["pull", pg]))
+
+    def test_a_refused_argv_is_never_executed(self):
+        marker = os.path.join(self.tmp, "ran")
+        fake = os.path.join(self.tmp, "bin", "docker-marker")
+        with open(fake, "w") as h:
+            h.write(f"#!/bin/sh\ntouch {marker}\n")
+        os.chmod(fake, 0o755)
+        old = os.environ.get("BURROW_UPDATE_DOCKER")
+        os.environ["BURROW_UPDATE_DOCKER"] = fake
+        try:
+            for argv in (["compose", "pull"], ["compose", "up", "-d"], ["stop", "core-postgres"]):
+                with self.subTest(argv=argv):
+                    with (
+                        self.assertRaises(upd.Refused) as caught,
+                        contextlib.redirect_stderr(io.StringIO()) as err,
+                    ):
+                        upd.docker(*argv)
+                    self.assertEqual(err.getvalue().count("database_untouchable"), 1)
+                    self.assertEqual(str(caught.exception), "database_untouchable")
+                    self.assertFalse(os.path.exists(marker))
+            # Positive control: an allowed argv does run the fake.
+            upd.docker("inspect", "--format", "{{.Image}}", "core-platform")
+            self.assertTrue(os.path.exists(marker))
+        finally:
+            if old is None:
+                os.environ.pop("BURROW_UPDATE_DOCKER", None)
+            else:
+                os.environ["BURROW_UPDATE_DOCKER"] = old
 
 
 class ScriptHygieneTest(unittest.TestCase):

@@ -118,6 +118,7 @@ defmodule PlatformWeb.ShellLive do
         # subscribe and get their own scoped count.
         if is_binary(raw_user_id), do: Inbox.subscribe(raw_user_id)
         if is_binary(raw_user_id), do: AccessLive.subscribe(raw_user_id)
+        if is_binary(raw_user_id), do: Platform.SupportAccess.subscribe()
 
         socket
         |> start_async(:shell_chat_space_ids, fn ->
@@ -190,6 +191,9 @@ defmodule PlatformWeb.ShellLive do
       # dead render and for an unknown zone; `PlatformWeb.MaskNamesLabel`
       # then prints UTC and says so.
       |> assign(:mask_zone, mask_zone(socket))
+      # Vendor support banner (task 01a1b362 stage 2): every live session,
+      # read on mount and re-read on `{:support_access_changed, _}`.
+      |> assign_support_banner(user_record)
       |> assign(:meeting_active, false)
       |> assign(:meeting_space_id, nil)
       |> assign(:meeting_space_name, nil)
@@ -268,6 +272,44 @@ defmodule PlatformWeb.ShellLive do
       # the event.
       |> push_app_badge()
       |> maybe_seed_meeting_state(raw_user_id)
+      # Vendor support (task 01a1b362 stage 2): a session started or ended,
+      # or the switch changed. Re-read the banner, then let a view that shows
+      # more (SettingsLive's Support card) refresh through
+      # `on_support_access_changed/1`, the `on_access_changed/1` shape.
+      # Halts: no view handles the message itself.
+      |> attach_hook(:support_access, :handle_info, fn
+        {:support_access_changed, _}, socket ->
+          socket = assign_support_banner(socket, socket.assigns[:current_user_record])
+
+          socket =
+            if function_exported?(socket.view, :on_support_access_changed, 1),
+              do: socket.view.on_support_access_changed(socket),
+              else: socket
+
+          {:halt, socket}
+
+        _msg, socket ->
+          {:cont, socket}
+      end)
+      # The banner's End now (task 01a232d8 stage 3, ADR 0064): the owner or
+      # any install admin ends every live visit from whichever page they are
+      # on. `SupportAccess.end_session/2` re-checks who may.
+      |> attach_hook(:support_banner_end, :handle_event, fn
+        "end_support_sessions", _params, socket ->
+          user = socket.assigns[:current_user_record]
+
+          if PlatformWeb.SettingsLive.Support.support_admin?(user) do
+            Enum.each(
+              Platform.SupportAccess.active_sessions_all(),
+              &Platform.SupportAccess.end_session(user, &1.id)
+            )
+          end
+
+          {:halt, assign_support_banner(socket, user)}
+
+        _event, _params, socket ->
+          {:cont, socket}
+      end)
       |> attach_hook(:track_path, :handle_params, fn params, url, socket ->
         uri = URI.parse(url)
 
@@ -471,6 +513,14 @@ defmodule PlatformWeb.ShellLive do
 
           project_event_result(socket)
 
+        # An edit to the meeting the host MeetingLive page shows (round 2 of
+        # task 01a23daf): the page renames itself from it, so it passes on
+        # even when the shell owns the subscription it came in on.
+        {:meeting_updated, %Meetings.Meeting{id: id}, _changes},
+        %{view: PlatformWeb.MeetingLive, assigns: %{meeting: %Meetings.Meeting{id: id}}} =
+            socket ->
+          {:cont, socket}
+
         # Every other lifecycle event on the project topic: only a shell-owned
         # subscription swallows it; a host that subscribed itself expects it.
         {tag, %Meetings.Meeting{}}, socket
@@ -486,6 +536,27 @@ defmodule PlatformWeb.ShellLive do
 
         {:meeting_updated, %Meetings.Meeting{}, _changes}, socket ->
           project_event_result(socket)
+
+        # A move of the meeting the host MeetingLive page shows (task 01a23c2b
+        # stage 3): the page re-homes its Project row from it and names the
+        # move, so it passes on even when the shell owns the subscription it
+        # came in on (the viewer in that meeting's call), as the edit clause
+        # above does. The shell follows the meeting to the new project's topic
+        # exactly as the general clause below does.
+        {:meeting_moved, %Meetings.Meeting{id: id} = meeting, _move},
+        %{view: PlatformWeb.MeetingLive, assigns: %{meeting: %Meetings.Meeting{id: id}}} =
+            socket ->
+          {:cont, follow_moved_meeting(socket, meeting)}
+
+        # Task 01a23c2b stage 2: the meeting this shell is in moved to another
+        # project. Its later lifecycle events (`{:meeting_ended, _}` above)
+        # are broadcast on the NEW project's topic, so follow it there:
+        # `subscribe/1` releases the old topic if the shell owned it. The
+        # halt/cont answer is the one for the subscription the message came in
+        # on, read before the switch.
+        {:meeting_moved, %Meetings.Meeting{} = meeting, _move}, socket ->
+          result = project_event_result(socket)
+          put_elem(result, 1, follow_moved_meeting(socket, meeting))
 
         # The bar's avatars and "<N> here" follow the active meeting space's
         # presence. Halt only when the shell owns the subscription; when the
@@ -1164,6 +1235,19 @@ defmodule PlatformWeb.ShellLive do
     {socket, left}
   end
 
+  # The meeting this shell is in moved: take the new project's topic
+  # (`subscribe/1` releases the old one if the shell owned it).
+  defp follow_moved_meeting(socket, %Meetings.Meeting{} = meeting) do
+    if MeetingPresenceEvents.current_meeting?(socket, meeting) and
+         socket.assigns[:meeting_project_id] != meeting.project_id do
+      socket
+      |> assign(:meeting_project_id, meeting.project_id)
+      |> MeetingPresenceEvents.subscribe()
+    else
+      socket
+    end
+  end
+
   defp project_event_result(socket) do
     if MeetingPresenceEvents.owns_update?(socket), do: {:halt, socket}, else: {:cont, socket}
   end
@@ -1253,6 +1337,18 @@ defmodule PlatformWeb.ShellLive do
       # Task 01a1b7b6 stage 3: the fallback would print "AdminUpdates".
       PlatformWeb.AdminUpdatesLive ->
         "Updates"
+
+      # Task 01a23366 stage 4: the fallback would print "AdminAgentsAcrossOrgs".
+      PlatformWeb.AdminAgentsAcrossOrgsLive ->
+        "Agents across organisations"
+
+      # Task 01a23287 stage 5: the fallback would print "Rollup" and
+      # "AdminHeadquarters". Both views exist only on a linked install.
+      PlatformWeb.RollupLive ->
+        "Locations"
+
+      PlatformWeb.AdminHeadquartersLive ->
+        "Headquarters"
 
       _ ->
         view
@@ -1378,6 +1474,30 @@ defmodule PlatformWeb.ShellLive do
       ^before -> socket
       updated -> assign(socket, :mask_names?, Accounts.mask_names?(updated))
     end
+  end
+
+  # Every signed-in viewer sees the banner while a session is live: it is the
+  # honesty mechanism, so it is not limited to admins. "Details" links to
+  # Settings → Support only for a viewer who can see that card.
+  # Only on an install with a vendor key configured: without one no session
+  # can be issued, and every other install's shell mount stays one query
+  # lighter (tasks_live_switch_budget_test).
+  defp assign_support_banner(socket, %Accounts.User{} = user) do
+    if Platform.SupportAccess.Config.configured?(),
+      do: assign_live_support_banner(socket, user),
+      else: assign_support_banner(socket, nil)
+  end
+
+  defp assign_support_banner(socket, _user) do
+    socket
+    |> assign(:support_sessions, [])
+    |> assign(:support_details?, false)
+  end
+
+  defp assign_live_support_banner(socket, user) do
+    socket
+    |> assign(:support_sessions, Platform.SupportAccess.active_sessions_all())
+    |> assign(:support_details?, PlatformWeb.SettingsLive.Support.support_admin?(user))
   end
 
   defp mask_zone(socket) do

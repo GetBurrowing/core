@@ -193,7 +193,7 @@ defmodule PlatformWeb.HealthControllerTest do
       assert health(ctx.conn) == %{"status" => "ok", "commit" => @sha_a}
     end
 
-    test "present with the five fields; commits only, never a digest", ctx do
+    test "present with the six fields; commits only, never a digest", ctx do
       digest = "sha256:" <> String.duplicate("e", 64)
 
       write_status!(ctx.status_path, %{
@@ -221,7 +221,8 @@ defmodule PlatformWeb.HealthControllerTest do
                  "at" => "2026-11-07T03:10:00Z",
                  "from" => @sha_b,
                  "to" => @sha_a
-               }
+               },
+               "held" => nil
              }
 
       raw = ctx.conn |> get("/health") |> Map.fetch!(:resp_body)
@@ -387,6 +388,223 @@ defmodule PlatformWeb.HealthControllerTest do
              }
 
       assert body["meetings"]["status"] == "down"
+    end
+  end
+
+  describe "modules (task 01a252b4)" do
+    defmodule ProbeApp do
+      @moduledoc false
+      use Application
+
+      @impl true
+      def start(_type, _args),
+        do: Supervisor.start_link([{Agent, fn -> :idle end}], strategy: :one_for_one)
+    end
+
+    defmodule ProbeExtension do
+      @moduledoc false
+      @behaviour Platform.Extension
+      def canvas_kinds, do: []
+      def mcp_tool_bundles, do: []
+      def runtime_channel_events, do: []
+      def handle_runtime_event(_e, _r, _p), do: :ok
+      def runtime_disconnected(_r), do: :ok
+      def live_hooks, do: []
+      def experiment_surfaces, do: []
+      def experiment_metrics, do: %{}
+      def migrations_path, do: nil
+    end
+
+    # Configured but owned by no loaded application: not in the build.
+    defmodule UnownedExtension do
+      @moduledoc false
+      @behaviour Platform.Extension
+      def canvas_kinds, do: []
+      def mcp_tool_bundles, do: []
+      def runtime_channel_events, do: []
+      def handle_runtime_event(_e, _r, _p), do: :ok
+      def runtime_disconnected(_r), do: :ok
+      def live_hooks, do: []
+      def experiment_surfaces, do: []
+      def experiment_metrics, do: %{}
+      def migrations_path, do: nil
+    end
+
+    setup do
+      previous = Application.fetch_env(:platform, :extensions)
+      app = :"health_module_probe_#{System.unique_integer([:positive])}"
+
+      :ok =
+        :application.load(
+          {:application, app,
+           [
+             description: ~c"probe",
+             vsn: ~c"1",
+             modules: [ProbeExtension],
+             registered: [],
+             applications: [:kernel, :stdlib],
+             mod: {ProbeApp, []}
+           ]}
+        )
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :extensions, value)
+          :error -> Application.delete_env(:platform, :extensions)
+        end
+
+        _ = Application.stop(app)
+        _ = :application.unload(app)
+      end)
+
+      {:ok, _} = Application.ensure_all_started(app, :temporary)
+      %{app: app, key: Atom.to_string(app)}
+    end
+
+    defp health_body(conn) do
+      conn = get(conn, "/health")
+      assert conn.status == 200
+      Jason.decode!(conn.resp_body)
+    end
+
+    # Kills the probe's only child until its supervisor reaches the default
+    # restart intensity and gives up, as a module's top supervisor would.
+    defp give_up!(app) do
+      {:ok, sup} = :application.get_supervisor(app)
+      give_up_sup!(sup)
+    end
+
+    # Returns on the top supervisor's :DOWN only. The application controller
+    # drops the application later, a few process hops away (the master's
+    # loop_it process exits, the master exits, the controller handles the
+    # master's EXIT), so a read of Application.started_applications/0 right
+    # after this can still list the application. Use await_stopped!/2 for that.
+    defp give_up_sup!(sup) do
+      ref = Process.monitor(sup)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Enum.each(1..10, fn _ -> kill_child(sup) end)
+        assert_receive {:DOWN, ^ref, :process, ^sup, :shutdown}, 2_000
+      end)
+    end
+
+    # Waits until the application controller no longer lists `app` as started.
+    defp await_stopped!(app, timeout_ms \\ 2_000) do
+      Enum.find_value(1..max(div(timeout_ms, 10), 1), fn _ ->
+        if List.keymember?(Application.started_applications(), app, 0),
+          do: Process.sleep(10) && nil,
+          else: true
+      end) ||
+        flunk(
+          "#{inspect(app)} was still in Application.started_applications/0 #{timeout_ms} ms " <>
+            "after its top supervisor went DOWN: the application controller never handled " <>
+            "the application master's exit"
+        )
+    end
+
+    defp kill_child(sup) do
+      case Supervisor.which_children(sup) do
+        [{_, child, _, _}] when is_pid(child) -> Process.exit(child, :kill)
+        _ -> :ok
+      end
+
+      Process.sleep(20)
+    catch
+      :exit, _ -> :ok
+    end
+
+    test "a configured, started module reads running", %{conn: conn, key: key} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      body = health_body(conn)
+      assert body["status"] == "ok"
+      assert body["modules"] == %{key => "running"}
+    end
+
+    test "a module whose supervisor gave up reads stopped, and status stays ok and 200",
+         %{conn: conn, app: app, key: key} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+      give_up!(app)
+      # /health reads the application controller's started list, which lags
+      # the supervisor's :DOWN by a few process hops; wait on the controller.
+      await_stopped!(app)
+
+      body = health_body(conn)
+      assert body["status"] == "ok"
+      assert body["modules"] == %{key => "stopped"}
+      assert is_binary(body["commit"])
+    end
+
+    # /health reads the application controller's started list, so it can read
+    # "running" for an instant after the top supervisor dies, until the
+    # controller handles the master's exit. That lag is transient and the next
+    # read is right; do not "fix" ModuleAppWatch.states/0 by reading the
+    # supervisor instead. This holds the master to read the window
+    # deterministically.
+    test "/health reads running until the application master exits (control, task 01a2547d)",
+         %{conn: conn, app: app, key: key} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      # Both pids before the hold: get_supervisor is a call to the master.
+      master = :application_controller.get_master(app)
+      {:ok, sup} = :application.get_supervisor(app)
+
+      # The BIF, not :sys.suspend: the master's main loop is a bare receive.
+      # Suspending the controller instead would block /health itself. If this
+      # process dies mid-hold, its suspends are released automatically, so the
+      # on_exit Application.stop cannot wedge on a held master.
+      true = :erlang.suspend_process(master)
+
+      try do
+        give_up_sup!(sup)
+        assert health_body(conn)["modules"] == %{key => "running"}
+        assert_raise ExUnit.AssertionError, fn -> await_stopped!(app, 100) end
+      after
+        true = :erlang.resume_process(master)
+      end
+
+      await_stopped!(app)
+      body = health_body(conn)
+      assert body["status"] == "ok"
+      assert body["modules"] == %{key => "stopped"}
+    end
+
+    test "no modules configured omits the key", %{conn: conn} do
+      Application.put_env(:platform, :extensions, [])
+      refute Map.has_key?(health_body(conn), "modules")
+
+      Application.delete_env(:platform, :extensions)
+      refute Map.has_key?(health_body(conn), "modules")
+    end
+
+    test "a configured module no application owns is absent, never stopped",
+         %{conn: conn, key: key} do
+      Application.put_env(:platform, :extensions, [UnownedExtension])
+      refute Map.has_key?(health_body(conn), "modules")
+
+      Application.put_env(:platform, :extensions, [UnownedExtension, ProbeExtension])
+      assert health_body(conn)["modules"] == %{key => "running"}
+    end
+
+    test "a failed module state read reports unavailable, and status stays ok and 200",
+         %{conn: conn} do
+      Application.put_env(:platform, :extensions, [ProbeExtension])
+
+      Application.put_env(:platform, :health_module_states_reader, fn ->
+        raise RuntimeError, "secret-detail-never-logged"
+      end)
+
+      on_exit(fn -> Application.delete_env(:platform, :health_module_states_reader) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          body = health_body(conn)
+          assert body["modules"] == "unavailable"
+          assert body["status"] == "ok"
+        end)
+
+      assert log =~ "RuntimeError"
+      refute log =~ "secret-detail-never-logged"
     end
   end
 end

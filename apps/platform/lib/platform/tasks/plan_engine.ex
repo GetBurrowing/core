@@ -619,51 +619,117 @@ defmodule Platform.Tasks.PlanEngine do
         Platform.UUID.valid?(validation_id) ||
           raise(Ecto.NoResultsError, queryable: Validation)
 
-        validation = Repo.get!(Validation, validation_id)
+        # Row-locked (task 01a23eab stage 1) so this read serialises with
+        # `Tasks.complete_task/3`, which stamps `evidence["left"]` on the same
+        # rows inside its own transaction.
+        validation =
+          Repo.one!(from(v in Validation, where: v.id == ^validation_id, lock: "FOR UPDATE"))
 
-        {:ok, updated} =
-          validation
-          |> Validation.changeset(%{
-            status: status,
-            evidence: EvidenceCarry.carry_prior_rulings(validation, evidence),
-            evaluated_by: evaluated_by,
-            evaluated_at: DateTime.utc_now()
-          })
-          |> Repo.update()
-
-        emit_validation_telemetry(updated)
-
-        # Auto-advance: if no more pending/running validations on this stage, advance.
-        # A newly failed validation should fail a running stage immediately, while
-        # a later failed->passed flip must be able to reopen and re-advance a stage
-        # that had already entered failed.
-        stage = Repo.get!(Stage, updated.stage_id)
-
-        cond do
-          stage.status == "running" and status == "failed" ->
-            advance_stage(stage)
-
-          all_validations_resolved?(stage) ->
-            maybe_advance_resolved_stage(stage)
-
-          true ->
-            :ok
+        if left_when_marked_done?(validation) do
+          # Returned, not rolled back: a caller that already holds an outer
+          # transaction (review_requests resolves inside one) must not have
+          # it poisoned by this refusal. Nothing has been written yet.
+          {:refused, :left_when_marked_done}
+        else
+          record_evaluation(validation, status, evidence, evaluated_by)
         end
-
-        # ADR 0041 (T5 stage 3) — when a validation pass resolves the
-        # last pending validation on a stack member's review stage, the
-        # member is now review-ready. The in_review transition's earlier
-        # rollup-merge attempt may have no-op'd as `:not_ready`; re-fire
-        # the deployer hook so the merge can now proceed. The deployer
-        # is idempotent (already-merged short-circuits) and enforces its
-        # own readiness gate.
-        if status == "passed" do
-          maybe_retrigger_stack_member_merge(updated.stage_id)
-        end
-
-        updated
       end)
     end)
+    |> case do
+      {:ok, {:refused, reason}} -> {:error, reason}
+      other -> other
+    end
+  end
+
+  @doc """
+  True when `validation` was left unpassed by `Tasks.complete_task/3` (task
+  01a23eab): its evidence carries a `"left"` stamp. Such a gate keeps its
+  pending / running / failed status and cannot be re-ruled afterwards, so a
+  leftover agent cannot turn a check the person walked away from green.
+  """
+  @spec left_when_marked_done?(Validation.t()) :: boolean()
+  def left_when_marked_done?(%Validation{evidence: %{"left" => %{}}}), do: true
+  def left_when_marked_done?(%Validation{}), do: false
+
+  @doc """
+  One sentence naming who left a validation unpassed and through which path,
+  for the `{:error, :left_when_marked_done}` refusal. `nil` when the
+  validation does not exist or carries no left stamp.
+  """
+  @spec left_refusal_message(term()) :: String.t() | nil
+  def left_refusal_message(validation_id) do
+    with true <- Platform.UUID.valid?(validation_id),
+         %Validation{evidence: %{"left" => %{} = left}} <- Repo.get(Validation, validation_id) do
+      "This #{Map.get(left, "as", "unpassed")} check was left when the task was marked done " <>
+        "by #{left_actor_label(left)} via #{inspect(Map.get(left, "via"))}" <>
+        at_suffix(Map.get(left, "at")) <> ". It can no longer be passed or failed."
+    else
+      _ -> nil
+    end
+  end
+
+  defp left_actor_label(%{"actor_kind" => "user", "actor_id" => id}) when is_binary(id) do
+    case Platform.Accounts.get_user(id) do
+      %{name: name} when is_binary(name) and name != "" -> "user #{name} (#{id})"
+      _ -> "user #{id}"
+    end
+  end
+
+  defp left_actor_label(%{"actor_kind" => "agent", "actor_id" => id}) when is_binary(id) do
+    case Platform.Agents.get_agent(id) do
+      %{name: name} when is_binary(name) and name != "" -> "agent #{name} (#{id})"
+      _ -> "agent #{id}"
+    end
+  end
+
+  defp left_actor_label(%{"actor_kind" => kind}) when is_binary(kind), do: kind
+  defp left_actor_label(_), do: "unknown"
+
+  defp at_suffix(at) when is_binary(at), do: " at #{at}"
+  defp at_suffix(_), do: ""
+
+  defp record_evaluation(validation, status, evidence, evaluated_by) do
+    {:ok, updated} =
+      validation
+      |> Validation.changeset(%{
+        status: status,
+        evidence: EvidenceCarry.carry_prior_rulings(validation, evidence),
+        evaluated_by: evaluated_by,
+        evaluated_at: DateTime.utc_now()
+      })
+      |> Repo.update()
+
+    emit_validation_telemetry(updated)
+
+    # Auto-advance: if no more pending/running validations on this stage, advance.
+    # A newly failed validation should fail a running stage immediately, while
+    # a later failed->passed flip must be able to reopen and re-advance a stage
+    # that had already entered failed.
+    stage = Repo.get!(Stage, updated.stage_id)
+
+    cond do
+      stage.status == "running" and status == "failed" ->
+        advance_stage(stage)
+
+      all_validations_resolved?(stage) ->
+        maybe_advance_resolved_stage(stage)
+
+      true ->
+        :ok
+    end
+
+    # ADR 0041 (T5 stage 3) — when a validation pass resolves the
+    # last pending validation on a stack member's review stage, the
+    # member is now review-ready. The in_review transition's earlier
+    # rollup-merge attempt may have no-op'd as `:not_ready`; re-fire
+    # the deployer hook so the merge can now proceed. The deployer
+    # is idempotent (already-merged short-circuits) and enforces its
+    # own readiness gate.
+    if status == "passed" do
+      maybe_retrigger_stack_member_merge(updated.stage_id)
+    end
+
+    updated
   end
 
   defp maybe_retrigger_stack_member_merge(stage_id) do

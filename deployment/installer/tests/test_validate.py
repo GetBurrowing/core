@@ -552,6 +552,38 @@ class ModulesFieldTest(PositiveControlMixin, unittest.TestCase):
         self.assertEqual(self.errors_for(["play", 1]), [("invalid_type", "install.modules")])
 
 
+class PluginsSchemaTest(unittest.TestCase):
+    """[plugins] enabled (core task 01a243c5 stage 3): a boolean with no
+    default, so an absent table renders nothing and core stays on."""
+
+    def test_unset_has_no_default(self):
+        errors, normalized = validate(load(GOOD))
+        self.assertEqual(errors, [])
+        self.assertIsNone(normalized["plugins"]["enabled"])
+
+    def test_booleans_are_accepted(self):
+        for value in (True, False):
+            raw = load(GOOD)
+            raw["plugins"] = {"enabled": value}
+            errors, normalized = validate(raw)
+            self.assertEqual(errors, [])
+            self.assertIs(normalized["plugins"]["enabled"], value)
+
+    def test_a_non_bool_is_invalid_type(self):
+        for value in ("off", "false", 0):
+            raw = load(GOOD)
+            raw["plugins"] = {"enabled": value}
+            errors, _ = validate(raw)
+            self.assertEqual(
+                [(e.code, e.path) for e in errors], [("invalid_type", "plugins.enabled")]
+            )
+
+    def test_an_unknown_plugins_key_is_refused(self):
+        raw = load(GOOD)
+        raw["plugins"] = {"dir": "/data/platform/plugins"}
+        self.assertEqual(codes(raw), ["unknown_key"])
+
+
 class FeedbackSchemaTest(unittest.TestCase):
     """[feedback] enabled (core task 01a1a6a5 stage 4): a boolean with no
     default, so an unset value can follow install.hosted."""

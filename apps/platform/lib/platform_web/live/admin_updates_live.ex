@@ -22,12 +22,27 @@ defmodule PlatformWeb.AdminUpdatesLive do
   Orange (`primary`) is only the Update now button. A rollback is the safety
   net working, so it reads in the warning outline and never in red. A failed
   update always says why ("update failed · rollback blocked by migration").
+
+  ## Held updates (task 01a24683 stage 3, design canvas 01a24689)
+
+  The auto-update line always carries a qualifier ("Auto-update: On · Up to
+  date", "On · Waiting for you"), so it never reads as a bare On. While the
+  updater holds a release, the held block (`id="held"`, where the Inbox
+  notice lands) says what is waiting, why, what is backed up and since when,
+  and carries Update now. Its words come from `Platform.Updates.HoldCopy`;
+  its facts from the status file plus `Platform.Updates.Holds.current/0`,
+  which this page only reads (the hold watcher is the one writer). A hold
+  row counts only while the status still points at its release, so the
+  block goes on the first refresh after the updater reports otherwise.
   """
 
   use PlatformWeb, :live_view
 
   alias Platform.Tenancy
   alias Platform.Updates
+  alias Platform.Updates.Hold
+  alias Platform.Updates.HoldCopy
+  alias Platform.Updates.Holds
 
   @refresh_ms 5_000
 
@@ -41,6 +56,7 @@ defmodule PlatformWeb.AdminUpdatesLive do
        |> assign(:page_title, "Updates")
        |> assign(:pending_auto_update, nil)
        |> assign(:requested_at, nil)
+       |> assign(:requested_from, nil)
        |> assign(:now, DateTime.utc_now())
        |> load_status()}
     else
@@ -87,6 +103,7 @@ defmodule PlatformWeb.AdminUpdatesLive do
           {:noreply,
            socket
            |> assign(:requested_at, DateTime.utc_now())
+           |> assign(:requested_from, {:checked_at, socket.assigns.status.last_checked_at})
            |> put_flash(:info, "Update requested.")}
 
         {:error, _reason} ->
@@ -126,12 +143,82 @@ defmodule PlatformWeb.AdminUpdatesLive do
     pending = if pending == published, do: nil, else: pending
     auto_update = if is_nil(pending), do: published != false, else: pending
 
+    held = if kind == :ok, do: held(status, Holds.current())
+
+    # Updating while the status is still the one Update now was pressed on:
+    # the updater rewrites status.json only when its run ends.
+    requested_from = socket.assigns[:requested_from]
+
+    requested_from =
+      if kind == :ok and requested_from == {:checked_at, status.last_checked_at},
+        do: requested_from
+
     socket
     |> assign(:status_kind, kind)
     |> assign(:status, status)
+    |> assign(:held, held)
+    |> assign(:requested_from, requested_from)
     |> assign(:pending_auto_update, pending)
     |> assign(:auto_update, auto_update)
     |> assign(:form, form_for(auto_update))
+  end
+
+  # A hold row stays open until the watcher's next sweep, so the status
+  # decides whether it still stands.
+  @hold_stands ~w(held_irreversible checked deferred_meeting_live refused no_release_on_channel failed_rollback_blocked)
+
+  @doc false
+  # The held update as the page shows it, or nil: %{ids, last_try, since}.
+  # `since` is nil until the hold watcher has recorded the hold.
+  def held(%{} = status, hold) do
+    digest = status.available && status.available.digest
+
+    hold =
+      case hold do
+        %Hold{release_digest: ^digest} when is_binary(digest) -> hold
+        _ -> nil
+      end
+
+    held? =
+      status.last_result == "held_irreversible" or
+        (hold != nil and status.last_result in @hold_stands)
+
+    if held? do
+      ids =
+        case status.pending_irreversible do
+          [_ | _] = ids -> ids
+          _ -> (hold && hold.pending_irreversible) || []
+        end
+
+      %{ids: ids, last_try: last_try(status, hold), since: hold && hold.held_since}
+    end
+  end
+
+  defp last_try(%{last_result: "refused", last_request: %{reason: "dump_failed"}}, _hold),
+    do: "backup_failed"
+
+  defp last_try(%{last_result: "failed_rollback_blocked"}, _hold), do: "update_failed"
+  defp last_try(_status, %Hold{last_try: last_try}), do: last_try
+  defp last_try(_status, nil), do: nil
+
+  @doc false
+  # The auto-update line's qualifier: {HoldCopy key, tone, glyph}. Tone
+  # :warning only when something waits on a person (or the check failed).
+  def qualifier(status, held, auto_update, updating?) do
+    cond do
+      status.channel == "pinned" -> {:pinned, :plain, nil}
+      updating? -> {:updating, :plain, nil}
+      held != nil and auto_update -> {:waiting, :warning, "hero-clock"}
+      held != nil -> {:available, :plain, nil}
+      status.error != nil -> {:couldnt_check, :warning, "hero-exclamation-triangle"}
+      status.last_result == "deferred_meeting_live" -> {:meeting, :plain, nil}
+      status.last_result == "never_run" -> {:not_checked, :plain, nil}
+      status.last_result == "rolled_back" -> {:rolled_back, :plain, nil}
+      status.last_result in ~w(rollback_failed failed_rollback_blocked) -> {:failed, :plain, nil}
+      status.last_result == "not_pinnable" -> {:cant_update, :plain, nil}
+      status.available != nil -> {:available, :plain, nil}
+      true -> {:up_to_date, :plain, nil}
+    end
   end
 
   defp form_for(enabled), do: to_form(%{"auto_update" => enabled}, as: :updates)
@@ -288,6 +375,8 @@ defmodule PlatformWeb.AdminUpdatesLive do
             <% :ok -> %>
               <.updates_card
                 status={@status}
+                held={@held}
+                updating?={@requested_from != nil}
                 form={@form}
                 auto_update={@auto_update}
                 pending_auto_update={@pending_auto_update}
@@ -302,6 +391,8 @@ defmodule PlatformWeb.AdminUpdatesLive do
   end
 
   attr :status, :map, required: true
+  attr :held, :map, default: nil
+  attr :updating?, :boolean, default: false
   attr :form, :any, required: true
   attr :auto_update, :boolean, required: true
   attr :pending_auto_update, :any, default: nil
@@ -312,18 +403,26 @@ defmodule PlatformWeb.AdminUpdatesLive do
     status = assigns.status
     pinned? = status.channel == "pinned"
     deferred? = status.last_result == "deferred_meeting_live"
-    held? = status.last_result == "held_irreversible"
+    held? = assigns.held != nil
     {glyph, words, tone} = result_line(status)
+
+    {qualifier, qualifier_tone, qualifier_glyph} =
+      qualifier(status, assigns.held, assigns.auto_update, assigns.updating?)
 
     assigns =
       assigns
       |> assign(:pinned?, pinned?)
       |> assign(:deferred?, deferred?)
       |> assign(:held?, held?)
+      |> assign(:qualifier, HoldCopy.qualifier(qualifier))
+      |> assign(:qualifier_tone, qualifier_tone)
+      |> assign(:qualifier_glyph, qualifier_glyph)
       |> assign(:glyph, glyph)
       |> assign(:words, words)
       |> assign(:tone, tone)
-      |> assign(:headline, headline(status))
+      # The held block says what is waiting; the info headline would repeat
+      # it in a colour the hold never uses.
+      |> assign(:headline, if(held?, do: nil, else: headline(status)))
       |> assign(:running, short(status.current && status.current.commit))
       |> assign(:checked, ago(status.last_checked_at, assigns.now))
       |> assign(:result_at, stamp(status.last_checked_at))
@@ -341,6 +440,40 @@ defmodule PlatformWeb.AdminUpdatesLive do
           <span :if={elem(@headline, 1)} class={elem(@headline, 1)}>○</span>
           {elem(@headline, 0)}
         </p>
+
+        <%!-- One text run ("Auto-update: On · Waiting for you"): the spaces
+             are text, not layout, so a screen reader never hears a bare On.
+             "On · <qualifier>" is one unit that never wraps apart. --%>
+        <p class="text-sm text-base-content" data-role="updates-auto-line">
+          {HoldCopy.auto_label()}{" "}<span class="inline-block shrink-0 whitespace-nowrap"><span data-role="updates-auto-state">{HoldCopy.on_off(@auto_update)}</span><%= if @qualifier do %>{" · "}<span
+              :if={@qualifier_glyph}
+              class={[@qualifier_glyph, "size-4 align-[-3px] text-warning"]}
+              aria-hidden="true"
+            ></span>{if @qualifier_glyph, do: " "}<span
+              class={@qualifier_tone == :warning && "text-warning"}
+              data-role="updates-auto-qualifier"
+            >{@qualifier}</span><% end %></span>
+        </p>
+
+        <div class="sr-only" aria-live="polite" data-role="updates-announce">
+          {@held && HoldCopy.announcement(@held.last_try)}
+        </div>
+
+        <p
+          :if={@held && HoldCopy.fault(@held.last_try)}
+          class="text-sm text-error"
+          data-role="updates-fault"
+          data-last-try={@held.last_try}
+        >
+          {HoldCopy.fault(@held.last_try)}
+        </p>
+
+        <.held_block
+          :if={@held}
+          held={@held}
+          auto_update={@auto_update}
+          now={@now}
+        />
 
         <p class="text-sm" data-role="updates-last-result" data-result={@status.last_result}>
           <span class="text-subtle">Last result:</span>
@@ -371,11 +504,6 @@ defmodule PlatformWeb.AdminUpdatesLive do
             (since <span class="font-mono tabular-nums">{stamp(@status.deferred_since)} UTC</span>)</span>.
           Starts when the live meeting ends.
         </p>
-
-        <p :if={@held?} class="text-sm text-base-content" data-role="updates-held">
-          This release can't be rolled back automatically. Update now takes a database backup
-          first, then updates.
-        </p>
       </div>
 
       <.form
@@ -392,6 +520,8 @@ defmodule PlatformWeb.AdminUpdatesLive do
                 Saved. The server picks it up in a moment.
               <% @pinned? -> %>
                 A pinned server never updates on its own.
+              <% @held? -> %>
+                {HoldCopy.toggle_note_held()}
               <% true -> %>
                 Checks for a new {@status.channel || ""} release every hour.
             <% end %>
@@ -411,14 +541,11 @@ defmodule PlatformWeb.AdminUpdatesLive do
           Pinned: this server does not move.
         </p>
         <button
+          :if={not @held?}
           type="button"
           phx-click="update_now"
           class="btn btn-primary btn-sm"
           disabled={@pinned?}
-          data-confirm={
-            @held? &&
-              "This release can't be rolled back automatically. A database backup is taken first. Update now?"
-          }
           data-role="updates-update-now"
         >
           Update now
@@ -433,6 +560,68 @@ defmodule PlatformWeb.AdminUpdatesLive do
         </p>
       </div>
     </section>
+    """
+  end
+
+  attr :held, :map, required: true
+  attr :auto_update, :boolean, required: true
+  attr :now, :any, required: true
+
+  # The held block: warning wash and left warning rule while auto-update is
+  # on (U3); plain when it is off (U7b), because then the admin chose to
+  # update by hand. Update now sits on its own row below What changes, so
+  # opening the disclosure never moves it.
+  defp held_block(assigns) do
+    assigns =
+      assigns
+      |> assign(:listed, HoldCopy.listed(assigns.held.ids))
+      |> assign(:unlisted?, HoldCopy.unlisted?(assigns.held.ids))
+      |> assign(:changes, HoldCopy.changes_line(assigns.held.ids))
+
+    ~H"""
+    <div
+      id="held"
+      class={[
+        "space-y-2 rounded-box p-3 text-sm text-base-content",
+        @auto_update &&
+          "border-l border-warning bg-[color-mix(in_srgb,var(--color-warning)_10%,var(--color-base-100))]"
+      ]}
+      data-role="updates-held"
+      data-wash={to_string(@auto_update)}
+    >
+      <h2 class="text-base font-semibold" data-role="updates-held-heading">
+        {HoldCopy.page_heading()}
+      </h2>
+      <p :if={@changes} class="text-secondary" data-role="updates-held-changes">{@changes}</p>
+      <p data-role="updates-held-why">{HoldCopy.page_why(@auto_update)}</p>
+      <p data-role="updates-held-backup">{HoldCopy.page_backup()}</p>
+      <p :if={@held.since} class="text-secondary" data-role="updates-held-since">
+        {HoldCopy.page_since(@held.since, @now)}
+      </p>
+      <details data-role="updates-what-changes">
+        <summary class="min-h-11 cursor-pointer py-2 sm:min-h-0">
+          {HoldCopy.what_changes()}
+        </summary>
+        <ul class="space-y-2 pt-1">
+          <li :for={id <- @listed} data-role="updates-change">
+            <span class="block">{HoldCopy.change_entry()}</span>
+            <span class="block break-all font-mono text-xs text-secondary">{id}</span>
+          </li>
+          <li :if={@unlisted?} data-role="updates-change-unlisted">{HoldCopy.unlisted()}</li>
+        </ul>
+      </details>
+      <div class="pt-1">
+        <button
+          type="button"
+          phx-click="update_now"
+          class="btn btn-primary min-h-11 w-full sm:w-auto"
+          data-confirm={HoldCopy.update_now_confirm()}
+          data-role="updates-update-now"
+        >
+          {HoldCopy.update_now()}
+        </button>
+      </div>
+    </div>
     """
   end
 end

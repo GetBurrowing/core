@@ -69,9 +69,13 @@ defmodule Platform.Federation.PlayToolsTest do
   # delegated meeting-summary return path).
   # 150 with `design_critique_complete` after `design_critique_request` (the
   # native Designer's critique return path, task 01a1eb2f).
+  # 151 with read-only `prototype_files` after `prototype_versions` (task
+  # 01a246ee stage 1).
+  # 152 with `plugin_call` after `react` in `messaging` (task 01a249a1 stage
+  # 2), the one generic entry for plugin-declared tools.
   @main_tool_names ~w(
     canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions
-    canvas_restore send_media react blocker_recheck blocker_verify project_list org_list_descendants project_update project_create
+    canvas_restore send_media react plugin_call blocker_recheck blocker_verify project_list org_list_descendants project_update project_create
     epic_list epic_update epic_create task_create task_get task_transition_list runtime_event_list
     execution_lease_list task_list task_complete task_close_as_delivered task_delivery_candidate_list task_update task_start
     task_ack alarm_silence task_dependencies task_attach_canvas task_design_decline
@@ -96,7 +100,7 @@ defmodule Platform.Federation.PlayToolsTest do
     experiment_create experiment_variant_add experiment_start experiment_stop experiment_conclude
     experiment_results experiment_signals_list experiment_exclude experiment_goal_set
     experiment_goal_list experiment_promote dispatch_metrics_list code_mode_report burrow_run
-    burrow_run_describe prototype_publish prototype_versions prototype_rollback
+    burrow_run_describe prototype_publish prototype_versions prototype_files prototype_rollback
     access_explain access_propose access_apply access_undo
   )
 
@@ -170,18 +174,18 @@ defmodule Platform.Federation.PlayToolsTest do
     end
   end
 
-  # The `admin` and `voice_ask` bundles (task 01a17b10 stages 3 and 4) are
-  # additive to main's list and are set aside here; the core tests assert
-  # them by name.
+  # The `admin` and `voice_ask` bundles (task 01a17b10 stages 3 and 4) and
+  # the `plugins` bundle (task 01a241aa) are additive to main's list and are
+  # set aside here; the core tests assert them by name.
   defp catalogue_names do
     ToolSurface.tool_definitions()
-    |> Enum.reject(&(&1.bundle in ["admin", "voice_ask"]))
+    |> Enum.reject(&(&1.bundle in ["admin", "voice_ask", "plugins"]))
     |> Enum.map(& &1.name)
   end
 
   describe "GUARD: with GAME_STREAM_ENABLED unset the tool list is main's" do
     test "tool_definitions/0 names include the two Calendar tools in order" do
-      assert length(@main_tool_names) == 150
+      assert length(@main_tool_names) == 152
       assert catalogue_names() == @main_tool_names
     end
 

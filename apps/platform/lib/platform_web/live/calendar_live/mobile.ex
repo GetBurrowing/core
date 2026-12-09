@@ -48,9 +48,20 @@ defmodule PlatformWeb.CalendarLive.Mobile do
   attr(:busy, :map, required: true, doc: "date => calendar entry count")
   attr(:ext, :map, default: %{}, doc: "date => %{count, label} of extension items")
   attr(:week_start, :integer, default: 1, doc: "1 = Monday … 7 = Sunday")
+  attr(:meetings_on, :boolean, default: false)
+  attr(:meet_now_projects, :list, default: [])
+  attr(:meet_now_default_id, :string, default: nil)
 
   def controls(assigns) do
     anchor = if assigns.view == "day", do: assigns.sel_day, else: assigns.focus
+
+    assigns =
+      assign(
+        assigns,
+        :meet_now_default,
+        assigns.meetings_on &&
+          Enum.find(assigns.meet_now_projects, &(&1.id == assigns.meet_now_default_id))
+      )
 
     assigns =
       assign(assigns,
@@ -115,7 +126,9 @@ defmodule PlatformWeb.CalendarLive.Mobile do
             <.icon name="hero-chevron-right" class="size-4" />
           </button>
         </div>
-        <div class="ms-auto flex flex-wrap items-center justify-end gap-1">
+        <%!-- gap-0.5: with Meet now's glyph, row 1 still fits 375px with
+             Today showing. --%>
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-0.5">
           <div
             class="inline-flex shrink-0 rounded-full border border-edge bg-base-200 p-0.5"
             role="tablist"
@@ -159,6 +172,44 @@ defmodule PlatformWeb.CalendarLive.Mobile do
           >
             {@shown_count}<.icon name="hero-chevron-down" class="size-3.5" />
           </button>
+          <%!-- Meet now's one-press glyph (canvas 01a23c30, Phone): a room in
+               the default project; the choice lives in the New sheet's row.
+               The visible circle is 32px and its target 44px. Below 400px
+               the Day view's date and Today leave it no room, so there it
+               gives way while Today shows; the New sheet's row remains. --%>
+          <span
+            :if={@meet_now_default}
+            id="m-meet-now-group"
+            data-meet-now-group
+            class={[
+              "inline-flex shrink-0 [&.phx-click-loading]:pointer-events-none [&.phx-click-loading]:opacity-60",
+              @view == "day" && @show_today && "max-[399px]:hidden"
+            ]}
+          >
+            <button
+              id="m-meet-now"
+              type="button"
+              data-role="m-meet-now"
+              data-meet-now-half
+              aria-label={"Meet now in #{@meet_now_default.name}"}
+              title={"Meet now in #{@meet_now_default.name}"}
+              phx-click={Components.meet_now_start("m-meet-now", @meet_now_default.id, nil)}
+              class={[
+                round_btn(),
+                "relative !size-8 border border-subtle text-base-content hover:bg-base-200 before:absolute before:-inset-1.5 before:content-['']"
+              ]}
+            >
+              <.icon name="hero-video-camera" class="size-[1.125rem]" />
+            </button>
+            <span class="sr-only" role="status">
+              <span
+                id={"m-meet-now-announce-#{@meet_now_default.id}"}
+                class="hidden [&.phx-click-loading]:inline"
+              >
+                Starting a room in {@meet_now_default.name}
+              </span>
+            </span>
+          </span>
           <button
             type="button"
             phx-click="m_create_open"

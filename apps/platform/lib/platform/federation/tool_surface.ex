@@ -84,7 +84,7 @@ defmodule Platform.Federation.ToolSurface do
   # Core's own bundles. The full list is these plus every extension bundle
   # (`Platform.Extensions.tool_bundle_names/0`), read per call: never widen
   # this attribute with an extension's name (ADR 0055).
-  @bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
+  @bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins)
 
   # Per-message content cap (graphemes) for space_get_messages /
   # space_search_messages. Anything longer is sliced and flagged via the
@@ -135,6 +135,7 @@ defmodule Platform.Federation.ToolSurface do
   # that path is built.
   @list_envelope_tools %{
     "calendar_list" => :events,
+    "plugin_list" => :plugins,
     "file_list" => :files,
     "skill_list" => :skills,
     "review_item_list" => :items,
@@ -187,6 +188,8 @@ defmodule Platform.Federation.ToolSurface do
       "a status report whose lists are components of one snapshot, not a paged corpus",
     "canvas_template" =>
       "a static template catalogue returned whole from code, not a data corpus",
+    "rollup_search" =>
+      "ranked search hits over a headquarters install's rolled-up knowledge, listed only on headquarters; `total` and `has_more` are returned anyway",
     "sharing_list" =>
       "the fixed sharing registry (four entries today) returned whole from code with each switch's state, not a data corpus"
   }
@@ -208,26 +211,29 @@ defmodule Platform.Federation.ToolSurface do
 
   @doc """
   Every tool name core owns, including the tools listed only while their
-  capability is on (`feedback_submit`, the mail tools). A capability that is
+  capability is on (`feedback_submit`, the mail tools, `rollup_search`). A capability that is
   off today still owns its tool's name, so no extension may claim it.
 
   Reads no database: `Platform.Extensions.validate!/0` calls this at boot,
   before `Platform.Repo` starts. `feedback_tools/0` reads the
   `install_sharing` row when the feedback mode is on, so the `federation`
   bundle is assembled here from its parts rather than through
-  `tools_for_bundle/1`.
+  `tools_for_bundle/1`. The `memory` bundle is too: its `rollup_search`
+  listing reads the rollup link's vault row (task 01a23287 stage 4).
   """
   @spec reserved_tool_names() :: [String.t()]
   def reserved_tool_names do
     gated =
       [feedback_submit_tool()] ++
+        Platform.Rollup.ToolHandlers.definitions() ++
         Platform.Federation.MailDraftTools.definitions() ++
         Platform.Federation.MailInboundTools.definitions()
 
     @bundles
     |> List.delete("federation")
+    |> List.delete("memory")
     |> list_tools()
-    |> Kernel.++(federation_tools() ++ sharing_tools() ++ gated)
+    |> Kernel.++(federation_tools() ++ sharing_tools() ++ memory_tools() ++ gated)
     |> Enum.map(& &1.name)
     |> Enum.uniq()
   end
@@ -303,7 +309,13 @@ defmodule Platform.Federation.ToolSurface do
   defp tools_for_bundle("federation"),
     do: tag(federation_tools() ++ feedback_tools() ++ sharing_tools(), "federation")
 
-  defp tools_for_bundle("memory"), do: tag(memory_tools(), "memory")
+  # `rollup_search` (task 01a23287 stage 4, ADR 0062) rides the `memory`
+  # bundle and is appended ONLY while this install is rollup headquarters
+  # (`Platform.Rollup.ToolHandlers.listed/0`); a never-linked install and a
+  # location list it nowhere, so `ToolAuthorization` denies it there.
+  defp tools_for_bundle("memory"),
+    do: tag(memory_tools() ++ Platform.Rollup.ToolHandlers.listed(), "memory")
+
   defp tools_for_bundle("skill"), do: tag(skill_tools(), "skill")
   defp tools_for_bundle("attachment"), do: tag(attachment_tools(), "attachment")
   defp tools_for_bundle("files"), do: tag(files_tools(), "files")
@@ -330,6 +342,12 @@ defmodule Platform.Federation.ToolSurface do
   # first-agent grant (all valid modules), never a default for later agents.
   defp tools_for_bundle("admin"),
     do: tag(Platform.Federation.AdminTools.definitions(), "admin")
+
+  # `0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`: authoring runtime plugins. Definitions in PluginTools,
+  # behaviour and the one audit wrapper in Plugins.Tools. Gated by
+  # plugins.manage (root admins only); never a default for later agents.
+  defp tools_for_bundle("plugins"),
+    do: tag(Platform.Federation.PluginTools.definitions(), "plugins")
 
   # Task 01a17b10 stage 4: the voice persona asks Burrow. Definitions in
   # VoiceAskTools, behaviour in Meetings.VoiceAsk.
@@ -810,7 +828,7 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{count, total, has_more, skills: [%{id, slug, name, description, content_size, inserted_at, updated_at}]} — `count` and `total` are both the number of matching skills returned (every match); `has_more` is always false here unless a server-side payload cap dropped records.",
+          "%{count, total, has_more, skills: [%{id, slug, name, description, plugin, seeded_update_available, content_size, inserted_at, updated_at}]} — `seeded_update_available` is true when the org edited a skill core seeds and core now ships a different body (the org's text is never overwritten). `count` and `total` are both the number of matching skills returned (every match); `has_more` is always false here unless a server-side payload cap dropped records.",
         limitations:
           "Returns every matching skill in one call — no pagination. Content body is omitted; fetch with skill_get.",
         when_to_use:
@@ -831,7 +849,8 @@ defmodule Platform.Federation.ToolSurface do
             description: "Skill UUID (alternative lookup key)."
           }
         },
-        returns: "%{id, slug, name, description, content, inserted_at, updated_at}",
+        returns:
+          "%{id, slug, name, description, plugin, seeded_update_available, content, inserted_at, updated_at} — `seeded_update_available` is true when the org edited a skill core seeds and core now ships a different body.",
         limitations: "Exactly one of `slug` or `id` is required.",
         when_to_use:
           "After skill_list has told you the skill exists and you want to read it; before skill_upsert to fetch current content for editing."
@@ -858,7 +877,7 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{id, slug, name, description, content, inserted_at, updated_at, action: :created | :updated}",
+          "%{id, slug, name, description, plugin, seeded_update_available, content, inserted_at, updated_at, action: :created | :updated}",
         limitations:
           "Partial updates are not supported — pass the full content on every update. Two skills with the same slug-able name would collide; use a more specific name to disambiguate.",
         when_to_use:
@@ -1197,7 +1216,14 @@ defmodule Platform.Federation.ToolSurface do
   # (`priv/repo/migrations/20260924180000_agent_runtime_mail_bundle.exs`),
   # the same pattern already used for the `meetings`/`attachment`/`skill`
   # bundle additions.
-  defp messaging_tools, do: base_messaging_tools()
+  #
+  # `plugin_call` (task 01a249a1 stage 2, `Platform.Federation.PluginCallTool`)
+  # rides here too: messaging is in the default profile, so any agent a
+  # plugin seats can call it with no grant change; the seat check in
+  # `Platform.Plugins.ToolCalls` is the gate. It is ONE entry however many
+  # plugins exist, and no plugin's declared tool names are listed.
+  defp messaging_tools,
+    do: base_messaging_tools() ++ [Platform.Federation.PluginCallTool.definition()]
 
   # The Email module's agent tools (task 01a0cf21-29ba-7001-8690-3c59d6cb17c6
   # stage 5), defined in `Platform.Federation.MailDraftTools` and listed only
@@ -2567,9 +2593,9 @@ defmodule Platform.Federation.ToolSurface do
           }
         },
         returns:
-          "%{task_id, status: \"done\", updated_at, previous_updated_at} \u2014 `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status.",
+          "%{task_id, status: \"done\", updated_at, previous_updated_at, left, leases_released} \u2014 `left` is one `%{validation_id, kind, as}` per validation of the current plan that had not passed (`as` is \"pending\" or \"failed\"; running counts as pending), and `leases_released` is how many active execution/review leases were abandoned. `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status.",
         limitations:
-          "`base_updated_at` GUARDS THE STATUS WRITE, WHICH IS THE ONLY WRITE THIS TOOL MAKES \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. Attribution scope: this stamps the status write that this tool makes, and nothing else — it does not resolve, evaluate or hide any validation, so a `done` task can sit beside a still-`pending` gate. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\".",
+          "`base_updated_at` GUARDS THE STATUS WRITE, AND THE LEFT STAMPS SHARE ITS TRANSACTION \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was, no validation is stamped and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. This call does NOT pass any validation: each one that had not passed keeps its status (pending, running or failed) and gains `evidence.left` naming the caller (`actor_kind`, `actor_id`) and the via, and a left validation is then refused by validation_pass / validation_evaluate with `left_when_marked_done`. The task's router is stopped and its active execution and review leases are abandoned. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\".",
         when_to_use: "When you need to mark a task as complete/done"
       },
       %{
@@ -3511,12 +3537,6 @@ defmodule Platform.Federation.ToolSurface do
             description: "The project to create the meeting in"
           },
           name: %{type: "string", required: true, description: "Human-readable meeting name"},
-          slug: %{
-            type: "string",
-            required: false,
-            description:
-              "URL-friendly slug, unique per project. Auto-generated from the name (with a numeric suffix on collision) when omitted."
-          },
           host_participant_id: %{
             type: "string",
             required: false,
@@ -3539,7 +3559,7 @@ defmodule Platform.Federation.ToolSurface do
         returns:
           "The created meeting map: id, project_id, name, slug, status, chat_space_id, livekit_room_name, host_participant_id, started_at, ended_at, scheduled_start_at, scheduled_end_at. `livekit_room_name` is the LiveKit room a joiner is minted into — `space-<chat_space_id>`, the same `room_name` a meeting_join payload carries — not a meeting-keyed name. The two scheduled_* keys are always present, and are null for an ad-hoc meeting.",
         limitations:
-          "Requires a valid project_id and name. If an explicit slug collides with an existing meeting in the project, a clean changeset error is returned (auto-generated slugs are de-duplicated instead). The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting.",
+          "Requires a valid project_id and name. The meeting's slug is always its id (link: /meetings/<slug>); a `slug` argument is refused with code slug_not_accepted and creates no meeting. The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting.",
         when_to_use:
           "When you need to spin up a persistent meeting surface for a project — a kickoff, sync, design review, or retro."
       },
@@ -4979,6 +4999,11 @@ defmodule Platform.Federation.ToolSurface do
   def execute("skill_list", args, context),
     do: Platform.Skills.ToolHandlers.list(args, context)
 
+  # Franchise rollup (task 01a23287 stage 4): listed on headquarters only;
+  # the handler re-checks the role.
+  def execute("rollup_search", args, context),
+    do: Platform.Rollup.ToolHandlers.search(args, context)
+
   def execute("skill_get", args, context),
     do: Platform.Skills.ToolHandlers.get(args, context)
 
@@ -5739,13 +5764,17 @@ defmodule Platform.Federation.ToolSurface do
     # malformed one short-circuits with an error envelope naming the offending
     # parameter and no meeting row — see `parse_optional_datetime/2` for why
     # neither coercing to nil nor raising is an acceptable alternative.
-    with {:ok, scheduled_start_at} <- parse_optional_datetime(args, "scheduled_start_at"),
+    #
+    # A passed `slug` is refused, also before any write. A meeting's slug is
+    # its id; the tool is not in ToolArguments' strict list, so dropping the
+    # schema entry alone would silently ignore the argument.
+    with :ok <- refuse_meeting_create_slug(args),
+         {:ok, scheduled_start_at} <- parse_optional_datetime(args, "scheduled_start_at"),
          {:ok, scheduled_end_at} <- parse_optional_datetime(args, "scheduled_end_at") do
       attrs =
         %{
           project_id: Map.get(args, "project_id"),
           name: Map.get(args, "name"),
-          slug: Map.get(args, "slug"),
           host_participant_id: Map.get(args, "host_participant_id"),
           scheduled_start_at: scheduled_start_at,
           scheduled_end_at: scheduled_end_at
@@ -5763,7 +5792,7 @@ defmodule Platform.Federation.ToolSurface do
              error: "Failed to create meeting: #{inspect_errors(changeset)}",
              recoverable: true,
              suggestion:
-               "Check that project_id is valid; if you passed an explicit slug it must be unique within the project. scheduled_start_at and scheduled_end_at must be supplied together, with the end strictly after the start."
+               "Check that project_id is valid and name is present. scheduled_start_at and scheduled_end_at must be supplied together, with the end strictly after the start."
            }}
 
         {:error, reason} ->
@@ -6126,35 +6155,34 @@ defmodule Platform.Federation.ToolSurface do
          }}
 
       task ->
-        # `transition_task_status/2` deliberately takes no actor (the router,
-        # Stacks, CommencementGate and ChatPins all call it). The MCP caller's
-        # identity travels out-of-band so the recorded transition is attributed
-        # to the calling agent instead of `unknown` — the same shape
-        # `Tasks.apply_task_update/3` uses for task_update. The `via` differs on
-        # purpose: an agent ruling its own gate delivered via `task_complete`
-        # must stay distinguishable from the same agent's `task_update`.
+        # The MCP caller's identity is the actor of the recorded transition,
+        # the same shape `Tasks.apply_task_update/3` uses for task_update. The
+        # `via` differs on purpose: an agent ruling its own gate delivered via
+        # `task_complete` must stay distinguishable from the same agent's
+        # `task_update`.
         actor = actor_from_mcp_context(context)
 
+        # ONE DOMAIN PATH (task 01a23eab stage 2). The write goes through
+        # `Tasks.complete_task/3`, the function the task panel's Mark Done
+        # uses: in one transaction it writes `done` and stamps
+        # `evidence["left"]` on every unpassed validation of the current plan
+        # (status column untouched), then after commit stops the router,
+        # abandons the execution and review leases and broadcasts. No
+        # `:from_statuses` is passed: the transition table already limits
+        # `done` to in_progress, in_review and deploying.
+        #
         # COMPARE-AND-SET (task 01a094d4 stage 3). `base_updated_at` (alias
-        # `if_unmodified_since`) guards THE STATUS WRITE, which is the only
-        # write this tool makes, so the guard's scope is the tool's whole
-        # effect (as it is for `task_update` since task 01a0a4aa).
+        # `if_unmodified_since`) guards the status write, and the stamps share
+        # its transaction, so a refused base writes nothing at all.
         # Absent → unguarded, last-write-wins, exactly as before.
         # Unparseable → refused before any write.
         result =
           with {:ok, base} <- parse_base_updated_at(args, "task_complete") do
-            Tasks.TransitionActor.with_actor(actor, "mcp_task_complete", fn ->
-              case base do
-                nil -> Tasks.transition_task_status(task, "done")
-                %DateTime{} -> Tasks.transition_task_status_if_unmodified(task, "done", base)
-              end
-            end)
+            Tasks.complete_task(task, actor, via: "mcp_task_complete", base_updated_at: base)
           end
 
         case result do
-          {:ok, updated} ->
-            Tasks.broadcast_board({:task_updated, updated})
-
+          {:ok, updated, %{left: left, leases_released: released}} ->
             # `previous_updated_at` is the PRE-call stamp (`task` was read at
             # the top of this function), mirroring the task_update envelope:
             # a caller that passed no base can still see what it displaced.
@@ -6163,7 +6191,18 @@ defmodule Platform.Federation.ToolSurface do
                task_id: updated.id,
                status: updated.status,
                updated_at: updated.updated_at,
-               previous_updated_at: task.updated_at
+               previous_updated_at: task.updated_at,
+               left: left,
+               leases_released: released
+             }}
+
+          {:error, :not_found} ->
+            # The row vanished between the read above and the locked re-read.
+            {:error,
+             %{
+               error: "Task not found: #{task_id}",
+               recoverable: false,
+               suggestion: "Use task_list to find available tasks"
              }}
 
           {:error, {:stale_base, %{current_updated_at: ts, base_updated_at: supplied}}} ->
@@ -8098,6 +8137,19 @@ defmodule Platform.Federation.ToolSurface do
         {:ok, validation} ->
           {:ok, serialize_validation(validation)}
 
+        {:error, :left_when_marked_done} ->
+          {:error,
+           %{
+             error:
+               PlanEngine.left_refusal_message(validation_id) ||
+                 "This check was left when the task was marked done.",
+             code: "left_when_marked_done",
+             recoverable: true,
+             suggestion:
+               "The task was marked done with this check unpassed; it is closed to " <>
+                 "re-ruling. Stop working this stage."
+           }}
+
         {:error, reason} ->
           {:error,
            %{
@@ -8969,6 +9021,19 @@ defmodule Platform.Federation.ToolSurface do
   # Every `admin_*` tool (task 01a17b10 stage 3); no other tool name has this prefix.
   def execute("admin_" <> _ = tool, args, context),
     do: Platform.Admin.Tools.execute(tool, args, context)
+
+  # `plugin_call` (task 01a249a1 stage 2) must stay ABOVE the `plugin_*`
+  # clause below: that clause sends every `plugin_*` name to
+  # `Platform.Plugins.Tools`, which demands plugins.manage, and plugin_call
+  # is for any agent seated in a plugin's background space.
+  def execute("plugin_call", args, context),
+    do: Platform.Federation.PluginCallTool.execute(args, context)
+
+  # Every other `plugin_*` tool: the authoring tools
+  # (`0065-runtime-plugins.md § 8. Authoring path and authority (stage 4)`).
+  # `plugin_call`, the one other core tool with this prefix, is matched above.
+  def execute("plugin_" <> _ = tool, args, context),
+    do: Platform.Plugins.Tools.execute(tool, args, context)
 
   # Every `voice_ask_*` tool (task 01a17b10 stage 4); no other tool name has this prefix.
   def execute("voice_ask_" <> _ = tool, args, context),
@@ -18095,6 +18160,24 @@ defmodule Platform.Federation.ToolSurface do
       end)
     end)
     |> inspect()
+  end
+
+  # meeting_create's retired `slug` argument (task 01a23daf stage 2).
+  defp refuse_meeting_create_slug(args) do
+    case Map.get(args, "slug") do
+      nil ->
+        :ok
+
+      _slug ->
+        {:error,
+         %{
+           error: "meeting_create: slug is not accepted; a meeting's link is its id",
+           code: :slug_not_accepted,
+           recoverable: true,
+           suggestion:
+             "Call again without slug; use the returned slug (the meeting id) to build /meetings/<slug>."
+         }}
+    end
   end
 
   # Parse an optional ISO8601 timestamp argument by name.

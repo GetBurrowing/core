@@ -14,6 +14,7 @@ defmodule Platform.Social.AnalyticsSync do
   use GenServer
   require Logger
   import Ecto.Query
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Social.{Account, Post, Profile}
   alias Platform.Social.Analytics.{AccountScope, Backoff, SyncState, Zernio}
@@ -33,24 +34,69 @@ defmodule Platform.Social.AnalyticsSync do
     defaults = [start: Application.get_env(:platform, :env) == :prod]
     configured = Keyword.merge(defaults, Application.get_env(:social, :analytics_sync, []))
     opts = Keyword.merge(configured, opts)
-    if opts[:start] == true and Keyword.get(opts, :boot_sweep, true), do: send(self(), :sweep)
+
+    # Delayed (jittered), never immediate: a boot sweep that raises during a
+    # database stall crash-loops the worker and spends Social's restart
+    # budget (task 01a2522c).
+    if opts[:start] == true and Keyword.get(opts, :boot_sweep, true) do
+      boot_delay = BackgroundSweep.boot_delay(Keyword.get(opts, :boot_delay_ms, 5_000))
+      Process.send_after(self(), :sweep, boot_delay)
+    end
+
     {:ok, opts}
   end
 
+  # The state stays the option list `init/1` returns. A run of failed sweeps
+  # is counted under `:sweep_failures`, which a successful sweep removes again.
   @impl true
   def handle_info(:sweep, opts) do
     if opts[:start] == true do
-      for org <- connected_orgs() do
-        sync_org(org, opts)
-        sync_followers(org, opts)
-        sync_publications(org, opts)
+      case BackgroundSweep.run(__MODULE__, fn -> timed_sweep(opts) end, opts[:notify]) do
+        {:ok, _} ->
+          Process.send_after(self(), :sweep, Keyword.get(opts, :interval_ms, @interval))
+          opts = Keyword.delete(opts, :sweep_failures)
+          if opts[:notify], do: send(opts[:notify], {:analytics_swept, self()})
+          {:noreply, opts}
+
+        {:error, _exception} ->
+          failures = Keyword.get(opts, :sweep_failures, 0) + 1
+
+          Process.send_after(
+            self(),
+            :sweep,
+            BackgroundSweep.retry_delay(retry_base(opts), failures)
+          )
+
+          {:noreply, Keyword.put(opts, :sweep_failures, failures)}
       end
-
-      Process.send_after(self(), :sweep, Keyword.get(opts, :interval_ms, @interval))
+    else
+      if opts[:notify], do: send(opts[:notify], {:analytics_swept, self()})
+      {:noreply, opts}
     end
+  end
 
-    if opts[:notify], do: send(opts[:notify], {:analytics_swept, self()})
-    {:noreply, opts}
+  defp retry_base(opts) do
+    case Keyword.get(opts, :retry_base_ms, Keyword.get(opts, :interval_ms, @interval)) do
+      ms when is_integer(ms) -> ms
+      _ -> @interval
+    end
+  end
+
+  # Fault seam (task 01a2522c): `:sweep`, a 0-arity function read from this
+  # instance's opts only (never app env), replaces the timed sweep body.
+  defp timed_sweep(opts) do
+    case Keyword.get(opts, :sweep) do
+      sweep when is_function(sweep, 0) -> sweep.()
+      _ -> sweep_orgs(opts)
+    end
+  end
+
+  defp sweep_orgs(opts) do
+    for org <- connected_orgs() do
+      sync_org(org, opts)
+      sync_followers(org, opts)
+      sync_publications(org, opts)
+    end
   end
 
   defp sync_publications(org_id, opts) do

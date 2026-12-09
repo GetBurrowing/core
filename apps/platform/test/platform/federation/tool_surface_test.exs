@@ -203,7 +203,13 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # delegated meeting summary.
       # +1 `design_critique_complete` in `review`: the return path for a
       # critique dispatched to a native Designer.
-      assert length(tools) == 160
+      # +6 the `plugins` bundle (plugin_list, plugin_read_file,
+      # plugin_write_file, plugin_delete_file, plugin_load, plugin_unload),
+      # task 01a241aa stage 4.
+      # +1 read-only `prototype_files` in `prototype` (task 01a246ee stage 1).
+      # +1 `plugin_call` in `messaging` (task 01a249a1 stage 2): ONE generic
+      # entry however many plugins exist; no declared tool name is listed.
+      assert length(tools) == 168
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names
@@ -680,7 +686,7 @@ defmodule Platform.Federation.ToolSurfaceTest do
         )
 
       assert result.name == "Kickoff"
-      assert result.slug == "kickoff"
+      assert result.slug == result.id
       assert result.project_id == project.id
       assert result.status == "scheduled"
       assert is_binary(result.id)
@@ -927,25 +933,69 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert Repo.aggregate(Platform.Meetings.Meeting, :count) == before_count
     end
 
-    test "meeting_create with a colliding explicit slug returns a changeset error, not a crash" do
+    # Task 01a23daf stage 2: a meeting's slug is its id. The explicit `slug`
+    # argument is retired and refused before any write, rather than silently
+    # ignored (meeting_create is not in ToolArguments' strict list).
+
+    test "meeting_create without a slug returns the meeting id as its slug" do
       project = create_project()
 
-      {:ok, _first} =
+      {:ok, result} =
         ToolSurface.execute(
           "meeting_create",
-          %{"project_id" => project.id, "name" => "Retro", "slug" => "retro"},
+          %{"project_id" => project.id, "name" => "Retro"},
           %{}
         )
 
-      {:error, error} =
-        ToolSurface.execute(
-          "meeting_create",
-          %{"project_id" => project.id, "name" => "Another Retro", "slug" => "retro"},
-          %{}
-        )
+      assert result.slug == result.id
+      assert Repo.get!(Platform.Meetings.Meeting, result.id).slug == result.id
+    end
 
-      assert error.error =~ "meeting"
+    test "meeting_create with an explicit slug is refused and creates no meeting" do
+      project = create_project()
+      before_count = Repo.aggregate(Platform.Meetings.Meeting, :count)
+
+      assert {:error, error} =
+               ToolSurface.execute(
+                 "meeting_create",
+                 %{"project_id" => project.id, "name" => "Retro", "slug" => "custom"},
+                 %{}
+               )
+
+      assert error.code == :slug_not_accepted
       assert error.recoverable == true
+      assert error.error == "meeting_create: slug is not accepted; a meeting's link is its id"
+
+      assert error.suggestion ==
+               "Call again without slug; use the returned slug (the meeting id) to build /meetings/<slug>."
+
+      assert Repo.aggregate(Platform.Meetings.Meeting, :count) == before_count
+    end
+
+    test "meeting_create with a reserved slug gets the same refusal, not a changeset error" do
+      project = create_project()
+      before_count = Repo.aggregate(Platform.Meetings.Meeting, :count)
+
+      assert {:error, error} =
+               ToolSurface.execute(
+                 "meeting_create",
+                 %{"project_id" => project.id, "name" => "Guest", "slug" => "g"},
+                 %{}
+               )
+
+      assert error.code == :slug_not_accepted
+      assert error.recoverable == true
+      refute error.error =~ "reserved"
+      assert Repo.aggregate(Platform.Meetings.Meeting, :count) == before_count
+    end
+
+    test "the meeting_create definition no longer lists a slug parameter" do
+      tool = Enum.find(ToolSurface.tool_definitions(), &(&1.name == "meeting_create"))
+
+      refute Map.has_key?(tool.parameters, :slug)
+      refute Map.has_key?(tool.parameters, "slug")
+      assert Map.has_key?(tool.parameters, :project_id)
+      refute tool.limitations =~ "de-duplicated"
     end
 
     test "task_get returns task details" do

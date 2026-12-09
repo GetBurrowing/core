@@ -1075,7 +1075,10 @@ defmodule Platform.InboxTest do
                "mail_priority",
                # Task 01a1934d stage 3: the report notice points at
                # /admin/reports, where it is resolved; opening acknowledges it.
-               "content_report"
+               "content_report",
+               # Task 01a24683 stage 2: the held-update notice points at
+               # /admin/updates, where it is acted on; opening acknowledges it.
+               "update_held"
              ]
 
       assert Inbox.action_kinds() == [
@@ -1886,6 +1889,105 @@ defmodule Platform.InboxTest do
       refute "meeting_briefing" in Platform.Mobile.AppEntities.approval_kinds()
     end
   end
+
+  describe "update_by_source/3 (task 01a24683 stage 2)" do
+    defp held_row!(user, source_id, overrides \\ %{}) do
+      {:ok, item} =
+        Inbox.emit(
+          valid_attrs(
+            user,
+            Map.merge(
+              %{
+                kind: "update_held",
+                source_type: "update_hold",
+                source_id: source_id,
+                title: "An update is waiting for you",
+                body: "Old body",
+                url: "/admin/updates#held"
+              },
+              overrides
+            )
+          )
+        )
+
+      item
+    end
+
+    test "rewrites every row of the source, dismissed or not, and leaves read/dismissed alone" do
+      a = insert_user()
+      b = insert_user()
+      source_id = Ecto.UUID.generate()
+      row_a = held_row!(a, source_id)
+      row_b = held_row!(b, source_id)
+      other = held_row!(a, Ecto.UUID.generate())
+      {:ok, _} = Inbox.dismiss_many(b.id, [row_b.id])
+      {:ok, _} = Inbox.mark_read(row_a.id, a.id)
+      before_a = Repo.get!(Item, row_a.id)
+      before_b = Repo.get!(Item, row_b.id)
+
+      Inbox.subscribe(a.id)
+      Inbox.subscribe(b.id)
+
+      assert {:ok, 2} =
+               Inbox.update_by_source("update_hold", source_id, %{
+                 title: "Replaced by a newer update",
+                 body: nil,
+                 url: "/admin/updates#held"
+               })
+
+      for {row, before} <- [{row_a, before_a}, {row_b, before_b}] do
+        after_row = Repo.get!(Item, row.id)
+        assert after_row.title == "Replaced by a newer update"
+        assert after_row.body == nil
+        assert after_row.read_at == before.read_at
+        assert after_row.dismissed_at == before.dismissed_at
+      end
+
+      assert Repo.get!(Item, other.id).title == "An update is waiting for you"
+      assert_received {:inbox_changed, a_id} when a_id == a.id
+      assert_received {:inbox_changed, b_id} when b_id == b.id
+      refute row_b.id in Enum.map(Repo.all(Inbox.unread_scope(b.id)), & &1.id)
+    end
+
+    test "never inserts and truncates the title like emit/1" do
+      assert {:ok, 0} =
+               Inbox.update_by_source("update_hold", Ecto.UUID.generate(), %{title: "x"})
+
+      assert Repo.aggregate(Item, :count) == 0
+
+      user = insert_user()
+      source_id = Ecto.UUID.generate()
+      row = held_row!(user, source_id)
+
+      {:ok, 1} =
+        Inbox.update_by_source("update_hold", source_id, %{title: String.duplicate("a", 300)})
+
+      title = Repo.get!(Item, row.id).title
+      assert String.length(title) == 255
+      assert String.ends_with?(title, "…")
+    end
+
+    test "source_copy_differs?/3 compares title and body" do
+      user = insert_user()
+      source_id = Ecto.UUID.generate()
+      held_row!(user, source_id)
+
+      refute Inbox.source_copy_differs?("update_hold", source_id, %{
+               title: "An update is waiting for you",
+               body: "Old body"
+             })
+
+      assert Inbox.source_copy_differs?("update_hold", source_id, %{
+               title: "An update is waiting for you",
+               body: nil
+             })
+
+      assert Inbox.source_copy_differs?("update_hold", source_id, %{
+               title: "New",
+               body: "Old body"
+             })
+    end
+  end
 end
 
 defmodule Platform.InboxPushTest do
@@ -2004,7 +2106,9 @@ defmodule Platform.InboxPushTest do
 
   test "push_kinds excludes chat_mention" do
     # Task 01a1934d stage 3: a content report is a row AND a push to admins.
-    assert Inbox.push_kinds() == ~w(task_plan_review review_request_pending content_report)
+    # Task 01a24683 stage 2: so is a held-update notice.
+    assert Inbox.push_kinds() ==
+             ~w(task_plan_review review_request_pending content_report update_held)
   end
 
   describe "briefing_summary/1 (task 01a161f9)" do

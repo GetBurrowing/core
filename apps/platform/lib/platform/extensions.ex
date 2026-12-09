@@ -6,8 +6,9 @@ defmodule Platform.Extensions do
 
   ## Read per call, never captured
 
-  The list is `Application.get_env(:platform, :extensions, [])`, read on
-  EVERY call. No caller may capture any function here into a module
+  The list is the build-time modules, `Application.get_env(:platform,
+  :extensions, [])`, followed by the runtime plugins that are on,
+  `Platform.Plugins.Registry.active/0` (ADR 0065), both read on EVERY call. No caller may capture any function here into a module
   attribute: an attribute is evaluated at compile time, so it would ignore a
   release host's config and a test's `Application.put_env/3` alike (the same
   rule `Platform.Chat.Canvas.Kinds` states for its gated list).
@@ -22,9 +23,17 @@ defmodule Platform.Extensions do
 
   require Logger
 
-  @doc "The configured extension modules, in configuration order."
+  @doc """
+  Every extension: the build-time modules in configuration order, then the
+  runtime plugins that are on, in load order (ADR 0065). Never
+  `Application.put_env/3` the plugin list: the registry is its only source.
+  """
   @spec list() :: [module()]
-  def list, do: Application.get_env(:platform, :extensions, [])
+  def list, do: builtins() ++ Platform.Plugins.Registry.active()
+
+  @doc "The build-time modules only, `config :platform, :extensions`, read per call."
+  @spec builtins() :: [module()]
+  def builtins, do: Application.get_env(:platform, :extensions, [])
 
   @doc "Canvas kind modules every extension contributes."
   @spec canvas_kinds() :: [module()]
@@ -124,12 +133,62 @@ defmodule Platform.Extensions do
   def experiment_metrics,
     do: Enum.reduce(list(), %{}, &Map.merge(&2, &1.experiment_metrics()))
 
-  @doc "Rail destinations every extension contributes (`rail_items/0` is optional)."
+  @doc """
+  Rail destinations every extension contributes (`rail_items/0` is optional).
+
+  A runtime plugin's items (ADR 0065) also carry `:plugin`, the plugin's
+  name, and, when the item names an `icon_path` (an `.svg` under the
+  plugin's `assets/`) that exists, `:icon_url`. A plugin's `hero_icon` class
+  may not exist in core's compiled CSS (Tailwind only emits the icons it
+  scanned), so the rail renders `:icon_url` as a mask, or falls back to a
+  core icon (`PlatformWeb.Components.IconRail.dest_hero_icon/1`). `:key`,
+  `:path` and `:label` are passed through unchanged.
+  """
   @spec rail_items() :: [map()]
   def rail_items do
-    Enum.flat_map(list(), fn ext ->
-      if implements?(ext, :rail_items, 0), do: ext.rail_items(), else: []
-    end)
+    builtin_items =
+      Enum.flat_map(builtins(), fn ext ->
+        if implements?(ext, :rail_items, 0), do: ext.rail_items(), else: []
+      end)
+
+    plugin_items =
+      Enum.flat_map(Platform.Plugins.Registry.active_entries(), fn {name, ext} ->
+        ext |> plugin_rail_items() |> Enum.map(&plugin_rail_item(&1, name))
+      end)
+
+    builtin_items ++ plugin_items
+  end
+
+  # A plugin's callback is the plugin's code: a raise contributes nothing
+  # rather than taking every page's rail down.
+  defp plugin_rail_items(ext) do
+    if implements?(ext, :rail_items, 0) do
+      case ext.rail_items() do
+        items when is_list(items) -> Enum.filter(items, &rail_item?/1)
+        _ -> []
+      end
+    else
+      []
+    end
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
+
+  defp rail_item?(%{key: key, label: label, path: path})
+       when is_atom(key) and is_binary(label) and is_binary(path),
+       do: true
+
+  defp rail_item?(_item), do: false
+
+  defp plugin_rail_item(item, name) do
+    item = item |> Map.put(:plugin, name) |> Map.put_new(:root_only?, false)
+
+    case Platform.Plugins.Assets.icon_url(name, Map.get(item, :icon_path)) do
+      nil -> item
+      url -> Map.put(item, :icon_url, url)
+    end
   end
 
   @doc """
@@ -340,12 +399,13 @@ defmodule Platform.Extensions do
   def live_page_for(_prefix), do: nil
 
   @doc """
-  Every extension's migrations path, in configuration order, without core's.
-  Callers put core's path first: `[core_path | migrations_paths()]`.
+  Every build-time module's migrations path, in configuration order, without
+  core's. Callers put core's path first: `[core_path | migrations_paths()]`.
+  A runtime plugin ships no migrations (ADR 0065), so only `builtins/0` is read.
   """
   @spec migrations_paths() :: [String.t()]
   def migrations_paths do
-    list()
+    builtins()
     |> Enum.map(& &1.migrations_path())
     |> Enum.reject(&is_nil/1)
   end
@@ -362,7 +422,7 @@ defmodule Platform.Extensions do
   """
   @spec assets() :: [{module(), map()}]
   def assets do
-    for ext <- list(), implements?(ext, :assets, 0) do
+    for ext <- builtins(), implements?(ext, :assets, 0) do
       {ext, Map.merge(%{js_hooks: nil, css: nil, tailwind_sources: []}, ext.assets())}
     end
   end
@@ -386,11 +446,21 @@ defmodule Platform.Extensions do
   Returns `:ok` or `{:error, messages}`, one message per clash, each naming
   both owners. Checks what each callback answers NOW: a kind a module lists
   only while its flag is on is checked while it is on.
+
+  `validate/0` checks the build-time modules only (`builtins/0`): runtime
+  plugins are checked one at a time by the plugin loader with `validate/1`,
+  so a plugin that clashes is switched off instead of stopping the boot.
   """
   @spec validate() :: :ok | {:error, [String.t()]}
-  def validate do
-    extensions = list()
+  def validate, do: validate(builtins())
 
+  @doc """
+  `validate/0` over an explicit list of extension modules, in order. When a
+  name clashes, the EARLIER module is named as its owner, so a list ending in
+  the module under test reports that module second.
+  """
+  @spec validate([module()]) :: :ok | {:error, [String.t()]}
+  def validate(extensions) when is_list(extensions) do
     checks = [
       {"tool bundle name", Platform.Federation.ToolSurface.core_bundles(),
        fn ext -> Enum.map(ext.mcp_tool_bundles(), & &1.name) end},

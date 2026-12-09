@@ -277,6 +277,43 @@ describe("Sheet hook focus return", () => {
     expect(more.focus).toHaveBeenCalledTimes(1)
   })
 
+  // A tap, or the iOS app's native tab bar, leaves nothing focus-visible:
+  // the first row takes focus with no ring. WebKit painted one on every open.
+  it("opened by a tap or from outside the page, the first row takes focus without a ring", () => {
+    const firstRow = { focus: vi.fn() }
+    const s = buildSheet({ open: false })
+    s.el.querySelector = (sel) => (sel.includes("[href]") ? firstRow : FakeNode.prototype.querySelector.call(s.el, sel))
+    document.activeElement = document.body
+    s.hook.mounted()
+    s.el.dataset.open = "true"
+    s.hook.updated()
+    expect(firstRow.focus).toHaveBeenCalledWith({ focusVisible: false })
+  })
+
+  it("opened from the keyboard, the first row keeps its focus ring", () => {
+    const more = { focus: vi.fn(), matches: (sel) => sel === ":focus-visible" }
+    const firstRow = { focus: vi.fn() }
+    const s = buildSheet({ open: false })
+    s.el.querySelector = (sel) => (sel.includes("[href]") ? firstRow : FakeNode.prototype.querySelector.call(s.el, sel))
+    document.activeElement = more
+    s.hook.mounted()
+    s.el.dataset.open = "true"
+    s.hook.updated()
+    expect(firstRow.focus).toHaveBeenCalledWith({ focusVisible: true })
+  })
+
+  it("a focused trigger that is not focus-visible (a pointer focused it) opens without a ring", () => {
+    const more = { focus: vi.fn(), matches: () => false }
+    const firstRow = { focus: vi.fn() }
+    const s = buildSheet({ open: false })
+    s.el.querySelector = (sel) => (sel.includes("[href]") ? firstRow : FakeNode.prototype.querySelector.call(s.el, sel))
+    document.activeElement = more
+    s.hook.mounted()
+    s.el.dataset.open = "true"
+    s.hook.updated()
+    expect(firstRow.focus).toHaveBeenCalledWith({ focusVisible: false })
+  })
+
   it("a trigger that unmounted does not throw", () => {
     const gone = {
       focus: () => {

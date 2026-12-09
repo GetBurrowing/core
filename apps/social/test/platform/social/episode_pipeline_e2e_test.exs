@@ -30,6 +30,7 @@ defmodule Platform.Social.EpisodePipelineE2ETest do
        profile_ids: [w.profile.id],
        interval_ms: 10,
        boot_sweep: true,
+       boot_delay_ms: 10,
        notify: self()}
     )
   end

@@ -1,0 +1,3 @@
+#!/bin/sh
+# sshd ForceCommand of burrow-support-agent (core task 01a232d8 stage 4).
+exec /opt/burrow/bin/burrow-support-shell --agent

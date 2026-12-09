@@ -1,0 +1,178 @@
+<div class="flex h-full min-h-0 flex-col">
+  <.breadcrumb segments={[
+    %{label: "Admin", navigate: ~p"/admin"},
+    %{label: "Headquarters", navigate: nil}
+  ]} />
+  <div class="flex items-center justify-between border-b border-edge px-4 py-3">
+    <h1 class="text-sm font-semibold uppercase tracking-widest text-base-content">
+      Admin · Headquarters
+    </h1>
+  </div>
+
+  <div class="flex-1 min-h-0 overflow-y-auto p-4 clears-tab-bar">
+    <div class="mx-auto max-w-2xl space-y-6" data-role="headquarters-page">
+      <section class="space-y-1" data-role="hq-link">
+        <h2 class="text-base font-semibold text-base-content">Headquarters</h2>
+        <%= if @hq.status == "linked" do %>
+          <p class="text-sm text-base-content" data-role="link-line">
+            Linked to {@hq.hq_name}
+            <span class="text-secondary">
+              · linked by {@hq.linked_by || "an operator"} on {date(@hq.linked_at)}
+            </span>
+          </p>
+        <% else %>
+          <p class="text-sm text-secondary" data-role="unlinked-line">
+            Unlinked by {@hq.unlinked_by || "an operator"} on {date(@hq.unlinked_at)}
+          </p>
+        <% end %>
+        <p class="text-sm text-base-content" data-role="last-update" data-state={@hq.update_state}>
+          <%= case @hq.update_state do %>
+            <% :failing -> %>
+              <.mark kind={:failing} />
+              <span class="text-secondary">Last update to headquarters:</span>
+              {if @hq.last_update_at,
+                do: Platform.Rollup.Coverage.time(@hq.last_update_at),
+                else: "none yet"} · updates failing since {Platform.Rollup.Coverage.time(
+                @hq.failing_since
+              )}
+            <% :late -> %>
+              <.mark kind={:late} />
+              <span class="text-secondary">Last update to headquarters:</span>
+              {Platform.Rollup.Coverage.time(@hq.last_update_at)} ({Platform.Rollup.Status.ago(
+                @hq.last_update_at,
+                @now
+              )})
+            <% :current -> %>
+              <span class="text-secondary">Last update to headquarters:</span>
+              {Platform.Rollup.Coverage.time(@hq.last_update_at)}
+            <% :none -> %>
+              <span class="text-secondary">Last update to headquarters:</span> none yet
+          <% end %>
+        </p>
+        <p :if={not @hq.sending?} class="text-sm text-secondary" data-role="not-sending">
+          Not sending to headquarters right now.
+        </p>
+      </section>
+
+      <section class="space-y-2" data-role="hq-scope">
+        <h2 class="text-base font-semibold text-base-content">What headquarters receives</h2>
+        <p class="text-sm text-base-content">All channels, pages and journal</p>
+        <p class="text-sm text-secondary" data-role="never-sent">
+          Never sent: {@never_sent_line}
+        </p>
+
+        <ul :if={@limits != []} class="space-y-1" data-role="limit-rows">
+          <li :for={l <- @limits} class="text-sm text-base-content" data-role="limit-row">
+            <.mark kind={:limit} glyph="ⓘ" /> Limited: {category_words(l.category)}
+            <span class="text-secondary">
+              · set by {l.set_by || "an admin"} on {date(l.set_at)}
+            </span>
+          </li>
+        </ul>
+
+        <div class="space-y-1 pt-2" data-role="category-limits">
+          <h3 class="text-sm font-semibold text-base-content">Limit a whole category</h3>
+          <ul class="divide-y divide-edge">
+            <li
+              :for={{category, label} <- @categories}
+              class="flex flex-wrap items-center justify-between gap-2 py-1.5"
+            >
+              <span class="text-sm text-base-content">{label}</span>
+              <%= if limit = @category_limits[category] do %>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost border border-edge"
+                  phx-click="remove_limit"
+                  phx-value-id={limit.id}
+                  data-role="remove-limit"
+                >
+                  Remove limit
+                </button>
+              <% else %>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost border border-edge"
+                  phx-click="limit"
+                  phx-value-category={category}
+                  data-role="set-limit"
+                >
+                  Limit
+                </button>
+              <% end %>
+            </li>
+          </ul>
+        </div>
+
+        <div class="space-y-1 pt-2" data-role="channel-limits">
+          <h3 class="text-sm font-semibold text-base-content">Limit a channel</h3>
+          <p :if={@channels == []} class="text-sm text-secondary">No channels yet.</p>
+          <ul class="divide-y divide-edge">
+            <li
+              :for={c <- @channels}
+              class="flex flex-wrap items-center justify-between gap-2 py-1.5"
+              data-role="channel-row"
+            >
+              <span class="text-sm text-base-content break-words">{c.name}</span>
+              <%= if c.limit do %>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost border border-edge"
+                  phx-click="remove_limit"
+                  phx-value-id={c.limit.id}
+                  data-role="remove-limit"
+                >
+                  Remove limit
+                </button>
+              <% else %>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost border border-edge"
+                  phx-click="limit"
+                  phx-value-category="space"
+                  phx-value-target_id={c.id}
+                  data-role="set-limit"
+                >
+                  Limit
+                </button>
+              <% end %>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="space-y-2" data-role="hq-ledger">
+        <h2 class="text-base font-semibold text-base-content">Received by headquarters</h2>
+        <.feed_export />
+        <.async_result :let={ledger} assign={@ledger}>
+          <:loading>
+            <p class="text-sm text-secondary">Reading the ledger…</p>
+          </:loading>
+          <:failed>
+            <p class="text-sm text-base-content">The ledger can't be read right now.</p>
+          </:failed>
+          <p :if={ledger == []} class="text-sm text-secondary" data-role="ledger-empty">
+            Nothing has been sent to headquarters yet.
+          </p>
+          <ul class="divide-y divide-edge">
+            <li
+              :for={b <- ledger}
+              class="flex flex-wrap items-center justify-between gap-2 py-1.5"
+              data-role="ledger-row"
+            >
+              <span class="text-sm text-secondary tabular-nums">
+                {Platform.Rollup.Coverage.time(b.sent_at)} · {items_sent(b.item_count)}
+              </span>
+              <a
+                href={~p"/admin/headquarters/batches/#{b.id}"}
+                class="text-sm text-base-content underline"
+                download
+              >
+                View
+              </a>
+            </li>
+          </ul>
+        </.async_result>
+      </section>
+    </div>
+  </div>
+</div>

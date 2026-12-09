@@ -247,4 +247,67 @@ defmodule PlatformWeb.MeetingEditLiveTest do
       assert deliveries() == before
     end
   end
+
+  # ── An open meeting page follows a rename (task 01a23daf round 2) ────────
+  #
+  # The edit is broadcast only on the project topic. A page loaded straight
+  # onto `/meetings/<slug>` used to hold no subscription to it, and when the
+  # shell held one (the viewer in a call) its hook halted the event, so the
+  # page kept the old name in its h1 and its tab title.
+
+  describe "an open meeting page" do
+    test "shows another member's rename live, h1 and tab title", ctx do
+      meeting = meeting!(ctx, name: "Planning")
+
+      {:ok, page, html} =
+        live(conn_for(ctx.invitee), "/meetings/#{meeting.slug}?no_autojoin=true")
+
+      assert html =~ "Planning"
+      assert page_title(page) == "Meeting · Planning"
+
+      assert {:ok, _} =
+               Meetings.update_meeting_for_user(
+                 meeting.id,
+                 %{name: "Planning v2 Q4"},
+                 ctx.organizer
+               )
+
+      assert_receive {:meeting_updated, %Meeting{}, _}
+      assert render(page) =~ "Planning v2 Q4"
+      assert page_title(page) == "Meeting · Planning v2 Q4"
+
+      # A fresh load reads the new name too.
+      {:ok, fresh, _} =
+        live(conn_for(ctx.invitee), "/meetings/#{meeting.slug}?no_autojoin=true")
+
+      assert page_title(fresh) == "Meeting · Planning v2 Q4"
+    end
+
+    # The in-call shape: the shell owns the project subscription
+    # (`MeetingPresenceEvents.owns_update?/1`), which halts project events
+    # in its hook. An edit to the meeting this page shows still reaches it.
+    test "follows the rename while the shell owns the project subscription", ctx do
+      meeting = meeting!(ctx, name: "Planning")
+
+      {:ok, page, _} =
+        live(conn_for(ctx.invitee), "/meetings/#{meeting.slug}?no_autojoin=true")
+
+      :sys.replace_state(page.pid, fn state ->
+        put_in(state.socket.assigns[:meeting_project_sub], {ctx.project.id, true})
+      end)
+
+      assert PlatformWeb.MeetingPresenceEvents.owns_update?(:sys.get_state(page.pid).socket)
+
+      assert {:ok, _} =
+               Meetings.update_meeting_for_user(
+                 meeting.id,
+                 %{name: "Planning v2 Q4"},
+                 ctx.organizer
+               )
+
+      assert_receive {:meeting_updated, %Meeting{}, _}
+      assert render(page) =~ "Planning v2 Q4"
+      assert page_title(page) == "Meeting · Planning v2 Q4"
+    end
+  end
 end

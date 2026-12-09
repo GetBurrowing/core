@@ -230,7 +230,8 @@ defmodule Platform.Chat.AttentionRouter do
 
   For a channel or group, the stored `chat_spaces.agent_attention_policy`;
   NULL (and every other kind) falls back to the kind default: channel
-  `on_mention`, group `collaborative`, DM and execution `directed`. The
+  `on_mention`, group `collaborative`, DM, execution and background
+  `directed`. The
   policy is a property of the SPACE (task 01a1557a-8f80 stage 1), so the
   participant argument is not read.
   """
@@ -247,6 +248,7 @@ defmodule Platform.Chat.AttentionRouter do
   defp default_for_kind("dm"), do: "directed"
   defp default_for_kind("group"), do: "collaborative"
   defp default_for_kind("execution"), do: "directed"
+  defp default_for_kind("background"), do: "directed"
   defp default_for_kind(_), do: "on_mention"
 
   # ── GenServer callbacks ─────────────────────────────────────────────────────
@@ -806,14 +808,17 @@ defmodule Platform.Chat.AttentionRouter do
   def caller_suppressed?(%{metadata: %{"attention" => "none"}}), do: true
   def caller_suppressed?(_), do: false
 
-  @untrusted_inbound_sources ~w(email_inbound federation_inbound)
+  @untrusted_inbound_sources ~w(email_inbound federation_inbound support_inbound)
 
   @doc """
   True for a message whose text came from OUTSIDE this install and was posted
   by a system participant on its behalf: `metadata["source"]` is
   `"email_inbound"` (the Email module's inbound poller, task 01a0cf21
   stage 3) or `"federation_inbound"` (a peer install's shared-space message,
-  `Platform.Federation.Peers.Ingest`, task 01a0d90f stage 5). Such a message
+  `Platform.Federation.Peers.Ingest`, task 01a0d90f stage 5) or
+  `"support_inbound"` (a vendor support agent's message, stamped by
+  `Platform.SupportAccess.stamp_message_source/1`, task 01a232d8 stage 3,
+  ADR 0064). Such a message
   never produces an agent routing decision, and never fires a chat-pattern
   responsibility (`Platform.Responsibilities.Router`).
   """
@@ -1034,6 +1039,23 @@ defmodule Platform.Chat.AttentionRouter do
     end
   end
 
+  # Background (a plugin's space, task 01a246e2): every awake agent the plugin
+  # seated hears an un-mentioned message, as an execution assignee does; the
+  # plugin's requests name nobody. Not when an agent wrote it (rule 8: two
+  # seated agents must not loop on each other's replies). No roster check:
+  # the plugin seats its agents directly, as a DM does.
+  defp route_awake_no_mention(
+         %Space{kind: "background"},
+         %Message{author_participant_type: author_type},
+         agent_recipients,
+         _wake,
+         _roster
+       ) do
+    if author_type == "agent",
+      do: [],
+      else: Enum.map(agent_recipients, &%{participant_id: &1.id, reason: :directed})
+  end
+
   # Channel / group (and any other non-DM kind): the mutex holder, then the
   # space's attention policy (moduledoc rule 8).
   defp route_awake_no_mention(%Space{} = space, message, agent_recipients, wake, roster) do
@@ -1229,8 +1251,14 @@ defmodule Platform.Chat.AttentionRouter do
     # nothing and eliminates the flake. The notification itself is built by
     # `push_notification/5` (pure apart from one branding-row read for the
     # app name), which tests call directly.
+    # A hidden kind (background) never pushes to a person (`PeopleVisible`,
+    # task 01a246e2 stage 2).
     if not (Application.get_env(:platform, :env) == :test and
               notifications_module() == Platform.Notifications) and
+         Platform.Chat.PeopleVisible.visible?(space,
+           kinds: Platform.Chat.PeopleVisible.reachable_kinds(),
+           marker: false
+         ) and
          push_recipient_may_read?(recipient, space.id) do
       send = fn ->
         attachments = if blank?(message.content), do: message_attachments(message.id), else: []

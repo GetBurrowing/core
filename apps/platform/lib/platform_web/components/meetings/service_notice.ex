@@ -35,8 +35,19 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   `not in canvas, proposed` in `refusal_line/4`, which wait on a canvas
   revision. A refusal is never a Retry: retrying cannot succeed until the
   reason is fixed.
+
+  ## The install's normal setup is quiet (task 01a23a63)
+
+  A room seeded on the device tier because the install has no server
+  transcription route (`ServiceState.baseline?/1`), and an assistant seeded
+  offline because the install has no meeting voice runtime and no backup
+  (`ServiceState.assistant_baseline?/1`), are not degradations: no notice,
+  no mark and no condition label. A real fall or stop drops the flag in
+  `ServiceState` and reads as before.
   """
   use Phoenix.Component
+
+  alias Platform.Meetings.ServiceState
 
   @tier_rank %{down: 0, reduced: 1, switched: 2}
   @area_rank %{connection: 0, audio: 1, video: 2, transcription: 3, assistant: 4}
@@ -301,8 +312,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     notice(id, t[:since])
   end
 
-  defp transcription_notice(%{tier: :reduced} = t, _rec),
-    do: notice(:transcription_device, t[:since])
+  defp transcription_notice(%{tier: :reduced} = t, _rec) do
+    if ServiceState.baseline?(t), do: nil, else: notice(:transcription_device, t[:since])
+  end
 
   # The server transcriber is gone and every participant's device is about to
   # take over (MeetingServiceHooks starts the recognizers on this state): the
@@ -329,8 +341,17 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   defp assistant_notice(%{tier: :switched} = a), do: notice(:assistant_backup, a[:since])
   defp assistant_notice(%{tier: :reduced} = a), do: notice(:assistant_cant_speak, a[:since])
-  defp assistant_notice(%{tier: :down} = a), do: notice(:assistant_offline, a[:since])
+
+  defp assistant_notice(%{tier: :down} = a) do
+    if ServiceState.assistant_baseline?(a), do: nil, else: notice(:assistant_offline, a[:since])
+  end
+
   defp assistant_notice(_), do: nil
+
+  # Either service map: the transcription baseline (reduced, on the device)
+  # or the assistant baseline (down). The two shapes never overlap.
+  defp baseline?(service),
+    do: ServiceState.baseline?(service) or ServiceState.assistant_baseline?(service)
 
   @doc "Severity order: tier, then connection, audio, video, transcription, assistant."
   @spec order([notice()]) :: [notice()]
@@ -355,15 +376,24 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   @doc """
   The tier mark a control carries while its state is reduced or down (a
-  switched state leaves none): `:reduced`, `:down` or nil.
+  switched state leaves none): `:reduced`, `:down` or nil. A baseline
+  service (the install's normal setup) carries none.
   """
   @spec mark_tier(map() | nil) :: :reduced | :down | nil
+  def mark_tier(%{baseline: true} = service) do
+    if baseline?(service), do: nil, else: mark_tier(Map.delete(service, :baseline))
+  end
+
   def mark_tier(%{tier: :down, reason: :transcriber_absent}), do: :reduced
   def mark_tier(%{tier: tier}) when tier in [:reduced, :down], do: tier
   def mark_tier(_), do: nil
 
   @doc "The Transcription control's accessible label, stating the condition."
   @spec transcription_label(map() | nil) :: String.t() | nil
+  def transcription_label(%{baseline: true} = t) do
+    if ServiceState.baseline?(t), do: nil, else: transcription_label(Map.delete(t, :baseline))
+  end
+
   def transcription_label(%{tier: :down, reason: :transcriber_absent}),
     do: "Transcription, running on your device, accuracy may be lower"
 
@@ -375,6 +405,12 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
 
   @doc "The Meeting Assistant tile's accessible label for a reduced or down state."
   @spec assistant_label(map() | nil) :: String.t() | nil
+  def assistant_label(%{baseline: true} = a) do
+    if ServiceState.assistant_baseline?(a),
+      do: nil,
+      else: assistant_label(Map.delete(a, :baseline))
+  end
+
   def assistant_label(%{tier: :reduced}), do: "Meeting Assistant, can't speak right now"
   def assistant_label(%{tier: :down}), do: "Meeting Assistant, offline"
   def assistant_label(_), do: nil

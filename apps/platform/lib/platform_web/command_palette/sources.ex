@@ -84,7 +84,7 @@ defmodule PlatformWeb.CommandPalette.Sources do
     {tabs, more} = Sidebar.rows(access_scope, root_user)
 
     Enum.map(tabs, &module_item(&1, IconRail.tab_icon(&1.key, false))) ++
-      Enum.map(more, &module_item(&1, Map.get(&1, :hero_icon) || "hero-puzzle-piece")) ++
+      Enum.map(more, &module_item(&1, IconRail.dest_hero_icon(&1))) ++
       [module_item(%{key: :settings, label: "Settings", path: "/settings"}, "hero-cog-6-tooth")]
   end
 

@@ -27,6 +27,7 @@ defmodule PlatformWeb.AppApiController do
   alias Platform.Chat.AttachmentStorage
   alias Platform.Chat.ExternalScope
   alias Platform.Chat.Participant
+  alias Platform.Chat.PeopleVisible
   alias Platform.Chat.Space
   alias Platform.Chat.UploadLimits
   alias Platform.Mobile
@@ -143,24 +144,25 @@ defmodule PlatformWeb.AppApiController do
     # told apart without a query per space.
     rows =
       from(s in Space,
+        as: :space,
         join: p in Participant,
         on: p.space_id == s.id,
         left_join: o in Org,
         on: o.id == s.org_id,
         where:
           p.participant_type == "user" and p.participant_id == ^user.id and
-            is_nil(s.archived_at) and s.kind != "execution",
+            is_nil(s.archived_at),
         order_by: [asc: s.name, asc: s.inserted_at],
         distinct: true,
         select: {s, o.id, o.name}
       )
+      # Every kind people reach but execution, minus a space another surface
+      # owns (task 01a1eab6 stage 3): the one people-visible rule, so a hidden
+      # kind (background) never reaches the app (task 01a246e2 stage 2).
+      |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds() -- ["execution"])
       |> ExternalScope.scope_spaces(Access.Scope.for_user(user))
       |> Repo.all()
 
-    # A space owned by another surface is not a chat conversation, so the
-    # app's space list leaves it out (`Chat.rail_visible?/1`, task 01a1eab6
-    # stage 3).
-    rows = Enum.filter(rows, &Chat.rail_visible?(elem(&1, 0)))
     spaces = Enum.map(rows, &elem(&1, 0))
     agents_by_space = agents_by_space(Enum.map(spaces, & &1.id))
     participants_by_space = participants_for_naming(spaces)

@@ -88,12 +88,14 @@ defmodule Platform.Federation.ToolCall do
     case authorize(canonical, runtime) do
       {:error, %{code: :feedback_disabled}} = disabled ->
         record(call_id, name, args, runtime, opts, started, disabled)
+        support_audit(runtime, canonical, args, disabled)
         disabled
 
       :ok ->
         context = args |> build_context(runtime) |> Map.put(:tool_call_id, call_id)
         result = canonical |> ToolArguments.dispatch(args, context) |> normalize()
         record(call_id, name, args, runtime, opts, started, result)
+        support_audit(runtime, canonical, args, result)
         # The designer's super agent loop watches a handful of tool calls
         # (a prototype published, a design job finished). A cheap name check;
         # the rest runs off this process.
@@ -102,8 +104,23 @@ defmodule Platform.Federation.ToolCall do
 
       {:error, :forbidden} ->
         record(call_id, name, args, runtime, opts, started, :denied)
+        support_audit(runtime, canonical, args, :denied)
         {:error, :forbidden}
     end
+  end
+
+  # A vendor support agent's call (task 01a232d8 stage 3, ADR 0064) is
+  # audited as `support.tool_call` in the hash-chained support trail BEFORE
+  # the call returns: name, argument sha256 and outcome, never values.
+  defp support_audit(runtime, name, args, result) do
+    outcome =
+      case result do
+        :denied -> "denied"
+        {:ok, _} -> "ok"
+        _ -> "error"
+      end
+
+    Platform.SupportAccess.record_tool_call(runtime, name, args, outcome)
   end
 
   # `feedback_submit` while feedback is off (task 01a1a6a5 stage 6): the tool

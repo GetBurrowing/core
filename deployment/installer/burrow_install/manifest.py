@@ -84,6 +84,9 @@ SHARING_KEYS = ("feedback", "usage_counts", "friction_reports", "help_channel_re
 # "download": the host fetches it at first boot from a pinned URL and checks
 # its sha256 (bin/burrow-fetch-model, registry.EMBEDDINGS_MODEL_SOURCE).
 MODEL_SOURCES = ("operator", "download")
+# [support] access_default (core task 01a1b362 stage 3): core's
+# SUPPORT_ACCESS_DEFAULT, where exactly "on" seeds the switch on.
+SUPPORT_ACCESS_DEFAULTS = ("on", "off")
 # The meeting intent classifier's install-level model (core task 01a1e5da
 # stage 4): core's Platform.Meetings.IntentModel providers. No default: unset
 # leaves meeting intent off unless the classifier's agent brings its own model.
@@ -265,6 +268,13 @@ SCHEMA = {
     "feedback": {
         "enabled": Field("bool"),
     },
+    # Runtime plugins (core ADR 0065). NO default: core's prod release loads
+    # plugins from /data/platform/plugins when PLATFORM_PLUGINS_DIR is unset,
+    # so absent or true renders nothing and every existing manifest renders
+    # byte-unchanged. Only an explicit false renders the off switch.
+    "plugins": {
+        "enabled": Field("bool"),
+    },
     # Sharing with Burrow (core task 01a1b678 stage 1): one switch per
     # `Platform.Sharing.registry/0` key. NO defaults: an absent key renders
     # exactly what it rendered before this table existed, so an existing
@@ -286,6 +296,26 @@ SCHEMA = {
     # Web Push (VAPID) keys for core (core task 01a10315 stage 1).
     "push": {
         "vapid": _enum(VAPID_MODES, "off"),
+    },
+    # Vendor support access (core task 01a1b362 stage 3, ADR 0059). The vendor's
+    # support system passes this block; nothing in code renders it by default.
+    # ABSENT (validate.validate sets it to None) renders nothing at all, so
+    # every manifest written before it renders byte-unchanged and core refuses
+    # every grant (no vendor key: the grant route is a 404).
+    "support": {
+        # Seeds core's switch at FIRST migrate only (SUPPORT_ACCESS_DEFAULT).
+        "access_default": _enum(SUPPORT_ACCESS_DEFAULTS, "off"),
+        # Display name only (SUPPORT_VENDOR_NAME).
+        "vendor_name": _str(),
+        # The PUBLIC halves of the grant-signing keys (SUPPORT_VENDOR_KEYS).
+        "vendor_grant_keys": ArrayOf({"kid": _str(), "public_key": _str()}),
+        # The SSH user CA's PUBLIC key (ssh-ed25519 only). Set, the host gets
+        # the burrow-support user, sshd drop-in and principals command; two
+        # lines (newline-separated) during a CA rollover.
+        "ssh_user_ca": _str(),
+        # INSTALL_ID, "this install's id as the vendor knows it". Unset, it
+        # is install.name.
+        "install_id": _str(),
     },
 }
 

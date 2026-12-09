@@ -207,7 +207,24 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # this exemption must be revisited when those land — either the
     # scanner call sites wrap in `rescue DBConnection.OwnershipError`
     # or the test-injection seam swaps in a stub.
-    "lib/platform/security/sweeper.ex"
+    "lib/platform/security/sweeper.ex",
+
+    # `Platform.Plugins.ChangeAnnouncer.announce/3` (task 01a2445a stage 4;
+    # moved out of `Platform.Plugins.Tools` by task 01a2450d stage 2)
+    # gives the cluster's peers who changed a plugin, then broadcasts
+    # `{:plugin_changed, name, :changed_by}`. The spawned body makes
+    # `:plugins_peer_rpc` calls (`:erpc` in production, where the peer's
+    # loader sets an in-memory status in its own process on its own node)
+    # and one PubSub broadcast; it never calls `Repo`. In test env the rpc
+    # stand-ins only send messages or call a registry-scoped loader whose
+    # `put_status_local` writes no row. Its own `rescue`/`catch` logs and
+    # drops every failure. Exercised by the "who changed it" cases in
+    # test/platform/plugins/tools_test.exs (async: false, drained by
+    # DataCase's `await_supervised_writes/1`). The entry is narrowed to the
+    # module that holds only this spawn, and
+    # test/platform/plugins/change_announcer_source_test.exs keeps `Repo`
+    # out of it, since this audit is path-based and never reads for `Repo`.
+    "lib/platform/plugins/change_announcer.ex"
   ]
 
   # Explicit list of `:start_*` flags the Platform.Application boot
@@ -219,7 +236,11 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
   # the belt-and-braces pair; the braces half is the runtime
   # `Application.get_env` assertion further down.
   @expected_disabled_flags [
+    :start_support_access_sweeper,
     :start_instruction_pack_poller,
+    # Task 01a2522c — module application watch. No Repo; tests start their
+    # own instance with explicit apps.
+    :start_module_app_watch,
     :start_calendar_refresh,
     :start_attention_router,
     :start_system_event_scheduler,
@@ -344,6 +365,10 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # intake records from its own process. Tests call
     # `Intake.retry_pending/1` directly or start their own named instance.
     :start_feedback_intake_sweeper,
+
+    # Task 01a24683 stage 1 — the updates HoldWatcher writes update_holds
+    # from its own process. Tests call `HoldWatcher.sweep/1` directly.
+    :start_update_hold_watcher,
 
     # Completion retries belong to explicit lifecycle fixtures; the ambient
     # singleton must never query another DataCase sandbox.

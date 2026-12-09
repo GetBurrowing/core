@@ -19,9 +19,11 @@ Regenerate golden files after an intended change with
 and review the diff.
 """
 
+import base64
 import contextlib
 import copy
 import difflib
+import gzip
 import io
 import os
 import re
@@ -30,6 +32,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.dirname(HERE)
@@ -47,8 +50,8 @@ from render_identity_scan import identity_scan_text
 from burrow_install import registry, templates
 from burrow_install.__main__ import main
 from burrow_install.manifest import SHARING_KEYS, load
-from burrow_install.render import TARGETS, RenderError, build, plan, render
-from burrow_install.secrets import parse_env_file
+from burrow_install.render import TARGETS, RenderError, build, compose_text, plan, render
+from burrow_install.secrets import markers, parse_env_file
 from burrow_install.validate import validate
 
 MEMORY_OFF = os.path.join(RENDER_FIXTURES, "single-host-memory-off.toml")
@@ -77,6 +80,9 @@ GOLDEN_CASES = {
     "do-droplet": os.path.join(RENDER_FIXTURES, "do-droplet.toml"),
     # The s-4vcpu-8gb droplet (task 01a18f76): size_tier = "medium".
     "do-droplet-8gb": os.path.join(RENDER_FIXTURES, "do-droplet-8gb.toml"),
+    # do-droplet plus a [support] block (task 01a1b362 stage 3); test_support.py
+    # covers the rest.
+    "do-droplet-support": os.path.join(RENDER_FIXTURES, "do-droplet-support.toml"),
     # A NEW install's manifest (core task 01a1b678): [sharing] all true.
     "single-host-sharing-on": os.path.join(RENDER_FIXTURES, "single-host-sharing-on.toml"),
 
@@ -86,10 +92,15 @@ GOLDEN_CASES = {
     # test_meetings_relay_render.py covers the rest.
     "do-droplet-meetings-relay": os.path.join(RENDER_FIXTURES, "do-droplet-meetings-relay.toml"),
 }
+# The core commit a support render fetches its host scripts from at first
+# boot (burrow_install/host_files.py): fixed, so goldens do not move per
+# commit, and the installer CI container has no git to read one from.
+GOLDEN_HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
 # images.source = "registry" cases need a (fake) pull credential to render.
 GOLDEN_REGISTRY_AUTH = {
     "do-droplet": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
     "do-droplet-8gb": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
+    "do-droplet-support": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
     "do-droplet-meetings": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
     "do-droplet-meetings-relay": os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
 }
@@ -187,13 +198,36 @@ class PositiveControlMixin:
 # ---------------------------------------------------------------------------
 
 
+_GZ_ENTRY = re.compile(
+    r'^(    encoding: "gz\+b64"\n)    content: "([A-Za-z0-9+/=]+)"$', re.MULTILINE
+)
+
+
+def decode_gz_entries(text):
+    """user-data with every gz+b64 write_files content shown decoded.
+
+    Golden files keep the scripts readable and do not depend on one zlib's
+    exact deflate stream; test_support.py checks the encoded bytes decode to
+    the shipped scripts exactly.
+    """
+
+    def show(match):
+        body = gzip.decompress(base64.b64decode(match.group(2))).decode("utf-8")
+        lines = ["      " + line if line else "" for line in body[:-1].split("\n")]
+        return match.group(1) + "    content (gz+b64, shown decoded): |\n" + "\n".join(lines)
+
+    return _GZ_ENTRY.sub(show, text)
+
+
 class GoldenTest(PositiveControlMixin, unittest.TestCase):
     def check_golden(self, case):
         redacted = build(
             manifest_from(GOLDEN_CASES[case]),
             registry_auth=GOLDEN_REGISTRY_AUTH.get(case),
             customer_secrets=GOLDEN_CUSTOMER_SECRETS.get(case),
+            host_files_ref=GOLDEN_HOST_FILES_REF,
         ).redacted()
+        redacted = {rel: decode_gz_entries(text) for rel, text in redacted.items()}
         golden_dir = os.path.join(GOLDEN, case)
         if os.environ.get("BURROW_INSTALL_UPDATE_GOLDEN") == "1":
             shutil.rmtree(golden_dir, ignore_errors=True)
@@ -238,6 +272,9 @@ class GoldenTest(PositiveControlMixin, unittest.TestCase):
 
     def test_golden_do_droplet_8gb(self):
         self.check_golden("do-droplet-8gb")
+
+    def test_golden_do_droplet_support(self):
+        self.check_golden("do-droplet-support")
 
     def test_golden_single_host_sharing_on(self):
         self.check_golden("single-host-sharing-on")
@@ -1383,14 +1420,13 @@ class FeedbackRenderTest(PositiveControlMixin, unittest.TestCase):
     def build_kwargs(self, path):
         for case, fixture in GOLDEN_CASES.items():
             if fixture == path:
-                kwargs = {}
+                kwargs = {"host_files_ref": GOLDEN_HOST_FILES_REF}
                 if case in GOLDEN_REGISTRY_AUTH:
                     kwargs["registry_auth"] = GOLDEN_REGISTRY_AUTH[case]
                 if case in GOLDEN_CUSTOMER_SECRETS:
                     kwargs["customer_secrets"] = GOLDEN_CUSTOMER_SECRETS[case]
-                if kwargs:
-                    return kwargs
-        return {}
+                return kwargs
+        return {"host_files_ref": GOLDEN_HOST_FILES_REF}
 
     def core_block(self, rendered):
         return _compose_services(rendered.files["compose.yaml"][0])["core-platform"]
@@ -1464,6 +1500,64 @@ class FeedbackRenderTest(PositiveControlMixin, unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# [plugins] enabled (core task 01a243c5 stage 3, ADR 0065)
+
+
+class PluginsRenderTest(unittest.TestCase):
+    """Runtime plugins are on by default in core's prod release, so the
+    installer renders nothing for them unless the manifest says
+    ``[plugins] enabled = false``, which renders exactly one line,
+    ``PLATFORM_PLUGINS_DIR: "off"``, into core-platform's environment."""
+
+    LINE = 'PLATFORM_PLUGINS_DIR: "off"'
+    NAME = "PLATFORM_PLUGINS_DIR"
+
+    def render(self, path, plugins=None):
+        raw = copy.deepcopy(load(path))
+        if plugins is not None:
+            raw["plugins"] = plugins
+        return build(valid(raw), **FeedbackRenderTest().build_kwargs(path))
+
+    def test_enabled_false_renders_off_into_core_platform_only(self):
+        for case, path in GOLDEN_CASES.items():
+            with self.subTest(case=case):
+                rendered = self.render(path, {"enabled": False})
+                compose = rendered.files["compose.yaml"][0]
+                services = _compose_services(compose)
+                self.assertIn(self.LINE, services["core-platform"])
+                self.assertEqual(compose.count(self.NAME), 1)
+                for service, block in services.items():
+                    if service != "core-platform":
+                        self.assertNotIn(self.NAME, block, f"{service} carries {self.NAME}")
+                self.assertNotIn(self.NAME, rendered.files["secrets.env"][0])
+
+    def test_absent_or_true_renders_no_plugins_name_anywhere(self):
+        for case, path in GOLDEN_CASES.items():
+            for plugins in (None, {"enabled": True}):
+                with self.subTest(case=case, plugins=plugins):
+                    self.assertNotIn(self.NAME, all_text(self.render(path, plugins)))
+
+    def test_true_renders_byte_identical_to_absent(self):
+        for case, path in GOLDEN_CASES.items():
+            with self.subTest(case=case):
+                # compose.yaml carries every non-secret env line; secrets.env
+                # holds freshly generated values, so it differs per render.
+                absent = self.render(path).files["compose.yaml"][0]
+                on = self.render(path, {"enabled": True}).files["compose.yaml"][0]
+                self.assertTrue(on == absent, f"{case}: enabled = true changed compose.yaml")
+
+    def test_false_differs_from_absent_by_exactly_that_line(self):
+        for case, path in GOLDEN_CASES.items():
+            with self.subTest(case=case):
+                off = self.render(path, {"enabled": False}).files["compose.yaml"][0]
+                absent = self.render(path).files["compose.yaml"][0]
+                added = [line for line in off.splitlines() if line not in absent.splitlines()]
+                removed = [line for line in absent.splitlines() if line not in off.splitlines()]
+                self.assertEqual([line.strip() for line in added], [self.LINE])
+                self.assertEqual(removed, [])
+
+
+# ---------------------------------------------------------------------------
 # [sharing] (core task 01a1b678 stage 1)
 
 
@@ -1490,7 +1584,7 @@ class SharingRenderTest(PositiveControlMixin, unittest.TestCase):
             raw.setdefault("backup", {})["hosted_opt_out"] = True
         if sharing is not None:
             raw["sharing"] = sharing
-        return build(valid(raw))
+        return build(valid(raw), host_files_ref=GOLDEN_HOST_FILES_REF)
 
     def core_block(self, rendered):
         return _compose_services(rendered.files["compose.yaml"][0])["core-platform"]
@@ -1653,3 +1747,143 @@ class SystemMailRenderTest(unittest.TestCase):
         self.assertIn(
             ("invalid_enum", "system_mail.smtp_tls"), self.invalid({**self.TABLE, "smtp_tls": "ssl"})
         )
+
+
+class ComposeTextTest(unittest.TestCase):
+    """render.compose_text (support enable-host's comparison) is build()'s compose.yaml.
+
+    Every single-host fixture that names no customer secret: the same text,
+    and no unresolved ``{secret:...}`` / ``{customer:...}`` marker in it.
+    """
+
+    REGISTRY_AUTH = os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json")
+
+    def fixtures(self):
+        out = []
+        for name in sorted(os.listdir(RENDER_FIXTURES)):
+            if not name.endswith(".toml"):
+                continue
+            m = manifest_from(os.path.join(RENDER_FIXTURES, name))
+            if m["install"]["target"] != "single-host" or plan(m).customer_refs:
+                continue
+            out.append((name, m))
+        return out
+
+    def test_compose_text_equals_the_rendered_compose_yaml(self):
+        cases = self.fixtures()
+        self.assertGreater(len(cases), 0, "no single-host fixture without customer secrets")
+        self.assertIn("do-droplet-support.toml", [name for name, _m in cases])
+        for name, m in cases:
+            with self.subTest(fixture=name):
+                text = compose_text(m)
+                rendered = build(
+                    m, registry_auth=self.REGISTRY_AUTH, host_files_ref=GOLDEN_HOST_FILES_REF
+                )
+                self.assertEqual(text, rendered.files["compose.yaml"][0])
+                self.assertEqual(markers(text), [])
+
+
+# ---------------------------------------------------------------------------
+# database image pinned by digest (core task 01a2557e stage 1)
+# ---------------------------------------------------------------------------
+
+MAC_LITE_EXAMPLE = os.path.join(REPO, "deployment", "examples", "mac-lite.install.toml")
+PINNED_POSTGRES = re.compile(r"^docker\.io/pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$")
+# A deliberate upgrade's override: any other digest (a fixture value).
+OVERRIDE_POSTGRES = "docker.io/pgvector/pgvector@sha256:" + "0123456789abcdef" * 4
+LOCAL_BACKUP = {"target": "local-path", "path": "/var/backups/burrow"}
+
+
+class DatabaseImagePinTest(TempDirMixin, unittest.TestCase):
+    """core-postgres runs a digest, never a floating tag.
+
+    A stateful service changes image only through the deliberate upgrade step
+    (images.refs.core-postgres). The pg16 tag was republished on a new Debian
+    base, so a tag would let a fresh pull put a different C library under an
+    existing data directory. The backup helper runs the same image.
+    """
+
+    def renders(self, refs=None):
+        """{case: Rendered} for every render fixture (each also with a
+        local-path backup, so backup.conf renders) and both mac examples."""
+        byo_secrets = os.path.join(self.tmp, "byo-customer.env")
+        with open(byo_secrets, "w", encoding="utf-8") as handle:
+            handle.write("OWN_LLM_API_KEY=k\n")
+        out = {}
+        for name in sorted(os.listdir(RENDER_FIXTURES)):
+            if not name.endswith(".toml"):
+                continue
+            case = name[: -len(".toml")]
+            raw = copy.deepcopy(load(os.path.join(RENDER_FIXTURES, name)))
+            if refs:
+                raw.setdefault("images", {}).setdefault("refs", {}).update(refs)
+            kwargs = {
+                "registry_auth": GOLDEN_REGISTRY_AUTH.get(case)
+                or os.path.join(RENDER_FIXTURES, "do-droplet-registry-auth.json"),
+                "customer_secrets": GOLDEN_CUSTOMER_SECRETS.get(case)
+                or (byo_secrets if case == "byo-endpoint" else None),
+                "host_files_ref": GOLDEN_HOST_FILES_REF,
+            }
+            out[case] = build(valid(raw), **kwargs)
+            raw["backup"] = dict(LOCAL_BACKUP)
+            out[case + "+backup"] = build(valid(raw), **kwargs)
+        detectors = {"lan": lambda: "192.0.2.10", "tailnet": lambda: "100.64.0.10"}
+        with mock.patch.dict(registry.MEDIA_IP_DETECTORS, detectors):
+            for case, path in (("mac", MAC_EXAMPLE), ("mac-lite", MAC_LITE_EXAMPLE)):
+                raw = copy.deepcopy(load(path))
+                if refs:
+                    raw.setdefault("images", {}).setdefault("refs", {}).update(refs)
+                out[case] = build(
+                    valid(raw),
+                    customer_secrets=os.path.join(RENDER_FIXTURES, "mac-customer.env"),
+                    registry_auth=os.path.join(RENDER_FIXTURES, "mac-registry-auth.json"),
+                )
+        return out
+
+    @staticmethod
+    def postgres_image(rendered):
+        block = compose_service_block(rendered.files["compose.yaml"][0], "core-postgres")
+        match = re.search(r'^    image: "([^"]*)"$', block, re.MULTILINE)
+        if not match:
+            raise AssertionError("no image line in the core-postgres service")
+        return match.group(1)
+
+    @staticmethod
+    def helper_image(rendered):
+        conf = rendered.files.get("backup.conf")
+        if conf is None:
+            return None
+        lines = [line for line in conf[0].split("\n") if line.startswith("HELPER_IMAGE=")]
+        if len(lines) != 1:
+            raise AssertionError(f"backup.conf has {len(lines)} HELPER_IMAGE lines")
+        return lines[0].split("=", 1)[1]
+
+    def test_core_postgres_image_is_digest_pinned(self):
+        renders = self.renders()
+        # Positive controls: every fixture rendered, the mac pair rendered, and
+        # the backup variants carried a backup.conf to check.
+        fixtures = [n for n in os.listdir(RENDER_FIXTURES) if n.endswith(".toml")]
+        self.assertEqual(len(renders), 2 * len(fixtures) + 2)
+        self.assertIn("mac-lite", renders)
+        with_backup = [case for case, r in renders.items() if "backup.conf" in r.files]
+        self.assertGreaterEqual(len(with_backup), len(fixtures))
+        for case, rendered in sorted(renders.items()):
+            with self.subTest(render=case):
+                image = self.postgres_image(rendered)
+                self.assertRegex(image, PINNED_POSTGRES)
+                self.assertEqual(image, getattr(registry, "POSTGRES_IMAGE", None))
+                helper = self.helper_image(rendered)
+                if helper is not None:
+                    self.assertEqual(helper, image)
+
+    def test_images_refs_core_postgres_still_overrides_the_pin(self):
+        # The override is the deliberate-upgrade knob (render.plan): it must win
+        # over the pin in compose.yaml and in the backup helper alike.
+        renders = self.renders(refs={"core-postgres": OVERRIDE_POSTGRES})
+        self.assertGreater(len(renders), 2)
+        for case, rendered in sorted(renders.items()):
+            with self.subTest(render=case):
+                self.assertEqual(self.postgres_image(rendered), OVERRIDE_POSTGRES)
+                helper = self.helper_image(rendered)
+                if helper is not None:
+                    self.assertEqual(helper, OVERRIDE_POSTGRES)

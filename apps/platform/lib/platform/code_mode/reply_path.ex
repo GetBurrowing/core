@@ -25,7 +25,14 @@ defmodule Platform.CodeMode.ReplyPath do
     * a runtime whose harness does not own the reply path (a federated
       runtime, or a managed `claude_code` / `codex` runtime answering
       through its channel client) posts from a script as before;
-    * which tools a runtime may call, list or describe is unchanged.
+    * which tools a runtime may call, list or describe is unchanged;
+    * `plugin_call` (and its code-mode forms `burrow.plugin.<name>.<tool>`
+      and `burrow.plugin_call`, task 01a249a1 stage 3) is NOT a posting
+      tool, so a runtime whose harness owns the reply path can make plugin
+      calls from a script. A plugin's declared function that posts does so
+      with `Platform.Plugins.Spaces.post/3`, as the plugin's own per-space
+      system participant, never as the agent, so it cannot become a second
+      agent reply.
 
   ## The predicate
 

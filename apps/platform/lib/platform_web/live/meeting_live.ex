@@ -253,6 +253,8 @@ defmodule PlatformWeb.MeetingLive do
   import PlatformWeb.Components.Meetings.MeetingDetail,
     only: [meeting_detail_body: 1, meeting_detail_actions: 1]
 
+  import PlatformWeb.Components.Meetings.MoveMeeting, only: [project_row: 1, move_dialog: 1]
+
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
@@ -288,6 +290,7 @@ defmodule PlatformWeb.MeetingLive do
   alias PlatformWeb.Components.Meetings.IntentsCollapse
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.MeetingLive.LiveInvites
+  alias PlatformWeb.MeetingLive.MoveMeeting, as: MoveState
   alias PlatformWeb.PublicSite
   alias PlatformWeb.SpaceTopics
 
@@ -666,6 +669,92 @@ defmodule PlatformWeb.MeetingLive do
      |> seed_calendar_now()}
   end
 
+  # `/meetings/<slug>` plus the `?tab=` deep-link when one was given, so an
+  # id link patched to its canonical slug keeps the rail tab it asked for.
+  defp canonical_meeting_path(slug, %{"tab" => tab}) when is_binary(tab),
+    do: ~p"/meetings/#{slug}?#{[tab: tab]}"
+
+  defp canonical_meeting_path(slug, _params), do: ~p"/meetings/#{slug}"
+
+  # An id-fallback hit (the resolved slug is not the URL segment) becomes
+  # `{:patch, slug}` only when that slug resolves to the SAME meeting for
+  # the same viewer. Otherwise (`:ambiguous`, or any other answer) the fetch
+  # result passes through unchanged and the page renders on the id URL, so
+  # the patch can never land the viewer on a URL that does not open this
+  # meeting. The id URL re-enters with the same answer, so it cannot loop.
+  defp canonical_slug_patch({:ok, %{id: id, slug: canonical}} = fetched, viewer, segment)
+       when is_binary(canonical) and canonical != segment do
+    case Meetings.fetch_meeting_for_user(viewer, canonical) do
+      {:ok, %{id: ^id}} -> {:patch, canonical}
+      _ -> fetched
+    end
+  end
+
+  defp canonical_slug_patch(fetched, _viewer, _segment), do: fetched
+
+  # The tab title names the meeting in one of the shapes this module
+  # assigns ("Meeting · <name>", "Join <name>", "<name>"). A rename swaps
+  # the name inside whichever shape is up; any other title is left alone.
+  defp retitle(title, old_name, new_name) when is_binary(title) and old_name != new_name do
+    case title do
+      "Meeting · " <> ^old_name -> "Meeting · " <> new_name
+      "Join " <> ^old_name -> "Join " <> new_name
+      ^old_name -> new_name
+      _ -> title
+    end
+  end
+
+  defp retitle(title, _old_name, _new_name), do: title
+
+  # The room's Project row (task 01a23c2b stage 3), in the title's details
+  # popover. Not on the chrome-less member surface (`chrome_mode: :none`),
+  # whose external viewers may not move a meeting and are not shown the
+  # org's project names.
+  defp sync_room_move(%{assigns: %{chrome_mode: :none}} = socket, _viewer), do: socket
+
+  defp sync_room_move(%{assigns: %{meeting: %Meeting{} = meeting}} = socket, %User{} = viewer),
+    do: MoveState.sync(socket, meeting, viewer)
+
+  defp sync_room_move(socket, _viewer), do: socket
+
+  @doc false
+  # The room's `:meeting_move`, or nil when the page shows no row (guest,
+  # chrome-less surface, or a map left over for another meeting).
+  def room_move(%{meeting: %Meeting{id: id}, meeting_move: %{meeting_id: id} = move}), do: move
+  def room_move(_assigns), do: nil
+
+  @doc false
+  def toggle_room_details do
+    JS.toggle(to: "#meeting-details-popover")
+    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#meeting-title-button")
+  end
+
+  @doc false
+  def hide_room_details do
+    JS.hide(to: "#meeting-details-popover")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#meeting-title-button")
+  end
+
+  @doc false
+  def close_room_details, do: hide_room_details() |> JS.focus(to: "#meeting-title-button")
+
+  # The project topic is shared: `ShellLive`'s `MeetingPresenceEvents`
+  # takes it while the viewer is in a call, and the index takes one per
+  # project. `Phoenix.PubSub` registers duplicates, so a second subscribe
+  # would deliver every event twice; take it only when this pid holds none.
+  # When the shell took it first, its hook passes `{:meeting_updated, _, _}`
+  # for the meeting this page shows on to `handle_info/2`.
+  defp subscribe_project_meetings_once(project_id) when is_binary(project_id) do
+    topic = Meetings.project_meetings_topic(project_id)
+
+    if topic not in Registry.keys(Platform.PubSub, self()),
+      do: Meetings.subscribe_to_project_meetings(project_id)
+
+    :ok
+  end
+
+  defp subscribe_project_meetings_once(_project_id), do: :ok
+
   # Seed the index-mode defaults so the current heex (which falls through
   # to the `:else` index branch when `@meeting == nil`) doesn't crash
   # on a bare guest failure state. Stage 4 will add a `:state`-branch cond
@@ -962,7 +1051,9 @@ defmodule PlatformWeb.MeetingLive do
         _ -> socket
       end
 
-    case Meetings.fetch_meeting_for_user(socket.assigns[:current_user_record], slug) do
+    viewer = socket.assigns[:current_user_record]
+
+    case viewer |> Meetings.fetch_meeting_for_user(slug) |> canonical_slug_patch(viewer, slug) do
       # A DENIED MOUNT MUST NOT BOUNCE OFF THE CHROME-LESS SURFACE (task
       # 019fb955-f8b1 stage 5). The shell branches below `push_navigate` to
       # `/meetings`, which is right for an internal viewer and wrong for a
@@ -1031,6 +1122,24 @@ defmodule PlatformWeb.MeetingLive do
       # sets up is already in place for this meeting; the tab was assigned
       # above, and access was re-checked by the fetch just made. The index
       # clause sets `:meeting` to nil, so index -> room still runs the setup.
+      # AN ID LINK BECOMES THE CANONICAL SLUG LINK (task 01a23daf stage 3).
+      # `fetch_meeting_for_user/2` falls back to the meeting id when the
+      # segment is not a slug, so `/meetings/<id>` opens a legacy name-slug
+      # meeting. Replace the URL with `/meetings/<slug>` (keeping `?tab=`)
+      # before any room setup: the patch re-enters this clause with the
+      # slug, which runs the setup once, and `MeetingBarPresence`, which
+      # matches the path against `/meetings/<slug>` exactly, keeps
+      # recognising the room. No visual change.
+      #
+      # ONLY when the slug resolves back to this meeting for this viewer
+      # (round 2 of the same task): a legacy name slug two orgs share is
+      # `:ambiguous` for a viewer in both, and patching there bounced the
+      # one unambiguous address to the ambiguity flash. Such a viewer keeps
+      # the id URL; `canonical_slug_patch/3` decides.
+      {:patch, canonical} ->
+        {:noreply,
+         push_patch(socket, to: canonical_meeting_path(canonical, params), replace: true)}
+
       {:ok, %{id: id}} when is_binary(id) and id == socket.assigns.meeting.id ->
         {:noreply, socket}
 
@@ -1108,6 +1217,13 @@ defmodule PlatformWeb.MeetingLive do
               end
 
             Phoenix.PubSub.subscribe(Platform.PubSub, meeting_topic(meeting.id))
+
+            # The meeting's own edits (round 2 of task 01a23daf): an edit is
+            # broadcast only on the project topic, which a page loaded
+            # straight onto `/meetings/<slug>` never took, so a rename never
+            # reached an open page. Once per pid; see
+            # `subscribe_project_meetings_once/1`.
+            subscribe_project_meetings_once(meeting.project_id)
 
             # Intents-collapse bar (task 019f70b8 stage 7). Subscribed
             # unconditionally rather than behind the role gate: the gate can
@@ -1344,7 +1460,7 @@ defmodule PlatformWeb.MeetingLive do
               socket
           end
 
-        {:noreply, apply_two_up_rail_default(socket)}
+        {:noreply, socket |> sync_room_move(viewer) |> apply_two_up_rail_default()}
     end
   end
 
@@ -2147,13 +2263,42 @@ defmodule PlatformWeb.MeetingLive do
 
   def delete_attrs(_cancel, _meeting), do: nil
 
+  @doc """
+  The Project row's `:meeting_move` for `meeting` (task 01a23c2b stage 3),
+  or nil when it is synced to another meeting or none.
+  """
+  def move_attrs(%{meeting_id: id} = move, %Meeting{id: id}), do: move
+  def move_attrs(_move, _meeting), do: nil
+
   defp sync_meeting_cancel(socket) do
     target = cancel_target_id(socket.assigns)
 
-    case socket.assigns[:meeting_cancel] do
-      %{meeting_id: ^target} -> socket
-      _ -> assign(socket, :meeting_cancel, build_meeting_cancel(socket, target))
-    end
+    socket =
+      case socket.assigns[:meeting_cancel] do
+        %{meeting_id: ^target} -> socket
+        _ -> assign(socket, :meeting_cancel, build_meeting_cancel(socket, target))
+      end
+
+    sync_index_move(socket, target)
+  end
+
+  # The /meetings detail's Project row (task 01a23c2b stage 3) follows the
+  # same selection as Cancel. The room keeps its own (`sync_room_move/2`):
+  # a page showing a meeting is never re-pointed by the index's selection.
+  # An external member of the listing gets no row: they may never move a
+  # meeting, and the row would name the org's project to them.
+  defp sync_index_move(%{assigns: %{meeting: %Meeting{}}} = socket, _target), do: socket
+
+  defp sync_index_move(%{assigns: %{viewer_external?: true}} = socket, _target),
+    do: MoveState.seed(socket)
+
+  defp sync_index_move(socket, target) do
+    meeting =
+      target &&
+        (Enum.find(socket.assigns[:meetings] || [], &(&1.id == target)) ||
+           Enum.find(socket.assigns[:calendar_week_meetings] || [], &(&1.id == target)))
+
+    MoveState.sync(socket, meeting, socket.assigns[:current_user_record])
   end
 
   defp build_meeting_cancel(_socket, nil),
@@ -3902,6 +4047,28 @@ defmodule PlatformWeb.MeetingLive do
     end
   end
 
+  # ── Move to another project (task 01a23c2b stage 3) ─────────────────────
+  #
+  # `PlatformWeb.Components.Meetings.MoveMeeting`'s events, in the room and
+  # in the /meetings detail. No meeting id is carried or read: the target is
+  # the meeting this page shows or the viewer's own SELECTION, synced into
+  # `:meeting_move`. `move_meeting` goes straight to
+  # `Meetings.move_meeting_for_user/3`, which re-checks everything; the
+  # dialog's state and the row's `can_move` are not consulted.
+  def handle_event("move_meeting_open", _params, socket),
+    do: {:noreply, MoveState.open(socket)}
+
+  def handle_event("move_meeting_pick", params, socket),
+    do: {:noreply, MoveState.pick(socket, params["project_id"])}
+
+  def handle_event("move_meeting_close", _params, socket),
+    do: {:noreply, MoveState.close(socket)}
+
+  def handle_event("move_meeting", params, socket) do
+    {:noreply,
+     MoveState.submit(socket, params["project_id"], socket.assigns[:current_user_record])}
+  end
+
   # ── Delete meeting (task 01a1b281 stage 4) ──────────────────────────────
   #
   # `PlatformWeb.Components.Meetings.DeleteMeeting`'s three events, under the
@@ -4785,6 +4952,32 @@ defmodule PlatformWeb.MeetingLive do
     {:noreply, socket}
   end
 
+  # A move settled (task 01a23c2b stage 3). Done: the dialog closes with
+  # `Moved from <A>.` and the page takes the new project with no navigation
+  # (the link is unchanged). Refused: the dialog stays open with the reason.
+  def handle_async(:move_meeting, result, socket) do
+    viewer = socket.assigns[:current_user_record]
+
+    case MoveState.settle(socket, result) do
+      {:ok, moved, socket} ->
+        case socket.assigns[:meeting] do
+          %Meeting{id: id} = current when id == moved.id ->
+            subscribe_project_meetings_once(moved.project_id)
+
+            {:noreply,
+             socket
+             |> assign(:meeting, %{current | project_id: moved.project_id})
+             |> sync_room_move(viewer)}
+
+          _ ->
+            {:noreply, socket |> reload_index_meetings() |> sync_meeting_cancel()}
+        end
+
+      {:error, socket} ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async(:cancel_meeting, result, socket) do
     socket =
       case result do
@@ -5439,10 +5632,45 @@ defmodule PlatformWeb.MeetingLive do
       # broadcast struct does not.
       %Meeting{id: id} = current when id == meeting.id ->
         fields = [:name, :description, :scheduled_start_at, :scheduled_end_at, :ical_sequence]
-        {:noreply, assign(socket, :meeting, Map.merge(current, Map.take(meeting, fields)))}
+        merged = Map.merge(current, Map.take(meeting, fields))
+
+        {:noreply,
+         socket
+         |> assign(:meeting, merged)
+         |> assign(:page_title, retitle(socket.assigns[:page_title], current.name, merged.name))}
 
       _ ->
         handle_info({:meeting_rescheduled, meeting}, socket)
+    end
+  end
+
+  # A move to another project (task 01a23c2b stage 2). It is broadcast on
+  # both projects' topics, so a viewer subscribed to both hears it twice;
+  # both clauses are idempotent. The open meeting page takes the new
+  # `project_id` (only that column: the page's row carries preloads) and
+  # keeps the move in `:meeting_moved` for the Project row to name; the
+  # index re-lists as for any other lifecycle event.
+  #
+  # Stage 3: the Project row follows (`MoveState.sync/3`) and names the move
+  # (`MoveState.note_move/4`, m5 or m8). The room also takes the NEW
+  # project's topic, so a second move by someone else still reaches it.
+  def handle_info({:meeting_moved, %Meetings.Meeting{} = meeting, %{} = move}, socket) do
+    viewer = socket.assigns[:current_user_record]
+
+    case socket.assigns[:meeting] do
+      %Meeting{id: id} = current when id == meeting.id ->
+        subscribe_project_meetings_once(meeting.project_id)
+
+        {:noreply,
+         socket
+         |> assign(:meeting, %{current | project_id: meeting.project_id})
+         |> assign(:meeting_moved, move)
+         |> sync_room_move(viewer)
+         |> MoveState.note_move(meeting, move, viewer)}
+
+      _ ->
+        {:noreply, socket} = handle_info({:meeting_rescheduled, meeting}, socket)
+        {:noreply, MoveState.note_move(socket, meeting, move, viewer)}
     end
   end
 
@@ -8365,39 +8593,70 @@ defmodule PlatformWeb.MeetingLive do
   defp status_bucket("cancelled"), do: :ended
   defp status_bucket(_), do: :upcoming
 
-  # An instant room, started now for the default duration, and the viewer
-  # taken into it. The commit is `Meetings.Scheduling.create_with_invites/2`
-  # (task 01a1b8a5 stage 1), shared with `Platform.Calendar.Authoring`; with
-  # no staged invitees it is a plain create. The retired create sheet's
-  # `:stay`/`:calendar` modes and its form/invite assigns went with the sheet
-  # (task 01a1b8a5 stage 5).
-  defp start_instant_room(socket, name, project_id) do
-    starts_at = DateTime.utc_now()
+  @doc """
+  Starts an instant room now, for the default duration, and takes the
+  viewer into it. Returns a `handle_event/3` reply.
 
-    case Platform.Meetings.Scheduling.create_with_invites(
-           %{
-             project_id: project_id,
-             created_by_user_id: socket.assigns.user_id,
-             name: name,
-             scheduled_start_at: starts_at,
-             scheduled_end_at: DateTime.add(starts_at, @default_duration_minutes * 60, :second)
-           },
-           []
-         ) do
-      {:ok, meeting, _undelivered} ->
-        # Burrow personal context (task 01a111bb): the meeting id only.
-        # LiveView flushes pending events before a navigation.
+  The meetings list's "Start a room now" (`start_room`, with the typed name
+  and chosen project) calls it. `PlatformWeb.CalendarLive`'s Meet now draws
+  its own failure line, so it calls `create_instant_room/3` and
+  `enter_instant_room/2` directly; both share the one create path.
+
+  The commit is `Platform.Meetings.create_instant_room/1`, the one
+  instant-room create path (it also seats the creator in the room's chat).
+  The creator is `:user_id` when the socket carries it (MeetingLive), else
+  `:current_user_record` (CalendarLive). On failure the list's sheet stays
+  open with its reason, and a flash carries the failure for a caller
+  without the sheet. A caller that draws its own failure calls
+  `create_instant_room/3` and `enter_instant_room/2` instead.
+  """
+  def start_instant_room(socket, name, project_id) do
+    case create_instant_room(instant_room_creator_id(socket), name, project_id) do
+      {:ok, meeting} ->
         {:noreply,
          socket
          |> assign(show_new_room: false, new_room_error: nil)
-         |> PlatformWeb.NativeDonation.push("meeting_started", %{meeting_id: meeting.id})
-         |> push_navigate(to: ~p"/meetings/#{meeting.slug}")}
+         |> enter_instant_room(meeting)}
 
       {:error, _reason} ->
-        # The sheet stays open with a reason, so the viewer can retry.
+        # The sheet stays open with a reason, so the viewer can retry; the
+        # flash reaches a caller that has no sheet.
         {:noreply,
-         assign(socket, show_new_room: true, new_room_error: "Could not start the room.")}
+         socket
+         |> assign(show_new_room: true, new_room_error: "Could not start the room.")
+         |> put_flash(:error, "Couldn't start a room. Try again.")}
     end
+  end
+
+  @doc """
+  Create an instant room named `name` in `project_id` for `creator_id`,
+  starting now for the default duration: `{:ok, meeting}` or
+  `{:error, reason}`, with nothing drawn. Through
+  `Platform.Meetings.create_instant_room/1`.
+  """
+  def create_instant_room(creator_id, name, project_id) do
+    starts_at = DateTime.utc_now()
+
+    Platform.Meetings.create_instant_room(%{
+      project_id: project_id,
+      created_by_user_id: creator_id,
+      name: name,
+      scheduled_start_at: starts_at,
+      scheduled_end_at: DateTime.add(starts_at, @default_duration_minutes * 60, :second)
+    })
+  end
+
+  @doc "Take the viewer into a room `create_instant_room/3` just made."
+  def enter_instant_room(socket, meeting) do
+    # Burrow personal context (task 01a111bb): the meeting id only.
+    # LiveView flushes pending events before a navigation.
+    socket
+    |> PlatformWeb.NativeDonation.push("meeting_started", %{meeting_id: meeting.id})
+    |> push_navigate(to: ~p"/meetings/#{meeting.slug}")
+  end
+
+  defp instant_room_creator_id(socket) do
+    socket.assigns[:user_id] || socket.assigns.current_user_record.id
   end
 
   # Which project an instant room defaults to (the "Start a room now"

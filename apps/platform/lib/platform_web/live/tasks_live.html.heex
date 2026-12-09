@@ -335,6 +335,15 @@
     current_user_id={@current_user_id}
   />
 
+  <%!-- Mark Done confirm for an in_review task (task 01a23eab stage 3). --%>
+  <.live_component
+    module={PlatformWeb.Tasks.MarkDoneComponent}
+    id="tasks-mark-done"
+    access_scope={@access_scope}
+    selected_task={@selected_task}
+    current_user_id={@current_user_id}
+  />
+
   <%!-- New-Task creation (task 01a008f6 stage 6): the mobile create FAB,
        the bottom-sheet form and the :task_attachments upload all live in
        PlatformWeb.Tasks.TaskCreateComponent. The header split-button above

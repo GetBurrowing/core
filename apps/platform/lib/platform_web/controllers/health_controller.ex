@@ -1,6 +1,8 @@
 defmodule PlatformWeb.HealthController do
   use PlatformWeb, :controller
 
+  require Logger
+
   alias Platform.Meetings.Readiness
   alias Platform.SignInAdmin.Config, as: KeyConfig
 
@@ -25,10 +27,12 @@ defmodule PlatformWeb.HealthController do
   #
   # Host updater (task 01a1b7b6 stage 3): when the updater is installed, the
   # body also carries `update: %{channel, auto_update, last_result,
-  # last_checked_at, last_rollback}` (`Platform.Updates.health_summary/0`), so
-  # a fleet dashboard can read update state without a key. It never carries
-  # an image digest, a path or a request id, and is absent when the updater
-  # is not installed. Status stays 200 and `status`/`commit` are unchanged.
+  # last_checked_at, last_rollback, held}` (`Platform.Updates.health_summary/0`),
+  # so a fleet dashboard can read update state without a key. `held` (task
+  # 01a24683 stage 1) is null or `%{since, changes, last_try, last_try_at}`
+  # for a release the updater is holding. It never carries an image digest,
+  # a path or a request id, and is absent when the updater is not installed.
+  # Status stays 200 and `status`/`commit` are unchanged.
   #
   # Meetings readiness (task 01a223a2 stage 1): the body also carries
   # `meetings: %{status, pieces: %{name => state word}}` from the cached
@@ -39,6 +43,20 @@ defmodule PlatformWeb.HealthController do
   # `%{state, reason}`. A wrong key gets the plain body. Status stays 200 and
   # `status` stays "ok" whatever the meetings state: a broken meeting piece
   # must never make a status-only probe restart a working core.
+  #
+  # Optional modules (task 01a252b4): when the build configures modules, the
+  # body also carries `modules: %{app_name => "running" | "stopped"}`
+  # (`Platform.ModuleAppWatch.states/0`), read from the configured extensions
+  # and `Application.started_applications/0`. A module not in the build is
+  # absent, never "stopped"; with no modules the key is omitted, so a
+  # core-only body is unchanged. Status stays 200 and `status` stays "ok"
+  # whatever a module's state: a stopped module leaves core serving, so it
+  # must not make a status-only probe restart core. See
+  # 0055-extension-contract-and-build-time-modules.md § A module cannot halt the node
+  #
+  # If the read itself raises, `modules` is "unavailable" (never dropped, which
+  # would read as a build with no modules) and one warning names only the
+  # exception module.
   def index(conn, params) do
     body = %{
       status: "ok",
@@ -50,6 +68,13 @@ defmodule PlatformWeb.HealthController do
       case Platform.Updates.health_summary() do
         %{} = update -> Map.put(body, :update, update)
         nil -> body
+      end
+
+    body =
+      case module_states() do
+        :unavailable -> Map.put(body, :modules, "unavailable")
+        states when map_size(states) > 0 -> Map.put(body, :modules, states)
+        _ -> body
       end
 
     body =
@@ -78,6 +103,23 @@ defmodule PlatformWeb.HealthController do
     Readiness.public_view(Readiness.summary())
   rescue
     _ -> %{status: "down", pieces: %{}}
+  end
+
+  # The reader is `Platform.ModuleAppWatch.states/0`; the app-env override
+  # exists only so a test can inject a failing read.
+  defp module_states do
+    reader =
+      Application.get_env(
+        :platform,
+        :health_module_states_reader,
+        &Platform.ModuleAppWatch.states/0
+      )
+
+    reader.()
+  rescue
+    e ->
+      Logger.warning("health: module state read failed: #{inspect(e.__struct__)}")
+      :unavailable
   end
 
   defp key_matches?(conn),

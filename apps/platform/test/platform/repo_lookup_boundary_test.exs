@@ -112,6 +112,22 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a23287 stage 3: `export/1` casts a batch id (an operator argument, and a download route param from stage 5 on) with Platform.UUID.cast/1 before `Repo.get(SentBatch)`; a malformed id is `{:error, :not_found}`"},
+    {"platform/rollup/ledger.ex", :get, "SentBatch", 1, :must_cast,
+     "task 01a23287 stage 3: `export/1` reaches `Repo.get(SentBatch, uuid)` only with the id Platform.UUID.cast/1 returned"},
+    {"platform/rollup/intake.ex", :get, "Child", 2, :safe_internal,
+     "task 01a23287 stage 3: `rollup_children`'s primary key `child_install_id` is a :string column (`Platform.Rollup.Child`), so Repo.get cannot raise Ecto.Query.CastError on any binary; the id comes from the parent link answer or a matched child row"},
+    {"platform/rollup/limits.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a23287 stage 1: (1) `check_target/2` casts a space limit's `target_id` (a LiveView event value from stage 5 on) with Platform.UUID.cast/1 before the `s.id == ^id` exists? query, and a malformed id is `{:error, :not_a_channel}`; (2) `fetch/1` casts `clear/2`'s limit id before `Repo.get(RollupLimit)`, and a malformed id is `{:error, :not_found}`. Pinned by limits_test.exs \"malformed ids are refused, not raised\""},
+    {"platform/rollup/limits.ex", :get, "RollupLimit", 1, :must_cast,
+     "task 01a23287 stage 1: `fetch/1` reaches `Repo.get(RollupLimit, id)` only with the id Platform.UUID.cast/1 returned; a malformed id is nil, so `clear/2` answers `{:error, :not_found}`"},
+    {"platform/rollup/entries.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a23287 stage 5, moved out of rollup_live.ex at deploy: `get_entry/1` casts its id (the `/rollup/entries/:id` URL path segment from RollupLive's `:entry` action) with Platform.UUID.cast/1 before `Repo.get(Entry)`; a malformed id is nil and renders the 'isn't at headquarters any more' page, never a raise"},
+    {"platform/rollup/entries.ex", :get, "Entry", 1, :must_cast,
+     "task 01a23287 stage 5, moved out of rollup_live.ex at deploy: `get_entry/1` reaches `Repo.get(Entry, uuid)` only with the id Platform.UUID.cast/1 returned"},
+    {"platform/rollup/entries.ex", :get, "FeedItem", 1, :safe_internal,
+     "task 01a23287 stage 5, moved out of rollup_live.ex at deploy: `get_feed_item/1`'s only caller is RollupLive.hit_href/1, which passes the `id` of a `Platform.Rollup.Search.search/1` hit of kind message, which that query selects from `rollup_feed_items.id` (a UUIDv7 primary key), so it is canonical by construction; no URL or event value reaches it"},
     {"platform_web/live/admin_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`handle_event(\"agent_usage_resume\")` guards the LiveView `agent_id` param before it reaches Agent's UUIDv7 primary key; a malformed id is a flash, not a raise"},
     {"platform_web/components/agent_usage_panel.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -214,8 +230,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "owned_event/2 guards the LiveView event id with Platform.UUID.valid?/1 before its owner-constrained Repo.get_by"},
     {"platform/calendar.ex", :get_by, "FeedToken", 1, :safe_internal,
      "feed_scope/1 accepts a 43-byte token and hashes it to a 32-byte binary; Repo.get_by compares token_hash, a binary field rather than a UUID"},
-    {"platform/calendar.ex", :platform_uuid_guard, "-", 5, :must_cast,
-     "get_event/2 and owned_event/2 guard event ids; authorize_scope/2 guards space and project ids supplied by the event form before typed queries; cancel_linked_events/2 (task 01a1b8a5 stage 4) guards the meeting id before its update_all"},
+    {"platform/calendar.ex", :platform_uuid_guard, "-", 6, :must_cast,
+     "get_event/2 and owned_event/2 guard event ids; authorize_scope/2 guards space and project ids supplied by the event form before typed queries; cancel_linked_events/2 (task 01a1b8a5 stage 4) and move_linked_events/4 (task 01a23c2b stage 2) guard the meeting id before their update_all"},
     {"platform/agents/burrow/getting_started.ex", :get_by, "Space", 1, :safe_internal,
      "task 01a10315 stage 5 (moved here by task 01a19505): getting_started_space/1 looks up by slug, a string column built from a persisted Agent.id; no UUID is cast"},
     {"platform/agents/burrow/getting_started.ex", :get_by, "Participant", 1, :safe_internal,
@@ -289,6 +305,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/accounts/theme_preference.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "task 01a1557a-fe9b stage 3: `org_preset?/1` checks the uuid after the \"org-\" prefix of a stored or submitted theme preset; a predicate only, no lookup follows, and a malformed id is simply not an org preset"},
     # ── Agents ─────────────────────────────────────────────────────────
+    {"platform/agents.ex", :get, "Agent", 1, :safe_internal,
+     "task 01a23eab: `get_agent/1` reaches `Repo.get(Agent, id)` only after Platform.UUID.valid?/1 accepts the id (this file's `:platform_uuid_guard` row), so a slug, `\"system\"` or any malformed string answers nil instead of raising Ecto.Query.CastError"},
+    {"platform/agents.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a23eab: `get_agent/1`'s guard. Its first caller is PlanEngine's `left_actor_label/1`, which passes the `actor_id` string read out of a validation's evidence jsonb, so the value is not proven to be a uuid; the guard is used as a BOOLEAN and a malformed id is nil"},
     {"platform/agents/agent_server.ex", :ecto_uuid_cast, "-", 1, :safe_internal,
      "`uuid_string?/1` carries the `String.length(value) == 36` prefix, so it is the strict form — the only correct copy of the predicate on main outside `Platform.UUID`"},
     {"platform/agents/agent_server.ex", :get, "Agent", 3, :safe_internal,
@@ -479,6 +499,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`Federation.get_runtime/1` is called with `socket.assigns.runtime_pk` (set at channel join from an authenticated row) or `agent.runtime_id` off a loaded struct"},
     {"platform/federation.ex", :get_by, "AgentRuntime", 1, :safe_internal,
      "keyed `runtime_id:`, a string column carrying the runtime's self-reported slug"},
+    {"platform/federation.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a23366 stage 2: `member_org?/2` checks the owner id and the caller-supplied `:org_id` of `provision_agent_runtime/4` (the connect-agent form's organisation select) with Platform.UUID.valid?/1 before the membership query; a malformed id is `{:error, :org_not_permitted}`. Pinned by agent_org_roster_test.exs \"an explicit org the actor is not a member of is refused and leaves no rows\""},
     {"platform/federation/dead_letter_policy.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "both freshness predicates guard `dead_letter.subject_id` with Platform.UUID.valid?/1 before their subject lookup. The column is a :binary_id, but classify/1 takes a STRUCT rather than an id, so a hand-built row would otherwise raise Ecto.Query.CastError out of stage 3's drain loop — which aborts the drain for that runtime, making one malformed row withhold every good one"},
     {"platform/federation/dead_letter_policy.ex", :get, "Stage", 1, :safe_internal,
@@ -502,6 +524,20 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
+     "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
+    # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the
+    # chat storage queries (`Platform.Chat.OwnedSpaces`).
+    {"platform/chat/owned_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a249a1 stage 3: `owners_seating_agent/2` guards `agent_id` (a runtime row's `agent_id`, read by `Platform.CodeMode.Bindings.tool_names/1`) before it reaches the binary_id `participant_id` column; a nil or malformed id returns `[]`, never a raise"},
+    {"platform/chat/owned_spaces.ex", :get!, "Space", 1, :safe_internal,
+     "`revive/1` re-reads `space.id` of the %Space{} `get_or_create/3` just selected by `(owner, owner_key)`, the row's own UUIDv7 primary key, so it cannot be malformed"},
+    {"platform/chat/owned_spaces.ex", :get_by, "Participant", 1, :safe_internal,
+     "`ensure_system_participant/3` pins `space_id: space.id` (a loaded %Space{} matched on `kind: \"background\"`, its primary key) and `participant_id`, which `Platform.Plugins.Spaces` formats as 8-4-4-4-12 hex from a SHA-256 digest; neither value comes from a caller"},
+    {"platform/plugins/tool_calls.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a249a1 stage 1: `plugin_space/2` guards the caller's `space_id` (an agent's tool argument from stage 2 on) before `Repo.get(Space)`, and `uuid_or_nil/1` guards the audit row's `actor_id` (an Ecto.UUID column) before it is written; a malformed space id is the identical `not_in_plugin_space` refusal, a malformed actor id is stored as nil"},
+    {"platform/plugins/tool_calls.ex", :get, "Space", 1, :must_cast,
+     "task 01a249a1 stage 1: `plugin_space/2` reaches `Repo.get(Space, space_id)` only after Platform.UUID.valid?/1 accepted the caller's `space_id`; a malformed id is nil and the call is refused `not_in_plugin_space`, never raised"},
+    {"platform/plugins/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     {"platform/meetings/voice_ask.ex", :get, "Agent", 1, :safe_internal,
      "`target/2` looks up the optional `agent_id` arg only after `Platform.UUID.valid?/1` accepted it; a malformed id resolves to nil and the call is refused as `agent_not_found`"},
@@ -615,8 +651,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a161fd stage 3: `tasks_filter_epics` takes an `id` from LiveView event params and casts it with `Platform.UUID.cast/1` inside a `with`; a malformed id falls out of the `with` (socket unchanged) before `Selection.readable_project/2` sees it"},
     {"platform_web/live/email_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`account_param/1` guards the `?account=` query param before it becomes the account filter; a malformed value is dropped to nil (all accounts), and `Mailbox.narrow_account/2` guards it again at the query"},
-    {"platform/meetings.ex", :platform_uuid_guard, "-", 29, :safe_internal,
-     "Task01a1830b adds explicit malformed-id guards for append, versioned summary completion and versioned summary failure before their locked queries. Task01a17f00 adds transcript_meeting_at/2, guarding caller space_id before its capture-owner lookup; malformed attrs still return a changeset error. cast_identity/2 now uses Platform.UUID.cast/1, so a 16-byte LiveKit webhook identity suffix yields :unknown instead of a fabricated user_id/agent_id FK; the remaining guards cover get_meeting/1, get_room/1, get_transcript/1, get_transcript_with_segments/1, the two recording lookups, resolve_agent/1, claim_router_dispatch/1 (019fa56b-c81f stage 2), whose transcript_id arrives inside a meeting:finished PubSub payload and must answer {:error, :no_such_transcript} rather than raise on the Router's dispatch path, and get_invite/1 (019fb954 stage 4), whose invite_id arrives inside a SIGNED GUEST TOKEN PAYLOAD — a signature proves who minted the payload, not that its ids are uuids, and a fabricated id must never be what decides whether a capability was revoked. Count 13 -> 14 with 019fb955 stage 4: `ensure_delivery_invitee/2` guards `invite.user_id` before the `Repo.get_by(Platform.Chat.Participant, ...)` recorded below. The classification is unchanged because the guard, not the caller, is what makes the lookup safe — `InviteDelivery.deliver/2` takes an %Invite{} STRUCT, so nothing upstream of the guard proves the field came out of the column. Count 14 -> 15 with 019fb955 stage 2: `invited_to_space?/2` guards its `space_id` before the `Repo.exists?` join, because that argument arrives off a session assign / a join-seam caller and the column is uuid — an unguarded bad value raises Ecto.Query.CastError out of an access predicate whose contract is a boolean, which fails the gate OPEN by crashing the caller instead of denying. Count 15 -> 16 at this stack's rollup merge, for `intent_muted?/1` (019fbaac stage 1, landed on main independently), whose meeting_id arrives inside a meeting:transcript_chunk PubSub payload and is legitimately nil whenever the chunk's space has no meeting — it is read per transcript chunk from the singleton IntentClassifier GenServer, so a raise there stops classification for every room on the node at once. Count 16 -> 17 with task 019fcfcf stage 1: `get_whiteboard/1`, whose meeting_id arrives unresolved from the whiteboard tab's mount/params path, and whose contract is `%Whiteboard{} | nil` — an empty board is the ordinary starting state, so a malformed id must answer nil rather than raise Ecto.Query.CastError out of a read whose miss is already meaningful. Count 17 -> 18 with task 01a00066 stage 1: `meeting_live?/1`, whose meeting id arrives from an inbox row's `source_id` column and whose contract is a boolean — an unresolvable id answers `true` (still live, so the caller never dismisses a row on ambiguity) instead of raising. Count 18 -> 19 with task 01a0740d-e5ce-7001-812e-aa79a5392aed stage 1: `live_recording_for_room/1`, whose room_id reaches it from a LiveView assign and from a `{:recording_updated, _}` broadcast payload, and whose contract is `%Recording{} | nil`. Note this is NOT the same shape as the two unguarded transcript reads recorded in the Repo.one map below: `meeting_transcripts.room_id` is a `:string` column holding the LiveKit room NAME, whereas `meeting_recordings.room_id` is a `belongs_to(:room)` on a `:binary_id` FK, so `where: r.room_id == ^room_id` here raises the same Ecto.Query.CastError `Repo.get/2` would. It backs a consent indicator in the call header, so a malformed id must read as `nil` (nothing is recording) rather than take the header render down. Count 19 -> 20 with task 01a0e906 stage 2: `resolve_removable_agent_row/2`, whose `row_id` arrives from the host's phx-value- \"Remove from meeting\" control; a malformed id folds into {:error, :not_found} before the `Repo.get(Participant, _)` recorded below. Count 20 -> 21 with task 01a10db7 stage 1: `get_meeting_for_user/2`, whose meeting id arrives as the `:id` URL path segment of `POST /api/app/meetings/:id/join` and `/leave`; a malformed id folds into {:error, :not_found} (404) before the `where: m.id == ^meeting_id` / `Repo.one` recorded in the Repo.one map below. Count 25 -> 26 with task 01a19e7f stage 1: `load_meeting_for_viewer/2`, whose meeting id arrives from a LiveView phx-value- Cancel meeting control on /meetings and /calendar; a malformed id folds into {:error, :not_found} before the viewer-scoped `where: m.id == ^meeting_id` / `Repo.one` recorded in the Repo.one map below Count 26 -> 27 with task 01a19ea6 stage 1: `get_live_guest_invite/3`, whose invite id arrives from a host's phx-value- expiry or New link control; a malformed id folds into nil, which `set_guest_invite_expiry/3` and `renew_guest_invite/4` answer as {:error, :not_found}. Count 27 -> 28 with task 01a1b8a5 stage 4: `call_disabled_for_space?/1`, whose space id arrives from the join paths (a LiveView `:active_space`, the native API, a companion token request) and whose contract is a boolean; a malformed id answers false before the `Repo.exists?` and the join is then decided by the meeting-visibility rules that already ran Count 28 -> 29 at the merge of origin/main into task 01a1b8a5: with `respond_to_invite/3`, whose meeting id arrives from the RSVP control in the calendar meeting details (the open selection) and from any future caller; a malformed id folds into {:error, :not_invited} before the invite lookup and the guarded UPDATEs"},
+    {"platform/meetings.ex", :platform_uuid_guard, "-", 30, :safe_internal,
+     "Task01a1830b adds explicit malformed-id guards for append, versioned summary completion and versioned summary failure before their locked queries. Task01a17f00 adds transcript_meeting_at/2, guarding caller space_id before its capture-owner lookup; malformed attrs still return a changeset error. cast_identity/2 now uses Platform.UUID.cast/1, so a 16-byte LiveKit webhook identity suffix yields :unknown instead of a fabricated user_id/agent_id FK; the remaining guards cover get_meeting/1, get_room/1, get_transcript/1, get_transcript_with_segments/1, the two recording lookups, resolve_agent/1, claim_router_dispatch/1 (019fa56b-c81f stage 2), whose transcript_id arrives inside a meeting:finished PubSub payload and must answer {:error, :no_such_transcript} rather than raise on the Router's dispatch path, and get_invite/1 (019fb954 stage 4), whose invite_id arrives inside a SIGNED GUEST TOKEN PAYLOAD — a signature proves who minted the payload, not that its ids are uuids, and a fabricated id must never be what decides whether a capability was revoked. Count 13 -> 14 with 019fb955 stage 4: `ensure_delivery_invitee/2` guards `invite.user_id` before the `Repo.get_by(Platform.Chat.Participant, ...)` recorded below. The classification is unchanged because the guard, not the caller, is what makes the lookup safe — `InviteDelivery.deliver/2` takes an %Invite{} STRUCT, so nothing upstream of the guard proves the field came out of the column. Count 14 -> 15 with 019fb955 stage 2: `invited_to_space?/2` guards its `space_id` before the `Repo.exists?` join, because that argument arrives off a session assign / a join-seam caller and the column is uuid — an unguarded bad value raises Ecto.Query.CastError out of an access predicate whose contract is a boolean, which fails the gate OPEN by crashing the caller instead of denying. Count 15 -> 16 at this stack's rollup merge, for `intent_muted?/1` (019fbaac stage 1, landed on main independently), whose meeting_id arrives inside a meeting:transcript_chunk PubSub payload and is legitimately nil whenever the chunk's space has no meeting — it is read per transcript chunk from the singleton IntentClassifier GenServer, so a raise there stops classification for every room on the node at once. Count 16 -> 17 with task 019fcfcf stage 1: `get_whiteboard/1`, whose meeting_id arrives unresolved from the whiteboard tab's mount/params path, and whose contract is `%Whiteboard{} | nil` — an empty board is the ordinary starting state, so a malformed id must answer nil rather than raise Ecto.Query.CastError out of a read whose miss is already meaningful. Count 17 -> 18 with task 01a00066 stage 1: `meeting_live?/1`, whose meeting id arrives from an inbox row's `source_id` column and whose contract is a boolean — an unresolvable id answers `true` (still live, so the caller never dismisses a row on ambiguity) instead of raising. Count 18 -> 19 with task 01a0740d-e5ce-7001-812e-aa79a5392aed stage 1: `live_recording_for_room/1`, whose room_id reaches it from a LiveView assign and from a `{:recording_updated, _}` broadcast payload, and whose contract is `%Recording{} | nil`. Note this is NOT the same shape as the two unguarded transcript reads recorded in the Repo.one map below: `meeting_transcripts.room_id` is a `:string` column holding the LiveKit room NAME, whereas `meeting_recordings.room_id` is a `belongs_to(:room)` on a `:binary_id` FK, so `where: r.room_id == ^room_id` here raises the same Ecto.Query.CastError `Repo.get/2` would. It backs a consent indicator in the call header, so a malformed id must read as `nil` (nothing is recording) rather than take the header render down. Count 19 -> 20 with task 01a0e906 stage 2: `resolve_removable_agent_row/2`, whose `row_id` arrives from the host's phx-value- \"Remove from meeting\" control; a malformed id folds into {:error, :not_found} before the `Repo.get(Participant, _)` recorded below. Count 20 -> 21 with task 01a10db7 stage 1: `get_meeting_for_user/2`, whose meeting id arrives as the `:id` URL path segment of `POST /api/app/meetings/:id/join` and `/leave`; a malformed id folds into {:error, :not_found} (404) before the `where: m.id == ^meeting_id` / `Repo.one` recorded in the Repo.one map below. Count 25 -> 26 with task 01a19e7f stage 1: `load_meeting_for_viewer/2`, whose meeting id arrives from a LiveView phx-value- Cancel meeting control on /meetings and /calendar; a malformed id folds into {:error, :not_found} before the viewer-scoped `where: m.id == ^meeting_id` / `Repo.one` recorded in the Repo.one map below Count 26 -> 27 with task 01a19ea6 stage 1: `get_live_guest_invite/3`, whose invite id arrives from a host's phx-value- expiry or New link control; a malformed id folds into nil, which `set_guest_invite_expiry/3` and `renew_guest_invite/4` answer as {:error, :not_found}. Count 27 -> 28 with task 01a1b8a5 stage 4: `call_disabled_for_space?/1`, whose space id arrives from the join paths (a LiveView `:active_space`, the native API, a companion token request) and whose contract is a boolean; a malformed id answers false before the `Repo.exists?` and the join is then decided by the meeting-visibility rules that already ran Count 28 -> 29 at the merge of origin/main into task 01a1b8a5: with `respond_to_invite/3`, whose meeting id arrives from the RSVP control in the calendar meeting details (the open selection) and from any future caller; a malformed id folds into {:error, :not_invited} before the invite lookup and the guarded UPDATEs. Count 29 -> 30 with task 01a23daf stage 3: `fetch_meeting_by_id_fallback/3`, reached from `fetch_meeting_for_user/2` when the `/meetings/:slug` URL segment matched no slug; the segment is a raw URL path value, so it must pass Platform.UUID.valid?/1 before the viewer-scoped `where: m.id == ^segment` / `Repo.all`, and a malformed one folds into {:error, :not_found}"},
     {"platform/meetings/ringing.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "task 01a10db7 stage 2: `get_ring_for_user/2` guards the ring id, which arrives as the `:id` URL path segment of `GET /api/app/rings/:id` and its answer/decline/missed routes, with Platform.UUID.valid?/1 before the `where: r.id == ^ring_id` / `Repo.one` recorded in the Repo.one map; a malformed id folds into {:error, :not_found} (404)"},
     {"platform/meetings.ex", :get_by, "Whiteboard", 1, :safe_internal,
@@ -984,6 +1020,18 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/skills.ex", :get_by, "SkillAttachment", 1, :safe_internal,
      "keyed `skill_id:` + `entity_type:` + `entity_id:`; `detach_skill/3` is called with ids the attach path already resolved to rows"},
     # ── Tasks (sibling-owned) ──────────────────────────────────────────
+    {"platform/support_access.ex", :get, "Session", 3, :must_cast,
+     "task 01a1b362 stage 1: `session_allows?/3` reads the `:support_session_id` from the browser session and `get_session/1` takes an id from the host-written shell events JSONL or the owner's End session button; both check Platform.UUID.valid?/1 first and answer false / nil. The third, in `consume_sign_in_code/2`, uses the support_session_id an UPDATE ... RETURNING selected from a `support_sign_in_codes` row (a :binary_id FK)"},
+    {"platform/support_access.ex", :get, "Agent", 1, :safe_internal,
+     "task 01a232d8 stage 3: `revoke_support_runtime/1` reads `agent_id` off the `%AgentRuntime{}` it has just loaded through the session row's `runtime_id` FK, a :binary_id FK to agents"},
+    {"platform/support_access.ex", :get, "AgentRuntime", 3, :safe_internal,
+     "task 01a232d8 stage 3: `revoke_support_runtime/1`, `after_sessions_ended/1` and `end_confirmation/2` each read `runtime_id` off a `%Session{}` loaded from `support_sessions` (a :binary_id FK to agent_runtimes), never from a request"},
+    {"platform/support_access.ex", :get!, "Session", 1, :safe_internal,
+     "task 01a232d8 stage 3: `vendor_end/3` re-reads `ended.id` off the `%Session{}` its own transaction locked; the request's session id was already guarded by `get_session/1`'s Platform.UUID.valid?/1"},
+    {"platform/support_access.ex", :get, "User", 1, :safe_internal,
+     "task 01a1b362 stage 1: `retire_support_user/2` reads `user_id` off a `support_sessions` row the same transaction locked, a :binary_id FK to users"},
+    {"platform/support_access.ex", :get_by, "User", 1, :safe_internal,
+     "task 01a1b362 stage 1: `support_user/1` looks up by `email:`, a :string column (the operator email from a signature-verified grant), so no cast can raise"},
     {"platform/tasks.ex", :get, "Agent", 1, :flagged_sibling_owned,
      "`planner_display_name/1` — sibling-owned by the ADR-0046 stack — RECORD, DO NOT EDIT"},
     {"platform/tasks.ex", :get, "Epic", 1, :flagged_sibling_owned,
@@ -1035,8 +1083,10 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`validation.stage_id` / `updated.stage_id` off a loaded `%Validation{}`"},
     {"platform/tasks/plan_engine.ex", :get!, "Task", 3, :safe_internal,
      "`maybe_inject_deploy_or_complete/1` reads `plan.task_id` off the `%Plan{}` already loaded in the same function, so the id round-trips a value Ecto cast on the way out of the DB. 1 -> 3 for task 01a0665e stage 3: `skip_unevaluated_validations/2` reads `plan.task_id` off a `%Plan{}` it just loaded, and `maybe_lift_to_in_review_for_deploy/2` reloads `task.id` off the `%Task{}` it was handed — same class"},
-    {"platform/tasks/plan_engine.ex", :get!, "Validation", 2, :safe_internal,
-     "reopen_manual_approval/1 and evaluate_validation/3 both assert Platform.UUID.valid?/1 and raise Ecto.NoResultsError — the bang form's DOCUMENTED miss exception — so one lookup no longer raises two different ways depending on the typo"},
+    {"platform/tasks/plan_engine.ex", :get!, "Validation", 1, :safe_internal,
+     "reopen_manual_approval/1 asserts Platform.UUID.valid?/1 and raises Ecto.NoResultsError — the bang form's DOCUMENTED miss exception — so one lookup no longer raises two different ways depending on the typo. 2 -> 1 for task 01a23eab stage 1: evaluate_validation/2's lookup became a row-locked `Repo.one!` (FOR UPDATE, so it serialises with Tasks.complete_task/3's left stamp), still behind the same Platform.UUID.valid?/1 assertion"},
+    {"platform/tasks/plan_engine.ex", :get, "Validation", 1, :safe_internal,
+     "task 01a23eab stage 1: left_refusal_message/1 takes the MCP-supplied validation_id, but its `with` checks Platform.UUID.valid?/1 before the lookup (this file's :platform_uuid_guard entry), so a malformed id returns nil rather than raising Ecto.Query.CastError"},
     {"platform/tasks/review_requests.ex", :get, "Agent", 1, :safe_internal,
      "requester_display_name/1's Agent arm now sits behind fetch_agent_for_display/1's Platform.UUID.valid?/1 branch, so only a canonical 36-character id reaches Repo.get; the slug traffic that dominates submitted_by goes to Platform.Agents.SlugLookup.resolve/2 instead (task 01a0e77c: an ambiguous slug is nil, not a raise). Stage 5 of task 019fa129 also deleted the bare `rescue _` that had been masking the raise"},
     {"platform/tasks/review_requests.ex", :get, "ReviewItem", 1, :safe_internal,
@@ -1221,6 +1271,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "experiment_subject/1 (task 01a10a44 stage 2) reads `task.id` off the `%Task{}` ContextAssembler loaded by primary key; the guard only keeps a hand-built map out of the experiments resolver, and a failing id falls back to the surface's control keys"},
     {"platform/skills.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "get_skill/1 and resolve_skills/1. get_skill/1's nil is what routes a slug to the get_by(Skill, slug:) branch, which is designed traffic for skill_get"},
+    {"platform/support_access.ex", :platform_uuid_guard, "-", 4, :safe_internal,
+     "task 01a1b362 stage 1: `session_allows?/3` guards the browser session's support_session_id and `get_session/1` guards a host- or owner-supplied id before `Repo.get(Session, _)`; used as booleans, the original string passed on only when valid. 2 -> 3 at stage 2: `support_marks/2` filters the member-list user ids with it before `where: u.id in ^ids`, so a malformed id is dropped, never cast. 3 -> 4 at task 01a232d8 stage 3: `support_participant?/1` guards the message attrs' participant_id before `where: p.id == ^participant_id`, answering false"},
     {"platform/tasks/canvas_attachments.ex", :platform_uuid_guard, "-", 7, :safe_internal,
      "ensure_canvas_attachable/1 on the canvas_attach MCP payload's canvas_id, plus list_canvas_tasks/1 (task 019e2c4b stage 1). The second is the same class: its canvas_id reaches the reverse lookup from the /canvases/:id URL segment via Platform.Chat.CanvasAccess, and `where: a.canvas_id == ^id` raises the SAME CastError a bare Repo.get would, so the guard folds a malformed id into an empty list. Back to 3 at task 01a1559a stage 1: `load_live_task/1` guards the task_id before the gate (the guard had moved to a task-binding module in task 019fb581 stage 3; that module was deleted and the guard came home). 3 -> 7 at task 01a1559a stage 2: `detach_canvas_from_stack/3` guards the raw `stack_detach_canvas` canvas_id before `where: a.canvas_id == ^canvas_id` (a malformed id detaches nothing), `list_stack_canvases/1` and `stack_coverage/2` guard the stack_id a LiveView param will supply (stage 4) before `where: t.stack_id == ^stack_id`, and `stack_coverage/2` guards the canvas_id before its count; each folds a malformed id into the empty answer"},
     {"platform/tasks/context_hydrator.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1229,8 +1281,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a0e266 stage 2: `agent_name/1`'s guard on the amender's agent_id before the `Repo.get(Agent, _)` recorded above; the actor tuple of the public `Tasks.amend_validation_payload/4` is caller-shaped, so the guard is what makes a malformed id resolve no name rather than raise"},
     {"platform/tasks/pipeline_health.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "agent_activity/1 (task 01a08c1e stage 4): attribution_key/1 folds a non-id `payload->>'reported_by'` (the tool surface writes the literal \"agent\" when its context has no agent_id) into the 'unattributed' row, and agent_names/1 filters the union of those keys and the `phase_assignees->execution->>assignee_id` strings before `where: a.id in ^valid` — the values are JSON strings read off runtime_events and tasks rows, never a boundary-supplied id, and the guard is what keeps a stray non-uuid payload value from raising Ecto.Query.CastError inside the admin page render"},
-    {"platform/tasks/plan_engine.ex", :platform_uuid_guard, "-", 4, :safe_internal,
-     "fetch_stage/1's guard plus the two get!(Validation) assertions that raise Ecto.NoResultsError instead of Ecto.Query.CastError, plus open_remediation_stage/2's guard on the gate stage_id (task 01a006e7 stage 3), which folds a malformed id into {:error, :stage_not_found} rather than a CastError"},
+    {"platform/tasks/plan_engine.ex", :platform_uuid_guard, "-", 5, :safe_internal,
+     "fetch_stage/1's guard plus the two Validation lookup assertions (reopen_manual_approval/1, evaluate_validation/2) that raise Ecto.NoResultsError instead of Ecto.Query.CastError, plus open_remediation_stage/2's guard on the gate stage_id (task 01a006e7 stage 3), which folds a malformed id into {:error, :stage_not_found} rather than a CastError. 4 -> 5 for task 01a23eab stage 1: left_refusal_message/1 guards the MCP-supplied validation_id. (left_actor_label/1's agent lookup moved to Platform.Agents.get_agent/1 at deploy, which carries its own guard; see the platform/agents.ex rows)"},
     {"platform/tasks/review_requests.ex", :platform_uuid_guard, "-", 5, :safe_internal,
      "list_items_for_task/1 (task 01a00570 stage 1) guards the task_id an agent hands the read tool: it lands in a `where: rr.task_id == ^task_id` that would raise the same CastError a bare Repo.get would, so the guard folds a malformed id into an empty list. Plus get_review_request/1, fetch_item/1, maybe_reopen_manual_approval/1 (stage 4) plus fetch_agent_for_display/1 (stage 5). The fourth guard is what let stage 5 DELETE the bare `rescue _` that used to end requester_display_name/1: with both arms total the function cannot raise, so the rescue had nothing left to absorb"},
     {"platform/tasks/stacks.ex", :platform_uuid_guard, "-", 2, :safe_internal,
@@ -1288,6 +1340,35 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a241aa stage 2 (ADR 0065): 0 -> 3, triaged by hand. `get/3` and
+    # `put/4` pin `plugin`, `collection` and `record_id`, all `:text` columns,
+    # so no cast and no CastError is reachable whatever a plugin passes.
+    # `upgrade_on_read/3` pins `r.id == ^uuid`, the uuid it just selected
+    # from the same table (never a caller-supplied value).
+    "platform/plugins/store.ex" => 3,
+    # Task 01a246e2 stage 1: 0 -> 3, triaged by hand. `get/2` and `archive/2`
+    # pin `owner` and `owner_key`, both `:text` columns, so no cast and no
+    # CastError is reachable whatever a plugin passes as its key; `count/1`
+    # pins `owner` alone. Stage 2 moved all three, unchanged, from
+    # platform/plugins/spaces.ex into `Platform.Chat.OwnedSpaces`.
+    "platform/chat/owned_spaces.ex" => 3,
+    # Task 01a23287 stage 3: `latest/0` and `cursor/0` pin no id at all
+    # (newest row, newest accepted cursor).
+    "platform/rollup/ledger.ex" => 2,
+    # Task 01a23287 stage 1: `active_row/2` (two clauses) pins a limit's
+    # category and target id. `set/3` reaches it only after the changeset is
+    # valid and `check_target/2` cast a space target, so the target is nil or
+    # a canonical UUID.
+    "platform/rollup/limits.ex" => 2,
+    # Task 01a23287 stage 5: `child_view/2`'s `last_accepted_at/0` pins no id
+    # (the newest accepted batch).
+    "platform/rollup/status.ex" => 1,
+    # Task 01a23287 stage 5 (moved out of rollup_live.ex at deploy):
+    # `get_feed_item/2`, `section_for_item/2` and `section_location_name/1`
+    # pin `rollup_feed_items.child_install_id` / `item_id` and
+    # `rollup_entry_sections.location_install_id` / `source_item_ids`, all
+    # :string columns, so a URL value cannot raise Ecto.Query.CastError.
+    "platform/rollup/entries.ex" => 3,
     # Task 01a1934d stage 5: `acknowledged?/1` pins the viewer's user id,
     # already checked with Platform.UUID.valid?/1 in the same function.
     "platform/chat/ai_disclosure.ex" => 1,
@@ -1435,6 +1516,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # integer guarded positive by `extract_issue/1`); no id is pinned, so
     # nothing boundary-reachable can raise Ecto.Query.CastError there.
     "platform/feedback/intake.ex" => 1,
+    # Task 01a1b362 stage 1: 0 -> 2. Triaged by hand: `audit/2`'s chain-head
+    # read pins no id (`like(event_type, "support.%")`, newest first), and
+    # `end_expired/1`'s `where: s.id == ^id` takes an id its own preceding
+    # query selected from `support_sessions`.
+    # Task 01a232d8 stage 3: 2 -> 3. `runtime_session/1` pins
+    # `s.runtime_id == ^id` with `id` read off a loaded `%AgentRuntime{}`
+    # struct (its :binary_id primary key), never a request value.
+    "platform/support_access.ex" => 3,
     # Task 01a0cf21 stage 5. drafts.ex: 0 → 2 — `get/2` and `fetch_draft/1`,
     # each pinning an id behind Platform.UUID.valid?/1 in the same
     # expression (recorded in @inventory).
@@ -1715,6 +1804,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `i.user_id` and `i.source_id` to a loaded `%Briefing{}` row's `user_id`
     # and `id` (uuid column values), so no boundary value reaches it.
     "platform/inbox.ex" => 3,
+    # Task 01a24683 stage 1: 0 -> 2. Triaged by hand: `current/0` pins no id
+    # (`resolution IS NULL`, newest first) and `open_for/1` pins
+    # `release_digest`, a text column read from the updater's status file;
+    # no uuid column is compared, so nothing can raise Ecto.Query.CastError.
+    "platform/updates/holds.ex" => 2,
     # Task 01a1af00 stage 3: `get_for_recipient/2` and `lock_for_recipient/2`
     # pin `f.id` and `f.recipient_user_id`, both behind Platform.UUID.valid?/1
     # guards (the finding id is a LiveView path param), so a malformed value
@@ -2202,6 +2296,13 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Task 01a1b678 stage 3: `space/0` selects by the constant slug and kind,
     # `limit: 1`; no id is cast.
     "platform/sharing/help_channel.ex" => 1,
+    # Task 01a246e2 stage 3: (1) `get_skill/2` with `owner: true` pins
+    # `s.id == ^id` only after its existing Platform.UUID.valid?/1 check (the
+    # `:platform_uuid_guard` entry above), so a malformed id answers nil;
+    # (2) `get_skill_by_slug/2` with `owner: true` pins the text `slug`
+    # column; (3) `plugin_held/3` pins the text `slug` and `name` columns and
+    # an `except_id` read off a loaded `%Skill{}`.
+    "platform/skills.ex" => 3,
     # First-sign-in email lookup pins only text. Challenge redemption pins a
     # browser-supplied id behind Platform.UUID.valid?/1 and a row lock.
     "platform/sign_in/email_setup.ex" => 2,
@@ -2223,7 +2324,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `live_project_id_by_slug/2` pin a task id and an org id behind
     # Platform.UUID.valid?/1 (this file's tasks.ex `:platform_uuid_guard`
     # entry, 4 -> 9); the slug is a string column, so it is not cast.
-    "platform/tasks.ex" => 10,
+    #
+    # 10 -> 11 for task 01a23eab stage 1: `lock_task_for_completion/1` pins
+    # `t.id == ^task_id` where the id is read off the `%Task{}` struct
+    # `complete_task/3` was handed — a primary key read back from the column,
+    # canonical by construction.
+    "platform/tasks.ex" => 11,
     # task 01a1559a stage 2: `stack_coverage/2`'s count and
     # `stack_member_count/1`. Both pin `t.stack_id == ^stack_id` (and the
     # first `a.canvas_id == ^canvas_id`); every caller has passed

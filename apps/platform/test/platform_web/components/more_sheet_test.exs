@@ -172,6 +172,8 @@ defmodule PlatformWeb.Components.MoreSheetTest do
                  :games,
                  :skills,
                  :context,
+                 # Task 01a23287 stage 5: a row only on a rollup headquarters.
+                 :locations,
                  :agents,
                  :experiments,
                  :changelog
@@ -453,6 +455,33 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       end
 
       refute more_rule(".more-sheet-row") =~ ~r/(?:^|[;\s])height:/
+    end
+
+    # The body scrolls, so it clips whatever paints outside it. The rows'
+    # `.focus-visible-ring` is a 4px box-shadow (2px spacer + 2px band) outside
+    # the row; with no top padding the first row's ring lost its top edge
+    # under the handle. The body pads at least the ring's extent on both ends
+    # and pulls itself up by its top padding, so the first row stays put and
+    # the fit above (handle + ten rows + footer) is unchanged.
+    test "the body leaves the first and last rows' focus ring room to paint" do
+      [_, spacer, band] =
+        Regex.run(
+          ~r/\.focus-visible-ring:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 (\d+)px [^,]+,\s*0 0 0 (\d+)px/,
+          File.read!(@app_css_path)
+        )
+
+      ring = max(String.to_integer(spacer), String.to_integer(band))
+      assert ring == 4
+
+      body = more_rule(".more-sheet .sheet-body")
+
+      [_, top, x, bottom] =
+        Regex.run(~r/(?:^|[;\s])padding:\s*(\d+)px (\S+) (\d+)px;/, body)
+
+      assert String.to_integer(top) >= ring
+      assert String.to_integer(bottom) >= ring
+      assert x == "1.5rem"
+      assert px(body, "margin-top") == -String.to_integer(top)
     end
 
     test "the cue renders once, hidden from AT, just before the last row" do

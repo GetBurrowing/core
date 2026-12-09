@@ -219,10 +219,13 @@ defmodule Platform.ExtensionsTest do
       assert assets.css == nil
       assert assets.tailwind_sources == FixtureExtension.assets().tailwind_sources
 
-      # Stage 3 retired the stage-2 `children/0` seam: a module's processes
-      # are its own Application's, never core's.
+      # Stage 3 retired the stage-2 `children/0` seam: a BUILT-IN module's
+      # processes are its own Application's, never core's. ADR 0065 brings
+      # `children/0` back as an optional callback for RUNTIME plugins only,
+      # read by `Platform.Plugins.Loader`; `Extensions` still starts nothing.
       refute function_exported?(Extensions, :children, 0)
-      refute {:children, 0} in Platform.Extension.behaviour_info(:callbacks)
+      assert {:children, 0} in Platform.Extension.behaviour_info(:optional_callbacks)
+      refute function_exported?(FixtureExtension, :children, 0)
     end
 
     test "assets: the generated @extensions entry and wrapper stylesheet name every input" do
@@ -756,6 +759,7 @@ defmodule Platform.ExtensionsTest do
       {"canvas_restore", "canvas"},
       {"send_media", "messaging"},
       {"react", "messaging"},
+      {"plugin_call", "messaging"},
       {"project_list", "task"},
       {"org_list_descendants", "task"},
       {"project_update", "task"},
@@ -884,6 +888,7 @@ defmodule Platform.ExtensionsTest do
       {"burrow_run_describe", "code_mode"},
       {"prototype_publish", "prototype"},
       {"prototype_versions", "prototype"},
+      {"prototype_files", "prototype"},
       {"prototype_rollback", "prototype"}
     ]
 
@@ -1062,12 +1067,28 @@ defmodule Platform.ExtensionsTest do
     # without the flag, so both tool-definition digests move. Names,
     # bundles and the kind digests are unchanged. Measured on the test host
     # at the stage's branch.
-    @main_tool_digest_off "65190ddaf7f3b1b0c4aa5d883631597c85c0a5260653f4171bb35ff0ebb6748d"
+    #
+    # Re-pinned by task 01a246ee stage 1: the read-only `prototype_files`
+    # joins the `prototype` bundle after `prototype_versions`, so both
+    # tool-definition digests move. Bundles and the kind digests are
+    # unchanged. Measured on the test host at the stage's branch.
+    #
+    # Re-pinned by task 01a246ee stage 2: the `returns` text of `skill_list`,
+    # `skill_get` and `skill_upsert` now names `plugin` and
+    # `seeded_update_available`, so both tool-definition digests move. Names,
+    # bundles and the kind digests are unchanged. Measured on the test host
+    # at the stage's branch.
+    #
+    # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
+    # `messaging` bundle after `react`, so both tool-definition digests move.
+    # The kind digests are unchanged. Measured on the test host at the
+    # stage's branch.
+    @main_tool_digest_off "e32c2afb31dda4412d56d25c5848987c8a7c26ae5b9e07da1773592be260e09e"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
-    @core_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
-    @core_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
+    @core_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins)
+    @core_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins)
     @main_rail [
       :chat,
       # The Voice tab (task 01a1557a-eab7 stage 2).
@@ -1179,6 +1200,21 @@ defmodule Platform.ExtensionsTest do
     @main_describe_description "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose."
     @main_describe_returns "{docs, tools, not_available, bundles}: `docs` is the declaration text; `tools` the names it covers; `not_available` the requested names you cannot call; `bundles` your bundles."
     @main_describe_when_to_use "Before writing a burrow_run script: read the index once, then fetch types for the few tools the script will call."
+
+    # Task 01a23daf stage 2: meeting_create's retired `slug` parameter and
+    # its limitations as they stand on main, restored before the digest.
+    @main_meeting_create_slug %{
+      type: "string",
+      required: false,
+      description:
+        "URL-friendly slug, unique per project. Auto-generated from the name (with a numeric suffix on collision) when omitted."
+    }
+    @main_meeting_create_limitations "Requires a valid project_id and name. If an explicit slug collides with an existing meeting in the project, a clean changeset error is returned (auto-generated slugs are de-duplicated instead). The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting."
+
+    # Task 01a23eab stage 2: main's task_complete returns/limitations, restored
+    # after the new text is pinned so the frozen oracle covers every other byte.
+    @main_task_complete_returns "%{task_id, status: \"done\", updated_at, previous_updated_at} \u2014 `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status."
+    @main_task_complete_limitations "`base_updated_at` GUARDS THE STATUS WRITE, WHICH IS THE ONLY WRITE THIS TOOL MAKES \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. Attribution scope: this stamps the status write that this tool makes, and nothing else — it does not resolve, evaluate or hide any validation, so a `done` task can sit beside a still-`pending` gate. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\"."
 
     defp with_main_code_mode(definitions) do
       Enum.map(definitions, fn
@@ -1330,10 +1366,58 @@ defmodule Platform.ExtensionsTest do
                {"meeting_summary_complete", "meetings"}
              ]
 
-      {extra, legacy} =
-        Enum.split_with(defs, &(&1.bundle in ["access", "admin", "voice_ask"]))
+      # Task 01a23daf stage 2 retires meeting_create's `slug` parameter and
+      # rewrites its limitations. Pin the new shape, then restore main's two
+      # fields so the frozen oracle still covers every other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "meeting_create"} = tool ->
+            refute Map.has_key?(tool.parameters, :slug)
+            assert tool.limitations =~ "slug_not_accepted"
 
+            %{
+              tool
+              | parameters: Map.put(tool.parameters, :slug, @main_meeting_create_slug),
+                limitations: @main_meeting_create_limitations
+            }
+
+          tool ->
+            tool
+        end)
+
+      # Task 01a23eab stage 2 moves task_complete onto Tasks.complete_task/3
+      # and rewrites its returns and limitations. Pin the new text, then
+      # restore main's two fields so the frozen oracle still covers every
+      # other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "task_complete"} = tool ->
+            assert tool.returns =~ "previous_updated_at, left, leases_released}"
+            assert tool.limitations =~ "AND THE LEFT STAMPS SHARE ITS TRANSACTION"
+            assert tool.limitations =~ "does NOT pass any validation"
+            assert tool.limitations =~ "gains `evidence.left`"
+            refute tool.limitations =~ "THE ONLY WRITE THIS TOOL MAKES"
+
+            %{
+              tool
+              | returns: @main_task_complete_returns,
+                limitations: @main_task_complete_limitations
+            }
+
+          tool ->
+            tool
+        end)
+
+      {extra, legacy} =
+        Enum.split_with(defs, &(&1.bundle in ["access", "admin", "voice_ask", "plugins"]))
+
+      {plugins, extra} = Enum.split_with(extra, &(&1.bundle == "plugins"))
       {voice_ask, extra} = Enum.split_with(extra, &(&1.bundle == "voice_ask"))
+
+      # Task 01a241aa stage 4: the `plugins` bundle, additive like `admin`.
+      assert Enum.map(plugins, & &1.name) ==
+               ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)
+
       {access, admin} = Enum.split_with(extra, &(&1.bundle == "access"))
 
       # Task 01a17b10 stage 4: the `voice_ask` bundle, additive like `admin`.
@@ -1355,7 +1439,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
              ] == [
                @main_tool_digest_off,
-               "692f8567dbebc64d72e5cf5315035c1ed923dccc2ea8f4d50659d8c8fa8b733b"
+               "cdb0f8f814f543b07293af72f2b9caa80d3675f59ff756f974d06bd4669300f0"
              ]
     end
 

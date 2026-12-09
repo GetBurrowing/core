@@ -567,6 +567,41 @@ class BootstrapTest(unittest.TestCase):
         rig.world["meetings"] = None
         self.assert_refused(rig, "could not check for a live meeting", code=3)
 
+    # -- the database (core task 01a2557e stage 2) -------------------------------
+
+    def test_bootstrap_never_touches_the_database(self):
+        # Every path: a fresh install, a second run, a dry run, auto-update off,
+        # a live meeting and a failed meeting check. The only compose up is
+        # core-platform with --no-deps; the database is only read (psql).
+        up = ["docker", "compose", "up", "-d", "--no-deps", "core-platform"]
+        every = []
+        for name, args, code, setup in (
+            ("fresh", ("--channel", "stable"), 0, None),
+            ("dry_run", ("--dry-run",), 0, None),
+            ("auto_update_off", ("--auto-update", "off"), 0, None),
+            ("live_meeting", (), 3, ("meetings", 1)),
+            ("meeting_check_error", (), 3, ("meetings", None)),
+        ):
+            rig = Rig(self)
+            if setup:
+                rig.world[setup[0]] = setup[1]
+            proc = rig.run(*args)
+            self.assertEqual(proc.returncode, code, name + proc.stdout + proc.stderr)
+            if name == "fresh":
+                self.assertEqual(rig.run(*args).returncode, 0)  # the second run
+            for call in rig.calls("docker"):
+                every.append((name, call["argv"]))
+        self.assertIn(up, [argv for _name, argv in every])  # positive control
+        self.assertTrue(any(argv[1:4] == ["exec", "core-postgres", "psql"] for _, argv in every))
+        for name, argv in every:
+            with self.subTest(path=name, argv=argv):
+                if argv[1:3] == ["compose", "up"]:
+                    self.assertEqual(argv, up)
+                self.assertNotEqual(argv[1], "pull")
+                self.assertNotIn("pgvector", " ".join(argv))
+                if argv[1:4] != ["exec", "core-postgres", "psql"]:
+                    self.assertNotIn("core-postgres", " ".join(argv))
+
     def test_full_ref(self):
         self.assertEqual(upd.full_ref(f"nginx@{DIGEST}"), f"docker.io/library/nginx@{DIGEST}")
         self.assertEqual(upd.full_ref(f"{REPO}@{DIGEST}"), f"{REPO}@{DIGEST}")

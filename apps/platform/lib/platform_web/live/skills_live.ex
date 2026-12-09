@@ -1,6 +1,18 @@
 defmodule PlatformWeb.SkillsLive do
+  @moduledoc """
+  The install's skills list and viewer.
+
+  A skill a runtime plugin bundles (task 01a246e2 stage 3, design canvas
+  S6/S7) is tagged "From <Plugin>" in the list and opens read-only: no
+  edit form and no delete, with the line "This skill comes from the
+  <Plugin> plugin and updates when the plugin does.", because the plugin's
+  next reload would undo an edit. The create and edit forms warn before
+  taking a plugin skill's name; saving makes the skill the install's own
+  (`Platform.Skills.create_skill/1`).
+  """
   use PlatformWeb, :live_view
 
+  alias Platform.Plugins
   alias Platform.Skills
   alias Platform.Skills.Skill
   alias Platform.Tasks
@@ -14,6 +26,9 @@ defmodule PlatformWeb.SkillsLive do
      |> assign(:page_title, "Skills")
      |> assign(:skills, skills)
      |> assign(:selected_skill, nil)
+     |> assign(:skill_plugin, nil)
+     |> assign(:create_plugin_warning, nil)
+     |> assign(:edit_plugin_warning, nil)
      |> assign(:show_detail, false)
      |> assign(:show_skill_sheet, false)
      |> assign(:edit_form, nil)
@@ -27,11 +42,12 @@ defmodule PlatformWeb.SkillsLive do
 
   @impl true
   def handle_params(%{"slug" => slug}, _url, socket) do
-    case Skills.get_skill_by_slug(slug) do
+    case Skills.get_skill_by_slug(slug, owner: true) do
       nil ->
         {:noreply,
          socket
          |> assign(:selected_skill, nil)
+         |> assign(:skill_plugin, nil)
          |> assign(:show_detail, false)
          |> put_flash(:error, "Skill not found.")}
 
@@ -42,6 +58,8 @@ defmodule PlatformWeb.SkillsLive do
         {:noreply,
          socket
          |> assign(:selected_skill, skill)
+         |> assign(:skill_plugin, plugin_label(skill))
+         |> assign(:edit_plugin_warning, nil)
          |> assign(:show_detail, true)
          |> assign(:edit_form, edit_form)
          |> assign(:confirm_delete, false)
@@ -60,6 +78,7 @@ defmodule PlatformWeb.SkillsLive do
     {:noreply,
      socket
      |> assign(:selected_skill, nil)
+     |> assign(:skill_plugin, nil)
      |> assign(:show_detail, false)
      |> assign(:edit_form, nil)}
   end
@@ -91,6 +110,7 @@ defmodule PlatformWeb.SkillsLive do
       if showing do
         socket
         |> assign(:show_skill_sheet, true)
+        |> assign(:create_plugin_warning, nil)
         |> assign(:create_form, to_form(Skill.changeset(%Skill{}, %{}), as: "skill"))
       else
         assign(socket, :show_skill_sheet, false)
@@ -109,7 +129,10 @@ defmodule PlatformWeb.SkillsLive do
       |> Skill.changeset(params)
       |> Map.put(:action, :validate)
 
-    {:noreply, assign(socket, :create_form, to_form(changeset, as: "skill"))}
+    {:noreply,
+     socket
+     |> assign(:create_form, to_form(changeset, as: "skill"))
+     |> assign(:create_plugin_warning, holding_label(params["name"]))}
   end
 
   def handle_event("create_skill", %{"skill" => params}, socket) do
@@ -139,10 +162,20 @@ defmodule PlatformWeb.SkillsLive do
       |> Skill.changeset(params)
       |> Map.put(:action, :validate)
 
+    warning = if params["name"] != skill.name, do: holding_label(params["name"])
+
     {:noreply,
      socket
      |> assign(:edit_form, to_form(changeset, as: "skill"))
+     |> assign(:edit_plugin_warning, warning)
      |> assign(:save_status, nil)}
+  end
+
+  # A plugin's skill is read-only here (canvas S7): no edit, no delete,
+  # whatever event arrives.
+  def handle_event(event, _params, %{assigns: %{skill_plugin: plugin}} = socket)
+      when is_binary(plugin) and event in ~w(save_skill delete_skill confirm_delete) do
+    {:noreply, put_flash(socket, :error, "This skill comes from the #{plugin} plugin.")}
   end
 
   def handle_event("save_skill", %{"skill" => params}, socket) do
@@ -253,6 +286,22 @@ defmodule PlatformWeb.SkillsLive do
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────
+
+  @doc false
+  # "Summaries" for a skill the `summaries` plugin bundles, else nil.
+  def plugin_label(skill) do
+    case Skills.plugin_of(skill) do
+      nil -> nil
+      name -> Plugins.display_name(name)
+    end
+  end
+
+  defp holding_label(name) do
+    case Skills.plugin_holding(name) do
+      nil -> nil
+      plugin -> Plugins.display_name(plugin)
+    end
+  end
 
   defp relative_time(nil), do: ""
 

@@ -65,13 +65,17 @@ defmodule PlatformWeb.ChatLiveRefusedSummonTest do
       reraise %{error | message: error.message <> "\n\n" <> diagnostics}, __STACKTRACE__
   end
 
-  defp live_as(conn, user, space) do
+  defp live_as(conn, user, space), do: live_at(conn, user, ~p"/chat/#{space.slug}")
+
+  defp live_as_by_id(conn, user, space), do: live_at(conn, user, ~p"/chat/#{space.id}")
+
+  defp live_at(conn, user, path) do
     # Past the first-use AI disclosure: an `@[<slug>]` reaches an agent, and
     # this file is about the refused-summon notice, not the disclosure
     # (`AiDisclosureUITest`; task 01a1934d stage 7).
     {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
     conn = init_test_session(conn, current_user_id: user.id)
-    {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
+    {:ok, view, _html} = live(conn, path)
     view
   end
 
@@ -255,7 +259,15 @@ defmodule PlatformWeb.ChatLiveRefusedSummonTest do
       |> Repo.insert!()
 
       agent = agent!("Authority")
-      view = live_as(conn, actor, space)
+
+      # The root-admin case tests authority on this space, rather than the
+      # unordered membership choice used to resolve an ambiguous slug.
+      view =
+        if unquote(authority) == :root_admin,
+          do: live_as_by_id(conn, actor, space),
+          else: live_as(conn, actor, space)
+
+      assert :sys.get_state(view.pid).socket.assigns.active_space.id == space.id
       send_text(view, "@[#{agent.slug}] hello")
 
       assert_agent_participant!(space, actor, agent, view)

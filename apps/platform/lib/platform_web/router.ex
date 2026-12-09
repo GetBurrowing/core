@@ -157,6 +157,13 @@ defmodule PlatformWeb.Router do
     plug(PlatformWeb.Plugs.VerifyPeerEnvelope)
   end
 
+  # Vendor support grants (task 01a1b362 stage 1, ADR 0059). 404 unless a
+  # vendor key is configured; the controller reads and verifies the raw body.
+  pipeline :support_grant do
+    plug(:accepts, ["json"])
+    plug(PlatformWeb.Plugs.SupportGrantGate)
+  end
+
   pipeline :mcp do
     plug(:accepts, ["json"])
     plug(PlatformWeb.Plugs.RuntimeBearerAuth)
@@ -196,8 +203,12 @@ defmodule PlatformWeb.Router do
     plug(PlatformWeb.Plugs.FeedbackBrokerGate)
   end
 
+  # `SupportActionAudit` (task 01a1b362 stage 1, ADR 0059) records every
+  # non-GET request a vendor support user makes. It must run AFTER the auth
+  # plug that assigns `:current_user`.
   pipeline :require_auth do
     plug(PlatformWeb.Plugs.RequireAuth)
+    plug(PlatformWeb.Plugs.SupportActionAudit)
   end
 
   # Authorization gate for external users (rbac-external-users M6, task
@@ -247,6 +258,7 @@ defmodule PlatformWeb.Router do
     plug(:accepts, ["json"])
     plug(:fetch_session)
     plug(PlatformWeb.Plugs.RequireAuthAPI)
+    plug(PlatformWeb.Plugs.SupportActionAudit)
   end
 
   # Attachment reads accept either a browser session or a runtime bearer
@@ -549,6 +561,11 @@ defmodule PlatformWeb.Router do
     # `:filter_parameters`, which filters "code". A path segment would put a
     # live login code in the production log.
     get("/auth/app/handoff", AuthController, :app_handoff)
+
+    # Vendor support sign-in (task 01a1b362 stage 1, ADR 0059): redeems the
+    # single-use code a support grant minted. Query string for the same
+    # log-filter reason as the handoff above.
+    get("/auth/support", AuthController, :support)
 
     # One-click install hand-over (task 01a10315 stage 6): the new install's
     # sign-in link. Starts OIDC here and hands pocket-id's one-time code to
@@ -949,6 +966,20 @@ defmodule PlatformWeb.Router do
     get("/proto/:id/:version/*path", PrototypeController, :entry)
   end
 
+  # Runtime plugin files (task 01a241aa stage 3,
+  # `0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`): the one
+  # generic asset route. `:proto_browser` because a stylesheet or module
+  # request negotiates nothing (no `:accepts`, which would refuse a bare
+  # `Accept: text/css`) and renders nothing (no CSRF). App-fenced like the
+  # pages that link it (`/m/:prefix`); the controller answers 404 for an
+  # external user, a plugin that is not on, or a path it refuses.
+  scope "/", PlatformWeb do
+    pipe_through([:proto_browser, :require_auth, :enforce_external_scope, :require_app_surface])
+
+    get("/plugin-assets/:plugin/*path", PluginAssetController, :show)
+    get("/plugin-kit/kit.css", PluginAssetController, :kit_css)
+  end
+
   # THE FENCED SCOPE. `:require_app_surface` is LAST in the pipeline on
   # purpose: an unauthenticated request must still redirect to login (via
   # `:require_auth`) rather than 404, which keeps existing auth behaviour on
@@ -1210,6 +1241,9 @@ defmodule PlatformWeb.Router do
       # install-wide for the same reason as branding. `Settings.update/2`
       # re-checks root admin on the write.
       live("/admin/prototypes", AdminPrototypesLive, :index)
+      # Task 01a241aa stage 3 (ADR 0065): runtime plugin status, read-only.
+      # Nothing on the page writes; it lists what the loader recorded.
+      live("/admin/plugins", AdminPluginsLive, :index)
       # Task 01a13867 stage 5: whether dreaming insights leave the Insights
       # tab (dissemination), install-wide for the same reason as prototypes.
       # `Platform.Memory.Insights.Settings.update/2` re-checks root admin.
@@ -1221,6 +1255,9 @@ defmodule PlatformWeb.Router do
       # Task 01a1b7b6 stage 3: the host updater. The view re-checks root
       # admin on mount and on every event.
       live("/admin/updates", AdminUpdatesLive, :index)
+      # Task 01a23366 stage 4: the read-only cross-organisation agent report.
+      # The view re-checks root admin on mount; org admins are redirected.
+      live("/admin/agents-across-orgs", AdminAgentsAcrossOrgsLive, :index)
       # Task 01a131c5 stage 2: shared secrets an admin grants to agents.
       # `Platform.Vault.Shared` re-checks the actor on every call, so this
       # live_session's gate is not load-bearing alone.
@@ -1269,6 +1306,72 @@ defmodule PlatformWeb.Router do
     end
   end
 
+  # Franchise rollup screens (task 01a23287 stage 5, ADR 0062). Each scope's
+  # FIRST pipeline is `RollupRoleGate`, before `:browser`, so on an install
+  # of any other role (and on every never-linked install) the request gets
+  # the router's own 404 with the conn exactly as it arrived: byte-for-byte
+  # an unknown route (`rollup_unlinked_pages_identical_test.exs`). The rest
+  # is the fenced scope's pipeline, as for `/admin/sign-in-users` above, and
+  # each live_session's `on_mount` repeats the role check for a connected
+  # mount. Headquarters: `/rollup` (members read; the KB export is
+  # admin-only). A location: `/admin/headquarters` (install admins).
+  pipeline :rollup_parent_screens do
+    plug(PlatformWeb.Plugs.RollupRoleGate, :parent)
+  end
+
+  pipeline :rollup_child_screens do
+    plug(PlatformWeb.Plugs.RollupRoleGate, :child)
+  end
+
+  scope "/", PlatformWeb do
+    pipe_through([
+      :rollup_parent_screens,
+      :browser,
+      :require_auth,
+      :enforce_external_scope,
+      :require_app_surface
+    ])
+
+    get("/rollup/export/knowledge-base", RollupKBExportController, :show)
+
+    live_session :rollup_parent,
+      on_mount: [
+        PlatformWeb.ShellLive,
+        {PlatformWeb.LiveAuth, :default},
+        {PlatformWeb.ModuleGate, :default},
+        {PlatformWeb.Plugs.RollupRoleGate, :parent}
+      ],
+      layout: {PlatformWeb.Layouts, :shell} do
+      live("/rollup", RollupLive, :index)
+      live("/rollup/entries/:id", RollupLive, :entry)
+      live("/rollup/sources/:item_id", RollupLive, :source)
+    end
+  end
+
+  scope "/", PlatformWeb do
+    pipe_through([
+      :rollup_child_screens,
+      :browser,
+      :require_auth,
+      :enforce_external_scope,
+      :require_app_surface
+    ])
+
+    get("/admin/headquarters/export", RollupFeedExportController, :index)
+    get("/admin/headquarters/batches/:id", RollupFeedExportController, :show)
+
+    live_session :rollup_child,
+      on_mount: [
+        PlatformWeb.ShellLive,
+        {PlatformWeb.LiveAuth, :default},
+        {PlatformWeb.ModuleGate, :default},
+        {PlatformWeb.Plugs.RollupRoleGate, :child}
+      ],
+      layout: {PlatformWeb.Layouts, :shell} do
+      live("/admin/headquarters", AdminHeadquartersLive, :index)
+    end
+  end
+
   # ── HOST-AGNOSTIC MACHINE-CALLER SCOPES (deliberate — task 019fcf22
   # stage 3). Everything from here to the end of the file is called by
   # software, not a browser, and authenticates on a bearer token, a session
@@ -1302,6 +1405,17 @@ defmodule PlatformWeb.Router do
     post("/inbox", FederationInboxController, :create)
   end
 
+  # Vendor support grants (task 01a1b362 stage 1, ADR 0059). HOST-AGNOSTIC
+  # and SESSIONLESS: the vendor's support system calls it server to server,
+  # and every request authenticates on its own Ed25519 signature.
+  scope "/api/support-access/v1", PlatformWeb do
+    pipe_through(:support_grant)
+    post("/grants", SupportGrantController, :create)
+    # Task 01a232d8 stage 3 (ADR 0064): the vendor's signed end and record.
+    post("/sessions/end", SupportGrantController, :end_session)
+    post("/sessions/record", SupportGrantController, :record)
+  end
+
   scope "/api/internal", PlatformWeb do
     pipe_through(:api)
     post("/usage-events", UsageEventController, :create)
@@ -1314,6 +1428,21 @@ defmodule PlatformWeb.Router do
   scope "/api/install", PlatformWeb do
     pipe_through(:api)
     post("/handover-link", InstallHandoverLinkController, :create, log: false)
+  end
+
+  # Franchise rollup intake (task 01a23287 stage 3, ADR 0062). HOST-AGNOSTIC
+  # and SESSIONLESS like the other `/api/*` machine callers: a location
+  # install POSTs its feed here with a `brf_` bearer from wherever it runs.
+  # `RollupRoleGate` runs FIRST: on any install that is not rollup
+  # headquarters it raises the router's own NoRouteError, so the answer is
+  # the ordinary 404 of a route that does not exist.
+  pipeline :rollup_parent do
+    plug(PlatformWeb.Plugs.RollupRoleGate, :parent)
+  end
+
+  scope "/api/rollup/v1", PlatformWeb do
+    pipe_through([:rollup_parent, :api])
+    post("/feed", RollupFeedController, :create, log: false)
   end
 
   # Editable-messages API (task 019df568-97a4). PATCH for author-only

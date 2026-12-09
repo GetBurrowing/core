@@ -134,6 +134,7 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
+  alias PlatformWeb.SettingsLive.Support
 
   @usage_row %{
     role: "settings-usage",
@@ -169,6 +170,7 @@ defmodule PlatformWeb.SettingsLive do
     },
     %{label: "Orgs", path: "/admin/orgs", view: PlatformWeb.AdminOrgsLive},
     %{label: "Pipeline", path: "/tasks/pipeline", view: PlatformWeb.PipelineLive},
+    %{label: "Plugins", path: "/admin/plugins", view: PlatformWeb.AdminPluginsLive},
     %{label: "Prompts", path: "/admin/prompts", view: PlatformWeb.AdminPromptsLive},
     %{label: "Prototypes", path: "/admin/prototypes", view: PlatformWeb.AdminPrototypesLive},
     %{label: "Recovery", path: "/admin/recovery", view: PlatformWeb.RecoveryLive},
@@ -239,6 +241,7 @@ defmodule PlatformWeb.SettingsLive do
        Platform.InstructionPacks.Owner.authorize(socket.assigns[:current_user_record]) == :ok
      )
      |> reset_feedback()
+     |> Support.mount()
      |> assign_switcher_keys()
      |> open_from_params(params)}
   end
@@ -263,6 +266,10 @@ defmodule PlatformWeb.SettingsLive do
     |> assign(:switcher_key_count, length(keys))
     |> stream(:switcher_keys, keys, reset: true)
   end
+
+  # ShellLive's `:support_access` hook calls this on the current view.
+  @doc false
+  defdelegate on_support_access_changed(socket), to: Support
 
   # `?sheet=` (the command palette's Settings items, Burrow redesign 23):
   # opens what the matching row's click opens. Anything else is ignored.
@@ -445,6 +452,10 @@ defmodule PlatformWeb.SettingsLive do
         {:noreply, assign(socket, :level_error, "Couldn't save. Your setting hasn't changed.")}
     end
   end
+
+  def handle_event(event, params, socket)
+      when event in ~w(set_support_access end_support_session open_support_activity),
+      do: Support.handle_event(event, params, socket)
 
   def handle_event("open_notifications_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, :notifications)}
@@ -748,6 +759,15 @@ defmodule PlatformWeb.SettingsLive do
           </span>
         </button>
 
+        <Support.support_card
+          :if={@support_admin?}
+          settings={@support_settings}
+          active={@support_active}
+          visits={@support_visits}
+          zone={@time_zone}
+          error={@support_error}
+        />
+
         <div :if={@switcher_key_count > 0} data-role="settings-switcher-keys">
           <p class={section_label_class()}>Unread shown in other installs</p>
           <div id="settings-switcher-keys" phx-update="stream">
@@ -855,6 +875,13 @@ defmodule PlatformWeb.SettingsLive do
           <span class="shrink-0">Delete account</span>
         </button>
       </div>
+
+      <Support.activity_sheet
+        :if={@support_admin?}
+        open={@sheet == :support_activity}
+        activity={@support_activity}
+        zone={@time_zone}
+      />
 
       <.sheet
         id="settings-notifications-sheet"
