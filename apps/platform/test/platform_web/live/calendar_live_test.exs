@@ -27,6 +27,24 @@ defmodule PlatformWeb.CalendarLiveTest do
     }
   end
 
+  test "a chat message arriving with no plan open does not crash the page", %{conn: conn} do
+    {:ok, view, _} = live(conn, "/calendar")
+
+    send(
+      view.pid,
+      {:new_message,
+       %Platform.Chat.Message{
+         id: Ecto.UUID.generate(),
+         space_id: Ecto.UUID.generate(),
+         content: "hi",
+         inserted_at: DateTime.utc_now()
+       }}
+    )
+
+    assert render(view)
+    assert Process.alive?(view.pid)
+  end
+
   test "agent access: v4 rows, the permission editor, revoke and grant again", %{
     conn: conn,
     scope: scope,
