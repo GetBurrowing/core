@@ -494,6 +494,133 @@ defmodule PlatformWeb.CalendarMobileLiveTest do
     end
   end
 
+  describe "select from the agenda" do
+    # A call-linked event projects per viewer (Calendar.project_linked/3):
+    # its owner sees the native event, an invitee sees the meeting. The
+    # agenda lists the phone window (two weeks back, six ahead) while the
+    # desktop grid holds only the cursor's week, so a tap on a row outside
+    # that week must still find its entry.
+    defmodule Quiet do
+      @moduledoc "Inbox and notifications stand-in."
+      def emit(attrs), do: {:ok, attrs}
+      def fan_out_to_user(_user_id, _payload, _opts \\ []), do: :ok
+      def fan_out_to_humans(_ids, _payload, _opts \\ []), do: :ok
+    end
+
+    setup %{user: user} do
+      keys = [:meetings_enabled, :inbox_module, :notifications_module]
+      prior = for key <- keys, into: %{}, do: {key, Application.fetch_env(:platform, key)}
+      Application.put_env(:platform, :meetings_enabled, true)
+      Application.put_env(:platform, :inbox_module, Quiet)
+      Application.put_env(:platform, :notifications_module, Quiet)
+
+      on_exit(fn ->
+        for {key, value} <- prior do
+          case value do
+            {:ok, v} -> Application.put_env(:platform, key, v)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end
+      end)
+
+      org_id = Platform.TenancyFixtures.acme_org_id()
+      n = System.unique_integer([:positive])
+
+      project =
+        Repo.insert!(%Platform.Tasks.Project{
+          name: "Agenda select #{n}",
+          slug: "agenda-select-#{n}",
+          org_id: org_id
+        })
+
+      other =
+        Repo.insert!(%Platform.Accounts.User{
+          email: "calendar-mobile-other-#{n}@example.com",
+          name: "Other member",
+          oidc_sub: "calendar-mobile-other-#{n}"
+        })
+
+      Repo.insert!(%Platform.Tenancy.OrgMembership{
+        user_id: other.id,
+        org_id: org_id,
+        role: "member"
+      })
+
+      # The cursor stays on today, so the grid's week is today's Monday to
+      # Sunday. `inside` is in it whatever weekday today is; `outside` is
+      # always in a later week and inside the phone window.
+      monday = Date.beginning_of_week(today())
+
+      %{
+        project: project,
+        other: other,
+        viewer: user,
+        inside: Enum.min([Date.add(today(), 2), Date.add(monday, 6)], Date),
+        outside: Date.add(today(), 9)
+      }
+    end
+
+    # A call-linked native event owned by `owner` that invites `invitee`.
+    defp call_event!(ctx, owner, invitee, title, day) do
+      start = at(day, 15)
+      scope = Scope.for_user(owner)
+
+      {:ok, %{event: event, meeting: meeting}} =
+        Platform.Calendar.Authoring.save(scope, Platform.Calendar.Authoring.new_draft(scope), %{
+          "title" => title,
+          "starts_at" => DateTime.to_iso8601(start),
+          "ends_at" => DateTime.to_iso8601(DateTime.add(start, 3600)),
+          "time_zone" => @zone,
+          "project_id" => ctx.project.id,
+          "add_invitees" => [%{"kind" => "user", "user_id" => invitee.id}]
+        })
+
+      %{event: event, meeting: meeting}
+    end
+
+    defp gone?(view), do: render(view) =~ "Event is no longer available."
+
+    test "an agenda event owned by the viewer opens, in and outside the cursor week", ctx do
+      cases = [
+        {"Viewer owned, outside the cursor week", ctx.viewer, ctx.other, ctx.outside},
+        {"Other owned, inside the cursor week", ctx.other, ctx.viewer, ctx.inside},
+        {"Viewer owned, inside the cursor week", ctx.viewer, ctx.other, ctx.inside},
+        {"Other owned, outside the cursor week", ctx.other, ctx.viewer, ctx.outside}
+      ]
+
+      for {title, owner, invitee, day} <- cases, do: call_event!(ctx, owner, invitee, title, day)
+
+      failed =
+        for {title, _, _, _} <- cases,
+            reduce: [] do
+          failed ->
+            {:ok, view, _} = live(ctx.conn, "/calendar")
+            view |> element("[data-role=m-agenda-item]", title) |> render_click()
+
+            opened =
+              has_element?(view, "[data-role=calendar-details]", title) and not gone?(view)
+
+            if opened, do: failed, else: failed ++ [title]
+        end
+
+      assert failed == [], "these agenda rows did not open: #{inspect(failed)}"
+    end
+
+    test "an open out-of-week details panel stays open across an unrelated reload", ctx do
+      title = "Viewer owned, outside the cursor week"
+      call_event!(ctx, ctx.viewer, ctx.other, title, ctx.outside)
+
+      {:ok, view, _} = live(ctx.conn, "/calendar")
+      view |> element("[data-role=m-agenda-item]", title) |> render_click()
+      assert has_element?(view, "[data-role=calendar-details]", title)
+
+      send(view.pid, :calendar_tick)
+
+      assert has_element?(view, "[data-role=calendar-details]", title),
+             "the :calendar_tick reload closed the open details"
+    end
+  end
+
   describe "Agenda.rows/6" do
     test "multi-day timed events pin with Day i of n; times stay in the viewer's zone" do
       monday = ~D[2026-11-23]
