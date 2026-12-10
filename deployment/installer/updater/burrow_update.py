@@ -620,7 +620,9 @@ def release_config(repo, digest):
             child = entry["digest"]
             manifest = json.loads(_get_verified(repo, f"manifests/{child}", child, MANIFEST_CAP))
         config_digest = manifest["config"]["digest"]
-        config = json.loads(_get_verified(repo, f"blobs/{config_digest}", config_digest, CONFIG_CAP))
+        config = json.loads(
+            _get_verified(repo, f"blobs/{config_digest}", config_digest, CONFIG_CAP)
+        )
         labels = (config.get("config") or {}).get("Labels") or {}
         if not isinstance(labels, dict):
             raise RegistryError("image config labels are not a map")
