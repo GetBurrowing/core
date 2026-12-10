@@ -533,9 +533,45 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
   defp hops(user, agent), do: user |> dm_messages(agent) |> Enum.filter(&VoiceFrontDoor.hop?/1)
   defp hop_in?(user, agent), do: hops(user, agent) != []
 
+  # Waits for the hop the front door posts in the user's DM with `agent`.
+  # Subscribe first, then read: a hop committed before the read is found by
+  # it, one committed after arrives as its `{:new_message, _}` broadcast, so
+  # no hop is missed. Bounded by the front door's own timeout: past it the
+  # front door has given up and no hop can arrive.
+  @hop_margin_ms 2_000
+
   defp hop!(user, agent) do
-    wait_until(fn -> hop_in?(user, agent) end)
-    List.last(hops(user, agent))
+    {:ok, conn} = OnDeviceVoice.open(user, agent)
+    :ok = Chat.PubSub.subscribe(conn.space_id)
+
+    try do
+      case hops(user, agent) do
+        [] ->
+          deadline = System.monotonic_time(:millisecond) + VoiceFrontDoor.timeout_ms()
+          await_hop(conn.space_id, agent, deadline + @hop_margin_ms)
+
+        posted ->
+          List.last(posted)
+      end
+    after
+      Chat.PubSub.unsubscribe(conn.space_id)
+    end
+  end
+
+  defp await_hop(space_id, agent, deadline) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:new_message, %{space_id: ^space_id} = message} ->
+        if VoiceFrontDoor.hop?(message),
+          do: message,
+          else: await_hop(space_id, agent, deadline)
+    after
+      left ->
+        flunk(
+          "no front-door hop reached the DM with #{agent.name} within the front door's timeout"
+        )
+    end
   end
 
   defp wait_until(fun, tries \\ 200) do
