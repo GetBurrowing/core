@@ -707,7 +707,10 @@ defmodule PlatformWeb.AuthController do
 
     conn
     |> configure_session(drop: true)
-    |> redirect(external: OIDC.logout_url(id_token_hint, end_session_endpoint))
+    |> redirect(
+      external:
+        OIDC.logout_url(id_token_hint, end_session_endpoint || OIDC.issuer() <> "/end-session")
+    )
   end
 
   # -- Telemetry helpers --
