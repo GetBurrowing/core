@@ -175,8 +175,8 @@ defmodule PlatformWeb.MeetingLiveEndpointAgentInviteTest do
              ~s([data-role="meeting-agent-invite-button"][data-agent-id="#{voiced.id}"])
            )
 
-    # A forged click is refused with the existing message, and nothing is
-    # written for the agent.
+    # A forged click is refused and names the reason (task 01a23353), and
+    # nothing is written for the agent.
     html = render_hook(view, "meeting_invite_agent", %{"agent-id" => agent.id})
     assert html =~ "#{agent.name} is text only and can&#39;t join calls."
 
