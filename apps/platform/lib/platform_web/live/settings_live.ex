@@ -1498,7 +1498,8 @@ defmodule PlatformWeb.SettingsLive do
         </p>
         <div :if={@state == :ios_off} class="flex items-center justify-between gap-3">
           <p data-role="settings-push-line" class="text-xs text-subtle">
-            {copy(NotificationState.ios_off_copy())}
+            <span class="block text-base-content">{elem(NotificationState.ios_off_copy(), 0)}</span>
+            <span class="block">{elem(NotificationState.ios_off_copy(), 1)}</span>
           </p>
           <NotificationState.open_settings_button
             id="notification-open-settings-settings"

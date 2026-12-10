@@ -718,13 +718,13 @@ defmodule PlatformWeb.Components.NotificationStateTest do
       end
     end
 
-    test "iOS and the browser keep the button-less denied row" do
-      for platform <- ["ios", nil] do
-        doc = row_doc("denied", native_platform: platform, user_agent: @chrome_ua)
-        assert count(doc, ~s([data-role="notification-state"])) == 1
-        assert count(doc, "button") == 0, inspect(platform)
-        assert row_text(doc) =~ "Your browser is blocking notifications from Burrow."
-      end
+    # iOS no longer shares this row: since task 01a23377 stage 3 it has its
+    # own iOS Settings row (see "blocked push inside the iOS app ...").
+    test "the browser keeps the button-less denied row" do
+      doc = row_doc("denied", native_platform: nil, user_agent: @chrome_ua)
+      assert count(doc, ~s([data-role="notification-state"])) == 1
+      assert count(doc, "button") == 0
+      assert row_text(doc) =~ "Your browser is blocking notifications from Burrow."
     end
   end
 end
