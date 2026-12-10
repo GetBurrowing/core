@@ -27,11 +27,16 @@ defmodule PlatformWeb.HealthController do
   #
   # Host updater (task 01a1b7b6 stage 3): when the updater is installed, the
   # body also carries `update: %{channel, auto_update, last_result,
-  # last_checked_at, last_rollback, held}` (`Platform.Updates.health_summary/0`),
+  # last_checked_at, last_rollback, disk, held}` (`Platform.Updates.health_summary/0`),
   # so a fleet dashboard can read update state without a key. `held` (task
   # 01a24683 stage 1) is null or `%{since, changes, last_try, last_try_at}`
   # for a release the updater is holding. It never carries an image digest,
   # a path or a request id, and is absent when the updater is not installed.
+  # `disk` (task 01a25c59 stage 3) is null or `%{free_bytes, floor_bytes,
+  # low}`: free space against the floor the updater will not pull below
+  # (`last_result` "low_disk" when it refused one). Byte counts, no paths.
+  # Both appear only on a core that has this change: a core older than its
+  # updater drops results and keys it does not know.
   # Status stays 200 and `status`/`commit` are unchanged.
   #
   # Meetings readiness (task 01a223a2 stage 1): the body also carries

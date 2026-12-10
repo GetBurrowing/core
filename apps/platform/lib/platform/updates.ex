@@ -37,10 +37,11 @@ defmodule Platform.Updates do
   # status.json is a few hundred bytes; anything past this is not the updater's.
   @max_status_bytes 65_536
 
-  # stage 1's last_result enum, verbatim.
+  # stage 1's last_result enum, verbatim, plus `low_disk` (task 01a25c59
+  # stage 3: the updater refused a pull below its free-disk floor).
   @last_results ~w(never_run ok up_to_date skipped_bad_digest no_release_on_channel
                    deferred_meeting_live held_irreversible rolled_back rollback_failed
-                   failed_rollback_blocked pinned not_pinnable refused checked)
+                   failed_rollback_blocked pinned not_pinnable refused checked low_disk)
 
   @channels ~w(stable edge candidate pinned)
 
@@ -59,6 +60,13 @@ defmodule Platform.Updates do
           pending_irreversible: [String.t()] | nil,
           last_request:
             %{request_id: String.t() | nil, result: String.t() | nil, reason: String.t() | nil}
+            | nil,
+          disk:
+            %{
+              free_bytes: non_neg_integer() | nil,
+              floor_bytes: non_neg_integer() | nil,
+              low: boolean() | nil
+            }
             | nil,
           error: String.t() | nil
         }
@@ -132,6 +140,7 @@ defmodule Platform.Updates do
       last_rollback: sub(map["last_rollback"], at: &str/1, from: &str/1, to: &str/1),
       pending_irreversible: str_list(map["pending_irreversible"]),
       last_request: sub(map["last_request"], request_id: &str/1, result: &str/1, reason: &str/1),
+      disk: sub(map["disk"], free_bytes: &int/1, floor_bytes: &int/1, low: &bool/1),
       error: str(map["error"])
     }
   end
@@ -151,6 +160,10 @@ defmodule Platform.Updates do
   defp str(value) when is_binary(value), do: value
   defp str(_value), do: nil
 
+  # A non-negative integer (byte counts), else nil.
+  defp int(value) when is_integer(value) and value >= 0, do: value
+  defp int(_value), do: nil
+
   defp str_list(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
   defp str_list(_other), do: nil
 
@@ -158,10 +171,16 @@ defmodule Platform.Updates do
   The `update` object `/health` carries, or `nil` when the updater is not
   installed or its status cannot be read.
 
-  `%{channel, auto_update, last_result, last_checked_at, last_rollback, held}`,
+  `%{channel, auto_update, last_result, last_checked_at, last_rollback, disk, held}`,
   with `last_rollback` as `%{at, from, to}` in commits. No digests, paths or
   request ids: the updater records a rollback end as the image ref when it
   could not read a commit, and such an end is reported as `nil`.
+
+  `disk` (task 01a25c59 stage 3) is `%{free_bytes, floor_bytes, low}` from
+  the updater's last free-disk measurement, or `nil` when the updater did not
+  report one (an older updater). `low` is true when free space was under the
+  floor the updater refuses to pull below; `last_result` is then `low_disk`
+  unless the run needed no pull. Byte counts only: no paths.
 
   `held` (task 01a24683 stage 1) is always present: `nil` when no hold is
   open, else `%{since, changes, last_try, last_try_at}` from
@@ -181,6 +200,7 @@ defmodule Platform.Updates do
           last_result: status.last_result,
           last_checked_at: status.last_checked_at,
           last_rollback: rollback_commits(status.last_rollback),
+          disk: status.disk,
           held: held_summary()
         }
 

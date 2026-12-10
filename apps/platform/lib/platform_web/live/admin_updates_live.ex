@@ -165,7 +165,7 @@ defmodule PlatformWeb.AdminUpdatesLive do
 
   # A hold row stays open until the watcher's next sweep, so the status
   # decides whether it still stands.
-  @hold_stands ~w(held_irreversible checked deferred_meeting_live refused no_release_on_channel failed_rollback_blocked)
+  @hold_stands ~w(held_irreversible checked deferred_meeting_live refused no_release_on_channel failed_rollback_blocked low_disk)
 
   @doc false
   # The held update as the page shows it, or nil: %{ids, last_try, since}.
@@ -259,6 +259,9 @@ defmodule PlatformWeb.AdminUpdatesLive do
 
       "held_irreversible" ->
         {"▲", "held · this release can't be rolled back automatically", :warning}
+
+      "low_disk" ->
+        {"▲", "not enough free disk to download the update", :warning}
 
       "rolled_back" ->
         {"↶", "rolled back", :warning}

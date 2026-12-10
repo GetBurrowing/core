@@ -28,9 +28,24 @@ read fails, the candidate is pulled and its file read, and the verdict is
 cached per digest (meta.json "verdict") so the next run does not pull it
 again; prune_images deletes the pulled candidate at the end of the run.
 
+A FREE-DISK FLOOR guards every pull: below max(DISK_FLOOR_BYTES, 3 x the
+release's compressed layer bytes) of free space under docker's data root and
+the containerd image store, the run ends low_disk and pulls nothing (a full
+disk once left the updater unable even to write its status). Every run
+records status["disk"] = {free_bytes, floor_bytes, low, checked_at}.
+
+updater.env keys (written by the render; core cannot reach the file):
+CHANNEL, CORE_REPO, ROLLBACK_REPOS, FLAVOUR, HEALTH_TIMEOUT_S,
+MEETING_STALE_HOURS, AUTO_UPDATE_DEFAULT, and the optional DISK_FLOOR_BYTES:
+the free-disk floor in bytes, default 4 GiB, accepted from 512 MiB to 1 TiB.
+It may be set BELOW the default, for an install whose disk cannot keep 4 GiB
+free after the prune (otherwise even "Update now" ends low_disk there). The
+render never writes it; an operator adds it by hand.
+
 Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
 BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
-go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s).
+go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s), BURROW_UPDATE_FREE_BYTES
+(replaces the measured free bytes).
 """
 
 import argparse
@@ -107,6 +122,7 @@ RESULTS = (
     "not_pinnable",
     "refused",
     "checked",
+    "low_disk",
 )
 # A repository, as validate.py's [images] registry rule: a registry host
 # (with a dot, or localhost; optional port) and lowercase path components.
@@ -118,6 +134,14 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 MANIFEST_CAP = 256 * 1024
 CONFIG_CAP = 1024 * 1024
+# The free-disk floor (bytes): the default, and the range DISK_FLOOR_BYTES
+# may set, which reaches BELOW the default for a small disk.
+DISK_FLOOR_MIN = 4 << 30
+DISK_FLOOR_LOWEST = 512 << 20
+DISK_FLOOR_HIGHEST = 1 << 40
+# A pull writes here as well as under docker's data root (the containerd
+# image store, when docker uses it).
+CONTAINERD_ROOT = "/var/lib/containerd"
 INDEX_TYPES = (
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -281,6 +305,12 @@ def load_config():
     if default not in ("true", "false"):
         raise ConfigError("AUTO_UPDATE_DEFAULT must be true or false")
     cfg["auto_update_default"] = default == "true"
+    try:
+        cfg["disk_floor"] = int(env.get("DISK_FLOOR_BYTES", str(DISK_FLOOR_MIN)))
+    except ValueError as exc:
+        raise ConfigError("DISK_FLOOR_BYTES is an integer number of bytes") from exc
+    if not DISK_FLOOR_LOWEST <= cfg["disk_floor"] <= DISK_FLOOR_HIGHEST:
+        raise ConfigError("DISK_FLOOR_BYTES out of range (512 MiB to 1 TiB)")
     repos = "|".join(re.escape(r) for r in [cfg["repo"], *cfg["rollback_repos"]])
     cfg["ref_re"] = re.compile(rf"^({repos})@sha256:[0-9a-f]{{64}}$")
     return cfg
@@ -630,6 +660,35 @@ def live_meetings_args(stale_hours):
         "exec", PG_CONTAINER, "psql", "-U", PG_USER, "-d", PG_DB,
         "-tAqX", "-v", "ON_ERROR_STOP=1", "-c", sql,
     ]  # fmt: skip
+
+
+def disk_paths():
+    """Where a pull writes: docker's data root and, when present, containerd's store."""
+    rc, out, _ = docker("info", "--format", "{{.DockerRootDir}}")
+    paths = [out.strip()] if rc == 0 and out.strip() else []
+    if os.path.isdir(P(CONTAINERD_ROOT)):
+        paths.append(CONTAINERD_ROOT)
+    return paths
+
+
+def free_bytes(paths):
+    """The SMALLEST free space (bytes) over ``paths``; None when none can be measured.
+
+    A pull fills whichever filesystem is fuller first, so the floor is held
+    against the smallest. An unmeasurable path is skipped, and with nothing
+    measured the floor does not apply (the pull itself would fail).
+    """
+    fixed = os.environ.get("BURROW_UPDATE_FREE_BYTES")
+    if fixed:
+        return int(fixed)
+    sizes = []
+    for path in paths:
+        try:
+            st = os.statvfs(P(path))
+        except OSError:
+            continue
+        sizes.append(st.f_bavail * st.f_frsize)
+    return min(sizes) if sizes else None
 
 
 def full_ref(ref):
@@ -1064,6 +1123,7 @@ class Updater:
             self.run_once()
         finally:
             self.prune_images()
+            self.record_disk()
 
     def run_once(self):
         if self.mode == "timer":
@@ -1145,6 +1205,14 @@ class Updater:
         if crossing and not requested:
             self.result("held_irreversible", pending_irreversible=crossing)
             return None
+        # The free-disk floor, right before the pull (a hold decided from the
+        # labels above never gets here: it needs no pull).
+        if self.disk(digest)["low"]:
+            # What the prune frees may be enough: prune now and measure again.
+            self.prune_images()
+            if self.disk(digest)["low"]:
+                self.result("low_disk")
+                return "low_disk"
         rc, _, _ = docker("pull", new)
         if rc != 0:
             self.result("checked", error="pull_failed")
@@ -1248,6 +1316,34 @@ class Updater:
         ):
             return list(verdict["crossing"])
         return None
+
+    def disk(self, digest=None):
+        """Measure free space against the floor for ``digest``; sets status["disk"].
+
+        floor = max(DISK_FLOOR_BYTES, 3 x the release's compressed layer
+        bytes, when its metadata was read: see release_labels).
+        """
+        release = self.meta.get("release")
+        compressed = 0
+        if isinstance(release, dict) and digest and release.get("digest") == digest:
+            compressed = release.get("compressed_bytes") or 0
+        floor = max(self.cfg["disk_floor"], 3 * int(compressed))
+        free = free_bytes(disk_paths())
+        self.status["disk"] = {
+            "free_bytes": free,
+            "floor_bytes": floor,
+            "low": free is not None and free < floor,
+            "checked_at": iso(now()),
+        }
+        return self.status["disk"]
+
+    def record_disk(self):
+        """status["disk"] after every run (after the prune); never raises."""
+        available = (self.status.get("available") or {}).get("digest") or ""
+        try:
+            self.disk(available.rpartition("@")[2] or None)
+        except Exception as exc:  # noqa: BLE001  a measurement never fails the run
+            self.status["disk"] = {"error": f"disk not measured: {exc}"}
 
     def auto_rollback(self, bad, previous):
         """Runs EVEN IF a meeting is live: core is down anyway. Never loops."""

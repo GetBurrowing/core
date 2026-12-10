@@ -131,6 +131,8 @@ if argv[:3] == ["exec", "core-postgres", "pg_dump"]:
     if world.get("pg_dump_fails"):
         out("", 1)
     out("PGDMP-fake")
+if argv[:3] == ["info", "--format", "{{.DockerRootDir}}"]:
+    out(world.get("docker_root", "/var/lib/docker") + "\n")
 if argv[0] == "pull":
     iid, _ = find(argv[1])
     remote = world.setdefault("remote", {})
@@ -1674,8 +1676,9 @@ class PruneTest(UpdaterCase):
             "deferred_meeting_live", "refused", "pinned", "not_pinnable", "rolled_back",
             "rollback_failed", "failed_rollback_blocked", "database_untouchable",
         ]  # fmt: skip
+        # The prune, then the disk measurement (stage 3), close every run.
         prune_calls = (["inspect", "--format"], ["image", "inspect"], ["image", "ls"],
-                       ["image", "rm"])  # fmt: skip
+                       ["image", "rm"], ["info", "--format"])  # fmt: skip
         for result in results:
             with self.subTest(result=result):
                 self.fresh()
@@ -1995,6 +1998,131 @@ class StubTest(UpdaterCase):
         self.assertEqual(self.run_stub()["last_result"], "ok")
 
 
+GIB = 1 << 30
+
+
+class DiskFloorTest(UpdaterCase):
+    """The free-disk floor before every pull (core task 01a25c59 stage 3).
+
+    BURROW_UPDATE_FREE_BYTES stands in for the measured free space; the
+    measurement itself (statvfs over docker's root and containerd's store)
+    is tested in-process below.
+    """
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def free(self, nbytes):
+        return {"BURROW_UPDATE_FREE_BYTES": str(nbytes)}
+
+    def test_low_disk_refuses_the_pull_and_reports_it(self):
+        status = self.run_updater(extra_env=self.free(GIB))
+        self.assertEqual(status["last_result"], "low_disk")
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.compose_ups(), [])
+        disk = status["disk"]
+        self.assertEqual(
+            (disk["free_bytes"], disk["floor_bytes"], disk["low"]), (GIB, 4 * GIB, True)
+        )
+        self.assertIsNotNone(disk["checked_at"])
+        self.assertEqual(status["available"], {"digest": NEW})  # what it would have pulled
+        # Positive control: with room, the same run pulls and switches.
+        status = self.run_updater(now=1_004_000, extra_env=self.free(8 * GIB))
+        self.assertEqual(status["last_result"], "ok")
+        self.assertFalse(status["disk"]["low"])
+
+    def test_low_disk_refuses_a_requested_update(self):
+        self.request("update")
+        status = self.run_updater(mode="path", extra_env=self.free(GIB))
+        self.assertEqual(status["last_result"], "low_disk")
+        self.assertEqual(
+            status["last_request"], {"request_id": "r1", "result": "low_disk", "reason": "low_disk"}
+        )
+        self.assertEqual(self.calls(["pull"]), [])
+
+    def test_a_label_hold_on_low_disk_stays_held(self):
+        rel = self.registry.publish(
+            "core-stable", {upd.IRREVERSIBLE_LABEL: "v1:20260101_a,20261101_b"}
+        )
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.save_world()
+        status = self.run_updater(extra_env=self.free(GIB))
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(status["available"], {"digest": f"{REPO}@{rel['index']}"})
+        self.assertTrue(status["disk"]["low"])
+        self.assertEqual(self.calls(["pull"]), [])
+
+    def test_disk_is_recorded_on_every_run(self):
+        drives = {
+            "up_to_date": lambda: self.registry.tags.update({"core-stable": D_OLD}),
+            "no_release_on_channel": lambda: self.registry.tags.clear(),
+            "pinned": lambda: self.write_env(env_text(channel="pinned")),
+            "not_pinnable": lambda: self.world["images"]["id-old"].update(digests=[]),
+            "ok": lambda: None,
+        }
+        for result, drive in drives.items():
+            with self.subTest(result=result):
+                self.fresh()
+                drive()
+                self.save_world()
+                status = self.run_updater(extra_env=self.free(8 * GIB))
+                self.assertEqual(status["last_result"], result)
+                disk = status["disk"]
+                self.assertEqual(disk["free_bytes"], 8 * GIB)
+                self.assertEqual(disk["floor_bytes"], 4 * GIB)
+                self.assertFalse(disk["low"])
+                self.assertEqual(sorted(disk), ["checked_at", "floor_bytes", "free_bytes", "low"])
+                # docker's data root was asked for on this run.
+                self.assertTrue(self.calls(["info", "--format", "{{.DockerRootDir}}"]))
+
+    def test_free_bytes_takes_the_smaller_of_docker_and_containerd_roots(self):
+        free = {"/var/lib/docker": 9 * GIB, "/var/lib/containerd": 2 * GIB}
+
+        def statvfs(path):
+            if path not in free:
+                raise FileNotFoundError(path)
+            return os.statvfs_result((4096, 4096, 0, 0, free[path] // 4096, 0, 0, 0, 0, 255))
+
+        env = {k: v for k, v in os.environ.items() if k not in ("BURROW_UPDATE_FREE_BYTES",
+                                                                "BURROW_UPDATE_ROOT")}  # fmt: skip
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(upd.os, "statvfs", side_effect=statvfs),
+        ):
+            self.assertEqual(upd.free_bytes(["/var/lib/docker", "/var/lib/containerd"]), 2 * GIB)
+            self.assertEqual(upd.free_bytes(["/var/lib/containerd", "/var/lib/docker"]), 2 * GIB)
+            self.assertEqual(upd.free_bytes(["/var/lib/docker"]), 9 * GIB)
+            # An unmeasurable path is skipped; nothing measured is unknown.
+            self.assertEqual(upd.free_bytes(["/nowhere", "/var/lib/docker"]), 9 * GIB)
+            self.assertIsNone(upd.free_bytes(["/nowhere"]))
+
+    def load_floor(self, value):
+        extra = "" if value is None else f"DISK_FLOOR_BYTES={value}\n"
+        self.write_env(env_text() + extra)
+        with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+            return upd.load_config()["disk_floor"]
+
+    def test_disk_floor_bytes_out_of_range_is_a_config_error(self):
+        self.assertEqual(self.load_floor(None), 4 * GIB)  # the default
+        self.assertEqual(self.load_floor(512 << 20), 512 << 20)  # the lowest accepted
+        self.assertEqual(self.load_floor(1 << 40), 1 << 40)  # the highest
+        for bad in ((512 << 20) - 1, 0, -1, (1 << 40) + 1, "lots", "4GiB", ""):
+            with self.subTest(value=bad), self.assertRaises(upd.ConfigError):
+                self.load_floor(bad)
+
+    def test_disk_floor_bytes_can_lower_the_floor(self):
+        # A small disk: 2 GiB free after the prune, the floor lowered to 1 GiB.
+        self.write_env(env_text() + f"DISK_FLOOR_BYTES={GIB}\n")
+        status = self.run_updater(extra_env=self.free(2 * GIB))
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", NEW]])
+        self.assertEqual(status["disk"]["floor_bytes"], GIB)
+        self.assertFalse(status["disk"]["low"])
+
+
 class AtomicWriteTest(unittest.TestCase):
     def test_a_failed_atomic_write_leaves_no_temp_file(self):
         # A full disk (ENOSPC) injected at each step of the write path, not a
@@ -2042,7 +2170,7 @@ class ScriptHygieneTest(unittest.TestCase):
         self.assertEqual(imports - allowed, set())
 
     def test_every_result_is_named(self):
-        self.assertEqual(len(upd.RESULTS), 14)
+        self.assertEqual(len(upd.RESULTS), 15)
         with open(UPDATER, encoding="utf-8") as h:
             used = set(re.findall(r'self\.result\("([a-z_]+)"', h.read()))
         self.assertTrue(used <= set(upd.RESULTS), used - set(upd.RESULTS))

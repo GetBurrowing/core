@@ -175,6 +175,23 @@ defmodule Platform.Updates.HoldsTest do
       assert hold.resolution == nil
     end
 
+    # Task 01a25c59 stage 3: a run that refused a pull below the free-disk
+    # floor resolves nothing (holds.ex: any other result changes nothing).
+    test "low_disk leaves an open hold open" do
+      assert {:opened, hold} = Holds.observe(held(@digest_a), @t0)
+
+      low =
+        held(@digest_a, %{
+          last_result: "low_disk",
+          disk: %{free_bytes: 1_073_741_824, floor_bytes: 4_294_967_296, low: true}
+        })
+
+      assert :unchanged = Holds.observe(low, @t1)
+      assert %Hold{resolution: nil, last_try: nil} = current = Holds.current()
+      assert current.id == hold.id
+      assert [_only] = rows()
+    end
+
     test "not_installed and an unreadable status change nothing" do
       assert {:opened, hold} = Holds.observe(held(@digest_a), @t0)
 
