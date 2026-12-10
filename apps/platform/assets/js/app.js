@@ -263,6 +263,28 @@ window.addEventListener("phx:ai_disclosure_resubmit", e => {
   const form = document.getElementById((e.detail && e.detail.form) || "compose-form")
   if (form && typeof form.requestSubmit === "function") form.requestSubmit()
 })
+// The Voice tab's capability states (task 01a23353 stage 4): focus moves
+// ONLY when the control that held it was removed by a state change (Try
+// again, Connect your AI, Talk to <Other>, or V1's focused status line), to
+// the selector the server names for the new state. Any other change leaves
+// focus where it is.
+let voiceStateHadFocus = false
+document.addEventListener("focusin", e => {
+  const t = e.target
+  voiceStateHadFocus = !!(t && typeof t.closest === "function" && t.closest("#voice-state"))
+})
+window.addEventListener("phx:voice_focus", e => {
+  const selector = e.detail && e.detail.selector
+  const lost = !document.activeElement || document.activeElement === document.body
+  if (!selector || !voiceStateHadFocus || !lost) return
+  voiceStateHadFocus = false
+  const move = () => {
+    const el = document.querySelector(selector)
+    if (el && typeof el.focus === "function") el.focus()
+  }
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(move)
+  else move()
+})
 // Background and freeze time does not count toward the red limits (see
 // reconnect_escalation.js BACKGROUND AND FREEZE).
 document.addEventListener("visibilitychange", () => {

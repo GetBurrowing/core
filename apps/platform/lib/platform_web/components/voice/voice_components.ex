@@ -484,6 +484,15 @@ defmodule PlatformWeb.Components.Voice do
 
   attr :fallback, :string, default: nil, doc: "on-device: why the chosen voice is not speaking"
 
+  attr :availability, :map,
+    default: %{state: :ok},
+    doc:
+      "who can answer (task 01a23353): `state` :checking | :failed | :admin_none | " <>
+        ":member_none | :unreachable | :ok, plus `other` (an :unreachable way out) and " <>
+        "`admin_name`; only :ok draws the live mic"
+
+  attr :state_live, :string, default: nil, doc: "the one polite region's text for the state"
+
   def voice_area(assigns) do
     assigns =
       assigns
@@ -525,8 +534,10 @@ defmodule PlatformWeb.Components.Voice do
         {@toast}
       </div>
       <div id="voice-native-announce" class="sr-only" aria-live="polite">{@announce}</div>
+      <.state_live text={@state_live} />
+      <.capability_state availability={@availability} partner={@partner} />
       <div
-        :if={not @card? and is_nil(@desktop_mic)}
+        :if={@availability.state == :ok and not @card? and is_nil(@desktop_mic)}
         id="listen-line"
         class={[
           "flex min-h-[18px] flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm text-subtle",
@@ -550,7 +561,7 @@ defmodule PlatformWeb.Components.Voice do
         </span>
       </div>
       <div
-        :if={@card?}
+        :if={@availability.state == :ok and @card?}
         id="voice-permission"
         class="flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border border-edge bg-base-100 p-4 text-center"
         role="group"
@@ -569,7 +580,7 @@ defmodule PlatformWeb.Components.Voice do
         </button>
       </div>
       <button
-        :if={(@card? and not @typing?) or @desktop_type?}
+        :if={@availability.state == :ok and ((@card? and not @typing?) or @desktop_type?)}
         type="button"
         id="voice-type-instead"
         class="rounded-full border border-edge bg-base-100 px-2.5 py-0.5 text-sm font-semibold text-base-content active:bg-base-200"
@@ -579,6 +590,7 @@ defmodule PlatformWeb.Components.Voice do
       </button>
       <.type_form :if={@typing? and @type_form} form={@type_form} />
       <div
+        :if={@availability.state == :ok}
         id="meter"
         class="voice-meter flex h-[30px] items-center gap-[3px]"
         phx-update="ignore"
@@ -586,11 +598,13 @@ defmodule PlatformWeb.Components.Voice do
       >
         <i :for={_ <- 1..14} data-meter-bar></i>
       </div>
-      <div
-        :if={not @card? and @desktop_mic != :hidden}
-        class="relative flex items-center justify-center"
+      <.voice_ring
+        availability={@availability}
+        partner={@partner}
+        mic?={not @card? and @desktop_mic != :hidden}
       >
         <button
+          :if={not @card? and @desktop_mic != :hidden}
           type="button"
           id="mic"
           aria-disabled={@desktop_mic == :disabled && "true"}
@@ -609,8 +623,8 @@ defmodule PlatformWeb.Components.Voice do
         >
           <.icon name="hero-microphone" class="size-10" />
         </button>
-        <.voice_settings_trigger :if={@voices != []} />
-      </div>
+        <.voice_settings_trigger :if={not @card? and @desktop_mic != :hidden and @voices != []} />
+      </.voice_ring>
       <p
         :if={@caption}
         id="voice-native-caption"
@@ -683,8 +697,10 @@ defmodule PlatformWeb.Components.Voice do
       >
         {@toast}
       </div>
+      <.state_live text={@state_live} />
+      <.capability_state availability={@availability} partner={@partner} />
       <div
-        :if={is_nil(@desktop_mic)}
+        :if={@availability.state == :ok and is_nil(@desktop_mic)}
         id="listen-line"
         class={[
           "flex min-h-[18px] flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm text-subtle",
@@ -719,7 +735,7 @@ defmodule PlatformWeb.Components.Voice do
         </button>
       </div>
       <button
-        :if={@desktop_type?}
+        :if={@availability.state == :ok and @desktop_type?}
         type="button"
         id="voice-type-instead"
         class="rounded-full border border-edge bg-base-100 px-2.5 py-0.5 text-sm font-semibold text-base-content active:bg-base-200"
@@ -752,6 +768,7 @@ defmodule PlatformWeb.Components.Voice do
         </button>
       </.form>
       <div
+        :if={@availability.state == :ok}
         id="meter"
         class="voice-meter flex h-[30px] items-center gap-[3px]"
         phx-update="ignore"
@@ -764,8 +781,9 @@ defmodule PlatformWeb.Components.Voice do
            for a pointerdown whose target is #mic or inside it, so a press on
            the caret can never start a turn or steal the hold gesture. It
            sits to the right of the centred mic without moving it. --%>
-      <div :if={@desktop_mic != :hidden} class="relative flex items-center justify-center">
+      <.voice_ring availability={@availability} partner={@partner} mic?={@desktop_mic != :hidden}>
         <button
+          :if={@desktop_mic != :hidden}
           type="button"
           id="mic"
           aria-disabled={@desktop_mic == :disabled && "true"}
@@ -782,13 +800,216 @@ defmodule PlatformWeb.Components.Voice do
         >
           <.icon name="hero-microphone" class="size-10" />
         </button>
-        <.voice_devices_triggers :if={not @desktop?} />
-      </div>
-      <.voice_devices :if={not @desktop?} />
+        <.voice_devices_triggers :if={@desktop_mic != :hidden and not @desktop?} />
+      </.voice_ring>
+      <.voice_devices :if={@availability.state == :ok and not @desktop?} />
       <div id="voice-audio" class="hidden" phx-update="ignore"></div>
     </div>
     """
   end
+
+  # ── who can talk (task 01a23353 stage 4) ──────────────────────────────
+  #
+  # Design canvas 01a2616b-a849-7000-b964-34012e473dd1 ("Voice tab: when no
+  # agent can talk"): before anyone speaks the tab says whether anyone can
+  # hear. The ring is ONE element in every state, the size of the mic plus
+  # its 2px edge, so a state change changes what fills it and nothing moves:
+  # empty in base-content while checking or after a failed check, empty in
+  # info (teal) when nobody can answer, an unavailable base-content mic on
+  # base-200 inside warning (amber) when the partner is unreachable, and the
+  # live primary mic in V0. No state uses the error colour: red stays for a
+  # turn that actually failed.
+
+  attr :availability, :map, required: true
+  attr :partner, :map, default: nil
+  attr :mic?, :boolean, default: true, doc: "V0 only: whether the live mic is drawn at all"
+  slot :inner_block
+
+  defp voice_ring(assigns) do
+    ~H"""
+    <div
+      :if={@availability.state != :ok or @mic?}
+      class="relative flex flex-col items-center gap-1.5"
+    >
+      <div
+        id="voice-ring"
+        data-role="voice-ring"
+        data-ring={ring_slot(@availability.state)}
+        class={[
+          "relative flex size-[100px] items-center justify-center rounded-full border-2",
+          ring_border(@availability.state)
+        ]}
+      >
+        <%= if @availability.state == :ok do %>
+          {render_slot(@inner_block)}
+        <% end %>
+        <button
+          :if={@availability.state == :unreachable}
+          type="button"
+          id="mic"
+          aria-disabled="true"
+          aria-label={"Microphone, unavailable: #{partner_name(@partner)} isn't reachable"}
+          class="voice-mic flex size-24 items-center justify-center rounded-full bg-base-200 text-base-content"
+        >
+          <.icon name="hero-microphone" class="size-10" />
+        </button>
+      </div>
+      <span
+        :if={@availability.state == :unreachable}
+        data-role="voice-mic-unavailable-label"
+        class="text-[0.8125rem] font-medium text-base-content"
+        aria-hidden="true"
+      >
+        Unavailable
+      </span>
+    </div>
+    """
+  end
+
+  defp ring_slot(:ok), do: "primary"
+  defp ring_slot(state) when state in [:admin_none, :member_none], do: "info"
+  defp ring_slot(:unreachable), do: "warning"
+  defp ring_slot(_checking_or_failed), do: "base-content"
+
+  defp ring_border(:ok), do: "border-transparent"
+  defp ring_border(state) when state in [:admin_none, :member_none], do: "border-info"
+  defp ring_border(:unreachable), do: "border-warning"
+  defp ring_border(_checking_or_failed), do: "border-base-content"
+
+  defp partner_name(%{agent: %{name: name}}) when is_binary(name), do: name
+  defp partner_name(_), do: "Your agent"
+
+  attr :text, :string, default: nil
+
+  # The one polite live region for the capability states: it carries the
+  # state's text on every change, including recovery to V0.
+  defp state_live(assigns) do
+    ~H"""
+    <div id="voice-state-live" data-role="voice-state-live" class="sr-only" aria-live="polite">
+      {@text}
+    </div>
+    """
+  end
+
+  attr :availability, :map, required: true
+  attr :partner, :map, default: nil
+
+  @doc false
+  def capability_state(assigns) do
+    assigns = assign(assigns, :copy, capability_copy(assigns.availability, assigns.partner))
+
+    ~H"""
+    <div
+      :if={@availability.state != :ok}
+      id="voice-state"
+      data-role="voice-state"
+      data-voice-state={@availability.state}
+      class="flex max-w-sm flex-col items-center gap-2 text-center text-base-content"
+    >
+      <p
+        :if={@availability.state == :checking}
+        id="voice-status"
+        data-role="voice-status"
+        tabindex="-1"
+        class="text-[0.8125rem] font-medium text-base-content"
+      >
+        Checking who can talk…
+      </p>
+      <h2
+        :if={@copy.heading}
+        id="voice-state-heading"
+        data-role="voice-state-heading"
+        tabindex="-1"
+        class="text-[1.5rem] font-semibold leading-tight text-base-content"
+      >
+        {@copy.heading}
+      </h2>
+      <p
+        :if={@copy.body}
+        data-role="voice-state-body"
+        class="text-base font-normal text-base-content"
+      >
+        {@copy.body}
+      </p>
+      <div
+        :if={@availability.state in [:failed, :admin_none, :unreachable]}
+        class="mt-1 flex flex-wrap items-center justify-center gap-2"
+      >
+        <button
+          :if={@availability.state in [:failed, :unreachable]}
+          type="button"
+          id="voice-try-again"
+          data-role="voice-try-again"
+          phx-click="voice_try_again"
+          class="btn btn-sm rounded-full border-edge bg-base-100 font-semibold text-base-content"
+        >
+          Try again
+        </button>
+        <button
+          :if={@availability.state == :unreachable and @availability[:other]}
+          type="button"
+          id="voice-talk-to-other"
+          data-role="voice-talk-to-other"
+          phx-click="pick_partner"
+          phx-value-id={@availability[:other] && @availability.other.agent.id}
+          class="btn btn-sm rounded-full border-edge bg-base-100 font-semibold text-base-content"
+        >
+          Talk to {@availability[:other] && @availability.other.agent.name}
+        </button>
+        <.link
+          :if={@availability.state == :admin_none}
+          id="voice-connect-ai"
+          data-role="voice-connect-ai"
+          navigate="/setup/connect-ai"
+          class="btn btn-sm rounded-full border-0 bg-primary font-semibold text-primary-content"
+        >
+          Connect your AI
+        </.link>
+      </div>
+    </div>
+    """
+  end
+
+  @doc """
+  The heading and body a capability state shows (verbatim from the design
+  canvas), and the text its live region announces.
+  """
+  def capability_copy(%{state: :checking}, _partner),
+    do: %{heading: nil, body: nil, announce: "Checking who can talk…"}
+
+  def capability_copy(%{state: :failed}, _partner),
+    do: %{
+      heading: "Couldn't check who can talk",
+      body: "Voice can't tell yet whether an agent is available.",
+      announce: "Couldn't check who can talk. Voice can't tell yet whether an agent is available."
+    }
+
+  def capability_copy(%{state: :admin_none}, _partner),
+    do: %{
+      heading: "No agent can talk yet",
+      body: "Connect an AI and Voice will work here.",
+      announce: "No agent can talk yet. Connect an AI and Voice will work here."
+    }
+
+  def capability_copy(%{state: :member_none} = availability, _partner) do
+    who =
+      case availability[:admin_name] do
+        name when is_binary(name) and name != "" -> "Your admin, #{name},"
+        _ -> "Your admin"
+      end
+
+    body = "#{who} can set this up. Voice will work here once they connect an AI."
+    %{heading: "No agent can talk yet", body: body, announce: "No agent can talk yet. " <> body}
+  end
+
+  def capability_copy(%{state: :unreachable}, partner) do
+    name = partner_name(partner)
+    heading = "#{name} isn't reachable right now"
+    body = "Voice will come back here when #{name} is reachable."
+    %{heading: heading, body: body, announce: heading <> ". " <> body}
+  end
+
+  def capability_copy(_availability, _partner), do: %{heading: nil, body: nil, announce: nil}
 
   # ── sound and video (task 01a1f4c5 stage 4) ─────────────────────────────
 
