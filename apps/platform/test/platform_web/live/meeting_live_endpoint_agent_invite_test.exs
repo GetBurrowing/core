@@ -178,7 +178,7 @@ defmodule PlatformWeb.MeetingLiveEndpointAgentInviteTest do
     # A forged click is refused with the existing message, and nothing is
     # written for the agent.
     html = render_hook(view, "meeting_invite_agent", %{"agent-id" => agent.id})
-    assert html =~ "That agent could not be invited."
+    assert html =~ "#{agent.name} is text only and can&#39;t join calls."
 
     assert Repo.all(
              from(p in MeetingParticipant,
