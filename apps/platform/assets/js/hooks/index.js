@@ -96,6 +96,8 @@ import VoiceTab from "./voice_tab"
 import ThemeEditor from "./theme_editor"
 import ThemePicker from "./theme_picker"
 import ToastPause from "./toast_pause"
+// Server flashes clear themselves (task 01a23377); see flash_auto_dismiss.js.
+import FlashAutoDismiss from "./flash_auto_dismiss"
 import ViewportBreakpoint from "./viewport_breakpoint"
 import FirstRunGoal from "./first_run_goal"
 // The one hook a runtime plugin's markup names (ADR 0065): it loads the
@@ -209,6 +211,7 @@ export default {
   ThemeEditor,
   ThemePicker,
   ToastPause,
+  FlashAutoDismiss,
   ViewportBreakpoint,
   FirstRunGoal,
 }
