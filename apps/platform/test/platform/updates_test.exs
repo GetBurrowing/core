@@ -181,6 +181,7 @@ defmodule Platform.UpdatesTest do
                  :pending_irreversible,
                  :last_request,
                  :disk,
+                 :updater,
                  :error
                ])
 
@@ -240,6 +241,33 @@ defmodule Platform.UpdatesTest do
       assert Updates.status().disk == nil
     end
 
+    # Task 01a25c59 stage 4: the updater replaces itself; it reports its version.
+    test "normalize keeps updater.version", ctx do
+      write_status!(ctx.status_path, %{
+        "updater" => %{
+          "version" => 3,
+          "available_version" => 4,
+          "replaced_at" => "2026-12-09T21:00:00Z",
+          "error" => "release updater version 2 is not newer"
+        }
+      })
+
+      assert Updates.status().updater == %{
+               version: 3,
+               error: "release updater version 2 is not newer"
+             }
+
+      assert Updates.health_summary().updater_version == 3
+
+      write_status!(ctx.status_path, %{"updater" => %{"version" => "3"}})
+      assert Updates.status().updater == %{version: nil, error: nil}
+
+      # An updater before version 2 writes no updater key at all.
+      write_status!(ctx.status_path)
+      assert Updates.status().updater == nil
+      assert Updates.health_summary().updater_version == nil
+    end
+
     test "malformed JSON, a non-object and oversize are errors, never a crash", ctx do
       File.write!(ctx.status_path, "{not json")
       assert {:error, _} = Updates.status()
@@ -287,7 +315,8 @@ defmodule Platform.UpdatesTest do
                  :held,
                  :last_checked_at,
                  :last_result,
-                 :last_rollback
+                 :last_rollback,
+                 :updater_version
                ]
 
       assert summary.last_rollback == %{

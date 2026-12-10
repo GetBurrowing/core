@@ -16,8 +16,14 @@ The first run (burrow-updater.service, from its timer or path unit):
    behind when a write fails);
 4. runs the installed updater with the same arguments.
 
+From then on bin/burrow-update is the full updater, which replaces itself
+with newer releases' updaters (self_update). A re-render writes the stub
+back; its next run installs its pinned updater again, which then
+self-updates again.
+
 A failed download, a sha256 mismatch or a failed install records the reason
-in the updater's published status.json (``error``) and exits 75
+in the updater's published status.json (``error``, and ``updater`` with
+version 0: no updater installed yet) and exits 75
 (EX_TEMPFAIL); the next timer run tries again. The stub never runs a file
 whose sha256 is not SHA256, and never installs one.
 
@@ -104,6 +110,13 @@ def record(error):
     if not isinstance(status, dict):
         status = {}
     status["error"] = error
+    # The stub is not an updater yet: version 0 until the full one installs.
+    status["updater"] = {
+        "version": 0,
+        "available_version": None,
+        "replaced_at": None,
+        "error": error,
+    }
     status["last_checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     text = json.dumps(status, indent=2, sort_keys=True) + "\n"
     try:

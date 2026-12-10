@@ -201,6 +201,20 @@ state/previous_digest. Out of scope: on full_machine installs the agent host
 runs as root and each native agent has sudo, so a core admin already reaches
 the host through an agent; this does not widen that.
 
+TRUST BOUNDARY, SELF-UPDATE. This updater runs as root and replaces itself
+with the updater published with the channel release. It does so only with a
+file whose sha256 is the one the release names in its image config
+(``burrow.updater.sha256``), and the image config is itself content-addressed:
+the channel tag resolves to a digest and every hop down to the config is
+checked against its sha256. The file is fetched from the release's own source
+commit (``org.opencontainers.image.revision``). So whoever can publish a
+release on the install's channel can change the code this root updater runs,
+starting with its next run. It runs even while the install is holding a release
+(that is what lets a fix reach a holding install) and whether or not automatic
+updates are on. It never runs on the pinned channel, and it never downgrades:
+it installs only an updater whose UPDATER_VERSION is strictly greater than its
+own, so a channel change to an older release cannot move it back.
+
 A HOLD IS DECIDED WITHOUT A PULL when the release carries its
 irreversible-migrations list as a label: release_config reads the image
 config (a few KB, content-addressed, each hop sha256-verified) over the same
@@ -218,7 +232,11 @@ records status["disk"] = {free_bytes, floor_bytes, low, checked_at}.
 updater.env keys (written by the render; core cannot reach the file):
 CHANNEL, CORE_REPO, ROLLBACK_REPOS, FLAVOUR, HEALTH_TIMEOUT_S,
 MEETING_STALE_HOURS, AUTO_UPDATE_DEFAULT, and the optional DISK_FLOOR_BYTES:
-the free-disk floor in bytes, default 4 GiB, accepted from 512 MiB to 1 TiB.
+the free-disk floor in bytes, default 4 GiB, accepted from 512 MiB to 1 TiB;
+and the optional UPDATER_SOURCE_URL: the https base self_update fetches the
+updater from (``<base>/<revision>/<repo path>``). Without it the base is the
+public raw-content URL of a ghcr.io core repo; any other repo gets none, and
+self-update is off.
 It may be set BELOW the default, for an install whose disk cannot keep 4 GiB
 free after the prune (otherwise even "Update now" ends low_disk there). The
 render never writes it; an operator adds it by hand.
@@ -226,7 +244,8 @@ render never writes it; an operator adds it by hand.
 Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
 BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
 go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s), BURROW_UPDATE_FREE_BYTES
-(replaces the measured free bytes).
+(replaces the measured free bytes), BURROW_UPDATE_SOURCE_URL (replaces the
+self-update source base; may be http://127.0.0.1).
 """
 
 import argparse
@@ -277,6 +296,18 @@ REVISION_LABEL = "org.opencontainers.image.revision"
 # The release's irreversible-migrations list, as an image config label
 # (deployment/release/release_labels.py in CI): "v1:<comma-joined versions>".
 IRREVERSIBLE_LABEL = "burrow.release.irreversible-migrations"
+# The sha256 of the updater file published with the release (self_update).
+UPDATER_SHA_LABEL = "burrow.updater.sha256"
+# This file's version. Every edit bumps it (test_updater pins the pair
+# (UPDATER_VERSION, sha256 of this file)); self_update installs only a strictly
+# greater one. The updaters before it carried none: they are version 1.
+UPDATER_VERSION = 2
+UPDATER_REPO_PATH = "deployment/installer/updater/burrow_update.py"
+UPDATER_PATH = INSTALL_ROOT + "/bin/burrow-update"
+UPDATER_CAP = 512 * 1024
+REV_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+VERSION_RE = re.compile(r"^UPDATER_VERSION = ([0-9]+)$", re.MULTILINE)
 
 MAX_BYTES = 4096
 RATE_LIMIT_S = 60
@@ -492,6 +523,11 @@ def load_config():
         raise ConfigError("DISK_FLOOR_BYTES is an integer number of bytes") from exc
     if not DISK_FLOOR_LOWEST <= cfg["disk_floor"] <= DISK_FLOOR_HIGHEST:
         raise ConfigError("DISK_FLOOR_BYTES out of range (512 MiB to 1 TiB)")
+    cfg["updater_source"] = env.get("UPDATER_SOURCE_URL", "").rstrip("/") or None
+    if cfg["updater_source"] is not None and not re.match(
+        r"^https://[^\s/]+(/[^\s'\"]*)?$", cfg["updater_source"]
+    ):
+        raise ConfigError("UPDATER_SOURCE_URL must be an https:// URL")
     repos = "|".join(re.escape(r) for r in [cfg["repo"], *cfg["rollback_repos"]])
     cfg["ref_re"] = re.compile(rf"^({repos})@sha256:[0-9a-f]{{64}}$")
     return cfg
@@ -709,8 +745,24 @@ def _redirect_allowed(location):
     parts = urllib.parse.urlsplit(location)
     if parts.scheme == "https":
         return True
-    # Test-only: the fake registry serves its blob store over plain loopback.
-    return bool(os.environ.get("BURROW_UPDATE_REGISTRY_URL")) and parts.hostname == "127.0.0.1"
+    # Test-only: the fake registry and source server serve plain loopback.
+    test = os.environ.get("BURROW_UPDATE_REGISTRY_URL") or os.environ.get(
+        "BURROW_UPDATE_SOURCE_URL"
+    )
+    return bool(test) and parts.hostname == "127.0.0.1"
+
+
+def _follow_redirect(url, status, answer, body, accept, cap):
+    """A GET answered with a redirect is followed once, by hand, to https only,
+    WITHOUT the Authorization header; a body over ``cap`` is a RegistryError."""
+    if status in (301, 302, 303, 307, 308):
+        location = urllib.parse.urljoin(url, (answer.get("Location") if answer else "") or "")
+        if not _redirect_allowed(location):
+            raise RegistryError("redirected off https")
+        status, answer, body = _http(location, "GET", {"Accept": accept}, cap)
+    if len(body) > cap:
+        raise RegistryError(f"answer over {cap} bytes")
+    return status, answer, body
 
 
 def registry_request(repo, path, method="GET", accept=MANIFEST_TYPES, cap=MANIFEST_CAP):
@@ -732,14 +784,45 @@ def registry_request(repo, path, method="GET", accept=MANIFEST_TYPES, cap=MANIFE
             headers["Authorization"] = f"Bearer {token}"
             continue
         break
-    if method == "GET" and status in (301, 302, 303, 307, 308):
-        location = urllib.parse.urljoin(url, (answer.get("Location") if answer else "") or "")
-        if not _redirect_allowed(location):
-            raise RegistryError("registry redirected off https")
-        status, answer, body = _http(location, "GET", {"Accept": accept}, cap)
-    if len(body) > cap:
-        raise RegistryError(f"registry answer over {cap} bytes")
-    return status, answer, body
+    if method != "GET":
+        return status, answer, body
+    return _follow_redirect(url, status, answer, body, accept, cap)
+
+
+def fetch_verified(url, sha256_hex, cap):
+    """The bytes at ``url`` when their sha256 is ``sha256_hex``, else RegistryError.
+
+    The same client as the registry's (``_http``, one hand-followed redirect,
+    https only) and the same digest check (``verify_digest``), with no token.
+    """
+    accept = "application/octet-stream, text/plain, */*"
+    status, _, body = _follow_redirect(
+        url, *_http(url, "GET", {"Accept": accept}, cap), accept, cap
+    )
+    if status != 200:
+        raise RegistryError(f"GET answered {status}")
+    return verify_digest(body, "sha256:" + sha256_hex)
+
+
+def updater_source_base(cfg):
+    """The https base self_update fetches from, or None (self-update off).
+
+    UPDATER_SOURCE_URL when set; otherwise, for a ghcr.io repo, its public
+    raw-content base (as the render's first-boot host-files fetch derives
+    it). The test-only BURROW_UPDATE_SOURCE_URL must be https or loopback.
+    """
+    test = os.environ.get("BURROW_UPDATE_SOURCE_URL")
+    if test:
+        parts = urllib.parse.urlsplit(test)
+        if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname == "127.0.0.1"):
+            return test.rstrip("/")
+        return None
+    if cfg.get("updater_source"):
+        return cfg["updater_source"]
+    host, _, path = cfg["repo"].partition("/")
+    if host == "ghcr.io" and path.count("/") == 1:
+        return f"https://raw.githubusercontent.com/{path}"
+    return None
 
 
 def verify_digest(body, digest):
@@ -1302,6 +1385,14 @@ class Updater:
     def run(self):
         """One updater run; prune_images runs after it whatever the result,
         also when docker() raised Refused (main records that error)."""
+        # This file's version on every run; self_update fills in the rest.
+        previous = self.status.get("updater") or {}
+        self.status["updater"] = {
+            "version": UPDATER_VERSION,
+            "available_version": previous.get("available_version"),
+            "replaced_at": previous.get("replaced_at"),
+            "error": None,
+        }
         try:
             self.run_once()
         finally:
@@ -1371,6 +1462,13 @@ class Updater:
             self.result("no_release_on_channel", available=None)
             return
         new = f"{repo}@{digest}"
+        # Self-update from the channel release's labels, on every run that
+        # resolved the tag: before the up-to-date, check-only, hold and disk
+        # decisions, and whatever auto_update says (it is how a fix reaches an
+        # install that is not moving). The pinned channel never gets here.
+        labels = self.release_labels(new)
+        if labels is not None:
+            self.self_update(labels)
         if new == current or digest == current.rpartition("@")[2]:
             self.result("up_to_date", available=None, pending_irreversible=None)
             return
@@ -1476,6 +1574,63 @@ class Updater:
             "compressed_bytes": info["compressed_bytes"],
         }
         return labels
+
+    def self_update(self, labels):
+        """Replace bin/burrow-update with the release's updater when it is newer.
+
+        Requires the revision label (40 hex) and burrow.updater.sha256 (64
+        hex); fetches ``<source base>/<revision>/<repo path>`` (at most 512
+        KiB), and installs it only when its sha256 is the label's, it
+        compiles, its UPDATER_VERSION is strictly greater than this one and
+        its bytes differ from the installed file. Takes effect at the next
+        run (no re-exec). Records status["updater"]; never raises.
+        """
+        previous = self.status.get("updater") or {}
+        info = {
+            "version": UPDATER_VERSION,
+            "available_version": None,
+            "replaced_at": previous.get("replaced_at"),
+            "error": None,
+        }
+        try:
+            revision = labels.get(REVISION_LABEL) or ""
+            want = labels.get(UPDATER_SHA_LABEL) or ""
+            if not REV_RE.match(revision) or not SHA256_RE.match(want):
+                info["error"] = "the release names no updater (revision and sha256 labels)"
+                return
+            base = updater_source_base(self.cfg)
+            if base is None:
+                info["error"] = "no updater source for this repo"
+                return
+            path = P(UPDATER_PATH)
+            try:
+                with open(path, "rb") as handle:
+                    installed = handle.read()
+            except FileNotFoundError:
+                installed = None
+            if installed is not None and hashlib.sha256(installed).hexdigest() == want:
+                info["available_version"] = UPDATER_VERSION
+                return  # the release's updater is the installed one
+            body = fetch_verified(f"{base}/{revision}/{UPDATER_REPO_PATH}", want, UPDATER_CAP)
+            text = body.decode("utf-8")
+            compile(text, UPDATER_PATH, "exec")
+            found = VERSION_RE.search(text)
+            available = int(found.group(1)) if found else None
+            info["available_version"] = available
+            if available is None or available <= UPDATER_VERSION:
+                info["error"] = f"release updater version {available} is not newer"
+                return
+            if body == installed:
+                info["error"] = "release updater is already installed"
+                return
+            write_atomic(path, text, 0o755)
+            info["replaced_at"] = iso(now())
+        except (RegistryError, SyntaxError, ValueError, OSError) as exc:
+            info["error"] = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:  # noqa: BLE001  a self-update never fails the run
+            info["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            self.status["updater"] = info
 
     def known_crossing(self, new, current):
         """The crossing list when it is known without a pull, else None.

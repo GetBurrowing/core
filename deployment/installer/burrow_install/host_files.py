@@ -10,7 +10,10 @@ The stack unit runs ``--check`` first: no stamp, or a ``host-files.failed``
 marker, and core does not start. ``--check`` does not rehash the files, so a
 later legitimate rewrite of one (``support enable-host`` from a newer
 installer, the agent host's unit template) cannot stop a restart; the full
-rehash, ``--verify``, is a manual diagnostic.
+rehash, ``--verify``, is a manual diagnostic. The host updater replaces
+bin/burrow-update with newer releases' updaters (burrow_update.py
+self_update): ``--check`` never blocks the stack for that, and ``--verify``
+reports it as changed.
 
 A failed fetch tells its two failure kinds apart by exit code (the marker
 line names the file and says ``download failed`` or ``sha256 mismatch``):

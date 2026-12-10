@@ -68,6 +68,7 @@ defmodule Platform.Updates do
               low: boolean() | nil
             }
             | nil,
+          updater: %{version: non_neg_integer() | nil, error: String.t() | nil} | nil,
           error: String.t() | nil
         }
 
@@ -141,6 +142,7 @@ defmodule Platform.Updates do
       pending_irreversible: str_list(map["pending_irreversible"]),
       last_request: sub(map["last_request"], request_id: &str/1, result: &str/1, reason: &str/1),
       disk: sub(map["disk"], free_bytes: &int/1, floor_bytes: &int/1, low: &bool/1),
+      updater: sub(map["updater"], version: &int/1, error: &str/1),
       error: str(map["error"])
     }
   end
@@ -171,7 +173,8 @@ defmodule Platform.Updates do
   The `update` object `/health` carries, or `nil` when the updater is not
   installed or its status cannot be read.
 
-  `%{channel, auto_update, last_result, last_checked_at, last_rollback, disk, held}`,
+  `%{channel, auto_update, last_result, last_checked_at, last_rollback, disk,
+  updater_version, held}`,
   with `last_rollback` as `%{at, from, to}` in commits. No digests, paths or
   request ids: the updater records a rollback end as the image ref when it
   could not read a commit, and such an end is reported as `nil`.
@@ -181,6 +184,11 @@ defmodule Platform.Updates do
   report one (an older updater). `low` is true when free space was under the
   floor the updater refuses to pull below; `last_result` is then `low_disk`
   unless the run needed no pull. Byte counts only: no paths.
+
+  `updater_version` (task 01a25c59 stage 4) is the host updater's own
+  `UPDATER_VERSION` (0 while only the render's stub is installed), or `nil`
+  when the updater did not report one: an updater older than version 2, which
+  cannot replace itself, on a core that has this change.
 
   `held` (task 01a24683 stage 1) is always present: `nil` when no hold is
   open, else `%{since, changes, last_try, last_try_at}` from
@@ -201,6 +209,7 @@ defmodule Platform.Updates do
           last_checked_at: status.last_checked_at,
           last_rollback: rollback_commits(status.last_rollback),
           disk: status.disk,
+          updater_version: status.updater && status.updater.version,
           held: held_summary()
         }
 

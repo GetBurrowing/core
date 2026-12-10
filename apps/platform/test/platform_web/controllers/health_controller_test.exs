@@ -223,6 +223,7 @@ defmodule PlatformWeb.HealthControllerTest do
                  "to" => @sha_a
                },
                "disk" => nil,
+               "updater_version" => nil,
                "held" => nil
              }
 
@@ -260,6 +261,27 @@ defmodule PlatformWeb.HealthControllerTest do
 
       refute conn.resp_body =~ "/var/lib"
       refute conn.resp_body =~ "sha256:"
+    end
+
+    # Task 01a25c59 stage 4: the host updater's own version.
+    test "/health update.updater_version", ctx do
+      write_status!(ctx.status_path, %{
+        "updater" => %{
+          "version" => 2,
+          "available_version" => 3,
+          "replaced_at" => "2026-12-09T21:00:00Z",
+          "error" => nil
+        }
+      })
+
+      body = health(ctx.conn)
+      assert body["update"]["updater_version"] == 2
+      refute Map.has_key?(body["update"], "updater")
+      refute Jason.encode!(body) =~ "replaced_at"
+
+      write_status!(ctx.status_path)
+      assert Map.has_key?(health(ctx.conn)["update"], "updater_version")
+      assert health(ctx.conn)["update"]["updater_version"] == nil
     end
 
     test "a rollback end recorded as an image ref is reported as nil", ctx do

@@ -175,6 +175,11 @@ LABEL org.opencontainers.image.revision="${GIT_SHA:-unknown}"
 # treats as absent: it pulls and reads /app/release/irreversible-migrations.txt.
 ARG BURROW_IRREVERSIBLE_MIGRATIONS
 LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
+# The sha256 of deployment/installer/updater/burrow_update.py at this commit
+# (release_labels.py in CI): the host updater replaces itself only with that
+# file, fetched from this image's revision. Empty: no self-update from it.
+ARG BURROW_UPDATER_SHA256
+LABEL burrow.updater.sha256="${BURROW_UPDATER_SHA256}"
 
 # ffmpeg: clip rendering (9:16 crop, burned-in captions, end card) shells
 # out to ffmpeg/ffprobe at runtime. The static build from the `ffmpeg` stage

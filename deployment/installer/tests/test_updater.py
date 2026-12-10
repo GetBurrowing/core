@@ -714,14 +714,17 @@ class RenderTest(unittest.TestCase):
             supplied = os.path.join(tmp, "customer.env")
             with open(supplied, "w") as h:
                 h.write("BACKUP_ACCESS_KEY=fixture-a\nBACKUP_SECRET_KEY=fixture-b\n")
-            # Inline (the shape a preloaded hosted render still ships); a
-            # registry-sourced hosted render fetches its host scripts instead.
+            # Inline: the shape a preloaded hosted render ships, with the
+            # updater stub (core task 01a25c59 stage 3); a registry-sourced
+            # hosted render fetches its host scripts instead.
+            raw["images"]["source"] = "preloaded"
             rendered = build(
                 valid(raw),
                 registry_auth=DROPLET_AUTH,
                 customer_secrets=supplied,
-                host_files_inline=True,
+                host_files_ref="0123456789abcdef0123456789abcdef01234567",
             )
+        self.assertNotIn("burrow-host-files", rendered.files["user-data"][0])
         size = len(rendered.files["user-data"][0].encode())
         self.assertGreater(size, 32 * 1024)
         self.assertLessEqual(size, 64 * 1024 - 512)
@@ -831,9 +834,13 @@ class ChannelTest(UpdaterCase):
         self.assertEqual(self.registry.heads(), ["/v2/acme/core/manifests/core-stable"] * 2)
         self.assertIn(("GET", "/token?service=fake&scope=repository%3Aacme%2Fcore%3Apull"),
                       self.registry.requests)  # fmt: skip
-        self.assertFalse(
-            [r for r in self.registry.requests if "manifests" in r[1] and r[0] == "GET"]
-        )
+        # A check pulls nothing. The release metadata the self-update reads
+        # (stage 4) is fetched by digest, never by tag.
+        manifest_gets = [
+            r[1] for r in self.registry.requests if "manifests" in r[1] and r[0] == "GET"
+        ]
+        self.assertTrue(manifest_gets)  # positive control: it was read
+        self.assertEqual({p for p in manifest_gets}, {f"/v2/acme/core/manifests/{D_NEW}"})
 
     def test_edge_channel_and_play_flavour_name_the_tag(self):
         self.write_env(env_text(channel="edge", flavour="play"))
@@ -1891,7 +1898,13 @@ class LabelTest(UpdaterCase):
         self.assertEqual(using("urlopen"), {"_bearer"})
         self.assertEqual(using("_bearer("), {"registry_request"})
         self.assertEqual(using("WWW-Authenticate"), {"registry_request"})
-        self.assertEqual(using("_http("), {"registry_request"})
+        # One HTTP client (_http): the registry client, its redirect rule and
+        # the self-update fetch (core task 01a25c59 stage 4), never a second.
+        self.assertEqual(
+            using("_http("), {"registry_request", "_follow_redirect", "fetch_verified"}
+        )
+        self.assertIn("verify_digest(", funcs["fetch_verified"])
+        self.assertIn("fetch_verified(", funcs["self_update"])
         self.assertIn("registry_request(", funcs["resolve_digest"])
         self.assertIn("_get_verified(", funcs["release_config"])
         self.assertIn("registry_request(", funcs["_get_verified"])
@@ -1966,8 +1979,10 @@ class StubTest(UpdaterCase):
             self.assertEqual(h.read(), self.full)
         self.assertEqual(stat.S_IMODE(os.stat(self.bin).st_mode), 0o755)
         self.assertEqual(self.leftovers(), [])
-        # The full updater ran this same run: a forward to NEW.
+        # The full updater ran this same run: a forward to NEW, and it reports
+        # its own version (the stub alone reports 0).
         self.assertEqual(status["last_result"], "ok")
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
         self.assertEqual(self.load_world()["running"], "id-new")
         # The next run is the full updater itself: no second download.
         self.run_updater(script=self.bin, now=1_004_000)
@@ -1990,6 +2005,7 @@ class StubTest(UpdaterCase):
                 self.assertEqual(self.leftovers(), [])
                 self.assertEqual(self.calls(), [])  # nothing of it ran
                 error = self.status()["error"]
+                self.assertEqual(self.status()["updater"]["version"], 0)
                 want = "sha256 mismatch" if body is not None else "download failed"
                 self.assertIn("updater_fetch_failed", error)
                 self.assertIn(want, error)
@@ -2121,6 +2137,213 @@ class DiskFloorTest(UpdaterCase):
         self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", NEW]])
         self.assertEqual(status["disk"]["floor_bytes"], GIB)
         self.assertFalse(status["disk"]["low"])
+
+
+# (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
+# without a version bump fails test_updater_version_is_bumped_with_every_change:
+# bump UPDATER_VERSION, then put the new pair here.
+UPDATER_PIN = (2, "8d92592c6e0e64a4d6b8f870686f3bbf05d18608d9dc1fff727a99895bd141ab")
+
+
+class SelfUpdateTest(UpdaterCase):
+    """The updater replaces itself from the channel release (core task 01a25c59 stage 4)."""
+
+    REV = "fedcba9876543210fedcba9876543210fedcba98"
+    CROSSING = "v1:20260101_a,20261101_b"
+
+    def setUp(self):
+        super().setUp()
+        self.served = {}
+        self.source_requests = []
+        served, requests = self.served, self.source_requests
+
+        class Source(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                body = served.get(self.path)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.source = ThreadingHTTPServer(("127.0.0.1", 0), Source)
+        threading.Thread(target=self.source.serve_forever, daemon=True).start()
+        self.addCleanup(self.source.server_close)
+        self.addCleanup(self.source.shutdown)
+        self.env = {"BURROW_UPDATE_SOURCE_URL": f"http://127.0.0.1:{self.source.server_address[1]}"}
+        self.path = f"/{self.REV}/{upd.UPDATER_REPO_PATH}"
+        with open(UPDATER, "rb") as h:
+            self.ours = h.read()
+        self.bin = self.p(upd.UPDATER_PATH)
+        self.write(self.bin, self.ours.decode())
+        os.chmod(self.bin, 0o755)
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.save_world()
+
+    def versioned(self, version, tail=""):
+        text = self.ours.decode().replace(
+            f"UPDATER_VERSION = {upd.UPDATER_VERSION}\n", f"UPDATER_VERSION = {version}\n", 1
+        )
+        self.assertIn(f"UPDATER_VERSION = {version}\n", text)
+        return (text + tail).encode()
+
+    def release(self, body, served=None, irreversible=None, sha=None):
+        """A held release (label crossing) naming ``body`` as its updater."""
+        self.served[self.path] = body if served is None else served
+        labels = {
+            upd.IRREVERSIBLE_LABEL: self.CROSSING if irreversible is None else irreversible,
+            upd.REVISION_LABEL: self.REV,
+            upd.UPDATER_SHA_LABEL: sha or hashlib.sha256(body).hexdigest(),
+        }
+        rel = self.registry.publish("core-stable", labels)
+        ref = f"{REPO}@{rel['index']}"
+        self.world.setdefault("remote", {})["id-rel"] = image(ref, "re1ea5e", ["20260101_a"])
+        self.save_world()
+        return ref
+
+    def installed(self):
+        with open(self.bin, "rb") as h:
+            return h.read()
+
+    def run_held(self, **kwargs):
+        kwargs.setdefault("extra_env", self.env)
+        return self.run_updater(**kwargs)
+
+    def test_a_holding_install_replaces_its_own_updater(self):
+        newer = self.versioned(upd.UPDATER_VERSION + 1)
+        self.release(newer)
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.installed(), newer)
+        self.assertEqual(stat.S_IMODE(os.stat(self.bin).st_mode), 0o755)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.bin)) if ".tmp." in n], [])
+        updater = status["updater"]
+        self.assertEqual(updater["version"], upd.UPDATER_VERSION)
+        self.assertEqual(updater["available_version"], upd.UPDATER_VERSION + 1)
+        self.assertIsNotNone(updater["replaced_at"])
+        self.assertIsNone(updater["error"])
+        # The next run IS the replaced file: it reports the new version.
+        status = self.run_held(script=self.bin, now=1_004_000)
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION + 1)
+        self.assertIsNone(status["updater"]["error"])
+        self.assertEqual(self.source_requests, [self.path])  # fetched once
+
+    def test_a_sha_mismatch_leaves_the_updater_untouched(self):
+        newer = self.versioned(upd.UPDATER_VERSION + 1)
+        self.release(newer, served=newer + b"# not the labelled bytes\n")
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(self.installed(), self.ours)
+        self.assertIn("digest", status["updater"]["error"])
+        self.assertEqual(self.source_requests, [self.path])  # positive control: it fetched
+
+    def test_an_older_or_equal_version_is_never_installed(self):
+        for case, body in (
+            ("equal", self.versioned(upd.UPDATER_VERSION, "# same version, other bytes\n")),
+            ("older", self.versioned(upd.UPDATER_VERSION - 1)),
+        ):
+            with self.subTest(case=case):
+                self.registry.tags.clear()
+                self.release(body)
+                status = self.run_held()
+                self.assertEqual(status["last_result"], "held_irreversible")
+                self.assertEqual(self.installed(), self.ours)
+                self.assertIn("not newer", status["updater"]["error"])
+
+    def test_a_script_that_does_not_compile_is_never_installed(self):
+        broken = self.versioned(upd.UPDATER_VERSION + 1, "def broken(:\n    pass\n")
+        self.release(broken)
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(self.installed(), self.ours)
+        self.assertIn("SyntaxError", status["updater"]["error"])
+
+    def test_the_pinned_channel_never_self_updates(self):
+        self.release(self.versioned(upd.UPDATER_VERSION + 1))
+        self.write_env(env_text(channel="pinned"))
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "pinned")
+        self.request("update")
+        status = self.run_held(mode="path", now=1_000_100)
+        self.assertEqual(status["last_request"]["result"], "refused")
+        self.assertEqual(self.installed(), self.ours)
+        self.assertEqual(self.source_requests, [])
+        self.assertEqual(self.registry.requests, [])
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
+
+    def test_a_non_https_source_is_refused_outside_tests(self):
+        for url, ok in (
+            ("http://source.example.test/core", False),
+            ("ftp://source.example.test/core", False),
+            ("https://source.example.test/core", True),
+        ):
+            with self.subTest(url=url):
+                self.write_env(env_text() + f"UPDATER_SOURCE_URL={url}\n")
+                with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+                    if ok:
+                        cfg = upd.load_config()
+                        self.assertEqual(upd.updater_source_base(cfg), url)
+                    else:
+                        with self.assertRaises(upd.ConfigError):
+                            upd.load_config()
+        cfg = {"repo": "ghcr.io/acme/core", "updater_source": None}
+        clean = {k: v for k, v in os.environ.items() if k != "BURROW_UPDATE_SOURCE_URL"}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(
+                upd.updater_source_base(cfg), "https://raw.githubusercontent.com/acme/core"
+            )
+            self.assertIsNone(upd.updater_source_base(dict(cfg, repo=REPO)))
+        # The test-only override is loopback http or https, nothing else.
+        for url, want in (
+            ("http://source.example.test", None),
+            ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
+            ("https://source.example.test", "https://source.example.test"),
+        ):
+            with mock.patch.dict(os.environ, {"BURROW_UPDATE_SOURCE_URL": url}):
+                self.assertEqual(upd.updater_source_base(cfg), want)
+
+    def test_self_update_failure_does_not_change_the_result(self):
+        # A release that does not cross: the run switches whatever self-update does.
+        results = {}
+        for case in ("updater 404", "updater fine", "no updater labels"):
+            with self.subTest(case=case):
+                self.registry.close()
+                shutil.rmtree(self.tmp, ignore_errors=True)
+                self.setUp()
+                newer = self.versioned(upd.UPDATER_VERSION + 1)
+                ref = self.release(newer, irreversible="v1:20260101_a")
+                if case == "updater 404":
+                    self.served.clear()
+                if case == "no updater labels":
+                    rel = self.registry.publish(
+                        "core-stable", {upd.IRREVERSIBLE_LABEL: "v1:20260101_a"}
+                    )
+                    ref = f"{REPO}@{rel['index']}"
+                    self.world["remote"]["id-rel"] = image(ref, "re1ea5e", ["20260101_a"])
+                    self.save_world()
+                status = self.run_held()
+                results[case] = (status["last_result"], self.load_world()["running"])
+                self.assertEqual(results[case], ("ok", "id-rel"))
+                if case == "updater 404":
+                    self.assertIn("404", status["updater"]["error"])
+                    self.assertEqual(self.installed(), self.ours)
+
+    def test_updater_version_is_bumped_with_every_change(self):
+        sha = hashlib.sha256(self.ours).hexdigest()
+        self.assertEqual(
+            (upd.UPDATER_VERSION, sha),
+            UPDATER_PIN,
+            "burrow_update.py changed: bump UPDATER_VERSION, then update UPDATER_PIN",
+        )
 
 
 class AtomicWriteTest(unittest.TestCase):
