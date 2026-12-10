@@ -163,6 +163,15 @@ defmodule PlatformWeb.VoiceLive do
 
   ## State
 
+    * `:availability` (task 01a23353 stage 4, design canvas
+      01a2616b-a849-7000-b964-34012e473dd1): who can answer, checked AFTER
+      connect with `start_async/3` over `VoiceSession.partners/1` (each
+      entry carries `AgentCapabilities.can_answer_turns/2`). `:checking`
+      (V1) until it answers, `:failed` (V1x) when it raises or takes over
+      8 s, `:admin_none`/`:member_none` (V2/V3) when nobody can answer,
+      `:unreachable` (V4) when the partner's runtime is offline, `:ok` (V0).
+      The greeting and the live mic exist only in V0. V2/V3/V4 re-check
+      every 15 s and on window focus without showing V1; Try again shows V1.
     * `:partner`: `%{agent, slot, reachable?, description}` or nil. On mount it
       is `VoiceSession.default_partner/1` (Burrow) until the device says
       otherwise: the last pick is remembered per user on the device by the
