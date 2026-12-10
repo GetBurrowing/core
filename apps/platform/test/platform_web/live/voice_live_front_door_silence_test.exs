@@ -230,8 +230,17 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
 
     view = ready!(conn)
     view |> element("#partner-opt-#{other.id}") |> render_click()
-    assert has_element?(view, "#listen-text", "Remote can't talk right now.")
-    assert has_element?(view, "#mic[disabled]")
+
+    # Since task 01a23353 stage 4 this is V4: its own copy and an
+    # aria-disabled mic, not the red "can't talk right now." line.
+    assert has_element?(
+             view,
+             "[data-role=voice-state-heading]",
+             "Remote isn't reachable right now"
+           )
+
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
+    refute has_element?(view, "#listen-text")
   end
 
   test "off the device the LiveKit reachability is unchanged", %{conn: conn} do

@@ -585,15 +585,17 @@ defmodule PlatformWeb.VoiceLiveTest do
       assert has_element?(view, "#listen-text.text-error")
     end
 
-    test "no Burrow in the org: No voice partner, mic disabled, no greeting", %{conn: conn} do
-      from(a in Agent, where: a.slug == "meeting-assistant")
-      |> Repo.update_all(set: [status: "paused"])
+    # Since task 01a23353 stage 4 nobody to talk to is V2/V3: no mic is
+    # drawn at all (it was a disabled one) and there is no greeting.
+    test "no agent in the org: No voice partner, no mic, no greeting", %{conn: conn} do
+      Repo.update_all(Agent, set: [status: "paused"])
 
       {:ok, view, _html} = live(conn, ~p"/voice")
       d = doc(view)
 
       assert text(d, "#partner-name") == "No voice partner"
-      assert has_element?(view, "#mic[disabled]")
+      refute has_element?(view, "#mic")
+      assert text(d, "[data-role=voice-state-heading]") == "No agent can talk yet"
       assert turn_texts(view) == []
     end
   end

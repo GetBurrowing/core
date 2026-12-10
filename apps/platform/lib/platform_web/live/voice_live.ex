@@ -919,7 +919,10 @@ defmodule PlatformWeb.VoiceLive do
     socket = assign(socket, :check_ref, nil)
 
     {:noreply,
-     if(socket.assigns.check_silent?, do: socket, else: set_availability(socket, %{state: :failed}))}
+     if(socket.assigns.check_silent?,
+       do: socket,
+       else: set_availability(socket, %{state: :failed})
+     )}
   end
 
   def handle_async(:availability, _stale, socket), do: {:noreply, socket}
@@ -1695,7 +1698,9 @@ defmodule PlatformWeb.VoiceLive do
 
   # V4's way out: the default partner when it can answer, else any that can.
   defp other_partner(partners, partner, default_id) do
-    answering = Enum.filter(partners, &(&1.can_answer_turns == :ok and &1.agent.id != partner.agent.id))
+    answering =
+      Enum.filter(partners, &(&1.can_answer_turns == :ok and &1.agent.id != partner.agent.id))
+
     Enum.find(answering, &(&1.agent.id == default_id)) || List.first(answering)
   end
 
@@ -1737,7 +1742,8 @@ defmodule PlatformWeb.VoiceLive do
   defp state_announcement(_socket, %{state: :ok}, greeting), do: greeting
 
   defp state_announcement(socket, availability, _greeting),
-    do: PlatformWeb.Components.Voice.capability_copy(availability, socket.assigns.partner).announce
+    do:
+      PlatformWeb.Components.Voice.capability_copy(availability, socket.assigns.partner).announce
 
   defp focus_target(:ok), do: "#mic"
   defp focus_target(:checking), do: "#voice-status"
