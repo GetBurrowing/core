@@ -1349,6 +1349,7 @@ defmodule PlatformWeb.SettingsLive do
           | :subscribe_failed
           | :no_participant
           | :android_off
+          | :ios_off
           | :native_on
   def push_state(assigns) do
     permission = assigns[:push_permission]
@@ -1358,6 +1359,7 @@ defmodule PlatformWeb.SettingsLive do
     cond do
       permission in [nil, "unknown", "unsupported"] -> :absent
       native == "android" and permission in ["prompt", "denied"] -> :android_off
+      native == "ios" and permission == "denied" -> :ios_off
       permission == "granted" and failed == :subscribe_failed -> :subscribe_failed
       permission == "granted" and failed == :no_participant -> :no_participant
       permission == "granted" and native in ["android", "ios"] -> :native_on
@@ -1494,6 +1496,15 @@ defmodule PlatformWeb.SettingsLive do
         <p :if={@state == :android_off} data-role="settings-push-line" class="text-xs text-subtle">
           {copy(NotificationState.android_off_copy())}
         </p>
+        <div :if={@state == :ios_off} class="flex items-center justify-between gap-3">
+          <p data-role="settings-push-line" class="text-xs text-subtle">
+            {copy(NotificationState.ios_off_copy())}
+          </p>
+          <NotificationState.open_settings_button
+            id="notification-open-settings-settings"
+            class="rounded-full px-3 py-1.5 text-xs font-semibold text-base-content active:bg-base-200 focus-visible-ring"
+          />
+        </div>
         <p :if={@state == :native_on} data-role="settings-push-line" class="text-xs text-subtle">
           Turn off in your phone's settings.
         </p>
