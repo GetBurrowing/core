@@ -65,6 +65,8 @@ defmodule PlatformWeb.AppVoiceControllerTest do
 
   setup %{tmp_dir: tmp_dir} do
     Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    # The front door is listed only while it has an agent to relay to.
+    Platform.AgentCapabilityFixtures.built_in_agent!()
     :ok
   end
 

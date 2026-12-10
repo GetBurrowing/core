@@ -16,6 +16,14 @@ defmodule Platform.Mobile.AppPeopleTest do
   alias Platform.Mobile.AppPeople
   alias Platform.Repo
 
+  # The plain agents here are built-in: they answer, and so are listed,
+  # only with model credentials present (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+  end
+
   defp agent!(name) do
     n = System.unique_integer([:positive])
     Repo.insert!(%Agent{slug: "people-agent-#{n}", name: name, status: "active"})
