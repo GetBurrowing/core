@@ -68,6 +68,12 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     Application.put_env(:platform, :quick_agent_provider_module, FailingProvider)
     Application.delete_env(:platform, :chat_agent_module)
 
+    # The front door answers by relaying (task 01a23353): it can talk only
+    # while another agent can answer, so every test here has one, an
+    # external agent with a live runtime (independent of the credentials).
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+
     viewer = user!()
     agent = front_door!()
     {:ok, conn: init_test_session(conn, current_user_id: viewer.id), viewer: viewer, agent: agent}
@@ -206,7 +212,7 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     assert has_element?(view, "#listen-text", "Helper can't talk right now.")
     assert has_element?(view, "#mic[disabled]")
 
-    # The front door stays answerable: stage 2 answers it.
+    # The front door stays answerable: it relays to the live external agent.
     view |> element("#partner-opt-#{front_door.id}") |> render_click()
 
     assert assigns(view).partner.agent.slug == "meeting-assistant"

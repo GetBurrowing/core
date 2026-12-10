@@ -26,6 +26,10 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
 
   test "a fresh user mounts on it, on the device, with the mic enabled",
        %{conn: conn, agent: front_door} do
+    # The front door answers by relaying (task 01a23353), so it needs an
+    # answerable agent to relay to.
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
     view = ready!(conn)
 
     assert assigns(view).partner.agent.id == front_door.id

@@ -36,6 +36,11 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
   @reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
   setup %{conn: conn} do
+    # The front door answers on the device by relaying (task 01a23353): it
+    # can talk only while another agent can answer, so every test has one.
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+
     viewer = user!()
     agent = burrow!()
     {:ok, conn: init_test_session(conn, current_user_id: viewer.id), viewer: viewer, agent: agent}
