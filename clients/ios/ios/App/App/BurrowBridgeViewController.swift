@@ -40,7 +40,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private var webRecovery: WebLoadRecovery?
     /// Kept across a new controller so recreating cannot reset the retry budget.
     private var recoveryRequest: URLRequest?
-    private var loadErrorLabel: UILabel?
+    private var loadErrorView: WebLoadErrorView?
     private var progressObservation: NSKeyValueObservation?
     private var pickerHost: UIViewController?
     private let launcher = InstallLauncher()
@@ -95,8 +95,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// `recoverable: false` is the sign-out's `/auth/logout`, which recovery
     /// must never issue a second time (`ShellSession`).
     private func loadTraced(_ request: URLRequest, reason: String, recoverable: Bool = true) {
-        loadErrorLabel?.removeFromSuperview()
-        loadErrorLabel = nil
+        loadErrorView?.removeFromSuperview()
+        loadErrorView = nil
         navTrace?.noteShellLoad(reason, url: request.url, webView: webView)
         if recoverable {
             webRecovery?.shellLoad(request)
@@ -383,26 +383,31 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     private func showWebLoadError() {
-        guard loadErrorLabel == nil else { return }
+        guard loadErrorView == nil else { return }
         WebLoadLog.logger.notice("recovery showing terminal error")
         webView?.isHidden = false
-        let label = UILabel()
-        label.text = "Unable to load Burrow. Please reopen the app or switch installs."
-        label.accessibilityIdentifier = "web-load-error"
-        label.textColor = BurrowColor.onSurface.uiColor
-        label.font = .preferredFont(forTextStyle: .body)
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cover.addSubview(label)
+        let error = WebLoadErrorView(retry: { [weak self] in self?.retryWebLoad() })
+        error.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(error)
         NSLayoutConstraint.activate([
-            label.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 24),
-            label.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -24),
+            error.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            error.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 24),
+            error.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -24),
         ])
         cover.isHidden = false
         view.bringSubviewToFront(cover)
-        loadErrorLabel = label
+        loadErrorView = error
+    }
+
+    /// Retry (task 01a23377 stage 4): clear the error, hide the cover as a
+    /// normal load does, and run the boot load again with a fresh budget.
+    private func retryWebLoad() {
+        WebLoadLog.logger.notice("recovery retry tapped")
+        loadErrorView?.removeFromSuperview()
+        loadErrorView = nil
+        cover.isHidden = true
+        let fallback = bridge.map { URLRequest(url: $0.config.appStartServerURL) }
+        webRecovery?.restart(fallback: fallback)
     }
 
     // MARK: Native in-call screen (stage 4)
