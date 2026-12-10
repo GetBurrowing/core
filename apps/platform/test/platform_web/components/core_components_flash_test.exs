@@ -52,4 +52,31 @@ defmodule PlatformWeb.CoreComponentsFlashTest do
              "##{id} must stay with the reconnect controller"
     end
   end
+
+  # On iPad (lg) the calendar's details column is a flex item with
+  # `z-index: 60` (app.css `.cal-details`), and a flex item's z-index stacks
+  # even while it is `position: static`, so it covered the toast and its
+  # close control. The toast must stack above that column.
+  test "the toast stacks above the calendar details column" do
+    css = File.read!(Path.expand("../../../assets/css/app.css", __DIR__))
+    [_, details_z] = Regex.run(~r/\.cal-details \{[^}]*?z-index: (\d+);/s, css)
+
+    classes =
+      flash_group(%{"error" => "Event is no longer available."})
+      |> container("flash-error")
+      |> attr("class")
+      |> String.split()
+
+    toast_z =
+      Enum.find_value(classes, fn class ->
+        case Regex.run(~r/^z-(?:\[(\d+)\]|(\d+))$/, class) do
+          [_, n] -> String.to_integer(n)
+          [_, "", n] -> String.to_integer(n)
+          _ -> nil
+        end
+      end)
+
+    assert toast_z > String.to_integer(details_z),
+           "the toast's z (#{inspect(toast_z)}) must exceed .cal-details' #{details_z}"
+  end
 end
