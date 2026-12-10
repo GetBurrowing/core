@@ -554,7 +554,9 @@ defmodule PlatformWeb.AuthControllerTest do
       assert String.starts_with?(redirect_url, @end_session <> "?")
       assert redirect_url =~ "id_token_hint=signed-id-token"
       assert redirect_url =~ "post_logout_redirect_uri=http%3A%2F%2Fwww.example.com"
-      assert get_session(conn, :current_user_id) == nil
+      # `configure_session(drop: true)`: the in-memory map keeps the id until
+      # the response is sent, so the drop instruction is what is asserted.
+      assert conn.private[:plug_session_info] == :drop
     end
 
     test "lands on /auth/login when discovery publishes no end-session endpoint", %{
@@ -566,7 +568,9 @@ defmodule PlatformWeb.AuthControllerTest do
 
       assert redirected_to(conn, 302) == "/auth/login"
       refute redirected_to(conn, 302) =~ "end-session"
-      assert get_session(conn, :current_user_id) == nil
+      # `configure_session(drop: true)`: the in-memory map keeps the id until
+      # the response is sent, so the drop instruction is what is asserted.
+      assert conn.private[:plug_session_info] == :drop
     end
 
     test "lands on /auth/login when discovery is unreachable", %{conn: conn} do
@@ -577,7 +581,9 @@ defmodule PlatformWeb.AuthControllerTest do
       conn = signed_in_logout(conn)
 
       assert redirected_to(conn, 302) == "/auth/login"
-      assert get_session(conn, :current_user_id) == nil
+      # `configure_session(drop: true)`: the in-memory map keeps the id until
+      # the response is sent, so the drop instruction is what is asserted.
+      assert conn.private[:plug_session_info] == :drop
     end
   end
 
