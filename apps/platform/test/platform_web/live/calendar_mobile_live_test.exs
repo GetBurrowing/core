@@ -606,6 +606,22 @@ defmodule PlatformWeb.CalendarMobileLiveTest do
       assert failed == [], "these agenda rows did not open: #{inspect(failed)}"
     end
 
+    test "an entry that is gone says so in a flash that clears itself", ctx do
+      {:ok, view, _} = live(ctx.conn, "/calendar")
+
+      render_click(view, "select", %{
+        "kind" => "event",
+        "id" => Ecto.UUID.generate(),
+        "start" => "0"
+      })
+
+      assert has_element?(
+               view,
+               "#flash-error[phx-hook=FlashAutoDismiss]",
+               "Event is no longer available."
+             )
+    end
+
     test "an open out-of-week details panel stays open across an unrelated reload", ctx do
       title = "Viewer owned, outside the cursor week"
       call_event!(ctx, ctx.viewer, ctx.other, title, ctx.outside)
