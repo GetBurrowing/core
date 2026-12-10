@@ -351,6 +351,25 @@ defmodule PlatformWeb.Components.NotificationStateTest do
     assert String.trim(text) == "Turn on notifications"
   end
 
+  test "blocked push inside the iOS app shows iOS Settings copy, browsers keep browser copy" do
+    ios = row_doc("denied", native_platform: "ios")
+    text = row_text(ios)
+    assert text =~ "Turn on notifications for Burrow in iOS Settings"
+    refute text =~ ~r/browser/i
+    assert count(ios, ~s([data-role="notification-state"][data-native="ios"])) == 1
+
+    [button] =
+      ios |> LazyHTML.query(~s([data-role="notification-open-settings"])) |> Enum.to_list()
+
+    assert LazyHTML.text(button) =~ "Open iOS Settings"
+    assert LazyHTML.attribute(button, "phx-hook") == ["OpenNativeSettings"]
+
+    browser = row_doc("denied")
+    assert row_text(browser) =~ "Your browser is blocking notifications from Burrow."
+    assert row_text(browser) =~ @generic_line
+    assert count(browser, ~s([data-role="notification-open-settings"])) == 0
+  end
+
   test "the denied row explains the block and how to undo it, with no action" do
     doc = row_doc("denied")
 
