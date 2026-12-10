@@ -206,16 +206,13 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
 
     view = ready!(conn)
-    view |> element("#partner-opt-#{other.id}") |> render_click()
-    assert assigns(view).partner.agent.id == other.id
 
-    assert has_element?(view, "#listen-text", "Helper can't talk right now.")
-    assert has_element?(view, "#mic[disabled]")
+    # Since task 01a23353 an agent that can never answer (a built-in agent
+    # with no credentials) is not offered at all, so it cannot be picked.
+    refute has_element?(view, "#partner-opt-#{other.id}")
 
     # The front door stays answerable: it relays to the live external agent.
-    view |> element("#partner-opt-#{front_door.id}") |> render_click()
-
-    assert assigns(view).partner.agent.slug == "meeting-assistant"
+    assert assigns(view).partner.agent.id == front_door.id
     refute has_element?(view, "#mic[disabled]")
   end
 
