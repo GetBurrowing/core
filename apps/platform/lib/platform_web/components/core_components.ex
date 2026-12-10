@@ -50,7 +50,9 @@ defmodule PlatformWeb.CoreComponents do
   # viewport is `viewport-fit=cover`, so in the iOS app daisyUI's `toast-top`
   # put the close control under the status bar. The offsets are daisyUI's
   # 1rem toast spacing plus the inset, as connection_status/1 pads by
-  # `env(safe-area-inset-top)`. A flash read from `@flash` (no inner block)
+  # `env(safe-area-inset-top)`. `z-[61]` clears the calendar's details
+  # column (`.cal-details`, z-index 60, which stacks as a flex item even when
+  # static at lg) so its close control is never covered. A flash read from `@flash` (no inner block)
   # is a server flash and clears itself (FlashAutoDismiss); the reconnect
   # toasts render an inner block and stay with the app.js controller.
   def flash(assigns) do
@@ -66,7 +68,7 @@ defmodule PlatformWeb.CoreComponents do
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       phx-hook={@auto_dismiss && "FlashAutoDismiss"}
       role="alert"
-      class="toast toast-top toast-end z-50 top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]"
+      class="toast toast-top toast-end z-[61] top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]"
       {@rest}
     >
       <div class={[
