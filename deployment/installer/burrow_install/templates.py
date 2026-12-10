@@ -15,6 +15,7 @@ misread as a bool, number or null.
 """
 
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -738,6 +739,7 @@ def gzip_b64(text):
 UPDATER_SOURCE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "updater", "burrow_update.py"
 )
+UPDATER_STUB_SOURCE = os.path.join(os.path.dirname(UPDATER_SOURCE), "burrow_update_stub.py")
 UPDATER_BIN = "bin/burrow-update"
 UPDATER_ENV = "/etc/burrow-updater/updater.env"
 UPDATER_UNIT_NAME = "burrow-updater.service"
@@ -761,6 +763,38 @@ def updater_module():
 def updater_script():
     with open(UPDATER_SOURCE, encoding="utf-8") as handle:
         return handle.read()
+
+
+def updater_stub_script(ref, base):
+    """bin/burrow-update as the stub (updater/burrow_update_stub.py) for ``ref``.
+
+    The stub fetches the full updater from ``base``/``ref`` at its first run
+    and installs it only when its sha256 is the one written here. The git
+    self-check (host_files.self_check) refuses a ref whose updater is not
+    this tree's, as fetch mode does.
+    """
+    full = updater_script()
+    (repo_path,) = [repo for rel, repo, _mode in host_files.BUNDLE if rel == UPDATER_BIN]
+    host_files.self_check(ref, {repo_path: full})
+    with open(UPDATER_STUB_SOURCE, encoding="utf-8") as handle:
+        stub = handle.read()
+    values = {
+        '"@SOURCE_URL@"': json.dumps(host_files.url(base, ref, repo_path)),
+        '"@SHA256@"': json.dumps(hashlib.sha256(full.encode("utf-8")).hexdigest()),
+    }
+    for marker, value in values.items():
+        if stub.count(marker) != 1:
+            raise AssertionError(f"{UPDATER_STUB_SOURCE}: expected one {marker}")
+        stub = stub.replace(marker, value)
+    return stub
+
+
+def updater_bin(plan):
+    """The text of bin/burrow-update for ``plan``: the stub when build() set
+    plan.updater_stub (an inline render that knows a published core commit),
+    else the full updater (fetch mode pins and fetches that one itself)."""
+    stub = getattr(plan, "updater_stub", None)
+    return updater_stub_script(*stub) if stub else updater_script()
 
 
 def updater_settings(plan):
@@ -883,7 +917,7 @@ def updater_entries(plan):
     channel = updater_settings(plan)[0]["CHANNEL"]
     unit_dir = "/etc/systemd/system"
     return {
-        UPDATER_BIN: (updater_script(), EXEC_MODE),
+        UPDATER_BIN: (updater_bin(plan), EXEC_MODE),
         "compose.override.yaml": (upd.override_text(), FILE_MODE),
         UPDATER_ENV: (updater_env(plan), FILE_MODE),
         upd.STATUS: (upd.initial_status(channel, True), FILE_MODE),
@@ -980,6 +1014,9 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     if fetch:
         # The same two for bin/burrow-host-files (curl, sha256sum).
         packages += [p for p in ("curl", "coreutils") if p not in packages]
+    if getattr(plan, "updater_stub", None):
+        # The updater stub downloads the full updater with curl.
+        packages += [p for p in ("curl",) if p not in packages]
     if support_files:
         # Before the stack starts: it creates the state directory core-platform
         # bind-mounts, and installs the sshd drop-in only if `sshd -t` passes.

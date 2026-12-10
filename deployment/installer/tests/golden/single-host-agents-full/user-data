@@ -872,175 +872,66 @@ write_files:
     encoding: "gz+b64"
     content (gz+b64, shown decoded): |
       #!/usr/bin/env python3
-      """burrow-update: the core updater of a single-host install (stdlib only).
+      """burrow-update stub (stdlib only): installs the full updater, then runs it.
 
-      Rendered byte for byte to /opt/burrow/bin/burrow-update (root 0755) by
-      burrow_install templates.updater_entries (an install that predates it gets
-      it from updater/bootstrap.sh, stage 4); run by burrow-updater.service from
-      its .timer (hourly) and .path (core's inbox). Moves core-platform between
-      digests of `<CORE_REPO>:<FLAVOUR>-<CHANNEL>` (updater.env only), holds while a
-      meeting is live, records the previous digest before it switches and rolls
-      back when /health does not come up. Migrations run on container start (the
-      image's CMD); an update is a recreate, nothing more.
+      A render that keeps its host scripts in user-data (a self-hosted render, or
+      one whose images are preloaded) writes this stub to /opt/burrow/bin/burrow-update
+      in place of the full updater, which alone would take a large share of the
+      64 KiB user-data cap. The render fills in SOURCE_URL (the updater file at the
+      core commit the render was made from) and SHA256 (that file's sha256).
 
-      TRUST BOUNDARY. The core CONTAINER gets no root, no docker.sock or
-      podman.sock, no privileged, no `user: root`, no pid: host, no cap_add. Its
-      only new mounts are its inbox dir (rw) and this updater's status dir (ro).
-      Core writes only request.json {action, request_id, requested_at} and
-      settings.json {auto_update}, staging -> inbox. No request can name an image:
-      the forward target is updater.env's, the rollback target only
-      state/previous_digest. Out of scope: on full_machine installs the agent host
-      runs as root and each native agent has sudo, so a core admin already reaches
-      the host through an agent; this does not widen that.
+      The first run (burrow-updater.service, from its timer or path unit):
 
-      A hold is decided WITHOUT A PULL from the release's irreversible-migrations
-      label (release_config: the sha256-verified image config). Without it the
-      candidate is pulled, its file read and the verdict cached per digest.
+      1. downloads SOURCE_URL with curl, https only, as the first-boot host-files
+         fetch (host_files.py) does;
+      2. checks the bytes' sha256 against SHA256;
+      3. installs them over this file atomically (mode 0755; no temp file is left
+         behind when a write fails);
+      4. runs the installed updater with the same arguments.
 
-      Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
-      BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
-      go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s).
+      A failed download, a sha256 mismatch or a failed install records the reason
+      in the updater's published status.json (``error``) and exits 75
+      (EX_TEMPFAIL); the next timer run tries again. The stub never runs a file
+      whose sha256 is not SHA256, and never installs one.
+
+      Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_STUB_URL
+      (replaces SOURCE_URL; may be http://127.0.0.1).
       """
 
-      import argparse
-      import fcntl
       import hashlib
       import json
       import os
-      import platform
-      import re
-      import shutil
-      import stat
       import subprocess
       import sys
       import time
-      import urllib.error
       import urllib.parse
-      import urllib.request
 
-      ENV_FILE = "/etc/burrow-updater/updater.env"
-      INSTALL_ROOT = "/opt/burrow"
-      OVERRIDE = INSTALL_ROOT + "/compose.override.yaml"
-      BASE = "/var/lib/burrow-updater"
-      STATE = BASE + "/state"
-      CONSUMED = STATE + "/consumed"
-      CORE_DIR = BASE + "/core"
-      STAGING = CORE_DIR + "/staging"
-      INBOX = CORE_DIR + "/inbox"
-      OUTBOX = BASE + "/outbox"
-      STATUS = OUTBOX + "/status.json"
-      LOCK = "/run/burrow-updater.lock"
-      DUMP = STATE + "/pre-update.dump"
+      SOURCE_URL = "https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py"
+      SHA256 = "5f6aca6f764b96e0675c43805b8056ca75548ed67e220aa7fd50d92cadcb8e3a"
 
-      CORE_MOUNT = CORE_DIR + ":/run/burrow/updater/core:rw"
-      STATUS_MOUNT = OUTBOX + ":/run/burrow/updater/status:ro"
-      CORE_SERVICE = "core-platform"
-      PG_CONTAINER = "core-postgres"
-      # The database service. This updater never moves it (core task 01a2557e):
-      # db_safe() below refuses, inside docker(), every argv that could pull,
-      # recreate, stop or remove it or its image.
-      DB_SERVICE = "core-postgres"
-      DB_IMAGE_MARK = "pgvector"
-      PG_USER = "core_platform"
-      PG_DB = "core_platform"
-      CORE_UID = 1000
-      PATH_UNIT = "burrow-updater.path"
-      IRREVERSIBLE_LIST = "/app/release/irreversible-migrations.txt"
-      REVISION_LABEL = "org.opencontainers.image.revision"
-      # The release's irreversible-migrations list, as an image config label
-      # (deployment/release/release_labels.py in CI): "v1:<comma-joined versions>".
-      IRREVERSIBLE_LABEL = "burrow.release.irreversible-migrations"
-
-      MAX_BYTES = 4096
-      RATE_LIMIT_S = 60
-      CONSUMED_KEEP = 20
-      POLL_S = 5
-
-      FLAVOURS = ("core", "play")
-      CHANNELS = ("stable", "edge", "candidate", "pinned")
-      ACTIONS = ("check", "update", "rollback")
-      REQUEST_KEYS = {"action", "request_id", "requested_at"}
-      SETTINGS_KEYS = {"auto_update"}
-      RESULTS = (
-          "never_run",
-          "ok",
-          "up_to_date",
-          "skipped_bad_digest",
-          "no_release_on_channel",
-          "deferred_meeting_live",
-          "held_irreversible",
-          "rolled_back",
-          "rollback_failed",
-          "failed_rollback_blocked",
-          "pinned",
-          "not_pinnable",
-          "refused",
-          "checked",
-      )
-      # A repository, as validate.py's [images] registry rule: a registry host
-      # (with a dot, or localhost; optional port) and lowercase path components.
-      REPO_RE = re.compile(
-          r"^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::[0-9]{1,5})?"
-          r"(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+$"
-      )
-      DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-      REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-      MANIFEST_CAP = 256 * 1024
-      CONFIG_CAP = 1024 * 1024
-      MANIFEST_TYPES = (
-          "application/vnd.oci.image.index.v1+json, "
-          "application/vnd.docker.distribution.manifest.list.v2+json, "
-          "application/vnd.oci.image.manifest.v1+json, "
-          "application/vnd.docker.distribution.manifest.v2+json"
-      )
-
-
-      class Refused(Exception):
-          """A file in the inbox, or a request, that is not acted on."""
-
-
-      class ConfigError(Exception):
-          pass
-
-
-      class RegistryError(Exception):
-          pass
-
-
-      # ---------------------------------------------------------------------------
-      # Paths, clock, files.
-      # ---------------------------------------------------------------------------
+      SELF = "/opt/burrow/bin/burrow-update"
+      # The status core reads (outbox); the full updater keeps its own copy in state/.
+      STATUS = "/var/lib/burrow-updater/outbox/status.json"
+      EXIT_RETRY = 75
 
 
       def P(path):
           return os.environ.get("BURROW_UPDATE_ROOT", "") + path
 
 
-      def now():
-          fixed = os.environ.get("BURROW_UPDATE_NOW")
-          return float(fixed) if fixed else time.time()
-
-
-      def iso(ts):
-          return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
-
-
-      def write_atomic(path, text, mode):
-          """Write ``text`` beside ``path``, fsync, rename over it, fsync the directory.
-
-          On any failure (ENOSPC) the temp file is unlinked and the error re-raised.
-          """
+      def write_atomic(path, data, mode):
+          """Write ``data`` beside ``path``, fsync, rename over it; unlink the temp on failure."""
           tmp = f"{path}.tmp.{os.getpid()}"
-          data = memoryview(text.encode("utf-8"))
-          fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
           try:
+              fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
               try:
                   os.fchmod(fd, mode)
-                  while data:
-                      written = os.write(fd, data)
+                  view = memoryview(data)
+                  while view:
+                      written = os.write(fd, view)
                       if written <= 0:
                           raise OSError(f"short write to {tmp}")
-                      data = data[written:]
+                      view = view[written:]
                   os.fsync(fd)
               finally:
                   os.close(fd)
@@ -1051,1045 +942,71 @@ write_files:
               except OSError:
                   pass
               raise
-          dfd = os.open(os.path.dirname(path), os.O_RDONLY)
+
+
+      def download(url):
+          """The bytes at ``url`` (curl, https only); RuntimeError on failure."""
+          proto = "=https"
+          if os.environ.get("BURROW_UPDATE_STUB_URL") and urllib.parse.urlsplit(url).hostname in (
+              "127.0.0.1",
+          ):
+              proto = "=http,https"  # tests only: a loopback source server
+          argv = [
+              "curl", "--fail", "--silent", "--show-error", "--location",
+              "--proto", proto, "--proto-redir", "=https", "--tlsv1.2",
+              "--retry", "3", "--retry-delay", "5", "--max-time", "120", url,
+          ]  # fmt: skip
           try:
-              os.fsync(dfd)
-          finally:
-              os.close(dfd)
+              proc = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, check=False)
+          except OSError as exc:
+              raise RuntimeError(f"download failed: {exc}") from exc
+          if proc.returncode != 0:
+              tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no output"]
+              raise RuntimeError(f"download failed: curl exit {proc.returncode}: {tail[0]}")
+          return proc.stdout
 
 
-      def read_text(path):
+      def record(error):
+          """Put ``error`` in the published status.json, keeping its other keys."""
+          path = P(STATUS)
           try:
               with open(path, encoding="utf-8") as handle:
-                  return handle.read()
-          except FileNotFoundError:
-              return None
-
-
-      def read_json(path, default):
-          text = read_text(path)
-          if text is None:
-              return default
+                  status = json.load(handle)
+          except (OSError, ValueError):
+              status = None
+          if not isinstance(status, dict):
+              status = {}
+          status["error"] = error
+          status["last_checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+          text = json.dumps(status, indent=2, sort_keys=True) + "\n"
           try:
-              return json.loads(text)
-          except ValueError:
-              return default
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              write_atomic(path, text.encode("utf-8"), 0o644)
+          except OSError:
+              pass  # stderr (the journal) still has it
 
 
-      def ensure_dirs():
-          """The render creates these (runcmd, before the stack starts); re-assert them."""
-          is_root = os.geteuid() == 0
-          for path, mode, core_owned in (
-              (BASE, 0o755, False),
-              (STATE, 0o700, False),
-              (CONSUMED, 0o700, False),
-              (CORE_DIR, 0o700, True),
-              (STAGING, 0o700, True),
-              (INBOX, 0o700, True),
-              (OUTBOX, 0o755, False),
-          ):
-              full = P(path)
-              os.makedirs(full, exist_ok=True)
-              os.chmod(full, mode)
-              if is_root:
-                  uid = CORE_UID if core_owned else 0
-                  os.chown(full, uid, uid)
-
-
-      # ---------------------------------------------------------------------------
-      # Configuration (updater.env, written by the render; core cannot reach it).
-      # ---------------------------------------------------------------------------
-
-
-      def parse_env(text):
-          out = {}
-          for line in text.splitlines():
-              line = line.strip()
-              if not line or line.startswith("#"):
-                  continue
-              key, sep, value = line.partition("=")
-              if not sep:
-                  raise ConfigError(f"not KEY=value: {line!r}")
-              out[key.strip()] = value.strip()
-          return out
-
-
-      def load_config():
-          text = read_text(P(ENV_FILE))
-          if text is None:
-              raise ConfigError(f"{ENV_FILE} is missing")
-          env = parse_env(text)
-          cfg = {
-              "channel": env.get("CHANNEL", ""),
-              "repo": env.get("CORE_REPO", ""),
-              "rollback_repos": env.get("ROLLBACK_REPOS", "").split(),
-              "flavour": env.get("FLAVOUR", ""),
-          }
-          if cfg["channel"] not in CHANNELS:
-              raise ConfigError("CHANNEL must be stable, edge, candidate or pinned")
-          if cfg["flavour"] not in FLAVOURS:
-              raise ConfigError("FLAVOUR must be core or play")
-          for repo in [cfg["repo"], *cfg["rollback_repos"]]:
-              if not REPO_RE.match(repo):
-                  raise ConfigError(f"not a repository: {repo!r}")
+      def main(argv):
+          url = os.environ.get("BURROW_UPDATE_STUB_URL") or SOURCE_URL
+          target = P(SELF)
           try:
-              cfg["health_timeout"] = int(env.get("HEALTH_TIMEOUT_S", "600"))
-              cfg["stale_hours"] = int(env.get("MEETING_STALE_HOURS", "12"))
-          except ValueError as exc:
-              raise ConfigError("HEALTH_TIMEOUT_S and MEETING_STALE_HOURS are integers") from exc
-          if not 0 <= cfg["health_timeout"] <= 86400 or not 1 <= cfg["stale_hours"] <= 720:
-              raise ConfigError("HEALTH_TIMEOUT_S or MEETING_STALE_HOURS out of range")
-          default = env.get("AUTO_UPDATE_DEFAULT", "true")
-          if default not in ("true", "false"):
-              raise ConfigError("AUTO_UPDATE_DEFAULT must be true or false")
-          cfg["auto_update_default"] = default == "true"
-          repos = "|".join(re.escape(r) for r in [cfg["repo"], *cfg["rollback_repos"]])
-          cfg["ref_re"] = re.compile(rf"^({repos})@sha256:[0-9a-f]{{64}}$")
-          return cfg
-
-
-      # ---------------------------------------------------------------------------
-      # compose.override.yaml: owned by this updater, core-platform only.
-      # ---------------------------------------------------------------------------
-
-
-      def override_text(image=None):
-          """The whole override. A fresh render writes it with ``image=None``."""
-          lines = [
-              "# Owned by bin/burrow-update. Rewritten on every updater run, so a",
-              "# re-render that replaces it loses nothing. core-platform only: its",
-              "# inbox (rw) and the updater's status (ro), plus the pinned digest.",
-              "services:",
-              f"  {CORE_SERVICE}:",
-          ]
-          if image is not None:
-              lines.append(f"    image: {json.dumps(image)}")
-          lines += [
-              "    volumes:",
-              f"      - {json.dumps(CORE_MOUNT)}",
-              f"      - {json.dumps(STATUS_MOUNT)}",
-          ]
-          return "\n".join(lines) + "\n"
-
-
-      def initial_status(channel, auto_update):
-          """status.json before the first run (the render writes it)."""
-          return status_text(
-              {
-                  "channel": channel,
-                  "auto_update": auto_update,
-                  "last_result": "never_run",
-                  "last_checked_at": None,
-                  "deferred_since": None,
-                  "current": None,
-                  "available": None,
-                  "last_rollback": None,
-                  "pending_irreversible": None,
-                  "last_request": None,
-              }
-          )
-
-
-      def status_text(status):
-          return json.dumps(status, indent=2, sort_keys=True) + "\n"
-
-
-      # ---------------------------------------------------------------------------
-      # External commands (docker, systemctl) and the registry.
-      # ---------------------------------------------------------------------------
-
-
-      def run(argv, cwd=None, stdout=None, timeout=1800):
-          try:
-              proc = subprocess.run(
-                  argv,
-                  cwd=cwd,
-                  stdout=stdout if stdout is not None else subprocess.PIPE,
-                  stderr=subprocess.PIPE,
-                  stdin=subprocess.DEVNULL,
-                  timeout=timeout,
-                  check=False,
-              )
-          except (OSError, subprocess.SubprocessError) as exc:
-              return 127, "", str(exc)
-          out = proc.stdout.decode("utf-8", "replace") if stdout is None else ""
-          return proc.returncode, out, proc.stderr.decode("utf-8", "replace")
-
-
-      # compose subcommands that can create, recreate, stop or remove a container
-      # or replace its image. Each must name its services; none may name DB_SERVICE.
-      _COMPOSE_MOVES = {
-          "up", "pull", "create", "restart", "stop", "rm", "down", "kill", "start", "run",
-          "build", "pause", "unpause", "scale", "watch",
-      }  # fmt: skip
-      # Read-only top-level verbs that may name the database.
-      _READ_ONLY = {"inspect", "ps", "logs", "top", "stats", "port", "version", "info"}
-      # The configured core repo (set by Updater from updater.env): the only repo a
-      # pull may name. None until a config is loaded, so no pull is allowed before.
-      _CORE_REPO = None
-
-
-      def db_safe(argv, core_repo=None):
-          """False for a docker argv (after ``docker``) that could move the database.
-
-          The database (DB_SERVICE, a pgvector image) changes only through the
-          installer's documented upgrade step, never through this updater. Refused:
-          a pull outside the configured core repo; a compose up/pull/create/restart/
-          stop/rm/down (and the like) that names DB_SERVICE or names no service;
-          compose up without --no-deps; compose down; rm/stop/restart/kill (any
-          non-read-only verb) naming DB_SERVICE; image rm/rmi/prune of a pgvector ref
-          or prune -a. Allowed against the database: ``exec core-postgres psql`` and
-          ``exec core-postgres pg_dump`` only.
-          """
-          argv = [str(a) for a in argv]
-          if not argv:
-              return True
-          repo = core_repo if core_repo is not None else _CORE_REPO
-          verb, rest = argv[0], argv[1:]
-
-          def names_db(args):
-              return any(DB_SERVICE in a or DB_IMAGE_MARK in a for a in args)
-
-          if verb == "exec":
-              operands = [a for a in rest if not a.startswith("-")]
-              if operands and operands[0] == DB_SERVICE:
-                  return len(operands) > 1 and operands[1] in ("psql", "pg_dump")
-              return not names_db(operands[:1])
-          if verb == "pull":
-              refs = [a for a in rest if not a.startswith("-")]
-              return (
-                  len(refs) == 1
-                  and bool(repo)
-                  and not names_db(refs)
-                  and refs[0].startswith((repo + "@", repo + ":"))
-              )
-          if verb == "compose":
-              flags = [a for a in rest if a.startswith("-")]
-              operands = [a for a in rest if not a.startswith("-")]
-              if not operands:
-                  return True
-              sub, services = operands[0], operands[1:]
-              if sub == "down":
-                  return False
-              if sub in _COMPOSE_MOVES:
-                  if not services or names_db(services):
-                      return False
-                  if sub == "up" and "--no-deps" not in flags:
-                      return False
-                  return True
-              return not names_db(rest)
-          if verb in ("image", "system", "container"):
-              sub = rest[0] if rest else ""
-              if sub == "prune" and any(a in ("-a", "--all") for a in rest):
-                  return False
-              if verb == "image" and sub in ("inspect", "ls", "list", "history"):
-                  return True
-              if verb == "container" and sub in ("inspect", "ls", "list", "logs", "top"):
-                  return True
-              return not names_db(rest[1:])
-          if verb in _READ_ONLY:
-              return True
-          return not names_db(rest)
-
-
-      def docker(*args, **kw):
-          if not db_safe(args):
-              verb = " ".join(str(a) for a in args[:2])
-              print(f"burrow-update: refused docker {verb}: database_untouchable", file=sys.stderr)
-              raise Refused("database_untouchable")
-          return run([os.environ.get("BURROW_UPDATE_DOCKER", "/usr/bin/docker"), *args], **kw)
-
-
-      def systemctl(*args):
-          return run([os.environ.get("BURROW_UPDATE_SYSTEMCTL", "/usr/bin/systemctl"), *args])
-
-
-      def registry_base(repo):
-          override = os.environ.get("BURROW_UPDATE_REGISTRY_URL")
-          host, _, path = repo.partition("/")
-          if override:
-              return override.rstrip("/"), path
-          if host == "docker.io":
-              host = "registry-1.docker.io"
-          return f"https://{host}", path
-
-
-      def _bearer(challenge):
-          """The anonymous token a 401 challenge names: the only token flow."""
-          if not challenge.lower().startswith("bearer "):
-              raise RegistryError("registry asked for non-bearer auth")
-          params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
-          realm = params.pop("realm", None)
-          if not realm or urllib.parse.urlsplit(realm).scheme not in ("http", "https"):
-              raise RegistryError("registry token realm is not http(s)")
-          try:
-              with urllib.request.urlopen(realm + "?" + urllib.parse.urlencode(params), timeout=30) as r:
-                  body = json.loads(r.read(65536))
-              token = body.get("token") or body.get("access_token")
-          except (urllib.error.URLError, OSError, ValueError, AttributeError) as exc:
-              raise RegistryError(f"registry token failed: {exc}") from exc
-          if not isinstance(token, str):
-              raise RegistryError("registry token response has no token")
-          return token
-
-
-      class _NoRedirect(urllib.request.HTTPRedirectHandler):
-          def redirect_request(self, *args):
-              return None  # registry_request follows it by hand
-
-
-      def _http(url, method, headers, cap):
-          req = urllib.request.Request(url, method=method, headers=headers)
-          try:
-              with urllib.request.build_opener(_NoRedirect).open(req, timeout=30) as resp:
-                  return resp.status, resp.headers, resp.read(cap + 1) if method == "GET" else b""
-          except urllib.error.HTTPError as exc:
-              return exc.code, exc.headers, b""
-          except (urllib.error.URLError, OSError, ValueError) as exc:
-              raise RegistryError(f"registry unreachable: {exc}") from exc
-
-
-      def registry_request(repo, path, method="GET", cap=MANIFEST_CAP):
-          """THE registry client: (status, headers, body) of <base>/v2/<name>/<path>.
-
-          Anonymous bearer token on a 401. A GET redirect (a blob store) is followed
-          once by hand, https only, WITHOUT the Authorization header.
-          """
-          base, name = registry_base(repo)
-          url = f"{base}/v2/{name}/{path}"
-          headers = {"Accept": MANIFEST_TYPES}
-          status, answer, body = _http(url, method, headers, cap)
-          if status == 401:
-              headers["Authorization"] = "Bearer " + _bearer(answer.get("WWW-Authenticate", ""))
-              status, answer, body = _http(url, method, headers, cap)
-              if status == 401:
-                  raise RegistryError("registry refused the anonymous token")
-          if method == "GET" and status in (301, 302, 303, 307, 308):
-              loc = urllib.parse.urlsplit(urllib.parse.urljoin(url, answer.get("Location", "")))
-              test = os.environ.get("BURROW_UPDATE_REGISTRY_URL") and loc.hostname == "127.0.0.1"
-              if loc.scheme != "https" and not test:
-                  raise RegistryError("registry redirected off https")
-              status, answer, body = _http(loc.geturl(), method, {"Accept": MANIFEST_TYPES}, cap)
-          if len(body) > cap:
-              raise RegistryError(f"registry answer over {cap} bytes")
-          return status, answer, body
-
-
-      def verified_get(repo, path, digest, cap=MANIFEST_CAP):
-          """The bytes at ``path`` when their sha256 is ``digest``, else RegistryError."""
-          status, _, body = registry_request(repo, path, "GET", cap)
-          if status != 200 or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
-              raise RegistryError(f"registry GET {path}: {status} or not its digest")
-          return body
-
-
-      def resolve_digest(repo, tag):
-          """The channel tag's digest by HTTP HEAD (anonymous token), no pull; None if absent."""
-          status, answer, _ = registry_request(repo, f"manifests/{urllib.parse.quote(tag)}", "HEAD")
-          if status == 404:
-              return None
-          digest = answer.get("Docker-Content-Digest", "")
-          if status != 200 or not DIGEST_RE.match(digest):
-              raise RegistryError(f"registry HEAD answered {status} without a sha256 digest")
-          return digest
-
-
-      def host_arch():
-          machine = platform.machine().lower()
-          return {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
-
-
-      def release_config(repo, digest):
-          """{labels, compressed_bytes} from the image config of repo@digest, no pull.
-
-          An index gives this host's linux entry; every hop is sha256-verified.
-          """
-          try:
-              doc = json.loads(verified_get(repo, f"manifests/{digest}", digest))
-              if "manifests" in doc:
-                  child = next(
-                      m["digest"]
-                      for m in doc["manifests"]
-                      if (m.get("platform") or {}).get("os") == "linux"
-                      and m["platform"].get("architecture") == host_arch()
-                  )
-                  doc = json.loads(verified_get(repo, f"manifests/{child}", child))
-              blob = doc["config"]["digest"]
-              config = json.loads(verified_get(repo, f"blobs/{blob}", blob, CONFIG_CAP))
-              labels = config["config"].get("Labels") or {}
-              size = sum(layer["size"] for layer in doc.get("layers") or [])
-              return {"labels": dict(labels), "compressed_bytes": int(size)}
-          except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
-              raise RegistryError(f"release metadata unreadable: {exc!r}") from exc
-
-
-      def parse_irreversible_text(text):
-          return {ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")}
-
-
-      def parse_irreversible_label(value):
-          """A set for ``v1:<comma-joined versions>`` (``v1:`` is empty); None if ABSENT."""
-          if not isinstance(value, str) or not value.startswith("v1:"):
-              return None
-          return {v.strip() for v in value[3:].split(",") if v.strip()}
-
-
-      def live_meetings_args(stale_hours):
-          """docker argv (after ``docker``) counting live meetings within the stale bound.
-
-          bin/burrow-updater-bootstrap (task 01a1b7b6 stage 4) runs the same query.
-          """
-          sql = (
-              "select count(*) from meetings where status = 'live' and started_at > now() - "
-              f"interval '{int(stale_hours)} hours'"
-          )
-          return [
-              "exec", PG_CONTAINER, "psql", "-U", PG_USER, "-d", PG_DB,
-              "-tAqX", "-v", "ON_ERROR_STOP=1", "-c", sql,
-          ]  # fmt: skip
-
-
-      def full_ref(ref):
-          """``ref`` with its Docker Hub repository written out in full.
-
-          docker shows a Docker Hub RepoDigest by its familiar name
-          (``example/core@sha256:..``, ``nginx@sha256:..``), while updater.env
-          and the override spell it ``docker.io/example/core``.
-          """
-          name, sep, rest = ref.partition("@")
-          first = name.split("/", 1)[0]
-          if "/" not in name:
-              name = "docker.io/library/" + name
-          elif not ("." in first or ":" in first or first == "localhost"):
-              name = "docker.io/" + name
-          return name + sep + rest
-
-
-      # ---------------------------------------------------------------------------
-      # The inbox: everything core writes is untrusted.
-      # ---------------------------------------------------------------------------
-
-
-      def _no_constants(name):
-          raise ValueError(f"non-JSON constant {name}")
-
-
-      def _unique_pairs(pairs):
-          out = {}
-          for key, value in pairs:
-              if key in out:
-                  raise ValueError("duplicate key")
-              out[key] = value
-          return out
-
-
-      def read_untrusted(path):
-          """lstat, open O_NOFOLLOW|O_NONBLOCK, fstat S_ISREG, read <= MAX_BYTES + 1, parse."""
-          if not stat.S_ISREG(os.lstat(path).st_mode):
-              raise Refused("not_regular_file")
-          fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-          try:
-              if not stat.S_ISREG(os.fstat(fd).st_mode):
-                  raise Refused("not_regular_file")
-              data = b""
-              while len(data) <= MAX_BYTES:
-                  chunk = os.read(fd, MAX_BYTES + 1 - len(data))
-                  if not chunk:
-                      break
-                  data += chunk
-          finally:
-              os.close(fd)
-          if len(data) > MAX_BYTES:
-              raise Refused("oversize")
-          try:
-              obj = json.loads(
-                  data.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_no_constants
-              )
-          except RecursionError as exc:
-              raise Refused("nesting") from exc
-          except ValueError as exc:
-              raise Refused("bad_json") from exc
-          if not isinstance(obj, dict):
-              raise Refused("not_an_object")
-          if any(isinstance(v, dict | list) for v in obj.values()):
-              raise Refused("nesting")
-          return obj
-
-
-      def validate_request(obj):
-          if set(obj) - REQUEST_KEYS:
-              raise Refused("unknown_key")
-          if obj.get("action") not in ACTIONS:
-              raise Refused("bad_action")
-          request_id = obj.get("request_id")
-          if request_id is not None and not (
-              isinstance(request_id, str) and REQUEST_ID_RE.match(request_id)
-          ):
-              raise Refused("bad_request_id")
-          requested_at = obj.get("requested_at")
-          if requested_at is not None and not (
-              isinstance(requested_at, str) and len(requested_at) <= 64 and requested_at.isprintable()
-          ):
-              raise Refused("bad_requested_at")
-          return {"action": obj["action"], "request_id": request_id}
-
-
-      def validate_settings(obj):
-          if set(obj) != SETTINGS_KEYS:
-              raise Refused("unknown_key")
-          if not isinstance(obj["auto_update"], bool):
-              raise Refused("bad_auto_update")
-          return {"auto_update": obj["auto_update"]}
-
-
-      def remove_any(path):
-          try:
-              if stat.S_ISDIR(os.lstat(path).st_mode):
-                  shutil.rmtree(path)
-              else:
-                  os.unlink(path)
-          except FileNotFoundError:
-              pass
-
-
-      # ---------------------------------------------------------------------------
-      # The updater.
-      # ---------------------------------------------------------------------------
-
-
-      class Updater:
-          def __init__(self, cfg, mode):
-              global _CORE_REPO
-              _CORE_REPO = cfg["repo"]  # the only repo docker() lets a pull name
-              self.cfg = cfg
-              self.mode = mode
-              self.status = read_json(P(STATE + "/status.json"), None) or json.loads(
-                  initial_status(cfg["channel"], cfg["auto_update_default"])
-              )
-              self.meta = read_json(P(STATE + "/meta.json"), {})
-              settings = read_json(P(STATE + "/settings"), {})
-              self.auto_update = settings.get("auto_update", cfg["auto_update_default"]) is True
-              self.seq = 0
-
-          # -- state ----------------------------------------------------------------
-
-          def state_path(self, name):
-              return P(f"{STATE}/{name}")
-
-          def previous(self):
-              text = read_text(self.state_path("previous_digest"))
-              return text.strip() if text else None
-
-          def pinned(self):
-              text = read_text(self.state_path("pinned"))
-              ref = text.strip() if text else None
-              return ref if ref and self.cfg["ref_re"].match(ref) else None
-
-          def bad_digests(self):
-              value = read_json(self.state_path("bad_digests"), [])
-              return [d for d in value if isinstance(d, str) and DIGEST_RE.match(d)]
-
-          def mark_bad(self, ref):
-              bad = self.bad_digests()
-              digest = ref.rpartition("@")[2]
-              if digest not in bad:
-                  bad.append(digest)
-              write_atomic(self.state_path("bad_digests"), json.dumps(bad) + "\n", 0o600)
-
-          def pin(self, ref):
-              write_atomic(self.state_path("pinned"), ref + "\n", 0o600)
-              write_atomic(P(OVERRIDE), override_text(ref), 0o644)
-
-          def reassert_override(self):
-              write_atomic(P(OVERRIDE), override_text(self.pinned()), 0o644)
-
-          def result(self, value, **fields):
-              assert value in RESULTS, value
-              self.status["last_result"] = value
-              self.status.update(fields)
-              return value
-
-          def save_meta(self):
-              write_atomic(self.state_path("meta.json"), json.dumps(self.meta) + "\n", 0o600)
-
-          def save(self):
-              self.status["channel"] = self.cfg["channel"]
-              self.status["auto_update"] = self.auto_update
-              self.status["deferred_since"] = self.meta.get("deferred_since")
-              self.save_meta()
-              write_atomic(self.state_path("status.json"), status_text(self.status), 0o600)
-              write_atomic(P(STATUS), status_text(self.status), 0o644)
-
-          # -- docker ---------------------------------------------------------------
-
-          def running_ref(self):
-              """``<repo>@sha256:..`` of the running core image, or None (not pinnable)."""
-              rc, image_id, _ = docker("inspect", "--format", "{{.Image}}", CORE_SERVICE)
-              if rc != 0 or not image_id.strip():
-                  return None
-              rc, out, _ = docker(
-                  "image", "inspect", "--format", "{{json .RepoDigests}}", image_id.strip()
-              )
-              if rc != 0:
-                  return None
-              try:
-                  digests = json.loads(out)
-              except ValueError:
-                  return None
-              refs = [full_ref(d) for d in digests or [] if isinstance(d, str)]
-              matching = [d for d in refs if self.cfg["ref_re"].match(d)]
-              for repo in [self.cfg["repo"], *self.cfg["rollback_repos"]]:
-                  for ref in matching:
-                      if ref.startswith(repo + "@"):
-                          return ref
-              return None
-
-          def commit_of(self, ref):
-              label = "{{index .Config.Labels " + json.dumps(REVISION_LABEL) + "}}"
-              rc, out, _ = docker("image", "inspect", "--format", label, ref)
-              value = out.strip()
-              if rc != 0 or value in ("", "unknown", "<no value>"):
-                  return None
-              return value
-
-          def irreversible_list(self, ref):
-              rc, out, _ = docker(
-                  "run", "--rm", "--pull", "never", "--network", "none",
-                  "--entrypoint", "cat", ref, IRREVERSIBLE_LIST,
-              )  # fmt: skip
-              if rc != 0:
-                  return None
-              return parse_irreversible_text(out)
-
-          def live_meetings(self):
-              """Count of live meetings (started within the stale bound); None on ANY error."""
-              rc, out, _ = docker(*live_meetings_args(self.cfg["stale_hours"]))
-              if rc != 0 or not re.fullmatch(r"\d+", out.strip()):
-                  return None
-              return int(out.strip())
-
-          def meeting_hold(self):
-              """True (and status deferred_meeting_live) when a meeting is live or unknowable."""
-              count = self.live_meetings()
-              if count is None or count > 0:
-                  if not self.meta.get("deferred_since"):
-                      self.meta["deferred_since"] = iso(now())  # kept across deferrals
-                  self.result("deferred_meeting_live")
-                  return True
-              self.meta["deferred_since"] = None
-              return False
-
-          def dump_database(self):
-              tmp = P(DUMP) + ".tmp"
-              fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-              with os.fdopen(fd, "wb") as handle:
-                  rc, _, _ = docker(
-                      "exec", PG_CONTAINER, "pg_dump", "-U", PG_USER, "-d", PG_DB, "-Fc",
-                      stdout=handle,
-                  )  # fmt: skip
-                  handle.flush()
-                  os.fsync(handle.fileno())
-              if rc != 0:
-                  os.unlink(tmp)
-                  return None
-              os.replace(tmp, P(DUMP))  # keep 1
-              return DUMP
-
-          def healthy(self, expected_commit):
-              """Health.Status healthy AND /health ok AND commit matches, within the timeout."""
-              deadline = time.monotonic() + self.cfg["health_timeout"]
-              fmt = "{{if .State.Health}}{{.State.Health.Status}}{{end}}"
-              while True:
-                  rc, out, _ = docker("inspect", "--format", fmt, CORE_SERVICE)
-                  if rc == 0 and out.strip() == "healthy":
-                      rc, body, _ = docker(
-                          "exec", CORE_SERVICE, "wget", "-qO-", "http://localhost:4000/health"
-                      )
-                      try:
-                          health = json.loads(body) if rc == 0 else {}
-                      except ValueError:
-                          health = {}
-                      if (
-                          isinstance(health, dict)
-                          and health.get("status") == "ok"
-                          and (expected_commit is None or health.get("commit") == expected_commit)
-                      ):
-                          return True
-                  remaining = deadline - time.monotonic()
-                  if remaining <= 0:
-                      return False
-                  time.sleep(min(POLL_S, remaining))
-
-          def compose_up(self):
-              rc, _, _ = docker("compose", "up", "-d", "--no-deps", CORE_SERVICE, cwd=P(INSTALL_ROOT))
-              return rc == 0
-
-          def switch_to(self, ref):
-              """Override -> compose up -> health wait. True when healthy."""
-              self.pin(ref)
-              return self.compose_up() and self.healthy(self.commit_of(ref))
-
-          def retained_ids(self):
-              """IDs of the running image and of previous_digest (when local); None if
-              core-platform cannot be inspected."""
-              rc, out, _ = docker("inspect", "--format", "{{.Image}}", CORE_SERVICE)
-              running = out.strip()
-              if rc != 0 or not running:
-                  return None
-              ids = {running}
-              previous = self.previous()
-              if previous and self.cfg["ref_re"].match(previous):
-                  rc, out, _ = docker("image", "inspect", "--format", "{{.Id}}", previous)
-                  if rc == 0 and out.strip():
-                      ids.add(out.strip())
-              return ids
-
-          def prune_images(self):
-              """After every run; never raises. Records status["last_prune"].
-
-              IMAGE-RETENTION RULE: retained = { the image ID of the core-platform
-              container, the image ID of the rollback target state/previous_digest }.
-              Nothing else survives (a held candidate is deleted). Keyed by ID, so an
-              untagged running image, or one with no RepoDigest, is kept. Each other
-              configured-repo ``<repo>@<digest>`` row is removed BY REF (never a bare
-              ID, never ``image prune``); ``<none>`` rows fail the ref match. FAIL
-              CLOSED: core-platform not inspectable -> nothing removed.
-              """
-              removed = kept = failed = 0
-              error = None
-              try:
-                  retained = self.retained_ids()
-                  if retained is None:
-                      raise RuntimeError("core-platform could not be inspected; nothing removed")
-                  seen = set()
-                  for repo in dict.fromkeys([self.cfg["repo"], *self.cfg["rollback_repos"]]):
-                      fmt = "{{.ID}} {{.Repository}}@{{.Digest}}"
-                      rc, out, _ = docker("image", "ls", "--no-trunc", "--digests", "--format", fmt, repo)
-                      if rc != 0:
-                          error = f"image ls failed for {repo}"
-                      for line in out.splitlines() if rc == 0 else []:
-                          image_id, _, name = line.strip().partition(" ")
-                          ref = full_ref(name.strip())
-                          if not self.cfg["ref_re"].match(ref) or ref in seen:
-                              continue
-                          seen.add(ref)
-                          if image_id in retained or docker("image", "rm", ref)[0] != 0:
-                              kept += 1
-                              failed += image_id not in retained
-                          else:
-                              removed += 1
-                  if failed:
-                      error = error or f"image rm failed for {failed} ref(s)"
-              except Exception as exc:  # noqa: BLE001  a prune never fails the run
-                  error = str(exc)
-              self.status["last_prune"] = {"removed": removed, "kept": kept, "error": error}
-
-          def current_info(self, ref):
-              return {"digest": ref, "commit": self.commit_of(ref)} if ref else None
-
-          # -- the inbox ------------------------------------------------------------
-
-          def drain_inbox(self):
-              """Settings are applied here; returns the accepted request, or None."""
-              try:
-                  names = os.listdir(P(INBOX))
-              except FileNotFoundError:
-                  return None
-              request = None
-              for name in sorted(names, key=lambda n: (n != "settings.json", n)):
-                  src = os.path.join(P(INBOX), name)
-                  if name not in ("request.json", "settings.json"):
-                      remove_any(src)
-                      self.refuse(None, "unexpected_file")
-                      continue
-                  self.seq += 1
-                  dest = os.path.join(P(CONSUMED), f"{int(now() * 1000):015d}-{self.seq:02d}-{name}")
-                  try:
-                      os.rename(src, dest)  # out of core's reach before it is read
-                  except OSError:
-                      remove_any(src)
-                      continue
-                  try:
-                      obj = read_untrusted(dest)
-                      if name == "settings.json":
-                          settings = validate_settings(obj)
-                          write_atomic(self.state_path("settings"), json.dumps(settings) + "\n", 0o600)
-                          self.auto_update = settings["auto_update"]
-                          continue
-                      req = validate_request(obj)
-                      last = self.meta.get("last_request_at")
-                      if isinstance(last, int | float) and now() - last < RATE_LIMIT_S:
-                          self.refuse(req["request_id"], "rate_limited")
-                          remove_any(dest)
-                          continue
-                      self.meta["last_request_at"] = now()
-                      request = req
-                  except Refused as exc:
-                      remove_any(dest)
-                      self.refuse(None, str(exc))
-                  except Exception:  # noqa: BLE001  every failure on untrusted input is a refusal
-                      remove_any(dest)
-                      self.refuse(None, "unreadable")
-              self.cap_consumed()
-              return request
-
-          def cap_consumed(self):
-              names = sorted(os.listdir(P(CONSUMED)))
-              for name in names[: max(0, len(names) - CONSUMED_KEEP)]:
-                  remove_any(os.path.join(P(CONSUMED), name))
-
-          def refuse(self, request_id, reason):
-              self.status["last_request"] = {
-                  "request_id": request_id,
-                  "result": "refused",
-                  "reason": reason,
-              }
-              self.result("refused")
-
-          # -- flows ----------------------------------------------------------------
-
-          def run(self):
-              """One updater run; prune_images runs after it whatever the result,
-              also when docker() raised Refused (main records that error)."""
-              try:
-                  self.run_once()
-              finally:
-                  self.prune_images()
-
-          def run_once(self):
-              if self.mode == "timer":
-                  # A path unit that hit its trigger limit stays failed until reset.
-                  systemctl("reset-failed", PATH_UNIT)
-                  systemctl("start", PATH_UNIT)
-              self.status["error"] = None
-              self.reassert_override()
-              request = self.drain_inbox()
-              current = self.running_ref()
-              self.status["last_checked_at"] = iso(now())
-              if current is None:
-                  # No RepoDigest (a preloaded image, a foreign repo): never switch.
-                  self.result("not_pinnable", current=None)
-                  if request:
-                      self.record_request(request, "refused", "not_pinnable")
-                  return
-              if self.pinned() is None:
-                  # First run of ANY channel: pin what runs. The file only; it takes
-                  # effect at the next compose up, so pinning restarts nothing.
-                  self.pin(current)
-              self.status["current"] = self.current_info(current)
-              if request is not None:
-                  reason = self.handle_request(request, current)
-                  result = self.status["last_result"]
-                  if result == "pinned":
-                      result = "refused"
-                  self.record_request(request, result, reason)
-              elif self.mode == "timer":
-                  if self.cfg["channel"] == "pinned":
-                      self.result("pinned")  # the timer never resolves a tag
-                  else:
-                      self.forward(current, requested=False)
-
-          def record_request(self, request, result, reason=None):
-              self.status["last_request"] = {
-                  "request_id": request["request_id"],
-                  "result": result,
-                  "reason": reason,
-              }
-
-          def handle_request(self, request, current):
-              action = request["action"]
-              if action == "rollback":
-                  return self.requested_rollback(current)
-              if self.cfg["channel"] == "pinned":
-                  self.result("pinned")  # update (and check) refused; rollback above is allowed
-                  return "pinned"
-              if action == "check":
-                  return self.forward(current, requested=False, check_only=True)
-              return self.forward(current, requested=True)
-
-          def forward(self, current, requested, check_only=False):
-              """Channel tag -> (holds) -> switch -> health -> ok or auto-rollback. Returns a reason."""
-              repo, tag = self.cfg["repo"], f"{self.cfg['flavour']}-{self.cfg['channel']}"
-              try:
-                  digest = resolve_digest(repo, tag)
-              except RegistryError as exc:
-                  self.result("no_release_on_channel", error=str(exc))
-                  return "registry_error"
-              if digest is None:
-                  self.result("no_release_on_channel", available=None)
-                  return
-              new = f"{repo}@{digest}"
-              if new == current or digest == current.rpartition("@")[2]:
-                  self.result("up_to_date", available=None, pending_irreversible=None)
-                  return
-              if digest in self.bad_digests():
-                  self.result("skipped_bad_digest", available=None)
-                  return
-              self.status["available"] = {"digest": new}
-              if check_only or (not self.auto_update and self.mode == "timer"):
-                  self.result("checked")
-                  return
-              # Irreversible migrations (new minus running), BEFORE any pull.
-              crossing = self.known_crossing(new, current)
-              if crossing and not requested:
-                  self.result("held_irreversible", pending_irreversible=crossing)
-                  return None
-              rc, _, _ = docker("pull", new)
-              if rc != 0:
-                  self.result("checked", error="pull_failed")
-                  return "pull_failed"
-              if crossing is None:
-                  # No label: read the pulled file; the verdict spares the next pull.
-                  new_list = self.irreversible_list(new)
-                  old_list = self.irreversible_list(current) or set()
-                  if new_list is None:
-                      crossing = ["<new image has no irreversible-migrations list>"]
-                  else:
-                      crossing = sorted(new_list - old_list)
-                  self.meta["verdict"] = {"digest": digest, "from": current, "crossing": crossing}
-                  if crossing and not requested:
-                      self.result("held_irreversible", pending_irreversible=crossing)
-                      return None
-              crossed = False
-              if crossing:
-                  # Only Update now crosses, and only after a dump of the database.
-                  if self.meeting_hold():
-                      return
-                  if self.dump_database() is None:
-                      self.result("refused")
-                      return "dump_failed"
-                  crossed = True
-              if self.meeting_hold():
-                  return
-              # previous_digest BEFORE the override changes (fsync in write_atomic).
-              write_atomic(self.state_path("previous_digest"), current + "\n", 0o600)
-              if crossed:
-                  # The crossing too: a run killed mid-switch never reaches save(),
-                  # and a rollback asked for afterwards must still be refused. The
-                  # marker only blocks while ``new`` is the running image, so one
-                  # left by a switch that never happened blocks nothing.
-                  self.meta["crossed_into"] = new
-                  self.save_meta()
-              if self.switch_to(new):
-                  self.meta["crossed_into"] = new if crossed else None
-                  self.result("ok", available=None, pending_irreversible=None, dump=None)
-                  self.status["current"] = self.current_info(new)
-                  return
-              self.mark_bad(new)
-              if crossed:
-                  # The schema moved forward; the old image must not run against it.
-                  self.meta["crossed_into"] = new
-                  self.result("failed_rollback_blocked", dump=DUMP, pending_irreversible=crossing)
-                  return
-              self.auto_rollback(new, current)
-              return None
-
-          def release_labels(self, new):
-              """burrow.* and revision labels of ``new``, read once per digest; None on failure."""
-              repo, _, digest = new.rpartition("@")
-              cached = self.meta.get("release")
-              if not isinstance(cached, dict) or cached.get("digest") != digest:
-                  try:
-                      info = release_config(repo, digest)
-                  except RegistryError:
-                      return None
-                  labels = {
-                      k: v
-                      for k, v in info["labels"].items()
-                      if isinstance(v, str) and (str(k).startswith("burrow.") or k == REVISION_LABEL)
-                  }
-                  cached = self.meta["release"] = dict(info, digest=digest, labels=labels)
-              return cached.get("labels")
-
-          def known_crossing(self, new, current):
-              """The crossing when known without a pull (label, or this digest's verdict)."""
-              labels = self.release_labels(new) or {}
-              new_list = parse_irreversible_label(labels.get(IRREVERSIBLE_LABEL))
-              if new_list is not None:
-                  return sorted(new_list - (self.irreversible_list(current) or set()))
-              verdict = self.meta.get("verdict")
-              key = [new.rpartition("@")[2], current]
-              if isinstance(verdict, dict) and [verdict.get("digest"), verdict.get("from")] == key:
-                  return verdict.get("crossing")
-              return None
-
-          def auto_rollback(self, bad, previous):
-              """Runs EVEN IF a meeting is live: core is down anyway. Never loops."""
-              healthy = self.switch_to(previous)
-              self.status["last_rollback"] = {
-                  "at": iso(now()),
-                  "from": self.commit_of(bad) or bad,
-                  "to": self.commit_of(previous) or previous,
-              }
-              if healthy:
-                  self.result("rolled_back")
-                  self.status["current"] = self.current_info(previous)
-              else:
-                  self.result("rollback_failed")
-
-          def requested_rollback(self, current):
-              previous = self.previous()
-              if not previous or not self.cfg["ref_re"].match(previous):
-                  self.result("refused")
-                  return "no_previous_digest"
-              if previous == current:
-                  self.result("refused")
-                  return "already_on_previous"
-              if self.meta.get("crossed_into") == current:
-                  self.result("refused")
-                  return "rollback_blocked_irreversible"
-              if self.meeting_hold():
-                  return None
-              # The rolled-from digest is bad, so the next timer run does not
-              # re-apply it; previous_digest is kept.
-              self.mark_bad(current)
-              healthy = self.switch_to(previous)
-              self.status["last_rollback"] = {
-                  "at": iso(now()),
-                  "from": self.commit_of(current) or current,
-                  "to": self.commit_of(previous) or previous,
-              }
-              if healthy:
-                  self.result("rolled_back")
-                  self.status["current"] = self.current_info(previous)
-              else:
-                  self.result("rollback_failed")
-              return None
-
-
-      def main(argv=None):
-          parser = argparse.ArgumentParser(prog="burrow-update")
-          parser.add_argument(
-              "--mode",
-              choices=("timer", "path"),
-              help="default: path when started by burrow-updater.path ($TRIGGER_UNIT), else timer",
-          )
-          args = parser.parse_args(argv)
-          mode = args.mode or ("path" if os.environ.get("TRIGGER_UNIT") == PATH_UNIT else "timer")
-          os.makedirs(os.path.dirname(P(LOCK)), exist_ok=True)
-          with open(P(LOCK), "a") as lock:
-              fcntl.flock(lock, fcntl.LOCK_EX)  # one run at a time, timer or path
-              ensure_dirs()
-              try:
-                  cfg = load_config()
-              except ConfigError as exc:
-                  print(f"burrow-update: {exc}", file=sys.stderr)
-                  return 2
-              updater = Updater(cfg, mode)
-              try:
-                  updater.run()
-              except Refused as exc:
-                  # docker() refused a database move (logged there) and ran nothing.
-                  updater.status["error"] = str(exc)
-                  return 1
-              finally:
-                  updater.save()
-              print(f"burrow-update: {updater.status['last_result']}")
-          return 0
+              body = download(url)
+              got = hashlib.sha256(body).hexdigest()
+              if got != SHA256:
+                  raise RuntimeError(f"sha256 mismatch (want {SHA256}, got {got})")
+              write_atomic(target, body, 0o755)
+          except (OSError, RuntimeError) as exc:
+              error = f"updater_fetch_failed: {exc} from {url}"
+              print(f"burrow-update stub: {error}", file=sys.stderr)
+              record(error)
+              return EXIT_RETRY
+          # The verified updater now sits at bin/burrow-update: hand this run to it.
+          os.execv(sys.executable, [sys.executable, target, *argv])
+          return 0  # not reached
 
 
       if __name__ == "__main__":
-          sys.exit(main())
+          sys.exit(main(sys.argv[1:]))
   - path: "/opt/burrow/compose.override.yaml"
     owner: "root:root"
     permissions: "0644"

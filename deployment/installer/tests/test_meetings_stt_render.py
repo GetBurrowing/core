@@ -79,6 +79,8 @@ from burrow_install.validate import validate, warnings
 # every updater run) re-pinned the user-data hash: the only changed lines are
 # in the embedded updater. Its stage 2 (a hold decided from release labels)
 # re-pinned it again: the only changed lines are in the embedded updater.
+# Its stage 3 re-pinned it once more: this self-hosted render now embeds the
+# updater STUB in place of the full updater (only bin/burrow-update changed).
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -88,7 +90,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "747c562e55c75de370e725a9dadf966a4bb35af24639c8585eddee3dbe3d5522",
+    ): "11aeb8afc7ccee9a9effb7d0d1ea4d19a54f6976647b62b00d56d7f978552a75",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

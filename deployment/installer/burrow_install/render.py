@@ -104,6 +104,10 @@ class Plan:
         # Fetch mode (filled by build()): (core commit sha, https URL base)
         # when the static host scripts are fetched at first boot, else None.
         self.fetch_host_files = None
+        # Not fetch mode, but the core commit is known (filled by build()):
+        # (core commit sha, https URL base). bin/burrow-update is then the
+        # stub that fetches the full updater at its first run, sha256-pinned.
+        self.updater_stub = None
         self.generated_secrets = []
         self.customer_refs = {}
         self.endpoints = manifest["models"]["endpoints"]
@@ -420,6 +424,14 @@ def build(
             host_files.resolve_ref(host_files_ref),
             host_files.resolve_url_base(host_files_url_base),
         )
+    elif not host_files_inline:
+        # Everything stays inline (a self-hosted render, or preloaded images),
+        # except the updater when the render knows a published core commit:
+        # it ships as a stub that fetches the full updater at its first run
+        # (templates.updater_bin). Without such a commit it stays inline.
+        ref = host_files.published_ref(host_files_ref)
+        if ref is not None:
+            p.updater_stub = (ref, host_files.resolve_url_base(host_files_url_base))
 
     private_defaults = [
         c

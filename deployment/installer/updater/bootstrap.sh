@@ -201,9 +201,13 @@ state/previous_digest. Out of scope: on full_machine installs the agent host
 runs as root and each native agent has sudo, so a core admin already reaches
 the host through an agent; this does not widen that.
 
-A hold is decided WITHOUT A PULL from the release's irreversible-migrations
-label (release_config: the sha256-verified image config). Without it the
-candidate is pulled, its file read and the verdict cached per digest.
+A HOLD IS DECIDED WITHOUT A PULL when the release carries its
+irreversible-migrations list as a label: release_config reads the image
+config (a few KB, content-addressed, each hop sha256-verified) over the same
+anonymous registry client resolve_digest uses. Without the label, or when that
+read fails, the candidate is pulled and its file read, and the verdict is
+cached per digest (meta.json "verdict") so the next run does not pull it
+again; prune_images deletes the pulled candidate at the end of the run.
 
 Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
 BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
@@ -295,6 +299,10 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 MANIFEST_CAP = 256 * 1024
 CONFIG_CAP = 1024 * 1024
+INDEX_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
 MANIFEST_TYPES = (
     "application/vnd.oci.image.index.v1+json, "
     "application/vnd.docker.distribution.manifest.list.v2+json, "
@@ -336,7 +344,10 @@ def iso(ts):
 def write_atomic(path, text, mode):
     """Write ``text`` beside ``path``, fsync, rename over it, fsync the directory.
 
-    On any failure (ENOSPC) the temp file is unlinked and the error re-raised.
+    When the write, the fsync or the rename fails (ENOSPC on a full disk),
+    the temp file is unlinked and the error re-raised: ``path`` keeps its old
+    bytes and no ``*.tmp.*`` is left behind. A short write is retried until
+    every byte is written, so a truncated temp file is never renamed in.
     """
     tmp = f"{path}.tmp.{os.getpid()}"
     data = memoryview(text.encode("utf-8"))
@@ -623,33 +634,40 @@ def registry_base(repo):
 
 
 def _bearer(challenge):
-    """The anonymous token a 401 challenge names: the only token flow."""
+    """The anonymous bearer token a 401 challenge names. The ONLY token flow."""
     if not challenge.lower().startswith("bearer "):
         raise RegistryError("registry asked for non-bearer auth")
     params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
     realm = params.pop("realm", None)
     if not realm or urllib.parse.urlsplit(realm).scheme not in ("http", "https"):
         raise RegistryError("registry token realm is not http(s)")
+    url = realm + "?" + urllib.parse.urlencode(params)
     try:
-        with urllib.request.urlopen(realm + "?" + urllib.parse.urlencode(params), timeout=30) as r:
-            body = json.loads(r.read(65536))
-        token = body.get("token") or body.get("access_token")
-    except (urllib.error.URLError, OSError, ValueError, AttributeError) as exc:
-        raise RegistryError(f"registry token failed: {exc}") from exc
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            body = json.loads(resp.read(65536))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise RegistryError(f"registry token endpoint failed: {exc}") from exc
+    token = body.get("token") or body.get("access_token") if isinstance(body, dict) else None
     if not isinstance(token, str):
         raise RegistryError("registry token response has no token")
     return token
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None  # registry_request follows it by hand
+    """Redirects come back to registry_request as a 3xx, never followed here."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def _http(url, method, headers, cap):
+    """One HTTP exchange, no redirect followed: (status, headers, body <= cap + 1)."""
     req = urllib.request.Request(url, method=method, headers=headers)
     try:
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=30) as resp:
+        with _OPENER.open(req, timeout=30) as resp:
             return resp.status, resp.headers, resp.read(cap + 1) if method == "GET" else b""
     except urllib.error.HTTPError as exc:
         return exc.code, exc.headers, b""
@@ -657,37 +675,47 @@ def _http(url, method, headers, cap):
         raise RegistryError(f"registry unreachable: {exc}") from exc
 
 
-def registry_request(repo, path, method="GET", cap=MANIFEST_CAP):
-    """THE registry client: (status, headers, body) of <base>/v2/<name>/<path>.
+def _redirect_allowed(location):
+    parts = urllib.parse.urlsplit(location)
+    if parts.scheme == "https":
+        return True
+    # Test-only: the fake registry serves its blob store over plain loopback.
+    return bool(os.environ.get("BURROW_UPDATE_REGISTRY_URL")) and parts.hostname == "127.0.0.1"
 
-    Anonymous bearer token on a 401. A GET redirect (a blob store) is followed
-    once by hand, https only, WITHOUT the Authorization header.
+
+def registry_request(repo, path, method="GET", accept=MANIFEST_TYPES, cap=MANIFEST_CAP):
+    """THE registry client: ``<base>/v2/<name>/<path>`` with the anonymous bearer flow.
+
+    Returns (status, headers, body). A GET answered with a redirect (a blob
+    store) is followed by hand, once, to https only, WITHOUT the
+    Authorization header. A body over ``cap`` is a RegistryError.
     """
     base, name = registry_base(repo)
     url = f"{base}/v2/{name}/{path}"
-    headers = {"Accept": MANIFEST_TYPES}
-    status, answer, body = _http(url, method, headers, cap)
-    if status == 401:
-        headers["Authorization"] = "Bearer " + _bearer(answer.get("WWW-Authenticate", ""))
+    headers = {"Accept": accept}
+    for attempt in (1, 2):
         status, answer, body = _http(url, method, headers, cap)
         if status == 401:
-            raise RegistryError("registry refused the anonymous token")
+            if attempt == 2:
+                raise RegistryError("registry refused the anonymous token")
+            token = _bearer(answer.get("WWW-Authenticate", "") if answer else "")
+            headers["Authorization"] = f"Bearer {token}"
+            continue
+        break
     if method == "GET" and status in (301, 302, 303, 307, 308):
-        loc = urllib.parse.urlsplit(urllib.parse.urljoin(url, answer.get("Location", "")))
-        test = os.environ.get("BURROW_UPDATE_REGISTRY_URL") and loc.hostname == "127.0.0.1"
-        if loc.scheme != "https" and not test:
+        location = urllib.parse.urljoin(url, (answer.get("Location") if answer else "") or "")
+        if not _redirect_allowed(location):
             raise RegistryError("registry redirected off https")
-        status, answer, body = _http(loc.geturl(), method, {"Accept": MANIFEST_TYPES}, cap)
+        status, answer, body = _http(location, "GET", {"Accept": accept}, cap)
     if len(body) > cap:
         raise RegistryError(f"registry answer over {cap} bytes")
     return status, answer, body
 
 
-def verified_get(repo, path, digest, cap=MANIFEST_CAP):
-    """The bytes at ``path`` when their sha256 is ``digest``, else RegistryError."""
-    status, _, body = registry_request(repo, path, "GET", cap)
-    if status != 200 or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
-        raise RegistryError(f"registry GET {path}: {status} or not its digest")
+def verify_digest(body, digest):
+    """``body`` when its sha256 is ``digest``; otherwise a RegistryError."""
+    if not DIGEST_RE.match(digest or "") or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
+        raise RegistryError("registry bytes do not match their digest")
     return body
 
 
@@ -696,47 +724,75 @@ def resolve_digest(repo, tag):
     status, answer, _ = registry_request(repo, f"manifests/{urllib.parse.quote(tag)}", "HEAD")
     if status == 404:
         return None
-    digest = answer.get("Docker-Content-Digest", "")
-    if status != 200 or not DIGEST_RE.match(digest):
-        raise RegistryError(f"registry HEAD answered {status} without a sha256 digest")
+    if status != 200:
+        raise RegistryError(f"registry HEAD answered {status}")
+    digest = answer.get("Docker-Content-Digest", "") if answer else ""
+    if not DIGEST_RE.match(digest):
+        raise RegistryError("registry answered without a sha256 digest")
     return digest
 
 
 def host_arch():
     machine = platform.machine().lower()
-    return {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(
+        machine, machine
+    )
+
+
+def _get_verified(repo, path, digest, cap):
+    status, _, body = registry_request(repo, path, "GET", MANIFEST_TYPES, cap)
+    if status != 200:
+        raise RegistryError(f"registry GET {path.split('/')[0]} answered {status}")
+    return verify_digest(body, digest)
 
 
 def release_config(repo, digest):
-    """{labels, compressed_bytes} from the image config of repo@digest, no pull.
+    """{labels, compressed_bytes} of ``repo@digest`` from its image config, no pull.
 
-    An index gives this host's linux entry; every hop is sha256-verified.
+    Manifest by digest (an index picks this host's linux entry and skips
+    attestation entries), then the config blob; every hop is checked against
+    its sha256. Raises RegistryError on any failure.
     """
     try:
-        doc = json.loads(verified_get(repo, f"manifests/{digest}", digest))
-        if "manifests" in doc:
-            child = next(
-                m["digest"]
-                for m in doc["manifests"]
-                if (m.get("platform") or {}).get("os") == "linux"
-                and m["platform"].get("architecture") == host_arch()
+        manifest = json.loads(_get_verified(repo, f"manifests/{digest}", digest, MANIFEST_CAP))
+        if manifest.get("mediaType") in INDEX_TYPES or "manifests" in manifest:
+            arch = host_arch()
+            entry = next(
+                (
+                    m
+                    for m in manifest.get("manifests") or []
+                    if (m.get("platform") or {}).get("os") == "linux"
+                    and (m.get("platform") or {}).get("architecture") == arch
+                ),
+                None,
             )
-            doc = json.loads(verified_get(repo, f"manifests/{child}", child))
-        blob = doc["config"]["digest"]
-        config = json.loads(verified_get(repo, f"blobs/{blob}", blob, CONFIG_CAP))
-        labels = config["config"].get("Labels") or {}
-        size = sum(layer["size"] for layer in doc.get("layers") or [])
-        return {"labels": dict(labels), "compressed_bytes": int(size)}
-    except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
-        raise RegistryError(f"release metadata unreadable: {exc!r}") from exc
+            if entry is None:
+                raise RegistryError(f"release has no linux/{arch} image")
+            child = entry["digest"]
+            manifest = json.loads(_get_verified(repo, f"manifests/{child}", child, MANIFEST_CAP))
+        config_digest = manifest["config"]["digest"]
+        config = json.loads(_get_verified(repo, f"blobs/{config_digest}", config_digest, CONFIG_CAP))
+        labels = (config.get("config") or {}).get("Labels") or {}
+        if not isinstance(labels, dict):
+            raise RegistryError("image config labels are not a map")
+        compressed = sum(int(layer.get("size") or 0) for layer in manifest.get("layers") or [])
+    except RegistryError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RegistryError(f"release metadata unreadable: {exc}") from exc
+    return {"labels": labels, "compressed_bytes": compressed}
 
 
 def parse_irreversible_text(text):
+    """The irreversible-migrations file as a set: blank and ``#`` lines skipped."""
     return {ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")}
 
 
 def parse_irreversible_label(value):
-    """A set for ``v1:<comma-joined versions>`` (``v1:`` is empty); None if ABSENT."""
+    """A set for ``v1:<comma-joined versions>`` (``v1:`` alone is a real empty list).
+
+    None (ABSENT, not empty) for a missing or empty label or any other prefix.
+    """
     if not isinstance(value, str) or not value.startswith("v1:"):
         return None
     return {v.strip() for v in value[3:].split(",") if v.strip()}
@@ -1038,8 +1094,13 @@ class Updater:
         return self.compose_up() and self.healthy(self.commit_of(ref))
 
     def retained_ids(self):
-        """IDs of the running image and of previous_digest (when local); None if
-        core-platform cannot be inspected."""
+        """Image IDs prune_images keeps, or None when core-platform cannot be inspected.
+
+        The running image: ``.Image`` of the core-platform container (the
+        argv running_ref runs first). The rollback target: the image ID of
+        state/previous_digest, when that is a configured-repo ref and the
+        image is local.
+        """
         rc, out, _ = docker("inspect", "--format", "{{.Image}}", CORE_SERVICE)
         running = out.strip()
         if rc != 0 or not running:
@@ -1053,43 +1114,64 @@ class Updater:
         return ids
 
     def prune_images(self):
-        """After every run; never raises. Records status["last_prune"].
+        """Remove every superseded core image; runs after every run, never raises.
 
-        IMAGE-RETENTION RULE: retained = { the image ID of the core-platform
-        container, the image ID of the rollback target state/previous_digest }.
-        Nothing else survives (a held candidate is deleted). Keyed by ID, so an
-        untagged running image, or one with no RepoDigest, is kept. Each other
-        configured-repo ``<repo>@<digest>`` row is removed BY REF (never a bare
-        ID, never ``image prune``); ``<none>`` rows fail the ref match. FAIL
-        CLOSED: core-platform not inspectable -> nothing removed.
+        IMAGE-RETENTION RULE. Retained = { the image ID of the core-platform
+        container (``docker inspect --format {{.Image}} core-platform``), and
+        the image ID of the rollback target, state/previous_digest (what
+        requested_rollback and auto_rollback switch to), resolved by
+        ``docker image inspect --format {{.Id}} <ref>`` when it is a valid ref
+        and the image is local }. Nothing else survives: after a hold the
+        candidate is deleted. The rule is keyed by image ID, not by
+        ``<repo>@<digest>`` string, so a running image that is untagged,
+        carries no RepoDigest for the configured repo, or is referenced only
+        by digest is still kept, as is every other ref of a retained ID.
+
+        Candidates are the ``<repo>@<digest>`` rows docker lists for the core
+        repo and each rollback repo. One is removed, by that ref (never by
+        bare ID, never ``image prune``, so db_safe still sees the ref), only
+        when it matches the configured refs and its ID is not retained. A
+        ``<none>`` digest row fails the ref match and is left alone.
+
+        FAIL CLOSED: when core-platform cannot be inspected nothing is
+        removed. Records status["last_prune"] = {removed, kept, error}.
         """
-        removed = kept = failed = 0
+        removed = kept = 0
         error = None
         try:
             retained = self.retained_ids()
             if retained is None:
-                raise RuntimeError("core-platform could not be inspected; nothing removed")
-            seen = set()
-            for repo in dict.fromkeys([self.cfg["repo"], *self.cfg["rollback_repos"]]):
-                fmt = "{{.ID}} {{.Repository}}@{{.Digest}}"
-                rc, out, _ = docker("image", "ls", "--no-trunc", "--digests", "--format", fmt, repo)
-                if rc != 0:
-                    error = f"image ls failed for {repo}"
-                for line in out.splitlines() if rc == 0 else []:
-                    image_id, _, name = line.strip().partition(" ")
-                    ref = full_ref(name.strip())
-                    if not self.cfg["ref_re"].match(ref) or ref in seen:
+                error = "core-platform could not be inspected; nothing removed"
+            else:
+                seen = set()
+                failed = 0
+                for repo in dict.fromkeys([self.cfg["repo"], *self.cfg["rollback_repos"]]):
+                    rc, out, _ = docker(
+                        "image", "ls", "--no-trunc", "--digests",
+                        "--format", "{{.ID}} {{.Repository}}@{{.Digest}}", repo,
+                    )  # fmt: skip
+                    if rc != 0:
+                        error = f"image ls failed for {repo}"
                         continue
-                    seen.add(ref)
-                    if image_id in retained or docker("image", "rm", ref)[0] != 0:
-                        kept += 1
-                        failed += image_id not in retained
-                    else:
-                        removed += 1
-            if failed:
-                error = error or f"image rm failed for {failed} ref(s)"
+                    for line in out.splitlines():
+                        image_id, _, name = line.strip().partition(" ")
+                        ref = full_ref(name.strip()) if name.strip() else ""
+                        if not image_id or not self.cfg["ref_re"].match(ref) or ref in seen:
+                            continue
+                        seen.add(ref)
+                        if image_id in retained:
+                            kept += 1
+                            continue
+                        rc, _, _ = docker("image", "rm", ref)
+                        if rc == 0:
+                            removed += 1
+                        else:
+                            kept += 1
+                            failed += 1
+                if failed and error is None:
+                    error = f"image rm failed for {failed} ref(s)"
         except Exception as exc:  # noqa: BLE001  a prune never fails the run
-            error = str(exc)
+            error = f"prune failed: {exc}"
         self.status["last_prune"] = {"removed": removed, "kept": kept, "error": error}
 
     def current_info(self, ref):
@@ -1237,7 +1319,9 @@ class Updater:
         if check_only or (not self.auto_update and self.mode == "timer"):
             self.result("checked")
             return
-        # Irreversible migrations (new minus running), BEFORE any pull.
+        # Irreversible migrations: new minus running. Decided BEFORE any pull
+        # from the release's label (or a cached verdict for this digest); a
+        # hold needs no pull and runs nothing from the candidate.
         crossing = self.known_crossing(new, current)
         if crossing and not requested:
             self.result("held_irreversible", pending_irreversible=crossing)
@@ -1247,15 +1331,18 @@ class Updater:
             self.result("checked", error="pull_failed")
             return "pull_failed"
         if crossing is None:
-            # No label: read the pulled file; the verdict spares the next pull.
+            # No label (or the registry read failed): read the pulled image's
+            # file, and keep the verdict so the next run does not pull again.
             new_list = self.irreversible_list(new)
             old_list = self.irreversible_list(current) or set()
             if new_list is None:
                 crossing = ["<new image has no irreversible-migrations list>"]
             else:
                 crossing = sorted(new_list - old_list)
+            # Keyed by the running image too: the crossing is new minus IT.
             self.meta["verdict"] = {"digest": digest, "from": current, "crossing": crossing}
             if crossing and not requested:
+                # prune_images (run's finally) deletes the pulled candidate.
                 self.result("held_irreversible", pending_irreversible=crossing)
                 return None
         crossed = False
@@ -1293,32 +1380,54 @@ class Updater:
         return None
 
     def release_labels(self, new):
-        """burrow.* and revision labels of ``new``, read once per digest; None on failure."""
+        """The release's burrow.* and revision labels, read once per digest; None on failure."""
         repo, _, digest = new.rpartition("@")
         cached = self.meta.get("release")
-        if not isinstance(cached, dict) or cached.get("digest") != digest:
-            try:
-                info = release_config(repo, digest)
-            except RegistryError:
-                return None
-            labels = {
-                k: v
-                for k, v in info["labels"].items()
-                if isinstance(v, str) and (str(k).startswith("burrow.") or k == REVISION_LABEL)
-            }
-            cached = self.meta["release"] = dict(info, digest=digest, labels=labels)
-        return cached.get("labels")
+        if (
+            isinstance(cached, dict)
+            and cached.get("digest") == digest
+            and isinstance(cached.get("labels"), dict)
+        ):
+            return cached["labels"]
+        try:
+            info = release_config(repo, digest)
+        except RegistryError:
+            return None
+        labels = {
+            k: v
+            for k, v in info["labels"].items()
+            if isinstance(k, str)
+            and isinstance(v, str)
+            and (k.startswith("burrow.") or k == REVISION_LABEL)
+        }
+        self.meta["release"] = {
+            "digest": digest,
+            "labels": labels,
+            "compressed_bytes": info["compressed_bytes"],
+        }
+        return labels
 
     def known_crossing(self, new, current):
-        """The crossing when known without a pull (label, or this digest's verdict)."""
-        labels = self.release_labels(new) or {}
-        new_list = parse_irreversible_label(labels.get(IRREVERSIBLE_LABEL))
+        """The crossing list when it is known without a pull, else None.
+
+        From the release label (old list read from the running image), or
+        from the verdict a previous run recorded for this digest.
+        """
+        labels = self.release_labels(new)
+        new_list = parse_irreversible_label((labels or {}).get(IRREVERSIBLE_LABEL))
         if new_list is not None:
-            return sorted(new_list - (self.irreversible_list(current) or set()))
+            old_list = self.irreversible_list(current) or set()
+            return sorted(new_list - old_list)
         verdict = self.meta.get("verdict")
-        key = [new.rpartition("@")[2], current]
-        if isinstance(verdict, dict) and [verdict.get("digest"), verdict.get("from")] == key:
-            return verdict.get("crossing")
+        digest = new.rpartition("@")[2]
+        if (
+            isinstance(verdict, dict)
+            and verdict.get("digest") == digest
+            and verdict.get("from") == current
+            and isinstance(verdict.get("crossing"), list)
+            and all(isinstance(v, str) for v in verdict["crossing"])
+        ):
+            return list(verdict["crossing"])
         return None
 
     def auto_rollback(self, bad, previous):

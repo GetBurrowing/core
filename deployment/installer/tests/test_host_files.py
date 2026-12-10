@@ -925,9 +925,10 @@ class FetchScriptUnchanged(unittest.TestCase):
 
 class GateAndResolution(unittest.TestCase):
     def test_non_fetch_renders_unchanged(self):
-        # The non-hosted, non-support goldens are byte-identical with or
-        # without a host-files ref: fetch mode applies only to hosted and
-        # support renders (do-droplet-meetings-relay is hosted).
+        # The non-hosted, non-support goldens render without fetch mode
+        # whatever the ref: fetch mode applies only to hosted and support
+        # renders (do-droplet-meetings-relay is hosted). The ref only names
+        # the commit the updater stub fetches from (task 01a25c59 stage 3).
         import test_render
 
         for case, path in sorted(test_render.GOLDEN_CASES.items()):
@@ -941,6 +942,8 @@ class GateAndResolution(unittest.TestCase):
                     host_files_ref=FIXTURE_REF,
                 ).redacted()
                 ud = test_render.decode_gz_entries(redacted["user-data"])
+                self.assertIn(FIXTURE_REF, ud)  # positive control: the stub names it
+                ud = ud.replace(FIXTURE_REF, test_render.GOLDEN_HOST_FILES_REF)
                 with open(
                     os.path.join(test_render.GOLDEN, case, "user-data"), encoding="utf-8"
                 ) as handle:
@@ -1052,7 +1055,15 @@ class GateAndResolution(unittest.TestCase):
                 return rendered.redacted()["user-data"]
 
             inline = redacted(host_files_inline=True)
-            self.assertEqual(redacted(host_files_ref=FIXTURE_REF), inline)
+            # With a core commit only bin/burrow-update changes: it is the
+            # stub that fetches the full updater (task 01a25c59 stage 3).
+            with_ref = write_files(redacted(host_files_ref=FIXTURE_REF))
+            updater = f"{templates.INSTALL_ROOT}/{templates.UPDATER_BIN}"
+            stub = templates.updater_stub_script(FIXTURE_REF, host_files.default_url_base())
+            self.assertEqual(with_ref.pop(updater)[0], stub)
+            full = write_files(inline)
+            self.assertEqual(full.pop(updater)[0], templates.updater_script())
+            self.assertEqual(with_ref, full)
             with (
                 mock.patch.object(host_files, "CORE_REF_FILE", os.path.join(tmp, "absent")),
                 mock.patch.object(host_files, "_git_repo", return_value=False),

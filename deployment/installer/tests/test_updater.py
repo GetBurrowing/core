@@ -455,7 +455,14 @@ class UpdaterCase(unittest.TestCase):
             return json.load(h)
 
     def run_updater(
-        self, mode="timer", now=1_000_000, extra_env=None, timeout=60, killed=False, rc=0
+        self,
+        mode="timer",
+        now=1_000_000,
+        extra_env=None,
+        timeout=60,
+        killed=False,
+        rc=0,
+        script=UPDATER,
     ):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -468,7 +475,7 @@ class UpdaterCase(unittest.TestCase):
             "FAKE_LOG": self.log_path,
         }
         env.update(extra_env or {})
-        argv = [sys.executable, "-I", UPDATER] + (["--mode", mode] if mode else [])
+        argv = [sys.executable, "-I", script] + (["--mode", mode] if mode else [])
         proc = subprocess.run(
             argv, env=env, capture_output=True, text=True, timeout=timeout, check=False
         )
@@ -1883,9 +1890,109 @@ class LabelTest(UpdaterCase):
         self.assertEqual(using("WWW-Authenticate"), {"registry_request"})
         self.assertEqual(using("_http("), {"registry_request"})
         self.assertIn("registry_request(", funcs["resolve_digest"])
-        self.assertEqual(using("verified_get("), {"release_config"})
-        self.assertIn("registry_request(", funcs["verified_get"])
-        self.assertIn("hashlib.sha256(", funcs["verified_get"])
+        self.assertIn("_get_verified(", funcs["release_config"])
+        self.assertIn("registry_request(", funcs["_get_verified"])
+        self.assertIn("verify_digest(", funcs["_get_verified"])
+
+
+class StubTest(UpdaterCase):
+    """bin/burrow-update as the stub an inline render embeds (core task 01a25c59 stage 3).
+
+    The stub downloads the full updater (curl, as the host-files fetch does),
+    checks its sha256 against the pin the render wrote, installs it over
+    itself atomically and hands the run to it. It never runs or installs a
+    file whose sha256 is not the pin.
+    """
+
+    REF = "0123456789abcdef0123456789abcdef01234567"
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which("curl") is None:
+            self.skipTest("needs curl")
+        self.served = {}
+        self.source_requests = []
+        served, requests = self.served, self.source_requests
+
+        class Source(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                body = served.get(self.path)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.source = ThreadingHTTPServer(("127.0.0.1", 0), Source)
+        threading.Thread(target=self.source.serve_forever, daemon=True).start()
+        self.addCleanup(self.source.server_close)
+        self.addCleanup(self.source.shutdown)
+        self.stub = templates.updater_stub_script(self.REF, "https://source.example.test/core")
+        self.bin = self.p(f"{templates.INSTALL_ROOT}/{templates.UPDATER_BIN}")
+        self.write(self.bin, self.stub)
+        os.chmod(self.bin, 0o755)
+        self.path = f"/{self.REF}/deployment/installer/updater/burrow_update.py"
+        with open(UPDATER, "rb") as h:
+            self.full = h.read()
+
+    def run_stub(self, rc=0):
+        url = f"http://127.0.0.1:{self.source.server_address[1]}{self.path}"
+        return self.run_updater(script=self.bin, extra_env={"BURROW_UPDATE_STUB_URL": url}, rc=rc)
+
+    def leftovers(self):
+        return [n for n in os.listdir(os.path.dirname(self.bin)) if ".tmp." in n]
+
+    def test_the_render_pins_the_updater_sha256(self):
+        sha = hashlib.sha256(self.full).hexdigest()
+        self.assertIn(f'SHA256 = "{sha}"', self.stub)
+        url = f"https://source.example.test/core/{self.REF}/deployment/installer/updater/"
+        self.assertIn(f'SOURCE_URL = "{url}burrow_update.py"', self.stub)
+        self.assertNotIn("@SHA256@", self.stub)
+
+    def test_stub_installs_the_verified_updater_and_hands_off(self):
+        self.served[self.path] = self.full
+        status = self.run_stub()
+        with open(self.bin, "rb") as h:
+            self.assertEqual(h.read(), self.full)
+        self.assertEqual(stat.S_IMODE(os.stat(self.bin).st_mode), 0o755)
+        self.assertEqual(self.leftovers(), [])
+        # The full updater ran this same run: a forward to NEW.
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual(self.load_world()["running"], "id-new")
+        # The next run is the full updater itself: no second download.
+        self.run_updater(script=self.bin, now=1_004_000)
+        self.assertEqual(self.source_requests, [self.path])
+
+    def test_stub_refuses_an_updater_whose_sha256_does_not_match(self):
+        for case, body in (
+            ("tampered", self.full + b"# not the pinned bytes\n"),
+            ("missing", None),
+        ):
+            with self.subTest(case=case):
+                self.served.clear()
+                if body is not None:
+                    self.served[self.path] = body
+                if os.path.exists(self.log_path):
+                    os.unlink(self.log_path)
+                self.run_stub(rc=75)
+                with open(self.bin, encoding="utf-8") as h:
+                    self.assertEqual(h.read(), self.stub)  # untouched
+                self.assertEqual(self.leftovers(), [])
+                self.assertEqual(self.calls(), [])  # nothing of it ran
+                error = self.status()["error"]
+                want = "sha256 mismatch" if body is not None else "download failed"
+                self.assertIn("updater_fetch_failed", error)
+                self.assertIn(want, error)
+        # The next run, once the right bytes are served, installs and hands off.
+        self.served[self.path] = self.full
+        self.assertEqual(self.run_stub()["last_result"], "ok")
 
 
 class AtomicWriteTest(unittest.TestCase):

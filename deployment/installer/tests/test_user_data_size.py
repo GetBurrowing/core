@@ -65,6 +65,7 @@ input grew.
 
 import base64
 import copy
+import hashlib
 import json
 import os
 import re
@@ -79,7 +80,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from burrow_install import agents, templates  # noqa: E402
+from burrow_install import agents, host_files, templates  # noqa: E402
 from burrow_install.manifest import load  # noqa: E402
 from burrow_install.render import build  # noqa: E402
 from burrow_install.validate import validate  # noqa: E402
@@ -466,3 +467,134 @@ class ReleaseShapedUserDataSize(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Renders that keep their host scripts inline (task 01a25c59 stage 3): a
+# self-hosted render and any render whose images are preloaded. Fetch mode
+# never applies to them, so they carry bin/burrow-update themselves; since
+# this task it is the updater STUB (updater/burrow_update_stub.py), which
+# fetches the full updater at its first run, sha256-pinned. Measured worst
+# shapes, rendered with a core commit (--host-files-ref) so the stub applies:
+#
+#     shape                                              main      full updater   stub
+#     1a self-hosted, meetings, medium, s3 backup        60,993    64,333 (*)     see the stage notes
+#     2a hosted, preloaded, meetings, medium, s3         61,448    64,788 (*)
+#     3a support, hosted, preloaded, s3                  68,519    71,859 (*)
+#     3b support, self-hosted, preloaded, s3             68,491    71,831 (*)
+#
+# (*) at the stage-2 head, before the stub. 3a/3b were over DigitalOcean's
+# cap on main already.
+DROPLET_MEETINGS = os.path.join(RENDER_FIXTURES, "do-droplet-meetings.toml")
+DROPLET_MEETINGS_CUSTOMER = os.path.join(RENDER_FIXTURES, "do-droplet-meetings-customer.env")
+MEETINGS_BACKUP = {
+    "target": "s3-compatible",
+    "bucket": "example-bucket-for-the-largest-hosted-meetings-plan",
+    "endpoint": "https://s3.example-region.example.test",
+    "region": "r1",
+    "access_key_ref": "BACKUP_ACCESS_KEY",
+    "secret_key_ref": "BACKUP_SECRET_KEY",
+}
+
+
+def meetings_raw(hosted, preloaded):
+    """The largest meetings plan: medium tier and an s3-compatible backup."""
+    raw = copy.deepcopy(load(DROPLET_MEETINGS))
+    raw["install"]["hosted"] = hosted
+    raw["install"]["size_tier"] = "medium"
+    raw["backup"] = dict(MEETINGS_BACKUP)
+    if preloaded:
+        raw["images"]["source"] = "preloaded"
+    return raw
+
+
+def support_raw(hosted):
+    raw = copy.deepcopy(load(SUPPORT_FIXTURE))
+    raw["install"]["hosted"] = hosted
+    raw["backup"] = dict(S3)
+    raw["images"]["source"] = "preloaded"
+    return raw
+
+
+def render_inline(raw, customer_env, **kwargs):
+    kwargs.setdefault("host_files_ref", HOST_FILES_REF)
+    with tempfile.TemporaryDirectory() as tmp:
+        supplied = os.path.join(tmp, "customer.env")
+        with open(supplied, "w", encoding="utf-8") as handle:
+            handle.write(customer_env)
+        rendered = build(
+            valid(raw), registry_auth=REGISTRY_AUTH, customer_secrets=supplied, **kwargs
+        )
+    return rendered.files["user-data"][0]
+
+
+def meetings_customer_env():
+    with open(DROPLET_MEETINGS_CUSTOMER, encoding="utf-8") as handle:
+        supplied = handle.read().rstrip("\n") + "\n"
+    return supplied + "BACKUP_ACCESS_KEY=" + "a" * 40 + "\nBACKUP_SECRET_KEY=" + "b" * 60 + "\n"
+
+
+INLINE_SHAPES = {
+    "1a self-hosted, meetings, medium, s3 backup": (
+        lambda: meetings_raw(hosted=False, preloaded=False),
+        meetings_customer_env,
+    ),
+    "2a hosted, preloaded, meetings, medium, s3 backup": (
+        lambda: meetings_raw(hosted=True, preloaded=True),
+        meetings_customer_env,
+    ),
+    "3a support, hosted, preloaded, s3 backup": (
+        lambda: support_raw(hosted=True),
+        lambda: CUSTOMER_SECRETS,
+    ),
+    "3b support, self-hosted, preloaded, s3 backup": (
+        lambda: support_raw(hosted=False),
+        lambda: CUSTOMER_SECRETS,
+    ),
+}
+
+
+def updater_entry(user_data):
+    """The decoded bin/burrow-update entry of rendered user-data."""
+    from test_host_files import write_files
+
+    return write_files(user_data)[f"{templates.INSTALL_ROOT}/{templates.UPDATER_BIN}"]
+
+
+class InlineRenderUserDataSize(unittest.TestCase):
+    assert_fits = HostedUserDataSize.assert_fits
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rendered = {
+            name: render_inline(raw(), env()) for name, (raw, env) in INLINE_SHAPES.items()
+        }
+
+    def test_inline_shapes_fit_under_the_limit(self):
+        for name, user_data in self.rendered.items():
+            with self.subTest(shape=name):
+                self.assert_fits(f"inline shape {name}", user_data)
+
+    def test_inline_render_embeds_the_stub_not_the_full_updater(self):
+        full = templates.updater_script()
+        sha = hashlib.sha256(full.encode("utf-8")).hexdigest()
+        stub = templates.updater_stub_script(HOST_FILES_REF, host_files.default_url_base())
+        for name, user_data in self.rendered.items():
+            with self.subTest(shape=name):
+                self.assertNotIn(f"{templates.INSTALL_ROOT}/{host_files.FETCH_BIN}", user_data)
+                text, perms = updater_entry(user_data)
+                self.assertEqual(perms, "0755")
+                self.assertEqual(text, stub)
+                self.assertNotEqual(text, full)
+                self.assertIn(f'SHA256 = "{sha}"', text)
+                self.assertIn(f"/{HOST_FILES_REF}/deployment/installer/updater/", text)
+                self.assertIn('\n  - "curl"\n', user_data)
+
+    def test_without_a_published_commit_the_full_updater_stays_inline(self):
+        # No --host-files-ref and no CORE_REF (a local checkout's HEAD may not
+        # be published): the stub could never fetch, so the updater is embedded.
+        raw, env = INLINE_SHAPES["1a self-hosted, meetings, medium, s3 backup"]
+        with tempfile.TemporaryDirectory() as tmp:
+            absent = os.path.join(tmp, "absent")
+            with mock.patch.object(host_files, "CORE_REF_FILE", absent):
+                user_data = render_inline(raw(), env(), host_files_ref=None)
+        self.assertEqual(updater_entry(user_data)[0], templates.updater_script())

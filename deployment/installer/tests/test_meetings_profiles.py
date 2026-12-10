@@ -30,7 +30,7 @@ sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
 from test_droplet import block_list, compose_blocks
-from test_render import decode_gz_entries
+from test_render import GOLDEN_HOST_FILES_REF, decode_gz_entries
 
 from burrow_install import registry
 from burrow_install.manifest import load
@@ -179,7 +179,10 @@ class MeetingsProfileTest(unittest.TestCase):
         raw = load(DO_8GB)
         self.assertEqual(raw["install"]["size_tier"], "medium")
         self.assertFalse(raw["services"].get("meetings", False))
-        rendered = build(valid(raw), registry_auth=DO_AUTH).redacted()
+        # The golden is rendered at the golden core commit (its updater stub names it).
+        rendered = build(
+            valid(raw), registry_auth=DO_AUTH, host_files_ref=GOLDEN_HOST_FILES_REF
+        ).redacted()
         golden_dir = os.path.join(GOLDEN, "do-droplet-8gb")
         for rel, text in rendered.items():
             with (

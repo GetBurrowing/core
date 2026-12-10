@@ -146,6 +146,19 @@ def resolve_ref(explicit=None):
     )
 
 
+def published_ref(explicit=None):
+    """The core commit an inline render's updater stub fetches from, or None.
+
+    Only ``--host-files-ref`` or CORE_REF (the provisioning image's pin):
+    never git HEAD, because a local checkout's commit need not be published,
+    and a stub pinned to an unpublished commit could never fetch its updater.
+    Without either, the render embeds the full updater (templates.updater_bin).
+    """
+    if explicit is not None or os.path.exists(CORE_REF_FILE):
+        return resolve_ref(explicit)
+    return None
+
+
 def default_url_base():
     """The raw-content endpoint of the published core repository."""
     from . import registry, templates
