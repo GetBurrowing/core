@@ -19,19 +19,39 @@ defmodule Platform.OIDC do
     strategy().callback(config, params)
   end
 
-  # Builds a logout/end-session URL. Prefers the end_session_endpoint from the
-  # provider's discovery document (passed in as openid_configuration) so the
-  # module works with any compliant OIDC provider. Falls back to a heuristic
-  # path derived from the issuer URL when no config is available.
-  def logout_url(id_token_hint, openid_configuration \\ nil) do
-    endpoint =
-      get_in(openid_configuration, ["end_session_endpoint"]) ||
-        get_in(openid_configuration, [:end_session_endpoint]) ||
-        issuer() <> "/end-session"
-
-    URI.parse(endpoint)
+  # Builds the RP-initiated logout URL. The endpoint must be the
+  # end_session_endpoint the provider published in its discovery document
+  # (see end_session_endpoint/0); no path is ever guessed from the issuer.
+  def logout_url(id_token_hint, end_session_endpoint) when is_binary(end_session_endpoint) do
+    URI.parse(end_session_endpoint)
     |> Map.put(:query, URI.encode_query(logout_query(id_token_hint)))
     |> URI.to_string()
+  end
+
+  @doc """
+  Reads `end_session_endpoint` from the issuer's discovery document.
+
+  Returns `{:ok, url}` only when discovery answers 200 with a map body whose
+  `"end_session_endpoint"` is a non-blank string. Every other outcome (key
+  absent, nil, blank, not a string, non-200, transport error, a raise) is
+  `:none`: a sign-out never sends the browser to a URL nobody published.
+  """
+  @spec end_session_endpoint() :: {:ok, String.t()} | :none
+  def end_session_endpoint do
+    options =
+      [retry: false, receive_timeout: 5_000] ++
+        Application.get_env(:platform, :oidc_discovery_req_options, [])
+
+    case Req.get(issuer() <> "/.well-known/openid-configuration", options) do
+      {:ok, %Req.Response{status: 200, body: %{"end_session_endpoint" => endpoint}}}
+      when is_binary(endpoint) ->
+        if String.trim(endpoint) == "", do: :none, else: {:ok, endpoint}
+
+      _other ->
+        :none
+    end
+  rescue
+    _error -> :none
   end
 
   def app_url, do: config!(:app_url)
