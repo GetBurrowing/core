@@ -35,6 +35,14 @@ defmodule PlatformWeb.VoiceDmEndToEndTest do
 
   # ── rig ───────────────────────────────────────────────────────────────
 
+  # The front door (slug meeting-assistant) answers by relaying, so it is
+  # listed only while another agent can answer (task 01a23353).
+  setup do
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     original = Application.get_env(:platform, :livekit, [])
 
