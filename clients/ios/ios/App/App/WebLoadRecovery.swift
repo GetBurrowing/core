@@ -107,6 +107,9 @@ final class WebLoadRecovery {
         armWatchdog()
     }
 
+    /// Red-first stub (task 01a23377 stage 4): the behaviour lands next.
+    func restart(fallback: URLRequest? = nil) {}
+
     /// Forget the pending load: no watchdog, backoff or finish bound that
     /// was armed for it runs, and a failure reported for it is ignored. The
     /// next `shellLoad` or commit starts afresh.
