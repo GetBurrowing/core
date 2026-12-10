@@ -20,6 +20,7 @@ import {
   scrollTarget,
   swipeDirection,
   tailPx,
+  userScrolledUp,
 } from "../../js/hooks/calendar_mobile.js"
 
 /**
@@ -351,7 +352,8 @@ describe("the agenda's ends (review 3)", () => {
       ],
     }
     const h = Object.create(CalendarAgenda)
-    Object.assign(h, { el, ready: true, loading: false, report() {} })
+    // The reader scrolled up to get here (earlier loads follow a scroll).
+    Object.assign(h, { el, ready: true, loading: false, earlierArmed: true, report() {} })
     let reply
     h.pushEvent = (_e, _p, cb) => (reply = cb)
     const realDoc = globalThis.document
@@ -459,6 +461,13 @@ describe("the agenda's earlier loads follow the reader", () => {
       for (const k of Object.keys(env)) globalThis[k] = saved[k]
     }
   }
+
+  it("userScrolledUp: only a reader's move toward the top", () => {
+    expect(userScrolledUp(117, 60, false)).toBe(true)
+    expect(userScrolledUp(117, 60, true)).toBe(false)
+    expect(userScrolledUp(60, 117, false)).toBe(false)
+    expect(userScrolledUp(undefined, 60, false)).toBe(false)
+  })
 
   const earlierPushes = (h) => h.pushed.filter(([e, p]) => e === "m_agenda_more" && p.direction === "earlier")
 
