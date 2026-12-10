@@ -16,6 +16,15 @@ defmodule Platform.Mobile.VoiceTurnsTest do
   alias Platform.Mobile.VoiceTurns
   alias Platform.Repo
 
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353),
+  # and a turn to an agent the user cannot pick is refused.
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+  end
+
   defp agent!(status \\ "active") do
     n = System.unique_integer([:positive])
     Repo.insert!(%Agent{slug: "voice-agent-#{n}", name: "Build agent #{n}", status: status})

@@ -35,6 +35,15 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
   @reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    :ok
+  end
+
   setup %{conn: conn} do
     # The front door answers on the device by relaying (task 01a23353): it
     # can talk only while another agent can answer, so every test has one.

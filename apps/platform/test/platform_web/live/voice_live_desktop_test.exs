@@ -44,6 +44,18 @@ defmodule PlatformWeb.VoiceLiveDesktopTest do
     "something-new" => {"Voice isn't available on this Mac." <> @suffix, :hidden, nil}
   }
 
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    # The front door answers by relaying, so it needs an agent to relay to.
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     viewer = user!()
     agent = burrow!()
