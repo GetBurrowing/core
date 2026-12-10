@@ -327,7 +327,6 @@ defmodule PlatformWeb.AuthController do
       |> delete_session(PlatformWeb.ReturnPath.session_key())
       |> put_session(:current_user_id, user.id)
       |> maybe_put_id_token(auth)
-      |> maybe_put_end_session_endpoint(session_params)
       |> land_game_or_callback(result, post_login_path(conn, user))
     else
       false ->
@@ -691,7 +690,6 @@ defmodule PlatformWeb.AuthController do
 
   def logout(conn, _params) do
     id_token_hint = get_session(conn, :oidc_id_token)
-    end_session_endpoint = get_session(conn, :oidc_end_session_endpoint)
     user_id = get_session(conn, :current_user_id)
 
     :telemetry.execute(
@@ -705,12 +703,15 @@ defmodule PlatformWeb.AuthController do
       }
     )
 
-    conn
-    |> configure_session(drop: true)
-    |> redirect(
-      external:
-        OIDC.logout_url(id_token_hint, end_session_endpoint || OIDC.issuer() <> "/end-session")
-    )
+    conn = configure_session(conn, drop: true)
+
+    # RP-initiated logout only to an end_session_endpoint the provider
+    # published. With none, the sign-out ends on the login page, where the
+    # path through the provider would have landed anyway.
+    case OIDC.end_session_endpoint() do
+      {:ok, endpoint} -> redirect(conn, external: OIDC.logout_url(id_token_hint, endpoint))
+      :none -> redirect(conn, to: ~p"/auth/login")
+    end
   end
 
   # -- Telemetry helpers --
@@ -771,19 +772,6 @@ defmodule PlatformWeb.AuthController do
     case extract_id_token(auth) do
       nil -> delete_session(conn, :oidc_id_token)
       id_token -> put_session(conn, :oidc_id_token, id_token)
-    end
-  end
-
-  # Store the provider's end_session_endpoint from the OIDC discovery doc so
-  # logout_url/2 doesn't need to guess the path (works for any OIDC provider).
-  defp maybe_put_end_session_endpoint(conn, session_params) do
-    endpoint =
-      get_in(session_params, [:openid_configuration, "end_session_endpoint"]) ||
-        get_in(session_params, ["openid_configuration", "end_session_endpoint"])
-
-    case endpoint do
-      nil -> conn
-      url -> put_session(conn, :oidc_end_session_endpoint, url)
     end
   end
 

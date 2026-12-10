@@ -717,6 +717,11 @@ defmodule PlatformWeb.SettingsLiveTest do
 
     test "GET /auth/logout drops the session" do
       member = member!()
+
+      Req.Test.stub(Platform.OIDC.Discovery, fn conn ->
+        Req.Test.json(conn, %{"issuer" => "https://issuer.example.com"})
+      end)
+
       conn = get(authed(member), "/auth/logout")
       assert conn.status in [302, 303]
       # `configure_session(drop: true)`: the cookie store deletes the session

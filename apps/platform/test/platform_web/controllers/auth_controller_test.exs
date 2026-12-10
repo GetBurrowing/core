@@ -524,22 +524,61 @@ defmodule PlatformWeb.AuthControllerTest do
     end
   end
 
-  test "GET /auth/logout clears the session and redirects to the end-session endpoint", %{
-    conn: conn
-  } do
-    conn =
+  describe "GET /auth/logout" do
+    @end_session "https://issuer.example.com/api/oidc/end-session"
+
+    defp stub_discovery(body) do
+      Req.Test.stub(Platform.OIDC.Discovery, fn conn -> Req.Test.json(conn, body) end)
+    end
+
+    defp signed_in_logout(conn) do
       conn
       |> init_test_session(
         current_user_id: Ecto.UUID.generate(),
         oidc_id_token: "signed-id-token"
       )
       |> get(~p"/auth/logout")
+    end
 
-    redirect_url = redirected_to(conn, 302)
+    test "clears the session and redirects to the published end-session endpoint", %{
+      conn: conn
+    } do
+      stub_discovery(%{
+        "issuer" => "https://issuer.example.com",
+        "end_session_endpoint" => @end_session
+      })
 
-    assert redirect_url =~ "https://issuer.example.com/end-session?"
-    assert redirect_url =~ "id_token_hint=signed-id-token"
-    assert redirect_url =~ "post_logout_redirect_uri=http%3A%2F%2Fwww.example.com"
+      conn = signed_in_logout(conn)
+      redirect_url = redirected_to(conn, 302)
+
+      assert String.starts_with?(redirect_url, @end_session <> "?")
+      assert redirect_url =~ "id_token_hint=signed-id-token"
+      assert redirect_url =~ "post_logout_redirect_uri=http%3A%2F%2Fwww.example.com"
+      assert get_session(conn, :current_user_id) == nil
+    end
+
+    test "lands on /auth/login when discovery publishes no end-session endpoint", %{
+      conn: conn
+    } do
+      stub_discovery(%{"issuer" => "https://issuer.example.com"})
+
+      conn = signed_in_logout(conn)
+
+      assert redirected_to(conn, 302) == "/auth/login"
+      refute redirected_to(conn, 302) =~ "end-session"
+      assert get_session(conn, :current_user_id) == nil
+    end
+
+    test "lands on /auth/login when discovery is unreachable", %{conn: conn} do
+      Req.Test.stub(Platform.OIDC.Discovery, fn conn ->
+        Req.Test.transport_error(conn, :econnrefused)
+      end)
+
+      conn = signed_in_logout(conn)
+
+      assert redirected_to(conn, 302) == "/auth/login"
+      assert get_session(conn, :current_user_id) == nil
+    end
   end
 
   defp mock_oidc_response(claim_sets) do
