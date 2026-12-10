@@ -469,4 +469,43 @@ defmodule Platform.Onboarding.FirstRunGoalTest do
       assert prefs["first_run_goal"] == "submitted"
     end
   end
+
+  describe "install setting goal_page: :off (task 01a233c9)" do
+    # The setting is application config (`Application.put_env` is global, so
+    # this module stays async: false). Each test restores the previous value.
+    setup do
+      previous = Application.fetch_env(:platform, FirstRunGoal)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, FirstRunGoal, value)
+          :error -> Application.delete_env(:platform, FirstRunGoal)
+        end
+      end)
+
+      :ok
+    end
+
+    test "a brand-new member is not pending when the install turns the goal page off" do
+      Application.put_env(:platform, FirstRunGoal, goal_page: :off)
+      user = user!()
+
+      refute FirstRunGoal.pending?(user)
+      # The setting is install data: it writes nothing to the user row.
+      refute Map.has_key?(Accounts.get_user_preferences(user.id), "first_run_goal")
+    end
+
+    test "a brand-new member is pending on an install without the setting" do
+      Application.delete_env(:platform, FirstRunGoal)
+
+      assert FirstRunGoal.pending?(user!())
+    end
+
+    test "any other goal_page value leaves the member pending" do
+      for value <- [:on, "off", "OFF", true, false, nil] do
+        Application.put_env(:platform, FirstRunGoal, goal_page: value)
+        assert FirstRunGoal.pending?(user!()), "goal_page: #{inspect(value)} turned the page off"
+      end
+    end
+  end
 end
