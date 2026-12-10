@@ -590,7 +590,11 @@ defmodule PlatformWeb.AdminUpdatesLiveTest do
         ctx.status_path,
         held_status(%{
           "last_result" => "low_disk",
-          "disk" => %{"free_bytes" => 1_073_741_824, "floor_bytes" => 4_294_967_296, "low" => true}
+          "disk" => %{
+            "free_bytes" => 1_073_741_824,
+            "floor_bytes" => 4_294_967_296,
+            "low" => true
+          }
         })
       )
 
