@@ -802,9 +802,9 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
       assert LazyHTML.attribute(row, "data-invite-state") == ["incapable"]
 
       assert row
-             |> LazyHTML.query(~s([data-role="meeting-agent-invite-reason"]))
+             |> LazyHTML.query(~s([data-role="invite-reason"]))
              |> LazyHTML.text()
-             |> squish() == "No voice runtime online"
+             |> squish() == "Text only, can't join calls"
 
       row_html = LazyHTML.to_html(row)
       refute row_html =~ "<button"
@@ -1689,7 +1689,8 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
 
       refute_push("meeting_join", _payload, 200)
       assert agent_participant_rows(space.id, incapable.id) == []
-      assert html =~ "That agent could not be invited."
+      # A declared-without-voice agent is chat-only (task 01a23353).
+      assert html =~ "#{incapable.name} is text only and can&#39;t join calls."
       refute html =~ "waiting for it to join"
     end
   end
