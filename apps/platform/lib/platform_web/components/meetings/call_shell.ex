@@ -1057,11 +1057,15 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
   approved type scale (01a05b14 stage 5) pins every rail heading to
   `text-[11px]` unconditionally.
   """
+  @chat_only_reason "Text only, can't join calls"
+
   attr(:id, :string, required: true)
   attr(:invite_rows, :list, default: [])
   attr(:invite_event, :string, required: true)
 
   def invite_section(assigns) do
+    assigns = assign(assigns, :chat_only_reason, @chat_only_reason)
+
     ~H"""
     <section
       id={"#{@id}-agent-invite"}
@@ -1081,13 +1085,15 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
           data-role="meeting-agent-invite-row"
           data-invite-state={row.state}
           data-agent-id={row.agent.id}
+          aria-disabled={chat_only?(row) && "true"}
+          aria-label={chat_only?(row) && "#{row.agent.name || row.agent.slug}, #{@chat_only_reason}"}
         >
           <span class="min-w-0 flex-1">
             <span class="flex min-w-0 items-baseline gap-1.5">
               <span
                 class={[
                   "min-w-0 truncate text-[13px] leading-tight",
-                  if(row.state in [:incapable, :in_call],
+                  if(row.state in [:incapable, :in_call] and not chat_only?(row),
                     do: "text-subtle",
                     else: "text-base-content"
                   )
@@ -1105,7 +1111,14 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
               </span>
             </span>
             <span
-              :if={invite_reason(row)}
+              :if={chat_only?(row)}
+              class="block text-[13px] font-medium leading-snug text-base-content"
+              data-role="invite-reason"
+            >
+              {@chat_only_reason}
+            </span>
+            <span
+              :if={not chat_only?(row) and invite_reason(row)}
               class="block truncate text-[11px] text-subtle"
               data-role="meeting-agent-invite-reason"
             >
@@ -1154,6 +1167,12 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
   # row it always rendered rather than sprout a label about a space it never
   # said anything about.
   defp in_space?(row), do: Map.get(row, :in_space?, true)
+
+  # A chat-only agent (task 01a23353, design canvas
+  # 01a2616b-a849-7000-b964-34012e473dd1 rule L2): listed but disabled, its
+  # reason on its own line that wraps and is never cut, and part of the
+  # row's accessible name. An absent key reads as "not chat-only".
+  defp chat_only?(row), do: Map.get(row, :reason) == :chat_only
 
   # The second line per state — the canvas's "exact line each shows". nil
   # is a real answer: an `:invitable` row of `:unknown` capability draws no

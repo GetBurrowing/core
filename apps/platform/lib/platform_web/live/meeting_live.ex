@@ -262,6 +262,7 @@ defmodule PlatformWeb.MeetingLive do
   alias Platform.Chat.Canvas
   alias Platform.Chat.CanvasDocument
   alias Platform.Meetings
+  alias Platform.Meetings.AgentCapabilities
   alias Platform.Meetings.Archive
   alias Platform.Meetings.AskFloor
   alias Platform.Meetings.CandidateEvents
@@ -7068,8 +7069,12 @@ defmodule PlatformWeb.MeetingLive do
       Chat.list_agents_for_picker()
       |> Enum.reject(&MapSet.member?(member_ids, &1.id))
 
-    {members ++ outsiders, member_ids}
+    # The meetings sender agent only sends invites; it is not a participant
+    # anyone can call, so it is never listed (task 01a23353).
+    {Enum.reject(members ++ outsiders, &sender_agent?/1), member_ids}
   end
+
+  defp sender_agent?(%Agent{slug: slug}), do: slug == Platform.Meetings.SenderSeed.slug()
 
   # `agent_invite_row`, not `invite_row`: the calendar detail surface above
   # already owns `invite_row/3` for its human-invite rows.
@@ -7079,12 +7084,23 @@ defmodule PlatformWeb.MeetingLive do
   # membership answers neither. An agent that is not in the space is fully
   # invitable (that is this task's whole point), so making it a fifth state
   # would have taken the button away again.
+  #
+  # `:reason` is `:chat_only` when `AgentCapabilities.can_join_call/2` says
+  # the agent can only chat (task 01a23353): it is `:incapable` too, and the
+  # rail draws "Text only, can't join calls" for it instead of the runtime
+  # line. nil otherwise.
   defp agent_invite_row(%Agent{} = agent, participants, pending_ids, member_ids) do
     capability = Meetings.join_capability(agent)
+    in_call? = agent_in_call?(agent, participants)
+
+    reason =
+      if not in_call? and AgentCapabilities.can_join_call(agent) == {:error, :chat_only},
+        do: :chat_only
 
     state =
       cond do
-        agent_in_call?(agent, participants) -> :in_call
+        in_call? -> :in_call
+        reason == :chat_only -> :incapable
         capability == :incapable -> :incapable
         MapSet.member?(pending_ids, agent.id) -> :pending
         true -> :invitable
@@ -7094,6 +7110,7 @@ defmodule PlatformWeb.MeetingLive do
       agent: agent,
       state: state,
       capability: capability,
+      reason: reason,
       in_space?: MapSet.member?(member_ids, agent.id)
     }
   end
