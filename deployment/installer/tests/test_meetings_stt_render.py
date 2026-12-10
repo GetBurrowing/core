@@ -75,6 +75,15 @@ from burrow_install.validate import validate, warnings
 # again: the only new lines are in the embedded migrate script.
 # Its stage 4 (keep the running database image) re-pinned it once more: the
 # only changed lines are in the embedded migrate script.
+# Core task 01a25c59 stage 1 (prune superseded core images by image ID after
+# every updater run) re-pinned the user-data hash: the only changed lines are
+# in the embedded updater. Its stage 2 (a hold decided from release labels)
+# re-pinned it again: the only changed lines are in the embedded updater.
+# Its stage 3 re-pinned it once more: this self-hosted render now embeds the
+# updater STUB in place of the full updater (only bin/burrow-update changed).
+# The free-disk floor (same stage) moved the stub's pinned sha256 only.
+# Its stage 4 (the updater replaces itself) moved that pin and the stub's text.
+# Its stage 5 (burrow-update --prune-only and --self-test) moved that pin again.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -84,7 +93,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "8f2f3093e43ff990f6208d81d68e954d506d9a8edba987fd283e5d681bdf4d3a",
+    ): "067660f656c736aa5dd41a2513bc56cec124bf0509f5a133dcd8a3665814417f",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

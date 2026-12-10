@@ -11,6 +11,15 @@
 # core image is a digest or a core-<sha>/play-<sha> tag), --auto-update on|off
 # (default on), --dry-run, --root <dir> (tests only: a prefix for every path).
 #
+# Re-run on an install the updater already manages (to refresh bin/burrow-update):
+# without --channel it KEEPS updater.env's CHANNEL, and the optional
+# DISK_FLOOR_BYTES and UPDATER_SOURCE_URL lines; without --auto-update it
+# leaves the auto-update setting alone. (The updater pins core by digest, so
+# the default above would otherwise read "pinned" and stop its updates.)
+# After a run that wrote anything (never with --dry-run) it runs
+# `burrow-update --prune-only` once, which removes every core image but the
+# running one and the rollback target.
+#
 # Refuses (exit 1, nothing written): not root; a pre-rename install directory
 # that is not a symlink (run burrow-migrate first); `-f` in the stack unit's ExecStart; a
 # compose.override.yaml it does not own; a core image that is not core or
@@ -151,7 +160,29 @@ for d in $DIGESTS; do
 done
 [ -n "$RUNNING" ] || die "$IMAGE_REF has no registry digest for $REPO (not pinnable)"
 
+# An updater.env the updater already reads: keep its CHANNEL unless --channel
+# says otherwise, and its optional keys always.
+ENV_FILE=$ROOT/etc/burrow-updater/updater.env
+OWN_ENV=0
+if [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] &&
+	grep -q '^# Read by /opt/burrow/bin/burrow-update only' "$ENV_FILE"; then
+	OWN_ENV=1
+fi
 WHY=
+KEPT=
+if [ -z "$CHANNEL" ] && [ "$OWN_ENV" = 1 ]; then
+	KEPT=$(sed -n 's/^CHANNEL=//p' "$ENV_FILE" | head -n 1)
+	case "$KEPT" in
+	stable|edge|candidate|pinned)
+		CHANNEL=$KEPT
+		if [ "$CHANNEL" = pinned ]; then
+			WHY=$(sed -n 's/^# CHANNEL is pinned: \([^|]*\)\.$/\1/p' "$ENV_FILE" | head -n 1)
+			WHY=${WHY:-kept from the existing updater.env}
+		fi
+		;;
+	*) KEPT= ;;
+	esac
+fi
 if [ -z "$CHANNEL" ]; then
 	CHANNEL=stable
 	if [ "$BY_DIGEST" = 1 ] || printf '%s\n' "$TAG" | grep -Eq '^(core|play)-[0-9a-f]{7,40}$'; then
@@ -201,14 +232,59 @@ state/previous_digest. Out of scope: on full_machine installs the agent host
 runs as root and each native agent has sudo, so a core admin already reaches
 the host through an agent; this does not widen that.
 
+TRUST BOUNDARY, SELF-UPDATE. This updater runs as root and replaces itself
+with the updater published with the channel release. It does so only with a
+file whose sha256 is the one the release names in its image config
+(``burrow.updater.sha256``), and the image config is itself content-addressed:
+the channel tag resolves to a digest and every hop down to the config is
+checked against its sha256. The file is fetched from the release's own source
+commit (``org.opencontainers.image.revision``). So whoever can publish a
+release on the install's channel can change the code this root updater runs,
+starting with its next run. It runs even while the install is holding a release
+(that is what lets a fix reach a holding install) and whether or not automatic
+updates are on. It never runs on the pinned channel, and it never downgrades:
+it installs only an updater whose UPDATER_VERSION is strictly greater than its
+own, so a channel change to an older release cannot move it back.
+
+A HOLD IS DECIDED WITHOUT A PULL when the release carries its
+irreversible-migrations list as a label: release_config reads the image
+config (a few KB, content-addressed, each hop sha256-verified) over the same
+anonymous registry client resolve_digest uses. Without the label, or when that
+read fails, the candidate is pulled and its file read, and the verdict is
+cached per digest (meta.json "verdict") so the next run does not pull it
+again; prune_images deletes the pulled candidate at the end of the run.
+
+A FREE-DISK FLOOR guards every pull: below max(DISK_FLOOR_BYTES, 3 x the
+release's compressed layer bytes) of free space under docker's data root and
+the containerd image store, the run ends low_disk and pulls nothing (a full
+disk once left the updater unable even to write its status). Every run
+records status["disk"] = {free_bytes, floor_bytes, low, checked_at}.
+
+updater.env keys (written by the render; core cannot reach the file):
+CHANNEL, CORE_REPO, ROLLBACK_REPOS, FLAVOUR, HEALTH_TIMEOUT_S,
+MEETING_STALE_HOURS, AUTO_UPDATE_DEFAULT, and the optional DISK_FLOOR_BYTES:
+the free-disk floor in bytes, default 4 GiB, accepted from 512 MiB to 1 TiB;
+and the optional UPDATER_SOURCE_URL: the https base self_update fetches the
+updater from (``<base>/<revision>/<repo path>``). Without it the base is the
+public raw-content URL of a ghcr.io core repo; any other repo gets none, and
+self-update is off.
+It may be set BELOW the default, for an install whose disk cannot keep 4 GiB
+free after the prune (otherwise even "Update now" ends low_disk there). The
+render never writes it; an operator adds it by hand.
+
 Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
-BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL, BURROW_UPDATE_NOW (epoch s).
+BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
+go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s), BURROW_UPDATE_FREE_BYTES
+(replaces the measured free bytes), BURROW_UPDATE_SOURCE_URL (replaces the
+self-update source base; may be http://127.0.0.1).
 """
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -248,6 +324,21 @@ CORE_UID = 1000
 PATH_UNIT = "burrow-updater.path"
 IRREVERSIBLE_LIST = "/app/release/irreversible-migrations.txt"
 REVISION_LABEL = "org.opencontainers.image.revision"
+# The release's irreversible-migrations list, as an image config label
+# (deployment/release/release_labels.py in CI): "v1:<comma-joined versions>".
+IRREVERSIBLE_LABEL = "burrow.release.irreversible-migrations"
+# The sha256 of the updater file published with the release (self_update).
+UPDATER_SHA_LABEL = "burrow.updater.sha256"
+# This file's version. Every edit bumps it (test_updater pins the pair
+# (UPDATER_VERSION, sha256 of this file)); self_update installs only a strictly
+# greater one. The updaters before it carried none: they are version 1.
+UPDATER_VERSION = 2
+UPDATER_REPO_PATH = "deployment/installer/updater/burrow_update.py"
+UPDATER_PATH = INSTALL_ROOT + "/bin/burrow-update"
+UPDATER_CAP = 512 * 1024
+REV_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+VERSION_RE = re.compile(r"^UPDATER_VERSION = ([0-9]+)$", re.MULTILINE)
 
 MAX_BYTES = 4096
 RATE_LIMIT_S = 60
@@ -274,6 +365,7 @@ RESULTS = (
     "not_pinnable",
     "refused",
     "checked",
+    "low_disk",
 )
 # A repository, as validate.py's [images] registry rule: a registry host
 # (with a dot, or localhost; optional port) and lowercase path components.
@@ -283,6 +375,20 @@ REPO_RE = re.compile(
 )
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+MANIFEST_CAP = 256 * 1024
+CONFIG_CAP = 1024 * 1024
+# The free-disk floor (bytes): the default, and the range DISK_FLOOR_BYTES
+# may set, which reaches BELOW the default for a small disk.
+DISK_FLOOR_MIN = 4 << 30
+DISK_FLOOR_LOWEST = 512 << 20
+DISK_FLOOR_HIGHEST = 1 << 40
+# A pull writes here as well as under docker's data root (the containerd
+# image store, when docker uses it).
+CONTAINERD_ROOT = "/var/lib/containerd"
+INDEX_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
 MANIFEST_TYPES = (
     "application/vnd.oci.image.index.v1+json, "
     "application/vnd.docker.distribution.manifest.list.v2+json, "
@@ -322,16 +428,34 @@ def iso(ts):
 
 
 def write_atomic(path, text, mode):
-    """Write ``text`` beside ``path``, fsync, rename over it, fsync the directory."""
+    """Write ``text`` beside ``path``, fsync, rename over it, fsync the directory.
+
+    When the write, the fsync or the rename fails (ENOSPC on a full disk),
+    the temp file is unlinked and the error re-raised: ``path`` keeps its old
+    bytes and no ``*.tmp.*`` is left behind. A short write is retried until
+    every byte is written, so a truncated temp file is never renamed in.
+    """
     tmp = f"{path}.tmp.{os.getpid()}"
+    data = memoryview(text.encode("utf-8"))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
-        os.fchmod(fd, mode)
-        os.write(fd, text.encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        try:
+            os.fchmod(fd, mode)
+            while data:
+                written = os.write(fd, data)
+                if written <= 0:
+                    raise OSError(f"short write to {tmp}")
+                data = data[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     dfd = os.open(os.path.dirname(path), os.O_RDONLY)
     try:
         os.fsync(dfd)
@@ -424,6 +548,17 @@ def load_config():
     if default not in ("true", "false"):
         raise ConfigError("AUTO_UPDATE_DEFAULT must be true or false")
     cfg["auto_update_default"] = default == "true"
+    try:
+        cfg["disk_floor"] = int(env.get("DISK_FLOOR_BYTES", str(DISK_FLOOR_MIN)))
+    except ValueError as exc:
+        raise ConfigError("DISK_FLOOR_BYTES is an integer number of bytes") from exc
+    if not DISK_FLOOR_LOWEST <= cfg["disk_floor"] <= DISK_FLOOR_HIGHEST:
+        raise ConfigError("DISK_FLOOR_BYTES out of range (512 MiB to 1 TiB)")
+    cfg["updater_source"] = env.get("UPDATER_SOURCE_URL", "").rstrip("/") or None
+    if cfg["updater_source"] is not None and not re.match(
+        r"^https://[^\s/]+(/[^\s'\"]*)?$", cfg["updater_source"]
+    ):
+        raise ConfigError("UPDATER_SOURCE_URL must be an https:// URL")
     repos = "|".join(re.escape(r) for r in [cfg["repo"], *cfg["rollback_repos"]])
     cfg["ref_re"] = re.compile(rf"^({repos})@sha256:[0-9a-f]{{64}}$")
     return cfg
@@ -596,6 +731,7 @@ def registry_base(repo):
 
 
 def _bearer(challenge):
+    """The anonymous bearer token a 401 challenge names. The ONLY token flow."""
     if not challenge.lower().startswith("bearer "):
         raise RegistryError("registry asked for non-bearer auth")
     params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
@@ -603,38 +739,243 @@ def _bearer(challenge):
     if not realm or urllib.parse.urlsplit(realm).scheme not in ("http", "https"):
         raise RegistryError("registry token realm is not http(s)")
     url = realm + "?" + urllib.parse.urlencode(params)
-    with urllib.request.urlopen(url, timeout=30) as resp:
-        body = json.loads(resp.read(65536))
-    token = body.get("token") or body.get("access_token")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            body = json.loads(resp.read(65536))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise RegistryError(f"registry token endpoint failed: {exc}") from exc
+    token = body.get("token") or body.get("access_token") if isinstance(body, dict) else None
     if not isinstance(token, str):
         raise RegistryError("registry token response has no token")
     return token
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirects come back to registry_request as a 3xx, never followed here."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _http(url, method, headers, cap):
+    """One HTTP exchange, no redirect followed: (status, headers, body <= cap + 1)."""
+    req = urllib.request.Request(url, method=method, headers=headers)
+    try:
+        with _OPENER.open(req, timeout=30) as resp:
+            return resp.status, resp.headers, resp.read(cap + 1) if method == "GET" else b""
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.headers, b""
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise RegistryError(f"registry unreachable: {exc}") from exc
+
+
+def _redirect_allowed(location):
+    parts = urllib.parse.urlsplit(location)
+    if parts.scheme == "https":
+        return True
+    # Test-only: the fake registry and source server serve plain loopback.
+    test = os.environ.get("BURROW_UPDATE_REGISTRY_URL") or os.environ.get(
+        "BURROW_UPDATE_SOURCE_URL"
+    )
+    return bool(test) and parts.hostname == "127.0.0.1"
+
+
+def _follow_redirect(url, status, answer, body, accept, cap):
+    """A GET answered with a redirect is followed once, by hand, to https only,
+    WITHOUT the Authorization header; a body over ``cap`` is a RegistryError."""
+    if status in (301, 302, 303, 307, 308):
+        location = urllib.parse.urljoin(url, (answer.get("Location") if answer else "") or "")
+        if not _redirect_allowed(location):
+            raise RegistryError("redirected off https")
+        status, answer, body = _http(location, "GET", {"Accept": accept}, cap)
+    if len(body) > cap:
+        raise RegistryError(f"answer over {cap} bytes")
+    return status, answer, body
+
+
+def registry_request(repo, path, method="GET", accept=MANIFEST_TYPES, cap=MANIFEST_CAP):
+    """THE registry client: ``<base>/v2/<name>/<path>`` with the anonymous bearer flow.
+
+    Returns (status, headers, body). A GET answered with a redirect (a blob
+    store) is followed by hand, once, to https only, WITHOUT the
+    Authorization header. A body over ``cap`` is a RegistryError.
+    """
+    base, name = registry_base(repo)
+    url = f"{base}/v2/{name}/{path}"
+    headers = {"Accept": accept}
+    for attempt in (1, 2):
+        status, answer, body = _http(url, method, headers, cap)
+        if status == 401:
+            if attempt == 2:
+                raise RegistryError("registry refused the anonymous token")
+            token = _bearer(answer.get("WWW-Authenticate", "") if answer else "")
+            headers["Authorization"] = f"Bearer {token}"
+            continue
+        break
+    if method != "GET":
+        return status, answer, body
+    return _follow_redirect(url, status, answer, body, accept, cap)
+
+
+def fetch_verified(url, sha256_hex, cap):
+    """The bytes at ``url`` when their sha256 is ``sha256_hex``, else RegistryError.
+
+    The same client as the registry's (``_http``, one hand-followed redirect,
+    https only) and the same digest check (``verify_digest``), with no token.
+    """
+    accept = "application/octet-stream, text/plain, */*"
+    status, _, body = _follow_redirect(
+        url, *_http(url, "GET", {"Accept": accept}, cap), accept, cap
+    )
+    if status != 200:
+        raise RegistryError(f"GET answered {status}")
+    return verify_digest(body, "sha256:" + sha256_hex)
+
+
+SELF_TEST_TIMEOUT_S = 30
+
+
+def self_test(text, target):
+    """Run ``text`` with ``--self-test`` from a temp file beside ``target``.
+
+    None when it exits 0; else why (``self_test_failed: ...``). The temp file
+    is removed whatever happens, a timeout included. An updater that compiles
+    but cannot start, or cannot read the live updater.env, never replaces a
+    working one (it could not self-update again).
+    """
+    tmp = f"{target}.tmp.selftest.{os.getpid()}"
+    try:
+        write_atomic(tmp, text, 0o700)
+        proc = subprocess.run(
+            [sys.executable, "-I", tmp, "--self-test"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=SELF_TEST_TIMEOUT_S,
+            check=False,
+        )
+        return None if proc.returncode == 0 else f"self_test_failed: exit {proc.returncode}"
+    except subprocess.TimeoutExpired:
+        return f"self_test_failed: no exit within {SELF_TEST_TIMEOUT_S}s"
+    except OSError as exc:
+        return f"self_test_failed: {exc}"
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def updater_source_base(cfg):
+    """The https base self_update fetches from, or None (self-update off).
+
+    UPDATER_SOURCE_URL when set; otherwise, for a ghcr.io repo, its public
+    raw-content base (as the render's first-boot host-files fetch derives
+    it). The test-only BURROW_UPDATE_SOURCE_URL must be https or loopback.
+    """
+    test = os.environ.get("BURROW_UPDATE_SOURCE_URL")
+    if test:
+        parts = urllib.parse.urlsplit(test)
+        if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname == "127.0.0.1"):
+            return test.rstrip("/")
+        return None
+    if cfg.get("updater_source"):
+        return cfg["updater_source"]
+    host, _, path = cfg["repo"].partition("/")
+    if host == "ghcr.io" and path.count("/") == 1:
+        return f"https://raw.githubusercontent.com/{path}"
+    return None
+
+
+def verify_digest(body, digest):
+    """``body`` when its sha256 is ``digest``; otherwise a RegistryError."""
+    if not DIGEST_RE.match(digest or "") or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
+        raise RegistryError("registry bytes do not match their digest")
+    return body
+
+
 def resolve_digest(repo, tag):
     """The channel tag's digest by HTTP HEAD (anonymous token), no pull; None if absent."""
-    base, path = registry_base(repo)
-    url = f"{base}/v2/{path}/manifests/{urllib.parse.quote(tag)}"
-    headers = {"Accept": MANIFEST_TYPES}
-    for attempt in (1, 2):
-        req = urllib.request.Request(url, method="HEAD", headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                digest = resp.headers.get("Docker-Content-Digest", "")
-                if not DIGEST_RE.match(digest):
-                    raise RegistryError("registry answered without a sha256 digest")
-                return digest
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            if exc.code == 401 and attempt == 1:
-                token = _bearer(exc.headers.get("WWW-Authenticate", ""))
-                headers["Authorization"] = f"Bearer {token}"
-                continue
-            raise RegistryError(f"registry HEAD answered {exc.code}") from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise RegistryError(f"registry unreachable: {exc}") from exc
-    raise RegistryError("registry refused the anonymous token")
+    status, answer, _ = registry_request(repo, f"manifests/{urllib.parse.quote(tag)}", "HEAD")
+    if status == 404:
+        return None
+    if status != 200:
+        raise RegistryError(f"registry HEAD answered {status}")
+    digest = answer.get("Docker-Content-Digest", "") if answer else ""
+    if not DIGEST_RE.match(digest):
+        raise RegistryError("registry answered without a sha256 digest")
+    return digest
+
+
+def host_arch():
+    machine = platform.machine().lower()
+    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(
+        machine, machine
+    )
+
+
+def _get_verified(repo, path, digest, cap):
+    status, _, body = registry_request(repo, path, "GET", MANIFEST_TYPES, cap)
+    if status != 200:
+        raise RegistryError(f"registry GET {path.split('/')[0]} answered {status}")
+    return verify_digest(body, digest)
+
+
+def release_config(repo, digest):
+    """{labels, compressed_bytes} of ``repo@digest`` from its image config, no pull.
+
+    Manifest by digest (an index picks this host's linux entry and skips
+    attestation entries), then the config blob; every hop is checked against
+    its sha256. Raises RegistryError on any failure.
+    """
+    try:
+        manifest = json.loads(_get_verified(repo, f"manifests/{digest}", digest, MANIFEST_CAP))
+        if manifest.get("mediaType") in INDEX_TYPES or "manifests" in manifest:
+            arch = host_arch()
+            entry = next(
+                (
+                    m
+                    for m in manifest.get("manifests") or []
+                    if (m.get("platform") or {}).get("os") == "linux"
+                    and (m.get("platform") or {}).get("architecture") == arch
+                ),
+                None,
+            )
+            if entry is None:
+                raise RegistryError(f"release has no linux/{arch} image")
+            child = entry["digest"]
+            manifest = json.loads(_get_verified(repo, f"manifests/{child}", child, MANIFEST_CAP))
+        config_digest = manifest["config"]["digest"]
+        config = json.loads(
+            _get_verified(repo, f"blobs/{config_digest}", config_digest, CONFIG_CAP)
+        )
+        labels = (config.get("config") or {}).get("Labels") or {}
+        if not isinstance(labels, dict):
+            raise RegistryError("image config labels are not a map")
+        compressed = sum(int(layer.get("size") or 0) for layer in manifest.get("layers") or [])
+    except RegistryError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RegistryError(f"release metadata unreadable: {exc}") from exc
+    return {"labels": labels, "compressed_bytes": compressed}
+
+
+def parse_irreversible_text(text):
+    """The irreversible-migrations file as a set: blank and ``#`` lines skipped."""
+    return {ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")}
+
+
+def parse_irreversible_label(value):
+    """A set for ``v1:<comma-joined versions>`` (``v1:`` alone is a real empty list).
+
+    None (ABSENT, not empty) for a missing or empty label or any other prefix.
+    """
+    if not isinstance(value, str) or not value.startswith("v1:"):
+        return None
+    return {v.strip() for v in value[3:].split(",") if v.strip()}
 
 
 def live_meetings_args(stale_hours):
@@ -650,6 +991,35 @@ def live_meetings_args(stale_hours):
         "exec", PG_CONTAINER, "psql", "-U", PG_USER, "-d", PG_DB,
         "-tAqX", "-v", "ON_ERROR_STOP=1", "-c", sql,
     ]  # fmt: skip
+
+
+def disk_paths():
+    """Where a pull writes: docker's data root and, when present, containerd's store."""
+    rc, out, _ = docker("info", "--format", "{{.DockerRootDir}}")
+    paths = [out.strip()] if rc == 0 and out.strip() else []
+    if os.path.isdir(P(CONTAINERD_ROOT)):
+        paths.append(CONTAINERD_ROOT)
+    return paths
+
+
+def free_bytes(paths):
+    """The SMALLEST free space (bytes) over ``paths``; None when none can be measured.
+
+    A pull fills whichever filesystem is fuller first, so the floor is held
+    against the smallest. An unmeasurable path is skipped, and with nothing
+    measured the floor does not apply (the pull itself would fail).
+    """
+    fixed = os.environ.get("BURROW_UPDATE_FREE_BYTES")
+    if fixed:
+        return int(fixed)
+    sizes = []
+    for path in paths:
+        try:
+            st = os.statvfs(P(path))
+        except OSError:
+            continue
+        sizes.append(st.f_bavail * st.f_frsize)
+    return min(sizes) if sizes else None
 
 
 def full_ref(ref):
@@ -862,7 +1232,7 @@ class Updater:
         )  # fmt: skip
         if rc != 0:
             return None
-        return {ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("#")}
+        return parse_irreversible_text(out)
 
     def live_meetings(self):
         """Count of live meetings (started within the stale bound); None on ANY error."""
@@ -932,15 +1302,86 @@ class Updater:
         self.pin(ref)
         return self.compose_up() and self.healthy(self.commit_of(ref))
 
-    def cleanup_images(self, keep):
-        rc, out, _ = docker(
-            "image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}", self.cfg["repo"]
-        )
-        if rc != 0:
-            return
-        for ref in out.split():
-            if self.cfg["ref_re"].match(ref) and ref not in keep:
-                docker("image", "rm", ref)  # never `prune -a`
+    def retained_ids(self):
+        """Image IDs prune_images keeps, or None when core-platform cannot be inspected.
+
+        The running image: ``.Image`` of the core-platform container (the
+        argv running_ref runs first). The rollback target: the image ID of
+        state/previous_digest, when that is a configured-repo ref and the
+        image is local.
+        """
+        rc, out, _ = docker("inspect", "--format", "{{.Image}}", CORE_SERVICE)
+        running = out.strip()
+        if rc != 0 or not running:
+            return None
+        ids = {running}
+        previous = self.previous()
+        if previous and self.cfg["ref_re"].match(previous):
+            rc, out, _ = docker("image", "inspect", "--format", "{{.Id}}", previous)
+            if rc == 0 and out.strip():
+                ids.add(out.strip())
+        return ids
+
+    def prune_images(self):
+        """Remove every superseded core image; runs after every run, never raises.
+
+        IMAGE-RETENTION RULE. Retained = { the image ID of the core-platform
+        container (``docker inspect --format {{.Image}} core-platform``), and
+        the image ID of the rollback target, state/previous_digest (what
+        requested_rollback and auto_rollback switch to), resolved by
+        ``docker image inspect --format {{.Id}} <ref>`` when it is a valid ref
+        and the image is local }. Nothing else survives: after a hold the
+        candidate is deleted. The rule is keyed by image ID, not by
+        ``<repo>@<digest>`` string, so a running image that is untagged,
+        carries no RepoDigest for the configured repo, or is referenced only
+        by digest is still kept, as is every other ref of a retained ID.
+
+        Candidates are the ``<repo>@<digest>`` rows docker lists for the core
+        repo and each rollback repo. One is removed, by that ref (never by
+        bare ID, never ``image prune``, so db_safe still sees the ref), only
+        when it matches the configured refs and its ID is not retained. A
+        ``<none>`` digest row fails the ref match and is left alone.
+
+        FAIL CLOSED: when core-platform cannot be inspected nothing is
+        removed. Records status["last_prune"] = {removed, kept, error}.
+        """
+        removed = kept = 0
+        error = None
+        try:
+            retained = self.retained_ids()
+            if retained is None:
+                error = "core-platform could not be inspected; nothing removed"
+            else:
+                seen = set()
+                failed = 0
+                for repo in dict.fromkeys([self.cfg["repo"], *self.cfg["rollback_repos"]]):
+                    rc, out, _ = docker(
+                        "image", "ls", "--no-trunc", "--digests",
+                        "--format", "{{.ID}} {{.Repository}}@{{.Digest}}", repo,
+                    )  # fmt: skip
+                    if rc != 0:
+                        error = f"image ls failed for {repo}"
+                        continue
+                    for line in out.splitlines():
+                        image_id, _, name = line.strip().partition(" ")
+                        ref = full_ref(name.strip()) if name.strip() else ""
+                        if not image_id or not self.cfg["ref_re"].match(ref) or ref in seen:
+                            continue
+                        seen.add(ref)
+                        if image_id in retained:
+                            kept += 1
+                            continue
+                        rc, _, _ = docker("image", "rm", ref)
+                        if rc == 0:
+                            removed += 1
+                        else:
+                            kept += 1
+                            failed += 1
+                if failed and error is None:
+                    error = f"image rm failed for {failed} ref(s)"
+        except Exception as exc:  # noqa: BLE001  a prune never fails the run
+            error = f"prune failed: {exc}"
+        self.status["last_prune"] = {"removed": removed, "kept": kept, "error": error}
 
     def current_info(self, ref):
         return {"digest": ref, "commit": self.commit_of(ref)} if ref else None
@@ -1007,6 +1448,39 @@ class Updater:
     # -- flows ----------------------------------------------------------------
 
     def run(self):
+        """One updater run; prune_images runs after it whatever the result,
+        also when docker() raised Refused (main records that error)."""
+        self.note_version()
+        try:
+            self.run_once()
+        finally:
+            self.prune_images()
+            self.record_disk()
+
+    def note_version(self):
+        """status["updater"] with this file's version; self_update fills in the rest."""
+        previous = self.status.get("updater") or {}
+        self.status["updater"] = {
+            "version": UPDATER_VERSION,
+            "available_version": previous.get("available_version"),
+            "replaced_at": previous.get("replaced_at"),
+            "error": None,
+        }
+
+    def prune_only(self):
+        """``--prune-only``: the prune and the disk measurement, nothing else.
+
+        No inbox, no registry read, no pull, no switch: bootstrap.sh runs it
+        once after it installs or refreshes the updater, so a full disk is
+        freed at once rather than at the next timer run. Returns the number
+        of images removed.
+        """
+        self.note_version()
+        self.prune_images()
+        self.record_disk()
+        return self.status["last_prune"]["removed"]
+
+    def run_once(self):
         if self.mode == "timer":
             # A path unit that hit its trigger limit stays failed until reset.
             systemctl("reset-failed", PATH_UNIT)
@@ -1069,6 +1543,13 @@ class Updater:
             self.result("no_release_on_channel", available=None)
             return
         new = f"{repo}@{digest}"
+        # Self-update from the channel release's labels, on every run that
+        # resolved the tag: before the up-to-date, check-only, hold and disk
+        # decisions, and whatever auto_update says (it is how a fix reaches an
+        # install that is not moving). The pinned channel never gets here.
+        labels = self.release_labels(new)
+        if labels is not None:
+            self.self_update(labels)
         if new == current or digest == current.rpartition("@")[2]:
             self.result("up_to_date", available=None, pending_irreversible=None)
             return
@@ -1079,39 +1560,50 @@ class Updater:
         if check_only or (not self.auto_update and self.mode == "timer"):
             self.result("checked")
             return
+        # Irreversible migrations: new minus running. Decided BEFORE any pull
+        # from the release's label (or a cached verdict for this digest); a
+        # hold needs no pull and runs nothing from the candidate.
+        crossing = self.known_crossing(new, current)
+        if crossing and not requested:
+            self.result("held_irreversible", pending_irreversible=crossing)
+            return None
+        # The free-disk floor, right before the pull (a hold decided from the
+        # labels above never gets here: it needs no pull).
+        if self.disk(digest)["low"]:
+            # What the prune frees may be enough: prune now and measure again.
+            self.prune_images()
+            if self.disk(digest)["low"]:
+                self.result("low_disk")
+                return "low_disk"
         rc, _, _ = docker("pull", new)
         if rc != 0:
             self.result("checked", error="pull_failed")
-            self.cleanup_images({current, self.previous()})
             return "pull_failed"
-        # Irreversible migrations (stage 2's list): new minus running. The new
-        # image is read after the pull: there is no way to read a file in an
-        # image without it.
-        new_list = self.irreversible_list(new)
-        old_list = self.irreversible_list(current) or set()
-        if new_list is None:
-            crossing = ["<new image has no irreversible-migrations list>"]
-        else:
-            crossing = sorted(new_list - old_list)
-        crossed = False
-        # No switch: keep one pull, or each held release stays on disk.
-        keep = {current, self.previous(), new}
-        if crossing:
-            if not requested:
+        if crossing is None:
+            # No label (or the registry read failed): read the pulled image's
+            # file, and keep the verdict so the next run does not pull again.
+            new_list = self.irreversible_list(new)
+            old_list = self.irreversible_list(current) or set()
+            if new_list is None:
+                crossing = ["<new image has no irreversible-migrations list>"]
+            else:
+                crossing = sorted(new_list - old_list)
+            # Keyed by the running image too: the crossing is new minus IT.
+            self.meta["verdict"] = {"digest": digest, "from": current, "crossing": crossing}
+            if crossing and not requested:
+                # prune_images (run's finally) deletes the pulled candidate.
                 self.result("held_irreversible", pending_irreversible=crossing)
-                self.cleanup_images(keep)
                 return None
+        crossed = False
+        if crossing:
             # Only Update now crosses, and only after a dump of the database.
             if self.meeting_hold():
-                self.cleanup_images(keep)
                 return
             if self.dump_database() is None:
                 self.result("refused")
-                self.cleanup_images(keep)
                 return "dump_failed"
             crossed = True
         if self.meeting_hold():
-            self.cleanup_images(keep)
             return
         # previous_digest BEFORE the override changes (fsync in write_atomic).
         write_atomic(self.state_path("previous_digest"), current + "\n", 0o600)
@@ -1126,7 +1618,6 @@ class Updater:
             self.meta["crossed_into"] = new if crossed else None
             self.result("ok", available=None, pending_irreversible=None, dump=None)
             self.status["current"] = self.current_info(new)
-            self.cleanup_images({new, current})
             return
         self.mark_bad(new)
         if crossed:
@@ -1136,6 +1627,148 @@ class Updater:
             return
         self.auto_rollback(new, current)
         return None
+
+    def release_labels(self, new):
+        """The release's burrow.* and revision labels, read once per digest; None on failure."""
+        repo, _, digest = new.rpartition("@")
+        cached = self.meta.get("release")
+        if (
+            isinstance(cached, dict)
+            and cached.get("digest") == digest
+            and isinstance(cached.get("labels"), dict)
+        ):
+            return cached["labels"]
+        try:
+            info = release_config(repo, digest)
+        except RegistryError:
+            return None
+        labels = {
+            k: v
+            for k, v in info["labels"].items()
+            if isinstance(k, str)
+            and isinstance(v, str)
+            and (k.startswith("burrow.") or k == REVISION_LABEL)
+        }
+        self.meta["release"] = {
+            "digest": digest,
+            "labels": labels,
+            "compressed_bytes": info["compressed_bytes"],
+        }
+        return labels
+
+    def self_update(self, labels):
+        """Replace bin/burrow-update with the release's updater when it is newer.
+
+        Requires the revision label (40 hex) and burrow.updater.sha256 (64
+        hex); fetches ``<source base>/<revision>/<repo path>`` (at most 512
+        KiB), and installs it only when its sha256 is the label's, it
+        compiles, its UPDATER_VERSION is strictly greater than this one, its
+        bytes differ from the installed file and it passes ``--self-test``
+        (it starts and reads the live updater.env). Takes effect at the next
+        run (no re-exec). Records status["updater"]; never raises.
+        """
+        previous = self.status.get("updater") or {}
+        info = {
+            "version": UPDATER_VERSION,
+            "available_version": None,
+            "replaced_at": previous.get("replaced_at"),
+            "error": None,
+        }
+        try:
+            revision = labels.get(REVISION_LABEL) or ""
+            want = labels.get(UPDATER_SHA_LABEL) or ""
+            if not REV_RE.match(revision) or not SHA256_RE.match(want):
+                info["error"] = "the release names no updater (revision and sha256 labels)"
+                return
+            base = updater_source_base(self.cfg)
+            if base is None:
+                info["error"] = "no updater source for this repo"
+                return
+            path = P(UPDATER_PATH)
+            try:
+                with open(path, "rb") as handle:
+                    installed = handle.read()
+            except FileNotFoundError:
+                installed = None
+            if installed is not None and hashlib.sha256(installed).hexdigest() == want:
+                info["available_version"] = UPDATER_VERSION
+                return  # the release's updater is the installed one
+            body = fetch_verified(f"{base}/{revision}/{UPDATER_REPO_PATH}", want, UPDATER_CAP)
+            text = body.decode("utf-8")
+            compile(text, UPDATER_PATH, "exec")
+            found = VERSION_RE.search(text)
+            available = int(found.group(1)) if found else None
+            info["available_version"] = available
+            if available is None or available <= UPDATER_VERSION:
+                info["error"] = f"release updater version {available} is not newer"
+                return
+            if body == installed:
+                info["error"] = "release updater is already installed"
+                return
+            # Last: the new updater must start and read this install's config.
+            failed = self_test(text, path)
+            if failed:
+                info["error"] = failed
+                return
+            write_atomic(path, text, 0o755)
+            info["replaced_at"] = iso(now())
+        except (RegistryError, SyntaxError, ValueError, OSError) as exc:
+            info["error"] = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:  # noqa: BLE001  a self-update never fails the run
+            info["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            self.status["updater"] = info
+
+    def known_crossing(self, new, current):
+        """The crossing list when it is known without a pull, else None.
+
+        From the release label (old list read from the running image), or
+        from the verdict a previous run recorded for this digest.
+        """
+        labels = self.release_labels(new)
+        new_list = parse_irreversible_label((labels or {}).get(IRREVERSIBLE_LABEL))
+        if new_list is not None:
+            old_list = self.irreversible_list(current) or set()
+            return sorted(new_list - old_list)
+        verdict = self.meta.get("verdict")
+        digest = new.rpartition("@")[2]
+        if (
+            isinstance(verdict, dict)
+            and verdict.get("digest") == digest
+            and verdict.get("from") == current
+            and isinstance(verdict.get("crossing"), list)
+            and all(isinstance(v, str) for v in verdict["crossing"])
+        ):
+            return list(verdict["crossing"])
+        return None
+
+    def disk(self, digest=None):
+        """Measure free space against the floor for ``digest``; sets status["disk"].
+
+        floor = max(DISK_FLOOR_BYTES, 3 x the release's compressed layer
+        bytes, when its metadata was read: see release_labels).
+        """
+        release = self.meta.get("release")
+        compressed = 0
+        if isinstance(release, dict) and digest and release.get("digest") == digest:
+            compressed = release.get("compressed_bytes") or 0
+        floor = max(self.cfg["disk_floor"], 3 * int(compressed))
+        free = free_bytes(disk_paths())
+        self.status["disk"] = {
+            "free_bytes": free,
+            "floor_bytes": floor,
+            "low": free is not None and free < floor,
+            "checked_at": iso(now()),
+        }
+        return self.status["disk"]
+
+    def record_disk(self):
+        """status["disk"] after every run (after the prune); never raises."""
+        available = (self.status.get("available") or {}).get("digest") or ""
+        try:
+            self.disk(available.rpartition("@")[2] or None)
+        except Exception as exc:  # noqa: BLE001  a measurement never fails the run
+            self.status["disk"] = {"error": f"disk not measured: {exc}"}
 
     def auto_rollback(self, bad, previous):
         """Runs EVEN IF a meeting is live: core is down anyway. Never loops."""
@@ -1188,7 +1821,26 @@ def main(argv=None):
         choices=("timer", "path"),
         help="default: path when started by burrow-updater.path ($TRIGGER_UNIT), else timer",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="load the live updater.env and state and exit: no lock, no writes, no network",
+    )
+    parser.add_argument(
+        "--prune-only",
+        action="store_true",
+        help="remove superseded core images and exit: no registry read, no pull, no switch",
+    )
     args = parser.parse_args(argv)
+    if args.self_test:
+        # What self_update runs on a candidate updater before installing it.
+        try:
+            Updater(load_config(), "timer")  # reads updater.env and state, writes nothing
+        except ConfigError as exc:
+            print(f"burrow-update: self-test: {exc}", file=sys.stderr)
+            return 2
+        print("burrow-update: self-test ok")
+        return 0
     mode = args.mode or ("path" if os.environ.get("TRIGGER_UNIT") == PATH_UNIT else "timer")
     os.makedirs(os.path.dirname(P(LOCK)), exist_ok=True)
     with open(P(LOCK), "a") as lock:
@@ -1200,6 +1852,13 @@ def main(argv=None):
             print(f"burrow-update: {exc}", file=sys.stderr)
             return 2
         updater = Updater(cfg, mode)
+        if args.prune_only:
+            try:
+                removed = updater.prune_only()
+            finally:
+                updater.save()
+            print(f"burrow-update: pruned {removed} image(s)")
+            return 0
         try:
             updater.run()
         except Refused as exc:
@@ -1329,6 +1988,9 @@ if [ -n "$WHY" ]; then
 else
 	emit_env | sed '/@@WHY@@/d' | fill >"$TMP/updater.env"
 fi
+if [ "$OWN_ENV" = 1 ]; then
+	grep -E '^(DISK_FLOOR_BYTES|UPDATER_SOURCE_URL)=' "$ENV_FILE" >>"$TMP/updater.env" || true
+fi
 emit_service | fill >"$TMP/service"
 emit_timer | fill >"$TMP/timer"
 emit_path | fill >"$TMP/path"
@@ -1407,7 +2069,7 @@ if [ "$CHANGES" = 0 ]; then
 	exit 0
 fi
 if [ "$DRY_RUN" = 1 ]; then
-	echo "$PROG: dry run: $CHANGES change(s), nothing written"
+	echo "$PROG: dry run: $CHANGES change(s), nothing written; channel $CHANNEL${KEPT:+ (kept)}"
 	exit 0
 fi
 APPLY=1
@@ -1415,4 +2077,12 @@ plan
 systemctl daemon-reload
 (cd "$INSTALL" && docker compose up -d --no-deps "$SERVICE")
 systemctl enable --now burrow-updater.timer burrow-updater.path
-echo "$PROG: installed: channel $CHANNEL, pinned to $RUNNING; auto-update ${AUTO_FLAG:-on}"
+# Free the disk now rather than at the next timer run: every core image but
+# the running one and the rollback target goes (no registry read, no pull).
+if BURROW_UPDATE_ROOT=$ROOT BURROW_UPDATE_DOCKER=$(command -v docker) \
+	"$INSTALL/bin/burrow-update" --prune-only; then
+	:
+else
+	echo "$PROG: warning: burrow-update --prune-only failed (exit $?); the next timer run prunes" >&2
+fi
+echo "$PROG: installed: channel $CHANNEL${KEPT:+ (kept)}, pinned to $RUNNING; auto-update ${AUTO_FLAG:-on}"

@@ -222,6 +222,8 @@ defmodule PlatformWeb.HealthControllerTest do
                  "from" => @sha_b,
                  "to" => @sha_a
                },
+               "disk" => nil,
+               "updater_version" => nil,
                "held" => nil
              }
 
@@ -230,6 +232,56 @@ defmodule PlatformWeb.HealthControllerTest do
       refute raw =~ "r-123"
       refute raw =~ "/var/lib"
       refute raw =~ "/run/burrow"
+    end
+
+    # Task 01a25c59 stage 3: the updater's free-disk floor.
+    test "/health update.disk carries free_bytes, floor_bytes, low and no paths", ctx do
+      write_status!(ctx.status_path, %{
+        "last_result" => "low_disk",
+        "disk" => %{
+          "free_bytes" => 1_073_741_824,
+          "floor_bytes" => 4_294_967_296,
+          "low" => true,
+          "checked_at" => "2026-12-09T20:00:00Z",
+          "path" => "/var/lib/docker"
+        }
+      })
+
+      conn = get(ctx.conn, "/health")
+      assert conn.status == 200
+      body = Jason.decode!(conn.resp_body)
+      assert body["status"] == "ok"
+      assert body["update"]["last_result"] == "low_disk"
+
+      assert body["update"]["disk"] == %{
+               "free_bytes" => 1_073_741_824,
+               "floor_bytes" => 4_294_967_296,
+               "low" => true
+             }
+
+      refute conn.resp_body =~ "/var/lib"
+      refute conn.resp_body =~ "sha256:"
+    end
+
+    # Task 01a25c59 stage 4: the host updater's own version.
+    test "/health update.updater_version", ctx do
+      write_status!(ctx.status_path, %{
+        "updater" => %{
+          "version" => 2,
+          "available_version" => 3,
+          "replaced_at" => "2026-12-09T21:00:00Z",
+          "error" => nil
+        }
+      })
+
+      body = health(ctx.conn)
+      assert body["update"]["updater_version"] == 2
+      refute Map.has_key?(body["update"], "updater")
+      refute Jason.encode!(body) =~ "replaced_at"
+
+      write_status!(ctx.status_path)
+      assert Map.has_key?(health(ctx.conn)["update"], "updater_version")
+      assert health(ctx.conn)["update"]["updater_version"] == nil
     end
 
     test "a rollback end recorded as an image ref is reported as nil", ctx do

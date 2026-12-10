@@ -77,6 +77,27 @@ if args[:1] == ["inspect"] and args[-1] == "core-platform":
         out(["sha256:" + "f" * 64])
     if fmt.startswith("{{range .Config.Env}}"):
         out(world.get("env", []))
+# bin/burrow-update --prune-only (core task 01a25c59 stage 5): images by ID.
+images = world.get("images", {})
+def save():
+    with open(os.environ["FAKE_WORLD"], "w") as h:
+        json.dump(world, h)
+if args[:4] == ["image", "inspect", "--format", "{{.Id}}"]:
+    for iid, refs in images.items():
+        if args[4] in refs:
+            out([iid])
+    sys.exit(1)
+if args[:2] == ["image", "ls"]:
+    out([f"{iid} {r}" for iid, refs in images.items() for r in refs if r.startswith(args[-1] + "@")])
+if args[:2] == ["image", "rm"]:
+    for iid, refs in images.items():
+        if args[2] in refs and iid != "sha256:" + "f" * 64:  # never the running image
+            refs.remove(args[2])
+            save()
+            sys.exit(0)
+    sys.exit(1)
+if args[:1] == ["info"]:
+    sys.exit(1)
 if args[:2] == ["image", "inspect"]:
     out(world.get("repo_digests", []))
 if args[:2] == ["exec", "core-postgres"]:
@@ -189,6 +210,12 @@ class Rig:
             with open(path, "w", encoding="utf-8") as out:
                 out.write(f"#!{sys.executable}\n{body}")
             os.chmod(path, 0o755)
+        # bin/burrow-update (#!/usr/bin/env python3) runs under the test's own
+        # interpreter, never whatever python3 the host has first on PATH.
+        python3 = os.path.join(self.bin, "python3")
+        with open(python3, "w", encoding="utf-8") as out:
+            out.write(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        os.chmod(python3, 0o755)
         self.log = os.path.join(self.tmp, "log.jsonl")
         self.world_path = os.path.join(self.tmp, "world.json")
         self.world = {"image": f"{REPO}:core", "repo_digests": [RUNNING], "meetings": 0}
@@ -226,6 +253,10 @@ class Rig:
             timeout=60,
             check=False,
         )
+
+    def load_world(self):
+        with open(self.world_path, encoding="utf-8") as handle:
+            return json.load(handle)
 
     def calls(self, prog=None):
         if not os.path.exists(self.log):
@@ -388,6 +419,15 @@ class BootstrapTest(unittest.TestCase):
             text = rig.read(path)
             if path.endswith("compose.override.yaml"):
                 text = text.replace(f'    image: "{RUNNING}"\n', "")
+            if path.endswith("status.json"):
+                # burrow-update --prune-only (core task 01a25c59 stage 5) has
+                # run once and added its own keys; the rest is the render's.
+                status = json.loads(text)
+                self.assertEqual(status.pop("last_prune")["error"], None)
+                self.assertEqual(status.pop("updater")["version"], upd.UPDATER_VERSION)
+                status.pop("disk")
+                self.assertEqual(status, json.loads(rendered[path][0]), path)
+                continue
             self.assertEqual(text, rendered[path][0], path)
 
     def test_the_updater_accepts_what_it_wrote(self):
@@ -440,6 +480,92 @@ class BootstrapTest(unittest.TestCase):
             env = rig.read(templates.UPDATER_ENV)
             self.assertIn(f"\nCHANNEL={channel}\n", env)
             self.assertNotIn("# CHANNEL is pinned", env)
+
+    # -- a re-run on an install the updater manages (core task 01a25c59 stage 5) --
+
+    PREVIOUS = f"{REPO}@sha256:" + "9" * 64
+    STALE = tuple(f"{REPO}@sha256:" + c * 64 for c in "12345")
+    OLD_UPDATER = "#!/usr/bin/env python3\n# an updater from before self-update\n"
+
+    def managed(self, channel="edge"):
+        """An install the updater already manages: installed on ``channel``,
+        then the updater pinned core by digest (as every updater run does)."""
+        rig = Rig(self)
+        self.install(rig, "--channel", channel)
+        rig.world["image"] = RUNNING  # the override pins core by digest
+        return rig
+
+    def old_updater_and_stale_images(self, rig):
+        rig.write("/opt/burrow/bin/burrow-update", self.OLD_UPDATER)
+        rig.write("/var/lib/burrow-updater/state/previous_digest", self.PREVIOUS + "\n")
+        rig.world["images"] = {
+            "sha256:" + "f" * 64: [RUNNING],
+            "id-prev": [self.PREVIOUS],
+            **{f"id-stale-{i}": [ref] for i, ref in enumerate(self.STALE)},
+        }
+
+    def prune_calls(self, rig):
+        return [
+            c for c in rig.calls("docker") if c["argv"][1:3] in (["image", "ls"], ["image", "rm"])
+        ]
+
+    def test_rerun_keeps_the_existing_channel(self):
+        rig = self.managed("edge")
+        env = rig.read(templates.UPDATER_ENV)
+        rig.write(templates.UPDATER_ENV, env + "DISK_FLOOR_BYTES=1073741824\n")
+        self.old_updater_and_stale_images(rig)  # so the re-run has something to write
+        proc = self.install(rig)
+        env = rig.read(templates.UPDATER_ENV)
+        self.assertIn("\nCHANNEL=edge\n", env)
+        self.assertNotIn("CHANNEL=pinned", env)
+        self.assertNotIn("# CHANNEL is pinned", env)
+        self.assertIn("\nDISK_FLOOR_BYTES=1073741824\n", env)  # an operator's key is kept
+        self.assertIn("channel edge (kept)", proc.stdout)
+        # A fresh install with the same digest-pinned image still defaults to pinned.
+        fresh = Rig(self)
+        fresh.world["image"] = RUNNING
+        self.install(fresh)
+        self.assertIn("\nCHANNEL=pinned\n", fresh.read(templates.UPDATER_ENV))
+
+    def test_rerun_with_a_flag_changes_the_channel(self):
+        rig = self.managed("edge")
+        self.install(rig, "--channel", "stable")
+        self.assertIn("\nCHANNEL=stable\n", rig.read(templates.UPDATER_ENV))
+        self.install(rig, "--channel", "pinned")
+        self.assertIn("\nCHANNEL=pinned\n", rig.read(templates.UPDATER_ENV))
+
+    def test_rerun_replaces_an_old_updater_and_prunes(self):
+        rig = self.managed("edge")
+        self.old_updater_and_stale_images(rig)
+        self.install(rig)
+        self.assertEqual(rig.read("/opt/burrow/bin/burrow-update"), templates.updater_script())
+        self.assertEqual(rig.mode("/opt/burrow/bin/burrow-update"), 0o755)
+        left = {r for refs in rig.load_world()["images"].values() for r in refs}
+        self.assertEqual(left, {RUNNING, self.PREVIOUS})
+        removed = [c["argv"][3] for c in self.prune_calls(rig) if c["argv"][2] == "rm"]
+        self.assertEqual(sorted(removed), sorted(self.STALE))
+        status = json.loads(rig.read(upd.STATUS))
+        self.assertEqual(status["last_prune"], {"removed": 5, "kept": 2, "error": None})
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
+        self.assertIn("\nCHANNEL=edge\n", rig.read(templates.UPDATER_ENV))
+        # Re-running is a no-op: nothing to write, so no second prune.
+        calls = len(self.prune_calls(rig))
+        rig.world = rig.load_world()
+        proc = self.install(rig)
+        self.assertIn("no changes", proc.stdout)
+        self.assertEqual(len(self.prune_calls(rig)), calls)
+
+    def test_dry_run_does_not_prune(self):
+        rig = self.managed("edge")
+        self.old_updater_and_stale_images(rig)
+        before, calls = rig.snapshot(), len(self.prune_calls(rig))
+        proc = self.install(rig, "--dry-run")
+        self.assertIn("would write", proc.stdout)
+        self.assertIn("/opt/burrow/bin/burrow-update", proc.stdout)
+        self.assertIn("channel edge (kept)", proc.stdout)
+        self.assertEqual(len(self.prune_calls(rig)), calls)
+        self.assertEqual(rig.snapshot(), before)
+        self.assertEqual(rig.read("/opt/burrow/bin/burrow-update"), self.OLD_UPDATER)
 
     def test_default_channel_pinned_for_a_digest_or_commit_tag(self):
         for image in (f"{REPO}:core-0123abc", f"{REPO}:play-{'1' * 40}", RUNNING):

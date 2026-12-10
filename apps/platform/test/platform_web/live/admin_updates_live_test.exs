@@ -580,6 +580,35 @@ defmodule PlatformWeb.AdminUpdatesLiveTest do
       assert to in ["/admin", "/access-denied?module=admin"]
     end
 
+    # Task 01a25c59 stage 3: a run that refused the download below the
+    # free-disk floor.
+    test "low_disk renders its pill and keeps the held block", ctx do
+      write_status!(ctx.status_path, held_status())
+      assert {:opened, _} = sweep!(days_ago(2))
+
+      write_status!(
+        ctx.status_path,
+        held_status(%{
+          "last_result" => "low_disk",
+          "disk" => %{
+            "free_bytes" => 1_073_741_824,
+            "floor_bytes" => 4_294_967_296,
+            "low" => true
+          }
+        })
+      )
+
+      view = mount_root(ctx)
+
+      assert has_element?(
+               view,
+               ~s([data-role="updates-last-result"][data-result="low_disk"] .text-warning),
+               "not enough free disk to download the update"
+             )
+
+      assert has_element?(view, ~s(#held[data-role="updates-held"]))
+    end
+
     test "the 5 s refresh moves held to up to date without a remount", ctx do
       write_status!(ctx.status_path, held_status())
       assert {:opened, _} = sweep!(days_ago(3))

@@ -180,6 +180,8 @@ defmodule Platform.UpdatesTest do
                  :last_rollback,
                  :pending_irreversible,
                  :last_request,
+                 :disk,
+                 :updater,
                  :error
                ])
 
@@ -199,6 +201,71 @@ defmodule Platform.UpdatesTest do
       status = Updates.status()
       assert status.last_result == nil
       assert status.channel == nil
+    end
+
+    # Task 01a25c59 stage 3: the updater's free-disk floor.
+    test "normalize keeps disk and low_disk", ctx do
+      write_status!(ctx.status_path, %{
+        "last_result" => "low_disk",
+        "disk" => %{
+          "free_bytes" => 1_073_741_824,
+          "floor_bytes" => 4_294_967_296,
+          "low" => true,
+          "checked_at" => "2026-12-09T20:00:00Z",
+          "path" => "/var/lib/docker"
+        }
+      })
+
+      status = Updates.status()
+      assert status.last_result == "low_disk"
+      assert "low_disk" in Updates.last_results()
+
+      assert status.disk == %{
+               free_bytes: 1_073_741_824,
+               floor_bytes: 4_294_967_296,
+               low: true
+             }
+
+      # Wrong types read as nil, field by field; a non-map is nil.
+      write_status!(ctx.status_path, %{
+        "disk" => %{"free_bytes" => -1, "floor_bytes" => "4 GiB", "low" => "yes"}
+      })
+
+      assert Updates.status().disk == %{free_bytes: nil, floor_bytes: nil, low: nil}
+
+      write_status!(ctx.status_path, %{"disk" => "full"})
+      assert Updates.status().disk == nil
+
+      # An older updater writes no disk key at all.
+      write_status!(ctx.status_path)
+      assert Updates.status().disk == nil
+    end
+
+    # Task 01a25c59 stage 4: the updater replaces itself; it reports its version.
+    test "normalize keeps updater.version", ctx do
+      write_status!(ctx.status_path, %{
+        "updater" => %{
+          "version" => 3,
+          "available_version" => 4,
+          "replaced_at" => "2026-12-09T21:00:00Z",
+          "error" => "release updater version 2 is not newer"
+        }
+      })
+
+      assert Updates.status().updater == %{
+               version: 3,
+               error: "release updater version 2 is not newer"
+             }
+
+      assert Updates.health_summary().updater_version == 3
+
+      write_status!(ctx.status_path, %{"updater" => %{"version" => "3"}})
+      assert Updates.status().updater == %{version: nil, error: nil}
+
+      # An updater before version 2 writes no updater key at all.
+      write_status!(ctx.status_path)
+      assert Updates.status().updater == nil
+      assert Updates.health_summary().updater_version == nil
     end
 
     test "malformed JSON, a non-object and oversize are errors, never a crash", ctx do
@@ -241,7 +308,16 @@ defmodule Platform.UpdatesTest do
       summary = Updates.health_summary()
 
       assert summary |> Map.keys() |> Enum.sort() ==
-               [:auto_update, :channel, :held, :last_checked_at, :last_result, :last_rollback]
+               [
+                 :auto_update,
+                 :channel,
+                 :disk,
+                 :held,
+                 :last_checked_at,
+                 :last_result,
+                 :last_rollback,
+                 :updater_version
+               ]
 
       assert summary.last_rollback == %{
                at: "2026-11-07T03:10:00Z",

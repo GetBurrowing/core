@@ -64,6 +64,8 @@ It stops without writing anything when a meeting is live (exit code 3; run it ag
 
 If the owner has switched on vendor support access, the vendor's support can run the same command in a time-boxed root session instead of the owner running it with their own key.
 
+Run again on an install the updater already manages, the bootstrap refreshes `/opt/burrow/bin/burrow-update` and keeps the install's channel (and the optional `DISK_FLOOR_BYTES` and `UPDATER_SOURCE_URL` lines) unless `--channel` says otherwise. After it writes anything it runs `burrow-update --prune-only` once, which removes every core image except the running one and the rollback target. To refresh an install whose disk is full, fetch `bootstrap.sh` at a named commit and check its sha256 rather than pulling the image: see [`installer-updater-refresh.md`](../runbooks/installer-updater-refresh.md). From updater version 2 on the updater replaces itself from the channel release, so this is needed once per install.
+
 ## When to use it
 
 - **Bringing a new agent onto an install:** register the runtime, then run `burrow claude` (or another harness command) in the agent's folder.

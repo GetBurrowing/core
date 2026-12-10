@@ -10,10 +10,13 @@ replaced by a stdlib http.server that answers HEAD with Docker-Content-Digest
 behind an anonymous bearer token.
 """
 
+import ast
 import base64
 import contextlib
 import copy
+import errno
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -57,6 +60,7 @@ def digest(ch):
 
 D_OLD, D_NEW, D_OTHER, D_THIRD = digest("a"), digest("b"), digest("c"), digest("d")
 OLD, NEW, OTHER, THIRD = (f"{REPO}@{d}" for d in (D_OLD, D_NEW, D_OTHER, D_THIRD))
+STALE = f"{REPO}@{digest('5')}"
 
 FAKE_DOCKER = r"""
 import json, os, re, sys
@@ -96,10 +100,17 @@ def out(text, rc=0):
 running = world.get("running")
 cur = images.get(running) if running else None
 if argv[:3] == ["inspect", "--format", "{{.Image}}"]:
+    if world.get("inspect_fails"):
+        out("", 1)
     out(running + "\n") if running else out("", 1)
 if argv[:2] == ["image", "inspect"] and argv[3] == "{{json .RepoDigests}}":
     _, img = find(argv[4])
-    out(json.dumps(img["refs"]) + "\n") if img else out("", 1)
+    # "digests" overrides what RepoDigests shows (an image can be listed by a
+    # ref yet carry no RepoDigest for the configured repo).
+    out(json.dumps(img.get("digests", img["refs"])) + "\n") if img else out("", 1)
+if argv[:2] == ["image", "inspect"] and argv[3] == "{{.Id}}":
+    iid, _ = find(argv[4])
+    out(iid + "\n") if iid else out("", 1)
 if argv[:2] == ["image", "inspect"] and argv[3].startswith("{{index .Config.Labels"):
     _, img = find(argv[4])
     if not img:
@@ -120,6 +131,8 @@ if argv[:3] == ["exec", "core-postgres", "pg_dump"]:
     if world.get("pg_dump_fails"):
         out("", 1)
     out("PGDMP-fake")
+if argv[:3] == ["info", "--format", "{{.DockerRootDir}}"]:
+    out(world.get("docker_root", "/var/lib/docker") + "\n")
 if argv[0] == "pull":
     iid, _ = find(argv[1])
     remote = world.setdefault("remote", {})
@@ -152,10 +165,22 @@ if argv[:4] == ["compose", "up", "-d", "--no-deps"]:
         if kill_at == "after_switch":
             os.kill(os.getppid(), 9)
     out("")
+def familiar(name):
+    # docker shows a Docker Hub repository by its familiar name.
+    for prefix in ("docker.io/library/", "docker.io/"):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
 if argv[:2] == ["image", "ls"]:
+    assert argv[2:-1] == ["--no-trunc", "--digests", "--format",
+                          "{{.ID}} {{.Repository}}@{{.Digest}}"], argv
     repo = argv[-1]
-    refs = [r for img in images.values() for r in img["refs"] if r.startswith(repo + "@")]
-    out("".join(r + "\n" for r in refs))
+    rows = []
+    for iid, img in images.items():
+        rows += [f"{iid} {familiar(r)}" for r in img["refs"] if r.startswith(repo + "@")]
+        if img.get("none_repo") == repo:
+            rows.append(f"{iid} {familiar(repo)}@<none>")
+    out("".join(r + "\n" for r in rows))
 if argv[:2] == ["image", "rm"]:
     iid, img = find(argv[2])
     if not iid or iid == running or argv[2] not in img["refs"]:
@@ -171,46 +196,107 @@ out("unhandled\n", 99)
 """
 
 
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
+
+
+def sha(body):
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
 class FakeRegistry:
-    """HEAD /v2/<path>/manifests/<tag> behind an anonymous bearer token."""
+    """An OCI registry behind an anonymous bearer token.
+
+    HEAD /v2/<path>/manifests/<tag> answers Docker-Content-Digest; GET
+    manifests (by tag or digest) serves stored bytes; GET blobs answers 307 to
+    a blob store path (/storage/<digest>) that records whether an
+    Authorization header arrived. ``tamper`` maps a digest to bytes served in
+    its place (bytes that do not hash to the requested digest).
+    """
 
     def __init__(self):
         self.tags = {}
+        self.manifests = {}  # digest -> (media type, bytes)
+        self.blobs = {}  # digest -> bytes
+        self.tamper = {}  # digest -> bytes served instead
         self.requests = []
+        self.blob_auth = []  # Authorization on /v2/.../blobs/<d> (before the redirect)
+        self.storage_auth = []  # Authorization on /storage/<d> (after it)
         registry = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
+            def send_body(self, body, content_type=None):
+                self.send_response(200)
+                if content_type:
+                    self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command == "GET":
+                    self.wfile.write(body)
+
+            def authorized(self):
+                if self.headers.get("Authorization") == "Bearer anon-token":
+                    return True
+                self.send_response(401)
+                realm = f"http://127.0.0.1:{registry.port}/token"
+                self.send_header(
+                    "WWW-Authenticate",
+                    f'Bearer realm="{realm}",service="fake",scope="repository:acme/core:pull"',
+                )
+                self.end_headers()
+                return False
+
+            def not_found(self):
+                self.send_response(404)
+                self.end_headers()
+
             def do_GET(self):
                 registry.requests.append(("GET", self.path))
                 if self.path.startswith("/token"):
-                    body = json.dumps({"token": "anon-token"}).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                    self.send_body(json.dumps({"token": "anon-token"}).encode())
                     return
+                m = re.match(r"^/storage/(sha256:[0-9a-f]{64})$", self.path)
+                if m:
+                    registry.storage_auth.append(self.headers.get("Authorization"))
+                    dg = m.group(1)
+                    if dg not in registry.blobs:
+                        return self.not_found()
+                    return self.send_body(registry.tamper.get(dg, registry.blobs[dg]))
+                m = re.match(r"^/v2/(.+)/blobs/(sha256:[0-9a-f]{64})$", self.path)
+                if m:
+                    registry.blob_auth.append(self.headers.get("Authorization"))
+                    if not self.authorized():
+                        return
+                    self.send_response(307)
+                    location = f"http://127.0.0.1:{registry.port}/storage/{m.group(2)}"
+                    self.send_header("Location", location)
+                    self.end_headers()
+                    return
+                m = re.match(r"^/v2/(.+)/manifests/([^/]+)$", self.path)
+                if m:
+                    if not self.authorized():
+                        return
+                    ref = m.group(2)
+                    dg = ref if ref.startswith("sha256:") else registry.tags.get(ref)
+                    if dg not in registry.manifests:
+                        return self.not_found()
+                    media, body = registry.manifests[dg]
+                    return self.send_body(registry.tamper.get(dg, body), media)
                 self.send_response(405)
                 self.end_headers()
 
             def do_HEAD(self):
                 registry.requests.append(("HEAD", self.path))
-                if self.headers.get("Authorization") != "Bearer anon-token":
-                    self.send_response(401)
-                    realm = f"http://127.0.0.1:{registry.port}/token"
-                    self.send_header(
-                        "WWW-Authenticate",
-                        f'Bearer realm="{realm}",service="fake",scope="repository:acme/core:pull"',
-                    )
-                    self.end_headers()
+                if not self.authorized():
                     return
                 m = re.match(r"^/v2/(.+)/manifests/([^/]+)$", self.path)
                 found = m and registry.tags.get(m.group(2))
                 if not found:
-                    self.send_response(404)
-                    self.end_headers()
+                    self.not_found()
                     return
                 self.send_response(200)
                 self.send_header("Docker-Content-Digest", found)
@@ -227,6 +313,60 @@ class FakeRegistry:
 
     def heads(self):
         return [p for m, p in self.requests if m == "HEAD"]
+
+    def gets(self, kind):
+        """GET paths of ``kind`` ("manifests" or "blobs") under /v2."""
+        return [p for m, p in self.requests if m == "GET" and f"/{kind}/" in p]
+
+    def config_blob(self, labels):
+        body = json.dumps(
+            {"architecture": "amd64", "os": "linux", "config": {"Labels": labels}}
+        ).encode()
+        self.blobs[sha(body)] = body
+        return sha(body)
+
+    def arch_manifest(self, config_digest, arch, layers=(1000, 2000)):
+        body = json.dumps({
+            "schemaVersion": 2,
+            "mediaType": OCI_MANIFEST,
+            "config": {"mediaType": OCI_CONFIG, "digest": config_digest, "size": 1},
+            "layers": [
+                {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                 "digest": digest(str(i)), "size": size}
+                for i, size in enumerate(layers)
+            ],
+            "annotations": {"arch": arch},
+        }).encode()  # fmt: skip
+        self.manifests[sha(body)] = (OCI_MANIFEST, body)
+        return sha(body)
+
+    def publish(self, tag, labels):
+        """A multi-arch release whose image config carries ``labels``.
+
+        Returns {"index", "config", <arch>: manifest digest}; the tag points
+        at the index, whose first entry is an attestation (unknown/unknown).
+        """
+        config = self.config_blob(labels)
+        out = {"config": config}
+        entries = [{
+            "mediaType": OCI_MANIFEST,
+            "digest": self.arch_manifest(self.config_blob({}), "attestation"),
+            "size": 1,
+            "platform": {"os": "unknown", "architecture": "unknown"},
+        }]  # fmt: skip
+        for arch in ("amd64", "arm64"):
+            out[arch] = self.arch_manifest(config, arch)
+            entries.append({
+                "mediaType": OCI_MANIFEST, "digest": out[arch], "size": 1,
+                "platform": {"os": "linux", "architecture": arch},
+            })  # fmt: skip
+        index = json.dumps(
+            {"schemaVersion": 2, "mediaType": OCI_INDEX, "manifests": entries}
+        ).encode()
+        self.manifests[sha(index)] = (OCI_INDEX, index)
+        out["index"] = sha(index)
+        self.tags[tag] = out["index"]
+        return out
 
 
 def env_text(channel="stable", flavour="core", repo=REPO, rollback="", health=0, stale=12):
@@ -316,7 +456,17 @@ class UpdaterCase(unittest.TestCase):
         with open(self.world_path) as h:
             return json.load(h)
 
-    def run_updater(self, mode="timer", now=1_000_000, extra_env=None, timeout=60, killed=False):
+    def run_updater(
+        self,
+        mode="timer",
+        now=1_000_000,
+        extra_env=None,
+        timeout=60,
+        killed=False,
+        rc=0,
+        script=UPDATER,
+        args=None,
+    ):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "BURROW_UPDATE_ROOT": self.root,
@@ -328,11 +478,11 @@ class UpdaterCase(unittest.TestCase):
             "FAKE_LOG": self.log_path,
         }
         env.update(extra_env or {})
-        argv = [sys.executable, "-I", UPDATER] + (["--mode", mode] if mode else [])
+        argv = [sys.executable, "-I", script] + (["--mode", mode] if mode else []) + (args or [])
         proc = subprocess.run(
             argv, env=env, capture_output=True, text=True, timeout=timeout, check=False
         )
-        self.assertEqual(proc.returncode, -9 if killed else 0, proc.stderr)
+        self.assertEqual(proc.returncode, -9 if killed else rc, proc.stderr)
         return self.status()
 
     def status(self):
@@ -565,14 +715,17 @@ class RenderTest(unittest.TestCase):
             supplied = os.path.join(tmp, "customer.env")
             with open(supplied, "w") as h:
                 h.write("BACKUP_ACCESS_KEY=fixture-a\nBACKUP_SECRET_KEY=fixture-b\n")
-            # Inline (the shape a preloaded hosted render still ships); a
-            # registry-sourced hosted render fetches its host scripts instead.
+            # Inline: the shape a preloaded hosted render ships, with the
+            # updater stub (core task 01a25c59 stage 3); a registry-sourced
+            # hosted render fetches its host scripts instead.
+            raw["images"]["source"] = "preloaded"
             rendered = build(
                 valid(raw),
                 registry_auth=DROPLET_AUTH,
                 customer_secrets=supplied,
-                host_files_inline=True,
+                host_files_ref="0123456789abcdef0123456789abcdef01234567",
             )
+        self.assertNotIn("burrow-host-files", rendered.files["user-data"][0])
         size = len(rendered.files["user-data"][0].encode())
         self.assertGreater(size, 32 * 1024)
         self.assertLessEqual(size, 64 * 1024 - 512)
@@ -682,9 +835,13 @@ class ChannelTest(UpdaterCase):
         self.assertEqual(self.registry.heads(), ["/v2/acme/core/manifests/core-stable"] * 2)
         self.assertIn(("GET", "/token?service=fake&scope=repository%3Aacme%2Fcore%3Apull"),
                       self.registry.requests)  # fmt: skip
-        self.assertFalse(
-            [r for r in self.registry.requests if "manifests" in r[1] and r[0] == "GET"]
-        )
+        # A check pulls nothing. The release metadata the self-update reads
+        # (stage 4) is fetched by digest, never by tag.
+        manifest_gets = [
+            r[1] for r in self.registry.requests if "manifests" in r[1] and r[0] == "GET"
+        ]
+        self.assertTrue(manifest_gets)  # positive control: it was read
+        self.assertEqual({p for p in manifest_gets}, {f"/v2/acme/core/manifests/{D_NEW}"})
 
     def test_edge_channel_and_play_flavour_name_the_tag(self):
         self.write_env(env_text(channel="edge", flavour="play"))
@@ -734,8 +891,12 @@ class SwitchTest(UpdaterCase):
         self.assertEqual(self.state("previous_digest"), OLD)
         self.assertEqual(self.override_image(), NEW)
         self.assertEqual(self.calls(["pull"])[0]["argv"], ["pull", NEW])
+        # The pinning run kept only the running image; the switch keeps the
+        # new running image and its rollback target.
         removed = [c["argv"][2] for c in self.calls(["image", "rm"])]
-        self.assertEqual(sorted(removed), sorted([OTHER, THIRD]))
+        self.assertEqual(sorted(removed), sorted([NEW, OTHER, THIRD]))
+        local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
+        self.assertEqual(local, {OLD, NEW})
 
     def test_health_requires_the_new_commit(self):
         self.world["images"]["id-new"]["health_commit"] = "c0ffee1"  # old code answering
@@ -869,9 +1030,10 @@ class IrreversibleTest(UpdaterCase):
         self.assertEqual(self.compose_ups(), [])
         self.assertIsNone(self.state("previous_digest"))
 
-    def test_a_held_install_keeps_one_pulled_image_and_its_rollback_target(self):
+    def test_a_hold_leaves_only_the_running_and_rollback_images(self):
         # The channel moves three times while the timer holds each crossing.
-        # Only the running image, previous_digest and the latest pull stay.
+        # Only the running image and previous_digest stay: the pulled
+        # candidate is deleted at the end of every held run.
         prev = f"{REPO}@{digest('9')}"
         releases = [f"{REPO}@{digest(ch)}" for ch in "ef1"]
         self.world["images"] = {
@@ -890,8 +1052,11 @@ class IrreversibleTest(UpdaterCase):
             status = self.run_updater(now=1_000_100 + 4_000 * i)
             self.assertEqual(status["last_result"], "held_irreversible")
             self.assertEqual(status["available"], {"digest": ref})
+            self.assertEqual(status["pending_irreversible"], [f"2026110{i}_b"])
             local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
-            self.assertEqual(local, {OLD, prev, ref})
+            self.assertEqual(local, {OLD, prev})
+            self.assertEqual(status["last_prune"], {"removed": 1, "kept": 2, "error": None})
+        self.assertEqual(len(self.calls(["pull"])), 3)
         self.assertEqual(self.compose_ups(), [])
         self.assertEqual(self.load_world()["running"], "id-old")
         # The rollback target survived the holds.
@@ -1381,19 +1546,912 @@ class DatabaseUntouchableTest(UpdaterCase):
                 os.environ["BURROW_UPDATE_DOCKER"] = old
 
 
+class PruneTest(UpdaterCase):
+    """prune_images (core task 01a25c59 stage 1).
+
+    After every run, whatever its result, the updater keeps the running image
+    and the rollback target BY IMAGE ID and removes every other configured
+    core ref, by ref. The assertions read the docker argv log, not only the
+    world: real docker and the fake both refuse to remove an image a
+    container uses, so world state alone cannot show that the updater never
+    asked.
+    """
+
+    def local_refs(self):
+        return {r for img in self.load_world()["images"].values() for r in img["refs"]}
+
+    def removed(self):
+        return [c["argv"][2] for c in self.calls(["image", "rm"])]
+
+    def previous_digest(self, ref):
+        self.write(self.p(f"{upd.STATE}/previous_digest"), ref + "\n")
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def test_prune_never_issues_rm_for_a_retained_id(self):
+        old2 = f"{REPO}@{digest('6')}"
+        pa, pb = f"{REPO}@{digest('7')}", f"{REPO}@{digest('8')}"
+        self.world["images"] = {
+            # The running image is listed by two refs; RepoDigests names one.
+            "id-old": dict(image(OLD, "c0ffee1"), refs=[OLD, old2], digests=[OLD]),
+            "id-prev": dict(image(pa, "9rev000"), refs=[pa, pb]),
+            "id-stale": image(STALE, "57a1e00"),
+        }
+        self.save_world()
+        self.previous_digest(pa)
+        self.registry.tags = {"core-stable": D_OLD}
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        removed = self.removed()
+        self.assertEqual(set(removed) & {OLD, old2, pa, pb}, set())
+        self.assertEqual(removed, [STALE])  # positive control: prune did remove
+        self.assertEqual(status["last_prune"], {"removed": 1, "kept": 4, "error": None})
+
+    def test_prune_keeps_the_running_image_with_no_repo_digest(self):
+        r2 = f"{REPO}@{digest('6')}"
+        self.world["running"] = "id-run"
+        self.world["images"] = {
+            # RepoDigests is empty; the same ID is still listed as R2.
+            "id-run": dict(image(r2, "c0ffee1"), digests=[]),
+            "id-stale": image(STALE, "57a1e00"),
+        }
+        self.save_world()
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "not_pinnable")
+        self.assertNotIn(r2, self.removed())
+        self.assertIn(r2, self.local_refs())
+        self.assertEqual(self.removed(), [STALE])
+        self.assertEqual(status["last_prune"], {"removed": 1, "kept": 1, "error": None})
+
+    def test_prune_keeps_the_rollback_image_by_id(self):
+        pa, pb = f"{REPO}@{digest('7')}", f"{REPO}@{digest('8')}"
+        self.world["images"]["id-prev"] = dict(image(pa, "9rev000"), refs=[pa, pb])
+        self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+        self.save_world()
+        self.previous_digest(pa)
+        self.registry.tags = {"core-stable": D_OLD}
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        self.assertEqual({pa, pb} & set(self.removed()), set())
+        self.assertLessEqual({pa, pb}, self.local_refs())
+        self.assertEqual(sorted(self.removed()), sorted([NEW, OTHER, STALE]))
+
+    def test_prune_removes_nothing_when_the_container_cannot_be_inspected(self):
+        for case in ("no_container", "inspect_fails"):
+            with self.subTest(case=case):
+                self.fresh()
+                self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+                if case == "no_container":
+                    self.world["running"] = None
+                else:
+                    self.world["inspect_fails"] = True
+                self.save_world()
+                before = self.local_refs()
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], "not_pinnable")
+                self.assertEqual(self.calls(["image", "rm"]), [])
+                self.assertEqual(self.calls(["image", "ls"]), [])
+                self.assertEqual(self.local_refs(), before)
+                prune = status["last_prune"]
+                self.assertEqual((prune["removed"], prune["kept"]), (0, 0))
+                self.assertIn("could not be inspected", prune["error"])
+
+    def drive(self, result):
+        """Set this world up to end in ``result``; returns (mode, request, rc)."""
+        images = self.world["images"]
+        mode, request, rc = "timer", None, 0
+        if result == "up_to_date":
+            self.registry.tags = {"core-stable": D_OLD}
+        elif result == "held_irreversible":
+            images["id-old"]["irreversible"] = ["20260101_a"]
+            images["id-new"]["irreversible"] = ["20260101_a", "20261101_b"]
+        elif result == "checked":
+            mode, request = "path", "check"
+        elif result == "no_release_on_channel":
+            self.registry.tags = {}
+        elif result == "deferred_meeting_live":
+            self.world["psql"] = [[0, "1"]]
+        elif result == "refused":
+            mode, request = "path", "rollback"  # no previous_digest
+        elif result == "pinned":
+            self.write_env(env_text(channel="pinned"))
+        elif result == "not_pinnable":
+            images["id-old"]["digests"] = []
+        elif result == "rolled_back":
+            images["id-new"]["health"] = "unhealthy"
+        elif result == "rollback_failed":
+            images["id-new"]["health"] = "unhealthy"
+            images["id-old"]["health_ok"] = False
+        elif result == "failed_rollback_blocked":
+            images["id-new"]["irreversible"] = ["20261101_b"]
+            images["id-new"]["health"] = "unhealthy"
+            mode, request = "path", "update"
+        elif result == "database_untouchable":
+            # The running image is in a rollback repo whose name db_safe reads
+            # as the database's: irreversible_list(current) raises Refused.
+            legacy = "registry.example.test/acme/pgvector-legacy"
+            images["id-old"]["refs"] = [f"{legacy}@{D_OLD}"]
+            self.write_env(env_text(rollback=legacy))
+            rc = 1
+        return mode, request, rc
+
+    def test_prune_runs_after_every_result(self):
+        results = [
+            "ok", "up_to_date", "held_irreversible", "checked", "no_release_on_channel",
+            "deferred_meeting_live", "refused", "pinned", "not_pinnable", "rolled_back",
+            "rollback_failed", "failed_rollback_blocked", "database_untouchable",
+        ]  # fmt: skip
+        # The prune, then the disk measurement (stage 3), close every run.
+        prune_calls = (["inspect", "--format"], ["image", "inspect"], ["image", "ls"],
+                       ["image", "rm"], ["info", "--format"])  # fmt: skip
+        for result in results:
+            with self.subTest(result=result):
+                self.fresh()
+                self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+                mode, request, rc = self.drive(result)
+                self.save_world()
+                if request:
+                    self.request(request)
+                status = self.run_updater(mode=mode, rc=rc)
+                if result == "database_untouchable":
+                    self.assertEqual(status["error"], "database_untouchable")
+                else:
+                    self.assertEqual(status["last_result"], result)
+                self.assertIn(STALE, self.removed())
+                self.assertNotIn(STALE, self.local_refs())
+                self.assertIsNone(status["last_prune"]["error"])
+                self.assertGreaterEqual(status["last_prune"]["removed"], 1)
+                # The prune is the run's last act: after its first `image ls`
+                # nothing but prune calls follow.
+                calls = [c["argv"] for c in self.calls() if c["tool"] == "docker"]
+                ls_at = calls.index(next(a for a in calls if a[:2] == ["image", "ls"]))
+                for argv in calls[ls_at:]:
+                    self.assertIn(argv[:2], prune_calls, argv)
+
+    def test_prune_skips_a_none_digest_row_and_foreign_repos(self):
+        legacy_stale = f"{LEGACY}@{digest('4')}"
+        foreign = f"ghcr.io/other/core@{D_THIRD}"
+        self.write_env(env_text(rollback=LEGACY))
+        self.world["images"] = {
+            "id-old": image(OLD, "c0ffee1"),
+            "id-none": dict(image(None, "n0ne000"), none_repo=REPO),
+            "id-foreign": image(foreign, "f0re190"),
+            "id-legacy": image(legacy_stale, "1egacy0"),  # listed as acme/legacy-core@
+        }
+        self.save_world()
+        self.registry.tags = {"core-stable": D_OLD}
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        # Both configured repos were listed; the Docker Hub one by its full name.
+        self.assertEqual([c["argv"][-1] for c in self.calls(["image", "ls"])], [REPO, LEGACY])
+        self.assertEqual(self.removed(), [legacy_stale])
+        world = self.load_world()["images"]
+        self.assertIn("id-none", world)
+        self.assertEqual(world["id-foreign"]["refs"], [foreign])
+        ref_re = re.compile(rf"^({re.escape(REPO)}|{re.escape(LEGACY)})@sha256:[0-9a-f]{{64}}$")
+        for argv in (c["argv"] for c in self.calls(["image", "rm"])):
+            self.assertRegex(argv[2], ref_re)  # never a bare ID, never <none>
+        self.assertEqual(status["last_prune"], {"removed": 1, "kept": 1, "error": None})
+
+
+class LabelTest(UpdaterCase):
+    """A hold decided from release labels, without a pull (core task 01a25c59 stage 2).
+
+    The release names its irreversible migrations in an image config label;
+    the updater reads the config over the registry API (every hop
+    sha256-verified) and holds without pulling. Without the label it pulls,
+    reads the file, and caches the verdict for that digest.
+    """
+
+    CROSSING = "v1:20260101_a,20261101_b"
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def release(self, labels, irreversible=("20260101_a", "20261101_b")):
+        """Publish a release with ``labels``; its image is in the registry only."""
+        rel = self.registry.publish("core-stable", labels)
+        ref = f"{REPO}@{rel['index']}"
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.world.setdefault("remote", {})["id-rel"] = image(ref, "re1ea5e", list(irreversible))
+        self.save_world()
+        return rel, ref
+
+    def runs_naming(self, ref):
+        return [c["argv"] for c in self.calls(["run"]) if ref in c["argv"]]
+
+    def local_refs(self):
+        return {r for img in self.load_world()["images"].values() for r in img["refs"]}
+
+    def test_a_hold_decided_from_labels_pulls_nothing(self):
+        rel, ref = self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING, upd.REVISION_LABEL: "x"})
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(status["available"], {"digest": ref})
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.runs_naming(ref), [])
+        # Positive control: the running image's list was read (locally).
+        self.assertEqual(len(self.runs_naming(OLD)), 1)
+        base = "/v2/acme/core"
+        self.assertEqual(
+            self.registry.gets("manifests"),
+            [f"{base}/manifests/{rel['index']}"] * 2
+            + [f"{base}/manifests/{rel[upd.host_arch()]}"] * 2,
+        )  # each GET: 401, then the same GET with the anonymous token
+        self.assertEqual(self.registry.gets("blobs"), [f"{base}/blobs/{rel['config']}"] * 2)
+        # The next run reads the release once more from the cache: no registry GET.
+        status = self.run_updater(now=1_004_000)
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(len(self.registry.gets("manifests")), 4)
+        self.assertEqual(self.calls(["pull"]), [])
+
+    def test_a_labelled_release_with_no_crossing_pulls_and_switches(self):
+        _, ref = self.release({upd.IRREVERSIBLE_LABEL: "v1:20260101_a"}, ["20260101_a"])
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", ref]])
+        self.assertEqual(self.runs_naming(ref), [])  # decided from the label
+        self.assertEqual(self.load_world()["running"], "id-rel")
+
+    def test_an_unlabelled_release_is_pulled_decided_and_deleted(self):
+        rel, ref = self.release({upd.REVISION_LABEL: "x"})
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(len(self.calls(["pull"])), 1)
+        self.assertEqual(len(self.runs_naming(ref)), 1)
+        self.assertNotIn(ref, self.local_refs())  # prune deleted the candidate
+        verdict = json.loads(self.read(self.p(f"{upd.STATE}/meta.json")))["verdict"]
+        self.assertEqual(verdict["digest"], rel["index"])
+        # Same digest an hour later: the verdict holds it, no pull.
+        status = self.run_updater(now=1_004_000)
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(len(self.calls(["pull"])), 1)
+        self.assertNotIn(ref, self.local_refs())
+
+    def test_an_empty_label_is_absent_not_empty(self):
+        for value, want, pulls, file_reads in (
+            ("", "held_irreversible", 1, 1),  # absent: pull and read the file
+            ("v1:", "ok", 1, 0),  # a real empty list: no crossing, no file read
+        ):
+            with self.subTest(label=value):
+                self.fresh()
+                _, ref = self.release({upd.IRREVERSIBLE_LABEL: value})
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], want)
+                self.assertEqual(len(self.calls(["pull"])), pulls)
+                self.assertEqual(len(self.runs_naming(ref)), file_reads)
+        self.assertIsNone(upd.parse_irreversible_label(""))
+        self.assertIsNone(upd.parse_irreversible_label(None))
+        self.assertIsNone(upd.parse_irreversible_label("v2:20260101_a"))
+        self.assertEqual(upd.parse_irreversible_label("v1:"), set())
+        self.assertEqual(upd.parse_irreversible_label("v1:a,b"), {"a", "b"})
+
+    def test_bytes_that_do_not_match_the_digest_are_ignored(self):
+        # The served bytes claim no crossing; the real release crosses. They
+        # must never be trusted: the updater falls back to the pull path.
+        for hop in ("manifest", "config"):
+            with self.subTest(hop=hop):
+                self.fresh()
+                rel, ref = self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING})
+                lie = {upd.IRREVERSIBLE_LABEL: "v1:20260101_a"}
+                if hop == "config":
+                    body = json.dumps(
+                        {"architecture": "amd64", "os": "linux", "config": {"Labels": lie}}
+                    ).encode()
+                    self.registry.tamper[rel["config"]] = body
+                else:
+                    forged = self.registry.arch_manifest(
+                        self.registry.config_blob(lie), upd.host_arch()
+                    )
+                    arch_digest = rel[upd.host_arch()]
+                    self.registry.tamper[arch_digest] = self.registry.manifests[forged][1]
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], "held_irreversible")
+                self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+                self.assertEqual(len(self.calls(["pull"])), 1)
+                self.assertEqual(len(self.runs_naming(ref)), 1)
+                meta = json.loads(self.read(self.p(f"{upd.STATE}/meta.json")))
+                self.assertNotIn("release", meta)
+
+    def test_the_blob_redirect_drops_the_authorization_header(self):
+        self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING})
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        # Positive control: the registry's blob GET carried the token.
+        self.assertIn("Bearer anon-token", self.registry.blob_auth)
+        self.assertEqual(self.registry.storage_auth, [None])
+
+    def test_update_now_still_pulls_and_crosses_after_a_dump(self):
+        _, ref = self.release({upd.IRREVERSIBLE_LABEL: self.CROSSING})
+        self.request("update")
+        status = self.run_updater(mode="path")
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", ref]])
+        self.assertEqual(len(self.calls(["exec", "core-postgres", "pg_dump"])), 1)
+        dump_at = next(i for i, c in enumerate(self.calls()) if "pg_dump" in c["argv"])
+        up_at = next(i for i, c in enumerate(self.calls()) if c["argv"][:2] == ["compose", "up"])
+        self.assertLess(dump_at, up_at)
+        self.assertEqual(self.load_world()["running"], "id-rel")
+        self.request("rollback", request_id="r2")
+        status = self.run_updater(mode="path", now=1_000_100)
+        self.assertEqual(status["last_request"]["reason"], "rollback_blocked_irreversible")
+
+    def test_there_is_one_registry_client(self):
+        # One token flow, one HTTP client: resolve_digest and release_config
+        # both go through registry_request (architecture review, stage 2).
+        with open(UPDATER, encoding="utf-8") as h:
+            tree = ast.parse(h.read())
+        funcs = {n.name: ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+        def using(text):
+            # A function's own `def name(` line is not a use of it.
+            return {name for name, src in funcs.items() if text in src and text != f"{name}("}
+
+        self.assertEqual(using("urllib.request."), {"_bearer", "_http"})
+        self.assertEqual(using("urlopen"), {"_bearer"})
+        self.assertEqual(using("_bearer("), {"registry_request"})
+        self.assertEqual(using("WWW-Authenticate"), {"registry_request"})
+        # One HTTP client (_http): the registry client, its redirect rule and
+        # the self-update fetch (core task 01a25c59 stage 4), never a second.
+        self.assertEqual(
+            using("_http("), {"registry_request", "_follow_redirect", "fetch_verified"}
+        )
+        self.assertIn("verify_digest(", funcs["fetch_verified"])
+        self.assertIn("fetch_verified(", funcs["self_update"])
+        self.assertIn("registry_request(", funcs["resolve_digest"])
+        self.assertIn("_get_verified(", funcs["release_config"])
+        self.assertIn("registry_request(", funcs["_get_verified"])
+        self.assertIn("verify_digest(", funcs["_get_verified"])
+
+
+class StubTest(UpdaterCase):
+    """bin/burrow-update as the stub an inline render embeds (core task 01a25c59 stage 3).
+
+    The stub downloads the full updater (curl, as the host-files fetch does),
+    checks its sha256 against the pin the render wrote, installs it over
+    itself atomically and hands the run to it. It never runs or installs a
+    file whose sha256 is not the pin.
+    """
+
+    REF = "0123456789abcdef0123456789abcdef01234567"
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which("curl") is None:
+            self.skipTest("needs curl")
+        self.served = {}
+        self.source_requests = []
+        served, requests = self.served, self.source_requests
+
+        class Source(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                body = served.get(self.path)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.source = ThreadingHTTPServer(("127.0.0.1", 0), Source)
+        threading.Thread(target=self.source.serve_forever, daemon=True).start()
+        self.addCleanup(self.source.server_close)
+        self.addCleanup(self.source.shutdown)
+        self.stub = templates.updater_stub_script(self.REF, "https://source.example.test/core")
+        self.bin = self.p(f"{templates.INSTALL_ROOT}/{templates.UPDATER_BIN}")
+        self.write(self.bin, self.stub)
+        os.chmod(self.bin, 0o755)
+        self.path = f"/{self.REF}/deployment/installer/updater/burrow_update.py"
+        with open(UPDATER, "rb") as h:
+            self.full = h.read()
+
+    def run_stub(self, rc=0):
+        url = f"http://127.0.0.1:{self.source.server_address[1]}{self.path}"
+        return self.run_updater(script=self.bin, extra_env={"BURROW_UPDATE_STUB_URL": url}, rc=rc)
+
+    def leftovers(self):
+        return [n for n in os.listdir(os.path.dirname(self.bin)) if ".tmp." in n]
+
+    def test_the_render_pins_the_updater_sha256(self):
+        sha = hashlib.sha256(self.full).hexdigest()
+        self.assertIn(f'SHA256 = "{sha}"', self.stub)
+        url = f"https://source.example.test/core/{self.REF}/deployment/installer/updater/"
+        self.assertIn(f'SOURCE_URL = "{url}burrow_update.py"', self.stub)
+        self.assertNotIn("@SHA256@", self.stub)
+
+    def test_stub_installs_the_verified_updater_and_hands_off(self):
+        self.served[self.path] = self.full
+        status = self.run_stub()
+        with open(self.bin, "rb") as h:
+            self.assertEqual(h.read(), self.full)
+        self.assertEqual(stat.S_IMODE(os.stat(self.bin).st_mode), 0o755)
+        self.assertEqual(self.leftovers(), [])
+        # The full updater ran this same run: a forward to NEW, and it reports
+        # its own version (the stub alone reports 0).
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
+        self.assertEqual(self.load_world()["running"], "id-new")
+        # The next run is the full updater itself: no second download.
+        self.run_updater(script=self.bin, now=1_004_000)
+        self.assertEqual(self.source_requests, [self.path])
+
+    def test_stub_refuses_an_updater_whose_sha256_does_not_match(self):
+        for case, body in (
+            ("tampered", self.full + b"# not the pinned bytes\n"),
+            ("missing", None),
+        ):
+            with self.subTest(case=case):
+                self.served.clear()
+                if body is not None:
+                    self.served[self.path] = body
+                if os.path.exists(self.log_path):
+                    os.unlink(self.log_path)
+                self.run_stub(rc=75)
+                with open(self.bin, encoding="utf-8") as h:
+                    self.assertEqual(h.read(), self.stub)  # untouched
+                self.assertEqual(self.leftovers(), [])
+                self.assertEqual(self.calls(), [])  # nothing of it ran
+                error = self.status()["error"]
+                self.assertEqual(self.status()["updater"]["version"], 0)
+                want = "sha256 mismatch" if body is not None else "download failed"
+                self.assertIn("updater_fetch_failed", error)
+                self.assertIn(want, error)
+        # The next run, once the right bytes are served, installs and hands off.
+        self.served[self.path] = self.full
+        self.assertEqual(self.run_stub()["last_result"], "ok")
+
+
+GIB = 1 << 30
+
+
+class DiskFloorTest(UpdaterCase):
+    """The free-disk floor before every pull (core task 01a25c59 stage 3).
+
+    BURROW_UPDATE_FREE_BYTES stands in for the measured free space; the
+    measurement itself (statvfs over docker's root and containerd's store)
+    is tested in-process below.
+    """
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def free(self, nbytes):
+        return {"BURROW_UPDATE_FREE_BYTES": str(nbytes)}
+
+    def test_low_disk_refuses_the_pull_and_reports_it(self):
+        status = self.run_updater(extra_env=self.free(GIB))
+        self.assertEqual(status["last_result"], "low_disk")
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.compose_ups(), [])
+        disk = status["disk"]
+        self.assertEqual(
+            (disk["free_bytes"], disk["floor_bytes"], disk["low"]), (GIB, 4 * GIB, True)
+        )
+        self.assertIsNotNone(disk["checked_at"])
+        self.assertEqual(status["available"], {"digest": NEW})  # what it would have pulled
+        # Positive control: with room, the same run pulls and switches.
+        status = self.run_updater(now=1_004_000, extra_env=self.free(8 * GIB))
+        self.assertEqual(status["last_result"], "ok")
+        self.assertFalse(status["disk"]["low"])
+
+    def test_low_disk_refuses_a_requested_update(self):
+        self.request("update")
+        status = self.run_updater(mode="path", extra_env=self.free(GIB))
+        self.assertEqual(status["last_result"], "low_disk")
+        self.assertEqual(
+            status["last_request"], {"request_id": "r1", "result": "low_disk", "reason": "low_disk"}
+        )
+        self.assertEqual(self.calls(["pull"]), [])
+
+    def test_a_label_hold_on_low_disk_stays_held(self):
+        rel = self.registry.publish(
+            "core-stable", {upd.IRREVERSIBLE_LABEL: "v1:20260101_a,20261101_b"}
+        )
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.save_world()
+        status = self.run_updater(extra_env=self.free(GIB))
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["pending_irreversible"], ["20261101_b"])
+        self.assertEqual(status["available"], {"digest": f"{REPO}@{rel['index']}"})
+        self.assertTrue(status["disk"]["low"])
+        self.assertEqual(self.calls(["pull"]), [])
+
+    def test_disk_is_recorded_on_every_run(self):
+        drives = {
+            "up_to_date": lambda: self.registry.tags.update({"core-stable": D_OLD}),
+            "no_release_on_channel": lambda: self.registry.tags.clear(),
+            "pinned": lambda: self.write_env(env_text(channel="pinned")),
+            "not_pinnable": lambda: self.world["images"]["id-old"].update(digests=[]),
+            "ok": lambda: None,
+        }
+        for result, drive in drives.items():
+            with self.subTest(result=result):
+                self.fresh()
+                drive()
+                self.save_world()
+                status = self.run_updater(extra_env=self.free(8 * GIB))
+                self.assertEqual(status["last_result"], result)
+                disk = status["disk"]
+                self.assertEqual(disk["free_bytes"], 8 * GIB)
+                self.assertEqual(disk["floor_bytes"], 4 * GIB)
+                self.assertFalse(disk["low"])
+                self.assertEqual(sorted(disk), ["checked_at", "floor_bytes", "free_bytes", "low"])
+                # docker's data root was asked for on this run.
+                self.assertTrue(self.calls(["info", "--format", "{{.DockerRootDir}}"]))
+
+    def test_free_bytes_takes_the_smaller_of_docker_and_containerd_roots(self):
+        free = {"/var/lib/docker": 9 * GIB, "/var/lib/containerd": 2 * GIB}
+
+        def statvfs(path):
+            if path not in free:
+                raise FileNotFoundError(path)
+            return os.statvfs_result((4096, 4096, 0, 0, free[path] // 4096, 0, 0, 0, 0, 255))
+
+        env = {k: v for k, v in os.environ.items() if k not in ("BURROW_UPDATE_FREE_BYTES",
+                                                                "BURROW_UPDATE_ROOT")}  # fmt: skip
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(upd.os, "statvfs", side_effect=statvfs),
+        ):
+            self.assertEqual(upd.free_bytes(["/var/lib/docker", "/var/lib/containerd"]), 2 * GIB)
+            self.assertEqual(upd.free_bytes(["/var/lib/containerd", "/var/lib/docker"]), 2 * GIB)
+            self.assertEqual(upd.free_bytes(["/var/lib/docker"]), 9 * GIB)
+            # An unmeasurable path is skipped; nothing measured is unknown.
+            self.assertEqual(upd.free_bytes(["/nowhere", "/var/lib/docker"]), 9 * GIB)
+            self.assertIsNone(upd.free_bytes(["/nowhere"]))
+
+    def load_floor(self, value):
+        extra = "" if value is None else f"DISK_FLOOR_BYTES={value}\n"
+        self.write_env(env_text() + extra)
+        with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+            return upd.load_config()["disk_floor"]
+
+    def test_disk_floor_bytes_out_of_range_is_a_config_error(self):
+        self.assertEqual(self.load_floor(None), 4 * GIB)  # the default
+        self.assertEqual(self.load_floor(512 << 20), 512 << 20)  # the lowest accepted
+        self.assertEqual(self.load_floor(1 << 40), 1 << 40)  # the highest
+        for bad in ((512 << 20) - 1, 0, -1, (1 << 40) + 1, "lots", "4GiB", ""):
+            with self.subTest(value=bad), self.assertRaises(upd.ConfigError):
+                self.load_floor(bad)
+
+    def test_disk_floor_bytes_can_lower_the_floor(self):
+        # A small disk: 2 GiB free after the prune, the floor lowered to 1 GiB.
+        self.write_env(env_text() + f"DISK_FLOOR_BYTES={GIB}\n")
+        status = self.run_updater(extra_env=self.free(2 * GIB))
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual([c["argv"] for c in self.calls(["pull"])], [["pull", NEW]])
+        self.assertEqual(status["disk"]["floor_bytes"], GIB)
+        self.assertFalse(status["disk"]["low"])
+
+
+# (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
+# without a version bump fails test_updater_version_is_bumped_with_every_change:
+# bump UPDATER_VERSION, then put the new pair here.
+UPDATER_PIN = (2, "c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac")
+
+
+class SelfUpdateTest(UpdaterCase):
+    """The updater replaces itself from the channel release (core task 01a25c59 stage 4)."""
+
+    REV = "fedcba9876543210fedcba9876543210fedcba98"
+    CROSSING = "v1:20260101_a,20261101_b"
+
+    def setUp(self):
+        super().setUp()
+        self.served = {}
+        self.source_requests = []
+        served, requests = self.served, self.source_requests
+
+        class Source(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                body = served.get(self.path)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.source = ThreadingHTTPServer(("127.0.0.1", 0), Source)
+        threading.Thread(target=self.source.serve_forever, daemon=True).start()
+        self.addCleanup(self.source.server_close)
+        self.addCleanup(self.source.shutdown)
+        self.env = {"BURROW_UPDATE_SOURCE_URL": f"http://127.0.0.1:{self.source.server_address[1]}"}
+        self.path = f"/{self.REV}/{upd.UPDATER_REPO_PATH}"
+        with open(UPDATER, "rb") as h:
+            self.ours = h.read()
+        self.bin = self.p(upd.UPDATER_PATH)
+        self.write(self.bin, self.ours.decode())
+        os.chmod(self.bin, 0o755)
+        self.world["images"]["id-old"]["irreversible"] = ["20260101_a"]
+        self.save_world()
+
+    def versioned(self, version, tail=""):
+        text = self.ours.decode().replace(
+            f"UPDATER_VERSION = {upd.UPDATER_VERSION}\n", f"UPDATER_VERSION = {version}\n", 1
+        )
+        self.assertIn(f"UPDATER_VERSION = {version}\n", text)
+        return (text + tail).encode()
+
+    def release(self, body, served=None, irreversible=None, sha=None):
+        """A held release (label crossing) naming ``body`` as its updater."""
+        self.served[self.path] = body if served is None else served
+        labels = {
+            upd.IRREVERSIBLE_LABEL: self.CROSSING if irreversible is None else irreversible,
+            upd.REVISION_LABEL: self.REV,
+            upd.UPDATER_SHA_LABEL: sha or hashlib.sha256(body).hexdigest(),
+        }
+        rel = self.registry.publish("core-stable", labels)
+        ref = f"{REPO}@{rel['index']}"
+        self.world.setdefault("remote", {})["id-rel"] = image(ref, "re1ea5e", ["20260101_a"])
+        self.save_world()
+        return ref
+
+    def installed(self):
+        with open(self.bin, "rb") as h:
+            return h.read()
+
+    def run_held(self, **kwargs):
+        kwargs.setdefault("extra_env", self.env)
+        return self.run_updater(**kwargs)
+
+    def test_a_holding_install_replaces_its_own_updater(self):
+        newer = self.versioned(upd.UPDATER_VERSION + 1)
+        self.release(newer)
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.installed(), newer)
+        self.assertEqual(stat.S_IMODE(os.stat(self.bin).st_mode), 0o755)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.bin)) if ".tmp." in n], [])
+        updater = status["updater"]
+        self.assertEqual(updater["version"], upd.UPDATER_VERSION)
+        self.assertEqual(updater["available_version"], upd.UPDATER_VERSION + 1)
+        self.assertIsNotNone(updater["replaced_at"])
+        self.assertIsNone(updater["error"])
+        # The next run IS the replaced file: it reports the new version.
+        status = self.run_held(script=self.bin, now=1_004_000)
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION + 1)
+        self.assertIsNone(status["updater"]["error"])
+        self.assertEqual(self.source_requests, [self.path])  # fetched once
+
+    def test_a_sha_mismatch_leaves_the_updater_untouched(self):
+        newer = self.versioned(upd.UPDATER_VERSION + 1)
+        self.release(newer, served=newer + b"# not the labelled bytes\n")
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(self.installed(), self.ours)
+        self.assertIn("digest", status["updater"]["error"])
+        self.assertEqual(self.source_requests, [self.path])  # positive control: it fetched
+
+    def test_an_older_or_equal_version_is_never_installed(self):
+        for case, body in (
+            ("equal", self.versioned(upd.UPDATER_VERSION, "# same version, other bytes\n")),
+            ("older", self.versioned(upd.UPDATER_VERSION - 1)),
+        ):
+            with self.subTest(case=case):
+                self.registry.tags.clear()
+                self.release(body)
+                status = self.run_held()
+                self.assertEqual(status["last_result"], "held_irreversible")
+                self.assertEqual(self.installed(), self.ours)
+                self.assertIn("not newer", status["updater"]["error"])
+
+    def test_a_script_that_does_not_compile_is_never_installed(self):
+        broken = self.versioned(upd.UPDATER_VERSION + 1, "def broken(:\n    pass\n")
+        self.release(broken)
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")
+        self.assertEqual(self.installed(), self.ours)
+        self.assertIn("SyntaxError", status["updater"]["error"])
+
+    def test_an_updater_that_fails_its_self_test_is_never_installed(self):
+        # It compiles and is newer, but cannot start on this install.
+        text = self.versioned(upd.UPDATER_VERSION + 1).decode()
+        hook = "    if args.self_test:\n"
+        self.assertEqual(text.count(hook), 1)
+        broken = text.replace(hook, hook + "        sys.exit(3)\n").encode()
+        self.release(broken)
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")  # unchanged
+        self.assertEqual(self.installed(), self.ours)
+        self.assertEqual(status["updater"]["error"], "self_test_failed: exit 3")
+        self.assertEqual(status["updater"]["available_version"], upd.UPDATER_VERSION + 1)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.bin)) if ".tmp." in n], [])
+        self.assertEqual(self.source_requests, [self.path])  # positive control: it fetched
+
+    def test_self_test_reads_the_live_config_and_writes_nothing(self):
+        env = {"BURROW_UPDATE_ROOT": self.root, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        before = sorted(os.listdir(self.root))
+        proc = subprocess.run([sys.executable, "-I", UPDATER, "--self-test"], env=env,
+                              capture_output=True, text=True, timeout=30, check=False)  # fmt: skip
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sorted(os.listdir(self.root)), before)
+        self.assertFalse(os.path.exists(self.p(upd.LOCK)))
+        self.assertEqual(self.calls(), [])
+        self.write_env("CHANNEL=nightly\n")  # a config it cannot read: non-zero
+        proc = subprocess.run([sys.executable, "-I", UPDATER, "--self-test"], env=env,
+                              capture_output=True, text=True, timeout=30, check=False)  # fmt: skip
+        self.assertEqual(proc.returncode, 2)
+
+    def test_the_pinned_channel_never_self_updates(self):
+        self.release(self.versioned(upd.UPDATER_VERSION + 1))
+        self.write_env(env_text(channel="pinned"))
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "pinned")
+        self.request("update")
+        status = self.run_held(mode="path", now=1_000_100)
+        self.assertEqual(status["last_request"]["result"], "refused")
+        self.assertEqual(self.installed(), self.ours)
+        self.assertEqual(self.source_requests, [])
+        self.assertEqual(self.registry.requests, [])
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
+
+    def test_a_non_https_source_is_refused_outside_tests(self):
+        for url, ok in (
+            ("http://source.example.test/core", False),
+            ("ftp://source.example.test/core", False),
+            ("https://source.example.test/core", True),
+        ):
+            with self.subTest(url=url):
+                self.write_env(env_text() + f"UPDATER_SOURCE_URL={url}\n")
+                with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+                    if ok:
+                        cfg = upd.load_config()
+                        self.assertEqual(upd.updater_source_base(cfg), url)
+                    else:
+                        with self.assertRaises(upd.ConfigError):
+                            upd.load_config()
+        cfg = {"repo": "ghcr.io/acme/core", "updater_source": None}
+        clean = {k: v for k, v in os.environ.items() if k != "BURROW_UPDATE_SOURCE_URL"}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(
+                upd.updater_source_base(cfg), "https://raw.githubusercontent.com/acme/core"
+            )
+            self.assertIsNone(upd.updater_source_base(dict(cfg, repo=REPO)))
+        # The test-only override is loopback http or https, nothing else.
+        for url, want in (
+            ("http://source.example.test", None),
+            ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
+            ("https://source.example.test", "https://source.example.test"),
+        ):
+            with mock.patch.dict(os.environ, {"BURROW_UPDATE_SOURCE_URL": url}):
+                self.assertEqual(upd.updater_source_base(cfg), want)
+
+    def test_self_update_failure_does_not_change_the_result(self):
+        # A release that does not cross: the run switches whatever self-update does.
+        results = {}
+        for case in ("updater 404", "updater fine", "no updater labels"):
+            with self.subTest(case=case):
+                self.registry.close()
+                shutil.rmtree(self.tmp, ignore_errors=True)
+                self.setUp()
+                newer = self.versioned(upd.UPDATER_VERSION + 1)
+                ref = self.release(newer, irreversible="v1:20260101_a")
+                if case == "updater 404":
+                    self.served.clear()
+                if case == "no updater labels":
+                    rel = self.registry.publish(
+                        "core-stable", {upd.IRREVERSIBLE_LABEL: "v1:20260101_a"}
+                    )
+                    ref = f"{REPO}@{rel['index']}"
+                    self.world["remote"]["id-rel"] = image(ref, "re1ea5e", ["20260101_a"])
+                    self.save_world()
+                status = self.run_held()
+                results[case] = (status["last_result"], self.load_world()["running"])
+                self.assertEqual(results[case], ("ok", "id-rel"))
+                if case == "updater 404":
+                    self.assertIn("404", status["updater"]["error"])
+                    self.assertEqual(self.installed(), self.ours)
+
+    def test_updater_version_is_bumped_with_every_change(self):
+        sha = hashlib.sha256(self.ours).hexdigest()
+        self.assertEqual(
+            (upd.UPDATER_VERSION, sha),
+            UPDATER_PIN,
+            "burrow_update.py changed: bump UPDATER_VERSION, then update UPDATER_PIN",
+        )
+
+
+class PruneOnlyTest(UpdaterCase):
+    """``burrow-update --prune-only`` (core task 01a25c59 stage 5): what bootstrap.sh
+    runs once after a refresh. The prune and the disk measurement, nothing else."""
+
+    def test_prune_only_never_reads_the_registry_or_pulls(self):
+        prev = f"{REPO}@{digest('9')}"
+        self.world["images"]["id-prev"] = image(prev, "9rev000")
+        self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+        self.save_world()
+        self.write(self.p(f"{upd.STATE}/previous_digest"), prev + "\n")
+        self.drop("settings.json", {"auto_update": False})  # the inbox is not read
+        self.request("update")
+        status = self.run_updater(mode=None, args=["--prune-only"])
+        self.assertEqual(self.registry.requests, [])
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.compose_ups(), [])
+        self.assertEqual([c for c in self.calls() if c["tool"] == "systemctl"], [])
+        self.assertEqual(sorted(os.listdir(self.p(upd.INBOX))), ["request.json", "settings.json"])
+        removed = sorted(c["argv"][2] for c in self.calls(["image", "rm"]))
+        self.assertEqual(removed, sorted([NEW, OTHER, STALE]))
+        local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
+        self.assertEqual(local, {OLD, prev})
+        self.assertEqual(status["last_prune"], {"removed": 3, "kept": 2, "error": None})
+        self.assertEqual(status["last_result"], "never_run")  # no run happened
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
+        self.assertIn("disk", status)
+
+
+class AtomicWriteTest(unittest.TestCase):
+    def test_a_failed_atomic_write_leaves_no_temp_file(self):
+        # A full disk (ENOSPC) injected at each step of the write path, not a
+        # real full disk: the target keeps its bytes and no *.tmp.* remains.
+        tmp = tempfile.mkdtemp(prefix="burrow-update-atomic-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        enospc = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        steps = {
+            "write": ("write", enospc),
+            "short write, then ENOSPC": ("write", [3, enospc]),
+            "fsync": ("fsync", enospc),
+            "rename": ("replace", enospc),
+        }
+        for name in ("meta.json", "compose.override.yaml"):
+            target = os.path.join(tmp, name)
+            with open(target, "w") as h:
+                h.write("old\n")
+            for step, (func, effect) in steps.items():
+                with self.subTest(target=name, step=step):
+                    with (
+                        mock.patch.object(upd.os, func, side_effect=effect),
+                        self.assertRaises(OSError) as caught,
+                    ):
+                        upd.write_atomic(target, '{"new": "contents"}\n', 0o600)
+                    self.assertEqual(caught.exception.errno, errno.ENOSPC)
+                    with open(target) as h:
+                        self.assertEqual(h.read(), "old\n")
+                    self.assertEqual([n for n in os.listdir(tmp) if ".tmp." in n], [])
+        # Positive control: the same call without the fault replaces the file.
+        upd.write_atomic(os.path.join(tmp, "meta.json"), "new\n", 0o600)
+        with open(os.path.join(tmp, "meta.json")) as h:
+            self.assertEqual(h.read(), "new\n")
+        self.assertEqual(sorted(os.listdir(tmp)), ["compose.override.yaml", "meta.json"])
+
+
 class ScriptHygieneTest(unittest.TestCase):
     def test_stdlib_only(self):
         with open(UPDATER, encoding="utf-8") as h:
             source = h.read()
         imports = set(re.findall(r"^(?:import|from) ([a-z_.]+)", source, re.MULTILINE))
         allowed = {
-            "argparse", "fcntl", "json", "os", "re", "shutil", "stat", "subprocess", "sys",
-            "time", "urllib.error", "urllib.parse", "urllib.request",
+            "argparse", "fcntl", "hashlib", "json", "os", "platform", "re", "shutil", "stat",
+            "subprocess", "sys", "time", "urllib.error", "urllib.parse", "urllib.request",
         }  # fmt: skip
         self.assertEqual(imports - allowed, set())
 
     def test_every_result_is_named(self):
-        self.assertEqual(len(upd.RESULTS), 14)
+        self.assertEqual(len(upd.RESULTS), 15)
         with open(UPDATER, encoding="utf-8") as h:
             used = set(re.findall(r'self\.result\("([a-z_]+)"', h.read()))
         self.assertTrue(used <= set(upd.RESULTS), used - set(upd.RESULTS))

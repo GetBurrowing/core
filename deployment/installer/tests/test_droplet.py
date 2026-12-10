@@ -18,6 +18,7 @@ No test prints a key, a link or a code.
 
 import base64
 import contextlib
+import copy
 import gzip
 import hashlib
 import io
@@ -68,6 +69,8 @@ VAPID_PRE = "ExecStartPre=/opt/burrow/bin/burrow-vapid"
 DO_USER_DATA_MAX = 65536
 # 512 B under the cap: room for per-install values longer than a fixture's.
 DO_USER_DATA_GUARD = 65024
+# A fixture core commit (not a real one) for renders that pin host files.
+HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
 
 
 def valid(raw):
@@ -465,23 +468,33 @@ class DropletMeetingsRenderTest(unittest.TestCase):
                 handle.write(supplied.rstrip("\n") + "\n")
                 handle.write("BACKUP_ACCESS_KEY=" + "a" * 40 + "\n")
                 handle.write("BACKUP_SECRET_KEY=" + "b" * 60 + "\n")
-            # Inline: a hosted render fetches its host scripts at first boot
-            # (host_files.py), but a preloaded one, and any render made with
-            # host_files_inline, still carries them, so the inline shape stays
-            # the one this guard measures.
+            # A hosted render with registry images fetches its host scripts
+            # at first boot (host_files.py). The one hosted shape that keeps
+            # them inline is a preloaded one, which carries the updater STUB
+            # (task 01a25c59 stage 3): that is the shape this guard measures.
+            preloaded = copy.deepcopy(raw)
+            preloaded["images"]["source"] = "preloaded"
             worst = build(
-                valid(raw), registry_auth=DO_AUTH, customer_secrets=path, host_files_inline=True
+                valid(preloaded),
+                registry_auth=DO_AUTH,
+                customer_secrets=path,
+                host_files_ref=HOST_FILES_REF,
             )
+            # Comparison only, not guarded: the same plan with every host
+            # script inline and the FULL updater (host_files_inline, a
+            # test-only shape no provisioner sends).
+            comparison = build(
+                valid(raw), registry_auth=DO_AUTH, customer_secrets=path, host_files_inline=True
+            ).files["user-data"][0]
         user_data = worst.files["user-data"][0]
         self.assertIn(
             "s3-compatible", worst.files["compose.yaml"][0] + user_data
         )  # positive control
         size = len(user_data.encode("utf-8"))
-        self.assertGreater(size, len(self.files["user-data"].encode("utf-8")))
-        # The host updater is folded into this render now (task 01a1b7b6), so
-        # the guard below already counts it.
         self.assertIn('path: "/opt/burrow/bin/burrow-update"', user_data)  # positive control
+        self.assertNotIn("burrow-host-files", user_data)  # inline, not fetch mode
         self.assertLessEqual(size, DO_USER_DATA_GUARD)
+        self.assertLess(size, len(comparison.encode("utf-8")))
 
     def test_fixture_and_render_carry_no_install_identity(self):
         with open(DO_MEETINGS, encoding="utf-8") as handle:
