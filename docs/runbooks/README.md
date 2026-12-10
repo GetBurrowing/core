@@ -43,3 +43,9 @@ rollback, verification.
   collation-version check, `REINDEX` and `REFRESH COLLATION VERSION`
   (task `01a2557e`). Why the image is pinned, and why an existing install
   keeps its running database image (with one notice) until this is done.
+- [`installer-updater-refresh.md`](installer-updater-refresh.md)
+  — Move an existing install onto a current host updater once: fetch
+  `bootstrap.sh` at a named core commit and check its sha256 (never pull the
+  image for it), dry run, apply, read `updater.version` and `last_prune`
+  (task `01a25c59`). How the render's updater stub and self-update interact
+  with it, and what to do on a 100% full disk.

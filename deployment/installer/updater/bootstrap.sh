@@ -11,6 +11,15 @@
 # core image is a digest or a core-<sha>/play-<sha> tag), --auto-update on|off
 # (default on), --dry-run, --root <dir> (tests only: a prefix for every path).
 #
+# Re-run on an install the updater already manages (to refresh bin/burrow-update):
+# without --channel it KEEPS updater.env's CHANNEL, and the optional
+# DISK_FLOOR_BYTES and UPDATER_SOURCE_URL lines; without --auto-update it
+# leaves the auto-update setting alone. (The updater pins core by digest, so
+# the default above would otherwise read "pinned" and stop its updates.)
+# After a run that wrote anything (never with --dry-run) it runs
+# `burrow-update --prune-only` once, which removes every core image but the
+# running one and the rollback target.
+#
 # Refuses (exit 1, nothing written): not root; a pre-rename install directory
 # that is not a symlink (run burrow-migrate first); `-f` in the stack unit's ExecStart; a
 # compose.override.yaml it does not own; a core image that is not core or
@@ -151,7 +160,29 @@ for d in $DIGESTS; do
 done
 [ -n "$RUNNING" ] || die "$IMAGE_REF has no registry digest for $REPO (not pinnable)"
 
+# An updater.env the updater already reads: keep its CHANNEL unless --channel
+# says otherwise, and its optional keys always.
+ENV_FILE=$ROOT/etc/burrow-updater/updater.env
+OWN_ENV=0
+if [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] &&
+	grep -q '^# Read by /opt/burrow/bin/burrow-update only' "$ENV_FILE"; then
+	OWN_ENV=1
+fi
 WHY=
+KEPT=
+if [ -z "$CHANNEL" ] && [ "$OWN_ENV" = 1 ]; then
+	KEPT=$(sed -n 's/^CHANNEL=//p' "$ENV_FILE" | head -n 1)
+	case "$KEPT" in
+	stable|edge|candidate|pinned)
+		CHANNEL=$KEPT
+		if [ "$CHANNEL" = pinned ]; then
+			WHY=$(sed -n 's/^# CHANNEL is pinned: \([^|]*\)\.$/\1/p' "$ENV_FILE" | head -n 1)
+			WHY=${WHY:-kept from the existing updater.env}
+		fi
+		;;
+	*) KEPT= ;;
+	esac
+fi
 if [ -z "$CHANNEL" ]; then
 	CHANNEL=stable
 	if [ "$BY_DIGEST" = 1 ] || printf '%s\n' "$TAG" | grep -Eq '^(core|play)-[0-9a-f]{7,40}$'; then
@@ -804,6 +835,40 @@ def fetch_verified(url, sha256_hex, cap):
     return verify_digest(body, "sha256:" + sha256_hex)
 
 
+SELF_TEST_TIMEOUT_S = 30
+
+
+def self_test(text, target):
+    """Run ``text`` with ``--self-test`` from a temp file beside ``target``.
+
+    None when it exits 0; else why (``self_test_failed: ...``). The temp file
+    is removed whatever happens, a timeout included. An updater that compiles
+    but cannot start, or cannot read the live updater.env, never replaces a
+    working one (it could not self-update again).
+    """
+    tmp = f"{target}.tmp.selftest.{os.getpid()}"
+    try:
+        write_atomic(tmp, text, 0o700)
+        proc = subprocess.run(
+            [sys.executable, "-I", tmp, "--self-test"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=SELF_TEST_TIMEOUT_S,
+            check=False,
+        )
+        return None if proc.returncode == 0 else f"self_test_failed: exit {proc.returncode}"
+    except subprocess.TimeoutExpired:
+        return f"self_test_failed: no exit within {SELF_TEST_TIMEOUT_S}s"
+    except OSError as exc:
+        return f"self_test_failed: {exc}"
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def updater_source_base(cfg):
     """The https base self_update fetches from, or None (self-update off).
 
@@ -1385,7 +1450,15 @@ class Updater:
     def run(self):
         """One updater run; prune_images runs after it whatever the result,
         also when docker() raised Refused (main records that error)."""
-        # This file's version on every run; self_update fills in the rest.
+        self.note_version()
+        try:
+            self.run_once()
+        finally:
+            self.prune_images()
+            self.record_disk()
+
+    def note_version(self):
+        """status["updater"] with this file's version; self_update fills in the rest."""
         previous = self.status.get("updater") or {}
         self.status["updater"] = {
             "version": UPDATER_VERSION,
@@ -1393,11 +1466,19 @@ class Updater:
             "replaced_at": previous.get("replaced_at"),
             "error": None,
         }
-        try:
-            self.run_once()
-        finally:
-            self.prune_images()
-            self.record_disk()
+
+    def prune_only(self):
+        """``--prune-only``: the prune and the disk measurement, nothing else.
+
+        No inbox, no registry read, no pull, no switch: bootstrap.sh runs it
+        once after it installs or refreshes the updater, so a full disk is
+        freed at once rather than at the next timer run. Returns the number
+        of images removed.
+        """
+        self.note_version()
+        self.prune_images()
+        self.record_disk()
+        return self.status["last_prune"]["removed"]
 
     def run_once(self):
         if self.mode == "timer":
@@ -1581,8 +1662,9 @@ class Updater:
         Requires the revision label (40 hex) and burrow.updater.sha256 (64
         hex); fetches ``<source base>/<revision>/<repo path>`` (at most 512
         KiB), and installs it only when its sha256 is the label's, it
-        compiles, its UPDATER_VERSION is strictly greater than this one and
-        its bytes differ from the installed file. Takes effect at the next
+        compiles, its UPDATER_VERSION is strictly greater than this one, its
+        bytes differ from the installed file and it passes ``--self-test``
+        (it starts and reads the live updater.env). Takes effect at the next
         run (no re-exec). Records status["updater"]; never raises.
         """
         previous = self.status.get("updater") or {}
@@ -1622,6 +1704,11 @@ class Updater:
                 return
             if body == installed:
                 info["error"] = "release updater is already installed"
+                return
+            # Last: the new updater must start and read this install's config.
+            failed = self_test(text, path)
+            if failed:
+                info["error"] = failed
                 return
             write_atomic(path, text, 0o755)
             info["replaced_at"] = iso(now())
@@ -1734,7 +1821,26 @@ def main(argv=None):
         choices=("timer", "path"),
         help="default: path when started by burrow-updater.path ($TRIGGER_UNIT), else timer",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="load the live updater.env and state and exit: no lock, no writes, no network",
+    )
+    parser.add_argument(
+        "--prune-only",
+        action="store_true",
+        help="remove superseded core images and exit: no registry read, no pull, no switch",
+    )
     args = parser.parse_args(argv)
+    if args.self_test:
+        # What self_update runs on a candidate updater before installing it.
+        try:
+            Updater(load_config(), "timer")  # reads updater.env and state, writes nothing
+        except ConfigError as exc:
+            print(f"burrow-update: self-test: {exc}", file=sys.stderr)
+            return 2
+        print("burrow-update: self-test ok")
+        return 0
     mode = args.mode or ("path" if os.environ.get("TRIGGER_UNIT") == PATH_UNIT else "timer")
     os.makedirs(os.path.dirname(P(LOCK)), exist_ok=True)
     with open(P(LOCK), "a") as lock:
@@ -1746,6 +1852,13 @@ def main(argv=None):
             print(f"burrow-update: {exc}", file=sys.stderr)
             return 2
         updater = Updater(cfg, mode)
+        if args.prune_only:
+            try:
+                removed = updater.prune_only()
+            finally:
+                updater.save()
+            print(f"burrow-update: pruned {removed} image(s)")
+            return 0
         try:
             updater.run()
         except Refused as exc:
@@ -1875,6 +1988,9 @@ if [ -n "$WHY" ]; then
 else
 	emit_env | sed '/@@WHY@@/d' | fill >"$TMP/updater.env"
 fi
+if [ "$OWN_ENV" = 1 ]; then
+	grep -E '^(DISK_FLOOR_BYTES|UPDATER_SOURCE_URL)=' "$ENV_FILE" >>"$TMP/updater.env" || true
+fi
 emit_service | fill >"$TMP/service"
 emit_timer | fill >"$TMP/timer"
 emit_path | fill >"$TMP/path"
@@ -1953,7 +2069,7 @@ if [ "$CHANGES" = 0 ]; then
 	exit 0
 fi
 if [ "$DRY_RUN" = 1 ]; then
-	echo "$PROG: dry run: $CHANGES change(s), nothing written"
+	echo "$PROG: dry run: $CHANGES change(s), nothing written; channel $CHANNEL${KEPT:+ (kept)}"
 	exit 0
 fi
 APPLY=1
@@ -1961,4 +2077,12 @@ plan
 systemctl daemon-reload
 (cd "$INSTALL" && docker compose up -d --no-deps "$SERVICE")
 systemctl enable --now burrow-updater.timer burrow-updater.path
-echo "$PROG: installed: channel $CHANNEL, pinned to $RUNNING; auto-update ${AUTO_FLAG:-on}"
+# Free the disk now rather than at the next timer run: every core image but
+# the running one and the rollback target goes (no registry read, no pull).
+if BURROW_UPDATE_ROOT=$ROOT BURROW_UPDATE_DOCKER=$(command -v docker) \
+	"$INSTALL/bin/burrow-update" --prune-only; then
+	:
+else
+	echo "$PROG: warning: burrow-update --prune-only failed (exit $?); the next timer run prunes" >&2
+fi
+echo "$PROG: installed: channel $CHANNEL${KEPT:+ (kept)}, pinned to $RUNNING; auto-update ${AUTO_FLAG:-on}"

@@ -320,7 +320,7 @@ write_files:
       retry_max_delay=900
       # sha256 mode dest url
       files=(
-        '8d92592c6e0e64a4d6b8f870686f3bbf05d18608d9dc1fff727a99895bd141ab 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
+        'c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
         '6ac45006226cbfa476dabfb6607a96198bdcad8776b86161c9e53bc4d6a05c0f 0755 /opt/burrow/bin/burrow-migrate https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/migrate/suite-to-burrow.sh'
         'bac745c5f55118ac822b532804aa3a392367c8bea56c508912d5959ceece201e 0644 /etc/burrow-agent-host/versions.env https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/versions.env'
         '03fa158199b10a673b7351158467d0bf5d26a178b7a10cadb9a57fdacb103534 0440 /etc/sudoers.d/burrow-agents https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/sudoers-burrow-agents'

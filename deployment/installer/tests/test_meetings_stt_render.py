@@ -83,6 +83,7 @@ from burrow_install.validate import validate, warnings
 # updater STUB in place of the full updater (only bin/burrow-update changed).
 # The free-disk floor (same stage) moved the stub's pinned sha256 only.
 # Its stage 4 (the updater replaces itself) moved that pin and the stub's text.
+# Its stage 5 (burrow-update --prune-only and --self-test) moved that pin again.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -92,7 +93,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "850ba67884194b8277294e240310d0f4a0786dd81c896308ce090bd7c2f8e883",
+    ): "067660f656c736aa5dd41a2513bc56cec124bf0509f5a133dcd8a3665814417f",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

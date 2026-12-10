@@ -465,6 +465,7 @@ class UpdaterCase(unittest.TestCase):
         killed=False,
         rc=0,
         script=UPDATER,
+        args=None,
     ):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -477,7 +478,7 @@ class UpdaterCase(unittest.TestCase):
             "FAKE_LOG": self.log_path,
         }
         env.update(extra_env or {})
-        argv = [sys.executable, "-I", script] + (["--mode", mode] if mode else [])
+        argv = [sys.executable, "-I", script] + (["--mode", mode] if mode else []) + (args or [])
         proc = subprocess.run(
             argv, env=env, capture_output=True, text=True, timeout=timeout, check=False
         )
@@ -2142,7 +2143,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (2, "8d92592c6e0e64a4d6b8f870686f3bbf05d18608d9dc1fff727a99895bd141ab")
+UPDATER_PIN = (2, "c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac")
 
 
 class SelfUpdateTest(UpdaterCase):
@@ -2267,6 +2268,35 @@ class SelfUpdateTest(UpdaterCase):
         self.assertEqual(self.installed(), self.ours)
         self.assertIn("SyntaxError", status["updater"]["error"])
 
+    def test_an_updater_that_fails_its_self_test_is_never_installed(self):
+        # It compiles and is newer, but cannot start on this install.
+        text = self.versioned(upd.UPDATER_VERSION + 1).decode()
+        hook = "    if args.self_test:\n"
+        self.assertEqual(text.count(hook), 1)
+        broken = text.replace(hook, hook + "        sys.exit(3)\n").encode()
+        self.release(broken)
+        status = self.run_held()
+        self.assertEqual(status["last_result"], "held_irreversible")  # unchanged
+        self.assertEqual(self.installed(), self.ours)
+        self.assertEqual(status["updater"]["error"], "self_test_failed: exit 3")
+        self.assertEqual(status["updater"]["available_version"], upd.UPDATER_VERSION + 1)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.bin)) if ".tmp." in n], [])
+        self.assertEqual(self.source_requests, [self.path])  # positive control: it fetched
+
+    def test_self_test_reads_the_live_config_and_writes_nothing(self):
+        env = {"BURROW_UPDATE_ROOT": self.root, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        before = sorted(os.listdir(self.root))
+        proc = subprocess.run([sys.executable, "-I", UPDATER, "--self-test"], env=env,
+                              capture_output=True, text=True, timeout=30, check=False)  # fmt: skip
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sorted(os.listdir(self.root)), before)
+        self.assertFalse(os.path.exists(self.p(upd.LOCK)))
+        self.assertEqual(self.calls(), [])
+        self.write_env("CHANNEL=nightly\n")  # a config it cannot read: non-zero
+        proc = subprocess.run([sys.executable, "-I", UPDATER, "--self-test"], env=env,
+                              capture_output=True, text=True, timeout=30, check=False)  # fmt: skip
+        self.assertEqual(proc.returncode, 2)
+
     def test_the_pinned_channel_never_self_updates(self):
         self.release(self.versioned(upd.UPDATER_VERSION + 1))
         self.write_env(env_text(channel="pinned"))
@@ -2344,6 +2374,34 @@ class SelfUpdateTest(UpdaterCase):
             UPDATER_PIN,
             "burrow_update.py changed: bump UPDATER_VERSION, then update UPDATER_PIN",
         )
+
+
+class PruneOnlyTest(UpdaterCase):
+    """``burrow-update --prune-only`` (core task 01a25c59 stage 5): what bootstrap.sh
+    runs once after a refresh. The prune and the disk measurement, nothing else."""
+
+    def test_prune_only_never_reads_the_registry_or_pulls(self):
+        prev = f"{REPO}@{digest('9')}"
+        self.world["images"]["id-prev"] = image(prev, "9rev000")
+        self.world["images"]["id-stale"] = image(STALE, "57a1e00")
+        self.save_world()
+        self.write(self.p(f"{upd.STATE}/previous_digest"), prev + "\n")
+        self.drop("settings.json", {"auto_update": False})  # the inbox is not read
+        self.request("update")
+        status = self.run_updater(mode=None, args=["--prune-only"])
+        self.assertEqual(self.registry.requests, [])
+        self.assertEqual(self.calls(["pull"]), [])
+        self.assertEqual(self.compose_ups(), [])
+        self.assertEqual([c for c in self.calls() if c["tool"] == "systemctl"], [])
+        self.assertEqual(sorted(os.listdir(self.p(upd.INBOX))), ["request.json", "settings.json"])
+        removed = sorted(c["argv"][2] for c in self.calls(["image", "rm"]))
+        self.assertEqual(removed, sorted([NEW, OTHER, STALE]))
+        local = {r for img in self.load_world()["images"].values() for r in img["refs"]}
+        self.assertEqual(local, {OLD, prev})
+        self.assertEqual(status["last_prune"], {"removed": 3, "kept": 2, "error": None})
+        self.assertEqual(status["last_result"], "never_run")  # no run happened
+        self.assertEqual(status["updater"]["version"], upd.UPDATER_VERSION)
+        self.assertIn("disk", status)
 
 
 class AtomicWriteTest(unittest.TestCase):
