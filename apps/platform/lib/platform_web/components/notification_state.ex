@@ -81,6 +81,12 @@ defmodule PlatformWeb.Components.NotificationState do
         "nil in a browser. Rides ALONGSIDE :push_permission. Only \"android\" changes " <>
         "anything: see `notification_state_row/1`'s \"Inside Burrow Android\" section."
 
+  attr :open_settings_id, :string,
+    default: "notification-open-settings-inbox",
+    doc:
+      "DOM id of the iOS row's Open iOS Settings control. /inbox renders the row twice " <>
+        "(phone and desktop branches, one hidden by CSS), so each copy passes its own."
+
   attr :registration_failed, :atom,
     default: nil,
     values: [nil, :no_participant, :subscribe_failed],
@@ -319,7 +325,23 @@ defmodule PlatformWeb.Components.NotificationState do
     </div>
 
     <div
-      :if={@native_platform != "android" and @push_permission == "denied"}
+      :if={@native_platform == "ios" and @push_permission == "denied"}
+      class="mb-6 flex items-start gap-3 rounded-box border border-edge bg-base-200 p-3"
+      role="status"
+      data-role="notification-state"
+      data-permission="denied"
+      data-native="ios"
+    >
+      <.icon name="hero-bell-slash" class="mt-0.5 size-4 flex-shrink-0 text-base-content" />
+      <div class="min-w-0 flex-1">
+        <p class="text-sm">{elem(ios_off_copy(), 0)}</p>
+        <p class="mt-1 text-xs text-subtle">{elem(ios_off_copy(), 1)}</p>
+      </div>
+      <.open_settings_button id={@open_settings_id} class="btn btn-primary btn-sm" />
+    </div>
+
+    <div
+      :if={@native_platform not in ["android", "ios"] and @push_permission == "denied"}
       class="mb-6 flex items-start gap-3 rounded-box border border-edge border-l-[3px] border-l-warning bg-base-200 p-3"
       role="status"
       data-role="notification-state"
@@ -385,6 +407,68 @@ defmodule PlatformWeb.Components.NotificationState do
     do:
       {"Notifications are on, but you are not in any conversations yet.",
        "Start a conversation in Chat and they will switch on."}
+
+  @doc """
+  Burrow iOS with notifications turned off for the app (native "ios",
+  permission "denied"): `{headline, detail}`. iOS asks only once, so the one
+  way back is Burrow's page in iOS Settings, which `open_settings_button/1`
+  opens. Shared by the /inbox row and Settings' push row (task 01a23377).
+  """
+  @spec ios_off_copy() :: {String.t(), String.t()}
+  def ios_off_copy,
+    do:
+      {"Turn on notifications for Burrow in iOS Settings",
+       "Mentions and replies can't reach this device until notifications are allowed for Burrow."}
+
+  attr :id, :string, required: true, doc: "unique DOM id (the hook needs one)"
+  attr :class, :string, default: nil
+
+  @doc """
+  "Open iOS Settings": the OpenNativeSettings hook calls the iOS app's
+  BurrowVoice.openSettings, which opens Burrow's page in iOS Settings.
+  Rendered only for native "ios", so a browser never sees it.
+  """
+  def open_settings_button(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      phx-hook="OpenNativeSettings"
+      data-role="notification-open-settings"
+      class={["flex-shrink-0", @class]}
+    >
+      Open iOS Settings
+    </button>
+    """
+  end
+
+  attr :state, :atom, required: true, doc: "SettingsLive.push_state/1's result"
+
+  @doc """
+  Settings' push-row line for the native app states (`:android_off`,
+  `:ios_off`, `:native_on`); renders nothing for any other state. Lives here,
+  beside the copy it shows, to keep SettingsLive inside its surface budget.
+  """
+  def settings_native_line(assigns) do
+    ~H"""
+    <p :if={@state == :android_off} data-role="settings-push-line" class="text-xs text-subtle">
+      {elem(android_off_copy(), 0) <> " " <> elem(android_off_copy(), 1)}
+    </p>
+    <div :if={@state == :ios_off} class="flex items-center justify-between gap-3">
+      <p data-role="settings-push-line" class="text-xs text-subtle">
+        <span class="block text-base-content">{elem(ios_off_copy(), 0)}</span>
+        <span class="block">{elem(ios_off_copy(), 1)}</span>
+      </p>
+      <.open_settings_button
+        id="notification-open-settings-settings"
+        class="rounded-full px-3 py-1.5 text-xs font-semibold text-base-content active:bg-base-200 focus-visible-ring"
+      />
+    </div>
+    <p :if={@state == :native_on} data-role="settings-push-line" class="text-xs text-subtle">
+      Turn off in your phone's settings.
+    </p>
+    """
+  end
 
   @doc """
   Burrow Android's re-ask (prompt or denied) state: `{headline, detail}`.

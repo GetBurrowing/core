@@ -107,6 +107,20 @@ final class WebLoadRecovery {
         armWatchdog()
     }
 
+    /// The terminal error's Retry (task 01a23377 stage 4): the pending load
+    /// (or `fallback`, the shell's boot request, when nothing is pending) is
+    /// issued once more with the whole budget back: attempts, the recreate,
+    /// the committed-hang count and the epoch all reset through `shellLoad`.
+    func restart(fallback: URLRequest? = nil) {
+        guard let request = intended ?? fallback else {
+            log("recovery restart with nothing to load")
+            return
+        }
+        log("recovery restart after exhausted=\(exhausted) attempts=\(attempts)")
+        shellLoad(request)
+        load(request)
+    }
+
     /// Forget the pending load: no watchdog, backoff or finish bound that
     /// was armed for it runs, and a failure reported for it is ignored. The
     /// next `shellLoad` or commit starts afresh.

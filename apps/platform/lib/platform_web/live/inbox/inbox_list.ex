@@ -109,6 +109,11 @@ defmodule PlatformWeb.Inbox.InboxList do
 
   attr :row_sheet, :any, default: nil, doc: "the item id the long-press sheet is open for"
 
+  slot :notice,
+    doc:
+      "rendered at the top of the phone scroller: InboxLive's notification-state row " <>
+        "(task 01a23377), which the phone list otherwise never showed"
+
   attr :ux_rows, :map,
     default: %{},
     doc: "`ux_decision` row slots by item id (`UxDecisionRow.assigns_for/3`)"
@@ -156,6 +161,7 @@ defmodule PlatformWeb.Inbox.InboxList do
         class="min-h-0 flex-1 overflow-y-auto overscroll-contain clears-tab-bar"
         data-role="inbox-phone-list"
       >
+        <div :if={@notice != []} class="px-4 pt-2">{render_slot(@notice)}</div>
         <p
           :if={@row_count == 0 and @undo != nil}
           data-role="inbox-phone-cleared"

@@ -94,7 +94,18 @@ export function anchorShift(before, after) {
 function programmaticScroll(el, top) {
   if (Math.round(el.scrollTop) === Math.round(top)) return
   el._mProgrammatic = true
+  // CalendarPhoneLayout clears `_mProgrammatic` in its capture listener,
+  // before the agenda's own listener runs: the agenda reads this one.
+  el._mAgendaProgrammatic = Math.round(top)
   el.scrollTop = top
+}
+
+/**
+ * Whether a scroll from `lastTop` to `top` is the reader moving toward the
+ * top of the list. A scroll the code made (`programmatic`) never is.
+ */
+export function userScrolledUp(lastTop, top, programmatic) {
+  return !programmatic && typeof lastTop === "number" && top < lastTop
 }
 
 function attachSwipe(hook, el) {
@@ -131,8 +142,22 @@ export const CalendarAgenda = {
     this.ready = false
     this.loading = false
     this.lastReport = null
+    // Earlier days load only after the reader scrolls toward the top. A
+    // hidden list shown again (Agenda -> Day -> Agenda) brings the top
+    // sentinel back into view and the observer fires with no scroll at all:
+    // measured in the iOS app, each re-show paged up to two years back.
+    this.earlierArmed = false
+    this.wasHidden = false
+    this.lastTop = Math.round(this.el.scrollTop)
     this.handleEvent("m-agenda-scroll", ({ date }) => this.scrollToDate(date))
     this.onScroll = () => {
+      if (this.el.offsetParent !== null) {
+        const top = Math.round(this.el.scrollTop)
+        const programmatic = this.el._mAgendaProgrammatic === top
+        this.el._mAgendaProgrammatic = null
+        if (userScrolledUp(this.lastTop, top, programmatic)) this.earlierArmed = true
+        this.lastTop = top
+      }
       if (this.raf) return
       this.raf = requestAnimationFrame(() => {
         this.raf = null
@@ -171,6 +196,16 @@ export const CalendarAgenda = {
         }
       })
     }
+  },
+
+  // Agenda <-> Day toggles `hidden` on the list. On the way back the list
+  // keeps the reader's place and waits for a scroll before loading earlier.
+  updated() {
+    const hidden = this.el.offsetParent === null
+    if (hidden === this.wasHidden) return
+    this.wasHidden = hidden
+    this.earlierArmed = false
+    if (!hidden && typeof this.lastTop === "number") programmaticScroll(this.el, this.lastTop)
   },
 
   destroyed() {
@@ -237,6 +272,8 @@ export const CalendarAgenda = {
     if (!this.ready || this.loading || this.el.offsetParent === null) return
     // The server found nothing in two years that way: the agenda ends there.
     if (endReached(this.el.dataset || {}, direction)) return
+    if (direction === "earlier" && !this.earlierArmed) return
+    if (direction === "earlier") this.earlierArmed = false
     this.loading = true
     const view = this.el.getBoundingClientRect()
     const anchor = direction === "earlier" ? anchorRow(this.rows(), view.top) : null

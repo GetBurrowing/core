@@ -168,7 +168,17 @@ const ASSETS = resolve(HERE, "..");
 // stylesheet and restores the host's scroll on back/forward). Four 1 KB steps
 // cover the overage; one more leaves room for main's next merge. 1153 KB
 // still catches the ~8.2 MB leak.
-const MAX_BYTES = 1153 * 1024;
+//
+// Raised from 1153 KB to 1155 KB by task 01a23377 (iOS app polish before the
+// App Store): the WITH-Play app.js measured 1,181,009 bytes in CI run
+// 48689208061, 337 over 1153 KB; main's runs before it passed under 1153 KB.
+// The added bytes are first-party hook code with no new dependency:
+// hooks/flash_auto_dismiss.js (the error toast closes itself),
+// hooks/open_native_settings.js with lib/open_native_settings.js (the Open
+// iOS Settings control) and the agenda's scroll-gated paging in
+// hooks/calendar_mobile.js. One 1 KB step covers the overage; one more
+// leaves room for main's next merge. 1155 KB still catches the ~8.2 MB leak.
+const MAX_BYTES = 1155 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three

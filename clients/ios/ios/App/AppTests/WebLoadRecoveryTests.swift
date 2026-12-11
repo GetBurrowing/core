@@ -293,6 +293,43 @@ final class WebLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(loads.last?.url, other.url)
     }
 
+    /// Task 01a23377 stage 4: the terminal error's Retry runs the whole
+    /// budget again, with exactly one new load of the boot request.
+    func testRestartAfterExhaustionReissuesTheBootRequestWithAFreshBudget() {
+        let recovery = makeRecovery()
+        recovery.shellLoad(fixture)
+        for _ in 0..<4 {
+            recovery.failed(url: fixture.url, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+            fire()
+        }
+        XCTAssertTrue(recovery.exhausted)
+        XCTAssertEqual(errors, 1)
+        XCTAssertEqual(recovery.attempts, 3)
+        let before = loads.count
+
+        recovery.restart()
+
+        XCTAssertEqual(loads.count, before + 1, "Retry issues exactly one load")
+        XCTAssertEqual(loads.last?.url, fixture.url)
+        XCTAssertEqual(recovery.attempts, 0)
+        XCTAssertFalse(recovery.exhausted)
+        XCTAssertFalse(recovery.hasRecreated)
+
+        // A fresh budget: a failure now is retried again, not exhausted.
+        recovery.failed(url: fixture.url, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        fire()
+        XCTAssertEqual(loads.count, before + 2)
+        XCTAssertEqual(recovery.attempts, 1)
+        XCTAssertEqual(errors, 1)
+    }
+
+    func testRestartWithNothingPendingLoadsTheFallback() {
+        let recovery = makeRecovery()
+        recovery.restart(fallback: other)
+        XCTAssertEqual(loads.map(\.url), [other.url])
+        XCTAssertEqual(recovery.intended?.url, other.url)
+    }
+
     func testARecoveredPageIsCountedAndReported() {
         let recovery = makeRecovery()
         var reported: [Int] = []

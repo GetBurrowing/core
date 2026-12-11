@@ -1349,6 +1349,7 @@ defmodule PlatformWeb.SettingsLive do
           | :subscribe_failed
           | :no_participant
           | :android_off
+          | :ios_off
           | :native_on
   def push_state(assigns) do
     permission = assigns[:push_permission]
@@ -1358,6 +1359,7 @@ defmodule PlatformWeb.SettingsLive do
     cond do
       permission in [nil, "unknown", "unsupported"] -> :absent
       native == "android" and permission in ["prompt", "denied"] -> :android_off
+      native == "ios" and permission == "denied" -> :ios_off
       permission == "granted" and failed == :subscribe_failed -> :subscribe_failed
       permission == "granted" and failed == :no_participant -> :no_participant
       permission == "granted" and native in ["android", "ios"] -> :native_on
@@ -1491,12 +1493,7 @@ defmodule PlatformWeb.SettingsLive do
         >
           {copy(NotificationState.no_participant_copy())}
         </p>
-        <p :if={@state == :android_off} data-role="settings-push-line" class="text-xs text-subtle">
-          {copy(NotificationState.android_off_copy())}
-        </p>
-        <p :if={@state == :native_on} data-role="settings-push-line" class="text-xs text-subtle">
-          Turn off in your phone's settings.
-        </p>
+        <NotificationState.settings_native_line state={@state} />
         <div :if={@state == :subscribe_failed} class="flex items-center justify-between gap-3">
           <p data-role="settings-push-line" class="text-xs text-error">
             Couldn't turn on notifications on this device.

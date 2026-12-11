@@ -46,16 +46,29 @@ defmodule PlatformWeb.CoreComponents do
 
   slot(:inner_block, doc: "the optional inner block that renders the flash message")
 
+  # The toast sits inside the safe area (task 01a23377 stage 2): the root
+  # viewport is `viewport-fit=cover`, so in the iOS app daisyUI's `toast-top`
+  # put the close control under the status bar. The offsets are daisyUI's
+  # 1rem toast spacing plus the inset, as connection_status/1 pads by
+  # `env(safe-area-inset-top)`. `z-[61]` clears the calendar's details
+  # column (`.cal-details`, z-index 60, which stacks as a flex item even when
+  # static at lg) so its close control is never covered. A flash read from `@flash` (no inner block)
+  # is a server flash and clears itself (FlashAutoDismiss); the reconnect
+  # toasts render an inner block and stay with the app.js controller.
   def flash(assigns) do
-    assigns = assign_new(assigns, :id, fn -> "flash-#{assigns.kind}" end)
+    assigns =
+      assigns
+      |> assign_new(:id, fn -> "flash-#{assigns.kind}" end)
+      |> assign(:auto_dismiss, assigns.inner_block == [])
 
     ~H"""
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
+      phx-hook={@auto_dismiss && "FlashAutoDismiss"}
       role="alert"
-      class="toast toast-top toast-end z-50"
+      class="toast toast-top toast-end z-[61] top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]"
       {@rest}
     >
       <div class={[
