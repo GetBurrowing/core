@@ -341,6 +341,9 @@ defmodule Platform.Role do
     :meetings_sender_seed,
     Platform.Mail.Inbound.Supervisor,
     Platform.Mail.Outbox,
+    # Drains the plugin deploy strategy's queued publish requests (task
+    # 01a26674 stage 4), like Mail.Outbox: full only.
+    Platform.Plugins.Directory.Publisher,
     :canvas_search_backfill,
     :burrow_docs_seed,
     :default_space_seed,
@@ -365,6 +368,8 @@ defmodule Platform.Role do
     Platform.Agents.SystemEventScheduler,
     Platform.Responsibilities.Router,
     Platform.Mail.Outbox,
+    # Each node would tick its own claimer over the same queue.
+    Platform.Plugins.Directory.Publisher,
     Platform.Memory.Insights.Disseminator,
     # Each node would send its own batch under one install id.
     Platform.Sharing.UsageBatcher,
