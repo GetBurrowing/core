@@ -20,6 +20,7 @@ import {
   scrollTarget,
   swipeDirection,
   tailPx,
+  userScrolledUp,
 } from "../../js/hooks/calendar_mobile.js"
 
 /**
@@ -351,7 +352,8 @@ describe("the agenda's ends (review 3)", () => {
       ],
     }
     const h = Object.create(CalendarAgenda)
-    Object.assign(h, { el, ready: true, loading: false, report() {} })
+    // The reader scrolled up to get here (earlier loads follow a scroll).
+    Object.assign(h, { el, ready: true, loading: false, earlierArmed: true, report() {} })
     let reply
     h.pushEvent = (_e, _p, cb) => (reply = cb)
     const realDoc = globalThis.document
@@ -383,5 +385,111 @@ describe("the agenda's ends (review 3)", () => {
     h.loadMore("later")
     expect(pushed).toEqual([])
     expect(h.loading).toBe(false)
+  })
+})
+
+// Measured in a Release iOS simulator build (task 01a23377): with no
+// scroll at all, switching Agenda -> Day -> Agenda hides the list
+// (`hidden`) and shows it again. On the re-show the IntersectionObserver
+// reports the top sentinel as intersecting again, and its callback loaded
+// earlier days: once per re-show, each one moving m_from back by up to two
+// years. Opening and closing the sheets did not hide the list and pushed
+// nothing. An earlier load must follow a user scroll toward the top.
+describe("the agenda's earlier loads follow the reader", () => {
+  function mountedAgenda() {
+    const listeners = {}
+    const frames = []
+    let observed = null
+    const earlier = { dataset: { role: "m-agenda-earlier" }, getBoundingClientRect: () => ({ top: 30, bottom: 100 }) }
+    const later = { dataset: { role: "m-agenda-later" }, style: {}, getBoundingClientRect: () => ({ top: 2000, bottom: 2600 }) }
+    const row = {
+      id: "m_agenda-m-agenda-day-2026-12-10",
+      dataset: { type: "day", from: "2026-12-10", to: "2026-12-10", today: "true" },
+      getBoundingClientRect: () => ({ top: 151, bottom: 300 }),
+    }
+    const el = {
+      offsetParent: {},
+      dataset: { today: "2026-12-10", focus: "2026-12-10", endEarlier: "false", endLater: "false" },
+      scrollTop: 117,
+      scrollHeight: 3000,
+      clientHeight: 617,
+      getBoundingClientRect: () => ({ top: 151, bottom: 768 }),
+      addEventListener: (type, fn) => (listeners[type] = fn),
+      removeEventListener: () => {},
+      querySelectorAll: () => [row],
+      querySelector: (sel) => (sel.includes("m-agenda-earlier") ? earlier : sel.includes("m-agenda-later") ? later : null),
+    }
+    const h = Object.create(CalendarAgenda)
+    h.el = el
+    h.pushed = []
+    h.pushEvent = (event, payload) => h.pushed.push([event, payload])
+    h.handleEvent = () => {}
+    h.js = () => ({ setAttribute: () => {}, removeAttribute: () => {} })
+    const io = (cb) => {
+      observed = cb
+      return { observe: () => {}, disconnect: () => {} }
+    }
+    const env = {
+      IntersectionObserver: function (cb) {
+        return io(cb)
+      },
+      requestAnimationFrame: (fn) => frames.push(fn),
+      cancelAnimationFrame: () => {},
+    }
+    const flush = () => {
+      while (frames.length) frames.shift()()
+    }
+    // The observer's callback for the top sentinel coming into view.
+    const sentinelVisible = () => observed([{ isIntersecting: true, target: earlier }])
+    const scrollTo = (top) => {
+      el.scrollTop = top
+      listeners.scroll()
+      flush()
+    }
+    return { h, el, env, flush, sentinelVisible, scrollTo }
+  }
+
+  function withEnv(env, fn) {
+    const saved = {}
+    for (const k of Object.keys(env)) {
+      saved[k] = globalThis[k]
+      globalThis[k] = env[k]
+    }
+    try {
+      fn()
+    } finally {
+      for (const k of Object.keys(env)) globalThis[k] = saved[k]
+    }
+  }
+
+  it("userScrolledUp: only a reader's move toward the top", () => {
+    expect(userScrolledUp(117, 60, false)).toBe(true)
+    expect(userScrolledUp(117, 60, true)).toBe(false)
+    expect(userScrolledUp(60, 117, false)).toBe(false)
+    expect(userScrolledUp(undefined, 60, false)).toBe(false)
+  })
+
+  const earlierPushes = (h) => h.pushed.filter(([e, p]) => e === "m_agenda_more" && p.direction === "earlier")
+
+  it("a hidden then re-shown agenda does not load earlier without a user scroll", () => {
+    const a = mountedAgenda()
+    withEnv(a.env, () => {
+      a.h.mounted()
+      a.flush()
+      // Day view hides the list; Agenda shows it again. No scroll between.
+      a.el.offsetParent = null
+      if (a.h.updated) a.h.updated()
+      a.el.offsetParent = {}
+      if (a.h.updated) a.h.updated()
+      a.sentinelVisible()
+      a.flush()
+      expect(earlierPushes(a.h)).toEqual([])
+
+      // Positive control: the reader scrolls up toward the top, and the
+      // earlier days load.
+      a.scrollTo(60)
+      a.sentinelVisible()
+      expect(earlierPushes(a.h)).toEqual([["m_agenda_more", { direction: "earlier" }]])
+    })
   })
 })

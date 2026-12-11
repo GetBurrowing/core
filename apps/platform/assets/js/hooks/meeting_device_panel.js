@@ -52,6 +52,7 @@ import * as MD from "../lib/media_devices.js"
 import { openLayer } from "../lib/dismissable_overlay.js"
 import { paintBars } from "./lib/ptt_waveform.js"
 import { desktopHost } from "../lib/on_device_voice.js"
+import { openNativeSettings } from "../lib/open_native_settings.js"
 
 // The switched-tier strap's icon (task 01a223a2 stage 4): an aria-hidden
 // glyph beside base-content text, the info hue on the icon only.
@@ -121,14 +122,7 @@ export function openSettingsButton(doc, kind, win) {
   const drop = () => detach(button)
   button.addEventListener("click", (e) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault()
-    let result
-    try {
-      result = voice.openSettings({ pane })
-    } catch (_e) {
-      drop()
-      return
-    }
-    if (result && typeof result.then === "function") result.then(null, drop)
+    openNativeSettings(voice, { pane }, drop)
   })
   return button
 }

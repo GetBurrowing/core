@@ -1044,6 +1044,36 @@ defmodule PlatformWeb.SettingsLiveTest do
       end
     end
 
+    # Inside the iOS app "denied" is iOS's own switch for Burrow, which no
+    # browser setting reaches (task 01a23377 stage 3). The signal is the
+    # native_platform the push hook reports from Capacitor.getPlatform().
+    test "blocked push inside the iOS app shows iOS Settings copy, browsers keep browser copy" do
+      view = notifications(member!())
+
+      render_hook(view, "push_permission_state", %{
+        "state" => "denied",
+        "native_platform" => "ios"
+      })
+
+      row = view |> render() |> query("[data-role=settings-push]") |> LazyHTML.text()
+      assert push_line(view) =~ "Turn on notifications for Burrow in iOS Settings"
+      refute row =~ ~r/browser/i
+
+      assert has_element?(
+               view,
+               "[data-role=settings-push] [data-role=notification-open-settings]",
+               "Open iOS Settings"
+             )
+
+      refute has_element?(view, "[data-role=settings-push-how]")
+
+      browser = notifications(member!())
+      render_hook(browser, "push_permission_state", %{"state" => "denied"})
+      assert push_line(browser) == "Blocked in your browser settings."
+      assert has_element?(browser, "[data-role=settings-push-how]")
+      refute has_element?(browser, "[data-role=notification-open-settings]")
+    end
+
     test "native and granted: on, display-only, 'Turn off in your phone's settings.'" do
       view = notifications(member!())
 

@@ -1251,8 +1251,7 @@ defmodule PlatformWeb.CalendarLive do
 
     visible =
       entries
-      |> Enum.filter(&shown?(socket.assigns.calendars_shown, calendar_key(&1)))
-      |> Enum.reject(&(&1.kind == :meeting and not socket.assigns.meetings_on))
+      |> filter_visible(socket.assigns)
       |> Enum.map(&Map.put(&1, :agent, Map.get(agents, &1.id)))
 
     socket
@@ -1322,7 +1321,7 @@ defmodule PlatformWeb.CalendarLive do
   defp select_entry(socket, kind, id, start) do
     candidates =
       Enum.filter(
-        socket.assigns.visible_entries,
+        selectable_entries(socket.assigns),
         &(&1.id == id and (is_nil(kind) or Atom.to_string(&1.kind) == kind))
       )
 
@@ -1333,6 +1332,17 @@ defmodule PlatformWeb.CalendarLive do
     socket
     |> assign(:selected, entry && detail(socket.assigns, entry))
     |> sync_move()
+  end
+
+  # Every entry a tap can name: the desktop grid's window (the cursor's week
+  # or month) and the phone agenda's (`m_from..m_to`, which grows as the
+  # agenda scrolls). The phone keeps the cursor on today, so an agenda row in
+  # a later week is only in `m_entries`. Both lists come from
+  # Events.list_entries under the viewer's scope and `filter_visible/2`; an
+  # occurrence in both windows is kept once.
+  defp selectable_entries(assigns) do
+    (assigns.visible_entries ++ Map.get(assigns, :m_entries, []))
+    |> Enum.uniq_by(&{&1.kind, &1.id, &1.starts_at})
   end
 
   # The details' Project row (task 01a23c2b stage 3) follows the selected
@@ -1896,6 +1906,11 @@ defmodule PlatformWeb.CalendarLive do
       scope
       |> Events.list_entries(from, to, time_zone: zone, cancelled_meetings: :keep)
       |> filter_visible(socket.assigns)
+
+    # The details read `:agent` (a hold's proposer) as reload/1 sets it, so
+    # an entry opened from the agenda reads the same as one from the grid.
+    agents = hold_agents(entries, socket.assigns.current_user_record)
+    entries = Enum.map(entries, &Map.put(&1, :agent, Map.get(agents, &1.id)))
 
     day_entries = m_extension_entries(socket, from, to)
 

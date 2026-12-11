@@ -384,17 +384,50 @@ defmodule PlatformWeb.InboxPhoneListTest do
       assert :sys.get_state(lv.pid).socket.assigns.more_sheet_open == true
     end
 
-    test "the notification-state row never renders inside the phone list", %{conn: conn} do
-      {:ok, lv, _html} = live(auth(conn, insert_user()), "/inbox")
-      render_hook(lv, "push_permission_state", %{"state" => "denied"})
+    # Task 01a23377 review round 1: the phone /inbox (lg:hidden) rendered no
+    # notification row at all, so a phone in the iOS app with notifications
+    # off never saw how to turn them on. The phone list carries the same
+    # row as the desktop one, inside its scroller.
+    test "the phone list carries the notification row: iOS Settings in the app, browser steps in a browser",
+         %{conn: conn} do
+      {:ok, ios, _html} = live(auth(conn, insert_user()), "/inbox")
 
-      # Positive control: the row renders, in the desktop region.
-      assert has_element?(
-               lv,
-               ~s([data-role="inbox-surface"] [data-role="notification-state"][data-permission="denied"])
-             )
+      render_hook(ios, "push_permission_state", %{
+        "state" => "denied",
+        "native_platform" => "ios"
+      })
 
-      assert Enum.count(phone(lv) |> q("[data-role=notification-state]")) == 0
+      [row] =
+        ios
+        |> phone()
+        |> q(
+          ~s([data-role="inbox-phone-list"] [data-role="notification-state"][data-native="ios"])
+        )
+        |> Enum.to_list()
+
+      assert text(row) =~ "Turn on notifications for Burrow in iOS Settings"
+      refute text(row) =~ ~r/browser/i
+      assert [_] = row |> q("[data-role=notification-open-settings]") |> Enum.to_list()
+
+      # Both copies are in the DOM (one per breakpoint): their controls keep
+      # distinct ids, which the hook needs.
+      ids = ios |> render() |> doc() |> q("[data-role=notification-open-settings]")
+      ids = LazyHTML.attribute(ids, "id")
+      assert length(ids) == 2 and length(Enum.uniq(ids)) == 2
+
+      {:ok, browser, _html} = live(auth(conn, insert_user()), "/inbox")
+      render_hook(browser, "push_permission_state", %{"state" => "denied"})
+
+      [row] =
+        browser
+        |> phone()
+        |> q(
+          ~s([data-role="inbox-phone-list"] [data-role="notification-state"][data-permission="denied"])
+        )
+        |> Enum.to_list()
+
+      assert text(row) =~ "Your browser is blocking notifications from Burrow."
+      assert Enum.count(browser |> phone() |> q("[data-role=notification-open-settings]")) == 0
     end
   end
 

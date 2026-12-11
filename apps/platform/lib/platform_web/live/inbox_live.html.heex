@@ -20,7 +20,18 @@
       source_titles={@source_titles}
       update_holds={@update_holds}
       row_sheet={@row_sheet}
-    />
+    >
+      <:notice>
+        <.notification_state_row
+          push_permission={@push_permission}
+          user_agent={@user_agent}
+          auto_denied={@push_auto_denied}
+          native_platform={@push_native_platform}
+          registration_failed={@push_registration_failed}
+          open_settings_id="notification-open-settings-inbox-phone"
+        />
+      </:notice>
+    </PlatformWeb.Inbox.InboxList.inbox_list>
   </div>
   <%!-- Two panes at lg and up (task 01a15ee1 stage 4): the list as a 380px
        column, the detail beside it. Below lg the phone list above stands in
