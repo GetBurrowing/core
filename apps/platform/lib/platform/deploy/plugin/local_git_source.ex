@@ -24,10 +24,7 @@ defmodule Platform.Deploy.Plugin.LocalGitSource do
 
   @doc "`fetch/3` with a `:repos` map override."
   def fetch(repo_slug, sha, path, opts) do
-    repos =
-      Keyword.get_lazy(opts, :repos, fn ->
-        :platform |> Application.get_env(__MODULE__, []) |> Keyword.get(:repos, %{})
-      end)
+    repos = repos(opts)
 
     with :ok <- Source.check_args(repo_slug, sha, path),
          {:ok, local} <- local_repo(repos, repo_slug) do
@@ -40,12 +37,35 @@ defmodule Platform.Deploy.Plugin.LocalGitSource do
             ["--", clean]
 
         case git(args) do
-          {_, 0} -> Tarball.plugin_files(tar_file, clean)
-          {output, _} when is_binary(output) -> archive_error(output)
           {:error, _} = err -> err
+          {_, 0} -> Tarball.plugin_files(tar_file, clean)
+          {output, _} -> archive_error(output)
         end
       end)
     end
+  end
+
+  @impl true
+  def branch_head(repo_slug, branch), do: branch_head(repo_slug, branch, [])
+
+  @doc "`branch_head/2` with a `:repos` map override."
+  def branch_head(repo_slug, branch, opts) do
+    repos = repos(opts)
+
+    with true <- Source.valid_branch?(branch) || {:error, :invalid_branch},
+         {:ok, local} <- local_repo(repos, repo_slug) do
+      case git(["-C", local, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}^{commit}"]) do
+        {:error, _} = err -> err
+        {sha, 0} -> {:ok, String.trim(sha)}
+        {_, _} -> {:error, :ref_not_found}
+      end
+    end
+  end
+
+  defp repos(opts) do
+    Keyword.get_lazy(opts, :repos, fn ->
+      :platform |> Application.get_env(__MODULE__, []) |> Keyword.get(:repos, %{})
+    end)
   end
 
   defp local_repo(repos, slug) do

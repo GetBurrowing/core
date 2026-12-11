@@ -48,6 +48,24 @@ defmodule Platform.Deploy.Plugin.GhSource do
     end
   end
 
+  @impl true
+  def branch_head(repo_slug, branch) do
+    cond do
+      Source.check_args(repo_slug, String.duplicate("0", 40), "x") != :ok ->
+        {:error, :invalid_repo}
+
+      not Source.valid_branch?(branch) ->
+        {:error, :invalid_branch}
+
+      true ->
+        branch_runner().branch_head_sha(%{repo: repo_slug, branch: branch})
+    end
+  end
+
+  # The branch provisioner's configured runner (`gh api .../git/ref/heads/<b>`
+  # in production), so a branch head is read one way across core.
+  defp branch_runner, do: Platform.Tasks.BranchProvisioner.runner()
+
   @doc false
   def run_gh(args, tar_file) do
     case System.find_executable("gh") do

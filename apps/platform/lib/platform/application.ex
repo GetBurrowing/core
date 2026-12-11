@@ -385,6 +385,7 @@ defmodule Platform.Application do
     |> maybe_add_meetings_sender_seed(flag)
     |> maybe_add_mail_inbound(flag)
     |> maybe_add_mail_outbox(flag)
+    |> maybe_add_plugin_publisher(flag)
     |> maybe_add_meeting_intent_classifier(flag)
     |> maybe_add_meeting_intent_dispatcher(flag)
     |> maybe_add_stall_registry(flag)
@@ -570,6 +571,21 @@ defmodule Platform.Application do
   def maybe_add_mail_outbox(children, flag) do
     if flag.(:platform, :mail_enabled, false) do
       children ++ [Platform.Mail.Outbox]
+    else
+      children
+    end
+  end
+
+  # Plugin directory publisher (task 01a26674 stage 4): claims the `plugin`
+  # deploy strategy's queued publish requests after commit. ON by default —
+  # it reads only its own table, and an install that runs plugin deploys
+  # needs it — with `config :platform, :plugin_publisher_enabled, false` as
+  # the switch for an install that does not want it ticking. config/test.exs
+  # turns it off so tests drive `Publisher.run_once/1` themselves.
+  @doc false
+  def maybe_add_plugin_publisher(children, flag) do
+    if flag.(:platform, :plugin_publisher_enabled, true) do
+      children ++ [Platform.Plugins.Directory.Publisher]
     else
       children
     end

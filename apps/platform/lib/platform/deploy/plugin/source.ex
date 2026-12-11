@@ -34,6 +34,15 @@ defmodule Platform.Deploy.Plugin.Source do
   @callback fetch(repo_slug :: String.t(), sha :: String.t(), path :: String.t()) ::
               {:ok, files()} | {:error, reason()}
 
+  @doc """
+  The commit `branch` of `repo_slug` points at now: `{:ok, sha}` or
+  `{:error, reason}`. The plugin publisher uses it to pin a publish with no
+  recorded branch tip, and to refuse one whose branch has moved since the
+  tip was recorded.
+  """
+  @callback branch_head(repo_slug :: String.t(), branch :: String.t()) ::
+              {:ok, String.t()} | {:error, term()}
+
   @doc "The configured implementation."
   @spec impl() :: module()
   def impl, do: Application.get_env(:platform, :plugin_source, Platform.Deploy.Plugin.GhSource)
@@ -41,6 +50,19 @@ defmodule Platform.Deploy.Plugin.Source do
   @doc "Fetches through the configured implementation."
   @spec fetch(String.t(), String.t(), String.t()) :: {:ok, files()} | {:error, reason()}
   def fetch(repo_slug, sha, path), do: impl().fetch(repo_slug, sha, path)
+
+  @doc "Reads a branch head through the configured implementation."
+  @spec branch_head(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def branch_head(repo_slug, branch), do: impl().branch_head(repo_slug, branch)
+
+  @branch_pattern ~r/\A[A-Za-z0-9][A-Za-z0-9._\/-]*\z/
+
+  @doc "Whether `branch` is a plain branch name (no `..`, no leading `-` or `/`)."
+  @spec valid_branch?(term()) :: boolean()
+  def valid_branch?(branch) do
+    is_binary(branch) and Regex.match?(@branch_pattern, branch) and
+      not String.contains?(branch, "..") and not String.ends_with?(branch, "/")
+  end
 
   @repo_pattern ~r/\A[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+\z/
   @sha_pattern ~r/\A[0-9a-f]{40}\z/

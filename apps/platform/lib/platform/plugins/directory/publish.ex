@@ -27,6 +27,7 @@ defmodule Platform.Plugins.Directory.Publish do
     field(:source_repo, :string)
     field(:source_sha, :string)
     field(:source_path, :string)
+    field(:branch, :string)
     field(:republish_version, :string)
     field(:status, :string, default: "queued")
     field(:result_version, :string)
@@ -43,7 +44,7 @@ defmodule Platform.Plugins.Directory.Publish do
   def statuses, do: @statuses
 
   @fields ~w(task_id stage_id validation_id kind name source_repo source_sha source_path
-             republish_version status result_version result_digest reason)a
+             branch republish_version status result_version result_digest reason)a
 
   @doc false
   def changeset(publish \\ %__MODULE__{}, attrs) do

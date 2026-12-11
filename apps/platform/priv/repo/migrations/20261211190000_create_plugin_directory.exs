@@ -69,6 +69,7 @@ defmodule Platform.Repo.Migrations.CreatePluginDirectory do
       add(:source_repo, :text)
       add(:source_sha, :text)
       add(:source_path, :text)
+      add(:branch, :text)
       add(:republish_version, :text)
       add(:status, :text, null: false, default: "queued")
       add(:result_version, :text)

@@ -49,6 +49,14 @@ if config_env() == :prod do
   config :platform, :plugins_default_dir, "/data/platform/plugins"
 end
 
+# Plugin directory publisher (task 01a26674 stage 4): ON unless the install
+# sets PLUGIN_PUBLISHER_ENABLED=false. config/test.exs keeps it off.
+if config_env() != :test do
+  config :platform,
+         :plugin_publisher_enabled,
+         System.get_env("PLUGIN_PUBLISHER_ENABLED") != "false"
+end
+
 # Ensure Erlang's :ssl uses CAStore for outbound HTTPS (web push, etc.)
 # hackney (used by WebPushEncryption/HTTPoison) needs cacertfile explicitly
 Application.ensure_all_started(:castore)
