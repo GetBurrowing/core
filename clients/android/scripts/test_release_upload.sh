@@ -182,6 +182,9 @@ if not os.path.isfile(key):
     print("play_upload: no key file", file=sys.stderr)
     sys.exit(1)
 state_path = os.path.join(T, "play_state")
+track = argv[argv.index("--track") + 1] if "--track" in argv else "(none)"
+with open(os.path.join(T, "tracks.log"), "a") as f:
+    f.write(("read-track " if "--read-track" in argv else "upload ") + track + "\n")
 if "--read-track" in argv:
     if scenario == "hang-after-upload":
         print("play_upload: edits.tracks.get: HTTP 503: unavailable", file=sys.stderr)
@@ -191,7 +194,7 @@ if "--read-track" in argv:
 with open(os.path.join(T, "uploads.count"), "a") as f:
     f.write("upload\n")
 vc = re.search(r"-(\d+)-upload\.aab$", argv[argv.index("--aab") + 1]).group(1)
-if scenario == "nonzero-committed":
+if scenario in ("nonzero-committed", "committed"):
     with open(state_path, "w") as f:
         json.dump({"track": "internal", "releases": [{"status": "completed", "versionCodes": [vc]}]}, f)
 if scenario == "true-failure":
@@ -220,6 +223,7 @@ run_case() {
   printf '{"track": "internal", "releases": [{"status": "completed", "versionCodes": ["41"]}]}\n' > "${T}/play_state"
   : > "${T}/uploads.count"
   : > "${T}/calls.log"
+  : > "${T}/tracks.log"
   rm -rf "${WORK:?}/clients/android/android/app/build"
   local pid start
   env "$@" bash "${DEV}/scripts/release.sh" --upload > "${T}/out.txt" 2>&1 &
@@ -243,6 +247,7 @@ run_case() {
   all_output="${all_output}${OUT}"
 }
 uploads() { grep -c . "${T}/uploads.count" || true; }
+tracks() { tr '\n' ',' < "${T}/tracks.log"; }
 counter() { tr -d ' \n' < "${BURROW_VERSIONCODE_FILE}"; }
 secrets_dirs() { find "${RIG_ROOT}" -maxdepth 1 -name 'release-secrets.*' | sort; }
 tail_out() { tail -4 <<<"${OUT}" | tr '\n' '|'; }
@@ -284,6 +289,12 @@ if [ "${RC}" = 0 ] && [ "$(uploads)" = 1 ] && [ "$(counter)" = 42 ] && grep -q "
   ok "nonzero_ssh_but_committed_is_uploaded: exit 0, counter 41 -> 42"
 else
   bad "nonzero_ssh_but_committed_is_uploaded: rc=${RC} uploads=$(uploads) counter=$(counter) | $(tail_out)"
+fi
+# (b2) With no BURROW_PLAY_TRACK, the upload and the read-back both stay on internal.
+if [ "$(tracks)" = "upload internal,read-track internal," ] && grep -q "on the internal track" <<<"${OUT}"; then
+  ok "default_track_stays_internal: upload and read-back both --track internal"
+else
+  bad "default_track_stays_internal: tracks='$(tracks)' | $(tail_out)"
 fi
 cp "${T}/calls.log" "${T}/calls.full.log"
 
@@ -327,6 +338,26 @@ if [ "${RC}" = 0 ] && [ "$(uploads)" = 1 ] && [ "$(counter)" = 41 ] && ! grep -q
 else
   bad "dry_run_reads_nothing_back_and_keeps_the_counter: rc=${RC} counter=$(counter) | $(tail_out)"
 fi
+
+# (h) BURROW_PLAY_TRACK=alpha (closed testing) reaches the upload AND the read-back.
+run_case committed BURROW_PLAY_TRACK=alpha
+if [ "${RC}" = 0 ] && [ "$(uploads)" = 1 ] && [ "$(counter)" = 42 ] && [ "$(tracks)" = "upload alpha,read-track alpha," ] \
+  && grep -q "on the alpha track" <<<"${OUT}" && grep -q "track alpha" <<<"${OUT}"; then
+  ok "alpha_track_reaches_upload_and_readback: exit 0, both --track alpha, counter 41 -> 42"
+else
+  bad "alpha_track_reaches_upload_and_readback: rc=${RC} uploads=$(uploads) tracks='$(tracks)' counter=$(counter) | $(tail_out)"
+fi
+
+# (i) Production (or any other track) is refused before anything runs: exit 2.
+for t in production beta; do
+  run_case committed "BURROW_PLAY_TRACK=${t}"
+  if [ "${RC}" = 2 ] && [ "$(uploads)" = 0 ] && [ ! -s "${T}/calls.log" ] && [ "$(counter)" = 41 ] \
+    && grep -q "BURROW_PLAY_TRACK must be internal or alpha" <<<"${OUT}"; then
+    ok "track_${t}_is_refused_with_exit_2: no ssh, no upload, counter unchanged"
+  else
+    bad "track_${t}_is_refused_with_exit_2: rc=${RC} uploads=$(uploads) calls=$(grep -c . "${T}/calls.log" || true) | $(tail_out)"
+  fi
+done
 
 # (f) No secret-looking string in any output (the needles of test_release.sh).
 leaks=0

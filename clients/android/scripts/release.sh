@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Burrow Android release: build the AAB on the rig host, sign it with the UPLOAD key,
-# check the signature, and upload it to the Play internal track
-# (task 01a10d8e stage 5; README "Release" and "Human inputs").
+# check the signature, and upload it to a Play testing track (task 01a10d8e
+# stage 5; README "Release" and "Human inputs").
 #
 #   release.sh --local    a debug-signed release AAB. No secrets, no Firebase.
 #                         Asserts the applicationId, versionName, SDK floors and
@@ -9,8 +9,13 @@
 #                         cleartext.
 #   release.sh --signed   the upload-key-signed AAB (with google-services.json),
 #                         its certificate checked against upload.crt. No upload.
-#   release.sh --upload   --signed, then Play: play_upload.py to the internal
-#                         track. Exits 3 naming every MISSING INPUT by path.
+#   release.sh --upload   --signed, then Play: play_upload.py to the
+#                         BURROW_PLAY_TRACK track. Exits 3 naming every
+#                         MISSING INPUT by path.
+#
+# BURROW_PLAY_TRACK: internal (default) or alpha (Play's closed testing).
+# Anything else, production included, exits 2: production is reached only by
+# promoting a tested versionCode (play_upload.py --promote), never from here.
 #
 # Runs from a dev box (it ssh-es to RIG_HOST) or on the rig host itself (then
 # it runs locally). REQUIRED, with no default: RIG_HOST (ssh target of the
@@ -40,14 +45,20 @@
 # versionCode counter advances only here); 2 usage; 3 missing inputs;
 # 4 signature mismatch; 5 a manifest/AAB assertion failed; 6 not uploaded,
 # confirmed by the read-back (counter unchanged; retry after fixing the cause);
-# 7 upload result unknown (counter unchanged; do NOT retry; read the internal
-# track in the Play Console); other: the failing step's.
+# 7 upload result unknown (counter unchanged; do NOT retry; read the track in
+# the Play Console); other: the failing step's.
 # The commands sent to the rig are built here on purpose (SC2029).
 # shellcheck disable=SC2029
 set -euo pipefail
 
 MODE="${1:-}"
-case "${MODE}" in --local|--signed|--upload) ;; *) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+usage() { sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; }
+case "${MODE}" in --local|--signed|--upload) ;; *) usage; exit 2 ;; esac
+TRACK="${BURROW_PLAY_TRACK:-internal}"
+case "${TRACK}" in
+  internal|alpha) ;;
+  *) echo "release: BURROW_PLAY_TRACK must be internal or alpha, not '${TRACK}' (production only through play_upload.py --promote)" >&2; exit 2 ;;
+esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${RIG_PREFIX:-01a10d8e}"
@@ -200,7 +211,7 @@ fi
 current="$(on_rig "cat '${COUNTER}' 2>/dev/null || echo 0")"
 case "${current}" in ''|*[!0-9]*) die 5 "versionCode counter ${COUNTER} is not a number" ;; esac
 VERSION_CODE=$((current + 1))
-log "mode ${MODE}, versionCode ${VERSION_CODE}"
+log "mode ${MODE}, versionCode ${VERSION_CODE}, track ${TRACK}"
 
 # ── Build ────────────────────────────────────────────────────────────────
 props="-PburrowVersionCode=${VERSION_CODE}"
@@ -269,7 +280,7 @@ else
 fi
 
 # ── Upload ───────────────────────────────────────────────────────────────
-# readback: read the internal track over a NEW connection, with the Play key in
+# readback: read the TRACK over a NEW connection, with the Play key in
 # its own mode-700 dir that a rig-side trap removes. 0 when the read succeeded
 # (the JSON is in READBACK_OUT), 1 otherwise.
 readback() {
@@ -279,7 +290,7 @@ readback() {
   to_rig "${PLAY_KEY}" "${READBACK_DIR}/play-service-account.json" || return 1
   on_rig "chmod 600 '${READBACK_DIR}/play-service-account.json'" || return 1
   run_bounded "${READBACK_DEADLINE}" "${READBACK_OUT}" "$(rig_trapped "cd '${WORK}/clients/android' && python3 scripts/play_upload.py \
-    --key '${READBACK_DIR}/play-service-account.json' --package '${PACKAGE}' --read-track --track internal" "${READBACK_DIR}")"
+    --key '${READBACK_DIR}/play-service-account.json' --package '${PACKAGE}' --read-track --track '${TRACK}'" "${READBACK_DIR}")"
   [ "${BOUNDED_OUTCOME}" = RETURNED ] && [ "${BOUNDED_RC}" = 0 ] && grep -q '"releases"' "${READBACK_OUT}"
 }
 
@@ -287,7 +298,7 @@ if [ "${MODE}" = "--upload" ]; then
   # The upload is the last use of SECRETS: its rig-side trap removes them.
   run_bounded "${UPLOAD_DEADLINE}" - "$(rig_trapped "cd '${WORK}/clients/android' && python3 scripts/play_upload.py \
     --key '${SECRETS}/play-service-account.json' --package '${PACKAGE}' \
-    --aab '${WORK}/out/${name}' --track internal --notes WHATSNEW.md ${BURROW_PLAY_ARGS:-}" "${SECRETS}" "${GS_RIG}")"
+    --aab '${WORK}/out/${name}' --track '${TRACK}' --notes WHATSNEW.md ${BURROW_PLAY_ARGS:-}" "${SECRETS}" "${GS_RIG}")"
   upload_outcome="${BOUNDED_OUTCOME}"
   upload_rc="${BOUNDED_RC}"
   if [ "${upload_outcome}" = KILLED ]; then
@@ -306,11 +317,11 @@ if [ "${MODE}" = "--upload" ]; then
     fi
     if [ "${present}" = 1 ]; then
       on_rig "mkdir -p '$(dirname "${COUNTER}")' && echo ${VERSION_CODE} > '${COUNTER}.tmp' && mv '${COUNTER}.tmp' '${COUNTER}'"
-      log "uploaded and confirmed: versionCode ${VERSION_CODE} is on the internal track; counter advanced"
+      log "uploaded and confirmed: versionCode ${VERSION_CODE} is on the ${TRACK} track; counter advanced"
     elif [ "${read_ok}" = 1 ] && [ "${upload_outcome}" = RETURNED ]; then
-      die 6 "not uploaded and confirmed: versionCode ${VERSION_CODE} is not on the internal track; counter NOT advanced (retry after fixing the cause)"
+      die 6 "not uploaded and confirmed: versionCode ${VERSION_CODE} is not on the ${TRACK} track; counter NOT advanced (retry after fixing the cause)"
     else
-      die 7 "upload result unknown: do NOT retry; read the internal track in the Play Console for versionCode ${VERSION_CODE}; counter NOT advanced"
+      die 7 "upload result unknown: do NOT retry; read the ${TRACK} track in the Play Console for versionCode ${VERSION_CODE}; counter NOT advanced"
     fi
   fi
 fi

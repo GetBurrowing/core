@@ -102,6 +102,13 @@ clients/android/scripts/rig/rig.sh emulator-down
   the associated data fails 1.
 - `NavigationPolicyTest`, `AuthCallbackTest` (rejects anything but exactly
   `burrow://auth/callback`), `AppApiClientTest`, `InstallSessionTest`.
+- `WebLoadErrorTest`, `WebLoadErrorViewTest`: the native load-error view
+  (iOS `WebLoadErrorView` copy, verbatim) shows only for a main-frame failure
+  of the install host; WebView's own error-page finish keeps it, a good
+  finish clears it; Retry reloads the failed URL, restarts a one-time
+  handoff from a fresh one, and never re-issues `/auth/logout`; a lost
+  renderer is recreated once, then shown. No auto-retry loop (the iOS
+  watchdog answers a WKWebView bug not seen on Android).
 - `NoSecretLoggingTest`: the source guard. Fails on any `Log.*`, Capacitor
   `Logger.*`, `println`/`print` call whose line names token, bearer, code,
   verifier, secret, password or key, and on `printStackTrace`. Its first test
@@ -586,21 +593,32 @@ itself:
 |---|---|---|
 | `--local` | A debug-signed release AAB. Asserts the applicationId (`com.koboai.burrow`), versionName, versionCode, minSdk >= 26, targetSdk >= Play's floor (35), and that the release manifest has no debug-only component and no cleartext. | nothing secret |
 | `--signed` | Builds with `google-services.json` and signs with the UPLOAD key. Checks the AAB's signing-certificate SHA-256 against `upload.crt` and exits 4 on a mismatch. | the files below |
-| `--upload` | `--signed`, then `scripts/play_upload.py` to the internal track, then a Play read-back decides the outcome (below). `BURROW_PLAY_ARGS=--dry-run` runs every step except the commit, then deletes the edit; it does no read-back and never moves the counter. | plus the Play key |
+| `--upload` | `--signed`, then `scripts/play_upload.py` to the `BURROW_PLAY_TRACK` track (`internal`, the default, or `alpha`, Play's closed testing; anything else, production included, exits 2), then a Play read-back decides the outcome (below). `BURROW_PLAY_ARGS=--dry-run` runs every step except the commit, then deletes the edit; it does no read-back and never moves the counter. | plus the Play key |
 
 **`--upload` outcomes.** The upload's ssh exit status is never trusted. After
 the upload returns (or is stopped at its deadline), a fresh connection runs
-`play_upload.py --read-track --track internal`, and the exit code comes from
-what Play says:
+`play_upload.py --read-track --track <BURROW_PLAY_TRACK>`, and the exit code
+comes from what Play says:
 
 | Exit | Meaning | Counter | What to do |
 |---|---|---|---|
-| 0 | Uploaded and confirmed: the versionCode is on the internal track. | advances | nothing |
+| 0 | Uploaded and confirmed: the versionCode is on the track. | advances | nothing |
 | 6 | Not uploaded, confirmed: the read-back succeeded, the version is absent, and the upload returned. | unchanged | Fix the cause; a retry is safe. |
-| 7 | Upload result unknown: the read-back failed, or the upload was stopped at its deadline and the version is not there yet. | unchanged | Do NOT retry. Read the internal track in the Play Console. Advance the counter by hand to that versionCode only if the version is there. |
+| 7 | Upload result unknown: the read-back failed, or the upload was stopped at its deadline and the version is not there yet. | unchanged | Do NOT retry. Read the track in the Play Console. Advance the counter by hand to that versionCode only if the version is there. |
 
 Other exit codes: 2 usage, 3 missing inputs, 4 signature mismatch, 5 a
 manifest/AAB assertion; anything else is the failing step's.
+
+**Tracks, promotion and the listing.** Production is never an upload target.
+`play_upload.py --list-tracks` reads every track (read-only, its edit
+deleted). `play_upload.py --promote --version-code N --track alpha|production
+--status completed|inProgress [--user-fraction F]` moves an uploaded
+versionCode without uploading; to production it also needs
+`--production-access-confirmed` and only validates unless `--commit` is given.
+`play_listing.py --listing-dir <dir> [--dry-run]` writes the store listing
+(copy, images, contact details) from a directory kept outside this repo, and
+refuses before any Play call when a length, pixel size, image count or banned
+promo word ('#1', 'best', 'free', 'download now', 'new') is wrong.
 
 - **Upload deadline.** The upload runs in the background under a watchdog,
   `BURROW_UPLOAD_DEADLINE` seconds (default 1800). On the deadline its ssh
@@ -672,7 +690,14 @@ Tests:
   `RELEASE_SH=<copy>` runs it against a mutated copy.
 - `python3 -m unittest scripts/test_play_upload.py` mocks the HTTP layer and
   covers the edit order, the draft fallback, that a dry run deletes the edit,
-  the read-only `--read-track` mode, and that no credential is printed.
+  the read-only `--read-track` mode, and that no credential is printed;
+  `--list-tracks` deletes its edit; `--promote` never uploads; a production
+  promotion without `--production-access-confirmed` is refused before any
+  HTTP call, and without `--commit` only validates.
+- `python3 -m unittest scripts/test_play_listing.py`: every refusal (length,
+  size, count, banned word, contact details) happens before `edits.insert`;
+  a dry run deletes its edit and never commits; Data safety goes only after a
+  commit, and a refusal for the service account points to the Play Console.
 - Mutation-checked: dropping the trap's `rm`, never comparing the
   fingerprint, and echoing the password file are each caught by
   `test_release.sh`. In `test_release_upload.sh`: deciding from the ssh exit

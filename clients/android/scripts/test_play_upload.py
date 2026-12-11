@@ -39,6 +39,11 @@ class FakeHttp:
         self.edits = 0
         self.deleted = []
         self.track_bodies = []
+        self.track_list = [
+            {"track": "production", "releases": []},
+            {"track": "alpha", "releases": []},
+            {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["12"], "name": "1.0"}]},
+        ]
 
     def __call__(self, method, url, headers, body):
         self.calls.append((method, url))
@@ -63,6 +68,8 @@ class FakeHttp:
         if method == "DELETE":
             self.deleted.append(url.rsplit("/", 1)[1])
             return 204, {}
+        if method == "GET" and url.endswith("/tracks"):
+            return 200, {"kind": "androidpublisher#tracksListResponse", "tracks": self.track_list}
         if method == "GET" and "/tracks/" in url:
             if self.get_error:
                 status, message = self.get_error
@@ -89,6 +96,8 @@ def steps(http):
             out.append("commit")
         elif method == "DELETE":
             out.append("delete")
+        elif method == "GET" and url.endswith("/tracks"):
+            out.append("list")
         elif method == "GET":
             out.append("get")
     return out
@@ -262,6 +271,112 @@ class ReadTrackTest(unittest.TestCase):
             play_upload.shape_releases(state),
             [{"status": "draft", "versionCodes": ["9"]}, {"status": "completed", "versionCodes": []}],
         )
+
+
+class ListTracksTest(unittest.TestCase):
+    def test_list_tracks_reads_every_track_in_an_edit_it_deletes(self):
+        http = FakeHttp()
+        code, out, err = run_cli(http, ["--list-tracks"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(steps(http), ["token", "insert", "list", "delete"])
+        self.assertEqual(http.deleted, ["edit1"])
+        for forbidden in ("upload", "track", "commit", "validate"):
+            self.assertNotIn(forbidden, steps(http))
+        lines = [json.loads(line) for line in out.strip().splitlines()]
+        self.assertEqual(
+            lines,
+            [
+                {"track": "production", "releases": []},
+                {"track": "alpha", "releases": []},
+                {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["12"]}]},
+            ],
+        )
+        for secret in SECRETS:
+            self.assertNotIn(secret, out + err)
+
+    def test_list_tracks_takes_no_aab(self):
+        http = FakeHttp()
+        code, _out, err = run_cli(http, ["--list-tracks", "--aab", "AAB_PATH"])
+        self.assertEqual(code, 2)
+        self.assertEqual(http.calls, [])
+        self.assertNotIn("unrecognized", err)
+        self.assertIn("--list-tracks", err)
+
+
+class PromoteTest(unittest.TestCase):
+    def test_promote_to_alpha_never_uploads_updates_commits_and_reads_back(self):
+        http = FakeHttp(version_code=13)
+        code, out, err = run_cli(http, ["--promote", "--version-code", "13", "--track", "alpha", "--status", "completed"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(steps(http), ["token", "insert", "track", "commit", "insert", "get", "delete"])
+        self.assertNotIn("upload", steps(http))
+        self.assertEqual(http.track_bodies[0], {"track": "alpha", "releases": [{"versionCodes": ["13"], "status": "completed"}]})
+        self.assertTrue(any(url.endswith("/tracks/alpha") for _m, url in http.calls))
+        summary = json.loads(out)
+        self.assertEqual(summary["track"], "alpha")
+        self.assertTrue(summary["committed"])
+
+    def test_production_promote_without_the_access_flag_refuses_before_any_http_call(self):
+        http = FakeHttp()
+        code, out, err = run_cli(
+            http, ["--promote", "--version-code", "13", "--track", "production", "--status", "completed", "--commit"]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(http.calls, [])
+        self.assertIn("--production-access-confirmed", err)
+
+    def test_production_promote_is_a_dry_run_without_commit(self):
+        http = FakeHttp()
+        code, out, err = run_cli(
+            http,
+            ["--promote", "--version-code", "13", "--track", "production", "--status", "completed", "--production-access-confirmed"],
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(steps(http), ["token", "insert", "track", "validate", "delete"])
+        self.assertNotIn("commit", steps(http))
+        self.assertFalse(json.loads(out)["committed"])
+
+    def test_production_staged_rollout_commits_with_its_fraction(self):
+        http = FakeHttp()
+        code, out, err = run_cli(
+            http,
+            [
+                "--promote", "--version-code", "13", "--track", "production", "--status", "inProgress",
+                "--user-fraction", "0.2", "--production-access-confirmed", "--commit",
+            ],
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("commit", steps(http))
+        self.assertEqual(
+            http.track_bodies[0],
+            {"track": "production", "releases": [{"versionCodes": ["13"], "status": "inProgress", "userFraction": 0.2}]},
+        )
+
+    def test_promote_refuses_bad_shapes_before_any_http_call(self):
+        cases = [
+            ["--promote", "--version-code", "13", "--track", "internal", "--status", "completed"],
+            ["--promote", "--version-code", "13", "--track", "beta", "--status", "completed"],
+            ["--promote", "--track", "alpha", "--status", "completed"],
+            ["--promote", "--version-code", "13", "--track", "alpha", "--status", "inProgress"],
+            ["--promote", "--version-code", "13", "--track", "alpha", "--status", "inProgress", "--user-fraction", "1.5"],
+            ["--promote", "--version-code", "13", "--track", "alpha", "--status", "completed", "--user-fraction", "0.2"],
+            ["--promote", "--version-code", "13", "--track", "alpha", "--status", "completed", "--aab", "AAB_PATH"],
+        ]
+        for argv in cases:
+            http = FakeHttp()
+            code, _out, err = run_cli(http, argv)
+            self.assertEqual(code, 2, argv)
+            self.assertEqual(http.calls, [], argv)
+            self.assertNotIn("unrecognized", err, argv)
+
+    def test_a_refused_promote_deletes_its_edit_and_prints_status_and_message_only(self):
+        http = FakeHttp(commit_errors=[(403, "The caller does not have permission")])
+        code, out, err = run_cli(http, ["--promote", "--version-code", "13", "--track", "alpha", "--status", "completed"])
+        self.assertEqual(code, 1)
+        self.assertEqual(http.deleted, ["edit1"])
+        self.assertIn("edits.commit: HTTP 403: The caller does not have permission", err)
+        for secret in SECRETS:
+            self.assertNotIn(secret, out + err)
 
 
 if __name__ == "__main__":

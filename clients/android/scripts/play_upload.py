@@ -15,6 +15,22 @@ then a fresh edit reads the track back (edits.tracks.get) and is deleted.
 edits.delete, and one JSON line {"track", "releases": [{"status", "versionCodes"}]}.
 It never uploads and never commits; release.sh calls it to confirm an upload.
 
+--list-tracks (read-only) opens a fresh edit, lists every track
+(edits.tracks.list), deletes the edit, and prints one JSON line per track:
+{"track", "releases": [{"status", "versionCodes"}]}.
+
+--promote moves an ALREADY-UPLOADED versionCode to a track without uploading:
+
+    play_upload.py --key <json> --promote --version-code N \\
+        --track alpha|production --status completed|inProgress [--user-fraction F] \\
+        [--production-access-confirmed] [--commit] [--dry-run]
+
+edits.insert -> edits.tracks.update -> edits.commit, then a read-back. To
+alpha it commits unless --dry-run. To production it also needs
+--production-access-confirmed (refused before any HTTP call without it: the
+closed-test gate for new personal accounts cannot be skipped by accident),
+and it only validates and deletes the edit unless --commit is given.
+
 --dry-run runs every step up to edits.commit, validates the edit
 (edits.validate), then DELETES it: nothing is published.
 
@@ -148,8 +164,10 @@ class Play:
         url = f"{UPLOAD_API}/{urllib.parse.quote(self.package)}/edits/{edit}/bundles?uploadType=media"
         return int(self.call("edits.bundles.upload", "POST", url, aab_bytes, "application/octet-stream")["versionCode"])
 
-    def update_track(self, edit, track, version_code, status, notes):
+    def update_track(self, edit, track, version_code, status, notes, user_fraction=None):
         release = {"versionCodes": [str(version_code)], "status": status}
+        if user_fraction is not None:
+            release["userFraction"] = user_fraction
         if notes:
             release["releaseNotes"] = [{"language": "en-US", "text": notes}]
         body = {"track": track, "releases": [release]}
@@ -163,6 +181,13 @@ class Play:
 
     def delete(self, edit):
         return self.call("edits.delete", "DELETE", f"{self.base()}/{edit}")
+
+    def list_tracks(self):
+        edit = self.insert_edit()
+        try:
+            return self.call("edits.tracks.list", "GET", f"{self.base()}/{edit}/tracks").get("tracks", [])
+        finally:
+            self.delete(edit)
 
     def get_track(self, track):
         edit = self.insert_edit()
@@ -204,6 +229,40 @@ def shape_releases(track_state):
 def read_track(play, track):
     """Read `track` in a fresh edit that is deleted. Never uploads or commits; raises PlayError."""
     return {"track": track, "releases": shape_releases(play.get_track(track))}
+
+
+def list_tracks(play):
+    """Every track, read in a fresh edit that is deleted. Never uploads or commits."""
+    return [{"track": t.get("track"), "releases": shape_releases(t)} for t in play.list_tracks()]
+
+
+PROMOTE_TRACKS = ("alpha", "production")
+
+
+def promote(play, version_code, track, status, user_fraction, notes, commit):
+    """Move an uploaded versionCode to `track` without uploading. Returns a summary; raises PlayError.
+
+    commit=False validates the edit and deletes it (nothing published).
+    """
+    edit = play.insert_edit()
+    try:
+        play.update_track(edit, track, version_code, status, notes, user_fraction)
+        if not commit:
+            play.validate(edit)
+            play.log(f"dry run: promotion of versionCode {version_code} to {track} validated; deleting the edit")
+            play.delete(edit)
+            edit = None
+            return {"versionCode": version_code, "track": track, "status": "dry-run", "committed": False}
+        play.commit(edit)
+        edit = None
+    finally:
+        if edit is not None:
+            try:
+                play.delete(edit)
+            except PlayError:
+                pass
+    releases = shape_releases(play.get_track(track))
+    return {"versionCode": version_code, "track": track, "status": status, "committed": True, "releases": releases}
 
 
 def run(play, aab_bytes, track, notes, dry_run):
@@ -258,10 +317,38 @@ def main(argv=None):
     parser.add_argument("--notes", help="WHATSNEW.md path")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--read-track", action="store_true", help="only read --track back; never uploads or commits")
+    parser.add_argument("--list-tracks", action="store_true", help="list every track; never uploads or commits")
+    parser.add_argument("--promote", action="store_true", help="move --version-code to --track; never uploads")
+    parser.add_argument("--version-code", type=int, help="the uploaded versionCode to --promote")
+    parser.add_argument("--status", choices=("completed", "inProgress"), help="the promoted release's status")
+    parser.add_argument("--user-fraction", type=float, help="staged rollout fraction for --status inProgress")
+    parser.add_argument("--production-access-confirmed", action="store_true",
+                        help="the Play Console shows production access (required to promote to production)")
+    parser.add_argument("--commit", action="store_true", help="commit a production promotion (else validate only)")
     args = parser.parse_args(argv)
+    modes = [m for m in ("read_track", "list_tracks", "promote") if getattr(args, m)]
+    if len(modes) > 1:
+        parser.error("choose one of --read-track, --list-tracks, --promote")
+    if args.list_tracks and args.aab:
+        parser.error("--list-tracks never uploads: it takes no --aab")
     if args.read_track and args.aab:
         parser.error("--read-track never uploads: it takes no --aab")
-    if not args.read_track and not args.aab:
+    if args.promote:
+        if args.aab:
+            parser.error("--promote never uploads: it takes no --aab")
+        if args.track not in PROMOTE_TRACKS:
+            parser.error(f"--promote --track must be one of {', '.join(PROMOTE_TRACKS)}, not {args.track}")
+        if args.version_code is None or args.version_code < 1:
+            parser.error("--promote needs --version-code N")
+        if args.status is None:
+            parser.error("--promote needs --status completed|inProgress")
+        if args.status == "inProgress" and not (args.user_fraction is not None and 0 < args.user_fraction < 1):
+            parser.error("--status inProgress needs --user-fraction between 0 and 1 (exclusive)")
+        if args.status == "completed" and args.user_fraction is not None:
+            parser.error("--user-fraction applies only to --status inProgress")
+        if args.track == "production" and not args.production_access_confirmed:
+            parser.error("promoting to production needs --production-access-confirmed (the Play Console shows production access)")
+    elif not (args.read_track or args.list_tracks) and not args.aab:
         parser.error("the following arguments are required: --aab")
 
     with open(args.key, encoding="utf-8") as f:
@@ -270,6 +357,27 @@ def main(argv=None):
         if not account.get(field):
             print(f"play_upload: the key file lacks {field}", file=sys.stderr)
             return 3
+    if args.list_tracks:
+        try:
+            tracks = list_tracks(make_play(account, args.package))
+        except PlayError as e:
+            print(f"play_upload: {e}", file=sys.stderr)
+            return 1
+        for track in tracks:
+            print(json.dumps(track))
+        return 0
+    if args.promote:
+        commit = not args.dry_run and (args.track != "production" or args.commit)
+        notes = release_notes(args.notes) if args.notes else ""
+        try:
+            summary = promote(
+                make_play(account, args.package), args.version_code, args.track, args.status, args.user_fraction, notes, commit
+            )
+        except PlayError as e:
+            print(f"play_upload: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps(summary))
+        return 0
     if args.read_track:
         try:
             state = read_track(make_play(account, args.package), args.track)
