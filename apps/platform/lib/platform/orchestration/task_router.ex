@@ -6168,13 +6168,13 @@ defmodule Platform.Orchestration.TaskRouter do
   # loaded; enumerating that crashed the router before it could bounce the
   # task (found by task 01a26674 stage 4's plugin deploy bounce test). Load
   # them from the stage row in that case.
-  defp stage_validations(
-         %Platform.Tasks.Stage{validations: %Ecto.Association.NotLoaded{}} = stage
-       ),
-       do: Platform.Repo.preload(stage, :validations).validations
-
-  defp stage_validations(stage),
-    do: Map.get(stage, :validations) || Map.get(stage, "validations") || []
+  defp stage_validations(stage) do
+    case Map.get(stage, :validations) || Map.get(stage, "validations") do
+      %Ecto.Association.NotLoaded{} -> Platform.Repo.preload(stage, :validations).validations
+      nil -> []
+      validations -> validations
+    end
+  end
 
   defp summarize_evidence(evidence) when is_map(evidence) do
     case Map.get(evidence, "conclusion") || Map.get(evidence, "reason") do
