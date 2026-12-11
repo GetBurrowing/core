@@ -2141,6 +2141,35 @@ defmodule Platform.Orchestration.HeartbeatScheduler do
     """
   end
 
+  # The plugin strategy (task 01a26674 stage 3): PUBLISH FIRST, THEN MERGE.
+  # The platform resolves test_pass; the agent opens the PR(s) only after it
+  # passes and lets each repo-scoped pr_merged gate close by webhook.
+  defp deploy_strategy_instructions("plugin", _config, repos, default_branch, task_slug) do
+    merge_steps =
+      case repos do
+        [] ->
+          "4. No repository resolved for this task, so there is no PR to open: the passed `test_pass` completes the deploy.\n"
+
+        entries ->
+          entries
+          |> Enum.map_join("", fn entry ->
+            heading = if entry.repo_url == "", do: "the plugin repository", else: entry.repo_url
+
+            "4. Open a PR from `task/#{task_slug}` against `#{default_branch}` on #{heading} if not already open, and let it merge. Its `pr_merged` gate closes by webhook when it merges.\n"
+          end)
+      end
+
+    """
+    ## Plugin Publish Deploy Flow
+    Publish first, then merge. The platform automatically executes the publish; you do NOT push `test_pass`.
+    1. The platform packages the plugin folder at the recorded tip of `task/#{task_slug}` (no compile step) and publishes it into the plugin directory as an immutable version.
+    2. On success `test_pass` passes with the plugin, version and digest. Do NOT push `test_pass` evidence manually and do NOT create a `suite_review_request_create`.
+    3. If `test_pass` fails, the task bounces back to in_progress: fix forward on the same branch and bump the plugin's `version/0` (a published version is never overwritten).
+    #{merge_steps}\
+    Never hand-pass a `pr_merged` gate with `validation_pass`; it is evaluated by the webhook or the merge reconciler only.
+    """
+  end
+
   defp deploy_strategy_instructions(
          "skill_driven",
          _config,

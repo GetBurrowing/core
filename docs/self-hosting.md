@@ -297,6 +297,9 @@ there.
   `PLATFORM_PLUGINS_DIR=off` in core-platform's environment. An empty or unset value means on.
 - An install on an update channel gets this default at its next core update, which recreates
   core (held while a meeting is live).
+- The plugin directory's publisher (the `plugin` deploy strategy, ADR 0066) is **off by
+  default**. Only the install that runs plugin deploys needs it: set
+  `PLUGIN_PUBLISHER_ENABLED=true` in core-platform's environment there.
 
 ## Next
 

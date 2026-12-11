@@ -744,3 +744,11 @@ config :platform, :agent_llm_relay_req_options,
   plug: {Req.Test, PlatformWeb.AgentLlmRelayController}
 
 config :platform, :usage_notices_async, false
+
+# Plugin deploy strategy (task 01a26674 stage 4). The publisher's ticking
+# process is off (its default everywhere) so tests drive `Platform.Plugins.Directory.Publisher.run_once/1`
+# themselves (a ticking claimer in the shared sandbox would race them), and
+# plugin source is read from local git repositories a test maps by slug, never
+# through `gh`. Production never configures `LocalGitSource`.
+config :platform, :plugin_publisher_enabled, false
+config :platform, :plugin_source, Platform.Deploy.Plugin.LocalGitSource

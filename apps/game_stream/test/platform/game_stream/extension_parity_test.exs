@@ -716,6 +716,18 @@ defmodule Platform.GameStream.ExtensionParityTest do
               returns_schema: schema
           }
 
+        # Task 01a26674 adds the `plugin` deploy strategy to project_update's
+        # deploy_config description. Pin the new text, then restore main's so
+        # the frozen digests still cover every other byte.
+        %{name: "project_update"} = tool ->
+          description = tool.parameters.deploy_config.description
+          assert description =~ "skill_driven, manual, project_files, plugin."
+
+          put_in(
+            tool.parameters.deploy_config.description,
+            String.replace(description, "project_files, plugin.", "project_files.")
+          )
+
         tool ->
           tool
       end)

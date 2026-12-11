@@ -2160,7 +2160,7 @@ defmodule Platform.Federation.ToolSurface do
             type: "object",
             required: false,
             description:
-              "Project-wide deploy config. Set deploy_config.default_strategy to a strategy map (e.g. %{\"type\" => \"pr_merge\"}) to provide a fallback for tasks whose deploy_target is unset. Valid strategy types: none, pr_merge, docker_deploy, fly, skill_driven, manual, project_files."
+              "Project-wide deploy config. Set deploy_config.default_strategy to a strategy map (e.g. %{\"type\" => \"pr_merge\"}) to provide a fallback for tasks whose deploy_target is unset. Valid strategy types: none, pr_merge, docker_deploy, fly, skill_driven, manual, project_files, plugin."
           },
           brand_decision: %{
             type: "string",
@@ -5440,7 +5440,7 @@ defmodule Platform.Federation.ToolSurface do
                error: "Failed to update project: #{inspect_errors_safe(changeset)}",
                recoverable: true,
                suggestion:
-                 "Check that deploy_config.default_strategy uses a valid strategy type (none, pr_merge, docker_deploy, fly, skill_driven, manual, project_files) and that plan_auto_approve is {enabled: boolean, max_stages: positive integer, allow_manual_approval?: boolean}"
+                 "Check that deploy_config.default_strategy uses a valid strategy type (none, pr_merge, docker_deploy, fly, skill_driven, manual, project_files, plugin) and that plan_auto_approve is {enabled: boolean, max_stages: positive integer, allow_manual_approval?: boolean}"
              }}
         end
     end

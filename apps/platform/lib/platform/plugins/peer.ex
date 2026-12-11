@@ -4,8 +4,9 @@ defmodule Platform.Plugins.Peer do
   and `local_mark_changed/2` run inside the loader process
   (`Platform.Plugins.Loader`), which calls them from `handle_call/3` inside
   the same guard as every load, so they cannot race a local load.
-  `fingerprint/1` and `off_detail/2` are shared with the caller's side, see
-  `Platform.Plugins.Cluster`.
+  `fingerprint/1`, `fingerprint_files/1` and `off_detail/2` are shared with
+  the caller's side, see `Platform.Plugins.Cluster`, and the digest of the
+  plugin directory (`Platform.Plugins.Directory`) is `fingerprint_files/1`.
   """
 
   require Logger
@@ -77,31 +78,40 @@ defmodule Platform.Plugins.Peer do
   The fingerprint of a plugin folder: the lowercase hex SHA-256 over every
   regular file's path relative to the folder and its contents, in path
   order. `nil` when the folder holds no file. Symbolic links are skipped.
+
+  The hashing itself is `fingerprint_files/1`, so a fingerprint computed over
+  files held in memory (the plugin directory's digest) is byte-identical to
+  the one a node computes over the same folder on disk.
   """
   @spec fingerprint(String.t()) :: String.t() | nil
   def fingerprint(plugin_dir) when is_binary(plugin_dir) do
-    files =
-      plugin_dir
-      |> Path.join("**")
-      |> Path.wildcard(match_dot: true)
-      |> Enum.filter(&regular_file?/1)
-      |> Enum.map(&{Path.relative_to(&1, plugin_dir), &1})
-      |> Enum.sort()
+    plugin_dir
+    |> Path.join("**")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&regular_file?/1)
+    |> Enum.map(&{Path.relative_to(&1, plugin_dir), File.read!(&1)})
+    |> fingerprint_files()
+  end
 
-    if files == [] do
-      nil
-    else
-      files
-      |> Enum.reduce(:crypto.hash_init(:sha256), fn {rel, full}, acc ->
-        content = File.read!(full)
+  @doc """
+  The fingerprint of a plugin's files given as `{relative_path, content}`
+  pairs: the lowercase hex SHA-256 over each path and its content, both
+  length-prefixed (64-bit big-endian byte size), in path order. The order of
+  the input does not matter. `nil` for an empty list.
+  """
+  @spec fingerprint_files([{String.t(), binary()}]) :: String.t() | nil
+  def fingerprint_files([]), do: nil
 
-        acc
-        |> :crypto.hash_update(<<byte_size(rel)::64, rel::binary>>)
-        |> :crypto.hash_update(<<byte_size(content)::64, content::binary>>)
-      end)
-      |> :crypto.hash_final()
-      |> Base.encode16(case: :lower)
-    end
+  def fingerprint_files(files) when is_list(files) do
+    files
+    |> Enum.sort_by(fn {rel, _content} -> rel end)
+    |> Enum.reduce(:crypto.hash_init(:sha256), fn {rel, content}, acc ->
+      acc
+      |> :crypto.hash_update(<<byte_size(rel)::64, rel::binary>>)
+      |> :crypto.hash_update(<<byte_size(content)::64, content::binary>>)
+    end)
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
   end
 
   defp regular_file?(path) do

@@ -6149,10 +6149,14 @@ defmodule Platform.Orchestration.TaskRouter do
     state
   end
 
+  # `stage_validations/1` (above) loads the validations when the stage
+  # arrived without them: the plan engine's `{:stage_transitioned, stage}`
+  # for a stage a failed validation just failed carries them unloaded, and
+  # enumerating that crashed the router before it bounced the task (found by
+  # task 01a26674 stage 4's plugin deploy bounce test).
   defp extract_failed_validations(stage) do
-    validations = Map.get(stage, :validations) || Map.get(stage, "validations") || []
-
-    validations
+    stage
+    |> stage_validations()
     |> Enum.filter(fn v ->
       status = Map.get(v, :status) || Map.get(v, "status")
       status == "failed"

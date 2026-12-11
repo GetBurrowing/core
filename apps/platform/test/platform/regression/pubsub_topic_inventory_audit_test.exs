@@ -295,6 +295,11 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # supervised Mail.Outbox singleton. A non-member learns only that SOME
     # org queued SOME mail at that moment.
     {"mail:outbox", :global},
+    # Task 01a26674 stage 4. Payload is the bare atom
+    # `:plugin_publisher_nudge`, no ids and no names; the only subscriber is
+    # the supervised Plugins.Directory.Publisher singleton. A non-member
+    # learns only that SOME plugin deploy queued a publish at that moment.
+    {"plugins:directory:publisher", :global},
     # Task 01a0d415 stage 3. Payload is `{:mail_inbound_ingested, %{id,
     # account_id, org_id}}` — IDs only, never body, subject or addresses — and
     # the subscribers are the supervised Experiments MailSubscriber and (task

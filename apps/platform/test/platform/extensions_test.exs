@@ -1408,6 +1408,28 @@ defmodule Platform.ExtensionsTest do
             tool
         end)
 
+      # Task 01a26674 stage 3 adds the `plugin` deploy strategy to
+      # project_update's deploy_config description. Pin the new text, then
+      # restore main's so the frozen oracle still covers every other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "project_update"} = tool ->
+            description = tool.parameters.deploy_config.description
+            assert description =~ "skill_driven, manual, project_files, plugin."
+
+            main_description =
+              String.replace(
+                description,
+                "project_files, plugin.",
+                "project_files."
+              )
+
+            put_in(tool.parameters.deploy_config.description, main_description)
+
+          tool ->
+            tool
+        end)
+
       {extra, legacy} =
         Enum.split_with(defs, &(&1.bundle in ["access", "admin", "voice_ask", "plugins"]))
 

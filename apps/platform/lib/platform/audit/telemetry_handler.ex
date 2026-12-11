@@ -248,6 +248,19 @@ defmodule Platform.Audit.TelemetryHandler do
     # which pairing was refused. Both use actor_type: "system".
     [:platform, :deploy, :project_files, :deployed],
     [:platform, :deploy, :project_files, :cross_tenant_rejected],
+    # Task 01a26674 stage 1 — the versioned plugin directory. Emitted by
+    # `Platform.Plugins.Directory.publish/4` (a new immutable version row
+    # and the current pointer moved to it) and `republish/3` (a rollback:
+    # the pointer moved back to an already-published version) after the
+    # transaction commits. Metadata carries actor_type "system",
+    # resource_type "plugin_directory_version", resource_id (the version
+    # row id), name, version, digest, task_id and previous_current_version;
+    # :published adds source_repo/source_sha/source_path and a byte_size
+    # measurement. Never file contents. Sync (default handle_event clause).
+    # Registration here is load-bearing: an emit with no matching @events
+    # entry fails SILENTLY.
+    [:platform, :plugins, :directory, :published],
+    [:platform, :plugins, :directory, :republished],
     # Task 019f6791-c01b stage 3 — alarm_silence MCP tool. Emitted by
     # Platform.Federation.ToolSurface.execute("alarm_silence", ...) after a
     # successful LeaseManager.silence + runtime_event persist. Metadata
