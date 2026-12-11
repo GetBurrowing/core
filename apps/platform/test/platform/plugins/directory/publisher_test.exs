@@ -132,11 +132,16 @@ defmodule Platform.Plugins.Directory.PublisherTest do
     assert statuses([held])[held] == "queued"
   end
 
-  test "the publisher starts by default and the config flag switches it off" do
+  test "the publisher is off by default and starts only when explicitly enabled" do
     default = fn _app, _key, default -> default end
-    off = fn :platform, :plugin_publisher_enabled, _default -> false end
+    on = fn :platform, :plugin_publisher_enabled, _default -> true end
 
-    assert Platform.Application.maybe_add_plugin_publisher([], default) == [Publisher]
-    assert Platform.Application.maybe_add_plugin_publisher([], off) == []
+    assert Platform.Application.maybe_add_plugin_publisher([], default) == []
+    assert Platform.Application.maybe_add_plugin_publisher([], on) == [Publisher]
+  end
+
+  test "runtime config leaves the publisher off unless PLUGIN_PUBLISHER_ENABLED is true" do
+    runtime = File.read!(Path.expand("../../../../config/runtime.exs", __DIR__))
+    assert runtime =~ ~s|System.get_env("PLUGIN_PUBLISHER_ENABLED") == "true"|
   end
 end

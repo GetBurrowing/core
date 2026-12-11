@@ -425,4 +425,56 @@ defmodule Platform.Deploy.PluginTest do
     assert %Validation{status: "failed", evidence: %{"reason" => "ruled_elsewhere"}} =
              Repo.get!(Validation, test_pass.id)
   end
+
+  # ── A claimer that died ───────────────────────────────────────────────────
+
+  defp age_request!(task, status, seconds_ago) do
+    at = DateTime.add(DateTime.utc_now(), -seconds_ago, :second)
+
+    {1, _} =
+      from(p in Publish, where: p.task_id == ^task.id)
+      |> Repo.update_all(set: [status: status, updated_at: at])
+  end
+
+  test "a request left running past the stale bound is reclaimed and then published", %{
+    repo: repo,
+    project: project
+  } do
+    task = plugin_task!(project, %{"name" => "notes"})
+    sha = commit_plugin!(repo, StackDeployer.member_branch_for(task), "notes", "0.1.0")
+    {stage, test_pass} = deploy_stage!(task, tip: sha)
+    {:ok, publish} = PluginDeploy.enqueue(task, strategy(), stage)
+
+    # Its claimer died mid-publish eleven minutes ago (bound: ten).
+    age_request!(task, "running", 11 * 60)
+
+    assert [%{publish_id: id, status: "published"}] = Publisher.run_once()
+    assert id == publish.id
+    assert Repo.get!(Publish, publish.id).status == "published"
+    assert Repo.get!(Validation, test_pass.id).status == "passed"
+    assert Directory.current("notes").version == "0.1.0"
+  end
+
+  test "a request running inside the stale bound is left alone", %{
+    repo: repo,
+    project: project
+  } do
+    task = plugin_task!(project, %{"name" => "notes"})
+    sha = commit_plugin!(repo, StackDeployer.member_branch_for(task), "notes", "0.1.0")
+    {stage, test_pass} = deploy_stage!(task, tip: sha)
+    {:ok, publish} = PluginDeploy.enqueue(task, strategy(), stage)
+
+    # A live claimer took it two minutes ago.
+    age_request!(task, "running", 2 * 60)
+    before = Repo.get!(Publish, publish.id)
+
+    assert Publisher.run_once() == []
+    assert Publisher.reclaim_stale() == []
+
+    after_tick = Repo.get!(Publish, publish.id)
+    assert after_tick.status == "running"
+    assert after_tick.updated_at == before.updated_at
+    assert Repo.get!(Validation, test_pass.id).status == "pending"
+    assert Directory.current("notes") == nil
+  end
 end

@@ -746,7 +746,7 @@ config :platform, :agent_llm_relay_req_options,
 config :platform, :usage_notices_async, false
 
 # Plugin deploy strategy (task 01a26674 stage 4). The publisher's ticking
-# process is off so tests drive `Platform.Plugins.Directory.Publisher.run_once/1`
+# process is off (its default everywhere) so tests drive `Platform.Plugins.Directory.Publisher.run_once/1`
 # themselves (a ticking claimer in the shared sandbox would race them), and
 # plugin source is read from local git repositories a test maps by slug, never
 # through `gh`. Production never configures `LocalGitSource`.

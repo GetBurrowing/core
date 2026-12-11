@@ -69,12 +69,20 @@ current pointer back to that already-published version with its original digest.
 rewritten, no row is created and no version is deleted. An unknown version fails `test_pass` with
 `unknown_version`.
 
-### 4. The publisher is on by default, with a switch
+### 4. The publisher is off by default
 
-The publisher only reads its own queue table, and an install that runs plugin deploys needs it, so
-it starts by default (`config :platform, :plugin_publisher_enabled`, default true). An install that
-does not want it ticking sets `PLUGIN_PUBLISHER_ENABLED=false`. The test config turns it off so
-tests drive `run_once/1` themselves.
+Only the install that runs plugin deploys needs the publisher, so it starts only when that install
+sets `config :platform, :plugin_publisher_enabled, true` (`PLUGIN_PUBLISHER_ENABLED=true`). Every
+other install, customer installs included, runs no publisher. A `plugin` deploy on an install
+without it stays queued with `test_pass` pending. Tests drive `run_once/1` themselves.
+
+### 5. A request whose claimer dies is reclaimed
+
+A claim flips a request `queued -> running`. If the node restarts mid-publish the row would stay
+`running` and the task would sit in `deploying` forever. Every tick first puts any `running`
+request older than a stale bound (`:plugin_publisher_stale_after_ms`, default 10 minutes, above a
+worst-case download plus packaging) back to `queued`. Re-running is safe: a publish of the same
+commit is idempotent on the same digest, and a republish only moves the pointer.
 
 ## Out of scope, decided later
 

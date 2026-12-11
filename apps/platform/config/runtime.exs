@@ -49,12 +49,13 @@ if config_env() == :prod do
   config :platform, :plugins_default_dir, "/data/platform/plugins"
 end
 
-# Plugin directory publisher (task 01a26674 stage 4): ON unless the install
-# sets PLUGIN_PUBLISHER_ENABLED=false. config/test.exs keeps it off.
+# Plugin directory publisher (task 01a26674 stage 4): OFF unless the install
+# that runs plugin deploys sets PLUGIN_PUBLISHER_ENABLED=true.
+# config/test.exs keeps it off.
 if config_env() != :test do
   config :platform,
          :plugin_publisher_enabled,
-         System.get_env("PLUGIN_PUBLISHER_ENABLED") != "false"
+         System.get_env("PLUGIN_PUBLISHER_ENABLED") == "true"
 end
 
 # Ensure Erlang's :ssl uses CAStore for outbound HTTPS (web push, etc.)

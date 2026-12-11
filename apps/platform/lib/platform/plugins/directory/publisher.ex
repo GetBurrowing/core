@@ -35,11 +35,17 @@ defmodule Platform.Plugins.Directory.Publisher do
   A failed `test_pass` fails the deploy stage, and `TaskRouter` bounces the
   task from `deploying` back to `in_progress`; nothing here does that.
 
+  ## A claimer that dies
+
+  Every tick first runs `reclaim_stale/1`: a request left `running` longer
+  than the stale bound goes back to `queued` and is processed again.
+
   ## Startup
 
-  Started by `Platform.Application.maybe_add_plugin_publisher/2` while
-  `config :platform, :plugin_publisher_enabled` is true, its default. The
-  test config turns it off so tests drive `run_once/1` themselves.
+  OFF by default. Started by `Platform.Application.maybe_add_plugin_publisher/2`
+  only when `config :platform, :plugin_publisher_enabled` is true, which the
+  install that runs plugin deploys sets explicitly
+  (`PLUGIN_PUBLISHER_ENABLED=true`). Tests drive `run_once/1` themselves.
   """
 
   use GenServer
@@ -58,6 +64,10 @@ defmodule Platform.Plugins.Directory.Publisher do
   @topic "plugins:directory:publisher"
   @default_tick_ms 5_000
   @default_batch 10
+  # A claimed request still `running` after this long is presumed orphaned
+  # (its claimer died) and goes back to `queued`. Above a worst-case `gh`
+  # tarball download plus packaging.
+  @default_stale_after_ms 10 * 60 * 1000
   # A nudge sent from inside a transaction arrives before the commit; one
   # short re-check picks the row up without waiting for the next tick.
   @nudge_recheck_ms 1_000
@@ -81,11 +91,50 @@ defmodule Platform.Plugins.Directory.Publisher do
   """
   @spec run_once(keyword()) :: [result()]
   def run_once(opts \\ []) do
+    _ = reclaim_stale(Keyword.get(opts, :stale_after_ms, stale_after_ms()))
+
     opts
     |> Keyword.get(:batch, @default_batch)
     |> claim()
     |> Enum.map(&process/1)
   end
+
+  @doc """
+  Puts `running` requests whose `updated_at` is older than `stale_after_ms`
+  back to `queued`, so a request whose claimer died mid-publish (a node
+  restart) is picked up again instead of leaving `test_pass` pending and the
+  task in `deploying` forever. Safe to re-run: a publish of the same commit
+  is idempotent on the same digest, and a republish only moves the pointer.
+  Returns the reclaimed ids.
+
+  The bound (`config :platform, :plugin_publisher_stale_after_ms`, default
+  10 minutes) must exceed a worst-case source download plus packaging, or a
+  live publish could be reclaimed under its claimer.
+  """
+  @spec reclaim_stale(pos_integer()) :: [binary()]
+  def reclaim_stale(stale_after_ms \\ stale_after_ms()) do
+    now = DateTime.utc_now()
+    cutoff = DateTime.add(now, -stale_after_ms, :millisecond)
+
+    {_count, ids} =
+      from(p in Publish,
+        where: p.status == "running" and p.updated_at < ^cutoff,
+        select: p.id
+      )
+      |> Repo.update_all(set: [status: "queued", updated_at: now])
+
+    if ids != [],
+      do:
+        Logger.warning(
+          "[Plugins.Directory.Publisher] reclaimed #{length(ids)} request(s) left running " <>
+            "past #{stale_after_ms} ms: #{Enum.join(ids, ", ")}"
+        )
+
+    ids
+  end
+
+  defp stale_after_ms,
+    do: Application.get_env(:platform, :plugin_publisher_stale_after_ms, @default_stale_after_ms)
 
   @doc """
   Claim up to `batch` `queued` requests in one committed transaction:
