@@ -206,7 +206,9 @@ defmodule Platform.Chat.DmConcurrencyTest do
     user = user!(prefix, "u")
     agent = agent!(prefix)
 
-    assert {:ok, %Space{id: first_id} = first} = Chat.find_or_create_dm(user.id, "agent", agent.id)
+    assert {:ok, %Space{id: first_id} = first} =
+             Chat.find_or_create_dm(user.id, "agent", agent.id)
+
     assert first.dm_key == Chat.dm_pair_key({"user", user.id}, {"agent", agent.id})
 
     assert {:ok, _} = Chat.archive_space(first)
