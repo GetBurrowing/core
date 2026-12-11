@@ -129,6 +129,22 @@ defmodule Platform.Repo.Migrations.AddDmKeyToChatSpacesTest do
     for loser <- s.losers, do: assert(dm_key(loser) == nil)
   end
 
+  test "Chat.dm_pair_key/2 builds the same key as the SQL backfill" do
+    user = Ecto.UUID.generate()
+    agent = Ecto.UUID.generate()
+    other = Ecto.UUID.generate()
+
+    ua = pair_dm!(0, {"user", user}, {"agent", agent})
+    uu = pair_dm!(0, {"user", other}, {"user", user})
+
+    backfill!()
+
+    assert dm_key(ua) == Chat.dm_pair_key({"user", user}, {"agent", agent})
+    assert dm_key(ua) == Chat.dm_pair_key({"agent", agent}, {"user", user})
+    assert dm_key(uu) == Chat.dm_pair_key({"user", user}, {"user", other})
+    assert dm_key(uu) == Chat.dm_pair_key({"user", other}, {"user", user})
+  end
+
   test "backfill keys an unkeyed pair with no messages by latest inserted_at, then id" do
     u = {"user", Ecto.UUID.generate()}
     a = {"agent", Ecto.UUID.generate()}

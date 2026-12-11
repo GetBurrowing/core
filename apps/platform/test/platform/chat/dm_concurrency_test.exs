@@ -200,6 +200,29 @@ defmodule Platform.Chat.DmConcurrencyTest do
     end
   end
 
+  test "an archived keyed DM is not reopened: a fresh open mints a new live DM", %{
+    prefix: prefix
+  } do
+    user = user!(prefix, "u")
+    agent = agent!(prefix)
+
+    assert {:ok, %Space{id: first_id} = first} = Chat.find_or_create_dm(user.id, "agent", agent.id)
+    assert first.dm_key == Chat.dm_pair_key({"user", user.id}, {"agent", agent.id})
+
+    assert {:ok, _} = Chat.archive_space(first)
+
+    assert {:ok, %Space{id: second_id} = second} =
+             Chat.find_or_create_dm(user.id, "agent", agent.id)
+
+    assert second_id != first_id
+    assert second.dm_key == first.dm_key
+    assert is_nil(Repo.get!(Space, second_id).archived_at)
+    assert Repo.get!(Space, first_id).archived_at != nil
+    assert dm_count({"user", user.id}, {"agent", agent.id}) == 1
+
+    assert {:ok, %Space{id: ^second_id}} = Chat.find_or_create_agent_dm(agent.id, user.id)
+  end
+
   test "find_or_create_dm by agent slug returns the same DM as by id", %{prefix: prefix} do
     user = user!(prefix, "u")
     agent = agent!(prefix)
