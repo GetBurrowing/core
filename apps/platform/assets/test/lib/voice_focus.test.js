@@ -99,6 +99,31 @@ describe("voice focus", () => {
     expect(dom.doc.activeElement.id).toBe("voice-state-heading")
   })
 
+  it("in a window without focus, a second Try again after the first still lands on the heading", () => {
+    const dom = fakeDom()
+    // No focusin at all: the window does not hold system focus.
+    const addListener = dom.doc.addEventListener
+    dom.doc.addEventListener = (type, fn) => (type === "focusin" ? null : addListener(type, fn))
+    installVoiceFocus({ win: dom.win, doc: dom.doc, raf: dom.raf })
+
+    for (let round = 0; round < 2; round++) {
+      const tryAgain = dom.add("#voice-try-again", true)
+      tryAgain.focus()
+      dom.doc.click(tryAgain)
+      dom.remove("#voice-state-heading")
+      dom.remove("#voice-try-again")
+      dom.add("#voice-status", true)
+      dom.win.push("#voice-status")
+      dom.runFrames()
+      dom.remove("#voice-status")
+      dom.add("#voice-state-heading", true)
+      dom.add("#voice-try-again", true)
+      dom.win.push("#voice-state-heading")
+      dom.runFrames()
+      expect(dom.doc.activeElement.id).toBe("voice-state-heading")
+    }
+  })
+
   it("entering V0 with nothing focused puts focus on the mic", () => {
     const dom = fakeDom()
     installVoiceFocus({ win: dom.win, doc: dom.doc, raf: dom.raf })

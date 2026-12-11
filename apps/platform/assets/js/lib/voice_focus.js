@@ -47,7 +47,12 @@ export function installVoiceFocus({ win = window, doc = document, raf } = {}) {
     const selector = pending
     pending = null
     const el = selector && doc.querySelector(selector)
-    if (el && typeof el.focus === "function") el.focus()
+    if (el && typeof el.focus === "function") {
+      el.focus()
+      // Focus this put into the state block is the state block's, whether or
+      // not the window fired focusin for it.
+      if (inState(el)) stateHadFocus = true
+    }
   }
 
   win.addEventListener("phx:voice_focus", e => {
