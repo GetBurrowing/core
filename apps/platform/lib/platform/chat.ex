@@ -2033,8 +2033,9 @@ defmodule Platform.Chat do
   Only agents that can answer a turn, or could again, are listed (task
   01a23353): an agent whose
   `Platform.Meetings.AgentCapabilities.can_answer_turns/2` is
-  `{:error, :sender_only | :no_brain | :no_relay_target}` is dropped,
-  because nothing the user can pick will make it answer. An agent whose
+  `{:error, :sender_only | :no_brain | :no_relay_target | :not_connected}`
+  is dropped, because nothing the user can pick will make it answer (a
+  runtime that has never connected is not one that dropped). An agent whose
   runtime is offline (`{:error, :runtime_offline}`) stays: that is
   temporary, and the Voice tab shows it as unreachable. So the front door is
   listed only while it has an agent to relay to.
@@ -2063,7 +2064,7 @@ defmodule Platform.Chat do
     end
   end
 
-  @never_answers [:sender_only, :no_brain, :no_relay_target]
+  @never_answers [:sender_only, :no_brain, :no_relay_target, :not_connected]
 
   defp never_answers?(agent, credentials) do
     case Platform.Meetings.AgentCapabilities.can_answer_turns(agent, credentials: credentials) do

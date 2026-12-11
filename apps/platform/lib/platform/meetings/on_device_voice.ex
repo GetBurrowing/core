@@ -250,12 +250,15 @@ defmodule Platform.Meetings.OnDeviceVoice do
     * the front door (`meeting-assistant`) is `:ok` only when it has an
       answerable agent to relay to, else `{:error, :no_relay_target}`;
     * a `runtime_type: "external"` agent needs its runtime alive, else
-      `{:error, :runtime_offline}`;
+      `{:error, :runtime_offline}` (it connected before) or
+      `{:error, :not_connected}` (it never has);
     * a `kind: "external"` HTTP agent is `:ok`;
     * any other agent needs the model credentials, else `{:error, :no_brain}`.
   """
   @spec answerable?(Agent.t() | nil) ::
-          :ok | {:error, :sender_only | :no_relay_target | :runtime_offline | :no_brain}
+          :ok
+          | {:error,
+             :sender_only | :no_relay_target | :runtime_offline | :not_connected | :no_brain}
   def answerable?(agent), do: AgentCapabilities.can_answer_turns(agent)
 
   @doc """

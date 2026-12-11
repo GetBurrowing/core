@@ -30,7 +30,8 @@ defmodule Platform.Meetings.AgentCapabilities do
 
   @chat_only_harness "openai_compatible"
 
-  @type turns_reason :: :sender_only | :no_relay_target | :runtime_offline | :no_brain
+  @type turns_reason ::
+          :sender_only | :no_relay_target | :runtime_offline | :not_connected | :no_brain
   @type call_reason :: :sender_only | :chat_only | :no_runtime | :voice_runtime_offline
   @type t :: %{
           can_answer_turns: :ok | {:error, turns_reason()},
@@ -64,7 +65,13 @@ defmodule Platform.Meetings.AgentCapabilities do
        `Chat.list_agents_for_picker/0` (not the front door, not the sender)
        can answer turns, else `{:error, :no_relay_target}`;
     3. a `runtime_type: "external"` agent needs its runtime alive
-       (`ReplyFailure.runtime_alive?/1`), else `{:error, :runtime_offline}`;
+       (`ReplyFailure.runtime_alive?/1`). When it is not, a runtime that has
+       connected before (`AgentRuntime.last_connected_at`, written on every
+       channel join by `Federation.touch_last_connected/2`) is
+       `{:error, :runtime_offline}`: it was reachable and dropped. One that
+       never connected (provisioned by Connect your AI and not yet started,
+       or no runtime row at all) is `{:error, :not_connected}`: nothing can
+       answer through it yet;
     4. a `kind: "external"` HTTP agent is `:ok` (its endpoint is called);
     5. any other agent is built-in and answers through the model
        credentials: `:ok` when `CodexAuth.credentials/0` succeeds, else
@@ -138,7 +145,11 @@ defmodule Platform.Meetings.AgentCapabilities do
         {:error, :sender_only}
 
       agent.runtime_type == "external" ->
-        if ReplyFailure.runtime_alive?(agent), do: :ok, else: {:error, :runtime_offline}
+        cond do
+          ReplyFailure.runtime_alive?(agent) -> :ok
+          ever_connected?(agent) -> {:error, :runtime_offline}
+          true -> {:error, :not_connected}
+        end
 
       agent.kind == "external" ->
         :ok
@@ -149,6 +160,10 @@ defmodule Platform.Meetings.AgentCapabilities do
           _ -> {:error, :no_brain}
         end
     end
+  end
+
+  defp ever_connected?(%Agent{} = agent) do
+    match?(%AgentRuntime{last_connected_at: %DateTime{}}, Federation.get_runtime_for_agent(agent))
   end
 
   defp chat_only?(%Agent{} = agent) do

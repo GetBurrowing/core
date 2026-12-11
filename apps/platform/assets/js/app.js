@@ -263,11 +263,11 @@ window.addEventListener("phx:ai_disclosure_resubmit", e => {
   const form = document.getElementById((e.detail && e.detail.form) || "compose-form")
   if (form && typeof form.requestSubmit === "function") form.requestSubmit()
 })
-// The Voice tab's capability states (task 01a23353 stage 4): focus moves
-// ONLY when the control that held it was removed by a state change (Try
-// again, Connect your AI, Talk to <Other>, or V1's focused status line), to
-// the selector the server names for the new state. Any other change leaves
-// focus where it is.
+// The Voice tab's capability states (task 01a23353 stages 4-5): focus moves
+// to the selector the server names for the new state when the control that
+// held it was removed (Try again, Connect your AI, Talk to <Other>, or V1's
+// focused status line), and onto the mic on entering V0 when nothing holds
+// focus. Focus held anywhere else stays put.
 let voiceStateHadFocus = false
 document.addEventListener("focusin", e => {
   const t = e.target
@@ -276,7 +276,10 @@ document.addEventListener("focusin", e => {
 window.addEventListener("phx:voice_focus", e => {
   const selector = e.detail && e.detail.selector
   const lost = !document.activeElement || document.activeElement === document.body
-  if (!selector || !voiceStateHadFocus || !lost) return
+  // Entering V0 puts focus on the mic whenever nothing holds focus (first
+  // load, return from Connect your AI); other states only take it from a
+  // removed control.
+  if (!selector || !lost || (selector !== "#mic" && !voiceStateHadFocus)) return
   voiceStateHadFocus = false
   const move = () => {
     const el = document.querySelector(selector)

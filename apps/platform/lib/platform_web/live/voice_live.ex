@@ -322,7 +322,7 @@ defmodule PlatformWeb.VoiceLive do
       # Task 01a23353 stage 4: who can answer is checked AFTER connect; until
       # it answers there is no greeting and no mic (V1).
       |> assign(:availability, %{state: :checking})
-      |> assign(:state_live, nil)
+      |> assign(:state_live, "Checking who can talk…")
       |> assign(:pending_greeting, @burrow_greeting)
       |> assign(:default_id, partner && partner.agent.id)
       |> assign(:check_ref, nil)
@@ -1376,7 +1376,24 @@ defmodule PlatformWeb.VoiceLive do
     partners = Enum.map(socket.assigns.partners, reach)
     partner = socket.assigns.partner && reach.(socket.assigns.partner)
 
-    socket |> assign(:partners, partners) |> assign(:partner, partner)
+    socket
+    |> assign(:partners, partners)
+    |> assign(:partner, partner)
+    |> rederive_availability()
+  end
+
+  # The client's path changed what "a usable mic" means (on the device the
+  # partner must answer text; off it, LiveKit must reach it), so the state is
+  # derived again. Not while the first check is still running.
+  defp rederive_availability(%{assigns: %{availability: %{state: state}}} = socket)
+       when state in [:checking, :failed],
+       do: socket
+
+  defp rederive_availability(socket) do
+    %{partner: partner, partners: partners, default_id: default_id, availability: previous} =
+      socket.assigns
+
+    set_availability(socket, derive_availability(partner, partners, default_id, previous))
   end
 
   # ── streamed replies (task 01a20fdd stage 3) ──────────────────────────
@@ -1650,7 +1667,7 @@ defmodule PlatformWeb.VoiceLive do
     partner =
       if partner && partner.can_answer_turns in [:ok, {:error, :runtime_offline}],
         do: partner,
-        else: Enum.find(partners, &(&1.can_answer_turns == :ok))
+        else: first_answering(partners)
 
     previous = socket.assigns.availability
 
@@ -1676,8 +1693,20 @@ defmodule PlatformWeb.VoiceLive do
     admin_name = Map.get(facts, :admin_name, previous[:admin_name])
 
     case partner && partner.can_answer_turns do
-      :ok ->
+      # V0 only when this client's mic can reach the partner: off the device
+      # that is LiveKit (`voice_reachable?`), so a front door that answers
+      # text by relaying but has no voice worker is V4, never a greeting over
+      # a disabled mic (review round 1).
+      :ok when partner.reachable? ->
         %{state: :ok, admin?: admin?, admin_name: admin_name}
+
+      :ok ->
+        %{
+          state: :unreachable,
+          other: other_partner(partners, partner, default_id),
+          admin?: admin?,
+          admin_name: admin_name
+        }
 
       {:error, :runtime_offline} ->
         %{
@@ -1696,10 +1725,17 @@ defmodule PlatformWeb.VoiceLive do
     end
   end
 
+  # With no partner chosen: one whose mic works here, else any that answers.
+  defp first_answering(partners) do
+    Enum.find(partners, &usable?/1) || Enum.find(partners, &(&1.can_answer_turns == :ok))
+  end
+
+  # A partner this client can talk to now: it answers turns and its mic works.
+  defp usable?(entry), do: entry.can_answer_turns == :ok and entry.reachable?
+
   # V4's way out: the default partner when it can answer, else any that can.
   defp other_partner(partners, partner, default_id) do
-    answering =
-      Enum.filter(partners, &(&1.can_answer_turns == :ok and &1.agent.id != partner.agent.id))
+    answering = Enum.filter(partners, &(usable?(&1) and &1.agent.id != partner.agent.id))
 
     Enum.find(answering, &(&1.agent.id == default_id)) || List.first(answering)
   end

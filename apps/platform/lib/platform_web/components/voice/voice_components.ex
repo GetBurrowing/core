@@ -854,10 +854,13 @@ defmodule PlatformWeb.Components.Voice do
           <.icon name="hero-microphone" class="size-10" />
         </button>
       </div>
+      <%!-- Its space is held in every state, so the ring never moves. --%>
       <span
-        :if={@availability.state == :unreachable}
         data-role="voice-mic-unavailable-label"
-        class="text-[0.8125rem] font-medium text-base-content"
+        class={[
+          "text-[0.8125rem] font-medium text-base-content",
+          @availability.state != :unreachable && "invisible"
+        ]}
         aria-hidden="true"
       >
         Unavailable
