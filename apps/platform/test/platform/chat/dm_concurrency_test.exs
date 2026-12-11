@@ -86,7 +86,11 @@ defmodule Platform.Chat.DmConcurrencyTest do
 
     {:ok, agent} =
       %Agent{}
-      |> Agent.changeset(%{slug: "#{prefix}-agent-#{n}", name: "Race agent #{n}", status: "active"})
+      |> Agent.changeset(%{
+        slug: "#{prefix}-agent-#{n}",
+        name: "Race agent #{n}",
+        status: "active"
+      })
       |> Repo.insert()
 
     agent
