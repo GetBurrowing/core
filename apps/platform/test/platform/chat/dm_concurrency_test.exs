@@ -15,7 +15,8 @@ defmodule Platform.Chat.DmConcurrencyTest do
   same DM as opening it by agent id.
 
   Rows are committed (shared sandbox), so every test deletes what it created
-  in `on_exit`, keyed on a per-test name prefix.
+  in `on_exit`, keyed on a per-test name prefix, including the audit rows the
+  chat telemetry handler commits for each space and participant.
   """
 
   use ExUnit.Case, async: false
@@ -64,6 +65,18 @@ defmodule Platform.Chat.DmConcurrencyTest do
           select: p.space_id
         )
       )
+
+    # The chat telemetry handler commits an audit row per space and
+    # participant. Left behind, 200 iterations of them crowd the oldest-first
+    # `Audit.list/1` window other suites read.
+    resource_ids = Enum.map(space_ids ++ user_ids ++ agent_ids, &to_string/1)
+    actor_ids = user_ids ++ agent_ids
+
+    Repo.delete_all(
+      from(e in Platform.Audit.Event,
+        where: e.resource_id in ^resource_ids or e.actor_id in ^actor_ids
+      )
+    )
 
     Repo.delete_all(from(p in Participant, where: p.space_id in ^space_ids))
     Repo.delete_all(from(s in Space, where: s.id in ^space_ids))
