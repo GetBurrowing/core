@@ -56,6 +56,13 @@ defmodule Platform.Chat.Space do
     field(:owner, :string)
     field(:owner_key, :string)
 
+    # The DM's two parties as a canonical pair key (task 01a2627c stage 2):
+    # the sorted `"type:id"` strings joined by `,`, agent ids resolved. Nil on
+    # every non-DM space and on legacy duplicate DMs. Backed by the partial
+    # unique index `chat_spaces_dm_key_index` (live rows only), which is what
+    # keeps one live DM per pair. Not cast by `changeset/2`.
+    field(:dm_key, :string)
+
     # Virtual: the newest non-deleted message's `inserted_at`, falling back to
     # the space's own `inserted_at` when nothing has been said yet. Populated
     # only by `Platform.Chat.list_user_conversations/2`, which already computes
@@ -98,6 +105,7 @@ defmodule Platform.Chat.Space do
     |> unique_constraint(:slug, name: :chat_spaces_meeting_slug)
     |> unique_constraint(:slug, name: :chat_spaces_null_scope_channel_slug)
     |> unique_constraint([:owner, :owner_key], name: :chat_spaces_owner_key_index)
+    |> unique_constraint(:dm_key, name: :chat_spaces_dm_key_index)
     |> foreign_key_constraint(:primary_agent_id)
     |> foreign_key_constraint(:org_id)
     |> foreign_key_constraint(:leader_agent_id)
