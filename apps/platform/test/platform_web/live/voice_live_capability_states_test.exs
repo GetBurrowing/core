@@ -21,6 +21,7 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
   import Platform.AgentCapabilityFixtures
 
   alias Platform.Accounts.User
+  alias Platform.Meetings.AgentCapabilities
   alias Platform.Repo
   alias Platform.Tenancy
 
@@ -117,8 +118,8 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
   # ── V4: the partner is unreachable ─────────────────────────────────────
 
   test "unreachable partner shows its own copy and an aria-disabled mic", %{conn: conn} do
-    # Ada can answer, so the front door ("Burrow") can relay and is the
-    # default partner: the one "Talk to <Other>" offers to go back to.
+    # Ada can answer and her mic works on the web path; the front door
+    # ("Burrow") relays to her but has no voice worker, so Ada is the way out.
     external_agent!(name: "Ada")
     away = external_agent!(name: "Bram", online: false)
 
@@ -142,14 +143,14 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
     assert text(view, "[data-role=voice-mic-unavailable-label]") == "Unavailable"
     assert ring(view) == "warning"
     assert has_element?(view, "[data-role=voice-try-again]", "Try again")
-    assert has_element?(view, "[data-role=voice-talk-to-other]", "Talk to Burrow")
+    assert has_element?(view, "[data-role=voice-talk-to-other]", "Talk to Ada")
     refute render(view) =~ @greeting
     no_error_colour!(view)
     tab_still_there!(view)
 
     view |> element("[data-role=voice-talk-to-other]") |> render_click()
 
-    assert :sys.get_state(view.pid).socket.assigns.partner.agent.slug == "meeting-assistant"
+    assert :sys.get_state(view.pid).socket.assigns.partner.agent.name == "Ada"
     refute has_element?(view, "[data-role=voice-state-heading]")
     assert has_element?(view, "#mic")
     refute has_element?(view, ~s(#mic[aria-disabled="true"]))
@@ -173,6 +174,7 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
 
   test "check failure shows Couldn't check who can talk", %{conn: conn} do
     external_agent!(name: "Ada")
+    pause_front_door!()
     Application.put_env(:platform, :voice_availability_module, FailingCheck)
 
     view = open!(conn, user!("member"))
@@ -199,6 +201,7 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
 
   test "talking agent shows the greeting and a live mic", %{conn: conn} do
     external_agent!(name: "Ada")
+    pause_front_door!()
 
     view = open!(conn, user!("member"))
 
@@ -208,6 +211,86 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
     refute has_element?(view, "[data-role=voice-state-heading]")
     assert ring(view) == "primary"
     tab_still_there!(view)
+  end
+
+  # ── review round 1 (task 01a23353 stage 5) ─────────────────────────────
+
+  test "after Connect your AI, a never-connected Burrow gives member V3 and admin V2",
+       %{conn: conn} do
+    admin = user!("admin")
+    member = user!("member")
+
+    previous = Application.get_env(:platform, :agent_host_token)
+    Application.put_env(:platform, :agent_host_token, "test-host-token")
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:platform, :agent_host_token, previous),
+        else: Application.delete_env(:platform, :agent_host_token)
+    end)
+
+    # What choosing a harness on Connect your AI does: the install's Burrow,
+    # with an install-managed runtime that has not started yet.
+    {:ok, burrow} = Platform.Agents.Burrow.ensure(admin.id, "codex")
+    assert AgentCapabilities.can_answer_turns(burrow) == {:error, :not_connected}
+
+    member_view = open!(conn, member)
+    assert text(member_view, "[data-role=voice-state-heading]") == "No agent can talk yet"
+    refute has_element?(member_view, "[data-role=voice-connect-ai]")
+    assert ring(member_view) == "info"
+
+    admin_view = open!(build_conn(), admin)
+    assert text(admin_view, "[data-role=voice-state-heading]") == "No agent can talk yet"
+    assert has_element?(admin_view, "[data-role=voice-connect-ai]")
+    assert ring(admin_view) == "info"
+  end
+
+  test "the front door with no voice worker is never V0 with a disabled mic or a red line",
+       %{conn: conn} do
+    # The front door relays to Ada (so it can answer TEXT turns), but on the
+    # web path its mic would go through Meetings.voice_reachable?/1, which
+    # has no runtime for it.
+    external_agent!(name: "Ada")
+    front_door = front_door_agent!()
+
+    assert {:error, :no_runtime} = Platform.Meetings.voice_reachable?(front_door)
+
+    view = open!(conn, user!("member"))
+
+    refute has_element?(view, "#mic[disabled]")
+    refute has_element?(view, ".text-error")
+    refute render(view) =~ @greeting
+    assert text(view, "[data-role=voice-state-heading]") == "Burrow isn't reachable right now"
+    assert has_element?(view, "[data-role=voice-talk-to-other]", "Talk to Ada")
+
+    view |> element("[data-role=voice-talk-to-other]") |> render_click()
+    assert has_element?(view, "#mic")
+    refute has_element?(view, "#mic[disabled]")
+    refute has_element?(view, ".text-error")
+  end
+
+  test "the live region carries the checking text on the first render", %{conn: conn} do
+    external_agent!(name: "Ada")
+    Application.put_env(:platform, :voice_availability_module, SlowCheck)
+
+    {:ok, view, html} = conn |> login(user!("member")) |> live(~p"/voice")
+
+    live_text =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[data-role=voice-state-live]")
+      |> LazyHTML.text()
+
+    assert live_text =~ "Checking who can talk…"
+
+    render_async(view, 2_000)
+  end
+
+  test "the ring does not move: the Unavailable line's space is held in every state",
+       %{conn: conn} do
+    view = open!(conn, user!("member"))
+
+    assert has_element?(view, "[data-role=voice-mic-unavailable-label].invisible")
   end
 
   test "every state announces its text in one polite live region", %{conn: conn} do
@@ -232,6 +315,13 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
   end
 
   defp login(conn, user), do: init_test_session(conn, current_user_id: user.id)
+
+  defp pause_front_door! do
+    import Ecto.Query, only: [from: 2]
+
+    from(a in Platform.Agents.Agent, where: a.slug == "meeting-assistant")
+    |> Repo.update_all(set: [status: "paused"])
+  end
 
   defp text(view, selector) do
     view

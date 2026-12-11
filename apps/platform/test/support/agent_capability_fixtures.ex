@@ -82,6 +82,9 @@ defmodule Platform.AgentCapabilityFixtures do
     * `:features` - `client_info.features` the runtime declared, or nil
       (default) for a runtime that never declared any;
     * `:harness` - e.g. `"openai_compatible"`, default nil;
+    * `:never_connected` (default false) - leave `last_connected_at` nil, a
+      runtime provisioned but never started; otherwise it has connected
+      before, so an offline one is `:runtime_offline`;
     * `:name` - display name.
   """
   def external_agent!(opts \\ []) do
@@ -101,7 +104,9 @@ defmodule Platform.AgentCapabilityFixtures do
         runtime_id: "rt-capability-#{n}",
         display_name: "capability-rt",
         metadata: metadata,
-        harness: Keyword.get(opts, :harness)
+        harness: Keyword.get(opts, :harness),
+        last_connected_at:
+          if(Keyword.get(opts, :never_connected, false), do: nil, else: DateTime.utc_now())
       })
 
     if Keyword.get(opts, :online, true) do

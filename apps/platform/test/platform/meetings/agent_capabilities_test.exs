@@ -77,6 +77,16 @@ defmodule Platform.Meetings.AgentCapabilitiesTest do
            }
   end
 
+  test "row 5b: a runtime provisioned but never connected answers nothing yet", %{tmp_dir: dir} do
+    put_credentials!(dir, :present)
+    agent = external_agent!(features: voice_features(), online: false, never_connected: true)
+
+    assert AgentCapabilities.capabilities(agent) == %{
+             can_answer_turns: {:error, :not_connected},
+             can_join_call: {:error, :voice_runtime_offline}
+           }
+  end
+
   test "row 6: a chat-only openai_compatible agent answers turns but cannot join calls",
        %{tmp_dir: dir} do
     put_credentials!(dir, :absent)
