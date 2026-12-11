@@ -23,8 +23,8 @@ run (exit 4, every problem listed): title <= 30, short description <= 80, full
 description <= 4000 characters; icon exactly one 512x512, feature graphic
 exactly one 1024x500, phone shots 1080x1920; 2-8 shots per screenshot type
 (tablet shots: each side 320-3840 px, at most 2:1); no '#1', 'best', 'free',
-'download now' or 'new' in the copy or captions (Play's ban on ranking, price
-and promo words).
+'download now', 'new', 'top', 'discount', 'sale', 'million downloads' or
+'try now' in the copy or captions (Play's ban on ranking, price and promo words).
 
 --data-safety <csv> posts the Data safety form (applications.dataSafety) after
 the commit, never on --dry-run. If Play refuses it for the service account, the
@@ -59,6 +59,12 @@ BANNED = [
     ("free", re.compile(r"\bfree\b", re.IGNORECASE)),
     ("download now", re.compile(r"\bdownload\s+now\b", re.IGNORECASE)),
     ("new", re.compile(r"\bnew\b", re.IGNORECASE)),
+    # Also named by Play's graphic-assets help (read 2026-12-11).
+    ("top", re.compile(r"\btop\b", re.IGNORECASE)),
+    ("discount", re.compile(r"\bdiscount", re.IGNORECASE)),
+    ("sale", re.compile(r"\bsale\b", re.IGNORECASE)),
+    ("million downloads", re.compile(r"\bmillion\s+downloads\b", re.IGNORECASE)),
+    ("try now", re.compile(r"\btry\s+now\b", re.IGNORECASE)),
 ]
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 

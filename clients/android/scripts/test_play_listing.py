@@ -237,13 +237,13 @@ class PlayListingRefusalTest(unittest.TestCase):
         self.assertEqual(play_listing.check(listing), [])
 
     def test_banned_words_are_refused_in_copy_and_captions(self):
-        for word in ("#1", "Best", "free", "Download now", "NEW"):
+        for word in ("#1", "Best", "free", "Download now", "NEW", "Top", "discounted", "sale", "million downloads", "Try now"):
             self.refused("banned", listing=self.with_listing(shortDescription=f"The {word} team chat"))
             self.refused("banned", listing=self.with_listing(captions=[f"{word} agents"]))
 
     def test_a_banned_word_inside_another_word_is_not_refused(self):
         listing = play_listing.load_listing(
-            make_dir(self.fresh(), listing=self.with_listing(fullDescription="News, renewals and freedom, bestowed."))
+            make_dir(self.fresh(), listing=self.with_listing(fullDescription="News, renewals and freedom, bestowed; topics, wholesale."))
         )
         self.assertEqual(play_listing.check(listing), [])
 
