@@ -14,7 +14,7 @@ defmodule Platform.Repo.Migrations.AddDmKeyToChatSpaces do
   `kind = 'dm'`, `is_direct` space with exactly two user/agent participant
   rows, the pair key is computed in SQL and stamped on ONE space per key: the
   one with the latest message, then the latest `inserted_at`, then the
-  highest id (the keeper order of `Platform.Chat.DuplicateGroups`). A key a
+  highest id (the keeper order the operator group merge uses). A key a
   live row already carries is skipped, so a re-run updates nothing. Losing
   duplicates keep NULL and stay outside the index: no row is deleted and no
   message moves, so this cannot fail on a database that already holds
