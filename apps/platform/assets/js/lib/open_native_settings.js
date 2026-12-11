@@ -33,7 +33,11 @@ export function iosVoicePlugin(win = globalThis.window) {
   return voice && typeof voice.openSettings === "function" ? voice : null
 }
 
-/** Red-first stub (task 01a23377 review round 1). */
+/**
+ * "Open iOS Settings" beside blocked notifications: Burrow's notification
+ * settings (BurrowVoice.openSettings `target: "notifications"` opens
+ * UIApplication.openNotificationSettingsURLString), not the Settings root.
+ */
 export function openIosNotificationSettings(win = globalThis.window) {
-  return openNativeSettings(iosVoicePlugin(win))
+  return openNativeSettings(iosVoicePlugin(win), { target: "notifications" })
 }

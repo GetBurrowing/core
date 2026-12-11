@@ -720,15 +720,20 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Red-first stub (task 01a23377 review round 1): the target lands next.
+    /// Which Settings page `openSettings` opens. `target: "notifications"`
+    /// (the web's "Open iOS Settings" beside blocked notifications, task
+    /// 01a23377) opens Burrow's notification settings; anything else (the
+    /// microphone permission card) keeps Burrow's page in Settings.
     static func settingsURLString(target: String?) -> String {
-        UIApplication.openSettingsURLString
+        target == "notifications" ? UIApplication.openNotificationSettingsURLString : UIApplication.openSettingsURLString
     }
 
-    /// The app's page in Settings, for the permission card (canvas state 12).
+    /// The app's page in Settings, for the permission card (canvas state 12),
+    /// or its notification settings with `{target: "notifications"}`.
     @objc func openSettings(_ call: CAPPluginCall) {
+        let target = call.getString("target")
         Task { @MainActor in
-            guard let url = URL(string: UIApplication.openSettingsURLString) else {
+            guard let url = URL(string: Self.settingsURLString(target: target)) else {
                 call.reject("no settings URL")
                 return
             }

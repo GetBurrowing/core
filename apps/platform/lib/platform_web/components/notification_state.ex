@@ -81,6 +81,12 @@ defmodule PlatformWeb.Components.NotificationState do
         "nil in a browser. Rides ALONGSIDE :push_permission. Only \"android\" changes " <>
         "anything: see `notification_state_row/1`'s \"Inside Burrow Android\" section."
 
+  attr :open_settings_id, :string,
+    default: "notification-open-settings-inbox",
+    doc:
+      "DOM id of the iOS row's Open iOS Settings control. /inbox renders the row twice " <>
+        "(phone and desktop branches, one hidden by CSS), so each copy passes its own."
+
   attr :registration_failed, :atom,
     default: nil,
     values: [nil, :no_participant, :subscribe_failed],
@@ -331,7 +337,7 @@ defmodule PlatformWeb.Components.NotificationState do
         <p class="text-sm">{elem(ios_off_copy(), 0)}</p>
         <p class="mt-1 text-xs text-subtle">{elem(ios_off_copy(), 1)}</p>
       </div>
-      <.open_settings_button id="notification-open-settings-inbox" class="btn btn-primary btn-sm" />
+      <.open_settings_button id={@open_settings_id} class="btn btn-primary btn-sm" />
     </div>
 
     <div
