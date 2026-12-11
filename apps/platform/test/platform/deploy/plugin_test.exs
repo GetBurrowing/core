@@ -6,6 +6,10 @@ defmodule Platform.Deploy.PluginTest do
   from a throwaway local git repository (`LocalGitSource`, mapped by slug in
   app env), publishes it into the directory and resolves `test_pass`.
 
+  Mutation probe: removing the `publisher_enabled/0` check from `enqueue/3`
+  (the old enqueue) fails "with the publisher off, enqueue fails
+  publisher_disabled and writes no row".
+
   Mutation probe: dropping the `status == "pending"` condition from
   `Publisher.report/3` fails "a result never overwrites a validation that is
   no longer pending".
@@ -32,7 +36,14 @@ defmodule Platform.Deploy.PluginTest do
     previous = Application.get_env(:platform, LocalGitSource)
     Application.put_env(:platform, LocalGitSource, repos: %{@slug => repo})
 
+    # The install under test runs plugin deploys; the flag-off case below
+    # turns it off for itself.
+    previous_enabled = Application.get_env(:platform, :plugin_publisher_enabled)
+    Application.put_env(:platform, :plugin_publisher_enabled, true)
+
     on_exit(fn ->
+      Application.put_env(:platform, :plugin_publisher_enabled, previous_enabled)
+
       if previous,
         do: Application.put_env(:platform, LocalGitSource, previous),
         else: Application.delete_env(:platform, LocalGitSource)
@@ -365,6 +376,33 @@ defmodule Platform.Deploy.PluginTest do
   end
 
   # ── Enqueue ───────────────────────────────────────────────────────────────
+
+  test "with the publisher off, enqueue fails publisher_disabled and writes no row", %{
+    project: project
+  } do
+    Application.put_env(:platform, :plugin_publisher_enabled, false)
+    task = plugin_task!(project, %{"name" => "notes"})
+    {stage, test_pass} = deploy_stage!(task)
+
+    assert {:error, :publisher_disabled} = PluginDeploy.enqueue(task, strategy(), stage)
+
+    assert %Validation{status: "failed", evidence: evidence} = Repo.get!(Validation, test_pass.id)
+    assert evidence["reason"] == "publisher_disabled"
+    assert evidence["message"] =~ "PLUGIN_PUBLISHER_ENABLED=true"
+    refute evidence["message"] =~ "\n"
+    assert Repo.all(from(p in Publish, where: p.task_id == ^task.id)) == []
+  end
+
+  test "with the publisher on, enqueue queues the request", %{project: project} do
+    task = plugin_task!(project, %{"name" => "notes"})
+    {stage, test_pass} = deploy_stage!(task)
+
+    assert {:ok, %Publish{status: "queued"}} = PluginDeploy.enqueue(task, strategy(), stage)
+    assert Repo.get!(Validation, test_pass.id).status == "pending"
+
+    assert [%Publish{status: "queued"}] =
+             Repo.all(from(p in Publish, where: p.task_id == ^task.id))
+  end
 
   test "a bad config fails test_pass at enqueue and queues nothing", %{project: project} do
     {:ok, task} =

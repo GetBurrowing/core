@@ -34,8 +34,9 @@ defmodule Platform.Deploy.Plugin do
 
   ## Fail closed
 
-  A missing or malformed config, or a publish with no source repository,
-  fails `test_pass` at once with a named `"reason"` and queues nothing.
+  The publisher being off on this install (`publisher_disabled`), a missing or
+  malformed config, or a publish with no source repository fails `test_pass`
+  at once with a named `"reason"` and queues nothing.
   """
 
   import Ecto.Query
@@ -59,6 +60,7 @@ defmodule Platform.Deploy.Plugin do
   @spec enqueue(Task.t(), map(), Stage.t()) :: {:ok, Publish.t()} | {:error, atom()}
   def enqueue(%Task{} = task, strategy, %Stage{} = deploy_stage) when is_map(strategy) do
     with {:ok, test_pass} <- test_pass_validation(deploy_stage),
+         :ok <- publisher_enabled(),
          {:ok, config} <- read_config(task),
          {:ok, attrs} <- request_attrs(task, strategy, deploy_stage, test_pass, config),
          {:ok, publish} <- Repo.insert(Publish.changeset(attrs)) do
@@ -92,6 +94,15 @@ defmodule Platform.Deploy.Plugin do
       %Validation{} = v -> {:ok, v}
       nil -> {:error, :no_test_pass}
     end
+  end
+
+  # Checked before anything is written: with the publisher off nothing would
+  # ever claim a queued row, and the task would sit in `deploying` forever.
+  # Failing `test_pass` here bounces it through the normal deploy-failure path.
+  defp publisher_enabled do
+    if Application.get_env(:platform, :plugin_publisher_enabled, false) == true,
+      do: :ok,
+      else: {:error, :publisher_disabled}
   end
 
   defp read_config(%Task{deploy_target_config: %{"strategy" => "plugin"} = cfg}) do
@@ -202,6 +213,10 @@ defmodule Platform.Deploy.Plugin do
   defp message(:invalid_deploy_target_config),
     do:
       "deploy_target_config must be %{\"strategy\" => \"plugin\", \"name\" => <plugin name>} with optional string path, source_repo and republish_version"
+
+  defp message(:publisher_disabled),
+    do:
+      "The plugin publisher is off on this install; set PLUGIN_PUBLISHER_ENABLED=true to publish plugins."
 
   defp message(:no_source_repo),
     do:

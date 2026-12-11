@@ -25,6 +25,8 @@ defmodule Platform.Orchestration.TaskRouterPluginDeployTest do
 
     previous = Application.get_env(:platform, LocalGitSource)
     Application.put_env(:platform, LocalGitSource, repos: %{@slug => repo})
+    previous_enabled = Application.get_env(:platform, :plugin_publisher_enabled)
+    Application.put_env(:platform, :plugin_publisher_enabled, true)
 
     {:ok, project} =
       Tasks.create_project(%{
@@ -67,6 +69,8 @@ defmodule Platform.Orchestration.TaskRouterPluginDeployTest do
         :undefined -> :ok
         _ -> LeaseManager.clear(task.id)
       end
+
+      Application.put_env(:platform, :plugin_publisher_enabled, previous_enabled)
 
       if previous,
         do: Application.put_env(:platform, LocalGitSource, previous),
@@ -153,5 +157,40 @@ defmodule Platform.Orchestration.TaskRouterPluginDeployTest do
 
     assert Directory.list_versions("broken") == []
     assert Directory.current("broken") == nil
+  end
+
+  test "with the publisher off, a plugin deploy fails publisher_disabled and bounces",
+       %{task: task, plan: plan, assignee: assignee} do
+    Application.put_env(:platform, :plugin_publisher_enabled, false)
+
+    {:ok, _pid} = TaskRouter.start_link(task_id: task.id, assignee: assignee)
+    :ok = sync_router(task.id)
+
+    {:ok, task} = Tasks.transition_task(task, "planning")
+    {:ok, task} = Tasks.transition_task(task, "in_progress")
+    {:ok, task} = Tasks.transition_task(task, "deploying")
+
+    {:ok, deploy_stage} =
+      Tasks.create_stage(%{plan_id: plan.id, position: 2, name: "Deploy: Plugin publish"})
+
+    {:ok, test_pass} = Tasks.create_validation(%{stage_id: deploy_stage.id, kind: "test_pass"})
+
+    deploy_stage =
+      deploy_stage
+      |> Ecto.Changeset.change(%{status: "running", started_at: DateTime.utc_now()})
+      |> Repo.update!()
+
+    strategy = %{"type" => "plugin", "repos" => [%{"slug" => @slug, "role" => "primary"}]}
+
+    assert {:error, :publisher_disabled} = PluginDeploy.enqueue(task, strategy, deploy_stage)
+
+    assert %Validation{status: "failed", evidence: %{"reason" => "publisher_disabled"}} =
+             Repo.get!(Validation, test_pass.id)
+
+    assert Repo.all(from(p in Platform.Plugins.Directory.Publish, where: p.task_id == ^task.id)) ==
+             []
+
+    :ok = sync_router(task.id)
+    assert Tasks.get_task_detail(task.id).status == "in_progress"
   end
 end
