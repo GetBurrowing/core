@@ -293,6 +293,25 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
     assert has_element?(view, "[data-role=voice-mic-unavailable-label].invisible")
   end
 
+  # ── review round 2 (task 01a23353 stage 5) ─────────────────────────────
+
+  test "moving from one unreachable partner to another announces the new one", %{conn: conn} do
+    external_agent!(name: "Ada")
+    bram = external_agent!(name: "Bram", online: false)
+
+    # The front door has no voice worker on the web path: V4 for Burrow.
+    view = open!(conn, user!("member"))
+    assert text(view, "[data-role=voice-state-heading]") == "Burrow isn't reachable right now"
+    assert text(view, "[data-role=voice-state-live]") =~ "Burrow isn't reachable right now"
+
+    view |> element("#partner-opt-#{bram.id}") |> render_click()
+
+    assert text(view, "[data-role=voice-state-heading]") == "Bram isn't reachable right now"
+    live = text(view, "[data-role=voice-state-live]")
+    assert live =~ "Bram isn't reachable right now"
+    refute live =~ "Burrow"
+  end
+
   test "every state announces its text in one polite live region", %{conn: conn} do
     view = open!(conn, user!("member"))
 

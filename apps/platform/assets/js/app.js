@@ -27,6 +27,7 @@ import {LiveSocket} from "phoenix_live_view"
 import topbar from "../vendor/topbar"
 import Hooks from "./hooks"
 import {installNativeDonations} from "./native_donations"
+import { installVoiceFocus } from "./lib/voice_focus"
 import {installPluginPageReload} from "./lib/plugin_page_reload"
 import {installMeetingPresence} from "./meeting_presence"
 import {uploadManager} from "./hooks/large_upload"
@@ -263,31 +264,8 @@ window.addEventListener("phx:ai_disclosure_resubmit", e => {
   const form = document.getElementById((e.detail && e.detail.form) || "compose-form")
   if (form && typeof form.requestSubmit === "function") form.requestSubmit()
 })
-// The Voice tab's capability states (task 01a23353 stages 4-5): focus moves
-// to the selector the server names for the new state when the control that
-// held it was removed (Try again, Connect your AI, Talk to <Other>, or V1's
-// focused status line), and onto the mic on entering V0 when nothing holds
-// focus. Focus held anywhere else stays put.
-let voiceStateHadFocus = false
-document.addEventListener("focusin", e => {
-  const t = e.target
-  voiceStateHadFocus = !!(t && typeof t.closest === "function" && t.closest("#voice-state"))
-})
-window.addEventListener("phx:voice_focus", e => {
-  const selector = e.detail && e.detail.selector
-  const lost = !document.activeElement || document.activeElement === document.body
-  // Entering V0 puts focus on the mic whenever nothing holds focus (first
-  // load, return from Connect your AI); other states only take it from a
-  // removed control.
-  if (!selector || !lost || (selector !== "#mic" && !voiceStateHadFocus)) return
-  voiceStateHadFocus = false
-  const move = () => {
-    const el = document.querySelector(selector)
-    if (el && typeof el.focus === "function") el.focus()
-  }
-  if (typeof requestAnimationFrame === "function") requestAnimationFrame(move)
-  else move()
-})
+// The Voice tab's focus rule (task 01a23353): see lib/voice_focus.js.
+installVoiceFocus()
 // Background and freeze time does not count toward the red limits (see
 // reconnect_escalation.js BACKGROUND AND FREEZE).
 document.addEventListener("visibilitychange", () => {

@@ -1,0 +1,39 @@
+// The Voice tab's capability states (task 01a23353 stages 4-5): focus moves
+// to the selector the server names for the new state (`phx:voice_focus`)
+// when the control that held it was removed (Try again, Connect your AI,
+// Talk to <Other>, or V1's focused status line), and onto the mic on
+// entering V0 when nothing holds focus. Focus held anywhere else stays put.
+//
+// The move waits one animation frame so the patched DOM is in place. Two
+// state changes can land in that frame (V4 -> V1 -> V4 when the check
+// answers fast), so the TARGET is kept pending and read when the frame
+// runs: a later event replaces it instead of being dropped, and focus never
+// goes to a node that the second patch removed.
+export function installVoiceFocus({ win = window, doc = document, raf } = {}) {
+  const schedule =
+    raf ||
+    (typeof requestAnimationFrame === "function"
+      ? cb => requestAnimationFrame(cb)
+      : cb => setTimeout(cb, 16))
+
+  let stateHadFocus = false
+
+  doc.addEventListener("focusin", e => {
+    const t = e.target
+    stateHadFocus = !!(t && typeof t.closest === "function" && t.closest("#voice-state"))
+  })
+
+  const lost = () => !doc.activeElement || doc.activeElement === doc.body
+
+  // Stage 4/5 round 1 behaviour, moved here unchanged: the target is bound
+  // when the event arrives.
+  win.addEventListener("phx:voice_focus", e => {
+    const selector = e.detail && e.detail.selector
+    if (!selector || !lost() || (selector !== "#mic" && !stateHadFocus)) return
+    stateHadFocus = false
+    schedule(() => {
+      const el = doc.querySelector(selector)
+      if (el && typeof el.focus === "function") el.focus()
+    })
+  })
+}
