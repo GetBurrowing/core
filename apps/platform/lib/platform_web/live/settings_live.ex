@@ -1493,22 +1493,7 @@ defmodule PlatformWeb.SettingsLive do
         >
           {copy(NotificationState.no_participant_copy())}
         </p>
-        <p :if={@state == :android_off} data-role="settings-push-line" class="text-xs text-subtle">
-          {copy(NotificationState.android_off_copy())}
-        </p>
-        <div :if={@state == :ios_off} class="flex items-center justify-between gap-3">
-          <p data-role="settings-push-line" class="text-xs text-subtle">
-            <span class="block text-base-content">{elem(NotificationState.ios_off_copy(), 0)}</span>
-            <span class="block">{elem(NotificationState.ios_off_copy(), 1)}</span>
-          </p>
-          <NotificationState.open_settings_button
-            id="notification-open-settings-settings"
-            class="rounded-full px-3 py-1.5 text-xs font-semibold text-base-content active:bg-base-200 focus-visible-ring"
-          />
-        </div>
-        <p :if={@state == :native_on} data-role="settings-push-line" class="text-xs text-subtle">
-          Turn off in your phone's settings.
-        </p>
+        <NotificationState.settings_native_line state={@state} />
         <div :if={@state == :subscribe_failed} class="flex items-center justify-between gap-3">
           <p data-role="settings-push-line" class="text-xs text-error">
             Couldn't turn on notifications on this device.

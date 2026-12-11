@@ -442,6 +442,34 @@ defmodule PlatformWeb.Components.NotificationState do
     """
   end
 
+  attr :state, :atom, required: true, doc: "SettingsLive.push_state/1's result"
+
+  @doc """
+  Settings' push-row line for the native app states (`:android_off`,
+  `:ios_off`, `:native_on`); renders nothing for any other state. Lives here,
+  beside the copy it shows, to keep SettingsLive inside its surface budget.
+  """
+  def settings_native_line(assigns) do
+    ~H"""
+    <p :if={@state == :android_off} data-role="settings-push-line" class="text-xs text-subtle">
+      {elem(android_off_copy(), 0) <> " " <> elem(android_off_copy(), 1)}
+    </p>
+    <div :if={@state == :ios_off} class="flex items-center justify-between gap-3">
+      <p data-role="settings-push-line" class="text-xs text-subtle">
+        <span class="block text-base-content">{elem(ios_off_copy(), 0)}</span>
+        <span class="block">{elem(ios_off_copy(), 1)}</span>
+      </p>
+      <.open_settings_button
+        id="notification-open-settings-settings"
+        class="rounded-full px-3 py-1.5 text-xs font-semibold text-base-content active:bg-base-200 focus-visible-ring"
+      />
+    </div>
+    <p :if={@state == :native_on} data-role="settings-push-line" class="text-xs text-subtle">
+      Turn off in your phone's settings.
+    </p>
+    """
+  end
+
   @doc """
   Burrow Android's re-ask (prompt or denied) state: `{headline, detail}`.
   Shared by the /inbox row and Settings' push row.
