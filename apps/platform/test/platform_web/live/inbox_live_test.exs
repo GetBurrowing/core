@@ -1599,6 +1599,7 @@ defmodule PlatformWeb.InboxLiveTest do
       lv
       |> element(~s([data-role="inbox-surface"] [data-role="notification-enable"]))
       |> render_click()
+
       assert_push_event(lv, "request_push_permission", %{})
 
       # A browser report afterwards (no shell named) goes back to the browser row.
