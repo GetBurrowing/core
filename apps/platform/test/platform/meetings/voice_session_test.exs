@@ -499,6 +499,7 @@ defmodule Platform.Meetings.VoiceSessionTest do
         from(r in Platform.Agents.AgentRuntime, where: r.id == ^burrow.runtime_id),
         set: [last_connected_at: DateTime.utc_now()]
       )
+
       # ensure/2 also creates the front door (stage 3); take it away again
       # to see the fallback.
       {:ok, front_door} = Platform.Meetings.VoiceFrontDoor.ensure_agent()

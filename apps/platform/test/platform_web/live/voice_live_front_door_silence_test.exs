@@ -221,10 +221,9 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
   # runtime connected before and dropped is V4.
   test "on the device an external agent whose runtime is offline can't talk", %{conn: conn} do
     never = Platform.AgentCapabilityFixtures.external_agent!(online: false, never_connected: true)
+    other = Platform.AgentCapabilityFixtures.external_agent!(name: "Remote", online: false)
     view = ready!(conn)
     refute has_element?(view, "#partner-opt-#{never.id}")
-
-    other = Platform.AgentCapabilityFixtures.external_agent!(name: "Remote", online: false)
 
     view |> element("#partner-opt-#{other.id}") |> render_click()
 
