@@ -1744,9 +1744,11 @@ defmodule PlatformWeb.VoiceLive do
   # sets the polite live region's text and asks the client to move focus,
   # which it does only when the focused control was removed (app.js).
   # `greet?` forces the greeting on a partner change that stays in V0.
+  # A change is a different state, a different way out, OR different text
+  # (review round 2): V4 for one partner to V4 for another is the same state
+  # with a new name, and the live region must say the new one.
   defp set_availability(socket, availability, greet? \\ false) do
     previous = socket.assigns.availability
-    changed? = previous.state != availability.state or previous[:other] != availability[:other]
     socket = assign(socket, :availability, availability)
 
     {socket, greeting} =
@@ -1754,9 +1756,15 @@ defmodule PlatformWeb.VoiceLive do
         do: greet_pending(socket),
         else: {socket, nil}
 
+    announcement = state_announcement(socket, availability, greeting)
+
+    changed? =
+      previous.state != availability.state or previous[:other] != availability[:other] or
+        (availability.state != :ok and announcement != socket.assigns.state_live)
+
     if changed? do
       socket
-      |> assign(:state_live, state_announcement(socket, availability, greeting))
+      |> assign(:state_live, announcement)
       |> push_event("voice_focus", %{selector: focus_target(availability.state)})
     else
       socket

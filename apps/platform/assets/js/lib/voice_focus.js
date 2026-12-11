@@ -17,6 +17,7 @@ export function installVoiceFocus({ win = window, doc = document, raf } = {}) {
       : cb => setTimeout(cb, 16))
 
   let stateHadFocus = false
+  let pending = null
 
   doc.addEventListener("focusin", e => {
     const t = e.target
@@ -25,15 +26,26 @@ export function installVoiceFocus({ win = window, doc = document, raf } = {}) {
 
   const lost = () => !doc.activeElement || doc.activeElement === doc.body
 
-  // Stage 4/5 round 1 behaviour, moved here unchanged: the target is bound
-  // when the event arrives.
+  const move = () => {
+    const selector = pending
+    pending = null
+    const el = selector && doc.querySelector(selector)
+    if (el && typeof el.focus === "function") el.focus()
+  }
+
   win.addEventListener("phx:voice_focus", e => {
     const selector = e.detail && e.detail.selector
-    if (!selector || !lost() || (selector !== "#mic" && !stateHadFocus)) return
+    if (!selector) return
+
+    // A move is already queued for this frame: the newest state wins.
+    if (pending) {
+      pending = selector
+      return
+    }
+
+    if (!lost() || (selector !== "#mic" && !stateHadFocus)) return
     stateHadFocus = false
-    schedule(() => {
-      const el = doc.querySelector(selector)
-      if (el && typeof el.focus === "function") el.focus()
-    })
+    pending = selector
+    schedule(move)
   })
 }
