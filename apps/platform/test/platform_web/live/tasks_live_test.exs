@@ -2728,6 +2728,39 @@ defmodule PlatformWeb.TasksLiveTest do
       assert created.auto_approve_plan == true
     end
 
+    test "the deploy strategy picker offers Plugin and saves a plugin strategy", %{conn: conn} do
+      project = create_project()
+      _agent = create_agent("Plugin Strategy Agent")
+
+      conn = authenticated_conn(conn)
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+
+      html = render_click(create(view), "taskcreate_toggle_sheet")
+      assert html =~ ~s(<option value="plugin">Plugin</option>)
+
+      render_submit(create(view), "taskcreate_submit", %{
+        "task" => %{
+          "title" => "Task with the plugin strategy",
+          "project_id" => project.id,
+          "what" => "Publish a plugin",
+          "why" => "Plugins ship without a core release",
+          "action" => "create",
+          "assignee_id" => "",
+          "assignee_type" => "agent",
+          "deploy_target" => "",
+          "deploy_strategy_type" => "plugin",
+          "epic_id" => ""
+        }
+      })
+
+      created =
+        Tasks.list_tasks_by_project(project.id)
+        |> Enum.find(&(&1.title == "Task with the plugin strategy"))
+
+      assert created
+      assert created.deploy_strategy == %{"type" => "plugin", "config" => %{}}
+    end
+
     test "defaults auto_approve_plan to false when the checkbox is untouched", %{conn: conn} do
       project = create_project()
       _agent = create_agent("Auto-approve Test Agent")
@@ -7836,6 +7869,37 @@ defmodule PlatformWeb.TasksLiveTest do
 
       assert html =~ ~s|data-strategy="manual"|
       assert html =~ "Manual"
+    end
+
+    test "deploy_target_config plugin renders `Plugin <name>` and a rollback label",
+         %{conn: conn} do
+      project = create_project()
+
+      publish =
+        create_task(project, %{
+          title: "Plugin publish",
+          deploy_target_config: %{"strategy" => "plugin", "name" => "notes"}
+        })
+
+      rollback =
+        create_task(project, %{
+          title: "Plugin rollback",
+          deploy_target_config: %{
+            "strategy" => "plugin",
+            "name" => "notes",
+            "republish_version" => "0.1.0"
+          }
+        })
+
+      conn = authenticated_conn(conn)
+
+      {:ok, _view, html} = live(conn, ~p"/tasks/#{publish.id}")
+      assert html =~ ~s|data-strategy="plugin"|
+      assert html =~ "Plugin notes"
+      refute html =~ "rollback to"
+
+      {:ok, _view, html} = live(conn, ~p"/tasks/#{rollback.id}")
+      assert html =~ "Plugin notes rollback to 0.1.0"
     end
 
     test "deploy_target_config project_files renders `Project Files: <name>/<folder>`",

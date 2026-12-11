@@ -348,6 +348,133 @@ defmodule Platform.Tasks.DeployStageBuilderTest do
     end
   end
 
+  # Task 01a26674 stage 3 — PUBLISH FIRST, THEN MERGE.
+  #
+  # Mutation probes these tests are built to kill:
+  #   1. the plugin clause returning only the repo gates (dropping test_pass):
+  #      "with no repository it is a lone test_pass, never empty" fails (an
+  #      empty list, which `stage_verdict/1` reads as all-passed);
+  #   2. the plugin clause ignoring `"repos"` (a lone test_pass always):
+  #      "with repositories it is test_pass plus one scoped pr_merged per
+  #      repo" fails.
+  describe "build_stage/4 — plugin (task 01a26674 stage 3)" do
+    @plugin_core %{
+      "repo_url" => "https://github.com/example/plugins",
+      "slug" => "example/plugins",
+      "ci" => "required",
+      "role" => "primary",
+      "config" => %{}
+    }
+
+    @plugin_extra %{
+      "repo_url" => "https://github.com/example/plugins-extra",
+      "slug" => "example/plugins-extra",
+      "ci" => "none",
+      "role" => "secondary",
+      "config" => %{}
+    }
+
+    test "with repositories it is test_pass plus one scoped pr_merged per repo" do
+      strategy = %{"type" => "plugin", "config" => %{}, "repos" => [@plugin_core, @plugin_extra]}
+      tips = %{"example/plugins" => String.duplicate("c", 40)}
+
+      result = DeployStageBuilder.build_stage(strategy, 3, @recorded_branch, tips)
+
+      assert result.name == "Deploy: Plugin publish"
+      assert DeployStageBuilder.deploy_stage_name?(result.name)
+      assert result.position == 3
+
+      assert [%{kind: "test_pass"}, core_gate, extra_gate] = result.validations
+      assert core_gate.kind == "pr_merged"
+      assert extra_gate.kind == "pr_merged"
+
+      # Built by the same helpers as pr_merge: identical payload shape.
+      assert core_gate.evaluation_payload == %{
+               "repo" => "example/plugins",
+               "repo_url" => "https://github.com/example/plugins",
+               "branch" => @recorded_branch,
+               "branch_tip_sha" => String.duplicate("c", 40),
+               "ci" => "required",
+               "auto_merge" => false,
+               "merge_method" => "squash"
+             }
+
+      assert extra_gate.evaluation_payload["repo"] == "example/plugins-extra"
+      assert extra_gate.evaluation_payload["branch"] == @recorded_branch
+      assert extra_gate.evaluation_payload["branch_tip_sha"] == nil
+
+      pr_merge =
+        DeployStageBuilder.build_stage(
+          %{"type" => "pr_merge", "config" => %{}, "repos" => [@plugin_core, @plugin_extra]},
+          3,
+          @recorded_branch,
+          tips
+        )
+
+      assert tl(result.validations) == pr_merge.validations
+
+      assert result.description =~ "do NOT push test_pass"
+      assert result.description =~ "Never hand-pass a pr_merged gate"
+      assert result.description =~ "2 plugin repositories"
+    end
+
+    test "with no repository it is a lone test_pass, never empty" do
+      for strategy <- [
+            %{"type" => "plugin"},
+            %{"type" => "plugin", "config" => %{}, "repos" => []}
+          ] do
+        result = DeployStageBuilder.build_stage(strategy, 2, @recorded_branch)
+
+        assert result.name == "Deploy: Plugin publish"
+        assert result.validations == [%{kind: "test_pass"}]
+        assert result.description =~ "no PR to merge"
+      end
+    end
+
+    test "path_prefix appears in the description" do
+      result =
+        DeployStageBuilder.build_stage(
+          %{"type" => "plugin", "config" => %{"path_prefix" => "plugins"}},
+          2,
+          @recorded_branch
+        )
+
+      assert result.description =~ "Plugin folders sit under plugins."
+    end
+  end
+
+  describe "validate_strategy/1 — plugin (task 01a26674 stage 3)" do
+    test "plugin is a registered strategy type" do
+      assert "plugin" in DeployStageBuilder.valid_strategy_types()
+      assert :ok = DeployStageBuilder.validate_strategy(%{"type" => "plugin"})
+    end
+
+    test "accepts repos and a string path_prefix; refuses bad ones" do
+      assert :ok =
+               DeployStageBuilder.validate_strategy(%{
+                 "type" => "plugin",
+                 "config" => %{"path_prefix" => "plugins"},
+                 "repos" => [%{"repo_url" => "https://github.com/example/plugins"}]
+               })
+
+      assert {:error, msg} =
+               DeployStageBuilder.validate_strategy(%{
+                 "type" => "plugin",
+                 "config" => %{"path_prefix" => 7}
+               })
+
+      assert msg =~ "path_prefix"
+
+      assert {:error, msg} =
+               DeployStageBuilder.validate_strategy(%{"type" => "plugin", "config" => "nope"})
+
+      assert msg =~ "map"
+
+      assert {:error, _} =
+               DeployStageBuilder.validate_strategy(%{"type" => "plugin", "repos" => []})
+    end
+  end
+
   describe "build_stage/3 — position" do
     test "uses the provided position for all strategy types" do
       for {type, pos} <- [
@@ -356,7 +483,8 @@ defmodule Platform.Tasks.DeployStageBuilderTest do
             {"fly", 10},
             {"manual", 42},
             {"project_files", 6},
-            {"email", 9}
+            {"email", 9},
+            {"plugin", 5}
           ] do
         result = DeployStageBuilder.build_stage(%{"type" => type}, pos, @recorded_branch)
         assert result.position == pos, "Expected position #{pos} for type #{type}"

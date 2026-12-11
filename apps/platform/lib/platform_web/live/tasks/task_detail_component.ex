@@ -2509,6 +2509,19 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   defp deploy_target_config_label(%{"strategy" => "manual"}), do: "Manual"
+
+  # Task 01a26674 stage 3: one task shape serves a plugin publish and a
+  # rollback (`republish_version` set).
+  defp deploy_target_config_label(%{"strategy" => "plugin"} = cfg) do
+    name = string_or_nil(Map.get(cfg, "name"))
+
+    case {name, string_or_nil(Map.get(cfg, "republish_version"))} do
+      {nil, _} -> "Plugin"
+      {name, nil} -> "Plugin #{name}"
+      {name, version} -> "Plugin #{name} rollback to #{version}"
+    end
+  end
+
   defp deploy_target_config_label(_), do: nil
 
   defp string_or_nil(v) when is_binary(v) and v != "", do: v

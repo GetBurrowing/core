@@ -48,6 +48,7 @@ defmodule Platform.Orchestration.DeployStageContractTest do
     "docker_deploy",
     "project_files",
     "email",
+    "plugin",
     "skill_driven",
     "manual",
     "no_op_wait_for_rollup",

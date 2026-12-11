@@ -70,7 +70,7 @@ defmodule Platform.Tasks.Task do
   # stage 2). Mirrors the dispatch-side registration in
   # `DeployStageBuilder`/`HeartbeatScheduler`; keep in sync when adding
   # new strategies.
-  @deploy_target_config_strategies ~w(pr_merge docker_deploy skill_driven manual project_files email)
+  @deploy_target_config_strategies ~w(pr_merge docker_deploy skill_driven manual project_files email plugin)
   def deploy_target_config_strategies, do: @deploy_target_config_strategies
 
   # ADR-0046 planning sub-phases (task 019f9b28-ab82 member 4).
@@ -854,6 +854,16 @@ defmodule Platform.Tasks.Task do
           )
         end
 
+      # The plugin strategy (task 01a26674 stage 3): `name` is the plugin's
+      # directory name and must pass the loader's name rule; `path`,
+      # `source_repo` and `republish_version` are optional strings. The same
+      # shape serves a publish and a rollback (`republish_version` set).
+      %{"strategy" => "plugin"} = config ->
+        case plugin_config_error(config) do
+          nil -> changeset
+          message -> add_error(changeset, :deploy_target_config, message)
+        end
+
       %{"strategy" => strategy} when is_binary(strategy) ->
         if strategy in @deploy_target_config_strategies do
           changeset
@@ -874,6 +884,25 @@ defmodule Platform.Tasks.Task do
 
       _other ->
         add_error(changeset, :deploy_target_config, "must be a map")
+    end
+  end
+
+  defp plugin_config_error(config) do
+    optional = ~w(path source_repo republish_version)
+
+    cond do
+      not Map.has_key?(config, "name") ->
+        "plugin config must name the plugin (\"name\")"
+
+      Platform.Plugins.Files.check_name(config["name"]) != :ok ->
+        {:error, :invalid_name, message} = Platform.Plugins.Files.check_name(config["name"])
+        "plugin config name: " <> message
+
+      key = Enum.find(optional, &(Map.has_key?(config, &1) and not is_binary(config[&1]))) ->
+        "plugin config #{key} must be a string"
+
+      true ->
+        nil
     end
   end
 
