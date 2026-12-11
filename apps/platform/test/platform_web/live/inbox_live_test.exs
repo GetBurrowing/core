@@ -1541,7 +1541,11 @@ defmodule PlatformWeb.InboxLiveTest do
     test "the offer's button reaches the shell handler", %{lv: lv} do
       render_hook(lv, "push_permission_state", %{"state" => "prompt"})
 
-      lv |> element(~s([data-role="notification-enable"])) |> render_click()
+      # The row renders in both breakpoint branches (task 01a23377); click
+      # the desktop copy.
+      lv
+      |> element(~s([data-role="inbox-surface"] [data-role="notification-enable"]))
+      |> render_click()
 
       assert_push_event(lv, "request_push_permission", %{})
     end
@@ -1590,7 +1594,11 @@ defmodule PlatformWeb.InboxLiveTest do
 
       refute render(lv) =~ "address bar"
 
-      lv |> element(~s([data-role="notification-enable"])) |> render_click()
+      # The row renders in both breakpoint branches (task 01a23377); click
+      # the desktop copy.
+      lv
+      |> element(~s([data-role="inbox-surface"] [data-role="notification-enable"]))
+      |> render_click()
       assert_push_event(lv, "request_push_permission", %{})
 
       # A browser report afterwards (no shell named) goes back to the browser row.
