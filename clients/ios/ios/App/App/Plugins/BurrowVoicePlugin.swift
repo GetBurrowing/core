@@ -720,6 +720,11 @@ public class BurrowVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// Red-first stub (task 01a23377 review round 1): the target lands next.
+    static func settingsURLString(target: String?) -> String {
+        UIApplication.openSettingsURLString
+    }
+
     /// The app's page in Settings, for the permission card (canvas state 12).
     @objc func openSettings(_ call: CAPPluginCall) {
         Task { @MainActor in

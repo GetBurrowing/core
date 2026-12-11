@@ -271,6 +271,7 @@
 		D58395F4EB31E1C35E40B084 /* BackgroundUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A996D53743DDB9A1F8129771 /* BackgroundUploader.swift */; };
 		D60E137A7319C94646C854C6 /* AvatarRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 356E09CEC202C090775751B2 /* AvatarRenderer.swift */; };
 		D66E2A44656956844ACDCDE8 /* EntityActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E8ECDCE72A6F27840F39692 /* EntityActivity.swift */; };
+		D68AB53A6ACD9DCDB41882E1 /* BurrowVoiceSettingsURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 728025E23490564FC94DD8C8 /* BurrowVoiceSettingsURLTests.swift */; };
 		D6CD765EF7684FA43283AACA /* ApprovalsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EB61A8732FC59D4E0A1326A /* ApprovalsProvider.swift */; };
 		D7E19C30BC549C9294ABC389 /* CallAndMeetingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2ED0BC0639B56B26AFCBE4D /* CallAndMeetingTests.swift */; };
 		D811D6D8851C97B667406CC9 /* DeepLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB72D587D4F0F2BF4D98D9D /* DeepLinkTests.swift */; };
@@ -490,6 +491,7 @@
 		71510EE8BF0746147C3845F9 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		724BFD2B3188FEBA62B4EA35 /* ShareSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetView.swift; sourceTree = "<group>"; };
 		7268ACF66664DED74DAD5CDD /* EvidenceUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = EvidenceUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		728025E23490564FC94DD8C8 /* BurrowVoiceSettingsURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurrowVoiceSettingsURLTests.swift; sourceTree = "<group>"; };
 		76989E05CECAD7B8B3C424A7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		7BBBD286FE12062F6F18176A /* DuoShellController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoShellController.swift; sourceTree = "<group>"; };
 		7C4E8F0B9FA4F9E4D6F5C1A5 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
@@ -636,6 +638,7 @@
 				2D522D8BBB8EE946DF7386D2 /* BurrowMeetingsPluginTests.swift */,
 				545206A9AA012E33A1746CDE /* BurrowVoiceContractTests.swift */,
 				5A223C84769936A42214CF86 /* BurrowVoicePluginTests.swift */,
+				728025E23490564FC94DD8C8 /* BurrowVoiceSettingsURLTests.swift */,
 				E2ED0BC0639B56B26AFCBE4D /* CallAndMeetingTests.swift */,
 				D8B65AA253F5FA2E5F97CB45 /* CallStateReducerTests.swift */,
 				37544544D5D59A37BECF16A3 /* CompanionIdentityTests.swift */,
@@ -1635,6 +1638,7 @@
 				BC88F74B23C798E493F973E9 /* BurrowMeetingsPluginTests.swift in Sources */,
 				E1BCDAFC7EFCB97EA205555C /* BurrowVoiceContractTests.swift in Sources */,
 				1A9A664C07AB3D55DDFD63B5 /* BurrowVoicePluginTests.swift in Sources */,
+				D68AB53A6ACD9DCDB41882E1 /* BurrowVoiceSettingsURLTests.swift in Sources */,
 				D7E19C30BC549C9294ABC389 /* CallAndMeetingTests.swift in Sources */,
 				10B73BA6108F3CEBF5D945D8 /* CallStateReducerTests.swift in Sources */,
 				D0874852BF63924FD5E1967B /* CompanionIdentityTests.swift in Sources */,

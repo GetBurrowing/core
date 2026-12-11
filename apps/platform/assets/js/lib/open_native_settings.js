@@ -32,3 +32,8 @@ export function iosVoicePlugin(win = globalThis.window) {
   const voice = cap.Plugins && cap.Plugins.BurrowVoice
   return voice && typeof voice.openSettings === "function" ? voice : null
 }
+
+/** Red-first stub (task 01a23377 review round 1). */
+export function openIosNotificationSettings(win = globalThis.window) {
+  return openNativeSettings(iosVoicePlugin(win))
+}

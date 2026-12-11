@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { openNativeSettings, iosVoicePlugin } from "../../js/lib/open_native_settings.js"
+import { openNativeSettings, iosVoicePlugin, openIosNotificationSettings } from "../../js/lib/open_native_settings.js"
 
 /**
  * The one way the web asks a native shell to open the app's page in its
@@ -47,5 +47,12 @@ describe("openNativeSettings", () => {
     expect(openNativeSettings(recorder({ reject: true }), undefined, () => failed++)).toBe(true)
     await new Promise((r) => setTimeout(r, 0))
     expect(failed).toBe(3)
+  })
+
+  it("the blocked-notifications control asks for the notification settings target", () => {
+    const voice = recorder()
+    expect(openIosNotificationSettings(iosWin(voice))).toBe(true)
+    expect(voice.calls).toEqual([[{ target: "notifications" }]])
+    expect(openIosNotificationSettings({})).toBe(false)
   })
 })
