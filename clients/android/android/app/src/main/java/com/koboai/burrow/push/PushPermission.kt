@@ -37,11 +37,12 @@ enum class PermissionStep {
     /** Android 13+, the system prompt can still be shown: the explainer first. */
     EXPLAIN,
 
-    /** Android 13+, denied twice, so Android will not prompt again: the settings variant. */
+    /**
+     * Android will not prompt: denied twice on Android 13+, or switched off on
+     * Android 12 and earlier (no runtime prompt exists there). The settings
+     * variant, whose "Open settings" lands on Burrow's notification settings.
+     */
     EXPLAIN_DENIED_PERMANENTLY,
-
-    /** Off, and there is nothing the app may ask (Android 12 and earlier). */
-    DENIED,
 }
 
 /** The permission rules, as pure functions of what Android reports. */
@@ -74,7 +75,9 @@ object PushPermission {
      * because the hook reports `native_platform: "android"`, or the banner
      * calls enablePush); nothing re-asks on a
      * timer, and `pushState` reports "denied" after the first ask so the web
-     * never auto-calls again.
+     * never auto-calls again. Below Android 13 there is no prompt, so a
+     * switched-off phone gets the settings variant: the web's "Turn on
+     * notifications" always does something.
      */
     fun nextStep(
         sdk: Int,
@@ -84,7 +87,8 @@ object PushPermission {
     ): PermissionStep =
         when {
             notificationsEnabled -> PermissionStep.REGISTER
-            sdk < TIRAMISU -> PermissionStep.DENIED
+            // Below 13 off means switched off in settings; only settings can undo it.
+            sdk < TIRAMISU -> PermissionStep.EXPLAIN_DENIED_PERMANENTLY
             systemAsked && !canAskAgain -> PermissionStep.EXPLAIN_DENIED_PERMANENTLY
             else -> PermissionStep.EXPLAIN
         }

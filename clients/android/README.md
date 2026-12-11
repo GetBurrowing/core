@@ -102,6 +102,13 @@ clients/android/scripts/rig/rig.sh emulator-down
   the associated data fails 1.
 - `NavigationPolicyTest`, `AuthCallbackTest` (rejects anything but exactly
   `burrow://auth/callback`), `AppApiClientTest`, `InstallSessionTest`.
+- `WebLoadErrorTest`, `WebLoadErrorViewTest`: the native load-error view
+  (iOS `WebLoadErrorView` copy, verbatim) shows only for a main-frame failure
+  of the install host; WebView's own error-page finish keeps it, a good
+  finish clears it; Retry reloads the failed URL, restarts a one-time
+  handoff from a fresh one, and never re-issues `/auth/logout`; a lost
+  renderer is recreated once, then shown. No auto-retry loop (the iOS
+  watchdog answers a WKWebView bug not seen on Android).
 - `NoSecretLoggingTest`: the source guard. Fails on any `Log.*`, Capacitor
   `Logger.*`, `println`/`print` call whose line names token, bearer, code,
   verifier, secret, password or key, and on `printStackTrace`. Its first test
