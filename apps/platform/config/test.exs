@@ -98,6 +98,10 @@ config :platform, :oidc,
 # stage 6): tests stub pocket-id's `GET /authorize` with Req.Test.
 config :platform, :oidc_interaction_req_options, plug: {Req.Test, Platform.OIDC}
 
+# `Platform.OIDC.end_session_endpoint/0` reads the discovery document at
+# sign-out; a separate stub name so the hand-over stubs above are undisturbed.
+config :platform, :oidc_discovery_req_options, plug: {Req.Test, Platform.OIDC.Discovery}
+
 # Per-OS-process so two `mix test` runs on one host never share (and never
 # delete) each other's blobs. config/runtime.exs leaves this key alone in
 # the test env, so this value is the one every LocalDisk read resolves to

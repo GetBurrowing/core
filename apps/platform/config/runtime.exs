@@ -27,6 +27,14 @@ if config_env() != :test do
   config :platform, :update_hold_notices, hold_notices?
 end
 
+# First-run goal page (task 01a233c9): BURROW_FIRST_RUN_GOAL=off (any case)
+# turns the "What do you want to do?" page off for every member, so sign-in
+# lands on /chat. Anything else, or unset, writes nothing and the page stays
+# on. Read only by `Platform.Onboarding.FirstRunGoal.goal_page_off?/0`.
+if String.downcase(env_or.("BURROW_FIRST_RUN_GOAL", "")) == "off" do
+  config :platform, Platform.Onboarding.FirstRunGoal, goal_page: :off
+end
+
 # Runtime plugins (ADR 0065): `PLATFORM_PLUGINS_DIR` is copied raw (not through
 # `env_or`), so `Platform.Plugins.Config` sees the off value and "" itself:
 # `off` = runtime plugins off, a directory = that directory, unset or empty =

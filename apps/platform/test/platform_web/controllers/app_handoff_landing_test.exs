@@ -44,6 +44,23 @@ defmodule PlatformWeb.AppHandoffLandingTest do
 
   defp bearer(conn, token), do: put_req_header(conn, "authorization", "Bearer " <> token)
 
+  # Task 01a233c9: the install setting that turns the first-run goal page
+  # off. Global application env, so this module stays async: false; the
+  # previous value is restored on exit.
+  defp goal_page_off! do
+    previous = Application.fetch_env(:platform, Platform.Onboarding.FirstRunGoal)
+    Application.put_env(:platform, Platform.Onboarding.FirstRunGoal, goal_page: :off)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:platform, Platform.Onboarding.FirstRunGoal, value)
+        :error -> Application.delete_env(:platform, Platform.Onboarding.FirstRunGoal)
+      end
+    end)
+
+    :ok
+  end
+
   defp member!(overrides \\ %{}) do
     user = create_user!(overrides)
     plain_member!(user, Tenancy.get_org_by_slug!("acme"))
@@ -233,6 +250,23 @@ defmodule PlatformWeb.AppHandoffLandingTest do
       assert attrs["domain"] == ".example.net"
       assert attrs["httponly"] == true
       assert String.downcase(attrs["samesite"]) == "lax"
+    end
+  end
+
+  describe "(d) install with the first-run goal page off (task 01a233c9)" do
+    setup do
+      goal_page_off!()
+    end
+
+    test "a brand-new member lands on /chat signed in" do
+      user = member!(%{preferences: %{}})
+
+      {conn, hops} = user |> handoff!() |> follow()
+
+      assert hops == ["/", "/chat"]
+      assert conn.status == 200
+      assert_signed_in(conn, user)
+      refute Platform.Onboarding.FirstRunGoal.pending?(user)
     end
   end
 end
