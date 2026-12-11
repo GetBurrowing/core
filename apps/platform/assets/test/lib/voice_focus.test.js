@@ -22,6 +22,7 @@ function fakeDom() {
     body,
     activeElement: body,
     addEventListener: (type, fn) => on(listeners.document, type, fn),
+    click: el => fire(listeners.document, "click", { target: el }),
     querySelector: selector => elements.get(selector) || null
   }
 
@@ -71,6 +72,25 @@ describe("voice focus", () => {
     dom.win.push("#voice-status")
 
     // The check answers before the frame runs: V4 again.
+    dom.remove("#voice-status")
+    dom.add("#voice-state-heading", true)
+    dom.win.push("#voice-state-heading")
+
+    dom.runFrames()
+    expect(dom.doc.activeElement.id).toBe("voice-state-heading")
+  })
+
+  it("a press on Try again in a window without focus still moves focus to the heading", () => {
+    const dom = fakeDom()
+    installVoiceFocus({ win: dom.win, doc: dom.doc, raf: dom.raf })
+
+    // No focusin: the window does not hold system focus. The press lands.
+    const tryAgain = dom.add("#voice-try-again", true)
+    dom.doc.click(tryAgain)
+
+    dom.remove("#voice-try-again")
+    dom.add("#voice-status", true)
+    dom.win.push("#voice-status")
     dom.remove("#voice-status")
     dom.add("#voice-state-heading", true)
     dom.win.push("#voice-state-heading")

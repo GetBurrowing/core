@@ -24,10 +24,22 @@ export function installVoiceFocus({ win = window, doc = document, raf } = {}) {
   let stateHadFocus = false
   let pending = null
 
+  const inState = t => !!(t && typeof t.closest === "function" && t.closest("#voice-state"))
+
   doc.addEventListener("focusin", e => {
-    const t = e.target
-    stateHadFocus = !!(t && typeof t.closest === "function" && t.closest("#voice-state"))
+    stateHadFocus = inState(e.target)
   })
+
+  // A press on a state control counts too: a window that does not hold
+  // system focus (a background browser window, an automation harness)
+  // fires no focusin, but the control the press removes still had focus.
+  doc.addEventListener(
+    "click",
+    e => {
+      if (inState(e.target)) stateHadFocus = true
+    },
+    true
+  )
 
   const lost = () => !doc.activeElement || doc.activeElement === doc.body
 
