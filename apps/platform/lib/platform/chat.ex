@@ -367,7 +367,7 @@ defmodule Platform.Chat do
       actually points at.
     * **org-less space** → `slug || id`. Legacy pre-ADR-0042 channels keep
       their shareable slug URL; DM and group spaces have NO slug at all
-      (`create_dm_space/3` inserts only `kind`/`is_direct`/`created_by`, and
+      (`create_dm_space/5` inserts only `kind`/`is_direct`/`created_by`/`dm_key`, and
       `Space.validate_channel_fields/1` requires a slug only for
       `kind: "channel"`), so they address by id.
 
@@ -1189,8 +1189,16 @@ defmodule Platform.Chat do
   @doc """
   Find an existing DM between initiator and target, or create one.
 
-  `target_type` is "user" or "agent", `target_id` is the UUID.
-  Returns `{:ok, space}`.
+  `target_type` is "user" or "agent". `target_id` is a user UUID, or an
+  agent UUID or slug; an agent is resolved first, so both name the same DM.
+  Returns `{:ok, space}`, or `{:error, :agent_not_found}` for an unknown agent.
+
+  Idempotent, including under concurrency: the DM carries the pair key from
+  `dm_pair_key/2`, its insert is `ON CONFLICT DO NOTHING` against the partial
+  unique index `chat_spaces_dm_key_index`, and a caller that loses the race
+  gets the winner's space back. So any number of concurrent opens for one
+  pair, from either end or from `find_or_create_agent_dm/2`, yield one live
+  DM. Legacy DMs without a key are still found by participants.
   """
   @spec find_or_create_dm(binary(), String.t(), binary(), keyword()) ::
           {:ok, Space.t()} | {:error, :dm_not_allowed | term()}
@@ -1256,42 +1264,145 @@ defmodule Platform.Chat do
 
   defp capture_dm_target(_result, _user_id, _target_type, _target_id), do: :ok
 
-  defp do_find_or_create_dm(user_id, target_type, target_id) do
-    # Look for an existing DM space where both participants are active
-    existing =
+  defp do_find_or_create_dm(user_id, target_type, target_id, retried? \\ false) do
+    with {:ok, target_id, agent} <- resolve_dm_target(target_type, target_id) do
+      key = dm_pair_key({"user", user_id}, {target_type, target_id})
+
+      case existing_dm(key, {"user", user_id}, {target_type, target_id}) do
+        %Space{} = space ->
+          {:ok, space}
+
+        nil ->
+          user_id
+          |> create_dm_space(target_type, target_id, agent, key)
+          |> after_dm_insert(key, fn ->
+            if retried?,
+              do: {:error, :dm_exists},
+              else: do_find_or_create_dm(user_id, target_type, target_id, true)
+          end)
+      end
+    end
+  end
+
+  # An agent target is resolved FIRST, so a slug and a UUID for the same
+  # agent build the same key and match the same participant rows. Anything
+  # else is a user id and passes through.
+  defp resolve_dm_target("agent", target_id) do
+    case resolve_agent(target_id) do
+      %Agent{} = agent -> {:ok, agent.id, agent}
+      nil -> {:error, :agent_not_found}
+    end
+  end
+
+  defp resolve_dm_target(_target_type, target_id), do: {:ok, target_id, nil}
+
+  @doc """
+  The canonical pair key of a DM between two parties, stored in
+  `chat_spaces.dm_key` and enforced unique among live rows by
+  `chat_spaces_dm_key_index`.
+
+  Each party is `{participant_type, participant_id}`; agent ids must already
+  be the resolved `agents.id`, never a slug. The key is the two `"type:id"`
+  strings (ids lowercased), sorted and joined by `","`, so it is
+  order-insensitive. A self-DM keeps both entries.
+
+  This is the ONLY builder of the key. The backfill in
+  `20261211150000_add_dm_key_to_chat_spaces` computes the same string in SQL,
+  and a test asserts the two agree; a second copy of the formula would let
+  the lookup and the index disagree about who a DM is between.
+  """
+  @spec dm_pair_key({String.t(), binary()}, {String.t(), binary()}) :: String.t()
+  def dm_pair_key({type_a, id_a}, {type_b, id_b}) do
+    ["#{type_a}:#{String.downcase(id_a)}", "#{type_b}:#{String.downcase(id_b)}"]
+    |> Enum.sort()
+    |> Enum.join(",")
+  end
+
+  # Keyed lookup first. Legacy DMs minted before `dm_key` existed carry NULL
+  # and are found by the participant-join fallback, which is ordered so the
+  # pick among old duplicates is deterministic: keyed rows first, then the
+  # `Platform.Chat.DuplicateGroups` keeper order (latest message, then later
+  # `inserted_at`, then higher id).
+  defp existing_dm(key, {type_a, id_a}, {type_b, id_b}) do
+    keyed_dm(key) ||
       from(s in Space,
-        join: p1 in Participant,
-        on: p1.space_id == s.id,
-        join: p2 in Participant,
-        on: p2.space_id == s.id,
+        join: pa in Participant,
+        on: pa.space_id == s.id,
+        join: pb in Participant,
+        on: pb.space_id == s.id,
+        left_join: m in Message,
+        on: m.space_id == s.id,
         where:
           s.kind == "dm" and s.is_direct == true and is_nil(s.archived_at) and
-            p1.participant_type == "user" and p1.participant_id == ^user_id and
-            p2.participant_type == ^target_type and p2.participant_id == ^target_id,
+            pa.participant_type == ^type_a and pa.participant_id == ^id_a and
+            pb.participant_type == ^type_b and pb.participant_id == ^id_b,
+        group_by: s.id,
+        order_by: [
+          asc: fragment("? IS NULL", s.dm_key),
+          desc_nulls_last: max(m.inserted_at),
+          desc: s.inserted_at,
+          desc: s.id
+        ],
         limit: 1,
         select: s
       )
       |> Repo.one()
+  end
 
-    case existing do
-      %Space{} = space ->
-        {:ok, space}
+  defp keyed_dm(key) do
+    from(s in Space,
+      where: s.dm_key == ^key and is_nil(s.archived_at) and s.kind == "dm",
+      limit: 1
+    )
+    |> Repo.one()
+  end
 
-      nil ->
-        create_dm_space(user_id, target_type, target_id)
+  # The conflict target IS the partial unique index's definition. A racing
+  # insert for the same pair waits on the winner's uncommitted row and then
+  # does nothing, so the loser never raises inside its transaction.
+  @dm_key_conflict_target {:unsafe_fragment,
+                           "(dm_key) WHERE dm_key IS NOT NULL AND archived_at IS NULL"}
+
+  # Inserts the space row for a new DM. `on_conflict: :nothing` returns
+  # `{:ok, struct}` whether or not a row was written (the id is generated
+  # client-side), so the row's presence is what says who won. A loser
+  # returns `{:error, :dm_exists}`, which rolls the Multi back before any
+  # participant row is written.
+  defp insert_dm_space(repo, %Space{} = space, attrs) do
+    changeset = Space.changeset(space, attrs)
+
+    with {:ok, %Space{id: id} = inserted} <-
+           repo.insert(changeset,
+             on_conflict: :nothing,
+             conflict_target: @dm_key_conflict_target
+           ) do
+      if repo.exists?(from(s in Space, where: s.id == ^id)),
+        do: {:ok, inserted},
+        else: {:error, :dm_exists}
     end
   end
 
-  defp create_dm_space(user_id, target_type, target_id) do
+  # Outside the losing transaction: the winner has committed (the loser's
+  # INSERT waited on it), so the keyed row is visible. If it is gone again
+  # (archived in between) the open is retried once from the top.
+  defp after_dm_insert({:error, :dm_exists}, key, retry) do
+    case keyed_dm(key) do
+      %Space{} = space -> {:ok, space}
+      nil -> retry.()
+    end
+  end
+
+  defp after_dm_insert(result, _key, _retry), do: result
+
+  defp create_dm_space(user_id, target_type, target_id, agent, key) do
     Multi.new()
-    |> Multi.insert(
-      :space,
-      Space.changeset(%Space{}, %{
+    |> Multi.run(:space, fn repo, _ ->
+      insert_dm_space(repo, %Space{dm_key: key}, %{
         kind: "dm",
         is_direct: true,
         created_by: user_id
       })
-    )
+    end)
     |> Multi.run(:initiator, fn _repo, %{space: space} ->
       add_participant(space.id, %{
         participant_type: "user",
@@ -1302,13 +1413,7 @@ defmodule Platform.Chat do
     end)
     |> Multi.run(:target, fn _repo, %{space: space} ->
       if target_type == "agent" do
-        case resolve_agent(target_id) do
-          %Agent{} = agent ->
-            add_agent_participant(space.id, agent)
-
-          nil ->
-            {:error, :agent_not_found}
-        end
+        add_agent_participant(space.id, agent)
       else
         add_participant(space.id, %{
           participant_type: "user",
@@ -1367,11 +1472,16 @@ defmodule Platform.Chat do
 
   ## Idempotency is the anti-spam property
 
-  The lookup runs first and matches a DM created from EITHER direction — the
-  participant rows a human-initiated agent DM writes are indistinguishable
-  from the ones written here. So an agent that calls this in a loop gets the
-  SAME thread back every time; it cannot mint the recipient a new
-  conversation per message. That is a property of the query, not a throttle.
+  The lookup runs first and matches a DM created from EITHER direction: both
+  seams key the DM with the same `dm_pair_key/2` and look it up by that key
+  first. So an agent that calls this in a loop gets the SAME thread back every
+  time; it cannot mint the recipient a new conversation per message.
+
+  This holds under concurrency too (task 01a2627c). The space row is inserted
+  with `ON CONFLICT DO NOTHING` against the partial unique index
+  `chat_spaces_dm_key_index` (live rows only), so two opens racing from
+  either seam produce one live DM, and the loser returns the winner's. It is
+  a property of the database, not a throttle.
 
   ## Who may be DM'd
 
@@ -1413,47 +1523,47 @@ defmodule Platform.Chat do
         {:error, :dm_not_allowed}
 
       true ->
-        case existing_agent_dm(agent.id, user.id) do
-          %Space{} = space -> {:ok, space}
-          nil -> create_agent_dm_space(agent, user)
-        end
+        do_find_or_create_agent_dm(agent, user, false)
     end
   end
 
   def find_or_create_agent_dm(_agent_id, _user_id), do: {:error, :user_not_found}
 
-  # BOTH roster halves are pinned. Dropping the agent clause would make this
-  # "any DM the target user is in", which is the human-to-human conversation
-  # this feature exists not to reach.
-  defp existing_agent_dm(agent_id, user_id) do
-    from(s in Space,
-      join: pa in Participant,
-      on: pa.space_id == s.id,
-      join: pu in Participant,
-      on: pu.space_id == s.id,
-      where:
-        s.kind == "dm" and s.is_direct == true and is_nil(s.archived_at) and
-          pa.participant_type == "agent" and pa.participant_id == ^agent_id and
-          pu.participant_type == "user" and pu.participant_id == ^user_id,
-      limit: 1,
-      select: s
-    )
-    |> Repo.one()
+  # Same key and same lookup as the human-initiated seam, so a DM opened from
+  # either direction is found from the other. BOTH roster halves stay pinned
+  # in the fallback: dropping the agent clause would make this "any DM the
+  # target user is in", which is the human-to-human conversation this feature
+  # exists not to reach.
+  defp do_find_or_create_agent_dm(%Agent{} = agent, user, retried?) do
+    key = dm_pair_key({"agent", agent.id}, {"user", user.id})
+
+    case existing_dm(key, {"agent", agent.id}, {"user", user.id}) do
+      %Space{} = space ->
+        {:ok, space}
+
+      nil ->
+        agent
+        |> create_agent_dm_space(user, key)
+        |> after_dm_insert(key, fn ->
+          if retried?,
+            do: {:error, :dm_exists},
+            else: do_find_or_create_agent_dm(agent, user, true)
+        end)
+    end
   end
 
-  # Mirrors `create_dm_space/3` with the two roles swapped: the AGENT is the
+  # Mirrors `create_dm_space/5` with the two roles swapped: the AGENT is the
   # initiator and the USER is the target. `created_by` is absent — see the
   # `find_or_create_agent_dm/2` doc for why an agent id cannot go in it.
-  defp create_agent_dm_space(%Agent{} = agent, user) do
+  defp create_agent_dm_space(%Agent{} = agent, user, key) do
     Multi.new()
-    |> Multi.insert(
-      :space,
-      Space.changeset(%Space{}, %{
+    |> Multi.run(:space, fn repo, _ ->
+      insert_dm_space(repo, %Space{dm_key: key}, %{
         kind: "dm",
         is_direct: true,
         metadata: %{"created_by_agent_id" => agent.id}
       })
-    )
+    end)
     |> Multi.run(:initiator, fn _repo, %{space: space} ->
       add_agent_participant(space.id, agent)
     end)
