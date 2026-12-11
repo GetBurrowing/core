@@ -1340,6 +1340,10 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a23353 stage 4: 0 -> 1, triaged by hand. `root_admin_name/0`
+    # takes no argument; its where clause pins only the literal role and
+    # the root org ids from a subquery, so no caller value reaches a cast.
+    "platform/tenancy.ex" => 1,
     # Task 01a241aa stage 2 (ADR 0065): 0 -> 3, triaged by hand. `get/3` and
     # `put/4` pin `plugin`, `collection` and `record_id`, all `:text` columns,
     # so no cast and no CastError is reachable whatever a plugin passes.
