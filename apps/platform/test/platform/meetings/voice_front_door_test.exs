@@ -533,9 +533,85 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
   defp hops(user, agent), do: user |> dm_messages(agent) |> Enum.filter(&VoiceFrontDoor.hop?/1)
   defp hop_in?(user, agent), do: hops(user, agent) != []
 
+  # Waits for the hop the front door posts in the user's DM with `agent`.
+  # Listen first, then read: a hop committed before the read is found by it,
+  # one committed after arrives as its post-commit `message_posted` event
+  # (emitted with the `{:new_message, _}` broadcast), so no hop is missed.
+  # Never opens the DM: an open here races the front door's own
+  # find-or-create and can make a second DM the hop never reaches. Bounded
+  # by the front door's own timeout: past it no hop can arrive.
+  @hop_margin_ms 2_000
+
   defp hop!(user, agent) do
-    wait_until(fn -> hop_in?(user, agent) end)
-    List.last(hops(user, agent))
+    handler = {__MODULE__, :hop, make_ref()}
+    event = [:platform, :chat, :message_posted]
+    :ok = :telemetry.attach(handler, event, &__MODULE__.message_posted/4, self())
+
+    try do
+      case dm_hops(user, agent) do
+        [] ->
+          deadline = System.monotonic_time(:millisecond) + VoiceFrontDoor.timeout_ms()
+          await_hop(user, agent, deadline + @hop_margin_ms)
+
+        posted ->
+          List.last(posted)
+      end
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  @doc false
+  def message_posted(_event, _measurements, %{message_id: id}, test),
+    do: send(test, {:message_posted, id})
+
+  def message_posted(_event, _measurements, _metadata, _test), do: :ok
+
+  defp await_hop(user, agent, deadline) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:message_posted, id} ->
+        case Repo.get(Message, id) do
+          %Message{} = message ->
+            if VoiceFrontDoor.hop?(message) and message.space_id in dm_space_ids(user, agent),
+              do: message,
+              else: await_hop(user, agent, deadline)
+
+          nil ->
+            await_hop(user, agent, deadline)
+        end
+    after
+      left ->
+        flunk(
+          "no front-door hop reached the DM with #{agent.name} within the front door's timeout"
+        )
+    end
+  end
+
+  # The user's DMs with `agent`, read without creating one.
+  defp dm_space_ids(user, agent) do
+    from(s in Platform.Chat.Space,
+      join: u in Platform.Chat.Participant,
+      on: u.space_id == s.id,
+      join: a in Platform.Chat.Participant,
+      on: a.space_id == s.id,
+      where:
+        s.kind == "dm" and s.is_direct == true and is_nil(s.archived_at) and
+          u.participant_type == "user" and u.participant_id == ^user.id and
+          a.participant_type == "agent" and a.participant_id == ^agent.id,
+      select: s.id
+    )
+    |> Repo.all()
+  end
+
+  defp dm_hops(user, agent) do
+    from(m in Message,
+      where: m.space_id in ^dm_space_ids(user, agent),
+      order_by: [asc: m.inserted_at, asc: m.id]
+    )
+    |> Repo.all()
+    |> Enum.filter(&VoiceFrontDoor.hop?/1)
   end
 
   defp wait_until(fun, tries \\ 200) do
