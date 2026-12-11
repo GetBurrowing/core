@@ -492,6 +492,13 @@ defmodule Platform.Meetings.VoiceSessionTest do
       end)
 
       {:ok, burrow} = Platform.Agents.Burrow.ensure(admin.id, "codex")
+
+      # Its runtime has run before (task 01a23353 stage 5): a Burrow that
+      # never connected is not a candidate at all.
+      Repo.update_all(
+        from(r in Platform.Agents.AgentRuntime, where: r.id == ^burrow.runtime_id),
+        set: [last_connected_at: DateTime.utc_now()]
+      )
       # ensure/2 also creates the front door (stage 3); take it away again
       # to see the fallback.
       {:ok, front_door} = Platform.Meetings.VoiceFrontDoor.ensure_agent()

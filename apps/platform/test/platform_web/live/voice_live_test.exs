@@ -574,15 +574,19 @@ defmodule PlatformWeb.VoiceLiveTest do
   # ── unreachable and missing partner ───────────────────────────────────
 
   describe "a partner that cannot talk" do
-    test "an unreachable Burrow keeps the pill but disables the mic", %{conn: conn} do
+    # Since task 01a23353 stage 5 a Burrow whose mic cannot reach it here is
+    # V4: its own copy and an aria-disabled mic, never a greeting over a
+    # disabled mic and a red "can't talk right now." line.
+    test "an unreachable Burrow keeps the pill and shows V4, never a dead mic", %{conn: conn} do
       burrow!(reachable: false)
       {:ok, view, _html} = live(conn, ~p"/voice")
       d = doc(view)
 
       assert text(d, "#partner-name") == "Burrow"
-      assert has_element?(view, "#mic[disabled]")
-      assert text(d, "#listen-text") == "Burrow can't talk right now."
-      assert has_element?(view, "#listen-text.text-error")
+      assert text(d, "[data-role=voice-state-heading]") == "Burrow isn't reachable right now"
+      assert has_element?(view, ~s(#mic[aria-disabled="true"]))
+      refute has_element?(view, "#mic[disabled]")
+      refute has_element?(view, "#voice-area .text-error")
     end
 
     # Since task 01a23353 stage 4 nobody to talk to is V2/V3: no mic is

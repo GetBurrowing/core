@@ -258,7 +258,7 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
     view = open!(conn, user!("member"))
 
     refute has_element?(view, "#mic[disabled]")
-    refute has_element?(view, ".text-error")
+    refute has_element?(view, "#voice-area .text-error")
     refute render(view) =~ @greeting
     assert text(view, "[data-role=voice-state-heading]") == "Burrow isn't reachable right now"
     assert has_element?(view, "[data-role=voice-talk-to-other]", "Talk to Ada")
@@ -266,7 +266,7 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
     view |> element("[data-role=voice-talk-to-other]") |> render_click()
     assert has_element?(view, "#mic")
     refute has_element?(view, "#mic[disabled]")
-    refute has_element?(view, ".text-error")
+    refute has_element?(view, "#voice-area .text-error")
   end
 
   test "the live region carries the checking text on the first render", %{conn: conn} do

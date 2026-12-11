@@ -357,10 +357,12 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
   test "an unreachable partner can still talk on the device", %{conn: conn} do
     burrow!(reachable: false)
     {:ok, view, _html} = live(conn, ~p"/voice")
-    assert has_element?(view, "#mic[disabled]")
+    # Off the device its mic cannot reach it: V4 (task 01a23353 stage 5).
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
 
     hook(view, "voice_native_ready", %{"available" => true})
     refute has_element?(view, "#mic[disabled]")
+    refute has_element?(view, ~s(#mic[aria-disabled="true"]))
     assert text(doc(view), "#listen-text") == Voice.idle_line()
   end
 

@@ -216,19 +216,16 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     refute has_element?(view, "#mic[disabled]")
   end
 
+  # Since task 01a23353 stage 5 an external agent with no runtime has never
+  # connected (`:not_connected`), so it is not offered at all; one whose
+  # runtime connected before and dropped is V4.
   test "on the device an external agent whose runtime is offline can't talk", %{conn: conn} do
-    other =
-      %Agent{}
-      |> Agent.changeset(%{
-        slug: "remote-#{System.unique_integer([:positive])}",
-        name: "Remote",
-        status: "active",
-        color: "orange",
-        runtime_type: "external"
-      })
-      |> Repo.insert!()
-
+    never = Platform.AgentCapabilityFixtures.external_agent!(online: false, never_connected: true)
     view = ready!(conn)
+    refute has_element?(view, "#partner-opt-#{never.id}")
+
+    other = Platform.AgentCapabilityFixtures.external_agent!(name: "Remote", online: false)
+
     view |> element("#partner-opt-#{other.id}") |> render_click()
 
     # Since task 01a23353 stage 4 this is V4: its own copy and an
@@ -245,12 +242,15 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
 
   test "off the device the LiveKit reachability is unchanged", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/voice")
-    # The front door here has no voice runtime: today's web tab disables it.
-    assert has_element?(view, "#mic[disabled]")
+    # The front door here has no voice runtime, so off the device it is V4
+    # with an aria-disabled mic (task 01a23353 stage 5); on the device it
+    # answers text, so V0 with a live mic.
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
     hook(view, "voice_native_ready", %{"available" => true})
     refute has_element?(view, "#mic[disabled]")
+    refute has_element?(view, ~s(#mic[aria-disabled="true"]))
     hook(view, "voice_native_ready", %{"available" => false, "reason" => "assets_missing"})
-    assert has_element?(view, "#mic[disabled]")
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
   end
 
   # ── helpers ───────────────────────────────────────────────────────────

@@ -472,7 +472,10 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
         owner_user_id: owner.id,
         status: "active",
         runtime_id: "rt-on-device-#{n}",
-        display_name: "on-device-rt"
+        display_name: "on-device-rt",
+        # It has connected before, so offline reads :runtime_offline (task
+        # 01a23353 stage 5), not :not_connected.
+        last_connected_at: DateTime.utc_now()
       })
 
     RuntimePresence.track(runtime.runtime_id)
