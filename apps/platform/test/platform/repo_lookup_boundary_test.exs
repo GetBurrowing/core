@@ -537,6 +537,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a249a1 stage 1: `plugin_space/2` guards the caller's `space_id` (an agent's tool argument from stage 2 on) before `Repo.get(Space)`, and `uuid_or_nil/1` guards the audit row's `actor_id` (an Ecto.UUID column) before it is written; a malformed space id is the identical `not_in_plugin_space` refusal, a malformed actor id is stored as nil"},
     {"platform/plugins/tool_calls.ex", :get, "Space", 1, :must_cast,
      "task 01a249a1 stage 1: `plugin_space/2` reaches `Repo.get(Space, space_id)` only after Platform.UUID.valid?/1 accepted the caller's `space_id`; a malformed id is nil and the call is refused `not_in_plugin_space`, never raised"},
+    {"platform/plugins/directory.ex", :get_by, "Version", 1, :safe_internal,
+     "task 01a26674 stage 1: `get_version/2` pins `name` and `version`, both `:text` columns of `plugin_directory_versions` (and both guarded `is_binary/1`), so no cast and no CastError is reachable whatever a caller passes"},
     {"platform/plugins/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     {"platform/meetings/voice_ask.ex", :get, "Agent", 1, :safe_internal,
@@ -1350,6 +1352,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `upgrade_on_read/3` pins `r.id == ^uuid`, the uuid it just selected
     # from the same table (never a caller-supplied value).
     "platform/plugins/store.ex" => 3,
+    # Task 01a26674 stage 1: 0 -> 2, triaged by hand. `current/1` pins
+    # `v.name` and joins the entry on `name`/`current_version`, and
+    # `move_pointer/3` pins `e.name`; every one is a `:text` column, so no
+    # cast and no CastError is reachable whatever a caller passes.
+    "platform/plugins/directory.ex" => 2,
     # Task 01a246e2 stage 1: 0 -> 3, triaged by hand. `get/2` and `archive/2`
     # pin `owner` and `owner_key`, both `:text` columns, so no cast and no
     # CastError is reachable whatever a plugin passes as its key; `count/1`
