@@ -6149,6 +6149,11 @@ defmodule Platform.Orchestration.TaskRouter do
     state
   end
 
+  # `stage_validations/1` (above) loads the validations when the stage
+  # arrived without them: the plan engine's `{:stage_transitioned, stage}`
+  # for a stage a failed validation just failed carries them unloaded, and
+  # enumerating that crashed the router before it bounced the task (found by
+  # task 01a26674 stage 4's plugin deploy bounce test).
   defp extract_failed_validations(stage) do
     stage
     |> stage_validations()
@@ -6161,19 +6166,6 @@ defmodule Platform.Orchestration.TaskRouter do
       evidence = Map.get(v, :evidence) || Map.get(v, "evidence") || %{}
       {kind, evidence}
     end)
-  end
-
-  # The `{:stage_transitioned, stage}` the plan engine broadcasts when a
-  # validation fails the stage carries a %Stage{} whose `validations` are NOT
-  # loaded; enumerating that crashed the router before it could bounce the
-  # task (found by task 01a26674 stage 4's plugin deploy bounce test). Load
-  # them from the stage row in that case.
-  defp stage_validations(stage) do
-    case Map.get(stage, :validations) || Map.get(stage, "validations") do
-      %Ecto.Association.NotLoaded{} -> Platform.Repo.preload(stage, :validations).validations
-      nil -> []
-      validations -> validations
-    end
   end
 
   defp summarize_evidence(evidence) when is_map(evidence) do
