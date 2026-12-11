@@ -191,7 +191,7 @@ defmodule Platform.Deploy.Plugin.Package do
     {_ast, found} =
       Macro.prewalk(ast, [], fn
         {:defmodule, _, [_name, [do: body]]} = node, acc ->
-          {node, [module_info(body) | acc]}
+          {node, [describe_module(body) | acc]}
 
         node, acc ->
           {node, acc}
@@ -202,7 +202,7 @@ defmodule Platform.Deploy.Plugin.Package do
 
   # Only the module's own top-level body: nested modules are visited on
   # their own by the prewalk.
-  defp module_info(body) do
+  defp describe_module(body) do
     exprs =
       case body do
         {:__block__, _, exprs} -> exprs
