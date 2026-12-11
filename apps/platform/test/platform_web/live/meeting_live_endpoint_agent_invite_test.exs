@@ -6,7 +6,7 @@ defmodule PlatformWeb.MeetingLiveEndpointAgentInviteTest do
   The agent's bridge joins with `client_info.features` as a LIST without
   `meeting_voice` (burrow-cli `src/pi/bridge.ts` `JOIN_FEATURES`, stage 2),
   so `Meetings.join_capability/1` reads `:incapable`: the People tab lists the
-  agent with "No voice runtime online" and no control, and a forged invite
+  agent as "Text only, can't join calls" (task 01a23353) with no control, and a forged invite
   event dispatches nothing.
 
   Its positive control is the same agent with `meeting_voice` declared: it
@@ -159,9 +159,9 @@ defmodule PlatformWeb.MeetingLiveEndpointAgentInviteTest do
     assert LazyHTML.attribute(row, "data-invite-state") == ["incapable"]
 
     assert row
-           |> LazyHTML.query(~s([data-role="meeting-agent-invite-reason"]))
+           |> LazyHTML.query(~s([data-role="invite-reason"]))
            |> LazyHTML.text()
-           |> squish() == "No voice runtime online"
+           |> squish() == "Text only, can't join calls"
 
     refute LazyHTML.to_html(row) =~ "<button"
 
@@ -175,10 +175,10 @@ defmodule PlatformWeb.MeetingLiveEndpointAgentInviteTest do
              ~s([data-role="meeting-agent-invite-button"][data-agent-id="#{voiced.id}"])
            )
 
-    # A forged click is refused with the existing message, and nothing is
-    # written for the agent.
+    # A forged click is refused and names the reason (task 01a23353), and
+    # nothing is written for the agent.
     html = render_hook(view, "meeting_invite_agent", %{"agent-id" => agent.id})
-    assert html =~ "That agent could not be invited."
+    assert html =~ "#{agent.name} is text only and can&#39;t join calls."
 
     assert Repo.all(
              from(p in MeetingParticipant,

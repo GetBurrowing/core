@@ -712,6 +712,11 @@ config :platform, Platform.Vault,
 # than in an unowned task.
 config :platform, :designer_loop_mode, :sync
 
+# The Voice tab's who-can-talk check (task 01a23353 stage 4) answers inside
+# mount under test, so a test that renders /voice sees V0..V4 at once.
+# `PlatformWeb.VoiceLiveCapabilityStatesTest` sets `:async`, the real path.
+config :platform, :voice_availability_mode, :sync
+
 # Burrow Cloud link and the meeting STT relay (task 01a22918 stage 1): every
 # outbound request goes to a `Req.Test` stub of the module's name; no host
 # ever resolves in a test.

@@ -68,6 +68,12 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     Application.put_env(:platform, :quick_agent_provider_module, FailingProvider)
     Application.delete_env(:platform, :chat_agent_module)
 
+    # The front door answers by relaying (task 01a23353): it can talk only
+    # while another agent can answer, so every test here has one, an
+    # external agent with a live runtime (independent of the credentials).
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+
     viewer = user!()
     agent = front_door!()
     {:ok, conn: init_test_session(conn, current_user_id: viewer.id), viewer: viewer, agent: agent}
@@ -200,45 +206,50 @@ defmodule PlatformWeb.VoiceLiveFrontDoorSilenceTest do
     other = agent!("helper-#{System.unique_integer([:positive])}", "Helper")
 
     view = ready!(conn)
-    view |> element("#partner-opt-#{other.id}") |> render_click()
-    assert assigns(view).partner.agent.id == other.id
 
-    assert has_element?(view, "#listen-text", "Helper can't talk right now.")
-    assert has_element?(view, "#mic[disabled]")
+    # Since task 01a23353 an agent that can never answer (a built-in agent
+    # with no credentials) is not offered at all, so it cannot be picked.
+    refute has_element?(view, "#partner-opt-#{other.id}")
 
-    # The front door stays answerable: stage 2 answers it.
-    view |> element("#partner-opt-#{front_door.id}") |> render_click()
-
-    assert assigns(view).partner.agent.slug == "meeting-assistant"
+    # The front door stays answerable: it relays to the live external agent.
+    assert assigns(view).partner.agent.id == front_door.id
     refute has_element?(view, "#mic[disabled]")
   end
 
+  # Since task 01a23353 stage 5 an external agent with no runtime has never
+  # connected (`:not_connected`), so it is not offered at all; one whose
+  # runtime connected before and dropped is V4.
   test "on the device an external agent whose runtime is offline can't talk", %{conn: conn} do
-    other =
-      %Agent{}
-      |> Agent.changeset(%{
-        slug: "remote-#{System.unique_integer([:positive])}",
-        name: "Remote",
-        status: "active",
-        color: "orange",
-        runtime_type: "external"
-      })
-      |> Repo.insert!()
-
+    never = Platform.AgentCapabilityFixtures.external_agent!(online: false, never_connected: true)
+    other = Platform.AgentCapabilityFixtures.external_agent!(name: "Remote", online: false)
     view = ready!(conn)
+    refute has_element?(view, "#partner-opt-#{never.id}")
+
     view |> element("#partner-opt-#{other.id}") |> render_click()
-    assert has_element?(view, "#listen-text", "Remote can't talk right now.")
-    assert has_element?(view, "#mic[disabled]")
+
+    # Since task 01a23353 stage 4 this is V4: its own copy and an
+    # aria-disabled mic, not the red "can't talk right now." line.
+    assert has_element?(
+             view,
+             "[data-role=voice-state-heading]",
+             "Remote isn't reachable right now"
+           )
+
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
+    refute has_element?(view, "#listen-text")
   end
 
   test "off the device the LiveKit reachability is unchanged", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/voice")
-    # The front door here has no voice runtime: today's web tab disables it.
-    assert has_element?(view, "#mic[disabled]")
+    # The front door here has no voice runtime, so off the device it is V4
+    # with an aria-disabled mic (task 01a23353 stage 5); on the device it
+    # answers text, so V0 with a live mic.
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
     hook(view, "voice_native_ready", %{"available" => true})
     refute has_element?(view, "#mic[disabled]")
+    refute has_element?(view, ~s(#mic[aria-disabled="true"]))
     hook(view, "voice_native_ready", %{"available" => false, "reason" => "assets_missing"})
-    assert has_element?(view, "#mic[disabled]")
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
   end
 
   # ── helpers ───────────────────────────────────────────────────────────

@@ -102,6 +102,15 @@ defmodule PlatformWeb.ChatLive.NewConversationComponentExternalTest do
     |> Repo.insert!()
   end
 
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    :ok
+  end
+
   setup %{conn: conn} do
     org_a = tenant_org!()
     org_b = tenant_org!()

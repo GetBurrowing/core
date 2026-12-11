@@ -2026,7 +2026,19 @@ defmodule Platform.Chat do
   @doc """
   The agents `user` may open a DM with, matching `query` by name (a
   case-insensitive substring). The agent half of `dm_candidates/3`, with
-  the same options.
+  the same options, plus `:credentials` (a precomputed
+  `Platform.Agents.CodexAuth.credentials/0` result; read once per call
+  otherwise).
+
+  Only agents that can answer a turn, or could again, are listed (task
+  01a23353): an agent whose
+  `Platform.Meetings.AgentCapabilities.can_answer_turns/2` is
+  `{:error, :sender_only | :no_brain | :no_relay_target | :not_connected}`
+  is dropped, because nothing the user can pick will make it answer (a
+  runtime that has never connected is not one that dropped). An agent whose
+  runtime is offline (`{:error, :runtime_offline}`) stays: that is
+  temporary, and the Voice tab shows it as unreachable. So the front door is
+  listed only while it has an agent to relay to.
 
   External users get none: `external_dm_permitted?/3` denies every agent
   target for them, and the external surface shows no agents.
@@ -2040,11 +2052,24 @@ defmodule Platform.Chat do
     else
       pattern = String.downcase(query || "")
 
+      credentials =
+        Keyword.get_lazy(opts, :credentials, &Platform.Agents.CodexAuth.credentials/0)
+
       list_agents_for_picker()
       |> filter_agent_ids(Keyword.get(opts, :ids))
       |> Enum.filter(fn a ->
         pattern == "" or String.contains?(String.downcase(a.name || ""), pattern)
       end)
+      |> Enum.reject(&never_answers?(&1, credentials))
+    end
+  end
+
+  @never_answers [:sender_only, :no_brain, :no_relay_target, :not_connected]
+
+  defp never_answers?(agent, credentials) do
+    case Platform.Meetings.AgentCapabilities.can_answer_turns(agent, credentials: credentials) do
+      {:error, reason} -> reason in @never_answers
+      :ok -> false
     end
   end
 

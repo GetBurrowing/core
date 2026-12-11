@@ -27,6 +27,7 @@ import {LiveSocket} from "phoenix_live_view"
 import topbar from "../vendor/topbar"
 import Hooks from "./hooks"
 import {installNativeDonations} from "./native_donations"
+import { installVoiceFocus } from "./lib/voice_focus"
 import {installPluginPageReload} from "./lib/plugin_page_reload"
 import {installMeetingPresence} from "./meeting_presence"
 import {uploadManager} from "./hooks/large_upload"
@@ -263,6 +264,8 @@ window.addEventListener("phx:ai_disclosure_resubmit", e => {
   const form = document.getElementById((e.detail && e.detail.form) || "compose-form")
   if (form && typeof form.requestSubmit === "function") form.requestSubmit()
 })
+// The Voice tab's focus rule (task 01a23353): see lib/voice_focus.js.
+installVoiceFocus()
 // Background and freeze time does not count toward the red limits (see
 // reconnect_escalation.js BACKGROUND AND FREEZE).
 document.addEventListener("visibilitychange", () => {

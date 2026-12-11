@@ -104,6 +104,11 @@ defmodule Platform.Repo.Migrations.EnsureFrontDoorAgentTest do
     })
     |> Repo.insert!()
 
+    # The front door answers by relaying, so it is a candidate only while
+    # another agent can answer (task 01a23353).
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+
     assert Enum.any?(Chat.dm_agent_candidates(member, ""), &(&1.id == agent.id))
     assert Platform.Meetings.VoiceSession.default_partner(member).id == agent.id
 

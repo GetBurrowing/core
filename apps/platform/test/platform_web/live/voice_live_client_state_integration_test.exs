@@ -9,6 +9,18 @@ defmodule PlatformWeb.VoiceLiveClientStateIntegrationTest do
   alias Platform.Repo
   alias PlatformWeb.SpaceTopics
 
+  # Built-in agents answer only with model credentials present, and the
+  # front door only while it has an agent to relay to; without both
+  # `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     n = System.unique_integer([:positive])
 

@@ -18,6 +18,18 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
   alias Platform.Chat
   alias Platform.Repo
 
+  # Built-in agents answer only with model credentials present, and the
+  # front door only while it has an agent to relay to; without both
+  # `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     viewer = user!()
     agent = burrow!()
@@ -26,6 +38,10 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
 
   test "a fresh user mounts on it, on the device, with the mic enabled",
        %{conn: conn, agent: front_door} do
+    # The front door answers by relaying (task 01a23353), so it needs an
+    # answerable agent to relay to.
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
     view = ready!(conn)
 
     assert assigns(view).partner.agent.id == front_door.id

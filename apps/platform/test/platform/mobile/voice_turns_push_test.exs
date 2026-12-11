@@ -44,6 +44,15 @@ defmodule Platform.Mobile.VoiceTurnsPushTest do
     def chat(_body, _opts), do: {:error, :ignore}
   end
 
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353),
+  # and a turn to an agent the user cannot pick is refused.
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+  end
+
   setup do
     previous_chat = Application.fetch_env(:platform, :chat_agent_module)
     Application.put_env(:platform, :chat_agent_module, SilentAgent)

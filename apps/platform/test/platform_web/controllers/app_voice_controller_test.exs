@@ -59,6 +59,17 @@ defmodule PlatformWeb.AppVoiceControllerTest do
 
   # The person has already seen the AI disclosure (task 01a1934d); the
   # describe "the AI disclosure" below starts from one who has not.
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    # The front door is listed only while it has an agent to relay to.
+    Platform.AgentCapabilityFixtures.built_in_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     user = create_user!()
     {:ok, _} = AiDisclosure.acknowledge(user.id)

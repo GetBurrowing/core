@@ -10093,8 +10093,11 @@ defmodule Platform.Meetings do
   end
 
   defp do_invite_agent(room, agent, inviting_user, extra) do
+    # `can_join_call/2` (task 01a23353): a chat-only agent or the meetings
+    # sender agent is refused here, before any roster row or dispatch; every
+    # other agent gets `voice_reachable?/1`'s answer unchanged.
     with {:ok, _writer} <- SpaceAccess.authorize_writer(room.space_id, inviting_user),
-         :ok <- voice_reachable?(agent),
+         :ok <- Platform.Meetings.AgentCapabilities.can_join_call(agent),
          {:ok, _token} <-
            generate_agent_token(agent, room.livekit_room_name),
          {:ok, participant} <- invite_participant_row(room, agent) do

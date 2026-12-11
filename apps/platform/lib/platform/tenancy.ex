@@ -1135,6 +1135,28 @@ defmodule Platform.Tenancy do
   def root_admin?(_), do: false
 
   @doc """
+  The display name of the install's first root-org admin (earliest
+  membership), or nil when there is none or it has no name. The Voice tab
+  names the person who can connect an AI (task 01a23353).
+  """
+  @spec root_admin_name() :: String.t() | nil
+  def root_admin_name do
+    from(m in OrgMembership,
+      join: u in User,
+      on: u.id == m.user_id,
+      where: m.role == "admin" and m.org_id in subquery(root_org_ids_query()),
+      order_by: [asc: m.inserted_at, asc: m.id],
+      limit: 1,
+      select: u.name
+    )
+    |> Repo.one()
+    |> case do
+      name when is_binary(name) and name != "" -> name
+      _ -> nil
+    end
+  end
+
+  @doc """
   Is the user a member of the root org at ANY role?
 
   Distinct from `root_admin?/1` and both are legitimate: root membership

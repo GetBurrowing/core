@@ -802,9 +802,9 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
       assert LazyHTML.attribute(row, "data-invite-state") == ["incapable"]
 
       assert row
-             |> LazyHTML.query(~s([data-role="meeting-agent-invite-reason"]))
+             |> LazyHTML.query(~s([data-role="invite-reason"]))
              |> LazyHTML.text()
-             |> squish() == "No voice runtime online"
+             |> squish() == "Text only, can't join calls"
 
       row_html = LazyHTML.to_html(row)
       refute row_html =~ "<button"
@@ -1689,7 +1689,8 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
 
       refute_push("meeting_join", _payload, 200)
       assert agent_participant_rows(space.id, incapable.id) == []
-      assert html =~ "That agent could not be invited."
+      # A declared-without-voice agent is chat-only (task 01a23353).
+      assert html =~ "#{incapable.name} is text only and can&#39;t join calls."
       refute html =~ "waiting for it to join"
     end
   end
@@ -2091,6 +2092,132 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
       # because only one of them is the user's fault.
       assert {:error, :no_runtime} = Meetings.invite_agent(room, orphan, inviter)
       assert agent_participant_rows(space.id, orphan.id) == []
+    end
+  end
+
+  # ── Chat-only agents and the sender agent (task 01a23353 stage 3) ───────
+
+  # A chat-only agent: its brain runtime runs the openai_compatible harness
+  # and declares no features, so `join_capability/1` alone reads it as
+  # `:unknown` and offers it, and the legacy voice resolver routes its join
+  # to the brain runtime, where it is lost.
+  defp chat_only_roster_agent!(space) do
+    %{runtime: runtime} = ctx = roster_agent!(space)
+    runtime = Repo.update!(Ecto.Changeset.change(runtime, harness: "openai_compatible"))
+    %{ctx | runtime: runtime}
+  end
+
+  defp authorized_room!(space, label) do
+    {:ok, room} = Meetings.ensure_room(space.id)
+    {:ok, room} = Meetings.activate_room(room)
+    inviter = seat!(space, user!(label))
+    {room, inviter}
+  end
+
+  describe "a chat-only agent and the meetings sender agent" do
+    test "inviting a chat-only agent to a meeting is refused", %{space: space} do
+      %{agent: chat_only} = ctx = chat_only_roster_agent!(space)
+      _channel = join_runtime_client!(ctx)
+      {room, inviter} = authorized_room!(space, "chat-only-context")
+
+      assert {:error, :chat_only} = Meetings.invite_agent(room, chat_only, inviter)
+
+      refute_push("meeting_join", _payload, 200)
+      assert agent_participant_rows(space.id, chat_only.id) == []
+    end
+
+    test "inviting the sender agent to a meeting is refused", %{space: space} do
+      {:ok, sender} = Platform.Meetings.SenderSeed.ensure!()
+      {room, inviter} = authorized_room!(space, "sender-context")
+
+      assert {:error, :sender_only} = Meetings.invite_agent(room, sender, inviter)
+      assert agent_participant_rows(space.id, sender.id) == []
+    end
+
+    test "a voice-capable agent still gets an enabled invite and a roster row",
+         %{conn: conn, space: space, meeting: meeting} do
+      %{agent: voiced} = ctx = declaring_roster_agent!(space, ["meeting_voice"])
+      _channel = join_runtime_client!(ctx)
+
+      {:ok, view, _html} =
+        conn |> login(user!("voiced-row")) |> live(~p"/meetings/#{meeting.slug}")
+
+      assert has_element?(
+               view,
+               ~s([data-role="meeting-agent-invite-button"][data-agent-id="#{voiced.id}"])
+             )
+
+      {room, inviter} = authorized_room!(space, "voiced-context")
+      assert {:ok, _participant} = Meetings.invite_agent(room, voiced, inviter)
+      assert [_row] = agent_participant_rows(space.id, voiced.id)
+    end
+
+    test "the chat-only row is listed disabled with its reason on its own wrapping line",
+         %{conn: conn, space: space, meeting: meeting} do
+      %{agent: chat_only} = chat_only_roster_agent!(space)
+
+      {:ok, view, html} =
+        conn |> login(user!("chat-only-row")) |> live(~p"/meetings/#{meeting.slug}")
+
+      row = invite_row(html, chat_only.id)
+      assert Enum.count(row) == 1
+      assert LazyHTML.attribute(row, "data-invite-state") == ["incapable"]
+      assert LazyHTML.attribute(row, "aria-disabled") == ["true"]
+
+      reason = LazyHTML.query(row, ~s([data-role="invite-reason"]))
+      assert Enum.count(reason) == 1
+      assert reason |> LazyHTML.text() |> squish() == "Text only, can't join calls"
+
+      [classes] = LazyHTML.attribute(reason, "class")
+      classes = String.split(classes)
+      assert "block" in classes
+      assert "text-base-content" in classes
+
+      for clipped <- ~w(truncate whitespace-nowrap) do
+        refute clipped in classes, "the reason must wrap, never #{clipped}"
+      end
+
+      refute Enum.any?(classes, &String.starts_with?(&1, "line-clamp"))
+
+      # The reason is part of the row's accessible name; the name comes first.
+      [label] = LazyHTML.attribute(row, "aria-label")
+      assert label == "#{chat_only.name}, Text only, can't join calls"
+
+      row_html = LazyHTML.to_html(row)
+      refute row_html =~ "<button"
+      refute row_html =~ "phx-click"
+
+      refute has_element?(
+               view,
+               ~s([data-role="meeting-agent-invite-button"][data-agent-id="#{chat_only.id}"])
+             )
+    end
+
+    test "a stale click on a chat-only agent says it is text only, and writes nothing",
+         %{conn: conn, space: space, meeting: meeting} do
+      %{agent: chat_only} = chat_only_roster_agent!(space)
+
+      {:ok, view, _html} =
+        conn |> login(user!("chat-only-stale")) |> live(~p"/meetings/#{meeting.slug}")
+
+      join_call!(view)
+      _ = render(view)
+
+      html = render_click(view, "meeting_invite_agent", %{"agent-id" => chat_only.id})
+
+      assert html =~ "#{chat_only.name} is text only and can&#39;t join calls."
+      refute_push("meeting_join", _payload, 200)
+      assert agent_participant_rows(space.id, chat_only.id) == []
+    end
+
+    test "the sender agent is not listed in the invite rail",
+         %{conn: conn, meeting: meeting} do
+      {:ok, sender} = Platform.Meetings.SenderSeed.ensure!()
+
+      {:ok, _view, html} =
+        conn |> login(user!("sender-rail")) |> live(~p"/meetings/#{meeting.slug}")
+
+      assert Enum.count(invite_row(html, sender.id)) == 0
     end
   end
 end

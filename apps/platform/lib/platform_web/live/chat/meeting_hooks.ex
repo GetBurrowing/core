@@ -2130,7 +2130,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
          %Room{} = room <- Meetings.get_active_room(space_id) do
       invite_resolved_agent(socket, room, agent)
     else
-      _ -> put_flash(socket, :error, "That agent could not be invited.")
+      _ -> put_flash(socket, :error, not_invitable_flash(socket, agent_id))
+    end
+  end
+
+  # A stale client can still post an invite for a row the rail now draws
+  # disabled. For a chat-only agent (task 01a23353) say why; anything else
+  # keeps the catch-all.
+  defp not_invitable_flash(socket, agent_id) do
+    case Enum.find(socket.assigns[:invite_rows] || [], &(&1.agent.id == agent_id)) do
+      %{reason: :chat_only, agent: agent} -> invite_error_flash(agent, {:error, :chat_only})
+      _ -> "That agent could not be invited."
     end
   end
 
@@ -2171,6 +2181,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp invite_error_flash(%Agent{}, {:error, :forbidden}),
     do: "You do not have permission to invite an agent here."
+
+  # Task 01a23353: refused by `AgentCapabilities.can_join_call/2` before any
+  # roster row or dispatch.
+  defp invite_error_flash(%Agent{} = agent, {:error, :chat_only}),
+    do: "#{agent.name || agent.slug} is text only and can't join calls."
+
+  defp invite_error_flash(%Agent{} = agent, {:error, :sender_only}),
+    do: "#{agent.name || agent.slug} only sends meeting invites and can't join calls."
 
   # Distinguished from the catch-all because it is the one failure a human can
   # act on: the agent is real and on the roster, but no runtime is connected

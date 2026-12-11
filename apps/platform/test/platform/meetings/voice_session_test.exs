@@ -425,7 +425,13 @@ defmodule Platform.Meetings.VoiceSessionTest do
   describe "partners/1 and default_partner/1" do
     # The test database carries the front door the stage-3 migration
     # inserted (task 01a2239d); each case states its own.
-    setup do
+    #
+    # Model credentials are present, so a built-in agent can answer turns
+    # and stays a candidate (task 01a23353 stage 2 drops agents that cannot).
+    @describetag :tmp_dir
+    setup %{tmp_dir: tmp_dir} do
+      Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+
       Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
         set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
       )
@@ -486,6 +492,14 @@ defmodule Platform.Meetings.VoiceSessionTest do
       end)
 
       {:ok, burrow} = Platform.Agents.Burrow.ensure(admin.id, "codex")
+
+      # Its runtime has run before (task 01a23353 stage 5): a Burrow that
+      # never connected is not a candidate at all.
+      Repo.update_all(
+        from(r in Platform.Agents.AgentRuntime, where: r.id == ^burrow.runtime_id),
+        set: [last_connected_at: DateTime.utc_now()]
+      )
+
       # ensure/2 also creates the front door (stage 3); take it away again
       # to see the fallback.
       {:ok, front_door} = Platform.Meetings.VoiceFrontDoor.ensure_agent()
@@ -493,6 +507,41 @@ defmodule Platform.Meetings.VoiceSessionTest do
 
       front_door |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
       assert VoiceSession.default_partner(user).id == burrow.id
+    end
+  end
+
+  describe "partners/1 and default_partner/1 never offer a non-answerer (task 01a23353)" do
+    @describetag :tmp_dir
+    setup %{tmp_dir: tmp_dir} do
+      Platform.AgentCapabilityFixtures.ensure_presence!()
+      Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :absent)
+      :ok
+    end
+
+    test "default_partner never a non-answerer: the front door with no relay target is nil" do
+      user = user!()
+      Platform.AgentCapabilityFixtures.front_door_agent!()
+      Platform.AgentCapabilityFixtures.sender_agent!()
+      Platform.AgentCapabilityFixtures.built_in_agent!()
+
+      assert VoiceSession.default_partner(user) == nil
+
+      # Control: once an agent can answer, the front door can relay to it.
+      Platform.AgentCapabilityFixtures.external_agent!()
+      assert VoiceSession.default_partner(user).slug == "meeting-assistant"
+    end
+
+    test "partners carry can_answer_turns, and an offline-runtime agent stays listed" do
+      user = user!()
+      live = Platform.AgentCapabilityFixtures.external_agent!()
+      offline = Platform.AgentCapabilityFixtures.external_agent!(online: false)
+
+      partners = VoiceSession.partners(user)
+
+      assert %{can_answer_turns: :ok} = Enum.find(partners, &(&1.agent.id == live.id))
+
+      assert %{can_answer_turns: {:error, :runtime_offline}} =
+               Enum.find(partners, &(&1.agent.id == offline.id))
     end
   end
 

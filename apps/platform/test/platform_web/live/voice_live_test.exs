@@ -107,6 +107,18 @@ defmodule PlatformWeb.VoiceLiveTest do
     view |> doc() |> q("#voice-turns > *") |> Enum.map(&String.trim(LazyHTML.text(&1)))
   end
 
+  # Built-in agents answer only with model credentials present, and the
+  # front door only while it has an agent to relay to; without both
+  # `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     viewer = user!()
     {:ok, conn: auth(conn, viewer), viewer: viewer}
@@ -562,26 +574,32 @@ defmodule PlatformWeb.VoiceLiveTest do
   # ── unreachable and missing partner ───────────────────────────────────
 
   describe "a partner that cannot talk" do
-    test "an unreachable Burrow keeps the pill but disables the mic", %{conn: conn} do
+    # Since task 01a23353 stage 5 a Burrow whose mic cannot reach it here is
+    # V4: its own copy and an aria-disabled mic, never a greeting over a
+    # disabled mic and a red "can't talk right now." line.
+    test "an unreachable Burrow keeps the pill and shows V4, never a dead mic", %{conn: conn} do
       burrow!(reachable: false)
       {:ok, view, _html} = live(conn, ~p"/voice")
       d = doc(view)
 
       assert text(d, "#partner-name") == "Burrow"
-      assert has_element?(view, "#mic[disabled]")
-      assert text(d, "#listen-text") == "Burrow can't talk right now."
-      assert has_element?(view, "#listen-text.text-error")
+      assert text(d, "[data-role=voice-state-heading]") == "Burrow isn't reachable right now"
+      assert has_element?(view, ~s(#mic[aria-disabled="true"]))
+      refute has_element?(view, "#mic[disabled]")
+      refute has_element?(view, "#voice-area .text-error")
     end
 
-    test "no Burrow in the org: No voice partner, mic disabled, no greeting", %{conn: conn} do
-      from(a in Agent, where: a.slug == "meeting-assistant")
-      |> Repo.update_all(set: [status: "paused"])
+    # Since task 01a23353 stage 4 nobody to talk to is V2/V3: no mic is
+    # drawn at all (it was a disabled one) and there is no greeting.
+    test "no agent in the org: No voice partner, no mic, no greeting", %{conn: conn} do
+      Repo.update_all(Agent, set: [status: "paused"])
 
       {:ok, view, _html} = live(conn, ~p"/voice")
       d = doc(view)
 
       assert text(d, "#partner-name") == "No voice partner"
-      assert has_element?(view, "#mic[disabled]")
+      refute has_element?(view, "#mic")
+      assert text(d, "[data-role=voice-state-heading]") == "No agent can talk yet"
       assert turn_texts(view) == []
     end
   end

@@ -16,6 +16,14 @@ defmodule Platform.Mobile.AppPeopleTest do
   alias Platform.Mobile.AppPeople
   alias Platform.Repo
 
+  # The plain agents here are built-in: they answer, and so are listed,
+  # only with model credentials present (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+  end
+
   defp agent!(name) do
     n = System.unique_integer([:positive])
     Repo.insert!(%Agent{slug: "people-agent-#{n}", name: name, status: "active"})
@@ -105,6 +113,39 @@ defmodule Platform.Mobile.AppPeopleTest do
       assert m.id in ids(rows)
       refute n.id in ids(rows)
       assert Enum.all?(rows, &(&1.kind == "user"))
+    end
+  end
+
+  # Task 01a23353 stage 2: the agent half is `Chat.dm_agent_candidates/3`,
+  # which now lists only agents that can answer, or could again.
+  describe "agents that cannot answer (task 01a23353)" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      Platform.AgentCapabilityFixtures.ensure_presence!()
+      Platform.AgentCapabilityFixtures.put_credentials!(dir, :absent)
+      :ok
+    end
+
+    test "AppPeople omits a built-in agent with no model credentials" do
+      t = token()
+      me = create_user!(%{name: "#{t} Me"})
+      dana = create_user!(%{name: "#{t} Dana"})
+      Platform.AgentCapabilityFixtures.built_in_agent!(name: "#{t} Plain")
+
+      rows = AppPeople.list_people(me, q: t)
+      # Positive control: the search itself works.
+      assert dana.id in ids(rows)
+      refute Enum.any?(rows, &(&1.kind == "agent"))
+    end
+
+    test "AppPeople keeps an offline-runtime agent" do
+      t = token()
+      me = create_user!(%{name: "#{t} Me"})
+      offline = Platform.AgentCapabilityFixtures.external_agent!(name: "#{t} Away", online: false)
+
+      rows = AppPeople.list_people(me, q: t)
+      assert %{kind: "agent"} = Enum.find(rows, &(&1.id == offline.id))
     end
   end
 

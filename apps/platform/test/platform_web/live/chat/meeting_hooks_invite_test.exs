@@ -248,8 +248,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooksInviteTest do
       assert has_element?(
                view,
                row_selector(text_only.id, "incapable") <>
-                 ~s( [data-role="meeting-agent-invite-reason"]),
-               "No voice runtime online"
+                 ~s( [data-role="invite-reason"]),
+               "Text only, can't join calls"
              )
 
       refute has_element?(view, button_selector(text_only.id))
@@ -305,7 +305,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooksInviteTest do
 
       refute_push "meeting_join", _payload, 200
       assert agent_participant_rows(space.id, text_only.id) == []
-      assert html =~ "That agent could not be invited."
+      # A declared-without-voice agent is chat-only (task 01a23353).
+      assert html =~ "#{text_only.name} is text only and can&#39;t join calls."
       refute html =~ "waiting for it to join"
 
       # Still listed, still blocked, still explained.

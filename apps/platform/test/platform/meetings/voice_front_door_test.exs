@@ -429,6 +429,65 @@ defmodule Platform.Meetings.VoiceFrontDoorTest do
 
   # ── the row (stage 3) ─────────────────────────────────────────────────
 
+  # ── names route only among agents that can answer (task 01a23353 stage 2) ──
+
+  test "a turn containing meetings goes to the answerable agent, never the sender agent",
+       %{fd: fd, user: user, router: router, front_door: front_door, tmp_dir: tmp_dir} do
+    # Credentials present, so the built-in clause alone would call the
+    # sender agent answerable; it must still never be a name target.
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    sender = Platform.AgentCapabilityFixtures.sender_agent!()
+    assert sender.name == "Meetings"
+
+    {pid, _origin} = ask(fd, front_door, "how do meetings work here", "ct-sender")
+
+    hop = hop!(user, router)
+    assert hop.metadata["front_door"]["hop"] == "route"
+    refute sender.id in hop.metadata["front_door"]["roster"]
+
+    reply_as(user, router, "Like this.")
+    done!(pid)
+
+    refute hop_in?(user, sender)
+    [answer] = fd_replies(fd)
+    assert answer.content == "Like this."
+    refute Enum.any?(fd_replies(fd), &(&1.content =~ "Asking Meetings."))
+  end
+
+  test "naming a real answerable agent still relays with the Asking <Name>. prefix",
+       %{fd: fd, user: user, bea: bea, front_door: front_door, tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    Platform.AgentCapabilityFixtures.sender_agent!()
+
+    {pid, _origin} = ask(fd, front_door, "ask Bea about meetings", "ct-named")
+
+    hop = hop!(user, bea)
+    assert hop.metadata["front_door"]["hop"] == "forward"
+
+    reply_as(user, bea, "Tuesdays.")
+    done!(pid)
+
+    [answer] = fd_replies(fd)
+    assert answer.content == "Asking Bea. From Bea: Tuesdays."
+  end
+
+  test "naming an agent whose runtime is offline goes to the router instead",
+       %{fd: fd, user: user, router: router, front_door: front_door} do
+    otto = Platform.AgentCapabilityFixtures.external_agent!(name: "Otto", online: false)
+
+    {pid, _origin} = ask(fd, front_door, "ask Otto about the deck", "ct-offline")
+
+    hop = hop!(user, router)
+    assert hop.metadata["front_door"]["hop"] == "route"
+
+    reply_as(user, router, "Otto is away.")
+    done!(pid)
+
+    refute hop_in?(user, otto)
+    [answer] = fd_replies(fd)
+    assert answer.content == "Otto is away."
+  end
+
   describe "ensure_agent/0" do
     setup do
       Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),

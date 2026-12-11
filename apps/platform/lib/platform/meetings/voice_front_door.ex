@@ -11,9 +11,11 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   `Platform.Meetings.VoiceFrontDoor.TaskSupervisor` and never blocks the
   responder:
 
-    1. EXPLICIT NAME. Words that name a DM-able agent by its display name,
-       as a whole word or as `@[Name]` ("ask Ada about the deck"), go
-       straight to that agent. There is no router hop.
+    1. EXPLICIT NAME. Words that name a DM-able agent that can answer now
+       (`AgentCapabilities.can_answer_turns/2` is `:ok`, task 01a23353) by
+       its display name, as a whole word or as `@[Name]` ("ask Ada about the
+       deck"), go straight to that agent. There is no router hop. A name of
+       an agent that cannot answer is ordinary words for the router.
     2. ROUTER HOP. Otherwise the words go to the router: the install's
        Burrow (`Platform.Agents.Burrow.get/0`) when it is running or
        answerable, else the user's most recent answerable DM agent
@@ -61,11 +63,11 @@ defmodule Platform.Meetings.VoiceFrontDoor do
   import Ecto.Query
 
   alias Platform.Accounts
-  alias Platform.Agents.{Agent, Burrow, MemoryContext, SlugLookup}
+  alias Platform.Agents.{Agent, Burrow, CodexAuth, MemoryContext, SlugLookup}
   alias Platform.Chat
   alias Platform.Chat.{Message, Participant, ReplyFailure, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
-  alias Platform.Meetings.OnDeviceVoice
+  alias Platform.Meetings.{AgentCapabilities, OnDeviceVoice}
   alias Platform.Repo
 
   @slug "meeting-assistant"
@@ -243,7 +245,10 @@ defmodule Platform.Meetings.VoiceFrontDoor do
     candidates = candidates(fd.user, fd.agent)
     words = fd.origin.content || ""
 
-    case named_agent(words, candidates) do
+    # A name is matched only among agents that can answer right now (task
+    # 01a23353), so a word that happens to be an unanswerable agent's name
+    # goes to the router instead of to an agent that will never reply.
+    case named_agent(words, answerable(candidates)) do
       %Agent{} = target ->
         log(fd, "explicit", target.id)
         forward(fd, target, words, nil)
@@ -588,6 +593,20 @@ defmodule Platform.Meetings.VoiceFrontDoor do
     user
     |> Chat.dm_agent_candidates("")
     |> Enum.reject(&(front_door?(&1) or (front_door && &1.id == front_door.id)))
+  end
+
+  @doc """
+  The candidates whose `AgentCapabilities.can_answer_turns/2` is `:ok`,
+  reading the model credentials once.
+  """
+  @spec answerable([Agent.t()]) :: [Agent.t()]
+  def answerable(candidates) do
+    credentials = CodexAuth.credentials()
+
+    Enum.filter(
+      candidates,
+      &(AgentCapabilities.can_answer_turns(&1, credentials: credentials) == :ok)
+    )
   end
 
   @doc """

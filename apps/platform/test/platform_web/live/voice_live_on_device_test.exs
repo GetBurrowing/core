@@ -35,7 +35,21 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
 
   @reasons ~w(os_too_old unavailable locale_unsupported speech_permission_denied assets_missing)
 
+  # The built-in agents here answer only with model credentials present:
+  # without them `Chat.dm_agent_candidates/3` drops them (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+    :ok
+  end
+
   setup %{conn: conn} do
+    # The front door answers on the device by relaying (task 01a23353): it
+    # can talk only while another agent can answer, so every test has one.
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+
     viewer = user!()
     agent = burrow!()
     {:ok, conn: init_test_session(conn, current_user_id: viewer.id), viewer: viewer, agent: agent}
@@ -343,10 +357,12 @@ defmodule PlatformWeb.VoiceLiveOnDeviceTest do
   test "an unreachable partner can still talk on the device", %{conn: conn} do
     burrow!(reachable: false)
     {:ok, view, _html} = live(conn, ~p"/voice")
-    assert has_element?(view, "#mic[disabled]")
+    # Off the device its mic cannot reach it: V4 (task 01a23353 stage 5).
+    assert has_element?(view, ~s(#mic[aria-disabled="true"]))
 
     hook(view, "voice_native_ready", %{"available" => true})
     refute has_element?(view, "#mic[disabled]")
+    refute has_element?(view, ~s(#mic[aria-disabled="true"]))
     assert text(doc(view), "#listen-text") == Voice.idle_line()
   end
 

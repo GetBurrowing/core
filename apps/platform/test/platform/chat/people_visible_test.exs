@@ -19,6 +19,14 @@ defmodule Platform.Chat.PeopleVisibleTest do
   """
   use Platform.DataCase, async: false
 
+  # Plain built-in agents are listed only with model credentials present
+  # (task 01a23353).
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+  end
+
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Adapters.SQL.Sandbox

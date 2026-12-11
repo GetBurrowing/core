@@ -163,6 +163,15 @@ defmodule PlatformWeb.VoiceLive do
 
   ## State
 
+    * `:availability` (task 01a23353 stage 4, design canvas
+      01a2616b-a849-7000-b964-34012e473dd1): who can answer, checked AFTER
+      connect with `start_async/3` over `VoiceSession.partners/1` (each
+      entry carries `AgentCapabilities.can_answer_turns/2`). `:checking`
+      (V1) until it answers, `:failed` (V1x) when it raises or takes over
+      8 s, `:admin_none`/`:member_none` (V2/V3) when nobody can answer,
+      `:unreachable` (V4) when the partner's runtime is offline, `:ok` (V0).
+      The greeting and the live mic exist only in V0. V2/V3/V4 re-check
+      every 15 s and on window focus without showing V1; Try again shows V1.
     * `:partner`: `%{agent, slot, reachable?, description}` or nil. On mount it
       is `VoiceSession.default_partner/1` (Burrow) until the device says
       otherwise: the last pick is remembered per user on the device by the
@@ -246,6 +255,7 @@ defmodule PlatformWeb.VoiceLive do
   alias Platform.Chat.AiDisclosure
   alias Platform.Meetings.OnDeviceVoice
   alias Platform.Meetings.VoiceSession
+  alias Platform.Tenancy
   alias PlatformWeb.SpaceTopics
   alias PlatformWeb.Voice.DesktopNotice
   alias PlatformWeb.VoiceLive.ClientState
@@ -262,6 +272,10 @@ defmodule PlatformWeb.VoiceLive do
   # A text agent is slower than the voice worker.
   @native_answer_timeout_ms 60_000
   @max_retired 8
+  # Task 01a23353 stage 4: a check still running after this reads as failed.
+  @availability_timeout_ms 8_000
+  # V2/V3/V4 look again on their own (V4 recovers to V0 by itself).
+  @recheck_ms 15_000
 
   @impl true
   def mount(_params, _session, socket) do
@@ -305,10 +319,19 @@ defmodule PlatformWeb.VoiceLive do
       |> assign(ClientState.initial_assigns())
       |> assign(:ai_disclosure_ok?, AiDisclosure.acknowledged?(user))
       |> assign(:ai_disclosure, nil)
+      # Task 01a23353 stage 4: who can answer is checked AFTER connect; until
+      # it answers there is no greeting and no mic (V1).
+      |> assign(:availability, %{state: :checking})
+      |> assign(:state_live, "Checking who can talk…")
+      |> assign(:pending_greeting, @burrow_greeting)
+      |> assign(:default_id, partner && partner.agent.id)
+      |> assign(:check_ref, nil)
+      |> assign(:check_silent?, false)
+      |> assign(:recheck_ref, nil)
       |> SpaceTopics.ensure_holders()
       |> stream(:turns, [])
 
-    {:ok, maybe_greet(socket, partner, @burrow_greeting)}
+    {:ok, if(connected?(socket), do: start_check(socket, false), else: socket)}
   end
 
   @impl true
@@ -319,6 +342,7 @@ defmodule PlatformWeb.VoiceLive do
         id="voice-screen"
         class="clears-tab-bar flex h-full min-h-0 flex-col bg-base-200"
         phx-hook="VoiceContext"
+        phx-window-focus="voice_recheck"
         data-keys={"#{@ctx_key} #{partner_key(@current_user_record)}"}
       >
         <header class="flex h-14 flex-none items-center justify-between gap-2 px-4">
@@ -395,6 +419,8 @@ defmodule PlatformWeb.VoiceLive do
           speaking={@native_speaking_voice}
           speaking_for={@native_chosen_voice}
           fallback={@native_fallback_reason}
+          availability={@availability}
+          state_live={@state_live}
         />
       </div>
       <PlatformWeb.ChatLive.Partials.Overlays.ai_disclosure_sheet ai_disclosure={@ai_disclosure} />
@@ -421,6 +447,14 @@ defmodule PlatformWeb.VoiceLive do
   def handle_event("open_sheet", %{"sheet" => "voice"}, socket), do: {:noreply, socket}
 
   def handle_event("close_sheet", _params, socket), do: {:noreply, assign(socket, :sheet, nil)}
+
+  # Try again (V1x, V4): back to V1, visibly, and check again.
+  def handle_event("voice_try_again", _params, socket),
+    do: {:noreply, start_check(socket, false)}
+
+  # The window regained focus (V3 re-checks then): look again without
+  # showing V1, and only from a state that is waiting on something.
+  def handle_event("voice_recheck", _params, socket), do: {:noreply, maybe_recheck(socket)}
 
   def handle_event("pick_partner", %{"id" => id}, socket) do
     case Enum.find(socket.assigns.partners, &(&1.agent.id == id)) do
@@ -491,6 +525,11 @@ defmodule PlatformWeb.VoiceLive do
   # Inside the Mac app Voice never takes the server path (task 01a22e19).
   def handle_event("voice_start", _params, %{assigns: %{desktop?: true}} = socket),
     do: {:reply, %{ok: false}, socket}
+
+  # Task 01a23353: a turn starts only in V0, whatever a stale client sends.
+  def handle_event("voice_start", _params, %{assigns: %{availability: %{state: state}}} = socket)
+      when state != :ok,
+      do: {:reply, %{ok: false}, socket}
 
   def handle_event("voice_start", _params, socket) do
     %{partner: partner, session: session, context: context} = socket.assigns
@@ -852,7 +891,41 @@ defmodule PlatformWeb.VoiceLive do
   # The shell subscribes this process to the viewer's chat spaces (unread
   # badges, presence), so their broadcasts arrive here too; the Voice screen
   # has nothing to do with them.
+  def handle_info({:availability_timeout, ref}, %{assigns: %{check_ref: ref}} = socket) do
+    {:noreply,
+     if(socket.assigns.check_silent?,
+       do: assign(socket, :check_ref, nil),
+       else: socket |> assign(:check_ref, nil) |> set_availability(%{state: :failed})
+     )}
+  end
+
+  def handle_info({:availability_timeout, _stale}, socket), do: {:noreply, socket}
+
+  def handle_info({:voice_recheck, ref}, %{assigns: %{recheck_ref: ref}} = socket),
+    do: {:noreply, socket |> assign(:recheck_ref, nil) |> maybe_recheck()}
+
+  def handle_info({:voice_recheck, _stale}, socket), do: {:noreply, socket}
+
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # ── who can talk (task 01a23353 stage 4) ──────────────────────────────
+
+  @impl true
+  def handle_async(:availability, {:ok, {ref, result}}, %{assigns: %{check_ref: ref}} = socket),
+    do: {:noreply, socket |> assign(:check_ref, nil) |> apply_check(result)}
+
+  def handle_async(:availability, {:exit, _reason}, %{assigns: %{check_ref: ref}} = socket)
+      when not is_nil(ref) do
+    socket = assign(socket, :check_ref, nil)
+
+    {:noreply,
+     if(socket.assigns.check_silent?,
+       do: socket,
+       else: set_availability(socket, %{state: :failed})
+     )}
+  end
+
+  def handle_async(:availability, _stale, socket), do: {:noreply, socket}
 
   # ── helpers ───────────────────────────────────────────────────────────
 
@@ -1073,11 +1146,12 @@ defmodule PlatformWeb.VoiceLive do
 
   defp clock(_), do: Calendar.strftime(DateTime.utc_now(), "%H:%M")
 
-  defp partner_entry(%{agent: agent, reachable?: reachable?}) do
+  defp partner_entry(%{agent: agent, reachable?: reachable?} = entry) do
     %{
       agent: agent,
       reachable?: reachable?,
       voice_reachable?: reachable?,
+      can_answer_turns: Map.get(entry, :can_answer_turns, :ok),
       slot: ColorPalette.slot_for(agent.color),
       description: description(agent)
     }
@@ -1302,7 +1376,24 @@ defmodule PlatformWeb.VoiceLive do
     partners = Enum.map(socket.assigns.partners, reach)
     partner = socket.assigns.partner && reach.(socket.assigns.partner)
 
-    socket |> assign(:partners, partners) |> assign(:partner, partner)
+    socket
+    |> assign(:partners, partners)
+    |> assign(:partner, partner)
+    |> rederive_availability()
+  end
+
+  # The client's path changed what "a usable mic" means (on the device the
+  # partner must answer text; off it, LiveKit must reach it), so the state is
+  # derived again. Not while the first check is still running.
+  defp rederive_availability(%{assigns: %{availability: %{state: state}}} = socket)
+       when state in [:checking, :failed],
+       do: socket
+
+  defp rederive_availability(socket) do
+    %{partner: partner, partners: partners, default_id: default_id, availability: previous} =
+      socket.assigns
+
+    set_availability(socket, derive_availability(partner, partners, default_id, previous))
   end
 
   # ── streamed replies (task 01a20fdd stage 3) ──────────────────────────
@@ -1485,8 +1576,235 @@ defmodule PlatformWeb.VoiceLive do
     |> assign(:sheet, nil)
     |> stream(:turns, [], reset: true)
     |> reopen_native()
-    |> maybe_greet(partner, greeting)
+    |> assign(:pending_greeting, greeting)
+    |> partner_availability(partner)
   end
+
+  # A partner change. While the first check is still running the greeting
+  # waits for it; otherwise the partner's own answer decides its state.
+  defp partner_availability(%{assigns: %{availability: %{state: :checking}}} = socket, _partner),
+    do: socket
+
+  defp partner_availability(socket, partner) do
+    previous = socket.assigns.availability
+
+    socket
+    |> set_availability(
+      derive_availability(partner, socket.assigns.partners, socket.assigns.default_id, previous),
+      true
+    )
+    |> schedule_recheck()
+  end
+
+  # Starts the check: `silent?` keeps the current state on screen (a
+  # re-check on focus or on the timer); otherwise the tab shows V1 first.
+  # `:voice_availability_mode` `:sync` (the test default, see
+  # config/test.exs) answers inside the call; `:async` is the real path.
+  defp start_check(socket, silent?) do
+    socket =
+      if silent?, do: socket, else: set_availability(socket, %{state: :checking})
+
+    ref = make_ref()
+    user = socket.assigns[:current_user_record]
+    socket = socket |> assign(:check_ref, ref) |> assign(:check_silent?, silent?)
+
+    case Application.get_env(:platform, :voice_availability_mode, :async) do
+      :sync ->
+        try do
+          socket |> assign(:check_ref, nil) |> apply_check(availability_check(user))
+        rescue
+          _ ->
+            socket = assign(socket, :check_ref, nil)
+            if silent?, do: socket, else: set_availability(socket, %{state: :failed})
+        end
+
+      _async ->
+        Process.send_after(
+          self(),
+          {:availability_timeout, ref},
+          Application.get_env(:platform, :voice_availability_timeout_ms, @availability_timeout_ms)
+        )
+
+        start_async(socket, :availability, fn -> {ref, availability_check(user)} end)
+    end
+  end
+
+  defp maybe_recheck(%{assigns: %{availability: %{state: state}}} = socket)
+       when state in [:admin_none, :member_none, :unreachable, :failed] do
+    if socket.assigns.check_ref, do: socket, else: start_check(socket, true)
+  end
+
+  defp maybe_recheck(socket), do: socket
+
+  # Runs in the async task: the viewer's partners (each with
+  # `can_answer_turns`), the default partner, and who can set things up.
+  defp availability_check(user) do
+    module = Application.get_env(:platform, :voice_availability_module, VoiceSession)
+    partners = user |> module.partners() |> Enum.map(&partner_entry/1)
+
+    default_id =
+      case module.default_partner(user) do
+        %{id: id} -> id
+        _ -> nil
+      end
+
+    %{
+      partners: partners,
+      default_id: default_id,
+      admin?: Tenancy.root_admin?(user),
+      admin_name: Tenancy.root_admin_name()
+    }
+  end
+
+  defp apply_check(socket, result) do
+    partners = result.partners
+    current = socket.assigns.partner
+
+    partner =
+      (current && Enum.find(partners, &(&1.agent.id == current.agent.id))) ||
+        (result.default_id && Enum.find(partners, &(&1.agent.id == result.default_id)))
+
+    partner =
+      if partner && partner.can_answer_turns in [:ok, {:error, :runtime_offline}],
+        do: partner,
+        else: first_answering(partners)
+
+    previous = socket.assigns.availability
+
+    socket =
+      socket
+      |> assign(:partners, partners)
+      |> assign(:partner, partner)
+      |> assign(:default_id, result.default_id)
+      |> assign(:admin?, result.admin?)
+      |> assign(:admin_name, result.admin_name)
+
+    socket = if socket.assigns.on_device?, do: assign_reachability(socket), else: socket
+
+    socket
+    |> set_availability(
+      derive_availability(socket.assigns.partner, partners, result.default_id, previous, result)
+    )
+    |> schedule_recheck()
+  end
+
+  defp derive_availability(partner, partners, default_id, previous, facts \\ %{}) do
+    admin? = Map.get(facts, :admin?, previous[:admin?])
+    admin_name = Map.get(facts, :admin_name, previous[:admin_name])
+
+    case partner && partner.can_answer_turns do
+      # V0 only when this client's mic can reach the partner: off the device
+      # that is LiveKit (`voice_reachable?`), so a front door that answers
+      # text by relaying but has no voice worker is V4, never a greeting over
+      # a disabled mic (review round 1).
+      :ok when partner.reachable? ->
+        %{state: :ok, admin?: admin?, admin_name: admin_name}
+
+      :ok ->
+        %{
+          state: :unreachable,
+          other: other_partner(partners, partner, default_id),
+          admin?: admin?,
+          admin_name: admin_name
+        }
+
+      {:error, :runtime_offline} ->
+        %{
+          state: :unreachable,
+          other: other_partner(partners, partner, default_id),
+          admin?: admin?,
+          admin_name: admin_name
+        }
+
+      _none ->
+        %{
+          state: if(admin?, do: :admin_none, else: :member_none),
+          admin?: admin?,
+          admin_name: admin_name
+        }
+    end
+  end
+
+  # With no partner chosen: one whose mic works here, else any that answers.
+  defp first_answering(partners) do
+    Enum.find(partners, &usable?/1) || Enum.find(partners, &(&1.can_answer_turns == :ok))
+  end
+
+  # A partner this client can talk to now: it answers turns and its mic works.
+  defp usable?(entry), do: entry.can_answer_turns == :ok and entry.reachable?
+
+  # V4's way out: the default partner when it can answer, else any that can.
+  defp other_partner(partners, partner, default_id) do
+    answering = Enum.filter(partners, &(usable?(&1) and &1.agent.id != partner.agent.id))
+
+    Enum.find(answering, &(&1.agent.id == default_id)) || List.first(answering)
+  end
+
+  # Applies a state. Entering V0 adds the waiting greeting; a CHANGE of state
+  # sets the polite live region's text and asks the client to move focus,
+  # which it does only when the focused control was removed (app.js).
+  # `greet?` forces the greeting on a partner change that stays in V0.
+  # A change is a different state, a different way out, OR different text
+  # (review round 2): V4 for one partner to V4 for another is the same state
+  # with a new name, and the live region must say the new one.
+  defp set_availability(socket, availability, greet? \\ false) do
+    previous = socket.assigns.availability
+    socket = assign(socket, :availability, availability)
+
+    {socket, greeting} =
+      if availability.state == :ok and (greet? or previous.state != :ok),
+        do: greet_pending(socket),
+        else: {socket, nil}
+
+    announcement = state_announcement(socket, availability, greeting)
+
+    changed? =
+      previous.state != availability.state or previous[:other] != availability[:other] or
+        (availability.state != :ok and announcement != socket.assigns.state_live)
+
+    if changed? do
+      socket
+      |> assign(:state_live, announcement)
+      |> push_event("voice_focus", %{selector: focus_target(availability.state)})
+    else
+      socket
+    end
+  end
+
+  defp greet_pending(socket) do
+    greeting = socket.assigns.pending_greeting || @back_greeting
+
+    socket =
+      socket
+      |> assign(:pending_greeting, nil)
+      |> maybe_greet(socket.assigns.partner, greeting)
+
+    {socket, greeting}
+  end
+
+  # V0's greeting is its heading, so recovery to V0 announces it.
+  defp state_announcement(_socket, %{state: :ok}, greeting), do: greeting
+
+  defp state_announcement(socket, availability, _greeting),
+    do:
+      PlatformWeb.Components.Voice.capability_copy(availability, socket.assigns.partner).announce
+
+  defp focus_target(:ok), do: "#mic"
+  defp focus_target(:checking), do: "#voice-status"
+  defp focus_target(_state), do: "#voice-state-heading"
+
+  defp schedule_recheck(%{assigns: %{availability: %{state: state}}} = socket)
+       when state in [:admin_none, :member_none, :unreachable] do
+    if connected?(socket) and is_nil(socket.assigns.recheck_ref) do
+      ref = make_ref()
+      Process.send_after(self(), {:voice_recheck, ref}, @recheck_ms)
+      assign(socket, :recheck_ref, ref)
+    else
+      socket
+    end
+  end
+
+  defp schedule_recheck(socket), do: socket
 
   defp restore_partner(%{assigns: %{partner_restored?: true}} = socket, _id), do: socket
   defp restore_partner(socket, id) when not is_binary(id), do: socket
