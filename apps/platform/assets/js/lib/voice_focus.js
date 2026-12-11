@@ -10,11 +10,16 @@
 // runs: a later event replaces it instead of being dropped, and focus never
 // goes to a node that the second patch removed.
 export function installVoiceFocus({ win = window, doc = document, raf } = {}) {
+  // A frame, with a timer behind it: a page in a background tab runs no
+  // animation frames, and the move must not wait for the tab to show.
+  // `move` runs once per target (it clears `pending`), so the later of the
+  // two finds nothing to do.
   const schedule =
     raf ||
-    (typeof requestAnimationFrame === "function"
-      ? cb => requestAnimationFrame(cb)
-      : cb => setTimeout(cb, 16))
+    (cb => {
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(cb)
+      setTimeout(cb, 100)
+    })
 
   let stateHadFocus = false
   let pending = null
