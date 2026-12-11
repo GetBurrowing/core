@@ -14,7 +14,10 @@ defmodule Platform.Repo.Migrations.CreatePluginDirectory do
       no-overwrite guarantee: no code path updates or deletes a row here.
     * `plugin_directory_entries`: one row per plugin name, whose
       `current_version` says which version is the published one. Moving it
-      is the only mutable act (publish, or a republish for rollback).
+      is the only mutable act (publish, or a republish for rollback). A
+      composite foreign key `(name, current_version)` ->
+      `plugin_directory_versions (name, version)` means the pointer can only
+      name a published version.
     * `plugin_directory_publishes`: the publish requests a plugin deploy
       stage queues and the publisher drains after commit.
 
@@ -46,6 +49,15 @@ defmodule Platform.Repo.Migrations.CreatePluginDirectory do
       add(:updated_by_task_id, :uuid)
       timestamps(type: :utc_datetime_usec, inserted_at: false)
     end
+
+    # The pointer can only name a published version: (name, current_version)
+    # must be a (name, version) row, backed by the unique index above.
+    execute("""
+    ALTER TABLE plugin_directory_entries
+      ADD CONSTRAINT plugin_directory_entries_current_version_fkey
+      FOREIGN KEY (name, current_version)
+      REFERENCES plugin_directory_versions (name, version)
+    """)
 
     create table(:plugin_directory_publishes, primary_key: false) do
       add(:id, :binary_id, primary_key: true)

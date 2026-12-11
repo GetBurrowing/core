@@ -11,6 +11,10 @@ defmodule Platform.Plugins.DirectoryTest do
   published version is refused and the existing row is unchanged" fail: the
   call returns `{:ok, _, :published}` and the stored files and digest change.
   `on_conflict: :nothing` fails the same test (the call no longer refuses).
+
+  Second probe (stage 2, binding review note): dropping the composite foreign
+  key `plugin_directory_entries_current_version_fkey` from the migration makes
+  both tests under "the current pointer's foreign key" fail.
   """
 
   use Platform.DataCase, async: true
@@ -300,6 +304,31 @@ defmodule Platform.Plugins.DirectoryTest do
       assert {_, opts} = changeset.errors[:name]
       assert opts[:constraint] == :unique
       assert version_count(name) == 1
+    end
+  end
+
+  describe "the current pointer's foreign key" do
+    test "pointing a new entry at an unpublished version raises a foreign-key error" do
+      name = unique_name()
+
+      assert_raise Ecto.ConstraintError, ~r/plugin_directory_entries_current_version_fkey/, fn ->
+        Repo.insert!(%Entry{name: name, current_version: "0.1.0", updated_at: DateTime.utc_now()})
+      end
+    end
+
+    test "moving an existing entry to an unpublished version raises a foreign-key error" do
+      name = unique_name()
+      {:ok, _, :published} = Directory.publish(name, "0.1.0", @v1_files, source())
+
+      error =
+        assert_raise Postgrex.Error, fn ->
+          Repo.update_all(from(e in Entry, where: e.name == ^name),
+            set: [current_version: "9.9.9"]
+          )
+        end
+
+      assert error.postgres.code == :foreign_key_violation
+      assert error.postgres.constraint == "plugin_directory_entries_current_version_fkey"
     end
   end
 
