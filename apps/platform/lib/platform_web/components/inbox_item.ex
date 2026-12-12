@@ -68,7 +68,8 @@ defmodule PlatformWeb.Components.InboxItem do
   plugin's source tag (`PlatformWeb.Components.PluginSourceTag`), drawn by
   core. Its icon is the plugin's declared one, or a puzzle piece, never one of
   core's kind icons. Its accessible name is `<Plugin>: <title>`, its title
-  takes two lines and then truncates (`line-clamp-2`), and while its plugin is
+  takes two lines and then truncates (`line-clamp-2`, with no `block`:
+  Tailwind emits `.block` after `.line-clamp-2`, so it would win), and while its plugin is
   off it carries one quiet line, `<Plugin> is off, so this can't be acted
   on.` An item a plugin sent to everyone holding a role looks the same as one
   sent to a person.
@@ -196,8 +197,10 @@ defmodule PlatformWeb.Components.InboxItem do
 
           <span
             class={[
-              "mt-1 block min-w-0 text-sm text-base-content",
-              if(@plugin, do: "line-clamp-2 break-words", else: UpdateHeldRow.title_fit(@item)),
+              if(@plugin,
+                do: "mt-1 min-w-0 line-clamp-2 break-words text-sm text-base-content",
+                else: ["mt-1 block text-sm text-base-content", UpdateHeldRow.title_fit(@item)]
+              ),
               if(unread?(@item), do: "font-semibold", else: "font-normal")
             ]}
             data-role="inbox-item-title"
