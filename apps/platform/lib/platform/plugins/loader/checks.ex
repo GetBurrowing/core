@@ -7,6 +7,7 @@ defmodule Platform.Plugins.Loader.Checks do
   or off itself.
   """
 
+  alias Platform.Plugins.Api
   alias Platform.Plugins.Contract
   alias Platform.Plugins.Loader
   alias Platform.Plugins.Registry
@@ -46,7 +47,10 @@ defmodule Platform.Plugins.Loader.Checks do
   # ── Compile ──────────────────────────────────────────────────────────
 
   @doc false
-  def compile(files) do
+  # `opts`: `:since_update` — the core version this build is, when the
+  # plugin's last good load ran on a different core build (`since_update/1`);
+  # a missing core call then reads `Off since the update to <version>: ...`.
+  def compile(files, opts \\ []) do
     {:ok, collector} = Agent.start_link(fn -> [] end)
 
     try do
@@ -63,7 +67,7 @@ defmodule Platform.Plugins.Loader.Checks do
 
           warnings = warning_list(warnings)
 
-          kit_change(warnings) || core_change(warnings) ||
+          kit_change(warnings) || core_change(warnings, Keyword.get(opts, :since_update)) ||
             {:ok, modules, Enum.filter(beams, fn {m, _} -> m in modules end)}
 
         {:error, errors, warnings} ->
@@ -140,16 +144,65 @@ defmodule Platform.Plugins.Loader.Checks do
   # plugin needs the exact call to replace.
   @core_call ~r/\A((?:Platform|PlatformWeb)(?:\.[A-Z][A-Za-z0-9_]*)*)\.([a-z_][A-Za-z0-9_]*[?!]?)\/(\d+) is undefined/
 
+  #
+  # When the plugin's last good load ran on a different core build (canvas
+  # V2, task 01a25b38), the reason is prefixed with the update that broke
+  # it: `Off since the update to <version>: Calls ...`. `since` is that
+  # version (`since_update/1`), or nil for no prefix.
   @doc false
-  def core_change(diagnostics) do
+  def core_change(diagnostics, since \\ nil) do
     case diagnostics |> Enum.filter(&core_call/1) |> Enum.sort_by(&diagnostic_position/1) do
       [] ->
         nil
 
       matching ->
-        {:error, core_reason(matching), Enum.map_join(matching, "\n", &format_diagnostic/1),
-         :compiled}
+        {:error, since_prefix(since, core_reason(matching)),
+         Enum.map_join(matching, "\n", &format_diagnostic/1), :compiled}
     end
+  end
+
+  @doc """
+  The core version this build is (`core_version/0`) when plugin `name`'s
+  last good load (this boot's status, else the stored one) ran on a
+  different core build, else nil (`:unknown` when this build does not know
+  its commit). That is when an Off reason can say which update broke the
+  plugin (canvas V2).
+  """
+  @spec since_update(String.t()) :: String.t() | :unknown | nil
+  def since_update(name) do
+    status = Registry.status(name)
+    commit = Platform.BuildInfo.commit()
+
+    if is_map(status) and match?(%DateTime{}, status[:loaded_at]) and
+         is_binary(status[:core_commit]) and status[:core_commit] != commit,
+       do: core_version(commit) || :unknown
+  end
+
+  @doc """
+  This core build's version as an owner reads it: the first seven characters
+  of the build commit (`Platform.BuildInfo.commit/0`), as Admin > Updates
+  shows it, or nil when the build does not know its commit.
+  """
+  @spec core_version() :: String.t() | nil
+  def core_version, do: core_version(Platform.BuildInfo.commit())
+
+  defp core_version("unknown"), do: nil
+  defp core_version(commit) when is_binary(commit), do: String.slice(commit, 0, 7)
+  defp core_version(_commit), do: nil
+
+  @doc false
+  # `Off since the update to <version>: <reason>`, ending in a full stop.
+  # A build that does not know its commit says "the last core update".
+  def since_prefix(nil, reason), do: reason
+
+  def since_prefix(:unknown, reason), do: "Off since the last core update: " <> sentence(reason)
+
+  def since_prefix(version, reason) when is_binary(version),
+    do: "Off since the update to #{version}: " <> sentence(reason)
+
+  defp sentence(text) do
+    text = String.trim(text)
+    if String.ends_with?(text, [".", "!", "?"]), do: text, else: text <> "."
   end
 
   # A compile error is the first thing to fix: it keeps the "Failed to
@@ -311,6 +364,117 @@ defmodule Platform.Plugins.Loader.Checks do
       true ->
         :ok
     end
+  end
+
+  # ── Plugin API version ───────────────────────────────────────────────
+
+  # A core function named in a version note: "Module.fun/arity".
+  @remote_ref ~r/\A((?:[A-Z][A-Za-z0-9_]*)(?:\.[A-Z][A-Za-z0-9_]*)*)\.([a-z_][A-Za-z0-9_]*[?!]?)\/(\d+)\z/
+
+  @doc """
+  Checks the plugin API version `module` declares (`plugin_api/0`, 1 when it
+  does not implement it) against `Platform.Plugins.Api.current/0` and the
+  version notes (`Platform.Plugins.Api.notes/0`). `beams` are the plugin's
+  compiled modules, read for the core functions it calls.
+
+    * declared above current: `Needs plugin API N; this install has M.`
+      (canvas V4), Off;
+    * declared below current, and a note with a version in
+      (declared, current] removes a callback the module implements or a core
+      function the plugin calls: `Off since the update to <version>:
+      <what breaks>` (canvas V2);
+    * otherwise on, with `Uses <thing>, which the next plugin API removes.`
+      for each deprecated thing it uses in any note up to current (canvas
+      V3).
+
+  A note at or below the declared version never switches a plugin off: the
+  plugin was written knowing about it. Returns
+  `{:ok, %{plugin_api: declared, api_warnings: [String.t()]}}` or a failure.
+  """
+  @spec check_api(module(), [{module(), binary()}]) ::
+          {:ok, %{plugin_api: pos_integer(), api_warnings: [String.t()]}}
+          | {:error, String.t(), String.t(), :compiled}
+  def check_api(module, beams \\ []) do
+    current = Api.current()
+
+    case Api.declared(module) do
+      {:error, text} ->
+        {:error, "Invalid plugin API version", text, :compiled}
+
+      {:ok, declared} when declared > current ->
+        {:error, "Needs plugin API #{declared}; this install has #{current}.",
+         "#{inspect(module)} declares plugin_api/0 = #{declared}; this install implements " <>
+           "plugin API #{current}. It stays off until core implements plugin API #{declared}.",
+         :compiled}
+
+      {:ok, declared} ->
+        calls = remote_calls(beams)
+        notes = Enum.sort_by(Api.notes(), & &1.version)
+
+        removals =
+          for note <- notes,
+              note.version > declared and note.version <= current,
+              thing <- List.wrap(note[:removed]),
+              uses?(module, calls, thing),
+              do: {note, thing}
+
+        case removals do
+          [] ->
+            {:ok,
+             %{plugin_api: declared, api_warnings: api_warnings(module, calls, notes, current)}}
+
+          [{first, _} | _] ->
+            {:error, since_prefix(core_version() || :unknown, first.what_breaks),
+             removal_text(module, declared, current, removals), :compiled}
+        end
+    end
+  end
+
+  defp api_warnings(module, calls, notes, current) do
+    for note <- notes,
+        note.version <= current,
+        thing <- List.wrap(note[:deprecated]),
+        uses?(module, calls, thing),
+        uniq: true,
+        do: "Uses #{Api.label(thing)}, which the next plugin API removes."
+  end
+
+  defp removal_text(module, declared, current, removals) do
+    lines =
+      for {note, thing} <- removals,
+          do: "Plugin API #{note.version} removed #{Api.label(thing)}, which the plugin uses."
+
+    Enum.join(
+      [
+        "#{inspect(module)} was written for plugin API #{declared}; this install has #{current}."
+        | lines
+      ],
+      "\n"
+    )
+  end
+
+  # A callback the extension module implements.
+  defp uses?(module, _calls, {fun, arity}) when is_atom(fun) and is_integer(arity),
+    do: function_exported?(module, fun, arity)
+
+  # A core function any of the plugin's modules calls, as "Module.fun/arity".
+  defp uses?(_module, calls, text) when is_binary(text) do
+    case Regex.run(@remote_ref, text) do
+      [_, mod, fun, arity] -> MapSet.member?(calls, {mod, fun, String.to_integer(arity)})
+      _ -> false
+    end
+  end
+
+  defp uses?(_module, _calls, _thing), do: false
+
+  # Every remote call in the plugin's bytecode, as {"Module", "fun", arity}
+  # strings, so a note never mints an atom.
+  defp remote_calls(beams) do
+    for {_mod, bin} <- beams,
+        {:ok, {_, [imports: imports]}} <- [:beam_lib.chunks(bin, [:imports])],
+        {m, f, a} <- imports,
+        into: MapSet.new(),
+        do: {inspect(m), Atom.to_string(f), a}
   end
 
   # ── Declared tools ───────────────────────────────────────────────────

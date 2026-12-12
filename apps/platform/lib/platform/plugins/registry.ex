@@ -22,6 +22,10 @@ defmodule Platform.Plugins.Registry do
       on), `:attempted_at`;
     * `:last_error` — `{reason, text}` of a failed RELOAD of a plugin that
       kept its previous version running, else `nil`;
+    * `:plugin_api` — the plugin API version the plugin declared at its last
+      successful load (`plugin_api/0`, 1 when omitted; `Platform.Plugins.Api`),
+      and `:api_warnings`, one `Uses <thing>, which the next plugin API
+      removes.` line per deprecated thing it uses (empty when none);
     * `:last_changed_by` — who last changed the plugin's files, when known;
     * `:page_access` — `%{permission:, guest_admissible:}` of the plugin's
       first live page, set at each successful load and kept while it is off
@@ -219,6 +223,8 @@ defmodule Platform.Plugins.Registry do
           _ -> nil
         end,
       "version" => status[:version],
+      "plugin_api" => status[:plugin_api],
+      "api_warnings" => List.wrap(status[:api_warnings]),
       "loaded_at" => iso(status[:loaded_at]),
       "attempted_at" => iso(status[:attempted_at]),
       "core_commit" => status[:core_commit],
@@ -250,6 +256,12 @@ defmodule Platform.Plugins.Registry do
           _ -> nil
         end,
       version: body["version"],
+      plugin_api:
+        case body["plugin_api"] do
+          version when is_integer(version) and version > 0 -> version
+          _ -> nil
+        end,
+      api_warnings: Enum.filter(List.wrap(body["api_warnings"]), &is_binary/1),
       loaded_at: from_iso(body["loaded_at"]),
       attempted_at: from_iso(body["attempted_at"]),
       core_commit: body["core_commit"],

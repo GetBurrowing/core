@@ -17,6 +17,11 @@ defmodule Platform.Plugins.Loader do
     4. exactly one compiled module implements `Platform.Extension`, it
        implements every callback in `Platform.Plugins.Contract.required_callbacks/0`
        and none that is build-time only;
+    4a. the plugin API version it declares (`plugin_api/0`, 1 when omitted)
+       fits this core (`Platform.Plugins.Loader.Checks.check_api/2`,
+       `Platform.Plugins.Api`): a plugin that needs a newer API, or uses
+       something a version since its own removed, is switched off with a
+       one-line reason; a deprecated use only adds an `:api_warnings` line;
     5. `Platform.Extensions.validate/1` passes over the built-in modules, the
        plugins already on, and this one;
     5a. the plugin's stored records are upgraded to its collections'
@@ -310,8 +315,8 @@ defmodule Platform.Plugins.Loader do
       end
 
     case result do
-      {:ok, module, beams, children_pid} ->
-        swap_in(name, module, beams, children_pid, previous)
+      {:ok, module, beams, children_pid, api} ->
+        swap_in(name, module, beams, children_pid, previous, api)
         Registry.put_fingerprint(name, fingerprint)
         BundledSkills.on_load(name, plugin_dir)
         {:ok, module}
@@ -335,14 +340,15 @@ defmodule Platform.Plugins.Loader do
          :ok <- Checks.check_namespace_unique(name, namespace),
          {:ok, files} <- Checks.source_files(plugin_dir),
          :ok <- Namespace.check(files, plugin_dir, namespace),
-         {:ok, modules, beams} <- Checks.compile(files),
+         {:ok, modules, beams} <- Checks.compile(files, since_update: Checks.since_update(name)),
          {:ok, module} <- Checks.extension_module(modules),
          :ok <- Checks.check_contract(module),
+         {:ok, api} <- Checks.check_api(module, beams),
          :ok <- Checks.check_tools(module),
          :ok <- Checks.check_clashes(name, module),
          :ok <- upgrade_data(name, module),
          {:ok, children_pid} <- start_children(name, module, previous) do
-      {:ok, module, beams, children_pid}
+      {:ok, module, beams, children_pid, api}
     end
   end
 
@@ -405,7 +411,7 @@ defmodule Platform.Plugins.Loader do
 
   # ── Switching on and off ─────────────────────────────────────────────
 
-  defp swap_in(name, module, beams, children_pid, previous) do
+  defp swap_in(name, module, beams, children_pid, previous, api) do
     if previous do
       old_pid = Registry.children_pid(name)
       if old_pid != children_pid, do: Platform.Plugins.Supervisor.stop_plugin(old_pid)
@@ -430,6 +436,8 @@ defmodule Platform.Plugins.Loader do
         error: nil,
         last_error: nil,
         version: version(module),
+        plugin_api: api.plugin_api,
+        api_warnings: api.api_warnings,
         page_access: Platform.Plugins.page_access_of(module),
         loaded_at: DateTime.utc_now(),
         attempted_at: DateTime.utc_now(),
@@ -519,6 +527,8 @@ defmodule Platform.Plugins.Loader do
         error: nil,
         last_error: nil,
         version: nil,
+        plugin_api: nil,
+        api_warnings: [],
         loaded_at: nil,
         attempted_at: nil,
         core_commit: nil,

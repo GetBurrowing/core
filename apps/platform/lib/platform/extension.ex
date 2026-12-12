@@ -142,10 +142,16 @@ defmodule Platform.Extension do
     * `assets/0` — read at image build time only, so a runtime plugin must
       not implement it; it ships its own front-end files instead.
 
-  Four optional callbacks exist for runtime plugins, and built-in modules
+  Five optional callbacks exist for runtime plugins, and built-in modules
   keep using their own `Application` instead:
 
     * `version/0` — a version string shown in the plugin's status;
+    * `plugin_api/0` — the plugin API version (an integer) the plugin was
+      written for; omitted means 1. A plugin that needs a newer version than
+      core implements stays off with `Needs plugin API N; this install has
+      M.`, and one that uses something a later version removed is switched
+      off saying what broke (`Platform.Plugins.Api`). Neither stops the boot
+      or a core update;
     * `children/0` — child specs core starts under one supervisor per
       plugin, below `Platform.Plugins.Supervisor`, after the plugin passes
       validation. A raise or a failed start switches the plugin off.
@@ -429,6 +435,15 @@ defmodule Platform.Extension do
   @callback version() :: String.t()
 
   @doc """
+  The plugin API version this RUNTIME plugin was written for (optional), a
+  positive integer (`Platform.Plugins.Api`). A plugin that omits it is
+  treated as written for version 1. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_api/2`. Built-in modules do not
+  need it.
+  """
+  @callback plugin_api() :: pos_integer()
+
+  @doc """
   Child specs core supervises for a RUNTIME plugin (optional), started under
   one supervisor per plugin below `Platform.Plugins.Supervisor`. Built-in
   modules start their processes from their own `Application` and do not
@@ -498,6 +513,7 @@ defmodule Platform.Extension do
   @callback plugin_tools() :: [plugin_tool()]
 
   @optional_callbacks version: 0,
+                      plugin_api: 0,
                       children: 0,
                       collections: 0,
                       plugin_tools: 0,

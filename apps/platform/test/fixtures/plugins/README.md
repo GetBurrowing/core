@@ -42,6 +42,12 @@ test time. Each fixture is generic; core names no real plugin.
 - `own_missing` — calls a module of its own that does not exist
   (`Plugins.OwnMissing.Helper.f/1`) and nothing else; it loads On, never
   reported as a missing core call.
+- `api_digest` — a generic Digest plugin that omits `plugin_api/0` (so it is
+  treated as written for plugin API 1) and calls one core function
+  (`Platform.Plugins.Api.current/0`), so a version note can name either a
+  callback or a call. `test/platform/plugins/api_test.exs`.
+- `api_future` — declares `plugin_api/0` = 99; the loader keeps it off with
+  "Needs plugin API 99; this install has 1."
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.
