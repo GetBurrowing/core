@@ -1,6 +1,7 @@
 defmodule Platform.Plugins.Jobs do
   @moduledoc """
-  Scheduled jobs of runtime plugins (task 01a25b38 stage 2, plugin API 1).
+  Scheduled jobs of runtime plugins (task 01a25b38 stage 2, plugin API 1;
+  `0065-runtime-plugins.md § 15. Scheduled jobs`).
   A plugin declares them with `jobs/0` (`t:Platform.Extension.job/0`);
   `Platform.Plugins.Jobs.Ticker`, one on every node, asks this module what is
   due and runs it. Every database call for jobs is here.

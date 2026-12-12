@@ -518,4 +518,31 @@ defmodule Platform.Plugins.SkillContractTest do
     refute body =~ "Plugins.Sheets"
     assert body =~ "examples/plugins/sheets"
   end
+
+  # Task 01a25b38 stage 5: the plugin API's newer parts are taught, and no
+  # skill tells a plugin to subscribe to core's internal topics.
+  describe "the plugin API in both skills" do
+    test "teach jobs/0, plugin_api/0 and the inbox publish call" do
+      for body <- [Skill.body(), Platform.Plugins.PrototypeSkill.body()] do
+        assert body =~ "`jobs/0`"
+        assert body =~ "plugin_api/0"
+        assert body =~ "Platform.Plugins.Inbox.publish"
+      end
+
+      assert Skill.body() =~ "runs each scheduled time once per install"
+      assert Skill.body() =~ "survives a"
+      assert Skill.body() =~ "Missed N runs while"
+    end
+
+    test "say plugins never subscribe to core's PubSub topics, and never name one" do
+      for body <- [Skill.body(), Platform.Plugins.PrototypeSkill.body()] do
+        flat = body |> String.split() |> Enum.join(" ")
+        assert flat =~ "Never subscribe to core's PubSub topics"
+        refute body =~ ~s|subscribe("inbox:|
+        refute body =~ "inbox:<"
+        refute body =~ "Phoenix.PubSub"
+        refute body =~ ~r/topic[^.\n]*"plugins"/
+      end
+    end
+  end
 end

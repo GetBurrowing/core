@@ -1,7 +1,7 @@
 defmodule Platform.Plugins.Inbox do
   @moduledoc """
   How a runtime plugin puts items in people's inboxes (task 01a25b38 stage
-  3, plugin API 1). This module is the plugin's one way in: a plugin never
+  3, plugin API 1; `0065-runtime-plugins.md § 16. Publishing to the inbox`). This module is the plugin's one way in: a plugin never
   calls `Platform.Inbox` and never subscribes to its topics.
 
   Every call takes the plugin's extension module. Core resolves the

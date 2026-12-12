@@ -5,7 +5,7 @@
        pane, which is then the whole phone screen with its "‹ Inbox" link.
        The wrapper is the flex item: the row below is a flex row. --%>
   <div
-    :if={@live_action not in [:briefing, :meeting_briefing, :ux_decision]}
+    :if={@live_action not in [:briefing, :meeting_briefing, :ux_decision, :plugin_item]}
     class="min-w-0 flex-1 lg:hidden"
   >
     <PlatformWeb.Inbox.InboxList.inbox_list
@@ -319,13 +319,17 @@
   <section
     class={[
       "min-w-0 flex-1 overflow-auto bg-base-200 clears-tab-bar",
-      @live_action not in [:briefing, :meeting_briefing, :ux_decision] && "max-lg:hidden"
+      @live_action not in [:briefing, :meeting_briefing, :ux_decision, :plugin_item] &&
+        "max-lg:hidden"
     ]}
     data-role="inbox-detail-pane"
     aria-label="Inbox item"
   >
     <p
-      :if={is_nil(@briefing_detail) and is_nil(@meeting_detail_id) and is_nil(@ux_detail_id)}
+      :if={
+        is_nil(@briefing_detail) and is_nil(@meeting_detail_id) and is_nil(@ux_detail_id) and
+          is_nil(@plugin_detail)
+      }
       class="flex h-full items-center justify-center p-6 text-sm text-subtle"
       data-role="inbox-detail-empty"
     >
@@ -350,6 +354,68 @@
         user_id={@current_user_id}
         time_zone={@time_zone}
       />
+    </div>
+
+    <%!-- A runtime plugin's item, open (task 01a25b38 stage 5, canvas I1-I8).
+         Loaded only through Inbox.get_owned/2, so a person sees only their
+         own row. --%>
+    <div :if={@plugin_detail} class="mx-auto max-w-3xl p-6" data-role="inbox-plugin-item">
+      <.link
+        patch={"/inbox" <> filter_query(@filter)}
+        class="focus-visible-ring -ml-2 mb-3 inline-flex min-h-11 items-center rounded px-2 font-semibold text-interactive lg:hidden"
+        data-role="inbox-detail-back"
+      >
+        ‹ Inbox
+      </.link>
+      <p class="sr-only" aria-live="polite" aria-atomic="true" id="inbox-plugin-item-live">
+        {@plugin_detail.announce}
+      </p>
+      <div class="flex flex-wrap items-center gap-2">
+        <PlatformWeb.Components.PluginSourceTag.plugin_source_tag name={
+          PlatformWeb.Components.PluginSourceTag.display_name(@plugin_detail.plugin)
+        } />
+        <span :if={@plugin_detail.item} class="text-xs text-subtle">
+          {PlatformWeb.Components.InboxItem.relative_time(@plugin_detail.item.inserted_at)}
+        </span>
+      </div>
+      <%= if @plugin_detail.item do %>
+        <h2 class="mt-2 break-words text-lg font-semibold text-base-content">
+          {@plugin_detail.item.title}
+        </h2>
+        <p
+          :if={@plugin_detail.item.body}
+          class="mt-2 whitespace-pre-line break-words text-sm text-base-content"
+        >
+          {@plugin_detail.item.body}
+        </p>
+        <p
+          :if={!PlatformWeb.Components.PluginSourceTag.on?(@plugin_detail.plugin)}
+          class="mt-3 text-sm text-subtle"
+          data-role="inbox-item-plugin-off"
+        >
+          {PlatformWeb.Components.PluginSourceTag.off_line(@plugin_detail.plugin)}
+        </p>
+        <.link
+          :if={
+            PlatformWeb.Components.PluginSourceTag.on?(@plugin_detail.plugin) and
+              is_binary(@plugin_detail.item.url) and @plugin_detail.item.url != ""
+          }
+          navigate={@plugin_detail.item.url}
+          class="focus-visible-ring mt-4 inline-flex min-h-11 items-center rounded px-2 -ml-2 font-semibold text-interactive"
+        >
+          Open in {PlatformWeb.Components.PluginSourceTag.display_name(@plugin_detail.plugin)}
+        </.link>
+      <% else %>
+        <p
+          id="inbox-item-removed"
+          tabindex="-1"
+          phx-mounted={Phoenix.LiveView.JS.focus()}
+          class="mt-3 text-sm text-base-content focus-visible-ring"
+          data-role="inbox-item-removed"
+        >
+          {PlatformWeb.Components.PluginSourceTag.removed_line(@plugin_detail.plugin)}
+        </p>
+      <% end %>
     </div>
 
     <%!-- The UX role's question (task 01a1af00 stage 3). The component loads

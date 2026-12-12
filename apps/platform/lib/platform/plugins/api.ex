@@ -1,7 +1,8 @@
 defmodule Platform.Plugins.Api do
   @moduledoc """
   The runtime plugin API version and the notes that say what each version
-  removed or deprecated (task 01a25b38).
+  removed or deprecated (task 01a25b38,
+  `0065-runtime-plugins.md § 14. Plugin API version`).
 
   ## The version
 

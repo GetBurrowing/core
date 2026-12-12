@@ -162,6 +162,41 @@ defmodule Platform.Plugins.Skill do
     with its own client view, which swaps in the text on the button or form it
     owns while that event is in flight, as on any core page.
 
+    ## Scheduled jobs, the inbox and the plugin API version
+
+    **Declare `plugin_api/0`.** `def plugin_api, do: 1` says which plugin API
+    your plugin was written for. A plugin that needs a newer one than the
+    install has stays off with "Needs plugin API N; this install has M.", and a
+    core update that removes something you use switches it off saying what
+    broke. Neither stops core.
+
+    **Work on a schedule with `jobs/0`.** Each job is
+    `%{name: "nightly_digest", schedule: "0 2 * * *", label: "every day at 02:00", run: &MyPlugin.Digest.run/1}`.
+    Core runs each scheduled time once per install, even when the install has
+    several nodes, and reads the schedule from the database, so it survives a
+    restart. After a restart only the latest missed time runs, once, with
+    `ctx.late?` true; older missed times are skipped. Times missed while your
+    plugin was off are not replayed: the owner sees "Missed N runs while
+    <Plugin> was off". Return `:ok` or `{:error, "what went wrong"}`; a raise,
+    an exit or a run past `timeout_ms` is recorded too. Every failure is shown
+    to the owner on Admin > Plugins and counted on `/admin`, and it never
+    switches your plugin off. There is no retry within a time: the next try is
+    the next scheduled time. Never keep a timer in a `children/0` process
+    instead.
+
+    **Put items in people's inboxes with `Platform.Plugins.Inbox`.**
+    `Platform.Plugins.Inbox.publish(__MODULE__, %{kind: "digest_ready", key: digest.id, to: {:role, "member"}, title: "Last night's digest is ready"})`
+    returns `{:ok, %{delivered: n}}` or `{:error, reason}`. The kind must be
+    one of your own `inbox_kinds/0`; `key` is your id for the item, and
+    `Platform.Plugins.Inbox.update/4`, `dismiss/4` and `delete/4` find it
+    again by the same key. Core draws your plugin's name on every item; you
+    cannot change it.
+
+    **Never subscribe to core's PubSub topics.** Everything a plugin may
+    consume is a named function in `Platform.Plugins.*`
+    (`Platform.Plugins.Spaces.subscribe/1`, `Platform.Plugins.ToolCalls.subscribe/1`).
+    Core's own topics are not part of the plugin API and change without notice.
+
     ## Showing up in More
 
     A plugin that declares only `rail_items/0` is invisible to everyone: the

@@ -1678,6 +1678,15 @@ defmodule Platform.Inbox do
   # `open_item/2`: scoped by `id` AND `user_id`. `item_id` arrives from a
   # client event (`InboxLive` "open"/"dismiss"), so a malformed id is
   # `nil` (-> `{:error, :not_found}`) rather than an `Ecto.Query.CastError`.
+  @doc """
+  `user_id`'s own item `item_id`, dismissed or not, else nil (a malformed id
+  included). A read for the open item of a runtime plugin's row
+  (`PlatformWeb.InboxLive`, `/inbox/plugin/:item_id`); it acknowledges
+  nothing.
+  """
+  @spec get_owned(term(), term()) :: Item.t() | nil
+  def get_owned(item_id, user_id), do: fetch_owned(item_id, user_id)
+
   defp fetch_owned(item_id, user_id) do
     if Platform.UUID.valid?(item_id) and Platform.UUID.valid?(user_id) do
       Repo.one(from(i in Item, where: i.id == ^item_id and i.user_id == ^user_id))
