@@ -44,7 +44,7 @@ defmodule Platform.Access.Roles do
   apply to open sockets is stack position 6.
   """
 
-  import Ecto.Query, only: [from: 2, dynamic: 2]
+  import Ecto.Query, only: [from: 2, dynamic: 1, dynamic: 2]
 
   alias Platform.Access.{Role, RoleAssignment}
   alias Platform.Accounts.User
