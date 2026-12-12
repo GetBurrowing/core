@@ -1,6 +1,7 @@
 defmodule Plugins.Digest.Extension do
   @moduledoc false
-  # A generic Digest plugin with two scheduled jobs. Each run hands its job
+  # A generic Digest plugin with two scheduled jobs, two inbox kinds and a
+  # page. Each run hands its job
   # name and context to the function a test put in
   # `Application.get_env(:platform, :digest_fixture_hook)`, and returns what
   # that function returns (`:ok` when none is set).
@@ -27,6 +28,44 @@ defmodule Plugins.Digest.Extension do
         label: "every day at 02:00",
         timeout_ms: 1_000,
         run: &run(:fails, &1)
+      }
+    ]
+  end
+
+  # Two inbox kinds; `digest_alert` pushes unless a test turns it off with
+  # `:digest_fixture_alert_push`, read per call like every callback.
+  @impl true
+  def inbox_kinds do
+    [
+      %{
+        kind: "digest_ready",
+        source_type: "digest",
+        label: "Digest ready",
+        icon: "hero-newspaper",
+        stays_listed_on_open: false
+      },
+      %{
+        kind: "digest_alert",
+        source_type: "digest",
+        label: "Digest alert",
+        icon: "hero-bell",
+        stays_listed_on_open: false,
+        push: Application.get_env(:platform, :digest_fixture_alert_push, true)
+      }
+    ]
+  end
+
+  # The page's title is the plugin's display name; a test may set it with
+  # `:digest_fixture_title`.
+  @impl true
+  def live_pages do
+    [
+      %{
+        prefix: "digest",
+        live_view: Plugins.Digest.Page,
+        title: Application.get_env(:platform, :digest_fixture_title, "Digest"),
+        module: :skills,
+        permission: "skills.read"
       }
     ]
   end

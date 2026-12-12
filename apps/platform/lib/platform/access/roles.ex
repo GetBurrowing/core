@@ -199,6 +199,29 @@ defmodule Platform.Access.Roles do
 
   def unassign(_), do: {:error, :not_found}
 
+  @doc """
+  The ids of the PEOPLE who hold Access role `role_key` right now, in any
+  org: members whose membership's built-in role is `role_key`
+  (`OrgMembership.access_role_key`), plus users assigned the custom role
+  `role_key`. Agents holding a custom role are not included. Sorted, unique.
+  A read for fan-out (`Platform.Plugins.Inbox`); it authorizes nothing.
+  """
+  @spec user_ids_holding(String.t()) :: [binary()]
+  def user_ids_holding(role_key) when is_binary(role_key) do
+    built_in =
+      Repo.all(from(m in OrgMembership, where: m.access_role_key == ^role_key, select: m.user_id))
+
+    custom =
+      Repo.all(
+        from(a in RoleAssignment,
+          where: a.role_key == ^role_key and a.principal_type == "user",
+          select: a.principal_id
+        )
+      )
+
+    Enum.sort(Enum.uniq(built_in ++ custom))
+  end
+
   @doc "Every assignment naming `principal`, oldest first. `[]` for an unknown principal shape."
   @spec list_assignments_for(principal()) :: [RoleAssignment.t()]
   def list_assignments_for(principal) do

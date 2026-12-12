@@ -232,18 +232,39 @@ defmodule Platform.Plugins.JobsTest do
 
   describe "declarations" do
     test "a bad job declaration refuses the load", %{root: root} do
-      dir = PluginFixtures.copy_fixture!(root, "digest", "digest_bad")
-      path = Path.join(dir, "lib/digest/extension.ex")
+      PluginFixtures.write_plugin!(root, "digest_bad", [
+        {"lib/digest_bad/extension.ex",
+         """
+         defmodule Plugins.DigestBad.Extension do
+           @moduledoc false
+           @behaviour Platform.Extension
 
-      File.write!(
-        path,
-        File.read!(path)
-        |> String.replace("Plugins.Digest.", "Plugins.DigestBad.")
-        |> String.replace(
-          ~s(schedule: "0 2 * * *",\n        label: "every day at 02:00",\n        timeout_ms),
-          ~s(schedule: "nope",\n        label: "every day at 02:00",\n        timeout_ms)
-        )
-      )
+           @impl true
+           def jobs do
+             [%{name: "fails", schedule: "nope", label: "every day at 02:00", run: fn _ -> :ok end}]
+           end
+
+           @impl true
+           def canvas_kinds, do: []
+           @impl true
+           def mcp_tool_bundles, do: []
+           @impl true
+           def runtime_channel_events, do: []
+           @impl true
+           def handle_runtime_event(_event, _runtime_id, _payload), do: :ok
+           @impl true
+           def runtime_disconnected(_runtime_id), do: :ok
+           @impl true
+           def live_hooks, do: []
+           @impl true
+           def experiment_surfaces, do: []
+           @impl true
+           def experiment_metrics, do: %{}
+           @impl true
+           def migrations_path, do: nil
+         end
+         """}
+      ])
 
       assert {:error, "Invalid job declaration: fails: schedule is not a 5-field cron expression",
               text} = Loader.load(root, "digest_bad")

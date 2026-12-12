@@ -10,7 +10,9 @@ defmodule Platform.Repo.Migrations.RefreshCoreSkillsForPluginApi do
   adds `jobs/0` (scheduled jobs, `Platform.Plugins.Jobs`) to that section,
   and "Turning a prototype into a plugin" (`Platform.Plugins.PrototypeSkill`)
   now teaches `jobs/0` under "Work on a schedule" instead of saying core
-  has no scheduler. A seeded skill's new text reaches an existing install only
+  has no scheduler. Stage 3 (still unreleased) teaches `push: true` and
+  `Platform.Plugins.Inbox` on the `inbox_kinds/0` line. A seeded skill's new
+  text reaches an existing install only
   through a migration, so this calls
   `Platform.Skills.refresh_core_defaults/0`, which rewrites every `core` row
   nobody edited. An edited row is the org's and keeps its text.

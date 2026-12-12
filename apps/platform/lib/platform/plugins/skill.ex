@@ -126,7 +126,7 @@ defmodule Platform.Plugins.Skill do
     - `rail_items/0`: destinations in More. `def rail_items, do: [%{key: :hello, label: "Hello", path: "/m/hello", hero_icon: "hero-puzzle-piece", cluster: :working, root_only?: false}]`
     - `routes/0`: HTTP routes under `/api/ext/<prefix>/`, with NO session and NO authentication from core; your plug authenticates and halts. `def routes, do: []`
     - `live_pages/0`: LiveView pages under `/m/<prefix>`, inside core's signed-in shell. `def live_pages, do: [%{prefix: "hello", live_view: Plugins.Hello.Page, title: "Hello", module: :hello, permission: "inbox.read"}]`
-    - `inbox_kinds/0`: inbox item kinds the plugin emits. `def inbox_kinds, do: []`
+    - `inbox_kinds/0`: inbox item kinds the plugin emits, each `%{kind, source_type, label, icon, stays_listed_on_open}` plus optional `push: true` to also send a push titled with the plugin's name. Publish items only through `Platform.Plugins.Inbox.publish/2` (`%{kind, key, to, title}`, `to` being `{:user, id}`, `{:role, key}` or a list of user ids), and change them with `update/4`, `dismiss/4` and `delete/4` by the same key; never call `Platform.Inbox` or subscribe to its topics. External users never receive a plugin's items, and publishing is refused while the plugin's name (its first page's title) is over 24 characters or a core name such as Inbox or Chat. `def inbox_kinds, do: []`
     - `telemetry_handlers/0`: declared but no reader exists yet; implementing it has no effect. `def telemetry_handlers, do: []`
     - `roles/0`: agent roles with their responsibility keys. `def roles, do: []`
     - `responsibility_providers/0`: responsibility features and their handler modules. `def responsibility_providers, do: []`

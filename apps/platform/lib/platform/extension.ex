@@ -323,7 +323,8 @@ defmodule Platform.Extension do
           required(:source_type) => String.t(),
           required(:label) => String.t(),
           required(:icon) => String.t(),
-          required(:stays_listed_on_open) => boolean()
+          required(:stays_listed_on_open) => boolean(),
+          optional(:push) => boolean()
         }
 
   @doc """
@@ -331,9 +332,15 @@ defmodule Platform.Extension do
   point at, the label and icon the inbox renders, and whether opening a row
   leaves it listed (an action kind) or acknowledges it. Optional. Read per
   call by `Platform.Extensions.inbox_kinds/0`, so `Platform.Inbox.Item`
-  accepts the kind only while the module is registered. An extension kind
-  never pushes, is never shown to an external user and never appears in
-  Mobile's approvals: those lists stay core's own.
+  accepts the kind only while the module is registered.
+
+  A RUNTIME plugin publishes rows of its kinds through
+  `Platform.Plugins.Inbox` only; core sets each of its kinds' `source_type`
+  to `"plugin:<name>"`. A runtime plugin kind MAY push when it declares
+  `push: true` (default false): the push is titled with the plugin's name.
+  A build-time module's kind never pushes. No extension kind is ever shown
+  to an external user or appears in Mobile's approvals: those lists stay
+  core's own.
   """
   @callback inbox_kinds() :: [inbox_kind()]
 
