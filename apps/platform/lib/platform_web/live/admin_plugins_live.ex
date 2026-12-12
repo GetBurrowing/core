@@ -671,8 +671,7 @@ defmodule PlatformWeb.AdminPluginsLive do
         class="flex min-w-0 items-baseline gap-1.5 text-sm text-base-content"
         data-role="plugin-api-warning"
       >
-        <span class="inline-block size-2 shrink-0 rounded-full bg-warning" aria-hidden="true">
-        </span>
+        <span class="inline-block size-2 shrink-0 rounded-full bg-warning" aria-hidden="true"></span>
         <span class="min-w-0 break-words">{warning}</span>
       </p>
       <p
@@ -683,7 +682,11 @@ defmodule PlatformWeb.AdminPluginsLive do
       >
         {job.line}
       </p>
-      <p :if={@row.jobs_off} class="min-w-0 break-words text-sm text-subtle" data-role="plugin-jobs-off">
+      <p
+        :if={@row.jobs_off}
+        class="min-w-0 break-words text-sm text-subtle"
+        data-role="plugin-jobs-off"
+      >
         {@row.jobs_off}
       </p>
       <details :if={@row.jobs_more != []} class="min-w-0" data-role="plugin-job-more">
@@ -691,7 +694,12 @@ defmodule PlatformWeb.AdminPluginsLive do
           and {length(@row.jobs_more)} more
         </summary>
         <div class="mt-1 space-y-1">
-          <div :for={job <- @row.jobs_more} class="min-w-0" data-role="plugin-job" data-state={job.state}>
+          <div
+            :for={job <- @row.jobs_more}
+            class="min-w-0"
+            data-role="plugin-job"
+            data-state={job.state}
+          >
             <%= if job.state == "failed" do %>
               <.job_failure job={job} changed_by={@row.changed_by} />
             <% else %>
@@ -714,7 +722,10 @@ defmodule PlatformWeb.AdminPluginsLive do
         <span class="inline-block size-2 shrink-0 rounded-full bg-error" aria-hidden="true"></span>
         <span class="min-w-0 break-words">{@job.line}</span>
       </p>
-      <details :if={@job.error_lines != []} class="mt-1 min-w-0 rounded-lg border border-edge bg-base-200">
+      <details
+        :if={@job.error_lines != []}
+        class="mt-1 min-w-0 rounded-lg border border-edge bg-base-200"
+      >
         <summary class="cursor-pointer px-3 py-2 text-xs text-subtle focus-visible-ring max-sm:min-h-11">
           Show error
         </summary>
