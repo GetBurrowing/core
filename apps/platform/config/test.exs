@@ -495,6 +495,11 @@ config :platform, :start_summarizer_sweeper, false
 # run outside the sandbox. Tests call `Platform.SupportAccess.sweep/1`.
 config :platform, :start_support_access_sweeper, false
 
+# Plugin scheduled jobs ticker (task 01a25b38 stage 2): a DB-touching tick
+# would run outside the sandbox. Tests start their own tickers with
+# `tick_ms: :manual` (`test/platform/plugins/jobs_test.exs`).
+config :platform, :start_plugin_jobs, false
+
 # CandidateSweeper (task 01a03fba stage 3). Off in test: it is a
 # one-second tick that mints tasks and canvases, so an ambient instance
 # would fire other suites' candidates from outside their DataCase

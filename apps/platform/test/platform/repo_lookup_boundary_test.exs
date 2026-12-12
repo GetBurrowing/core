@@ -1365,6 +1365,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `validation_id` the enqueue copied from a loaded %Validation{}.
     "platform/deploy/plugin.ex" => 1,
     "platform/plugins/directory/publisher.ex" => 1,
+    # Task 01a25b38 stage 2: 0 -> 1, triaged by hand. `Jobs.failed_count/0`
+    # takes no argument; its where clause pins `r.plugin in ^names`, a `:text`
+    # column, with names read from the plugin registry, so no cast and no
+    # CastError is reachable.
+    "platform/plugins/jobs.ex" => 1,
     # Task 01a246e2 stage 1: 0 -> 3, triaged by hand. `get/2` and `archive/2`
     # pin `owner` and `owner_key`, both `:text` columns, so no cast and no
     # CastError is reachable whatever a plugin passes as its key; `count/1`
