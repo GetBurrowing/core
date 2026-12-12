@@ -39,6 +39,7 @@ defmodule PlatformWeb.Components.PluginSourceTag do
     <span
       class="inline-flex shrink-0 items-center whitespace-nowrap rounded-selector border border-edge bg-base-200 px-1.5 py-px text-[11px] font-medium leading-4 text-base-content"
       data-role="plugin-source-tag"
+      phx-no-format
     >{@name}</span>
     """
   end
