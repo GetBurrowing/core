@@ -36,7 +36,12 @@ defmodule PlatformWeb.AdminLive do
      # whitespace of their own (and no HEEx comment, which eats the
      # whitespace before it), so an install without plugins renders /admin
      # byte for byte as before (rollup_unlinked_pages_identical_test.exs).
-     |> assign(:plugins_off_line, plugins_off_line(Platform.Plugins.off_count()))
+     # Task 01a25b38 stage 4: the notice also counts plugin jobs whose last
+     # run failed (canvas N3/N3b); no jobs query where plugins are off.
+     |> assign(
+       :plugins_off_line,
+       plugins_notice_line(Platform.Plugins.off_count(), failed_job_count())
+     )
      # The Plugins card only where runtime plugins are on: elsewhere the page
      # would only say they are off (Settings › Admin still lists it).
      |> assign(:plugins_enabled?, Platform.Plugins.Config.enabled?())
@@ -61,10 +66,39 @@ defmodule PlatformWeb.AdminLive do
   end
 
   @doc false
-  def plugins_off_line(0), do: nil
-  def plugins_off_line(1), do: "1 plugin is off. See Plugins."
-  def plugins_off_line(n) when is_integer(n) and n > 1, do: "#{n} plugins are off. See Plugins."
-  def plugins_off_line(_), do: nil
+  def plugins_off_line(n), do: plugins_notice_line(n, 0)
+
+  @doc """
+  The one rolling Plugins notice on `/admin` (canvas N1 to N3b): `off`
+  plugins that are off and `failed` jobs whose last run failed, each count
+  with its own plural, or nil when both are zero. N5 ("Nothing needs
+  attention in Plugins.") is not drawn: this line is computed per render and
+  has no seen state, so a cleared count shows no line (N1).
+  """
+  @spec plugins_notice_line(term(), term()) :: String.t() | nil
+  def plugins_notice_line(off, failed) do
+    case {notice_count(off), notice_count(failed)} do
+      {0, 0} -> nil
+      {off, 0} -> off_phrase(off) <> ". See Plugins."
+      {0, failed} -> failed_phrase(failed) <> ". See Plugins."
+      {off, failed} -> off_phrase(off) <> " and " <> failed_phrase(failed) <> ". See Plugins."
+    end
+  end
+
+  defp notice_count(n) when is_integer(n) and n > 0, do: n
+  defp notice_count(_), do: 0
+
+  defp off_phrase(1), do: "1 plugin is off"
+  defp off_phrase(n), do: "#{n} plugins are off"
+
+  defp failed_phrase(1), do: "1 job failed"
+  defp failed_phrase(n), do: "#{n} jobs failed"
+
+  defp failed_job_count do
+    if Platform.Plugins.Config.enabled?(), do: Platform.Plugins.Jobs.failed_count(), else: 0
+  rescue
+    _ -> 0
+  end
 
   defp meetings_line do
     PlatformWeb.Components.Meetings.ServiceNotice.admin_line(

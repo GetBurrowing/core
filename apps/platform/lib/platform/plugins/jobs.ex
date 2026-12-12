@@ -452,6 +452,17 @@ defmodule Platform.Plugins.Jobs do
   end
 
   @doc """
+  How many distinct jobs of plugin `plugin` have a recorded run. What an Off
+  plugin's row counts as the jobs that will not run while it is off: its
+  code, and so its `jobs/0`, is not loaded then.
+  """
+  @spec recorded_job_count(String.t()) :: non_neg_integer()
+  def recorded_job_count(plugin) do
+    from(r in JobRun, where: r.plugin == ^plugin, select: count(r.job, :distinct))
+    |> Repo.one()
+  end
+
+  @doc """
   How many jobs' LAST run failed or timed out, on the plugins this boot's
   loader has seen (`Platform.Plugins.statuses/0`): a removed plugin's jobs
   drop out.
