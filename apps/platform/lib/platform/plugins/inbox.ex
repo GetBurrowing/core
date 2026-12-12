@@ -30,9 +30,13 @@ defmodule Platform.Plugins.Inbox do
   ## Recipients
 
     * `{:user, user_id}` or a list of user ids;
-    * `{:role, role_key}` — the people holding that Access role when the call
-      runs (`Platform.Access.Roles.user_ids_holding/1`), one row each. Someone
-      who gains the role later does not get the item.
+    * `{:role, role_key}` — the people holding that Access role in this
+      install's ROOT org when the call runs
+      (`Platform.Access.Roles.user_ids_holding/2`), one row each. A child
+      org's holders of the same role are not reached: a role is per org.
+      Someone who gains the role later does not get the item. (A later
+      `{:role, role_key, org_id}`, for an item pushed from headquarters to one
+      location, stays possible; it is not built.)
 
   External users never receive a plugin's item: they are dropped from the
   recipients, whether named directly or reached through a role. Agents are
@@ -251,12 +255,18 @@ defmodule Platform.Plugins.Inbox do
   end
 
   defp install_name do
-    case Platform.Tenancy.get_root_org() do
+    case root_org() do
       %{name: name} when is_binary(name) and name != "" -> [name]
       _ -> []
     end
+  end
+
+  # The install's root org: whose roles `{:role, key}` names, and whose name
+  # is reserved. A read failure is no root org.
+  defp root_org do
+    Platform.Tenancy.get_root_org()
   rescue
-    _ -> []
+    _ -> nil
   end
 
   defp fold(name), do: name |> String.downcase() |> String.replace(~r/\s+/u, "")
@@ -290,8 +300,12 @@ defmodule Platform.Plugins.Inbox do
 
   defp recipients({:user, user_id}), do: recipients([user_id])
 
-  defp recipients({:role, role_key}) when is_binary(role_key),
-    do: checked(Platform.Access.Roles.user_ids_holding(role_key), :drop)
+  defp recipients({:role, role_key}) when is_binary(role_key) do
+    case root_org() do
+      %{id: org_id} -> checked(Platform.Access.Roles.user_ids_holding(org_id, role_key), :drop)
+      nil -> {:ok, []}
+    end
+  end
 
   defp recipients({:agent, _}), do: {:error, "Agents cannot receive a plugin's inbox items."}
   defp recipients(user_ids) when is_list(user_ids), do: checked(user_ids, :refuse)

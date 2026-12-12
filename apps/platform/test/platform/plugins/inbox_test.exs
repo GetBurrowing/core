@@ -163,7 +163,7 @@ defmodule Platform.Plugins.InboxTest do
   describe "recipients" do
     test "a role reaches its current holders, never an external user" do
       n = System.unique_integer([:positive])
-      org = tenant_org_id("plugin_inbox_a_#{n}")
+      org = acme_org_id()
       other_org = tenant_org_id("plugin_inbox_b_#{n}")
 
       {:ok, role} =
@@ -177,10 +177,23 @@ defmodule Platform.Plugins.InboxTest do
 
       # The third holder is also an external member elsewhere: an external user.
       {:ok, _} = Tenancy.mark_membership_external(%{user_id: three.id, org_id: other_org})
-      assert Enum.sort([one.id, two.id, three.id]) == Roles.user_ids_holding(role.key)
+      assert Enum.sort([one.id, two.id, three.id]) == Roles.user_ids_holding(org, role.key)
 
       assert {:ok, %{delivered: 2}} = ready({:role, role.key})
       assert rows() |> Enum.map(& &1.user_id) |> Enum.sort() == Enum.sort([one.id, two.id])
+    end
+
+    test "a role is the root org's: a holder of the same role in another org gets nothing" do
+      root_org = acme_org_id()
+      child_org = tenant_org_id("plugin_inbox_child_#{System.unique_integer([:positive])}")
+      root_holder = member!(root_org)
+      child_holder = member!(child_org)
+
+      assert {:ok, %{delivered: delivered}} = ready({:role, "member"})
+      assert delivered >= 1
+      reached = MapSet.new(rows(), & &1.user_id)
+      assert MapSet.member?(reached, root_holder.id)
+      refute MapSet.member?(reached, child_holder.id)
     end
 
     test "more than 500 recipients is refused and writes nothing" do
