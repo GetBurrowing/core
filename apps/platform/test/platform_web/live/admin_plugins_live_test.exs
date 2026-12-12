@@ -17,7 +17,7 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
 
   alias Platform.Accounts.User
   alias Platform.PluginFixtures
-  alias Platform.Plugins.{Config, Loader, Registry, Store}
+  alias Platform.Plugins.{Config, Jobs, Loader, Registry, Store}
   alias Platform.Repo
   alias Platform.Tenancy
   alias Platform.Tenancy.OrgMembership
@@ -486,6 +486,213 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
       {:ok, view, _html} = live(admin_conn(conn), ~p"/admin")
       refute has_element?(view, "[data-role='admin-plugins-off-notice']")
       refute has_element?(view, "[data-admin-card='plugins']")
+    end
+  end
+
+  # ── Jobs, API version, version warnings (task 01a25b38 stage 4) ───────
+
+  describe "jobs on the plugin row (canvas J)" do
+    setup do
+      root = PluginFixtures.plugins_dir!()
+      PluginFixtures.copy_fixture!(root, "digest")
+      {:ok, _} = Loader.load(root, "digest")
+      %{root: root, now: DateTime.utc_now()}
+    end
+
+    defp record(job, scheduled_for, status, error \\ nil, opts \\ []) do
+      {:ok, id} =
+        Jobs.claim("digest", job, scheduled_for, Keyword.merge([now: scheduled_for], opts))
+
+      if status != "running", do: :ok = Jobs.finish(id, status, error)
+      id
+    end
+
+    defp minute(at), do: %{at | second: 0, microsecond: {0, 6}}
+
+    defp jobs_text(view),
+      do: view |> element("#plugin-digest [data-role='plugin-jobs']") |> render()
+
+    test "the header names the plugin API version", %{conn: conn} do
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+      assert view |> element("[data-role='plugin-api-version']") |> render() =~ "Plugin API 1"
+    end
+
+    test "J1: a job that never ran says when it first runs", %{conn: conn} do
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      assert has_element?(
+               view,
+               "#plugin-digest [data-role='plugin-job'][data-state='scheduled']",
+               "Nightly digest · every day at 02:00 · first run "
+             )
+    end
+
+    test "J2: a job that ran says when, and when it runs next", %{conn: conn, now: now} do
+      at = minute(DateTime.add(now, -3600, :second))
+      record("nightly_digest", at, "ok")
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      assert has_element?(
+               view,
+               "#plugin-digest [data-role='plugin-job'][data-state='ok']",
+               "Nightly digest · ran #{AdminPluginsLive.day_time(at, now)} · next "
+             )
+    end
+
+    test "J4 + J5: a failing job says what failed, how often, and when it tries next",
+         %{conn: conn, now: now} do
+      first = minute(DateTime.add(now, -2 * 86_400, :second))
+      last = minute(DateTime.add(now, -86_400, :second))
+      record("fails", first, "failed", "the mail call timed out")
+
+      record(
+        "fails",
+        last,
+        "failed",
+        "the mail call timed out\nlib/digest/mailer.ex:12: Plugins.Digest.Mailer.send/1"
+      )
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      failure =
+        view
+        |> element("#plugin-digest [data-role='plugin-job'][data-state='failed']")
+        |> render()
+
+      assert failure =~
+               "Fails failed at #{AdminPluginsLive.at(last, now)}: the mail call timed out"
+
+      assert failure =~ "Failed 2 runs in a row, since #{AdminPluginsLive.at(first, now)}"
+      assert failure =~ "Next try "
+      assert failure =~ "Show error"
+      assert failure =~ "lib/digest/mailer.ex:12"
+      assert has_element?(view, "#plugin-digest [data-role='plugin-job-error'] details summary")
+    end
+
+    test "J7: a run that caught up after a restart says so", %{conn: conn, now: now} do
+      at = minute(DateTime.add(now, -3600, :second))
+      record("nightly_digest", at, "ok", nil, late: true, now: DateTime.add(at, 420, :second))
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      assert view
+             |> element("#plugin-digest [data-role='plugin-job'][data-state='late']")
+             |> render() =~ ", late, after a restart"
+    end
+
+    test "J8: an Off plugin counts the jobs that won't run, with no next-run times",
+         %{conn: conn, now: now} do
+      at = minute(DateTime.add(now, -3600, :second))
+      record("nightly_digest", at, "ok")
+      record("fails", at, "ok")
+      :ok = Loader.unload("digest")
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+      off = view |> element("#plugin-digest [data-role='plugin-jobs-off']") |> render()
+      assert off =~ "2 jobs won&#39;t run while Digest is off"
+      refute render(row(view, "digest")) =~ "next "
+    end
+
+    test "J11: back on, the row counts the runs missed while it was off", %{conn: conn, now: now} do
+      today = DateTime.to_date(now)
+      last = DateTime.new!(Date.add(today, -3), ~T[02:00:00.000000], "Etc/UTC")
+      record("nightly_digest", last, "ok")
+      on_since = DateTime.new!(today, ~T[01:00:00.000000], "Etc/UTC")
+      Registry.put_status("digest", Map.put(Registry.status("digest"), :on_since, on_since))
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      assert has_element?(
+               view,
+               "#plugin-digest [data-role='plugin-job'][data-state='missed']",
+               "Nightly digest · Missed 2 runs while Digest was off"
+             )
+    end
+
+    test "failed jobs come first; past three, the rest sit behind 'and N more'",
+         %{conn: conn, root: root, now: now} do
+      jobs =
+        Enum.map_join(~w(alpha bravo charlie delta), ",\n", fn name ->
+          ~s(%{name: "#{name}", schedule: "0 3 * * *", label: "every day at 03:00", run: fn _ -> :ok end})
+        end)
+
+      PluginFixtures.write_plugin!(root, "quad", [
+        {"lib/quad/extension.ex",
+         """
+         defmodule Plugins.Quad.Extension do
+           @moduledoc false
+           @behaviour Platform.Extension
+           @impl true
+           def jobs, do: [#{jobs}]
+           @impl true
+           def canvas_kinds, do: []
+           @impl true
+           def mcp_tool_bundles, do: []
+           @impl true
+           def runtime_channel_events, do: []
+           @impl true
+           def handle_runtime_event(_event, _runtime_id, _payload), do: :ok
+           @impl true
+           def runtime_disconnected(_runtime_id), do: :ok
+           @impl true
+           def live_hooks, do: []
+           @impl true
+           def experiment_surfaces, do: []
+           @impl true
+           def experiment_metrics, do: %{}
+           @impl true
+           def migrations_path, do: nil
+         end
+         """}
+      ])
+
+      {:ok, _} = Loader.load(root, "quad")
+      at = minute(DateTime.add(now, -3600, :second))
+      {:ok, id} = Jobs.claim("quad", "delta", at, now: at)
+      :ok = Jobs.finish(id, "failed", "boom")
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+      html = view |> element("#plugin-quad [data-role='plugin-jobs']") |> render()
+
+      [first | _] =
+        html
+        |> Floki.parse_fragment!()
+        |> Floki.find("[data-role='plugin-job']")
+        |> Enum.map(&Floki.attribute(&1, "data-state"))
+
+      assert first == ["failed"]
+      assert html =~ "Delta failed at"
+
+      assert view |> element("#plugin-quad [data-role='plugin-job-more'] summary") |> render() =~
+               "and 1 more"
+    end
+
+    test "V3: a deprecated use shows the warning with what to do", %{conn: conn} do
+      status = Registry.status("digest")
+
+      Registry.put_status(
+        "digest",
+        Map.put(status, :api_warnings, ["Uses children/0, which the next plugin API removes."])
+      )
+
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+
+      assert view |> element("#plugin-digest [data-role='plugin-api-warning']") |> render() =~
+               "Uses children/0, which the next plugin API removes. Ask its author to update it."
+    end
+
+    test "a job that newly fails while the page is open is announced once", %{
+      conn: conn,
+      now: now
+    } do
+      {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
+      refute view |> element("#plugin-jobs-live") |> render() =~ "failed"
+
+      record("fails", minute(DateTime.add(now, -60, :second)), "failed", "boom")
+      send(view.pid, {:plugin_changed, "digest", :job_ran})
+
+      assert view |> element("#plugin-jobs-live") |> render() =~ "Fails failed"
     end
   end
 end

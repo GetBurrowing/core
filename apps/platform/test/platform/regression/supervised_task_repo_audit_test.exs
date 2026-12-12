@@ -237,6 +237,9 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
   # `Application.get_env` assertion further down.
   @expected_disabled_flags [
     :start_support_access_sweeper,
+    # Task 01a25b38 stage 2 — plugin scheduled jobs ticker. Touches Repo on
+    # every tick; tests start their own tickers with `tick_ms: :manual`.
+    :start_plugin_jobs,
     :start_instruction_pack_poller,
     # Task 01a2522c — module application watch. No Repo; tests start their
     # own instance with explicit apps.

@@ -225,24 +225,54 @@ defmodule Platform.Inbox do
   # a row AND a notification.
   # `update_held` (task 01a24683 stage 2): a held update reaches the root-org
   # admins the same way, once per held release.
+  # A runtime plugin's kind that declares `push: true` pushes too (task
+  # 01a25b38 stage 3). Those are read per call from the plugins that are on,
+  # never captured here: a plugin switched off, or updated to stop pushing,
+  # must stop pushing at once.
   @push_kinds ~w(task_plan_review review_request_pending content_report update_held)
 
-  @doc "The inbox kinds `emit/1` also pushes (both transports, one notification)."
+  @doc """
+  The inbox kinds `emit/1` also pushes (both transports, one notification):
+  core's own, then every kind of a runtime plugin that is on and declares
+  `push: true`. Read per call.
+  """
   @spec push_kinds() :: [String.t()]
-  def push_kinds, do: @push_kinds
+  def push_kinds, do: @push_kinds ++ Enum.map(plugin_push_kinds(), & &1.kind)
+
+  defp plugin_push_kinds do
+    for %{plugin: name, push: true} = kind <- Platform.Extensions.inbox_kinds(),
+        is_binary(name),
+        do: kind
+  end
 
   # A push failure never fails the emit: the row is the durable record and is
   # already written and broadcast.
-  defp maybe_push(%Item{kind: kind, user_id: user_id} = item) when kind in @push_kinds do
-    notifications_module().fan_out_to_user(user_id, Notification.from_inbox_item(item))
+  defp maybe_push(%Item{kind: kind, user_id: user_id} = item) do
+    cond do
+      kind in @push_kinds ->
+        notifications_module().fan_out_to_user(user_id, Notification.from_inbox_item(item))
+
+      plugin = Enum.find_value(plugin_push_kinds(), &(&1.kind == kind && &1.plugin)) ->
+        # Titled with the plugin's name, so a person can tell a plugin's
+        # notification from core's (canvas I9); the body is the row's title.
+        notification = %{
+          Notification.from_inbox_item(item)
+          | title: Platform.Plugins.display_name(plugin),
+            body: item.title
+        }
+
+        notifications_module().fan_out_to_user(user_id, notification)
+
+      true ->
+        :ok
+    end
+
     :ok
   rescue
     e ->
       Logger.warning("[Inbox] push for item #{item.id} raised: #{inspect(e.__struct__)}")
       :ok
   end
-
-  defp maybe_push(_item), do: :ok
 
   # Same indirection as `Platform.Tasks` and `MeetingNotifier`, so tests can
   # swap in a Recorder double (the real `fan_out_to_user/3` short-circuits in
@@ -1090,6 +1120,20 @@ defmodule Platform.Inbox do
   end
 
   @doc """
+  The ids of the users who have a row for `(source_type, source_id)`,
+  dismissed or not. For a producer that withdraws one source from everyone
+  it reached (`Platform.Plugins.Inbox`).
+  """
+  @spec user_ids_for_source(String.t(), Ecto.UUID.t()) :: [Ecto.UUID.t()]
+  def user_ids_for_source(source_type, source_id) do
+    Item
+    |> where([i], i.source_type == ^source_type and i.source_id == ^source_id)
+    |> select([i], i.user_id)
+    |> distinct(true)
+    |> Repo.all()
+  end
+
+  @doc """
   Change the words of every row for a source in place (task 01a24683 stage 2,
   the held-update notice): `title`, `body` and `url` from `attrs`, on EVERY
   row whose `(source_type, source_id)` matches, for every user, dismissed or
@@ -1634,6 +1678,15 @@ defmodule Platform.Inbox do
   # `open_item/2`: scoped by `id` AND `user_id`. `item_id` arrives from a
   # client event (`InboxLive` "open"/"dismiss"), so a malformed id is
   # `nil` (-> `{:error, :not_found}`) rather than an `Ecto.Query.CastError`.
+  @doc """
+  `user_id`'s own item `item_id`, dismissed or not, else nil (a malformed id
+  included). A read for the open item of a runtime plugin's row
+  (`PlatformWeb.InboxLive`, `/inbox/plugin/:item_id`); it acknowledges
+  nothing.
+  """
+  @spec get_owned(term(), term()) :: Item.t() | nil
+  def get_owned(item_id, user_id), do: fetch_owned(item_id, user_id)
+
   defp fetch_owned(item_id, user_id) do
     if Platform.UUID.valid?(item_id) and Platform.UUID.valid?(user_id) do
       Repo.one(from(i in Item, where: i.id == ^item_id and i.user_id == ^user_id))

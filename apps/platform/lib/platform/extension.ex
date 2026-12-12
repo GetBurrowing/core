@@ -142,10 +142,21 @@ defmodule Platform.Extension do
     * `assets/0` — read at image build time only, so a runtime plugin must
       not implement it; it ships its own front-end files instead.
 
-  Four optional callbacks exist for runtime plugins, and built-in modules
+  Six optional callbacks exist for runtime plugins, and built-in modules
   keep using their own `Application` instead:
 
     * `version/0` — a version string shown in the plugin's status;
+    * `plugin_api/0` — the plugin API version (an integer) the plugin was
+      written for; omitted means 1. A plugin that needs a newer version than
+      core implements stays off with `Needs plugin API N; this install has
+      M.`, and one that uses something a later version removed is switched
+      off saying what broke (`Platform.Plugins.Api`). Neither stops the boot
+      or a core update;
+    * `jobs/0` — scheduled jobs, each a cron schedule, a plain-words label
+      and a function. Core runs each once per install per scheduled time,
+      bounded by a timeout, and records the result on the plugin's row
+      (`Platform.Plugins.Jobs`). A process timer in `children/0` would run on
+      every node and lose its clock on restart; use this instead;
     * `children/0` — child specs core starts under one supervisor per
       plugin, below `Platform.Plugins.Supervisor`, after the plugin passes
       validation. A raise or a failed start switches the plugin off.
@@ -312,7 +323,8 @@ defmodule Platform.Extension do
           required(:source_type) => String.t(),
           required(:label) => String.t(),
           required(:icon) => String.t(),
-          required(:stays_listed_on_open) => boolean()
+          required(:stays_listed_on_open) => boolean(),
+          optional(:push) => boolean()
         }
 
   @doc """
@@ -320,9 +332,15 @@ defmodule Platform.Extension do
   point at, the label and icon the inbox renders, and whether opening a row
   leaves it listed (an action kind) or acknowledges it. Optional. Read per
   call by `Platform.Extensions.inbox_kinds/0`, so `Platform.Inbox.Item`
-  accepts the kind only while the module is registered. An extension kind
-  never pushes, is never shown to an external user and never appears in
-  Mobile's approvals: those lists stay core's own.
+  accepts the kind only while the module is registered.
+
+  A RUNTIME plugin publishes rows of its kinds through
+  `Platform.Plugins.Inbox` only; core sets each of its kinds' `source_type`
+  to `"plugin:<name>"`. A runtime plugin kind MAY push when it declares
+  `push: true` (default false): the push is titled with the plugin's name.
+  A build-time module's kind never pushes. No extension kind is ever shown
+  to an external user or appears in Mobile's approvals: those lists stay
+  core's own.
   """
   @callback inbox_kinds() :: [inbox_kind()]
 
@@ -429,6 +447,15 @@ defmodule Platform.Extension do
   @callback version() :: String.t()
 
   @doc """
+  The plugin API version this RUNTIME plugin was written for (optional), a
+  positive integer (`Platform.Plugins.Api`). A plugin that omits it is
+  treated as written for version 1. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_api/2`. Built-in modules do not
+  need it.
+  """
+  @callback plugin_api() :: pos_integer()
+
+  @doc """
   Child specs core supervises for a RUNTIME plugin (optional), started under
   one supervisor per plugin below `Platform.Plugins.Supervisor`. Built-in
   modules start their processes from their own `Application` and do not
@@ -497,7 +524,43 @@ defmodule Platform.Extension do
   """
   @callback plugin_tools() :: [plugin_tool()]
 
+  @typedoc """
+  One scheduled job a runtime plugin declares (`jobs/0`).
+
+    * `:name` — matches `^[a-z][a-z0-9_]{0,47}$`, unique within the plugin;
+    * `:schedule` — a 5-field cron expression (`"0 2 * * *"`), read in the
+      install's timezone (`Platform.Plugins.Jobs.timezone/0`). It is never
+      shown to people;
+    * `:label` — the schedule in plain words for the owner (`"every day at
+      02:00"`), 1 to 120 characters;
+    * `:run` — `(ctx) -> :ok | {:error, String.t()}`, where `ctx` is
+      `%{plugin, job, scheduled_for, late?}`. `late?` is true when the run
+      catches up a time that passed while core was restarting;
+    * `:timeout_ms` — optional, 1_000 to 1_800_000, default 300_000. A run
+      past it is stopped and recorded as timed out.
+  """
+  @type job :: %{
+          required(:name) => String.t(),
+          required(:schedule) => String.t(),
+          required(:label) => String.t(),
+          required(:run) => (map() -> :ok | {:error, String.t()}),
+          optional(:timeout_ms) => pos_integer()
+        }
+
+  @doc """
+  The scheduled jobs a RUNTIME plugin declares (optional, plugin API 1).
+  Core runs each job once per install at each time its schedule names, on
+  whichever node claims that time first in the database
+  (`Platform.Plugins.Jobs`), and records every run. A failing, raising or
+  slow run is recorded and never switches the plugin off. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_jobs/1`; a bad declaration refuses the
+  load with "Invalid job declaration".
+  """
+  @callback jobs() :: [job()]
+
   @optional_callbacks version: 0,
+                      plugin_api: 0,
+                      jobs: 0,
                       children: 0,
                       collections: 0,
                       plugin_tools: 0,

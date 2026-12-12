@@ -44,7 +44,7 @@ defmodule Platform.Access.Roles do
   apply to open sockets is stack position 6.
   """
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, dynamic: 1, dynamic: 2]
 
   alias Platform.Access.{Role, RoleAssignment}
   alias Platform.Accounts.User
@@ -198,6 +198,57 @@ defmodule Platform.Access.Roles do
   end
 
   def unassign(_), do: {:error, :not_found}
+
+  @doc """
+  The ids of the PEOPLE who hold Access role `role_key` in org `org_id`
+  right now: members of that org whose membership's built-in role is
+  `role_key` (`OrgMembership.access_role_key`), plus users assigned the custom
+  role `role_key` in that org. Agents holding a custom role are not
+  included. Sorted, unique. A read; it authorizes nothing.
+
+  This is core's ONE role-to-people query. `Platform.Access.Live` uses
+  `user_ids_holding/1` to notify the holders of a role whose grants changed,
+  and `Platform.Plugins.Inbox` uses this to fan a plugin's item out to a
+  role. Both count custom-role holders: a custom role's assignees hold its
+  grants (`Platform.Access.Scope` reads assignments with the actor's grants),
+  so they are affected by a grant change on it exactly as they are reached
+  by an item sent to it.
+  """
+  @spec user_ids_holding(binary(), String.t()) :: [binary()]
+  def user_ids_holding(org_id, role_key) when is_binary(org_id) and is_binary(role_key),
+    do: user_ids_holding([{org_id, role_key}])
+
+  @doc """
+  `user_ids_holding/2` for several `{org_id, role_key}` pairs at once: the
+  union of their holders, in one query per table. `[]` for no pairs.
+  """
+  @spec user_ids_holding([{binary(), String.t()}]) :: [binary()]
+  def user_ids_holding([]), do: []
+
+  def user_ids_holding(pairs) when is_list(pairs) do
+    members =
+      Enum.reduce(pairs, dynamic(false), fn {org_id, key}, acc ->
+        dynamic([m], ^acc or (m.org_id == ^org_id and m.access_role_key == ^key))
+      end)
+
+    assigned =
+      Enum.reduce(pairs, dynamic(false), fn {org_id, key}, acc ->
+        dynamic([a], ^acc or (a.org_id == ^org_id and a.role_key == ^key))
+      end)
+
+    built_in = Repo.all(from(m in OrgMembership, where: ^members, select: m.user_id))
+
+    custom =
+      Repo.all(
+        from(a in RoleAssignment,
+          where: a.principal_type == "user",
+          where: ^assigned,
+          select: a.principal_id
+        )
+      )
+
+    Enum.sort(Enum.uniq(built_in ++ custom))
+  end
 
   @doc "Every assignment naming `principal`, oldest first. `[]` for an unknown principal shape."
   @spec list_assignments_for(principal()) :: [RoleAssignment.t()]

@@ -243,7 +243,14 @@ defmodule PlatformWeb.AdminPluginsLiveSkillsTest do
 
     html =
       rendered_to_string(
-        AdminPluginsLive.render(%{enabled?: true, env_var: "PLATFORM_PLUGINS_DIR", rows: [row]})
+        AdminPluginsLive.render(%{
+          enabled?: true,
+          env_var: "PLATFORM_PLUGINS_DIR",
+          rows: [row],
+          # Task 01a25b38 stage 4: the header's API line and live region.
+          api_version: 1,
+          announce: nil
+        })
       )
 
     [count] =

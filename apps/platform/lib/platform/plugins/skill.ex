@@ -126,7 +126,7 @@ defmodule Platform.Plugins.Skill do
     - `rail_items/0`: destinations in More. `def rail_items, do: [%{key: :hello, label: "Hello", path: "/m/hello", hero_icon: "hero-puzzle-piece", cluster: :working, root_only?: false}]`
     - `routes/0`: HTTP routes under `/api/ext/<prefix>/`, with NO session and NO authentication from core; your plug authenticates and halts. `def routes, do: []`
     - `live_pages/0`: LiveView pages under `/m/<prefix>`, inside core's signed-in shell. `def live_pages, do: [%{prefix: "hello", live_view: Plugins.Hello.Page, title: "Hello", module: :hello, permission: "inbox.read"}]`
-    - `inbox_kinds/0`: inbox item kinds the plugin emits. `def inbox_kinds, do: []`
+    - `inbox_kinds/0`: inbox item kinds the plugin emits, each `%{kind, source_type, label, icon, stays_listed_on_open}` plus optional `push: true` to also send a push titled with the plugin's name. Publish items only through `Platform.Plugins.Inbox.publish/2` (`%{kind, key, to, title}`, `to` being `{:user, id}`, `{:role, key}` or a list of user ids), and change them with `update/4`, `dismiss/4` and `delete/4` by the same key; never call `Platform.Inbox` or subscribe to its topics. External users never receive a plugin's items, and publishing is refused while the plugin's name (its first page's title) is over 24 characters or a core name such as Inbox or Chat. `def inbox_kinds, do: []`
     - `telemetry_handlers/0`: declared but no reader exists yet; implementing it has no effect. `def telemetry_handlers, do: []`
     - `roles/0`: agent roles with their responsibility keys. `def roles, do: []`
     - `responsibility_providers/0`: responsibility features and their handler modules. `def responsibility_providers, do: []`
@@ -135,6 +135,8 @@ defmodule Platform.Plugins.Skill do
     - `calendar_day_entries/4`: page-only entries on the calendar for the viewer's window. `def calendar_day_entries(_user_id, _from, _to, _zone), do: []`
     - `claims_space_goal?/1`: `true` for a chat space whose goal the plugin drives; must not raise. `def claims_space_goal?(_space_id), do: false`
     - `version/0`: the version string the admin's Plugins page shows. `def version, do: "1.0.0"`
+    - `plugin_api/0`: the plugin API version (an integer) the plugin was written for; omit it and core treats the plugin as written for 1. A plugin that needs a newer version than the install has stays off with "Needs plugin API N; this install has M."; one that uses something a later version removed is switched off with "Off since the update to <version>: <what broke>", and a deprecated use shows "Uses <thing>, which the next plugin API removes." while it stays on. `def plugin_api, do: 1`
+    - `jobs/0`: scheduled jobs, each `%{name, schedule, label, run}` (optional `timeout_ms`, 1000 to 1800000, default 300000): `schedule` is a 5-field cron expression read in the install's timezone, `label` the schedule in plain words for the owner ("every day at 02:00"), `run.(ctx)` returns `:ok` or `{:error, message}` with `ctx` `%{plugin, job, scheduled_for, late?}`. Core runs each scheduled time once per install, even on a clustered install, and records every run on the plugin's row; a failing or slow run never switches the plugin off. After a restart only the latest missed time runs (with `late?: true`), and times missed while the plugin was off are not replayed. Never keep a timer in a `children/0` process instead: it runs on every node and loses its clock on restart. `def jobs, do: []`
     - `children/0`: child specs core supervises for the plugin (one supervisor per plugin); a raise or failed start switches the plugin off. `def children, do: []`
     - `collections/0`: the record collections the plugin keeps in `Platform.Plugins.Store` (see below). `def collections, do: []`
     - `plugin_tools/0`: tools the plugin declares, each `%{name, description, input_schema, run}` (optional `timeout_ms`, 100 to 30000, default 10000); only agents seated in the plugin's background spaces (and the plugin's own pages, through `Platform.Plugins.ToolCalls.invoke/4`) can call them, and core validates the arguments against `input_schema` before `run.(args, ctx)` is called. `def plugin_tools, do: []`
@@ -159,6 +161,41 @@ defmodule Platform.Plugins.Skill do
     `phx-disable-with` works in your page: the nested view is a full LiveView
     with its own client view, which swaps in the text on the button or form it
     owns while that event is in flight, as on any core page.
+
+    ## Scheduled jobs, the inbox and the plugin API version
+
+    **Declare `plugin_api/0`.** `def plugin_api, do: 1` says which plugin API
+    your plugin was written for. A plugin that needs a newer one than the
+    install has stays off with "Needs plugin API N; this install has M.", and a
+    core update that removes something you use switches it off saying what
+    broke. Neither stops core.
+
+    **Work on a schedule with `jobs/0`.** Each job is
+    `%{name: "nightly_digest", schedule: "0 2 * * *", label: "every day at 02:00", run: &MyPlugin.Digest.run/1}`.
+    Core runs each scheduled time once per install, even when the install has
+    several nodes, and reads the schedule from the database, so it survives a
+    restart. After a restart only the latest missed time runs, once, with
+    `ctx.late?` true; older missed times are skipped. Times missed while your
+    plugin was off are not replayed: the owner sees "Missed N runs while
+    <Plugin> was off". Return `:ok` or `{:error, "what went wrong"}`; a raise,
+    an exit or a run past `timeout_ms` is recorded too. Every failure is shown
+    to the owner on Admin > Plugins and counted on `/admin`, and it never
+    switches your plugin off. There is no retry within a time: the next try is
+    the next scheduled time. Never keep a timer in a `children/0` process
+    instead.
+
+    **Put items in people's inboxes with `Platform.Plugins.Inbox`.**
+    `Platform.Plugins.Inbox.publish(__MODULE__, %{kind: "digest_ready", key: digest.id, to: {:role, "member"}, title: "Last night's digest is ready"})`
+    returns `{:ok, %{delivered: n}}` or `{:error, reason}`. The kind must be
+    one of your own `inbox_kinds/0`; `key` is your id for the item, and
+    `Platform.Plugins.Inbox.update/4`, `dismiss/4` and `delete/4` find it
+    again by the same key. Core draws your plugin's name on every item; you
+    cannot change it.
+
+    **Never subscribe to core's PubSub topics.** Everything a plugin may
+    consume is a named function in `Platform.Plugins.*`
+    (`Platform.Plugins.Spaces.subscribe/1`, `Platform.Plugins.ToolCalls.subscribe/1`).
+    Core's own topics are not part of the plugin API and change without notice.
 
     ## Showing up in More
 

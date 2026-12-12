@@ -272,12 +272,21 @@ defmodule Platform.Plugins.PrototypeSkill do
     "What is forbidden"), and so does every other plugin: any of them can read
     any background space. Keep nothing there that every plugin may not read.
 
-    **Work on a schedule.** Core has no scheduling callback for plugins. A
-    process from `children/0` could keep a timer, but it runs on every core
-    node of a clustered install and loses its clock on restart, so a timed ask
-    could go out twice or never; a job queue writes to the database, which
-    section "What is forbidden" rules out. Do agent work on request, and list
-    anything the prototype ran on a schedule under what was left out on purpose.
+    **Work on a schedule.** Declare it with the `jobs/0` callback: a cron
+    schedule, a label in plain words and a function. Core runs each scheduled
+    time once per install, bounds it by a timeout and records the run on the
+    plugin's row. The schedule survives a restart; after one, only the latest
+    missed time runs (late), and times missed while the plugin was off are not
+    replayed. A failed run is shown to the owner and never switches the plugin
+    off. Never keep a timer in a process from `children/0` instead: it runs on
+    every core node of a clustered install and loses its clock on restart, so
+    a timed ask could go out twice or never.
+
+    **Tell people.** What the prototype showed as a notification becomes an
+    inbox item: `Platform.Plugins.Inbox.publish/2` with one of the plugin's own
+    `inbox_kinds/0`, to a person or a role. Core draws the plugin's name on it.
+    Declare `plugin_api/0` too. Never subscribe to core's PubSub topics:
+    everything a plugin consumes is a named function in `Platform.Plugins.*`.
 
     For the Reading list: the canned "Summary" becomes one background space per
     book (key `book-<id>`), the agent the install picks, a declared tool
@@ -752,8 +761,9 @@ defmodule Platform.Plugins.PrototypeSkill do
 
     Left out on purpose:
 
-    - **Scheduled check-ins.** Core has no scheduling callback for plugins (see
-      "Work on a schedule" above), so the coach answers on request only.
+    - **Scheduled check-ins.** Left out to keep the example small: the coach
+      answers on request only. A `jobs/0` job could send them (see "Work on a
+      schedule" above).
     - **Editing and deleting plans.** The prototype showed neither.
     '''
   end

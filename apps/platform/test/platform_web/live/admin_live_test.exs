@@ -185,4 +185,22 @@ defmodule PlatformWeb.AdminLiveTest do
     assert render(view) =~ "data-admin-card"
     assert Process.alive?(view.pid)
   end
+
+  # Task 01a25b38 stage 4: the one rolling Plugins notice (canvas N1-N3b).
+  test "the Plugins notice counts off plugins and failed jobs, each with its own plural" do
+    assert PlatformWeb.AdminLive.plugins_notice_line(0, 0) == nil
+    assert PlatformWeb.AdminLive.plugins_notice_line(1, 0) == "1 plugin is off. See Plugins."
+    assert PlatformWeb.AdminLive.plugins_notice_line(2, 0) == "2 plugins are off. See Plugins."
+    assert PlatformWeb.AdminLive.plugins_notice_line(0, 1) == "1 job failed. See Plugins."
+    assert PlatformWeb.AdminLive.plugins_notice_line(0, 3) == "3 jobs failed. See Plugins."
+
+    assert PlatformWeb.AdminLive.plugins_notice_line(1, 2) ==
+             "1 plugin is off and 2 jobs failed. See Plugins."
+
+    assert PlatformWeb.AdminLive.plugins_notice_line(2, 1) ==
+             "2 plugins are off and 1 job failed. See Plugins."
+
+    assert PlatformWeb.AdminLive.plugins_notice_line(1, 1) ==
+             "1 plugin is off and 1 job failed. See Plugins."
+  end
 end

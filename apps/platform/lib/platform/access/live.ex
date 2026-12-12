@@ -6,11 +6,7 @@ defmodule Platform.Access.Live do
   builds a fresh scope after the grant transaction commits.
   """
 
-  import Ecto.Query
-
   alias Platform.Access.Change
-  alias Platform.Repo
-  alias Platform.Tenancy.OrgMembership
 
   @spec topic(binary()) :: binary()
   def topic(user_id) when is_binary(user_id), do: "access:user:" <> user_id
@@ -54,17 +50,8 @@ defmodule Platform.Access.Live do
           uniq: true,
           do: {org_id, key}
 
-    case keys do
-      [] ->
-        []
-
-      _ ->
-        condition =
-          Enum.reduce(keys, dynamic(false), fn {org_id, key}, acc ->
-            dynamic([m], ^acc or (m.org_id == ^org_id and m.access_role_key == ^key))
-          end)
-
-        Repo.all(from(m in OrgMembership, where: ^condition, select: m.user_id))
-    end
+    # Core's one role-to-people query (custom-role holders included; see
+    # `Platform.Access.Roles.user_ids_holding/2`).
+    Platform.Access.Roles.user_ids_holding(keys)
   end
 end

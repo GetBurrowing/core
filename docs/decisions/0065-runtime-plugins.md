@@ -1208,6 +1208,141 @@ Measured in headless Chrome with real mouse-wheel events (deltaY 600):
   values and ids, asset digests, plugin load stamps and dev-only HEEx
   annotations.
 
+### 14. Plugin API version
+
+Task 01a25b38 (2026-12-11/12). Code: `Platform.Plugins.Api`,
+`Platform.Plugins.Loader.Checks.check_api/2`, the optional
+`plugin_api/0` callback of `Platform.Extension`.
+
+Decided:
+
+- The plugin API carries ONE integer, `Platform.Plugins.Api.current/0`
+  (1 as of this task, including scheduled jobs and the inbox publish API).
+  A plugin declares the version it was written for with `plugin_api/0`; a
+  plugin that omits it is treated as written for 1, so every plugin that
+  loaded before the callback existed keeps loading.
+- The check is one comparison at load, keyed on the declared number alone,
+  never on who wrote the plugin or how it arrived:
+  - declared above current: the plugin stays off with
+    `Needs plugin API N; this install has M.`;
+  - declared below current, and a version note between the two removes a
+    callback the plugin implements or a core function it calls (read from its
+    compiled modules' imports): off with
+    `Off since the update to <version>: <what breaks>`;
+  - a deprecated use only adds an `:api_warnings` line to the plugin's status
+    (`Uses <thing>, which the next plugin API removes.`), shown on
+    Admin > Plugins.
+- `Platform.Plugins.Api.notes/0` lists, per version, what was removed and
+  deprecated and one plain-words `what_breaks` line for an agent and an
+  owner ("the inbox call changed"), never a signature. Version 1 has none.
+- A missing core call after a core update also names the update
+  (`Off since the update to <version>: Calls <Module.fun/arity>, ...`) when
+  the plugin's last good load ran on a different core build.
+- A core update always goes ahead: nothing here can block boot, an update or a
+  migration on a plugin. A plugin that no longer fits is switched off with a
+  one-line reason, under the failure rule.
+
+Not built, and why: no warning before a pending update applies (canvas
+V1/V1b). The host updater reports only image digests, so core cannot read the
+next release's plugin API before it applies; the Off reason after the update
+is the owner's signal. Semver ranges and per-callback manifests were not
+chosen: one integer is one comparison and works unchanged wherever a plugin
+comes from, and the notes carry the per-change detail.
+
+Must not be ruled out: headquarters-to-location push, plugins declaring the
+API version they require, and a future marketplace. Because the check keys on
+the declared integer and not on authorship, a plugin pushed from headquarters,
+or taken from a marketplace, is checked exactly like one written on the
+install; a plugin that needs a newer API than a location has stays off with a
+reason a later "not installed yet" state can reuse.
+
+### 15. Scheduled jobs
+
+Task 01a25b38 (2026-12-11/12). Code: `Platform.Plugins.Jobs`,
+`Platform.Plugins.Jobs.Ticker`, the optional `jobs/0` callback, table
+`plugin_job_runs`.
+
+Decided:
+
+- A plugin declares jobs with `jobs/0`: a name, a 5-field cron schedule read
+  in the install's timezone, a plain-words label for the owner (the cron
+  string is never shown), a function, and a timeout (default 5 minutes, at
+  most 30). A bad declaration refuses the load with
+  `Invalid job declaration: <job>: <why>`.
+- Each scheduled time runs ONCE per install. A ticker on every node finds a
+  job's latest due time from the database and claims it with an insert that
+  does nothing on conflict (unique on plugin, job and scheduled time); only
+  the node whose insert wins runs it. No leader election, no node-local
+  clock, and no new dependency (no Oban, no Quantum): one table and one ticker
+  are enough.
+- The schedule survives a restart because it is read from the database. After
+  a restart only the most recent missed time runs, once, marked late; older
+  missed times are neither run nor written.
+- While a plugin is off its times are not run and not replayed; Admin >
+  Plugins shows `Missed N runs while <Plugin> was off` until the next run.
+- A run that fails, raises, exits or passes its timeout is recorded and shown
+  to the owner on the plugin's row (and counted in the `/admin` notice); it
+  never switches the plugin off and never reaches the node. No retry within a
+  time: the next try is the next scheduled time. A run whose node died is
+  timed out by any node after its timeout plus a minute. The latest 50 runs
+  per job are kept.
+- Runs happen under a task supervisor of their own, `:brutal_kill` on
+  shutdown, so a job never holds up a shutdown, an update or a migration.
+
+Not built, and why: durable events (a later part of the same ticket) and a
+"Run now" button. Events will claim through the same table rather than add a
+second runner; a rerun button only helps transient faults and the row cannot
+tell which.
+
+Must not be ruled out: headquarters-to-location push, plugins declaring the
+API version they require, and a future marketplace. Jobs are part of plugin
+API 1 and are declared by the plugin itself, so a plugin from any source
+schedules work the same way, and nothing assumes a person installed it.
+
+### 16. Publishing to the inbox
+
+Task 01a25b38 (2026-12-11/12). Code: `Platform.Plugins.Inbox`,
+`Platform.Inbox.push_kinds/0`, `PlatformWeb.Components.PluginSourceTag`.
+
+Decided:
+
+- A plugin publishes only through `Platform.Plugins.Inbox`: `publish/2`,
+  `update/4`, `dismiss/4` and `delete/4`, by a string key the plugin chooses.
+  It passes its own extension module; core resolves the plugin's registered
+  name from the plugins that are on and refuses anything else. Plugins never
+  subscribe to core's internal PubSub topics.
+- Only kinds the plugin's own `inbox_kinds/0` declares; core stamps their
+  `source_type` as `"plugin:<name>"`, so an item still names its plugin after
+  the plugin goes off. The row's `source_id` stays a UUID: core derives a
+  UUIDv5 from the plugin, kind and key. The 255-character title cap stays: a
+  longer title is cut by core, not refused.
+- Recipients: a person, a list of people, or an Access role's current holders
+  in the install's root org (one row each; someone who gains the role later
+  does not get it). External users never receive a plugin's item; agents are
+  not recipients; at most 500 per call.
+- Push is per kind and opt-in (`push: true`), titled with the plugin's name.
+  Mobile's approvals stay core's own list.
+- Every item a plugin puts in front of a person carries the source tag,
+  drawn by core from the registered name; the plugin cannot set, restyle or
+  hide it. Publishing is refused while the plugin's display name is over 24
+  characters or matches a core surface's name or the install's own name, so
+  the tag cannot pose as core. That is checked at publish, not at load, so no
+  plugin already on an install is switched off by it.
+- When a plugin is switched off its items stay, readable, with
+  `<Plugin> is off, so this can't be acted on.`
+
+Not built, and why: actions on items and agent recipients. An action is the
+plugin's code acting with core's full authority in a member's name, and
+Mobile's approval actions cannot act on it; it needs its own decision.
+Per-user plugin permissions (and so the Access panel) and Goals or Social on
+the plugin API are later parts of the ticket.
+
+Must not be ruled out: headquarters-to-location push, plugins declaring the
+API version they require, and a future marketplace. Fan-out resolves a role
+in the root org today; a later `{:role, key, org_id}` for an item pushed from
+headquarters to one location stays possible. The source tag and the
+reserved-name rule are what let a member tell a stranger's plugin from core.
+
 ### Limits of stages 1 to 4
 
 - Each node loads plugins on its own at boot. Since task 01a243c5 stage 2,

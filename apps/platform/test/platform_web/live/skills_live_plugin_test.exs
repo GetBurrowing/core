@@ -90,17 +90,19 @@ defmodule PlatformWeb.SkillsLivePluginTest do
     |> String.trim()
   end
 
-  test "S7: the list tags the plugin's skill \"From Summaries\" and not the org's", %{conn: conn} do
+  # Task 01a25b38 stage 5: the S7 "From <Plugin>" text became the source
+  # tag (canvas 01a265ab, signature element), the same mark inbox items carry.
+  test "S7: the list tags the plugin's skill with its source tag, and not the org's",
+       %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/skills")
+    html = render(view)
 
-    tags =
-      view
-      |> render()
-      |> Floki.parse_document!()
-      |> Floki.find("[data-role='skill-plugin-tag']")
-
-    assert Enum.map(tags, &(&1 |> Floki.raw_html() |> text())) == ["From Summaries"]
-    assert tags |> Floki.raw_html() =~ "text-secondary"
+    tags = html |> Floki.parse_document!() |> Floki.find("[data-role='plugin-source-tag']")
+    assert Enum.map(tags, &(&1 |> Floki.raw_html() |> text())) == ["Summaries"]
+    assert Floki.raw_html(tags) =~ "bg-base-200"
+    assert Floki.raw_html(tags) =~ "whitespace-nowrap"
+    refute html =~ "From Summaries"
+    refute html =~ "skill-plugin-tag"
   end
 
   test "S7: the viewer is read-only, with its line and no Edit or delete", %{conn: conn} do

@@ -369,6 +369,13 @@ defmodule Platform.Application do
          # page a plugin contributes. Reads nothing when the directory is unset.
          Platform.Plugins.Supervisor,
          Platform.Plugins.Loader,
+         # Runtime plugins' scheduled jobs (task 01a25b38 stage 2): one ticker
+         # per node, claiming each scheduled time in the database. Only while
+         # runtime plugins are on; it never blocks the boot.
+         if(Platform.Plugins.Config.enabled?() and flag.(:platform, :start_plugin_jobs, true),
+           do: Platform.Plugins.Jobs.Supervisor,
+           else: []
+         ),
          # Start to serve requests, typically the last entry
          PlatformWeb.Endpoint
        ]))

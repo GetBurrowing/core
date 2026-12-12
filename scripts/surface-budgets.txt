@@ -53,10 +53,24 @@ SUM:chat_messages_hooks 2702
 # Raised 2026-12-05, 652 -> 653 (task 01a246e2 stage 5): swap_in/5 records
 # the first live page's permission in the status (one line); computing it
 # lives in Platform.Plugins.page_access_of/1.
-apps/platform/lib/platform/plugins/loader.ex 653
-SUM:plugins_loader 653
+# Raised 2026-12-12, 653 -> 679 (task 01a25b38, plugin API): the moduledoc
+# names load steps 4a (API version) and 5b (tools and jobs) (7 lines); the
+# check_api/check_jobs calls in the load pipeline and threading the API
+# result into swap_in (status fields plugin_api, api_warnings, on_since);
+# and on_since/1 with its comment (11 lines). Version checks live in
+# Platform.Plugins.Loader.Checks and Platform.Plugins.Api, jobs in
+# Platform.Plugins.Jobs.
+apps/platform/lib/platform/plugins/loader.ex 679
+SUM:plugins_loader 679
 # Added 2026-12-05 (task 01a24683 stage 3): the Inbox context, pinned at its
 # size after its held-update hold-state query moved to
 # Platform.Updates.Holds.states_for/1, so further work on it can only shrink it.
-apps/platform/lib/platform/inbox.ex 1642
-SUM:inbox 1642
+# Raised 2026-12-12, 1642 -> 1695 (task 01a25b38, plugin inbox): push_kinds/0
+# and maybe_push/1 read plugin kinds that declare push: true per call (a
+# switched-off plugin must stop pushing at once, so this cannot be captured
+# elsewhere at compile time) and title the push with the plugin's name;
+# user_ids_for_source/2 and get_owned/2 are two documented Item reads that
+# must stay in the context that owns the schema. Publishing, keys, caps and
+# fan-out live in Platform.Plugins.Inbox.
+apps/platform/lib/platform/inbox.ex 1695
+SUM:inbox 1695

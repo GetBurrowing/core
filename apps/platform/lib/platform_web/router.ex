@@ -1052,6 +1052,7 @@ defmodule PlatformWeb.Router do
       live("/inbox/briefing/:date", InboxLive, :briefing)
       live("/inbox/meeting/:meeting_id", InboxLive, :meeting_briefing)
       live("/inbox/ux/:finding_id", InboxLive, :ux_decision)
+      live("/inbox/plugin/:item_id", InboxLive, :plugin_item)
       live("/tasks", TasksLive, :index)
       # Keep the static module-admin route above the task-id catch-all.
       live("/tasks/pipeline", PipelineLive, :index)

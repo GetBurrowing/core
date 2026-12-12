@@ -61,6 +61,18 @@ defmodule PlatformWeb.Components.InboxItem do
   dismiss X hover). The rail count stays `badge-error` in `IconRail`; this
   component does not render it. The kind badge and the per-item space label
   give each row its taxonomy at a glance.
+
+  ## A runtime plugin's item (task 01a25b38 stage 5, canvas I1-I8)
+
+  A row whose `source_type` is `"plugin:<name>"` leads its meta line with the
+  plugin's source tag (`PlatformWeb.Components.PluginSourceTag`), drawn by
+  core. Its icon is the plugin's declared one, or a puzzle piece, never one of
+  core's kind icons. Its accessible name is `<Plugin>: <title>`, its title
+  takes two lines and then truncates (`line-clamp-2`, with no `block`:
+  Tailwind emits `.block` after `.line-clamp-2`, so it would win), and while its plugin is
+  off it carries one quiet line, `<Plugin> is off, so this can't be acted
+  on.` An item a plugin sent to everyone holding a role looks the same as one
+  sent to a person.
   """
 
   use Phoenix.Component
@@ -68,35 +80,44 @@ defmodule PlatformWeb.Components.InboxItem do
   import PlatformWeb.CoreComponents, only: [icon: 1]
 
   alias Platform.Inbox.Item
+  alias PlatformWeb.Components.PluginSourceTag
   alias PlatformWeb.Components.UpdateHeldRow
 
-  attr :id, :string, required: true, doc: ~s(dom id, "inbox-item-<item.id>")
-  attr :item, Item, required: true
+  attr(:id, :string, required: true, doc: ~s(dom id, "inbox-item-<item.id>"))
+  attr(:item, Item, required: true)
 
-  attr :space_label, :string,
+  attr(:space_label, :string,
     default: nil,
     doc: "Space label for chat_mention rows (grouping cue); nil for other kinds."
+  )
 
-  attr :selectable, :boolean,
+  attr(:selectable, :boolean,
     default: false,
     doc: "Render the leftmost select checkbox."
+  )
 
-  attr :selected, :boolean, default: false, doc: "Checked state of the select checkbox."
+  attr(:selected, :boolean, default: false, doc: "Checked state of the select checkbox.")
 
-  attr :update_hold, :map,
+  attr(:update_hold, :map,
     default: nil,
     doc: "An `update_held` row's hold state (`Platform.Inbox.update_hold_states/1`)."
+  )
 
   def inbox_item(assigns) do
     hold = Map.get(assigns, :update_hold)
     {fault, body} = UpdateHeldRow.split_body(assigns.item, hold)
+
+    plugin = PluginSourceTag.plugin(assigns.item)
 
     assigns =
       put_assigns(assigns,
         update_hold: hold,
         fault: fault,
         body: body,
-        held_action?: assigns.item.kind == "update_held" and UpdateHeldRow.open?(hold)
+        held_action?: assigns.item.kind == "update_held" and UpdateHeldRow.open?(hold),
+        plugin: plugin,
+        plugin_label: plugin && PluginSourceTag.display_name(plugin),
+        plugin_off?: plugin != nil and not PluginSourceTag.on?(plugin)
       )
 
     ~H"""
@@ -133,15 +154,17 @@ defmodule PlatformWeb.Components.InboxItem do
           if(@selectable, do: "pl-3", else: "pl-4")
         ]}
         data-role="inbox-item-open"
+        aria-label={@plugin && PluginSourceTag.accessible_name(@plugin, @item.title)}
       >
         <span class="min-w-0 flex-1">
           <span class="flex flex-wrap items-center gap-2">
+            <PluginSourceTag.plugin_source_tag :if={@plugin} name={@plugin_label} />
             <span
               class="inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-subtle"
               data-role="inbox-item-kind"
             >
               <.icon
-                name={kind_icon(@item.kind)}
+                name={if @plugin, do: PluginSourceTag.icon(@item), else: kind_icon(@item.kind)}
                 class={["size-3.5", UpdateHeldRow.icon_tone(@item, @update_hold)]}
               />
               {kind_label(@item.kind)}
@@ -174,8 +197,10 @@ defmodule PlatformWeb.Components.InboxItem do
 
           <span
             class={[
-              "mt-1 block text-sm text-base-content",
-              UpdateHeldRow.title_fit(@item),
+              if(@plugin,
+                do: "mt-1 min-w-0 line-clamp-2 break-words text-sm text-base-content",
+                else: ["mt-1 block text-sm text-base-content", UpdateHeldRow.title_fit(@item)]
+              ),
               if(unread?(@item), do: "font-semibold", else: "font-normal")
             ]}
             data-role="inbox-item-title"
@@ -196,6 +221,14 @@ defmodule PlatformWeb.Components.InboxItem do
             class="mt-0.5 block line-clamp-2 text-sm text-base-content"
           >
             {@body}
+          </span>
+
+          <span
+            :if={@plugin_off?}
+            class="mt-0.5 block text-sm text-subtle"
+            data-role="inbox-item-plugin-off"
+          >
+            {PluginSourceTag.off_line(@plugin)}
           </span>
 
           <span

@@ -218,10 +218,39 @@ defmodule Platform.Extensions do
   @doc """
   Every extension's inbox kinds (`inbox_kinds/0` is optional), in
   configuration order (see `t:Platform.Extension.inbox_kind/0`).
+
+  A RUNTIME plugin's kinds (task 01a25b38 stage 3) have their
+  `:source_type` set to `"plugin:<name>"`, whatever the plugin declared, and
+  carry `:plugin`, the plugin's name, as rail items do. A row then names its
+  plugin even after the plugin goes off and its kind is no longer
+  registered. Build-time modules' kinds are passed through unchanged.
   """
   @spec inbox_kinds() :: [Platform.Extension.inbox_kind()]
   def inbox_kinds do
-    Enum.flat_map(list(), &ext_inbox_kinds/1)
+    builtin_kinds = Enum.flat_map(builtins(), &ext_inbox_kinds/1)
+
+    plugin_kinds =
+      Enum.flat_map(Platform.Plugins.Registry.active_entries(), fn {name, ext} ->
+        for kind <- plugin_inbox_kinds(ext),
+            do: Map.merge(kind, %{source_type: "plugin:" <> name, plugin: name})
+      end)
+
+    builtin_kinds ++ plugin_kinds
+  end
+
+  # A plugin's callback is the plugin's code: a raise contributes nothing.
+  defp plugin_inbox_kinds(ext) do
+    case ext_inbox_kinds(ext) do
+      kinds when is_list(kinds) ->
+        Enum.filter(kinds, &match?(%{kind: kind} when is_binary(kind), &1))
+
+      _ ->
+        []
+    end
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
   end
 
   @doc """
