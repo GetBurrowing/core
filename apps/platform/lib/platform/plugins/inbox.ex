@@ -46,7 +46,8 @@ defmodule Platform.Plugins.Inbox do
   (and its push is titled with it), so the name may not pose as core:
   `publish/2` refuses while the plugin's display name
   (`Platform.Plugins.display_name/1`) is over 24 characters or matches one of
-  `reserved_names/0`, ignoring case and spaces. This is checked when the
+  `reserved_names/0` (core's surfaces and this install's own name), ignoring
+  case and spaces. This is checked when the
   plugin publishes, not when it loads, so it never switches a plugin off.
 
   ## Push
@@ -67,16 +68,33 @@ defmodule Platform.Plugins.Inbox do
   @max_recipients 500
   @key_max 200
   @name_max 24
-  @reserved ~w(Burrow Kobo Inbox Approvals Chat Tasks Goals Social Meetings Admin Updates Plugins Calendar Agents)
+  # Core's own names. The install's own name is added at publish time from
+  # the database (the root org), never written here: an install's identity
+  # belongs in its database or config, not in the public tree.
+  @reserved ~w(Burrow Inbox Approvals Chat Tasks Goals Social Meetings Admin Updates Plugins Calendar Agents)
   # The UUID namespace a plugin item's source id is derived in.
   @namespace Ecto.UUID.dump!("7d0b4c38-3a4e-5c55-9f2e-4b1f1c2e9a61")
 
   @typedoc "Who a published item reaches (see the moduledoc)."
   @type recipients :: {:user, binary()} | {:role, String.t()} | [binary()]
 
-  @doc "The names a plugin's display name may not match, ignoring case and spaces."
+  @doc """
+  The names a plugin's display name may not match, ignoring case and
+  spaces: core's own surfaces, then this install's own name (its root org's
+  name) and any names in `config :platform, :plugins_reserved_names`. Read
+  per call.
+  """
   @spec reserved_names() :: [String.t()]
-  def reserved_names, do: @reserved
+  def reserved_names do
+    install = install_name()
+
+    configured =
+      for name <- List.wrap(Application.get_env(:platform, :plugins_reserved_names, [])),
+          is_binary(name),
+          do: name
+
+    Enum.uniq(@reserved ++ install ++ configured)
+  end
 
   @doc "The most recipients one `publish/2` may reach."
   @spec max_recipients() :: pos_integer()
@@ -222,7 +240,7 @@ defmodule Platform.Plugins.Inbox do
          "The plugin's name #{inspect(trimmed)} is over #{@name_max} characters; " <>
            "shorten its first page's title to publish."}
 
-      reserved = Enum.find(@reserved, &(fold(&1) == folded)) ->
+      reserved = Enum.find(reserved_names(), &(fold(&1) == folded)) ->
         {:error,
          "The plugin's name #{inspect(trimmed)} is reserved for #{reserved} in core; " <>
            "rename its first page to publish."}
@@ -230,6 +248,15 @@ defmodule Platform.Plugins.Inbox do
       true ->
         :ok
     end
+  end
+
+  defp install_name do
+    case Platform.Tenancy.get_root_org() do
+      %{name: name} when is_binary(name) and name != "" -> [name]
+      _ -> []
+    end
+  rescue
+    _ -> []
   end
 
   defp fold(name), do: name |> String.downcase() |> String.replace(~r/\s+/u, "")

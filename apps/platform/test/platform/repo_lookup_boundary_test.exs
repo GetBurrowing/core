@@ -535,6 +535,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`ensure_system_participant/3` pins `space_id: space.id` (a loaded %Space{} matched on `kind: \"background\"`, its primary key) and `participant_id`, which `Platform.Plugins.Spaces` formats as 8-4-4-4-12 hex from a SHA-256 digest; neither value comes from a caller"},
     {"platform/plugins/tool_calls.ex", :platform_uuid_guard, "-", 2, :must_cast,
      "task 01a249a1 stage 1: `plugin_space/2` guards the caller's `space_id` (an agent's tool argument from stage 2 on) before `Repo.get(Space)`, and `uuid_or_nil/1` guards the audit row's `actor_id` (an Ecto.UUID column) before it is written; a malformed space id is the identical `not_in_plugin_space` refusal, a malformed actor id is stored as nil"},
+    {"platform/plugins/inbox.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a25b38 stage 3: `who/4` guards the user id a plugin passes to `dismiss/4` / `delete/4`, and `checked/2` guards every recipient id `publish/2` is given, before either reaches a query on a uuid column; a malformed id is the readable refusal `Not a person: <id>`, never a raised CastError"},
     {"platform/plugins/tool_calls.ex", :get, "Space", 1, :must_cast,
      "task 01a249a1 stage 1: `plugin_space/2` reaches `Repo.get(Space, space_id)` only after Platform.UUID.valid?/1 accepted the caller's `space_id`; a malformed id is nil and the call is refused `not_in_plugin_space`, never raised"},
     {"platform/plugins/directory/publisher.ex", :get!, "Publish", 1, :safe_internal,

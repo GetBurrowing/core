@@ -17,7 +17,7 @@ defmodule Platform.Plugins.InboxTest do
     3. a kind check that accepts any registered kind: "another plugin's kind
        or a core kind is refused" fails;
     4. checking the reserved names case-sensitively or without folding
-       spaces: the `" kobo "` case publishes.
+       spaces: the spaced, lower-cased install name case publishes.
 
   NOT async: the plugin registry and the notifications module are
   node-wide.
@@ -316,7 +316,15 @@ defmodule Platform.Plugins.InboxTest do
   describe "the plugin's name on its items" do
     test "a reserved or over-long display name is refused at publish; the plugin stays on",
          %{alice: alice} do
-      for title <- ["Inbox", " kobo ", "Up dates", String.duplicate("a", 25)] do
+      # The install's own name, spaced out and in another case: folded before
+      # the comparison.
+      acme_org_id()
+      install = Platform.Tenancy.get_root_org().name
+
+      spaced =
+        " " <> (install |> String.downcase() |> String.graphemes() |> Enum.join(" ")) <> " "
+
+      for title <- ["Inbox", " inbox ", "Up dates", spaced, String.duplicate("a", 25)] do
         Application.put_env(:platform, :digest_fixture_title, title)
         assert {:error, reason} = ready({:user, alice.id})
         assert reason =~ "The plugin's name"
@@ -329,10 +337,18 @@ defmodule Platform.Plugins.InboxTest do
       assert {:ok, %{delivered: 1}} = ready({:user, alice.id})
     end
 
-    test "reserved_names/0 lists core's surfaces" do
+    test "reserved_names/0 lists core's surfaces, this install's name and configured names" do
+      acme_org_id()
+      Application.put_env(:platform, :plugins_reserved_names, ["Headquarters"])
+      on_exit(fn -> Application.delete_env(:platform, :plugins_reserved_names) end)
+      names = Inbox.reserved_names()
+
       for name <-
-            ~w(Burrow Kobo Inbox Approvals Chat Tasks Goals Social Meetings Admin Updates Plugins Calendar Agents),
-          do: assert(name in Inbox.reserved_names())
+            ~w(Burrow Inbox Approvals Chat Tasks Goals Social Meetings Admin Updates Plugins Calendar Agents),
+          do: assert(name in names)
+
+      assert Platform.Tenancy.get_root_org().name in names
+      assert "Headquarters" in names
     end
   end
 end
