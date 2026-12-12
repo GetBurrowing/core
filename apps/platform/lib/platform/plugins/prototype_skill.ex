@@ -272,12 +272,12 @@ defmodule Platform.Plugins.PrototypeSkill do
     "What is forbidden"), and so does every other plugin: any of them can read
     any background space. Keep nothing there that every plugin may not read.
 
-    **Work on a schedule.** Core has no scheduling callback for plugins. A
-    process from `children/0` could keep a timer, but it runs on every core
-    node of a clustered install and loses its clock on restart, so a timed ask
-    could go out twice or never; a job queue writes to the database, which
-    section "What is forbidden" rules out. Do agent work on request, and list
-    anything the prototype ran on a schedule under what was left out on purpose.
+    **Work on a schedule.** Declare it with the `jobs/0` callback: a cron
+    schedule, a label in plain words and a function. Core runs each scheduled
+    time once per install, bounds it by a timeout and records the run on the
+    plugin's row. Never keep a timer in a process from `children/0` instead:
+    it runs on every core node of a clustered install and loses its clock on
+    restart, so a timed ask could go out twice or never.
 
     For the Reading list: the canned "Summary" becomes one background space per
     book (key `book-<id>`), the agent the install picks, a declared tool
@@ -752,8 +752,9 @@ defmodule Platform.Plugins.PrototypeSkill do
 
     Left out on purpose:
 
-    - **Scheduled check-ins.** Core has no scheduling callback for plugins (see
-      "Work on a schedule" above), so the coach answers on request only.
+    - **Scheduled check-ins.** Left out to keep the example small: the coach
+      answers on request only. A `jobs/0` job could send them (see "Work on a
+      schedule" above).
     - **Editing and deleting plans.** The prototype showed neither.
     '''
   end

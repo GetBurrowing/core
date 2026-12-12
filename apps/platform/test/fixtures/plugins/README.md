@@ -48,6 +48,10 @@ test time. Each fixture is generic; core names no real plugin.
   callback or a call. `test/platform/plugins/api_test.exs`.
 - `api_future` — declares `plugin_api/0` = 99; the loader keeps it off with
   "Needs plugin API 99; this install has 1."
+- `digest` — declares two scheduled jobs (`jobs/0`), `nightly_digest` and
+  `fails` (timeout 1 s), both at 02:00 daily. Each run calls the function in
+  `:digest_fixture_hook`, so a test decides what it returns.
+  `test/platform/plugins/jobs_test.exs`.
 - `clash` — claims a core tool name (`skill_list`).
 - `crashing` — its `children/0` raises.
 - `outside` — declares a core module outside its `Plugins.Outside` namespace.

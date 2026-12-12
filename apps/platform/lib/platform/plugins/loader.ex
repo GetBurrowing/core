@@ -28,6 +28,8 @@ defmodule Platform.Plugins.Loader do
        versions (`Platform.Plugins.Store.upgrade_collections/2`), one
        transaction per collection; a failing step switches it off with
        `Data upgrade failed: <collection> version N -> N+1`;
+    5b. its declared tools and jobs are well formed (`check_tools/1`,
+       `check_jobs/1`); the jobs then run from `Platform.Plugins.Jobs.Ticker`;
     6. the plugin's `children/0`, if any, start under `Platform.Plugins.Supervisor`;
     7. the plugin is added to `Platform.Plugins.Registry`'s active list.
 
@@ -345,6 +347,7 @@ defmodule Platform.Plugins.Loader do
          :ok <- Checks.check_contract(module),
          {:ok, api} <- Checks.check_api(module, beams),
          :ok <- Checks.check_tools(module),
+         :ok <- Checks.check_jobs(module),
          :ok <- Checks.check_clashes(name, module),
          :ok <- upgrade_data(name, module),
          {:ok, children_pid} <- start_children(name, module, previous) do
@@ -440,6 +443,7 @@ defmodule Platform.Plugins.Loader do
         api_warnings: api.api_warnings,
         page_access: Platform.Plugins.page_access_of(module),
         loaded_at: DateTime.utc_now(),
+        on_since: on_since(name),
         attempted_at: DateTime.utc_now(),
         core_commit: Platform.BuildInfo.commit()
       })
@@ -448,6 +452,17 @@ defmodule Platform.Plugins.Loader do
     if previous, do: broadcast(name, :reloaded)
     Logger.info("[Plugins] #{name} is on (#{inspect(module)})")
     :ok
+  end
+
+  # When the plugin came on: kept across a reload and across a restart of
+  # core (the stored status says it was on), reset when it comes back on
+  # after being off. `Platform.Plugins.Jobs` runs no time before it, so a
+  # plugin's jobs never replay the time it was off.
+  defp on_since(name) do
+    case Registry.status(name) do
+      %{status: :on, on_since: %DateTime{} = at} -> at
+      _ -> DateTime.utc_now()
+    end
   end
 
   defp fail(name, previous, reason, text, stage) do
@@ -530,6 +545,7 @@ defmodule Platform.Plugins.Loader do
         plugin_api: nil,
         api_warnings: [],
         loaded_at: nil,
+        on_since: nil,
         attempted_at: nil,
         core_commit: nil,
         last_changed_by: nil

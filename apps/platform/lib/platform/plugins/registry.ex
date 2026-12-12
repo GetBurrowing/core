@@ -26,6 +26,9 @@ defmodule Platform.Plugins.Registry do
       successful load (`plugin_api/0`, 1 when omitted; `Platform.Plugins.Api`),
       and `:api_warnings`, one `Uses <thing>, which the next plugin API
       removes.` line per deprecated thing it uses (empty when none);
+    * `:on_since` — when the plugin last came on: kept across reloads and
+      restarts of core, reset when it comes back on after being off
+      (`Platform.Plugins.Jobs` runs none of its jobs' times before it);
     * `:last_changed_by` — who last changed the plugin's files, when known;
     * `:page_access` — `%{permission:, guest_admissible:}` of the plugin's
       first live page, set at each successful load and kept while it is off
@@ -226,6 +229,7 @@ defmodule Platform.Plugins.Registry do
       "plugin_api" => status[:plugin_api],
       "api_warnings" => List.wrap(status[:api_warnings]),
       "loaded_at" => iso(status[:loaded_at]),
+      "on_since" => iso(status[:on_since]),
       "attempted_at" => iso(status[:attempted_at]),
       "core_commit" => status[:core_commit],
       "last_changed_by" => status[:last_changed_by],
@@ -263,6 +267,7 @@ defmodule Platform.Plugins.Registry do
         end,
       api_warnings: Enum.filter(List.wrap(body["api_warnings"]), &is_binary/1),
       loaded_at: from_iso(body["loaded_at"]),
+      on_since: from_iso(body["on_since"]),
       attempted_at: from_iso(body["attempted_at"]),
       core_commit: body["core_commit"],
       last_changed_by: body["last_changed_by"],

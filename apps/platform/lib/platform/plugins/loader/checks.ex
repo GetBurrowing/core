@@ -605,6 +605,120 @@ defmodule Platform.Plugins.Loader.Checks do
 
   defp tool_timeout_problem(_tool), do: nil
 
+  # ── Declared jobs ────────────────────────────────────────────────────
+
+  @job_name ~r/^[a-z][a-z0-9_]{0,47}$/
+  @label_max 120
+  @job_timeout_range 1_000..1_800_000
+
+  @doc """
+  Checks `module.jobs/0` when the module implements it: a list of
+  declarations, each with a valid unique name, a 5-field cron `schedule`
+  (`Platform.Responsibilities.Cron.parse/1`), a non-blank `label` of at most
+  #{@label_max} characters, a `run` fun of arity 1 and, when given, a
+  `timeout_ms` in #{inspect(@job_timeout_range)}. A module without the
+  callback passes. The reason names the first bad job:
+  `Invalid job declaration: <job>: <why>`.
+  """
+  @spec check_jobs(module()) :: :ok | {:error, String.t(), String.t(), :compiled}
+  def check_jobs(module) do
+    if function_exported?(module, :jobs, 0) do
+      case declared_job_problems(module) do
+        [] ->
+          :ok
+
+        [{label, why} | _] = problems ->
+          {:error, "Invalid job declaration: #{label}: #{why}",
+           "#{inspect(module)}.jobs/0: " <>
+             Enum.map_join(problems, "; ", fn {l, w} -> "#{l}: #{w}" end) <> ".", :compiled}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp declared_job_problems(module) do
+    job_problems(module.jobs())
+  rescue
+    error -> [{"jobs/0", "raised " <> Exception.message(error)}]
+  catch
+    kind, reason -> [{"jobs/0", "#{kind} #{inspect(reason, limit: 5)}"}]
+  end
+
+  defp job_problems(jobs) when is_list(jobs) do
+    {problems, _seen} =
+      jobs
+      |> Enum.with_index()
+      |> Enum.reduce({[], MapSet.new()}, fn {job, index}, {acc, seen} ->
+        label = job_label(job, index)
+        name = is_map(job) && Map.get(job, :name)
+        dup = if is_binary(name) and MapSet.member?(seen, name), do: [{label, "duplicate name"}]
+        seen = if is_binary(name), do: MapSet.put(seen, name), else: seen
+        {acc ++ (dup || []) ++ Enum.map(job_problem(job), &{label, &1}), seen}
+      end)
+
+    problems
+  end
+
+  defp job_problems(other),
+    do: [{"jobs/0", "must return a list of job declarations, got #{inspect(other, limit: 5)}"}]
+
+  defp job_label(%{name: name}, _index) when is_binary(name), do: name
+  defp job_label(_job, index), do: "job at position #{index + 1}"
+
+  defp job_problem(job) when is_map(job) do
+    Enum.flat_map(
+      [
+        &job_name_problem/1,
+        &job_schedule_problem/1,
+        &job_label_problem/1,
+        &job_run_problem/1,
+        &job_timeout_problem/1
+      ],
+      fn check -> List.wrap(check.(job)) end
+    )
+  end
+
+  defp job_problem(other), do: ["is not a map: #{inspect(other, limit: 5)}"]
+
+  defp job_name_problem(%{name: name}) when is_binary(name) do
+    unless Regex.match?(@job_name, name), do: "name must match #{Regex.source(@job_name)}"
+  end
+
+  defp job_name_problem(_job), do: "name must be a string matching #{Regex.source(@job_name)}"
+
+  defp job_schedule_problem(%{schedule: schedule}) when is_binary(schedule) do
+    case Platform.Responsibilities.Cron.parse(schedule) do
+      {:ok, _spec} -> nil
+      {:error, _reason} -> "schedule is not a 5-field cron expression"
+    end
+  end
+
+  defp job_schedule_problem(_job), do: "schedule must be a 5-field cron expression string"
+
+  defp job_label_problem(%{label: label}) when is_binary(label) do
+    cond do
+      String.trim(label) == "" -> "label is blank"
+      String.length(label) > @label_max -> "label is over #{@label_max} characters"
+      true -> nil
+    end
+  end
+
+  defp job_label_problem(_job), do: "label must be a string"
+
+  defp job_run_problem(%{run: run}) when is_function(run, 1), do: nil
+  defp job_run_problem(_job), do: "run must be a function of arity 1"
+
+  defp job_timeout_problem(%{timeout_ms: ms}) when is_integer(ms) do
+    unless ms in @job_timeout_range,
+      do: "timeout_ms must be #{@job_timeout_range.first} to #{@job_timeout_range.last}"
+  end
+
+  defp job_timeout_problem(%{timeout_ms: _}),
+    do: "timeout_ms must be an integer, #{@job_timeout_range.first} to #{@job_timeout_range.last}"
+
+  defp job_timeout_problem(_job), do: nil
+
   @doc false
   def check_clashes(name, module) do
     others = for {n, m} <- Registry.active_entries(), n != name, do: m

@@ -299,8 +299,9 @@ defmodule Platform.Plugins.PrototypeSkillContractTest do
       assert text =~ ~s|Your plugin runs with core's full authority (section "What is forbidden")|
     end
 
-    test "says core has no scheduler and leaves scheduled work out" do
-      assert agent_work() =~ "Core has no scheduling callback for plugins."
+    test "teaches jobs/0 for scheduled work, never a children/0 timer, and leaves check-ins out" do
+      assert agent_work() =~ "Declare it with the `jobs/0` callback"
+      assert agent_work() =~ "Never keep a timer in a process from `children/0` instead"
       left_out = flat(section(PrototypeSkill.body(), @practice_heading))
       assert left_out =~ "**Scheduled check-ins.**"
     end
