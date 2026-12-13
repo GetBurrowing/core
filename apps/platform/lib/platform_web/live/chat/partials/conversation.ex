@@ -116,6 +116,9 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
   # subtitle.
   attr(:space_sheet, :any, default: nil)
   attr(:agent_status, :any, default: nil)
+  # Task 01a270ac stage 2: the header listening eye,
+  # `AgentsSheetHooks.listening_eye/3` (nil = no eye, no caption, no gap).
+  attr(:listening_eye, :map, default: nil)
 
   @doc """
   The conversation `<header>`. Phone: back link, the title button into the
@@ -191,10 +194,33 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
               <span class="min-w-0 truncate font-semibold">{title}</span>
               <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
             </span>
-            <span class="truncate text-xs text-subtle" data-role="space-title-subtitle">
-              {space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
+            <span
+              class="flex min-w-0 overflow-hidden text-xs text-subtle"
+              data-role="space-title-subtitle"
+            >
+              <%!-- E2b on the phone (task 01a270ac stage 4): the caption
+                   needs both state words whole, so "N people" steps aside
+                   and the caption keeps its full width. --%>
+              <span class={
+                cond do
+                  is_nil(@listening_eye) -> "min-w-0 truncate"
+                  two_clause_caption?(@listening_eye) -> "hidden"
+                  true -> "shrink-0"
+                end
+              }>
+                {space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
+              </span>
+              <.listening_eye_caption
+                :if={@listening_eye}
+                eye={@listening_eye}
+                fit={two_clause_caption?(@listening_eye)}
+              />
             </span>
           </button>
+          <%!-- The listening eye (task 01a270ac stage 2): a SIBLING of the
+               title button, never inside it, so its tap never opens the
+               space sheet. --%>
+          <.listening_eye :if={@listening_eye} eye={@listening_eye} surface={:phone} />
           <%!-- The compact mobile scope pill that sat here moved to the space
                sheet's Scope row (task 01a1557a-8a6d stage 3), with the same
                masked label and the same `scope_filter` event. --%>
@@ -222,6 +248,7 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
               <span class="min-w-0 truncate">{desktop_title}</span>
               <.icon name="hero-chevron-down" class="size-3.5 shrink-0" />
             </button>
+            <.listening_eye :if={@listening_eye} eye={@listening_eye} surface={:desktop} />
             <%!-- DECISION (task 01a0b491, stage 4): `topic` is SUPPRESSED
                  while a goal renders. Two strings answering "what is this
                  space about" will diverge, and the goal is the one with an
@@ -229,8 +256,14 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
                  goal REPLACES the topic, and on every space without a goal
                  the topic shows as it always did. `desktop_subtitle/5`
                  carries the rule. --%>
-            <small class="ml-2 min-w-0 truncate text-sm text-subtle" data-role="chat-subtitle">
-              {desktop_subtitle(@active_space, @space_participants, @user_id, @goal_panel)}
+            <small
+              class="ml-2 flex min-w-0 items-baseline text-sm text-subtle"
+              data-role="chat-subtitle"
+            >
+              <span class="min-w-0 truncate">
+                {desktop_subtitle(@active_space, @space_participants, @user_id, @goal_panel)}
+              </span>
+              <.listening_eye_caption :if={@listening_eye} eye={@listening_eye} />
             </small>
           </h1>
           <span class="flex-1"></span>
@@ -319,6 +352,107 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
     </header>
     """
   end
+
+  # ── Listening eye (task 01a270ac stage 2) ───────────────────────────────
+  # Design canvas 01a270b4-6af5 rev 1: E1 open eye in `primary`, E2/E2b
+  # slashed eye in `secondary`, both on a `base-300` desktop hover ground.
+  # The click (`listening_eye_toggle`) carries the participant id of the agent
+  # drawn, so it acts on the agent the person saw. Stable ids per surface
+  # keep the same button patched, never re-rendered.
+
+  attr(:eye, :map, required: true)
+  attr(:surface, :atom, required: true, values: [:phone, :desktop])
+
+  defp listening_eye(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={"listening-eye-#{@surface}"}
+      data-role="listening-eye"
+      data-eye-state={if @eye.silenced, do: "slashed", else: "open"}
+      phx-click="listening_eye_toggle"
+      phx-value-participant_id={@eye.participant_id}
+      aria-pressed={to_string(@eye.silenced)}
+      aria-label={eye_label(@eye)}
+      title={eye_tooltip(@eye)}
+      class={[
+        "relative flex size-8 shrink-0 items-center justify-center rounded-field focus-visible-ring lg:hover:bg-base-300 [&.phx-click-loading]:pointer-events-none",
+        if(@surface == :phone,
+          do:
+            "-ml-0.5 mr-3 after:absolute after:inset-y-[-6px] after:left-0 after:right-[-12px] after:content-['']",
+          else: "ml-1"
+        ),
+        if(@eye.silenced, do: "text-secondary", else: "text-primary")
+      ]}
+    >
+      <span
+        class={[if(@eye.silenced, do: "hero-eye-slash", else: "hero-eye"), "size-5"]}
+        aria-hidden="true"
+      >
+      </span>
+    </button>
+    """
+  end
+
+  attr(:eye, :map, required: true)
+  # Phone E2b: the caption leads the subtitle (no "·" lead-in, the prefix is
+  # hidden) and does not shrink below its own content; its names truncate
+  # inside it, up to the subtitle's width.
+  attr(:fit, :boolean, default: false)
+
+  # The caption says WHO; the glyph says whether. `aria-hidden` because the
+  # eye button's name and `aria-pressed` already carry it. Only agent names
+  # truncate; the state words stay whole.
+  defp listening_eye_caption(assigns) do
+    ~H"""
+    <span
+      data-role="listening-eye-caption"
+      aria-hidden="true"
+      class={[
+        "flex items-baseline overflow-hidden text-xs text-secondary",
+        if(@fit, do: "max-w-full shrink-0", else: "min-w-0")
+      ]}
+    >
+      <span :if={!@fit} class="mx-1 shrink-0">·</span>
+      <%!-- shrink-[4]: the target name gives way before the listening one. --%>
+      <span class="min-w-[2.5ch] shrink-[4] truncate">{@eye.name}</span>
+      <span class="ml-1 shrink-0">{if @eye.silenced, do: "silenced", else: "listening"}</span>
+      <%= if @eye.silenced and @eye.others_listening != [] do %>
+        <span class="mx-1 shrink-0">·</span>
+        <%= case @eye.others_listening do %>
+          <% [other] -> %>
+            <%!-- Near-zero weight: the silenced name gives way first; this
+                 one shrinks only once that one is at its sliver. --%>
+            <span class="min-w-[2.5ch] shrink-[0.001] truncate">{other}</span>
+            <span class="ml-1 shrink-0">listening</span>
+          <% others -> %>
+            <span class="shrink-0">{length(others)} others listening</span>
+        <% end %>
+      <% end %>
+    </span>
+    """
+  end
+
+  # The ticket's sentence is the accessible name; the canvas's extra lines
+  # live in `title` only.
+  defp eye_label(%{silenced: true, name: name}), do: "#{name} is silenced. Click to let it listen"
+  defp eye_label(%{name: name}), do: "#{name} is listening. Click to talk to people only"
+
+  defp eye_tooltip(%{silenced: true, name: name, others_listening: others} = eye) do
+    Enum.join([eye_label(eye), "Still answers @#{name}." | still_listening(others)], "\n")
+  end
+
+  defp eye_tooltip(eye), do: eye_label(eye)
+
+  # E2b: "<Agent> silenced · <Other> listening", two state words to keep whole.
+  defp two_clause_caption?(%{silenced: true, others_listening: [_ | _]}), do: true
+  defp two_clause_caption?(_eye), do: false
+
+  defp still_listening([]), do: []
+  defp still_listening([other]), do: ["#{other} is still listening."]
+  defp still_listening(others), do: ["#{length(others)} others are still listening."]
+
+  # ── end listening eye ──
 
   attr(:active_space, :any, required: true)
   attr(:goal_panel, :any, required: true)
