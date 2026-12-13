@@ -18,6 +18,10 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.ActiveAgentStore
+  alias Platform.Chat.AttentionRouter
+  alias Platform.Chat.Message
+  alias Platform.Chat.Participant
+  alias Platform.Chat.Space
   alias Platform.Repo
 
   @eye "[data-role=listening-eye]"
@@ -295,6 +299,190 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       assert attr(view, @eye, "phx-value-participant_id") == [bo.id, bo.id]
       assert desktop_caption(view) == "· Bo listening"
       ActiveAgentStore.clear_active(space.id)
+    end
+  end
+
+  # ── Stage 3: the click ───────────────────────────────────────────────
+
+  defp silenced?(participant), do: Repo.get!(Participant, participant.id).silenced
+  defp flash(view), do: :sys.get_state(view.pid).socket.assigns.flash
+
+  defp click_eye(view), do: view |> element("#listening-eye-desktop") |> render_click()
+
+  describe "the click" do
+    test "click silences the eye's agent: DB silenced, slashed eye, flash", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+
+      click_eye(view)
+
+      assert silenced?(ada)
+
+      for sel <- [@phone, @desktop] do
+        assert attr(view, sel, "data-eye-state") == ["slashed"]
+        assert attr(view, sel, "aria-pressed") == ["true"]
+        assert attr(view, sel, "aria-label") == ["Ada is silenced. Click to let it listen"]
+      end
+
+      assert flash(view)["info"] == "Ada silenced"
+    end
+
+    test "click again un-silences: DB false, open eye, flash listening again", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+
+      click_eye(view)
+      assert silenced?(ada)
+      click_eye(view)
+
+      refute silenced?(ada)
+      assert attr(view, @eye, "data-eye-state") == ["open", "open"]
+      assert attr(view, @desktop, "aria-pressed") == ["false"]
+      assert flash(view)["info"] == "Ada listening again"
+    end
+
+    test "two agents: click silences the last active agent, not the first by name", %{
+      conn: conn
+    } do
+      %{user: user, space: space, agents: [first, last]} =
+        seeded(conn, "channel", ["Archivist", "Zephyr"])
+
+      remembered(space, last)
+      view = live_at(conn, user, space)
+
+      click_eye(view)
+
+      assert silenced?(last)
+      refute silenced?(first)
+      assert attr(view, @desktop, "phx-value-participant_id") == [last.id]
+      assert flash(view)["info"] == "Zephyr silenced"
+    end
+
+    test "click acts on the agent drawn, not a newly arrived target", %{conn: conn} do
+      %{user: user, space: space, agents: [a, b]} = seeded(conn, "channel", ["Ada", "Bo"])
+      remembered(space, a)
+      view = live_at(conn, user, space)
+      assert attr(view, @desktop, "phx-value-participant_id") == [a.id]
+
+      # B arrives as the target; the click that was already aimed at A lands.
+      ActiveAgentStore.set_active(space.id, b.id)
+      render_hook(view, "listening_eye_toggle", %{"participant_id" => a.id})
+
+      assert silenced?(a)
+      refute silenced?(b)
+      assert flash(view)["info"] == "Ada silenced"
+      ActiveAgentStore.clear_active(space.id)
+    end
+
+    test "silence survives a remount", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+      click_eye(view)
+
+      again = live_at(build_conn(), user, space)
+
+      assert silenced?(ada)
+      assert attr(again, @eye, "data-eye-state") == ["slashed", "slashed"]
+    end
+
+    test "silenced agent still receives an @mention", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      Chat.add_space_agent(space.id, ada.participant_id, role: "member")
+      view = live_at(conn, user, space)
+      click_eye(view)
+      assert silenced?(ada)
+
+      author = Repo.get_by!(Participant, space_id: space.id, participant_id: user.id)
+      ada_id = ada.id
+
+      {:ok, mention} =
+        %Message{}
+        |> Message.changeset(%{
+          space_id: space.id,
+          participant_id: author.id,
+          content_type: "text",
+          content: "hey @[Ada] one question"
+        })
+        |> Repo.insert()
+
+      assert {:ok, [%{participant_id: ^ada_id, reason: :mention}]} = AttentionRouter.route(mention)
+      :ok = GenServer.call(AttentionRouter, :__drain__)
+
+      # The mention is the mention working, not the silence ending.
+      assert silenced?(ada)
+      assert attr(view, @desktop, "data-eye-state") == ["slashed"]
+    end
+
+    test "unauthorized viewer cannot toggle", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+      assert has_element?(view, @desktop)
+
+      # Archived after the eye rendered: the writer refuses with :space_archived.
+      {:ok, _} = Chat.archive_space(Repo.get!(Space, space.id))
+      render_hook(view, "listening_eye_toggle", %{"participant_id" => ada.id})
+
+      refute silenced?(ada)
+      assert flash(view)["error"] == "You can't change who listens in this space."
+      refute flash(view)["info"]
+    end
+
+    test "forged participant id from another space changes nothing", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      other = create_space("channel")
+      add_user(other, user)
+      foreign = add_agent(other, "Foreign")
+      view = live_at(conn, user, space)
+
+      render_hook(view, "listening_eye_toggle", %{
+        "participant_id" => foreign.id,
+        "space_id" => other.id
+      })
+
+      refute silenced?(foreign)
+      refute silenced?(ada)
+      assert flash(view)["error"] == "Could not change that"
+    end
+
+    test "a click with no participant id is refused", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+
+      render_hook(view, "listening_eye_toggle", %{})
+
+      refute silenced?(ada)
+      assert flash(view)["error"] == "Could not change that"
+    end
+
+    test "control: the Agents sheet switch still works and moves the eye", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+      render_click(view, "details_open", %{"page" => "space"})
+      view |> element("#details-panel [data-role='details-agents']") |> render_click()
+
+      view
+      |> element(
+        "#agents-sheet [data-role='agent-silence-switch'][phx-value-participant_id='#{ada.id}']"
+      )
+      |> render_click()
+
+      assert silenced?(ada)
+      assert attr(view, @eye, "data-eye-state") == ["slashed", "slashed"]
+    end
+
+    test "second session sees the click", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      other = insert_user("other")
+      add_user(space, other)
+      view = live_at(conn, user, space)
+      other_view = live_at(build_conn(), other, space)
+      assert attr(other_view, @desktop, "data-eye-state") == ["open"]
+
+      click_eye(view)
+
+      assert attr(other_view, @eye, "data-eye-state") == ["slashed", "slashed"]
+      assert flash(view)["info"] == "Ada silenced"
+      assert flash(other_view) == %{}
     end
   end
 
