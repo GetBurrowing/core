@@ -102,6 +102,26 @@ defmodule Platform.ModuleAppWatchTest do
       )
   end
 
+  # Waits until the application controller's stop request sits in the
+  # (suspended) master's mailbox.
+  defp await_stop_request!(master) do
+    Enum.find_value(1..200, fn _ ->
+      {:messages, msgs} = Process.info(master, :messages)
+
+      if Enum.any?(msgs, &match?({:stop, _, _}, &1)),
+        do: true,
+        else: Process.sleep(10) && nil
+    end) || flunk("the application controller never sent the master its stop request")
+  end
+
+  # Resumes a process this test suspended; a no-op if it already resumed it
+  # or the process is gone.
+  defp release_hold(pid) do
+    :erlang.resume_process(pid)
+  rescue
+    ArgumentError -> false
+  end
+
   defp kill_child(sup) do
     case Supervisor.which_children(sup) do
       [{_, child, _, _}] when is_pid(child) -> Process.exit(child, :kill)
@@ -152,6 +172,48 @@ defmodule Platform.ModuleAppWatchTest do
 
     refute_receive {:module_app_stopped, _, _}, 300
     assert ModuleAppWatch.watching(name) == []
+  end
+
+  # The race behind the case above: Application.stop/1 returns, and the
+  # master exits, BEFORE the application controller drops the master from the
+  # table get_master/1 reads. A rescan in that window used to monitor the dead
+  # master and alert on its :noproc DOWN. This holds the controller inside the
+  # window (master already gone, table not yet updated) for several scans.
+  test "a stopped master still in the controller's table is not watched again (control)",
+       %{app: app} do
+    start_app!(app)
+    name = start_watch!(app)
+    await_watching(name, app)
+
+    master = :application_controller.get_master(app)
+    controller = Process.whereis(:application_controller)
+    master_ref = Process.monitor(master)
+
+    # Hold the master so the controller blocks on its stop request; then hold
+    # the controller, so it cannot act on the master's reply and exit. The BIF
+    # releases both holds if this process dies.
+    true = :erlang.suspend_process(master)
+    stopper = Task.async(fn -> Application.stop(app) end)
+
+    try do
+      await_stop_request!(master)
+      true = :erlang.suspend_process(controller)
+      true = :erlang.resume_process(master)
+
+      assert_receive {:DOWN, ^master_ref, :process, ^master, :normal}, 2_000
+      assert :application_controller.get_master(app) == master
+
+      # Several 20 ms rescans run against the stale table entry; the call
+      # after the window is ordered behind whatever they did.
+      Process.sleep(100)
+      assert ModuleAppWatch.watching(name) == []
+    after
+      release_hold(controller)
+      release_hold(master)
+    end
+
+    assert Task.await(stopper) == :ok
+    refute_receive {:module_app_stopped, _, _}, 100
   end
 
   test "a give-up while the node is stopping is quiet", %{app: app} do
