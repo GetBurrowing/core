@@ -289,22 +289,32 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
 
       phone = "[data-role=space-title-subtitle]"
       cap = "#{phone} > [data-role=listening-eye-caption]"
-      assert classes(view, "#{phone} > span:first-child") |> MapSet.subset?(set("min-w-0 truncate"))
+
+      assert classes(view, "#{phone} > span:first-child")
+             |> MapSet.subset?(set("min-w-0 truncate"))
+
       assert classes(view, cap) |> MapSet.subset?(set("shrink-0 max-w-full overflow-hidden"))
 
-      spans = view |> q("#{cap} > span") |> Enum.map(&{LazyHTML.text(&1) |> String.trim(), span_classes(&1)})
+      spans =
+        view
+        |> q("#{cap} > span")
+        |> Enum.map(&{LazyHTML.text(&1) |> String.trim(), span_classes(&1)})
+
       assert Enum.map(spans, &elem(&1, 0)) == ["·", "Zed", "silenced", "·", "Alpha", "listening"]
 
       for {text, cls} <- spans do
         if text in ["Zed", "Alpha"] do
-          assert "truncate" in cls and not ("shrink-0" in cls)
+          assert "truncate" in cls and "shrink-0" not in cls
         else
-          assert "shrink-0" in cls and not ("truncate" in cls)
+          assert "shrink-0" in cls and "truncate" not in cls
         end
       end
 
       # Desktop is unchanged: its prefix truncates and its caption may shrink.
-      assert "min-w-0" in classes(view, "[data-role=chat-subtitle] > [data-role=listening-eye-caption]")
+      assert "min-w-0" in classes(
+               view,
+               "[data-role=chat-subtitle] > [data-role=listening-eye-caption]"
+             )
     end
 
     test "phone E1: the prefix stays whole and the caption gives way", %{conn: conn} do
