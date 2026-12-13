@@ -29,6 +29,15 @@ defmodule Platform.ModuleAppWatch do
       with the node running. ALERT.
     * the top supervisor was killed or crashed: that reason. ALERT.
 
+  A master that has gone DOWN is never monitored again. The application
+  controller drops the master from the table `get_master/1` reads only after
+  the master has exited (after `Application.stop/1`'s master replies and
+  exits, or after the controller handles a give-up's EXIT), so a rescan in
+  that window would find the dead master and monitor it, and its immediate
+  `:noproc` DOWN would raise a second, false alert. The last exited master per
+  application is remembered until the controller reports a different master
+  (a restart) or none.
+
   Why a monitor and not a `:logger` handler on OTP's exit report: that report
   is a `notice`, so the primary logger level drops it before any handler sees
   it whenever the level is `:warning` or higher (the test environment's level,
@@ -99,8 +108,10 @@ defmodule Platform.ModuleAppWatch do
       scan_ms: Keyword.get(opts, :scan_ms, @scan_ms),
       node_stopping?: Keyword.get(opts, :node_stopping?, &node_stopping?/0),
       notify: Keyword.get(opts, :notify),
-      # monitor ref => app
-      monitors: %{}
+      # monitor ref => {app, master}
+      monitors: %{},
+      # app => the master pid whose DOWN was already handled
+      exited: %{}
     }
 
     send(self(), :scan)
@@ -109,34 +120,48 @@ defmodule Platform.ModuleAppWatch do
 
   @impl true
   def handle_call(:watching, _from, state),
-    do: {:reply, state.monitors |> Map.values() |> Enum.sort(), state}
+    do: {:reply, state.monitors |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.sort(), state}
 
   @impl true
   def handle_info(:scan, state) do
-    watched = MapSet.new(Map.values(state.monitors))
+    watched = MapSet.new(Map.values(state.monitors), &elem(&1, 0))
 
-    monitors =
-      Enum.reduce(state.apps.(), state.monitors, fn app, acc ->
-        with false <- MapSet.member?(watched, app),
-             master when is_pid(master) <- :application_controller.get_master(app) do
-          Map.put(acc, Process.monitor(master), app)
-        else
-          _ -> acc
-        end
-      end)
+    state =
+      state.apps.()
+      |> Enum.reject(&MapSet.member?(watched, &1))
+      |> Enum.reduce(state, &scan_app/2)
 
     Process.send_after(self(), :scan, state.scan_ms)
-    {:noreply, %{state | monitors: monitors}}
+    {:noreply, state}
   end
 
-  def handle_info({:DOWN, ref, :process, _master, reason}, state) do
+  def handle_info({:DOWN, ref, :process, master, reason}, state) do
     case Map.pop(state.monitors, ref) do
       {nil, _} ->
         {:noreply, state}
 
-      {app, monitors} ->
+      {{app, ^master}, monitors} ->
         unless reason == :normal or state.node_stopping?.(), do: alert(app, reason, state)
-        {:noreply, %{state | monitors: monitors}}
+        {:noreply, %{state | monitors: monitors, exited: Map.put(state.exited, app, master)}}
+    end
+  end
+
+  # An unwatched app: monitor its master unless it is the one already seen
+  # exit, which the controller has not dropped from its table yet.
+  defp scan_app(app, state) do
+    case {:application_controller.get_master(app), Map.get(state.exited, app)} do
+      {master, master} ->
+        state
+
+      {master, _} when is_pid(master) ->
+        %{
+          state
+          | monitors: Map.put(state.monitors, Process.monitor(master), {app, master}),
+            exited: Map.delete(state.exited, app)
+        }
+
+      {_none, _} ->
+        %{state | exited: Map.delete(state.exited, app)}
     end
   end
 
