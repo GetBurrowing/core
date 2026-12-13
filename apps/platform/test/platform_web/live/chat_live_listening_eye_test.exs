@@ -134,6 +134,16 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
   defp text(view, selector),
     do: view |> q(selector) |> LazyHTML.text() |> String.replace(~r/\s+/, " ") |> String.trim()
 
+  defp set(words), do: words |> String.split() |> MapSet.new()
+
+  defp span_classes(node),
+    do: node |> LazyHTML.attribute("class") |> List.first("") |> String.split() |> MapSet.new()
+
+  defp classes(view, selector) do
+    [cls] = attr(view, selector, "class")
+    cls |> String.split() |> MapSet.new()
+  end
+
   # The caption's words are sibling spans spaced by margin (whitespace between
   # flex items does not render), so read them span by span.
   defp words(view, selector) do
@@ -263,6 +273,48 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       refute ada.id in attr(view, @eye, "phx-value-participant_id")
       assert phone_caption(view) == "· Bo silenced · Ada listening"
       assert desktop_caption(view) == "· Bo silenced · Ada listening"
+    end
+
+    # Stage 4: at 320px the E2b caption clipped its last state word. Layout
+    # cannot be measured here, so this pins the class contract the CDP check
+    # at 320px measured: in E2b the phone prefix gives way and the caption
+    # keeps its width; state words never shrink; only names truncate.
+    test "phone E2b: the prefix gives way so both state words stay whole", %{conn: conn} do
+      %{user: user, space: space, agents: [_alpha, zed]} =
+        seeded(conn, "channel", ["Alpha", "Zed"])
+
+      remembered(space, zed)
+      {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, zed.id, true)
+      view = live_at(conn, user, space)
+
+      phone = "[data-role=space-title-subtitle]"
+      cap = "#{phone} > [data-role=listening-eye-caption]"
+      assert classes(view, "#{phone} > span:first-child") |> MapSet.subset?(set("min-w-0 truncate"))
+      assert classes(view, cap) |> MapSet.subset?(set("shrink-0 max-w-full overflow-hidden"))
+
+      spans = view |> q("#{cap} > span") |> Enum.map(&{LazyHTML.text(&1) |> String.trim(), span_classes(&1)})
+      assert Enum.map(spans, &elem(&1, 0)) == ["·", "Zed", "silenced", "·", "Alpha", "listening"]
+
+      for {text, cls} <- spans do
+        if text in ["Zed", "Alpha"] do
+          assert "truncate" in cls and not ("shrink-0" in cls)
+        else
+          assert "shrink-0" in cls and not ("truncate" in cls)
+        end
+      end
+
+      # Desktop is unchanged: its prefix truncates and its caption may shrink.
+      assert "min-w-0" in classes(view, "[data-role=chat-subtitle] > [data-role=listening-eye-caption]")
+    end
+
+    test "phone E1: the prefix stays whole and the caption gives way", %{conn: conn} do
+      %{user: user, space: space} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+
+      phone = "[data-role=space-title-subtitle]"
+      assert "shrink-0" in classes(view, "#{phone} > span:first-child")
+      assert "min-w-0" in classes(view, "#{phone} > [data-role=listening-eye-caption]")
+      refute "max-w-full" in classes(view, "#{phone} > [data-role=listening-eye-caption]")
     end
 
     test "more than one other agent listening reads as a count", %{conn: conn} do
