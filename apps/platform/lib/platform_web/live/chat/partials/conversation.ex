@@ -199,13 +199,14 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
               data-role="space-title-subtitle"
             >
               <%!-- E2b on the phone (task 01a270ac stage 4): the caption
-                   needs both state words whole, so "N people" gives way
-                   instead and the caption keeps its full width. --%>
+                   needs both state words whole, so "N people" steps aside
+                   and the caption keeps its full width. --%>
               <span class={
-                if(@listening_eye && !two_clause_caption?(@listening_eye),
-                  do: "shrink-0",
-                  else: "min-w-0 truncate"
-                )
+                cond do
+                  is_nil(@listening_eye) -> "min-w-0 truncate"
+                  two_clause_caption?(@listening_eye) -> "hidden"
+                  true -> "shrink-0"
+                end
               }>
                 {space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
               </span>
@@ -394,8 +395,9 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
   end
 
   attr(:eye, :map, required: true)
-  # Phone E2b: the caption does not shrink below its own content (its names
-  # truncate inside it, up to the subtitle's width); the prefix gives way.
+  # Phone E2b: the caption leads the subtitle (no "·" lead-in, the prefix is
+  # hidden) and does not shrink below its own content; its names truncate
+  # inside it, up to the subtitle's width.
   attr(:fit, :boolean, default: false)
 
   # The caption says WHO; the glyph says whether. `aria-hidden` because the
@@ -411,7 +413,7 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
         if(@fit, do: "max-w-full shrink-0", else: "min-w-0")
       ]}
     >
-      <span class="mx-1 shrink-0">·</span>
+      <span :if={!@fit} class="mx-1 shrink-0">·</span>
       <%!-- shrink-[4]: the target name gives way before the listening one. --%>
       <span class="min-w-[2.5ch] shrink-[4] truncate">{@eye.name}</span>
       <span class="ml-1 shrink-0">{if @eye.silenced, do: "silenced", else: "listening"}</span>
@@ -419,7 +421,9 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
         <span class="mx-1 shrink-0">·</span>
         <%= case @eye.others_listening do %>
           <% [other] -> %>
-            <span class="min-w-[2.5ch] truncate">{other}</span>
+            <%!-- Near-zero weight: the silenced name gives way first; this
+                 one shrinks only once that one is at its sliver. --%>
+            <span class="min-w-[2.5ch] shrink-[0.001] truncate">{other}</span>
             <span class="ml-1 shrink-0">listening</span>
           <% others -> %>
             <span class="shrink-0">{length(others)} others listening</span>

@@ -271,15 +271,15 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       end
 
       refute ada.id in attr(view, @eye, "phx-value-participant_id")
-      assert phone_caption(view) == "· Bo silenced · Ada listening"
+      assert phone_caption(view) == "Bo silenced · Ada listening"
       assert desktop_caption(view) == "· Bo silenced · Ada listening"
     end
 
     # Stage 4: at 320px the E2b caption clipped its last state word. Layout
     # cannot be measured here, so this pins the class contract the CDP check
-    # at 320px measured: in E2b the phone prefix gives way and the caption
+    # at 320px measured: in E2b the phone prefix steps aside and the caption
     # keeps its width; state words never shrink; only names truncate.
-    test "phone E2b: the prefix gives way so both state words stay whole", %{conn: conn} do
+    test "phone E2b: the prefix steps aside so both state words stay whole", %{conn: conn} do
       %{user: user, space: space, agents: [_alpha, zed]} =
         seeded(conn, "channel", ["Alpha", "Zed"])
 
@@ -290,8 +290,7 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       phone = "[data-role=space-title-subtitle]"
       cap = "#{phone} > [data-role=listening-eye-caption]"
 
-      assert classes(view, "#{phone} > span:first-child")
-             |> MapSet.subset?(set("min-w-0 truncate"))
+      assert "hidden" in classes(view, "#{phone} > span:first-child")
 
       assert classes(view, cap) |> MapSet.subset?(set("shrink-0 max-w-full overflow-hidden"))
 
@@ -300,7 +299,7 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
         |> q("#{cap} > span")
         |> Enum.map(&{LazyHTML.text(&1) |> String.trim(), span_classes(&1)})
 
-      assert Enum.map(spans, &elem(&1, 0)) == ["·", "Zed", "silenced", "·", "Alpha", "listening"]
+      assert Enum.map(spans, &elem(&1, 0)) == ["Zed", "silenced", "·", "Alpha", "listening"]
 
       for {text, cls} <- spans do
         if text in ["Zed", "Alpha"] do
@@ -335,7 +334,7 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, bo.id, true)
       view = live_at(conn, user, space)
 
-      assert phone_caption(view) == "· Bo silenced · 2 others listening"
+      assert phone_caption(view) == "Bo silenced · 2 others listening"
     end
   end
 
