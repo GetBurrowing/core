@@ -372,7 +372,9 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
 
   # Design canvas 01a270b4-6af5 §1 E3f / §5 copy.
   defp eye_flash({:ok, _participant}, %{name: name}, true), do: {:info, "#{name} silenced"}
-  defp eye_flash({:ok, _participant}, %{name: name}, false), do: {:info, "#{name} listening again"}
+
+  defp eye_flash({:ok, _participant}, %{name: name}, false),
+    do: {:info, "#{name} listening again"}
 
   defp eye_flash({:error, reason}, _agent, _silenced)
        when reason in [:forbidden, :space_archived],

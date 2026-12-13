@@ -405,7 +405,9 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
         })
         |> Repo.insert()
 
-      assert {:ok, [%{participant_id: ^ada_id, reason: :mention}]} = AttentionRouter.route(mention)
+      assert {:ok, [%{participant_id: ^ada_id, reason: :mention}]} =
+               AttentionRouter.route(mention)
+
       :ok = GenServer.call(AttentionRouter, :__drain__)
 
       # The mention is the mention working, not the silence ending.
