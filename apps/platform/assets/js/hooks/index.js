@@ -9,6 +9,8 @@ import AttachSheet from "./attach_sheet"
 import { AttachFailedPreview } from "../attach_stage"
 import ButtonLoading from "./button_loading"
 import CalendarScroll from "./calendar_scroll"
+import {CalendarAgenda, CalendarDay, CalendarPhoneLayout, CalendarSwipe} from "../lib/load_calendar_mobile"
+import CalendarSelection, {CalendarEditorFocus} from "./calendar_selection"
 import CandidateClock, { SheetHandleClock } from "./candidate_clock"
 import CanvasRoomBridge from "./canvas_room_bridge"
 import CanvasSidebarResize from "./canvas_sidebar_resize"
@@ -51,15 +53,19 @@ import MeetingBar from "./meeting_bar"
 import MeetingCaptions, { MeetingCaptionsPersist } from "./meeting_captions"
 import MeetingClient from "./meeting_client"
 import MeetingLobbyPreview from "./meeting_lobby_preview"
+import MeetingPresence from "./meeting_presence"
 import MeetingPushToTalk from "./meeting_push_to_talk"
 import MeetingRoom from "./meeting_room"
 import MeetingScreenShare from "./meeting_screen_share"
 import MeetingShareButton from "./meeting_share_button"
 import MeetingSoundboard from "./meeting_soundboard"
+import MeetingSpeakerButton from "./meeting_speaker_button"
+import MeetingDevicePanel from "./meeting_device_panel"
 import MeetingTimer from "./meeting_timer"
 import MeetingTranscript from "./meeting_transcript"
 import MeetingVideoTile from "./meeting_video_tile"
 import MeetingVoiceWaveform from "./meeting_voice_waveform"
+import MeetingCohostFace from "./meeting_cohost_face"
 import MeetingWatchdog from "./meeting_watchdog"
 import MeetingWhiteboard from "./meeting_whiteboard"
 import MermaidDiagram from "./mermaid_diagram"
@@ -90,17 +96,35 @@ import VoiceTab from "./voice_tab"
 import ThemeEditor from "./theme_editor"
 import ThemePicker from "./theme_picker"
 import ToastPause from "./toast_pause"
+// Server flashes clear themselves (task 01a23377); see flash_auto_dismiss.js.
+import FlashAutoDismiss from "./flash_auto_dismiss"
+// "Open iOS Settings" beside blocked notifications (task 01a23377).
+import OpenNativeSettings from "./open_native_settings"
 import ViewportBreakpoint from "./viewport_breakpoint"
 import FirstRunGoal from "./first_run_goal"
+// The one hook a runtime plugin's markup names (ADR 0065): it loads the
+// plugin's own script at run time; see plugin_hook.js.
+import PluginHook from "./plugin_hook"
+// Holds a plugin page's content until its stylesheets apply (task
+// 01a25388); see plugin_style_hold.js.
+import PluginStyleHold from "./plugin_style_hold"
 
 export default {
   // First, so a core hook of the same name wins over a module's.
   ...extensionHooks,
   AppBadge,
+  PluginHook,
+  PluginStyleHold,
   AttachFailedPreview,
   AttachSheet,
   ButtonLoading,
   CalendarScroll,
+  CalendarAgenda,
+  CalendarDay,
+  CalendarPhoneLayout,
+  CalendarSwipe,
+  CalendarSelection,
+  CalendarEditorFocus,
   CandidateClock,
   CanvasRoomBridge,
   ChatClip,
@@ -145,15 +169,19 @@ export default {
   MeetingCaptionsPersist,
   MeetingClient,
   MeetingLobbyPreview,
+  MeetingPresence,
   MeetingPushToTalk,
   MeetingRoom,
   MeetingScreenShare,
   MeetingShareButton,
   MeetingSoundboard,
+  MeetingSpeakerButton,
+  MeetingDevicePanel,
   MeetingTimer,
   MeetingTranscript,
   MeetingVideoTile,
   MeetingVoiceWaveform,
+  MeetingCohostFace,
   MeetingWatchdog,
   MeetingWhiteboard,
   MermaidDiagram,
@@ -185,6 +213,8 @@ export default {
   ThemeEditor,
   ThemePicker,
   ToastPause,
+  FlashAutoDismiss,
+  OpenNativeSettings,
   ViewportBreakpoint,
   FirstRunGoal,
 }

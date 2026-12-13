@@ -64,7 +64,7 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
 
   alias Platform.Repo
   alias Platform.Tasks
-  alias Platform.Tasks.{Plan, StackDeployer, Stacks, Task}
+  alias Platform.Tasks.{OwedFixStages, Plan, StackDeployer, Stacks, Task}
 
   @reconcile_interval_ms 5 * 60 * 1_000
 
@@ -139,6 +139,10 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   def init(_opts) do
     Tasks.subscribe_board()
 
+    # BEFORE the routers start (task 01a19f54 stage 3): see
+    # `boot_catch_up_owed_fix_stages/0` for why the order matters.
+    boot_catch_up_owed_fix_stages()
+
     started = boot_reconcile()
 
     Logger.info("[TaskRouterWatcher] boot: started #{started} routers")
@@ -187,6 +191,46 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
     :exit, _reason ->
       Logger.debug("[TaskRouterWatcher] boot reconcile skipped: Repo connection unavailable")
       0
+  end
+
+  # Task 01a19f54 stage 3. Once per boot: open the fix stage for every task
+  # whose current plan ends in a failed behavioural gate with nothing pending
+  # (`Platform.Tasks.OwedFixStages`, which owns the selection and its bounds).
+  # Rows stranded before that fix shipped never see another event, so nothing
+  # else would reach them.
+  #
+  # BEFORE `boot_reconcile/0` starts the routers. The settlement starts the
+  # fix stage itself, and a router that is still booting when that happens
+  # dispatches the stage twice: once off its own boot and once off the
+  # `{:stage_transitioned, running}` it then receives (measured on the rig as
+  # an intermittent second dispatch). Settled first, each task's router boots
+  # onto a stage that is already running and dispatches it once.
+  #
+  # Boot, not the 5-minute tick: the stranded set is finite and predates the
+  # fix; every new case is caught at its edge. A recurring sweep would hide a
+  # broken edge behind a delay (see `Platform.Tasks.PlanCompletion`).
+  #
+  # Same envelope as `boot_reconcile/0` and the tick's sweeps: nothing here
+  # may crash the watcher. The sweep logs its own summary line when it runs.
+  defp boot_catch_up_owed_fix_stages do
+    OwedFixStages.sweep()
+    :ok
+  rescue
+    DBConnection.OwnershipError ->
+      Logger.debug(
+        "[TaskRouterWatcher] owed-fix-stage sweep skipped: sandbox connection not owned"
+      )
+
+      :ok
+
+    e ->
+      Logger.warning("[TaskRouterWatcher] owed-fix-stage sweep raised: #{Exception.message(e)}")
+
+      :ok
+  catch
+    :exit, _reason ->
+      Logger.debug("[TaskRouterWatcher] owed-fix-stage sweep skipped: Repo unavailable")
+      :ok
   end
 
   @impl true

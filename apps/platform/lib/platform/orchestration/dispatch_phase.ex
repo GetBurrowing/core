@@ -69,7 +69,9 @@ defmodule Platform.Orchestration.DispatchPhase do
     * `pr_merge` → `pr_merged`; `docker_deploy` / `fly` → `ci_passed` +
       `test_pass` — classifiable.
     * `manual` and `skill_driven` → a lone `manual_approval`.
-    * `project_files` → a lone `test_pass`.
+    * `project_files` and `email` → a lone `test_pass`.
+    * `plugin` → `test_pass` plus one repo-scoped `pr_merged` per resolved
+      repository, or a lone `test_pass` when no repository resolves.
 
   Those last three are indistinguishable BY KIND from a review stage and an
   implementation stage respectively, so a purely kind-keyed resolver would

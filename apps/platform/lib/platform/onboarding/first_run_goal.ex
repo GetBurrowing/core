@@ -43,8 +43,28 @@ defmodule Platform.Onboarding.FirstRunGoal do
       the member goal box, so without this an owner who opens `/` before
       finishing that setup would be bounced into the member flow.
 
-  A member is pending only while the key is ABSENT. Any value, including one
-  this module does not know, means "not pending".
+  A member is pending only while the key is ABSENT AND the install has not
+  turned the goal page off (see "Install setting" below). Any value of the
+  key, including one this module does not know, means "not pending".
+
+  ## Install setting: `goal_page: :off` (task 01a233c9)
+
+  An install can turn the goal page off for every member:
+
+      config :platform, Platform.Onboarding.FirstRunGoal, goal_page: :off
+
+  It is install data held as application config, mirroring
+  `PlatformWeb.ConnectAiLive.provider_order/0`, and it is read only by
+  `goal_page_off?/0`, inside `pending?/1`. With it set, `pending?/1` is false
+  for every user, so `/start`, `/` and the `/chat` gate all send the member to
+  `/chat`, and nothing is written to the user row. Only the atom `:off`
+  disables the page; any other value, or none, leaves it on.
+
+  One deliberate difference from `provider_order`: an operator must be able
+  to set this on an already-deployed install without a rebuild, so
+  `config/runtime.exs` sets it when the environment carries
+  `BURROW_FIRST_RUN_GOAL=off` (case-insensitive). No config file sets a
+  default.
 
   ## Writes are single-key and atomic
 
@@ -95,18 +115,30 @@ defmodule Platform.Onboarding.FirstRunGoal do
   def example_goals, do: @example_goals
 
   @doc """
-  True when `user` should see the goal box: a real, non-external user whose
-  stored preferences have no `"first_run_goal"` key. Reads the preferences
+  True when `user` should see the goal box: the install has not turned the
+  goal page off (`goal_page_off?/0`), and `user` is a real, non-external user
+  whose stored preferences have no `"first_run_goal"` key. Reads the preferences
   from the database, not from the struct, so a stale struct cannot re-show
   the box after a submit.
   """
   @spec pending?(User.t() | map() | nil) :: boolean()
   def pending?(%{id: user_id} = user) when is_binary(user_id) do
-    Platform.UUID.valid?(user_id) and not Tenancy.external_user?(user) and
+    not goal_page_off?() and Platform.UUID.valid?(user_id) and
+      not Tenancy.external_user?(user) and
       not Map.has_key?(Accounts.get_user_preferences(user_id), @pref_key)
   end
 
   def pending?(_), do: false
+
+  @doc """
+  True when the install has turned the goal page off
+  (`config :platform, Platform.Onboarding.FirstRunGoal, goal_page: :off`).
+  The only reader of that setting.
+  """
+  @spec goal_page_off?() :: boolean()
+  def goal_page_off? do
+    Application.get_env(:platform, __MODULE__, []) |> Keyword.get(:goal_page) == :off
+  end
 
   @doc """
   The Burrow agent when it exists AND the agent host reports it running.

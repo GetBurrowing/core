@@ -25,7 +25,14 @@ defmodule Platform.Prototypes.ToolsTest do
 
   test "the bundle is listed and grantable, and not a default" do
     names = ToolSurface.list_tools(["prototype"]) |> Enum.map(& &1.name)
-    assert names == ["prototype_publish", "prototype_versions", "prototype_rollback"]
+
+    assert names == [
+             "prototype_publish",
+             "prototype_versions",
+             "prototype_files",
+             "prototype_rollback"
+           ]
+
     assert "prototype" in Platform.Access.RuntimeProfiles.valid_modules()
     refute "prototype" in Platform.Agents.AgentRuntime.default_tool_profile()
   end
@@ -143,5 +150,128 @@ defmodule Platform.Prototypes.ToolsTest do
     p = Platform.Prototypes.get_prototype(r.prototype_id)
     assert p.org_id == ctx.org_a
     assert p.space_id == space.id
+  end
+
+  defp files(agent, args), do: ToolSurface.execute("prototype_files", args, ctx_for(agent))
+
+  # A PNG signature and header: bytes that are not valid UTF-8.
+  @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, "IHDR", 0xFF, 0xD8>>
+
+  describe "prototype_files (task 01a246ee stage 1)" do
+    setup ctx do
+      {:ok, r} =
+        publish(ctx.tenant, %{
+          "org_id" => ctx.org_a,
+          "name" => "Reading list",
+          "files" =>
+            Map.put(bundle_files(), "logo.png", %{"content_base64" => Base.encode64(@png)})
+        })
+
+      {:ok, r2} =
+        publish(ctx.tenant, %{"prototype_id" => r.prototype_id, "files" => bundle_files("v2")})
+
+      {:ok, prototype_id: r.prototype_id, latest: r2.version}
+    end
+
+    test "without path lists the latest version's files", ctx do
+      assert {:ok, list} = files(ctx.tenant, %{"prototype_id" => ctx.prototype_id})
+      assert list.version == ctx.latest
+      assert list.entry_path == "index.html"
+      assert list.total == 4 and list.has_more == false
+
+      assert Enum.sort(Enum.map(list.files, & &1.path)) ==
+               ~w(app.css app.js b.html index.html)
+
+      js = Enum.find(list.files, &(&1.path == "app.js"))
+      assert js.bytes == byte_size("document.title = 'v2';")
+      assert is_binary(js.content_type)
+    end
+
+    test "with path returns a text file's content, of the version asked for", ctx do
+      assert {:ok, read} =
+               files(ctx.tenant, %{
+                 "prototype_id" => ctx.prototype_id,
+                 "version" => 1,
+                 "path" => "app.js"
+               })
+
+      assert read.version == 1
+      assert read.text == true
+      assert read.content == "document.title = 'v1';"
+      assert read.truncated == false
+      assert read.bytes == byte_size(read.content)
+
+      assert {:ok, %{files: v1_files}} =
+               files(ctx.tenant, %{"prototype_id" => ctx.prototype_id, "version" => "1"})
+
+      assert "logo.png" in Enum.map(v1_files, & &1.path)
+    end
+
+    test "a text file over the cap returns its first cap bytes, marked truncated", ctx do
+      cap = Platform.Prototypes.Tools.text_cap_bytes()
+      big = String.duplicate("a", cap + 10)
+
+      {:ok, r} =
+        publish(ctx.tenant, %{
+          "org_id" => ctx.org_a,
+          "name" => "Big",
+          "files" => %{"index.html" => %{"content" => big}}
+        })
+
+      assert {:ok, read} =
+               files(ctx.tenant, %{"prototype_id" => r.prototype_id, "path" => "index.html"})
+
+      assert read.truncated == true
+      assert byte_size(read.content) == cap
+      assert read.bytes == cap + 10
+    end
+
+    test "a binary file returns metadata only", ctx do
+      assert {:ok, read} =
+               files(ctx.tenant, %{
+                 "prototype_id" => ctx.prototype_id,
+                 "version" => 1,
+                 "path" => "logo.png"
+               })
+
+      assert read.text == false
+      assert read.content == nil
+      assert read.bytes == byte_size(@png)
+      assert read.path == "logo.png"
+    end
+
+    test "a path not in the version is not_found", ctx do
+      assert {:error, %{code: :not_found}} =
+               files(ctx.tenant, %{"prototype_id" => ctx.prototype_id, "path" => "nope.js"})
+    end
+
+    test "a prototype outside the agent's org reads as not_found", ctx do
+      {:ok, r} =
+        publish(ctx.root, %{"org_id" => ctx.org_b, "name" => "B", "files" => bundle_files()})
+
+      assert {:error, %{code: :not_found}} =
+               files(ctx.tenant, %{"prototype_id" => r.prototype_id})
+
+      assert {:error, %{code: :not_found}} =
+               files(ctx.tenant, %{"prototype_id" => r.prototype_id, "path" => "index.html"})
+
+      assert {:ok, %{total: 4}} = files(ctx.root, %{"prototype_id" => r.prototype_id})
+    end
+
+    test "a version retention removed, or one that does not exist, is not_found", ctx do
+      Platform.Repo.update_all(
+        from(v in Platform.Prototypes.Version,
+          where: v.prototype_id == ^ctx.prototype_id and v.version == 1
+        ),
+        set: [removed_at: DateTime.utc_now()]
+      )
+
+      for args <- [%{"version" => 1}, %{"version" => 1, "path" => "app.js"}, %{"version" => 9}] do
+        assert {:error, %{code: :not_found}} =
+                 files(ctx.tenant, Map.put(args, "prototype_id", ctx.prototype_id))
+      end
+
+      assert {:ok, %{version: 2}} = files(ctx.tenant, %{"prototype_id" => ctx.prototype_id})
+    end
   end
 end

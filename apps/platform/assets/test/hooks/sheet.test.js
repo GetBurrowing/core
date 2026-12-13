@@ -277,6 +277,43 @@ describe("Sheet hook focus return", () => {
     expect(more.focus).toHaveBeenCalledTimes(1)
   })
 
+  // A tap, or the iOS app's native tab bar, leaves nothing focus-visible:
+  // the first row takes focus with no ring. WebKit painted one on every open.
+  it("opened by a tap or from outside the page, the first row takes focus without a ring", () => {
+    const firstRow = { focus: vi.fn() }
+    const s = buildSheet({ open: false })
+    s.el.querySelector = (sel) => (sel.includes("[href]") ? firstRow : FakeNode.prototype.querySelector.call(s.el, sel))
+    document.activeElement = document.body
+    s.hook.mounted()
+    s.el.dataset.open = "true"
+    s.hook.updated()
+    expect(firstRow.focus).toHaveBeenCalledWith({ focusVisible: false })
+  })
+
+  it("opened from the keyboard, the first row keeps its focus ring", () => {
+    const more = { focus: vi.fn(), matches: (sel) => sel === ":focus-visible" }
+    const firstRow = { focus: vi.fn() }
+    const s = buildSheet({ open: false })
+    s.el.querySelector = (sel) => (sel.includes("[href]") ? firstRow : FakeNode.prototype.querySelector.call(s.el, sel))
+    document.activeElement = more
+    s.hook.mounted()
+    s.el.dataset.open = "true"
+    s.hook.updated()
+    expect(firstRow.focus).toHaveBeenCalledWith({ focusVisible: true })
+  })
+
+  it("a focused trigger that is not focus-visible (a pointer focused it) opens without a ring", () => {
+    const more = { focus: vi.fn(), matches: () => false }
+    const firstRow = { focus: vi.fn() }
+    const s = buildSheet({ open: false })
+    s.el.querySelector = (sel) => (sel.includes("[href]") ? firstRow : FakeNode.prototype.querySelector.call(s.el, sel))
+    document.activeElement = more
+    s.hook.mounted()
+    s.el.dataset.open = "true"
+    s.hook.updated()
+    expect(firstRow.focus).toHaveBeenCalledWith({ focusVisible: false })
+  })
+
   it("a trigger that unmounted does not throw", () => {
     const gone = {
       focus: () => {
@@ -291,6 +328,71 @@ describe("Sheet hook focus return", () => {
     s.hook.updated()
     s.el.dataset.open = "false"
     expect(() => s.hook.updated()).not.toThrow()
+  })
+})
+
+// A sheet rendered under `:if` (the Goals Change coach sheet, task 01a1ecb3
+// stage 4) closes by unmounting, so updated() never sees data-open "false".
+// destroyed() must hand focus back to the trigger.
+describe("Sheet hook focus return on unmount", () => {
+  function openSheet({ active, returnFocus } = {}) {
+    const firstCard = { focus: vi.fn() }
+    const s = buildSheet({ swipe: false, open: true })
+    if (returnFocus) s.el.dataset.returnFocus = returnFocus
+    s.el.querySelector = (sel) =>
+      sel.includes("[href]") ? firstCard : FakeNode.prototype.querySelector.call(s.el, sel)
+    document.body = { focus: vi.fn() }
+    document.activeElement = active ?? document.body
+    s.hook.mounted()
+    expect(firstCard.focus).toHaveBeenCalled()
+    // Removing the sheet's node drops focus to <body>, as a browser does.
+    document.activeElement = document.body
+    return s
+  }
+
+  it("a trigger a pointer focused gets focus back when the open sheet unmounts", () => {
+    const change = { focus: vi.fn(), isConnected: true }
+    const s = openSheet({ active: change })
+    s.hook.destroyed()
+    expect(change.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it("a click that left <body> focused falls back to data-return-focus", () => {
+    const change = { focus: vi.fn(), isConnected: true }
+    document.querySelector = (sel) =>
+      sel === "[data-role=goal-coach-change]" ? change : null
+    const s = openSheet({ returnFocus: "[data-role=goal-coach-change]" })
+    s.hook.destroyed()
+    expect(change.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it("a trigger torn down with the page (navigation) is not focused", () => {
+    const change = { focus: vi.fn(), isConnected: false }
+    const s = openSheet({ active: change })
+    s.hook.destroyed()
+    expect(change.focus).not.toHaveBeenCalled()
+  })
+
+  it("focus another element took in the same patch is not stolen", () => {
+    const change = { focus: vi.fn(), isConnected: true }
+    const s = openSheet({ active: change })
+    let frame
+    globalThis.requestAnimationFrame = (fn) => {
+      frame = fn
+    }
+    s.hook.destroyed()
+    document.activeElement = { focus: vi.fn() }
+    frame()
+    expect(change.focus).not.toHaveBeenCalled()
+  })
+
+  it("a sheet that closed through updated() does not restore a second time on unmount", () => {
+    const change = { focus: vi.fn(), isConnected: true }
+    const s = openSheet({ active: change })
+    s.el.dataset.open = "false"
+    s.hook.updated()
+    s.hook.destroyed()
+    expect(change.focus).toHaveBeenCalledTimes(1)
   })
 })
 

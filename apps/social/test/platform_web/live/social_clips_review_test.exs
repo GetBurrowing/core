@@ -107,12 +107,39 @@ defmodule PlatformWeb.SocialClipsReviewTest do
 
     assert has_element?(
              child,
-             "[data-role='clips-details'] > [data-role='clips-decide'] [data-role='clip-approve']"
+             "[data-role='clips-details'] > [data-role='clips-decide'] [data-role='clip-draft']"
            )
 
     refute has_element?(child, "[data-role='clips-details-body'] [data-role='clips-decide']")
     assert has_element?(child, "[data-role='clips-player-stack'] [data-role='clip-frame']")
-    assert has_element?(child, "[data-role='clips-pbar'] [data-role='clips-pbar-approve']")
+    assert has_element?(child, "[data-role='clips-pbar'] [data-role='clips-pbar-draft']")
+  end
+
+  test "the details line says when the clip was added, in UTC, and nothing else about dates",
+       %{conn: conn, w: w} do
+    clip = clip!(w, "Dated")
+    at = ~U[2026-11-23 16:16:42.000000Z]
+    clip |> Ecto.Changeset.change(inserted_at: at) |> Repo.update!()
+    child = open(conn, w.approver)
+
+    assert has_element?(child, "[data-role='clip-meta']", "Added 23 Nov 2026, 16:16 UTC")
+    refute has_element?(child, "[data-role='clip-meta']", "Published")
+    refute has_element?(child, "[data-role='clip-meta']", "Scheduled")
+  end
+
+  test "Reject says why it is greyed until a note is written", %{conn: conn, w: w} do
+    clip!(w, "Needs a note")
+    child = open(conn, w.approver)
+
+    assert has_element?(child, "[data-role='clip-reject'][disabled]")
+    assert has_element?(child, "[data-role='clip-reject-why']", "To reject, write a note first.")
+
+    child
+    |> form("[data-role='clips-details'] form[phx-change='note']")
+    |> render_change(%{"note" => "payoff is cut off"})
+
+    assert has_element?(child, "[data-role='clip-reject']:not([disabled])")
+    refute has_element?(child, "[data-role='clip-reject-why']")
   end
 
   test "each bay element is present with its copy", %{conn: conn, w: w} do
@@ -122,7 +149,14 @@ defmodule PlatformWeb.SocialClipsReviewTest do
 
     # Subhead.
     assert has_element?(child, "[data-role='clips-count'] b", "3 to review")
-    assert has_element?(child, "[data-role='clips-count']", "· one approval publishes")
+
+    assert has_element?(
+             child,
+             "[data-role='clips-count']",
+             "· choosing a clip makes drafts; nothing is posted yet"
+           )
+
+    refute has_element?(child, "[data-role='clips-count']", "one approval publishes")
     assert has_element?(child, "[data-role='clips-rendering-pill']", "1 rendering")
     assert has_element?(child, "[data-role='clips-rendering-pill']", "on clip tool")
 
@@ -181,7 +215,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     assert has_element?(child, "[data-role='clip-caption-count']", "0/2200")
     assert has_element?(child, "[data-role='clip-caption'][maxlength='2200']")
     assert has_element?(child, "[data-role='clips-details']", "Post to")
-    assert has_element?(child, "[data-role='clips-details']", "publishes on approve")
+    assert has_element?(child, "[data-role='clips-details']", "saved as a draft")
 
     for label <- ~w(TikTok X Instagram YouTube) do
       assert has_element?(child, "[data-role='clip-platform-row']", label)
@@ -197,23 +231,23 @@ defmodule PlatformWeb.SocialClipsReviewTest do
              "[data-role='clip-platform-row'][data-platform='tiktok'] input[checked]"
            )
 
-    assert has_element?(child, "[data-role='clip-note-hint']", "needed to reject")
+    assert has_element?(child, "[data-role='clip-note-hint']", "Used when you choose Reject")
 
     assert has_element?(
              child,
-             "[data-role='clip-note'][placeholder='Why not? Octavius reads this for the next cut…']"
+             "[data-role='clip-note'][placeholder='Why should this clip be rejected?']"
            )
 
     assert has_element?(
              child,
-             "[data-role='clip-approve']:not([disabled])",
-             "Approve and publish"
+             "[data-role='clip-draft']:not([disabled])",
+             "Create drafts"
            )
 
     assert has_element?(
              child,
              "[data-role='clip-why']",
-             "Publishes to Instagram and YouTube now · no second approval"
+             "Makes a draft for each platform you ticked. Nothing is published until a draft is reviewed and approved."
            )
 
     # Navigation moves the selection and asks the hook to sync the URL.
@@ -223,30 +257,35 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     assert id == second.id
   end
 
-  test "Approve is disabled and reads Pick a platform with no platforms ticked",
+  test "Create drafts keeps its label with no platforms ticked and says what to do first",
        %{conn: conn, w: w} do
     clip!(w, "No platforms", %{"platforms" => []})
     child = open(conn, w.approver)
 
-    assert has_element?(child, "[data-role='clip-approve'][disabled]", "Pick a platform")
-    refute has_element?(child, "[data-role='clip-approve']", "Approve and publish")
-    assert has_element?(child, "[data-role='clip-why']", "Tick at least one platform to approve")
+    assert has_element?(child, "[data-role='clip-draft'][disabled]", "Create drafts")
+    refute has_element?(child, "[data-role='clip-draft']", "Pick a platform")
 
-    # Toggling a platform on saves it and enables Approve.
+    assert has_element?(
+             child,
+             "[data-role='clip-why']",
+             "First switch on where this should post, under Post to."
+           )
+
+    # Toggling a platform on saves it and enables Create drafts.
     child
     |> element("[data-role='clip-platform-row'][data-platform='youtube'] input")
     |> render_click()
 
     assert has_element?(
              child,
-             "[data-role='clip-approve']:not([disabled])",
-             "Approve and publish"
+             "[data-role='clip-draft']:not([disabled])",
+             "Create drafts"
            )
 
     assert has_element?(
              child,
              "[data-role='clip-why']",
-             "Publishes to YouTube now · no second approval"
+             "Makes a draft for each platform you ticked. Nothing is published until a draft is reviewed and approved."
            )
   end
 
@@ -280,7 +319,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
 
     assert has_element?(child, "[data-role='clips-empty']", "All caught up")
     assert has_element?(child, "[data-role='clips-empty'] .hero-check-badge")
-    assert has_element?(child, "[data-role='clips-empty']", "Approved clips are publishing.")
+    assert has_element?(child, "[data-role='clips-empty']", "Chosen clips are saved as drafts.")
     refute has_element?(child, "[data-role='clips-empty']", "More are rendering")
     assert has_element?(child, "[data-role='clips-queue']", "Nothing left to review.")
     assert has_element?(child, "[data-role='clips-count'] b", "0 to review")
@@ -292,7 +331,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     assert has_element?(
              child,
              "[data-role='clips-empty']",
-             "Approved clips are publishing. More are rendering on the clip tool."
+             "Chosen clips are saved as drafts. More are rendering on the clip tool."
            )
 
     child |> element("[data-role='clips-open-library']", "Open Library") |> render_click()
@@ -307,7 +346,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     assert has_element?(
              child,
              "[data-role='clip-byline']",
-             "htc-clip-tool · rendered by Octavius"
+             "htc-clip-tool · originally submitted by Octavius"
            )
 
     assert has_element?(child, "[data-role='clip-byline'] .font-mono", "htc-clip-tool")
@@ -321,7 +360,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
 
     assert has_element?(child, "[data-role='clips-details']")
     refute has_element?(child, "[data-role='clips-decide']")
-    refute has_element?(child, "[data-role='clip-approve']")
+    refute has_element?(child, "[data-role='clip-draft']")
     refute has_element?(child, "[data-role='clip-reject']")
     assert has_element?(child, "[data-role='clip-caption'][disabled]")
     assert has_element?(child, "[data-role='clip-note'][disabled]")
@@ -581,7 +620,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     assert has_element?(child, "#clip-player-#{clip.id}-r#{old.rev}")
     refute has_element?(child, "[data-role=clips-pbar]")
     refute has_element?(child, "[data-role=use-closing-video]")
-    refute has_element?(child, "[data-role=clip-approve]")
+    refute has_element?(child, "[data-role=clip-draft]")
     bay(child) |> render_click("use_closing_video", %{"base_render_id" => old.id})
     assert has_element?(child, "[data-role=closing-render-error]")
     {:ok, after_jobs} = ClipJobs.list_jobs(w.org_id, w.profile.id)
@@ -592,7 +631,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     |> render_click()
 
     assert has_element?(child, "#clip-player-#{clip.id}-r#{updated.rev}")
-    assert has_element?(child, "[data-role=clip-approve]")
+    assert has_element?(child, "[data-role=clip-draft]")
   end
 
   @tag :ffmpeg
@@ -658,7 +697,7 @@ defmodule PlatformWeb.SocialClipsReviewTest do
     |> Repo.update!()
 
     {:ok, _} =
-      Social.approve_clip(
+      Platform.Social.LegacyClipApproval.approve_clip(
         w.org_id,
         clip.id,
         w.approver.id,

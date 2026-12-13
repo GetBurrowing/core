@@ -39,6 +39,52 @@ const SCRUBS: [RegExp, string][] = [
   [/\b(Bearer\s+)\S+/gi, "$1[redacted]"],
 ];
 
+/**
+ * The sandboxed harness's output rules (core task 01a2337d stage 3), the same
+ * as burrow-cli's `burrow pi` redactor (src/pi/redact.ts), which already ran
+ * on every line before it reached the journal. Applied again here, and a
+ * third time in core (`Platform.AgentHost.Redact`), so no side is trusted
+ * alone:
+ *   - known values: the agent's endpoint key and runtime token, wherever they appear;
+ *   - a `Bearer` value; an `sk-`-shaped key; URL userinfo;
+ *   - a `token=`, `access_token=`, `api_key=`, `apikey=` or `key=` query value;
+ *   - JSON `"apiKey"` / `"api_key"` / `"token"` / `"secret"` / `"password"` /
+ *     `"authorization"` / `"auth"` values, and YAML / env / CLI
+ *     `apiKey: v`, `api_key=v`, `token: v`, `secret=v`, `password: v`.
+ * Idempotent: a second pass over its own output changes nothing.
+ */
+export const ENDPOINT_REDACTED = "[redacted]";
+/** A known value shorter than this is not replaced literally (it would shred every line). */
+export const MIN_KNOWN_SECRET = 6;
+
+export const ENDPOINT_SCRUBS: [RegExp, string][] = [
+  [/\b(Bearer)\s+[^\s"',;}]+/gi, `$1 ${ENDPOINT_REDACTED}`],
+  [/\bsk-[A-Za-z0-9_-]{6,}/g, ENDPOINT_REDACTED],
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@"']+@/gi, `$1${ENDPOINT_REDACTED}@`],
+  [/([?&](?:token|access_token|api_key|apikey|key)=)[^&\s"']+/gi, `$1${ENDPOINT_REDACTED}`],
+  [/("(?:api[_-]?key|apikey|token|secret|password|authorization|auth)"\s*:\s*)"[^"]*"/gi, `$1"${ENDPOINT_REDACTED}"`],
+  [/\b((?:api[_-]?key|apikey|token|secret|password)\s*[:=]\s*)(['"]?)[^\s'",}&]+\2/gi, `$1$2${ENDPOINT_REDACTED}$2`],
+];
+
+const escapeRe = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** One line or text through the known values, then {@link ENDPOINT_SCRUBS}. Pure. */
+export function scrubEndpointText(text: string, known: readonly string[] = []): string {
+  const values = [...new Set(known.filter((v) => v.length >= MIN_KNOWN_SECRET))].sort((a, b) => b.length - a.length);
+  let out = values.length === 0 ? text : text.replace(new RegExp(values.map(escapeRe).join("|"), "g"), ENDPOINT_REDACTED);
+  for (const [re, rep] of ENDPOINT_SCRUBS) out = out.replace(re, rep);
+  return out;
+}
+
+/**
+ * "Recent output" for the sandboxed harness. It has no pane: the lines are
+ * the unit's journal (the bridge's own, already redacted output), scrubbed
+ * with the Claude rules, then {@link scrubEndpointText}, capped like a pane.
+ */
+export function redactSandboxedOutput(lines: string[], known: readonly string[]): PaneOutput {
+  return { lines: lines.slice(-MAX_LINES).map((l) => scrubEndpointText(scrubLine(l), known).slice(0, MAX_LINE)), hidden: null };
+}
+
 export interface PaneOutput {
   lines: string[];
   hidden: "login" | null;

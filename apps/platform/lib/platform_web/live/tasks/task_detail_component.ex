@@ -36,6 +36,9 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
 
   Plans: `:expanded_plans`, `:reject_plan_open`, `:reject_plan_feedback_text`.
 
+  Assignees rows: `:phase_assignee_rows`, `:phase_assignee_lookup_ids`,
+  `:phase_assignee_lookup` (derived from `:selected_task` on every update).
+
   ## Read-only attrs (owned by the shell, never written here)
 
   `:selected_task`, `:show_detail`, `:current_user_id`,
@@ -81,19 +84,17 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   alias Platform.Tasks.PlanRejection
   alias Platform.Tasks.{Plan, Task}
   alias PlatformWeb.Tasks.ExternalFeedbackComponents
+  alias PlatformWeb.Tasks.MarkDoneCopy
   alias PlatformWeb.Tasks.Selection
   alias PlatformWeb.Tasks.TaskDisplay
 
-  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1, phase_label: 1]
+  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1]
 
   import PlatformWeb.Tasks.TaskDisplay,
     only: [
-      agent_name_for: 2,
       assignee_name: 2,
-      current_phase_label: 1,
       deletable_task?: 1,
       deploy_target_label: 1,
-      phase_assignee_id: 2,
       pinned_by_me?: 3,
       priority_badge_class: 1,
       project_deploy_targets: 1,
@@ -110,6 +111,11 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   @doc false
+  # From MarkDoneComponent after a successful Mark Done (task 01a23eab stage
+  # 4): remember which task's Done badge takes focus when it remounts.
+  def update(%{mark_done_focus: task_id}, socket),
+    do: {:ok, assign(socket, :mark_done_focus, task_id)}
+
   def update(assigns, socket) do
     epoch = assigns[:detail_epoch]
     changed_epoch? = Map.get(socket.assigns, :detail_epoch) != epoch
@@ -144,8 +150,102 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
      |> assign(:execution_activity, status)
      |> assign_new(:execution_recheck_error, fn -> nil end)
      |> assign(:execution_recheck_pending, status && status[:request_state] == "verifying")
+     |> assign_new(:mark_done_focus, fn -> nil end)
+     |> assign_mark_done_history()
      |> assign_can_promote()
-     |> assign_can_attach_canvas()}
+     |> assign_can_attach_canvas()
+     |> assign_phase_assignee_rows()}
+  end
+
+  # The Assignees rows (task 01a2350b stage 2), re-derived on every update
+  # so following rows change in place when the shell hands down a reloaded
+  # task. Agents missing from the active picker list (deactivated or
+  # deleted) are loaded by id once per distinct set, not per render.
+  defp assign_phase_assignee_rows(socket) do
+    case socket.assigns[:selected_task] do
+      %Task{} = task ->
+        agents_by_id = socket.assigns[:agents_by_id] || %{}
+        unlisted = TaskDisplay.unlisted_phase_agent_ids(task, agents_by_id)
+
+        lookup =
+          if socket.assigns[:phase_assignee_lookup_ids] == unlisted,
+            do: socket.assigns[:phase_assignee_lookup],
+            else: Platform.Chat.agents_by_ids(unlisted)
+
+        rows =
+          TaskDisplay.phase_assignee_rows(task, %{
+            agents_by_id: agents_by_id,
+            agents_any_status: lookup,
+            users_by_id: socket.assigns[:users_by_id] || %{}
+          })
+
+        socket
+        |> assign(:phase_assignee_lookup_ids, unlisted)
+        |> assign(:phase_assignee_lookup, lookup)
+        |> assign(:phase_assignee_rows, rows)
+
+      _ ->
+        assign(socket, :phase_assignee_rows, [])
+    end
+  end
+
+  # The panel history line (task 01a23eab stage 4): shown when the latest
+  # transition into `done` was the task panel's Mark Done by a person, read
+  # from the `task_phase_transitions` row, never a client value. Other vias
+  # get no line. Re-read only when the task, its status or its updated_at
+  # changes, because this component is updated on every shell render.
+  defp assign_mark_done_history(socket) do
+    task = socket.assigns[:selected_task]
+
+    key =
+      case task do
+        %Task{id: id, status: "done", updated_at: at} -> {id, at}
+        _ -> nil
+      end
+
+    cond do
+      key != nil and socket.assigns[:mark_done_history_key] == key ->
+        socket
+
+      key == nil ->
+        socket |> assign(:mark_done_history_key, nil) |> assign(:mark_done_history, nil)
+
+      true ->
+        socket
+        |> assign(:mark_done_history_key, key)
+        |> assign(:mark_done_history, mark_done_history(task, socket.assigns[:users_by_id]))
+    end
+  end
+
+  defp mark_done_history(%Task{id: id}, users_by_id) do
+    latest_done =
+      id
+      |> Platform.Tasks.PhaseTransitions.list_for_task()
+      |> Enum.filter(&(&1.to_status == "done"))
+      |> List.last()
+
+    case latest_done do
+      %{via: "task_panel", actor_kind: "user", actor_id: uid, occurred_at: at}
+      when is_binary(uid) ->
+        %{person: person_name(uid, users_by_id || %{}), at: at}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp status_badge_id(%Task{id: id, status: status}, focus?),
+    do: "task-status-badge-#{id}-#{status}" <> if(focus?, do: "-focus", else: "")
+
+  defp mark_done_history_text(%{person: person, at: at}),
+    do: "Marked done from the task panel by #{person} · #{relative_time(at)}"
+
+  defp person_name(uid, users_by_id) do
+    case Map.get(users_by_id, uid) || Platform.Accounts.get_user(uid) do
+      %{name: name} when is_binary(name) and name != "" -> name
+      %{email: email} when is_binary(email) -> email
+      _ -> "Unknown user"
+    end
   end
 
   # Whether to RENDER the '+ Attach canvas' row (task 01a1559a stage 3): the
@@ -1305,6 +1405,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
               phx-click="detail_close"
               phx-target={@myself}
               aria-label="Close task details"
+              data-native-back="close"
             >
               <span class="hero-x-mark size-4"></span>
             </button>
@@ -1362,7 +1463,21 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                 @selected_task,
                 Tasks.needs_human_action_reason(@selected_task, length(@pending_reviews))
               ) %>
-            <span class={detail_status_class}>{detail_status_label}</span>
+            <%!-- State 5 (task 01a23eab stage 4): after the in_review Mark
+                 Done the Done badge takes focus. The id is keyed on the
+                 status AND the focus hand-off, so whichever of the two
+                 arrives last (the board reload races the dialog's result)
+                 remounts the badge and phx-mounted runs once it is Done. --%>
+            <% focus_badge? = @mark_done_focus == @selected_task.id %>
+            <span
+              id={status_badge_id(@selected_task, focus_badge?)}
+              data-role="task-status-badge"
+              tabindex="-1"
+              phx-mounted={focus_badge? && @selected_task.status == "done" && JS.focus()}
+              class={detail_status_class}
+            >
+              {detail_status_label}
+            </span>
             <span :if={@selected_task.priority} class={priority_badge_class(@selected_task.priority)}>
               {String.capitalize(@selected_task.priority)}
             </span>
@@ -1820,20 +1935,70 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                 <span class="hero-cog-6-tooth size-3"></span> Configure
               </button>
             </div>
-            <div class="grid grid-cols-3 gap-1 text-[11px]">
-              <div :for={phase <- ~w(planning execution review)} class="rounded bg-base-200 p-1.5">
-                <p class="text-[10px] uppercase tracking-wider text-subtle">
-                  {phase_label(phase)}
-                </p>
-                <p class={[
-                  "truncate font-medium",
-                  phase == current_phase_label(@selected_task) && "text-primary"
-                ]}>
-                  {agent_name_for(@agents_by_id, phase_assignee_id(@selected_task, phase)) ||
-                    "Unassigned"}
-                </p>
-              </div>
-            </div>
+            <%!-- One row per phase naming the assignee dispatch will use
+                   (`TaskDisplay.effective_phase_assignee/3` over
+                   `Tasks.resolve_phase_assignee/3`; task 01a2350b stage 2).
+                   Each row is ONE button with nothing nested; it opens the
+                   modal in Advanced with focus on that phase's picker. --%>
+            <ul class="flex flex-col divide-y divide-edge rounded border border-edge">
+              <li :for={row <- @phase_assignee_rows}>
+                <button
+                  type="button"
+                  phx-click="open_phase_assignee"
+                  phx-value-phase={row.phase}
+                  phx-target="#tasks-assignees"
+                  data-role="phase-assignee-row"
+                  data-phase={row.phase}
+                  data-source={row.source}
+                  aria-label={row.aria_label}
+                  class="flex w-full flex-col gap-1 px-2 py-2 text-left hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring sm:flex-row sm:items-start sm:gap-3"
+                >
+                  <span
+                    data-role="phase-assignee-label"
+                    class="text-xs text-subtle sm:w-28 sm:shrink-0 sm:pt-0.5"
+                  >
+                    {row.label}
+                  </span>
+                  <span class="flex min-w-0 flex-1 items-start gap-2">
+                    <span :if={row.kind} aria-hidden="true" class="shrink-0">
+                      <.agent_avatar
+                        :if={row.kind == :agent}
+                        name={row.name}
+                        avatar_url={row.avatar_url}
+                        size="xs"
+                      />
+                      <.human_avatar
+                        :if={row.kind == :user}
+                        name={row.name}
+                        avatar_url={row.avatar_url}
+                        seed={row.assignee_id}
+                        size="xs"
+                      />
+                    </span>
+                    <span data-role="phase-assignee-copy" class="flex min-w-0 flex-col gap-0.5">
+                      <span
+                        :if={row.source != :none}
+                        class="break-words text-sm font-medium text-base-content"
+                      >
+                        {row.name}
+                      </span>
+                      <span :if={row.source == :none} class="text-sm">
+                        <span class="text-subtle">{"Unassigned · "}</span><span class="text-primary">Assign</span>
+                      </span>
+                      <span
+                        :if={row.second_line == :unreachable}
+                        class="text-xs text-base-content"
+                      >
+                        <span class="text-warning">▲</span> No longer available. Choose someone else.
+                      </span>
+                      <span :if={is_binary(row.second_line)} class="text-xs text-subtle">
+                        {row.second_line}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            </ul>
           </div>
 
           <%!-- Per ADR 0029, plan approval is the start signal. The user
@@ -1878,10 +2043,32 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
                  work. Opens a confirm modal; Tasks.supersede_current_plan/3
                  marks the current plan `superseded` and drops the task back to
                  `planning`. Branch and any open PR are left intact. --%>
+          <%!-- Mark Done on an in_review task (task 01a23eab stage 3) sits
+                 FIRST in this row. It is its own element, not a
+                 transition-table entry: `available_transitions("in_review")`
+                 stays `[]`, so `detail_transition` cannot be forged into an
+                 in_review -> done that skips the left-gate stamps. Rendered
+                 only for a viewer who may `tasks.write` the task (display
+                 only; MarkDoneComponent re-asks before it writes). Deploying
+                 gets no button. --%>
           <div
             :if={@selected_task.status in ~w(in_progress in_review deploying)}
-            class="flex flex-wrap gap-2"
+            class={[
+              "flex flex-wrap gap-2",
+              mark_done_in_review?(@selected_task, @can_attach_canvas?) &&
+                "max-sm:flex-col max-sm:[&>button]:w-full max-sm:[&>button]:min-h-11"
+            ]}
           >
+            <button
+              :if={mark_done_in_review?(@selected_task, @can_attach_canvas?)}
+              type="button"
+              phx-click="mark_done_open"
+              phx-target="#tasks-mark-done"
+              data-role="mark-done-in-review-button"
+              class={[transition_btn_class("done"), "max-sm:w-full max-sm:min-h-11"]}
+            >
+              Mark Done
+            </button>
             <button
               type="button"
               phx-click="supersede_open"
@@ -2057,6 +2244,14 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
             reject_plan_feedback_text={@reject_plan_feedback_text}
             target={@myself}
           />
+
+          <p
+            :if={@mark_done_history}
+            data-role="mark-done-history"
+            class="text-xs text-secondary"
+          >
+            {mark_done_history_text(@mark_done_history)}
+          </p>
 
           {render_slot(@steering)}
         </div>
@@ -2314,6 +2509,19 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   defp deploy_target_config_label(%{"strategy" => "manual"}), do: "Manual"
+
+  # Task 01a26674 stage 3: one task shape serves a plugin publish and a
+  # rollback (`republish_version` set).
+  defp deploy_target_config_label(%{"strategy" => "plugin"} = cfg) do
+    name = string_or_nil(Map.get(cfg, "name"))
+
+    case {name, string_or_nil(Map.get(cfg, "republish_version"))} do
+      {nil, _} -> "Plugin"
+      {name, nil} -> "Plugin #{name}"
+      {name, version} -> "Plugin #{name} rollback to #{version}"
+    end
+  end
+
   defp deploy_target_config_label(_), do: nil
 
   defp string_or_nil(v) when is_binary(v) and v != "", do: v
@@ -2490,6 +2698,13 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   defp available_transitions("done"), do: []
   defp available_transitions(_), do: []
 
+  # The in_review Mark Done renders only on an in_review task, for a viewer
+  # who may `tasks.write` it (`@can_attach_canvas?` is exactly
+  # `Selection.writable_selected_task/1 != nil`). Display only: the confirm
+  # in MarkDoneComponent re-asks before it writes.
+  defp mark_done_in_review?(%{status: "in_review"}, true), do: true
+  defp mark_done_in_review?(_task, _can_write?), do: false
+
   defp transition_btn_class(status) do
     case status do
       "done" -> "btn btn-sm btn-success"
@@ -2597,6 +2812,33 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
     "#{label} — \"#{excerpt}\""
   end
 
+  # The Left pending / Left failed chip (task 01a23eab stage 4) on a check
+  # that was not passed when the task was marked done. It sits BESIDE the
+  # check's own badge, which keeps `validation_badge_class(v.status)` and its
+  # own icon, so a left check is never green and never ticked. Dashed warning
+  # border, no fill, base-content text; not interactive (no hover, pointer or
+  # tab stop) and never truncated: in a narrow row it drops to its own line.
+  # It carries no name; who marked the task done is on the history line.
+  attr(:v, :any, required: true)
+
+  defp left_chip(assigns) do
+    assigns = assign(assigns, :as, left_as(assigns.v))
+
+    ~H"""
+    <span
+      :if={@as}
+      data-role="left-chip"
+      data-left-as={@as}
+      class="badge badge-sm shrink-0 whitespace-nowrap gap-1 bg-transparent border border-dashed border-warning text-base-content"
+    >
+      <span class="hero-minus-circle size-3 text-warning" aria-hidden="true"></span> Left {@as}
+    </span>
+    """
+  end
+
+  defp left_as(%{evidence: %{"left" => %{"as" => as}}}) when as in ~w(pending failed), do: as
+  defp left_as(_validation), do: nil
+
   # Function component: renders the inner body of a plan. Each stage card
   # carries its own per-stage validations (test_pass / lint_pass /
   # manual_approval) inline — there is no longer a trailing flat list of
@@ -2645,24 +2887,36 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
           data-role="stage-validations"
           class="ml-6 flex flex-wrap gap-1.5"
         >
+          <%!-- Each check and its Left chip share one inline-flex span, so
+               when the row wraps the chip drops below its OWN check, and a
+               long check name wraps rather than truncating (task 01a23eab
+               stage 5). The label is the word name (MarkDoneCopy), the same
+               one the Mark Done confirm uses; the kind stays in the title
+               and data-validation-kind. --%>
           <span
             :for={v <- stage.validations}
-            data-role="stage-validation-badge"
-            data-validation-kind={v.kind}
-            data-validation-id={v.id}
-            class={"badge badge-sm gap-1 #{validation_badge_class(v.status)}"}
-            title={"#{v.kind} — #{v.status}"}
+            data-role="stage-validation"
+            class="inline-flex max-w-full flex-wrap items-center gap-1"
           >
-            <span class={"size-3 #{stage_status_icon(v.status)}"}></span>
-            <span>{v.kind}</span>
-            <a
-              :if={validation_evidence_link(v)}
-              href={Platform.Chat.LinkTargets.open_href(validation_evidence_link(v))}
-              {Platform.Chat.LinkTargets.open_attrs(validation_evidence_link(v))}
-              class="link link-hover ml-1 text-[10px] uppercase tracking-wide"
+            <span
+              data-role="stage-validation-badge"
+              data-validation-kind={v.kind}
+              data-validation-id={v.id}
+              class={"badge badge-sm gap-1 h-auto min-h-5 max-w-full whitespace-normal text-left #{validation_badge_class(v.status)}"}
+              title={"#{v.kind} — #{v.status}"}
             >
-              evidence
-            </a>
+              <span class={"size-3 #{stage_status_icon(v.status)}"}></span>
+              <span class="break-words">{MarkDoneCopy.check_label(v)}</span>
+              <a
+                :if={validation_evidence_link(v)}
+                href={Platform.Chat.LinkTargets.open_href(validation_evidence_link(v))}
+                {Platform.Chat.LinkTargets.open_attrs(validation_evidence_link(v))}
+                class="link link-hover ml-1 text-[10px] uppercase tracking-wide"
+              >
+                evidence
+              </a>
+            </span>
+            <.left_chip v={v} />
           </span>
         </div>
       </div>
@@ -2684,7 +2938,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
         </div>
 
         <div
-          :for={v <- @e2e_validations}
+          :for={{v, n} <- Enum.with_index(@e2e_validations, 1)}
           data-role="e2e-behavior-validation"
           data-validation-id={v.id}
           class="space-y-2 rounded border border-edge bg-base-100/40 p-2 text-xs"
@@ -2692,15 +2946,19 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
           <% amendments = PayloadAmendmentChanges.history(v) %>
           <% amended_fields = PayloadAmendmentChanges.amended_fields(v) %>
           <div class={
-            if amendments == [],
+            if amendments == [] and is_nil(left_as(v)),
               do: "flex items-center gap-2",
               else: "flex flex-wrap items-center gap-2"
           }>
             <span class={"size-3 #{stage_status_icon(v.status)}"}></span>
+            <span data-role="e2e-case-label" class="break-words font-medium text-base-content">
+              {MarkDoneCopy.check_label(%{kind: v.kind, e2e_index: n})}
+            </span>
             <span class={"badge badge-xs #{validation_badge_class(v.status)}"}>{v.status}</span>
             <span :if={v.evaluated_by} class="text-subtle">
               by {v.evaluated_by}
             </span>
+            <.left_chip v={v} />
             <%!-- Text colour is text-base-content, the design's named fallback:
                 text-warning-content on this bg-warning/15 fill measured 1.4382:1 in
                 the dark theme (painted pixels, task 01a0e266 stage 3), because the
@@ -2813,6 +3071,11 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
         {e2e_here, rest} =
           Enum.split_with(validations, fn v -> v.kind == "e2e_behavior" end)
 
+        # Insertion order (then id), as `Tasks.unpassed_checks/1` counts them,
+        # so "E2E case N" here is the same N the Mark Done confirm names
+        # (task 01a23eab stage 5). The preload carries no order of its own.
+        e2e_here = Enum.sort_by(e2e_here, &{&1.inserted_at, &1.id}, &e2e_order_le/2)
+
         new_e2e_acc = e2e_acc ++ e2e_here
 
         cond do
@@ -2834,6 +3097,21 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   defp split_e2e_behavior_validations(_), do: {[], []}
+
+  defp e2e_order_le({a_at, a_id}, {b_at, b_id}) do
+    case compare_inserted(a_at, b_at) do
+      :lt -> true
+      :gt -> false
+      :eq -> a_id <= b_id
+    end
+  end
+
+  defp compare_inserted(%DateTime{} = a, %DateTime{} = b), do: DateTime.compare(a, b)
+
+  defp compare_inserted(%NaiveDateTime{} = a, %NaiveDateTime{} = b),
+    do: NaiveDateTime.compare(a, b)
+
+  defp compare_inserted(_a, _b), do: :eq
 
   # Color/style mapping for validation badges. Reuses DaisyUI badge utility
   # classes so no new CSS is needed.

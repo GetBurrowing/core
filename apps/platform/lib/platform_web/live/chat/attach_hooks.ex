@@ -62,6 +62,12 @@ defmodule PlatformWeb.ChatLive.AttachHooks do
   @spec attach(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def attach(socket) do
     socket
+    # First, so it runs ahead of this module's and every later send hook:
+    # the first-use AI disclosure holds a first message that can reach an
+    # agent before anything is consumed or posted (task 01a1934d stage 5).
+    # Attached from here rather than from `chat_live.ex`, whose code lines
+    # are ratcheted.
+    |> PlatformWeb.ChatLive.AiDisclosureHooks.attach()
     |> assign(:attach_menu_open, false)
     |> assign(:attach_canvas_id, nil)
     |> assign(:attach_failed, [])

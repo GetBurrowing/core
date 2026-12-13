@@ -80,6 +80,7 @@ defmodule PlatformWeb.TasksLiveEventWiringTest do
     "#tasks-merge-control" => "PlatformWeb.Tasks.MergeControlComponent",
     "#tasks-stacks" => "PlatformWeb.Tasks.StacksComponent",
     "#tasks-supersede" => "PlatformWeb.Tasks.SupersedeComponent",
+    "#tasks-mark-done" => "PlatformWeb.Tasks.MarkDoneComponent",
     "#tasks-create" => "PlatformWeb.Tasks.TaskCreateComponent",
     "#tasks-assignees" => "PlatformWeb.Tasks.AssigneesComponent"
   }

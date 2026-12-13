@@ -5,6 +5,8 @@ defmodule Platform.Meetings.SummaryPrompt do
   Separated from the Summarizer module for easy iteration on prompt quality.
   """
 
+  alias Platform.Meetings.{Transcript, TranscriptGap}
+
   @doc """
   Returns the system prompt for meeting summarization.
   """
@@ -52,7 +54,13 @@ defmodule Platform.Meetings.SummaryPrompt do
     |> Enum.join("\n")
   end
 
-  defp format_segment(segment) do
+  defp format_segment(segment), do: format_entry(Transcript.entry_kind(segment), segment)
+
+  # A gap marker (task 01a223a2 stage 3): the summary carries it.
+  defp format_entry("gap", segment),
+    do: "[#{format_timestamp(segment["start_time"])}] (#{TranscriptGap.marker_words(segment)})"
+
+  defp format_entry("segment", segment) do
     speaker = segment["speaker_name"] || segment["participant_identity"] || "Unknown"
     text = segment["text"] || ""
     timestamp = format_timestamp(segment["start_time"])

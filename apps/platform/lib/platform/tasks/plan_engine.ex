@@ -54,6 +54,8 @@ defmodule Platform.Tasks.PlanEngine do
   alias Platform.Tasks.PlanCompletion
   alias Platform.Tasks.PostCommit
   alias Platform.Tasks.ReviewDisposition
+  alias Platform.Tasks.ReviewFailureSettlement
+  alias Platform.Tasks.SafetyNetBlockClear
   alias Platform.Orchestration.ExecutionSpace
 
   alias Platform.Tasks.{DeployStageBuilder, Plan, Stacks, Stage, StackDeployer, Task, Validation}
@@ -617,51 +619,117 @@ defmodule Platform.Tasks.PlanEngine do
         Platform.UUID.valid?(validation_id) ||
           raise(Ecto.NoResultsError, queryable: Validation)
 
-        validation = Repo.get!(Validation, validation_id)
+        # Row-locked (task 01a23eab stage 1) so this read serialises with
+        # `Tasks.complete_task/3`, which stamps `evidence["left"]` on the same
+        # rows inside its own transaction.
+        validation =
+          Repo.one!(from(v in Validation, where: v.id == ^validation_id, lock: "FOR UPDATE"))
 
-        {:ok, updated} =
-          validation
-          |> Validation.changeset(%{
-            status: status,
-            evidence: EvidenceCarry.carry_prior_rulings(validation, evidence),
-            evaluated_by: evaluated_by,
-            evaluated_at: DateTime.utc_now()
-          })
-          |> Repo.update()
-
-        emit_validation_telemetry(updated)
-
-        # Auto-advance: if no more pending/running validations on this stage, advance.
-        # A newly failed validation should fail a running stage immediately, while
-        # a later failed->passed flip must be able to reopen and re-advance a stage
-        # that had already entered failed.
-        stage = Repo.get!(Stage, updated.stage_id)
-
-        cond do
-          stage.status == "running" and status == "failed" ->
-            advance_stage(stage)
-
-          all_validations_resolved?(stage) ->
-            maybe_advance_resolved_stage(stage)
-
-          true ->
-            :ok
+        if left_when_marked_done?(validation) do
+          # Returned, not rolled back: a caller that already holds an outer
+          # transaction (review_requests resolves inside one) must not have
+          # it poisoned by this refusal. Nothing has been written yet.
+          {:refused, :left_when_marked_done}
+        else
+          record_evaluation(validation, status, evidence, evaluated_by)
         end
-
-        # ADR 0041 (T5 stage 3) — when a validation pass resolves the
-        # last pending validation on a stack member's review stage, the
-        # member is now review-ready. The in_review transition's earlier
-        # rollup-merge attempt may have no-op'd as `:not_ready`; re-fire
-        # the deployer hook so the merge can now proceed. The deployer
-        # is idempotent (already-merged short-circuits) and enforces its
-        # own readiness gate.
-        if status == "passed" do
-          maybe_retrigger_stack_member_merge(updated.stage_id)
-        end
-
-        updated
       end)
     end)
+    |> case do
+      {:ok, {:refused, reason}} -> {:error, reason}
+      other -> other
+    end
+  end
+
+  @doc """
+  True when `validation` was left unpassed by `Tasks.complete_task/3` (task
+  01a23eab): its evidence carries a `"left"` stamp. Such a gate keeps its
+  pending / running / failed status and cannot be re-ruled afterwards, so a
+  leftover agent cannot turn a check the person walked away from green.
+  """
+  @spec left_when_marked_done?(Validation.t()) :: boolean()
+  def left_when_marked_done?(%Validation{evidence: %{"left" => %{}}}), do: true
+  def left_when_marked_done?(%Validation{}), do: false
+
+  @doc """
+  One sentence naming who left a validation unpassed and through which path,
+  for the `{:error, :left_when_marked_done}` refusal. `nil` when the
+  validation does not exist or carries no left stamp.
+  """
+  @spec left_refusal_message(term()) :: String.t() | nil
+  def left_refusal_message(validation_id) do
+    with true <- Platform.UUID.valid?(validation_id),
+         %Validation{evidence: %{"left" => %{} = left}} <- Repo.get(Validation, validation_id) do
+      "This #{Map.get(left, "as", "unpassed")} check was left when the task was marked done " <>
+        "by #{left_actor_label(left)} via #{inspect(Map.get(left, "via"))}" <>
+        at_suffix(Map.get(left, "at")) <> ". It can no longer be passed or failed."
+    else
+      _ -> nil
+    end
+  end
+
+  defp left_actor_label(%{"actor_kind" => "user", "actor_id" => id}) when is_binary(id) do
+    case Platform.Accounts.get_user(id) do
+      %{name: name} when is_binary(name) and name != "" -> "user #{name} (#{id})"
+      _ -> "user #{id}"
+    end
+  end
+
+  defp left_actor_label(%{"actor_kind" => "agent", "actor_id" => id}) when is_binary(id) do
+    case Platform.Agents.get_agent(id) do
+      %{name: name} when is_binary(name) and name != "" -> "agent #{name} (#{id})"
+      _ -> "agent #{id}"
+    end
+  end
+
+  defp left_actor_label(%{"actor_kind" => kind}) when is_binary(kind), do: kind
+  defp left_actor_label(_), do: "unknown"
+
+  defp at_suffix(at) when is_binary(at), do: " at #{at}"
+  defp at_suffix(_), do: ""
+
+  defp record_evaluation(validation, status, evidence, evaluated_by) do
+    {:ok, updated} =
+      validation
+      |> Validation.changeset(%{
+        status: status,
+        evidence: EvidenceCarry.carry_prior_rulings(validation, evidence),
+        evaluated_by: evaluated_by,
+        evaluated_at: DateTime.utc_now()
+      })
+      |> Repo.update()
+
+    emit_validation_telemetry(updated)
+
+    # Auto-advance: if no more pending/running validations on this stage, advance.
+    # A newly failed validation should fail a running stage immediately, while
+    # a later failed->passed flip must be able to reopen and re-advance a stage
+    # that had already entered failed.
+    stage = Repo.get!(Stage, updated.stage_id)
+
+    cond do
+      stage.status == "running" and status == "failed" ->
+        advance_stage(stage)
+
+      all_validations_resolved?(stage) ->
+        maybe_advance_resolved_stage(stage)
+
+      true ->
+        :ok
+    end
+
+    # ADR 0041 (T5 stage 3) — when a validation pass resolves the
+    # last pending validation on a stack member's review stage, the
+    # member is now review-ready. The in_review transition's earlier
+    # rollup-merge attempt may have no-op'd as `:not_ready`; re-fire
+    # the deployer hook so the merge can now proceed. The deployer
+    # is idempotent (already-merged short-circuits) and enforces its
+    # own readiness gate.
+    if status == "passed" do
+      maybe_retrigger_stack_member_merge(updated.stage_id)
+    end
+
+    updated
   end
 
   defp maybe_retrigger_stack_member_merge(stage_id) do
@@ -825,7 +893,8 @@ defmodule Platform.Tasks.PlanEngine do
                 pass_and_advance_plan(plan, stages, stage, rows, completed_by)
 
               :has_failures ->
-                {:ok, _failed_stage} = transition_stage(stage, "failed")
+                {:ok, failed_stage} = transition_stage(stage, "failed")
+                note_failed_gate(failed_stage)
                 Repo.preload(Repo.get!(Plan, plan_id), stages_query())
 
               :pending ->
@@ -1411,6 +1480,17 @@ defmodule Platform.Tasks.PlanEngine do
 
   # `stage_id` reaches here from the agent-supplied `stage_start` /
   # `stage_complete` tool arguments. Malformed folds into :not_found.
+  @doc """
+  The stage with this id, or `nil`. A malformed id is `nil`, not a raise.
+  """
+  @spec get_stage(term()) :: Stage.t() | nil
+  def get_stage(stage_id) do
+    case fetch_stage(stage_id) do
+      {:ok, stage} -> stage
+      {:error, :not_found} -> nil
+    end
+  end
+
   defp fetch_stage(stage_id) do
     stage = if Platform.UUID.valid?(stage_id), do: Repo.get(Stage, stage_id)
 
@@ -1506,6 +1586,7 @@ defmodule Platform.Tasks.PlanEngine do
     case transition_stage(stage, "passed", completed_by) do
       {:ok, passed} ->
         Repo.query!("RELEASE SAVEPOINT #{@pass_savepoint}")
+        note_passed_stage(passed)
         {:ok, passed}
 
       {:error, {:unsatisfied_validations, _rows}} = refused ->
@@ -2036,6 +2117,8 @@ defmodule Platform.Tasks.PlanEngine do
           emit_deploy_failure_telemetry(failed_stage)
         end
 
+        note_failed_gate(failed_stage)
+
         {:ok, failed_stage}
 
       :pending ->
@@ -2544,6 +2627,9 @@ defmodule Platform.Tasks.PlanEngine do
   # The `{:plan_updated, _}` emits carry the same shape of hazard, but
   # changing them is a separate, separately-revertible decision.
   @deferred_broadcasts_key :platform_plan_engine_deferred_broadcasts
+  # Failed e2e-host stages awaiting settlement in the same scope (task
+  # 01a19f54); see `note_failed_gate/1`.
+  @failed_gates_key :platform_plan_engine_failed_gates
 
   # Run `fun` (which owns a `Repo.transaction`) with stage broadcasts queued
   # instead of published. On commit the queue is flushed IN ORDER; on
@@ -2566,19 +2652,131 @@ defmodule Platform.Tasks.PlanEngine do
             result = fun.()
 
             case result do
-              {:ok, _} -> flush_deferred_broadcasts()
-              _ -> :ok
+              {:ok, _} ->
+                # BEFORE the flush, on purpose (task 01a19f54): a router that
+                # is alive reacts to `{:stage_transitioned, failed}` by
+                # bouncing an `in_review` task to `in_progress` and THEN
+                # opening the fix stage. Settling after the flush could land
+                # between those two writes and spend a second round.
+                settle_failed_gates()
+                flush_deferred_broadcasts()
+
+              _ ->
+                :ok
             end
 
             result
           after
             Process.delete(@deferred_broadcasts_key)
+            Process.delete(@failed_gates_key)
           end
 
         _queued ->
           fun.()
       end
     end)
+  end
+
+  @doc """
+  Run `fun` (which owns a `Repo.transaction`) inside the engine's post-commit
+  broadcast scope: `{:stage_transitioned, _}` messages emitted by engine calls
+  made inside `fun` are published only after `fun` returns `{:ok, _}`, and
+  dropped otherwise. Nested calls defer to the outermost scope.
+
+  For callers outside this module that wrap engine writes in their own
+  transaction (`Platform.Tasks.ReviewFailureSettlement`).
+  """
+  @spec deferring_stage_broadcasts((-> result)) :: result when result: term()
+  def deferring_stage_broadcasts(fun) when is_function(fun, 0), do: deferring_broadcasts(fun)
+
+  # ── Failed-gate settlement seam (task 01a19f54 stage 1) ─────────────────
+  #
+  # The ROUTER-INDEPENDENT trigger. A stage that hosts `e2e_behavior` rows
+  # and has just been moved to `failed` is handed to
+  # `ReviewFailureSettlement.settle/2` once the transaction that failed it
+  # has committed. A `blocked` task has no router, so a settlement that
+  # waited for one to hear `{:stage_transitioned, failed}` never ran.
+  #
+  # Queued on the same process-dictionary scope as the broadcasts and run
+  # just before they flush (see `deferring_broadcasts/1`). Outside a scope
+  # the caller owns no engine transaction, so it settles immediately.
+  defp note_failed_gate(%Stage{id: stage_id} = stage) do
+    if e2e_host_stage?(stage) do
+      case Process.get(@deferred_broadcasts_key) do
+        nil ->
+          settle_failed_gate(stage_id)
+
+        _queued ->
+          Process.put(@failed_gates_key, [stage_id | Process.get(@failed_gates_key, [])])
+      end
+    end
+
+    :ok
+  end
+
+  defp e2e_host_stage?(%Stage{id: stage_id}) do
+    Repo.exists?(
+      from(v in Validation, where: v.stage_id == ^stage_id and v.kind == "e2e_behavior")
+    )
+  end
+
+  defp settle_failed_gates do
+    queued = Process.get(@failed_gates_key, [])
+    Process.delete(@failed_gates_key)
+
+    queued
+    |> Enum.reverse()
+    |> Enum.uniq()
+    |> Enum.each(&settle_failed_gate/1)
+  end
+
+  # The gate's failure has committed. A settlement that raises must not undo
+  # the caller's committed result or lose its broadcasts.
+  defp settle_failed_gate(stage_id) do
+    ReviewFailureSettlement.settle(stage_id, trigger: :gate_failure)
+    :ok
+  rescue
+    e ->
+      Logger.error(
+        "[PlanEngine] settling failed gate #{stage_id} raised: " <>
+          Exception.format(:error, e, __STACKTRACE__)
+      )
+
+      :ok
+  end
+
+  # ── Passed-stage seam (task 01a19f54 stage 2) ───────────────────────────
+  #
+  # A stage that has just been moved to `passed` may be the one a safety-net
+  # block was waiting on. A `blocked` task has no router, so nothing else
+  # reacts to the pass. `SafetyNetBlockClear.maybe_clear/1` decides; it writes
+  # nothing unless the task is safety-net blocked on exactly this stage.
+  #
+  # Queued as a post-commit thunk, so it runs after the pass has committed
+  # AND after the stage broadcasts have flushed (`deferring_broadcasts/1`
+  # flushes inside the `PostCommit` scope; thunks run when it closes). That
+  # order matters: the clear's `{:task_updated, _}` makes the watcher start a
+  # router, and that router must boot onto the finished state and after the
+  # `{:stage_transitioned, running}` for the next stage has already gone out,
+  # or it would dispatch that stage twice. Discarded on rollback.
+  defp note_passed_stage(%Stage{id: stage_id}) do
+    PostCommit.run_after_commit(fn -> clear_safety_net_block(stage_id) end)
+    :ok
+  end
+
+  # The pass has committed. A clear that raises must not undo the caller's
+  # committed result.
+  defp clear_safety_net_block(stage_id) do
+    SafetyNetBlockClear.maybe_clear(stage_id)
+    :ok
+  rescue
+    e ->
+      Logger.error(
+        "[PlanEngine] clearing the safety-net block for passed stage #{stage_id} raised: " <>
+          Exception.format(:error, e, __STACKTRACE__)
+      )
+
+      :ok
   end
 
   defp defer_broadcast(message) do

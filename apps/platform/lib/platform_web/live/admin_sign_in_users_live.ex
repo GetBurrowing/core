@@ -35,6 +35,9 @@ defmodule PlatformWeb.AdminSignInUsersLive do
 
   use PlatformWeb, :live_view
 
+  import PlatformWeb.Components.SupportAccessComponents,
+    only: [support_marker: 1, support_leaves_at: 1]
+
   alias Platform.Accounts
   alias Platform.SignInAdmin
   alias Platform.SignInAdmin.{Config, Link}
@@ -350,6 +353,13 @@ defmodule PlatformWeb.AdminSignInUsersLive do
     users = Accounts.list_users(include_archived: true)
     admins = MapSet.new(for u <- users, Tenancy.root_admin?(u), do: u.id)
     status = if socket.assigns.service == :unreachable, do: :unknown, else: :loading
+    # Vendor support users (task 01a1b362 stage 2): marker + "leaves at".
+    socket =
+      assign(
+        socket,
+        :support_marks,
+        Platform.SupportAccess.support_marks(Enum.map(users, & &1.id))
+      )
 
     rows =
       users
@@ -371,7 +381,9 @@ defmodule PlatformWeb.AdminSignInUsersLive do
       role: if(MapSet.member?(admins, user.id), do: :admin, else: :member),
       status: status,
       archived?: not is_nil(user.archived_at),
-      self?: self?(socket, user.id)
+      self?: self?(socket, user.id),
+      support?: Map.has_key?(socket.assigns[:support_marks] || %{}, user.id),
+      support_leaves_at: Map.get(socket.assigns[:support_marks] || %{}, user.id)
     }
   end
 
@@ -385,7 +397,9 @@ defmodule PlatformWeb.AdminSignInUsersLive do
       role: nil,
       status: status,
       archived?: false,
-      self?: false
+      self?: false,
+      support?: false,
+      support_leaves_at: nil
     }
   end
 
@@ -462,7 +476,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
         :disabled -> "#{name} is disabled. Enable them first."
         :archived -> "#{name} is archived. Enable them first."
         :user_not_found -> "User not found."
-        {:sign_in_link_live, until} -> link_live_message(name, until)
+        {:sign_in_link_live, until} -> link_live_message(name, until, socket.assigns.time_zone)
         _ -> "Can't check sign-in right now. Try again."
       end
 
@@ -470,8 +484,8 @@ defmodule PlatformWeb.AdminSignInUsersLive do
   end
 
   # Task 01a114c1: Enable waits until every link Burrow minted has expired.
-  defp link_live_message(name, until) do
-    "A sign-in link sent before #{name} was disabled is valid until #{Calendar.strftime(until, "%H:%M")} UTC. Enable them after that."
+  defp link_live_message(name, until, zone) do
+    "A sign-in link sent before #{name} was disabled is valid until #{expiry_when(until, zone)}. Enable them after that."
   end
 
   defp row_name(socket, id) do
@@ -551,12 +565,31 @@ defmodule PlatformWeb.AdminSignInUsersLive do
     end
   end
 
+  # A link can now live 7 days (task 01a1e561), so an expiry that is not
+  # today in the viewer's zone carries its weekday and date. The date is
+  # compared in the LOCAL zone: 23:30 in Chicago is tomorrow in UTC but
+  # still today for the reader.
+  @doc false
+  def expiry_when(%DateTime{} = dt, zone, now \\ DateTime.utc_now()) do
+    {at, today, suffix} =
+      case zone && DateTime.shift_zone(dt, zone) do
+        {:ok, local} ->
+          {local, now |> DateTime.shift_zone!(zone) |> DateTime.to_date(), ""}
+
+        _ ->
+          {dt, now |> DateTime.shift_zone!("Etc/UTC") |> DateTime.to_date(), " UTC"}
+      end
+
+    format = if DateTime.to_date(at) == today, do: "%H:%M", else: "%a %-d %b, %H:%M"
+    Calendar.strftime(at, format) <> suffix
+  end
+
   @doc false
   def expiry_line(expiries, row, zone) do
     case Map.get(expiries, row.id) do
       %DateTime{} = at when row.status in [:pending, :active, :loading] ->
         if DateTime.compare(at, DateTime.utc_now()) == :gt,
-          do: "Link expires #{clock(at, zone)}",
+          do: "Link expires #{expiry_when(at, zone)}",
           else: "Link expired"
 
       _ ->

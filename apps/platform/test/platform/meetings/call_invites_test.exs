@@ -62,6 +62,25 @@ defmodule Platform.Meetings.CallInvitesTest do
       assert {:error, :agent_not_callable} = CallInvites.authorize(me, [agent!().id], nil)
     end
 
+    # Task 01a23353 stage 2. CallInvites never reads
+    # `Chat.dm_agent_candidates/3`: every agent id is refused before any
+    # candidate list is consulted, so narrowing that list changes nothing
+    # here. Both kinds of agent stay refused.
+    @tag :tmp_dir
+    test "CallInvites omits a built-in agent with no model credentials", %{tmp_dir: dir} do
+      Platform.AgentCapabilityFixtures.put_credentials!(dir, :absent)
+      me = create_user!()
+      plain = Platform.AgentCapabilityFixtures.built_in_agent!()
+      assert {:error, :agent_not_callable} = CallInvites.authorize(me, [plain.id], nil)
+    end
+
+    test "CallInvites refuses an offline-runtime agent too: no agent can take a call" do
+      Platform.AgentCapabilityFixtures.ensure_presence!()
+      me = create_user!()
+      offline = Platform.AgentCapabilityFixtures.external_agent!(online: false)
+      assert {:error, :agent_not_callable} = CallInvites.authorize(me, [offline.id], nil)
+    end
+
     test "a malformed or unknown id is :forbidden" do
       me = create_user!()
       assert {:error, :forbidden} = CallInvites.authorize(me, ["nope"], nil)

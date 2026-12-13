@@ -106,6 +106,8 @@ defmodule Platform.Design.PlaceholderContrastTest do
   # A file that gains a `placeholder:` utility cannot stay here: it moves to
   # `@template_sites`.
   @placeholder_exclusions %{
+    # Studio's idea field uses the shared input without a placeholder color override.
+    "platform_web/live/game_studio_live.ex" => :global_default,
     # Empty-room agent search uses the shared input and no placeholder:
     # utility; the guarded global ::placeholder rule paints its subtle text.
     "platform_web/live/chat/partials/mention_list.ex" => :global_default,
@@ -117,6 +119,12 @@ defmodule Platform.Design.PlaceholderContrastTest do
     "platform_web/live/control_center/runtime_panel.ex" => :global_default,
     # The Custom roles editor's name field (task 01a1a2e4-9265 stage 4).
     "platform_web/live/access_roles_live.ex" => :global_default,
+    # The admin cohost page's Name field, "e.g. Studio" (task 01a22de1
+    # stage 3): no placeholder: utility, so the base ::placeholder rule.
+    "platform_web/live/admin_meeting_cohost_live.html.heex" => :global_default,
+    # Headquarters' rollup search, "Search across locations" (task 01a23287
+    # stage 5): no placeholder: utility, so the base ::placeholder rule.
+    "platform_web/live/rollup_live.html.heex" => :global_default,
     # The v4 event editor's Title/Notes and the settings page's iCal URL
     # and Label fields (task 01a18d9f stages 2-3): `.cal-input::placeholder`
     # paints --color-subtle in app.css.
@@ -126,9 +134,16 @@ defmodule Platform.Design.PlaceholderContrastTest do
     "platform_web/live/meeting_live/list_components.ex" => :global_default,
     "platform_web/components/action_patterns.ex" => :global_default,
     "platform_web/live/agent_config/agent_config_live.ex" => :global_default,
+    # Connect your AI's OpenAI-compatible endpoint fields, base URL and model
+    # id (task 01a2337d stage 4): no placeholder: utility, so the base
+    # ::placeholder rule.
+    "platform_web/live/connect_ai_live.ex" => :global_default,
     "platform_web/components/chat_message.ex" => :rule_painted,
     "platform_web/components/meetings/intents_collapse.ex" => :global_default,
     "platform_web/components/meetings/invite_control.ex" => :global_default,
+    # The Edit meeting form's Start field (task 01a1b281 stage 3): no
+    # placeholder: utility, so the base ::placeholder rule.
+    "platform_web/components/meetings/edit_meeting.ex" => :global_default,
     "platform_web/live/admin_branding_live.html.heex" => :global_default,
     "platform_web/live/admin_orgs_live.html.heex" => :global_default,
     "platform_web/live/admin_prompts_live.html.heex" => :global_default,

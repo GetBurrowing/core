@@ -45,9 +45,14 @@ describe("phone key row", () => {
       holdFocus(e)
       return e.prevented
     }
-    const inKey = { closest: (sel) => (sel === "[data-terminal-key]" ? {} : null) }
+    // A stub that answers closest() like the DOM does for a selector list.
+    const inside = (attr) => ({ closest: (sel) => (sel.split(",").map((x) => x.trim()).includes(attr) ? {} : null) })
+    const inKey = inside("[data-terminal-key]")
+    const inClip = inside("[data-terminal-clip]")
     const outside = { closest: () => null }
     expect(press(inKey)).toBe(true)
+    expect(press(inClip)).toBe(true)
+    expect(press(inside("[data-other]"))).toBe(false)
     expect(press(outside)).toBe(false)
     expect(press({})).toBe(false)
     expect(press(null)).toBe(false)

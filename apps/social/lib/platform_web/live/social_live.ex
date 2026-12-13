@@ -31,8 +31,9 @@ defmodule PlatformWeb.SocialLive do
 
   ## One brand at a time, or All brands
 
-  The header select is the brand switcher. Switching keeps the current tab
-  and goes through ONE `PlatformWeb.SocialScope.load_profile/2`, which is
+  The header select is the brand switcher. Selecting a Studio-enabled brand
+  opens Today; otherwise the current legacy tab is kept where available.
+  Switching goes through ONE `PlatformWeb.SocialScope.load_profile/2`, which is
   where every per-profile stream is (re)loaded with `reset: true`, so
   nothing of the previous profile survives a switch. "All brands" sets the
   `:scope` assign to `:all` (`PlatformWeb.SocialScope`); a per-brand tab
@@ -77,6 +78,9 @@ defmodule PlatformWeb.SocialLive do
       |> assign(:detail, nil)
       |> assign(:notice, nil)
       |> assign(:notice_tone, :info)
+      |> assign(:ticker_rows, [])
+      |> assign(:ticker_details_account_id, nil)
+      |> assign(:ticker_wikipedia, nil)
       |> assign(:create_open?, false)
       |> SocialCreateProfile.assign_creatable(SocialCreateProfile.creatable_orgs(user))
       |> SocialScope.assign_profiles(profiles)
@@ -84,9 +88,14 @@ defmodule PlatformWeb.SocialLive do
       |> assign(:invite_token, nil)
       |> assign(:invite_nonce, nil)
 
-    socket = SocialTabs.reduce(tabs, socket, fn mod, acc -> mod.init(acc) end)
-    socket = SocialScope.load_profile(socket, List.first(profiles))
     query = session["query"]
+    profile = query_profile(profiles, query) || List.first(profiles)
+    socket = SocialTabs.reduce(tabs, socket, fn mod, acc -> mod.init(acc) end)
+    socket = PlatformWeb.SocialTodayTab.init(socket)
+    # Resolve exact targets before the first stream load; a later reset cannot
+    # remove inserts accumulated in the same initial render.
+    socket = PlatformWeb.SocialQueueTab.seed_target(socket, query)
+    socket = assign(socket, :profile, profile)
 
     socket =
       case SocialInviteLanding.landing_params(query) do
@@ -112,15 +121,32 @@ defmodule PlatformWeb.SocialLive do
                 profiles,
                 SocialConnectionsTab.return_params(query)
               )
-              |> select_from_query(profiles, query)
 
             is_map(query) and is_map_key(query, "invite_connect") and human?(user) ->
               assign(socket, :landing, %{state: :checking})
 
             true ->
-              select_from_query(socket, profiles, query)
+              socket
           end
       end
+
+    # Resolve return and query profiles before any tab loads enqueue streams.
+    # A second reset before the first render retains the earlier inserts.
+    notice = socket.assigns.notice
+    tab = socket.assigns.tab
+    profile = query_profile(profiles, query) || socket.assigns.profile
+
+    # The initial load previously ran on Queue before processing a return.
+    # Keep that ordering so a return doesn't also trigger Connections' reconcile.
+    socket =
+      socket
+      |> assign(:tab, "queue")
+      |> SocialScope.load_profile(profile)
+      |> assign(:tab, tab)
+      |> assign(:notice, notice)
+
+    socket =
+      if socket.assigns.landing, do: socket, else: select_from_query(socket, profiles, query)
 
     {:ok, socket}
   end
@@ -133,14 +159,43 @@ defmodule PlatformWeb.SocialLive do
     socket = SocialScope.assign_profiles(socket, profiles)
 
     cond do
-      id == "all" and profiles != [] -> {:noreply, SocialScope.select_all(socket)}
-      profile = Enum.find(profiles, &(&1.id == id)) -> {:noreply, open_profile(socket, profile)}
-      true -> {:noreply, socket}
+      id == "all" and profiles != [] ->
+        {:noreply, SocialScope.select_all(socket)}
+
+      profile = Enum.find(profiles, &(&1.id == id)) ->
+        socket = open_profile(socket, profile)
+
+        socket =
+          if profile.studio_enabled, do: SocialScope.select_tab(socket, "today"), else: socket
+
+        {:noreply, socket}
+
+      true ->
+        {:noreply, socket}
     end
   end
 
   def handle_event("select_tab", %{"tab" => tab}, socket),
     do: {:noreply, SocialScope.select_tab(socket, tab)}
+
+  def handle_event("ticker_video_details", params, socket),
+    do: {:noreply, PlatformWeb.SocialAccountTicker.open_details(socket, params["account_id"])}
+
+  def handle_event("ticker_video_details_close", _params, socket),
+    do: {:noreply, PlatformWeb.SocialAccountTicker.close_details(socket)}
+
+  def handle_event("ticker_wikipedia", _params, socket) do
+    if PlatformWeb.SocialAccountTicker.visible_wikipedia(socket.assigns) do
+      {:noreply,
+       socket
+       |> SocialScope.select_all()
+       |> SocialScope.select_tab("today")
+       |> assign(:studio_trend_filter, "all")
+       |> push_event("social:focus_trends", %{})}
+    else
+      {:noreply, assign(socket, :ticker_wikipedia, nil)}
+    end
+  end
 
   # The health dot: Connections on the first affected profile, which must
   # be among the profiles visible NOW.
@@ -193,8 +248,9 @@ defmodule PlatformWeb.SocialLive do
   # else ignored. Each tab then reads its own params (`from_query/2`).
   defp select_from_query(socket, profiles, %{} = query) do
     socket =
-      case Enum.find(profiles, &(&1.id == (query["profile"] || query["profile_id"]))) do
+      case query_profile(profiles, query) do
         nil -> socket
+        %{id: id} when socket.assigns.profile.id == id -> socket
         profile -> SocialScope.load_profile(socket, profile)
       end
 
@@ -202,14 +258,36 @@ defmodule PlatformWeb.SocialLive do
     |> then(
       &SocialTabs.reduce(&1.assigns.tabs, &1, fn mod, acc -> mod.from_query(acc, query) end)
     )
-    |> SocialScope.select_tab(query["tab"])
+    |> then(fn socket ->
+      tab =
+        query["tab"] ||
+          if(socket.assigns.tab != "connections" and SocialTabs.get(socket.assigns.tabs, "today"),
+            do: "today"
+          )
+
+      SocialScope.select_tab(socket, tab)
+    end)
   end
 
+  defp select_from_query(socket, profiles, nil), do: select_from_query(socket, profiles, %{})
   defp select_from_query(socket, _profiles, _query), do: socket
+
+  defp query_profile(profiles, %{} = query),
+    do: Enum.find(profiles, &(&1.id == (query["profile"] || query["profile_id"])))
+
+  defp query_profile(_profiles, _query), do: nil
 
   @impl true
   def render(assigns) do
     assigns = assign_views(assigns)
+    assigns = assign(assigns, :ticker_rows, PlatformWeb.SocialAccountTicker.visible_rows(assigns))
+
+    assigns =
+      assign(
+        assigns,
+        :ticker_wikipedia,
+        PlatformWeb.SocialAccountTicker.visible_wikipedia(assigns)
+      )
 
     ~H"""
     <div class="flex h-full min-h-0 flex-col" data-role="social-tab">
@@ -230,9 +308,11 @@ defmodule PlatformWeb.SocialLive do
             creatable_orgs={@creatable_orgs}
             tab={@tab}
             tab_items={@tab_items}
+            ticker_rows={@ticker_rows}
+            ticker_wikipedia={@ticker_wikipedia}
           />
           <section
-            class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+            class="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+var(--bottom-nav-height,0px)+var(--bottom-nav-gap,0px)+1rem)] sm:px-6"
             data-role="social-tab-body"
             data-tab={@tab}
           >
@@ -275,6 +355,13 @@ defmodule PlatformWeb.SocialLive do
 
   defp assign_views(%{tabs: tabs, tab: current, scope: scope} = assigns) do
     blocked? = fn tab -> scope == :all and not tab.module.all_brands?() end
+
+    work =
+      if Enum.any?(tabs, &(&1.key == "today")),
+        do: PlatformWeb.SocialTodayTab.work_items(assigns),
+        else: %{posts: [], clips: []}
+
+    assigns = assign(assigns, :studio_work_items, work)
 
     assign(assigns,
       tab_items:

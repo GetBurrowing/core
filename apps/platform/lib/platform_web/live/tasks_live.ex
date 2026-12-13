@@ -532,6 +532,17 @@ defmodule PlatformWeb.TasksLive do
      |> reload_selected_task()}
   end
 
+  # MarkDoneComponent (task 01a23eab stage 3): done, or the task left review
+  # under the open dialog. Both re-read the board and the selected task.
+  def handle_info({:mark_done_flash, kind, message}, socket),
+    do: {:noreply, put_flash(socket, kind, message)}
+
+  def handle_info({:mark_done_completed, message}, socket),
+    do: handle_info({:mark_done_stale}, put_flash(socket, :info, message))
+
+  def handle_info({:mark_done_stale}, socket),
+    do: {:noreply, socket |> BoardHooks.refresh_board() |> reload_selected_task()}
+
   # ── AssigneesComponent + MergeControlComponent (stage 5) ───────────────
 
   def handle_info({:assignees_saved, task_id}, socket) do

@@ -39,6 +39,24 @@ defmodule PlatformWeb.ConnectAiLive do
       Control Center pane does. The field has no `value` and the key never
       enters an assign; `api_key_shape/1` refuses anything else.
 
+    * **OpenAI-compatible endpoint** (task 01a2337d stage 4): not one of the
+      choices either; a quiet "Use your own model server instead?" link shows
+      a form of base URL, model id and an optional key
+      (`Platform.Agents.EndpointCheck.validate/1`: http/https only, no
+      userinfo, trimmed). "Test connection" makes one real chat-completions
+      request from core (`EndpointCheck.run/3`, in a `start_async` task) and
+      shows the reply's length and latency, or a fixed, redacted reason.
+      "Save and connect" is refused until a test of EXACTLY the submitted
+      values passed: the view keeps only a salted MAC of what it tested,
+      never the key. Then `Burrow.connect_endpoint/3` stores the endpoint on
+      the runtime and the key in the Vault (`NativeLogin.put_endpoint_key/3`)
+      and restarts Burrow. Like the API key, the key field never has a
+      `value` and the key never enters an assign, a flash or a log line
+      (`api_key` is in `:filter_parameters`). Offered only on a self-hosted
+      install (`endpoint_offered?/0`): a hosted, credit-plan install meters
+      agents through the usage gateway, which has no chat-completions wire
+      for this harness yet.
+
   No provider page is ever framed (no iframe anywhere); sign-in opens in a new
   tab (`target="_blank" rel="noopener noreferrer"`). An event this page does
   not handle is refused, and only its name is logged.
@@ -75,18 +93,38 @@ defmodule PlatformWeb.ConnectAiLive do
 
   alias Platform.AgentHost
   alias Platform.AgentHost.LoginCode
-  alias Platform.Agents.{Burrow, NativeLogin}
+  alias Platform.AgentHost.Condition
+  alias Platform.Agents.{AgentRuntime, Burrow, EndpointCheck, NativeAgents, NativeLogin}
   alias Platform.Agents.Burrow.{GettingStarted, Starter}
+  alias Platform.Hosting.AgentUsage
   alias Platform.Tenancy
 
-  @default_order [:codex, :api_key, :claude_subscription]
+  @default_order [:codex, :api_key, :claude_subscription, :openai_compatible]
   @choices [:codex, :claude_subscription]
   @device_url "https://auth.openai.com/codex/device"
 
   @labels %{
     codex: "ChatGPT (Codex)",
     api_key: "API key",
-    claude_subscription: "Claude Pro or Max"
+    claude_subscription: "Claude Pro or Max",
+    openai_compatible: "OpenAI-compatible endpoint"
+  }
+
+  # The endpoint card's state (task 01a2337d stage 4). `base_url` and `model`
+  # are re-rendered into the form; the key never is, and never sits here.
+  # `check`: :idle, :testing, {:ok, %{latency_ms, reply_chars}} or
+  # {:error, reason}. `tested` is the salted MAC of the values whose test
+  # passed (`pending` while one runs); Save compares it with the submitted
+  # values' MAC.
+  @endpoint_idle %{
+    base_url: "",
+    model: "",
+    errors: %{},
+    check: :idle,
+    tested: nil,
+    pending: nil,
+    saved?: false,
+    save_error: nil
   }
 
   # The Claude card's state. `link`: :idle (no sign-in link asked for yet),
@@ -116,6 +154,18 @@ defmodule PlatformWeb.ConnectAiLive do
   @doc "An option's label."
   def label(option), do: Map.fetch!(@labels, option)
 
+  @doc """
+  Is the OpenAI-compatible endpoint offered on this install? Only on a
+  self-hosted one: `Platform.Hosting.AgentUsage.hosting_state/0` is
+  `:self_hosted` exactly when the install is not linked to Burrow Cloud. A
+  hosted (credit-plan) install meters its agents through the usage gateway,
+  whose only OpenAI-shaped route is the Responses wire Codex uses; metering
+  this harness needs a chat-completions wire there first (a separate ticket).
+  Never makes a request.
+  """
+  @spec endpoint_offered?() :: boolean()
+  def endpoint_offered?, do: AgentUsage.hosting_state() == :self_hosted
+
   @impl true
   def mount(_params, session, socket) do
     user = socket.assigns[:current_user_record]
@@ -123,13 +173,17 @@ defmodule PlatformWeb.ConnectAiLive do
     if Tenancy.root_admin?(user) do
       order = choices()
       agent = Burrow.get()
+      offered? = endpoint_offered?()
       if connected?(socket), do: AgentHost.subscribe()
 
       socket =
         socket
         |> assign(:page_title, "Connect your AI")
         |> assign(:order, order)
-        |> assign(:selected, initial_selection(agent, order))
+        |> assign(:endpoint_offered?, offered?)
+        |> assign(:selected, initial_selection(agent, order, offered?))
+        |> assign(:endpoint, saved_endpoint(agent))
+        |> assign(:endpoint_salt, :crypto.strong_rand_bytes(32))
         |> assign(:agent, agent)
         |> assign(:key_error, nil)
         |> assign(:key_saved?, false)
@@ -166,21 +220,24 @@ defmodule PlatformWeb.ConnectAiLive do
   # An existing Burrow agent decides the option shown first; otherwise the
   # first choice. A Claude Code agent with a saved key shows the key, which
   # wins over a subscription.
-  defp initial_selection(nil, order), do: hd(order)
+  defp initial_selection(nil, order, _offered?), do: hd(order)
 
   # On the starter allowance nothing is selected: a pre-checked radio would
   # swallow the owner's click on it (no change event), and nothing may start.
-  defp initial_selection(agent, order) do
-    if Starter.active?(agent), do: nil, else: selection_for_harness(agent, order)
+  defp initial_selection(agent, order, offered?) do
+    if Starter.active?(agent), do: nil, else: selection_for_harness(agent, order, offered?)
   end
 
-  defp selection_for_harness(agent, order) do
+  defp selection_for_harness(agent, order, offered?) do
     case Burrow.harness(agent) do
       "codex" ->
         :codex
 
       "claude_code" ->
         if NativeLogin.api_key_set?(agent), do: :api_key, else: :claude_subscription
+
+      "openai_compatible" when offered? ->
+        :openai_compatible
 
       _ ->
         hd(order)
@@ -197,6 +254,18 @@ defmodule PlatformWeb.ConnectAiLive do
   end
 
   defp maybe_start_selected(socket), do: socket
+
+  # The endpoint Burrow already runs on, to show in the form; never the key.
+  defp saved_endpoint(agent) do
+    case agent && Burrow.harness(agent) == "openai_compatible" &&
+           AgentRuntime.endpoint(NativeAgents.get_managed_runtime(agent)) do
+      %{"base_url" => base_url, "model" => model} ->
+        %{@endpoint_idle | base_url: base_url, model: model}
+
+      _ ->
+        @endpoint_idle
+    end
+  end
 
   defp ensure_agent(socket, option) do
     user = socket.assigns.current_user_record
@@ -277,6 +346,43 @@ defmodule PlatformWeb.ConnectAiLive do
 
       {:error, _reason} ->
         {:noreply, assign(socket, :key_error, "Could not save the API key. Try again.")}
+    end
+  end
+
+  def handle_event("show_endpoint", _params, %{assigns: %{endpoint_offered?: true}} = socket) do
+    {:noreply, socket |> assign(:selected, :openai_compatible) |> assign(:key_error, nil)}
+  end
+
+  # The form, both buttons (`action` is the submitter's name). The key is
+  # read from the params, used, and dropped: it is never assigned. Refused
+  # outright on an install that does not offer the endpoint.
+  def handle_event(
+        "endpoint_submit",
+        params,
+        %{assigns: %{endpoint_offered?: true, selected: :openai_compatible}} = socket
+      ) do
+    fields = Map.get(params, "endpoint")
+    fields = if is_map(fields), do: fields, else: %{}
+    state = socket.assigns.endpoint
+
+    shown = %{
+      state
+      | base_url: shown_url(text_field(fields, "base_url")),
+        model: text_field(fields, "model"),
+        save_error: nil
+    }
+
+    with false <- state.check == :testing,
+         {:ok, endpoint, key} <- EndpointCheck.validate(fields) do
+      shown = %{shown | errors: %{}}
+
+      case Map.get(params, "action") do
+        "save" -> {:noreply, endpoint_save(socket, shown, endpoint, key)}
+        _test -> {:noreply, endpoint_test(socket, shown, endpoint, key)}
+      end
+    else
+      true -> {:noreply, socket}
+      {:error, errors} -> {:noreply, assign(socket, :endpoint, %{shown | errors: errors})}
     end
   end
 
@@ -361,6 +467,79 @@ defmodule PlatformWeb.ConnectAiLive do
   def handle_event(event, _params, socket) do
     Logger.warning("[ConnectAiLive] refused unknown event #{inspect(event)}")
     {:noreply, socket}
+  end
+
+  # One test, in a task: the view keeps answering meanwhile. The key goes into
+  # the task's closure for that one request and nowhere else.
+  defp endpoint_test(socket, state, endpoint, key) do
+    mac = endpoint_mac(socket, endpoint, key)
+
+    socket
+    |> assign(:endpoint, %{state | check: :testing, tested: nil, pending: mac, saved?: false})
+    |> start_async(:endpoint_test, fn -> EndpointCheck.run(endpoint, key) end)
+  end
+
+  # Save only what a passing test tested, value for value.
+  defp endpoint_save(socket, state, endpoint, key) do
+    mac = endpoint_mac(socket, endpoint, key)
+
+    cond do
+      not match?({:ok, _}, state.check) ->
+        assign(socket, :endpoint, %{
+          state
+          | save_error: "Run Test connection first. Nothing is saved until the test passes."
+        })
+
+      state.tested != mac ->
+        assign(socket, :endpoint, %{
+          state
+          | save_error: "The settings changed since the last test. Test the connection again."
+        })
+
+      true ->
+        user = socket.assigns.current_user_record
+
+        case Burrow.connect_endpoint(user.id, endpoint, key) do
+          {:ok, agent} ->
+            socket
+            |> assign(:agent, agent)
+            |> assign(:endpoint, %{state | saved?: true})
+            |> refresh()
+
+          {:error, _reason} ->
+            assign(socket, :endpoint, %{
+              state
+              | save_error: "Could not save the endpoint. Try again."
+            })
+        end
+    end
+  end
+
+  # A salted MAC of exactly what was tested. The salt is this view's own,
+  # so the value means nothing outside it; the key itself is never kept.
+  defp endpoint_mac(socket, endpoint, key) do
+    :crypto.mac(
+      :hmac,
+      :sha256,
+      socket.assigns.endpoint_salt,
+      :erlang.term_to_binary({endpoint["base_url"], endpoint["model"], key})
+    )
+  end
+
+  # A URL with userinfo is refused, and not echoed back into the field: the
+  # part before the @ may be a password.
+  defp shown_url(url) do
+    case URI.parse(url) do
+      %URI{userinfo: userinfo} when is_binary(userinfo) -> ""
+      _ -> url
+    end
+  end
+
+  defp text_field(fields, name) do
+    case Map.get(fields, name) do
+      value when is_binary(value) -> String.trim(value)
+      _ -> ""
+    end
   end
 
   @impl true
@@ -460,6 +639,21 @@ defmodule PlatformWeb.ConnectAiLive do
     end
   end
 
+  def handle_async(
+        :endpoint_test,
+        result,
+        %{assigns: %{endpoint: %{check: :testing} = state}} = socket
+      ) do
+    state =
+      case result do
+        {:ok, {:ok, outcome}} -> %{state | check: {:ok, outcome}, tested: state.pending}
+        {:ok, {:error, reason}} -> %{state | check: {:error, reason}, tested: nil}
+        _exit -> %{state | check: {:error, :unreachable}, tested: nil}
+      end
+
+    {:noreply, assign(socket, :endpoint, %{state | pending: nil})}
+  end
+
   # Stale: the card moved on (another option picked, a retry started) before
   # the host answered.
   def handle_async(_name, _result, socket), do: {:noreply, socket}
@@ -497,6 +691,7 @@ defmodule PlatformWeb.ConnectAiLive do
 
     socket
     |> assign(:observed, observed)
+    |> assign(:condition, Condition.of(observed))
     |> assign(:host_connected?, AgentHost.connected?())
     |> assign(:running?, running?)
     |> assign(:login, agent && NativeLogin.login_view(agent, socket.assigns.claude.login))
@@ -508,9 +703,18 @@ defmodule PlatformWeb.ConnectAiLive do
 
   defp failure(_agent, observed) do
     cond do
-      not AgentHost.connected?() -> :host_offline
-      match?(%{state: :crashed}, observed) -> {:crashed, observed[:detail]}
-      true -> nil
+      not AgentHost.connected?() ->
+        :host_offline
+
+      match?(%{state: :crashed}, observed) ->
+        # An openai_compatible agent that could not start says why (task 01a2337d).
+        case Condition.of(observed) do
+          {kind, reason} -> {:condition, kind, reason}
+          nil -> {:crashed, observed[:detail]}
+        end
+
+      true ->
+        nil
     end
   end
 
@@ -544,7 +748,8 @@ defmodule PlatformWeb.ConnectAiLive do
       assign(
         assigns,
         :done?,
-        assigns.running? and not is_nil(assigns.space) and not assigns.starter?
+        assigns.running? and not is_nil(assigns.space) and not assigns.starter? and
+          is_nil(assigns.condition)
       )
 
     ~H"""
@@ -581,6 +786,16 @@ defmodule PlatformWeb.ConnectAiLive do
             :if={@selected == :claude_subscription and match?(%{kind: :claude_subscription}, @login)}
             login={@login}
           />
+          <p
+            :if={@selected == :openai_compatible}
+            id="connect-ai-endpoint-connected"
+            class="flex items-center gap-2 text-base"
+          >
+            <span class="hero-check-circle size-5 shrink-0 text-success" />
+            <span class="font-medium text-success">
+              Connected to {@endpoint.model} at {endpoint_host(@endpoint.base_url)}
+            </span>
+          </p>
           <p
             :if={@selected == :codex}
             id="connect-ai-codex-connected"
@@ -644,6 +859,15 @@ defmodule PlatformWeb.ConnectAiLive do
               class="min-h-11 cursor-pointer text-sm text-base-content underline underline-offset-2 hover:no-underline"
             >
               Have an API key instead?
+            </button>
+            <button
+              :if={@endpoint_offered? and @selected != :openai_compatible}
+              id="connect-ai-endpoint-link"
+              type="button"
+              phx-click="show_endpoint"
+              class="block min-h-11 cursor-pointer text-sm text-base-content underline underline-offset-2 hover:no-underline"
+            >
+              Use your own model server instead?
             </button>
           </div>
 
@@ -747,6 +971,15 @@ defmodule PlatformWeb.ConnectAiLive do
             />
           </section>
 
+          <.endpoint_panel
+            :if={@selected == :openai_compatible and @endpoint_offered?}
+            endpoint={@endpoint}
+            condition={@condition}
+            failure={@failure}
+            running?={@running?}
+            agent_name={@agent_name}
+          />
+
           <section
             :if={@selected == :claude_subscription}
             id="provider-panel-claude_subscription"
@@ -779,6 +1012,188 @@ defmodule PlatformWeb.ConnectAiLive do
         </div>
       </div>
     </div>
+    """
+  end
+
+  attr(:endpoint, :map, required: true)
+  attr(:condition, :any, required: true)
+  attr(:failure, :any, required: true)
+  attr(:running?, :boolean, required: true)
+  attr(:agent_name, :string, required: true)
+
+  defp endpoint_panel(assigns) do
+    assigns =
+      assigns
+      |> assign(:testing?, assigns.endpoint.check == :testing)
+      |> assign(:passed?, match?({:ok, _}, assigns.endpoint.check))
+
+    ~H"""
+    <section id="provider-panel-openai_compatible" class="space-y-4">
+      <div class="space-y-1">
+        <h2 id="connect-ai-endpoint-heading" class="text-base font-semibold text-base-content">
+          Connect an OpenAI-compatible endpoint
+        </h2>
+        <p class="text-base text-base-content">
+          {@agent_name} runs on a model server you already have, through its OpenAI-compatible chat API. Nothing is saved until the connection test passes.
+        </p>
+      </div>
+      <%!-- phx-submit only: no keystroke reaches the server. The key field
+           never has a `value`; base URL and model are re-rendered. --%>
+      <form
+        id="connect-ai-endpoint-form"
+        phx-submit="endpoint_submit"
+        autocomplete="off"
+        class="space-y-3"
+      >
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-base-content">Base URL</span>
+          <input
+            id="connect-ai-endpoint-base-url"
+            type="url"
+            name="endpoint[base_url]"
+            value={@endpoint.base_url}
+            placeholder="https://models.example.com/v1"
+            autocomplete="off"
+            spellcheck="false"
+            class="input input-bordered w-full min-h-11 font-mono"
+          />
+          <span
+            :if={@endpoint.errors[:base_url]}
+            id="connect-ai-endpoint-base-url-error"
+            class="mt-1 block text-sm text-error"
+          >
+            {@endpoint.errors[:base_url]}
+          </span>
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-base-content">Model id</span>
+          <input
+            id="connect-ai-endpoint-model"
+            type="text"
+            name="endpoint[model]"
+            value={@endpoint.model}
+            placeholder="my-model"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            class="input input-bordered w-full min-h-11 font-mono"
+          />
+          <span
+            :if={@endpoint.errors[:model]}
+            id="connect-ai-endpoint-model-error"
+            class="mt-1 block text-sm text-error"
+          >
+            {@endpoint.errors[:model]}
+          </span>
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-base-content">
+            API key <span class="font-normal text-subtle">(optional)</span>
+          </span>
+          <%!-- No `value`, ever: the key is never sent back to the page.
+               `phx-update="ignore"` keeps what the person typed across the
+               re-render a Test causes, so Save submits the key that was
+               tested; without it the patch empties the field. --%>
+          <div id="connect-ai-endpoint-key-wrap" phx-update="ignore">
+            <input
+              id="connect-ai-endpoint-key"
+              type="password"
+              name="endpoint[api_key]"
+              autocomplete="off"
+              spellcheck="false"
+              class="input input-bordered w-full min-h-11 font-mono"
+            />
+          </div>
+          <span
+            :if={@endpoint.errors[:api_key]}
+            id="connect-ai-endpoint-key-error"
+            class="mt-1 block text-sm text-error"
+          >
+            {@endpoint.errors[:api_key]}
+          </span>
+          <span class="mt-1 block text-xs text-subtle">
+            Leave it empty if your endpoint needs none. Stored encrypted, never shown again.
+          </span>
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <button
+            id="connect-ai-endpoint-test"
+            type="submit"
+            name="action"
+            value="test"
+            class="btn btn-outline min-h-11"
+            disabled={@testing?}
+          >
+            Test connection
+          </button>
+          <button
+            id="connect-ai-endpoint-save"
+            type="submit"
+            name="action"
+            value="save"
+            class="btn btn-primary min-h-11"
+            disabled={@testing? or not @passed?}
+          >
+            Save and connect
+          </button>
+        </div>
+      </form>
+      <p
+        :if={@testing?}
+        id="connect-ai-endpoint-testing"
+        class="flex items-center gap-2 text-sm text-info"
+      >
+        <span class="hero-arrow-path size-4 shrink-0 animate-spin" /> Testing the connection...
+      </p>
+      <p
+        :if={@passed?}
+        id="connect-ai-endpoint-passed"
+        class="flex items-start gap-2 text-sm text-success"
+      >
+        <span class="hero-check-circle mt-0.5 size-4 shrink-0" />
+        <span>{endpoint_passed_text(@endpoint.check)}</span>
+      </p>
+      <p
+        :if={match?({:error, _}, @endpoint.check)}
+        id="connect-ai-endpoint-failed"
+        data-reason={endpoint_reason_name(@endpoint.check)}
+        class="flex items-start gap-2 text-sm text-error"
+      >
+        <span class="hero-exclamation-circle mt-0.5 size-4 shrink-0" />
+        <span>{endpoint_failed_text(@endpoint.check)}</span>
+      </p>
+      <p
+        :if={@endpoint.save_error}
+        id="connect-ai-endpoint-save-error"
+        class="flex items-start gap-2 text-sm text-error"
+      >
+        <span class="hero-exclamation-circle mt-0.5 size-4 shrink-0" />
+        <span>{@endpoint.save_error}</span>
+      </p>
+      <p
+        :if={@endpoint.saved? and is_nil(@failure) and is_nil(@condition)}
+        id="connect-ai-endpoint-saved"
+        class="flex items-center gap-2 text-base text-base-content"
+      >
+        <%= if @running? do %>
+          <span class="hero-check-circle size-5 shrink-0 text-neutral" />
+          {@agent_name} is connected.
+        <% else %>
+          <span class="hero-arrow-path size-5 shrink-0 animate-spin text-info" />
+          <span class="font-medium text-info">Saved. {@agent_name} is starting...</span>
+        <% end %>
+      </p>
+      <div
+        :if={match?({:endpoint_unreachable, _}, @condition)}
+        id="connect-ai-endpoint-unreachable"
+        class="space-y-1 rounded-box border border-warning/40 bg-warning/10 p-4 text-sm text-base-content"
+      >
+        <p class="flex items-start gap-2">
+          <span class="hero-exclamation-triangle mt-0.5 size-4 shrink-0 text-warning" />
+          <span>{condition_text(@condition, @agent_name)}</span>
+        </p>
+      </div>
+    </section>
     """
   end
 
@@ -1044,6 +1459,36 @@ defmodule PlatformWeb.ConnectAiLive do
 
   def failure_text({:crashed, _detail}, name),
     do: "#{name} stopped unexpectedly while starting."
+
+  def failure_text({:condition, kind, reason}, name),
+    do: condition_text({kind, reason}, name)
+
+  @doc false
+  def condition_text({kind, reason}, name),
+    do: Condition.explanation(kind, reason, name) <> " " <> Condition.fix(kind)
+
+  @doc "The endpoint card's line for a passing test: latency and reply length."
+  def endpoint_passed_text({:ok, %{latency_ms: ms, reply_chars: chars}}),
+    do:
+      "Connected. The model answered in #{ms} ms (#{chars} #{if chars == 1, do: "character", else: "characters"}). " <>
+        "You can save it now."
+
+  @doc "The endpoint card's line for a failed test (`EndpointCheck.reason_text/1`)."
+  def endpoint_failed_text({:error, reason}), do: EndpointCheck.reason_text(reason)
+
+  defp endpoint_reason_name({:error, {:status, status}}), do: "status_#{status}"
+  defp endpoint_reason_name({:error, reason}) when is_atom(reason), do: reason
+
+  # Only the host (and port) of the base URL, for the connected line.
+  defp endpoint_host(base_url) do
+    case URI.parse(base_url || "") do
+      %URI{host: host, port: port, scheme: scheme} when is_binary(host) ->
+        if port in [nil, URI.default_port(scheme)], do: host, else: "#{host}:#{port}"
+
+      _ ->
+        "your endpoint"
+    end
+  end
 
   @doc "What the Claude card says when a sign-in fails, by reason."
   def claude_failure_text(:bad_code),

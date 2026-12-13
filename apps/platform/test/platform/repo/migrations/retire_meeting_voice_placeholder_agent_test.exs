@@ -43,6 +43,13 @@ defmodule Platform.Repo.Migrations.RetireMeetingVoicePlaceholderAgentTest do
                   ])
 
   setup do
+    # The front-door migration (task 01a2239d stage 3) inserts a
+    # meeting-assistant row; these cases build their own.
+    Platform.Repo.update_all(
+      Ecto.Query.from(a in Platform.Agents.Agent, where: a.slug == "meeting-assistant"),
+      set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
+    )
+
     # `mix test` runs `ecto.migrate` in the same VM, which compiles every
     # migration file — so the module is normally already loaded. Load it
     # ourselves when it is not, so a syntax error in the migration surfaces

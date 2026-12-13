@@ -58,6 +58,7 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign(:restarting_agent_id, nil)
      |> assign(:manageable_agent_ids, MapSet.new())
      |> assign(:native_header, nil)
+     |> assign(:metered_picker, nil)
      |> assign(:agents, [])
      |> assign(:selected_agent, nil)
      |> assign(:runtime, %{status: :unknown, running?: false, pid: nil, active_session_ids: []})
@@ -108,11 +109,13 @@ defmodule PlatformWeb.ControlCenterLive do
        to_form(%{"runtime_id" => "", "display_name" => "", "agent_name" => ""}, as: :federate)
      )
      |> assign(:federate_result, nil)
+     |> assign(:federate_join, nil)
      |> assign(:import_agents, [])
      |> assign(:import_selected, MapSet.new())
      |> assign(:external_agent_form, AgentData.build_external_agent_form())
      |> assign(:probe_result, nil)
      |> assign(:regenerated_token, nil)
+     |> assign(:owner_transfer, nil)
      |> assign(:show_add_space_modal, false)
      |> assign(:available_spaces, [])
      |> assign(:available_meeting_spaces, [])
@@ -120,6 +123,9 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign(:sheet_refusal, nil)
      # Roles panel assigns (M7 stage 5)
      |> assign(:active_tab, :roles)
+     # Below lg the main panel is hidden while no agent is selected, so the
+     # Roles panel needs its own way in on a phone (task 01a1e670 stage 3).
+     |> assign(:mobile_roles_open?, false)
      |> assign(:show_role_advanced, false)
      |> assign_roles_panel()
      # Avatar upload (task 01a00122 stage 2). `max_entries: 1` also buys the
@@ -152,6 +158,7 @@ defmodule PlatformWeb.ControlCenterLive do
       |> assign(:agents, agents)
       |> assign(:selected_agent, selected_agent)
       |> assign(:selected_agent_directory_entry, selected_entry)
+      |> assign(:mobile_roles_open?, socket.assigns.mobile_roles_open? and is_nil(selected_agent))
       |> assign_builder_from_params(params)
 
     socket =
@@ -214,6 +221,9 @@ defmodule PlatformWeb.ControlCenterLive do
   @impl true
   def handle_async(:session_restart, result, socket), do: Session.handle_async(result, socket)
 
+  def handle_async(:metered_picker, result, socket),
+    do: NativeAgentEvents.handle_async(:metered_picker, result, socket)
+
   @doc """
   Re-read the directory and every native-agent view (rows, the managed
   header, who may manage what) after an agent-host event or a control.
@@ -274,6 +284,8 @@ defmodule PlatformWeb.ControlCenterLive do
       harness: entry.harness,
       host: AgentHost.host(),
       observed_at: entry.observed && entry.observed.observed_at,
+      # An openai_compatible agent's sandbox / endpoint condition (task 01a2337d).
+      condition: Platform.AgentHost.Condition.of(entry.observed),
       restarting?: restarting?,
       can_manage?: MapSet.member?(socket.assigns.manageable_agent_ids, entry.agent.id),
       # Agent files (stage 5): is the process up, which saved files has it
@@ -303,10 +315,12 @@ defmodule PlatformWeb.ControlCenterLive do
   @event_policy %{
     "switch_control_tab" => :ui,
     "toggle_role_advanced" => :ui,
+    "toggle_mobile_roles" => :ui,
     "assign_role" => :responsibility,
     "clear_role_assignment" => :responsibility,
     "set_responsibility_override" => :responsibility,
     "clear_responsibility_override" => :responsibility,
+    "feedback_intake_retry" => :feedback_admin,
     "start_runtime" => :manage_selected,
     "stop_runtime" => :manage_selected,
     "refresh_runtime" => :manage_selected,
@@ -334,6 +348,8 @@ defmodule PlatformWeb.ControlCenterLive do
     "create_from_template" => :create_ownerless,
     "submit_federate" => :federate,
     "federate_done" => :ui,
+    # Task 01a23366 stage 5: the org select recomputes the channel count.
+    "federate_change" => :ui,
     "toggle_import_agent" => :create_ownerless,
     "submit_import" => :create_ownerless,
     # Field validation only (slug re-derivation, form round-trip; no DB or
@@ -349,6 +365,13 @@ defmodule PlatformWeb.ControlCenterLive do
     "dismiss_regenerated_token" => :ui,
     "save_tool_profile" => :manage_selected,
     "save_agent_restrictions" => :manage_selected,
+    # Owner control (task 01a1f42d stage 4). :ui because the authority is
+    # `NativeAgents.transfer_owner/4` itself (owner or install admin), which
+    # `RuntimeEvents` calls; :manage_selected would add a second, different
+    # rule in front of it.
+    "owner_transfer_review" => :ui,
+    "owner_transfer_confirm" => :ui,
+    "owner_transfer_cancel" => :ui,
     "set_accepts_chat" => :manage_selected,
     # Grant panel (task 01a1a2e4-9265 stage 3): org admin of the selected
     # agent's owner org, never :manage_selected (a member owner manages
@@ -364,6 +387,14 @@ defmodule PlatformWeb.ControlCenterLive do
     "native_stop" => :ui,
     "native_restart" => :ui,
     "submit_native" => :federate,
+    # The metered Model picker (task 01a22e24 stage 4): reads only; the
+    # create itself is submit_native.
+    "metered_retry" => :ui,
+    "metered_own_login" => :ui,
+    # Provider groups (task 01a22e45 stage 4): expand one group, and keep
+    # the chosen model and name across that re-render. Reads only.
+    "metered_show_all" => :ui,
+    "metered_change" => :ui,
     "native_api_key_save" => :ui,
     "native_api_key_remove" => :ui,
     "native_recent_output" => :ui,
@@ -405,6 +436,11 @@ defmodule PlatformWeb.ControlCenterLive do
 
         :responsibility ->
           Platform.Access.Agents.may_federate?(scope)
+
+        # The override form's own check, on no particular agent: holders of
+        # agents.manage_all only (task 01a1e670 stage 3).
+        :feedback_admin ->
+          Platform.Access.Agents.may_release?(scope, nil)
 
         nil ->
           require Logger
@@ -457,6 +493,10 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp handle_control_event("switch_control_tab", %{"tab" => tab}, socket) do
     {:noreply, assign(socket, :active_tab, normalize_tab(tab))}
+  end
+
+  defp handle_control_event("toggle_mobile_roles", _params, socket) do
+    {:noreply, assign(socket, :mobile_roles_open?, !socket.assigns.mobile_roles_open?)}
   end
 
   defp handle_control_event("toggle_role_advanced", _params, socket) do
@@ -584,6 +624,26 @@ defmodule PlatformWeb.ControlCenterLive do
            "Could not set override: #{changeset_error_summary(changeset)}"
          )}
     end
+  end
+
+  # Task 01a1e670 stage 3: re-arm feedback intake records that stopped
+  # retrying, then run one sweep off the LiveView process.
+  defp handle_control_event("feedback_intake_retry", _params, socket) do
+    rearmed = Platform.Feedback.Intake.reset_exhausted()
+
+    Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
+      try do
+        Platform.Feedback.Intake.retry_pending()
+      rescue
+        # A test's sandbox owner can be gone by the time this runs.
+        _ in DBConnection.OwnershipError -> :ok
+      end
+    end)
+
+    {:noreply,
+     socket
+     |> assign_roles_panel()
+     |> put_flash(:info, "Retrying #{rearmed} stopped feedback record(s).")}
   end
 
   defp handle_control_event("clear_responsibility_override", %{"key" => key}, socket) do
@@ -788,6 +848,9 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("submit_federate", params, socket),
     do: OnboardingEvents.handle("submit_federate", params, socket)
 
+  defp handle_control_event("federate_change", params, socket),
+    do: OnboardingEvents.handle("federate_change", params, socket)
+
   defp handle_control_event("federate_done", params, socket),
     do: OnboardingEvents.handle("federate_done", params, socket)
 
@@ -819,6 +882,18 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp handle_control_event("submit_native", params, socket),
     do: NativeAgentEvents.handle("submit_native", params, socket)
+
+  defp handle_control_event("metered_retry", params, socket),
+    do: NativeAgentEvents.handle("metered_retry", params, socket)
+
+  defp handle_control_event("metered_own_login", params, socket),
+    do: NativeAgentEvents.handle("metered_own_login", params, socket)
+
+  defp handle_control_event("metered_show_all", params, socket),
+    do: NativeAgentEvents.handle("metered_show_all", params, socket)
+
+  defp handle_control_event("metered_change", params, socket),
+    do: NativeAgentEvents.handle("metered_change", params, socket)
 
   defp handle_control_event("native_api_key_save", params, socket),
     do: NativeAgentEvents.handle("native_api_key_save", params, socket)
@@ -862,6 +937,15 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp handle_control_event("save_agent_restrictions", params, socket),
     do: RuntimeEvents.handle("save_agent_restrictions", params, socket)
+
+  defp handle_control_event("owner_transfer_review", params, socket),
+    do: RuntimeEvents.handle("owner_transfer_review", params, socket)
+
+  defp handle_control_event("owner_transfer_confirm", params, socket),
+    do: RuntimeEvents.handle("owner_transfer_confirm", params, socket)
+
+  defp handle_control_event("owner_transfer_cancel", params, socket),
+    do: RuntimeEvents.handle("owner_transfer_cancel", params, socket)
 
   defp handle_control_event(
          "set_accepts_chat",
@@ -972,6 +1056,7 @@ defmodule PlatformWeb.ControlCenterLive do
         template_form={@template_form}
         federate_form={@federate_form}
         federate_result={@federate_result}
+        federate_join={@federate_join}
         import_agents={@import_agents}
         import_selected={@import_selected}
         create_agent_form={@create_agent_form}
@@ -983,6 +1068,7 @@ defmodule PlatformWeb.ControlCenterLive do
         agent_host_connected?={@agent_host_connected?}
         can_create_ownerless?={@can_create_ownerless?}
         sheet_refusal={@sheet_refusal}
+        metered_picker={@metered_picker}
       />
 
       <.live_component
@@ -1003,7 +1089,7 @@ defmodule PlatformWeb.ControlCenterLive do
           id="agent-directory"
           class={[
             "flex min-h-0 w-full flex-col overflow-hidden border-edge bg-base-200/60 lg:w-80 lg:flex-shrink-0 lg:border-r",
-            @selected_agent && "hidden lg:flex"
+            (@selected_agent || @mobile_roles_open?) && "hidden lg:flex"
           ]}
         >
           <div class="border-b border-edge px-4 py-4 sm:px-5">
@@ -1016,14 +1102,24 @@ defmodule PlatformWeb.ControlCenterLive do
                   Manage, federate, and monitor your agents.
                 </p>
               </div>
-              <button
-                id="add-agent-btn-sidebar"
-                type="button"
-                phx-click="open_onboarding_chooser"
-                class="btn btn-primary btn-sm gap-1"
-              >
-                <span class="hero-plus h-4 w-4" /> Add
-              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  id="mobile-roles-btn"
+                  type="button"
+                  phx-click="toggle_mobile_roles"
+                  class="btn btn-ghost btn-sm gap-1 lg:hidden"
+                >
+                  <span class="hero-user-group h-4 w-4" /> Roles
+                </button>
+                <button
+                  id="add-agent-btn-sidebar"
+                  type="button"
+                  phx-click="open_onboarding_chooser"
+                  class="btn btn-primary btn-sm gap-1"
+                >
+                  <span class="hero-plus h-4 w-4" /> Add
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1119,10 +1215,28 @@ defmodule PlatformWeb.ControlCenterLive do
         </aside>
 
         <%!-- ── Main panel ─────────────────────────────────────────── --%>
-        <main class={[
-          "min-h-0 flex-1 overflow-y-auto",
-          is_nil(@selected_agent) && "hidden lg:block"
-        ]}>
+        <%!-- clears-tab-bar: below lg its last control (the Roles panel's
+             Show advanced) must scroll clear of the fixed bottom nav. --%>
+        <main
+          id="control-main-panel"
+          class={[
+            "min-h-0 flex-1 overflow-y-auto clears-tab-bar",
+            is_nil(@selected_agent) && !@mobile_roles_open? && "hidden lg:block"
+          ]}
+        >
+          <div
+            :if={is_nil(@selected_agent) and @mobile_roles_open?}
+            class="px-4 pt-4 sm:px-6 lg:hidden"
+          >
+            <button
+              id="mobile-roles-back"
+              type="button"
+              phx-click="toggle_mobile_roles"
+              class="btn btn-ghost btn-sm gap-1"
+            >
+              <span class="hero-arrow-left h-4 w-4" /> Agents
+            </button>
+          </div>
           <%!-- Agent detail view --%>
           <div
             :if={@selected_agent}
@@ -1190,6 +1304,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 can_grant?={@can_grant?}
                 grant_panel={@grant_panel}
                 sheet_refusal={@sheet_refusal}
+                owner_transfer={@owner_transfer}
                 can_manage?={
                   Platform.Access.Agents.manage?(@access_scope, @selected_agent) and
                     (is_nil(@native_header) or @native_header.can_manage?)
@@ -1292,6 +1407,7 @@ defmodule PlatformWeb.ControlCenterLive do
             role_assignments_by_key={@role_assignments_by_key}
             show_role_advanced={@show_role_advanced}
             responsibility_rows={@responsibility_rows}
+            role_bundle_health={@role_bundle_health}
             selectable_agents={@selectable_agents}
             access_scope={@access_scope}
             can_create_ownerless?={@can_create_ownerless?}
@@ -1301,7 +1417,10 @@ defmodule PlatformWeb.ControlCenterLive do
 
       <%!-- Floating add button (mobile, when agents exist and no agent selected) --%>
       <button
-        :if={@agents != [] && is_nil(@selected_agent) && !@show_onboarding_chooser}
+        :if={
+          @agents != [] && is_nil(@selected_agent) && !@mobile_roles_open? &&
+            !@show_onboarding_chooser
+        }
         type="button"
         phx-click="open_onboarding_chooser"
         class="fixed bottom-[calc(env(safe-area-inset-bottom)+1.5rem+var(--bottom-nav-height,0px))] right-6 z-40 btn btn-primary btn-circle shadow-lg lg:hidden"
@@ -1386,6 +1505,7 @@ defmodule PlatformWeb.ControlCenterLive do
     |> assign(:role_bundles, AgentData.role_bundles())
     |> assign(:role_assignments_by_key, AgentData.role_assignments_by_key())
     |> assign(:responsibility_rows, AgentData.responsibility_rows())
+    |> assign(:role_bundle_health, AgentData.role_bundle_health())
     |> assign(
       :selectable_agents,
       Enum.filter(

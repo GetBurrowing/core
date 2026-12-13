@@ -63,6 +63,10 @@ defmodule PlatformWeb.SocialCardComponent do
   alias Platform.Social.{Approvals, Publishing}
 
   @refusals %{
+    quality_review_required: "This needs a quality review before it can be approved.",
+    not_a_quality_reviewer: "You are not a quality reviewer for this brand.",
+    not_in_quality_review: "This post is no longer in quality review.",
+    slot_passed: "This post's time has passed, so it was not approved. Choose a new time first.",
     already_decided: "Someone already decided this post.",
     card_changed: "This card changed since it was posted; reload.",
     not_a_social_card: "This card is not a real approval card.",
@@ -92,6 +96,9 @@ defmodule PlatformWeb.SocialCardComponent do
   def refusal_copy({:wait_until, %DateTime{} = at}, _view),
     do: "This post goes out at #{Calendar.strftime(at, "%H:%M")}."
 
+  def refusal_copy({:incomplete_post, lines}, _view), do: Enum.join(lines, "\n")
+  def refusal_copy(:publish_time_required, _view), do: "Choose a publish time."
+
   def refusal_copy(reason, _view),
     do: Map.get(@refusals, reason, "That did not work: #{inspect(reason)}")
 
@@ -103,6 +110,7 @@ defmodule PlatformWeb.SocialCardComponent do
        reject_text: "",
        edit_text: nil,
        notice: nil,
+       retry_open: false,
        cover_controls: false
      )}
   end
@@ -122,19 +130,46 @@ defmodule PlatformWeb.SocialCardComponent do
 
     # A decided card, or one this viewer may no longer act on, closes the forms.
     mode = if Map.get(view, :actions, []) == [], do: nil, else: socket.assigns.mode
-    assign(socket, view: view, mode: mode)
+
+    retry_open =
+      socket.assigns.retry_open and
+        match?(%{existing_job?: false, action: %{disabled?: false}}, view[:refusal])
+
+    assign(socket, view: view, mode: mode, retry_open: retry_open)
   end
 
   # ── Events ────────────────────────────────────────────────────────────
 
   @impl true
-  def handle_event("social_card_approve", params, socket) do
+  def handle_event(event, params, socket),
+    do: handle_current_event(event, params, refresh(socket))
+
+  defp handle_current_event("social_card_approve", params, socket) do
     with_clicker(socket, fn user ->
       Approvals.decide_approve(params["canvas-id"], user, params["fingerprint"])
     end)
   end
 
-  def handle_event("social_card_edit_open", _params, socket) do
+  defp handle_current_event("social_card_return_quality", _params, socket) do
+    with_clicker(socket, fn user ->
+      view = socket.assigns.view
+
+      if :return_to_quality_review in Map.get(view, :actions, []) do
+        case Platform.Social.return_to_quality_review(view.org_id, view.post_id, user.id) do
+          {:ok, post} = result ->
+            send(self(), {PlatformWeb.SocialDraftCard, :quality_sent, post.id})
+            result
+
+          error ->
+            error
+        end
+      else
+        {:error, :not_an_approver}
+      end
+    end)
+  end
+
+  defp handle_current_event("social_card_edit_open", _params, socket) do
     if :edit in Map.get(socket.assigns.view, :actions, []) do
       {:noreply, assign(socket, mode: :edit, edit_text: socket.assigns.view.body)}
     else
@@ -142,10 +177,10 @@ defmodule PlatformWeb.SocialCardComponent do
     end
   end
 
-  def handle_event("social_card_edit_cancel", _params, socket),
+  defp handle_current_event("social_card_edit_cancel", _params, socket),
     do: {:noreply, assign(socket, mode: nil, edit_text: nil)}
 
-  def handle_event("social_card_edit_save", params, socket) do
+  defp handle_current_event("social_card_edit_save", params, socket) do
     with_clicker(socket, fn user ->
       Approvals.decide_edit(
         params["canvas-id"],
@@ -156,19 +191,19 @@ defmodule PlatformWeb.SocialCardComponent do
     end)
   end
 
-  def handle_event("social_card_reject_open", _params, socket) do
+  defp handle_current_event("social_card_reject_open", _params, socket) do
     if :reject in Map.get(socket.assigns.view, :actions, []),
       do: {:noreply, assign(socket, mode: :reject, reject_text: "")},
       else: {:noreply, socket}
   end
 
-  def handle_event("social_card_reject_change", params, socket),
+  defp handle_current_event("social_card_reject_change", params, socket),
     do: {:noreply, assign(socket, reject_text: params["reason"] || "")}
 
-  def handle_event("social_card_reject_cancel", _params, socket),
+  defp handle_current_event("social_card_reject_cancel", _params, socket),
     do: {:noreply, assign(socket, mode: nil, reject_text: "")}
 
-  def handle_event("social_card_reject_submit", params, socket) do
+  defp handle_current_event("social_card_reject_submit", params, socket) do
     with_clicker(socket, fn user ->
       Approvals.decide_reject(params["canvas-id"], user, params["reason"], params["fingerprint"])
     end)
@@ -177,7 +212,7 @@ defmodule PlatformWeb.SocialCardComponent do
   # Task 01a165f1: Retry publish / Publish now on a refused approved post,
   # as the clicker re-read from the database now. retry_publish/3 re-checks
   # the approver rule and the rate limit; the button is only a hint.
-  def handle_event("social_card_retry_publish", _params, socket) do
+  defp handle_current_event("social_card_retry_publish", params, socket) do
     user =
       case socket.assigns.viewer do
         {:user, id} -> Platform.Accounts.get_user(id)
@@ -188,21 +223,107 @@ defmodule PlatformWeb.SocialCardComponent do
 
     result =
       cond do
-        is_nil(user) -> {:error, :not_an_approver}
-        is_nil(refusal) -> {:error, :not_refused}
-        true -> Publishing.retry_publish(refusal.org_id, refusal.post_id, user.id)
+        is_nil(user) ->
+          {:error, :not_an_approver}
+
+        is_nil(refusal) ->
+          {:error, :not_refused}
+
+        is_nil(refusal.action) or refusal.action.disabled? or
+            refusal.action.kind not in [:retry_publish, :publish_now] ->
+          {:error, :not_an_approver}
+
+        true ->
+          with {:ok, expected} <- PlatformWeb.SocialRetryTime.expected_job(params) do
+            if refusal.existing_job? or not is_nil(expected) do
+              Publishing.retry_publish(refusal.org_id, refusal.post_id, user.id,
+                expected_external_id: expected
+              )
+            else
+              :choose_time
+            end
+          end
       end
 
+    if result == :choose_time do
+      {:noreply, assign(socket, retry_open: true, notice: nil)}
+    else
+      retry_result(socket, result)
+    end
+  end
+
+  defp handle_current_event("social_card_retry_schedule", params, socket) do
+    refusal = socket.assigns.view[:refusal]
+
+    user =
+      case socket.assigns.viewer do
+        {:user, id} -> Platform.Accounts.get_user(id)
+        _ -> nil
+      end
+
+    result =
+      with true <- socket.assigns.retry_open,
+           %{action: %{disabled?: false, kind: kind}} <- refusal,
+           true <- kind in [:retry_publish, :publish_now],
+           %{id: user_id} <- user,
+           {:ok, expected} <- PlatformWeb.SocialRetryTime.expected_job(params),
+           {:ok, at} <- PlatformWeb.SocialRetryTime.parse(params["at"]) do
+        Publishing.retry_publish(refusal.org_id, refusal.post_id, user_id,
+          scheduled_at: at,
+          expected_external_id: expected
+        )
+      else
+        {:error, reason} -> {:error, reason}
+        _ -> {:error, :not_refused}
+      end
+
+    retry_result(socket, result)
+  end
+
+  defp handle_current_event("social_card_retry_cancel", _params, socket),
+    do: {:noreply, assign(socket, retry_open: false)}
+
+  defp retry_result(socket, result) do
     notice =
       case result do
-        {:ok, _post} -> nil
-        {:error, {:media_rejected, _}} -> nil
-        {:error, {:publish_failed, _}} -> nil
-        {:error, reason} when reason in @refused_again -> nil
-        {:error, reason} -> refusal_copy(reason, socket.assigns.view)
+        {:ok, %{status: "scheduled"}} ->
+          "Scheduled."
+
+        {:ok, %{status: "published"}} ->
+          "Published."
+
+        {:ok, _post} ->
+          "Retry completed."
+
+        {:error, :invalid_retry_time} ->
+          "Choose a future publish time."
+
+        {:error, :publish_job_changed} ->
+          "The publish job changed, so nothing was retried."
+
+        {:error, :quality_review_required} ->
+          "This older post has no valid quality pass. Its publishing outcome needs separate investigation before a new job can be started."
+
+        {:error, {:media_rejected, _}} ->
+          nil
+
+        {:error, {:publish_failed, _}} ->
+          nil
+
+        {:error, reason} when reason in @refused_again ->
+          nil
+
+        {:error, reason} ->
+          refusal_copy(reason, socket.assigns.view)
       end
 
-    {:noreply, socket |> assign(notice: notice) |> refresh()}
+    {:noreply,
+     socket
+     |> assign(
+       notice: notice,
+       retry_open: not match?({:ok, _}, result) and socket.assigns.retry_open
+     )
+     |> refresh()}
   end
 
   # The user is re-read from the database at click time.
@@ -214,6 +335,14 @@ defmodule PlatformWeb.SocialCardComponent do
       end
 
     result = if user, do: decide.(user), else: {:error, :not_an_approver}
+
+    case result do
+      {:ok, %{post: %{status: "quality_review", id: id}}} ->
+        send(self(), {PlatformWeb.SocialDraftCard, :quality_sent, id})
+
+      _ ->
+        :ok
+    end
 
     socket =
       case result do
@@ -237,6 +366,50 @@ defmodule PlatformWeb.SocialCardComponent do
       class="w-full max-w-xl space-y-3 rounded-xl border border-edge bg-base-100 p-3 text-sm text-base-content sm:p-4"
     >
       <.status_header view={@view} />
+      <p
+        :if={@view[:quality_required?]}
+        data-role="quality-required"
+        class="text-sm text-base-content"
+      >
+        This needs a quality review before it can be approved.
+      </p>
+      <p :if={@view[:quality_pass]} data-role="quality-pass-badge" class="text-sm text-base-content">
+        Quality review: {@view.quality_pass.name},
+        <time datetime={DateTime.to_iso8601(@view.quality_pass.at)}>
+          {Calendar.strftime(@view.quality_pass.at, "%a %d %b, %H:%M UTC")}
+        </time>
+      </p>
+      <button
+        :if={:return_to_quality_review in (@view[:actions] || [])}
+        type="button"
+        phx-click="social_card_return_quality"
+        phx-target={@myself}
+        data-role="social-card-return-quality"
+        class="btn btn-primary min-h-11"
+      >
+        Send to quality review
+      </button>
+
+      <div
+        :if={@view[:title]}
+        class="flex flex-wrap items-center justify-between gap-x-3"
+        data-role="social-card-identity"
+      >
+        <p data-role="social-card-context" class="min-w-0 break-words text-sm text-subtle">
+          {Enum.filter(
+            [@view.platform_label, @view.handle, @view.profile_name],
+            &(is_binary(&1) and String.trim(&1) != "")
+          )
+          |> Enum.join(" · ")}
+        </p>
+        <a
+          href={@view.post_url}
+          data-role="social-card-open"
+          class="link inline-flex min-h-11 items-center text-sm"
+        >
+          {@view.post_link_label} →
+        </a>
+      </div>
 
       <p
         :if={@view[:posts_as]}
@@ -248,11 +421,42 @@ defmodule PlatformWeb.SocialCardComponent do
 
       <.refusal :if={@view[:refusal]} refusal={@view.refusal} myself={@myself} />
 
+      <form
+        :if={
+          (@retry_open and @view[:refusal]) && @view.refusal.action && !@view.refusal.existing_job?
+        }
+        phx-submit="social_card_retry_schedule"
+        phx-target={@myself}
+        data-role="retry-schedule"
+      >
+        <input type="hidden" name="expected_job" value={@view.refusal.expected_external_id || ""} />
+        <label>
+          Choose when to publish (UTC)
+          <input
+            type="datetime-local"
+            name="at"
+            required
+            step="1"
+            class="input input-bordered min-h-11"
+            value={PlatformWeb.SocialRetryTime.prefill(@view.refusal.scheduled_at)}
+          />
+        </label>
+        <button type="submit" class="btn min-h-11">Retry at this time</button>
+        <button
+          type="button"
+          phx-click="social_card_retry_cancel"
+          phx-target={@myself}
+          class="btn min-h-11"
+        >
+          Cancel
+        </button>
+      </form>
+
       <p
         :if={@notice}
         role="alert"
         data-role="social-card-notice"
-        class="rounded-lg border border-error/40 px-3 py-2 text-sm text-error"
+        class="whitespace-pre-line rounded-lg border border-error/40 px-3 py-2 text-sm text-error"
       >
         {@notice}
       </p>
@@ -265,6 +469,22 @@ defmodule PlatformWeb.SocialCardComponent do
           edit_text={@edit_text}
           canvas_id={@canvas_id}
         />
+
+        <p
+          :if={@view[:missed?]}
+          role="status"
+          data-role="approval-missed"
+          class="text-sm font-medium text-error"
+        >
+          Missed: not approved in time. It was not posted.
+        </p>
+        <a
+          :if={@view[:missed?] and :approve in @view.actions}
+          href={@view.queue_url}
+          class="link text-sm"
+        >
+          Choose a new time in Queue
+        </a>
 
         <.cover_button :if={@cover_controls and @view[:cover]} view={@view} />
 
@@ -314,7 +534,7 @@ defmodule PlatformWeb.SocialCardComponent do
     """
   end
 
-  attr :view, :map, required: true
+  attr(:view, :map, required: true)
 
   defp status_header(assigns) do
     ~H"""
@@ -351,8 +571,23 @@ defmodule PlatformWeb.SocialCardComponent do
           </span>
         <% end %>
       <% end %>
-      <span :if={@view[:profile_name]} class="text-sm font-semibold">{@view.profile_name}</span>
-      <span :if={@view[:handle]} class="text-sm text-subtle">{@view.handle}</span>
+      <a
+        :if={@view[:title]}
+        href={@view.post_url}
+        data-role="social-card-title"
+        class="link min-w-0 flex-1 break-words text-base font-semibold leading-snug"
+      >
+        {@view.title}
+      </a>
+      <span :if={is_nil(@view[:title]) and @view[:platform_label]} class="text-sm">
+        {@view.platform_label}
+      </span>
+      <span :if={is_nil(@view[:title]) and @view[:profile_name]} class="text-sm font-semibold">
+        {@view.profile_name}
+      </span>
+      <span :if={is_nil(@view[:title]) and @view[:handle]} class="text-sm text-subtle">
+        {@view.handle}
+      </span>
       <span
         :if={@view[:found]}
         data-role="social-card-time"
@@ -374,8 +609,8 @@ defmodule PlatformWeb.SocialCardComponent do
     """
   end
 
-  attr :refusal, :map, required: true
-  attr :myself, :any, required: true
+  attr(:refusal, :map, required: true)
+  attr(:myself, :any, required: true)
 
   # Task 01a165f1, canvas 01a165f1-f2a4 node m2: the reason line, when it
   # was refused, and at most one action. Viewers get no action at all.
@@ -421,12 +656,13 @@ defmodule PlatformWeb.SocialCardComponent do
             <button
               type="button"
               phx-click="social_card_retry_publish"
+              phx-value-expected_job={@refusal.expected_external_id || ""}
               phx-target={@myself}
               phx-disable-with="Publishing"
               disabled={action.disabled?}
               data-role="social-card-refusal-action"
               data-action={action.kind}
-              class="peer btn btn-outline btn-sm"
+              class="peer btn btn-outline btn-sm min-h-11"
             >
               {action.label}
             </button>
@@ -447,15 +683,18 @@ defmodule PlatformWeb.SocialCardComponent do
   defp hhmm(%DateTime{} = at), do: Calendar.strftime(at, "%H:%M")
   defp hhmm(_), do: ""
 
-  attr :view, :map, required: true
-  attr :myself, :any, required: true
-  attr :mode, :atom, default: nil
-  attr :edit_text, :string, default: nil
-  attr :canvas_id, :string, default: nil
+  attr(:view, :map, required: true)
+  attr(:myself, :any, required: true)
+  attr(:mode, :atom, default: nil)
+  attr(:edit_text, :string, default: nil)
+  attr(:canvas_id, :string, default: nil)
 
   defp preview(assigns) do
     ~H"""
     <div class="space-y-2">
+      <p :if={@view.platform == "youtube"} data-role="publishing-title" class="text-sm font-medium">
+        <span>Title (sent to YouTube)</span>: {@view[:publishing_title] || "Not set"}
+      </p>
       <div role="tablist" class="flex gap-1" data-role="social-card-tabs">
         <span
           role="tab"
@@ -479,17 +718,15 @@ defmodule PlatformWeb.SocialCardComponent do
         class="w-full space-y-2 rounded-lg border border-edge bg-base-100 p-3"
       >
         <div :for={m <- @view.media} data-role="social-card-media" class="w-full">
-          <video
+          <PlatformWeb.SocialVideo.player
             :if={String.starts_with?(m.content_type || "", "video/")}
+            id={"social-card-video-#{@view.card_id}-#{:erlang.phash2(m.src)}"}
             src={m.src <> (m[:fragment] || "")}
             poster={m[:poster] || nil}
-            controls
-            playsinline
-            preload="metadata"
-            class="mx-auto block max-h-80 w-auto max-w-full rounded"
-            style={aspect(m)}
-          >
-          </video>
+            class="mx-auto max-w-full rounded"
+            video_class="mx-auto block max-h-80 w-auto max-w-full rounded"
+            video_style={aspect(m)}
+          />
           <img
             :if={!String.starts_with?(m.content_type || "", "video/")}
             src={m.src}
@@ -548,6 +785,12 @@ defmodule PlatformWeb.SocialCardComponent do
             {@view.link_url}
           </a>
         </p>
+        <dl data-role="publishing-review-details" class="space-y-1 text-sm">
+          <div :for={{label, value} <- @view[:review_details] || []}>
+            <dt class="font-medium">{label}</dt>
+            <dd class="whitespace-pre-wrap break-words">{value}</dd>
+          </div>
+        </dl>
         <p
           data-role="social-card-count"
           data-over-limit={to_string(@view.over_limit?)}
@@ -563,7 +806,7 @@ defmodule PlatformWeb.SocialCardComponent do
     """
   end
 
-  attr :view, :map, required: true
+  attr(:view, :map, required: true)
 
   # The video post's Cover control (task 01a165ec stage 4), queue only
   # (`cover_controls`): a quiet text button that opens the parent page's
@@ -607,10 +850,10 @@ defmodule PlatformWeb.SocialCardComponent do
     "#{div(s, 60)}:#{s |> rem(60) |> Integer.to_string() |> String.pad_leading(2, "0")}"
   end
 
-  attr :view, :map, required: true
-  attr :myself, :any, required: true
-  attr :canvas_id, :string, required: true
-  attr :id, :string, required: true
+  attr(:view, :map, required: true)
+  attr(:myself, :any, required: true)
+  attr(:canvas_id, :string, required: true)
+  attr(:id, :string, required: true)
 
   defp actions(assigns) do
     ~H"""
@@ -636,7 +879,7 @@ defmodule PlatformWeb.SocialCardComponent do
         Edit
       </button>
       <button
-        :if={:approve in @view.actions}
+        :if={:approve in @view.actions and not @view[:missed?]}
         type="button"
         phx-click="social_card_approve"
         phx-value-canvas-id={@canvas_id}
@@ -662,10 +905,10 @@ defmodule PlatformWeb.SocialCardComponent do
     """
   end
 
-  attr :view, :map, required: true
-  attr :myself, :any, required: true
-  attr :canvas_id, :string, required: true
-  attr :reject_text, :string, default: ""
+  attr(:view, :map, required: true)
+  attr(:myself, :any, required: true)
+  attr(:canvas_id, :string, required: true)
+  attr(:reject_text, :string, default: "")
 
   defp reject_box(assigns) do
     ~H"""

@@ -93,7 +93,6 @@ class BurrowNativePlugin : Plugin() {
             )
         when (step) {
             PermissionStep.REGISTER -> register(host)
-            PermissionStep.DENIED -> answer(EnableOutcome.Denied)
             PermissionStep.EXPLAIN, PermissionStep.EXPLAIN_DENIED_PERMANENTLY -> {
                 prefs.explainerShown = true
                 val variant =

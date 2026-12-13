@@ -6,6 +6,7 @@ package_update: true
 packages:
   - "docker.io"
   - "docker-compose-v2"
+  - "curl"
 write_files:
   - path: "/etc/burrow-updater/updater.env"
     owner: "root:root"
@@ -23,6 +24,9 @@ write_files:
       HEALTH_TIMEOUT_S=600
       MEETING_STALE_HOURS=12
       AUTO_UPDATE_DEFAULT=true
+  - path: "/etc/docker/daemon.json"
+    content: |
+      {"log-driver":"local"}
   - path: "/etc/systemd/system/burrow-stack.service"
     owner: "root:root"
     permissions: "0644"
@@ -161,7 +165,507 @@ write_files:
     owner: "root:root"
     permissions: "0755"
     encoding: "gz+b64"
-    content: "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"
+    content (gz+b64, shown decoded): |
+      #!/bin/sh
+      # burrow-migrate: move a single-host install rendered before the Burrow rename
+      # (task 01a14dd8) onto the Burrow names, in place, keeping its data.
+      #
+      #   burrow-migrate [--agent-host-image REF] [--adopt-wait SECONDS]
+      #
+      # Run as root on the install's host. Self-contained: the host needs no repo
+      # checkout. The repo copy is deployment/installer/migrate/suite-to-burrow.sh;
+      # every render also writes it into the install as bin/burrow-migrate.
+      #
+      # Steps, in order:
+      #   1. Preflight, which changes nothing: the legacy root is a real directory, the
+      #      legacy stack unit exists, and /opt/burrow is absent or an empty directory.
+      #      On a native-agent (full_machine) host it also checks that the agent-host
+      #      image carries the Burrow daemon, and that the renamed sudoers file passes
+      #      `visudo -c`.
+      #   2. Record a rollback dir, /var/lib/burrow-migrate/<UTC stamp>/, holding the
+      #      legacy unit files, the agent host's env, versions and sudoers files, the
+      #      old daemon, and the output of `docker compose ls`, `docker volume ls`
+      #      and the image of every running container.
+      #   3. Stop the legacy stack unit. Its ExecStop is `docker compose down`
+      #      without -v. Named volumes are keyed by the compose project `name:`
+      #      (install.name), which this script does not change, so the stack comes
+      #      back on the same volumes.
+      #   4. Move the legacy root to /opt/burrow, and leave a symlink at the old path
+      #      for anything that still names it.
+      #   5. Write burrow-stack.service (the same body, with the new root), disable
+      #      and remove the legacy stack unit, then enable and start burrow-stack.
+      #   6. Native agents only. Rename the agents group (gid kept). Rename the agent
+      #      host's env file, its versions dir and its sudoers file (checked with
+      #      visudo first). Copy the Burrow daemon out of the agent-host image, as the
+      #      setup unit does. Install the burrow-agent-host units, stop, disable and
+      #      remove the legacy ones, and start burrow-agent-host. The daemon then
+      #      adopts each legacy agent unit as burrow-agent@<id> (agent-host
+      #      src/legacy.ts). When no legacy agent unit is left, the legacy template
+      #      is removed.
+      #   7. Print the state of each new unit.
+      #
+      # A second run detects the finished state and exits 0 without changes. A run
+      # that stopped part way resumes from its rollback dir. Exit codes: 0 done,
+      # 1 refused or failed, 2 usage, 3 migrated but agent adoption is still pending
+      # (run it again).
+      #
+      # To undo it: burrow-to-suite-rollback.sh <stamp> (beside this script in the repo).
+      # See docs/runbooks/burrow-rename-deferred.md, "Installer and agent host (A2c)".
+      set -eu
+
+      # The legacy names, each defined once. Nothing else in this file spells them.
+      OLD_ROOT=/opt/suite                 # legacy name, kept by burrow-migrate
+      OLD_STACK=suite-stack.service       # legacy name, kept by burrow-migrate
+      OLD_HOST=suite-agent-host           # legacy name, kept by burrow-migrate
+      OLD_GROUP=suite-agents              # legacy name, kept by burrow-migrate
+      OLD_AGENT=suite-agent               # legacy name, kept by burrow-migrate
+
+      NEW_ROOT=/opt/burrow
+      NEW_STACK=burrow-stack.service
+      NEW_HOST=burrow-agent-host
+      NEW_GROUP=burrow-agents
+      NEW_AGENT=burrow-agent
+
+      UNITS=/etc/systemd/system
+      STATE_ROOT=/var/lib/burrow-migrate
+
+      agent_image=""
+      adopt_wait=180
+
+      log() { printf 'burrow-migrate: %s\n' "$*"; }
+      die() {
+      	printf 'burrow-migrate: error: %s\n' "$*" >&2
+      	exit 1
+      }
+      usage() {
+      	sed -n '2,9p' "$0"
+      	exit 2
+      }
+
+      while [ $# -gt 0 ]; do
+      	case "$1" in
+      	--agent-host-image)
+      		[ $# -ge 2 ] || usage
+      		agent_image=$2
+      		shift 2
+      		;;
+      	--adopt-wait)
+      		[ $# -ge 2 ] || usage
+      		adopt_wait=$2
+      		shift 2
+      		;;
+      	-h | --help) usage ;;
+      	*)
+      		printf 'burrow-migrate: unknown argument: %s\n' "$1" >&2
+      		exit 2
+      		;;
+      	esac
+      done
+      case "$adopt_wait" in '' | *[!0-9]*) die "--adopt-wait takes a number of seconds" ;; esac
+
+      # --- state --------------------------------------------------------------------
+
+      moved() {
+      	[ -L "$OLD_ROOT" ] && [ "$(readlink "$OLD_ROOT")" = "$NEW_ROOT" ] &&
+      		[ -d "$NEW_ROOT" ] && [ ! -L "$NEW_ROOT" ]
+      }
+
+      legacy_agents_left() {
+      	for d in "$UNITS/$OLD_AGENT"@*.service.d; do
+      		[ -f "$d/10-agent.conf" ] && return 0
+      	done
+      	return 1
+      }
+
+      finished() {
+      	moved || return 1
+      	[ -f "$UNITS/$NEW_STACK" ] || return 1
+      	[ ! -e "$UNITS/$OLD_STACK" ] || return 1
+      	[ ! -e "$UNITS/$OLD_HOST.service" ] || return 1
+      	[ ! -e "$UNITS/$OLD_HOST-setup.service" ] || return 1
+      	[ ! -e "$UNITS/$OLD_AGENT@.service" ] || return 1
+      	! legacy_agents_left
+      }
+
+      # The newest rollback dir whose run has not finished, if any.
+      unfinished_run() {
+      	[ -d "$STATE_ROOT" ] || return 0
+      	found=""
+      	for d in "$STATE_ROOT"/*/; do
+      		d=${d%/}
+      		if [ -f "$d/status" ] && [ "$(cat "$d/status")" = started ]; then found=$d; fi
+      	done
+      	printf '%s' "$found"
+      }
+
+      unit_state() {
+      	en=$(systemctl is-enabled "$1" 2>/dev/null) || en=${en:-not-found}
+      	ac=$(systemctl is-active "$1" 2>/dev/null) || ac=${ac:-inactive}
+      	printf '%s enabled=%s active=%s\n' "$1" "$en" "$ac"
+      }
+
+      print_state() {
+      	if [ -L "$OLD_ROOT" ]; then
+      		printf '%s -> %s\n' "$OLD_ROOT" "$(readlink "$OLD_ROOT")"
+      	fi
+      	for u in "$NEW_STACK" "$NEW_HOST-setup.service" "$NEW_HOST.service"; do
+      		if [ -f "$UNITS/$u" ]; then unit_state "$u"; fi
+      	done
+      	for d in "$UNITS/$NEW_AGENT"@*.service.d; do
+      		[ -f "$d/10-agent.conf" ] || continue
+      		u=${d##*/}
+      		unit_state "${u%.d}"
+      	done
+      	for u in "$OLD_STACK" "$OLD_HOST-setup.service" "$OLD_HOST.service" "$OLD_AGENT@.service"; do
+      		if [ -e "$UNITS/$u" ]; then unit_state "$u"; fi
+      	done
+      	return 0
+      }
+
+      # --- preflight (changes nothing) -----------------------------------------------
+
+      image_from_setup_script() {
+      	sed -n "s/^image='\\(.*\\)'\$/\\1/p" "$1" | head -n 1
+      }
+
+      check_daemon_image() {
+      	ctr=$(docker create --pull never "$1" 2>/dev/null) ||
+      		die "agent-host image $1 is not on this host: load the Burrow agent-host image first (see the runbook)"
+      	if docker cp "$ctr:$NEW_ROOT/agent-host/src/main.ts" - >/dev/null 2>&1; then
+      		docker rm -f "$ctr" >/dev/null 2>&1 || true
+      	else
+      		docker rm -f "$ctr" >/dev/null 2>&1 || true
+      		die "agent-host image $1 has no $NEW_ROOT/agent-host (it is a pre-rename build): load the Burrow agent-host image and pass it with --agent-host-image"
+      	fi
+      }
+
+      # db_ref_is_running <ref>: true when <ref> names the running core-postgres image
+      # ($dbk_img, whose repo digests are $dbk_digests) on this host.
+      db_ref_is_running() {
+      	case $1 in
+      	*@sha256:*) printf '%s\n' "$dbk_digests" | grep -q "@${1##*@}\$" ;;
+      	*) [ "$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null)" = "$dbk_img" ] ;;
+      	esac
+      }
+
+      # db_image_keep <install dir>: keep core-postgres on the image it runs. When
+      # <install dir>/compose.yaml names another image, rewrite its core-postgres
+      # image line to the running one (the reference the container was created
+      # from when that still resolves to it, else its repo digest), so the stack
+      # comes back on the same image, and print one notice. Fails only when the
+      # running image cannot be read. A POSIX sh port of the installer's
+      # burrow_install/db_image.py (core task 01a2557e); tests/test_db_image.py
+      # holds the two to the same decisions.
+      db_image_keep() {
+      	dbk_file="$1/compose.yaml"
+      	dbk_ref=$(awk '
+      		/^  core-postgres:$/ { inblock = 1; next }
+      		inblock && /^  [^ ]/ { exit }
+      		inblock && /^    image: / { sub(/^    image: "?/, ""); sub(/"$/, ""); print; exit }
+      	' "$dbk_file" 2>/dev/null) || dbk_ref=""
+      	[ -n "$dbk_ref" ] || return 0
+      	dbk_ctr=$(cd "$1" && docker compose ps --all -q core-postgres) ||
+      		die "db_image_unreadable: could not list the core-postgres container; nothing was changed"
+      	dbk_ctr=$(printf '%s\n' "$dbk_ctr" | sed -n '1p')
+      	[ -n "$dbk_ctr" ] || return 0
+      	dbk_img=$(docker inspect --format '{{.Image}}' "$dbk_ctr") && [ -n "$dbk_img" ] ||
+      		die "db_image_unreadable: the core-postgres image could not be read; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+      	dbk_digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$dbk_img") ||
+      		dbk_digests=""
+      	if db_ref_is_running "$dbk_ref"; then return 0; fi
+      	dbk_from=$(docker inspect --format '{{.Config.Image}}' "$dbk_ctr" 2>/dev/null) || dbk_from=""
+      	dbk_first=$(printf '%s\n' "$dbk_digests" | sed -n '/@sha256:/{p;q;}')
+      	if [ -n "$dbk_first" ]; then
+      		dbk_name=${dbk_first%@*}
+      		case $dbk_name in
+      		*/*)
+      			case ${dbk_name%%/*} in
+      			*.* | *:* | localhost) ;;
+      			*) dbk_name="docker.io/$dbk_name" ;;
+      			esac
+      			;;
+      		*) dbk_name="docker.io/library/$dbk_name" ;;
+      		esac
+      		dbk_first="$dbk_name@${dbk_first##*@}"
+      	fi
+      	if [ -n "$dbk_from" ] && db_ref_is_running "$dbk_from"; then
+      		dbk_keep=$dbk_from
+      	elif [ -n "$dbk_first" ]; then
+      		dbk_keep=$dbk_first
+      	else
+      		die "db_image_unreadable: the running core-postgres image ($dbk_img) has no repo digest to name in compose.yaml; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+      	fi
+      	if [ -n "${rb:-}" ] && [ -d "$rb" ]; then cp -p "$dbk_file" "$rb/compose.yaml.before-db-keep"; fi
+      	awk -v ref="$dbk_keep" '
+      		/^  core-postgres:$/ { inblock = 1; print; next }
+      		inblock && /^  [^ ]/ { inblock = 0 }
+      		inblock && !done && /^    image: / { print "    image: \"" ref "\""; done = 1; next }
+      		{ print }
+      	' "$dbk_file" >"$dbk_file.db-keep" && cat "$dbk_file.db-keep" >"$dbk_file" && rm -f "$dbk_file.db-keep"
+      	log "notice: the database was kept on its current image (${dbk_first:-$dbk_img}); compose.yaml names it as $dbk_keep instead of $dbk_ref, so the stack comes back on that same image. To move it to a new image on purpose, follow docs/runbooks/installer-postgres-image-upgrade.md."
+      }
+
+      preflight() {
+      	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] ||
+      		die "$OLD_ROOT is not a directory: there is no pre-rename install here to migrate"
+      	[ -f "$UNITS/$OLD_STACK" ] ||
+      		die "$UNITS/$OLD_STACK not found: $OLD_ROOT was not rendered by the installer"
+      	if [ -e "$NEW_ROOT" ] || [ -L "$NEW_ROOT" ]; then
+      		[ -d "$NEW_ROOT" ] && [ ! -L "$NEW_ROOT" ] && [ -z "$(ls -A "$NEW_ROOT")" ] ||
+      			die "$NEW_ROOT exists and is not an empty directory (was a new render applied before migrating? see the runbook)"
+      	fi
+      	command -v docker >/dev/null || die "docker not found"
+      	command -v systemctl >/dev/null || die "systemctl not found"
+      	if [ "$profile" = full_machine ]; then
+      		[ -f "$OLD_ROOT/bin/$OLD_HOST-setup" ] || die "$OLD_ROOT/bin/$OLD_HOST-setup not found"
+      		if [ -z "$agent_image" ]; then
+      			agent_image=$(image_from_setup_script "$OLD_ROOT/bin/$OLD_HOST-setup")
+      		fi
+      		[ -n "$agent_image" ] || die "no agent-host image: pass --agent-host-image"
+      		check_daemon_image "$agent_image"
+      		if [ -f "/etc/sudoers.d/$OLD_GROUP" ]; then
+      			command -v visudo >/dev/null || die "visudo not found"
+      			check=$(mktemp)
+      			sed "s/%$OLD_GROUP/%$NEW_GROUP/g" "/etc/sudoers.d/$OLD_GROUP" >"$check"
+      			if ! visudo -cf "$check" >/dev/null 2>&1; then
+      				rm -f "$check"
+      				die "the renamed sudoers file does not pass visudo -c; nothing was changed"
+      			fi
+      			rm -f "$check"
+      		fi
+      	fi
+      }
+
+      # --- step 2: rollback record ---------------------------------------------------
+
+      record() {
+      	stamp=$(date -u +%Y%m%dT%H%M%SZ)
+      	rb="$STATE_ROOT/$stamp"
+      	[ ! -e "$rb" ] || rb="$rb-$$"
+      	mkdir -p "$STATE_ROOT"
+      	chmod 0700 "$STATE_ROOT"
+      	mkdir -m 0700 "$rb" "$rb/units" "$rb/etc"
+      	printf '%s\n' "$profile" >"$rb/profile"
+      	printf '%s\n' "$agent_image" >"$rb/agent-host-image"
+      	for f in "$UNITS/$OLD_STACK" "$UNITS/$OLD_HOST"* "$UNITS/$OLD_AGENT"@*; do
+      		[ -e "$f" ] || continue
+      		cp -a "$f" "$rb/units/"
+      		u=${f##*/}
+      		case "$u" in *.service) unit_state "$u" >>"$rb/units.txt" ;; esac
+      	done
+      	systemctl list-units --plain --no-legend --all "$OLD_AGENT@*" >"$rb/agent-units.txt" 2>/dev/null || true
+      	for f in "/etc/$OLD_HOST.env" "/etc/$OLD_HOST" "/etc/sudoers.d/$OLD_GROUP"; do
+      		if [ -e "$f" ]; then cp -a "$f" "$rb/etc/"; fi
+      	done
+      	(cd "$OLD_ROOT" && docker compose ls --all) >"$rb/compose-ls.txt" 2>&1 || true
+      	docker volume ls >"$rb/volumes.txt" 2>&1 || true
+      	: >"$rb/images.txt"
+      	for c in $(docker ps --format '{{.Names}}' 2>/dev/null); do
+      		docker inspect -f '{{.Name}} {{.Config.Image}} {{.Image}}' "$c" >>"$rb/images.txt" 2>/dev/null || true
+      	done
+      	if [ "$profile" = full_machine ]; then
+      		old_id=$(docker image inspect -f '{{.Id}}' "$(image_from_setup_script "$OLD_ROOT/bin/$OLD_HOST-setup")" 2>/dev/null) || old_id=""
+      		printf '%s\n' "$old_id" >"$rb/old-agent-host-image-id"
+      		if [ -d "$OLD_ROOT/agent-host" ]; then cp -a "$OLD_ROOT/agent-host" "$rb/agent-host"; fi
+      	fi
+      	echo started >"$rb/status"
+      	log "rollback record: $rb"
+      }
+
+      # --- steps 3-4: stop and move ---------------------------------------------------
+
+      stop_and_move() {
+      	moved && return 0
+      	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] || die "neither $OLD_ROOT nor $NEW_ROOT holds the install"
+      	# Before the stack stops: the running database image is visible only while
+      	# its container exists, and the stack must come back on that same image.
+      	db_image_keep "$OLD_ROOT"
+      	if [ -f "$UNITS/$OLD_STACK" ]; then
+      		log "stopping $OLD_STACK (compose down, volumes kept)"
+      		systemctl stop "$OLD_STACK"
+      	fi
+      	if [ "$profile" = full_machine ] && [ -f "$UNITS/$OLD_HOST.service" ]; then
+      		# Agents keep running; only the daemon stops during the move.
+      		systemctl stop "$OLD_HOST.service" || true
+      	fi
+      	if [ -d "$NEW_ROOT" ]; then rmdir "$NEW_ROOT"; fi
+      	mv "$OLD_ROOT" "$NEW_ROOT"
+      	ln -s "$NEW_ROOT" "$OLD_ROOT"
+      	log "moved $OLD_ROOT to $NEW_ROOT (symlink left at $OLD_ROOT)"
+      }
+
+      # --- step 5: stack unit ----------------------------------------------------------
+
+      stack_unit() {
+      	if [ ! -f "$UNITS/$NEW_STACK" ]; then
+      		src="$rb/units/$OLD_STACK"
+      		[ -f "$src" ] || die "no copy of $OLD_STACK in $rb"
+      		tmp="$UNITS/.$NEW_STACK.tmp"
+      		{
+      			sed -n '1p' "$src"
+      			printf '# Migrated from %s by burrow-migrate (%s).\n' "$OLD_STACK" "${rb##*/}"
+      			sed -e '1d' -e "s#$OLD_ROOT#$NEW_ROOT#g" -e "s#$OLD_HOST\\.service#$NEW_HOST.service#g" "$src"
+      		} >"$tmp"
+      		chmod 0644 "$tmp"
+      		mv "$tmp" "$UNITS/$NEW_STACK"
+      	fi
+      	if [ -e "$UNITS/$OLD_STACK" ]; then
+      		systemctl disable "$OLD_STACK" >/dev/null 2>&1 || true
+      		rm -f "$UNITS/$OLD_STACK"
+      	fi
+      	systemctl daemon-reload
+      	systemctl enable "$NEW_STACK"
+      	log "starting $NEW_STACK"
+      	systemctl start "$NEW_STACK"
+      }
+
+      # --- step 6: native agents --------------------------------------------------------
+
+      copy_daemon() {
+      	dest="$NEW_ROOT/agent-host"
+      	ctr=$(docker create --pull never "$1")
+      	rm -rf "$dest.incoming"
+      	if ! docker cp "$ctr:$NEW_ROOT/agent-host" "$dest.incoming"; then
+      		docker rm -f "$ctr" >/dev/null 2>&1 || true
+      		die "could not copy $NEW_ROOT/agent-host out of $1"
+      	fi
+      	docker rm -f "$ctr" >/dev/null 2>&1 || true
+      	chown -R root:root "$dest.incoming"
+      	chmod -R go-w,a+rX "$dest.incoming"
+      	rm -rf "$dest"
+      	mv "$dest.incoming" "$dest"
+      }
+
+      # sed a legacy unit (or drop-in) onto the new names.
+      rename_unit_text() {
+      	sed -e "s#$OLD_ROOT#$NEW_ROOT#g" \
+      		-e "s#$OLD_HOST-setup#$NEW_HOST-setup#g" \
+      		-e "s#$OLD_HOST\\.service#$NEW_HOST.service#g" \
+      		-e "s#$OLD_STACK#$NEW_STACK#g" "$1"
+      }
+
+      install_text() { # <mode> <dest>, text on stdin
+      	tmp="$2.tmp.$$"
+      	cat >"$tmp"
+      	chmod "$1" "$tmp"
+      	mv "$tmp" "$2"
+      }
+
+      agents() {
+      	image=$(cat "$rb/agent-host-image")
+
+      	# Group first: the setup unit runs `groupadd burrow-agents` when that group
+      	# is missing, and the daemon renames the legacy group only while no
+      	# burrow-agents group exists. groupmod keeps the gid, so ownership holds.
+      	if getent group "$OLD_GROUP" >/dev/null && ! getent group "$NEW_GROUP" >/dev/null; then
+      		groupmod -n "$NEW_GROUP" "$OLD_GROUP"
+      		log "renamed group $OLD_GROUP to $NEW_GROUP (gid kept)"
+      	fi
+
+      	if [ -e "/etc/$OLD_HOST.env" ] && [ ! -e "/etc/$NEW_HOST.env" ]; then
+      		mv "/etc/$OLD_HOST.env" "/etc/$NEW_HOST.env"
+      	fi
+      	if [ -d "/etc/$OLD_HOST" ] && [ ! -e "/etc/$NEW_HOST" ]; then
+      		mv "/etc/$OLD_HOST" "/etc/$NEW_HOST"
+      	fi
+      	if [ -f "/etc/sudoers.d/$OLD_GROUP" ]; then
+      		# A name with a dot is ignored by sudo, so the candidate is inert until checked.
+      		tmp="/etc/sudoers.d/.$NEW_GROUP.tmp"
+      		sed "s/%$OLD_GROUP/%$NEW_GROUP/g" "/etc/sudoers.d/$OLD_GROUP" >"$tmp"
+      		chmod 0440 "$tmp"
+      		if ! visudo -cf "$tmp" >/dev/null; then
+      			rm -f "$tmp"
+      			die "the renamed sudoers file does not pass visudo -c"
+      		fi
+      		mv "$tmp" "/etc/sudoers.d/$NEW_GROUP"
+      		rm -f "/etc/sudoers.d/$OLD_GROUP"
+      	fi
+
+      	if [ ! -f "$NEW_ROOT/agent-host/packaging/$NEW_HOST.service" ]; then
+      		log "copying the Burrow agent host out of $image"
+      		copy_daemon "$image"
+      	fi
+      	if [ ! -f "$NEW_ROOT/bin/$NEW_HOST-setup" ]; then
+      		[ -f "$NEW_ROOT/bin/$OLD_HOST-setup" ] || die "$NEW_ROOT/bin/$OLD_HOST-setup not found"
+      		sed -e "s#$OLD_ROOT#$NEW_ROOT#g" \
+      			-e "s#/etc/$OLD_HOST/#/etc/$NEW_HOST/#g" \
+      			-e "s#$OLD_GROUP#$NEW_GROUP#g" \
+      			-e "s#$OLD_HOST-setup#$NEW_HOST-setup#g" \
+      			-e "s#$OLD_HOST\\.service#$NEW_HOST.service#g" \
+      			-e "s#^image=.*#image='$image'#" \
+      			"$NEW_ROOT/bin/$OLD_HOST-setup" | install_text 0755 "$NEW_ROOT/bin/$NEW_HOST-setup"
+      	fi
+
+      	if [ -f "$rb/units/$OLD_HOST-setup.service" ] && [ ! -f "$UNITS/$NEW_HOST-setup.service" ]; then
+      		rename_unit_text "$rb/units/$OLD_HOST-setup.service" | install_text 0644 "$UNITS/$NEW_HOST-setup.service"
+      	fi
+      	if [ -d "$rb/units/$OLD_HOST.service.d" ] && [ ! -d "$UNITS/$NEW_HOST.service.d" ]; then
+      		mkdir -p "$UNITS/$NEW_HOST.service.d.tmp"
+      		for f in "$rb/units/$OLD_HOST.service.d"/*; do
+      			[ -f "$f" ] || continue
+      			rename_unit_text "$f" | install_text 0644 "$UNITS/$NEW_HOST.service.d.tmp/${f##*/}"
+      		done
+      		mv "$UNITS/$NEW_HOST.service.d.tmp" "$UNITS/$NEW_HOST.service.d"
+      	fi
+      	install -m 0644 "$NEW_ROOT/agent-host/packaging/$NEW_HOST.service" "$UNITS/$NEW_HOST.service"
+      	install -m 0644 "$NEW_ROOT/agent-host/packaging/$NEW_AGENT@.service" "$UNITS/$NEW_AGENT@.service"
+
+      	for u in "$OLD_HOST.service" "$OLD_HOST-setup.service"; do
+      		[ -e "$UNITS/$u" ] || continue
+      		systemctl stop "$u" >/dev/null 2>&1 || true
+      		systemctl disable "$u" >/dev/null 2>&1 || true
+      		rm -f "$UNITS/$u"
+      	done
+      	rm -rf "$UNITS/$OLD_HOST.service.d"
+      	systemctl daemon-reload
+      	systemctl enable "$NEW_HOST-setup.service" "$NEW_HOST.service"
+      	log "starting $NEW_HOST.service (runs $NEW_HOST-setup.service first)"
+      	systemctl start "$NEW_HOST.service"
+
+      	waited=0
+      	while legacy_agents_left && [ "$waited" -lt "$adopt_wait" ]; do
+      		sleep 2
+      		waited=$((waited + 2))
+      	done
+      	if legacy_agents_left; then
+      		log "the agent host has not adopted every legacy agent unit yet (journalctl -u $NEW_HOST); run burrow-migrate again to finish"
+      		print_state
+      		exit 3
+      	fi
+      	if [ -e "$UNITS/$OLD_AGENT@.service" ]; then
+      		rm -f "$UNITS/$OLD_AGENT@.service"
+      		systemctl daemon-reload
+      	fi
+      	rmdir "/etc/$OLD_GROUP" 2>/dev/null || true
+      }
+
+      # --- main ----------------------------------------------------------------------
+
+      [ "$(id -u)" = 0 ] || die "run as root"
+
+      if finished; then
+      	log "already migrated; nothing to do"
+      	print_state
+      	exit 0
+      fi
+
+      rb=$(unfinished_run)
+      if [ -n "$rb" ]; then
+      	profile=$(cat "$rb/profile")
+      	log "resuming the run recorded in $rb"
+      else
+      	if [ -f "$UNITS/$OLD_HOST.service" ]; then profile=full_machine; else profile=none; fi
+      	preflight
+      	record
+      fi
+
+      stop_and_move
+      stack_unit
+      if [ "$profile" = full_machine ]; then agents; fi
+
+      printf 'done\n' >"$rb/status"
+      log "done; rollback with: burrow-to-suite-rollback.sh ${rb##*/}"
+      print_state
   - path: "/opt/burrow/bin/burrow-root-ca"
     owner: "root:root"
     permissions: "0755"
@@ -195,7 +699,156 @@ write_files:
     owner: "root:root"
     permissions: "0755"
     encoding: "gz+b64"
-    content: "H4sIAAAAAAAC/+V9/VfbRtbw7/4rZtXtiZTYwmSTdB+nzpYEp+FZArwG2uZhWSFsGVRkyZVkCEv539/7MTOakWRD+qTnvOe8ObvF0nzduXPnfs/om79sLIt84zxON6L0Wixuy8ss/VvHcZzzZZ5nN73lYhqW0UCUl5GYZHkk+EUuspkIRRGnF0nUu8yKUsRpUYZJItyinCbxucjS5NbzO51xlE6jPJqK89syErMs5x9lJjayRbnB4xAE1pDCzbOsFP3vXr70oEWHCwM1ShnNFwlUK3wJUBClZR5HhXDDVMNSXoalWMDgWFPEpbiIyqIDf2d5NldT2TiHgYoyDxd+cdkV0PIiEi+81yJfpjCysMDK/SLKr+NJRF1AV4Xwy3gOCHEvs2UOUxZhOhX+IiwvhYsYewIDp+fZZ88XH7NrAANf9hB4wMVcnEflTRSlnWl8ERXQG+D17Pt3++NRMB4d7L8ZfP9+d+un/ePxm9737z5s7e2Ndt+cCVcBg4tGiO6KyyyZFuLmMk4iEXbmUVTC4oi4EEl8HXVFHsG4UAEXEjByHWfLQvCgAMMMlxbwUtzE5eQSgMRJ5FmSFJ3zcHIF3Uap2LiMwgSmNc2gQgqLM8nmSBAwsfgiD8s4SwtCWpZCUVqGcQp4AXzmpXBh3E48B9QCPt593Ab0wjrJpQYgQwQwj+Cpi11fIuxzAAoI6Gh8fHgk3u4f721vjT/54kiR4rv9vaOtnb3RmJYVmgkkGWwPIE6ucK3gj8jyziKbzsOUHql4kcfXgKeLaEqPZ0tY1AG1PuPyeDoQSNX0NAkXQTid+mIHiAexLdLoBqBbpjBqSIiTawwIBULIb5gIYBaFIjKYNSCiJJxjlQy2xjucxE0eI21St3n02xLWw/+1AAzehRPEaFe9DeKp/h1Ng7C8x0E6RVTiQheq0bLMAh7znmkZMdl7w/D5Yi9TfcC0UpGGsIK4YXBlBh0kDiCFmzAH6MMc0CqqKSCxPSm6REFIGkQYshaC38EJRhuKuAImLl/sL0uk6mKSLYCRAJCzZZIE83ACixyprcqECUCkJSG+A3QEyC1oUQibETQAeEugZlUPiovlNIN5ZkBARBPhdB6nIkyAlKaI0BCpmeZFTKq8zLPlxSVOmfp4zYukKfomngKhI9tAwgPwe7QwMPOBeHs8Hu//HBwfbG8dwe7c3z8SLkx2Fn/G6UXXUX4rcNvDXrSrbu+/++do3O3Ybw8/HR6NPr472q1XH49+3Dk8Gn8KjseNsr39n4UbLTJARQEUBHy6A7tqkcEOg4VYhHkRqefZJC0T9YDEoX5nhfqV68rF5bKMdW1cSP17eb7Is0lU6FbFrf6JnE/9BuYHbN+PgFnmtXcWXPKdpMJOZ7T3U/B+Z3ckhsLZiMqJLQbyDYP6nM7O3uHR1u4uYx8bVCLE6ez/NBqPd7axJ6veM6gHrGqRFZEPHDjPYZH923CeOJ23W4c88HWYbwBYtcGdDnRzhDWoInZERO50gPccHn8cbUMRV+FB0mI5j6ZYDAx8e2dstkT6pA5/3Nn7EQp0Hdkt7lSc4dv9X+qltHlhgsdHXKj7zJYllSAMx4dQIqsoSJfMF5zOLtAgTRT2VW2SfgJs0elsH388sGYDtC2r+NPlfAGURjB9BEZ8VANwYHSrFozmO8hvFHC6YQViazMGe5BnEouHo/FPO+9olSzJ6XQOfgwqEaCLYZtf5FFBxceHVUlgNdx+2/KexjvewUXd7Pf7nYOtow/B8d4OkVoNabjTYbXG4xFQ3eHO291RsAvblnAcLhYbeZREYRFtxHmOrKGIz0FRmms56ZefS6cDjXcOd/b3gt2tt6NdbJvlFz7wyVTLz8In3uwjVy1iXMrOx61fgrefjka43i/6//WqM0bWsLvzcecowHev+po8g3+ORriqz2Ey+7AfsPhlpyN1CnxyCQlOVziAh1vH60gtg8tgMQBuLI2mF/QXpMY0RhRQkzhNgdy9zta7I5iG7O8yAnqCUkYV/lLiAmqOR//neHR4BIB9wup3Dos5qqUFnfFEos657xyOjo5g3xwaDStRB+Xj0eHx7hFB0BHwz0kR7QEQmNPlF9mV+rVcBNCUgeM3xVW8WMBQ5+FUyi1VkmaBXMogS4PJZQgzTlThNJoBO4F2Ut0KUNdShZdRMg3M5VcFiA0aa3JlvsLnYBaCXjJVr/kp0KXnuFWrYol+DWkZ4JvQHCqagW6jq9DS0KPX+UZsgQCA7RKXWX7bRVl7HSa0tP7iFvSVEyK84hRqXcSgH4M4XSYgwcPqBUnqb4QLWiPIVBCjoDCBgg9QhgmWvRbAn2F1w0Qg72e1KMluonwCCCVpKYgzpyCLC7+DKi/IP1hE0PywAKbPy5k7/3b/MdAd/34S9v7T7/1X7/QZvP6XXz16zzx4MziBp9O7ze7Le+8fjuwB3m/IitQM/nfiB6e/B8HvvWeeLvGees/+6gCGtnd+REqtwwOgFJfh85evaJCwNzu9e/Xi/q8Gbe9stzU62er9D4/hB4MeAiebfdza23mP7Y4+HYwMCgY2ksQT4hcb1+nUzyaxZAYxmFSf/evNZ8jcYa+015dK8BTXKj5f4nsf1OB4hmpZAm/96+fre6hG1O3+V4PK8RC5nc4kCYtCjJlC3dHnSUS04g24Y8fZEjM0ZuKUdEOSgUReoVJhu2zgxay7ASMBKxOGI61Idv8uS2fxxQiVksYQC6hgwME0vbbqN6L39f5BbwewAUCjniRkmOBsYRN83UE6HWBS4sAlzZQnk0flMgcrrUCdKs4BY6DCu05Tv0U27HggqbGx7CnNblzZD2i+gPDhAx2Bygo0bow7S7KwdKmxJ+KZ7CZKgCGgPknmtOvJ4eIic8vCBpxqwVrNqKbz7afet/Pet9Ojbz8Mvv04+PbwfwBuqnMxpxrQXnVH1hYIlGweTwglUDP6DIQ0z6ZRRXk/YzVxdoZlZ2dgHxegMsIztjgDE3FW3KYTtMbIfkKdEmxA+ZqIFYy8aIJ8lYgRey3nC0DVzLnDPu59ePTvAHGAMDA2Xe+ea80kPlEFcKFOFx/2g5/H+3u7n8Tv/PRuPNo6Ug9gHe+9Uw97++9Byu//LOfDA+e3PC/8B7Vmk0sodGdTs5IsI/RQEc7cRzVkChhelrPe3x3PqkpzhaqeJAXg8Yk9EFB1Eeka8AKkTRJOIp4X0SOVTK1Jw18sAgaSI3JdaVHR9MbbiIYV0yJ4pg8DRFWYGtBIDHCm5u6wOibBRnAxsRBGQNAPFU5QbIJOMAXBqBsZpMpFPg7kMmARcRbxHvb6Xla+z5bplFhO1Vw23QOhaMKJjFNCAe/CZVIqgGECJGysyVAR7C4qBQ6J3TXGkB015y3LcUwwD8Jp4WI/1gx+CpNl1A666pahj8AoAjUbFrRwqy2GXpycXIOC/T7kASjQ77dMJ3MgQemVwu0Eaujkij1JBTrmoh7w4wgN0MtorrdYXATkLSBigo0VLXFnieFQ9JkmQHYwApHwu+QwCLIbUKFQxrh6Fi6aV13Rz757+bIr3ofAmbxuVUoWEhX3+y3FSvVeV4MtJ13jKF/WR0AbcWU52YgrS9m+aoXfq5YKnTCAqQODWuQ2mYegIuJiYRUg+c8gF4PsakjjWPuJGQnVsllJPFOLYe8KWBBlOaKZBdWMNSAJ0Lfq0yBQKgdZogsM/uP9CaKYFYUlm2eWg7VLUqOMyBlcarJ9zQ4nsIdQ+SBPEwgB78+R3+RBCQAY3oeMVTD+0RC618SdsEONmXcBelmJb/Suw39UZUh/UITGC9daNZwKVZG9+bznkA26zjeOZy8nGqlxuoz0y6sIDIkiAvZ+jdxBDQTQlzHi1XWGTmM8qF/jnWEMlGBqbjM0bgRYfkPqdyDusN+/5PdGb4CNExhfzeoUBqfK1jSV6rNUzAmZWzChodxV/PTAVT4q7yG22gL5nWp8j/XncYFBEwk3uu+H9cWlksnsAtdW9+woy3OAjVjPkpY6a2kVA3DQqrPqqWhCs6YyLMkQNNuMQY94u/Xun9TukBsySblmB7MkvM6WudlS+hbMse4V1mBWJ3omp7T6QK7K47AOj2qyYr6kgIVgzwSwp+kFsnLllUDC1V4Jc1QFqR5V+UDWjior6VFpy+MQ7CtRGw/Rh32e0FCE/9OueMpPNo5PTwf1DSCtXmC85eTSxWre4zZEaBjwsCfwodoTljwnSDh8E6BODBvAwR0Sp6WrV+7DaGv36ENwtPNxBDIkoFV/1e+bih/1gw77KMBwV9Hs5ONohH6aAP2vo+ADYhj72XyuummoD6hCwcu161AHjRwJLUNxOCYto4sIgPM4zgeddwx098X3wxUIgYK/v3rR7+MSY9VNXdWeM7z97nn/yyCGLtsAzjg6kofpRSRXTqpPgFmN1a3jo30dThi93zreJeOsBJFc0blqJwnc5eIuupFAtJrMuwXelhE01WM/CL/sp6MpwXDBBXJ0ogg9g6GEUTJfIFZ0cv7u+L9mcQqk7kfFJFxEbu7xPnr0JjKAyKMZvKZxTYfLzPm3S1uiuPd+qDts0GNDvhdDKEBnf4Je0Rp4GAhWeUihqCJs3VpsGGNPf44+oaBhAUcuniGKMls/v7nMkkjX9cUW7KeouFR6uwxdxiWbSWdnVT9nZ1orJxUE1uakkhrfiH01/Ubc3xfjSOlboIhxWE0lHYBpwME+p2v2BjiTIJE/SNqZBBmafIWKKPst+B1g9NbujkO5Rhg3akZxMYILRmyylBF1Ejkynu6b3cl0gWJgvJw5QtyZwY17VXqq9jKhUnm2bCWDEOqHC7BKQft2qAGFb8Ud2WsYrCl4TT0lDHgRnlmrgP+5zpLlvAkc/utZ3VWhH+jzocpmwEdXPzX3mvOvVPIAggx9TPhKOX1S0BbDJGBcu1Jh6AqD3VSEaoS5TJNxBhZMSdkIbqWzVyTrafqUEHE3vB/09O4sMWzoYAoku9yMSAxMaGv1khAsKthJyC4HzUiFXU/67DEKMiBKqFXSMQjQKydRe50J7LAoXdFBeB3GCQUNWosZWBXAaa2ClIjRDyvYsaYz9t42arCaqJwz5oLwb9sLaNAbF3cFusXTcvgceUReBmANFGy1VuT1tdn76DOwBYxvAJ+fA7cAzsAe8C7GyctoPimTio2owMmfw9SBgtwwvwCDdXIzJTaMGSBT0DDkg1R0hpt/7/fbvF0Y6AdOXYX8fezSWkHq3zYCYSz4v/1SDst/kJ+pXxVDY3vfGOtg52DU6AVIe/hQnTg1q2yPfto73t21a6mZy7+1GeAOG5KfpCqwlFV3/5DUpK4J76H+SWVeU49lQt18/h3aQrgWuQsVPMN4xw58xo0/jUxvK0VASY45no3ACnk2B6O++PeE/Fs4UT0CIHLNCJKCmHTdp7DKsJ2ePr26sfccksPJenc/J7tg5zqzkHsFY1BQx6eyZ7XP1TbhYb94QJ1HY42pe62Grby+vAmD87CITHNLKToPhjTMDB0pYDlZLGC/Nmmii8z0e2xUaroapkEoWtHK2WWBjbhD1ZRymFCpllG2GOx83QsX4qLy/HqbflXNCsA4l2W5KAYbG3fYBgS0GeAJziMwonKUukkSgVUisSOtJ/3apziu61kuIm4rmraGHV7TMMKeAdlGun+apT3ZHCTnpcQXoDCco/o4jSclGgwzYPIAgZs/cf9188wbOu7Jv53Tp57zpFvB5inFPkzm7GCBTvxFtsCR4R3MmLRdc2JcGQAxk5Z8eGCvBxXDZIFZzKPKxEJMIuERRh8/7TK7Av2Wh5Q8EXtwC0/OG8ZlHxRUAOH1Dwf+WwdMhmd4dtyMFHE7wwprUgQD/lYi4G994leghBjOt/NsegujGl5/LOfoxauXL//2SuKVoR9Sfd4f9AYYFWb36pfhBJljIMtMXMcFpf2lGAzCUuKNX4y8YpGlUA3TANNMmMOoQCG+0ru+yJLrSGZ30LYHbIQXtsUj9ToseFKlx96KD0dHBwJM+m1ML87S2zlmz1L3HieMLpPkNXNmmGJ4XoAeojVM5DMGY2hwH2PBZ84dvr/fuH6+wZHCDRU8LzbuLAL4bZmVgD6YgYwdXsIygfJFuTFbE5RboGHZuQWVqzgsMYOaiXizK56byI9+gz5qRDTmv0xE86i8zKZD9HFsA/HLgYfyb+UtspSLh8gTnh8gT/VPLsuQin05KpPcNjG83rssBfux7G3LVB50RTa6kbSoszyk/41795rDPoKZpcUNpbrjPFFah4IdDxLkFiBUxIzKdalUO8yUSh9JsN1fJicD73xkCCggXvRfDFaNRYHFtW03SWFVJAKvNpudKR6gxAX2YC3Fzz//3NsCRg7rgPkhEa9CEwOy0YmDlbM8/g9FYMidM3PeskC4o9Ekna+NQKxapFm1SrSN9VLdqanf192Fpv5nrQRIfakNarWw8mZ6rcvzAEjLlOJHaIQNCKIGMOsJT6Z5cQ61zZ+0boepaSpPrQhQI3INp2bFBllnIEUfmN0M3S5nZ/zy7MwDjC9TOlmA/QnVH1G8TNShXkEMLNOp32EGWHfy5D195gLMc9ABRH8z3Dz/7vyVPn4hKAGc+sMcC+AVaDZJGOlv8Vuic6WkqyWJJiVD6D6VCKwgvIT1Vu6boXiC8D8hQicFhixs8YbzW0RPOIaPAx3K+TUYeU/u0Ndtou1e0N8nTqcyGuQ+M1wt0edoAvRvJqxi9iTMAHdF75jLMFsVH6f8uP3WcCP1yq3ffqHK1/jf/b1gBBrpODg82j8YblIBjgA9Sm+LEN+I2bwcCExtlCRAifdAK8BrZ9WCn53B49kZM2c8ysBMVHxYnhvxBR0EJSuEk/jl8kqKKS6zGzzIYTQfQ/NtLUSx71k4j5M4zOnkAbV2z86iz+F8kUSUMaxctb6PiTZnZ+lFnH42X4LA5UMuRoiWOlJGtlbji0WUJOgEVPQLivCGOdbZmU1RCJOMX+ZKwsxMLf4HFfMh59KQGsioGCjrXbHpnfS1Cw/eKD0R61UMgZKGTCUeM8/zML/dQC1PIyZKpIRyHd8hlNOoIACcgf0swYEudYKkqYo2x7PGkeRKtZ7h7OG/OaXmf3VvyZHK4xuwY5fP+UyMczDoDE/LfImJv3+OlyRIMwz4ovpZFi7OWpmcxGIrTk5BtrT334f7e0I1EHfY4F4z1WCZxsCagkWICRP031XBeYqNc1gc1o6qWpFAKMcCaNcmOgywnOmSUy4jbNOMgOvId3vEm+LaGsdm5hNsgwT5Y5cynkSVTvY7/tx7i2cIMMkNqojDYOcQzOAudYfxsCop/ZnY7HJMu8rMkZF+aOnLlpjoRaMxBGBFBkYOninyOD+U0ptB4C2TMA8wU1JtRTN5jLN7jFyxemJc9czT0Sl1u/ujX0bvWiKnK0AnLGByWwvgjweeuGdYhmhLOZXEYf4G9p2LhZ6F3loGxuUyvWIEkJWGqXvWSoAk0/14nRb1l3poqnfn0N2V9ZbgfDbkBo9M+oMxqlm8aZtEDU8ZuY//E7XFsLPzX23jtAFezcGFaYPnv4JKwNsTJHZ2NbR2rKRTzQ+GFnNo9wWOowkIfBAH64LX1cIDI6V8D1ude2wQXPdzLjMAV8S0DYMaptwlb8n6rRSmASOnsszD9NY1OrrmbmCLYK44B2iviUWd/+oTgylcz3t45hYbOv9VsiF11kBFAxDuytNURPwCyNc8MLJyMCBJUNzSoGKI6GgDOKUjgkwKT4ljeVplLbJVGwm9OpmCe011a5xX0WMaNU1fN+omJMorvlIh2jzgiX4Qqm2dJdCpIaqiV0/na5lBAzzzRE3LPDjGVJ8J1/7SuVArYzYJG/i6iHjaqxd8zNh478fFIgcdGy0h9wsmacIuSU2fLBrgTE/U06l90GhgrNh9nTTV2doVtPmXobBOJX0ZdTa3rZVPgYCCkZSsn77ZoD57KxjZ7P5e6wNz4LoBbv5VWdDxrJJ/2zvjh0U3mWd0pNTP52UeRbUsU4xeDOqZnss0idMro+bDqdJ/0rGMoyri//V1UD5ucszdD1TCjwgCjHoHgQtW7KyLySjWoQTCKJT4nBiIuSrW6zk5b6iFXaAN3iqJ/MCtDnmah0Q96RVHk2KVmK2H5q2Evu6arCCvJk0ryCPSf9rBw0IN3N292ZS35uqJyQrNhjCmASHGO9URehYWxiZZOyFkihhdruGbvKd9toyRdmjrROJ/TzmKUqi/ALeJpBXDhjE4wAHmnhI+7jcqq0V1ok7pUxdG40byqyYiOaRTO99vuvSU253SjznrVufKUsCSzzRoGChp5g9AIPM7zYFn0OSBcWtQYhsSczN2AsnNVeWTaaE789qgr46KNpCokp8rymzMwWiNFHpy2sDiCYfF6GyCNBtnpsAwlYWGD9s7rQCdh/kVHmyV1FL5fjg2MaUdAOCZEzLMk8rZPvNz2xdy8vzUlBGyqlSyoDubxcMLlbUkfeyVwWMey3oIV0biB5So3A487/Cq3/cs8mqd8vrBFHFRq3rfrV0cuOriATQ4rMQ6HJgav3hhAAZkQadXAlW5Tj+P7Z6Al7vIax0IU4wkEoiGMPQ+i6NkWhjDybM02jchj1J3DS9CTZycWClMtsOhVlXez+PKUetUzu0q3hZeN7BhjVsljw+NLavftjey9B7V0HjZ3qqWWKUbkkwiUVGr8Vh6toSamcakevceRXeNfmuy3EqgqibmPUTNnL33UAea0EjGSRfwV5Nx+TJNMaMMndU1ciCP9ffomH5juoUxiZpSrLglOxUpCZLODJPl4iJrUkfkqwxAIsdJl2uTFRZgwgHnwjjAcBdoJqOLvYdpoyH9vrvzd7D+PaZPmLmc1vmWfIJWgs4nVyMoKdV6ZtAWVhOZx2OAZKfUUZ8I0UpAKTXSr3zxBcFch6VFP6sm8DCgjVivutDKctnAVLx6cK3tIOFKdEQzyiXWkYypV0lJfYVWDvK0XVpWDIIEJRLK0JK0NAAZeSvUganRh3X0w2whU9eNV6sPgVQdYeKrhmvQFq9GGWyk29DYwCp+cFaFq7Wq0366VG03TF4E4yObtQrMJDyPMNQGpEQXDwifTw74u1hQCIwmGGzMvtSEeNn9vbOWoh8iYoKAwWooWZg613KSzdh5WrC5Dl1LwtY4/vw+zbj0jfOYvdgqssyk1wA9Za04fHgfU/4vzjqf81/MKcFflB7Mr9KovMlyulwlBcjq+cK9Hl6Cd7vI4rTku1rwDwDSFY2LaoxMRztU+Ec2v3I6JKnWv+k8YiojGtZhRPIKVxWVO4leWYcN7yskW8HrFonwDmO+KALsqLQrQ7srwtOeTNkB9ri190lwdL8uFeqr9rQtkK43unVOyFsnCzCXDVZYGhnOv6bPnK5JzI8nSIxJmw0N1V9eS4N3A7ZgDa1XTGia6rvp2u6z8fj2v1DU7hSkXDnaSyhOLbxRCF7pS/baWSjheiqnFfrjF2/qNKdPiq5Vv5o8UDdo1ebwbgkK99MOuEJZFE7yrFB4CJOi0+hN6tQrrv7x2tas6SRYCVLb8lJicrWmyGTx7qKQEsjqxjPdMnHg4mVexHnxogkjleFrXS9R1yDpmoTCn02pZ4xCOTfna25HmFCu7CpeuC5n4iKgy8jWpk3Aw/tJjTkaWekMkV28gglSghLf4TBLlsWl69W9lnzvhKoTJ1Gaud7DKlTl74Rl8B7c6fXbM+QKS8KNFmKzTjVYXhENn3S8laIp+owyNsKDzyj3babwgar6h8wRZEPgj9v6/s/sih65MSssUdE1eaxM47N4wjQKp/L0OV3OMs9gS2cpmBwepR0oDlo/lFkR77yUSshMEHiRz7De34Mybr6QwOP7KJ2aygdHVnFDNgmyqZS06iIAxiqFv1pwvHOCJJvBlylBQ+LTacnOm3Qpd3b9tjC3hgkEbjhgigTrb/s9lZI82NjQKSGDF/1+X65hM5OumZjX0OiNjL2EclkNxR4h98zJk8dMpj+Y/x5Q+htjtHQBo7QjxtD3ub0MhLZWxtXhWixNWAQ6vEzZlbOykVvbPqb8MjvkUu6wvuOa6F+rwFsShN/Pwzhl80VvrF5jYzUoUzf7vsGRGhKnfn7GLxLgNO48Tl2+S7Bb9WcqHfLEa7Bc1KVTk+07sjJfF+goNo6qbtabRouiQeZ43OjANe/3bDqgJQ0abiW61jgos1bdHLjUvsoZ671R8IvlAp8kId6EcenTOrA2JPexxeGUO8617BR1vpAYXIUar/I6m8zZr0wx7MVEaxKF6XIR8K18ciLI+7/IytCGVlIwnpVjteneGOvcv/v7H+CZnQfkO6jbul/sO+i0WL7aTqj7RdaZ4+Sd5yjyTHmeESktWeN1U5PsLGoPQpSMLHG2ACsMiCA8M/DOZyeDOJ21k4+OuMqAyIAtLrX/B6JlXe9V6KEWWCBnmr7tTnwdZ9o0h00aUI8tRsChiqTh1Ql0m1+EjDGPXsuZyauZ6URBNK3u3pNeNWsLNGQGBp4KVjrRNp7GuXvA9xd5DUfQmkDvaguI77Kuac50ngjzGYEa8ChoNKVEvwI3zO0wCefn01CkA+GmSKGOdYc2EEVaN74K5ChCXU1G55bVLGT4rWGuhOYpIfNibyQ9e0CvjRHroDyM7bUbNpz17fLZTgcIVwmZWobZ2mR5HbR8NjSUSCadomzOWl1vBROfOZQOzRnTT+nKXG/Q33w5ve/dqW4H/ef4qOKPD+oXpOjSxW8FMjOEgfanvCZDXqjPty1V19bH9GraaVE0ZIr+l6O4FVvtMFNiWi2vcmoFuOqUMWxQXbv8N8Lc7Vkpra0eCBMYkXEr+sCvVwYfGlTTHkWvhVtam7fitjp71Job1qiLIahmTMY8YV7lBNXWwFAUsT6eHMc8N7qZUnmk+BgADfK9MG9YHqzGiNyRMPyJmWREOUc4nyQGGaCvJlpDke3UsxZ1hmOhjgP0LNCE2vC9VOHd39q2j8w2aj3U8iiYm5xKHYP22sbTF68OSCpnv4UD8XZ31O9vCnkXCN6JvMzJaad3G6zfgg9Hh3wWJky+BqQOncuZ0t0ItQwS/CaEuu7dbSqg6nJ7rUSY1WsyWIlIKagsSam5rYEtU7hR25MBGOGf3X6X0uzoFZKudQe4d1oXphobqxk8STYrnkzIUUqQ+VmKsNB35a6KFfOlD6fWtWbyvrLWdLxuvZa6L8O+1NqoEBIjldDU75VoePBUN2YcEzjATfEVc3Xw/HptuZU2O5fH7Rz6fEyN/+Pl3HRgdJnGJd9qc4lyrgRlLI8vLiK8ng9tT8DxbSH4nnDcD3GCUf+o9G0hr8/YO1TaU9eMC33FvbeqAbnQ22taq0ze86YTU6K8nvHgtahwVNVUVo17x1gJV5XM8LC3huiMu1Nsh6/lhJZ9N27z44XYy8xjTG6IqVPo80Cuw+HlELdkFF+kgi8TkMYEG53+aheyfWG7gmNYnUy3LHfC0mAV18KP+2hxqVX0aqvUrof31tlkikJVZskqzLzXV+yAZoYBFJmGMcAYO5jJIRUW/MUeusobL1x6jQpbGV5FRa27aDbD43sh3eoKOPxcGqY4XfuEAKHzAk8nYaRI3+vUxDGa4RKhKwhE3YlTZZKYhl6jbbUG7bcyyfsGMNQu+2OfcHNRGl1z04KvfFudZdMkiULdsSaTltrEs+xWU0Ln0cTDbTVzN5J3H8XCLKvdSNtZB661PVQmFtKGcirncm/J0/wo78vwwlYkGrnFumf5aSO1uMbnlPj2F0vUWUixRF4dNebNaV9F+NWUxxVyUALxaCFYBQNswqzNTZGnkR9GmfOsIzJ4Kpfe3B2q1tD43EerAS8XWeXtq8qtW+6LKGgl9agvyqFiTyLBUyemX1dfsgrPQTiRCpngzSbTNtBVryvmzV8+WT3ph+ivy9AFyCZr1y0/shtupFda1ZQ55Y361oC8BeywenUdBvpCXfrGnIc/WbgZDlL4lV3R1xnA+usprOJtfuxDCiVF2vF1dQuHlc2n8mdmzp1++UTe3/rkVDkX6K2kCnjrPJSJxPdFtN8B0mlYPcY5+1bbpybIW78RwwkFw3Z7R1GUvg+E9aeWfNpW6fuo8fXNbi06RU3m4xft6PoRRMr9D3c89r0FD9UZan0JU6YkZvXLlgzhNXCb3+GpAdsVbZfKPTwPA21pS1rzGmDaPgH0JRi0M071nXrE8ivXMODw3lI+9f5DfLo6y8H0rehAQU3erpuN+tLPWpBb4jEy6QjAfNiV3zqgonrqSX3OqJ30zRqdSg/cMRZcVF/MomSei0g8f1LwgcQBf4YxTpeFyvpkVRNeG93pmzTppDJfaEFXdsLo9F3TXN6zKW5CvFtI1tPfngnTRmfqepfYMLNgUMr+UpysmRZm4RQY6QPVlThEusAjZ15tK3LzVuZASSwyt9H5HrHEcMubklZ8koyw+sYQ6k1NyuhYudUVID09JcNqw+r0iRg7ooh0L3tqzfPR8ukBDbHlC1vtbEON5j36TpxvxD7uST6mhc4zOZmiy2F9LGRaCikjR6Ufq8Qcv1UXtvKxvFXx19amdtrPCptsjY9jxcQd6re+Ce3Fs6LPj5lKbRrfiNqZIfF29H5/PLJv60CxdYHf7+Wv6KAFabixPf+x5zfqx5O03rPKr61mVAWJcae2sDp2rkq8gJlYZuxZxf010/hqHjhqrAp+ie7x8q5LBNYigL7AnLV4T+XEtEPKd1BLY+v+YWGnDxbVpYVERd1fgLyZ7s8LBTofp0o9fc2EkEiHCl87TnxgiZ9pDdFXb/HaR6zIauSv/KYeoxnzpr6Ii7RhhqS3NmxMtHrrE7Hthqy2A4a7egfZ+vkY70ga/TTaEzvvmwmaA3kIAr9ve4OC7BYknC/2yIJOsmxRWMq4SvUa1reDHnudhatMvhYTl24urnxvNYsVrzNoBsnpZBfeJhjW/cBl1qytIaRvM8iHNgdwrFPh1qgy5vcZ//COayKtKU4bo5qfgLScEQ1j2bLoPPMKX/lpbwmTPufZ+OyKrinzkVemWLSQ3iPljJIxYJ/U2bIJTQWztiP+8FDyy89oB6lunRbZpaKFFuvwvgYAdb5i6yd/QIzasoS5KFNoj24CqaxEYhRFVrlP2WOGXFR94NroBz+itVgkeC3X64aAht4wH9pfwfAbzOz/Kd5has7K5/H/Kw9plTYdPhYc83XhpvuSrsPJARj1NXF/K79YzgGiAyoBkLKLof0t5OqmXqjgh9MpnomgNsbdfL0eGq9GyG5ymeFnEYauNGYxtxs/qWwsMaj3i6EjD9wPOB5GyXfqVAd+P6L5VWbh/vVovPPjj6Mxh6u61bclcwkAQ4xHN9Tnl3K+VZWPcyBWuIq8VgHfsvWNRjoDSjfM1K6JNsdldlJ9Qppv7JaWu/okov7WWv2zhwcuXk+Fh3pbvr9WfZVQVgPkhZxtj0zH+MgbfgPen+FLV35jlN5go2D0C2fWpBErWnhdKYLXlXxDfi2voj3zO36rvW18QYX1Xa26e8348Eyrc42ugHFnNpmpizH5O6nD4raQ15q38uHn+qX6dshQ3bnhVndrrJ6FIigM4Bqh9/qNV2ZVOrvsdR6ahK7OLOCJEeNBN6Z1i0sf9mqMd4MgTQQB+X6CAHduEEg/M+IBSKR0aT97Xuf/AnqD0ivThQAA"
+    content (gz+b64, shown decoded): |
+      #!/usr/bin/env python3
+      """burrow-update stub (stdlib only): installs the full updater, then runs it.
+
+      A render that keeps its host scripts in user-data (a self-hosted render, or
+      one whose images are preloaded) writes this stub to /opt/burrow/bin/burrow-update
+      in place of the full updater, which alone would take a large share of the
+      64 KiB user-data cap. The render fills in SOURCE_URL (the updater file at the
+      core commit the render was made from) and SHA256 (that file's sha256).
+
+      The first run (burrow-updater.service, from its timer or path unit):
+
+      1. downloads SOURCE_URL with curl, https only, as the first-boot host-files
+         fetch (host_files.py) does;
+      2. checks the bytes' sha256 against SHA256;
+      3. installs them over this file atomically (mode 0755; no temp file is left
+         behind when a write fails);
+      4. runs the installed updater with the same arguments.
+
+      From then on bin/burrow-update is the full updater, which replaces itself
+      with newer releases' updaters (self_update). A re-render writes the stub
+      back; its next run installs its pinned updater again, which then
+      self-updates again.
+
+      A failed download, a sha256 mismatch or a failed install records the reason
+      in the updater's published status.json (``error``, and ``updater`` with
+      version 0: no updater installed yet) and exits 75
+      (EX_TEMPFAIL); the next timer run tries again. The stub never runs a file
+      whose sha256 is not SHA256, and never installs one.
+
+      Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_STUB_URL
+      (replaces SOURCE_URL; may be http://127.0.0.1).
+      """
+
+      import hashlib
+      import json
+      import os
+      import subprocess
+      import sys
+      import time
+      import urllib.parse
+
+      SOURCE_URL = "https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py"
+      SHA256 = "c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac"
+
+      SELF = "/opt/burrow/bin/burrow-update"
+      # The status core reads (outbox); the full updater keeps its own copy in state/.
+      STATUS = "/var/lib/burrow-updater/outbox/status.json"
+      EXIT_RETRY = 75
+
+
+      def P(path):
+          return os.environ.get("BURROW_UPDATE_ROOT", "") + path
+
+
+      def write_atomic(path, data, mode):
+          """Write ``data`` beside ``path``, fsync, rename over it; unlink the temp on failure."""
+          tmp = f"{path}.tmp.{os.getpid()}"
+          try:
+              fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+              try:
+                  os.fchmod(fd, mode)
+                  view = memoryview(data)
+                  while view:
+                      written = os.write(fd, view)
+                      if written <= 0:
+                          raise OSError(f"short write to {tmp}")
+                      view = view[written:]
+                  os.fsync(fd)
+              finally:
+                  os.close(fd)
+              os.replace(tmp, path)
+          except BaseException:
+              try:
+                  os.unlink(tmp)
+              except OSError:
+                  pass
+              raise
+
+
+      def download(url):
+          """The bytes at ``url`` (curl, https only); RuntimeError on failure."""
+          proto = "=https"
+          if os.environ.get("BURROW_UPDATE_STUB_URL") and urllib.parse.urlsplit(url).hostname in (
+              "127.0.0.1",
+          ):
+              proto = "=http,https"  # tests only: a loopback source server
+          argv = [
+              "curl", "--fail", "--silent", "--show-error", "--location",
+              "--proto", proto, "--proto-redir", "=https", "--tlsv1.2",
+              "--retry", "3", "--retry-delay", "5", "--max-time", "120", url,
+          ]  # fmt: skip
+          try:
+              proc = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, check=False)
+          except OSError as exc:
+              raise RuntimeError(f"download failed: {exc}") from exc
+          if proc.returncode != 0:
+              tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no output"]
+              raise RuntimeError(f"download failed: curl exit {proc.returncode}: {tail[0]}")
+          return proc.stdout
+
+
+      def record(error):
+          """Put ``error`` in the published status.json, keeping its other keys."""
+          path = P(STATUS)
+          try:
+              with open(path, encoding="utf-8") as handle:
+                  status = json.load(handle)
+          except (OSError, ValueError):
+              status = None
+          if not isinstance(status, dict):
+              status = {}
+          status["error"] = error
+          # The stub is not an updater yet: version 0 until the full one installs.
+          status["updater"] = {
+              "version": 0,
+              "available_version": None,
+              "replaced_at": None,
+              "error": error,
+          }
+          status["last_checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+          text = json.dumps(status, indent=2, sort_keys=True) + "\n"
+          try:
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              write_atomic(path, text.encode("utf-8"), 0o644)
+          except OSError:
+              pass  # stderr (the journal) still has it
+
+
+      def main(argv):
+          url = os.environ.get("BURROW_UPDATE_STUB_URL") or SOURCE_URL
+          target = P(SELF)
+          try:
+              body = download(url)
+              got = hashlib.sha256(body).hexdigest()
+              if got != SHA256:
+                  raise RuntimeError(f"sha256 mismatch (want {SHA256}, got {got})")
+              write_atomic(target, body, 0o755)
+          except (OSError, RuntimeError) as exc:
+              error = f"updater_fetch_failed: {exc} from {url}"
+              print(f"burrow-update stub: {error}", file=sys.stderr)
+              record(error)
+              return EXIT_RETRY
+          # The verified updater now sits at bin/burrow-update: hand this run to it.
+          os.execv(sys.executable, [sys.executable, target, *argv])
+          return 0  # not reached
+
+
+      if __name__ == "__main__":
+          sys.exit(main(sys.argv[1:]))
   - path: "/opt/burrow/compose.override.yaml"
     owner: "root:root"
     permissions: "0644"
@@ -284,7 +937,7 @@ write_files:
             start_period: "30s"
         core-postgres:
           container_name: "core-postgres"
-          image: "docker.io/pgvector/pgvector:pg16"
+          image: "docker.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
           pull_policy: "never"
           restart: "unless-stopped"
           env_file:

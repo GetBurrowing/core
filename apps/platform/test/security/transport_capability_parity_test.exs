@@ -168,6 +168,66 @@ defmodule Platform.Security.TransportCapabilityParityTest do
     end
   end
 
+  # Task 01a23500 stage 2: `tool_listing` (`:full` | `:compact`) narrows what
+  # BOTH transports advertise, never what either authorizes. So under compact
+  # the advertisement-parity claim still holds (same names on HTTP and WS) and
+  # the verdict-parity claim still holds (same verdict on HTTP and WS), but
+  # the "verdict matches the advertisement" cross-check deliberately does NOT:
+  # an unlisted, held tool is callable. Under compact the verdict follows the
+  # runtime's effective tools instead.
+  @listing_bundles ~w(code_mode federation space context_read messaging task canvas memory)
+
+  describe "tool_listing setting" do
+    # The compact fallback (no burrow_run held) logs a warning by design.
+    @describetag :capture_log
+
+    for listing <- [:full, :compact],
+        {owner_label, owner_key} <- [{"INTERNAL", :int}, {"EXTERNAL", :ext}] do
+      test "#{owner_label} owner, #{listing} listing: both transports advertise the same tools",
+           ctx do
+        owner_id = Map.fetch!(ctx, unquote(owner_key)).id
+        {runtime, token} = runtime_for(ctx, owner_id, @listing_bundles)
+
+        {:ok, _} =
+          Platform.Access.RuntimeProfiles.set_tool_listing(runtime, unquote(listing))
+
+        {socket, capabilities} = join_runtime(runtime, token)
+
+        http_names = http_tool_names(token)
+        ws_names = ws_tool_names(capabilities)
+        assert http_names == ws_names
+
+        held = ToolAuthorization.tool_names(runtime)
+
+        if unquote(listing) == :compact and "burrow_run" in held do
+          assert http_names == Enum.sort(~w(burrow_run burrow_run_describe send_media))
+        else
+          assert http_names == Enum.sort(held)
+        end
+
+        for probe <- @probes ++ ~w(task_get canvas_list) do
+          http = http_verdict(token, probe)
+          assert http == ws_verdict(socket, probe), "transports disagreed on #{probe}"
+
+          expected = if probe in held, do: :allowed, else: :denied
+          assert http == expected, "#{probe}: verdict #{http} does not follow effective tools"
+        end
+      end
+    end
+
+    test "a listing flip re-pushes the narrowed catalogue on a connected socket", ctx do
+      {runtime, token} = runtime_for(ctx, ctx.int.id, @listing_bundles)
+      {_socket, capabilities} = join_runtime(runtime, token)
+      assert ws_tool_names(capabilities) == http_tool_names(token)
+
+      {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_listing(runtime, :compact)
+      assert_push("capabilities", compact)
+
+      assert ws_tool_names(compact) == Enum.sort(~w(burrow_run burrow_run_describe send_media))
+      assert ws_tool_names(compact) == http_tool_names(token)
+    end
+  end
+
   # ── Parity assertions ──────────────────────────────────────────────────
 
   defp assert_advertisement_parity(ctx, owner_user_id, bundles) do

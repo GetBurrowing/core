@@ -69,6 +69,22 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
   end
 
   @doc """
+  Claim the right to post one failure notice for `agent_id` about
+  `message_id` with NO agent window: the same `{:message, agent, message}`
+  key `claim/4` takes, so a message still gets one notice whichever path
+  claims it, but the per-agent window is neither checked nor held. For a
+  Voice turn (task 01a2239d stage 6): its waiters end the turn only on the
+  notice, so a second person's failure for the same agent inside the window
+  must still post one.
+  """
+  @spec claim_per_message(binary(), binary(), integer()) :: :ok | :duplicate
+  def claim_per_message(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    if claim_key({:message, agent_id, message_id}, now_ms + @message_ttl_ms, now_ms),
+      do: :ok,
+      else: :duplicate
+  end
+
+  @doc """
   Claim the right to post one declined-chat notice for `agent_id` about
   `message_id` (task 01a1b20f). Per message only: no agent window, and a
   key of its own, so it neither holds nor is held by a failure notice's
@@ -77,6 +93,20 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
   @spec claim_message(binary(), binary(), integer()) :: :ok | :duplicate
   def claim_message(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
     if claim_key({:declined, agent_id, message_id}, now_ms + @message_ttl_ms, now_ms),
+      do: :ok,
+      else: :duplicate
+  end
+
+  @doc """
+  Claim the right to post the Voice front door's one no-agent line for
+  `agent_id` about `message_id` (task 01a2239d stage 3). Per message only,
+  under a key of its own, like `claim_message/3`: an earlier failure notice's
+  agent window never silences it. Returns `:ok` once per pair inside
+  `@message_ttl_ms`.
+  """
+  @spec claim_no_agent(binary(), binary(), integer()) :: :ok | :duplicate
+  def claim_no_agent(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    if claim_key({:no_agent, agent_id, message_id}, now_ms + @message_ttl_ms, now_ms),
       do: :ok,
       else: :duplicate
   end

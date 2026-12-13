@@ -48,6 +48,23 @@ defmodule PlatformWeb.PageControllerTest do
     user
   end
 
+  # Task 01a233c9: the install setting that turns the first-run goal page
+  # off. Global application env, so this module stays async: false; the
+  # previous value is restored on exit.
+  defp goal_page_off! do
+    previous = Application.fetch_env(:platform, Platform.Onboarding.FirstRunGoal)
+    Application.put_env(:platform, Platform.Onboarding.FirstRunGoal, goal_page: :off)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:platform, Platform.Onboarding.FirstRunGoal, value)
+        :error -> Application.delete_env(:platform, Platform.Onboarding.FirstRunGoal)
+      end
+    end)
+
+    :ok
+  end
+
   describe "first-run landing (task 01a19554-fd07 stage 3)" do
     test "GET / sends a first-run member to /start", %{conn: conn} do
       user = member!(%{})
@@ -55,6 +72,16 @@ defmodule PlatformWeb.PageControllerTest do
       conn = conn |> init_test_session(current_user_id: user.id) |> get(~p"/")
 
       assert redirected_to(conn) == "/start"
+    end
+
+    test "GET / sends a brand-new member to /chat when the install turns the goal page off",
+         %{conn: conn} do
+      goal_page_off!()
+      user = member!(%{})
+
+      conn = conn |> init_test_session(current_user_id: user.id) |> get(~p"/")
+
+      assert redirected_to(conn) == "/chat"
     end
 
     test "GET / sends a member who skipped to /chat", %{conn: conn} do

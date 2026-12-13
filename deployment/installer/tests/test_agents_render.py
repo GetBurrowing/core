@@ -78,7 +78,9 @@ def write_files(user_data):
     for entry in entries:
         lines = entry.split("\n")
         path = lines[0].strip('"')
-        perms = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE).group(1)
+        found = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE)
+        # An entry may leave permissions to cloud-init's write_files default (0644).
+        perms = found.group(1) if found else "0644"
         if '    encoding: "gz+b64"' in lines:
             # A compressed entry (templates.COMPRESSED_FILES): one quoted base64 line.
             b64 = next(ln for ln in lines if ln.startswith("    content: "))[13:].strip('"')
@@ -293,6 +295,7 @@ class FullMachineTest(unittest.TestCase):
                 "CLAUDE_CODE_VERSION",
                 "CODEX_VERSION",
                 "NODE_VERSION",
+                "PI_CODING_AGENT_VERSION",
             ],
         )
         perms, text = self.files[agents.VERSIONS_PATH]
@@ -331,7 +334,13 @@ class FullMachineTest(unittest.TestCase):
         self.assertIn(f"AGENT_HOST_TOKEN={token}\n", self.rendered.files["secrets.env"][0])
         self.assertIn("AGENT_HOST_PROFILE=full_machine\n", text)
         self.assertIn("BURROW_CORE_URL=https://burrow-01a0d69d.test\n", text)
-        self.assertNotIn("SUITE_", text)
+        # Generated values redacted: 'SUITE_' is six urlsafe characters and the
+        # file carries AGENT_HOST_TOKEN. Positive control: the same search finds
+        # the BURROW_ names the file does carry.
+        scan = write_files(self.rendered.redacted()["user-data"])[agents.HOST_ENV_PATH][1]
+        self.assertTrue("BURROW_CORE_URL=" in scan, "BURROW_CORE_URL absent")
+        self.assertTrue("AGENT_HOST_TOKEN=<secret:AGENT_HOST_TOKEN>\n" in scan, "not redacted")
+        self.assertNotIn("SUITE_", scan)
         # Only that: no other secret of the install reaches the host daemon.
         others = [v for k, v in self.rendered.generated.items() if k != "AGENT_HOST_TOKEN"]
         self.assertTrue(others)
@@ -354,6 +363,19 @@ class FullMachineTest(unittest.TestCase):
             "/opt/burrow/bin/burrow-agent-host-setup"
         ]
         self.assertNotIn("update-ca-certificates", acme[1])
+
+    def test_the_setup_script_never_writes_the_bwrap_apparmor_profile(self):
+        # core task 01a2337d stage 4: the profile grants every local user user
+        # namespaces through /usr/bin/bwrap, so the agent host writes it only
+        # while an openai_compatible agent is enabled (src/apparmor.ts). A
+        # machine with no such agent is left as it was.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertNotIn("apparmor", script.lower())
+        self.assertNotIn("burrow-bwrap", script)
+        self.assertNotIn("userns", script)
+        self.assertFalse(hasattr(agents, "BWRAP_APPARMOR"))
+        self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
+        self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
 
     def test_host_packages_are_added_only_for_full_machine(self):
         for pkg in agents.FULL_MACHINE_PACKAGES:

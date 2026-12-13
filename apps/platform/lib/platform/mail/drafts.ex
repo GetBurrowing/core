@@ -8,16 +8,38 @@ defmodule Platform.Mail.Drafts do
   `Platform.Mail.Dispatch.dispatch/3`, which refuses an agent actor: agents
   draft, people send.
 
+  ## Who may see and write (task 01a1ea5b stage 2)
+
+  A draft is VISIBLE (`visible_query/2`, `get_visible/3`) to:
+
+    * a draft WITH an account: the people who can read that account
+      (`Platform.Mail.Ownership.readable_account_ids_query/2`), plus its
+      `on_behalf_of_user_id`;
+    * a draft WITHOUT an account: its creator (a user) and its
+      `on_behalf_of_user_id` only.
+
+  An unassigned account is read by nobody, so its drafts are visible only
+  to their `on_behalf_of_user_id`.
+
   ## Who may write
 
-    * `{:user, id}` / `%User{}` — any non-external member of the draft's org
-      (`Platform.Mail.can_use?/2`), on any open draft of that org.
+    * `{:user, id}` / `%User{}` — a non-external member of the draft's org
+      (`Platform.Mail.can_use?/2`) who can SEE the draft (the rule above).
+      A user may name only an account they can read; naming another is
+      `:account_not_found`, the same answer as an unknown account.
     * `{:agent, id}` — the `mail_draft_create` / `mail_draft_update` MCP
       tools. The tenant pin (a tenant-pinned agent may only write into its
       own org) is checked by the tool surface with the same rule the files
       tools use; this module checks that the agent exists and, on update,
       that the draft is one THAT agent created. An agent never edits a
-      person's draft.
+      person's draft. Since task 01a1ea5b stage 3 an agent's draft also
+      follows mailbox ownership, checked on the draft as it will be after
+      the write: it must name an `account_id` or an `on_behalf_of_user_id`
+      (`:account_or_on_behalf_required` otherwise; existing drafts naming
+      neither are left in place), a named account must be one the agent is
+      GRANTED (`:account_not_found` otherwise, the answer for an unknown
+      account), and a named on-behalf person must be able to read that
+      account (`:on_behalf_cannot_read_account`). Agents still never send.
 
   Every write re-checks the actor against the org read from the database,
   never from a struct the caller handed in.
@@ -46,6 +68,7 @@ defmodule Platform.Mail.Drafts do
   alias Platform.Mail.Account
   alias Platform.Mail.Draft
   alias Platform.Mail.Internal
+  alias Platform.Mail.Ownership
   alias Platform.Repo
   alias Platform.Tasks.Project
   alias Platform.Tasks.Task
@@ -56,10 +79,15 @@ defmodule Platform.Mail.Drafts do
   @editable ~w(account_id sender_key to_addresses to_user_ids subject body
                on_behalf_of_user_id responsibility task_id)a
 
+  # The email a draft answers (task 01a1f426 stage 4): set by the system or
+  # an agent only (the triage drafter, the agent draft tools). A person's
+  # draft never names one.
+  @agent_editable @editable ++ ~w(in_reply_to_inbound_id)a
+
   # The rich parts (task 01a1a933): an HTML alternative, Reply-To and a
   # calendar invite. System drafts only — the meeting invite mailer writes
   # them; a person's or an agent's draft stays plain text.
-  @system_editable @editable ++ ~w(html_body reply_to calendar_method calendar_ics)a
+  @system_editable @agent_editable ++ ~w(html_body reply_to calendar_method calendar_ics)a
 
   @type actor :: {:user, binary()} | {:agent, binary()} | User.t()
   @type error ::
@@ -71,7 +99,10 @@ defmodule Platform.Mail.Drafts do
           | :sender_key_not_found
           | :sender_key_without_account
           | :on_behalf_of_not_member
+          | :account_or_on_behalf_required
+          | :on_behalf_cannot_read_account
           | :task_not_found
+          | :in_reply_to_not_found
           | {:invalid_addresses, [String.t()]}
           | {:unknown_recipient_user_ids, [String.t()]}
           | {:invalid, String.t()}
@@ -80,14 +111,26 @@ defmodule Platform.Mail.Drafts do
 
   @doc """
   Create a draft in `org_id` as `actor`. `attrs` may use atom or string
-  keys; see the moduledoc for what is validated.
+  keys; see the moduledoc for what is validated. An agent may also set
+  `in_reply_to_inbound_id` (an email of the draft's own account); a
+  person's attrs never carry it.
+
+  `opts` (task 01a1f426 stage 4): `log: false` keeps the insert out of
+  Ecto's query log, and `telemetry_event: nil` out of the
+  `[:platform, :repo, :query]` event, whose metadata carries the params
+  (the body) even when the log line is off. A caller writing model text
+  passes both. Default unchanged.
   """
-  @spec create(actor(), binary(), map()) :: {:ok, Draft.t()} | {:error, error()}
-  def create(actor, org_id, attrs) when is_map(attrs) do
+  @spec create(actor(), binary(), map(), keyword()) :: {:ok, Draft.t()} | {:error, error()}
+  def create(actor, org_id, attrs, opts \\ [])
+
+  def create(actor, org_id, attrs, opts) when is_map(attrs) do
     with {:ok, actor} <- normalize_actor(actor),
          {:ok, org_id} <- fetch_org(org_id),
          :ok <- authorize_create(actor, org_id),
-         {:ok, changes} <- validate(org_id, %{}, normalize(attrs)) do
+         {:ok, changes} <- validate(org_id, %{}, normalize(attrs, editable_for(actor))),
+         :ok <- user_account_readable(actor, org_id, changes),
+         :ok <- agent_draft_scope(actor, org_id, %{}, changes) do
       {type, id} = actor
 
       %Draft{}
@@ -99,11 +142,11 @@ defmodule Platform.Mail.Drafts do
           status: "draft"
         })
       )
-      |> Repo.insert()
+      |> Repo.insert(repo_write_opts(opts))
     end
   end
 
-  def create(_actor, _org_id, _attrs), do: {:error, {:invalid, "attrs must be a map"}}
+  def create(_actor, _org_id, _attrs, _opts), do: {:error, {:invalid, "attrs must be a map"}}
 
   @doc """
   Create a draft written by the platform itself — the email deploy
@@ -115,7 +158,8 @@ defmodule Platform.Mail.Drafts do
   actors, which `create/3` handles.
 
   `opts`: `log: false` keeps the draft insert out of the query log (Ecto's
-  :debug line prints CAST params, i.e. the body). Default unchanged.
+  :debug line prints CAST params, i.e. the body), and `telemetry_event:
+  nil` out of the repo query telemetry. Default unchanged.
   """
   @spec create_system(binary(), map(), keyword()) :: {:ok, Draft.t()} | {:error, error()}
   def create_system(org_id, attrs, opts \\ []) when is_map(attrs) do
@@ -135,14 +179,25 @@ defmodule Platform.Mail.Drafts do
           status: "draft"
         })
       )
-      |> Repo.insert(query_log_opts(opts))
+      |> Repo.insert(repo_write_opts(opts))
     end
   end
 
-  # `log: false` only when asked: an explicit `log: true` is not a valid
-  # Ecto option value, so the default passes no option at all.
-  defp query_log_opts(opts),
-    do: if(Keyword.get(opts, :log, true) == false, do: [log: false], else: [])
+  # `log: false` and `telemetry_event: nil` only when asked: the default
+  # passes no option at all, exactly as before.
+  defp repo_write_opts(opts) do
+    log = if Keyword.get(opts, :log, true) == false, do: [log: false], else: []
+
+    telemetry =
+      if Keyword.has_key?(opts, :telemetry_event) and is_nil(opts[:telemetry_event]),
+        do: [telemetry_event: nil],
+        else: []
+
+    log ++ telemetry
+  end
+
+  defp editable_for({:user, _id}), do: @editable
+  defp editable_for(_agent), do: @agent_editable
 
   defp system_stage_id(:error), do: {:ok, nil}
   defp system_stage_id({:ok, nil}), do: {:ok, nil}
@@ -156,19 +211,25 @@ defmodule Platform.Mail.Drafts do
   @doc """
   Update the open draft `draft_id` as `actor`. Only the keys present in
   `attrs` change. A draft that is no longer `draft` is not editable.
+  `opts` as `create/4`.
   """
-  @spec update(actor(), binary(), map()) :: {:ok, Draft.t()} | {:error, error()}
-  def update(actor, draft_id, attrs) when is_map(attrs) do
+  @spec update(actor(), binary(), map(), keyword()) :: {:ok, Draft.t()} | {:error, error()}
+  def update(actor, draft_id, attrs, opts \\ [])
+
+  def update(actor, draft_id, attrs, opts) when is_map(attrs) do
     with {:ok, actor} <- normalize_actor(actor),
          {:ok, draft} <- fetch_draft(draft_id),
          :ok <- authorize_edit(actor, draft),
          :ok <- editable(draft),
-         {:ok, changes} <- validate(draft.org_id, draft, normalize(attrs)) do
-      draft |> Draft.changeset(changes) |> Repo.update()
+         {:ok, changes} <- validate(draft.org_id, draft, normalize(attrs, editable_for(actor))),
+         :ok <- user_account_readable(actor, draft.org_id, changes),
+         :ok <- agent_draft_scope(actor, draft.org_id, draft, changes) do
+      draft |> Draft.changeset(changes) |> Repo.update(repo_write_opts(opts))
     end
   end
 
-  def update(_actor, _draft_id, _attrs), do: {:error, {:invalid, "attrs must be a map"}}
+  def update(_actor, _draft_id, _attrs, _opts),
+    do: {:error, {:invalid, "attrs must be a map"}}
 
   @doc "Discard the open draft `draft_id` as `actor`."
   @spec discard(actor(), binary()) :: {:ok, Draft.t()} | {:error, error()}
@@ -194,6 +255,49 @@ defmodule Platform.Mail.Drafts do
   def get(_, _), do: nil
 
   @doc """
+  The draft `id` IF it belongs to `org_id` and `viewer` may see it (see the
+  moduledoc), else `nil`: a draft the viewer may not see is indistinguishable
+  from an unknown one.
+  """
+  @spec get_visible(any(), binary(), binary()) :: Draft.t() | nil
+  def get_visible(viewer, org_id, id) when is_binary(org_id) and is_binary(id) do
+    if Platform.UUID.valid?(id) do
+      viewer |> visible_query(org_id) |> where([d], d.id == ^id) |> Repo.one()
+    end
+  end
+
+  def get_visible(_, _, _), do: nil
+
+  @doc """
+  The drafts of `org_id` that `viewer` may see (any status), as a query, for
+  a read to constrain IN ITS QUERY. Matches nothing for an invalid viewer
+  or org id.
+  """
+  @spec visible_query(any(), any()) :: Ecto.Query.t()
+  def visible_query(viewer, org_id) do
+    viewer_id = viewer_id(viewer)
+
+    if Platform.UUID.valid?(org_id) and Platform.UUID.valid?(viewer_id) do
+      readable = Ownership.readable_account_ids_query(%{id: viewer_id}, org_id)
+
+      from(d in Draft,
+        where: d.org_id == ^org_id,
+        where:
+          (not is_nil(d.account_id) and d.account_id in subquery(readable)) or
+            d.on_behalf_of_user_id == ^viewer_id or
+            (is_nil(d.account_id) and d.created_by_type == "user" and
+               d.created_by_id == ^viewer_id)
+      )
+    else
+      from(d in Draft, where: false)
+    end
+  end
+
+  defp viewer_id(%{id: id}) when is_binary(id), do: id
+  defp viewer_id({:user, id}) when is_binary(id), do: id
+  defp viewer_id(_), do: nil
+
+  @doc """
   The draft `id` in any org, or `nil`. For the agent tool, which checks the
   caller's tenant pin against the returned row's `org_id`.
   """
@@ -201,13 +305,14 @@ defmodule Platform.Mail.Drafts do
   def fetch(id), do: fetch_draft(id)
 
   @doc """
-  `{account, sender}` pairs a draft of `org_id` may be sent from: every
-  sender of every non-archived account with Send on, by account name then
+  `{account, sender}` pairs `viewer` may send a draft of `org_id` from:
+  every sender of every non-archived account with Send on that `viewer` can
+  read (`Platform.Mail.list_readable_accounts/2`), by account name then
   sender key.
   """
-  @spec sendable_senders(binary()) :: [{Account.t(), Platform.Mail.Sender.t()}]
-  def sendable_senders(org_id) do
-    for account <- Mail.list_accounts(org_id),
+  @spec sendable_senders(any(), binary()) :: [{Account.t(), Platform.Mail.Sender.t()}]
+  def sendable_senders(viewer, org_id) do
+    for account <- Mail.list_readable_accounts(viewer, org_id),
         account.send_enabled,
         sender <- account.senders,
         do: {account, sender}
@@ -284,10 +389,19 @@ defmodule Platform.Mail.Drafts do
   end
 
   @doc """
-  `%{draft_id => %{drafted_by: name, task_title: title_or_nil}}` for a list
-  of drafts, in three queries whatever the list length.
+  `%{draft_id => %{drafted_by: name, task_title: title_or_nil, briefing:
+  briefing_or_nil}}` for a list of drafts, in four queries whatever the
+  list length.
+
+  `briefing` (task 01a1f426 stage 5) is `%{item_id, user_id, date}` for an
+  agent draft the mail triage drafter prepared from a called-out email
+  (`mail_triage_items.draft_id`, same mailbox), else nil: the editor then
+  reads "Prepared by <agent> from the morning briefing" and, for the
+  reader the item belongs to, links back to the item. Ids and a date only.
   """
-  @spec provenance([Draft.t()]) :: %{binary() => %{drafted_by: String.t(), task_title: any()}}
+  @spec provenance([Draft.t()]) :: %{
+          binary() => %{drafted_by: String.t(), task_title: any(), briefing: map() | nil}
+        }
   def provenance(drafts) when is_list(drafts) do
     agent_ids =
       for d <- drafts, d.created_by_type == "agent", d.created_by_id, do: d.created_by_id
@@ -298,6 +412,7 @@ defmodule Platform.Mail.Drafts do
     agents = names_by_id(Agent, agent_ids)
     users = names_by_id(User, user_ids)
     tasks = titles_by_id(task_ids)
+    briefings = briefing_items(for d <- drafts, d.created_by_type == "agent", do: d)
 
     Map.new(drafts, fn d ->
       drafted_by =
@@ -307,7 +422,32 @@ defmodule Platform.Mail.Drafts do
           _ -> "the system"
         end
 
-      {d.id, %{drafted_by: drafted_by, task_title: d.task_id && Map.get(tasks, d.task_id)}}
+      {d.id,
+       %{
+         drafted_by: drafted_by,
+         task_title: d.task_id && Map.get(tasks, d.task_id),
+         briefing: Map.get(briefings, d.id)
+       }}
+    end)
+  end
+
+  defp briefing_items([]), do: %{}
+
+  defp briefing_items(drafts) do
+    ids = drafts |> Enum.map(& &1.id) |> Enum.filter(&Platform.UUID.valid?/1)
+    account_of = Map.new(drafts, &{&1.id, &1.account_id})
+
+    from(i in Platform.Mail.Triage.Item,
+      where: i.draft_id in ^ids,
+      order_by: [asc: i.inserted_at],
+      select: {i.draft_id, i.account_id, i.id, i.user_id, i.inserted_at}
+    )
+    |> Repo.all()
+    |> Enum.filter(fn {draft_id, account_id, _, _, _} ->
+      account_id == Map.get(account_of, draft_id)
+    end)
+    |> Map.new(fn {draft_id, _account_id, item_id, user_id, at} ->
+      {draft_id, %{item_id: item_id, user_id: user_id, date: DateTime.to_date(at)}}
     end)
   end
 
@@ -331,8 +471,12 @@ defmodule Platform.Mail.Drafts do
     if agent_exists?(id), do: :ok, else: {:error, :unauthorized}
   end
 
-  defp authorize_edit({:user, id}, %Draft{org_id: org_id}) do
-    if Mail.can_use?(%{id: id}, org_id), do: :ok, else: {:error, :unauthorized}
+  # A user edits a draft they can SEE (moduledoc), as a member of its org.
+  defp authorize_edit({:user, id}, %Draft{id: draft_id, org_id: org_id}) do
+    if Mail.can_use?(%{id: id}, org_id) and
+         {:user, id} |> visible_query(org_id) |> where([d], d.id == ^draft_id) |> Repo.exists?(),
+       do: :ok,
+       else: {:error, :unauthorized}
   end
 
   defp authorize_edit({:agent, id}, %Draft{created_by_type: "agent", created_by_id: id}) do
@@ -340,6 +484,59 @@ defmodule Platform.Mail.Drafts do
   end
 
   defp authorize_edit({:agent, _id}, %Draft{}), do: {:error, :unauthorized}
+
+  # A user may put a draft only on an account they can read. Agents are
+  # stage 3's (`mail_draft_create`), and the system writes through
+  # `create_system/3`.
+  defp user_account_readable({:user, id}, org_id, %{account_id: account_id})
+       when is_binary(account_id) do
+    if Ownership.can_read_account?(%{id: id}, %Account{id: account_id, org_id: org_id}),
+      do: :ok,
+      else: {:error, :account_not_found}
+  end
+
+  defp user_account_readable(_actor, _org_id, _changes), do: :ok
+
+  # An agent's draft follows mailbox ownership (task 01a1ea5b stage 3),
+  # checked on the draft AS IT WILL BE (the change merged over the stored
+  # draft), so a revoked grant also stops an update:
+  #   * it names an account, or an on-behalf person, or both;
+  #   * a named account is one the agent is GRANTED (an ungranted account is
+  #     `:account_not_found`, the same answer as an unknown one);
+  #   * a named on-behalf person can read that account.
+  defp agent_draft_scope({:agent, agent_id}, org_id, existing, changes) do
+    account_id = effective(changes, existing, :account_id)
+    on_behalf = effective(changes, existing, :on_behalf_of_user_id)
+
+    cond do
+      is_nil(account_id) and is_nil(on_behalf) ->
+        {:error, :account_or_on_behalf_required}
+
+      is_nil(account_id) ->
+        :ok
+
+      account_id not in Ownership.agent_granted_account_ids(agent_id, org_id) ->
+        {:error, :account_not_found}
+
+      is_nil(on_behalf) ->
+        :ok
+
+      Ownership.can_read_account?(%{id: on_behalf}, %Account{id: account_id, org_id: org_id}) ->
+        :ok
+
+      true ->
+        {:error, :on_behalf_cannot_read_account}
+    end
+  end
+
+  defp agent_draft_scope(_actor, _org_id, _existing, _changes), do: :ok
+
+  defp effective(changes, existing, key) do
+    case Map.fetch(changes, key) do
+      {:ok, value} -> value
+      :error -> Map.get(existing, key)
+    end
+  end
 
   defp agent_exists?(id) do
     Platform.UUID.valid?(id) and
@@ -371,7 +568,7 @@ defmodule Platform.Mail.Drafts do
 
   # ── Private: validation ─────────────────────────────────────────────────
 
-  defp normalize(attrs, keys \\ @editable) do
+  defp normalize(attrs, keys) do
     Enum.reduce(keys, %{}, fn key, acc ->
       case fetch_attr(attrs, key) do
         {:ok, value} -> Map.put(acc, key, value)
@@ -397,12 +594,14 @@ defmodule Platform.Mail.Drafts do
          :ok <- check_user_ids(changes),
          :ok <- check_account_and_sender(org_id, existing, changes),
          :ok <- check_on_behalf_of(org_id, changes),
-         :ok <- check_task(org_id, changes) do
+         :ok <- check_task(org_id, changes),
+         :ok <- check_in_reply_to(org_id, existing, changes) do
       {:ok, changes}
     end
   end
 
-  @id_keys ~w(account_id sender_key on_behalf_of_user_id task_id responsibility)a
+  @id_keys ~w(account_id sender_key on_behalf_of_user_id task_id responsibility
+              in_reply_to_inbound_id)a
 
   defp blank_ids_to_nil(changes) do
     {:ok,
@@ -547,6 +746,39 @@ defmodule Platform.Mail.Drafts do
   defp check_task(_org_id, %{task_id: nil}), do: :ok
   defp check_task(_org_id, %{task_id: _}), do: {:error, :task_not_found}
   defp check_task(_org_id, _changes), do: :ok
+
+  # The email a draft answers must be one of the draft's OWN account (as it
+  # will be after the write), in its org: a reply never threads under, or
+  # reveals the existence of, mail of another mailbox. Re-checked whenever
+  # the account or the link changes.
+  defp check_in_reply_to(org_id, existing, changes) do
+    touched? =
+      Map.has_key?(changes, :in_reply_to_inbound_id) or
+        (Map.has_key?(changes, :account_id) and
+           not is_nil(Map.get(existing, :in_reply_to_inbound_id)))
+
+    inbound_id = effective(changes, existing, :in_reply_to_inbound_id)
+    account_id = effective(changes, existing, :account_id)
+
+    cond do
+      not touched? or is_nil(inbound_id) ->
+        :ok
+
+      not is_binary(inbound_id) or not Platform.UUID.valid?(inbound_id) or
+          not is_binary(account_id) ->
+        {:error, :in_reply_to_not_found}
+
+      from(m in Platform.Mail.InboundMessage,
+        where: m.id == ^inbound_id and m.org_id == ^org_id and m.account_id == ^account_id,
+        select: 1
+      )
+      |> Repo.exists?() ->
+        :ok
+
+      true ->
+        {:error, :in_reply_to_not_found}
+    end
+  end
 
   # ── Private: lookups ────────────────────────────────────────────────────
 

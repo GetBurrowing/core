@@ -28,7 +28,10 @@ defmodule Platform.AgentHost do
       written into the agent's work dir AS THE AGENT before it launches;
       `force_keys` names the drifted keys (edited on disk by the agent since the
       host wrote them) the owner has resolved; the host overwrites no other
-      drifted key (`NativeAgents.force_keys/1`);
+      drifted key (`NativeAgents.force_keys/1`); an `openai_compatible` agent's
+      start also carries `endpoint` `%{base_url, model}` (or nil), and its
+      endpoint key only as an `env` entry (task 01a2337d); no other harness's
+      start carries `endpoint`;
     * `agent.stop` `{agent_id}`;
     * `agent.logs` `{agent_id, lines, ref}`;
     * `agent.pane` `{agent_id, lines, ref}`: the agent's recent pane text, for
@@ -327,14 +330,18 @@ defmodule Platform.AgentHost do
 
   @doc """
   Ask the host whether `agent`'s API key still works, and wait for the answer:
-  `{:ok, :ok | :rejected | :unknown}`.
+  `{:ok, :ok | :rejected | :unknown | :endpoint_unreachable}`.
 
   The host sends one request to the Anthropic API with the agent's own key,
   which is where Claude Code sends it. A subscription login is never checked
-  (`:unknown`). Used by the no-reply watchdog to name the cause honestly.
+  (`:unknown`). An `openai_compatible` agent is answered from its bridge's
+  status instead: `:ok`, or `:endpoint_unreachable` when the bridge cannot
+  reach the model endpoint (task 01a2337d; `auth_result/1`). Used by the
+  no-reply watchdog to name the cause honestly.
   """
   @spec check_auth(Agent.t() | binary(), keyword()) ::
-          {:ok, :ok | :rejected | :unknown} | {:error, :not_connected | :timeout}
+          {:ok, :ok | :rejected | :unknown | :endpoint_unreachable}
+          | {:error, :not_connected | :timeout}
   def check_auth(agent, opts \\ [])
   def check_auth(%Agent{id: id}, opts), do: check_auth(id, opts)
 
@@ -347,7 +354,7 @@ defmodule Platform.AgentHost do
     try do
       with :ok <- Reconciler.request_auth_check(agent_id, ref) do
         receive do
-          {:agent_host_auth, ^ref, result} -> {:ok, parse_auth(result)}
+          {:agent_host_auth, ^ref, result} -> {:ok, auth_result(result)}
         after
           timeout -> {:error, :timeout}
         end
@@ -360,9 +367,16 @@ defmodule Platform.AgentHost do
   @doc false
   def auth_topic(ref), do: "agent_host:auth:" <> ref
 
-  defp parse_auth("ok"), do: :ok
-  defp parse_auth("rejected"), do: :rejected
-  defp parse_auth(_), do: :unknown
+  @doc """
+  The host's `agent.auth` result as `check_auth/2` returns it: `"ok"`,
+  `"rejected"` and `"endpoint_unreachable"` (an `openai_compatible` agent's
+  bridge, task 01a2337d) map to atoms; anything else is `:unknown`.
+  """
+  @spec auth_result(term()) :: :ok | :rejected | :unknown | :endpoint_unreachable
+  def auth_result("ok"), do: :ok
+  def auth_result("rejected"), do: :rejected
+  def auth_result("endpoint_unreachable"), do: :endpoint_unreachable
+  def auth_result(_), do: :unknown
 
   # ── Claude subscription login (task 01a1b365 stage 2) ────────────────
 

@@ -41,6 +41,89 @@ defmodule PlatformWeb.SocialCardLiveTest do
     with_target(view, "##{id}")
   end
 
+  test "card reserves video dimensions without loading the source", ctx do
+    video = media_file!(ctx.org_id, "video/mp4")
+
+    {_post, sized_card} =
+      pending_post!(ctx, ctx.a, %{
+        media_file_ids: [video.id],
+        media_meta: %{video.id => %{"width" => 1080, "height" => 1920}}
+      })
+
+    {_post, plain_card} = pending_post!(ctx, ctx.a, %{media_file_ids: [video.id]})
+
+    render_card = fn card ->
+      render_component(PlatformWeb.SocialCardComponent,
+        id: "video-card-#{card.id}",
+        card_id: card.id,
+        rev: 1,
+        canvas_id: card.canvas_id,
+        viewer: {:user, ctx.h1.id}
+      )
+    end
+
+    sized = render_card.(sized_card) |> Floki.parse_document!()
+    plain = render_card.(plain_card) |> Floki.parse_document!()
+
+    selector =
+      "[data-role='social-video'][data-src='/files/blob/#{video.id}'] video:not([src])[controls][preload='none']"
+
+    assert [_] = Floki.find(sized, selector)
+    assert Floki.attribute(sized, selector, "style") == ["aspect-ratio: 1080 / 1920;"]
+    assert [_] = Floki.find(plain, selector)
+    assert Floki.attribute(plain, selector, "style") in [[], [""]]
+  end
+
+  test "a non-approving profile reader gets visibly actionable exact-post links", ctx do
+    ctx = with_ideas_runtime(ctx)
+    view = open(ctx.n, ctx)
+
+    assert has_element?(
+             view,
+             in_card(ctx.card, "a[data-role='social-card-title']"),
+             "Episode 12 is live"
+           )
+
+    assert has_element?(
+             view,
+             in_card(ctx.card, "a[data-role='social-card-open']"),
+             "Open in Queue"
+           )
+
+    assert has_element?(view, in_card(ctx.card, "[data-role='social-card-context']"), "LinkedIn")
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-approve']"))
+    assert Fake.calls(:publish) == []
+  end
+
+  test "card component events refresh a rendered reader's title access after revocation", ctx do
+    ctx = with_ideas_runtime(ctx)
+    view = open(ctx.n, ctx)
+
+    assert has_element?(
+             view,
+             in_card(ctx.card, "[data-role='social-card-title']"),
+             "Episode 12 is live"
+           )
+
+    before = Repo.get!(Post, ctx.post.id)
+
+    {:ok, _} =
+      Platform.Access.Grants.deny(%{
+        principal: {:user, ctx.n.id},
+        permission: "social.use",
+        resource: {:project, ctx.profile.project_id}
+      })
+
+    render_click(component(view, ctx.card), "social_card_edit_open", %{})
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-title']"))
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-open']"))
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-editor']"))
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-preview']"))
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-approve']"))
+    assert Repo.get!(Post, ctx.post.id) == before
+    assert Fake.calls(:publish) == []
+  end
+
   test "an approver's Approve publishes once through the Fake", ctx do
     view = open(ctx.h1, ctx)
     assert has_element?(view, in_card(ctx.card, "[data-role='social-card-preview']"))
@@ -90,11 +173,15 @@ defmodule PlatformWeb.SocialCardLiveTest do
     assert length(Fake.calls(:publish)) == 1
   end
 
-  test "a non-approver human sees the status line with no buttons, text or media", ctx do
+  test "a project-less non-approver keeps the minimal card without title, preview, actions or media",
+       ctx do
     file = media_file!(ctx.org_id, "image/png")
 
     {_post, card} =
-      pending_post!(ctx, ctx.a, %{body: "SECRET_PREVIEW_TEXT", media_file_ids: [file.id]})
+      pending_post!(ctx, ctx.a, %{
+        body: "Readable title\nSECRET_PREVIEW_TEXT",
+        media_file_ids: [file.id]
+      })
 
     view = open(ctx.n, ctx, card)
 
@@ -105,6 +192,7 @@ defmodule PlatformWeb.SocialCardLiveTest do
     refute has_element?(view, in_card(card, "video"))
     refute has_element?(view, in_card(card, "[data-role='social-card-preview']"))
     refute render(view) =~ "SECRET_PREVIEW_TEXT"
+    refute has_element?(view, in_card(card, "[data-role='social-card-title']"))
   end
 
   test "an agent's view has no buttons, text or media", ctx do
@@ -240,7 +328,7 @@ defmodule PlatformWeb.SocialCardLiveTest do
     assert Repo.get!(Post, ctx.post.id).status == "needs_approval"
   end
 
-  test "a refused publish in chat: the approver gets Retry publish, a viewer the reason only (task 01a165f1)",
+  test "a refused publish in chat: the approver chooses a new time, a viewer gets the reason only (task 01a165f1)",
        ctx do
     h1 = Platform.Accounts.get_user(ctx.h1.id)
     fp = Approvals.card_view(ctx.card.id, {:user, ctx.h1.id}).fingerprint
@@ -268,7 +356,7 @@ defmodule PlatformWeb.SocialCardLiveTest do
            )
 
     action = in_card(ctx.card, "[data-role='social-card-refusal-action']")
-    assert has_element?(view, action, "Retry publish")
+    assert has_element?(view, action, "Choose a new time")
 
     viewer = open(ctx.n, ctx)
 
@@ -281,8 +369,55 @@ defmodule PlatformWeb.SocialCardLiveTest do
     refute has_element?(viewer, action)
 
     view |> element(action) |> render_click()
+    assert Fake.calls(:publish) == []
+    assert Repo.get!(Post, ctx.post.id).refused_reason == "media_rejected"
+
+    at = DateTime.utc_now() |> DateTime.add(1, :day) |> Calendar.strftime("%Y-%m-%dT%H:%M:%S")
+
+    view
+    |> form(in_card(ctx.card, "[data-role='retry-schedule']"), %{at: at})
+    |> render_submit()
+
     assert [{:publish, _, _}] = Fake.calls(:publish)
     assert Repo.get!(Post, ctx.post.id).refused_reason == nil
     refute has_element?(view, in_card(ctx.card, "[data-role='social-card-refusal']"))
+  end
+
+  test "a no-job retry blocked by quality review explains separate investigation", ctx do
+    {:ok, _} =
+      Approvals.decide_approve(ctx.card.canvas_id, ctx.h1, Approvals.fingerprint(ctx.post))
+
+    Fake.reset()
+
+    Repo.update_all(from(p in Post, where: p.id == ^ctx.post.id),
+      set: [
+        status: "approved",
+        external_id: nil,
+        refused_reason: "media_rejected",
+        refused_at: DateTime.utc_now(),
+        error: "Previously refused"
+      ]
+    )
+
+    Repo.update!(Ecto.Changeset.change(ctx.profile, quality_reviewer_user_ids: [ctx.n.id]))
+    before = Repo.get!(Post, ctx.post.id)
+    view = open(ctx.h1, ctx)
+
+    view
+    |> element(in_card(ctx.card, "[data-role='social-card-refusal-action']"))
+    |> render_click()
+
+    at = DateTime.utc_now() |> DateTime.add(1, :day) |> Calendar.strftime("%Y-%m-%dT%H:%M:%S")
+    view |> form(in_card(ctx.card, "[data-role='retry-schedule']"), %{at: at}) |> render_submit()
+
+    assert has_element?(
+             view,
+             in_card(ctx.card, "[data-role='social-card-notice']"),
+             "This older post has no valid quality pass. Its publishing outcome needs separate investigation before a new job can be started."
+           )
+
+    refute has_element?(view, in_card(ctx.card, "[data-role='social-card-return-quality']"))
+    assert Repo.get!(Post, ctx.post.id) == before
+    assert Fake.calls() == []
   end
 end

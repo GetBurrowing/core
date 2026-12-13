@@ -63,6 +63,7 @@ defmodule Platform.Chat do
   alias Platform.Chat.Canvas.Versions, as: CanvasVersions
   alias Platform.Chat.MentionIdentity
   alias Platform.Chat.MessageVersions
+  alias Platform.Chat.PeopleVisible
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Chat.SpaceAccess
   alias Platform.Repo
@@ -366,7 +367,7 @@ defmodule Platform.Chat do
       actually points at.
     * **org-less space** → `slug || id`. Legacy pre-ADR-0042 channels keep
       their shareable slug URL; DM and group spaces have NO slug at all
-      (`create_dm_space/3` inserts only `kind`/`is_direct`/`created_by`, and
+      (`create_dm_space/5` inserts only `kind`/`is_direct`/`created_by`/`dm_key`, and
       `Space.validate_channel_fields/1` requires a slug only for
       `kind: "channel"`), so they address by id.
 
@@ -487,11 +488,82 @@ defmodule Platform.Chat do
   def get_orgless_space_by_slug(_), do: nil
 
   @doc """
+  Whether an agent of org `agent_org_id` may be in a space of org
+  `space_org_id`. The single agent-to-space org rule; see
+  `Platform.Chat.AgentOrgRule` for its nil table.
+  """
+  defdelegate agent_org_admissible?(agent_org_id, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :admissible?
+
+  @doc """
+  Narrow an agents query to the agents admissible in a space of org
+  `space_org_id`. Query form of `agent_org_admissible?/2`; see
+  `Platform.Chat.AgentOrgRule`.
+  """
+  defdelegate scope_agents_to_space_org(query, space_org_id),
+    to: Platform.Chat.AgentOrgRule,
+    as: :scope_agents
+
+  @doc """
+  Every agent participant row in a non-archived `channel` or `group` space,
+  as `%{agent: %Agent{}, space: %Space{}, joined_at: DateTime.t() | nil}`,
+  ordered by agent name, then space name (task 01a23366). Read-only; the
+  cross-organisation report (`Platform.Agents.CrossOrgReport`) reads
+  participations through this instead of querying Chat's tables itself.
+  """
+  @spec list_agent_participations() :: [
+          %{agent: Agent.t(), space: Space.t(), joined_at: DateTime.t() | nil}
+        ]
+  def list_agent_participations do
+    from(p in Participant,
+      join: s in Space,
+      on: s.id == p.space_id,
+      join: a in Agent,
+      on: a.id == p.participant_id,
+      where:
+        p.participant_type == "agent" and s.kind in ["channel", "group"] and
+          is_nil(s.archived_at),
+      order_by: [asc: a.name, asc: a.id, asc: s.name, asc: s.id],
+      select: %{agent: a, space: s, joined_at: p.joined_at}
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  For each of `agent_ids`, how many non-archived `channel` spaces it is a
+  participant of, as `%{agent_id => count}`. Every requested id is present;
+  an agent in no channel maps to 0 (task 01a23366: the Agents list reads
+  "In no channels" for it).
+  """
+  @spec agent_channel_counts([binary()]) :: %{binary() => non_neg_integer()}
+  def agent_channel_counts([]), do: %{}
+
+  def agent_channel_counts(agent_ids) when is_list(agent_ids) do
+    counts =
+      from(p in Participant,
+        join: s in Space,
+        on: s.id == p.space_id,
+        where:
+          p.participant_type == "agent" and p.participant_id in ^agent_ids and
+            s.kind == "channel" and is_nil(s.archived_at),
+        group_by: p.participant_id,
+        select: {p.participant_id, count(p.id)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    Map.new(agent_ids, &{&1, Map.get(counts, &1, 0)})
+  end
+
+  @doc """
   List spaces with optional filters.
 
   ## Options
 
     * `:workspace_id` — filter by workspace
+    * `:org_id`       — filter by organisation; `nil` matches only spaces
+      with no org (task 01a23366)
     * `:kind`         — filter by kind ("channel", "dm", "group")
     * `:archived`     — `true` for archived only, `false` (default) for active only
     * `:scope`        — optional `%Platform.Chat.ExternalScope{}` or `%Platform.Access.Scope{}`. For an
@@ -508,6 +580,26 @@ defmodule Platform.Chat do
   """
   @spec list_spaces(keyword()) :: [Space.t()]
   def list_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> Repo.all()
+  end
+
+  @doc """
+  Count the spaces `list_spaces/1` would return for the same options. Both
+  build on `spaces_query/1`, so a count and a list taken with the same
+  options cannot disagree (task 01a23366).
+  """
+  @spec count_spaces(keyword()) :: non_neg_integer()
+  def count_spaces(opts \\ []) do
+    opts
+    |> spaces_query()
+    |> exclude(:order_by)
+    |> Repo.aggregate(:count)
+  end
+
+  # The one base query behind `list_spaces/1` and `count_spaces/1`.
+  defp spaces_query(opts) do
     {archived, opts} = Keyword.pop(opts, :archived, false)
     {include_execution, opts} = Keyword.pop(opts, :include_execution, false)
     {scope, opts} = Keyword.pop(opts, :scope)
@@ -515,20 +607,22 @@ defmodule Platform.Chat do
     base =
       if archived do
         from(s in Space,
+          as: :space,
           where: not is_nil(s.archived_at) and is_nil(s.deletion_scheduled_at),
           order_by: [asc: s.inserted_at]
         )
       else
-        from(s in Space, where: is_nil(s.archived_at), order_by: [asc: s.inserted_at])
+        from(s in Space, as: :space, where: is_nil(s.archived_at), order_by: [asc: s.inserted_at])
       end
 
-    # Exclude execution spaces by default
-    base =
-      if include_execution do
-        base
-      else
-        where(base, [s], s.kind != "execution")
-      end
+    # Only kinds people may see (`PeopleVisible`, task 01a246e2 stage 2):
+    # execution spaces only on request, a hidden kind (background) never.
+    kinds =
+      if include_execution,
+        do: PeopleVisible.reachable_kinds(),
+        else: PeopleVisible.reachable_kinds() -- ["execution"]
+
+    base = PeopleVisible.scope(base, kinds: kinds, marker: false)
 
     opts
     |> Enum.reduce(base, fn
@@ -537,11 +631,13 @@ defmodule Platform.Chat do
       # to compare against nil so we must branch to `is_nil/1`.
       {:workspace_id, nil}, q -> where(q, [s], is_nil(s.workspace_id))
       {:workspace_id, wid}, q -> where(q, [s], s.workspace_id == ^wid)
+      # Same nil semantics for the org: `org_id: nil` is the no-org spaces.
+      {:org_id, nil}, q -> where(q, [s], is_nil(s.org_id))
+      {:org_id, org_id}, q -> where(q, [s], s.org_id == ^org_id)
       {:kind, kind}, q -> where(q, [s], s.kind == ^kind)
       _other, q -> q
     end)
     |> ExternalScope.scope_spaces(scope)
-    |> Repo.all()
   end
 
   @doc """
@@ -719,6 +815,10 @@ defmodule Platform.Chat do
           p.participant_id == ^user_id and
           is_nil(s.archived_at)
     )
+    # Every kind a person reaches stays in the set (meeting and execution
+    # presence need it), but a hidden kind never reaches the shell
+    # (`PeopleVisible`, task 01a246e2 stage 2).
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
   end
 
   # The org-fenced projection of the seam: "participates in AND is allowed to
@@ -1089,8 +1189,16 @@ defmodule Platform.Chat do
   @doc """
   Find an existing DM between initiator and target, or create one.
 
-  `target_type` is "user" or "agent", `target_id` is the UUID.
-  Returns `{:ok, space}`.
+  `target_type` is "user" or "agent". `target_id` is a user UUID, or an
+  agent UUID or slug; an agent is resolved first, so both name the same DM.
+  Returns `{:ok, space}`, or `{:error, :agent_not_found}` for an unknown agent.
+
+  Idempotent, including under concurrency: the DM carries the pair key from
+  `dm_pair_key/2`, its insert is `ON CONFLICT DO NOTHING` against the partial
+  unique index `chat_spaces_dm_key_index`, and a caller that loses the race
+  gets the winner's space back. So any number of concurrent opens for one
+  pair, from either end or from `find_or_create_agent_dm/2`, yield one live
+  DM. Legacy DMs without a key are still found by participants.
   """
   @spec find_or_create_dm(binary(), String.t(), binary(), keyword()) ::
           {:ok, Space.t()} | {:error, :dm_not_allowed | term()}
@@ -1101,6 +1209,44 @@ defmodule Platform.Chat do
       |> tap(&capture_dm_target(&1, user_id, target_type, target_id))
     else
       {:error, :dm_not_allowed}
+    end
+  end
+
+  @doc """
+  Post `content` as the user `user_id` into their DM with `agent_id`,
+  opening the DM first if there is none (`find_or_create_dm/4`, so the same
+  external-user rule applies). Delivery to the agent is whatever
+  `post_message/2` already does for a DM message; nothing is added.
+
+  The smallest shared step for a surface outside Chat that sends a person's
+  own words to an agent (task 01a1b8a5 stage 3: Calendar's scheduling
+  entry). Option `:metadata` is stored on the message.
+
+  `{:ok, space, message}` or `{:error, reason}`.
+  """
+  @spec post_to_agent_dm(binary(), binary(), String.t(), keyword()) ::
+          {:ok, Space.t(), Message.t()} | {:error, term()}
+  def post_to_agent_dm(user_id, agent_id, content, opts \\ [])
+      when is_binary(user_id) and is_binary(agent_id) and is_binary(content) do
+    with {:ok, %Space{} = space} <- find_or_create_dm(user_id, "agent", agent_id),
+         %Participant{} = participant <-
+           Repo.one(
+             from(p in Participant,
+               where:
+                 p.space_id == ^space.id and p.participant_type == "user" and
+                   p.participant_id == ^user_id,
+               limit: 1
+             )
+           ) || {:error, :not_participant},
+         {:ok, message} <-
+           post_message(%{
+             space_id: space.id,
+             participant_id: participant.id,
+             content_type: "text",
+             content: content,
+             metadata: Keyword.get(opts, :metadata, %{})
+           }) do
+      {:ok, space, message}
     end
   end
 
@@ -1118,42 +1264,145 @@ defmodule Platform.Chat do
 
   defp capture_dm_target(_result, _user_id, _target_type, _target_id), do: :ok
 
-  defp do_find_or_create_dm(user_id, target_type, target_id) do
-    # Look for an existing DM space where both participants are active
-    existing =
+  defp do_find_or_create_dm(user_id, target_type, target_id, retried? \\ false) do
+    with {:ok, target_id, agent} <- resolve_dm_target(target_type, target_id) do
+      key = dm_pair_key({"user", user_id}, {target_type, target_id})
+
+      case existing_dm(key, {"user", user_id}, {target_type, target_id}) do
+        %Space{} = space ->
+          {:ok, space}
+
+        nil ->
+          user_id
+          |> create_dm_space(target_type, target_id, agent, key)
+          |> after_dm_insert(key, fn ->
+            if retried?,
+              do: {:error, :dm_exists},
+              else: do_find_or_create_dm(user_id, target_type, target_id, true)
+          end)
+      end
+    end
+  end
+
+  # An agent target is resolved FIRST, so a slug and a UUID for the same
+  # agent build the same key and match the same participant rows. Anything
+  # else is a user id and passes through.
+  defp resolve_dm_target("agent", target_id) do
+    case resolve_agent(target_id) do
+      %Agent{} = agent -> {:ok, agent.id, agent}
+      nil -> {:error, :agent_not_found}
+    end
+  end
+
+  defp resolve_dm_target(_target_type, target_id), do: {:ok, target_id, nil}
+
+  @doc """
+  The canonical pair key of a DM between two parties, stored in
+  `chat_spaces.dm_key` and enforced unique among live rows by
+  `chat_spaces_dm_key_index`.
+
+  Each party is `{participant_type, participant_id}`; agent ids must already
+  be the resolved `agents.id`, never a slug. The key is the two `"type:id"`
+  strings (ids lowercased), sorted and joined by `","`, so it is
+  order-insensitive. A self-DM keeps both entries.
+
+  This is the ONLY builder of the key. The backfill in
+  `20261211150000_add_dm_key_to_chat_spaces` computes the same string in SQL,
+  and a test asserts the two agree; a second copy of the formula would let
+  the lookup and the index disagree about who a DM is between.
+  """
+  @spec dm_pair_key({String.t(), binary()}, {String.t(), binary()}) :: String.t()
+  def dm_pair_key({type_a, id_a}, {type_b, id_b}) do
+    ["#{type_a}:#{String.downcase(id_a)}", "#{type_b}:#{String.downcase(id_b)}"]
+    |> Enum.sort()
+    |> Enum.join(",")
+  end
+
+  # Keyed lookup first. Legacy DMs minted before `dm_key` existed carry NULL
+  # and are found by the participant-join fallback, which is ordered so the
+  # pick among old duplicates is deterministic: keyed rows first, then the
+  # `Platform.Chat.DuplicateGroups` keeper order (latest message, then later
+  # `inserted_at`, then higher id).
+  defp existing_dm(key, {type_a, id_a}, {type_b, id_b}) do
+    keyed_dm(key) ||
       from(s in Space,
-        join: p1 in Participant,
-        on: p1.space_id == s.id,
-        join: p2 in Participant,
-        on: p2.space_id == s.id,
+        join: pa in Participant,
+        on: pa.space_id == s.id,
+        join: pb in Participant,
+        on: pb.space_id == s.id,
+        left_join: m in Message,
+        on: m.space_id == s.id,
         where:
           s.kind == "dm" and s.is_direct == true and is_nil(s.archived_at) and
-            p1.participant_type == "user" and p1.participant_id == ^user_id and
-            p2.participant_type == ^target_type and p2.participant_id == ^target_id,
+            pa.participant_type == ^type_a and pa.participant_id == ^id_a and
+            pb.participant_type == ^type_b and pb.participant_id == ^id_b,
+        group_by: s.id,
+        order_by: [
+          asc: fragment("? IS NULL", s.dm_key),
+          desc_nulls_last: max(m.inserted_at),
+          desc: s.inserted_at,
+          desc: s.id
+        ],
         limit: 1,
         select: s
       )
       |> Repo.one()
+  end
 
-    case existing do
-      %Space{} = space ->
-        {:ok, space}
+  defp keyed_dm(key) do
+    from(s in Space,
+      where: s.dm_key == ^key and is_nil(s.archived_at) and s.kind == "dm",
+      limit: 1
+    )
+    |> Repo.one()
+  end
 
-      nil ->
-        create_dm_space(user_id, target_type, target_id)
+  # The conflict target IS the partial unique index's definition. A racing
+  # insert for the same pair waits on the winner's uncommitted row and then
+  # does nothing, so the loser never raises inside its transaction.
+  @dm_key_conflict_target {:unsafe_fragment,
+                           "(dm_key) WHERE dm_key IS NOT NULL AND archived_at IS NULL"}
+
+  # Inserts the space row for a new DM. `on_conflict: :nothing` returns
+  # `{:ok, struct}` whether or not a row was written (the id is generated
+  # client-side), so the row's presence is what says who won. A loser
+  # returns `{:error, :dm_exists}`, which rolls the Multi back before any
+  # participant row is written.
+  defp insert_dm_space(repo, %Space{} = space, attrs) do
+    changeset = Space.changeset(space, attrs)
+
+    with {:ok, %Space{id: id} = inserted} <-
+           repo.insert(changeset,
+             on_conflict: :nothing,
+             conflict_target: @dm_key_conflict_target
+           ) do
+      if repo.exists?(from(s in Space, where: s.id == ^id)),
+        do: {:ok, inserted},
+        else: {:error, :dm_exists}
     end
   end
 
-  defp create_dm_space(user_id, target_type, target_id) do
+  # Outside the losing transaction: the winner has committed (the loser's
+  # INSERT waited on it), so the keyed row is visible. If it is gone again
+  # (archived in between) the open is retried once from the top.
+  defp after_dm_insert({:error, :dm_exists}, key, retry) do
+    case keyed_dm(key) do
+      %Space{} = space -> {:ok, space}
+      nil -> retry.()
+    end
+  end
+
+  defp after_dm_insert(result, _key, _retry), do: result
+
+  defp create_dm_space(user_id, target_type, target_id, agent, key) do
     Multi.new()
-    |> Multi.insert(
-      :space,
-      Space.changeset(%Space{}, %{
+    |> Multi.run(:space, fn repo, _ ->
+      insert_dm_space(repo, %Space{dm_key: key}, %{
         kind: "dm",
         is_direct: true,
         created_by: user_id
       })
-    )
+    end)
     |> Multi.run(:initiator, fn _repo, %{space: space} ->
       add_participant(space.id, %{
         participant_type: "user",
@@ -1164,13 +1413,7 @@ defmodule Platform.Chat do
     end)
     |> Multi.run(:target, fn _repo, %{space: space} ->
       if target_type == "agent" do
-        case resolve_agent(target_id) do
-          %Agent{} = agent ->
-            add_agent_participant(space.id, agent)
-
-          nil ->
-            {:error, :agent_not_found}
-        end
+        add_agent_participant(space.id, agent)
       else
         add_participant(space.id, %{
           participant_type: "user",
@@ -1229,11 +1472,16 @@ defmodule Platform.Chat do
 
   ## Idempotency is the anti-spam property
 
-  The lookup runs first and matches a DM created from EITHER direction — the
-  participant rows a human-initiated agent DM writes are indistinguishable
-  from the ones written here. So an agent that calls this in a loop gets the
-  SAME thread back every time; it cannot mint the recipient a new
-  conversation per message. That is a property of the query, not a throttle.
+  The lookup runs first and matches a DM created from EITHER direction: both
+  seams key the DM with the same `dm_pair_key/2` and look it up by that key
+  first. So an agent that calls this in a loop gets the SAME thread back every
+  time; it cannot mint the recipient a new conversation per message.
+
+  This holds under concurrency too (task 01a2627c). The space row is inserted
+  with `ON CONFLICT DO NOTHING` against the partial unique index
+  `chat_spaces_dm_key_index` (live rows only), so two opens racing from
+  either seam produce one live DM, and the loser returns the winner's. It is
+  a property of the database, not a throttle.
 
   ## Who may be DM'd
 
@@ -1275,47 +1523,47 @@ defmodule Platform.Chat do
         {:error, :dm_not_allowed}
 
       true ->
-        case existing_agent_dm(agent.id, user.id) do
-          %Space{} = space -> {:ok, space}
-          nil -> create_agent_dm_space(agent, user)
-        end
+        do_find_or_create_agent_dm(agent, user, false)
     end
   end
 
   def find_or_create_agent_dm(_agent_id, _user_id), do: {:error, :user_not_found}
 
-  # BOTH roster halves are pinned. Dropping the agent clause would make this
-  # "any DM the target user is in", which is the human-to-human conversation
-  # this feature exists not to reach.
-  defp existing_agent_dm(agent_id, user_id) do
-    from(s in Space,
-      join: pa in Participant,
-      on: pa.space_id == s.id,
-      join: pu in Participant,
-      on: pu.space_id == s.id,
-      where:
-        s.kind == "dm" and s.is_direct == true and is_nil(s.archived_at) and
-          pa.participant_type == "agent" and pa.participant_id == ^agent_id and
-          pu.participant_type == "user" and pu.participant_id == ^user_id,
-      limit: 1,
-      select: s
-    )
-    |> Repo.one()
+  # Same key and same lookup as the human-initiated seam, so a DM opened from
+  # either direction is found from the other. BOTH roster halves stay pinned
+  # in the fallback: dropping the agent clause would make this "any DM the
+  # target user is in", which is the human-to-human conversation this feature
+  # exists not to reach.
+  defp do_find_or_create_agent_dm(%Agent{} = agent, user, retried?) do
+    key = dm_pair_key({"agent", agent.id}, {"user", user.id})
+
+    case existing_dm(key, {"agent", agent.id}, {"user", user.id}) do
+      %Space{} = space ->
+        {:ok, space}
+
+      nil ->
+        agent
+        |> create_agent_dm_space(user, key)
+        |> after_dm_insert(key, fn ->
+          if retried?,
+            do: {:error, :dm_exists},
+            else: do_find_or_create_agent_dm(agent, user, true)
+        end)
+    end
   end
 
-  # Mirrors `create_dm_space/3` with the two roles swapped: the AGENT is the
+  # Mirrors `create_dm_space/5` with the two roles swapped: the AGENT is the
   # initiator and the USER is the target. `created_by` is absent — see the
   # `find_or_create_agent_dm/2` doc for why an agent id cannot go in it.
-  defp create_agent_dm_space(%Agent{} = agent, user) do
+  defp create_agent_dm_space(%Agent{} = agent, user, key) do
     Multi.new()
-    |> Multi.insert(
-      :space,
-      Space.changeset(%Space{}, %{
+    |> Multi.run(:space, fn repo, _ ->
+      insert_dm_space(repo, %Space{dm_key: key}, %{
         kind: "dm",
         is_direct: true,
         metadata: %{"created_by_agent_id" => agent.id}
       })
-    )
+    end)
     |> Multi.run(:initiator, fn _repo, %{space: space} ->
       add_agent_participant(space.id, agent)
     end)
@@ -1684,6 +1932,7 @@ defmodule Platform.Chat do
       )
 
     from(s in Space,
+      as: :space,
       join: p in Participant,
       on: p.space_id == s.id,
       left_join: m in Message,
@@ -1696,9 +1945,33 @@ defmodule Platform.Chat do
       select: s,
       select_merge: ^%{last_activity_at: last_activity}
     )
+    # Every caller is a person's surface (the Direct list, the canvas
+    # explorer and picker, Files, Voice), so a hidden kind never comes back
+    # (`PeopleVisible`, task 01a246e2 stage 2).
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> ExternalScope.scope_spaces(scope)
     |> Repo.all()
   end
+
+  @doc """
+  Whether `space` belongs on the chat rail.
+
+  A space whose metadata carries a non-empty `"surface" => <owner>` belongs
+  to another surface (the surface that created it renders it) and is not a
+  chat-rail conversation: it is left out of every rail list and of the rail
+  unread badge. Any other space, including one with no metadata, is
+  rail-visible. The value is never compared; core only reads whether it is
+  set (task 01a1eab6 stage 3).
+
+  Access is unaffected: `list_user_conversations/2` keeps marked spaces, so
+  the person still reaches the space wherever participation decides access.
+
+  Since task 01a246e2 stage 2 this is `Platform.Chat.PeopleVisible.visible?/1`:
+  the chat kinds only (a background space is never on the rail), minus a
+  marked space.
+  """
+  @spec rail_visible?(Space.t()) :: boolean()
+  def rail_visible?(%Space{} = space), do: PeopleVisible.visible?(space)
 
   @doc """
   Compute a display name for a space relative to the current user.
@@ -1803,6 +2076,25 @@ defmodule Platform.Chat do
   end
 
   @doc """
+  Agents with the given ids, whatever their status, as `%{id => %Agent{}}`.
+
+  The task page resolves a phase assignee that is missing from
+  `list_agents_for_picker/0` (deactivated, or deleted) through this, so the
+  row can still name it at full strength (task 01a2350b stage 2). Ids that
+  are not well-formed UUIDs are dropped before the query: phase-assignee
+  ids are read out of a JSONB map whose id shape nothing checks, and a raw
+  string must not reach the UUID column. An unknown id is simply absent
+  from the result.
+  """
+  @spec agents_by_ids([term()]) :: %{optional(String.t()) => %Agent{}}
+  def agents_by_ids(ids) when is_list(ids) do
+    case ids |> Enum.filter(&Platform.UUID.valid?/1) |> Enum.uniq() do
+      [] -> %{}
+      valid -> from(a in Agent, where: a.id in ^valid) |> Repo.all() |> Map.new(&{&1.id, &1})
+    end
+  end
+
+  @doc """
   The people `user` may open a DM with, matching `query` (name or email,
   as `Platform.Accounts.list_users/1` searches; `""` lists everyone).
 
@@ -1844,7 +2136,19 @@ defmodule Platform.Chat do
   @doc """
   The agents `user` may open a DM with, matching `query` by name (a
   case-insensitive substring). The agent half of `dm_candidates/3`, with
-  the same options.
+  the same options, plus `:credentials` (a precomputed
+  `Platform.Agents.CodexAuth.credentials/0` result; read once per call
+  otherwise).
+
+  Only agents that can answer a turn, or could again, are listed (task
+  01a23353): an agent whose
+  `Platform.Meetings.AgentCapabilities.can_answer_turns/2` is
+  `{:error, :sender_only | :no_brain | :no_relay_target | :not_connected}`
+  is dropped, because nothing the user can pick will make it answer (a
+  runtime that has never connected is not one that dropped). An agent whose
+  runtime is offline (`{:error, :runtime_offline}`) stays: that is
+  temporary, and the Voice tab shows it as unreachable. So the front door is
+  listed only while it has an agent to relay to.
 
   External users get none: `external_dm_permitted?/3` denies every agent
   target for them, and the external surface shows no agents.
@@ -1858,11 +2162,24 @@ defmodule Platform.Chat do
     else
       pattern = String.downcase(query || "")
 
+      credentials =
+        Keyword.get_lazy(opts, :credentials, &Platform.Agents.CodexAuth.credentials/0)
+
       list_agents_for_picker()
       |> filter_agent_ids(Keyword.get(opts, :ids))
       |> Enum.filter(fn a ->
         pattern == "" or String.contains?(String.downcase(a.name || ""), pattern)
       end)
+      |> Enum.reject(&never_answers?(&1, credentials))
+    end
+  end
+
+  @never_answers [:sender_only, :no_brain, :no_relay_target, :not_connected]
+
+  defp never_answers?(agent, credentials) do
+    case Platform.Meetings.AgentCapabilities.can_answer_turns(agent, credentials: credentials) do
+      {:error, reason} -> reason in @never_answers
+      :ok -> false
     end
   end
 
@@ -1873,7 +2190,12 @@ defmodule Platform.Chat do
 
   defp filter_agent_ids(agents, _ids), do: agents
 
-  defp user_display_name(user_id) do
+  @doc """
+  The name a user's chat participant row carries: their name, else their
+  email, else `"User"`.
+  """
+  @spec user_display_name(binary()) :: String.t()
+  def user_display_name(user_id) do
     case Platform.Accounts.get_user(user_id) do
       %{name: name} when is_binary(name) and name != "" -> name
       %{email: email} when is_binary(email) -> email
@@ -2328,6 +2650,44 @@ defmodule Platform.Chat do
     end
   end
 
+  @doc """
+  Carry an agent rename onto its participant rows (task 01a1f0d1).
+
+  `chat_participants.display_name` is a stored copy of the agent's name, and
+  every mention and members-sheet reader keys on that copy, so a rename that
+  leaves it behind keeps the old name resolving and hides the new one.
+
+  Rewrites the agent's rows whose `display_name` still equals `old_name` or is
+  NULL/blank. A row holding any other name was named deliberately and keeps
+  it. Takes the `repo` so `Platform.Agents.Agent.changeset/2` can call it from
+  `prepare_changes/2`, inside the rename's own transaction. Returns the number
+  of rows updated.
+  """
+  @spec rename_agent_participants(module(), binary(), String.t() | nil, String.t()) ::
+          non_neg_integer()
+  def rename_agent_participants(repo, agent_id, old_name, new_name)
+      when is_binary(agent_id) and is_binary(new_name) do
+    base =
+      from(p in Participant,
+        where: p.participant_type == "agent" and p.participant_id == ^agent_id
+      )
+
+    query =
+      if is_binary(old_name) and old_name != "" do
+        where(
+          base,
+          [p],
+          p.display_name == ^old_name or is_nil(p.display_name) or
+            fragment("btrim(?) = ''", p.display_name)
+        )
+      else
+        where(base, [p], is_nil(p.display_name) or fragment("btrim(?) = ''", p.display_name))
+      end
+
+    {count, _} = repo.update_all(query, set: [display_name: new_name])
+    count
+  end
+
   # Resolve an agent by UUID *or* slug, returning nil for anything that is
   # neither. Every caller below receives `agent_id` from an MCP tool argument
   # (`dm_create`, `add_participant`) or a LiveView param, where an agent slug
@@ -2428,6 +2788,16 @@ defmodule Platform.Chat do
   else) is itself a voice record (metadata `"source" => "voice"`). If an older
   unread typed message sits in between, the cursor stays put and that message
   keeps its badge.
+
+  Option `route: :none` posts a message that is NOT a turn for any agent:
+  the message is stored with metadata `"attention" => "none"` and
+  `Platform.Chat.AttentionRouter` makes no routing decision for it (reason
+  `:caller_suppressed`, see `AttentionRouter.caller_suppressed?/1`). It is for
+  a server-side caller that triggers the agent some other way and must not
+  trigger it twice. Everything else is unchanged: the message is stored,
+  broadcast to open screens and counted as usual. Only this option sets the
+  key: a caller-supplied `"attention"` in `:metadata` is always STRIPPED, so
+  a client-supplied metadata map can never silence routing.
   """
   @spec post_message(map(), keyword()) ::
           {:ok, Message.t()}
@@ -2445,6 +2815,8 @@ defmodule Platform.Chat do
   defp do_post_message(attrs, opts) do
     attrs =
       attrs
+      |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2476,6 +2848,38 @@ defmodule Platform.Chat do
 
       {:error, changeset} ->
         {:error, changeset}
+    end
+  end
+
+  # `post_message/2`'s `route: :none` (task 01a1eab6 stage 2). The
+  # `"attention"` metadata key is server-owned: whatever the caller put there
+  # is dropped first, so a metadata map that came from a client can never
+  # silence routing, and only the option writes it back. Metadata may arrive
+  # under `:metadata` or `"metadata"`, and its keys as strings or atoms.
+  @route_none_attention "none"
+
+  defp apply_route_option(attrs, opts) when is_map(attrs) do
+    key =
+      cond do
+        Map.has_key?(attrs, :metadata) -> :metadata
+        Map.has_key?(attrs, "metadata") -> "metadata"
+        Enum.any?(Map.keys(attrs), &is_binary/1) -> "metadata"
+        true -> :metadata
+      end
+
+    attrs =
+      case Map.get(attrs, key) do
+        %{} = metadata -> Map.put(attrs, key, Map.drop(metadata, ["attention", :attention]))
+        _ -> attrs
+      end
+
+    case Keyword.get(opts, :route) do
+      :none ->
+        metadata = Map.get(attrs, key) || %{}
+        Map.put(attrs, key, Map.put(metadata, "attention", @route_none_attention))
+
+      _ ->
+        attrs
     end
   end
 
@@ -2587,6 +2991,8 @@ defmodule Platform.Chat do
   defp do_post_message_with_attachments(attrs, attachment_attrs_list, opts) do
     attrs =
       attrs
+      |> apply_route_option(opts)
+      |> Platform.SupportAccess.stamp_message_source()
       |> Platform.Chat.ReplyTarget.apply_to_attrs()
       |> put_author_snapshot(:participant_id, :author)
 
@@ -2790,7 +3196,11 @@ defmodule Platform.Chat do
     with :ok <- ensure_space_writable(space_id),
          :ok <- ensure_dm_send_allowed(space_id, participant_id),
          :ok <- ensure_external_upload_allowed(space_id, poster_user_id) do
-      attrs = put_author_snapshot(attrs, :participant_id, :author)
+      attrs =
+        attrs
+        |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
+        |> put_author_snapshot(:participant_id, :author)
 
       Multi.new()
       |> Multi.insert(:message, Message.changeset(%Message{}, attrs))
@@ -2885,6 +3295,8 @@ defmodule Platform.Chat do
 
       attrs =
         attrs
+        |> apply_route_option(opts)
+        |> Platform.SupportAccess.stamp_message_source()
         |> put_author_snapshot(:participant_id, :author)
         |> Map.update(
           :metadata,
@@ -3031,6 +3443,35 @@ defmodule Platform.Chat do
   end
 
   def hide_link_unfurls(_message_id, _actor), do: {:error, :not_author}
+
+  @doc """
+  The earliest message in `space_id`, posted by `participant_id`, whose
+  `metadata` contains every key/value pair in `match` (jsonb containment),
+  or `nil`.
+
+  Used to dedupe a client-retried post by a client-supplied id carried in
+  the metadata, e.g. the Voice tab's on-device turn
+  (`%{"input" => "on_device", "client_turn_id" => id}`): a retry after a
+  reconnect must find the turn already posted instead of posting it twice.
+  Deleted messages count as posted. A malformed space or participant id, or
+  an empty `match`, answers `nil`.
+  """
+  @spec find_message_by_metadata(binary(), binary(), map()) :: Message.t() | nil
+  def find_message_by_metadata(space_id, participant_id, match)
+      when is_map(match) and map_size(match) > 0 do
+    if Platform.UUID.valid?(space_id) and Platform.UUID.valid?(participant_id) do
+      from(m in Message,
+        where:
+          m.space_id == ^space_id and m.participant_id == ^participant_id and
+            fragment("? @> ?::jsonb", m.metadata, ^match),
+        order_by: [asc: m.inserted_at],
+        limit: 1
+      )
+      |> Repo.one()
+    end
+  end
+
+  def find_message_by_metadata(_space_id, _participant_id, _match), do: nil
 
   @doc """
   Fetch a message by primary key. Returns `nil` if not found.
@@ -3273,8 +3714,10 @@ defmodule Platform.Chat do
 
   Every filter is shared through one private builder (`messages_query/2`):
   `deleted_at` nil, `:thread_id` / `:top_level_only`, the `:before_id` /
-  `:after_id` keyset cursors, the `:as_participant` history grant and the
-  external `:scope`. The count therefore cannot see a row the page could not
+  `:after_id` keyset cursors, the `:as_participant` history grant, the
+  external `:scope` and the reader's blocks (`:hide_blocked_for`, a user id:
+  messages by people they blocked, agents they muted, and messages they
+  reported; `Platform.Chat.Moderation`). The count therefore cannot see a row the page could not
   — in particular it never counts history from before a participant's
   `history_visible_from`, which would leak its size.
   """
@@ -3303,7 +3746,16 @@ defmodule Platform.Chat do
     |> keyset_after(Keyword.get(opts, :after_id))
     |> bound_by_history_grant(Keyword.get(opts, :as_participant))
     |> ExternalScope.scope_by_space_id(Keyword.get(opts, :scope))
+    |> hide_blocked_for(Keyword.get(opts, :hide_blocked_for))
   end
+
+  # `:hide_blocked_for` (a user id; task 01a1934d stage 3): drop what that
+  # reader has blocked, muted or reported (`Platform.Chat.Moderation`). Here,
+  # in the ONE builder, so `list_messages/2` and `count_messages/2` agree.
+  defp hide_blocked_for(query, nil), do: query
+
+  defp hide_blocked_for(query, user_id),
+    do: Platform.Chat.Moderation.exclude_hidden(query, user_id)
 
   # NULL `history_visible_from`, an unknown id, or no `:as_participant` at all
   # all mean "unbounded" — the pre-01a0ac64 behaviour. Only a real timestamp
@@ -3523,10 +3975,16 @@ defmodule Platform.Chat do
 
   Accepts the same `:include_kinds` / `:content_types` / `:include_archived`
   / `:scope` options as `list_messages_since/2`, with the same defaults.
+
+  Every space a restriction provider withholds from an actor who reads
+  nothing (`Platform.Access.provider_restricted_space_ids/2`; a mail-bound
+  space, task 01a1ea5b stage 2) is excluded, whatever the options.
   """
   @spec digest_eligible_messages_query(keyword()) :: Ecto.Query.t()
   def digest_eligible_messages_query(opts \\ []) do
-    include_kinds = Keyword.get(opts, :include_kinds, ~w(channel group))
+    # Channels and groups by default; any kind asked for is still bounded by
+    # the people-visible rule (`PeopleVisible`, task 01a246e2 stage 2).
+    include_kinds = Keyword.get(opts, :include_kinds, PeopleVisible.kinds() -- ["dm"])
     content_types = Keyword.get(opts, :content_types, ~w(text agent_action))
     include_archived = Keyword.get(opts, :include_archived, false)
     scope = Keyword.get(opts, :scope, :internal)
@@ -3534,15 +3992,19 @@ defmodule Platform.Chat do
     query =
       from(m in Message,
         join: s in Space,
+        as: :space,
         on: s.id == m.space_id,
         where:
           is_nil(m.deleted_at) and
             m.log_only == false and
-            m.content_type in ^content_types and
-            s.kind in ^include_kinds
+            m.content_type in ^content_types
       )
+      |> PeopleVisible.scope(kinds: include_kinds, marker: false)
 
-    query = apply_digest_scope(query, scope)
+    query =
+      query
+      |> apply_digest_scope(scope)
+      |> exclude_provider_restricted()
 
     if include_archived do
       # Deletion-flagged spaces must vanish from search immediately even
@@ -3551,6 +4013,66 @@ defmodule Platform.Chat do
     else
       where(query, [m, s], is_nil(s.archived_at))
     end
+  end
+
+  @doc """
+  The spaces whose messages a rollup feed may carry (ADR 0062, task 01a23287
+  stage 1). This is an ALLOW-LIST owned here, beside `Space`'s kinds, so a
+  kind added later is excluded until someone adds it on purpose:
+
+    * `kind == "channel"` AND `is_direct == false`. Both are required: a
+      space whose kind was changed to `"channel"` while it stays direct is
+      still a DM and is never carried. Every other kind (dm, group,
+      execution, system, meeting, guest_meeting) is out.
+    * not archived and not scheduled for deletion;
+    * not withheld by a restriction provider (a mail-bound space,
+      `Platform.Access.provider_restricted_space_ids/2`);
+    * not external or mixed (`external_space_ids/0`): content an external
+      party already shares is not the location's to forward.
+
+  `Platform.Rollup.Feed` composes this and `rollup_eligible_messages_query/1`;
+  do not restate the filter list there.
+  """
+  @spec rollup_eligible_spaces_query() :: Ecto.Query.t()
+  def rollup_eligible_spaces_query do
+    query =
+      from(s in Space,
+        where:
+          s.kind == "channel" and s.is_direct == false and is_nil(s.archived_at) and
+            is_nil(s.deletion_scheduled_at)
+      )
+
+    query =
+      case external_space_ids() do
+        [] -> query
+        ids -> where(query, [s], s.id not in ^ids)
+      end
+
+    case Platform.Access.provider_restricted_space_ids(%Platform.Access.Scope{}, :all)
+         |> MapSet.to_list() do
+      [] -> query
+      ids -> where(query, [s], s.id not in ^ids)
+    end
+  end
+
+  @doc """
+  Messages a rollup feed may carry: text and agent_action rows, not
+  log-only, in a space `rollup_eligible_spaces_query/0` allows. Bindings are
+  `[m, s]` (message, space). Deleted rows are excluded unless
+  `include_deleted: true`, which the feed uses to emit tombstones.
+  """
+  @spec rollup_eligible_messages_query(keyword()) :: Ecto.Query.t()
+  def rollup_eligible_messages_query(opts \\ []) do
+    query =
+      from(m in Message,
+        join: s in subquery(rollup_eligible_spaces_query()),
+        on: s.id == m.space_id,
+        where: m.log_only == false and m.content_type in ["text", "agent_action"]
+      )
+
+    if Keyword.get(opts, :include_deleted, false),
+      do: query,
+      else: where(query, [m, _s], is_nil(m.deleted_at))
   end
 
   @doc """
@@ -3620,6 +4142,18 @@ defmodule Platform.Chat do
   # `external_space_ids/0` and `participant_space_ids_for_user/1` supply the
   # two id-sets; `list_messages_since/2` and `Meetings.list_transcripts_since/2`
   # thread the `:scope` opt.
+
+  # A space a restriction provider withholds from an actor who can read
+  # nothing (a mail-bound space, task 01a1ea5b stage 2: an inbound space, or
+  # one holding a mail post) never reaches a digest. The digest feeds agents
+  # and org memory, which no mailbox's owner chose to share with.
+  defp exclude_provider_restricted(query) do
+    case Platform.Access.provider_restricted_space_ids(%Platform.Access.Scope{}, :all)
+         |> MapSet.to_list() do
+      [] -> query
+      ids -> where(query, [m, s], s.id not in ^ids)
+    end
+  end
 
   defp apply_digest_scope(query, :internal) do
     exclude = external_space_ids()
@@ -6589,16 +7123,22 @@ defmodule Platform.Chat do
   @doc """
   The agents eligible to be brought into `space` by name: every non-archived
   agent, scoped to the space's workspace when it has one (agents with no
-  workspace stay eligible everywhere).
+  workspace stay eligible everywhere), and to the agents the agent/space org
+  rule admits in the space's org (`scope_agents_to_space_org/2`, task
+  01a23366): in an org-X space, legacy agents with no org and X's agents; in
+  a no-org space, legacy agents only.
 
   This is the set the mention-summon path matches `@[…]` tokens against, and
   the one any member picker must offer, so the two cannot disagree about who
-  can be summoned (task 01a0fd62).
+  can be summoned (task 01a0fd62). An agent outside it is simply not a
+  candidate: a mention of it summons nothing and raises no refusal, so the
+  reply does not confirm that the agent exists.
   """
   @spec summonable_agents_query(Space.t()) :: Ecto.Query.t()
   def summonable_agents_query(%Space{} = space) do
     from(a in Platform.Agents.Agent, where: a.status != "archived")
     |> maybe_scope_to_workspace(space.workspace_id)
+    |> scope_agents_to_space_org(space.org_id)
   end
 
   @doc """
@@ -6619,6 +7159,31 @@ defmodule Platform.Chat do
     |> where([a], a.id not in subquery(present))
     |> order_by([a], asc: a.name)
     |> Repo.all()
+  end
+
+  @doc """
+  Every summonable agent (`summonable_agents_query/1`) ordered by name, each
+  tagged `present?` when it already has an agent participant row in `space`.
+  This is what the members panel's "Add agent" picker renders: a present
+  agent is listed as "Already here" rather than hidden, so it never looks
+  missing (task 01a1f0d1 stage 3). `list_addable_agents/1` stays the
+  eligibility set for the summon path.
+  """
+  @spec list_agent_picker_options(Space.t()) :: [%{agent: Agent.t(), present?: boolean()}]
+  def list_agent_picker_options(%Space{id: space_id} = space) do
+    present =
+      from(p in Participant,
+        where: p.space_id == ^space_id and p.participant_type == "agent",
+        select: p.participant_id
+      )
+      |> Repo.all()
+      |> MapSet.new()
+
+    space
+    |> summonable_agents_query()
+    |> order_by([a], asc: a.name)
+    |> Repo.all()
+    |> Enum.map(&%{agent: &1, present?: MapSet.member?(present, &1.id)})
   end
 
   # Tell the author's own process that its mention was refused (task 01a0fd62
@@ -6713,7 +7278,18 @@ defmodule Platform.Chat do
   # may read the space. Shared by the post path's mentions and added
   # attention (task 01a1557a-a30a stage 1), so the `chat.read` check, the body
   # and the deep link cannot drift between the two.
+  # A space of a hidden kind (background) never produces a row: a person
+  # seated there is not told about it on any surface (`PeopleVisible`, task
+  # 01a246e2 stage 2).
   defp emit_chat_mention_inbox(participants, %Message{} = msg, %Space{} = space, title) do
+    if PeopleVisible.visible?(space, kinds: PeopleVisible.reachable_kinds(), marker: false),
+      do: do_emit_chat_mention_inbox(participants, msg, space, title),
+      else: :ok
+  end
+
+  defp do_emit_chat_mention_inbox(participants, %Message{} = msg, %Space{} = space, title) do
+    hiders = mention_hiders(msg)
+
     participants
     |> Enum.uniq_by(& &1.participant_id)
     |> Enum.filter(fn p ->
@@ -6726,6 +7302,9 @@ defmodule Platform.Chat do
           {:space, space.id}
         ) == :ok
     end)
+    # A recipient who blocked the author (or muted the agent) gets no row
+    # (task 01a1934d stage 3).
+    |> Enum.reject(&MapSet.member?(hiders, &1.participant_id))
     |> Enum.each(fn p ->
       Platform.Inbox.emit(%{
         user_id: p.participant_id,
@@ -6737,6 +7316,30 @@ defmodule Platform.Chat do
         url: "/chat/#{space_path_segment(space)}?message=#{msg.id}"
       })
     end)
+  end
+
+  # Who hides `msg`'s author: the participant row first, the snapshot
+  # columns once it is gone.
+  defp mention_hiders(%Message{} = msg) do
+    author =
+      case msg.participant_id && get_participant(msg.participant_id) do
+        %Participant{} = p ->
+          p
+
+        _ ->
+          cond do
+            is_binary(msg.author_user_id) ->
+              %Participant{participant_type: "user", participant_id: msg.author_user_id}
+
+            is_binary(msg.author_agent_id) ->
+              %Participant{participant_type: "agent", participant_id: msg.author_agent_id}
+
+            true ->
+              nil
+          end
+      end
+
+    Platform.Chat.Moderation.user_ids_hiding(author)
   end
 
   # Inbox title for a chat mention. For DM spaces the space has no meaningful
@@ -8408,12 +9011,18 @@ defmodule Platform.Chat do
   @spec unread_counts_for_user(binary()) :: %{binary() => non_neg_integer()}
   def unread_counts_for_user(user_id) do
     from(p in Participant,
+      join: s in Space,
+      as: :space,
+      on: s.id == p.space_id,
       where: p.participant_id == ^user_id and p.participant_type == "user",
       select: {p.space_id, p.last_read_message_id, p.id}
     )
+    # A hidden kind never shows an unread pill (`PeopleVisible`, task 01a246e2
+    # stage 2); every kind a person reaches keeps its count.
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> Repo.all()
     |> Enum.map(fn {space_id, last_read_id, participant_pk} ->
-      {space_id, count_unread(space_id, last_read_id, participant_pk)}
+      {space_id, count_unread(space_id, last_read_id, participant_pk, user_id)}
     end)
     |> Enum.filter(fn {_, count} -> count > 0 end)
     |> Map.new()
@@ -8439,7 +9048,42 @@ defmodule Platform.Chat do
   # Membership in that set is a row in `task_chat_pins` rather than a kind, so
   # no kind predicate can cover it, and pulling it in would couple the badge to
   # the Tasks context.
-  @chat_surface_kinds ~w(channel dm group)
+  #
+  # The list itself is `Platform.Chat.PeopleVisible.kinds/0` (task 01a246e2
+  # stage 2), the one people-visible rule.
+
+  @doc """
+  The space kinds the Chat surface renders as conversations
+  (`Platform.Chat.PeopleVisible.kinds/0`). Read this rather than restating
+  the list.
+  """
+  @spec chat_surface_kinds() :: [String.t()]
+  def chat_surface_kinds, do: PeopleVisible.kinds()
+
+  @doc """
+  A correlated subquery for "`user_id` has posted in this message's space
+  after it": a non-deleted message by the user's own participant row in the
+  same space whose UUIDv7 id sorts after the outer message's id (the same
+  ordering `unread_counts_for_user/1` uses).
+
+  Correlated on an outer `chat_messages` binding named `:message`, so a caller
+  writes `where: not exists(Chat.user_posted_after_query(user_id))` on a query
+  that declares `as: :message`. The one definition of "the user answered this
+  message" (task 01a21e75: the Waiting on you widget).
+  """
+  @spec user_posted_after_query(binary()) :: Ecto.Query.t()
+  def user_posted_after_query(user_id) when is_binary(user_id) do
+    from(r in Message,
+      join: p in Participant,
+      on: p.id == r.participant_id,
+      where: r.space_id == parent_as(:message).space_id,
+      where: r.id > parent_as(:message).id,
+      where: is_nil(r.deleted_at),
+      where: p.space_id == r.space_id,
+      where: p.participant_type == "user" and p.participant_id == ^user_id,
+      select: 1
+    )
+  end
 
   @doc """
   One number for the whole viewer: unread messages summed across the Chat
@@ -8450,20 +9094,22 @@ defmodule Platform.Chat do
   struct, `unread_counts_for_user/1` keys off the id, and changing the accepted
   input here would ripple into every caller for no gain.
 
-  Counting exactly the set Chat RENDERS is what makes the badge honest, and two
+  Counting exactly the set Chat RENDERS is what makes the badge honest, and three
   predicates do that work:
 
-    * **kind**: only `#{Enum.join(@chat_surface_kinds, "`, `")}`. Every other
+    * **kind**: only `Platform.Chat.PeopleVisible.kinds/0`. Every other
       kind seats real `participant_type: "user"` rows (`meeting` and
       `guest_meeting` via `Meetings.ensure_delivery_invitee/2`, `execution` via
       `ChatLive.ensure_participant/2` on every space the viewer opens) while
       rendering nowhere in Chat, so counting them produced a badge that could
-      not be cleared by reading. See `@chat_surface_kinds` for the allow-list
+      not be cleared by reading. See `PeopleVisible` for the allow-list
       rationale and the one deliberate gap in it.
     * **archived**: `unread_counts_for_user/1` does NOT filter archived spaces
       and the member query does, so the `Map.take/2` intersection below is
       load-bearing rather than tidiness: an archived space holding unread would
       otherwise pin the badge at a number that can never move.
+    * **surface**: a space another surface owns (`rail_visible?/1` false) is
+      never on the rail, so it is not counted (task 01a1eab6 stage 3).
   There is deliberately NO org-visibility predicate. It was removed in task
   `01a01f4c`: `unread_counts_for_user/1` has never been org-fenced, so a fenced
   count disagreed permanently with the per-channel pills for any viewer whose
@@ -8558,7 +9204,9 @@ defmodule Platform.Chat do
   defp countable_participant_rows(user_id) do
     user_id
     |> participant_spaces_query()
-    |> where([space: s], s.kind in @chat_surface_kinds)
+    # The chat kinds only, and not a space another surface owns
+    # (`PeopleVisible`, which `rail_visible?/1` delegates to).
+    |> PeopleVisible.scope()
     |> select([participant: p], %{
       participant_id: p.id,
       space_id: p.space_id,
@@ -8722,45 +9370,62 @@ defmodule Platform.Chat do
 
   # participant_pk is the internal chat_participants.id (PK), which is what
   # chat_messages.participant_id references via foreign key.
-  defp count_unread(space_id, nil, participant_pk) do
+  # What the reader blocked, muted or reported is not unread: it never
+  # renders for them, so a badge counting it could not be cleared by reading
+  # (task 01a1934d stage 7; `Platform.Chat.Moderation.exclude_hidden/2`, the
+  # same filter `messages_query/2` applies under `:hide_blocked_for`).
+  defp count_unread(space_id, nil, participant_pk, user_id) do
     from(m in Message,
       where:
         m.space_id == ^space_id and is_nil(m.thread_id) and is_nil(m.deleted_at) and
           m.participant_id != ^participant_pk,
       select: count(m.id)
     )
+    |> Platform.Chat.Moderation.exclude_hidden(user_id)
     |> Repo.one()
     |> min(10)
   end
 
-  defp count_unread(space_id, last_read_id, participant_pk) do
+  defp count_unread(space_id, last_read_id, participant_pk, user_id) do
     from(m in Message,
       where:
         m.space_id == ^space_id and m.id > ^last_read_id and is_nil(m.thread_id) and
           is_nil(m.deleted_at) and m.participant_id != ^participant_pk,
       select: count(m.id)
     )
+    |> Platform.Chat.Moderation.exclude_hidden(user_id)
     |> Repo.one()
   end
 
   defp publish_message_posted(msg, opts \\ []) do
-    :telemetry.execute(
-      [:platform, :chat, :message_posted],
-      %{system_time: System.system_time()},
-      %{
-        space_id: msg.space_id,
-        message_id: msg.id,
-        participant_id: msg.participant_id
-      }
-    )
+    # Task 01a1eab6 stage 1: when a caller posts inside an outer
+    # `Repo.transaction`, the telemetry below reached AttentionRouter before
+    # that transaction committed; the router's `Repo.get(Message, id)` runs on
+    # its own connection, saw nothing, and logged "[AttentionRouter] message
+    # not found", so the message was never routed. Inside a
+    # `Platform.Tasks.PostCommit.scope/1` these side effects now run after the
+    # outermost commit (and are dropped on rollback). With no scope open,
+    # `run_after_commit/2` runs the thunk immediately: today's behaviour.
+    # No dedupe `:key`: every message is its own event.
+    Platform.Tasks.PostCommit.run_after_commit(fn ->
+      :telemetry.execute(
+        [:platform, :chat, :message_posted],
+        %{system_time: System.system_time()},
+        %{
+          space_id: msg.space_id,
+          message_id: msg.id,
+          participant_id: msg.participant_id
+        }
+      )
 
-    case Keyword.get(opts, :from_pid) do
-      pid when is_pid(pid) -> ChatPubSub.broadcast_from(msg.space_id, pid, {:new_message, msg})
-      _ -> ChatPubSub.broadcast(msg.space_id, {:new_message, msg})
-    end
+      case Keyword.get(opts, :from_pid) do
+        pid when is_pid(pid) -> ChatPubSub.broadcast_from(msg.space_id, pid, {:new_message, msg})
+        _ -> ChatPubSub.broadcast(msg.space_id, {:new_message, msg})
+      end
 
-    # Link unfurls (task 01a1a944 stage 3): one call, which only spawns.
-    Platform.Chat.LinkUnfurls.unfurl_message(msg)
+      # Link unfurls (task 01a1a944 stage 3): one call, which only spawns.
+      Platform.Chat.LinkUnfurls.unfurl_message(msg)
+    end)
   end
 
   @doc """
@@ -8773,9 +9438,14 @@ defmodule Platform.Chat do
   def space_accessible?(space_id) when is_binary(space_id) do
     query =
       from(s in Space,
-        where: s.id == ^space_id and is_nil(s.archived_at) and s.kind != "execution",
+        as: :space,
+        where: s.id == ^space_id and is_nil(s.archived_at),
         limit: 1,
         select: 1
+      )
+      |> PeopleVisible.scope(
+        kinds: PeopleVisible.reachable_kinds() -- ["execution"],
+        marker: false
       )
 
     Repo.one(query) != nil

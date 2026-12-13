@@ -207,6 +207,10 @@ defmodule Platform.Chat.Canvas.Kinds do
   end
 
   defp brief(%{"type" => "object"}, required?), do: marker(required?) <> "object"
+
+  defp brief(%{"type" => types}, required?) when is_list(types),
+    do: marker(required?) <> Enum.join(types, " | ")
+
   defp brief(%{"type" => type}, required?), do: marker(required?) <> to_string(type)
   defp brief(_, required?), do: marker(required?) <> "any"
 

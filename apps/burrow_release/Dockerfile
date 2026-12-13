@@ -36,6 +36,7 @@ ARG GIT_SHA
 COPY apps/platform/mix.exs apps/platform/mix.lock platform/
 COPY apps/game_stream/mix.exs apps/game_stream/mix.lock game_stream/
 COPY apps/social/mix.exs apps/social/mix.lock social/
+COPY apps/goals/mix.exs apps/goals/mix.lock goals/
 COPY apps/burrow_release/mix.exs apps/burrow_release/mix.lock burrow_release/
 
 # tailwind and the precompiled NIFs (wasmex, vix) are GitHub release
@@ -62,6 +63,10 @@ COPY apps/social/config social/config
 COPY apps/social/assets social/assets
 COPY apps/social/priv social/priv
 COPY apps/social/lib social/lib
+# Goals has no assets directory.
+COPY apps/goals/config goals/config
+COPY apps/goals/priv goals/priv
+COPY apps/goals/lib goals/lib
 COPY apps/burrow_release/config burrow_release/config
 
 # The ADR corpus and the build commit go into CORE's priv/, where
@@ -163,6 +168,18 @@ FROM ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6bae
 # answers without dumping the environment.
 ARG GIT_SHA
 LABEL org.opencontainers.image.revision="${GIT_SHA:-unknown}"
+# The release's irreversible-migrations list as a label, "v1:<versions>"
+# (deployment/release/release_labels.py in CI). The host updater reads it
+# from the image config over the registry API and decides a hold without
+# pulling the image. Built without the arg it is empty, which the updater
+# treats as absent: it pulls and reads /app/release/irreversible-migrations.txt.
+ARG BURROW_IRREVERSIBLE_MIGRATIONS
+LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
+# The sha256 of deployment/installer/updater/burrow_update.py at this commit
+# (release_labels.py in CI): the host updater replaces itself only with that
+# file, fetched from this image's revision. Empty: no self-update from it.
+ARG BURROW_UPDATER_SHA256
+LABEL burrow.updater.sha256="${BURROW_UPDATER_SHA256}"
 
 # ffmpeg: clip rendering (9:16 crop, burned-in captions, end card) shells
 # out to ffmpeg/ffprobe at runtime. The static build from the `ffmpeg` stage

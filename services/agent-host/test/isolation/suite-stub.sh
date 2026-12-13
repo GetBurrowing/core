@@ -35,6 +35,10 @@ case "$verb" in
     printf '%s\n' "$doc"
     exit "$code"
     ;;
+  pi)
+    # The sandboxed harness's bridge is the real burrow-cli (task 01a2337d).
+    exec /usr/local/bin/burrow-real "$@"
+    ;;
   *)
     echo "suite-stub: unknown verb $verb" >&2
     exit 2

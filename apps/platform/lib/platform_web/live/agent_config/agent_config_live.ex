@@ -35,7 +35,11 @@ defmodule PlatformWeb.AgentConfigLive do
   alias Platform.Repo
   alias PlatformWeb.AgentConfig.{Session, SessionStrip}
 
-  @harness_names %{"claude_code" => "Claude Code", "codex" => "Codex"}
+  @harness_names %{
+    "claude_code" => "Claude Code",
+    "codex" => "Codex",
+    "openai_compatible" => "OpenAI-compatible endpoint"
+  }
 
   # ── mount ──────────────────────────────────────────────────────────
 
@@ -745,6 +749,7 @@ defmodule PlatformWeb.AgentConfigLive do
           <.link
             navigate={~p"/control/#{@agent.slug}"}
             id="agent-config-back"
+            data-native-back="back"
             class="btn btn-ghost btn-sm btn-square"
             aria-label="Back to the agent"
           >

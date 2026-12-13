@@ -77,6 +77,19 @@ defmodule Platform.Tasks.DeployStageBuilder do
   For `fly` strategy:
   - Same as `docker_deploy`
 
+  For `plugin` strategy (task 01a26674) — PUBLISH FIRST, THEN MERGE:
+  - `test_pass` — the publish into the plugin directory
+    (`Platform.Plugins.Directory`), resolved by the platform, never by the
+    agent. A failed package or publish fails the stage and bounces the task
+    before anything reaches the plugin repository's main branch.
+  - one repo-scoped `pr_merged` per repository in the resolved repo set,
+    built by the SAME `repo_gate/2` + `repo_validation/3` helpers as
+    `pr_merge`, so branch / `branch_tip_sha` attribution and
+    `DeployMergeReconciler` work unchanged. The published version is pinned
+    to that recorded tip.
+  - with NO resolved repository, `test_pass` alone: there is no PR to merge.
+    Never an empty validation list.
+
   ## Note on `e2e_behavior`
 
   `e2e_behavior` validations are *task-level* (not produced by deploy strategies).
@@ -97,7 +110,7 @@ defmodule Platform.Tasks.DeployStageBuilder do
 
   alias Platform.Tasks.RepoRef
 
-  @valid_strategy_types ~w(none pr_merge docker_deploy fly skill_driven manual project_files email no_op_wait_for_rollup)
+  @valid_strategy_types ~w(none pr_merge docker_deploy fly skill_driven manual project_files email plugin no_op_wait_for_rollup)
   @valid_merge_methods ~w(squash merge rebase)
 
   # A `pr_merge` repo entry's `"ci"` is a FOUR-STATE fact once you read it
@@ -325,6 +338,33 @@ defmodule Platform.Tasks.DeployStageBuilder do
     }
   end
 
+  # The `plugin` strategy (task 01a26674 stage 3). `test_pass` first: the
+  # platform packages the branch tip and publishes it into the plugin
+  # directory, and resolves this gate itself. The repo-scoped `pr_merged`
+  # gates come from the same helpers `pr_merge` uses. `[]` repos falls into
+  # the lone-`test_pass` arm, so the validation list is never empty.
+  def build_stage(%{"type" => "plugin"} = strategy, position, branch, tips) do
+    config = Map.get(strategy, "config", %{})
+
+    gates =
+      case Map.get(strategy, "repos") do
+        repos when is_list(repos) and repos != [] ->
+          repos
+          |> Enum.map(&repo_gate(&1, config))
+          |> Enum.map(&repo_validation(&1, branch, tips))
+
+        _ ->
+          []
+      end
+
+    %{
+      name: "Deploy: Plugin publish",
+      description: plugin_description(config, length(gates)),
+      position: position,
+      validations: [%{kind: "test_pass"} | gates]
+    }
+  end
+
   # ── Strategy Validation ────────────────────────────────────────────────
 
   @doc """
@@ -339,6 +379,7 @@ defmodule Platform.Tasks.DeployStageBuilder do
       %{"type" => "docker_deploy", "config" => %{"host" => str, "image" => str, ...}}
       %{"type" => "fly", "config" => %{"app" => str, ...}}
       %{"type" => "skill_driven", "skill_id" => str, "config" => %{...}}
+      %{"type" => "plugin", "config" => %{"path_prefix" => str}, "repos" => [...]}  # repos as for pr_merge
       %{"type" => "manual"}
       %{"type" => "none"}
       %{"type" => "no_op_wait_for_rollup"}  # stack member — deploy goes via stack-level PR
@@ -395,6 +436,25 @@ defmodule Platform.Tasks.DeployStageBuilder do
 
       _ ->
         {:error, "email config must be a map"}
+    end
+  end
+
+  # Repos as for `pr_merge`; the only plugin-specific key is the optional
+  # `config.path_prefix` (where plugin folders sit in the repository).
+  def validate_strategy(%{"type" => "plugin"} = strategy) do
+    with :ok <- validate_repos(strategy) do
+      case Map.get(strategy, "config") do
+        nil ->
+          :ok
+
+        config when is_map(config) ->
+          if optional_string?(config["path_prefix"]),
+            do: :ok,
+            else: {:error, "plugin config path_prefix must be a string"}
+
+        _ ->
+          {:error, "plugin config must be a map"}
+      end
     end
   end
 
@@ -980,6 +1040,26 @@ defmodule Platform.Tasks.DeployStageBuilder do
       ),
       if(sender_key, do: "Sender key: #{sender_key}.", else: nil),
       if(count > 0, do: "Recipients: #{count}.", else: nil)
+    ]
+
+    parts |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+  end
+
+  defp plugin_description(config, gate_count) do
+    path_prefix = Map.get(config, "path_prefix")
+
+    parts = [
+      "Publish the task's plugin into the plugin directory, then merge.",
+      "The platform auto-executes the publish — do NOT push test_pass manually.",
+      "It packages the plugin folder at the recorded branch tip (no compile step) and publishes it as an immutable version; test_pass is passed with the version and digest, or failed with a reason, which bounces the task back to in_progress.",
+      if(path_prefix, do: "Plugin folders sit under #{path_prefix}.", else: nil),
+      case gate_count do
+        0 ->
+          "No repository resolved, so there is no PR to merge: test_pass alone completes the deploy."
+
+        n ->
+          "After test_pass passes, open the PR from the task branch in each of the #{n} plugin #{pluralize_repo(n)}; each pr_merged gate closes by webhook when its PR merges. Never hand-pass a pr_merged gate."
+      end
     ]
 
     parts |> Enum.reject(&is_nil/1) |> Enum.join(" ")

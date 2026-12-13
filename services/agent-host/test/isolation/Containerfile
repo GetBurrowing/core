@@ -1,11 +1,22 @@
-# Throwaway systemd-init image for the agent host's isolation test
-# (task 01a10322 stage 2). Built and run on test-host only, never on build-host.
+# Throwaway systemd-init image for the agent host's isolation tests
+# (task 01a10322 stage 2; the sandboxed harness, task 01a2337d stage 3).
+# Built and run on test-host only, never on build-host. Context: services/agent-host.
+#
+# The tools come from the same install-tools.sh and versions.env as the real
+# image, so the sandbox test runs the pinned bun, pi and burrow-cli bridge.
+# `burrow` is a stub for Claude's verbs (suite-stub.sh) and hands `pi` to the
+# real burrow-cli.
 FROM ghcr.io/getburrowing/debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      systemd systemd-sysv dbus tmux util-linux passwd procps curl ca-certificates unzip \
+      systemd systemd-sysv dbus tmux util-linux passwd procps curl ca-certificates unzip xz-utils \
+      bubblewrap sudo git \
     && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash \
-    && chmod 755 /usr/local/bin/bun
-COPY suite-stub.sh /usr/local/bin/burrow
+COPY versions.env /opt/iso/versions.env
+COPY packaging/install-tools.sh packaging/third-party-notices.mjs /opt/iso/packaging/
+RUN sh /opt/iso/packaging/install-tools.sh /opt/iso/versions.env \
+    && mv /usr/local/bin/burrow /usr/local/bin/burrow-real
+COPY test/isolation/suite-stub.sh /usr/local/bin/burrow
+COPY packaging/sudoers-burrow-agents /etc/sudoers.d/burrow-agents
+RUN chmod 0755 /usr/local/bin/burrow && chmod 0440 /etc/sudoers.d/burrow-agents && visudo -cf /etc/sudoers.d/burrow-agents
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

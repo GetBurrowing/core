@@ -24,6 +24,7 @@ import com.koboai.burrow.push.BurrowPush
 import com.koboai.burrow.push.NotificationPresenter
 import com.koboai.burrow.push.PushPayload
 import com.koboai.burrow.shortcuts.ConversationShortcuts
+import com.koboai.burrow.voice.BurrowVoicePlugin
 import com.koboai.burrow.widgets.BriefingRepository
 import com.koboai.burrow.widgets.CountsRepository
 import com.koboai.burrow.widgets.WidgetRefresh
@@ -48,7 +49,8 @@ import java.util.concurrent.Executors
  */
 class MainActivity :
     BridgeActivity(),
-    LaunchRouter.Shell {
+    LaunchRouter.Shell,
+    LoadErrorShell {
     private lateinit var store: InstallStore
     private lateinit var pickerReturn: PickerReturn
     private lateinit var tokens: KeystoreTokenStore
@@ -76,6 +78,8 @@ class MainActivity :
     private val router = LaunchRouter(this)
 
     private var picker: InstallPickerView? = null
+    private val loadError = WebLoadError()
+    private var loadErrorView: WebLoadErrorView? = null
     private lateinit var cover: View
     private lateinit var back: OnBackPressedCallback
 
@@ -86,6 +90,8 @@ class MainActivity :
         tokens = KeystoreTokenStore(SharedPreferencesStore(this, KeystoreTokenStore.PREFS_FILE), AndroidKeyStoreCipher())
         client = AppApiClient(tokens)
         registerPlugin(BurrowNativePlugin::class.java)
+        // The Voice tab's on-device speech (task 01a21e4a); exposed by NativeBridgeExposure.PLUGIN_IDS.
+        registerPlugin(BurrowVoicePlugin::class.java)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
@@ -115,6 +121,14 @@ class MainActivity :
         WidgetRefresh.schedule(this)
         val launchIntent = pendingIntent ?: intent
         pendingIntent = null
+        if (showErrorAfterRecreate) {
+            // A second renderer loss in a row: show the error instead of
+            // loading again (WebLoadError.renderLost), so a page that kills
+            // the renderer never loops.
+            showErrorAfterRecreate = false
+            showLoadError(RetryAction.Relaunch)
+            return
+        }
         router.onLaunch(launchIntent, restored = savedInstanceState != null)
     }
 
@@ -287,6 +301,7 @@ class MainActivity :
         destination: String?,
     ) {
         dismissPicker()
+        dismissLoadError()
         if (currentInstall?.host != install.host) {
             cover.visibility = View.VISIBLE
             bridge.webView.stopLoading()
@@ -482,8 +497,15 @@ class MainActivity :
     }
 
     fun pageFinished(url: String?) {
+        if (loadError.finished(url, currentInstall?.host)) removeLoadErrorView()
+        if (loadError.showing != null) {
+            // WebView's own error page finishing: the native view stays on top.
+            updateBackState()
+            return
+        }
         val host = url?.toUri()?.host?.lowercase()
         if (host != null && host == currentInstall?.host?.lowercase()) {
+            renderLosses = 0
             cover.visibility = View.GONE
             if (clearHistoryOnFinish) {
                 // Back must not walk into the bundled page or another install.
@@ -493,6 +515,76 @@ class MainActivity :
             syncStatusBarWithWebTheme()
         }
         updateBackState()
+    }
+
+    // Load errors
+
+    /** `onReceivedError`: the native error view for a failed main-frame load of the install. */
+    fun loadFailed(
+        url: String?,
+        isMainFrame: Boolean,
+        errorCode: Int,
+    ) {
+        val action = loadError.failed(url, isMainFrame, currentInstall?.host, errorCode) ?: return
+        showLoadError(action)
+    }
+
+    /**
+     * `onRenderProcessGone`: the WebView is dead and must not be touched
+     * again, so the activity is recreated with a new one. The first loss
+     * reloads the install; a second before any page finishes shows the
+     * error view instead ([WebLoadError.renderLost]).
+     */
+    fun renderProcessGone() {
+        if (WebLoadError.renderLost(renderLosses) == RenderLossStep.RECREATE_AND_SHOW_ERROR) {
+            showErrorAfterRecreate = true
+        }
+        renderLosses += 1
+        recreate()
+    }
+
+    private fun showLoadError(action: RetryAction) {
+        removeLoadErrorView()
+        val view = WebLoadErrorView(this, action, this)
+        (bridge.webView.parent as ViewGroup).addView(view, ViewGroup.LayoutParams(MATCH, MATCH))
+        loadErrorView = view
+        // The picker (Switch install) stays above the error view.
+        picker?.bringToFront()
+        updateBackState()
+    }
+
+    private fun removeLoadErrorView() {
+        val view = loadErrorView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        loadErrorView = null
+    }
+
+    /** A new attempt (Retry, a switch, another install): the error view goes. */
+    private fun dismissLoadError() {
+        loadError.retrying()
+        removeLoadErrorView()
+    }
+
+    override fun reloadFailed(url: String) {
+        dismissLoadError()
+        cover.visibility = View.VISIBLE
+        bridge.webView.loadUrl(url)
+    }
+
+    override fun relaunch() {
+        dismissLoadError()
+        val install = currentInstall
+        if (install == null) {
+            startWithSelection()
+        } else {
+            cover.visibility = View.VISIBLE
+            launch(install, null)
+        }
+    }
+
+    override fun finishFailedSignOut() {
+        dismissLoadError()
+        finishSignOut()
     }
 
     // Back
@@ -556,5 +648,12 @@ class MainActivity :
     companion object {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val HANDOFF_GRACE_MS = 15_000L
+
+        /**
+         * Renderer losses since a page of the install last finished. In the
+         * process, not the activity: [renderProcessGone] recreates the activity.
+         */
+        private var renderLosses = 0
+        private var showErrorAfterRecreate = false
     }
 }

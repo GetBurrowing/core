@@ -1,0 +1,8 @@
+{
+  "name": "sheets-plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*_test.mjs"
+  }
+}

@@ -201,7 +201,8 @@ defmodule Platform.Meetings.IntentClassifierOpenQuestionArmTest do
       assert opts == [
                temperature: 0.0,
                max_tokens: 1024,
-               chat_template_kwargs: %{"enable_thinking" => false}
+               chat_template_kwargs: %{"enable_thinking" => false},
+               receive_timeout: 8_000
              ]
 
       # The read point hands decide/1 what it always did: the same prompt,

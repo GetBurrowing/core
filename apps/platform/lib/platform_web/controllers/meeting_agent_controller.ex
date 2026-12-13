@@ -51,6 +51,8 @@ defmodule PlatformWeb.MeetingAgentController do
               Meetings.append_segment(transcript.id, normalize_segment(seg))
             end)
 
+          note_source(room_id, raw, results)
+
           errors = Enum.filter(results, &match?({:error, _}, &1))
 
           if errors == [] do
@@ -128,7 +130,39 @@ defmodule PlatformWeb.MeetingAgentController do
     end
   end
 
+  # Task 01a223a2 stage 3: the source the transcriber reports on each
+  # segment (`metadata.stt_source`), once it has a fallback adapter. A
+  # segment without one reads as `primary`.
+  @stt_sources ~w(primary backup)
+
+  defp stt_source(%{"metadata" => %{"stt_source" => source}}) when source in @stt_sources,
+    do: source
+
+  defp stt_source(_seg), do: nil
+
+  defp note_source(room_name, raw, results) do
+    sources = for {seg, {:ok, _}} <- Enum.zip(raw, results), do: stt_source(seg) || "primary"
+
+    with [_ | _] <- sources,
+         %Meetings.Room{} = room <- Meetings.get_room_by_name(room_name) do
+      Platform.Meetings.ServiceState.segment_source(room, List.last(sources))
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
   defp normalize_segment(seg) do
+    base = do_normalize_segment(seg)
+
+    case stt_source(seg) do
+      nil -> base
+      source -> Map.put(base, "metadata", %{"stt_source" => source})
+    end
+  end
+
+  defp do_normalize_segment(seg) do
     %{
       "participant_identity" => seg["participant_identity"] || seg["identity"],
       "speaker_name" => seg["speaker_name"] || seg["name"],

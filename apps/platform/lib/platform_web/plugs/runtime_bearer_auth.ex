@@ -30,7 +30,16 @@ defmodule PlatformWeb.Plugs.RuntimeBearerAuth do
 
   defp lookup_runtime(token) when is_binary(token) and token != "" do
     hash = AgentRuntime.hash_token(token)
-    Repo.get_by(AgentRuntime, auth_token_hash: hash)
+
+    # A vendor support agent's runtime only while its session is active
+    # (task 01a232d8 stage 3, ADR 0064), whether or not the sweeper has run.
+    case Repo.get_by(AgentRuntime, auth_token_hash: hash) do
+      %AgentRuntime{} = runtime ->
+        if Platform.SupportAccess.runtime_allowed?(runtime), do: runtime, else: nil
+
+      nil ->
+        nil
+    end
   end
 
   defp lookup_runtime(_), do: nil

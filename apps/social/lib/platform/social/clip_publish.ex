@@ -4,11 +4,14 @@ defmodule Platform.Social.ClipPublish do
   Posts retain their explicit `clip_render_id`, media and text from approval;
   sweeps, retries and undo never resolve the clip's latest render.
 
-  `Platform.Social.ClipDecisions.approve_clip/5` writes one approved post per
-  selected account with `publish_after` = the decision time + `window_ms/0`
-  (8s). Nothing publishes before then; inside the window
-  `undo_clip_decision/4` deletes the posts. This server publishes them once
-  the window has closed. There is no client timer and no second approval.
+  Until the B3 clip integration, `ClipDecisions.approve_clip/5` wrote one
+  approved post per selected account with `publish_after` = the decision
+  time + `window_ms/0` (8s). That entry is gone: choosing a clip now writes
+  `draft` posts (`ClipDecisions.draft_clip/5`) with no `publish_after`, and
+  this server never selects them (it takes only `approved` posts). It
+  remains for approved clip posts that earlier releases left in their window
+  or in the database, and `undo_clip_decision/4` still deletes those inside
+  it. There is no client timer and no second approval.
 
   Core has no job runner (no Oban), so this is Social's, shaped like
   `Platform.Social.RateLimit`'s and `Platform.Social.PublishRetry`'s sweeps:
@@ -64,7 +67,7 @@ defmodule Platform.Social.ClipPublish do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Repo
-  alias Platform.Social.{Account, Post, Profile, Publishing}
+  alias Platform.Social.{Account, Clip, Post, Profile, Publishing}
 
   @default_window_ms 8_000
   @default_interval_ms 30_000
@@ -112,9 +115,12 @@ defmodule Platform.Social.ClipPublish do
         on: a.id == po.account_id,
         join: p in Profile,
         on: p.id == a.profile_id,
+        join: c in Clip,
+        on: c.id == po.clip_id,
         where:
-          not is_nil(po.clip_id) and po.status == "approved" and po.publish_after <= ^now and
-            is_nil(po.external_id),
+          po.flow == "legacy" and c.flow == "legacy" and not is_nil(po.clip_id) and
+            po.status == "approved" and
+            po.publish_after <= ^now and is_nil(po.external_id),
         order_by: [asc: po.publish_after, asc: po.id],
         select: {p.org_id, po.id}
       )
@@ -130,7 +136,11 @@ defmodule Platform.Social.ClipPublish do
     Repo.transaction(fn ->
       case Repo.update_all(
              from(po in Post,
-               where: po.id == ^post_id and po.publish_after <= ^now and po.status == "approved"
+               join: c in Clip,
+               on: c.id == po.clip_id,
+               where:
+                 po.id == ^post_id and po.flow == "legacy" and c.flow == "legacy" and
+                   po.publish_after <= ^now and po.status == "approved"
              ),
              set: [publish_after: nil]
            ) do
@@ -150,9 +160,11 @@ defmodule Platform.Social.ClipPublish do
   def next_due(%DateTime{} = now) do
     Repo.one(
       from(po in Post,
+        join: c in Clip,
+        on: c.id == po.clip_id,
         where:
-          not is_nil(po.clip_id) and po.status == "approved" and po.publish_after > ^now and
-            is_nil(po.external_id),
+          po.flow == "legacy" and c.flow == "legacy" and not is_nil(po.clip_id) and
+            po.status == "approved" and po.publish_after > ^now and is_nil(po.external_id),
         select: min(po.publish_after)
       )
     )

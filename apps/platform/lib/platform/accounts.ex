@@ -1,6 +1,8 @@
 defmodule Platform.Accounts do
   import Ecto.Query
 
+  require Logger
+
   alias Ecto.Multi
   alias Platform.Accounts.ThemePreference
   alias Platform.Accounts.User
@@ -181,8 +183,13 @@ defmodule Platform.Accounts do
   @doc """
   Reverse an archive by clearing all three archive columns. Mirrors
   `Platform.Chat.unarchive_space/2`.
+
+  Refuses a self-deleted user (`deleted_at` set) with `{:error, :deleted}`:
+  deletion is irreversible (task 01a1934d stage 2).
   """
-  @spec unarchive_user(User.t()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  @spec unarchive_user(User.t()) :: {:ok, User.t()} | {:error, :deleted | Ecto.Changeset.t()}
+  def unarchive_user(%User{deleted_at: %DateTime{}}), do: {:error, :deleted}
+
   def unarchive_user(%User{} = user) do
     user
     |> User.changeset(%{
@@ -193,9 +200,135 @@ defmodule Platform.Accounts do
     |> Repo.update()
   end
 
+  # ── Self-service deletion (task 01a1934d stage 2) ─────────────────────
+  #
+  # App Store guideline 5.1.1(v). Users are still never hard-deleted (see
+  # above): deletion scrubs, archives and revokes, so attribution rows keep
+  # resolving to an anonymous "Deleted user". Message content in shared
+  # spaces stays; only its authorship is anonymised.
+
+  @deleted_name "Deleted user"
+
+  @doc "The display name a deleted account's row and messages carry."
+  @spec deleted_name() :: String.t()
+  def deleted_name, do: @deleted_name
+
+  @doc """
+  Delete the user's own account, irreversibly. In ONE transaction:
+
+    * refuses `{:error, :sole_admin}` when the user is the only
+      non-archived root admin (`install_admins/0`), and `{:error, :deleted}`
+      for a row already deleted;
+    * scrubs the row: name "Deleted user", email
+      `deleted+<id>@deleted.invalid`, no avatar (`:generated`), and
+      `oidc_sub` `deleted:<id>`, so a later login with the old sub creates a
+      NEW empty user and never finds this one;
+    * archives it (reason "self-deleted", by the user) and stamps
+      `deleted_at`;
+    * revokes every app session, deletes every push device row and every
+      unconsumed app login code (`Platform.Mobile.revoke_all_for_user/1`);
+    * renames the user's chat participant rows and the author snapshot on
+      their messages to "Deleted user" with no avatar. Content stays.
+
+  After the commit, and only when this install manages the bundled
+  pocket-id (`Platform.SignInAdmin.Config.enabled?/0`), the identity under
+  the OLD sub is deleted (`Platform.SignInAdmin.delete_identity_of_deleted_account/1`).
+  A failure there is logged and does not undo the deletion.
+
+  `opts` is reserved; nothing reads it yet.
+  """
+  @spec delete_own_account(User.t(), keyword()) ::
+          {:ok, User.t()} | {:error, :sole_admin | :deleted | :not_found | Ecto.Changeset.t()}
+  def delete_own_account(user, opts \\ [])
+
+  def delete_own_account(%User{id: id}, _opts) do
+    if Platform.UUID.valid?(id), do: delete_own_account_tx(id), else: {:error, :not_found}
+  end
+
+  defp delete_own_account_tx(id) do
+    Repo.transaction(fn ->
+      locked = Repo.one(from(u in User, where: u.id == ^id, lock: "FOR UPDATE"))
+
+      cond do
+        is_nil(locked) -> Repo.rollback(:not_found)
+        locked.deleted_at -> Repo.rollback(:deleted)
+        sole_admin?(locked) -> Repo.rollback(:sole_admin)
+        true -> {scrub_and_revoke!(locked), locked.oidc_sub}
+      end
+    end)
+    |> case do
+      {:ok, {deleted, old_sub}} ->
+        delete_pocket_id_identity(deleted, old_sub)
+        {:ok, deleted}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Whether `user` is the install's only non-archived root admin, the case
+  `delete_own_account/2` refuses with `{:error, :sole_admin}`.
+  """
+  @spec sole_admin?(User.t()) :: boolean()
+  def sole_admin?(%User{id: id}), do: match?([%{id: ^id}], install_admins())
+
+  defp scrub_and_revoke!(%User{id: id} = user) do
+    now = DateTime.utc_now()
+
+    changeset =
+      user
+      |> User.changeset(%{
+        name: @deleted_name,
+        email: "deleted+#{id}@deleted.invalid",
+        avatar_url: nil,
+        avatar_source: :generated,
+        oidc_sub: "deleted:#{id}",
+        archived_at: now,
+        archived_by_user_id: id,
+        archived_reason: "self-deleted"
+      })
+      |> Ecto.Changeset.put_change(:deleted_at, now)
+
+    deleted =
+      case Repo.update(changeset) do
+        {:ok, deleted} -> deleted
+        {:error, changeset} -> Repo.rollback(changeset)
+      end
+
+    Platform.Mobile.revoke_all_for_user(id)
+
+    from(m in Platform.Chat.Message, where: m.author_user_id == ^id)
+    |> Repo.update_all(set: [author_display_name: @deleted_name, author_avatar_url: nil])
+
+    from(p in Platform.Chat.Participant,
+      where: p.participant_type == "user" and p.participant_id == ^id
+    )
+    |> Repo.update_all(set: [display_name: @deleted_name, avatar_url: nil])
+
+    deleted
+  end
+
+  defp delete_pocket_id_identity(%User{id: id}, old_sub) do
+    case Platform.SignInAdmin.delete_identity_of_deleted_account(old_sub) do
+      result when result in [:ok, :skipped] ->
+        :ok
+
+      {:error, _} ->
+        Logger.warning("accounts.delete_own_account.identity_delete_failed suite_user_id=#{id}")
+    end
+  end
+
   @doc """
   The install's root-org admins as `%{id, name}`, earliest membership first.
-  Archived users are excluded. The `id` is the user's principal id.
+  Archived users and vendor support users are excluded. The `id` is the user's principal id.
+
+  Order: membership `inserted_at`, then user `inserted_at`, then user id. Never
+  by membership id: memberships backfilled in one statement share an
+  `inserted_at` and carry random v4 ids, so ordering by that id picked a
+  different admin per install (task 01a1f42d). The final user-id key makes the
+  order deterministic when two users also share an `inserted_at`; it carries no
+  meaning beyond that.
   """
   @spec install_admins() :: [%{id: String.t(), name: String.t()}]
   def install_admins do
@@ -207,8 +340,12 @@ defmodule Platform.Accounts do
         from(m in Platform.Tenancy.OrgMembership,
           join: u in User,
           on: u.id == m.user_id,
-          where: m.org_id == ^org.id and m.role == "admin" and is_nil(u.archived_at),
-          order_by: [asc: m.inserted_at, asc: m.id],
+          # A vendor support user (task 01a1b362, ADR 0059) holds admin only
+          # for a support session and is never the install owner.
+          where:
+            m.org_id == ^org.id and m.role == "admin" and is_nil(u.archived_at) and
+              not u.support_vendor,
+          order_by: [asc: m.inserted_at, asc: u.inserted_at, asc: u.id],
           select: %{id: u.id, name: u.name}
         )
         |> Repo.all()
@@ -216,12 +353,16 @@ defmodule Platform.Accounts do
   end
 
   @doc """
-  The install owner: the earliest non-archived root-org admin (by membership
-  insert time, then id), as `%{id, name}`, or nil when the install has none.
+  The install owner: the first of `install_admins/0` (the earliest non-archived
+  root-org admin by membership insert time, then user insert time, then user
+  id), as `%{id, name}`, or nil when the install has none.
 
-  There is no owner column. This is the one place the rule lives; the Burrow
-  agent's creation, its generated start-file section and the admin tools'
-  audit actor all call it. Read from the database on every call, never cached.
+  There is no owner column. FrictionWatch's default recipient and the admin
+  tools' audit `owner_id` call it. It does NOT decide who owns the Burrow
+  agent: the acting root admin owns the Burrow they create (task 01a19505),
+  and Burrow's start-file Owner line names its runtime's `owner_user_id`
+  (`Platform.Agents.Burrow.admins_section/1`). Read from the database on every
+  call, never cached.
   """
   @spec install_owner() :: %{id: String.t(), name: String.t()} | nil
   def install_owner, do: List.first(install_admins())
@@ -240,12 +381,16 @@ defmodule Platform.Accounts do
   messages, tasks and files stay theirs.
 
   Refuses a user that is not archived with `{:error, :not_archived}` and
-  writes nothing: moving a live identity is not what this is for. A `new_sub`
+  writes nothing: moving a live identity is not what this is for. Refuses a
+  self-deleted user with `{:error, :deleted}` (task 01a1934d stage 2). A `new_sub`
   already held by another user returns `{:error, changeset}` (the unique
   `oidc_sub` constraint) and leaves the row unchanged.
   """
   @spec relink_oidc_identity(User.t(), String.t()) ::
-          {:ok, User.t()} | {:error, :not_archived} | {:error, Ecto.Changeset.t()}
+          {:ok, User.t()} | {:error, :not_archived | :deleted} | {:error, Ecto.Changeset.t()}
+  def relink_oidc_identity(%User{deleted_at: %DateTime{}}, new_sub) when is_binary(new_sub),
+    do: {:error, :deleted}
+
   def relink_oidc_identity(%User{archived_at: %DateTime{}} = user, new_sub)
       when is_binary(new_sub) do
     user

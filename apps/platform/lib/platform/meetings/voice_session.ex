@@ -79,10 +79,11 @@ defmodule Platform.Meetings.VoiceSession do
   message, as before.
   """
 
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, CodexAuth}
   alias Platform.Chat
   alias Platform.Chat.SpaceAccess
   alias Platform.Meetings
+  alias Platform.Meetings.AgentCapabilities
   alias Platform.Meetings.AskFloor
   alias Platform.Meetings.Participant
   alias Platform.Meetings.Room
@@ -121,30 +122,75 @@ defmodule Platform.Meetings.VoiceSession do
 
   @doc """
   The default voice partner: the viewer-visible agent with slug
-  `"meeting-assistant"` (Burrow), or nil.
+  `"meeting-assistant"` (the Voice front door), else the install's Burrow
+  agent (`Platform.Agents.Burrow.get/0`) when the viewer can see it (task
+  01a2239d stage 3), else nil.
+
+  "Visible" is `Chat.dm_agent_candidates/3`, which lists only agents that
+  can answer or could again (task 01a23353): the front door only while it
+  has an agent to relay to, so a front door that cannot answer is never
+  the default.
   """
   @spec default_partner(map()) :: Agent.t() | nil
   def default_partner(user) do
-    user
-    |> visible_agents()
-    |> Enum.find(&(&1.slug == @default_partner_slug))
+    visible = visible_agents(user)
+
+    Enum.find(visible, &(&1.slug == @default_partner_slug)) ||
+      case Platform.Agents.Burrow.get() do
+        %Agent{id: id} -> Enum.find(visible, &(&1.id == id))
+        _ -> nil
+      end
   end
 
   @doc """
   Every agent visible to the viewer, Burrow first, each as
-  `%{agent: agent, reachable?: boolean}`. `reachable?` is
-  `Meetings.voice_reachable?/1`, the same check `invite_agent/3` refuses on.
+  `%{agent: agent, reachable?: boolean, can_answer_turns: :ok | {:error, reason}}`.
+  `reachable?` is `Meetings.voice_reachable?/1`, the same check
+  `invite_agent/3` refuses on; `can_answer_turns` is
+  `AgentCapabilities.can_answer_turns/2` (task 01a23353), which tells an
+  agent whose runtime is offline (`{:error, :runtime_offline}`) from one
+  that can answer.
   """
-  @spec partners(map()) :: [%{agent: Agent.t(), reachable?: boolean()}]
+  @spec partners(map()) :: [
+          %{
+            agent: Agent.t(),
+            reachable?: boolean(),
+            can_answer_turns: :ok | {:error, AgentCapabilities.turns_reason()}
+          }
+        ]
   def partners(user) do
+    credentials = CodexAuth.credentials()
+
     {burrow, others} =
       user
-      |> visible_agents()
+      |> visible_agents(credentials)
       |> Enum.split_with(&(&1.slug == @default_partner_slug))
 
+    # While the front door is listed it fronts the install's Burrow agent,
+    # so that agent is not offered again under it (task 01a2239d, Moore's
+    # audit): one "Burrow" row, not two. Without a front door it stays.
+    others = if burrow == [], do: others, else: reject_install_burrow(others)
+
     Enum.map(burrow ++ others, fn agent ->
-      %{agent: agent, reachable?: Meetings.voice_reachable?(agent) == :ok}
+      %{
+        agent: agent,
+        reachable?: Meetings.voice_reachable?(agent) == :ok,
+        can_answer_turns: AgentCapabilities.can_answer_turns(agent, credentials: credentials)
+      }
     end)
+  end
+
+  defp reject_install_burrow(agents) do
+    case install_burrow() do
+      %Agent{id: id} -> Enum.reject(agents, &(&1.id == id))
+      _ -> agents
+    end
+  end
+
+  defp install_burrow do
+    Platform.Agents.Burrow.get()
+  rescue
+    _ -> nil
   end
 
   @doc """
@@ -555,7 +601,8 @@ defmodule Platform.Meetings.VoiceSession do
     end
   end
 
-  defp visible_agents(user), do: Chat.dm_agent_candidates(user, "")
+  defp visible_agents(user, credentials \\ CodexAuth.credentials()),
+    do: Chat.dm_agent_candidates(user, "", credentials: credentials)
 
   # A live call owns the room; see the moduledoc's shared-room rule. "Live"
   # means an "active" room with a human still in it: a hung-up call leaves the

@@ -607,6 +607,8 @@ defmodule PlatformWeb.LivekitWebhookController do
                 "identity=#{participant["identity"]} participant_id=#{p.id}"
             )
 
+            note_service_presence(room, p, true)
+
             conn |> put_status(:ok) |> json(%{status: "ok", participant_id: p.id})
 
           {:error, reason} ->
@@ -632,6 +634,7 @@ defmodule PlatformWeb.LivekitWebhookController do
                sid: participant["sid"]
              }) do
           {:ok, p} ->
+            note_service_presence(room, p, false)
             conn |> put_status(:ok) |> json(%{status: "ok", participant_id: p.id})
 
           # An older LiveKit session of an identity that has since rejoined
@@ -645,5 +648,21 @@ defmodule PlatformWeb.LivekitWebhookController do
             conn |> put_status(:ok) |> json(%{status: "ignored", reason: "participant not found"})
         end
     end
+  end
+
+  # Task 01a223a2 stage 3: the room's service state hears every join (its
+  # first sight seeds it from Readiness) and the transcriber's own joins and
+  # leaves. Never fails the webhook.
+  defp note_service_presence(room, participant, joined?) do
+    _ = Platform.Meetings.ServiceState.open(room)
+
+    if Meetings.transcriber_participant?(participant),
+      do: Platform.Meetings.ServiceState.transcriber_present(room, joined?)
+
+    :ok
+  rescue
+    error ->
+      Logger.warning("[LiveKit] service state update failed: #{Exception.message(error)}")
+      :ok
   end
 end

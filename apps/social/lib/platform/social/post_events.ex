@@ -5,7 +5,7 @@ defmodule Platform.Social.PostEvents do
   each change.
 
   `record!/3` is called by the write paths themselves (`AgentDrafts`,
-  `Approvals.decide_*`, `Publishing`, `ClipDecisions.approve_clip/5`,
+  `Approvals.decide_*`, `Publishing`, `ClipDecisions.draft_clip/5`,
   `Ideas.request_revision/4`), inside the transaction that changes the
   post, so the entry commits or rolls back with it. It raises on a bad
   entry, which rolls that transaction back: a state change is never logged
@@ -22,7 +22,9 @@ defmodule Platform.Social.PostEvents do
 
   @doc """
   Records `action` on `post` by `actor`. `opts`: `:note`, and for
-  `edited` only, `:body_before` / `:body_after`. The idea is the post's.
+  `edited` only, `:body_before` / `:body_after`; `:version` and `:account_id`
+  (Social Studio) default to the post's own `version` and `account_id`. The
+  idea is the post's.
   Call inside the transaction that wrote the post.
   """
   @spec record!(Post.t(), String.t(), actor(), keyword()) :: PostEvent.t()
@@ -35,7 +37,9 @@ defmodule Platform.Social.PostEvents do
       actor_kind: kind,
       actor_id: id,
       action: action,
-      note: Keyword.get(opts, :note)
+      note: Keyword.get(opts, :note),
+      post_version: Keyword.get(opts, :version, post.version),
+      account_id: Keyword.get(opts, :account_id, post.account_id)
     }
 
     attrs =
@@ -66,6 +70,26 @@ defmodule Platform.Social.PostEvents do
   defp actor_fields({:agent, id}), do: {"agent", id}
   defp actor_fields({:human, id}) when is_binary(id), do: {"human", id}
   defp actor_fields(:system), do: {"system", nil}
+
+  @doc """
+  Which of `post_ids` an agent created: `%{post_id => agent_id}`, from each
+  post's first `created` event whose actor is an agent. Today reads it to mark
+  agent-drafted Studio posts.
+  """
+  @spec created_by_agents([Ecto.UUID.t()]) :: %{Ecto.UUID.t() => Ecto.UUID.t()}
+  def created_by_agents([]), do: %{}
+
+  def created_by_agents(post_ids) do
+    from(e in PostEvent,
+      where:
+        e.post_id in ^post_ids and e.action == "created" and e.actor_kind == "agent" and
+          not is_nil(e.actor_id),
+      order_by: [desc: e.inserted_at, desc: e.id],
+      select: {e.post_id, e.actor_id}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
 
   @doc "A post's events, oldest first."
   @spec list_for_post(Ecto.UUID.t()) :: [PostEvent.t()]

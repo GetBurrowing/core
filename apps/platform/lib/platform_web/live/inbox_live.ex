@@ -162,6 +162,10 @@ defmodule PlatformWeb.InboxLive do
       slot: the person or agent behind a mention, or the task or meeting title
       behind any other row. Both are derived in `init_sections/2` and merged
       one entry per live insert.
+    * **`:update_holds`** (`Inbox.update_hold_states/1`, task 01a24683
+      stage 2) gives each `update_held` row its hold's state, derived and
+      merged the same way, so the row shows the waiting clock, the fault
+      line and the Open Updates action only while they are true.
 
   Decisions recorded here:
 
@@ -290,6 +294,18 @@ defmodule PlatformWeb.InboxLive do
   stays listed until it is answered. Answering sends
   `{:ux_answered, %{message: _}}` here: one toast (no Undo: the answer is
   already in the task log) and a patch back to `/inbox`.
+
+  ## A runtime plugin's item (task 01a25b38 stage 5)
+
+  A row whose `source_type` is `"plugin:<name>"` (published through
+  `Platform.Plugins.Inbox`) carries the plugin's source tag in both lists
+  (`PlatformWeb.Components.PluginSourceTag`). Opening it, from either list,
+  acknowledges it like any row and then patches to `/inbox/plugin/:item_id`
+  (`:plugin_item`), the open item in the detail pane: tag, title, body, a
+  link to the item's url while the plugin is on, and the plugin's off line
+  while it is off. A change the plugin makes while the item is open updates
+  it in place with one polite "Updated by <Plugin>"; a delete turns it into
+  "This item was removed by <Plugin>." with focus on that line.
   """
 
   use PlatformWeb, :live_view
@@ -297,6 +313,7 @@ defmodule PlatformWeb.InboxLive do
   import Ecto.Query, only: [order_by: 3]
   import PlatformWeb.Components.BriefingRow, only: [briefing_row: 1]
   import PlatformWeb.Components.InboxItem, only: [inbox_item: 1]
+  alias PlatformWeb.Components.PluginSourceTag
   import PlatformWeb.Components.MeetingBriefingRow, only: [meeting_briefing_row: 1]
   import PlatformWeb.Components.NotificationState, only: [notification_state_row: 1]
   import PlatformWeb.Components.UxDecisionRow, only: [ux_decision_row: 1]
@@ -373,6 +390,7 @@ defmodule PlatformWeb.InboxLive do
      |> assign(:detail_date, nil)
      |> assign(:meeting_detail_id, nil)
      |> assign(:ux_detail_id, nil)
+     |> assign(:plugin_detail, nil)
      |> assign(:briefing_refresh, 0)
      |> assign(:time_zone, viewer_time_zone(socket))
      |> maybe_toast(open_undo_toast(socket, user_id))}
@@ -402,6 +420,7 @@ defmodule PlatformWeb.InboxLive do
       |> assign(:detail_date, detail_date(socket.assigns.live_action, params["date"]))
       |> assign(:meeting_detail_id, meeting_detail_id(socket.assigns.live_action, params))
       |> assign(:ux_detail_id, ux_detail_id(socket.assigns.live_action, params))
+      |> assign_plugin_detail(socket.assigns.live_action, params)
       |> reload_sections()
 
     case params do
@@ -442,6 +461,71 @@ defmodule PlatformWeb.InboxLive do
   defp ux_detail_id(:ux_decision, %{"finding_id" => id}) when is_binary(id), do: id
   defp ux_detail_id(:ux_decision, _params), do: ""
   defp ux_detail_id(_action, _params), do: nil
+
+  # ── A runtime plugin's item, open (task 01a25b38 stage 5) ────────────
+  #
+  # `/inbox/plugin/:item_id` shows the viewer's own plugin item in the detail
+  # pane: its source tag, title, body and, while the plugin is on, a link to
+  # its url. When the plugin changes the item while it is open (I2) the words
+  # change in place with one polite "Updated by <Plugin>"; when it deletes it
+  # (I4) the pane says "This item was removed by <Plugin>." and focus moves to
+  # that line; while the plugin is off (I8) the item stays readable with its
+  # off line. `@plugin_detail` is `%{id, plugin, item, announce}`, `item` nil
+  # once the row is gone.
+  defp assign_plugin_detail(socket, :plugin_item, %{"item_id" => id}) do
+    user_id = socket.assigns.current_user_id
+
+    case Inbox.get_owned(id, user_id) do
+      %Item{} = item ->
+        case PluginSourceTag.plugin(item) do
+          nil ->
+            assign(socket, :plugin_detail, nil)
+
+          plugin ->
+            assign(socket, :plugin_detail, %{id: id, plugin: plugin, item: item, announce: nil})
+        end
+
+      nil ->
+        # Gone already: keep what this socket knew of it, if anything.
+        case socket.assigns[:plugin_detail] do
+          %{id: ^id} = detail ->
+            assign(socket, :plugin_detail, %{detail | item: nil, announce: nil})
+
+          _ ->
+            assign(socket, :plugin_detail, nil)
+        end
+    end
+  end
+
+  defp assign_plugin_detail(socket, _action, _params), do: assign(socket, :plugin_detail, nil)
+
+  # The open item re-read after the inbox changed (the plugin updated or
+  # deleted it): `Updated by <Plugin>` once when its words changed; a deleted
+  # item turns into the removed line.
+  defp reload_plugin_detail(socket) do
+    case socket.assigns[:plugin_detail] do
+      %{id: id, item: %Item{} = before, plugin: plugin} = detail ->
+        case Inbox.get_owned(id, socket.assigns.current_user_id) do
+          nil ->
+            assign(socket, :plugin_detail, %{detail | item: nil, announce: nil})
+
+          %Item{} = item ->
+            changed? =
+              {item.title, item.body, item.url} != {before.title, before.body, before.url}
+
+            announce = if changed?, do: "Updated by " <> PluginSourceTag.display_name(plugin)
+            assign(socket, :plugin_detail, %{detail | item: item, announce: announce})
+        end
+
+      _ ->
+        socket
+    end
+  end
+
+  # Opening a plugin's row acknowledges it as any row, then shows it here.
+  defp open_plugin_item(socket, %Item{id: id}) do
+    push_patch(socket, to: ~p"/inbox/plugin/#{id}")
+  end
 
   # Opening the question is reading it: mark its row read (it stays listed,
   # `ux_decision` being listed on open). Connected only.
@@ -567,7 +651,8 @@ defmodule PlatformWeb.InboxLive do
      |> update(:briefing_refresh, &(&1 + 1))
      |> reload_sections()
      |> reload_meeting_briefing()
-     |> reload_ux_decision()}
+     |> reload_ux_decision()
+     |> reload_plugin_detail()}
   end
 
   # The UX component answered (it runs in this process): one toast, no Undo
@@ -872,10 +957,13 @@ defmodule PlatformWeb.InboxLive do
 
   def handle_event("open", %{"id" => id} = params, socket) do
     user_id = socket.assigns.current_user_id
-    if is_binary(user_id), do: Inbox.open_item(id, user_id)
+    opened = if is_binary(user_id), do: Inbox.open_item(id, user_id)
 
-    case params["url"] do
-      url when is_binary(url) and url != "" ->
+    case {opened, params["url"]} do
+      {{:ok, %Item{source_type: "plugin:" <> _} = item}, _url} ->
+        {:noreply, open_plugin_item(socket, item)}
+
+      {_opened, url} when is_binary(url) and url != "" ->
         {:noreply, push_navigate(socket, to: url)}
 
       _ ->
@@ -899,6 +987,9 @@ defmodule PlatformWeb.InboxLive do
     result = if is_binary(user_id), do: Inbox.open_item(id, user_id), else: {:error, :not_found}
 
     case result do
+      {:ok, %Item{source_type: "plugin:" <> _} = item} ->
+        open_plugin_item(socket, item)
+
       {:ok, %Item{url: url}} when is_binary(url) and url != "" ->
         push_navigate(socket, to: url)
 
@@ -965,11 +1056,9 @@ defmodule PlatformWeb.InboxLive do
     |> stream(:review_items, Enum.map(review, &decorate/1), dom_id: &row_dom_id/1, reset: true)
     |> stream(:mention_items, Enum.map(mentions, &decorate/1), dom_id: &row_dom_id/1, reset: true)
     |> stream(:meeting_items, Enum.map(meetings, &decorate/1), dom_id: &row_dom_id/1, reset: true)
-    # The phone list (redesign rung 14): one flat stream in `load_items/1`
-    # order, newest first. The three section streams above still feed desktop.
-    |> stream(:inbox_rows, Enum.map(items, &decorate/1), dom_id: &phone_row_dom_id/1, reset: true)
     |> assign(:mention_authors, Inbox.mention_authors(items))
     |> assign(:source_titles, Inbox.source_titles(items))
+    |> assign(:update_holds, Inbox.update_hold_states(items))
     |> assign(:review_count, length(review))
     |> assign(:mention_count, length(mentions))
     |> assign(:meeting_count, length(meetings))
@@ -979,9 +1068,33 @@ defmodule PlatformWeb.InboxLive do
       resolve_mention_labels(mentions, socket.assigns.current_user_id)
     )
     |> assign_briefings(briefings)
+    |> stream_phone_rows(items)
     |> assign_meeting_briefings(meeting_briefings)
     |> assign_ux_decisions(ux_decisions)
     |> prune_selection()
+  end
+
+  # The phone list (redesign rung 14): one flat stream in `load_items/1`
+  # order, newest first. The three section streams above still feed desktop.
+  #
+  # A briefing row's stored `body` is the receipt line counted when the
+  # briefing was delivered, so it can carry items the viewer may no longer
+  # see (a revoked `goals.use`, task 01a1e229 stage 2). The phone row shows
+  # the receipt line `assign_briefings/2` recomputed from `Briefings.view/2`
+  # instead, the same line the desktop row and the briefing page read.
+  defp stream_phone_rows(socket, items) do
+    summaries = Map.new(socket.assigns.briefing_rows, &{&1.id, &1.summary})
+
+    rows =
+      Enum.map(items, fn
+        %Item{kind: "briefing", id: id} = item when is_map_key(summaries, id) ->
+          decorate(%{item | body: Map.fetch!(summaries, id)})
+
+        item ->
+          decorate(item)
+      end)
+
+    stream(socket, :inbox_rows, rows, dom_id: &phone_row_dom_id/1, reset: true)
   end
 
   # ── Briefing rows + the detail pane ────────────────────────────────────
@@ -1462,6 +1575,10 @@ defmodule PlatformWeb.InboxLive do
     |> assign(
       :source_titles,
       Map.merge(socket.assigns.source_titles, Inbox.source_titles([item]))
+    )
+    |> assign(
+      :update_holds,
+      Map.merge(socket.assigns.update_holds, Inbox.update_hold_states([item]))
     )
   end
 

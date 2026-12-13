@@ -1466,6 +1466,51 @@ defmodule Platform.Tasks.TaskTest do
       end
     end
 
+    # Task 01a26674 stage 3: the plugin strategy names its plugin; the same
+    # shape serves a publish and a rollback (`republish_version`).
+    test "changeset accepts a plugin config for a publish and for a rollback", %{project: project} do
+      for config <- [
+            %{"strategy" => "plugin", "name" => "notes"},
+            %{
+              "strategy" => "plugin",
+              "name" => "notes",
+              "path" => "plugins/notes",
+              "source_repo" => "example/plugins",
+              "republish_version" => "0.1.0"
+            }
+          ] do
+        changeset =
+          Task.changeset(%Task{}, %{
+            project_id: project.id,
+            title: "Plugin deploy",
+            deploy_target_config: config
+          })
+
+        assert changeset.valid?, inspect(errors_on(changeset))
+      end
+    end
+
+    test "changeset refuses a plugin config with a missing or bad name", %{project: project} do
+      for {config, expected} <- [
+            {%{"strategy" => "plugin"}, "must name the plugin"},
+            {%{"strategy" => "plugin", "name" => "Bad-Name"}, "plugin config name"},
+            {%{"strategy" => "plugin", "name" => nil}, "plugin config name"},
+            {%{"strategy" => "plugin", "name" => "notes", "republish_version" => 1},
+             "republish_version must be a string"}
+          ] do
+        changeset =
+          Task.changeset(%Task{}, %{
+            project_id: project.id,
+            title: "Plugin deploy",
+            deploy_target_config: config
+          })
+
+        refute changeset.valid?, "expected #{inspect(config)} to be refused"
+        assert %{deploy_target_config: [msg]} = errors_on(changeset)
+        assert msg =~ expected
+      end
+    end
+
     # Task 01a0cf21 stage 6: an email config must name its account, sender
     # key and at least one recipient — a config missing any of them could
     # only fail at deploy time, so it is refused at write time.

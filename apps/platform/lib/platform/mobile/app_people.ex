@@ -42,6 +42,7 @@ defmodule Platform.Mobile.AppPeople do
   alias Platform.Chat
   alias Platform.Chat.Message
   alias Platform.Chat.Participant
+  alias Platform.Chat.PeopleVisible
   alias Platform.Chat.Space
   alias Platform.Mobile.AppEntities
   alias Platform.Repo
@@ -145,14 +146,17 @@ defmodule Platform.Mobile.AppPeople do
         join: p in Participant,
         on: p.id == m.participant_id,
         join: s in Space,
+        as: :space,
         on: s.id == m.space_id,
         where:
           p.participant_type == "user" and p.participant_id == ^user_id and
-            s.kind in ["dm", "group"] and is_nil(s.archived_at) and is_nil(m.deleted_at) and
+            is_nil(s.archived_at) and is_nil(m.deleted_at) and
             m.inserted_at >= ^since,
         distinct: true,
         select: m.space_id
       )
+      # DMs and groups by the one people-visible rule (task 01a246e2 stage 2).
+      |> PeopleVisible.scope(kinds: PeopleVisible.kinds() -- ["channel"], marker: false)
 
     activity =
       from(m in Message,

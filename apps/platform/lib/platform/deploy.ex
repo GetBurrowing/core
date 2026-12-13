@@ -24,6 +24,13 @@ defmodule Platform.Deploy do
       delivers after commit and resolves `test_pass`. See
       `Platform.Deploy.Email`.
 
+    * `"plugin"` — publishes the task's plugin into the plugin directory
+      (`Platform.Plugins.Directory`), or rolls it back by republishing an
+      earlier version. Runs inside the plan engine's transaction, so it only
+      QUEUES the request (`Platform.Deploy.Plugin.enqueue/3`);
+      `Platform.Plugins.Directory.Publisher` does the work after commit and
+      resolves `test_pass`.
+
   ## Adding a strategy
 
   1. Add a `dispatch/3` clause below that pattern-matches on the
@@ -100,6 +107,25 @@ defmodule Platform.Deploy do
     :exit, reason ->
       Logger.error(
         "[Deploy.dispatch] email handler exited for task #{task.id}: #{inspect(reason)}"
+      )
+
+      :ok
+  end
+
+  def dispatch(%Task{} = task, %{"type" => "plugin"} = strategy, %Stage{} = deploy_stage) do
+    _ = Platform.Deploy.Plugin.enqueue(task, strategy, deploy_stage)
+    :ok
+  rescue
+    e ->
+      Logger.error(
+        "[Deploy.dispatch] plugin handler crashed for task #{task.id}: " <> Exception.message(e)
+      )
+
+      :ok
+  catch
+    :exit, reason ->
+      Logger.error(
+        "[Deploy.dispatch] plugin handler exited for task #{task.id}: #{inspect(reason)}"
       )
 
       :ok

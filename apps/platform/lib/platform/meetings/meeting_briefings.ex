@@ -907,8 +907,15 @@ defmodule Platform.Meetings.MeetingBriefings do
       %{deleted_at: %DateTime{}} ->
         "This task was removed."
 
+      # The task is in another project than the meeting: either the meeting
+      # moved (task 01a23c2b) and the task stayed, or the task itself was
+      # moved. Nothing stored tells the two apart, so the line names where
+      # the task is, which is true of both.
       %{project_id: project_id} when project_id != meeting.project_id ->
-        "This task moved to another project."
+        case project_id && Platform.Tasks.get_project(project_id) do
+          %{name: name} when is_binary(name) and name != "" -> "This task stays in #{name}."
+          _ -> "This task moved to another project."
+        end
 
       %{status: status} ->
         "Filed task · " <> status

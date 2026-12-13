@@ -17,14 +17,15 @@ defmodule Platform.Agents.Burrow do
   `ensure/2` creates, or reuses, the ONE native agent named "Burrow" (slug
   `burrow`) and starts it. The harness follows the connect option
   (`harness_for/1`): ChatGPT (Codex) runs `codex`; an API key and a Claude Pro
-  or Max subscription run `claude_code`. A Burrow that is already running keeps
+  or Max subscription run `claude_code`; an OpenAI-compatible endpoint runs
+  `openai_compatible` (task 01a2337d). A Burrow that is already running keeps
   its harness; one that is not running and runs a different harness is
   stopped, switched (`NativeAgents.set_harness/2`) and started, which also
   covers an unconnected Burrow left by older code that created it at boot.
   Whatever the harness, its instructions file carries the role and the setup
   guide (`identity_template/2`).
 
-  Creation goes through `Platform.Agents.NativeAgents.create/2` and so through
+  Creation goes through `Platform.Agents.NativeAgents.create/3` and so through
   `Platform.Federation.provision_agent_runtime/3`: on an empty install Burrow
   is the first external agent and takes `metadata.first_agent_grant`. There is
   no second grant path.
@@ -35,7 +36,7 @@ defmodule Platform.Agents.Burrow do
   ## Default roles
 
   `ensure/2` pins Burrow to each of `default_roles/0` (`historian`,
-  `meeting_scribe`, `meeting_producer`, `triage_officer`) that NO agent holds,
+  `meeting_scribe`, `triage_officer`) that NO agent holds,
   through `Platform.Roles.assign_role/2`, so historian curation (org-page
   writes, starting with `org/page/identity.md` in the setup guide) and the
   meeting roles work from the first run (task 01a19aa4 stage 2). A role
@@ -45,24 +46,32 @@ defmodule Platform.Agents.Burrow do
 
   ## Owner and admins
 
-  The owner is `Platform.Accounts.install_owner/0` (the earliest non-archived
-  root-org admin); admins are `Platform.Accounts.install_admins/0`. `admins_section/0` reads them from the database
-  each time and renders name and principal id (the user id). `start_files/1`
-  in `NativeAgents` appends that section to Burrow's instructions file, so
-  every `agent.start` carries the current list and a removed admin is gone at
-  the next start. The section is generated, never stored.
+  The owner is the user in Burrow's runtime `owner_user_id`: the root admin
+  who created it (task 01a19505), or whoever it was transferred to
+  (`NativeAgents.transfer_owner/4`). It is NOT `Platform.Accounts.install_owner/0`
+  (task 01a1f42d). Admins are `Platform.Accounts.install_admins/0`.
+  `admins_section/1` reads both from the database each time and renders name
+  and principal id (the user id); an owner who is not an admin is named and
+  marked as such, never dropped. `start_files/1` in `NativeAgents` appends that
+  section to Burrow's instructions file, so every `agent.start` carries the
+  current owner and list, and a removed admin is gone at the next start. The
+  section is generated, never stored.
   """
 
   require Logger
 
   alias Platform.AgentHost
-  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
+  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents, NativeLogin}
   alias Platform.Agents.Burrow.Starter
   alias Platform.Roles
 
+  # The one list of harnesses, read from `AgentRuntime` at compile time, so
+  # `ensure/2` never carries a second literal that can fall behind it.
+  @managed_harnesses AgentRuntime.valid_harnesses()
+
   @name "Burrow"
   @slug "burrow"
-  @default_roles ~w(historian meeting_scribe meeting_producer triage_officer)
+  @default_roles ~w(historian meeting_scribe triage_officer)
 
   @doc "The roles `ensure/2` gives Burrow when no agent holds them."
   @spec default_roles() :: [String.t()]
@@ -76,6 +85,7 @@ defmodule Platform.Agents.Burrow do
   def harness_for(:codex), do: "codex"
   def harness_for(:api_key), do: "claude_code"
   def harness_for(:claude_subscription), do: "claude_code"
+  def harness_for(:openai_compatible), do: "openai_compatible"
 
   @doc "The Burrow agent's runtime harness, or nil."
   @spec harness(Agent.t() | nil) :: String.t() | nil
@@ -108,13 +118,100 @@ defmodule Platform.Agents.Burrow do
   first, then stopped, moved to `harness` (a running one too) and started, so
   its next `agent.start` carries no starter key. That is why a running starter
   Burrow, unlike any other running Burrow, is restarted here.
+
+  `owner_id` is the root admin acting right now (ConnectAiLive's signed-in
+  user, task 01a19505), so a create here is audited with them as its actor
+  (`NativeAgents.create/3`, path `"connect_ai"`).
   """
   @spec ensure(binary(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
-  def ensure(owner_id, harness) when is_binary(owner_id) and harness in ~w(claude_code codex) do
+  def ensure(owner_id, harness)
+      when is_binary(owner_id) and harness in @managed_harnesses do
     owner_id
     |> ensure_or_leave_starter(harness, get())
     |> assign_default_roles()
+    |> ensure_front_door()
   end
+
+  @doc """
+  Put Burrow on an OpenAI-compatible endpoint (task 01a2337d stage 4), for
+  `owner_id` as the actor: the "Save" of Connect your AI, called only after
+  the connection test passed (`Platform.Agents.EndpointCheck`).
+
+  Unlike `ensure/2` it never starts Burrow before the endpoint is stored (an
+  `openai_compatible` start without one is refused by the agent host), and
+  it moves a Burrow already running on another harness, because the owner
+  chose this endpoint explicitly. In order: create Burrow without starting
+  it, or retire it from the starter allowance, or stop it and switch its
+  harness; store the endpoint on its runtime
+  (`NativeAgents.set_endpoint/2`); store the key in the Vault
+  (`NativeLogin.put_endpoint_key/3`), or remove a saved one when `key` is
+  nil; then `AgentHost.restart_agent/1`. Default roles and the Voice front
+  door follow as for `ensure/2`.
+  """
+  @spec connect_endpoint(binary(), %{String.t() => String.t()}, String.t() | nil) ::
+          {:ok, Agent.t()} | {:error, term()}
+  def connect_endpoint(owner_id, endpoint, key) when is_binary(owner_id) do
+    harness = harness_for(:openai_compatible)
+
+    with {:ok, agent} <- endpoint_agent(owner_id, harness, get()),
+         {:ok, _runtime} <- NativeAgents.set_endpoint(agent, endpoint),
+         :ok <- put_or_remove_key(owner_id, agent, key) do
+      # Not connected to a host is not an error here, as in `start/1`.
+      _ = AgentHost.restart_agent(agent)
+      {:ok, agent} |> assign_default_roles() |> ensure_front_door()
+    end
+  end
+
+  defp endpoint_agent(owner_id, harness, nil) do
+    case NativeAgents.create(owner_id, %{name: @name, harness: harness},
+           actor: owner_id,
+           path: "connect_ai"
+         ) do
+      {:ok, agent, _runtime} ->
+        {:ok, agent}
+
+      {:error, reason} ->
+        # Lost a race with another tab: move the agent the winner made.
+        case get() do
+          %Agent{} = agent -> endpoint_agent(owner_id, harness, agent)
+          nil -> {:error, reason}
+        end
+    end
+  end
+
+  defp endpoint_agent(_owner_id, harness, %Agent{} = agent) do
+    if Starter.active?(agent), do: {:ok, _} = Starter.retire(agent)
+
+    if harness(agent) == harness do
+      {:ok, agent}
+    else
+      _ = AgentHost.stop_agent(agent)
+
+      case NativeAgents.set_harness(agent, harness) do
+        {:ok, _runtime} -> {:ok, agent}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp put_or_remove_key(owner_id, agent, nil),
+    do: NativeLogin.remove_endpoint_key(owner_id, agent)
+
+  defp put_or_remove_key(owner_id, agent, key),
+    do: NativeLogin.put_endpoint_key(owner_id, agent, key)
+
+  # Every install that connects AI also gets the Voice front door (task
+  # 01a2239d stage 3). Its failure never fails connecting Burrow.
+  defp ensure_front_door({:ok, %Agent{}} = ok) do
+    case Platform.Meetings.VoiceFrontDoor.ensure_agent() do
+      {:ok, _front_door} -> :ok
+      {:error, reason} -> Logger.warning("[Burrow] front door not ensured: #{inspect(reason)}")
+    end
+
+    ok
+  end
+
+  defp ensure_front_door(other), do: other
 
   defp ensure_or_leave_starter(owner_id, harness, agent) do
     if Starter.active?(agent),
@@ -126,6 +223,9 @@ defmodule Platform.Agents.Burrow do
   Create Burrow on the starter key for `owner_id`, mark it, and start it.
   `{:ok, agent}` for the one that exists when any Burrow already does (nothing
   is changed), `{:error, :no_starter_key}` without a configured key.
+
+  `owner_id` is the admin signing in (`Starter.provision/1`), and the create
+  is audited with them as its actor (path `"starter"`).
   """
   @spec ensure_starter(binary()) :: {:ok, Agent.t()} | {:error, term()}
   def ensure_starter(owner_id) when is_binary(owner_id) do
@@ -133,10 +233,13 @@ defmodule Platform.Agents.Burrow do
          nil <- get() do
       # The mark goes on before the first start, so that start carries the key.
       with {:ok, agent, _runtime} <-
-             NativeAgents.create(owner_id, %{name: @name, harness: harness_for(:api_key)}),
+             NativeAgents.create(owner_id, %{name: @name, harness: harness_for(:api_key)},
+               actor: owner_id,
+               path: "starter"
+             ),
            {:ok, agent} <- Starter.activate(agent),
            {:ok, agent} <- start(agent) do
-        assign_default_roles({:ok, agent})
+        {:ok, agent} |> assign_default_roles() |> ensure_front_door()
       else
         # Lost a race with another sign-in: the winner's Burrow is ours.
         {:error, reason} -> existing_or_error(reason)
@@ -184,7 +287,10 @@ defmodule Platform.Agents.Burrow do
   end
 
   defp create(owner_id, harness) do
-    case NativeAgents.create(owner_id, %{name: @name, harness: harness}) do
+    case NativeAgents.create(owner_id, %{name: @name, harness: harness},
+           actor: owner_id,
+           path: "connect_ai"
+         ) do
       {:ok, agent, _runtime} ->
         start(agent)
 
@@ -254,19 +360,14 @@ defmodule Platform.Agents.Burrow do
   @doc "Root-org admins as `%{id, name}`; see `Platform.Accounts.install_admins/0`."
   defdelegate admins, to: Platform.Accounts, as: :install_admins
 
-  @doc "The install owner; see `Platform.Accounts.install_owner/0`."
-  defdelegate owner, to: Platform.Accounts, as: :install_owner
-
-  @doc "The generated owner / admins section appended to Burrow's instructions file."
-  @spec admins_section() :: String.t()
-  def admins_section do
+  @doc """
+  The generated owner / admins section appended to `agent`'s (Burrow's)
+  instructions file. The Owner line names the runtime's `owner_user_id`.
+  """
+  @spec admins_section(Agent.t() | nil) :: String.t()
+  def admins_section(agent) do
     admins = admins()
-
-    owner_line =
-      case admins do
-        [o | _] -> "- Owner: #{o.name} (principal #{o.id})"
-        [] -> "- Owner: none"
-      end
+    owner_line = owner_line(runtime_owner(agent), admins)
 
     admin_lines =
       case admins do
@@ -284,6 +385,28 @@ defmodule Platform.Agents.Burrow do
 
     #{Enum.join(admin_lines, "\n")}
     """
+  end
+
+  defp runtime_owner(agent) do
+    case NativeAgents.get_managed_runtime(agent) do
+      %AgentRuntime{owner_user_id: id} when is_binary(id) -> {id, Platform.Accounts.get_user(id)}
+      _ -> nil
+    end
+  end
+
+  defp owner_line(nil, _admins), do: "- Owner: none recorded on this agent's runtime"
+
+  defp owner_line({id, nil}, _admins),
+    do: "- Owner: principal #{id}, which is no longer a user of this install"
+
+  defp owner_line({id, user}, admins) do
+    base = "- Owner: #{user.name} (principal #{id})"
+
+    cond do
+      user.archived_at -> base <> ". This user is archived and is not an admin of this install."
+      Enum.any?(admins, &(&1.id == id)) -> base
+      true -> base <> ". This user is not an admin of this install."
+    end
   end
 
   @doc """

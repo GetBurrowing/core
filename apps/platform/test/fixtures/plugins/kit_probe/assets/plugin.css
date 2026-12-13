@@ -1,0 +1,21 @@
+/* Outside of the kit blocks only (rule zero, amended). */
+
+/* The page host scrolls a plugin page taller than the viewport. This root
+   still scrolls itself (it fills the main area and scrolls inside it), which
+   stays allowed: it must not produce a second scroll. */
+.kit-probe {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 1rem;
+}
+
+.kit-probe-title {
+  font-size: 1.5rem;
+  font-weight: var(--font-weight-bold);
+  margin-bottom: 1rem;
+}
+
+.kit-probe-section {
+  margin-bottom: 2rem;
+}

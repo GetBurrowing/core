@@ -77,6 +77,7 @@ defmodule PlatformWeb.AuthController do
   # Not a route: a marker in the signed session that the callback resolves, once
   # the user exists, to the Getting started conversation (`Burrow.Starter`).
   @starter_landing "/setup/getting-started"
+  @passkey_add_landing "/settings?passkey=add"
 
   # Where the hand-over sign-in lands. With a starter key configured the first
   # screen is the Getting started conversation, whose path needs the owner and
@@ -130,6 +131,7 @@ defmodule PlatformWeb.AuthController do
       conn
       |> clear_handover_continuation(purpose)
       |> put_session(:oidc_session_params, session_params)
+      |> delete_session(:signed_in_with_email_code)
       |> put_landing(purpose)
       |> LoginOrigin.capture()
       |> redirect(external: handover_url(url, code, interaction))
@@ -163,7 +165,11 @@ defmodule PlatformWeb.AuthController do
   end
 
   defp put_landing(conn, :invite), do: delete_session(conn, :post_login_path)
-  defp put_landing(conn, {:setup_code, purpose}), do: put_landing(conn, purpose)
+
+  # Task 01a1e58b stage 3: a sign-in by emailed code (`/auth/sign-in`) is
+  # marked so the callback lands on the add-a-passkey prompt in Settings.
+  defp put_landing(conn, {:setup_code, purpose}),
+    do: conn |> put_landing(purpose) |> put_session(:signed_in_with_email_code, true)
 
   defp handover_invalid(conn) do
     conn
@@ -199,8 +205,12 @@ defmodule PlatformWeb.AuthController do
   end
 
   defp start_provider_login(conn) do
-    # An ordinary login never inherits an abandoned hand-over's landing.
-    conn = delete_session(conn, :post_login_path)
+    # An ordinary login never inherits an abandoned hand-over's landing, nor
+    # an abandoned email-code login's add-a-passkey landing.
+    conn =
+      conn
+      |> delete_session(:post_login_path)
+      |> delete_session(:signed_in_with_email_code)
 
     :telemetry.execute(
       [:platform, :auth, :login],
@@ -313,10 +323,10 @@ defmodule PlatformWeb.AuthController do
       # clearing it after would be a `put_session` on an already-sent conn.
       |> delete_session(:oidc_session_params)
       |> delete_session(:post_login_path)
+      |> delete_session(:signed_in_with_email_code)
       |> delete_session(PlatformWeb.ReturnPath.session_key())
       |> put_session(:current_user_id, user.id)
       |> maybe_put_id_token(auth)
-      |> maybe_put_end_session_endpoint(session_params)
       |> land_game_or_callback(result, post_login_path(conn, user))
     else
       false ->
@@ -347,11 +357,22 @@ defmodule PlatformWeb.AuthController do
   # never from a parameter, so this is not an open redirect. Without a
   # hand-over landing, the local return path `RequireAuth` stored (task
   # 01a1ccd4), re-checked by `PlatformWeb.ReturnPath.safe/1`.
+  #
+  # Task 01a1e58b stage 3: a sign-in by emailed code (the session carries
+  # `:signed_in_with_email_code`) lands on `@passkey_add_landing` instead,
+  # unless a hand-over landing applies. A game login never reaches this path's
+  # result (`land_game_or_callback/3` sends it to its game first).
   defp post_login_path(conn, user) do
-    if Platform.Gaming.enabled?() do
-      "/play"
-    else
-      workspace_post_login_path(conn, user)
+    cond do
+      get_session(conn, :signed_in_with_email_code) == true and
+          get_session(conn, :post_login_path) not in [@connect_landing, @starter_landing] ->
+        @passkey_add_landing
+
+      Platform.Gaming.enabled?() ->
+        "/play"
+
+      true ->
+        workspace_post_login_path(conn, user)
     end
   end
 
@@ -432,13 +453,19 @@ defmodule PlatformWeb.AuthController do
 
   @app_callback_url "burrow://auth/callback"
 
+  # The app's web view lands here only after an email-code sign-in (task
+  # 01a1e58b stage 3); every other app login keeps its ordinary landing.
+  defp app_landing(@passkey_add_landing), do: @passkey_add_landing
+  defp app_landing(_full_path), do: nil
+
   defp land_callback(
          conn,
          %ExternalAdmission.Result{state: :full, user: user} = result,
          full_path
        ) do
     with challenge when is_binary(challenge) <- get_session(conn, :app_challenge),
-         {:ok, code} <- Mobile.issue_exchange_code(user, challenge) do
+         {:ok, code} <-
+           Mobile.issue_exchange_code(user, challenge, landing: app_landing(full_path)) do
       conn
       |> delete_session(:app_challenge)
       |> LoginOrigin.clear()
@@ -468,6 +495,31 @@ defmodule PlatformWeb.AuthController do
         |> delete_session(:app_challenge)
         |> put_session(:current_user_id, user.id)
         |> redirect(to: Mobile.safe_return_path(params["to"]))
+
+      {:error, :invalid_code} ->
+        conn
+        |> put_status(:unauthorized)
+        |> text("Sign-in link is invalid or has expired")
+    end
+  end
+
+  @doc """
+  Redeem a vendor support sign-in code (task 01a1b362 stage 1, ADR 0059) the
+  way `app_handoff/2` redeems a handoff code: renew the session, then write
+  `:current_user_id`, `:support_session_id` and the `live_socket_id` the
+  sweeper disconnects when the session ends. Every refusal (unknown, used or
+  expired code, ended session, switch off) answers the same 401 text. The
+  code is never echoed or logged.
+  """
+  def support(conn, params) do
+    case Platform.SupportAccess.consume_sign_in_code(params["code"]) do
+      {:ok, user, session} ->
+        conn
+        |> configure_session(renew: true)
+        |> put_session(:current_user_id, user.id)
+        |> put_session(:support_session_id, session.id)
+        |> put_session(:live_socket_id, Platform.SupportAccess.live_socket_id(session.id))
+        |> redirect(to: "/")
 
       {:error, :invalid_code} ->
         conn
@@ -638,7 +690,6 @@ defmodule PlatformWeb.AuthController do
 
   def logout(conn, _params) do
     id_token_hint = get_session(conn, :oidc_id_token)
-    end_session_endpoint = get_session(conn, :oidc_end_session_endpoint)
     user_id = get_session(conn, :current_user_id)
 
     :telemetry.execute(
@@ -652,9 +703,15 @@ defmodule PlatformWeb.AuthController do
       }
     )
 
-    conn
-    |> configure_session(drop: true)
-    |> redirect(external: OIDC.logout_url(id_token_hint, end_session_endpoint))
+    conn = configure_session(conn, drop: true)
+
+    # RP-initiated logout only to an end_session_endpoint the provider
+    # published. With none, the sign-out ends on the login page, where the
+    # path through the provider would have landed anyway.
+    case OIDC.end_session_endpoint() do
+      {:ok, endpoint} -> redirect(conn, external: OIDC.logout_url(id_token_hint, endpoint))
+      :none -> redirect(conn, to: ~p"/auth/login")
+    end
   end
 
   # -- Telemetry helpers --
@@ -715,19 +772,6 @@ defmodule PlatformWeb.AuthController do
     case extract_id_token(auth) do
       nil -> delete_session(conn, :oidc_id_token)
       id_token -> put_session(conn, :oidc_id_token, id_token)
-    end
-  end
-
-  # Store the provider's end_session_endpoint from the OIDC discovery doc so
-  # logout_url/2 doesn't need to guess the path (works for any OIDC provider).
-  defp maybe_put_end_session_endpoint(conn, session_params) do
-    endpoint =
-      get_in(session_params, [:openid_configuration, "end_session_endpoint"]) ||
-        get_in(session_params, ["openid_configuration", "end_session_endpoint"])
-
-    case endpoint do
-      nil -> conn
-      url -> put_session(conn, :oidc_end_session_endpoint, url)
     end
   end
 

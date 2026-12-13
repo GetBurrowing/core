@@ -19,6 +19,7 @@ defmodule PlatformWeb.TranscriptController do
   use PlatformWeb, :controller
 
   alias Platform.Meetings
+  alias Platform.Meetings.TranscriptGap
 
   @doc """
   Download a transcript as a formatted plain text file.
@@ -56,13 +57,19 @@ defmodule PlatformWeb.TranscriptController do
 
   # -- Private ---------------------------------------------------------------
 
-  defp format_transcript(%{segments: segments} = _transcript) when is_list(segments) do
+  @doc false
+  # Public for the gap-marker export test (task 01a223a2 stage 3).
+  def format_transcript(%{segments: segments} = _transcript) when is_list(segments) do
     segments
     |> Enum.map(&format_segment/1)
     |> Enum.join("\n")
   end
 
-  defp format_transcript(_), do: ""
+  def format_transcript(_), do: ""
+
+  # A gap marker (task 01a223a2 stage 3), in the design canvas wording.
+  defp format_segment(%{"kind" => "gap"} = segment),
+    do: "[#{format_timestamp(segment["start_time"])}] #{TranscriptGap.marker_line(segment)}"
 
   defp format_segment(segment) do
     speaker = segment["speaker_name"] || segment["participant_identity"] || "Unknown"

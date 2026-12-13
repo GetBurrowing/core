@@ -9,8 +9,15 @@ Commands:
                         (exit 2 with the same error lines if the manifest is invalid).
   render <manifest> --out <dir> [--target <install.target>] [--reuse-secrets <secrets.env>]
          [--customer-secrets <file>] [--registry-auth <config.json>]
+         [--host-files-ref <40-hex sha>] [--host-files-url-base <https url>]
                         write the install files; print the file list and the secret
-                        NAMES (never a value).
+                        NAMES (never a value). A render with vendor support access
+                        (and images not preloaded) fetches its static host scripts at
+                        first boot from core commit --host-files-ref (default: the
+                        CORE_REF file next to burrow_install, else git HEAD), each
+                        pinned by sha256 in user-data; --host-files-url-base (https
+                        only) points a fork at its own raw-file host. See
+                        burrow_install/host_files.py.
   setup <command> ...   the agent-driven setup CLI (init, status, run, secret,
                         teardown); see burrow_install/setup/cli.py and
                         deployment/installer/mac/README.md.
@@ -25,6 +32,15 @@ Commands:
                         document, never the link or the key. With --durable-link-file it also
                         fetches the owner's 14-day /auth/link URL from core into that file. Exit 0 ok, 1 pocket-id
                         unreachable or erroring, 2 usage. See burrow_install/bootstrap.py.
+  support enable-host --manifest <m> --reuse-secrets <secrets.env> [--registry-auth <json>]
+         [--install-root /opt/burrow] [--dry-run]
+                        render ONLY the vendor support env and host files of the manifest's
+                        [support] block onto a RUNNING install (as root on its host), then
+                        run bin/burrow-support-setup and recreate core-platform. Idempotent.
+                        Reads no secrets: its compose comparison needs none, so no
+                        --customer-secrets. --reuse-secrets and --registry-auth are
+                        retained for existing runbooks and are not consumed.
+                        See burrow_install/support.py.
   redact <render-dir> --out <dir>
                         copy a render with every secret value replaced by
                         ``<secret:NAME>``, so two renders can be diffed safely.
@@ -33,7 +49,7 @@ Commands:
 import argparse
 import sys
 
-from . import registry
+from . import registry, support
 from .manifest import ManifestLoadError, load
 from .render import DEFAULT_TARGET, TARGETS, RenderError, redact_dir, render
 from .validate import validate, warnings
@@ -80,6 +96,27 @@ def _parser():
     cmd.add_argument("--reuse-secrets", metavar="SECRETS_ENV")
     cmd.add_argument("--customer-secrets", metavar="FILE")
     cmd.add_argument("--registry-auth", metavar="CONFIG_JSON")
+    cmd.add_argument("--host-files-ref", metavar="SHA")
+    cmd.add_argument("--host-files-url-base", metavar="HTTPS_URL")
+    # Tests and comparisons only: keep the host scripts inline in user-data.
+    cmd.add_argument("--host-files-inline", action="store_true", help=argparse.SUPPRESS)
+
+    cmd = sub.add_parser("support", help="vendor support access on a running install")
+    support_sub = cmd.add_subparsers(dest="support_command", required=True)
+    cmd = support_sub.add_parser("enable-host", help="render the support pieces onto this host")
+    cmd.add_argument("--manifest", required=True)
+    # Retained for existing runbooks; enable-host reads neither (support.enable_host).
+    cmd.add_argument(
+        "--reuse-secrets",
+        required=True,
+        metavar="SECRETS_ENV",
+        help="retained, not consumed",
+    )
+    cmd.add_argument("--registry-auth", metavar="CONFIG_JSON", help="retained, not consumed")
+    cmd.add_argument("--install-root", default="/opt/burrow")
+    # Tests and image staging only: write under this directory instead of /.
+    cmd.add_argument("--fs-root", default="/", help=argparse.SUPPRESS)
+    cmd.add_argument("--dry-run", action="store_true", help="print the changes, make none")
 
     cmd = sub.add_parser("redact", help="copy a render with secret values replaced")
     cmd.add_argument("render_dir")
@@ -115,6 +152,19 @@ def main(argv=None):
     manifest = _load_valid(args.manifest, sys.stdout)
     if manifest is None:
         return EXIT_INVALID
+    if args.command == "support":
+        try:
+            return support.enable_host(
+                manifest,
+                args.reuse_secrets,
+                registry_auth=args.registry_auth,
+                install_root=args.install_root,
+                fs_root=args.fs_root,
+                dry_run=args.dry_run,
+            )
+        except support.SupportError as exc:
+            print(exc.line())
+            return EXIT_INVALID
     if args.command == "validate":
         print("ok")
     elif args.command == "services":
@@ -129,6 +179,9 @@ def main(argv=None):
                 reuse_secrets=args.reuse_secrets,
                 customer_secrets=args.customer_secrets,
                 registry_auth=args.registry_auth,
+                host_files_ref=args.host_files_ref,
+                host_files_url_base=args.host_files_url_base,
+                host_files_inline=args.host_files_inline,
             )
         except RenderError as exc:
             print(exc.line())

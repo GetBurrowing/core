@@ -643,6 +643,7 @@ defmodule Platform.AgentHost.Reconciler do
             # Drifted keys the owner has resolved; the host overwrites no other.
             "force_keys" => NativeAgents.force_keys(agent)
           }
+          |> put_endpoint(updated)
           |> Map.merge(extra)
         )
 
@@ -655,6 +656,15 @@ defmodule Platform.AgentHost.Reconciler do
         {:error, reason}
     end
   end
+
+  # An `openai_compatible` agent's start also carries the endpoint it runs
+  # against, `%{base_url, model}` or nil when none is saved (task 01a2337d).
+  # Its key is only ever in `env`. Every other harness's start is unchanged:
+  # it carries no `endpoint` key at all.
+  defp put_endpoint(payload, %AgentRuntime{harness: "openai_compatible"} = runtime),
+    do: Map.put(payload, "endpoint", AgentRuntime.endpoint(runtime))
+
+  defp put_endpoint(payload, _runtime), do: payload
 
   defp send_stop(host, agent_id) do
     push(host, "agent.stop", %{"agent_id" => agent_id})

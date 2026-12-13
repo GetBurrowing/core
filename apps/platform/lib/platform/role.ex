@@ -212,8 +212,14 @@ defmodule Platform.Role do
     Platform.CodeMode.Store,
     Platform.Push.RelayRateLimit,
     Platform.Calendar.BookingRateLimit,
+    # Runtime-channel join gate (task 01a2522c): read by RuntimeChannel.join/3,
+    # so it serves requests.
+    Platform.Federation.JoinGate,
     Platform.SignIn.EmailSetupRateLimit,
     Platform.Feedback.BrokerRateLimit,
+    # Grant-request junk counters (task 01a1b362): read by the grant
+    # endpoint's gate, so it serves requests.
+    Platform.SupportAccess.JunkLimit,
     Platform.Push.APNsFinch,
     Platform.Chat.ContextSummaryCache,
     Platform.Chat.ReplyFailure.Dedupe,
@@ -226,12 +232,33 @@ defmodule Platform.Role do
     Platform.Meetings.SayRegistry,
     Platform.Meetings.VoiceSeatCache,
     Platform.Meetings.AgentActivity.Store,
+    # ETS owner: the meetings readiness cache. Its one timer fires once at
+    # boot to log the not-ok pieces; it reads, never writes (task 01a223a2).
+    Platform.Meetings.Readiness.Cache,
+    # ETS owner: per-room meeting service tiers. Its timer is armed only by a
+    # LiveKit webhook request on this node, for the room it named (01a223a2).
+    Platform.Meetings.ServiceState,
+    # ETS owner: metered agents' per-agent guard counters, read and written on
+    # the LLM relay's request path; its only timer prunes old minute keys and
+    # never touches the DB (task 01a22e24 stage 3).
+    Platform.Hosting.AgentGuard,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
+    # Inert: an empty Task.Supervisor; a task starts only when a person's
+    # text turn reaches the Voice front door on this node (task 01a2239d).
+    Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
     # Inert: seeded from its own @built_in_steps in init/1, and the task
     # transition request path reads it (lifecycle/executor.ex).
     Platform.Lifecycle.StepRegistry,
+    # Runtime plugins (ADR 0065): a plugin's pages, rail items and tools are
+    # served by every node, so each node compiles the plugins directory.
+    Platform.Plugins.Supervisor,
+    Platform.Plugins.Loader,
+    # Watches this node's own module applications and logs when one stops
+    # (task 01a2522c). Its only timer rescans node-local application state;
+    # no DB, no dispatch. A web node runs modules too, so it watches them.
+    Platform.ModuleAppWatch,
     PlatformWeb.Endpoint
   ]
 
@@ -246,9 +273,14 @@ defmodule Platform.Role do
     Platform.Orchestration.TaskRouterSupervisor,
     Platform.Chat.AttentionRouter,
     Platform.Federation.DeadLetterReplay,
+    # Holds and redelivers chat to runtimes on timers: it acts.
+    Platform.Federation.DeliveryQueue,
     Platform.Federation.Peers.Supervisor,
     Platform.Federation.Peers.Boot,
     Platform.Chat.ContextPlane,
+    # Telemetry consumer that reads the DB on every post and on boot
+    # (task 01a233b6): it goes where ContextPlane goes.
+    Platform.Chat.RecentElsewhere.Index,
     Platform.Chat.ReplyFailure.Watchdog,
     Platform.AgentHost.Reconciler,
     # Dev only (BURROW_FAKE_AGENT_HOST=1, task 01a10315 stage 4): joins the
@@ -258,6 +290,9 @@ defmodule Platform.Role do
     Platform.Vault.RefreshWorker,
     Platform.Chat.AttachmentReaper,
     Platform.Chat.AdHocFreezeListener,
+    # Support session sweeper (task 01a1b362): a timer writing the DB and
+    # the host state file, one per install.
+    Platform.SupportAccess.Sweeper,
     Platform.Responsibilities.Registry,
     Platform.Responsibilities.Router,
     Platform.Responsibilities.CutoverMonitor,
@@ -269,6 +304,10 @@ defmodule Platform.Role do
     Platform.Responsibilities.StallRegistry,
     Platform.Meetings.SummarizerSweeper,
     Platform.Meetings.CandidateSweeper,
+    # Retries pending feedback intake records every 5 minutes (task 01a1e670).
+    Platform.Feedback.IntakeSweeper,
+    # Records a release the host updater holds, every 5 minutes (task 01a24683).
+    Platform.Updates.HoldWatcher,
     Platform.Meetings.CompletionSweeper,
     Platform.Security.Sweeper,
     Platform.Chat.SpacePurger,
@@ -278,11 +317,23 @@ defmodule Platform.Role do
     Platform.Prototypes.Purger,
     Platform.Memory.Insights.Purger,
     Platform.Habits.Pruner,
+    Platform.Calendar.DraftPruner,
     Platform.Memory.Insights.Disseminator,
     Platform.Files.CatalogEmitter,
     Platform.Tasks.DeployMergeReconciler,
     # Hourly outbound POST of usage counts (task 01a1b678 stage 2).
     Platform.Sharing.UsageBatcher,
+    # Polls Burrow Cloud's install link on a timer and applies it (task
+    # 01a22918 stage 1): it acts. `:ignore` unless the link env is set.
+    Platform.Hosting.CloudLink,
+    # Franchise rollup (task 01a23287 stage 3): a location's timed push to
+    # its headquarters and headquarters' raw-item purge. Both act on a
+    # timer and `:ignore` unless the install holds that role.
+    Platform.Rollup.Pusher,
+    Platform.Rollup.Sweeper,
+    # Stage 4: headquarters' timed curator calls, `:ignore` unless the
+    # role is parent.
+    Platform.Rollup.Curation,
     # Scheduled pack application belongs to the full node only.
     Platform.InstructionPacks.Poller,
     Platform.Orchestration.TaskRouterWatcher,
@@ -290,9 +341,16 @@ defmodule Platform.Role do
     :meetings_sender_seed,
     Platform.Mail.Inbound.Supervisor,
     Platform.Mail.Outbox,
+    # Drains the plugin deploy strategy's queued publish requests (task
+    # 01a26674 stage 4), like Mail.Outbox: full only.
+    Platform.Plugins.Directory.Publisher,
     :canvas_search_backfill,
     :burrow_docs_seed,
-    :default_space_seed
+    :default_space_seed,
+    # Once-per-install meeting cohost profile import (task 01a22de1).
+    :cohost_profile_import,
+    # Once-per-install pocket-id email login code switch (task 01a1e65e).
+    :pocket_id_email_login_code
   ]
 
   # Web children that `Platform.Application.children/2` adds only under :web,
@@ -310,16 +368,29 @@ defmodule Platform.Role do
     Platform.Agents.SystemEventScheduler,
     Platform.Responsibilities.Router,
     Platform.Mail.Outbox,
+    # Each node would tick its own claimer over the same queue.
+    Platform.Plugins.Directory.Publisher,
     Platform.Memory.Insights.Disseminator,
     # Each node would send its own batch under one install id.
     Platform.Sharing.UsageBatcher,
-    Platform.InstructionPacks.Poller
+    Platform.InstructionPacks.Poller,
+    # Each node would push the same rollup feed to headquarters.
+    Platform.Rollup.Pusher,
+    # Each node would send the same queued items to the curator.
+    Platform.Rollup.Curation
   ]
 
   # ── stage 4 tables ─────────────────────────────────────────────────────
 
   @effects [
     # :push. Notifications fan-out and direct Push sends.
+    %{
+      kind: :push,
+      file: "lib/platform/hosting/usage_notices.ex",
+      class: :follows_caller,
+      note:
+        "50%/90% agent usage push to install admins, once per period; runs in a TaskSupervisor child after a relay request or a CloudLink poll (task 01a22e24)"
+    },
     %{
       kind: :push,
       file: "lib/platform/inbox.ex",
@@ -371,6 +442,13 @@ defmodule Platform.Role do
       class: :background,
       note:
         "human push on routing; AttentionRouter is full only and reads a web post through the relay twin"
+    },
+    %{
+      kind: :push,
+      file: "lib/platform/mail/triage.ex",
+      class: :background,
+      note:
+        "notify_top/2 pushes a top-tier email (no subject, sender or body) from on_inbound/2, which only Mail.Triage.Subscriber calls; full only"
     },
     %{
       kind: :push,
@@ -453,6 +531,13 @@ defmodule Platform.Role do
       class: :follows_caller,
       note:
         "the one SSRF-guarded Req.request site, shared by UserAvatarCache (avatar GET on render, request path) and LinkUnfurls fetch (supervised, follows caller)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/agents/endpoint_check.ex",
+      class: :request,
+      note:
+        "Connect your AI's Test connection: one POST <base_url>/chat/completions from the LiveView's start_async task, admin-only (task 01a2337d stage 4)"
     },
     %{
       kind: :http,
@@ -548,6 +633,41 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
+      file: "lib/platform/meetings/readiness.ex",
+      class: :request,
+      note:
+        "probe/0: one ListRooms POST and one GET per speech endpoint, only from the keyed /health?deep=meetings request (task 01a223a2)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/hosting/cloud_link.ex",
+      class: :background,
+      note:
+        "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/rollup/pusher.ex",
+      class: :background,
+      note:
+        "a rollup location's feed push to its headquarters install on its own timer, full node only, `:ignore` unless the role is child (task 01a23287 stage 3)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/rollup/curation.ex",
+      class: :background,
+      note:
+        "rollup headquarters' calls to the curator on its own timer, full node only, `:ignore` unless the role is parent (task 01a23287 stage 4)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/meeting_stt_relay_controller.ex",
+      class: :request,
+      note:
+        "the transcriber's STT relay forwards each request to the usage gateway or the install's own key, in the request (task 01a22918 stage 1)"
+    },
+    %{
+      kind: :http,
       file: "lib/platform/meetings.ex",
       class: :request,
       note:
@@ -591,6 +711,20 @@ defmodule Platform.Role do
       file: "lib/platform/vault/oauth.ex",
       class: :both,
       note: "OAuth callback is request; token refresh is Vault.RefreshWorker, full only"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform/hosting/agent_usage.ex",
+      class: :follows_caller,
+      note:
+        "usage gateway GETs (/models, /usage, /balance) with the held bgw_; callers are the LLM relay request, NativeAgents.create and UsageNotices (task 01a22e24)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/agent_llm_relay_controller.ex",
+      class: :request,
+      note:
+        "metered agents' LLM relay: streams one agent request to the usage gateway (task 01a22e24)"
     }
   ]
 
@@ -630,6 +764,12 @@ defmodule Platform.Role do
       note: "MCP tool surface; with no table and no peer, reads answer the empty default"
     },
     %{
+      target: "Platform.Chat.RecentElsewhere.Index: space/2, agent_spaces/2",
+      handling: :peer,
+      note:
+        "dispatch's recent-elsewhere block (task 01a233b6); with no table and no peer, reads answer nil and []"
+    },
+    %{
       target: "Platform.Chat.ReplyFailure.Watchdog: activity/1, arm/1",
       handling: :tolerates,
       note: "whereis guard; runtime channel and MCP controller. The watch it feeds runs on prod"
@@ -655,6 +795,13 @@ defmodule Platform.Role do
       handling: :tolerates,
       note:
         "a cast to an unregistered name is a no-op; runtimes reconnect to prod, whose channel schedules it"
+    },
+    %{
+      target:
+        "Platform.Federation.DeliveryQueue (hold/3, sent/4, ack/2, runtime_joined/1, held_in_space/1)",
+      handling: :tolerates,
+      note:
+        "whereis guard; each returns its default (:disabled, :ok, :unknown, %{}), so a web node fails a held message the old way; runtimes connect to prod, whose channel and dispatcher reach the queue"
     },
     %{
       target: "Platform.Mail.Outbox.nudge/0",
@@ -684,7 +831,7 @@ defmodule Platform.Role do
     },
     %{
       target:
-        "Platform.Chat.AttentionRouter: mentioned?/2,3, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2",
+        "Platform.Chat.AttentionRouter: mentioned?/2,3, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2, caller_suppressed?/1",
       handling: :pure,
       note: "Platform.Chat and Responsibilities.Router call them; no process state"
     },

@@ -51,14 +51,16 @@ defmodule Platform.Meetings.MeetingAuthzTest do
     user
   end
 
-  defp meeting_in_org!(org_id, name) do
+  defp meeting_in_org!(org_id, name, attrs \\ %{}) do
     {:ok, project} =
       Tasks.create_project(%{
         name: "Project #{System.unique_integer([:positive])}",
         org_id: org_id
       })
 
-    {:ok, meeting} = Meetings.create_meeting(%{project_id: project.id, name: name})
+    {:ok, meeting} =
+      Meetings.create_meeting(Map.merge(%{project_id: project.id, name: name}, attrs))
+
     meeting
   end
 
@@ -136,8 +138,10 @@ defmodule Platform.Meetings.MeetingAuthzTest do
       initech_id = tenant_org_id("initech")
       vandelay_ind_id = tenant_org_id("vandelay_ind")
 
-      initech_meeting = meeting_in_org!(initech_id, "Standup")
-      vandelay_ind_meeting = meeting_in_org!(vandelay_ind_id, "Standup")
+      # LEGACY shape: new meetings get their id as their slug, so the
+      # shared name slug is built through the fixture-only explicit `:slug`.
+      initech_meeting = meeting_in_org!(initech_id, "Standup", %{slug: "standup"})
+      vandelay_ind_meeting = meeting_in_org!(vandelay_ind_id, "Standup", %{slug: "standup"})
 
       # Same slug string, two rows, two orgs — legal under
       # unique_index(:meetings, [:project_id, :slug]).

@@ -51,8 +51,10 @@ NODE_VERSION=22.23.3
 BUN_VERSION=1.4.2
 CLAUDE_CODE_VERSION=2.1.295
 CODEX_VERSION=0.162.0
-# burrow-cli v0.17.1 (GetBurrowing/burrow-cli 9a8ef75, PR #57): the plugin bun install is bounded (90 s per attempt, tree kill, two retries); 0.15.0 added --remote-terminal.
-BURROW_CLI_REF=9a8ef75be6961d4aa61c09ab35bec3d3accf922f
+# The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
+PI_CODING_AGENT_VERSION=1.7.0
+# burrow-cli v0.27.3 (de01409, PR #74): the OpenClaw channel plugin is pinned at burrow-channel-openclaw 0.9.2; 0.27.2 (cd3800d, PR #73): the Claude Code channel plugin is pinned at 0.5.1; 0.27.1 (fb225f2, PR #72): a Codex agent sees the attachments on a message; 0.27.0 (59830aa, PR #71): remote terminal on by machine default, --no-remote-terminal, Codex parity. v0.26.1 (1b33a4a, PR #70): the Claude channel entry names a burrow launcher that exists (this image installs it outside every agent home) and an entry naming a missing command is rewritten at the next start; v0.26.0 (f8ff080, PR #69): status --json reports each Claude session's real channel state, a live session restarts on a changed token, one watchdog per init; 0.25.0 (d38d83e, PR #68): launch-warnings consent, UTF-8 tmux. v0.24.0 (6f905f1, PR #67): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
+BURROW_CLI_REF=de01409856cd993f505d92fbd36ffedefad56ad0
 """
 
 # services/agent-host/packaging/sudoers-burrow-agents, verbatim.
@@ -147,8 +149,24 @@ EXEC_MODE = 0o755
 # Claude Code 2.x needs node >= 22 and Ubuntu noble ships 18, so
 # install-tools.sh installs the pinned node from nodejs.org. Chromium is a
 # snap on noble (its apt package is a transitional wrapper), installed by the
-# setup script.
-FULL_MACHINE_PACKAGES = ["tmux", "git", "curl", "ca-certificates", "xz-utils", "unzip", "cron"]
+# setup script. bubblewrap is the sandbox an openai_compatible agent's engine
+# runs in (core task 01a2337d; services/agent-host/src/sandbox.ts).
+FULL_MACHINE_PACKAGES = [
+    "tmux",
+    "git",
+    "curl",
+    "ca-certificates",
+    "xz-utils",
+    "unzip",
+    "cron",
+    "bubblewrap",
+]
+
+# The bwrap AppArmor profile (Ubuntu's restriction on unprivileged user
+# namespaces) is NOT written here: it grants every local user user namespaces
+# through /usr/bin/bwrap, so the agent host writes it only while an
+# openai_compatible agent is enabled and removes it after (core task
+# 01a2337d stage 4, services/agent-host/src/apparmor.ts).
 
 
 def _header(plan):

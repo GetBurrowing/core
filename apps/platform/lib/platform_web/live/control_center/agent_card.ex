@@ -70,6 +70,15 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
           >
             {@meta}
           </span>
+          <%!-- Task 01a23366 stage 5: an agent connected with "No channels"
+               reads as idle by choice, not broken. --%>
+          <span
+            :if={@agent[:channel_count] == 0}
+            class="block text-xs leading-4 text-secondary"
+            data-role="row-no-channels"
+          >
+            In no channels
+          </span>
         </span>
       </.link>
 

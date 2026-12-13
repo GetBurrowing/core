@@ -16,6 +16,8 @@ defmodule PlatformWeb.ShellLive do
   alias Platform.Inbox
   alias Platform.Meetings
   alias Platform.Meetings.State, as: MeetingState
+  alias PlatformWeb.MeetingBarPresence
+  alias PlatformWeb.MeetingPresenceEvents
   alias Platform.Push
   alias Platform.Repo
   alias Platform.Tasks
@@ -116,6 +118,7 @@ defmodule PlatformWeb.ShellLive do
         # subscribe and get their own scoped count.
         if is_binary(raw_user_id), do: Inbox.subscribe(raw_user_id)
         if is_binary(raw_user_id), do: AccessLive.subscribe(raw_user_id)
+        if is_binary(raw_user_id), do: Platform.SupportAccess.subscribe()
 
         socket
         |> start_async(:shell_chat_space_ids, fn ->
@@ -188,13 +191,22 @@ defmodule PlatformWeb.ShellLive do
       # dead render and for an unknown zone; `PlatformWeb.MaskNamesLabel`
       # then prints UTC and says so.
       |> assign(:mask_zone, mask_zone(socket))
+      # Vendor support banner (task 01a1b362 stage 2): every live session,
+      # read on mount and re-read on `{:support_access_changed, _}`.
+      |> assign_support_banner(user_record)
       |> assign(:meeting_active, false)
       |> assign(:meeting_space_id, nil)
       |> assign(:meeting_space_name, nil)
       |> assign(:meeting_space_slug, nil)
       |> assign(:meeting_slug, nil)
       |> assign(:meeting_started_at, nil)
-      |> assign(:on_meeting_page, false)
+      |> assign(:in_call_room, false)
+      |> assign(:meeting_presence_sub, nil)
+      |> MeetingBarPresence.reset()
+      # Task 01a1e82a stage 2: the live meeting behind the bar (toasts, the
+      # host-ended broadcast, "End for everyone"). See MeetingPresenceEvents.
+      |> assign(:meeting_project_sub, nil)
+      |> MeetingPresenceEvents.reset()
       # Stage 4 (task 019ee06b): the no-ChatLive bar-toggle fallback caches
       # the post-toggle mic/camera state here so it can flip them on each
       # click without round-tripping. Defaults mirror MeetingBarLive's
@@ -260,6 +272,44 @@ defmodule PlatformWeb.ShellLive do
       # the event.
       |> push_app_badge()
       |> maybe_seed_meeting_state(raw_user_id)
+      # Vendor support (task 01a1b362 stage 2): a session started or ended,
+      # or the switch changed. Re-read the banner, then let a view that shows
+      # more (SettingsLive's Support card) refresh through
+      # `on_support_access_changed/1`, the `on_access_changed/1` shape.
+      # Halts: no view handles the message itself.
+      |> attach_hook(:support_access, :handle_info, fn
+        {:support_access_changed, _}, socket ->
+          socket = assign_support_banner(socket, socket.assigns[:current_user_record])
+
+          socket =
+            if function_exported?(socket.view, :on_support_access_changed, 1),
+              do: socket.view.on_support_access_changed(socket),
+              else: socket
+
+          {:halt, socket}
+
+        _msg, socket ->
+          {:cont, socket}
+      end)
+      # The banner's End now (task 01a232d8 stage 3, ADR 0064): the owner or
+      # any install admin ends every live visit from whichever page they are
+      # on. `SupportAccess.end_session/2` re-checks who may.
+      |> attach_hook(:support_banner_end, :handle_event, fn
+        "end_support_sessions", _params, socket ->
+          user = socket.assigns[:current_user_record]
+
+          if PlatformWeb.SettingsLive.Support.support_admin?(user) do
+            Enum.each(
+              Platform.SupportAccess.active_sessions_all(),
+              &Platform.SupportAccess.end_session(user, &1.id)
+            )
+          end
+
+          {:halt, assign_support_banner(socket, user)}
+
+        _event, _params, socket ->
+          {:cont, socket}
+      end)
       |> attach_hook(:track_path, :handle_params, fn params, url, socket ->
         uri = URI.parse(url)
 
@@ -269,19 +319,11 @@ defmodule PlatformWeb.ShellLive do
         socket =
           if params["more"] == "1", do: assign(socket, :more_sheet_open, true), else: socket
 
-        # Hide the bar on any surface that represents the active meeting:
-        # legacy chat surface (`/chat/<slug>` or `/chat/<space_id>` — the
-        # link emitter uses `space.id` for org-scoped channels per ADR 0042
-        # and `slug || id` otherwise) OR the canonical MeetingLive surface
-        # (`/meetings/<meeting_slug>`).
-        space_slug = socket.assigns[:meeting_space_slug]
-        space_id = socket.assigns[:meeting_space_id]
-        meeting_slug = socket.assigns[:meeting_slug]
-
-        on_meeting_page =
-          (space_slug && uri.path == "/chat/#{space_slug}") ||
-            (space_id && uri.path == "/chat/#{space_id}") ||
-            (meeting_slug && uri.path == "/meetings/#{meeting_slug}") || false
+        # Task 01a1e82a stage 1: the top bar hides ONLY in the call room
+        # (`/meetings/<meeting_slug>`). The meeting's own chat
+        # (`/chat/<slug>` or `/chat/<space_id>`) now shows it like every
+        # other page. One definition: `MeetingBarPresence.in_call_room?/2`.
+        in_call_room = MeetingBarPresence.in_call_room?(uri.path, socket.assigns[:meeting_slug])
 
         # Task 01a01b29 stage 1: navigating INTO a channel is what calls
         # `mark_read_at_channel_tip/2` (`chat/messages_hooks.ex`), which moves
@@ -301,7 +343,7 @@ defmodule PlatformWeb.ShellLive do
         socket =
           socket
           |> assign(:current_path, uri.path)
-          |> assign(:on_meeting_page, on_meeting_page)
+          |> assign(:in_call_room, in_call_room)
 
         if chat_surface?(uri.path) do
           {:cont, queue_chat_unread_refresh(socket)}
@@ -413,14 +455,15 @@ defmodule PlatformWeb.ShellLive do
           meeting_slug = payload[:meeting_slug]
           started_at = payload[:started_at] || DateTime.utc_now()
 
-          # See the `:track_path` hook above for the three-shapes rationale.
-          # The link the user came from could be `/chat/<slug>`,
-          # `/chat/<space_id>` (post-ADR-0042 org-scoped channels), or the
-          # canonical MeetingLive surface (`/meetings/<meeting_slug>`).
-          on_meeting_page =
-            (space_slug && path == "/chat/#{space_slug}") ||
-              (space_id && path == "/chat/#{space_id}") ||
-              (meeting_slug && path == "/meetings/#{meeting_slug}") || false
+          # See the `:track_path` hook above: only the call room hides the bar.
+          in_call_room = MeetingBarPresence.in_call_room?(path, meeting_slug)
+
+          # Task 01a1e82a stage 2: the restore-on-reconnect join re-broadcasts
+          # `:meeting_joined` for a user who never left; that is not a join to
+          # announce.
+          rejoin? =
+            socket.assigns[:meeting_active] == true and
+              socket.assigns[:meeting_space_id] == space_id
 
           socket =
             socket
@@ -430,9 +473,105 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:meeting_space_slug, space_slug)
             |> assign(:meeting_slug, meeting_slug)
             |> assign(:meeting_started_at, started_at)
-            |> assign(:on_meeting_page, on_meeting_page)
+            |> assign(:in_call_room, in_call_room)
+            |> MeetingBarPresence.assign_roster()
+            |> MeetingPresenceEvents.track()
+            |> MeetingBarPresence.schedule_subscribe()
+
+          socket =
+            if rejoin?,
+              do: socket,
+              else: MeetingPresenceEvents.push_joined(socket, joined_media(socket))
 
           {:halt, socket}
+
+        # Task 01a1e82a stage 1: runs after the host LV's mount, so the
+        # presence subscription can see whether the host already holds one.
+        # See `PlatformWeb.MeetingBarPresence`.
+        :meeting_bar_presence_subscribe, socket ->
+          {:halt,
+           socket
+           |> MeetingBarPresence.subscribe()
+           |> MeetingPresenceEvents.subscribe()}
+
+        # Task 01a1e82a stage 2: the meeting this shell is in was ended
+        # (`Meetings.end_meeting/1`). Leave it the way the bar's Leave does,
+        # silently (no "You left"), and say who ended it.
+        {:meeting_ended, %Meetings.Meeting{} = meeting}, socket ->
+          socket =
+            if MeetingPresenceEvents.current_meeting?(socket, meeting) do
+              # Toast first: it names the meeting from assigns the leave resets.
+              {socket, _left} =
+                socket
+                |> MeetingPresenceEvents.push_ended(meeting)
+                |> shell_leave_meeting()
+
+              socket
+            else
+              socket
+            end
+
+          project_event_result(socket)
+
+        # An edit to the meeting the host MeetingLive page shows (round 2 of
+        # task 01a23daf): the page renames itself from it, so it passes on
+        # even when the shell owns the subscription it came in on.
+        {:meeting_updated, %Meetings.Meeting{id: id}, _changes},
+        %{view: PlatformWeb.MeetingLive, assigns: %{meeting: %Meetings.Meeting{id: id}}} =
+            socket ->
+          {:cont, socket}
+
+        # Every other lifecycle event on the project topic: only a shell-owned
+        # subscription swallows it; a host that subscribed itself expects it.
+        {tag, %Meetings.Meeting{}}, socket
+        when tag in [
+               :meeting_created,
+               :meeting_started,
+               :meeting_resumed,
+               :meeting_cancelled,
+               :meeting_rescheduled,
+               :meeting_deleted
+             ] ->
+          project_event_result(socket)
+
+        {:meeting_updated, %Meetings.Meeting{}, _changes}, socket ->
+          project_event_result(socket)
+
+        # A move of the meeting the host MeetingLive page shows (task 01a23c2b
+        # stage 3): the page re-homes its Project row from it and names the
+        # move, so it passes on even when the shell owns the subscription it
+        # came in on (the viewer in that meeting's call), as the edit clause
+        # above does. The shell follows the meeting to the new project's topic
+        # exactly as the general clause below does.
+        {:meeting_moved, %Meetings.Meeting{id: id} = meeting, _move},
+        %{view: PlatformWeb.MeetingLive, assigns: %{meeting: %Meetings.Meeting{id: id}}} =
+            socket ->
+          {:cont, follow_moved_meeting(socket, meeting)}
+
+        # Task 01a23c2b stage 2: the meeting this shell is in moved to another
+        # project. Its later lifecycle events (`{:meeting_ended, _}` above)
+        # are broadcast on the NEW project's topic, so follow it there:
+        # `subscribe/1` releases the old topic if the shell owned it. The
+        # halt/cont answer is the one for the subscription the message came in
+        # on, read before the switch.
+        {:meeting_moved, %Meetings.Meeting{} = meeting, _move}, socket ->
+          result = project_event_result(socket)
+          put_elem(result, 1, follow_moved_meeting(socket, meeting))
+
+        # The bar's avatars and "<N> here" follow the active meeting space's
+        # presence. Halt only when the shell owns the subscription; when the
+        # host (ChatLive / MeetingLive MeetingHooks) subscribed, it expects
+        # the update too.
+        {:meeting_presence_update, %{space_id: space_id}}, socket ->
+          if space_id == socket.assigns[:meeting_space_id] do
+            socket = MeetingBarPresence.assign_roster(socket)
+
+            if MeetingBarPresence.owns_update?(socket, space_id),
+              do: {:halt, socket},
+              else: {:cont, socket}
+          else
+            {:cont, socket}
+          end
 
         {:meeting_media_state, %{mic_enabled: mic, camera_enabled: camera} = payload}, socket ->
           # Stage 3 (task 019ee06b): MeetingHooks broadcasts the authoritative
@@ -468,15 +607,32 @@ defmodule PlatformWeb.ShellLive do
            |> assign(:shell_bar_camera_on, camera)}
 
         {:meeting_left, _payload}, socket ->
+          # Task 01a1e82a stage 2: a leave from another surface (the call
+          # room's or the chat's own Leave) still says "You left <name>". The
+          # shell's own leave paths reset `:meeting_active` before this
+          # broadcast loops back, so they are not announced twice.
+          socket =
+            if socket.assigns[:meeting_active] == true,
+              do:
+                MeetingPresenceEvents.push_left(
+                  socket,
+                  MeetingPresenceEvents.left_payload(socket)
+                ),
+              else: socket
+
           socket =
             socket
+            |> MeetingPresenceEvents.release()
+            |> MeetingPresenceEvents.reset()
             |> assign(:meeting_active, false)
             |> assign(:meeting_space_id, nil)
             |> assign(:meeting_space_name, nil)
             |> assign(:meeting_space_slug, nil)
             |> assign(:meeting_slug, nil)
             |> assign(:meeting_started_at, nil)
-            |> assign(:on_meeting_page, false)
+            |> assign(:in_call_room, false)
+            |> MeetingBarPresence.release()
+            |> MeetingBarPresence.reset()
             # Stage 4 (task 019ee06b): reset cached bar state on leave so a
             # fresh join starts from MeetingBarLive's mount defaults again.
             |> assign(:shell_bar_mic_on, true)
@@ -492,48 +648,10 @@ defmodule PlatformWeb.ShellLive do
           {:halt, socket}
 
         :meeting_bar_leave, socket ->
-          # The mini-bar "Leave" button sends this. Two cleanup steps in
-          # order: (1) stamp the durable participant row server-side via
-          # `Meetings.leave_for_user/2` so a presence-driven roster refetch
-          # after the COUNT decrement does NOT still see this user as
-          # active, then (2) broadcast the leave event so the shell + any
-          # other LV tabs for this user flip out of meeting mode. The bar
-          # path used to skip (1) entirely — MeetingHooks' `stamp_local_left/1`
-          # was the only leave-stamp writer and it only fires when the
-          # in-chat LV (where MeetingHooks is attached) is still mounted.
-          # If the user clicked Leave from /tasks, the chat LV was already
-          # gone and the participant row stayed orphaned (task 019ee06b).
-          space_id = socket.assigns[:meeting_space_id]
-          uid = socket.assigns[:current_user_id]
-
-          if space_id && uid do
-            Meetings.leave_for_user(space_id, uid)
-          end
-
-          if uid do
-            MeetingState.broadcast_left(uid)
-          end
-
-          socket =
-            socket
-            |> assign(:meeting_active, false)
-            |> assign(:meeting_space_id, nil)
-            |> assign(:meeting_space_name, nil)
-            |> assign(:meeting_space_slug, nil)
-            |> assign(:meeting_slug, nil)
-            |> assign(:meeting_started_at, nil)
-            |> assign(:on_meeting_page, false)
-            |> assign(:shell_bar_mic_on, true)
-            |> assign(:shell_bar_camera_on, false)
-            |> assign(:shell_bar_native, nil)
-
-          send_update(PlatformWeb.MeetingBarLive,
-            id: "meeting-bar",
-            native: nil,
-            mic_pending: false
-          )
-
-          {:halt, socket}
+          # The bar's "Leave" button sends this. See `shell_leave_meeting/1`;
+          # task 01a1e82a stage 2 adds the "You left <name>" toast.
+          {socket, left} = shell_leave_meeting(socket)
+          {:halt, MeetingPresenceEvents.push_left(socket, left)}
 
         _msg, socket ->
           {:cont, socket}
@@ -672,6 +790,42 @@ defmodule PlatformWeb.ShellLive do
           else
             {:halt, shell_meeting_toggle(socket, :camera)}
           end
+
+        # Task 01a1e82a remediation round 2: on a page without the chat's
+        # call client the bar toggles the LiveKit room in the browser
+        # (`toggleLocalMedia` in meeting_bar.js) and reports the pair the
+        # room CONFIRMED. Cache it and fan it out, so MeetingState, other
+        # tabs and a later return to the chat agree with the room. Nothing
+        # is flipped optimistically and no `toggle-mic` is pushed.
+        "meeting_media_confirmed", %{"mic" => mic, "camera" => camera}, socket
+        when is_boolean(mic) and is_boolean(camera) ->
+          if uid = socket.assigns[:current_user_id] do
+            MeetingState.broadcast_media_state(uid, %{mic_enabled: mic, camera_enabled: camera})
+          end
+
+          {:halt,
+           socket
+           |> assign(:shell_bar_mic_on, mic)
+           |> assign(:shell_bar_camera_on, camera)}
+
+        "meeting_media_confirmed", _params, socket ->
+          {:halt, socket}
+
+        # Task 01a1e82a stage 2: the explicit leave the full-load guard
+        # ("Leave call and go") and the phone Leave sheet use. The same server
+        # path as the bar's Leave (left_at stamped, other tabs flipped); the
+        # "You left" payload comes back as the reply, because the guard
+        # stashes it for the page it is about to load instead of showing it.
+        "meeting_presence_leave", _params, socket ->
+          {socket, left} = shell_leave_meeting(socket)
+          {:halt, %{left: left}, socket}
+
+        # The phone Leave sheet's "End for everyone", offered only to the
+        # meeting's host. The `{:meeting_ended, _}` broadcast then takes
+        # every shell in the call out of it.
+        "meeting_presence_end", _params, socket ->
+          _ = PlatformWeb.MeetingPresenceEvents.end_for_everyone(socket)
+          {:halt, socket}
 
         # Mobile bottom-nav More tab → opens the long-tail sheet (task 019e1322 Stage 2)
         "open_more_sheet", _params, socket ->
@@ -1018,15 +1172,107 @@ defmodule PlatformWeb.ShellLive do
         |> assign(:meeting_space_slug, space_slug)
         |> assign(:meeting_slug, meeting_slug)
         |> assign(:meeting_started_at, started_at)
+        |> MeetingBarPresence.assign_roster()
+        |> MeetingPresenceEvents.track()
+        |> MeetingBarPresence.schedule_subscribe()
 
       _ ->
         socket
     end
   end
 
+  # The bar's Leave, the guard's "Leave call and go" and a host-ended
+  # meeting all leave through here. Two cleanup steps in order: (1) stamp the
+  # durable participant row server-side via `Meetings.leave_for_user/2` so a
+  # presence-driven roster refetch after the COUNT decrement does NOT still
+  # see this user as active, then (2) broadcast the leave event so any other
+  # LV tabs for this user flip out of meeting mode. The bar path used to skip
+  # (1) entirely — MeetingHooks' `stamp_local_left/1` was the only
+  # leave-stamp writer and it only fires when the in-chat LV (where
+  # MeetingHooks is attached) is still mounted (task 019ee06b).
+  #
+  # Returns the socket with the meeting assigns reset, plus the "You left"
+  # payload (task 01a1e82a stage 2), read after (1) and before the reset.
+  defp shell_leave_meeting(socket) do
+    space_id = socket.assigns[:meeting_space_id]
+    uid = socket.assigns[:current_user_id]
+
+    if space_id && uid do
+      Meetings.leave_for_user(space_id, uid)
+    end
+
+    left = MeetingPresenceEvents.left_payload(socket)
+
+    socket =
+      socket
+      |> assign(:meeting_active, false)
+      |> assign(:meeting_space_id, nil)
+      |> assign(:meeting_space_name, nil)
+      |> assign(:meeting_space_slug, nil)
+      |> assign(:meeting_slug, nil)
+      |> assign(:meeting_started_at, nil)
+      |> assign(:in_call_room, false)
+      |> MeetingBarPresence.release()
+      |> MeetingBarPresence.reset()
+      |> MeetingPresenceEvents.release()
+      |> MeetingPresenceEvents.reset()
+      |> assign(:shell_bar_mic_on, true)
+      |> assign(:shell_bar_camera_on, false)
+      |> assign(:shell_bar_native, nil)
+
+    # Broadcast after the reset, so this process's own `:meeting_left`
+    # finds `:meeting_active` false and does not announce the leave again.
+    if uid do
+      MeetingState.broadcast_left(uid)
+    end
+
+    send_update(PlatformWeb.MeetingBarLive,
+      id: "meeting-bar",
+      native: nil,
+      mic_pending: false
+    )
+
+    {socket, left}
+  end
+
+  # The meeting this shell is in moved: take the new project's topic
+  # (`subscribe/1` releases the old one if the shell owned it).
+  defp follow_moved_meeting(socket, %Meetings.Meeting{} = meeting) do
+    if MeetingPresenceEvents.current_meeting?(socket, meeting) and
+         socket.assigns[:meeting_project_id] != meeting.project_id do
+      socket
+      |> assign(:meeting_project_id, meeting.project_id)
+      |> MeetingPresenceEvents.subscribe()
+    else
+      socket
+    end
+  end
+
+  defp project_event_result(socket) do
+    if MeetingPresenceEvents.owns_update?(socket), do: {:halt, socket}, else: {:cont, socket}
+  end
+
+  # The mic / camera pair the "You joined" toast names: the committed media
+  # intent when one is cached, else the bar's defaults.
+  defp joined_media(socket) do
+    case MeetingState.media_intent(socket.assigns[:current_user_id]) do
+      %{mic_enabled: mic, camera_enabled: camera} ->
+        %{mic: mic, camera: camera}
+
+      nil ->
+        %{
+          mic: socket.assigns[:shell_bar_mic_on] != false,
+          camera: socket.assigns[:shell_bar_camera_on] == true
+        }
+    end
+  end
+
   # Derive a human-readable module name from the LiveView module atom.
   defp derive_active_module(view) do
     case view do
+      PlatformWeb.GameStudioLive ->
+        "Studio"
+
       PlatformWeb.ChatLive ->
         "Chat"
 
@@ -1091,6 +1337,18 @@ defmodule PlatformWeb.ShellLive do
       # Task 01a1b7b6 stage 3: the fallback would print "AdminUpdates".
       PlatformWeb.AdminUpdatesLive ->
         "Updates"
+
+      # Task 01a23366 stage 4: the fallback would print "AdminAgentsAcrossOrgs".
+      PlatformWeb.AdminAgentsAcrossOrgsLive ->
+        "Agents across organisations"
+
+      # Task 01a23287 stage 5: the fallback would print "Rollup" and
+      # "AdminHeadquarters". Both views exist only on a linked install.
+      PlatformWeb.RollupLive ->
+        "Locations"
+
+      PlatformWeb.AdminHeadquartersLive ->
+        "Headquarters"
 
       _ ->
         view
@@ -1216,6 +1474,30 @@ defmodule PlatformWeb.ShellLive do
       ^before -> socket
       updated -> assign(socket, :mask_names?, Accounts.mask_names?(updated))
     end
+  end
+
+  # Every signed-in viewer sees the banner while a session is live: it is the
+  # honesty mechanism, so it is not limited to admins. "Details" links to
+  # Settings → Support only for a viewer who can see that card.
+  # Only on an install with a vendor key configured: without one no session
+  # can be issued, and every other install's shell mount stays one query
+  # lighter (tasks_live_switch_budget_test).
+  defp assign_support_banner(socket, %Accounts.User{} = user) do
+    if Platform.SupportAccess.Config.configured?(),
+      do: assign_live_support_banner(socket, user),
+      else: assign_support_banner(socket, nil)
+  end
+
+  defp assign_support_banner(socket, _user) do
+    socket
+    |> assign(:support_sessions, [])
+    |> assign(:support_details?, false)
+  end
+
+  defp assign_live_support_banner(socket, user) do
+    socket
+    |> assign(:support_sessions, Platform.SupportAccess.active_sessions_all())
+    |> assign(:support_details?, PlatformWeb.SettingsLive.Support.support_admin?(user))
   end
 
   defp mask_zone(socket) do

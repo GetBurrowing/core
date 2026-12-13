@@ -39,14 +39,27 @@ defmodule Platform.Responsibilities.Registry do
   After registration the Registry resolves every registered
   responsibility's `default_prompt_template` against the
   `prompt_templates` table via `Responsibilities.prompt_template_audit/1`
-  and emits one `Logger.error/1` plus a
-  `[:platform, :responsibilities, :prompt_template_orphan]` telemetry event
-  per key whose slug is missing or blank. The orphan list is carried into
+  and emits one log line (error for an unattended cron key, warning for
+  a key fired behind an event, `Responsibilities.unattended_trigger?/1`)
+  plus a `[:platform, :responsibilities, :prompt_template_orphan]`
+  telemetry event per key whose slug is missing or blank. The orphan list is carried into
   state and returned by `status/0` under `:prompt_template_orphans`.
 
   Like the provider-coverage check above, this **never raises** — see the
   comment on `audit_prompt_templates/1`. A responsibility naming no
   template at all is `:none` and is not an orphan.
+
+  ## Extension responsibilities (task 01a22de1 stage 4)
+
+  On `init/1`, before the upsert, the Registry runs
+  `Platform.Roles.ExtensionSync.sync/0` (insert-if-missing role rows,
+  bundles and prompt templates for every registered `Platform.Extension`).
+  Every registration then covers the configured providers PLUS every
+  extension's `responsibility_providers/0` handlers, read per call, so
+  `reload/0` follows the extension config too. Each extension row is
+  stamped `metadata["contributed_by"] = inspect(extension)`; the Router
+  skips a row whose contributor is no longer registered. `providers/0`
+  answers the same combined list.
 
   ## Configuration
 
@@ -77,6 +90,7 @@ defmodule Platform.Responsibilities.Registry do
   require Logger
 
   alias Platform.Agents.Agent
+  alias Platform.Extensions
   alias Platform.Repo
   alias Platform.Responsibilities
   alias Platform.Responsibilities.Providers
@@ -119,6 +133,8 @@ defmodule Platform.Responsibilities.Registry do
         Application.get_env(:platform, Platform.Responsibilities, [])
         |> Keyword.get(:providers, [])
       end)
+
+    if Keyword.get(opts, :sync_extensions, true), do: sync_extensions()
 
     results = do_register(providers)
 
@@ -174,7 +190,7 @@ defmodule Platform.Responsibilities.Registry do
 
   @impl true
   def handle_call(:providers, _from, state) do
-    {:reply, state.providers, state}
+    {:reply, state.providers ++ extension_handler_modules(), state}
   end
 
   @impl true
@@ -189,14 +205,48 @@ defmodule Platform.Responsibilities.Registry do
   # there is no defensive try/rescue around it here.
   @spec do_register([module()]) :: results()
   defp do_register(providers) do
-    {:ok, %{ok: oks, errors: errors} = results} =
-      Responsibilities.register_all(providers)
+    {:ok, %{ok: core_oks, errors: core_errors}} = Responsibilities.register_all(providers)
+    {ext_oks, ext_errors} = register_extension_handlers(Extensions.responsibility_handlers())
 
-    log_successes(providers, oks, errors)
+    oks = core_oks ++ ext_oks
+    errors = core_errors ++ ext_errors
+    all_providers = providers ++ extension_handler_modules()
+
+    log_successes(all_providers, oks, errors)
     log_failures(errors)
-    log_provider_coverage(providers)
+    log_provider_coverage(all_providers)
 
-    Map.put(results, :prompt_template_orphans, audit_prompt_templates(oks))
+    %{ok: oks, errors: errors, prompt_template_orphans: audit_prompt_templates(oks)}
+  end
+
+  # Each extension handler is registered with its extension's stamp. Same
+  # boot-safety contract as `register_all/1`: a failure is collected, never
+  # raised.
+  defp register_extension_handlers(pairs) do
+    Enum.reduce(pairs, {[], []}, fn {ext, handler}, {ok_acc, err_acc} ->
+      case Responsibilities.register(handler, metadata: %{"contributed_by" => inspect(ext)}) do
+        {:ok, rows} -> {ok_acc ++ rows, err_acc}
+        {:error, {^handler, _reason} = err} -> {ok_acc, err_acc ++ [err]}
+      end
+    end)
+  end
+
+  defp extension_handler_modules do
+    Extensions.responsibility_handlers() |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+  end
+
+  # Boot sync of extension roles, bundles and templates. Must not take the
+  # Registry down: a failure is logged and the upsert still runs.
+  defp sync_extensions do
+    Platform.Roles.ExtensionSync.sync()
+  rescue
+    error ->
+      Logger.error("[ResponsibilityRegistry] extension sync failed: " <> Exception.message(error))
+      :error
+  catch
+    kind, reason ->
+      Logger.error("[ResponsibilityRegistry] extension sync #{kind}: #{inspect(reason)}")
+      :error
   end
 
   # Group successful rows by provider so each module gets exactly one
@@ -376,11 +426,21 @@ defmodule Platform.Responsibilities.Registry do
         {:blank, slug} -> {"blank", slug}
       end
 
-    Logger.error(
+    # Error only for a key that fires unattended (cron): nobody is watching
+    # when it hands an agent an empty prompt. A key fired behind a human
+    # event is a warning, the same line `mix responsibilities.prompt_audit`
+    # draws (`Responsibilities.unattended_trigger?/1`). `meetings.summarize`
+    # (event_topic, prompt owned by its provider's `build_prompt/1`) logged
+    # this at error level on every boot of a fresh install.
+    level =
+      if Responsibilities.unattended_trigger?(entry.trigger_kind), do: :error, else: :warning
+
+    Logger.log(
+      level,
       "[ResponsibilityRegistry] prompt_template_#{verdict} key=#{key} " <>
         "slug=#{slug} trigger=#{entry.trigger_kind} — this responsibility registers and " <>
-        "fires, but the template it names is #{verdict}, so every dispatch renders with an " <>
-        "empty body and nothing errors. Fix: add a descriptor to " <>
+        "fires, but the template it names is #{verdict}, so a dispatch that reaches the " <>
+        "template render path renders with an empty body and nothing errors. Fix: add a descriptor to " <>
         "Platform.Orchestration.PromptTemplates.do_default_templates/0 AND a seeding " <>
         "migration — seed_defaults/0 is INSERT-only and skips an already-migrated " <>
         "environment, so editing the hardcoded default list alone does NOT put the row on " <>

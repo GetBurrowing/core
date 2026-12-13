@@ -37,10 +37,11 @@ defmodule Platform.Updates do
   # status.json is a few hundred bytes; anything past this is not the updater's.
   @max_status_bytes 65_536
 
-  # stage 1's last_result enum, verbatim.
+  # stage 1's last_result enum, verbatim, plus `low_disk` (task 01a25c59
+  # stage 3: the updater refused a pull below its free-disk floor).
   @last_results ~w(never_run ok up_to_date skipped_bad_digest no_release_on_channel
                    deferred_meeting_live held_irreversible rolled_back rollback_failed
-                   failed_rollback_blocked pinned not_pinnable refused checked)
+                   failed_rollback_blocked pinned not_pinnable refused checked low_disk)
 
   @channels ~w(stable edge candidate pinned)
 
@@ -60,6 +61,14 @@ defmodule Platform.Updates do
           last_request:
             %{request_id: String.t() | nil, result: String.t() | nil, reason: String.t() | nil}
             | nil,
+          disk:
+            %{
+              free_bytes: non_neg_integer() | nil,
+              floor_bytes: non_neg_integer() | nil,
+              low: boolean() | nil
+            }
+            | nil,
+          updater: %{version: non_neg_integer() | nil, error: String.t() | nil} | nil,
           error: String.t() | nil
         }
 
@@ -132,6 +141,8 @@ defmodule Platform.Updates do
       last_rollback: sub(map["last_rollback"], at: &str/1, from: &str/1, to: &str/1),
       pending_irreversible: str_list(map["pending_irreversible"]),
       last_request: sub(map["last_request"], request_id: &str/1, result: &str/1, reason: &str/1),
+      disk: sub(map["disk"], free_bytes: &int/1, floor_bytes: &int/1, low: &bool/1),
+      updater: sub(map["updater"], version: &int/1, error: &str/1),
       error: str(map["error"])
     }
   end
@@ -151,6 +162,10 @@ defmodule Platform.Updates do
   defp str(value) when is_binary(value), do: value
   defp str(_value), do: nil
 
+  # A non-negative integer (byte counts), else nil.
+  defp int(value) when is_integer(value) and value >= 0, do: value
+  defp int(_value), do: nil
+
   defp str_list(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
   defp str_list(_other), do: nil
 
@@ -158,10 +173,30 @@ defmodule Platform.Updates do
   The `update` object `/health` carries, or `nil` when the updater is not
   installed or its status cannot be read.
 
-  `%{channel, auto_update, last_result, last_checked_at, last_rollback}`,
+  `%{channel, auto_update, last_result, last_checked_at, last_rollback, disk,
+  updater_version, held}`,
   with `last_rollback` as `%{at, from, to}` in commits. No digests, paths or
   request ids: the updater records a rollback end as the image ref when it
   could not read a commit, and such an end is reported as `nil`.
+
+  `disk` (task 01a25c59 stage 3) is `%{free_bytes, floor_bytes, low}` from
+  the updater's last free-disk measurement, or `nil` when the updater did not
+  report one (an older updater). `low` is true when free space was under the
+  floor the updater refuses to pull below; `last_result` is then `low_disk`
+  unless the run needed no pull. Byte counts only: no paths.
+
+  `updater_version` (task 01a25c59 stage 4) is the host updater's own
+  `UPDATER_VERSION` (0 while only the render's stub is installed), or `nil`
+  when the updater did not report one: an updater older than version 2, which
+  cannot replace itself, on a core that has this change.
+
+  `held` (task 01a24683 stage 1) is always present: `nil` when no hold is
+  open, else `%{since, changes, last_try, last_try_at}` from
+  `Platform.Updates.Holds.current/0`, with `changes` the number of pending
+  irreversible migrations. Always present so a reader can tell a core that
+  reports holds (key present) from an older one (key absent). It never
+  carries the held release's digest. `nil` too while
+  `config :platform, :update_hold_notices` is false.
   """
   @spec health_summary() :: map() | nil
   def health_summary do
@@ -172,13 +207,41 @@ defmodule Platform.Updates do
           auto_update: status.auto_update,
           last_result: status.last_result,
           last_checked_at: status.last_checked_at,
-          last_rollback: rollback_commits(status.last_rollback)
+          last_rollback: rollback_commits(status.last_rollback),
+          disk: status.disk,
+          updater_version: status.updater && status.updater.version,
+          held: held_summary()
         }
 
       _ ->
         nil
     end
   end
+
+  defp held_summary do
+    if Application.get_env(:platform, :update_hold_notices, true) do
+      case Platform.Updates.Holds.current() do
+        %Platform.Updates.Hold{} = hold ->
+          %{
+            since: iso(hold.held_since),
+            changes: length(hold.pending_irreversible || []),
+            last_try: hold.last_try,
+            last_try_at: iso(hold.last_try_at)
+          }
+
+        nil ->
+          nil
+      end
+    end
+  rescue
+    # /health must answer even when the database does not.
+    error ->
+      Logger.warning("update hold read failed: #{inspect(error.__struct__)}")
+      nil
+  end
+
+  defp iso(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
+  defp iso(nil), do: nil
 
   defp rollback_commits(%{} = rollback) do
     %{at: rollback.at, from: commit(rollback.from), to: commit(rollback.to)}

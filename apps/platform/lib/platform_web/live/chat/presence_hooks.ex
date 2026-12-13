@@ -92,6 +92,10 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     |> assign(:has_agent_participant, false)
     |> assign(:agent_status, :offline)
     |> assign(:agent_typing_pids, MapSet.new())
+    # Agents a message in the active space is waiting on, by participant id:
+    # `%{state: "busy" | "queued", activity, since, agent_name}` (see
+    # `Platform.Chat.PubSub.broadcast_agent_busy/3`).
+    |> assign(:agent_busy, %{})
     # M10 (presence/typing scope, rbac-external-users): the allowlisted set of
     # space_ids an EXTERNAL user may receive presence/typing for. `nil` means
     # internal / no-restriction (the common case) — the consumer guards below
@@ -169,17 +173,7 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     # scope) sessions, so this only ever narrows external users — no regression.
     # Call site 1 of 4: the mount-path track. This is the crash this task is
     # filed for — an unguarded tracker call here took down every chat route.
-    track_result =
-      if connected?(socket) && participant && space_in_external_scope?(socket, space.id) do
-        display_name = resolve_display_name(user_id, participant)
-
-        ChatPresence.safe_track_in_space(self(), space.id, user_id, %{
-          display_name: display_name,
-          participant_type: "user"
-        })
-      else
-        :skipped
-      end
+    track_result = track_viewer(socket, space.id, user_id, participant)
 
     # Explicit archived-user override (task 019f671f Stage 3): the
     # `enter_space` participant map is the identity source for EVERY
@@ -233,13 +227,82 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     |> assign(:agent_presence, agent_presence)
     |> assign(:agent_status, PlatformWeb.ShellLive.default_agent_status())
     |> assign(:agent_typing_pids, MapSet.new())
+    |> assign(:agent_busy, if(connected?(socket), do: waiting_agents(space.id), else: %{}))
     |> reinsert_rendered_messages(space.id)
     |> schedule_refresh()
+  end
+
+  # Presence track for the viewer in `space_id`. Only a seated viewer is
+  # tracked: `participant` nil (a read-only embed) returns `:skipped`. Shared by
+  # `enter_space/4` and `adopt_own_participant/2`, which seats the viewer later.
+  defp track_viewer(socket, space_id, user_id, participant) do
+    if connected?(socket) && participant && space_in_external_scope?(socket, space_id) do
+      display_name = resolve_display_name(user_id, participant)
+
+      ChatPresence.safe_track_in_space(self(), space_id, user_id, %{
+        display_name: display_name,
+        participant_type: "user"
+      })
+    else
+      :skipped
+    end
+  end
+
+  # The embed contract (`ChatLive.bootstrap_embedded_space/2`, the comment above
+  # it): the meeting page's chat embed mounts read-only, with a nil
+  # `:current_participant`, and its composer lights up once the viewer joins.
+  # The join seats the viewer on the PARENT LiveView, which a nested LiveView
+  # never sees, but the row insert (`Chat.add_participant/2`, reached only
+  # through `Meetings.Membership.ensure_chat_space_participant/3` behind the
+  # join gate) broadcasts `{:participant_joined, row}` on the space topic this
+  # embed holds. So the row is adopted here, from any join surface: this tab,
+  # a second tab, the native app, the LiveKit webhook.
+  #
+  # It adopts only a row that already exists, and only when ALL of:
+  #   (a) it is a user row,
+  #   (b) for THIS viewer,
+  #   (c) in the ACTIVE space,
+  #   (d) and the viewer has no participant yet (a re-broadcast never swaps it).
+  # Anyone else's join, or a row for another space, changes nothing.
+  #
+  # Mount seeds two things from the participant that a nil one skipped, and the
+  # adoption seeds them now: the read cursor at the channel tip (the viewer is
+  # looking at it) and the viewer's presence track in the space.
+  defp adopt_own_participant(socket, participant) do
+    space_id = MessagesHooks.active_space_id(socket)
+
+    if participant.participant_type == "user" and
+         participant.participant_id == socket.assigns[:user_id] and
+         participant.space_id == space_id and
+         is_nil(socket.assigns[:current_participant]) do
+      socket = assign(socket, :current_participant, participant)
+      mark_read_at_tip(participant, space_id)
+
+      case track_viewer(socket, space_id, socket.assigns[:user_id], participant) do
+        {:error, _reason} -> mark_presence_unavailable(socket)
+        _tracked_or_skipped -> socket
+      end
+    else
+      socket
+    end
+  end
+
+  # Move the adopted participant's read cursor to the newest top-level message
+  # of `space_id`: the seed `MessagesHooks.enter_space/3` gives a participant
+  # present at mount. Lives here, not in MessagesHooks, which is held to its
+  # surface budget (scripts/surface-budgets.txt).
+  defp mark_read_at_tip(%{id: participant_id}, space_id) do
+    case Chat.list_messages(space_id, limit: 1, top_level_only: true) do
+      [%{id: message_id} | _] -> Chat.mark_space_read(participant_id, message_id)
+      _ -> :ok
+    end
   end
 
   # ── Hook callbacks ────────────────────────────────────────────────────
 
   defp handle_info({:participant_joined, participant}, socket) do
+    socket = adopt_own_participant(socket, participant)
+
     user =
       if participant.participant_type == "user" do
         Accounts.get_user(participant.participant_id)
@@ -355,7 +418,43 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     end
   end
 
+  defp handle_info({:agent_busy, %{participant_id: participant_id, busy: busy} = payload}, socket) do
+    if space_scoped_to_active?(payload, socket) and typing_in_external_scope?(payload, socket) do
+      apply_agent_busy(socket, participant_id, busy)
+    else
+      {:cont, socket}
+    end
+  end
+
+  # An agent that posts is no longer busy or waited for in that space. Not
+  # halted: MessagesHooks renders the message.
+  defp handle_info({:new_message, %{participant_id: participant_id, space_id: space_id}}, socket)
+       when is_binary(participant_id) do
+    busy = socket.assigns[:agent_busy] || %{}
+
+    socket =
+      if Map.has_key?(busy, participant_id) and
+           match?(%{id: ^space_id}, socket.assigns[:active_space]),
+         do: assign(socket, :agent_busy, Map.delete(busy, participant_id)),
+         else: socket
+
+    {:cont, socket}
+  end
+
   defp handle_info(_msg, socket), do: {:cont, socket}
+
+  # The busy and queued states for a space being entered: the watchdog's
+  # busy watches and the delivery queue's held messages (this node's).
+  defp waiting_agents(space_id) do
+    Map.merge(
+      Platform.Federation.DeliveryQueue.held_in_space(space_id),
+      Platform.Chat.ReplyFailure.Watchdog.busy_in_space(space_id)
+    )
+  rescue
+    _ -> %{}
+  catch
+    :exit, _ -> %{}
+  end
 
   # Re-render every currently-rendered chat-message row so they pick up
   # the new participants_map / agent_slots_map / agent_participant_ids.
@@ -459,7 +558,32 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
   # Public for unit-test access. Not part of the public API; called only from
   # the `{:agent_typing, …}` `handle_info` clause above.
   @doc false
+  def apply_agent_busy(socket, participant_id, busy) do
+    socket =
+      assign(
+        socket,
+        :agent_busy,
+        if(is_map(busy),
+          do: Map.put(socket.assigns[:agent_busy] || %{}, participant_id, busy),
+          else: Map.delete(socket.assigns[:agent_busy] || %{}, participant_id)
+        )
+      )
+
+    {:halt, socket}
+  end
+
+  @doc false
   def apply_agent_typing(socket, typing, participant_id) do
+    # An agent that starts typing has turned to this space: busy is over.
+    socket =
+      case socket.assigns[:agent_busy] do
+        %{} = busy when typing and is_map_key(busy, participant_id) ->
+          assign(socket, :agent_busy, Map.delete(busy, participant_id))
+
+        _ ->
+          socket
+      end
+
     socket =
       socket
       |> update(:agent_typing_pids, fn pids ->

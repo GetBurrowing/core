@@ -140,7 +140,7 @@ final class TabBarUITests: XCTestCase {
     /// whole budget during accessibility updates (run 40691513968). Each tab's
     /// actionability is checked by real taps in repeatedVisibility instead.
     private func ready(_ bar: XCUIElement, timeout: TimeInterval) -> Bool {
-        let chat = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", five[0])).firstMatch
+        let chat = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tabs[0])).firstMatch
         let predicate = NSPredicate { _, _ in chat.exists && chat.isHittable }
         return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: timeout) == .completed
     }
@@ -157,7 +157,10 @@ final class TabBarUITests: XCTestCase {
         }
     }
 
-    private let five = ["Chat", "Voice", "Tasks", "Meetings", "More"]
+    /// The catalog the bar draws (`NativeTab.catalog`: chat, calendar, inbox,
+    /// more). The fixture still sends the retired "meetings" key, which the
+    /// bar drops as unknown (task 01a1b8a5 retired the Meetings tab).
+    private let tabs = ["Chat", "Calendar", "Inbox", "More"]
 
     /// Before the first state, then the dot-on state, for screenshots.
     private func start(_ appearance: String) -> (XCUIApplication, XCUIElement) {
@@ -169,8 +172,8 @@ final class TabBarUITests: XCTestCase {
 
         send("Chat, dot on", app)
         XCTAssertTrue(ready(bar, timeout: 10), "the native Chat button must be hittable")
-        assertLabels(bar, five)
-        rendered(["keys=chat,voice,tasks,meetings,more", "selected=chat", "badges=more ", "hidden=false"], app)
+        assertLabels(bar, tabs)
+        rendered(["keys=chat,calendar,inbox,more", "selected=chat", "badges=inbox ", "hidden=false"], app)
         // Document-start script: the attribute and a real height.
         let doc = line("doc: attr=true height=", [], app)
         XCTAssertFalse(doc.label.hasSuffix("unset") || doc.label.hasSuffix("=0px"), doc.label)
@@ -214,10 +217,10 @@ final class TabBarUITests: XCTestCase {
         let drawn = line("rendered: keys=", ["fonts="], app).label
         note("restyle-\(appearance)-rendered", drawn)
         shot("restyle-\(appearance)-chat")
-        send("Select tasks", app)
-        rendered(["selected=tasks"], app)
+        send("Select calendar", app)
+        rendered(["selected=calendar"], app)
         sleep(1)
-        shot("restyle-\(appearance)-tasks")
+        shot("restyle-\(appearance)-calendar")
 
         let other = appearance == "dark" ? "light" : "dark"
         // The bar follows the content behind it, which is still the page's
@@ -240,11 +243,11 @@ final class TabBarUITests: XCTestCase {
     /// hidden/rendered assertions as the contract, without extra sleeps.
     private func repeatedVisibility(_ appearance: String) {
         let (app, bar) = start(appearance)
-        let expected = ["chat reselect=true", "voice reselect=false", "tasks reselect=false", "meetings reselect=false", "more reselect=false"]
+        let expected = ["chat reselect=true", "calendar reselect=false", "inbox reselect=false", "more reselect=false"]
         for iteration in 1...3 {
             hideAndShow(appearance, app, bar)
             rendered(["hidden=false"], app)
-            assertLabels(bar, five)
+            assertLabels(bar, tabs)
             for (index, text) in expected.enumerated() {
                 bar.buttons.element(boundBy: index).tap()
                 let events = app.webViews.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", text))
@@ -290,7 +293,7 @@ final class TabBarUITests: XCTestCase {
 
         // Every tap reports its key; the selected tab is a reselect, and the
         // selection waits for the web.
-        let expected = ["chat reselect=true", "voice reselect=false", "tasks reselect=false", "meetings reselect=false", "more reselect=false"]
+        let expected = ["chat reselect=true", "calendar reselect=false", "inbox reselect=false", "more reselect=false"]
         for (index, text) in expected.enumerated() {
             bar.buttons.element(boundBy: index).tap()
             XCTAssertTrue(event(text, app).waitForExistence(timeout: 5), text)
@@ -300,34 +303,34 @@ final class TabBarUITests: XCTestCase {
         rendered(["selected=chat"], app)
 
         // Selection follows the web's state.
-        send("Select tasks", app)
-        rendered(["selected=tasks"], app)
-        bar.buttons.element(boundBy: 2).tap()
-        XCTAssertTrue(event("tasks reselect=true", app).waitForExistence(timeout: 5))
+        send("Select calendar", app)
+        rendered(["selected=calendar"], app)
+        bar.buttons.element(boundBy: 1).tap()
+        XCTAssertTrue(event("calendar reselect=true", app).waitForExistence(timeout: 5))
         send("Select none", app)
         rendered(["selected=none"], app)
 
-        // The More dot on and off.
+        // The Inbox dot on and off.
         send("Dot off", app)
         rendered(["badges=none"], app)
         send("Dot on", app)
-        rendered(["badges=more "], app)
+        rendered(["badges=inbox "], app)
 
         // items: the web's order, unknown keys dropped, empty or missing
         // keeps the previous list.
         send("Reorder", app)
-        rendered(["keys=more,meetings,tasks,voice,chat", "titles=More,Meetings,Tasks,Voice,Chat"], app)
-        assertLabels(bar, ["More", "Meetings", "Tasks", "Voice", "Chat"])
+        rendered(["keys=more,inbox,calendar,chat", "titles=More,Inbox,Calendar,Chat"], app)
+        assertLabels(bar, ["More", "Inbox", "Calendar", "Chat"])
         bar.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(event("more reselect=false", app).waitForExistence(timeout: 5))
         send("Unknown key", app)
-        rendered(["keys=chat,voice,tasks,meetings,more "], app)
-        assertLabels(bar, five)
+        rendered(["keys=chat,calendar,inbox,more "], app)
+        assertLabels(bar, tabs)
         send("Empty items", app)
-        rendered(["keys=chat,voice,tasks,meetings,more ", "selected=chat"], app)
+        rendered(["keys=chat,calendar,inbox,more ", "selected=chat"], app)
         send("No items field", app)
-        rendered(["keys=chat,voice,tasks,meetings,more ", "selected=voice"], app)
-        assertLabels(bar, five)
+        rendered(["keys=chat,calendar,inbox,more ", "selected=calendar"], app)
+        assertLabels(bar, tabs)
 
         hideAndShow("light", app, bar)
 
@@ -340,10 +343,10 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(ready(bar, timeout: 5))
         app.webViews.links["Stateful page"].tap()
         XCTAssertTrue(app.webViews.staticTexts["mode: auto"].waitForExistence(timeout: 10))
-        rendered(["selected=tasks", "hidden=false"], app)
+        rendered(["selected=inbox", "hidden=false"], app)
         sleep(5)
-        XCTAssertEqual(bar.buttons.count, five.count, "a document that sends a state keeps the bar")
-        let chat = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", five[0])).firstMatch
+        XCTAssertEqual(bar.buttons.count, tabs.count, "a document that sends a state keeps the bar")
+        let chat = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tabs[0])).firstMatch
         XCTAssertTrue(chat.exists && chat.isHittable, "the native Chat button remains actionable")
         line("doc: attr=true height=", [], app)
         app.terminate()
@@ -406,7 +409,7 @@ final class TabBarUITests: XCTestCase {
             "light", extra: ["-BurrowInjectNavigationFailure", "double-commit"], maxAttempts: 1,
             shownTimeout: 20, requireRecreatedBridge: true)
         XCTAssertTrue(app.webViews.staticTexts["recreated: 1; bridge: tabBarState round trip passed"].exists)
-        assertLabels(app.tabBars["native-tab-bar"], five)
+        assertLabels(app.tabBars["native-tab-bar"], tabs)
         shot("recreated-bridge")
     }
 
@@ -415,7 +418,7 @@ final class TabBarUITests: XCTestCase {
 
     // MARK: Contrast over the real glass (task 01a174e8 stage 3)
 
-    private let keys = ["chat", "voice", "tasks", "meetings", "more"]
+    private let keys = ["chat", "calendar", "inbox", "more"]
     /// AX5. The launch argument takes the category's raw value
     /// (`UICTContentSizeCategoryAccessibilityXXXL`); the spelled-out name
     /// is not a category and leaves the default size.
@@ -462,7 +465,7 @@ final class TabBarUITests: XCTestCase {
     /// unselected ink. Returns the JSON and the worst-percentile ratios.
     private func measureBar(_ app: XCUIApplication, _ bar: XCUIElement, name: String, selected: String) -> ([String: Any], [Measured]) {
         if selected != "chat" { send("Select \(selected)", app) }
-        let rendered = line("rendered: keys=", ["selected=\(selected) ", "badges=more ", "hidden=false"], app).label
+        let rendered = line("rendered: keys=", ["selected=\(selected) ", "badges=inbox ", "hidden=false"], app).label
         sleep(2)
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
@@ -561,15 +564,15 @@ final class TabBarUITests: XCTestCase {
     }
 
     /// Largest Dynamic Type (AX5): no label truncated, labels at the 13pt
-    /// cap, Chat and Meetings selected, More dot on.
+    /// cap, Chat and Inbox selected, Inbox dot on.
     func testLargestDynamicType() {
         continueAfterFailure = true
         var out: [String: Any] = [:]
-        for (appearance, colour, key) in [("light", "white", "chat"), ("dark", "black", "meetings")] {
+        for (appearance, colour, key) in [("light", "white", "chat"), ("dark", "black", "inbox")] {
             let app = launch(appearance, extra: largestType)
             let bar = app.tabBars["native-tab-bar"]
             backdrop(colour, app, bar)
-            assertLabels(bar, five)
+            assertLabels(bar, tabs)
             let name = "dynamic-type-\(appearance)-\(colour)-\(key)"
             let (json, measured) = measureBar(app, bar, name: name, selected: key)
             let rendered = (json["rendered"] as? String) ?? ""
@@ -606,8 +609,8 @@ final class TabBarUITests: XCTestCase {
                     let (json, values) = measureBar(app, bar, name: "reduce-transparency-\(appearance)-\(colour)-\(key)", selected: key)
                     shots[key] = json
                     measured += values
-                    if key == "chat", let items = json["items"] as? [String: Any], let voice = items["voice"] as? [String: Any] {
-                        grounds["\(appearance)-\(colour)"] = voice["item_glass_median"] as? String
+                    if key == "chat", let items = json["items"] as? [String: Any], let calendar = items["calendar"] as? [String: Any] {
+                        grounds["\(appearance)-\(colour)"] = calendar["item_glass_median"] as? String
                     }
                 }
                 summaries["\(appearance)-\(colour)"] = cells(measured)
@@ -621,7 +624,7 @@ final class TabBarUITests: XCTestCase {
             guard let white = grounds["\(appearance)-white"], let black = grounds["\(appearance)-black"] else { return false }
             return TabContrast.close(white, black, within: 6)
         }
-        out["glass_median_voice"] = grounds
+        out["glass_median_calendar"] = grounds
         out["solid"] = solid
         out["summary"] = summaries
         evidence("reduce_transparency_measured", out)

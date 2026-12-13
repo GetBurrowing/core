@@ -62,12 +62,19 @@ defmodule Platform.Social.ClipJobs do
     ClipClosingVideo
   }
 
-  @base_profile "how-to-computer"
   @result_keys ~w(file_id title caption speaker episode_code platforms duration_s width height
                   source_label actual_in_s actual_out_s caption_fixes candidate_id alternate_id headline_applied)
   @meta_keys ~w(title caption speaker episode_code)
 
   @type error :: {:error, atom() | tuple() | Ecto.Changeset.t()}
+
+  @doc """
+  The built-in clip profile every user profile extends, sent to the runner as
+  `payload.base_profile`. Install config (`:social, :clip_base_profile`, set
+  from `SOCIAL_CLIP_BASE_PROFILE`), read on each call; defaults to `"podcast"`.
+  """
+  @spec base_profile() :: String.t()
+  def base_profile, do: Application.get_env(:social, :clip_base_profile, "podcast")
 
   @doc "The keys `complete/4` takes from a result; everything else is dropped."
   @spec result_keys() :: [String.t()]
@@ -389,7 +396,10 @@ defmodule Platform.Social.ClipJobs do
                  (base && base.actual_end_s) || clip.trim_out_s || clip.requested_end_s
                ),
              :ok <- check_optional_range(in_s, out_s) do
-          note = if clip.review_status == "rejected", do: clip.review_note
+          note =
+            if clip.review_status == "rejected" and
+                 not Platform.Social.ClipRevisions.editing_note?(clip),
+               do: clip.review_note
 
           payload =
             payload(
@@ -621,7 +631,7 @@ defmodule Platform.Social.ClipJobs do
       "profile_id" => profile.id,
       "profile_name" => profile.name,
       "clip_user_profile" => clip_user_profile(profile),
-      "base_profile" => @base_profile,
+      "base_profile" => base_profile(),
       "title" => clip && clip.title,
       "episode" => %{
         "source_url" => clip && clip.source_url,
@@ -671,10 +681,25 @@ defmodule Platform.Social.ClipJobs do
   Claims a queued job for `agent_id`: one conditional update. `{:ok, job}`
   for the one claimer that wins; `{:error, :already_claimed}` for every
   other (and for a job that is no longer queued).
+
+  ## Base profile preflight
+
+  `opts[:runner_profiles]` is the list of profile names the runner's own
+  `clip profile list` prints on its host (the first column). Core has no
+  copy of that list, so the runner reports it with the claim. When it is
+  given, the winning claim compares the job's `payload.base_profile` against
+  it before the runner does anything else: a name the list does not contain
+  fails the job at once with code `BASE_PROFILE_UNKNOWN` and an error that
+  names the profile, and returns `{:error, {:base_profile_unknown, name}}`, so
+  no render starts. A list that is not a list of strings is
+  `{:error, :invalid_runner_profiles}` and claims nothing. When the option is
+  omitted, no comparison is made.
   """
-  @spec claim(Social.scope(), term(), Ecto.UUID.t()) :: {:ok, ClipJob.t()} | error()
-  def claim(scope, job_id, agent_id) do
-    with {:ok, job} <- fetch_job(scope, job_id) do
+  @spec claim(Social.scope(), term(), Ecto.UUID.t(), keyword()) ::
+          {:ok, ClipJob.t()} | error()
+  def claim(scope, job_id, agent_id, opts \\ []) do
+    with {:ok, runner_profiles} <- runner_profiles(opts[:runner_profiles]),
+         {:ok, job} <- fetch_job(scope, job_id) do
       now = DateTime.utc_now()
 
       from(j in ClipJob, where: j.id == ^job.id and j.status == "queued", select: j)
@@ -682,8 +707,44 @@ defmodule Platform.Social.ClipJobs do
         set: [status: "claimed", claimed_by_agent_id: agent_id, claimed_at: now, updated_at: now]
       )
       |> case do
-        {1, [job]} -> notify_job({:ok, job})
-        {0, _} -> {:error, :already_claimed}
+        {1, [job]} ->
+          {:ok, job}
+          |> notify_job()
+          |> preflight_base_profile(scope, agent_id, runner_profiles)
+
+        {0, _} ->
+          {:error, :already_claimed}
+      end
+    end
+  end
+
+  defp runner_profiles(nil), do: {:ok, nil}
+
+  defp runner_profiles(list) when is_list(list) do
+    if Enum.all?(list, &is_binary/1),
+      do: {:ok, list},
+      else: {:error, :invalid_runner_profiles}
+  end
+
+  defp runner_profiles(_), do: {:error, :invalid_runner_profiles}
+
+  defp preflight_base_profile(claimed, _scope, _agent_id, nil), do: claimed
+
+  defp preflight_base_profile({:ok, job} = claimed, scope, agent_id, runner_profiles) do
+    name = job.payload["base_profile"]
+
+    if is_binary(name) and name in runner_profiles do
+      claimed
+    else
+      shown = if is_binary(name), do: name, else: inspect(name)
+
+      message =
+        "base profile #{inspect(shown)} is not in this runner's profile list " <>
+          "(clip profile list); no render was started. Set SOCIAL_CLIP_BASE_PROFILE " <>
+          "to a profile the runner lists, or add that profile on the runner host."
+
+      with {:ok, _failed} <- fail(scope, job.id, agent_id, message, "BASE_PROFILE_UNKNOWN") do
+        {:error, {:base_profile_unknown, shown}}
       end
     end
   end

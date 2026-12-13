@@ -128,6 +128,9 @@ enum IntentFailure: Error, Equatable, CustomLocalizedStringResourceConvertible {
     case personNotFound(name: String?)
     /// A schema send to several people: Burrow messages one at a time.
     case onePersonAtATime
+    /// A send to an agent before the person has seen the AI disclosure,
+    /// which only the app shows (task 01a1934d).
+    case openAppFirst
 
     var message: String {
         switch self {
@@ -147,6 +150,7 @@ enum IntentFailure: Error, Equatable, CustomLocalizedStringResourceConvertible {
             guard let name else { return "Burrow couldn't tell who that is. Try their full name." }
             return "Burrow couldn't find anyone named \(name). Try their full name."
         case .onePersonAtATime: return "Burrow can message one person at a time."
+        case .openAppFirst: return "Open Burrow to continue. Before your first message to an agent, Burrow shows how agents use what you send."
         }
     }
 
@@ -162,6 +166,8 @@ enum IntentFailure: Error, Equatable, CustomLocalizedStringResourceConvertible {
             return IntentFailure.signedOut
         case BurrowAPIClient.Failure.status(404), BurrowAPIClient.Failure.refused(status: 404, code: _):
             return IntentFailure.notFound
+        case BurrowAPIClient.Failure.refused(status: _, code: BurrowAPIClient.aiDisclosureRequired):
+            return IntentFailure.openAppFirst
         case BurrowAPIClient.Failure.refused(status: 422, code: "agent_not_callable"):
             return IntentFailure.cannotCallAgents
         case BurrowAPIClient.Failure.refused(status: 422, code: "too_many_invitees"):
@@ -180,14 +186,19 @@ enum IntentFailure: Error, Equatable, CustomLocalizedStringResourceConvertible {
 enum IntentLog {
     static let logger = Logger(subsystem: "com.kobo-ai.burrow", category: "intents")
 
+    /// Tests only (task 01a13c1d stage 1): receives every line exactly as
+    /// IntentTrace records it, so a test can assert what a run logged. The
+    /// app never sets it.
+    static var observer: ((String) -> Void)?
+
     static func route(_ name: String, host: String, status: Int) {
         logger.info("intent route=\(name, privacy: .public) host=\(host, privacy: .public) status=\(status)")
-        IntentTrace.append("route=\(name) host=\(host) status=\(status)")
+        record("route=\(name) host=\(host) status=\(status)")
     }
 
     static func count(_ name: String, host: String, count: Int) {
         logger.info("intent fetch=\(name, privacy: .public) host=\(host, privacy: .public) count=\(count)")
-        IntentTrace.append("fetch=\(name) host=\(host) count=\(count)")
+        record("fetch=\(name) host=\(host) count=\(count)")
     }
 
     /// A step inside an intent: where it is, and a fixed detail (a case
@@ -195,7 +206,12 @@ enum IntentLog {
     /// counts: never a name, a handle, an id or text.
     static func step(_ site: String, _ detail: String) {
         logger.notice("intent step=\(site, privacy: .public) \(detail, privacy: .public)")
-        IntentTrace.append("step=\(site) \(detail)")
+        record("step=\(site) \(detail)")
+    }
+
+    private static func record(_ line: String) {
+        IntentTrace.append(line)
+        observer?(line)
     }
 }
 

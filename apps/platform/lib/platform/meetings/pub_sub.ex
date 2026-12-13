@@ -95,6 +95,19 @@ defmodule Platform.Meetings.PubSub do
   @spec room_topic(binary()) :: String.t()
   def room_topic(room_id), do: "meetings:room:#{room_id}"
 
+  @doc """
+  A room's service-state topic (task 01a223a2 stage 4): only
+  `{:meeting_service_state, room_id, state}`,
+  `{:meeting_transcript_gap, room_id, entry}` and
+  `{:meeting_service_recording, room_id}` (a recording in the room started
+  or stopped; re-read `Meetings.live_recording_for_room/1`, v3 stage 3) and
+  `{:meeting_device_line, room_id, line}` (an accepted device transcript
+  line for every page's pane, v3 stage 5),
+  for a surface that must not take the room topic's participant events.
+  """
+  @spec service_topic(binary()) :: String.t()
+  def service_topic(room_id), do: "meetings:service:#{room_id}"
+
   @doc "Returns the lightweight presence topic for a space."
   @spec presence_topic(binary()) :: String.t()
   def presence_topic(space_id), do: "meetings:presence:#{space_id}"
@@ -479,6 +492,23 @@ defmodule Platform.Meetings.PubSub do
     event = {:meeting_finished, payload}
     Phoenix.PubSub.broadcast(@pubsub, meeting_finished_topic(), event)
     Phoenix.PubSub.broadcast(@pubsub, meeting_finished_topic(room_id), event)
+    :ok
+  end
+
+  @doc """
+  Broadcast a transcript GAP marker (task 01a223a2 stage 3) on the per-room
+  transcript topic only, as the same `{:transcript_chunk, payload}` event the
+  pane already receives. Never on the global topic: the intent classifier
+  must not see a gap as an utterance.
+  """
+  @spec broadcast_transcript_gap(String.t(), map()) :: :ok
+  def broadcast_transcript_gap(room_id, payload) when is_binary(room_id) and is_map(payload) do
+    Phoenix.PubSub.broadcast(
+      @pubsub,
+      transcript_chunk_topic(room_id),
+      {:transcript_chunk, payload}
+    )
+
     :ok
   end
 

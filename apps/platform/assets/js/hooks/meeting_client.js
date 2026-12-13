@@ -7,7 +7,19 @@ import {
 } from "./lib/participant_label"
 import { cancelActiveSpeakers, offerActiveSpeakers } from "./lib/active_speakers_debounce"
 import { toggleScreenShare } from "./lib/screen_share_policy"
+import { MeetingDeviceTranscription } from "../lib/meeting_device_transcription"
+import { MeetingSystemVoice } from "../lib/meeting_system_voice"
 import { ScreenShareFullscreenController } from "./lib/screen_share_viewer"
+import {
+  announceActiveDevice,
+  handleDevicesChanged,
+  kindOfPublication,
+  refreshDevices,
+  registerRoom,
+  roomDefaults,
+  seedInUse,
+  unregisterRoom,
+} from "../lib/media_devices"
 
 /**
  * True when the LiveKit track / publication is a screen-share video
@@ -44,6 +56,11 @@ const LEGACY_NATIVE_CAPABILITIES = Object.freeze({
 // a change before it reads the publication back and pushes it with
 // `failed: "camera"` (task 01a13ca2 stage 3). The same budget as the mic.
 export const COMPANION_CAMERA_TIMEOUT_MS = 3000
+
+// How long the companion camera track may stay `mute`d before the page turns
+// the camera OFF. Longer than livekit-client's own 5 s upstream pause, so a
+// short iOS capture interruption recovers by itself.
+export const COMPANION_CAMERA_MUTE_GRACE_MS = 8000
 
 // The Rooms this page opened as a person's video-only COMPANION connection
 // (`video:user:<uuid>`, task 01a13ca2 stage 3). Module-level, not a hook
@@ -141,6 +158,15 @@ const MeetingClient = {
     // Task 01a13ca2 stage 3: the iOS app's video-only companion connection.
     this.handleEvent("join-companion", (payload) => this._joinCompanion(payload))
     this.handleEvent("toggle-screen-share", () => this._toggleScreenShare())
+    // Task 01a223a2 stage 4: the device recognizer and the system voice,
+    // each driven only by a server push.
+    const pushService = (event, payload) => this.pushEvent(event, payload)
+    this._deviceTranscription = new MeetingDeviceTranscription({ push: pushService, win: window })
+    this._systemVoice = new MeetingSystemVoice({ push: pushService, win: window })
+    this.handleEvent("meeting:transcription-device", (payload) =>
+      this._deviceTranscription.apply(payload),
+    )
+    this.handleEvent("meeting:system-voice", (payload) => this._systemVoice.speak(payload))
     // The server pushes this on every `set_stage_mode` (meeting_live.ex).
     this.handleEvent("meeting_stage_mode_changed", ({ mode }) =>
       this._dockLocalVideo(mode),
@@ -165,7 +191,13 @@ const MeetingClient = {
     // only thing that should tear the room down here; an LV element
     // re-mount must ADOPT the still-connected room left on
     // window.__livekit_room (mirrors meeting_room.js:32-52).
-    this._onPageHide = () => {
+    //
+    // A beforeunload that meeting_presence.js already cancelled (the user is
+    // in a call and is about to see the browser's leave-page confirm) is not
+    // a page exit yet: "Stay" must keep the call. pagehide still tears down
+    // when the page really goes (task 01a1e82a stage 2).
+    this._onPageHide = (event) => {
+      if (event && event.type === "beforeunload" && event.defaultPrevented) return
       this._leaving = true
       this._companionCameraOff()
       this._leave()
@@ -309,6 +341,7 @@ const MeetingClient = {
     // reviewer asserts (`#meeting-client.dataset.roomState === 'connected'`)
     // was absent after the reconnect settled.
     if (this._room === room) {
+      if (!isCompanionRoom(room)) registerRoom(room, "meeting")
       this._emitState("connected", room)
       return
     }
@@ -316,8 +349,13 @@ const MeetingClient = {
     window.__livekit_room = room
     window.__livekitRoom = room
     if (isCompanionRoom(room)) this._companionRoom = room
+    // A LiveView remount must keep the device panel driving this room
+    // (task 01a1f4c5 stage 1). A companion is camera-only and keeps the
+    // system camera, so it is never the room a panel switches.
+    else registerRoom(room, "meeting")
 
     this._bindRoomEvents(room)
+    if (!isCompanionRoom(room)) seedInUse(room).catch(() => {})
     this._emitState("connected", room)
 
     this._ensureTile(room.localParticipant)
@@ -826,6 +864,26 @@ const MeetingClient = {
       return
     }
 
+    // ── Devices (task 01a1f4c5 stage 1) ──────────────────────────────────
+    // A device that disappears moves to a working one and says so, muted or
+    // not: livekit's own `handleTrackEnded` restarts only an UNMUTED track,
+    // so a person muted at unplug would stay bound to a dead microphone.
+    bind(RoomEvent.MediaDevicesChanged, () => {
+      handleDevicesChanged(room).catch((err) =>
+        console.warn("[MeetingClient] device fallback failed", err && err.message),
+      )
+    })
+    bind(RoomEvent.ActiveDeviceChanged, (kind, deviceId) =>
+      announceActiveDevice(kind, deviceId),
+    )
+    // livekit publishes the join's mic and camera WITHOUT an
+    // ActiveDeviceChanged: record what each is really on, so a later unplug
+    // knows which device was lost (stage 5 round 2).
+    bind(RoomEvent.LocalTrackPublished, (pub) => {
+      const kind = kindOfPublication(pub)
+      if (kind) seedInUse(room, { kinds: [kind] }).catch(() => {})
+    })
+
     bind(RoomEvent.Disconnected, (reason) => this._handleDisconnected(room, reason))
   },
 
@@ -1080,9 +1138,13 @@ const MeetingClient = {
     }
   },
 
-  // One banner for both call surfaces, created lazily in <body> and keyed on
-  // `data-state` (the same value as `#meeting-client[data-room-state]`), so
-  // CSS alone shows "Reconnecting…" or "Connection lost" + buttons.
+  // The connection-state carrier for both call surfaces, created lazily in
+  // <body> and keyed on `data-state` (the same value as
+  // `#meeting-client[data-room-state]`). Task 01a1e82a stage 2 folded its
+  // visible "Reconnecting…" / "Connection lost" pill into the in-call top
+  // bar (meeting_presence.js), so there is one indicator; this element stays,
+  // hidden, as the `dataset.state` machine and as the `_owner` handle the
+  // bar's Rejoin / Leave reach this hook through.
   _ensureConnectionBanner() {
     if (typeof document === "undefined" || !document.body) return
     let el = document.getElementById("meeting-connection-banner")
@@ -1090,21 +1152,9 @@ const MeetingClient = {
       el = document.createElement("div")
       el.id = "meeting-connection-banner"
       el.className = "meeting-connection-banner"
-      el.setAttribute("role", "status")
+      el.hidden = true
+      el.setAttribute("aria-hidden", "true")
       el.dataset.state = "idle"
-      el.innerHTML =
-        '<span class="mcb-reconnecting">Reconnecting…</span>' +
-        '<span class="mcb-lost"><span>Connection lost</span>' +
-        '<button type="button" data-mcb-action="rejoin">Rejoin</button>' +
-        '<button type="button" data-mcb-action="leave">Leave</button></span>'
-      // Hosts with a bare-bones DOM (unit tests) simply get no click wiring.
-      el.addEventListener?.("click", (event) => {
-        const btn = event.target.closest && event.target.closest("[data-mcb-action]")
-        const owner = el._owner
-        if (!btn || !owner) return
-        if (btn.dataset.mcbAction === "rejoin") owner._manualRejoin()
-        else owner._leaveAfterLoss()
-      })
       document.body.appendChild(el)
     }
     el._owner = this
@@ -1190,9 +1240,13 @@ const MeetingClient = {
     }
   },
 
-  // The camera track ending or being muted by the system (the camera taken
-  // by another app, the app suspended) turns the companion camera OFF, so
-  // remote tiles show the avatar rather than a frozen frame.
+  // The camera track ending turns the companion camera OFF, so remote tiles
+  // show the avatar rather than a frozen frame. A `mute` only does so if it
+  // outlasts COMPANION_CAMERA_MUTE_GRACE_MS: iOS WebKit mutes a capture
+  // track for every short interruption (the camera permission alert, Siri,
+  // the call's audio session activating) and unmutes it after, and
+  // livekit-client already pauses and resumes the upstream for those. An
+  // immediate OFF made each of them permanent: the camera "never worked".
   _watchCompanionTrack(room) {
     const pub = this._localCameraPublication(room)
     const mst = pub && pub.track && pub.track.mediaStreamTrack
@@ -1200,9 +1254,23 @@ const MeetingClient = {
     if (!this._watchedCompanionTracks) this._watchedCompanionTracks = new WeakSet()
     if (this._watchedCompanionTracks.has(mst)) return
     this._watchedCompanionTracks.add(mst)
-    const off = () => this._companionCameraOff()
-    mst.addEventListener("ended", off)
-    mst.addEventListener("mute", off)
+    let muteTimer = null
+    const clearMute = () => {
+      if (muteTimer) clearTimeout(muteTimer)
+      muteTimer = null
+    }
+    mst.addEventListener("ended", () => {
+      clearMute()
+      this._companionCameraOff()
+    })
+    mst.addEventListener("mute", () => {
+      clearMute()
+      muteTimer = setTimeout(() => {
+        muteTimer = null
+        if (mst.muted !== false) this._companionCameraOff()
+      }, COMPANION_CAMERA_MUTE_GRACE_MS)
+    })
+    mst.addEventListener("unmute", clearMute)
   },
 
   async _joinCompanion({ token, url, room_name } = {}) {
@@ -1221,7 +1289,9 @@ const MeetingClient = {
     }
     if (existing) await this._leaveCompanion()
 
-    const room = this._newRoom()
+    // The companion keeps the system camera (out of scope for the device
+    // picker), so it is built without the stored device preferences.
+    const room = this._newRoom({ devices: false })
     companionRooms.add(room)
     this._companionRoom = room
     if (!(await this._connectRoom(room, url, token, { autoSubscribe: false }))) {
@@ -1417,10 +1487,16 @@ const MeetingClient = {
       })
     }
     if (!this._nativeAppStateHandle) {
-      // Stage 4's plugin fires this on willResignActive, BEFORE the web view
-      // is suspended: the last moment to take the companion camera down.
+      // Only a REAL background turns the companion camera down. Resigning
+      // active is not leaving: the camera permission alert, Control Center
+      // and the notification shade all resign the app, and an OFF on them
+      // undid the first Camera tap behind its own permission alert (the
+      // off waits for the pending publish, then mutes it). Newer builds
+      // send `background: true` on didEnterBackground; older ones send
+      // only `{active: false}` on resign, and for them `visibilitychange`
+      // to hidden (above) still takes the camera down on a real background.
       this._nativeAppStateHandle = native.addListener("appStateChanged", (data = {}) => {
-        if (data.active === false) this._companionCameraOff()
+        if (data.active === false && data.background === true) this._companionCameraOff()
       })
     }
     if (!this._nativeSpeakersHandle) {
@@ -1517,6 +1593,7 @@ const MeetingClient = {
       // self-view so the fresh connect below starts from a clean slate.
       this._releaseRoomListeners()
       await existing.disconnect().catch(() => {})
+      unregisterRoom(existing)
       this._room = null
       window.__livekit_room = null
       window.__livekitRoom = null
@@ -1526,6 +1603,7 @@ const MeetingClient = {
     if (this._room) {
       console.warn("[MeetingClient] join-meeting while already connected; disconnecting first")
       await this._room.disconnect().catch(() => {})
+      unregisterRoom(this._room)
       this._room = null
     }
 
@@ -1541,6 +1619,9 @@ const MeetingClient = {
     this._connLost = false
     this._joinCreds = { url, token, desired, roomName: room_name }
 
+    // List devices first (never prompts) so a remembered device whose id
+    // rotated is still matched by label in `_newRoom`.
+    await refreshDevices().catch(() => {})
     const room = this._newRoom()
     if (!(await this._connectRoom(room, url, token))) return
 
@@ -1622,11 +1703,26 @@ const MeetingClient = {
 
   // The Room both connections use: the web call's and the app's companion
   // (task 01a13ca2 stage 3 factored these two out of `_join`).
-  _newRoom() {
+  //
+  // `disconnectOnPageLeave: false` (task 01a1e82a remediation, finding 6):
+  // livekit-client's own beforeunload listener otherwise disconnects even
+  // when meeting_presence.js cancelled that beforeunload and the user chose
+  // "Stay" on the browser's leave-page prompt. A real exit still leaves:
+  // pagehide (and an uncancelled beforeunload) run `_onPageHide` -> `_leave`
+  // here and the watchdog's disconnect on every other shell page.
+  //
+  // Device preferences (task 01a1f4c5 stage 1): `audioCaptureDefaults`,
+  // `videoCaptureDefaults` and, where the browser can choose an output,
+  // `audioOutput` start on the person's remembered (or lobby-picked) devices.
+  // NON-exact, so a missing device never fails the join. The server never
+  // sees a deviceId.
+  _newRoom({ devices = true } = {}) {
     return new Room({
       adaptiveStream: true,
       dynacast: true,
       publishDefaults: { simulcast: true },
+      disconnectOnPageLeave: false,
+      ...(devices ? roomDefaults() : {}),
     })
   },
 
@@ -1649,9 +1745,15 @@ const MeetingClient = {
     }
 
     if (stillWanted && !stillWanted()) return true
+    // A rejoin replaces a lost Room: the panel must stop pointing at it.
+    if (this._room && this._room !== room) unregisterRoom(this._room)
     this._room = room
     window.__livekit_room = room
     window.__livekitRoom = room
+    if (!isCompanionRoom(room)) {
+      registerRoom(room, "meeting")
+      seedInUse(room).catch(() => {})
+    }
     window.dispatchEvent(new CustomEvent("livekit:room-connected", { detail: { room } }))
     document.dispatchEvent(new CustomEvent("livekit:room-connected", { detail: { room } }))
     this._emitState("connected", room)
@@ -1665,9 +1767,11 @@ const MeetingClient = {
     this._leaving = true
     this._rejoinGen += 1
     this._clearRejoinTimers()
+    const leaving = this._room
     try {
-      await this._room.disconnect()
+      await leaving.disconnect()
     } catch (_) { /* already gone */ }
+    unregisterRoom(leaving)
     this._cleanupRoom()
     // The room was already dead (reconnecting / lost), so disconnect() emitted
     // no Disconnected for the handler to turn into `meeting_left`.
@@ -1682,6 +1786,7 @@ const MeetingClient = {
     // Detach any listeners we installed before nulling our ref so a
     // future _join against a fresh Room starts from a clean slate.
     this._releaseRoomListeners()
+    if (this._room) unregisterRoom(this._room)
     this._room = null
     window.__livekit_room = null
     window.__livekitRoom = null

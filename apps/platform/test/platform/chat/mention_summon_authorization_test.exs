@@ -331,4 +331,88 @@ defmodule Platform.Chat.MentionSummonAuthorizationTest do
       refute Chat.can_summon_agents?(space, nil)
     end
   end
+
+  # Task 01a23366 stage 3. The summonable set is bounded by the agent/space
+  # org rule (`Chat.scope_agents_to_space_org/2`; the rule itself is pinned by
+  # "agent org rule nil table" in agent_org_rule_test.exs). An agent of
+  # another org is not a candidate at all: no participant row AND no refusal
+  # notice, since a notice would confirm the agent exists.
+  describe "org scope of the summonable set" do
+    defp org_channel!(org_id) do
+      n = System.unique_integer([:positive])
+
+      {:ok, space} =
+        Chat.create_space(%{
+          name: "Org Summon #{n}",
+          slug: "org-summon-#{n}",
+          kind: "channel",
+          org_id: org_id
+        })
+
+      space
+    end
+
+    defp org_agent!(org_id) do
+      n = System.unique_integer([:positive])
+
+      Repo.insert!(%Platform.Agents.Agent{
+        name: "Org Summon Target #{n}",
+        slug: "org-summon-target-#{n}",
+        status: "active",
+        org_id: org_id
+      })
+    end
+
+    defp two_orgs do
+      n = System.unique_integer([:positive])
+
+      {Platform.TenancyFixtures.tenant_org_id("summon-org-a-#{n}"),
+       Platform.TenancyFixtures.tenant_org_id("summon-org-b-#{n}")}
+    end
+
+    test "a mention from org B does not summon an org-A agent" do
+      {org_a, org_b} = two_orgs()
+      a_channel = org_channel!(org_a)
+      b_channel = org_channel!(org_b)
+      # In no channel at all, as an agent connected with "No channels" is.
+      agent_a = org_agent!(org_a)
+      content = "hi @[" <> agent_a.slug <> "]"
+
+      b_admin = user_participant!(b_channel.id, user!(), "admin")
+      b_member = user_participant!(b_channel.id, user!(), "member")
+
+      post_from_self!(b_channel.id, b_admin.id, content)
+      post_from_self!(b_channel.id, b_member.id, content)
+
+      assert agent_rows(b_channel.id, agent_a.id) == []
+      refute_receive {:mention_summon_refused, _, _}
+
+      # Positive controls, same agent and same content in A's channel: a
+      # member IS told it was not added (so the notice path is live), and an
+      # admin's mention summons it.
+      a_member = user_participant!(a_channel.id, user!(), "member")
+      post_from_self!(a_channel.id, a_member.id, content)
+      assert_receive {:mention_summon_refused, _, [_name]}
+
+      a_admin = user_participant!(a_channel.id, user!(), "admin")
+      post_from_self!(a_channel.id, a_admin.id, content)
+      assert [_row] = agent_rows(a_channel.id, agent_a.id)
+    end
+
+    test "admin_add_agent treats another org's agent as not found" do
+      {org_a, org_b} = two_orgs()
+      b_channel = org_channel!(org_b)
+      agent_a = org_agent!(org_a)
+      agent_b = org_agent!(org_b)
+      b_admin = user!()
+      user_participant!(b_channel.id, b_admin, "admin")
+
+      assert {:error, :not_found} = Chat.admin_add_agent(b_channel, b_admin.id, agent_a.id)
+      assert agent_rows(b_channel.id, agent_a.id) == []
+
+      # Positive control: B's own agent is added by the same admin.
+      assert {:ok, _} = Chat.admin_add_agent(b_channel, b_admin.id, agent_b.id)
+      assert [_row] = agent_rows(b_channel.id, agent_b.id)
+    end
+  end
 end

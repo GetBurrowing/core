@@ -35,6 +35,23 @@ defmodule PlatformWeb.FirstRunLiveTest do
 
   defp authed(user), do: build_conn() |> init_test_session(current_user_id: user.id)
 
+  # Task 01a233c9: the install setting that turns the first-run goal page
+  # off. Global application env, so this module stays async: false; the
+  # previous value is restored on exit.
+  defp goal_page_off! do
+    previous = Application.fetch_env(:platform, Platform.Onboarding.FirstRunGoal)
+    Application.put_env(:platform, Platform.Onboarding.FirstRunGoal, goal_page: :off)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:platform, Platform.Onboarding.FirstRunGoal, value)
+        :error -> Application.delete_env(:platform, Platform.Onboarding.FirstRunGoal)
+      end
+    end)
+
+    :ok
+  end
+
   defp running_burrow! do
     {:ok, agent, _runtime} =
       NativeAgents.create(member!().id, %{name: "Burrow", harness: "claude_code"})
@@ -237,6 +254,13 @@ defmodule PlatformWeb.FirstRunLiveTest do
 
       assert {:error, {:live_redirect, %{to: "/chat"}}} = live(authed(user), "/start")
     end
+  end
+
+  test "a brand-new member at /start is sent to /chat when the install turns the goal page off" do
+    goal_page_off!()
+    user = member!()
+
+    assert {:error, {:live_redirect, %{to: "/chat"}}} = live(authed(user), "/start")
   end
 
   test "primary appears only on Send" do

@@ -421,6 +421,7 @@ defmodule PlatformWeb.Tasks.TaskCreateComponent do
               <option value="docker_deploy">Docker Deploy</option>
               <option value="skill_driven">Skill Driven</option>
               <option value="manual">Manual</option>
+              <option value="plugin">Plugin</option>
               <option value="none">None (skip deploy)</option>
             </select>
           </div>
@@ -978,6 +979,7 @@ defmodule PlatformWeb.Tasks.TaskCreateComponent do
       "docker_deploy" -> %{"type" => "docker_deploy", "config" => %{}}
       "skill_driven" -> %{"type" => "skill_driven", "config" => %{}}
       "manual" -> %{"type" => "manual"}
+      "plugin" -> %{"type" => "plugin", "config" => %{}}
       "none" -> %{"type" => "none"}
       _ -> nil
     end

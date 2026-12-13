@@ -293,6 +293,43 @@ final class WebLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(loads.last?.url, other.url)
     }
 
+    /// Task 01a23377 stage 4: the terminal error's Retry runs the whole
+    /// budget again, with exactly one new load of the boot request.
+    func testRestartAfterExhaustionReissuesTheBootRequestWithAFreshBudget() {
+        let recovery = makeRecovery()
+        recovery.shellLoad(fixture)
+        for _ in 0..<4 {
+            recovery.failed(url: fixture.url, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+            fire()
+        }
+        XCTAssertTrue(recovery.exhausted)
+        XCTAssertEqual(errors, 1)
+        XCTAssertEqual(recovery.attempts, 3)
+        let before = loads.count
+
+        recovery.restart()
+
+        XCTAssertEqual(loads.count, before + 1, "Retry issues exactly one load")
+        XCTAssertEqual(loads.last?.url, fixture.url)
+        XCTAssertEqual(recovery.attempts, 0)
+        XCTAssertFalse(recovery.exhausted)
+        XCTAssertFalse(recovery.hasRecreated)
+
+        // A fresh budget: a failure now is retried again, not exhausted.
+        recovery.failed(url: fixture.url, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        fire()
+        XCTAssertEqual(loads.count, before + 2)
+        XCTAssertEqual(recovery.attempts, 1)
+        XCTAssertEqual(errors, 1)
+    }
+
+    func testRestartWithNothingPendingLoadsTheFallback() {
+        let recovery = makeRecovery()
+        recovery.restart(fallback: other)
+        XCTAssertEqual(loads.map(\.url), [other.url])
+        XCTAssertEqual(recovery.intended?.url, other.url)
+    }
+
     func testARecoveredPageIsCountedAndReported() {
         let recovery = makeRecovery()
         var reported: [Int] = []
@@ -308,6 +345,54 @@ final class WebLoadRecoveryTests: XCTestCase {
         recovery.didCommit(url: other.url)
         recovery.didFinish()
         XCTAssertEqual(reported, [1])
+    }
+
+    // MARK: Sign-out (task 01a1934d stage 7)
+
+    private let logout = URLRequest(url: URL(string: "https://burrow.example.net/auth/logout")!)
+
+    /// Runs every timer due by `seconds` from now, in order.
+    private func advance(_ seconds: TimeInterval) {
+        let until = clock + seconds
+        while let next = timers.indices.filter({ timers[$0].due <= until }).min(by: { timers[$0].due < timers[$1].due }) {
+            let timer = timers.remove(at: next)
+            clock = timer.due
+            timer.block()
+        }
+        clock = until
+    }
+
+    /// The App Review case: the sign-out's /auth/logout, cancelled when its
+    /// end-session redirect finished the sign-out, came back 25 s later from
+    /// the watchdog and signed the person out of their next sign-in.
+    func testTheSignOutLoadIsNeverReissued() {
+        let recovery = makeRecovery()
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish()
+        recovery.shellLoad(logout, recoverable: false)
+        // WebKit reports the cancelled redirect against the page on screen.
+        recovery.failed(url: fixture.url, domain: "WebKitErrorDomain", code: 102)
+        recovery.failed(url: logout.url, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        recovery.terminated()
+        advance(120)
+        XCTAssertTrue(loads.isEmpty, "re-issued \(loads.map { $0.url?.path ?? "?" })")
+        XCTAssertTrue(recreates.isEmpty)
+        XCTAssertFalse(lines.contains("recovery watchdog fired"))
+    }
+
+    /// Finishing a sign-out drops whatever load recovery still held.
+    func testAbandonDropsThePendingLoad() {
+        let recovery = makeRecovery()
+        recovery.shellLoad(fixture)
+        recovery.abandon()
+        recovery.failed(url: fixture.url, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        advance(120)
+        XCTAssertTrue(loads.isEmpty, "re-issued \(loads.map { $0.url?.path ?? "?" })")
+        // The next shell load is recovered as usual.
+        recovery.shellLoad(other)
+        advance(30)
+        XCTAssertEqual(loads.map(\.url), [other.url])
     }
 }
 

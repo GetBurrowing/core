@@ -101,11 +101,15 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
   alias Platform.Chat
   alias Platform.Federation
   alias Platform.Meetings
+  alias Platform.Meetings.CohostProfiles
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Participant, as: MeetingParticipant
   alias Platform.Repo
   alias Platform.Tasks.Project
   alias Platform.Tenancy.OrgMembership
+
+  # Neutral fixture (task 01a22de1): no install's persona text in tests.
+  @studio %{"name" => "Studio", "persona" => "Studio persona.", "briefing" => "Studio briefing."}
 
   # ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -271,6 +275,11 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
   end
 
   setup do
+    # Every install now carries the Voice front door (task 01a2239d stage 3),
+    # and every active agent is an invitable outsider; these cases count only
+    # their own agent.
+    Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
     original = Application.get_env(:platform, :livekit, [])
 
     Application.put_env(:platform, :livekit,
@@ -303,6 +312,112 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
   end
 
   describe "the invite-an-agent control" do
+    test "cohost mode carries the install profile through the existing LiveKit worker dispatch",
+         %{conn: conn, meeting: meeting, agent: agent, space: space} do
+      {:ok, _} = CohostProfiles.put(Platform.TenancyFixtures.root_admin!(), @studio)
+      viewer = seat!(space, user!("show-operator"))
+
+      {:ok, _, _} =
+        Federation.register_voice_runtime(viewer.id, agent, %{
+          metadata: %{
+            "client_info" => %{
+              "features" => ["meeting_voice"],
+              "livekit_agent_name" => "meeting-voice-agent"
+            }
+          }
+        })
+
+      previous = Application.get_env(:platform, :livekit_req_client)
+      owner = self()
+
+      Req.Test.stub(:cohost_invite, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        data = Jason.decode!(body)
+
+        if String.ends_with?(conn.request_path, "/CreateDispatch") do
+          send(owner, {:cohost_dispatch, Jason.decode!(data["metadata"])})
+        end
+
+        Req.Test.json(conn, %{})
+      end)
+
+      Application.put_env(
+        :platform,
+        :livekit_req_client,
+        Req.new(plug: {Req.Test, :cohost_invite})
+      )
+
+      on_exit(fn -> Application.put_env(:platform, :livekit_req_client, previous) end)
+
+      {:ok, view, _} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+      join_call!(view)
+      assert has_element?(view, ~s([data-role="show-cohost-mode"][aria-pressed="false"]))
+      view |> element(~s([data-role="show-cohost-mode"])) |> render_click()
+
+      view
+      |> element(~s([data-role="meeting-agent-invite-button"][data-agent-id="#{agent.id}"]))
+      |> render_click()
+
+      assert_receive {:cohost_dispatch, metadata}
+      assert metadata["mode"] == "show_cohost"
+
+      # From the DB row, field for field: the worker reads `persona` and
+      # `episode_brief`, and nothing else rides along.
+      assert metadata["cohost_profile"] == %{
+               "persona" => @studio["persona"],
+               "episode_brief" => @studio["briefing"]
+             }
+    end
+
+    # Task 01a22de1 stage 2: the cohost is install data. No profile, no
+    # button: no disabled control and no teaser.
+    test "an install with no cohost profile renders no cohost control",
+         %{conn: conn, meeting: meeting, space: space} do
+      viewer = seat!(space, user!("no-profile"))
+      {:ok, view, html} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+
+      refute has_element?(view, ~s([data-role="show-cohost-mode"]))
+      refute html =~ "cohost on"
+      refute html =~ "cohost off"
+    end
+
+    test "the button takes its name from the profile and toggles on and off",
+         %{conn: conn, meeting: meeting, space: space} do
+      {:ok, _} = CohostProfiles.put(Platform.TenancyFixtures.root_admin!(), @studio)
+      viewer = seat!(space, user!("studio"))
+      {:ok, view, _} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+
+      button = ~s([data-role="show-cohost-mode"])
+
+      assert view
+             |> element(~s(#{button}[aria-pressed="false"][aria-label="Studio cohost"]))
+             |> render() =~ ~r/Studio cohost\s+off/
+
+      assert render(view) =~
+               "Applies the Studio persona and briefing to the next agent you invite."
+
+      view |> element(button) |> render_click()
+
+      assert view
+             |> element(~s(#{button}[aria-pressed="true"]))
+             |> render() =~ ~r/Studio cohost\s+on/
+
+      assert has_element?(view, ~s(#{button}.btn-primary))
+    end
+
+    test "a profile removed while the meeting is open takes the button away",
+         %{conn: conn, meeting: meeting, space: space} do
+      admin = Platform.TenancyFixtures.root_admin!()
+      {:ok, _} = CohostProfiles.put(admin, @studio)
+      viewer = seat!(space, user!("removed"))
+      {:ok, view, _} = conn |> login(viewer) |> live(~p"/meetings/#{meeting.slug}")
+
+      assert has_element?(view, ~s([data-role="show-cohost-mode"]))
+      {:ok, _} = CohostProfiles.remove(admin)
+      _ = :sys.get_state(view.pid)
+      refute has_element?(view, ~s([data-role="show-cohost-mode"]))
+    end
+
     test "offers each space agent and is wired to the invite event",
          %{conn: conn, meeting: meeting, agent: agent} do
       {:ok, _view, html} =
@@ -687,9 +802,9 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
       assert LazyHTML.attribute(row, "data-invite-state") == ["incapable"]
 
       assert row
-             |> LazyHTML.query(~s([data-role="meeting-agent-invite-reason"]))
+             |> LazyHTML.query(~s([data-role="invite-reason"]))
              |> LazyHTML.text()
-             |> squish() == "No voice runtime online"
+             |> squish() == "Text only, can't join calls"
 
       row_html = LazyHTML.to_html(row)
       refute row_html =~ "<button"
@@ -1574,7 +1689,8 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
 
       refute_push("meeting_join", _payload, 200)
       assert agent_participant_rows(space.id, incapable.id) == []
-      assert html =~ "That agent could not be invited."
+      # A declared-without-voice agent is chat-only (task 01a23353).
+      assert html =~ "#{incapable.name} is text only and can&#39;t join calls."
       refute html =~ "waiting for it to join"
     end
   end
@@ -1976,6 +2092,132 @@ defmodule PlatformWeb.MeetingLiveAgentInviteTest do
       # because only one of them is the user's fault.
       assert {:error, :no_runtime} = Meetings.invite_agent(room, orphan, inviter)
       assert agent_participant_rows(space.id, orphan.id) == []
+    end
+  end
+
+  # ── Chat-only agents and the sender agent (task 01a23353 stage 3) ───────
+
+  # A chat-only agent: its brain runtime runs the openai_compatible harness
+  # and declares no features, so `join_capability/1` alone reads it as
+  # `:unknown` and offers it, and the legacy voice resolver routes its join
+  # to the brain runtime, where it is lost.
+  defp chat_only_roster_agent!(space) do
+    %{runtime: runtime} = ctx = roster_agent!(space)
+    runtime = Repo.update!(Ecto.Changeset.change(runtime, harness: "openai_compatible"))
+    %{ctx | runtime: runtime}
+  end
+
+  defp authorized_room!(space, label) do
+    {:ok, room} = Meetings.ensure_room(space.id)
+    {:ok, room} = Meetings.activate_room(room)
+    inviter = seat!(space, user!(label))
+    {room, inviter}
+  end
+
+  describe "a chat-only agent and the meetings sender agent" do
+    test "inviting a chat-only agent to a meeting is refused", %{space: space} do
+      %{agent: chat_only} = ctx = chat_only_roster_agent!(space)
+      _channel = join_runtime_client!(ctx)
+      {room, inviter} = authorized_room!(space, "chat-only-context")
+
+      assert {:error, :chat_only} = Meetings.invite_agent(room, chat_only, inviter)
+
+      refute_push("meeting_join", _payload, 200)
+      assert agent_participant_rows(space.id, chat_only.id) == []
+    end
+
+    test "inviting the sender agent to a meeting is refused", %{space: space} do
+      {:ok, sender} = Platform.Meetings.SenderSeed.ensure!()
+      {room, inviter} = authorized_room!(space, "sender-context")
+
+      assert {:error, :sender_only} = Meetings.invite_agent(room, sender, inviter)
+      assert agent_participant_rows(space.id, sender.id) == []
+    end
+
+    test "a voice-capable agent still gets an enabled invite and a roster row",
+         %{conn: conn, space: space, meeting: meeting} do
+      %{agent: voiced} = ctx = declaring_roster_agent!(space, ["meeting_voice"])
+      _channel = join_runtime_client!(ctx)
+
+      {:ok, view, _html} =
+        conn |> login(user!("voiced-row")) |> live(~p"/meetings/#{meeting.slug}")
+
+      assert has_element?(
+               view,
+               ~s([data-role="meeting-agent-invite-button"][data-agent-id="#{voiced.id}"])
+             )
+
+      {room, inviter} = authorized_room!(space, "voiced-context")
+      assert {:ok, _participant} = Meetings.invite_agent(room, voiced, inviter)
+      assert [_row] = agent_participant_rows(space.id, voiced.id)
+    end
+
+    test "the chat-only row is listed disabled with its reason on its own wrapping line",
+         %{conn: conn, space: space, meeting: meeting} do
+      %{agent: chat_only} = chat_only_roster_agent!(space)
+
+      {:ok, view, html} =
+        conn |> login(user!("chat-only-row")) |> live(~p"/meetings/#{meeting.slug}")
+
+      row = invite_row(html, chat_only.id)
+      assert Enum.count(row) == 1
+      assert LazyHTML.attribute(row, "data-invite-state") == ["incapable"]
+      assert LazyHTML.attribute(row, "aria-disabled") == ["true"]
+
+      reason = LazyHTML.query(row, ~s([data-role="invite-reason"]))
+      assert Enum.count(reason) == 1
+      assert reason |> LazyHTML.text() |> squish() == "Text only, can't join calls"
+
+      [classes] = LazyHTML.attribute(reason, "class")
+      classes = String.split(classes)
+      assert "block" in classes
+      assert "text-base-content" in classes
+
+      for clipped <- ~w(truncate whitespace-nowrap) do
+        refute clipped in classes, "the reason must wrap, never #{clipped}"
+      end
+
+      refute Enum.any?(classes, &String.starts_with?(&1, "line-clamp"))
+
+      # The reason is part of the row's accessible name; the name comes first.
+      [label] = LazyHTML.attribute(row, "aria-label")
+      assert label == "#{chat_only.name}, Text only, can't join calls"
+
+      row_html = LazyHTML.to_html(row)
+      refute row_html =~ "<button"
+      refute row_html =~ "phx-click"
+
+      refute has_element?(
+               view,
+               ~s([data-role="meeting-agent-invite-button"][data-agent-id="#{chat_only.id}"])
+             )
+    end
+
+    test "a stale click on a chat-only agent says it is text only, and writes nothing",
+         %{conn: conn, space: space, meeting: meeting} do
+      %{agent: chat_only} = chat_only_roster_agent!(space)
+
+      {:ok, view, _html} =
+        conn |> login(user!("chat-only-stale")) |> live(~p"/meetings/#{meeting.slug}")
+
+      join_call!(view)
+      _ = render(view)
+
+      html = render_click(view, "meeting_invite_agent", %{"agent-id" => chat_only.id})
+
+      assert html =~ "#{chat_only.name} is text only and can&#39;t join calls."
+      refute_push("meeting_join", _payload, 200)
+      assert agent_participant_rows(space.id, chat_only.id) == []
+    end
+
+    test "the sender agent is not listed in the invite rail",
+         %{conn: conn, meeting: meeting} do
+      {:ok, sender} = Platform.Meetings.SenderSeed.ensure!()
+
+      {:ok, _view, html} =
+        conn |> login(user!("sender-rail")) |> live(~p"/meetings/#{meeting.slug}")
+
+      assert Enum.count(invite_row(html, sender.id)) == 0
     end
   end
 end

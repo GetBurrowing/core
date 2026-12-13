@@ -28,9 +28,10 @@ import com.koboai.burrow.R
 
 /**
  * The notification permission explainer (canvas 01a10d91, "Permission
- * explainer" wireframe and States; copy verbatim in strings.xml). Android
- * 13+ only, shown before the system prompt so that prompt only reaches
- * someone who has said yes.
+ * explainer" wireframe and States; copy verbatim in strings.xml). On
+ * Android 13+ the ask variant shows before the system prompt so that prompt
+ * only reaches someone who has said yes; below 13, where there is no prompt,
+ * only the settings variant shows.
  *
  * - [VARIANT_ASK]: "Turn on notifications" shows the system prompt; "Not now"
  *   continues into the app.
@@ -65,7 +66,7 @@ class PermissionExplainerActivity : AppCompatActivity() {
     }
 
     private fun turnOn() {
-        // Only ever shown on Android 13+ (PushPermission.nextStep).
+        // The ask variant is only ever shown on Android 13+ (PushPermission.nextStep).
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             finishWith(RESULT_DENIED)
             return

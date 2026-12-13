@@ -773,9 +773,26 @@ defmodule Platform.Agents.SystemEventSchedulerT6E2ETest do
     # adds no historian scheduler endpoint or T6 trigger.
     # +1 `space_rename` in the space bundle (task 01a19948 stage 2), which
     # adds no historian scheduler endpoint or T6 trigger.
+    # +1 write-free `calendar_draft` in context_read (task 01a1b8a5 stage 3),
+    # which adds no historian scheduler endpoint or T6 trigger.
     # +2 `sharing_list` and `sharing_set` in the federation bundle (task
     # 01a1b678 stage 3), which add no historian scheduler endpoint or T6 trigger.
-    @t6_baseline_tool_count 157
+    # +1 `meeting_summary_complete` in the meetings bundle, the delegated
+    # meeting-summary return path; it adds no historian scheduler endpoint
+    # or T6 trigger.
+    # +1 `design_critique_complete` in the review bundle, the native
+    # Designer's critique return path; it adds no historian scheduler
+    # endpoint or T6 trigger.
+    # +6 the `plugins` bundle (task 01a241aa stage 4: plugin_list,
+    # plugin_read_file, plugin_write_file, plugin_delete_file, plugin_load,
+    # plugin_unload), which adds no historian scheduler endpoint or T6 trigger.
+    # +1 `prototype_files` in the prototype bundle (task 01a246ee stage 1), a
+    # read-only prototype source read; it adds no historian scheduler
+    # endpoint or T6 trigger.
+    # +1 `plugin_call` in the messaging bundle (task 01a249a1 stage 2), the
+    # one generic entry for plugin-declared tools; it adds no historian
+    # scheduler endpoint or T6 trigger.
+    @t6_baseline_tool_count 168
 
     defp t6_root, do: Mix.Project.project_file() |> Path.dirname()
 

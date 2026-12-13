@@ -327,7 +327,12 @@ defmodule PlatformWeb.ChatLive.ChatListData do
     pinned = get_in(assigns, [:channel_sections, :pinned]) || []
 
     (List.wrap(assigns[:dm_conversations]) ++ pinned)
-    |> Enum.filter(&(&1.kind in ["dm", "group"]))
+    |> Enum.filter(
+      &Platform.Chat.PeopleVisible.visible?(&1,
+        kinds: Platform.Chat.PeopleVisible.kinds() -- ["channel"],
+        marker: false
+      )
+    )
     |> Enum.uniq_by(& &1.id)
   end
 

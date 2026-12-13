@@ -36,6 +36,7 @@ defmodule Platform.Meetings do
   alias Platform.Meetings.Invite
   alias Platform.Meetings.Membership
   alias Platform.Meetings.InviteDelivery
+  alias Platform.Meetings.InviteMailer
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.SayRegistry
   alias Platform.Meetings.SayTelemetry
@@ -63,18 +64,34 @@ defmodule Platform.Meetings do
   #
   #   * `fetch_meeting_for_user/2` — user-facing reads. Scopes the query
   #     to the viewer's orgs in SQL and returns `{:error, :ambiguous}`
-  #     rather than guessing when a slug matches in two of them.
+  #     rather than guessing when a slug matches in two of them. When the
+  #     slug matches nothing and the segment is a UUID it falls back to the
+  #     meeting id under the same rule, so `/meetings/<id>` addresses every
+  #     meeting, including legacy name-slug ones.
   #   * `get_meeting_by_slug/2` — internal reads with an explicit
-  #     `project_id` in hand (e.g. `dedupe_slug/4`). Not an
-  #     authorization surface; the caller has already chosen the project.
+  #     `project_id` in hand (e.g. a project-scoped collision check
+  #     before moving a meeting). Not an authorization surface; the
+  #     caller has already chosen the project. `create_meeting/1` does
+  #     NOT read it: a new meeting's slug is its own id, so there is no
+  #     check-then-insert step to race.
   #   * `resolve_guest_invite/2` — the guest ingress. Authority is the
   #     signed token, whose payload now carries `meeting_id`; the
   #     slug-only fallback for legacy tokens refuses ambiguous matches
   #     instead of picking one.
 
   @doc """
-  Fetch a meeting by URL slug **as a specific viewer**, scoped to the orgs
-  that viewer belongs to. Preloads `:chat_space` on success.
+  Fetch a meeting by URL segment **as a specific viewer**, scoped to the
+  orgs that viewer belongs to. Preloads `:chat_space` on success.
+
+  The segment is looked up as a slug first, exactly as before. Only when the
+  slug matches nothing AND the segment is a canonical UUID does it fall back
+  to the meeting id, under the same viewer scoping, `deleted_at` filter and
+  external check. A new meeting's slug is its id, so the slug path already
+  finds it; the fallback is what lets `/meetings/<id>` open a legacy meeting
+  whose slug was derived from its name. Slug-first (never id-first) keeps
+  every slug result unchanged, `:ambiguous` included, and lets a legacy row
+  whose slug happens to be UUID-shaped keep its own link. Every miss on
+  either path is `{:error, :not_found}`.
 
   Returns `{:ok, meeting}`, `{:error, :not_found}`, or `{:error, :ambiguous}`.
 
@@ -161,24 +178,16 @@ defmodule Platform.Meetings do
   """
   @spec fetch_meeting_for_user(map() | nil, String.t()) ::
           {:ok, Meeting.t()} | {:error, :not_found} | {:error, :ambiguous}
-  def fetch_meeting_for_user(%{id: user_id} = user, slug)
-      when is_binary(user_id) and is_binary(slug) do
-    slug
-    |> viewer_meeting_query(user_id, Platform.Tenancy.root_admin?(user))
+  def fetch_meeting_for_user(%{id: user_id} = user, segment)
+      when is_binary(user_id) and is_binary(segment) do
+    root_admin? = Platform.Tenancy.root_admin?(user)
+
+    segment
+    |> viewer_meeting_query(user_id, root_admin?)
     |> Repo.all()
     |> case do
-      [] ->
-        {:error, :not_found}
-
-      [meeting] ->
-        if ExternalScope.visible_space_id?(meeting.chat_space_id, Access.Scope.for_user(user)) do
-          {:ok, Repo.preload(meeting, :chat_space)}
-        else
-          {:error, :not_found}
-        end
-
-      [_ | _] ->
-        {:error, :ambiguous}
+      [] -> fetch_meeting_by_id_fallback(user, segment, root_admin?)
+      rows -> resolve_viewer_rows(user, rows)
     end
   end
 
@@ -217,17 +226,56 @@ defmodule Platform.Meetings do
   # still hand-rolled" section of the moduledoc. The bypass predicate here is
   # `root_admin?/1`; `visibility/1`'s is `root_member?/1`, which is strictly
   # wider. Swapping them is an access change, not a refactor.
-  defp viewer_meeting_query(slug, _user_id, true = _root_admin?) do
-    from(m in Meeting, where: m.slug == ^slug, limit: 2)
+  defp viewer_meeting_query(slug, user_id, root_admin?) do
+    user_id
+    |> viewer_meeting_base_query(root_admin?)
+    |> where([m], m.slug == ^slug)
   end
 
-  defp viewer_meeting_query(slug, user_id, false = _root_admin?) do
+  # The id fallback (task 01a23daf stage 3). Reached ONLY when the slug query
+  # matched nothing, so every slug result (including `:ambiguous`) is
+  # unchanged, and a legacy row whose slug happens to be UUID-shaped still
+  # wins over an id match. The segment must be a canonical UUID first:
+  # `m.id` is a UUID column and a malformed value would raise in the cast.
+  # Same base query as the slug path, so the viewer rule, `deleted_at` and
+  # the external check below cannot drift apart.
+  defp fetch_meeting_by_id_fallback(user, segment, root_admin?) do
+    if Platform.UUID.valid?(segment) do
+      rows =
+        user.id
+        |> viewer_meeting_base_query(root_admin?)
+        |> where([m], m.id == ^segment)
+        |> Repo.all()
+
+      resolve_viewer_rows(user, rows)
+    else
+      {:error, :not_found}
+    end
+  end
+
+  defp resolve_viewer_rows(_user, []), do: {:error, :not_found}
+
+  defp resolve_viewer_rows(user, [meeting]) do
+    if ExternalScope.visible_space_id?(meeting.chat_space_id, Access.Scope.for_user(user)) do
+      {:ok, Repo.preload(meeting, :chat_space)}
+    else
+      {:error, :not_found}
+    end
+  end
+
+  defp resolve_viewer_rows(_user, [_ | _]), do: {:error, :ambiguous}
+
+  defp viewer_meeting_base_query(_user_id, true = _root_admin?) do
+    from(m in Meeting, where: is_nil(m.deleted_at), limit: 2)
+  end
+
+  defp viewer_meeting_base_query(user_id, false = _root_admin?) do
     viewer_org_ids = Platform.Tenancy.viewer_org_ids_query(user_id)
 
     from(m in Meeting,
       join: p in Platform.Tasks.Project,
       on: p.id == m.project_id,
-      where: m.slug == ^slug and p.org_id in subquery(viewer_org_ids),
+      where: p.org_id in subquery(viewer_org_ids) and is_nil(m.deleted_at),
       limit: 2
     )
   end
@@ -328,9 +376,18 @@ defmodule Platform.Meetings do
   Create a durable meeting.
 
   Required attrs: `:project_id`, `:name`.
-  Optional: `:slug` (auto-generated from `:name` when omitted, with a
-  numeric suffix appended if it collides within the project),
-  `:host_participant_id`, `:scheduled_start_at`, `:scheduled_end_at`.
+  Optional: `:host_participant_id`, `:scheduled_start_at`,
+  `:scheduled_end_at`.
+
+  The meeting's `slug` (its `/meetings/<slug>` URL segment) is the
+  meeting's own id, minted inside the transaction. It is never derived
+  from `:name`, so it is unique across projects by construction, a rename
+  never changes it, and creation does no pre-insert slug lookup.
+
+  `:slug` is accepted ONLY to build legacy-shape fixtures in tests (name
+  slugs, or one slug held by two projects). Production callers must not
+  pass it. An explicit slug is still checked by `Meeting.changeset/2`
+  (reserved slugs, per-project uniqueness).
 
   `:scheduled_start_at` / `:scheduled_end_at` are the meeting's INTENDED
   time, as opposed to the `started_at` / `ended_at` actuals that
@@ -361,8 +418,6 @@ defmodule Platform.Meetings do
     with :ok <- require_present(project_id, :project_id),
          :ok <- require_present(name, :name),
          :ok <- Platform.Tenancy.Lifecycle.ensure_project_writable(project_id) do
-      slug = resolve_slug(project_id, attrs[:slug], name)
-
       result =
         Repo.transaction(fn ->
           # Generate the meeting id up front so the backing chat space can be
@@ -378,6 +433,11 @@ defmodule Platform.Meetings do
           # meeting."
           meeting_id = Platform.Types.UUIDv7.generate()
           chat_space_slug = "meeting-#{meeting_id}"
+
+          # The meeting's URL slug is its own id: globally unique by
+          # construction, so no dedupe loop and no pre-insert read. An
+          # explicit `:slug` exists only for legacy-shape test fixtures.
+          slug = explicit_slug(attrs[:slug]) || meeting_id
 
           # Scope the backing chat space to the project's org, through the same
           # two helpers `create_guest_chat_space/2` uses at `:1232`/`:1245` —
@@ -430,9 +490,13 @@ defmodule Platform.Meetings do
             created_by_user_id: attrs[:created_by_user_id]
           }
 
+          # Notes and the call toggle (task 01a1b8a5 stage 1) are cast by
+          # `Meeting.put_event_fields/2`, not the whitelist above, so the
+          # ad-hoc and sheet paths that send neither are unchanged.
           changeset =
             %Meeting{}
             |> Meeting.changeset(meeting_attrs)
+            |> Meeting.put_event_fields(Map.take(attrs, [:description, :call_enabled]))
             |> Ecto.Changeset.put_change(:id, meeting_id)
 
           case Repo.insert(changeset) do
@@ -549,11 +613,12 @@ defmodule Platform.Meetings do
     Repo.get_by(Meeting, project_id: project_id, slug: slug)
   end
 
-  @doc "List all meetings for a project, newest first."
+  @doc "List all meetings for a project, newest first. Soft-deleted meetings are left out."
   @spec list_meetings_for_project(binary()) :: [Meeting.t()]
   def list_meetings_for_project(project_id) do
     Meeting
     |> where([m], m.project_id == ^project_id)
+    |> where([m], is_nil(m.deleted_at))
     |> order_by([m], desc: m.inserted_at)
     |> Repo.all()
   end
@@ -580,6 +645,7 @@ defmodule Platform.Meetings do
   @spec list_all_meetings_unscoped() :: [Meeting.t()]
   def list_all_meetings_unscoped do
     Meeting
+    |> where([m], is_nil(m.deleted_at))
     |> order_by([m], desc: m.inserted_at)
     |> Repo.all()
   end
@@ -633,6 +699,7 @@ defmodule Platform.Meetings do
   def list_meetings_in_range(%DateTime{} = from, %DateTime{} = to, opts \\ []) do
     Meeting
     |> where([m], m.scheduled_start_at >= ^from and m.scheduled_start_at < ^to)
+    |> where([m], is_nil(m.deleted_at))
     |> scope_range_to_project(Keyword.get(opts, :project_id))
     |> order_by([m], asc: m.scheduled_start_at, asc: m.inserted_at)
     |> Repo.all()
@@ -745,7 +812,17 @@ defmodule Platform.Meetings do
   #
   #   * Internal user — org membership, mirroring `viewer_meeting_query/3`:
   #     join the project and require its `org_id` among the viewer's orgs.
+  #
+  # Every branch leaves out a soft-deleted meeting (task 01a1b281 stage 2),
+  # root admins included: a deleted meeting is gone from every listing and
+  # every by-id read that goes through here.
   defp viewer_listing_query(user) do
+    user
+    |> viewer_listing_base()
+    |> where([m], is_nil(m.deleted_at))
+  end
+
+  defp viewer_listing_base(user) do
     cond do
       Platform.Tenancy.root_admin?(user) ->
         from(m in Meeting)
@@ -1016,6 +1093,7 @@ defmodule Platform.Meetings do
     |> where([m], not is_nil(m.scheduled_start_at))
     |> where([m], m.scheduled_start_at < ^now)
     |> where([m], is_nil(m.started_at))
+    |> where([m], is_nil(m.deleted_at))
     |> scope_range_to_project(Keyword.get(opts, :project_id))
     |> order_by([m], asc: m.scheduled_start_at)
     |> Repo.all()
@@ -1193,9 +1271,9 @@ defmodule Platform.Meetings do
 
   # ── Per-meeting intent mute (task 019fbaac stage 1) ───────────────────────
   #
-  # A hold on the Meeting Producer for THIS meeting, so a human in a live
+  # A hold on the intent classifier for THIS meeting, so a human in a live
   # meeting can stop agents diving in on classified intent without
-  # unassigning the org-wide `meeting_producer` role — which is the only
+  # unassigning the org-wide classifier (formerly the `meeting_producer` role) — the only
   # switch that existed before, and which silences every meeting on the
   # platform.
   #
@@ -1512,22 +1590,36 @@ defmodule Platform.Meetings do
   @spec cancel_meeting(Meeting.t(), binary() | nil) ::
           {:ok, Meeting.t()} | {:error, Ecto.Changeset.t()}
   def cancel_meeting(%Meeting{} = meeting, cancelled_by_participant_id) do
+    now = DateTime.utc_now()
+
     attrs = %{
-      cancelled_at: DateTime.utc_now(),
+      cancelled_at: now,
       cancelled_by_participant_id: cancelled_by_participant_id
     }
 
-    case meeting
-         |> Meeting.status_changeset("cancelled", attrs)
-         |> Repo.update() do
-      {:ok, updated} = ok ->
+    # The linked native event (task 01a1b8a5 stage 4) is cancelled in the
+    # same transaction: a call record cancelled from any surface must not
+    # leave its owner's `calendar_events` row active, or the owner's Calendar
+    # keeps a live-looking event for a call nobody can join.
+    result =
+      Repo.transaction(fn ->
+        case meeting |> Meeting.status_changeset("cancelled", attrs) |> Repo.update() do
+          {:ok, updated} -> {updated, Platform.Calendar.cancel_linked_events(updated.id, now)}
+          {:error, changeset} -> Repo.rollback(changeset)
+        end
+      end)
+
+    case result do
+      {:ok, {updated, events}} ->
         Phoenix.PubSub.broadcast(
           Platform.PubSub,
           project_meetings_topic(updated.project_id),
           {:meeting_cancelled, updated}
         )
 
-        ok
+        Platform.Calendar.broadcast_changed(events)
+
+        {:ok, updated}
 
       error ->
         error
@@ -1676,6 +1768,8 @@ defmodule Platform.Meetings do
     )
     |> case do
       {1, [updated]} ->
+        sync_linked_calendar_event(updated)
+
         Phoenix.PubSub.broadcast(
           Platform.PubSub,
           project_meetings_topic(updated.project_id),
@@ -1689,9 +1783,682 @@ defmodule Platform.Meetings do
     end
   end
 
-  defp load_meeting_for_viewer(meeting_id, user) do
+  # ── Edit in place and delete (task 01a1b281 stage 2) ─────────────────────
+
+  @doc """
+  May `user` edit `meeting` in place? `can_cancel_meeting?/2` (host,
+  creator, org admin, root admin; externals never) AND the meeting is
+  `scheduled` AND it has not already finished (`scheduled_end_at` nil or in
+  the future). A live, ended or cancelled meeting is not editable.
+  """
+  @spec can_edit_meeting?(Meeting.t(), map() | nil, DateTime.t()) :: boolean()
+  def can_edit_meeting?(meeting, user, now \\ DateTime.utc_now())
+
+  def can_edit_meeting?(%Meeting{status: "scheduled"} = meeting, user, %DateTime{} = now) do
+    not past_end?(meeting, now) and can_cancel_meeting?(meeting, user)
+  end
+
+  def can_edit_meeting?(_meeting, _user, _now), do: false
+
+  @doc """
+  May `user` delete `meeting`? `can_cancel_meeting?/2` AND the meeting is
+  over: `cancelled` or `ended`, or `scheduled` with a `scheduled_end_at` in
+  the past (it never happened). A live meeting, and a scheduled one still
+  ahead, is not deletable: cancel it first.
+  """
+  @spec can_delete_meeting?(Meeting.t(), map() | nil, DateTime.t()) :: boolean()
+  def can_delete_meeting?(meeting, user, now \\ DateTime.utc_now())
+
+  def can_delete_meeting?(%Meeting{} = meeting, user, %DateTime{} = now) do
+    deletable_status?(meeting, now) and can_cancel_meeting?(meeting, user)
+  end
+
+  def can_delete_meeting?(_meeting, _user, _now), do: false
+
+  defp deletable_status?(%Meeting{status: status}, _now) when status in ["cancelled", "ended"],
+    do: true
+
+  defp deletable_status?(%Meeting{status: "scheduled", scheduled_end_at: %DateTime{}} = m, now),
+    do: past_end?(m, now)
+
+  defp deletable_status?(%Meeting{}, _now), do: false
+
+  defp past_end?(%Meeting{scheduled_end_at: %DateTime{} = ends_at}, %DateTime{} = now),
+    do: DateTime.compare(ends_at, now) != :gt
+
+  defp past_end?(%Meeting{}, _now), do: false
+
+  @doc """
+  What saving `attrs` against `meeting` would do, without doing it: the
+  answer the edit form's "When you save" summary renders. Built from the
+  SAME plan `update_meeting_for_user/3` executes and the SAME recipient rule
+  `Platform.Meetings.InviteMailer` sends to (`InviteMailer.audience/2`,
+  `InviteMailer.recipient_for/2`), so the sentence and the mail cannot
+  disagree.
+
+  `attrs` takes `name`, `description`, `scheduled_start_at`,
+  `scheduled_end_at`, `call_enabled` (task 01a1b8a5 stage 1),
+  `remove_invite_ids` and `add_invitees` (entries
+  shaped like the create sheet's: `%{kind: :user, user_id: ...}`,
+  `%{kind: :guest, display_name: ..., email: ...}`,
+  `%{kind: :external, email: ...}`), atom or string keys.
+
+  Returns
+
+      %{
+        changed: [:name | :description | :time | :call | :invitees],
+        update_recipients: [recipient],   # existing invitees, new time/title
+        cancel_recipients: [recipient],   # removed invitees, METHOD:CANCEL
+        invite_recipients: [recipient],   # added invitees, one invitation
+        emails?: boolean(),
+        link: "/meetings/<slug>",         # unchanged by any edit
+        refusal: nil | :last_invitee
+      }
+
+  where each recipient is `%{name, email}`. A notes-only change has
+  `emails?: false`.
+  """
+  @spec preview_meeting_edit(Meeting.t(), map()) :: map()
+  def preview_meeting_edit(%Meeting{} = meeting, attrs) when is_map(attrs) do
+    plan = plan_edit(meeting, attrs)
+
+    update_recipients =
+      if plan.update_invite_ids == [] do
+        []
+      else
+        meeting
+        |> InviteMailer.audience(only: plan.update_invite_ids)
+        |> Enum.map(fn {_invite, recipient} -> recipient end)
+      end
+
+    cancel_recipients =
+      plan.removed
+      |> Enum.filter(&InviteMailer.calendar_holder?/1)
+      |> Enum.map(&InviteMailer.recipient_for(&1, meeting))
+
+    invite_recipients =
+      plan.added
+      |> Enum.map(&prospective_invite(meeting, &1, plan.live))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&InviteMailer.recipient_for(&1, meeting))
+
+    [update_recipients, cancel_recipients, invite_recipients] =
+      Enum.map(
+        [update_recipients, cancel_recipients, invite_recipients],
+        fn list ->
+          list
+          |> Enum.reject(&is_nil/1)
+          |> Enum.map(&%{name: Map.get(&1, :name), email: &1.email})
+          |> Enum.uniq_by(&String.downcase(&1.email))
+        end
+      )
+
+    %{
+      changed: plan.changed,
+      update_recipients: update_recipients,
+      cancel_recipients: cancel_recipients,
+      invite_recipients: invite_recipients,
+      emails?: update_recipients != [] or cancel_recipients != [] or invite_recipients != [],
+      link: "/meetings/#{meeting.slug}",
+      refusal: plan.refusal
+    }
+  end
+
+  @doc """
+  Edit a scheduled meeting IN PLACE on behalf of a signed-in user: same
+  id, same slug, same `/g/<short_code>` guest links, no cancel-and-recreate
+  (task 01a1b281 stage 2). `attrs` is `preview_meeting_edit/2`'s.
+
+  In order:
+
+    1. Load through the viewer scope (`viewer_listing_query/1`): an unseen,
+       deleted or malformed meeting is `{:error, :not_found}`.
+    2. `{:error, :forbidden}` unless `can_edit_meeting?/2`.
+    3. `{:error, changeset}` for an invalid name or time pair.
+    4. `{:error, :last_invitee}` when the edit would leave a meeting that
+       had invitees with none: `recipients_for_meeting/1` would then fall
+       back to every chat participant and widen who is told.
+    5. ONE transaction: a guarded UPDATE (still `scheduled`, not deleted)
+       of the changed fields, incrementing `ical_sequence` iff the time,
+       the name or the call toggle changed (all three are on every calendar
+       copy; notes are not), `revoke_invite/1` on each removed invite, and
+       the linked Calendar event's title and window kept in step.
+    6. The update audience is SNAPSHOTTED before anyone is added: the
+       existing calendar holders minus the removed. After commit
+       `{:meeting_updated, meeting, %{update_invite_ids, cancelled_invite_ids,
+       changed}}` is broadcast, and `Platform.Meetings.MeetingNotifier`
+       sends `InviteMailer.send_updates(meeting, only: update_invite_ids)`
+       and one `InviteMailer.send_cancellation/2` per removed calendar
+       holder.
+    7. Added invitees then go through `invite_user/3`, `invite_guest/2`
+       and `invite_external_user/3`, so each new row takes its own
+       `InviteDelivery` claim and gets exactly one invitation, at the new
+       SEQUENCE, and no update (they are not in the snapshot).
+
+  A notes-only edit bumps nothing and emails nobody. An edit that changes
+  nothing at all writes and broadcasts nothing.
+
+  Returns `{:ok, %{meeting: meeting, added: [invite], failed: [entry]}}`,
+  `failed` being the added entries that produced no row.
+  """
+  @spec update_meeting_for_user(binary(), map(), map() | nil) ::
+          {:ok, %{meeting: Meeting.t(), added: [Invite.t()], failed: [map()]}}
+          | {:error, :not_found | :forbidden | :last_invitee | :not_editable | Ecto.Changeset.t()}
+  def update_meeting_for_user(meeting_id, attrs, %{id: user_id} = user)
+      when is_binary(meeting_id) and is_binary(user_id) and is_map(attrs) do
+    with {:ok, meeting} <- load_meeting_for_viewer(meeting_id, user),
+         true <- can_edit_meeting?(meeting, user) || {:error, :forbidden},
+         plan = plan_edit(meeting, attrs),
+         true <- plan.changeset.valid? || {:error, plan.changeset},
+         nil <- plan.refusal && {:error, plan.refusal},
+         {:ok, updated} <- commit_edit(meeting, plan) do
+      if plan.changed != [] do
+        Phoenix.PubSub.broadcast(
+          Platform.PubSub,
+          project_meetings_topic(updated.project_id),
+          {:meeting_updated, updated,
+           %{
+             update_invite_ids: plan.update_invite_ids,
+             cancelled_invite_ids: plan.cancelled_invite_ids,
+             changed: plan.changed
+           }}
+        )
+      end
+
+      {added, failed} = add_edit_invitees(updated, plan.added, user_id)
+      {:ok, %{meeting: updated, added: added, failed: failed}}
+    end
+  end
+
+  def update_meeting_for_user(_meeting_id, _attrs, _user), do: {:error, :not_found}
+
+  # Everything the edit would do, computed once for both the preview and
+  # the write.
+  defp plan_edit(%Meeting{} = meeting, attrs) do
+    changeset = Meeting.edit_changeset(meeting, edit_field_attrs(attrs))
+    changes = changeset.changes
+    time? = Map.has_key?(changes, :scheduled_start_at) or Map.has_key?(changes, :scheduled_end_at)
+    name? = Map.has_key?(changes, :name)
+    description? = Map.has_key?(changes, :description)
+    # The call toggle (task 01a1b8a5 stage 1) changes the LOCATION every
+    # calendar copy carries (`InviteMail` renders the join link there only
+    # while the call is on), so it bumps and mails like a time or title.
+    call? = Map.has_key?(changes, :call_enabled)
+
+    live = list_invites(meeting.id)
+    remove_ids = attr_list(attrs, :remove_invite_ids) |> Enum.filter(&is_binary/1) |> MapSet.new()
+    {removed, kept} = Enum.split_with(live, &MapSet.member?(remove_ids, &1.id))
+    added = attr_list(attrs, :add_invitees) |> Enum.filter(&is_map/1)
+    bump? = time? or name? or call?
+
+    # The snapshot: who holds the event on a calendar NOW, minus whoever this
+    # edit removes. Taken before any invitee is added, so an added invitee
+    # gets their invitation and never an update as well.
+    update_invite_ids =
+      if bump? do
+        removed_ids = MapSet.new(removed, & &1.id)
+
+        meeting
+        |> InviteMailer.audience()
+        |> Enum.map(fn {invite, _recipient} -> invite.id end)
+        |> Enum.reject(&MapSet.member?(removed_ids, &1))
+      else
+        []
+      end
+
+    changed =
+      [
+        name? && :name,
+        description? && :description,
+        time? && :time,
+        call? && :call,
+        (removed != [] or added != []) && :invitees
+      ]
+      |> Enum.filter(& &1)
+
+    %{
+      changeset: changeset,
+      bump?: bump?,
+      changed: changed,
+      live: live,
+      removed: removed,
+      added: added,
+      update_invite_ids: update_invite_ids,
+      cancelled_invite_ids:
+        removed |> Enum.filter(&InviteMailer.calendar_holder?/1) |> Enum.map(& &1.id),
+      refusal: if(live != [] and removed != [] and kept == [] and added == [], do: :last_invitee)
+    }
+  end
+
+  @edit_field_keys [:name, :description, :scheduled_start_at, :scheduled_end_at, :call_enabled]
+
+  # Only the keys the caller sent, so an absent field is "unchanged", never
+  # "cleared".
+  defp edit_field_attrs(attrs) do
+    Enum.reduce(@edit_field_keys, %{}, fn key, acc ->
+      string_key = Atom.to_string(key)
+
+      cond do
+        Map.has_key?(attrs, key) -> Map.put(acc, key, Map.get(attrs, key))
+        Map.has_key?(attrs, string_key) -> Map.put(acc, key, Map.get(attrs, string_key))
+        true -> acc
+      end
+    end)
+  end
+
+  defp attr_list(attrs, key) when is_atom(key) do
+    case Map.get(attrs, key) || Map.get(attrs, Atom.to_string(key)) do
+      list when is_list(list) -> list
+      _ -> []
+    end
+  end
+
+  defp commit_edit(%Meeting{} = meeting, plan) do
+    changes = plan.changeset.changes
+
+    Repo.transaction(fn ->
+      updated =
+        if changes == %{} do
+          meeting
+        else
+          write_edit(meeting, changes, plan.bump?)
+        end
+
+      Enum.each(plan.removed, &revoke_invite/1)
+      sync_linked_calendar_event(updated)
+      updated
+    end)
+  end
+
+  defp write_edit(%Meeting{} = meeting, changes, bump?) do
+    set =
+      changes
+      |> Map.take([:name, :description, :scheduled_start_at, :scheduled_end_at, :call_enabled])
+      |> Map.put(:updated_at, DateTime.utc_now())
+      |> Enum.to_list()
+
+    inc = if bump?, do: [inc: [ical_sequence: 1]], else: []
+
+    from(m in Meeting,
+      where: m.id == ^meeting.id and m.status == "scheduled" and is_nil(m.deleted_at),
+      select: m
+    )
+    |> Repo.update_all([set: set] ++ inc)
+    |> case do
+      {1, [updated]} -> updated
+      {0, _} -> Repo.rollback(:not_editable)
+    end
+  end
+
+  # A native calendar event linked to this meeting (task 01a1b8a5 stage 1)
+  # shows the same title and window, whichever surface edited the meeting: an
+  # edit from the meeting page must not leave the Calendar entry behind. Each
+  # UPDATE matches only when the value actually differs, so a save that
+  # `Platform.Calendar.Authoring` already wrote to the event is a no-op here
+  # and an all-day event keeps its dates. A moved window is a timed window,
+  # so a time change clears the all-day dates.
+  defp sync_linked_calendar_event(%Meeting{scheduled_start_at: %DateTime{}} = meeting) do
+    now = DateTime.utc_now()
+    linked = from(e in Platform.Calendar.Event, where: e.meeting_id == ^meeting.id)
+
+    linked
+    |> where([e], e.title != ^meeting.name)
+    |> Repo.update_all(set: [title: meeting.name, updated_at: now], inc: [sequence: 1])
+
+    linked
+    |> where(
+      [e],
+      e.starts_at != ^meeting.scheduled_start_at or e.ends_at != ^meeting.scheduled_end_at
+    )
+    |> Repo.update_all(
+      set: [
+        starts_at: meeting.scheduled_start_at,
+        ends_at: meeting.scheduled_end_at,
+        all_day: false,
+        start_date: nil,
+        end_date: nil,
+        updated_at: now
+      ],
+      inc: [sequence: 1]
+    )
+
+    :ok
+  end
+
+  defp sync_linked_calendar_event(%Meeting{}), do: :ok
+
+  # An entry that would add nobody new (already a live invitee) yields nil.
+  defp prospective_invite(_meeting, entry, live) do
+    case invitee_entry(entry) do
+      {:user, user_id, _name, _email} ->
+        if Enum.any?(live, &(&1.user_id == user_id)), do: nil, else: %Invite{user_id: user_id}
+
+      {kind, nil, name, email} when kind in [:guest, :external] and is_binary(email) ->
+        address = String.trim(email)
+
+        case kind == :external && Repo.get_by(User, email: address) do
+          %User{id: user_id} ->
+            prospective_invite(nil, %{kind: :user, user_id: user_id}, live)
+
+          _ ->
+            if Enum.any?(live, &same_invite_address?(&1, address)),
+              do: nil,
+              else: %Invite{email: address, display_name: name || address}
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp same_invite_address?(%Invite{email: email}, address) when is_binary(email),
+    do: String.downcase(String.trim(email)) == String.downcase(address)
+
+  defp same_invite_address?(_invite, _address), do: false
+
+  defp invitee_entry(entry) do
+    get = fn key -> Map.get(entry, key) || Map.get(entry, Atom.to_string(key)) end
+
+    kind =
+      case get.(:kind) do
+        k when k in [:user, "user"] -> :user
+        k when k in [:guest, "guest"] -> :guest
+        k when k in [:external, "external"] -> :external
+        _ -> nil
+      end
+
+    case kind do
+      :user ->
+        case get.(:user_id) do
+          id when is_binary(id) -> {:user, id, get.(:display_name), nil}
+          _ -> nil
+        end
+
+      nil ->
+        nil
+
+      kind ->
+        {kind, nil, get.(:display_name), get.(:email)}
+    end
+  end
+
+  defp add_edit_invitees(%Meeting{} = meeting, entries, inviter_user_id) do
+    entries
+    |> Enum.map(fn entry -> {entry, add_edit_invitee(meeting, entry, inviter_user_id)} end)
+    |> Enum.reduce({[], []}, fn
+      {_entry, {:ok, %Invite{} = invite}}, {added, failed} ->
+        {[invite | added], failed}
+
+      {_entry, {:ok, %{invite: %Invite{} = invite}}}, {added, failed} ->
+        {[invite | added], failed}
+
+      {entry, _error}, {added, failed} ->
+        {added, [entry | failed]}
+    end)
+    |> then(fn {added, failed} -> {Enum.reverse(added), Enum.reverse(failed)} end)
+  end
+
+  defp add_edit_invitee(meeting, entry, inviter_user_id) do
+    case invitee_entry(entry) do
+      {:user, user_id, name, _email} ->
+        invite_user(meeting, user_id, display_name: name, inviter_user_id: inviter_user_id)
+
+      {:guest, nil, name, email} ->
+        invite_guest(meeting, %{display_name: name, email: email, host_user_id: inviter_user_id})
+
+      {:external, nil, name, email} when is_binary(email) ->
+        invite_external_user(meeting, email,
+          display_name: name || String.trim(email),
+          inviter_user_id: inviter_user_id
+        )
+
+      _ ->
+        {:error, :invalid_invitee}
+    end
+  end
+
+  @doc """
+  Soft-delete a meeting on behalf of a signed-in user (task 01a1b281 stage
+  2). Loads through the viewer scope (`{:error, :not_found}` otherwise),
+  `{:error, :forbidden}` unless `can_cancel_meeting?/2`, and
+  `{:error, :not_deletable}` for a live meeting or a scheduled one still
+  ahead (`can_delete_meeting?/2`): cancel it first.
+
+  ONE guarded UPDATE stamps `deleted_at` and `deleted_by_user_id` where
+  `deleted_at IS NULL`, so a second delete (stale struct or second window)
+  changes nothing and still answers `{:ok, meeting}`. No email is sent:
+  a cancelled meeting already told everyone, and a past one is history.
+  `{:meeting_deleted, meeting}` is broadcast once, by the call that won.
+
+  The transcript (`meeting_transcripts.meeting_id` stays set), recordings
+  (they hang off the room and space) and the chat space are untouched.
+  """
+  @spec delete_meeting_for_user(binary(), map() | nil) ::
+          {:ok, Meeting.t()} | {:error, :not_found | :forbidden | :not_deletable}
+  def delete_meeting_for_user(meeting_id, %{id: user_id} = user)
+      when is_binary(meeting_id) and is_binary(user_id) do
+    with {:ok, meeting} <- load_meeting_for_viewer(meeting_id, user, include_deleted: true),
+         true <- can_cancel_meeting?(meeting, user) || {:error, :forbidden},
+         true <- can_delete_meeting?(meeting, user) || {:error, :not_deletable} do
+      soft_delete(meeting, user_id)
+    end
+  end
+
+  def delete_meeting_for_user(_meeting_id, _user), do: {:error, :not_found}
+
+  # Already deleted: the same answer, no write and no second broadcast.
+  defp soft_delete(%Meeting{deleted_at: %DateTime{}} = meeting, _user_id), do: {:ok, meeting}
+
+  defp soft_delete(%Meeting{} = meeting, user_id) do
+    now = DateTime.utc_now()
+
+    from(m in Meeting, where: m.id == ^meeting.id and is_nil(m.deleted_at), select: m)
+    |> Repo.update_all(set: [deleted_at: now, deleted_by_user_id: user_id, updated_at: now])
+    |> case do
+      {1, [deleted]} ->
+        Phoenix.PubSub.broadcast(
+          Platform.PubSub,
+          project_meetings_topic(deleted.project_id),
+          {:meeting_deleted, deleted}
+        )
+
+        {:ok, deleted}
+
+      {0, _} ->
+        {:ok, Repo.get!(Meeting, meeting.id)}
+    end
+  end
+
+  # ── Move to another project (task 01a23c2b stage 2) ─────────────────────
+
+  @movable_statuses ~w(scheduled live ended)
+
+  @doc """
+  May `user` move `meeting` to another project?
+
+  The people half is `can_cancel_meeting?/2`'s: the creator, the host, an
+  admin of the meeting's org, or a root admin; external users never. The
+  meeting must be `scheduled`, `live` or `ended` and not deleted. This is
+  deliberately not `can_edit_meeting?/3`, which is scheduled-only: a Meet now
+  room is live from the press, and the point of a move is to fix a room's
+  project from inside it.
+  """
+  @spec can_move_meeting?(Meeting.t(), map() | nil) :: boolean()
+  def can_move_meeting?(%Meeting{deleted_at: nil, status: status} = meeting, user)
+      when status in @movable_statuses,
+      do: can_cancel_meeting?(meeting, user)
+
+  def can_move_meeting?(_meeting, _user), do: false
+
+  @doc """
+  The projects `user` could move `meeting` into: their visible projects
+  (`Platform.Tasks.list_projects_for_user/1`) in the SAME org as the
+  meeting's current project, minus that project. A meeting whose project
+  has no org has no targets.
+
+  Same org only, because visibility is org isolation, not project
+  isolation: a move inside one org changes nobody's access, while a move
+  across orgs would change the chat space's org, external scope and the
+  guest org checks.
+  """
+  @spec move_targets_for_user(Meeting.t(), map() | nil) :: [Platform.Tasks.Project.t()]
+  def move_targets_for_user(%Meeting{project_id: from_id} = meeting, %{id: user_id} = user)
+      when is_binary(from_id) and is_binary(user_id) do
+    case resolve_meeting_org_id(meeting) do
+      nil ->
+        []
+
+      org_id ->
+        user
+        |> Platform.Tasks.list_projects_for_user()
+        |> Enum.filter(&(&1.org_id == org_id and &1.id != from_id))
+    end
+  end
+
+  def move_targets_for_user(_meeting, _user), do: []
+
+  @doc """
+  Move a meeting to another project of the same org, on behalf of a
+  signed-in user. In this order:
+
+    1. Load through the viewer scope; unseen, deleted or malformed is
+       `{:error, :not_found}`.
+    2. `{:error, :forbidden}` unless `can_move_meeting?/2`.
+    3. `{:error, :not_a_target}` unless the target is in
+       `move_targets_for_user/2` (cross-org and nil-org projects never are).
+    4. `{:error, :project_archived}` when the target is not writable.
+    5. `{:error, :link_taken}` when the target already holds a meeting with
+       this slug, a soft-deleted one included (the unique index on
+       `[:project_id, :slug]` is not partial). The slug never changes on a
+       move: `/meetings/<slug>`, guest tokens and `/g/<code>` short links
+       all resolve by it, so a re-slug would break every one of them.
+    6. ONE transaction: an UPDATE of the meeting guarded on
+       `project_id == from` (0 rows is `{:error, :conflict}`, a concurrent
+       move won), the chat space's `metadata["project_id"]` through
+       `Platform.Chat.update_space/2`, and the linked Calendar event's
+       project through `Platform.Calendar.move_linked_events/4`. A unique
+       violation raised by a racing create is `{:error, :link_taken}`.
+
+  Nothing reaches an external calendar: no `ical_sequence` or event
+  `sequence` bump, and no email. The chat space, LiveKit room, transcript
+  and summary stay where they are (they hang off the meeting and space),
+  so a live call keeps going.
+
+  After commit `{:meeting_moved, meeting, %{from_project_id, to_project_id,
+  by_user_id}}` is broadcast on BOTH projects' `project_meetings_topic/1`,
+  so a subscriber of either side (including the meeting bar of someone in
+  the call, which holds the OLD topic) hears it, and
+  `{:project_meetings_topic_added, to}` on `project_meetings_meta_topic/0`
+  so long-lived subscribers pick the target topic up.
+  """
+  @spec move_meeting_for_user(binary(), binary(), map() | nil) ::
+          {:ok, Meeting.t()}
+          | {:error,
+             :not_found
+             | :forbidden
+             | :not_a_target
+             | :project_archived
+             | :link_taken
+             | :conflict
+             | term()}
+  def move_meeting_for_user(meeting_id, target_project_id, %{id: user_id} = user)
+      when is_binary(meeting_id) and is_binary(target_project_id) and is_binary(user_id) do
+    with {:ok, meeting} <- load_meeting_for_viewer(meeting_id, user),
+         true <- can_move_meeting?(meeting, user) || {:error, :forbidden},
+         true <- move_target?(meeting, target_project_id, user) || {:error, :not_a_target},
+         :ok <- Platform.Tenancy.Lifecycle.ensure_project_writable(target_project_id),
+         nil <- get_meeting_by_slug(target_project_id, meeting.slug) && {:error, :link_taken},
+         {:ok, %{meeting: moved, events: events}} <- commit_move(meeting, target_project_id) do
+      Platform.Calendar.broadcast_changed(events)
+
+      info = %{
+        from_project_id: meeting.project_id,
+        to_project_id: target_project_id,
+        by_user_id: user_id
+      }
+
+      for project_id <- [meeting.project_id, target_project_id] do
+        Phoenix.PubSub.broadcast(
+          Platform.PubSub,
+          project_meetings_topic(project_id),
+          {:meeting_moved, moved, info}
+        )
+      end
+
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        project_meetings_meta_topic(),
+        {:project_meetings_topic_added, target_project_id}
+      )
+
+      {:ok, moved}
+    end
+  end
+
+  def move_meeting_for_user(_meeting_id, _target_project_id, _user), do: {:error, :not_found}
+
+  defp move_target?(meeting, target_project_id, user),
+    do: Enum.any?(move_targets_for_user(meeting, user), &(&1.id == target_project_id))
+
+  # Public (undocumented) so the `:conflict` branch can be driven with a
+  # struct whose project was changed underneath it, the one interleaving a
+  # serial test cannot otherwise reach. Not an entry point: it checks nothing.
+  @doc false
+  def commit_move(%Meeting{id: id, project_id: from_id} = meeting, to) do
+    now = DateTime.utc_now()
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:meeting, fn repo, _ ->
+      # The meetings table is this context's own; the guard on `from_id` is what
+      # turns a concurrent move into `:conflict` instead of a double move.
+      from(m in Meeting, where: m.id == ^id and m.project_id == ^from_id, select: m)
+      |> repo.update_all(set: [project_id: to, updated_at: now])
+      |> case do
+        {1, [moved]} -> {:ok, moved}
+        {0, _} -> {:error, :conflict}
+      end
+    end)
+    |> Ecto.Multi.run(:space, fn _repo, _ -> move_meeting_space(meeting, to) end)
+    |> Ecto.Multi.run(:events, fn _repo, _ ->
+      {:ok, Platform.Calendar.move_linked_events(id, from_id, to, now)}
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, changes} -> {:ok, changes}
+      {:error, _step, reason, _changes} -> {:error, reason}
+    end
+  rescue
+    e in Postgrex.Error ->
+      if match?(%{postgres: %{constraint: "meetings_project_id_slug_index"}}, e),
+        do: {:error, :link_taken},
+        else: reraise(e, __STACKTRACE__)
+  end
+
+  # The space row stays (same id, same org under the same-org rule); only
+  # the project it names moves. `Platform.Deploy.ProjectFiles` reads it.
+  defp move_meeting_space(%Meeting{chat_space_id: nil}, _to), do: {:ok, nil}
+
+  defp move_meeting_space(%Meeting{chat_space_id: space_id}, to) do
+    case Chat.get_space(space_id) do
+      nil ->
+        {:ok, nil}
+
+      space ->
+        Chat.update_space(space, %{metadata: Map.put(space.metadata || %{}, "project_id", to)})
+    end
+  end
+
+  # `include_deleted: true` is for `delete_meeting_for_user/2` alone, so a
+  # repeated delete answers `{:ok, meeting}` instead of `:not_found`. The
+  # viewer rule is the same `viewer_listing_base/1` either way.
+  defp load_meeting_for_viewer(meeting_id, user, opts \\ []) do
+    query =
+      if Keyword.get(opts, :include_deleted, false),
+        do: viewer_listing_base(user),
+        else: viewer_listing_query(user)
+
     if Platform.UUID.valid?(meeting_id) do
-      case user |> viewer_listing_query() |> where([m], m.id == ^meeting_id) |> Repo.one() do
+      case query |> where([m], m.id == ^meeting_id) |> Repo.one() do
         %Meeting{} = meeting -> {:ok, meeting}
         nil -> {:error, :not_found}
       end
@@ -2313,6 +3080,11 @@ defmodule Platform.Meetings do
   attempted and its constraint error still handled, so two concurrent callers
   race to the same row instead of one of them blowing up.
 
+  A REVOKED row is the exception: re-inviting someone who was removed
+  reinstates that row (clears `revoked_at` and its delivery receipt) and
+  delivers the invitation again, rather than answering `{:ok, revoked_row}`
+  for an invite that does not admit them (task 01a1b8a5 stage 5 review).
+
   Options: `:display_name`, `:email` — both optional, both pass-through. The
   user's own record is authoritative for their name, so these are only useful
   when the host wants to record what they typed.
@@ -2387,6 +3159,9 @@ defmodule Platform.Meetings do
 
   defp upsert_user_invite(%Meeting{} = meeting, user_id, attrs) do
     case Repo.get_by(Invite, meeting_id: meeting.id, user_id: user_id) do
+      %Invite{revoked_at: %DateTime{}} = revoked ->
+        reinstate_user_invite(revoked, attrs)
+
       %Invite{} = existing ->
         {:ok, existing}
 
@@ -2407,6 +3182,42 @@ defmodule Platform.Meetings do
               nil -> {:error, changeset}
             end
         end
+    end
+  end
+
+  # Re-inviting a member whose invite was revoked (task 01a1b8a5 stage 5
+  # review). The partial unique index on `[meeting_id, user_id]` allows one
+  # row per member, so the explicit re-invite reinstates THAT row rather
+  # than inserting a second: `revoked_at` is cleared, and so is the delivery
+  # receipt, because the revoked row's `delivered_at` would make
+  # `InviteDelivery`'s claim answer `:already_delivered` and the person
+  # would be invited on paper and never told. `delivery_space_id` is kept:
+  # an external invitee's delivery space is reused, not re-minted. Before this, the revoked row
+  # came back as `{:ok, invite}` and the caller reported success for an
+  # invite that stayed revoked. Guarded on `revoked_at IS NOT NULL`, so two
+  # racing re-invites reinstate once and both answer the live row.
+  defp reinstate_user_invite(%Invite{} = revoked, attrs) do
+    now = DateTime.utc_now()
+
+    set =
+      [
+        revoked_at: nil,
+        delivered_at: nil,
+        delivery_carrier: nil,
+        mail_delivery_id: nil,
+        mail_error: nil,
+        updated_at: now
+      ] ++
+        Enum.reject(
+          [display_name: attrs[:display_name], email: attrs[:email]],
+          fn {_key, value} -> is_nil(value) end
+        )
+
+    from(i in Invite, where: i.id == ^revoked.id and not is_nil(i.revoked_at), select: i)
+    |> Repo.update_all(set: set)
+    |> case do
+      {1, [invite]} -> {:ok, invite}
+      {0, _} -> {:ok, Repo.get!(Invite, revoked.id)}
     end
   end
 
@@ -3189,9 +4000,13 @@ defmodule Platform.Meetings do
   # writes a row carrying BOTH a user_id and this address, and that row is
   # a different invite with a different owner.
   defp upsert_external_invite(%Meeting{} = meeting, address, opts) do
+    # A revoked row is not an invite (task 01a1b8a5 stage 5 review): it
+    # stays as evidence and a re-invite writes a live row beside it. No
+    # unique index covers these rows, so nothing forces reinstatement.
     result =
       Invite
       |> where([i], i.meeting_id == ^meeting.id and i.email == ^address and is_nil(i.user_id))
+      |> exclude_revoked()
       |> order_by([i], asc: i.inserted_at)
       |> limit(1)
       |> Repo.one()
@@ -3841,38 +4656,8 @@ defmodule Platform.Meetings do
   defp require_present(value, _field) when is_binary(value) and value != "", do: :ok
   defp require_present(_value, field), do: {:error, {:missing, field}}
 
-  # Resolves the slug for a new meeting: an explicit slug is used as-is
-  # (the changeset's unique constraint still guards collisions), otherwise
-  # the name is slugified and a numeric suffix appended until it is free
-  # within the project.
-  defp resolve_slug(_project_id, slug, _name) when is_binary(slug) and slug != "", do: slug
-
-  defp resolve_slug(project_id, _slug, name) do
-    base = slugify(name)
-    dedupe_slug(project_id, base, base, 1)
-  end
-
-  # A reserved slug (`Meeting.reserved_slugs/0`) is treated as taken, so a
-  # meeting named "G" gets `g-2` rather than a changeset error.
-  defp dedupe_slug(project_id, candidate, base, n) do
-    if candidate not in Meeting.reserved_slugs() and
-         is_nil(get_meeting_by_slug(project_id, candidate)) do
-      candidate
-    else
-      dedupe_slug(project_id, "#{base}-#{n + 1}", base, n + 1)
-    end
-  end
-
-  defp slugify(name) do
-    slug =
-      name
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9\s-]/u, "")
-      |> String.replace(~r/\s+/, "-")
-      |> String.trim("-")
-
-    if slug == "", do: "meeting", else: slug
-  end
+  defp explicit_slug(slug) when is_binary(slug) and slug != "", do: slug
+  defp explicit_slug(_slug), do: nil
 
   # ── Rooms ────────────────────────────────────────────────────────────────
 
@@ -4021,6 +4806,23 @@ defmodule Platform.Meetings do
   def get_active_room(space_id) do
     Room
     |> where([r], r.space_id == ^space_id and r.status == "active")
+    |> order_by([r], desc: r.inserted_at)
+    |> limit(1)
+    |> Repo.one()
+  end
+
+  @doc """
+  The live room for a space: status `"active"` OR `"recording"`, newest
+  first, or nil (task 01a223a2 v3 stage 2). `start_recording/2` moves a
+  live room to `"recording"`, which `get_active_room/1` does not match; a
+  caller that must keep working while a recording runs (the assistant's
+  text backup, a voice runtime's service report) reads this one.
+  `get_active_room/1` keeps its meaning for its other callers.
+  """
+  @spec get_live_room(binary()) :: Room.t() | nil
+  def get_live_room(space_id) do
+    Room
+    |> where([r], r.space_id == ^space_id and r.status in ["active", "recording"])
     |> order_by([r], desc: r.inserted_at)
     |> limit(1)
     |> Repo.one()
@@ -4633,7 +5435,7 @@ defmodule Platform.Meetings do
              identity: String.t(),
              name: String.t()
            }}
-          | {:error, :join_not_permitted | term()}
+          | {:error, :join_not_permitted | :call_disabled | term()}
   def join_for_user(space_id, user_id, display_name)
       when is_binary(space_id) and is_binary(user_id) do
     with :ok <- authorize_join(space_id, user_id),
@@ -4689,13 +5491,47 @@ defmodule Platform.Meetings do
   # surface passes through it, rather than being duplicated per caller.
   # Hiding the button is cosmetics; this is the fence.
   defp authorize_join(space_id, user_id) do
-    if join_permitted?(space_id, user_id) do
-      :ok
-    else
-      emit_join_blocked(space_id, user_id)
-      {:error, :join_not_permitted}
+    cond do
+      not join_permitted?(space_id, user_id) ->
+        emit_join_blocked(space_id, user_id)
+        {:error, :join_not_permitted}
+
+      call_disabled_for_space?(space_id) ->
+        {:error, :call_disabled}
+
+      true ->
+        :ok
     end
   end
+
+  @doc """
+  Is the call switched off for the meeting that owns chat space `space_id`
+  (task 01a1b8a5 stage 4)? True when a non-deleted meeting bound to the
+  space carries `call_enabled: false`.
+
+  The server-side half of the call toggle. `join_for_user/3` and
+  `companion_token_for_user/3` (every web, chat and native-app join) refuse
+  with `{:error, :call_disabled}` and mint no token; the guest mint
+  (`guest_livekit_token/2`) refuses the same way. Hiding the Join button is
+  cosmetics; this is the fence. A plain chat space, or a meet-now space,
+  has no such meeting and is unaffected.
+  """
+  @spec call_disabled_for_space?(binary()) :: boolean()
+  def call_disabled_for_space?(space_id) when is_binary(space_id) do
+    Platform.UUID.valid?(space_id) and
+      Repo.exists?(
+        from(m in Meeting,
+          where: m.chat_space_id == ^space_id and m.call_enabled == false and is_nil(m.deleted_at)
+        )
+      )
+  end
+
+  def call_disabled_for_space?(_space_id), do: false
+
+  @doc "Does `meeting` offer a Burrow call? `call_enabled` defaults to true."
+  @spec call_enabled?(Meeting.t() | map()) :: boolean()
+  def call_enabled?(%{call_enabled: false}), do: false
+  def call_enabled?(_meeting), do: true
 
   # An external user may join only a call whose space they hold a live invite
   # to. Internal users are unaffected — and pay no query for the privilege:
@@ -5231,6 +6067,41 @@ defmodule Platform.Meetings do
     )
   end
 
+  @doc """
+  When the meeting in `space_id` started being transcribed: the earliest
+  `joined_at` among its ACTIVE transcriber rows (`transcriber_participant?/1`),
+  or `nil` when no transcriber is present (task 01a1eb27 stage 1).
+
+  The transcriber is auto-dispatched by LiveKit at room creation, so this is
+  a read of participant rows, never a record of anyone starting it. It goes
+  `nil` the moment the last transcriber row gets `left_at`, exactly as the
+  `:transcriber_present?` pill does. A non-binary `space_id` returns `nil`.
+  """
+  @spec transcription_started_at(term()) :: DateTime.t() | nil
+  def transcription_started_at(space_id) when is_binary(space_id) do
+    space_id
+    |> active_participants_for_space()
+    |> Enum.filter(&transcriber_participant?/1)
+    |> earliest_joined_at()
+  end
+
+  def transcription_started_at(_), do: nil
+
+  @doc """
+  The earliest `joined_at` in a list of participant rows, or `nil` for an
+  empty list. The caller decides which rows count (see
+  `transcription_started_at/1`), so a split it already did is not repeated.
+  """
+  @spec earliest_joined_at([Participant.t()]) :: DateTime.t() | nil
+  def earliest_joined_at([]), do: nil
+
+  def earliest_joined_at(rows) when is_list(rows) do
+    rows
+    |> Enum.map(& &1.joined_at)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.min(DateTime, fn -> nil end)
+  end
+
   # ── Space-level presence queries ─────────────────────────────────────────
 
   @doc """
@@ -5602,12 +6473,16 @@ defmodule Platform.Meetings do
              room_name: String.t(),
              livekit_url: String.t() | nil
            }}
-          | {:error, :livekit_not_configured | :missing_display_name}
-  def guest_livekit_token(%Meeting{chat_space_id: chat_space_id} = _meeting, display_name)
+          | {:error, :livekit_not_configured | :missing_display_name | :call_disabled}
+  def guest_livekit_token(%Meeting{chat_space_id: chat_space_id} = meeting, display_name)
       when is_binary(chat_space_id) and is_binary(display_name) do
     trimmed = String.trim(display_name)
 
     cond do
+      # The call toggle's fence on the guest path (task 01a1b8a5 stage 4).
+      not call_enabled?(meeting) ->
+        {:error, :call_disabled}
+
       trimmed == "" ->
         {:error, :missing_display_name}
 
@@ -5826,8 +6701,22 @@ defmodule Platform.Meetings do
   #
   # It carries the whole `%Recording{}` rather than the status alone so a
   # subscriber can tell WHICH recording changed without a re-read.
+  #
+  # It also wakes the call's fallback notices on the room's SERVICE topic
+  # (task 01a223a2 v3 stage 3): `{:meeting_service_recording, room_id}`, so
+  # the down strap's recording wording follows a recording on both call
+  # surfaces, including the chat quick-meet, which never takes the room
+  # topic. The message carries no state; the hooks re-read
+  # `live_recording_for_room/1`.
   defp broadcast_recording_updated({:ok, %Recording{} = recording} = result) do
     MeetingsPubSub.broadcast_room(recording.room_id, {:recording_updated, recording})
+
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      MeetingsPubSub.service_topic(recording.room_id),
+      {:meeting_service_recording, recording.room_id}
+    )
+
     result
   end
 
@@ -5897,7 +6786,10 @@ defmodule Platform.Meetings do
   A malformed or missing id, a nil or id-less user, and an out-of-scope
   transcript all answer `{:error, :not_found}`, so ids are not probeable.
   """
-  # Transcript reads must stay readable for soft-deleted meetings (task 01a1b281) and must not inherit a deleted filter.
+  # The meeting is resolved with `include_deleted: true` (task 01a1b281
+  # stage 4): a soft-deleted meeting's transcript is kept, and the delete
+  # confirm promises it stays downloadable. The viewer rule is unchanged;
+  # only the deleted filter is left off here.
   @spec get_transcript_for_user(map() | nil, term()) ::
           {:ok, Transcript.t()} | {:error, :not_found}
   def get_transcript_for_user(%{id: user_id} = user, transcript_id) when is_binary(user_id) do
@@ -5916,7 +6808,7 @@ defmodule Platform.Meetings do
 
   defp transcript_viewable?(%Transcript{meeting_id: meeting_id}, user)
        when is_binary(meeting_id) do
-    match?({:ok, _}, get_meeting_for_user(user, meeting_id))
+    match?({:ok, _}, load_meeting_for_viewer(meeting_id, user, include_deleted: true))
   end
 
   defp transcript_viewable?(%Transcript{space_id: space_id}, user) when is_binary(space_id) do
@@ -6000,12 +6892,31 @@ defmodule Platform.Meetings do
   Returns the row even when its status is `failed` or `complete` — whether
   a terminal row should be re-summarised is the caller's decision, not
   this query's.
+
+  ## A `recording` row holding content comes first
+
+  The room name is per SPACE (`room_name_for_space/1`), so one room holds
+  the transcripts of every call ever made in that space. Ranking by segment
+  count alone let an EARLIER call's larger, already-`complete` row win the
+  `room_finished` of a later call: the webhook then answered "already
+  finalized" and the later call's row stayed `recording` forever, never
+  finalized and never summarised. The row still being written is the one
+  this `room_finished` is about, so a `recording` row with segments
+  outranks every other; the segment-count rule still decides among the
+  rest (and still keeps an empty rejoin shadow from winning, since an
+  empty row does not qualify).
   """
   @spec get_summarizable_transcript_for_room(String.t()) :: Transcript.t() | nil
   def get_summarizable_transcript_for_room(room_id) when is_binary(room_id) do
     from(t in Transcript,
       where: t.room_id == ^room_id,
       order_by: [
+        desc:
+          fragment(
+            "(? = 'recording' AND jsonb_array_length(?) > 0)",
+            t.status,
+            t.segments
+          ),
         desc: fragment("jsonb_array_length(?)", t.segments),
         asc: t.inserted_at
       ],
@@ -6872,7 +7783,7 @@ defmodule Platform.Meetings do
             Repo.rollback(:not_found)
 
           transcript ->
-            segment = enrich_speaker_name(segment, transcript)
+            segment = maybe_enrich_speaker_name(segment, transcript)
             segments = transcript.segments || []
             index = Enum.find_index(segments, &(&1["id"] == segment["id"]))
             previous = if index, do: Enum.at(segments, index)
@@ -6926,15 +7837,24 @@ defmodule Platform.Meetings do
         {:ok, updated}
 
       {:ok, {updated, segment, refresh?}} ->
-        Platform.Meetings.PubSub.broadcast_transcript_chunk(updated.room_id, %{
+        chunk = %{
           room_id: updated.room_id,
           transcript_id: updated.id,
           space_id: updated.space_id,
           segment: segment,
           meeting_id: meeting_id_for_space(updated.space_id, updated.started_at)
-        })
+        }
 
-        _ = deliver_transcript_segment(updated, segment)
+        if Transcript.entry_kind(segment) == "gap" do
+          # A gap marker (task 01a223a2 stage 3) is nobody's speech: it goes
+          # to the room's own feed (the transcript pane) only, never to the
+          # global classifier topic or to the agents' segment delivery.
+          Platform.Meetings.PubSub.broadcast_transcript_gap(updated.room_id, chunk)
+        else
+          Platform.Meetings.PubSub.broadcast_transcript_chunk(updated.room_id, chunk)
+          _ = deliver_transcript_segment(updated, segment)
+        end
+
         Platform.Meetings.Completion.transcript_changed(updated)
         if refresh?, do: Platform.Meetings.Summarizer.summarize_async(updated)
         {:ok, updated}
@@ -6958,6 +7878,13 @@ defmodule Platform.Meetings do
   # directly; otherwise the room's participant row stamped with this exact
   # identity and carrying an agent FK (an `agent-AJ_…` worker folded onto
   # its invite row by `voice_worker_row/4`, or an `agent:<slug>` joiner).
+  # A gap marker carries no speaker by design (`Platform.Meetings.TranscriptGap`).
+  defp maybe_enrich_speaker_name(segment, transcript) do
+    if Transcript.entry_kind(segment) == "gap",
+      do: segment,
+      else: enrich_speaker_name(segment, transcript)
+  end
+
   defp enrich_speaker_name(segment, %Transcript{} = transcript) do
     identity = segment["participant_identity"]
     speaker_name = segment["speaker_name"]
@@ -7565,7 +8492,8 @@ defmodule Platform.Meetings do
     * `:previously_assigned_agent` — agent slug string or `nil`
     * `:stalled_for_ms` — non-negative integer milliseconds; formatted to
       human-readable ("47 seconds", "12 minutes", "1 hour", "2 hours")
-    * `:mode` — `:completed` (default) or `:also_failed`
+    * `:mode` — `:completed` (default), `:also_failed`, or `:timed_out`
+      (the agent never answered and no fallback summarizer is configured)
 
   Task 019f2566 stage 5.
   """
@@ -7630,6 +8558,17 @@ defmodule Platform.Meetings do
     ⚠️ **Summary fallback also failed**
 
     #{assignee_phrase} did not respond within #{window}, and the legacy LLM path also errored. Manual attention needed — visit [Agents → Roles](/control-center/roles) to reassign `meetings.summarize`.
+    """
+  end
+
+  defp fallback_notice_content(:timed_out, previously_assigned_agent, stalled_for_ms) do
+    assignee_phrase = fallback_notice_assignee_phrase(previously_assigned_agent)
+    window = humanize_ms(stalled_for_ms)
+
+    """
+    ⚠️ **Summary timed out**
+
+    #{assignee_phrase} did not return a summary within #{window}, and no fallback summarizer is configured, so this transcript was marked failed. The transcript is kept and the summary can be requested again. To reassign the `meetings.summarize` responsibility, visit [Agents → Roles](/control-center/roles).
     """
   end
 
@@ -7827,7 +8766,12 @@ defmodule Platform.Meetings do
             offline_error
         end
 
-      {:error, _reason} = error ->
+      {:error, :no_runtime} = error ->
+        Logger.error(
+          "[Meetings] meeting dispatch NOT possible: agent=#{agent.slug} id=#{agent.id} " <>
+            "has no linked AgentRuntime, so no runtime can receive it"
+        )
+
         error
     end
   end
@@ -7944,6 +8888,11 @@ defmodule Platform.Meetings do
   # when the caller is `invite_agent/4` (its context map carries `:mode`);
   # every `/3` caller's context has no such key, so its metadata encodes to
   # exactly the bytes it did before.
+  defp voice_dispatch_metadata(%{mode: "show_cohost", cohost_profile: profile})
+       when is_map(profile) do
+    %{"mode" => "show_cohost", "cohost_profile" => profile}
+  end
+
   defp voice_dispatch_metadata(%{mode: mode} = context) do
     %{"mode" => mode, "voice_context" => Map.get(context, :voice_context)}
   end
@@ -8077,10 +9026,11 @@ defmodule Platform.Meetings do
         {:ok, target}
 
       {:error, _reason} ->
-        Logger.error(
-          "[Meetings] meeting dispatch NOT possible: agent=#{agent.slug} id=#{agent.id} " <>
-            "has no linked AgentRuntime, so no runtime can receive it"
-        )
+        # Info, not error: this resolver is also a READ (`voice_reachable?/1`,
+        # `VoiceSeatCache`, and `Meetings.Readiness` behind `/health` once a
+        # minute). The error belongs to a dispatch that was actually refused,
+        # so `dispatch_meeting_join/3` logs it.
+        Logger.info("[Meetings] voice target for agent=#{agent.slug}: no linked AgentRuntime")
 
         {:error, :no_runtime}
     end
@@ -9135,15 +10085,19 @@ defmodule Platform.Meetings do
   def invite_agent(%Room{} = room, %Agent{} = agent, inviting_user, opts) when is_list(opts) do
     extra = %{
       mode: Keyword.get(opts, :mode),
-      voice_context: Keyword.get(opts, :voice_context)
+      voice_context: Keyword.get(opts, :voice_context),
+      cohost_profile: Keyword.get(opts, :cohost_profile)
     }
 
     do_invite_agent(room, agent, inviting_user, extra)
   end
 
   defp do_invite_agent(room, agent, inviting_user, extra) do
+    # `can_join_call/2` (task 01a23353): a chat-only agent or the meetings
+    # sender agent is refused here, before any roster row or dispatch; every
+    # other agent gets `voice_reachable?/1`'s answer unchanged.
     with {:ok, _writer} <- SpaceAccess.authorize_writer(room.space_id, inviting_user),
-         :ok <- voice_reachable?(agent),
+         :ok <- Platform.Meetings.AgentCapabilities.can_join_call(agent),
          {:ok, _token} <-
            generate_agent_token(agent, room.livekit_room_name),
          {:ok, participant} <- invite_participant_row(room, agent) do
@@ -9509,6 +10463,28 @@ defmodule Platform.Meetings do
   end
 
   # ── Presence Broadcasting (private) ──────────────────────────────────────
+
+  @doc """
+  Create an instant room (Meet now, "Start a room now") and seat its
+  creator in the room's chat. The one instant-room create path: Calendar's
+  Meet now and the meetings list's "Start a room now" (both through
+  `PlatformWeb.MeetingLive.start_instant_room/3`) and the app's Meet now
+  (`Platform.Mobile.AppEntities.create_meeting/2`) all call it, and each
+  keeps only its own success and error display.
+
+  `attrs` are `create_meeting/1`'s and must carry `:created_by_user_id`.
+  The create's error is returned unchanged (e.g. `{:error, :project_archived}`
+  for a project that is not writable). A seating failure never fails the
+  room: the creator can still join, which seats them
+  (`Platform.Meetings.Membership.seat_creator/1`).
+  """
+  @spec create_instant_room(map()) :: {:ok, Meeting.t()} | {:error, term()}
+  def create_instant_room(attrs) when is_map(attrs) do
+    with {:ok, meeting} <- create_meeting(attrs) do
+      _ = Platform.Meetings.Membership.seat_creator(meeting)
+      {:ok, meeting}
+    end
+  end
 
   @doc """
   Broadcast a presence change for a room.

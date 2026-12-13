@@ -28,6 +28,16 @@ defmodule Platform.Mobile.AppEntitiesTest do
     item
   end
 
+  describe "meet_now_name/1" do
+    test "names an instant room by its UTC start, with no leading zeros" do
+      assert AppEntities.meet_now_name(~U[2026-12-03 06:15:00Z]) ==
+               "Meeting · 3 Dec 2026, 6:15 AM UTC"
+
+      assert AppEntities.meet_now_name(~U[2026-01-21 18:05:09Z]) ==
+               "Meeting · 21 Jan 2026, 6:05 PM UTC"
+    end
+  end
+
   describe "list_approvals/1 parity with counts_for_user/1" do
     test "same kinds as the badge counts" do
       assert AppEntities.approval_kinds() == ~w(task_plan_review review_request_pending)

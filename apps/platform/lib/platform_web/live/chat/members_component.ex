@@ -42,8 +42,11 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
   and `Chat.admin_remove_agent/3` re-authorize every call, so a forged
   `members_add_agent` from a member's socket is refused by the context.
 
-  The picker offers `Chat.list_addable_agents/1`, the same eligibility set the
-  mention path matches against.
+  The picker offers `Chat.list_agent_picker_options/1`, the same eligibility
+  set the mention path matches against. An agent already in the space is
+  listed as a disabled "<name> · Already here" option rather than hidden, so
+  it never looks missing (task 01a1f0d1); the context still refuses a forged
+  add of a present agent.
 
   ## Adding people (task 01a199e4 stage 2)
 
@@ -102,6 +105,9 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
 
   import PlatformWeb.Components.Sheet, only: [sheet: 1]
 
+  import PlatformWeb.Components.SupportAccessComponents,
+    only: [support_marker: 1, support_leaves_at: 1]
+
   alias Platform.Agents.ColorPalette
   alias Platform.Chat
 
@@ -146,7 +152,11 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
     freshly_opened? = open && socket.assigns[:open] != true
     space_changed? = space_id(space) != space_id(socket.assigns[:space])
 
-    socket = socket |> assign(assigns) |> assign_new(:space_name, fn -> nil end)
+    socket =
+      socket
+      |> assign(assigns)
+      |> assign_new(:space_name, fn -> nil end)
+      |> assign_new(:zone, fn -> nil end)
 
     socket =
       if open && space && (freshly_opened? || space_changed?) do
@@ -160,6 +170,7 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
         |> assign_new(:people, fn -> [] end)
         |> assign_new(:presence, fn -> {:ok, %{online: [], away: []}} end)
         |> assign_new(:attention, fn -> nil end)
+        |> assign_new(:agent_options, fn -> [] end)
         |> assign_new(:available_agents, fn -> [] end)
         |> assign_new(:available_people, fn -> [] end)
       end
@@ -195,8 +206,10 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
       |> Chat.list_participants(participant_type: "user")
       |> Enum.map(&Chat.member_row(&1, viewer_id))
       |> Chat.sort_members()
+      |> put_support_marks()
 
-    available = if socket.assigns[:can_manage?], do: Chat.list_addable_agents(space), else: []
+    agent_options =
+      if socket.assigns[:can_manage?], do: Chat.list_agent_picker_options(space), else: []
 
     available_people =
       if socket.assigns[:can_manage_roles?], do: Chat.list_addable_people(space), else: []
@@ -205,11 +218,24 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
     |> assign(:people, people)
     |> assign(:presence, Chat.space_member_presence(space_id, viewer))
     |> assign(:attention, Chat.agent_attention_state(space_id))
-    |> assign(:available_agents, available)
+    |> assign(:agent_options, agent_options)
+    |> assign(:available_agents, for(%{present?: false, agent: a} <- agent_options, do: a))
     |> assign(:available_people, available_people)
   end
 
   defp load_members(socket), do: socket
+
+  # Vendor support users (task 01a1b362 stage 2): `support?` draws the marker
+  # after the name and `support_leaves_at` the "leaves at" line.
+  defp put_support_marks(people) do
+    marks = Platform.SupportAccess.support_marks(Enum.map(people, & &1.user_id))
+
+    Enum.map(people, fn person ->
+      person
+      |> Map.put(:support?, Map.has_key?(marks, person.user_id))
+      |> Map.put(:support_leaves_at, Map.get(marks, person.user_id))
+    end)
+  end
 
   @impl true
   def handle_event("members_close", _params, socket) do
@@ -226,26 +252,13 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
         {:noreply, socket}
 
       space ->
-        case Chat.admin_add_agent(space, socket.assigns[:current_user_id], agent_id) do
-          {:ok, participant} ->
-            send(self(), {:members_flash, :info, "#{participant.display_name} added."})
+        case present_agent(socket, space, agent_id) do
+          %{name: name} ->
+            send(self(), {:members_flash, :error, "#{name} is already in this channel."})
             {:noreply, load_members(socket)}
 
-          {:error, :unauthorized} ->
-            send(
-              self(),
-              {:members_flash, :error, agent_authority_error(space, :add)}
-            )
-
-            {:noreply, socket}
-
-          {:error, :not_found} ->
-            send(self(), {:members_flash, :error, "Pick an agent to add."})
-            {:noreply, socket}
-
-          {:error, _} ->
-            send(self(), {:members_flash, :error, "Could not add the agent."})
-            {:noreply, socket}
+          nil ->
+            add_agent(socket, space, agent_id)
         end
     end
   end
@@ -334,6 +347,46 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
     end
   end
 
+  # `Chat.admin_add_agent/3` is idempotent (it returns the existing row), which
+  # would flash "<name> added." for an agent that was already here. The picker
+  # renders present agents disabled, so this refuses a forged or stale submit
+  # from a fresh read (task 01a1f0d1 stage 3). Only for a viewer who can
+  # manage, so a member still gets the authority refusal.
+  defp present_agent(socket, space, agent_id) when is_binary(agent_id) do
+    if socket.assigns[:can_manage?] do
+      Enum.find_value(Chat.list_agent_picker_options(space), fn
+        %{present?: true, agent: %{id: ^agent_id} = agent} -> agent
+        _ -> nil
+      end)
+    end
+  end
+
+  defp present_agent(_socket, _space, _agent_id), do: nil
+
+  defp add_agent(socket, space, agent_id) do
+    case Chat.admin_add_agent(space, socket.assigns[:current_user_id], agent_id) do
+      {:ok, participant} ->
+        send(self(), {:members_flash, :info, "#{participant.display_name} added."})
+        {:noreply, load_members(socket)}
+
+      {:error, :unauthorized} ->
+        send(
+          self(),
+          {:members_flash, :error, agent_authority_error(space, :add)}
+        )
+
+        {:noreply, socket}
+
+      {:error, :not_found} ->
+        send(self(), {:members_flash, :error, "Pick an agent to add."})
+        {:noreply, socket}
+
+      {:error, _} ->
+        send(self(), {:members_flash, :error, "Could not add the agent."})
+        {:noreply, socket}
+    end
+  end
+
   defp agent_authority_error(%{kind: "channel"}, :add),
     do: "Only a channel, org, or root admin can bring agents into this channel."
 
@@ -407,8 +460,10 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
             attention={@attention}
             can_manage?={@can_manage?}
             can_manage_roles?={@can_manage_roles?}
+            agent_options={@agent_options}
             available_agents={@available_agents}
             available_people={@available_people}
+            zone={@zone}
           />
         </div>
       </.sheet>
@@ -442,8 +497,10 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
           attention={@attention}
           can_manage?={@can_manage?}
           can_manage_roles?={@can_manage_roles?}
+          agent_options={@agent_options}
           available_agents={@available_agents}
           available_people={@available_people}
+          zone={@zone}
         />
       </div>
     </div>
@@ -458,13 +515,22 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
   attr(:attention, :any, required: true)
   attr(:can_manage?, :boolean, required: true)
   attr(:can_manage_roles?, :boolean, required: true)
+  attr(:agent_options, :list, required: true)
   attr(:available_agents, :list, required: true)
   attr(:available_people, :list, required: true)
+
+  attr(:zone, :string,
+    default: nil,
+    doc: "the viewer's IANA zone, for a support user's leave time"
+  )
 
   defp body(assigns) do
     assigns =
       assigns
-      |> assign(:rows, person_rows(assigns.presence, assigns.people))
+      |> assign(
+        :rows,
+        assigns.presence |> person_rows(assigns.people) |> mark_rows(assigns.people)
+      )
       |> assign(:admin_count, Enum.count(assigns.people, & &1.admin?))
 
     ~H"""
@@ -493,13 +559,21 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
           >
           </span>
           <span class="flex min-w-0 flex-1 flex-col">
-            <span class="truncate text-[15px] text-base-content">{person.name}</span>
+            <span class="flex min-w-0 items-center gap-1.5">
+              <span class="min-w-0 truncate text-[15px] text-base-content">{person.name}</span>
+              <.support_marker :if={person[:support?]} />
+            </span>
             <%!-- The words ride the meta line, not the row's trailing edge: in the
                  narrow desktop popover a trailing "you · admin · Last admin" plus
                  the toggle squeezed the name to nothing (task 01a19355 stage 3). --%>
             <span class="flex flex-wrap gap-x-2 text-[13px] text-subtle">
               <span :if={state != "unknown"}>{state}</span>
               <span :if={person.you?} data-role="members-you">you</span>
+              <.support_leaves_at
+                :if={person[:support?]}
+                at={person[:support_leaves_at]}
+                zone={@zone}
+              />
               <span :if={person.admin?} data-role="members-admin-badge">admin</span>
               <span
                 :if={@can_manage_roles? and person.admin? and @admin_count <= 1}
@@ -588,7 +662,15 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
           <option value="">
             {if @available_agents == [], do: "No agents left to add", else: "Add agent"}
           </option>
-          <option :for={agent <- @available_agents} value={agent.id}>{agent.name}</option>
+          <option
+            :for={%{agent: agent, present?: present?} <- @agent_options}
+            value={agent.id}
+            disabled={present?}
+            data-present={to_string(present?)}
+            class={present? && "text-subtle"}
+          >
+            {if present?, do: "#{agent.name} · Already here", else: agent.name}
+          </option>
         </select>
         <button
           type="submit"
@@ -693,6 +775,20 @@ defmodule PlatformWeb.ChatLive.MembersComponent do
     do: Enum.map(online, &{&1, "online"}) ++ Enum.map(away, &{&1, "away"})
 
   defp person_rows(_failed, people), do: Enum.map(people, &{&1, "unknown"})
+
+  # The presence rows are built from their own read, so the support marks
+  # `load_members/1` put on `@people` are carried over by user id.
+  defp mark_rows(rows, people) do
+    marks = Map.new(people, &{&1.user_id, &1})
+
+    Enum.map(rows, fn {person, state} ->
+      marked = Map.get(marks, person.user_id, %{})
+
+      {person
+       |> Map.put(:support?, Map.get(marked, :support?, false))
+       |> Map.put(:support_leaves_at, Map.get(marked, :support_leaves_at)), state}
+    end)
+  end
 
   defp dot_class("online"), do: "bg-success"
   defp dot_class("away"), do: "bg-subtle"

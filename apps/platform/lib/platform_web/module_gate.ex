@@ -11,6 +11,7 @@ defmodule PlatformWeb.ModuleGate do
 
   @view_modules %{
     PlatformWeb.ChatLive => {:chat, nil},
+    PlatformWeb.GameStudioLive => {:chat, nil},
     # The first-run goal box (task 01a19554-fd07 stage 2) hands off into a
     # chat DM, so a member without chat could not use it either.
     PlatformWeb.FirstRunLive => {:chat, nil},
@@ -40,6 +41,7 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.RecoveryLive => {:admin, nil},
     PlatformWeb.ExternalRecoveryLive => {:admin, nil},
     PlatformWeb.UserAccessLive => {:admin, nil},
+    PlatformWeb.AdminReportsLive => {:admin, nil},
     PlatformWeb.AccessLive => {:admin, "access.manage"},
     PlatformWeb.AccessViewAsLive => {:admin, "access.manage"},
     # Custom roles (task 01a1a2e4-9265 stage 4). access.manage held anywhere
@@ -48,18 +50,29 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.AdminGamesLive => {:admin, nil},
     PlatformWeb.AdminOrgsLive => {:admin, nil},
     PlatformWeb.AdminBrandingLive => {:admin, nil},
+    PlatformWeb.AdminMeetingCohostLive => {:admin, nil},
     PlatformWeb.AdminThemesLive => {:admin, nil},
     PlatformWeb.AdminPrototypesLive => {:admin, nil},
+    PlatformWeb.AdminPluginsLive => {:admin, nil},
     PlatformWeb.AdminInsightsLive => {:admin, nil},
     PlatformWeb.AdminLinkUnfurlsLive => {:admin, nil},
     PlatformWeb.AdminUpdatesLive => {:admin, nil},
+    # Task 01a23366 stage 4; the view re-checks root admin on mount.
+    PlatformWeb.AdminAgentsAcrossOrgsLive => {:admin, nil},
     PlatformWeb.AdminVaultLive => {:admin, nil},
     PlatformWeb.ConnectAiLive => {:admin, nil},
     PlatformWeb.GettingStartedLive => {:admin, nil},
     PlatformWeb.AdminPromptsLive => {:prompts, "prompts.manage"},
     PlatformWeb.AdminFederationLive => {:admin, nil},
     PlatformWeb.PipelineLive => {:tasks, "tasks.manage"},
-    PlatformWeb.AdminSignInUsersLive => {:admin, nil}
+    PlatformWeb.AdminSignInUsersLive => {:admin, nil},
+    # Franchise rollup (task 01a23287 stage 5). Headquarters' rolled-up
+    # knowledge reads like org memory, so members holding memory.read may
+    # open it; the location's Headquarters page is an admin screen and
+    # re-checks root admin on mount and on every event. Both routes exist
+    # only on an install of their role (`RollupRoleGate`).
+    PlatformWeb.RollupLive => {:locations, nil},
+    PlatformWeb.AdminHeadquartersLive => {:admin, nil}
   }
 
   # Every current gated-session view has a module. Keep an explicit list so
@@ -77,8 +90,13 @@ defmodule PlatformWeb.ModuleGate do
   # `/switcher/connected` (task 01a1ccd4 stage 3) only finishes adding an
   # install to THIS browser's switcher list: it reads and writes nothing on
   # the server, so it is every signed-in user's, like Settings.
+  #
+  # `/more` (task 01a1fc7f stage 2) is the More sheet's rows as a page; the
+  # rows builder already filters every row through the actor's access, so
+  # the page shows nothing its viewer could not open, like Settings.
   @ungated [
     PlatformWeb.AccessViewAsLive,
+    PlatformWeb.MoreLive,
     PlatformWeb.SettingsLive,
     PlatformWeb.SwitcherConnectedLive
   ]

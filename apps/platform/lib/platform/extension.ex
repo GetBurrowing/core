@@ -22,14 +22,43 @@ defmodule Platform.Extension do
 
   ## Optional callbacks with no reader yet
 
-  `telemetry_handlers/0`, `responsibility_providers/0` and
-  `prompt_templates/0` are declared so a module may implement them, but NO
-  reader exists in core for any of them: no module has an entry to put in
-  them yet. Implementing one has no effect until its first consumer builds
-  the reader, with a fixture as its positive control. This is a deliberate
-  deferral (ADR 0055, "Optional callbacks, deferred to their first
-  consumer"), not an omission. `rail_items/0` is optional and
+  `telemetry_handlers/0` is declared so a module may implement it, but NO
+  reader exists in core for it yet. Implementing it has no effect until its
+  first consumer builds the reader, with a fixture as its positive control.
+  This is a deliberate deferral (ADR 0055, "Optional callbacks, deferred to
+  their first consumer"), not an omission. `rail_items/0` is optional and
   DOES have a reader (`PlatformWeb.Components.IconRail`).
+
+  ## roles/0, responsibility_providers/0 and prompt_templates/0 have readers
+
+  Together they let a module contribute an agent role (task 01a22de1
+  stage 4). With the module registered, its role is in
+  `Platform.Roles.Role.valid_keys/0` and the role list, it can be assigned,
+  and its responsibilities register and fire. With the module removed, none
+  of that exists, although its rows stay in the database.
+
+    * `roles/0` — `[%{key, name, description, icon, responsibilities}]`.
+      `responsibilities` is the role's bundle of responsibility keys.
+      `Platform.Roles.ExtensionSync.sync/0` inserts the role row and its
+      bundle at boot (insert-if-missing, never deletes).
+    * `responsibility_providers/0` — `[%{feature, provider, handlers}]`.
+      `handlers` are `Platform.Responsibilities.Provider` modules whose
+      `register/0` rows the Registry upserts at boot, stamped
+      `metadata["contributed_by"] = inspect(extension)`. `provider` is the
+      feature's dispatch shim, resolved by
+      `Platform.Responsibilities.Providers.feature_provider/1` after the
+      override seam and before core's compiled map.
+    * `prompt_templates/0` — descriptors in the shape of
+      `Platform.Orchestration.PromptTemplates.default_templates/0`.
+      `ExtensionSync.sync/0` inserts each one whose slug has no row.
+
+  The Router skips any responsibility whose `contributed_by` names a module
+  that is no longer registered. `contributed_by` is the extension module's
+  name, so the Registry re-stamps a row by its responsibility key at every
+  boot: renaming the module re-stamps its rows on the next boot, and until
+  that boot the rows do not fire. `Platform.Extensions.validate/0` refuses a
+  role key, feature or prompt slug that core or another extension already
+  owns.
 
   `permissions/0` is optional and DOES have a reader:
   `Platform.Extensions.permissions/0`, which `Platform.Access.Registry` merges
@@ -39,6 +68,29 @@ defmodule Platform.Extension do
   `inbox_kinds/0` is optional and DOES have a reader
   (`Platform.Extensions.inbox_kinds/0`, read per call by `Platform.Inbox.Item`,
   `Platform.Inbox` and `PlatformWeb.Components.InboxItem`).
+
+  ## briefing_sections/0 has a reader
+
+  Each section has a unique lowercase path-segment key. Core calls prepare
+  once per internal reader per delivery run, after the insights pass; it
+  records membership on the extension's own tables, returns the new item
+  count, and must be idempotent for the same reader and date. Summary is a
+  pure read on every view; nil or total zero omits the section entirely.
+  Core mounts its Phoenix.LiveComponent with id, user_id, date, today and
+  refresh. The component owns its heading and targeted events. It receives
+  only a user id and must re-read and authorise every read and write itself,
+  as with live_pages/0. After writing it calls
+  Platform.Memory.Insights.BriefingSections.changed/2.
+
+  ## claims_space_goal?/1 has a reader
+
+  A module that drives the goal of a chat space answers `true` for that
+  space's id, and core's own goal heartbeat then does not fire for it. Core
+  does not learn which module claimed the space, or why. The module must
+  answer without raising when its own processes are not running. Its reader
+  is `Platform.Extensions.space_goal_claimed?/1`, which counts only an exact
+  `true` and treats a raise as `false`, so a broken module leaves core's
+  behaviour as it is with no module at all.
 
   ## routes/0 has a reader: runtime dispatch under /api/ext
 
@@ -75,6 +127,54 @@ defmodule Platform.Extension do
   authorize every read and write on its own; it inherits nothing from the
   parent page. `Platform.Extensions.validate/0` refuses two extensions
   claiming one page prefix.
+
+  ## Runtime plugins (ADR 0065)
+
+  The same behaviour is implemented by a RUNTIME plugin: source under
+  `<plugins dir>/<name>/lib/`, compiled into the running release at boot by
+  `Platform.Plugins.Loader`, with every module inside `Plugins.<CamelName>`.
+  A runtime plugin may implement every callback in
+  `Platform.Plugins.Contract.plugin_callbacks/0`, which is this behaviour's
+  callbacks minus the build-time-only ones:
+
+    * `migrations_path/0` — a runtime plugin ships no migrations. It may
+      omit the callback; if it implements it, it must return `nil`;
+    * `assets/0` — read at image build time only, so a runtime plugin must
+      not implement it; it ships its own front-end files instead.
+
+  Six optional callbacks exist for runtime plugins, and built-in modules
+  keep using their own `Application` instead:
+
+    * `version/0` — a version string shown in the plugin's status;
+    * `plugin_api/0` — the plugin API version (an integer) the plugin was
+      written for; omitted means 1. A plugin that needs a newer version than
+      core implements stays off with `Needs plugin API N; this install has
+      M.`, and one that uses something a later version removed is switched
+      off saying what broke (`Platform.Plugins.Api`). Neither stops the boot
+      or a core update;
+    * `jobs/0` — scheduled jobs, each a cron schedule, a plain-words label
+      and a function. Core runs each once per install per scheduled time,
+      bounded by a timeout, and records the result on the plugin's row
+      (`Platform.Plugins.Jobs`). A process timer in `children/0` would run on
+      every node and lose its clock on restart; use this instead;
+    * `children/0` — child specs core starts under one supervisor per
+      plugin, below `Platform.Plugins.Supervisor`, after the plugin passes
+      validation. A raise or a failed start switches the plugin off.
+    * `collections/0` — the record collections the plugin keeps in
+      `Platform.Plugins.Store`, each with a version, an optional JSON Schema
+      and upgrade steps. Records below the current version are upgraded when
+      the plugin loads; a failing step switches the plugin off and leaves
+      every record of that collection as it was.
+    * `plugin_tools/0` — the tools the plugin declares for agents seated in
+      its background spaces (and for its own pages). Core checks every
+      declaration at load, validates each call's arguments against the
+      declared schema before the function runs, bounds the run by a timeout
+      and size limits, and audits every call; `Platform.Plugins.ToolCalls`
+      is the one place a declared tool runs. A built-in module that
+      implements it is ignored.
+
+  A runtime plugin runs with the core process's full authority (ADR 0065,
+  "What a plugin can reach"): this contract is a convenience, not a boundary.
   """
 
   @typedoc """
@@ -94,6 +194,10 @@ defmodule Platform.Extension do
     * `:deny_message` (optional) — `(tool_name) -> String.t() | nil`, the
       text a transport reports when it denies one of `:tool_names`; `nil`
       keeps core's own wording;
+    * `:delegated_permissions` (optional) — a map from tool name to a narrower
+      permission. Discovery admits a non-guest runtime when its own cap holds
+      that permission and its owner holds either it or the primary permission.
+      This only controls discovery; handlers must authorize their resource;
     * `:owns_tool?` (optional) — `(tool_name) -> boolean()`, a name space the
       module reserves beyond `:tool_names`, asked only after the exact-name
       lookup misses. It may not cover a core tool name
@@ -105,6 +209,7 @@ defmodule Platform.Extension do
           required(:tool_names) => [String.t()],
           required(:execute) => (String.t(), map(), map() -> term()),
           optional(:permissions) => %{String.t() => String.t()},
+          optional(:delegated_permissions) => %{String.t() => String.t()},
           optional(:deny_message) => (String.t() -> String.t() | nil),
           optional(:owns_tool?) => (String.t() -> boolean())
         }
@@ -218,7 +323,8 @@ defmodule Platform.Extension do
           required(:source_type) => String.t(),
           required(:label) => String.t(),
           required(:icon) => String.t(),
-          required(:stays_listed_on_open) => boolean()
+          required(:stays_listed_on_open) => boolean(),
+          optional(:push) => boolean()
         }
 
   @doc """
@@ -226,28 +332,249 @@ defmodule Platform.Extension do
   point at, the label and icon the inbox renders, and whether opening a row
   leaves it listed (an action kind) or acknowledges it. Optional. Read per
   call by `Platform.Extensions.inbox_kinds/0`, so `Platform.Inbox.Item`
-  accepts the kind only while the module is registered. An extension kind
-  never pushes, is never shown to an external user and never appears in
-  Mobile's approvals: those lists stay core's own.
+  accepts the kind only while the module is registered.
+
+  A RUNTIME plugin publishes rows of its kinds through
+  `Platform.Plugins.Inbox` only; core sets each of its kinds' `source_type`
+  to `"plugin:<name>"`. A runtime plugin kind MAY push when it declares
+  `push: true` (default false): the push is titled with the plugin's name.
+  A build-time module's kind never pushes. No extension kind is ever shown
+  to an external user or appears in Mobile's approvals: those lists stay
+  core's own.
   """
   @callback inbox_kinds() :: [inbox_kind()]
 
   @doc "Deferred: no reader yet (see the moduledoc)."
   @callback telemetry_handlers() :: [term()]
 
-  @doc "Deferred: no reader yet (see the moduledoc)."
-  @callback responsibility_providers() :: [module()]
+  @typedoc "One role a module contributes (see `c:roles/0`)."
+  @type role :: %{
+          required(:key) => String.t(),
+          required(:name) => String.t(),
+          required(:description) => String.t(),
+          required(:icon) => String.t(),
+          required(:responsibilities) => [String.t()]
+        }
 
-  @doc "Deferred: no reader yet (see the moduledoc)."
-  @callback prompt_templates() :: [term()]
+  @doc """
+  Agent roles this module contributes, each with its bundle of
+  responsibility keys. Optional. Read per call by
+  `Platform.Extensions.roles/0` (see the moduledoc).
+  """
+  @callback roles() :: [role()]
 
-  @optional_callbacks rail_items: 0,
+  @typedoc "One responsibility feature a module contributes."
+  @type responsibility_provider :: %{
+          required(:feature) => String.t(),
+          required(:provider) => module(),
+          required(:handlers) => [module()]
+        }
+
+  @doc """
+  Responsibility features this module contributes: the feature's dispatch
+  shim (`provider`) and the `Platform.Responsibilities.Provider` modules
+  that declare its rows (`handlers`). Optional. Read per call by
+  `Platform.Extensions.responsibility_providers/0` (see the moduledoc).
+  """
+  @callback responsibility_providers() :: [responsibility_provider()]
+
+  @doc """
+  Prompt template descriptors, in the shape of
+  `Platform.Orchestration.PromptTemplates.default_templates/0`. Optional.
+  Inserted at boot when their slug has no row (see the moduledoc).
+  """
+  @callback prompt_templates() :: [map()]
+
+  @type briefing_section :: %{
+          required(:key) => String.t(),
+          required(:prepare) => (binary(), Date.t() -> non_neg_integer()),
+          required(:summary) => (binary(), Date.t() ->
+                                   %{
+                                     total: non_neg_integer(),
+                                     open: non_neg_integer(),
+                                     calls: non_neg_integer()
+                                   }
+                                   | nil),
+          required(:component) => module()
+        }
+
+  @doc """
+  Sections contributed to the daily briefing. Keys are unique lowercase path segments.
+  Prepare records membership on the extension's tables and returns the new item count;
+  it must be idempotent per reader and date. Summary is a pure read; nil or total zero
+  hides the section. Core mounts the component with id, user_id, date, today and refresh.
+  The component owns its heading and targeted events and must authorise every operation.
+  After a write call Platform.Memory.Insights.BriefingSections.changed/2.
+  """
+  @callback briefing_sections() :: [briefing_section()]
+
+  @type calendar_day_entry :: %{
+          required(:key) => String.t(),
+          required(:label) => String.t(),
+          required(:day) => Date.t(),
+          required(:heading) => String.t(),
+          required(:aria) => String.t(),
+          required(:items) => [
+            %{
+              required(:text) => String.t(),
+              required(:href) => String.t(),
+              required(:link_label) => String.t()
+            }
+          ]
+        }
+
+  @doc """
+  Page-only day contributions for the current human and visible UTC window.
+  The callback must authorize every returned item before it is counted. `day`
+  and item text use the calendar viewer's supplied zone. This callback is not
+  used by shared calendar entries, feeds, agents or booking.
+  """
+  @callback calendar_day_entries(binary() | nil, DateTime.t(), DateTime.t(), String.t()) :: [
+              calendar_day_entry()
+            ]
+
+  @doc """
+  Whether this module drives the goal of the chat space `space_id`. `true`
+  makes core's goal heartbeat skip that space. Must not raise. Read by
+  `Platform.Extensions.space_goal_claimed?/1`.
+  """
+  @callback claims_space_goal?(space_id :: String.t()) :: boolean()
+
+  @doc """
+  The plugin's version, shown in its status (runtime plugins, optional).
+  Built-in modules do not need it.
+  """
+  @callback version() :: String.t()
+
+  @doc """
+  The plugin API version this RUNTIME plugin was written for (optional), a
+  positive integer (`Platform.Plugins.Api`). A plugin that omits it is
+  treated as written for version 1. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_api/2`. Built-in modules do not
+  need it.
+  """
+  @callback plugin_api() :: pos_integer()
+
+  @doc """
+  Child specs core supervises for a RUNTIME plugin (optional), started under
+  one supervisor per plugin below `Platform.Plugins.Supervisor`. Built-in
+  modules start their processes from their own `Application` and do not
+  implement it.
+  """
+  @callback children() :: [Supervisor.child_spec() | module() | {module(), term()}]
+
+  @typedoc """
+  One collection a runtime plugin stores records in (`collections/0`).
+
+    * `:name` — the collection name, unique within the plugin;
+    * `:version` — the collection's current version (a positive integer).
+      Every record written is stamped with it;
+    * `:schema` — a JSON Schema every written body must satisfy, or `nil`;
+    * `:upgrades` — `%{n => fun}` where `fun` turns a body at version `n`
+      into a body at version `n + 1`. Steps must not have side effects:
+      a failing step rolls the whole collection back.
+  """
+  @type collection :: %{
+          required(:name) => String.t(),
+          required(:version) => pos_integer(),
+          optional(:schema) => map() | nil,
+          optional(:upgrades) => %{pos_integer() => (map() -> map())}
+        }
+
+  @doc """
+  The collections a RUNTIME plugin keeps records in through
+  `Platform.Plugins.Store` (optional). Records below a collection's version
+  are upgraded when the plugin loads (ADR 0065, section 7).
+  """
+  @callback collections() :: [collection()]
+
+  @typedoc """
+  One tool a runtime plugin declares (`plugin_tools/0`).
+
+    * `:name` — matches `^[a-z][a-z0-9_]{0,47}$`, unique within the plugin
+      (two plugins may both declare `save`: a call names the plugin too).
+      `describe` is reserved;
+    * `:description` — what the tool does, for the agent (1 to 2000
+      characters, not blank);
+    * `:input_schema` — a JSON Schema map whose root `"type"` is
+      `"object"`. Every call's arguments are validated against it before
+      `:run` is called; a call that fails validation never runs;
+    * `:run` — `(args, ctx) -> {:ok, json_term} | {:error, String.t()}`.
+      `args` is the validated map with string keys; `ctx` is
+      `%{plugin, tool, space, owner_key, caller, call_id}` (see
+      `Platform.Plugins.ToolCalls`). `owner_key` is the key of the
+      background space the call came from, so the function knows which
+      item it serves;
+    * `:timeout_ms` — optional, 100 to 30_000, default 10_000.
+  """
+  @type plugin_tool :: %{
+          required(:name) => String.t(),
+          required(:description) => String.t(),
+          required(:input_schema) => map(),
+          required(:run) => (map(), map() -> {:ok, term()} | {:error, String.t()}),
+          optional(:timeout_ms) => pos_integer()
+        }
+
+  @doc """
+  The tools a RUNTIME plugin declares (optional). Read per call through
+  `Platform.Plugins.Registry.active_module/1`, so a reload or unload takes
+  effect on the next call. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_tools/1`; a bad declaration refuses
+  the load with "Invalid tool declaration".
+  """
+  @callback plugin_tools() :: [plugin_tool()]
+
+  @typedoc """
+  One scheduled job a runtime plugin declares (`jobs/0`).
+
+    * `:name` — matches `^[a-z][a-z0-9_]{0,47}$`, unique within the plugin;
+    * `:schedule` — a 5-field cron expression (`"0 2 * * *"`), read in the
+      install's timezone (`Platform.Plugins.Jobs.timezone/0`). It is never
+      shown to people;
+    * `:label` — the schedule in plain words for the owner (`"every day at
+      02:00"`), 1 to 120 characters;
+    * `:run` — `(ctx) -> :ok | {:error, String.t()}`, where `ctx` is
+      `%{plugin, job, scheduled_for, late?}`. `late?` is true when the run
+      catches up a time that passed while core was restarting;
+    * `:timeout_ms` — optional, 1_000 to 1_800_000, default 300_000. A run
+      past it is stopped and recorded as timed out.
+  """
+  @type job :: %{
+          required(:name) => String.t(),
+          required(:schedule) => String.t(),
+          required(:label) => String.t(),
+          required(:run) => (map() -> :ok | {:error, String.t()}),
+          optional(:timeout_ms) => pos_integer()
+        }
+
+  @doc """
+  The scheduled jobs a RUNTIME plugin declares (optional, plugin API 1).
+  Core runs each job once per install at each time its schedule names, on
+  whichever node claims that time first in the database
+  (`Platform.Plugins.Jobs`), and records every run. A failing, raising or
+  slow run is recorded and never switches the plugin off. Checked at load by
+  `Platform.Plugins.Loader.Checks.check_jobs/1`; a bad declaration refuses the
+  load with "Invalid job declaration".
+  """
+  @callback jobs() :: [job()]
+
+  @optional_callbacks version: 0,
+                      plugin_api: 0,
+                      jobs: 0,
+                      children: 0,
+                      collections: 0,
+                      plugin_tools: 0,
+                      calendar_day_entries: 4,
+                      briefing_sections: 0,
+                      claims_space_goal?: 1,
+                      rail_items: 0,
                       permissions: 0,
                       assets: 0,
                       routes: 0,
                       live_pages: 0,
                       inbox_kinds: 0,
                       telemetry_handlers: 0,
+                      roles: 0,
                       responsibility_providers: 0,
                       prompt_templates: 0
 end

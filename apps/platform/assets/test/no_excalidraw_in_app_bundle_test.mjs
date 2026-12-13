@@ -96,7 +96,89 @@ const ASSETS = resolve(HERE, "..");
 // switcher dropdown, browser-held install list, CORS unread). Main measured
 // 1,041,163 before it. First-party hook code with no new dependency; the
 // overage is past one 16 KB step, so two. 1056 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1056 * 1024;
+//
+// Raised from 1056 KB to 1088 KB by task 01a1e82a (meeting presence: in-call
+// bar on every page, leave/stay guard, lock-screen card; PR #199): the
+// WITH-Play app.js measured 1,098,033 bytes in CI run 44064649333, 16,689 over
+// 1056 KB, after meeting_presence.js (toasts, full-load guard, beforeunload,
+// rejoin intent) and meeting_media_session.js (Media Session lock-screen card,
+// in-call tab title) joined the bundle. First-party code with no new
+// dependency; the overage is past one 16 KB step, so two. 1088 KB still
+// catches the ~8.2 MB leak.
+//
+// Raised from 1088 KB to 1120 KB by task 01a1f4c5 (Meetings: pick camera,
+// microphone and speaker; PR #237): the WITH-Play app.js measured 1,145,065
+// bytes in CI run 44652569036, 30,953 over 1088 KB, after lib/media_devices.js
+// (the shared device layer) and hooks/meeting_device_panel.js (the Sound and
+// video panel, unplug strap) joined the bundle, with the lobby preview, top
+// bar and Voice tab hooks growing to use them. First-party code with no new
+// dependency (livekit-client was already bundled); the overage is past one
+// 16 KB step, so two. 1120 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1120 KB to 1136 KB by task 01a1fa7c (iPhone Duo: tab bar and
+// Back/Close in the side strip; PR #249): the WITH-Play app.js measured
+// 1,148,511 bytes in CI run 44891585620, 1,631 over 1120 KB, after
+// hooks/native_back.js (the Duo-gated native Back/Close bridge) joined the
+// bundle. First-party code with no new dependency; the overage is under one
+// 16 KB step, so one. 1136 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1136 KB to 1137 KB by task 01a20fdd (Pocket TTS on iPhone, a
+// do-not-merge prototype branch) when it merged main 70ec05bf (Calendar
+// #294): main alone measured 1,163,135 bytes WITH Play in CI run 45655359846,
+// 129 under 1136 KB, and the merged branch measured 1,163,947, 683 over. The
+// overage is main's Calendar growth plus the 812 bytes of first-party Voice
+// hook code the prototype already had in app.js (the island loader and its
+// device wiring; without-modules 1,098,586 against main's 1,097,774). This
+// round adds 0 bytes to app.js: its new JS is in the voice_native island.
+// Moving the remaining device wiring into the island saves only about 500
+// bytes, so one 1 KB step instead. 1137 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1137 KB to 1144 KB by task 01a223a2 (meetings fallbacks; PR
+// #304): the WITH-Play app.js measured 1,168,947 bytes in CI run 46256986992,
+// 4,659 over 1137 KB, against main bc90e0c8's 1,163,947 in run 46221333953
+// (without modules 1,103,586). The 5,000 bytes are first-party meeting code
+// with no new dependency: lib/meeting_device_transcription.js (the device
+// transcription tier), the device panel's tier lines and the transcript gap
+// marker. Five 1 KB steps cover the overage; two more leave room for main's
+// next merge. 1144 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1144 KB to 1146 KB by task 01a241aa (runtime plugins): the
+// WITH-Play app.js measured 1,171,618 bytes in CI run 47451645456, 162 over
+// 1144 KB, after hooks/plugin_hook.js (the PluginHook a plugin page mounts)
+// and lib/plugin_page_reload.js joined the bundle. First-party code with no
+// new dependency. One 1 KB step covers the overage; one more leaves room for
+// main's next merge. 1146 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1146 KB to 1148 KB by task 01a2522a (System Settings wording
+// for a blocked camera or mic in the Mac app): the WITH-Play app.js measured
+// 1,174,339 bytes in CI run 47917382615, 835 over 1146 KB, against main
+// 9af32dbc's 1,171,618 in run 47914250725. The 2,721 bytes are first-party
+// hook code with no new dependency: DESKTOP_BLOCKED, blockedText, the Open
+// System Settings button and the capabilities read in
+// hooks/meeting_device_panel.js, used by hooks/meeting_lobby_preview.js. One
+// 1 KB step covers the overage; one more leaves room for main's next merge.
+// 1148 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1148 KB to 1153 KB by task 01a25388 (plugin pages flash
+// unstyled on first load): the WITH-Play app.js measured 1,179,096 bytes in
+// CI run 48025216518, 3,544 over 1148 KB, against main 172da926's 1,174,339
+// in run 48019262249. The 4,757 bytes are first-party hook code with no new
+// dependency: hooks/plugin_style_hold.js (the PluginStyleHold hook that holds
+// a plugin's content until its stylesheets apply, anchors the view on a late
+// stylesheet and restores the host's scroll on back/forward). Four 1 KB steps
+// cover the overage; one more leaves room for main's next merge. 1153 KB
+// still catches the ~8.2 MB leak.
+//
+// Raised from 1153 KB to 1155 KB by task 01a23377 (iOS app polish before the
+// App Store): the WITH-Play app.js measured 1,181,009 bytes in CI run
+// 48689208061, 337 over 1153 KB; main's runs before it passed under 1153 KB.
+// The added bytes are first-party hook code with no new dependency:
+// hooks/flash_auto_dismiss.js (the error toast closes itself),
+// hooks/open_native_settings.js with lib/open_native_settings.js (the Open
+// iOS Settings control) and the agenda's scroll-gated paging in
+// hooks/calendar_mobile.js. One 1 KB step covers the overage; one more
+// leaves room for main's next merge. 1155 KB still catches the ~8.2 MB leak.
+const MAX_BYTES = 1155 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
@@ -140,7 +222,10 @@ async function buildAppBundle() {
     target: "es2022",
     write: false,
     outdir: "out",
-    external: ["/fonts/*", "/images/*"],
+    // app.js imports the colocated hooks from "phoenix-colocated/platform",
+    // which `mix compile` writes into the build path. CI runs these guards
+    // before compiling, so it stays external here (a few KB of hook code).
+    external: ["/fonts/*", "/images/*", "phoenix-colocated/*"],
     alias: { "@": ".", "@extensions": EXTENSIONS_JS || "./js/extensions/none.js" },
     nodePaths: [DEPS],
   });

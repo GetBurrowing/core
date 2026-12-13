@@ -103,7 +103,7 @@ defmodule Platform.Orchestration.HeartbeatScheduler do
 
   **Tool names**: every Burrow MCP tool name uses underscores (`attachment_upload_start`, `canvas_create`), on the `/mcp` HTTP endpoint and through the Claude Code MCP wrapper alike, so a raw curl against `/mcp` uses the same name. The old dotted names (`attachment.upload_start`, `canvas.create`) still answer as hidden aliases but are no longer listed; do not write new calls with them.
 
-  **Do not** post screenshots via `suite_reply_with_media` and call them evidence — those messages don't reliably render in the reviewer's UI and the `manual_approval` gate doesn't watch the chat thread anyway. Evidence flows through `review_request_create`.\
+  **Do not** post screenshots via `burrow_reply_with_media` (or its deprecated alias `suite_reply_with_media`) and call them evidence — those messages don't reliably render in the reviewer's UI and the `manual_approval` gate doesn't watch the chat thread anyway. Evidence flows through `review_request_create`.\
   """
 
   # ── Post-processor insertion anchors (task 019fba28 v2 stage 1) ──────────
@@ -2138,6 +2138,35 @@ defmodule Platform.Orchestration.HeartbeatScheduler do
       3. Queue one email to the configured recipients through the audited send path (send toggle, internal-only, rate limit apply).
       4. When the relay accepts it, `test_pass` passes; a refusal or SMTP failure fails `test_pass` with a reason.
     Do NOT push `test_pass` evidence manually and do NOT create a `suite_review_request_create`. Report a blocker only if the handler itself fails to run.
+    """
+  end
+
+  # The plugin strategy (task 01a26674 stage 3): PUBLISH FIRST, THEN MERGE.
+  # The platform resolves test_pass; the agent opens the PR(s) only after it
+  # passes and lets each repo-scoped pr_merged gate close by webhook.
+  defp deploy_strategy_instructions("plugin", _config, repos, default_branch, task_slug) do
+    merge_steps =
+      case repos do
+        [] ->
+          "4. No repository resolved for this task, so there is no PR to open: the passed `test_pass` completes the deploy.\n"
+
+        entries ->
+          entries
+          |> Enum.map_join("", fn entry ->
+            heading = if entry.repo_url == "", do: "the plugin repository", else: entry.repo_url
+
+            "4. Open a PR from `task/#{task_slug}` against `#{default_branch}` on #{heading} if not already open, and let it merge. Its `pr_merged` gate closes by webhook when it merges.\n"
+          end)
+      end
+
+    """
+    ## Plugin Publish Deploy Flow
+    Publish first, then merge. The platform automatically executes the publish; you do NOT push `test_pass`.
+    1. The platform packages the plugin folder at the recorded tip of `task/#{task_slug}` (no compile step) and publishes it into the plugin directory as an immutable version.
+    2. On success `test_pass` passes with the plugin, version and digest. Do NOT push `test_pass` evidence manually and do NOT create a `suite_review_request_create`.
+    3. If `test_pass` fails, the task bounces back to in_progress: fix forward on the same branch and bump the plugin's `version/0` (a published version is never overwritten).
+    #{merge_steps}\
+    Never hand-pass a `pr_merged` gate with `validation_pass`; it is evaluated by the webhook or the merge reconciler only.
     """
   end
 

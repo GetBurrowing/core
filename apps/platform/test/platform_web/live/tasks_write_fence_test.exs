@@ -833,6 +833,58 @@ defmodule PlatformWeb.TasksWriteFenceTest do
     end
   end
 
+  # ── the in_review Mark Done confirm (task 01a23eab stage 3) ─────────────
+
+  describe "mark_done_confirm from a viewer who may read but not write the task" do
+    test "a forged confirm, with and without the dialog open, changes nothing", ctx do
+      r = mark_done_world!(ctx)
+      {:ok, _} = Grants.deny(%{principal: ctx.rm, permission: "tasks.write", resource: r.project})
+      before = mark_done_snapshot(r)
+
+      view = open(ctx.rm, "/tasks/#{r.task.id}")
+      assert shell(view).selected_task.id == r.task.id
+      refute render(view) =~ "mark-done-in-review-button"
+
+      _ = forge_mark_done(view, [])
+      _ = forge_mark_done(view, [{"mark_done_open", %{}}])
+
+      assert mark_done_snapshot(r) == before
+    end
+
+    test "positive control: the same pushes from the root admin mark the task done", ctx do
+      r = mark_done_world!(ctx)
+      before = mark_done_snapshot(r)
+
+      view = open(ctx.ra, "/tasks/#{r.task.id}")
+      assert render(view) =~ "mark-done-in-review-button"
+      _ = forge_mark_done(view, [])
+
+      assert mark_done_snapshot(r) != before
+      assert Repo.get!(Task, r.task.id).status == "done"
+      assert Map.has_key?(Repo.get!(Validation, r.validation.id).evidence, "left")
+    end
+  end
+
+  defp mark_done_world!(ctx) do
+    r = world!(ctx.root, "R")
+    r.plan |> Ecto.Changeset.change(status: "approved") |> Repo.update!()
+    %{r | task: set_status(r.task, "in_review")}
+  end
+
+  defp mark_done_snapshot(r) do
+    transitions =
+      Repo.all(from(t in Platform.Tasks.PhaseTransition, where: t.task_id == ^r.task.id))
+
+    {row(Task, r.task.id), row(Validation, r.validation.id), Enum.map(transitions, & &1.id)}
+  end
+
+  defp forge_mark_done(view, pre) do
+    for {e, p} <- pre, do: render_hook(at(view, "#tasks-mark-done"), e, p)
+    _ = render_hook(at(view, "#tasks-mark-done"), "mark_done_confirm", %{})
+    _ = render_async(view)
+    render(view)
+  end
+
   # ── class B: already gated, one refusal test each ───────────────────────
 
   describe "already-gated handlers refuse M" do

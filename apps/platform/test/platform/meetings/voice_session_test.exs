@@ -91,6 +91,25 @@ defmodule Platform.Meetings.VoiceSessionTest do
     Repo.reload(agent)
   end
 
+  # The install's Burrow as `Platform.Agents.Burrow.get/0` resolves it: slug
+  # burrow on an install-managed runtime.
+  defp install_burrow! do
+    agent = agent!("burrow")
+
+    runtime =
+      Repo.insert!(%Platform.Agents.AgentRuntime{
+        owner_user_id: user!().id,
+        runtime_id: "rt-install-burrow-#{System.unique_integer([:positive])}",
+        agent_id: agent.id,
+        managed_by: "install",
+        harness: "codex"
+      })
+
+    agent = agent |> Ecto.Changeset.change(runtime_id: runtime.id) |> Repo.update!()
+    assert Platform.Agents.Burrow.get().id == agent.id
+    agent
+  end
+
   # Voice-capable row with no LiveKit dispatch target and no connected
   # socket: `voice_reachable?/1` answers :voice_runtime_offline.
   defp offline_agent! do
@@ -404,6 +423,22 @@ defmodule Platform.Meetings.VoiceSessionTest do
   # ── partners ─────────────────────────────────────────────────────────
 
   describe "partners/1 and default_partner/1" do
+    # The test database carries the front door the stage-3 migration
+    # inserted (task 01a2239d); each case states its own.
+    #
+    # Model credentials are present, so a built-in agent can answer turns
+    # and stays a candidate (task 01a23353 stage 2 drops agents that cannot).
+    @describetag :tmp_dir
+    setup %{tmp_dir: tmp_dir} do
+      Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :present)
+
+      Repo.update_all(from(a in Agent, where: a.slug == "meeting-assistant"),
+        set: [slug: "meeting-assistant-gone-#{System.unique_integer([:positive])}"]
+      )
+
+      :ok
+    end
+
     test "Burrow first, with reachable? from voice_reachable?/1" do
       user = user!()
       burrow = voice_agent!("meeting-assistant")
@@ -415,6 +450,98 @@ defmodule Platform.Meetings.VoiceSessionTest do
 
       assert %{reachable?: false} = Enum.find(partners, &(&1.agent.id == offline.id))
       assert VoiceSession.default_partner(user).id == burrow.id
+    end
+
+    test "while the front door is listed, the install's Burrow is not offered again" do
+      user = user!()
+      front_door = voice_agent!("meeting-assistant")
+      burrow = install_burrow!()
+      other = offline_agent!()
+
+      ids = user |> VoiceSession.partners() |> Enum.map(& &1.agent.id)
+      assert hd(ids) == front_door.id
+      refute burrow.id in ids
+      assert other.id in ids
+
+      # Without a front door, Burrow is offered as before.
+      front_door |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
+      assert burrow.id in (user |> VoiceSession.partners() |> Enum.map(& &1.agent.id))
+    end
+
+    test "default_partner/1: the front door first, else the install's Burrow, else nil" do
+      user = user!()
+      assert VoiceSession.default_partner(user) == nil
+
+      admin = user!()
+
+      %Platform.Tenancy.OrgMembership{}
+      |> Platform.Tenancy.OrgMembership.changeset(%{
+        user_id: admin.id,
+        org_id: Platform.TenancyFixtures.acme_org_id(),
+        role: "admin"
+      })
+      |> Repo.insert!()
+
+      previous = Application.get_env(:platform, :agent_host_token)
+      Application.put_env(:platform, :agent_host_token, "test-host-token")
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:platform, :agent_host_token, previous),
+          else: Application.delete_env(:platform, :agent_host_token)
+      end)
+
+      {:ok, burrow} = Platform.Agents.Burrow.ensure(admin.id, "codex")
+
+      # Its runtime has run before (task 01a23353 stage 5): a Burrow that
+      # never connected is not a candidate at all.
+      Repo.update_all(
+        from(r in Platform.Agents.AgentRuntime, where: r.id == ^burrow.runtime_id),
+        set: [last_connected_at: DateTime.utc_now()]
+      )
+
+      # ensure/2 also creates the front door (stage 3); take it away again
+      # to see the fallback.
+      {:ok, front_door} = Platform.Meetings.VoiceFrontDoor.ensure_agent()
+      assert VoiceSession.default_partner(user).id == front_door.id
+
+      front_door |> Ecto.Changeset.change(status: "paused") |> Repo.update!()
+      assert VoiceSession.default_partner(user).id == burrow.id
+    end
+  end
+
+  describe "partners/1 and default_partner/1 never offer a non-answerer (task 01a23353)" do
+    @describetag :tmp_dir
+    setup %{tmp_dir: tmp_dir} do
+      Platform.AgentCapabilityFixtures.ensure_presence!()
+      Platform.AgentCapabilityFixtures.put_credentials!(tmp_dir, :absent)
+      :ok
+    end
+
+    test "default_partner never a non-answerer: the front door with no relay target is nil" do
+      user = user!()
+      Platform.AgentCapabilityFixtures.front_door_agent!()
+      Platform.AgentCapabilityFixtures.sender_agent!()
+      Platform.AgentCapabilityFixtures.built_in_agent!()
+
+      assert VoiceSession.default_partner(user) == nil
+
+      # Control: once an agent can answer, the front door can relay to it.
+      Platform.AgentCapabilityFixtures.external_agent!()
+      assert VoiceSession.default_partner(user).slug == "meeting-assistant"
+    end
+
+    test "partners carry can_answer_turns, and an offline-runtime agent stays listed" do
+      user = user!()
+      live = Platform.AgentCapabilityFixtures.external_agent!()
+      offline = Platform.AgentCapabilityFixtures.external_agent!(online: false)
+
+      partners = VoiceSession.partners(user)
+
+      assert %{can_answer_turns: :ok} = Enum.find(partners, &(&1.agent.id == live.id))
+
+      assert %{can_answer_turns: {:error, :runtime_offline}} =
+               Enum.find(partners, &(&1.agent.id == offline.id))
     end
   end
 
@@ -464,6 +591,43 @@ defmodule Platform.Meetings.VoiceSessionTest do
       metadata = Jason.decode!(dispatch["metadata"])
       refute Map.has_key?(metadata, "mode")
       refute Map.has_key?(metadata, "voice_context")
+    end
+  end
+
+  describe "show cohost dispatch" do
+    test "sends a profile only for an explicitly selected show session" do
+      user = user!()
+      agent = voice_agent!()
+      space = channel!([user])
+      {:ok, room} = Meetings.ensure_room(space.id)
+      profile = %{"persona" => "Economist", "episode_brief" => "Wages and demand"}
+
+      assert {:ok, _} =
+               Meetings.invite_agent(room, agent, user,
+                 mode: "show_cohost",
+                 cohost_profile: profile
+               )
+
+      assert [dispatch] = drain_dispatches()
+      metadata = Jason.decode!(dispatch["metadata"])
+      assert metadata["mode"] == "show_cohost"
+      assert metadata["cohost_profile"] == profile
+    end
+
+    test "does not dispatch a show profile for a user outside the room" do
+      user = user!()
+      agent = voice_agent!()
+      space = channel!([user])
+      {:ok, room} = Meetings.ensure_room(space.id)
+      profile = %{"persona" => "Economist", "episode_brief" => "Wages"}
+
+      assert {:error, _} =
+               Meetings.invite_agent(room, agent, user!(),
+                 mode: "show_cohost",
+                 cohost_profile: profile
+               )
+
+      assert [] = drain_dispatches()
     end
   end
 

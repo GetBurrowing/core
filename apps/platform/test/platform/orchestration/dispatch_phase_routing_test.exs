@@ -239,7 +239,11 @@ defmodule Platform.Orchestration.DispatchPhaseRoutingTest do
     for {strategy_type, stage_name, kind} <- [
           {"manual", "Deploy: Manual", "manual_approval"},
           {"skill_driven", "Deploy: Skill execution", "manual_approval"},
-          {"project_files", "Deploy: Project files", "test_pass"}
+          {"project_files", "Deploy: Project files", "test_pass"},
+          # Task 01a26674 stage 3: a plugin deploy with no resolved repository
+          # is a lone test_pass, indistinguishable by kind from an
+          # implementation stage.
+          {"plugin", "Deploy: Plugin publish", "test_pass"}
         ] do
       test "a #{strategy_type} deploy stage (sole pending #{kind}) still gets the DEPLOY dispatch" do
         task = %{
@@ -267,6 +271,36 @@ defmodule Platform.Orchestration.DispatchPhaseRoutingTest do
         assert output =~ @deploying_anchor
         assert String.length(output) > 200
       end
+    end
+
+    test "a plugin deploy stage renders the plugin publish flow, publish first then merge" do
+      task = %{
+        id: "01a26674-0000-7000-8000-00000000db07",
+        title: "Publish the notes plugin",
+        description: "Ship it.",
+        status: "deploying",
+        priority: "medium",
+        deploy_strategy: %{"type" => "plugin", "config" => %{}},
+        project: project()
+      }
+
+      stage = %{
+        id: "01a26674-0000-7000-8000-00000000db08",
+        position: 2,
+        name: "Deploy: Plugin publish",
+        status: "running",
+        validations: [%{id: "val-1", kind: "test_pass", status: "pending"}]
+      }
+
+      output = HeartbeatScheduler.dispatch_prompt(task, plan(), stage)
+
+      assert output =~ @deploying_anchor
+      assert output =~ "Plugin Publish Deploy Flow"
+      assert output =~ "you do NOT push `test_pass`"
+      assert output =~ "Never hand-pass a `pr_merged` gate"
+      # The resolved repository gets its own open-the-PR step, after the publish.
+      assert output =~ "Open a PR from `task/"
+      assert output =~ "on https://github.com/test/router"
     end
 
     # Negative control against re-introducing `TaskRouter.infer_stage_type/1`'s

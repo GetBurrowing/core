@@ -69,6 +69,7 @@ defmodule Platform.Role.Relay do
   @consumers [
     Platform.Chat.AttentionRouter,
     Platform.Chat.ContextPlane,
+    Platform.Chat.RecentElsewhere.Index,
     Platform.Responsibilities.Router,
     Platform.Responsibilities.CutoverMonitor,
     Platform.Files.CatalogEmitter

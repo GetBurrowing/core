@@ -24,7 +24,9 @@ defmodule PlatformWeb.Inbox.InboxList do
       space label (prototype :600, "Pixel · #design"). In a DM, where the space
       label is the author's own name, it reads "{author} · DM" (prototype
       :601). With no author, the space label alone. For a task or meeting row, the task or meeting title
-      (`Inbox.source_titles/1`); with none, the row's own title.
+      (`Inbox.source_titles/1`); with none, the row's own title. One line,
+      truncated, except an `update_held` row's, which wraps
+      (`UpdateHeldRow.title_fit/1`): its title is the whole notice.
     * **Body**: the excerpt or summary (`item.body`, else `item.title` when
       the title is not already in the author slot), two lines at most,
       `text-base-content` when unread and `text-subtle` when read.
@@ -49,6 +51,10 @@ defmodule PlatformWeb.Inbox.InboxList do
   | `lifecycle_step_failed`  | Step failed    |
   | `briefing`               | Briefing       |
   | `meeting_briefing`       | Meeting        |
+  | `mailbox_reassigned`     | Mailbox        |
+  | `mail_priority`          | Email          |
+  | `content_report`         | Report         |
+  | `update_held`            | Update         |
   | an extension's kind      | its declared `label` (`Platform.Extension` `inbox_kinds/0`) |
   | anything else            | the humanized key |
 
@@ -86,20 +92,35 @@ defmodule PlatformWeb.Inbox.InboxList do
   alias Phoenix.LiveView.JS
   alias Platform.Inbox.Item
   alias PlatformWeb.Components.InboxItem
+  alias PlatformWeb.Components.PluginSourceTag
+  alias PlatformWeb.Components.UpdateHeldRow
   alias PlatformWeb.Components.UxDecisionRow
   alias PlatformWeb.InboxLive
 
-  attr :rows, :any, required: true, doc: "the `@streams.inbox_rows` stream"
-  attr :row_count, :integer, required: true
-  attr :undo, :any, default: nil
-  attr :mention_authors, :map, default: %{}
-  attr :mention_space_labels, :map, default: %{}
-  attr :source_titles, :map, default: %{}
-  attr :row_sheet, :any, default: nil, doc: "the item id the long-press sheet is open for"
+  attr(:rows, :any, required: true, doc: "the `@streams.inbox_rows` stream")
+  attr(:row_count, :integer, required: true)
+  attr(:undo, :any, default: nil)
+  attr(:mention_authors, :map, default: %{})
+  attr(:mention_space_labels, :map, default: %{})
+  attr(:source_titles, :map, default: %{})
 
-  attr :ux_rows, :map,
+  attr(:update_holds, :map,
+    default: %{},
+    doc: "`update_held` rows' hold states by item id (`Inbox.update_hold_states/1`)"
+  )
+
+  attr(:row_sheet, :any, default: nil, doc: "the item id the long-press sheet is open for")
+
+  slot(:notice,
+    doc:
+      "rendered at the top of the phone scroller: InboxLive's notification-state row " <>
+        "(task 01a23377), which the phone list otherwise never showed"
+  )
+
+  attr(:ux_rows, :map,
     default: %{},
     doc: "`ux_decision` row slots by item id (`UxDecisionRow.assigns_for/3`)"
+  )
 
   def inbox_list(assigns) do
     ~H"""
@@ -114,6 +135,7 @@ defmodule PlatformWeb.Inbox.InboxList do
           phx-click="open_more_sheet"
           aria-label="Back to More"
           data-role="inbox-back"
+          data-native-back="back"
           class="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-subtle focus-visible-ring"
         >
           <.icon name="hero-chevron-left" class="size-[22px]" />
@@ -143,6 +165,7 @@ defmodule PlatformWeb.Inbox.InboxList do
         class="min-h-0 flex-1 overflow-y-auto overscroll-contain clears-tab-bar"
         data-role="inbox-phone-list"
       >
+        <div :if={@notice != []} class="px-4 pt-2">{render_slot(@notice)}</div>
         <p
           :if={@row_count == 0 and @undo != nil}
           data-role="inbox-phone-cleared"
@@ -177,7 +200,18 @@ defmodule PlatformWeb.Inbox.InboxList do
               author={Map.get(@mention_authors, item.id)}
               source_title={Map.get(@source_titles, item.id)}
               space_label={space_label(item, @mention_space_labels)}
+              update_hold={Map.get(@update_holds, item.id)}
             />
+            <%!-- An open held update's action (task 01a24683 stage 2): a
+                 SIBLING of the row link, under the row's text column. --%>
+            <div
+              :if={
+                item.kind == "update_held" and UpdateHeldRow.open?(Map.get(@update_holds, item.id))
+              }
+              class="pb-3 pl-[72px] pr-[18px]"
+            >
+              <UpdateHeldRow.open_action />
+            </div>
             <%!-- The non-gesture path to the row sheet (Saru `states`): a
                  SIBLING of the row link, never inside it, so it is not part
                  of a live link and may carry a bare phx-click. --%>
@@ -199,21 +233,34 @@ defmodule PlatformWeb.Inbox.InboxList do
     """
   end
 
-  attr :item, Item, required: true
-  attr :ux_row, :map, default: nil
-  attr :author, :map, default: nil
-  attr :source_title, :string, default: nil
-  attr :space_label, :string, default: nil
+  attr(:item, Item, required: true)
+  attr(:ux_row, :map, default: nil)
+  attr(:author, :map, default: nil)
+  attr(:source_title, :string, default: nil)
+  attr(:space_label, :string, default: nil)
+  attr(:update_hold, :map, default: nil)
 
   defp row(assigns) do
     author_slot =
       author_slot(assigns.item, assigns.author, assigns.space_label, assigns.source_title)
 
+    {fault, _rest} = UpdateHeldRow.split_body(assigns.item, assigns.update_hold)
+    body = body(assigns.item, author_slot)
+
+    body =
+      if fault,
+        do: body |> String.replace_prefix(fault, "") |> String.trim() |> blank_nil(),
+        else: body
+
+    plugin = PluginSourceTag.plugin(assigns.item)
+
     assigns =
       assigns
       |> assign(:author_slot, author_slot)
-      |> assign(:body, body(assigns.item, author_slot))
+      |> assign(:fault, fault)
+      |> assign(:body, body)
       |> assign(:unread?, is_nil(assigns.item.read_at))
+      |> assign(:plugin, plugin)
 
     ~H"""
     <.link
@@ -226,18 +273,52 @@ defmodule PlatformWeb.Inbox.InboxList do
       data-long-press-event="open_row_sheet"
       data-long-press-id={@item.id}
       class="flex min-h-14 select-none items-center gap-3 rounded-box px-[18px] py-3 [-webkit-touch-callout:none] active:bg-base-100 focus-visible-ring"
+      aria-label={@plugin && PluginSourceTag.accessible_name(@plugin, @item.title)}
     >
       <%!-- The UX role's question (task 01a1af00 stage 3, design canvas
            01a1b684-c1dd): the same link, its own body (chip, the question
            as the title, the evidence line). No avatar: the chip is the
            source mark. --%>
       <UxDecisionRow.ux_phone_row_body :if={@ux_row} row={@ux_row} />
-      <.avatar :if={!@ux_row} item={@item} author={@author} />
-      <span :if={!@ux_row} class="min-w-0 flex-1">
+      <.avatar :if={!@ux_row} item={@item} author={@author} update_hold={@update_hold} />
+      <%!-- A runtime plugin's item (task 01a25b38 stage 5, canvas phone
+           drawing): the source tag on its own line with the time, the title
+           below in two lines, and the off line while its plugin is off. --%>
+      <span :if={!@ux_row and @plugin} class="min-w-0 flex-1">
+        <span class="flex items-center justify-between gap-2">
+          <PluginSourceTag.plugin_source_tag name={PluginSourceTag.display_name(@plugin)} />
+          <time
+            datetime={iso(@item.inserted_at)}
+            class="shrink-0 whitespace-nowrap text-xs tabular-nums text-subtle"
+          >
+            {InboxItem.relative_time(@item.inserted_at)}
+          </time>
+        </span>
+        <span
+          data-role="inbox-row-body"
+          class={[
+            "mt-0.5 line-clamp-2 min-w-0 break-words text-[15px] text-base-content",
+            if(@unread?, do: "font-semibold", else: "font-normal")
+          ]}
+        >
+          {@item.title}
+        </span>
+        <span
+          :if={!PluginSourceTag.on?(@plugin)}
+          class="mt-0.5 block text-xs text-subtle"
+          data-role="inbox-item-plugin-off"
+        >
+          {PluginSourceTag.off_line(@plugin)}
+        </span>
+      </span>
+      <span :if={!@ux_row and !@plugin} class="min-w-0 flex-1">
         <span class="flex items-baseline gap-2">
           <b
             data-role="inbox-row-author"
-            class="min-w-0 flex-1 truncate text-[15px] font-semibold text-base-content"
+            class={[
+              "min-w-0 flex-1 text-[15px] font-semibold text-base-content",
+              UpdateHeldRow.title_fit(@item)
+            ]}
           >
             {@author_slot}
           </b>
@@ -247,6 +328,23 @@ defmodule PlatformWeb.Inbox.InboxList do
           >
             {InboxItem.relative_time(@item.inserted_at)}
           </time>
+        </span>
+        <%!-- A held update's failed try (task 01a24683 stage 2). The status-dot
+             rule below applies: the words stay body text and an `error` dot
+             carries the colour, because error text fails 4.5:1 on base-200
+             in some variants. --%>
+        <span
+          :if={@fault}
+          data-role="update-held-fault"
+          class="mt-0.5 flex items-start gap-1.5 break-words text-sm text-base-content"
+        >
+          <span
+            class="mt-1.5 size-2 shrink-0 rounded-full bg-error"
+            aria-hidden="true"
+            data-role="update-held-fault-dot"
+          >
+          </span>
+          <span>{@fault}</span>
         </span>
         <%!-- No `block` here: Tailwind emits `.block` after `.line-clamp-2`,
              so display: block would win and the clamp would not apply. --%>
@@ -286,8 +384,9 @@ defmodule PlatformWeb.Inbox.InboxList do
     """
   end
 
-  attr :item, Item, required: true
-  attr :author, :map, default: nil
+  attr(:item, Item, required: true)
+  attr(:author, :map, default: nil)
+  attr(:update_hold, :map, default: nil)
 
   defp avatar(%{author: %{name: _}} = assigns) do
     ~H"""
@@ -317,12 +416,19 @@ defmodule PlatformWeb.Inbox.InboxList do
       data-avatar="kind"
       class="flex size-[42px] shrink-0 items-center justify-center rounded-full bg-base-300 text-base-content"
     >
-      <.icon name={InboxItem.kind_icon(@item.kind)} class="size-5" />
+      <.icon
+        name={
+          if PluginSourceTag.plugin(@item),
+            do: PluginSourceTag.icon(@item),
+            else: InboxItem.kind_icon(@item.kind)
+        }
+        class={["size-5", UpdateHeldRow.icon_tone(@item, @update_hold)]}
+      />
     </span>
     """
   end
 
-  attr :id, :any, default: nil
+  attr(:id, :any, default: nil)
 
   # The long-press sheet (prototype :1397, `stub('Notification', ...)`), with
   # Select cut (Saru `states`: it leads into multi-select, which is not
@@ -441,4 +547,7 @@ defmodule PlatformWeb.Inbox.InboxList do
 
   defp present?(value) when is_binary(value), do: String.trim(value) != ""
   defp present?(_), do: false
+
+  defp blank_nil(""), do: nil
+  defp blank_nil(value), do: value
 end

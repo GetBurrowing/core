@@ -8,7 +8,7 @@ defmodule Platform.Chat.Canvas.MarkdownExporter do
   to serialise a canvas to a `.md` attachment. Does not touch the repo, the
   filesystem, or telemetry — the caller decides where the bytes go.
 
-  Kind coverage mirrors `Platform.Chat.Canvas.Kinds.@modules` (17 kinds).
+  Kind coverage mirrors `Platform.Chat.Canvas.Kinds.@modules` (20 kinds).
   Interactive-only kinds (`form`, `action_row`, `embed`, `image`, `mermaid`,
   `prototype`)
   render as an HTML comment marker so the export is round-trippable and diffable

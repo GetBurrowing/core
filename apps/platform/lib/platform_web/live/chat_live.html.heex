@@ -27,6 +27,7 @@
   :if={!@embedded}
   id="meeting-client"
   phx-hook="MeetingClient"
+  phx-mounted={JS.ignore_attributes(["data-room-state"])}
   class="hidden"
   data-camera-enabled={to_string(@camera_enabled)}
   data-mic-enabled={to_string(@mic_enabled)}
@@ -183,6 +184,7 @@
           revealed_section_ids={@revealed_section_ids}
           sidebar_sections={@sidebar_sections}
           meetings_enabled={@meetings_enabled}
+          call_off?={@space_call_off?}
           in_meeting={@in_meeting}
           goal_panel={@goal_panel}
           details_panel={@details_panel}
@@ -236,7 +238,7 @@
           external?={@external?}
           canvases={@canvases}
           show_canvases={@show_canvases}
-          meetings_enabled={@meetings_enabled}
+          meetings_enabled={@meetings_enabled && !@space_call_off?}
           in_meeting={@in_meeting}
           agent_presence={@agent_presence}
           has_agent_participant={@has_agent_participant}
@@ -281,6 +283,7 @@
         />
 
         <.message_scroller
+          embedded_context={assigns[:embedded_context] || "meeting"}
           room_agent_picker={@room_agent_picker}
           can_add_room_agents?={@can_add_room_agents?}
           streams={@streams}
@@ -468,6 +471,7 @@
             agent_typing_pids={@agent_typing_pids}
             streaming_replies={@streaming_replies}
             participants_map={@participants_map}
+            agent_busy={@agent_busy}
           />
 
           <.composer
@@ -546,6 +550,10 @@
         human_invite={
           PlatformWeb.ChatLive.MeetingHumanInvite.rail_state(assigns, "quickmeet-call-rail")
         }
+        meeting_service_notices={@meeting_service_notices}
+        meeting_service_all={@meeting_service_all}
+        meeting_status_open={@meeting_status_open}
+        meeting_service={@meeting_service}
       />
     </div>
 
@@ -572,7 +580,7 @@
       external?={@external?}
       canvases={@canvases}
       show_canvases={@show_canvases}
-      meetings_enabled={@meetings_enabled}
+      meetings_enabled={@meetings_enabled && !@space_call_off?}
       in_meeting={@in_meeting}
       agent_presence={@agent_presence}
       has_agent_participant={@has_agent_participant}
@@ -640,6 +648,7 @@
   }
   current_user_id={@user_id}
   viewer={assigns[:current_user_record]}
+  zone={@goal_time_zone}
 />
 
 <%!-- New-channel creation is internal-only chrome — external users never see a
@@ -759,6 +768,14 @@
 <%!-- "Get someone's attention" (redesign rung 12): the picker, a phone sheet
      and a desktop popover from one assign (MessageAttentionHooks). --%>
 <.message_attention_sheet open_message_attention={@open_message_attention} />
+
+<%!-- Report and Block (task 01a1934d stage 3): one sheet from one assign
+     (ModerationHooks). --%>
+<.moderation_sheet moderation_sheet={@moderation_sheet} />
+
+<%!-- The first-use AI disclosure (task 01a1934d stage 5): opened by
+     AiDisclosureHooks when a first message could reach an agent. --%>
+<.ai_disclosure_sheet ai_disclosure={@ai_disclosure} />
 
 <%!-- The 'Answering' context panel (task 01a0d8de stage 3): popover on
      desktop, bottom sheet on mobile; state in MessageContextHooks. --%>

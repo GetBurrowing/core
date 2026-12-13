@@ -88,8 +88,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   alias Platform.Chat.SpaceAccess
   alias Platform.Meetings
   alias Platform.Meetings.AgentActivity
+  alias Platform.Meetings.DeviceTranscription
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Room
+  alias Platform.Meetings.ServiceState
   alias Platform.Meetings.State, as: MeetingState
   alias PlatformWeb.Components.Meetings.CallShell
   alias PlatformWeb.Components.Meetings.CandidateRail
@@ -132,6 +134,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       |> TranscriberMarkersHook.attach()
       |> attach_hook(:meeting_events, :handle_event, &handle_event/3)
       |> attach_hook(:meeting_info, :handle_info, &handle_info/2)
+      # Task 01a223a2 stage 4: the fallback notices.
+      |> PlatformWeb.ChatLive.MeetingServiceHooks.attach()
 
     socket = assign(socket, :meeting_reconnect?, reconnect_mount?(socket))
 
@@ -331,6 +335,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     # pass, for the same halt-order reason as in `attach/2`.
     |> TranscriberMarkersHook.attach()
     |> attach_hook(:meeting_events, :handle_event, &handle_guest_event/3)
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.assign_defaults()
   end
 
   @doc """
@@ -1335,7 +1340,60 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     MeetingHumanInvite.handle_event(event, params, socket)
   end
 
+  # On-device transcription (task 01a223a2 stage 3). The client posts a
+  # segment its OWN recognizer heard from its OWN mic; the speaker is always
+  # this socket's user, never a participant the client names.
+  defp handle_event("meeting_device_segment", params, socket) when is_map(params) do
+    reply =
+      case DeviceTranscription.accept(device_caller(socket), params) do
+        {:ok, _} -> %{ok: true}
+        {:error, reason} -> %{ok: false, reason: Atom.to_string(reason)}
+      end
+
+    {:halt, reply, socket}
+  end
+
+  # The client has no recognizer, or the system voice failed: the room's
+  # state says so rather than going quiet (task 01a223a2 stage 3).
+  defp handle_event("device_transcription_unavailable", _params, socket) do
+    with %Room{} = room <- call_room(socket),
+         do: ServiceState.device_unavailable(room)
+
+    {:halt, socket}
+  end
+
+  # One browser's speech synthesis failing is that viewer's problem, not the
+  # room's (task 01a223a2 stage 6): the notice goes to this viewer only.
+  defp handle_event("system_voice_unavailable", _params, socket) do
+    {:halt, PlatformWeb.ChatLive.MeetingServiceHooks.local_notice(socket, :assistant_cant_speak)}
+  end
+
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  defp device_caller(socket) do
+    assigns = socket.assigns
+
+    if assigns[:in_meeting] do
+      participant = assigns[:current_participant]
+
+      %{
+        user_id: assigns[:user_id],
+        space_id: assigns[:call_space_id],
+        room_name: assigns[:call_room_name],
+        participant_id: participant && Map.get(participant, :id),
+        display_name: participant && Map.get(participant, :display_name)
+      }
+    else
+      %{}
+    end
+  end
+
+  defp call_room(socket) do
+    case socket.assigns[:in_meeting] && socket.assigns[:call_room_name] do
+      name when is_binary(name) -> Meetings.get_room_by_name(name)
+      _ -> nil
+    end
+  end
 
   # ── Guest-flavored event surface (task 019f498d stage 3) ────────────────
   #
@@ -2072,7 +2130,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
          %Room{} = room <- Meetings.get_active_room(space_id) do
       invite_resolved_agent(socket, room, agent)
     else
-      _ -> put_flash(socket, :error, "That agent could not be invited.")
+      _ -> put_flash(socket, :error, not_invitable_flash(socket, agent_id))
+    end
+  end
+
+  # A stale client can still post an invite for a row the rail now draws
+  # disabled. For a chat-only agent (task 01a23353) say why; anything else
+  # keeps the catch-all.
+  defp not_invitable_flash(socket, agent_id) do
+    case Enum.find(socket.assigns[:invite_rows] || [], &(&1.agent.id == agent_id)) do
+      %{reason: :chat_only, agent: agent} -> invite_error_flash(agent, {:error, :chat_only})
+      _ -> "That agent could not be invited."
     end
   end
 
@@ -2085,7 +2153,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
     case ensure_agent_in_space(room, agent, actor) do
       {:ok, membership} ->
-        case Meetings.invite_agent(room, agent, actor) do
+        options =
+          Platform.Meetings.CohostProfile.invitation_options(
+            socket.assigns[:show_cohost?],
+            socket.assigns[:cohost_profile]
+          )
+
+        case Meetings.invite_agent(room, agent, actor, options) do
           {:ok, _participant} ->
             put_flash(socket, :info, invite_flash(agent, room, socket.assigns[:user_id]))
 
@@ -2107,6 +2181,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp invite_error_flash(%Agent{}, {:error, :forbidden}),
     do: "You do not have permission to invite an agent here."
+
+  # Task 01a23353: refused by `AgentCapabilities.can_join_call/2` before any
+  # roster row or dispatch.
+  defp invite_error_flash(%Agent{} = agent, {:error, :chat_only}),
+    do: "#{agent.name || agent.slug} is text only and can't join calls."
+
+  defp invite_error_flash(%Agent{} = agent, {:error, :sender_only}),
+    do: "#{agent.name || agent.slug} only sends meeting invites and can't join calls."
 
   # Distinguished from the catch-all because it is the one failure a human can
   # act on: the agent is real and on the roster, but no runtime is connected
@@ -2301,7 +2383,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           _ -> space.slug
         end
 
-      socket = join_call_shell(socket, live_meeting)
+      socket =
+        socket
+        |> join_call_shell(live_meeting)
+        |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
       MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
 
@@ -2329,6 +2414,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # none: the roster would show a person who is not in the call.
       {:error, :join_not_permitted} ->
         {:refused, socket}
+
+      # The call toggle (task 01a1b8a5 stage 4): the meeting this space
+      # backs has its call off. Nothing was written, so it is a refusal
+      # (the write throttle takes no slot); say why.
+      {:error, :call_disabled} ->
+        {:refused,
+         Phoenix.LiveView.put_flash(
+           socket,
+           :error,
+           "The organizer turned the Burrow call off for this event."
+         )}
 
       {:error, reason} ->
         Logger.warning("[ChatLive] meeting_join failed: #{inspect(reason)}")
@@ -2573,6 +2669,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     socket
     |> leave_call_shell()
     |> release_roster_topic()
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
     |> assign(:call_space_id, nil)
     |> assign(:call_room_name, nil)

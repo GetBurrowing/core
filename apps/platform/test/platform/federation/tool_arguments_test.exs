@@ -235,10 +235,47 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # 229 adds space_rename's two HONEST declarations (task 01a19948 stage 2):
   # space_id and name are read only through require_string/3; neither is
   # aliased, defaulted or resolved from caller context.
-  # 231 adds sharing_set's two HONEST declarations (task 01a1b678 stage 3):
+  # +3 adds calendar_draft's owner_id, request_key and time_zone (task
+  # 01a1b8a5 stage 3). HONEST: CalendarTools reads each under its declared
+  # key only; AgentAccess.draft_authority/2 refuses a missing owner, and
+  # Draft.create/4 refuses a missing request_key or time_zone in words.
+  # +2 adds sharing_set's two HONEST declarations (task 01a1b678 stage 3):
   # `key` and `on` are read under their declared names only; a missing or
   # invalid value is refused with :invalid_argument, never defaulted.
-  @surveyed_required_count 231
+  # 234 after merging both.
+  # +2 adds meeting_summary_complete's transcript_id and summary. HONEST:
+  # MeetingSummarize.complete_from_agent/2 reads each under its declared key
+  # only and refuses a missing one (:transcript_not_found / :blank_summary).
+  # +2 adds design_critique_complete's critique_ref and issues. HONEST:
+  # DesignCritique.complete_from_agent/2 reads each under its declared key
+  # only and refuses a missing one (:invalid_critique_ref / :invalid_issues).
+  # -1 demotes intent_ack's subagent_id (task 01a1f53c-1825). Not a new
+  # declaration, so none of the three classifications applies: the
+  # requirement became CONDITIONAL (required for working / completed /
+  # cancel_honored, optional for rejected), which the gate cannot state, so
+  # it is `required: false` and the handler enforces it with the same
+  # :missing_subagent_id code. No alias and no exemption to add.
+  # -1 demotes meeting_activity_push's `state` (task 01a223a2 stage 3): the
+  # voice runtime may send `service` alone. Like intent_ack's subagent_id,
+  # the requirement became CONDITIONAL (required unless `service` is given),
+  # which the gate cannot state, so it is `required: false` and the handler
+  # refuses an absent state with the same :missing_state code.
+  # +9 adds the `plugins` bundle's declarations (task 01a241aa stage 4):
+  # `name` on plugin_read_file, plugin_write_file, plugin_delete_file,
+  # plugin_load and plugin_unload, `path` on the three file tools and
+  # `content` on plugin_write_file. All nine are HONEST: Platform.Plugins.Tools
+  # reads each under its declared key only and Platform.Plugins.Files refuses
+  # an absent one (invalid_name / invalid_path / invalid_content); no alias,
+  # no context fallback, no absence default.
+  # +1 adds `prototype_files`' `prototype_id` (task 01a246ee stage 1). HONEST:
+  # `Platform.Prototypes.Tools` reads it under its declared key only
+  # (`fetch_in_scope/2` -> `require_string/2`) and refuses an absent value
+  # with `invalid_argument` before any read. No alias, no context fallback.
+  # +2 adds `plugin_call`'s `space_id` and `plugin` (task 01a249a1 stage 2).
+  # HONEST: `Platform.Federation.PluginCallTool.execute/2` reads both under
+  # their declared keys only (no alias, no context fallback, never inferred);
+  # an absent `space_id` is refused here before the handler runs.
+  @surveyed_required_count 248
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather
@@ -314,7 +351,9 @@ defmodule Platform.Federation.ToolArgumentsTest do
          "operation" => "create",
          "attributes" => %{},
          "request_key" => "request"
-       }}
+       }},
+      {"calendar_draft",
+       %{"owner_id" => "owner", "request_key" => "request", "time_zone" => "Etc/UTC"}}
     ]
 
     for {tool, args} <- cases do

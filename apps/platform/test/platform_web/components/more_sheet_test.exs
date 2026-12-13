@@ -172,6 +172,8 @@ defmodule PlatformWeb.Components.MoreSheetTest do
                  :games,
                  :skills,
                  :context,
+                 # Task 01a23287 stage 5: a row only on a rollup headquarters.
+                 :locations,
                  :agents,
                  :experiments,
                  :changelog
@@ -455,6 +457,33 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       refute more_rule(".more-sheet-row") =~ ~r/(?:^|[;\s])height:/
     end
 
+    # The body scrolls, so it clips whatever paints outside it. The rows'
+    # `.focus-visible-ring` is a 4px box-shadow (2px spacer + 2px band) outside
+    # the row; with no top padding the first row's ring lost its top edge
+    # under the handle. The body pads at least the ring's extent on both ends
+    # and pulls itself up by its top padding, so the first row stays put and
+    # the fit above (handle + ten rows + footer) is unchanged.
+    test "the body leaves the first and last rows' focus ring room to paint" do
+      [_, spacer, band] =
+        Regex.run(
+          ~r/\.focus-visible-ring:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 (\d+)px [^,]+,\s*0 0 0 (\d+)px/,
+          File.read!(@app_css_path)
+        )
+
+      ring = max(String.to_integer(spacer), String.to_integer(band))
+      assert ring == 4
+
+      body = more_rule(".more-sheet .sheet-body")
+
+      [_, top, x, bottom] =
+        Regex.run(~r/(?:^|[;\s])padding:\s*(\d+)px (\S+) (\d+)px;/, body)
+
+      assert String.to_integer(top) >= ring
+      assert String.to_integer(bottom) >= ring
+      assert x == "1.5rem"
+      assert px(body, "margin-top") == -String.to_integer(top)
+    end
+
     test "the cue renders once, hidden from AT, just before the last row" do
       put_env(:mail_enabled, true)
       html = render_more_sheet(%{root_user: true})
@@ -578,5 +607,245 @@ defmodule PlatformWeb.Components.MoreSheetScopeTest do
     refute "changelog" in keys(without)
     # Positive control: the lock removed Changelog and nothing else it should not.
     assert "files" in keys(without)
+  end
+end
+
+defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
+  @moduledoc false
+  # A VERBATIM copy of `MoreSheet.more_sheet/1` as it stood before task
+  # 01a1fc7f stage 2 moved its body into `more_entries/1`. The equality tests
+  # below render both for the same assigns: the refactor must not change one
+  # byte of the sheet.
+  use Phoenix.Component
+  use PlatformWeb, :verified_routes
+
+  import PlatformWeb.Components.Sheet
+  import PlatformWeb.CoreComponents, only: [icon: 1]
+  import PlatformWeb.AvatarComponents, only: [human_avatar: 1]
+
+  alias PlatformWeb.Components.IconRail
+
+  attr(:gaming, :boolean, default: false)
+  attr(:open, :boolean, default: false)
+  attr(:root_user, :boolean, default: false)
+  attr(:access_scope, :any, default: nil)
+  attr(:current_path, :string, default: nil)
+  attr(:current_user, :any, default: nil)
+  attr(:user, :any, default: nil)
+
+  def more_sheet(assigns) do
+    rows =
+      if assigns[:gaming],
+        do:
+          IconRail.gaming_more_sheet_rows(
+            assigns[:access_scope],
+            Map.get(assigns, :root_user, false)
+          ),
+        else:
+          IconRail.more_sheet_rows(assigns[:access_scope], Map.get(assigns, :root_user, false))
+
+    assigns =
+      assigns
+      |> assign(:rows, rows)
+      |> assign(:last_index, length(rows) - 1)
+      |> assign(
+        :current_key,
+        IconRail.more_sheet_current_key(rows, IconRail.nav_path(assigns[:current_path]))
+      )
+      |> assign(:name, display_name(assigns[:current_user], assigns[:user]))
+      |> assign(:avatar_url, Map.get(assigns[:user] || %{}, :avatar_url))
+      |> assign(:avatar_seed, Map.get(assigns[:user] || %{}, :id))
+
+    ~H"""
+    <.sheet
+      id="more-sheet"
+      open={@open}
+      placement={:bottom}
+      on_close="close_more_sheet"
+      class="more-sheet lg:hidden"
+      handle_close
+      swipe_dismiss
+    >
+      <:title>More</:title>
+
+      <nav class="more-sheet-list" aria-label="More destinations">
+        <%= for {dest, index} <- Enum.with_index(@rows) do %>
+          <%!-- The scroll cue sits just before the last row, which covers it
+               once it is in view (app.css `.more-sheet-cue`). --%>
+          <div
+            :if={index == @last_index}
+            class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
+            data-role="more-sheet-cue"
+            aria-hidden="true"
+          >
+            <.icon name="hero-chevron-down" class="size-4" />
+          </div>
+          <.link
+            navigate={dest.path}
+            class={[
+              "more-sheet-row focus-visible-ring",
+              dest.key == @current_key && "more-sheet-row--current"
+            ]}
+            data-destination={dest.key}
+            data-nav-label={dest.label}
+            aria-current={if dest.key == @current_key, do: "page"}
+            aria-label={dest.label}
+          >
+            <.icon
+              name={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
+              class="more-sheet-icon size-5"
+            />
+            <span class="min-w-0 truncate">{dest.label}</span>
+            <.icon
+              :if={dest.key == @current_key}
+              name="hero-check"
+              class="more-sheet-check ml-auto size-5 shrink-0"
+            />
+          </.link>
+        <% end %>
+      </nav>
+
+      <:actions>
+        <%!-- The divider is the footer's own top border (`.sheet-actions`). --%>
+        <.link
+          navigate={~p"/settings"}
+          class={[
+            "more-sheet-settings focus-visible-ring w-full",
+            @current_key == :settings && "more-sheet-row--current"
+          ]}
+          data-destination="settings"
+          data-nav-label="Settings"
+          aria-current={if @current_key == :settings, do: "page"}
+        >
+          <.human_avatar name={@name} avatar_url={@avatar_url} seed={@avatar_seed} size="sm" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-[15px]">Settings</span>
+            <span class="block truncate text-xs text-subtle" data-role="more-sheet-settings-subtitle">
+              {@name} · profile, appearance, admin
+            </span>
+          </span>
+          <.icon
+            :if={@current_key == :settings}
+            name="hero-check"
+            class="more-sheet-check size-5 shrink-0"
+          />
+          <.icon
+            :if={@current_key != :settings}
+            name="hero-chevron-right"
+            class="size-4 shrink-0 text-subtle"
+          />
+        </.link>
+      </:actions>
+    </.sheet>
+    """
+  end
+
+  defp display_name(name, _user) when is_binary(name) and name != "", do: name
+  defp display_name(%{name: name}, _user) when is_binary(name) and name != "", do: name
+  defp display_name(_, %{name: name}) when is_binary(name) and name != "", do: name
+  defp display_name(_, _), do: "Account"
+end
+
+defmodule PlatformWeb.Components.MoreSheetEqualityTest do
+  @moduledoc """
+  The More sheet renders what it did before its body became
+  `more_entries/1` (task 01a1fc7f stage 2), for a spread of assigns: closed
+  and open, root and member, Mail on and off, an extension row, a current
+  row, Settings current, a viewer record and the gaming rows.
+
+  Equal after one normalisation only: whitespace BETWEEN tags is dropped
+  and runs of whitespace become one space. The rows moved one component
+  down, so HEEx's source indentation, which it keeps as whitespace text
+  between the row tags, is two spaces shallower. Every tag, attribute,
+  value and text is compared as is.
+
+  async: false — flips `:mail_enabled` and `:extensions`.
+  """
+  use ExUnit.Case, async: false
+
+  import Phoenix.Component
+  import Phoenix.LiveViewTest
+
+  alias PlatformWeb.Components.MoreSheet
+  alias PlatformWeb.Components.MoreSheetTest.Legacy
+
+  defp put_env(key, value) do
+    previous = Application.fetch_env(:platform, key)
+    Application.put_env(:platform, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, v} -> Application.put_env(:platform, key, v)
+        :error -> Application.delete_env(:platform, key)
+      end
+    end)
+  end
+
+  defp both(attrs) do
+    {normalise(render_component(&MoreSheet.more_sheet/1, attrs)),
+     normalise(render_component(&Legacy.more_sheet/1, attrs))}
+  end
+
+  defp normalise(html) do
+    html
+    |> String.replace(~r/>\s+</, "><")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+  end
+
+  @user %{id: "0190a0b0-0000-7000-8000-000000000001", name: "Pat Example", avatar_url: nil}
+
+  @cases [
+    %{open: false},
+    %{open: true},
+    %{open: true, root_user: true, current_user: "Pat Example"},
+    %{open: true, root_user: true, current_path: "/files", user: @user},
+    %{open: true, root_user: false, current_path: "/settings", current_user: "Pat Example"},
+    %{open: true, root_user: true, current_path: "/admin/prompts", user: @user},
+    %{open: true, root_user: true, current_path: "/changelog"},
+    %{open: true, gaming: true, root_user: true, current_path: "/files"}
+  ]
+
+  test "Mail on, fixture extension: every case renders the legacy sheet exactly" do
+    put_env(:mail_enabled, true)
+    Platform.FixtureExtension.register()
+
+    for attrs <- @cases do
+      {now, before} = both(attrs)
+      assert now == before, "sheet HTML changed for #{inspect(attrs)}"
+    end
+  end
+
+  test "Mail off: every case renders the legacy sheet exactly" do
+    put_env(:mail_enabled, false)
+
+    for attrs <- @cases do
+      {now, before} = both(attrs)
+      assert now == before, "sheet HTML changed for #{inspect(attrs)}"
+    end
+  end
+
+  test "positive control: the comparison sees a one-row difference" do
+    {now, _} = both(%{open: true, root_user: true})
+    {other, _} = both(%{open: true, root_user: true, current_path: "/files"})
+    refute now == other
+  end
+
+  test "the sheet still carries its chrome and the page variant does not" do
+    sheet = render_component(&MoreSheet.more_sheet/1, %{open: true, root_user: true})
+    assert sheet =~ ~s(data-role="more-sheet-cue")
+
+    assigns = %{}
+
+    page =
+      rendered_to_string(~H"""
+      <MoreSheet.more_entries root_user={true} />
+      """)
+
+    refute page =~ "more-sheet-cue"
+    refute page =~ ~s(id="more-sheet")
+    assert page =~ ~s(data-role="more-page-settings")
+    assert page =~ "line-clamp-2"
+    refute page =~ "min-w-0 truncate"
   end
 end

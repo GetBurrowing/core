@@ -20,3 +20,57 @@
 apps/platform/lib/platform_web/live/tasks_live.ex 653
 apps/platform/lib/platform_web/live/tasks_live.html.heex 398
 SUM:tasks_live 1051
+# ADDED 2026-12-01 (task 01a1934d stage 4). Settings grew 1,475 -> 1,592 lines
+# with stage 3's Blocked people sheet; that sheet moved to
+# PlatformWeb.ChatLive.BlockedPeopleComponent and these pin the post-extraction
+# sizes. MessagesHooks carries stage 3's :hide_blocked_for threading and live
+# filter; it is pinned as it stands so it can only shrink from here.
+# Raised 2026-12-01 at the rebase onto main: settings_live +1 for main's Cohost
+# admin entry (#318); messages_hooks +11 for the public
+# send_inline_thread_message/2 (doc + spec) that AiDisclosureHooks replays.
+# Raised 2026-12-02, 1513 -> 1539 (task 01a232d8, carrying 01a1b362's Settings
+# -> Support card): the card, its activity sheet, its events and assigns live in
+# PlatformWeb.SettingsLive.Support (325 lines). What stays here is the wiring:
+# the alias, the mount call, the ShellLive hook delegate, one handle_event
+# clause and the two component calls.
+# Raised 2026-12-04, 1539 -> 1540 (task 01a241aa, runtime plugins): one entry
+# in the admin index list for the read-only /admin/plugins page.
+apps/platform/lib/platform_web/live/settings_live.ex 1540
+SUM:settings_live 1540
+apps/platform/lib/platform_web/live/chat/messages_hooks.ex 2702
+SUM:chat_messages_hooks 2702
+# Added 2026-12-05 (task 01a2450d): plugins loader: peer code moved to
+# Platform.Plugins.Peer and load checks to Platform.Plugins.Loader.Checks;
+# pinned at the post-extraction size so it can only shrink.
+# Raised 2026-12-05, 645 -> 647 (task 01a246e2 stage 1, background spaces):
+# unload/1 calls Platform.Plugins.Removal.on_unload/1 (one line) and its doc
+# names the archive (one line). The archive itself lives in
+# Platform.Plugins.Removal and the spaces API in Platform.Plugins.Spaces.
+# Raised 2026-12-05, 647 -> 652 (task 01a246e2 stage 3, bundled skills): the
+# alias, one BundledSkills.on_load/2 call after a successful swap-in, and one
+# BundledSkills.remove/1 call each in unload/1 and record_off/3 (plus its
+# blank line). Parsing, sync and removal live in Platform.Plugins.BundledSkills.
+# Raised 2026-12-05, 652 -> 653 (task 01a246e2 stage 5): swap_in/5 records
+# the first live page's permission in the status (one line); computing it
+# lives in Platform.Plugins.page_access_of/1.
+# Raised 2026-12-12, 653 -> 679 (task 01a25b38, plugin API): the moduledoc
+# names load steps 4a (API version) and 5b (tools and jobs) (7 lines); the
+# check_api/check_jobs calls in the load pipeline and threading the API
+# result into swap_in (status fields plugin_api, api_warnings, on_since);
+# and on_since/1 with its comment (11 lines). Version checks live in
+# Platform.Plugins.Loader.Checks and Platform.Plugins.Api, jobs in
+# Platform.Plugins.Jobs.
+apps/platform/lib/platform/plugins/loader.ex 679
+SUM:plugins_loader 679
+# Added 2026-12-05 (task 01a24683 stage 3): the Inbox context, pinned at its
+# size after its held-update hold-state query moved to
+# Platform.Updates.Holds.states_for/1, so further work on it can only shrink it.
+# Raised 2026-12-12, 1642 -> 1695 (task 01a25b38, plugin inbox): push_kinds/0
+# and maybe_push/1 read plugin kinds that declare push: true per call (a
+# switched-off plugin must stop pushing at once, so this cannot be captured
+# elsewhere at compile time) and title the push with the plugin's name;
+# user_ids_for_source/2 and get_owned/2 are two documented Item reads that
+# must stay in the context that owns the schema. Publishing, keys, caps and
+# fan-out live in Platform.Plugins.Inbox.
+apps/platform/lib/platform/inbox.ex 1695
+SUM:inbox 1695

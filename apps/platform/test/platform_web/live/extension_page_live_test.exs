@@ -97,6 +97,9 @@ defmodule PlatformWeb.ExtensionPageLiveTest do
       # The shell's top bar names the page, not the generic host module.
       assert html =~ "Fixture page"
       refute html =~ "ExtensionPage"
+      # Not a plugin's page: no plugin kit stylesheet (task 01a24f2c).
+      refute has_element?(view, "[data-role='plugin-kit-css']")
+      refute html =~ "/plugin-kit/"
     end
 
     test "a query string adds exactly one key, query, forwarded verbatim",

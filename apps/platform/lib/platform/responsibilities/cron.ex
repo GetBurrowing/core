@@ -116,6 +116,64 @@ defmodule Platform.Responsibilities.Cron do
     search(start, spec, 0, timezone)
   end
 
+  @doc """
+  Return the latest `DateTime` at or before `now` (UTC, whole minute) that
+  matches every set field in `spec`: the mirror of `next_fire_after/3`, with
+  the same `:timezone` option and horizon. Used by
+  `Platform.Plugins.Jobs` to find a job's most recent due time from the
+  database alone, so a schedule survives a restart.
+  """
+  @spec previous_fire_at_or_before(DateTime.t(), spec(), keyword()) ::
+          {:ok, DateTime.t()} | {:error, :no_match_within_horizon}
+  def previous_fire_at_or_before(%DateTime{} = now, spec, opts \\ [])
+      when is_map(spec) and is_list(opts) do
+    timezone = normalize_timezone(Keyword.get(opts, :timezone))
+    start = Map.merge(now, %{second: 0, microsecond: {0, 6}})
+    search_back(start, spec, 0, timezone)
+  end
+
+  defp search_back(_candidate, _spec, step, _timezone) when step > @max_horizon_minutes,
+    do: {:error, :no_match_within_horizon}
+
+  defp search_back(%DateTime{} = candidate_utc, spec, step, timezone) do
+    eval = evaluate_at(candidate_utc, timezone)
+
+    cond do
+      matches?(eval, spec) ->
+        {:ok, candidate_utc}
+
+      not date_matches?(eval, spec) ->
+        # Back to 23:59 of the previous day in the evaluation zone.
+        previous = previous_local_day_end(candidate_utc, eval, timezone)
+        skipped = max(div(DateTime.diff(candidate_utc, previous, :second), 60), 1)
+        search_back(previous, spec, step + skipped, timezone)
+
+      true ->
+        search_back(DateTime.add(candidate_utc, -60, :second), spec, step + 1, timezone)
+    end
+  end
+
+  # 23:59 of the day before `eval`'s date, as UTC. In a named zone it goes
+  # through the zone database, so a day of 23 or 25 hours is crossed exactly;
+  # an ambiguous 23:59 takes the later instant, a 23:59 inside a gap the
+  # instant just before the gap.
+  defp previous_local_day_end(utc, _eval, nil) do
+    DateTime.add(utc, -(utc.hour * 60 + utc.minute + 1) * 60, :second)
+  end
+
+  defp previous_local_day_end(_utc, %DateTime{} = eval, tz) do
+    naive = NaiveDateTime.new!(Date.add(DateTime.to_date(eval), -1), ~T[23:59:00.000000])
+
+    local =
+      case DateTime.from_naive(naive, tz) do
+        {:ok, dt} -> dt
+        {:ambiguous, _first, second} -> second
+        {:gap, just_before, _just_after} -> just_before
+      end
+
+    local |> DateTime.shift_zone!("Etc/UTC") |> Map.merge(%{second: 0, microsecond: {0, 6}})
+  end
+
   # `nil`, empty, and the UTC aliases collapse to `nil` — no shift
   # happens at all and the search stays byte-identical to the
   # pre-timezone code path.

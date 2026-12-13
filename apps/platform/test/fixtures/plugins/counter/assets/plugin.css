@@ -1,0 +1,12 @@
+/* Fixture: styled only with core's custom properties 
+   (`0065-runtime-plugins.md § 6. Pages, assets, the rail entry and admin status (stage 3)`). */
+.counter {
+  padding: 1rem;
+  color: var(--color-base-content);
+  background: var(--color-base-100);
+  border-radius: var(--radius-box);
+  font-family: var(--font-sans);
+}
+.counter[data-plugin-js="failed"] button {
+  pointer-events: none;
+}

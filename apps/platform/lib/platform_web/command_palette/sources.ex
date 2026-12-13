@@ -66,7 +66,10 @@ defmodule PlatformWeb.CommandPalette.Sources do
     mask = mask_assigns(user_id, viewer[:mask_names?] == true)
 
     channels = channels(scope, guest?)
-    conversations = ReadScope.conversations(user_id, scope)
+    # Surface-owned spaces are not chat conversations (`Chat.rail_visible?/1`).
+    conversations =
+      user_id |> ReadScope.conversations(scope) |> Enum.filter(&Chat.rail_visible?/1)
+
     archived = ReadScope.archived_channels(ReadScope.fenced_scope(access_scope), guest?)
 
     modules(access_scope, viewer[:root_user] == true) ++
@@ -81,7 +84,7 @@ defmodule PlatformWeb.CommandPalette.Sources do
     {tabs, more} = Sidebar.rows(access_scope, root_user)
 
     Enum.map(tabs, &module_item(&1, IconRail.tab_icon(&1.key, false))) ++
-      Enum.map(more, &module_item(&1, Map.get(&1, :hero_icon) || "hero-puzzle-piece")) ++
+      Enum.map(more, &module_item(&1, IconRail.dest_hero_icon(&1))) ++
       [module_item(%{key: :settings, label: "Settings", path: "/settings"}, "hero-cog-6-tooth")]
   end
 

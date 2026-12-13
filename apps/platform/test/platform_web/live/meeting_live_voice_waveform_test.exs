@@ -227,6 +227,49 @@ defmodule PlatformWeb.MeetingLiveVoiceWaveformTest do
     end
   end
 
+  # Task 01a22de1 stage 2: the CRT face belongs to the cohost feature, so a
+  # voice tile offers it only on an install with a cohost profile.
+  describe "the CRT face on a voice tile" do
+    setup %{conn: conn} do
+      {meeting, _space, room} = meeting!()
+      _host = human!(room, "Alex")
+      burrow = burrow!()
+      _invite = invite_row!(room, burrow)
+
+      {:ok, _} =
+        Meetings.upsert_live_participant(room, %{identity: "agent:#{burrow.id}", name: nil})
+
+      %{conn: authenticated_conn(conn), meeting: meeting, burrow: burrow}
+    end
+
+    test "is absent with no cohost profile", %{conn: conn, meeting: meeting, burrow: burrow} do
+      {view, _html} = mount(conn, meeting)
+      html = render_hook(view, "active_speakers", %{"identities" => ["agent:#{burrow.id}"]})
+
+      tiles = gallery_tiles(html)
+      assert Enum.count(tiles) == 1
+      assert tiles |> LazyHTML.query("[data-voice-waveform]") |> Enum.count() == 1
+      assert tiles |> LazyHTML.query("[data-face-open]") |> Enum.count() == 0
+      refute html =~ "CRT face"
+    end
+
+    test "is present with a cohost profile", %{conn: conn, meeting: meeting, burrow: burrow} do
+      {:ok, _} =
+        Platform.Meetings.CohostProfiles.put(Platform.TenancyFixtures.root_admin!(), %{
+          "name" => "Studio",
+          "persona" => "Studio persona.",
+          "briefing" => "Studio briefing."
+        })
+
+      {view, _html} = mount(conn, meeting)
+      html = render_hook(view, "active_speakers", %{"identities" => ["agent:#{burrow.id}"]})
+
+      faces = html |> gallery_tiles() |> LazyHTML.query("[data-face-open]")
+      assert Enum.count(faces) == 1
+      assert LazyHTML.text(faces) =~ "CRT face"
+    end
+  end
+
   describe "Burrow invited but not joined" do
     setup %{conn: conn} do
       {meeting, space, room} = meeting!()

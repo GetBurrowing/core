@@ -99,6 +99,51 @@ defmodule Platform.Meetings.Membership do
     end
   end
 
+  @doc """
+  Seat the creator of a just-started instant room in the room's chat space.
+
+  An instant room (Meet now, "Start a room now", the native app's Meet now)
+  navigates its creator straight onto the meeting page. Without a row the
+  meeting chat renders read-only until they join the call, so the creator
+  would land in their own room unable to type. This gives them, at creation,
+  exactly the row their own join would give them: the same writer
+  (`ensure_chat_space_participant/3`), the same name rule
+  (`Platform.Chat.user_display_name/1`), and only when the join gate's
+  identity leg, `Platform.Meetings.join_permitted?/2`, admits them. Nobody
+  but the creator is seated.
+
+  The gate's other leg, `call_disabled_for_space?/1`, is not consulted: an
+  instant room is always created with the default `call_enabled: true`.
+
+  Scheduled meetings do not come through here; `Meetings.create_meeting/1`
+  stays side-effect free for chat membership.
+
+  Never fails the caller's room creation: a refusal returns `:not_permitted`
+  and an insert error is logged and returned, and the creator can still join.
+  """
+  @spec seat_creator(map()) :: {:ok, Participant.t()} | :not_permitted | {:error, term()}
+  def seat_creator(%{chat_space_id: space_id, created_by_user_id: user_id})
+      when is_binary(space_id) and is_binary(user_id) do
+    if Platform.Meetings.join_permitted?(space_id, user_id) do
+      case ensure_chat_space_participant(space_id, user_id, Chat.user_display_name(user_id)) do
+        {:ok, %Participant{}} = ok ->
+          ok
+
+        {:error, reason} = error ->
+          Logger.warning(
+            "[Meetings.Membership] could not seat instant room creator: " <>
+              inspect(reason)
+          )
+
+          error
+      end
+    else
+      :not_permitted
+    end
+  end
+
+  def seat_creator(_meeting), do: {:error, :invalid_meeting}
+
   defp find_user_participant(space_id, user_id) do
     space_id
     |> Chat.list_participants(participant_type: "user")
