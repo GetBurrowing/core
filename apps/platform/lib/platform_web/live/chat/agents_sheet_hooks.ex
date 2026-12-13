@@ -6,12 +6,15 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
   Owns:
 
     * Assigns: `:agents_sheet_open`, `:agent_attention` (`Chat.agent_attention_state/1`
-      for the space on screen, or nil)
+      for the space on screen, or nil), `:listening_eye` (`listening_eye/3` for
+      the space on screen: the header eye, task 01a270ac)
     * Events:  `"agents_open"`, `"agents_close"`, `"agents_awake_toggle"`,
       `"agent_silence_toggle"` (`participant_id`), `"agent_policy_set"` (`policy`)
-    * Info:    `{:agent_attention_changed, space_id}` (re-reads the state for
-      the space on screen) and `{:active_agent_changed, space_id, participant_id}`
-      (the mutex broadcast, halted here; nothing renders the mutex any more)
+    * Info:    `{:agent_attention_changed, space_id}` (re-reads the state and
+      the eye for the space on screen) and
+      `{:active_agent_changed, space_id, participant_id}` (the mutex broadcast:
+      the header eye follows the space's last agent, so it is recomputed for
+      the space on screen; halted here)
 
   Every write goes through the stage-1 writers in `Platform.Chat`, which
   compose `SpaceAccess.authorize_writer/2`. The space id is ALWAYS
@@ -52,21 +55,26 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
     socket
     |> assign(:agents_sheet_open, false)
     |> assign(:agent_attention, nil)
+    |> assign(:listening_eye, nil)
     |> attach_hook(:agents_sheet_events, :handle_event, &handle_event/3)
     |> attach_hook(:agents_sheet_info, :handle_info, &handle_info/2)
   end
 
   @doc """
-  Load the space's agent attention state and shut the sheet. Called on every
-  space entry; `participants` is unused since the eye went and is kept so the
-  two call sites in `ChatLive` read unchanged.
+  Load the space's agent attention state and header eye, and shut the sheet.
+  Called on every space entry, after `:active_space` is assigned;
+  `participants` is the space's `Chat.list_participants/1`, which the eye's
+  one-to-one-DM rule counts.
   """
   @spec resolve_for_space(Phoenix.LiveView.Socket.t(), binary(), [map()]) ::
           Phoenix.LiveView.Socket.t()
-  def resolve_for_space(socket, space_id, _participants) do
+  def resolve_for_space(socket, space_id, participants) do
+    state = Chat.agent_attention_state(space_id)
+
     socket
     |> assign(:agents_sheet_open, false)
-    |> assign(:agent_attention, Chat.agent_attention_state(space_id))
+    |> assign(:agent_attention, state)
+    |> assign(:listening_eye, eye_for(socket, state, participants))
   end
 
   @doc """
@@ -248,19 +256,52 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
   defp handle_info({:agent_attention_changed, space_id}, socket) do
     socket =
       case socket.assigns[:active_space] do
-        %{id: ^space_id} -> assign(socket, :agent_attention, Chat.agent_attention_state(space_id))
+        %{id: ^space_id} -> refresh_attention(socket, space_id)
         _other -> socket
       end
 
     {:halt, socket}
   end
 
-  defp handle_info({:active_agent_changed, _space_id, _participant_id}, socket),
-    do: {:halt, socket}
+  defp handle_info({:active_agent_changed, space_id, _participant_id}, socket) do
+    socket =
+      case socket.assigns[:active_space] do
+        %{id: ^space_id} ->
+          assign(
+            socket,
+            :listening_eye,
+            eye_for(socket, socket.assigns[:agent_attention], participants(socket))
+          )
+
+        _other ->
+          socket
+      end
+
+    {:halt, socket}
+  end
 
   defp handle_info(_msg, socket), do: {:cont, socket}
 
   # ── Helpers ───────────────────────────────────────────────────────────
+
+  defp refresh_attention(socket, space_id) do
+    state = Chat.agent_attention_state(space_id)
+
+    socket
+    |> assign(:agent_attention, state)
+    |> assign(:listening_eye, eye_for(socket, state, participants(socket)))
+  end
+
+  defp eye_for(socket, state, participants) do
+    case socket.assigns[:active_space] do
+      %{id: _id} = space -> listening_eye(space, state, participants)
+      _none -> nil
+    end
+  end
+
+  # `PresenceHooks.enter_space/4` assigns the list before this module's
+  # `resolve_for_space/3` runs, and refreshes it on joins and leaves.
+  defp participants(socket), do: socket.assigns[:space_participants] || []
 
   # Runs `fun.(space_id, state)` for the space on screen; `fun` answers
   # `{:ok, toast}` or `:error`. The state is re-read after the write, so the
@@ -276,7 +317,7 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
 
       {:halt,
        socket
-       |> assign(:agent_attention, Chat.agent_attention_state(space_id))
+       |> refresh_attention(space_id)
        |> put_flash(:info, flash)}
     else
       _none -> {:halt, put_flash(socket, :info, @refused)}
