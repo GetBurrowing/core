@@ -24,6 +24,12 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
   alias Platform.Chat.Space
   alias Platform.Repo
 
+  # The agent side of a routed @mention, stubbed the way
+  # `attention_router_test.exs` stubs it: no model call leaves the test.
+  defmodule StubAgentChat do
+    def chat(message, _opts), do: {:ok, %{content: "stub: #{message}", model: "stub", usage: %{}}}
+  end
+
   @eye "[data-role=listening-eye]"
   @phone "[class~='lg:hidden'] #listening-eye-phone"
   @desktop "[data-role=main-head] #listening-eye-desktop"
@@ -309,6 +315,19 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
 
   defp click_eye(view), do: view |> element("#listening-eye-desktop") |> render_click()
 
+  # Mirrors `attention_router_test.exs`'s setup: a sync stub dispatch and a
+  # router allowed into this test's sandbox.
+  defp start_router! do
+    for {key, value} <- [chat_agent_module: StubAgentChat, chat_agent_dispatch_mode: :sync] do
+      previous = Application.get_env(:platform, key)
+      Application.put_env(:platform, key, value)
+      on_exit(fn -> Application.put_env(:platform, key, previous) end)
+    end
+
+    router = Process.whereis(AttentionRouter) || start_supervised!({AttentionRouter, []})
+    Ecto.Adapters.SQL.Sandbox.allow(Repo, self(), router)
+  end
+
   describe "the click" do
     test "click silences the eye's agent: DB silenced, slashed eye, flash", %{conn: conn} do
       %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
@@ -388,6 +407,7 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
     test "silenced agent still receives an @mention", %{conn: conn} do
       %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
       Chat.add_space_agent(space.id, ada.participant_id, role: "member")
+      start_router!()
       view = live_at(conn, user, space)
       click_eye(view)
       assert silenced?(ada)
