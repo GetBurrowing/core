@@ -42,6 +42,7 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
 
   alias Platform.Chat
   alias Platform.Chat.ActiveAgentStore
+  alias Platform.Chat.Space
 
   @refused "Could not change that"
 
@@ -90,8 +91,76 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
   """
   @spec resolve_armable(binary(), [map()] | nil) :: {:ok, binary()} | :none
   def resolve_armable(space_id, participants) do
-    agents = Enum.filter(participants || [], &agent_participant?/1)
+    last_or_sole(space_id, Enum.filter(participants || [], &agent_participant?/1))
+  end
 
+  @doc """
+  Resolve which agent the header eye names, or nil when there is no eye.
+
+  Takes the active space, `Chat.agent_attention_state/1`'s map and the space's
+  participant list (`Chat.list_participants/1`). Rules, in order:
+
+    1. No state, or the master switch is off: nil.
+    2. A one-to-one agent DM (`kind: "dm"` with exactly one user and one
+       agent participant): nil. The participant count decides, not the kind.
+    3. The target is the same last-or-sole rule `resolve_armable/2` uses, but
+       over EVERY agent, silenced included, so the slashed eye stays on the
+       agent it silenced. No target (including several agents with nobody
+       active yet): nil.
+
+  `others_listening` names the other agents that are not silenced, in
+  `agent_attention_state/1`'s order.
+  """
+  @spec listening_eye(%Space{} | map(), map() | nil, [map()]) ::
+          nil
+          | %{
+              participant_id: binary(),
+              name: String.t(),
+              silenced: boolean(),
+              others_listening: [String.t()]
+            }
+  def listening_eye(_space, nil, _participants), do: nil
+  def listening_eye(_space, %{agents_awake: false}, _participants), do: nil
+
+  def listening_eye(%{id: space_id} = space, %{agents: agents}, participants) do
+    if one_to_one_agent_dm?(space, participants) do
+      nil
+    else
+      roster = Enum.map(agents, &%{id: &1.participant_id})
+
+      case last_or_sole(space_id, roster) do
+        {:ok, participant_id} ->
+          target = Enum.find(agents, &(&1.participant_id == participant_id))
+
+          %{
+            participant_id: target.participant_id,
+            name: target.name,
+            silenced: target.silenced == true,
+            others_listening:
+              for(
+                a <- agents,
+                a.participant_id != participant_id and a.silenced != true,
+                do: a.name
+              )
+          }
+
+        :none ->
+          nil
+      end
+    end
+  end
+
+  defp one_to_one_agent_dm?(%{kind: "dm"}, participants) do
+    types = Enum.map(participants || [], & &1.participant_type)
+    Enum.sort(types) == ["agent", "user"]
+  end
+
+  defp one_to_one_agent_dm?(_space, _participants), do: false
+
+  # The space's remembered last agent if it is still in `agents` (the ghost
+  # guard: the store can name a deleted participant), else the sole agent,
+  # else `:none`. `agents` is a list of maps carrying `:id`.
+  defp last_or_sole(space_id, agents) do
     case ActiveAgentStore.get_last_agent(space_id) do
       last when is_binary(last) ->
         if Enum.any?(agents, &(&1.id == last)),
