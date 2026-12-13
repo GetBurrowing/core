@@ -398,7 +398,7 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
         <span class="mx-1 shrink-0">·</span>
         <%= case @eye.others_listening do %>
           <% [other] -> %>
-            <span class="min-w-0 truncate">{other}</span>
+            <span class="min-w-[2.5ch] truncate">{other}</span>
             <span class="ml-1 shrink-0">listening</span>
           <% others -> %>
             <span class="shrink-0">{length(others)} others listening</span>
