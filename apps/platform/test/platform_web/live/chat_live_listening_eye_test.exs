@@ -292,7 +292,7 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
 
       assert "hidden" in classes(view, "#{phone} > span:first-child")
 
-      assert classes(view, cap) |> MapSet.subset?(set("shrink-0 max-w-full overflow-hidden"))
+      assert MapSet.subset?(set("shrink-0 max-w-full overflow-hidden"), classes(view, cap))
 
       spans =
         view
