@@ -124,11 +124,20 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
   defp text(view, selector),
     do: view |> q(selector) |> LazyHTML.text() |> String.replace(~r/\s+/, " ") |> String.trim()
 
+  # The caption's words are sibling spans spaced by margin (whitespace between
+  # flex items does not render), so read them span by span.
+  defp words(view, selector) do
+    view
+    |> q(selector <> " > span")
+    |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+    |> Enum.join(" ")
+  end
+
   defp phone_caption(view),
-    do: text(view, "[data-role=space-title-subtitle] [data-role=listening-eye-caption]")
+    do: words(view, "[data-role=space-title-subtitle] [data-role=listening-eye-caption]")
 
   defp desktop_caption(view),
-    do: text(view, "[data-role=chat-subtitle] [data-role=listening-eye-caption]")
+    do: words(view, "[data-role=chat-subtitle] [data-role=listening-eye-caption]")
 
   describe "when the eye shows" do
     test "no agent -> no eye", %{conn: conn} do
@@ -209,8 +218,10 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       assert desktop_caption(view) == "· Ada listening"
       assert attr(view, "[data-role=listening-eye-caption]", "aria-hidden") == ["true", "true"]
       # The existing subtitle text is still there, ahead of the caption.
-      assert text(view, "[data-role=space-title-subtitle]") =~
-               ~r/^\d+ (person|people) · Ada listening$/
+      for sub <- ["[data-role=space-title-subtitle]", "[data-role=chat-subtitle]"] do
+        assert text(view, "#{sub} > span:first-child") =~ ~r/^\d+ (person|people)$/
+        assert count(view, "#{sub} > [data-role=listening-eye-caption]:last-child") == 1
+      end
     end
 
     test "silenced target with another agent awake -> slashed eye and E2b caption", %{
