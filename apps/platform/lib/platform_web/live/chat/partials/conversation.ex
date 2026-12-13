@@ -362,7 +362,8 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
       class={[
         "relative flex size-8 shrink-0 items-center justify-center rounded-field focus-visible-ring lg:hover:bg-base-300 [&.phx-click-loading]:pointer-events-none",
         if(@surface == :phone,
-          do: "-ml-0.5 mr-3 after:absolute after:inset-y-[-6px] after:left-0 after:right-[-12px] after:content-['']",
+          do:
+            "-ml-0.5 mr-3 after:absolute after:inset-y-[-6px] after:left-0 after:right-[-12px] after:content-['']",
           else: "ml-1"
         ),
         if(@eye.silenced, do: "text-secondary", else: "text-primary")
@@ -371,7 +372,8 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
       <span
         class={[if(@eye.silenced, do: "hero-eye-slash", else: "hero-eye"), "size-5"]}
         aria-hidden="true"
-      ></span>
+      >
+      </span>
     </button>
     """
   end
@@ -388,17 +390,17 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
       aria-hidden="true"
       class="flex min-w-0 items-baseline text-xs text-secondary"
     >
-      <span class="shrink-0 whitespace-pre">{" · "}</span>
+      <span class="mx-1 shrink-0">·</span>
       <span class="min-w-0 truncate">{@eye.name}</span>
-      <span class="shrink-0 whitespace-pre">{if @eye.silenced, do: " silenced", else: " listening"}</span>
+      <span class="ml-1 shrink-0">{if @eye.silenced, do: "silenced", else: "listening"}</span>
       <%= if @eye.silenced and @eye.others_listening != [] do %>
-        <span class="shrink-0 whitespace-pre">{" · "}</span>
+        <span class="mx-1 shrink-0">·</span>
         <%= case @eye.others_listening do %>
           <% [other] -> %>
             <span class="min-w-0 truncate">{other}</span>
-            <span class="shrink-0 whitespace-pre">{" listening"}</span>
+            <span class="ml-1 shrink-0">listening</span>
           <% others -> %>
-            <span class="shrink-0 whitespace-pre">{"#{length(others)} others listening"}</span>
+            <span class="shrink-0">{length(others)} others listening</span>
         <% end %>
       <% end %>
     </span>

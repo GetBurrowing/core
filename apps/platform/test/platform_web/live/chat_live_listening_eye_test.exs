@@ -115,7 +115,9 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
     ActiveAgentStore.clear_active(space.id)
   end
 
-  defp q(view, selector), do: view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
+  defp q(view, selector),
+    do: view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
+
   defp count(view, selector), do: view |> q(selector) |> Enum.count()
   defp attr(view, selector, name), do: view |> q(selector) |> LazyHTML.attribute(name)
 
@@ -207,7 +209,8 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       assert desktop_caption(view) == "· Ada listening"
       assert attr(view, "[data-role=listening-eye-caption]", "aria-hidden") == ["true", "true"]
       # The existing subtitle text is still there, ahead of the caption.
-      assert text(view, "[data-role=space-title-subtitle]") =~ ~r/^\d+ (person|people) · Ada listening$/
+      assert text(view, "[data-role=space-title-subtitle]") =~
+               ~r/^\d+ (person|people) · Ada listening$/
     end
 
     test "silenced target with another agent awake -> slashed eye and E2b caption", %{
