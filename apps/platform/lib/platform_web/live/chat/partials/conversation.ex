@@ -194,7 +194,7 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
               <span class="min-w-0 truncate font-semibold">{title}</span>
               <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
             </span>
-            <span class="flex min-w-0 text-xs text-subtle" data-role="space-title-subtitle">
+            <span class="flex min-w-0 overflow-hidden text-xs text-subtle" data-role="space-title-subtitle">
               <span class={if(@listening_eye, do: "shrink-0", else: "min-w-0 truncate")}>
                 {space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
               </span>
@@ -388,7 +388,7 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
     <span
       data-role="listening-eye-caption"
       aria-hidden="true"
-      class="flex min-w-0 items-baseline text-xs text-secondary"
+      class="flex min-w-0 items-baseline overflow-hidden text-xs text-secondary"
     >
       <span class="mx-1 shrink-0">·</span>
       <%!-- shrink-[4]: the target name gives way before the listening one. --%>
