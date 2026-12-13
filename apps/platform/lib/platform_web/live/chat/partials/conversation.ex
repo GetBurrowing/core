@@ -198,10 +198,22 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
               class="flex min-w-0 overflow-hidden text-xs text-subtle"
               data-role="space-title-subtitle"
             >
-              <span class={if(@listening_eye, do: "shrink-0", else: "min-w-0 truncate")}>
+              <%!-- E2b on the phone (task 01a270ac stage 4): the caption
+                   needs both state words whole, so "N people" gives way
+                   instead and the caption keeps its full width. --%>
+              <span class={
+                if(@listening_eye && !two_clause_caption?(@listening_eye),
+                  do: "shrink-0",
+                  else: "min-w-0 truncate"
+                )
+              }>
                 {space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
               </span>
-              <.listening_eye_caption :if={@listening_eye} eye={@listening_eye} />
+              <.listening_eye_caption
+                :if={@listening_eye}
+                eye={@listening_eye}
+                fit={two_clause_caption?(@listening_eye)}
+              />
             </span>
           </button>
           <%!-- The listening eye (task 01a270ac stage 2): a SIBLING of the
@@ -382,6 +394,9 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
   end
 
   attr(:eye, :map, required: true)
+  # Phone E2b: the caption does not shrink below its own content (its names
+  # truncate inside it, up to the subtitle's width); the prefix gives way.
+  attr(:fit, :boolean, default: false)
 
   # The caption says WHO; the glyph says whether. `aria-hidden` because the
   # eye button's name and `aria-pressed` already carry it. Only agent names
@@ -391,7 +406,10 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
     <span
       data-role="listening-eye-caption"
       aria-hidden="true"
-      class="flex min-w-0 items-baseline overflow-hidden text-xs text-secondary"
+      class={[
+        "flex items-baseline overflow-hidden text-xs text-secondary",
+        if(@fit, do: "max-w-full shrink-0", else: "min-w-0")
+      ]}
     >
       <span class="mx-1 shrink-0">·</span>
       <%!-- shrink-[4]: the target name gives way before the listening one. --%>
@@ -421,6 +439,10 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
   end
 
   defp eye_tooltip(eye), do: eye_label(eye)
+
+  # E2b: "<Agent> silenced · <Other> listening", two state words to keep whole.
+  defp two_clause_caption?(%{silenced: true, others_listening: [_ | _]}), do: true
+  defp two_clause_caption?(_eye), do: false
 
   defp still_listening([]), do: []
   defp still_listening([other]), do: ["#{other} is still listening."]
