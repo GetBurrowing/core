@@ -9,7 +9,9 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
       for the space on screen, or nil), `:listening_eye` (`listening_eye/3` for
       the space on screen: the header eye, task 01a270ac)
     * Events:  `"agents_open"`, `"agents_close"`, `"agents_awake_toggle"`,
-      `"agent_silence_toggle"` (`participant_id`), `"agent_policy_set"` (`policy`)
+      `"agent_silence_toggle"` (`participant_id`), `"agent_policy_set"` (`policy`),
+      `"listening_eye_toggle"` (`participant_id`: the header eye's one click,
+      task 01a270ac stage 3)
     * Info:    `{:agent_attention_changed, space_id}` (re-reads the state and
       the eye for the space on screen) and
       `{:active_agent_changed, space_id, participant_id}` (the mutex broadcast:
@@ -48,6 +50,7 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
   alias Platform.Chat.Space
 
   @refused "Could not change that"
+  @eye_forbidden "You can't change who listens in this space."
 
   @doc "Attach the Agents sheet handlers. Call from `ChatLive.mount/3`."
   @spec attach(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -247,6 +250,31 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
     end)
   end
 
+  # The header eye (task 01a270ac stage 3). The click acts on the agent the
+  # eye showed when it was clicked: the button carries that participant id,
+  # and nothing else is taken from the client. The new value is the inverse
+  # of the STORED one, re-read here, so a stale page cannot flip it twice. An
+  # id outside this space's roster goes to the writer as `true`, so the
+  # refusal comes from its `:not_found`. Every viewer sees the eye; one who
+  # may not write is refused by `Chat.set_agent_silenced/4` (design Q2).
+  defp handle_event("listening_eye_toggle", %{"participant_id" => participant_id}, socket)
+       when is_binary(participant_id) do
+    with %{id: space_id} <- socket.assigns[:active_space],
+         %{} = state <- Chat.agent_attention_state(space_id) do
+      agent = Enum.find(state.agents, &(&1.participant_id == participant_id))
+      silenced = if agent, do: !agent.silenced, else: true
+      result = Chat.set_agent_silenced(actor(socket), space_id, participant_id, silenced)
+      {kind, message} = eye_flash(result, agent, silenced)
+
+      {:halt, socket |> refresh_attention(space_id) |> put_flash(kind, message)}
+    else
+      _none -> {:halt, put_flash(socket, :error, @refused)}
+    end
+  end
+
+  defp handle_event("listening_eye_toggle", _params, socket),
+    do: {:halt, put_flash(socket, :error, @refused)}
+
   defp handle_event(event, _params, socket)
        when event in ["agent_silence_toggle", "agent_policy_set"],
        do: {:halt, put_flash(socket, :info, @refused)}
@@ -341,6 +369,22 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
   end
 
   defp actor(socket), do: {:user, socket.assigns.user_id}
+
+  # Design canvas 01a270b4-6af5 §1 E3f / §5 copy.
+  defp eye_flash({:ok, _participant}, %{name: name}, true), do: {:info, "#{name} silenced"}
+  defp eye_flash({:ok, _participant}, %{name: name}, false), do: {:info, "#{name} listening again"}
+
+  defp eye_flash({:error, reason}, _agent, _silenced)
+       when reason in [:forbidden, :space_archived],
+       do: {:error, @eye_forbidden}
+
+  defp eye_flash(_refused, nil, _silenced), do: {:error, @refused}
+
+  defp eye_flash(_refused, %{name: name}, true),
+    do: {:error, "Couldn't silence #{name}. Try again."}
+
+  defp eye_flash(_refused, %{name: name}, false),
+    do: {:error, "Couldn't let #{name} listen. Try again."}
 
   @doc "The masters' lowercase policy word, e.g. `\"on-mention\"`."
   @spec policy_word(String.t()) :: String.t()
