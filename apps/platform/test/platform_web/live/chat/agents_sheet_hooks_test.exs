@@ -182,7 +182,11 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooksTest do
       participants = [user("Alex"), agent("A"), agent("B")]
       [_user | agents] = participants
 
-      assert AgentsSheetHooks.listening_eye(space(space_id, "channel"), state(agents), participants) ==
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "channel"),
+               state(agents),
+               participants
+             ) ==
                nil
     end
 
