@@ -1,0 +1,307 @@
+defmodule PlatformWeb.ChatLiveListeningEyeTest do
+  @moduledoc """
+  Render coverage for the header listening eye (task 01a270ac stage 2): the
+  button next to the channel name, on the phone (`lg:hidden` block) and on
+  desktop (`data-role="main-head"`), plus its caption in both subtitles.
+
+  Which agent the eye names is `AgentsSheetHooks.listening_eye/3`, unit-tested
+  in `agents_sheet_hooks_test.exs`. This file proves the hook assigns it, the
+  header renders it with the design canvas's copy and tokens, and both
+  broadcasts (`{:agent_attention_changed, _}` and `{:active_agent_changed, _, _}`)
+  refresh it without a remount. Clicks are stage 3.
+  """
+
+  use PlatformWeb.ConnCase, async: false
+  import Phoenix.LiveViewTest
+
+  alias Platform.Accounts.User
+  alias Platform.Agents.Agent
+  alias Platform.Chat
+  alias Platform.Chat.ActiveAgentStore
+  alias Platform.Repo
+
+  @eye "[data-role=listening-eye]"
+  @phone "[class~='lg:hidden'] #listening-eye-phone"
+  @desktop "[data-role=main-head] #listening-eye-desktop"
+  @conversation Path.expand(
+                  "../../../lib/platform_web/live/chat/partials/conversation.ex",
+                  __DIR__
+                )
+
+  defp insert_user(tag) do
+    n = System.unique_integer([:positive])
+
+    Repo.insert!(%User{
+      email: "listening_eye_#{tag}_#{n}@example.com",
+      name: "Listening Eye #{tag}",
+      oidc_sub: "oidc-listening-eye-#{tag}-#{n}"
+    })
+  end
+
+  defp insert_agent(name) do
+    n = System.unique_integer([:positive])
+
+    Repo.insert!(%Agent{
+      slug: "listening-eye-#{n}",
+      name: name,
+      color: "teal",
+      status: "active",
+      model_config: %{"primary" => "anthropic/claude-sonnet-4-6"}
+    })
+  end
+
+  defp create_space(kind) do
+    n = System.unique_integer([:positive])
+
+    {:ok, space} =
+      Chat.create_space(%{
+        name: "Listening Eye #{n}",
+        slug: "listening-eye-#{kind}-#{n}",
+        kind: kind
+      })
+
+    space
+  end
+
+  defp add_user(space, user) do
+    {:ok, participant} =
+      Chat.add_participant(space.id, %{
+        participant_type: "user",
+        participant_id: user.id,
+        display_name: user.name,
+        joined_at: DateTime.utc_now()
+      })
+
+    participant
+  end
+
+  defp add_agent(space, name) do
+    agent = insert_agent(name)
+
+    {:ok, participant} =
+      Chat.add_participant(space.id, %{
+        participant_type: "agent",
+        participant_id: agent.id,
+        display_name: agent.name,
+        joined_at: DateTime.utc_now()
+      })
+
+    participant
+  end
+
+  defp live_at(conn, user, space) do
+    conn = init_test_session(conn, current_user_id: user.id)
+
+    {:ok, view, _html} =
+      case live(conn, ~p"/chat/#{space.slug}") do
+        {:error, {:live_redirect, %{to: redirect}}} -> live(conn, redirect)
+        ok -> ok
+      end
+
+    view
+  end
+
+  # A space of `kind` with one member and the named agents.
+  defp seeded(conn, kind, agent_names) do
+    user = insert_user("member")
+    space = create_space(kind)
+    add_user(space, user)
+    agents = Enum.map(agent_names, &add_agent(space, &1))
+    %{user: user, space: space, agents: agents, conn: conn}
+  end
+
+  defp remembered(space, participant) do
+    ActiveAgentStore.set_active(space.id, participant.id)
+    ActiveAgentStore.clear_active(space.id)
+  end
+
+  defp q(view, selector), do: view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
+  defp count(view, selector), do: view |> q(selector) |> Enum.count()
+  defp attr(view, selector, name), do: view |> q(selector) |> LazyHTML.attribute(name)
+
+  defp text(view, selector),
+    do: view |> q(selector) |> LazyHTML.text() |> String.replace(~r/\s+/, " ") |> String.trim()
+
+  defp phone_caption(view),
+    do: text(view, "[data-role=space-title-subtitle] [data-role=listening-eye-caption]")
+
+  defp desktop_caption(view),
+    do: text(view, "[data-role=chat-subtitle] [data-role=listening-eye-caption]")
+
+  describe "when the eye shows" do
+    test "no agent -> no eye", %{conn: conn} do
+      %{user: user, space: space} = seeded(conn, "channel", [])
+      view = live_at(conn, user, space)
+
+      # Positive control: the header itself rendered.
+      assert has_element?(view, "#chat-title")
+      refute has_element?(view, @eye)
+      refute has_element?(view, "[data-role=listening-eye-caption]")
+    end
+
+    test "one-to-one agent DM -> no eye", %{conn: conn} do
+      %{user: user, space: space} = seeded(conn, "dm", ["Ada"])
+      view = live_at(conn, user, space)
+
+      assert has_element?(view, "[data-role=space-title]")
+      refute has_element?(view, @eye)
+      refute has_element?(view, "[data-role=listening-eye-caption]")
+    end
+
+    test "group DM with two people and an agent -> eye", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "group", ["Ada"])
+      add_user(space, insert_user("second"))
+      view = live_at(conn, user, space)
+
+      assert count(view, @eye) == 2
+      assert attr(view, @eye, "phx-value-participant_id") == [ada.id, ada.id]
+    end
+
+    test "master switch off -> no eye", %{conn: conn} do
+      %{user: user, space: space} = seeded(conn, "channel", ["Ada"])
+      {:ok, _} = Chat.set_agents_awake({:user, user.id}, space.id, false)
+      view = live_at(conn, user, space)
+
+      assert has_element?(view, "#chat-title")
+      refute has_element?(view, @eye)
+      refute has_element?(view, "[data-role=listening-eye-caption]")
+    end
+
+    test "two agents, none active -> no eye", %{conn: conn} do
+      %{user: user, space: space} = seeded(conn, "channel", ["Ada", "Bo"])
+      view = live_at(conn, user, space)
+
+      assert has_element?(view, "#chat-title")
+      refute has_element?(view, @eye)
+    end
+  end
+
+  describe "what the eye says" do
+    test "one listening agent -> open eye in phone and desktop markup", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+
+      assert count(view, @eye) == 2
+      assert count(view, @phone) == 1
+      assert count(view, @desktop) == 1
+
+      # Phone: a sibling of the title button, never inside it.
+      assert count(view, "[data-role=space-title] #{@eye}") == 0
+
+      for sel <- [@phone, @desktop] do
+        assert attr(view, sel, "data-eye-state") == ["open"]
+        assert attr(view, sel, "type") == ["button"]
+        assert attr(view, sel, "phx-click") == ["listening_eye_toggle"]
+        assert attr(view, sel, "phx-value-participant_id") == [ada.id]
+        assert attr(view, sel, "aria-pressed") == ["false"]
+        assert attr(view, sel, "aria-label") == ["Ada is listening. Click to talk to people only"]
+        assert attr(view, sel, "title") == ["Ada is listening. Click to talk to people only"]
+        assert count(view, "#{sel} .hero-eye") == 1
+        assert count(view, "#{sel} .hero-eye-slash") == 0
+        [classes] = attr(view, sel, "class")
+        assert "text-primary" in String.split(classes)
+        assert "shrink-0" in String.split(classes)
+      end
+
+      assert phone_caption(view) == "· Ada listening"
+      assert desktop_caption(view) == "· Ada listening"
+      assert attr(view, "[data-role=listening-eye-caption]", "aria-hidden") == ["true", "true"]
+      # The existing subtitle text is still there, ahead of the caption.
+      assert text(view, "[data-role=space-title-subtitle]") =~ ~r/^\d+ (person|people) · Ada listening$/
+    end
+
+    test "silenced target with another agent awake -> slashed eye and E2b caption", %{
+      conn: conn
+    } do
+      %{user: user, space: space, agents: [ada, bo]} = seeded(conn, "channel", ["Ada", "Bo"])
+      remembered(space, bo)
+      {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, bo.id, true)
+      view = live_at(conn, user, space)
+
+      assert count(view, @eye) == 2
+
+      for sel <- [@phone, @desktop] do
+        assert attr(view, sel, "data-eye-state") == ["slashed"]
+        assert attr(view, sel, "phx-value-participant_id") == [bo.id]
+        assert attr(view, sel, "aria-pressed") == ["true"]
+        assert attr(view, sel, "aria-label") == ["Bo is silenced. Click to let it listen"]
+
+        assert attr(view, sel, "title") == [
+                 "Bo is silenced. Click to let it listen\nStill answers @Bo.\nAda is still listening."
+               ]
+
+        assert count(view, "#{sel} .hero-eye-slash") == 1
+        [classes] = attr(view, sel, "class")
+        assert "text-secondary" in String.split(classes)
+        refute "text-primary" in String.split(classes)
+      end
+
+      refute ada.id in attr(view, @eye, "phx-value-participant_id")
+      assert phone_caption(view) == "· Bo silenced · Ada listening"
+      assert desktop_caption(view) == "· Bo silenced · Ada listening"
+    end
+
+    test "more than one other agent listening reads as a count", %{conn: conn} do
+      %{user: user, space: space, agents: [_ada, bo, _cy]} =
+        seeded(conn, "channel", ["Ada", "Bo", "Cy"])
+
+      remembered(space, bo)
+      {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, bo.id, true)
+      view = live_at(conn, user, space)
+
+      assert phone_caption(view) == "· Bo silenced · 2 others listening"
+    end
+  end
+
+  describe "live updates" do
+    test "second session updates live on agent_attention_changed", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      other = insert_user("other")
+      add_user(space, other)
+      view = live_at(conn, other, space)
+
+      assert attr(view, @desktop, "data-eye-state") == ["open"]
+
+      {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, ada.id, true)
+
+      assert attr(view, @desktop, "data-eye-state") == ["slashed"]
+      assert attr(view, @phone, "data-eye-state") == ["slashed"]
+      assert phone_caption(view) == "· Ada silenced"
+    end
+
+    test "eye follows active_agent_changed", %{conn: conn} do
+      %{user: user, space: space, agents: [ada, bo]} = seeded(conn, "channel", ["Ada", "Bo"])
+      remembered(space, ada)
+      view = live_at(conn, user, space)
+
+      assert attr(view, @desktop, "phx-value-participant_id") == [ada.id]
+
+      ActiveAgentStore.set_active(space.id, bo.id)
+
+      assert attr(view, @eye, "phx-value-participant_id") == [bo.id, bo.id]
+      assert desktop_caption(view) == "· Bo listening"
+      ActiveAgentStore.clear_active(space.id)
+    end
+  end
+
+  describe "palette" do
+    test "palette scan of the eye markup" do
+      source = File.read!(@conversation)
+
+      # Positive control: the file is the one that renders the eye.
+      assert source =~ "listening-eye"
+
+      [_before, rest] = String.split(source, "defp listening_eye(assigns)", parts: 2)
+      [region | _] = String.split(rest, "# ── end listening eye ──", parts: 2)
+
+      assert region =~ "hero-eye"
+      assert region =~ "listening-eye-caption"
+
+      refute region =~ "text-success"
+      refute region =~ "green"
+      refute region =~ ~r/#[0-9a-fA-F]{3,8}\b/
+      refute region =~ "text-base-content/"
+      refute region =~ ~r/(?<!lg:)hover:/
+    end
+  end
+end

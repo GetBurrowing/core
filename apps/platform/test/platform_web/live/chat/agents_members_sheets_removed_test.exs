@@ -15,7 +15,10 @@ defmodule PlatformWeb.ChatLive.AgentsMembersSheetsRemovedTest do
        deleted shell meter) are scanned in `lib` only, as stage 3 did, because
        `presence_hooks_test.exs` still names them to refute them as assigns.
     2. The rendered page: `/chat` and `/tasks` carry no roster button or
-       presence badge, and a space with agents carries no eye.
+       presence badge, and a space with agents carries no `agent-eye`. Task
+       01a270ac stage 2 brought an eye back under new names (`listening-eye`,
+       `listening_eye_toggle`); the old names stay forbidden, and the new eye
+       is asserted present on a space with one awake agent.
     3. The deleted events: what LiveView does when a client still sends one.
 
   ## Narrowed patterns and one stated exclusion
@@ -180,6 +183,11 @@ defmodule PlatformWeb.ChatLive.AgentsMembersSheetsRemovedTest do
       {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
       render_click(view, "details_open", %{"page" => "space"})
       assert has_element?(view, "#details-panel [data-role=details-agents]")
+
+      # Task 01a270ac stage 2 brought back an eye under a NEW name: the header
+      # listening eye. The space has one awake agent, so it renders, while the
+      # old `agent-eye` name stays refuted above.
+      assert has_element?(view, "[data-role=listening-eye]")
     end
   end
 
