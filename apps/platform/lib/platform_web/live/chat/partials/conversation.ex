@@ -392,7 +392,7 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
     >
       <span class="mx-1 shrink-0">·</span>
       <%!-- shrink-[4]: the target name gives way before the listening one. --%>
-      <span class="min-w-0 shrink-[4] truncate">{@eye.name}</span>
+      <span class="min-w-[2.5ch] shrink-[4] truncate">{@eye.name}</span>
       <span class="ml-1 shrink-0">{if @eye.silenced, do: "silenced", else: "listening"}</span>
       <%= if @eye.silenced and @eye.others_listening != [] do %>
         <span class="mx-1 shrink-0">·</span>
