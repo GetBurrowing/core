@@ -249,7 +249,10 @@ defmodule PlatformWeb.ChatLiveFirstFrameBackfillTest do
   # restriction read on the join (the channel lists, the open gate, the
   # canvas filters) now also asks the restriction provider, one query each.
   # A return to one COUNT per message (+12) still trips it.
-  @join_query_budget 130
+  # 130 -> 131 with task 01a14a91 stage 4, measured 131 on that branch: mount
+  # reads `Chat.muted_space_ids_for_user/1` once for the Chat list's Off
+  # marker, beside `unread_counts_for_user/1`. Still under N.
+  @join_query_budget 131
 
   test "(f) the synchronous join stays inside its query budget", %{conn: conn, space: space} do
     Application.put_env(:platform, :chat_async_fault, [{:hold, :history_backfill, self()}])
