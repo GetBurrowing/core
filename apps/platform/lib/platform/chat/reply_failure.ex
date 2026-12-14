@@ -74,6 +74,34 @@ defmodule Platform.Chat.ReplyFailure do
   claim is an ETS `insert_new` (two concurrent dispatches of one message
   cannot both post), backed by a lookup of an existing notice row for that
   message, so a restart or a second node does not post a second one either.
+
+  ## An expired sign-in (task 01a27560 stage 2)
+
+  `needs_login` is a standing state like `chat_declined`, not a failure
+  storm: every message a person addresses to the agent goes unanswered until
+  someone renews the sign-in. So a `needs_login` notice for an ADDRESSED
+  delivery (`addressed_reason?/1` on the context's `:reason`) is claimed per
+  message, and a second person who addresses the agent inside the dedupe
+  window is still told. An ambient delivery keeps the per-agent window.
+
+  WAITING MESSAGES ARE NOT REDELIVERED. A message delivered to an agent whose
+  sign-in had failed is not sent again when the sign-in is renewed. Its
+  sender gets the existing notice ("<Name> couldn't reply to this message." /
+  "<Name>'s Claude login has expired.", with the Log in action for managers)
+  and can send it again. Claude Code already consumed and failed those turns;
+  redelivering hours-old questions after renewal would make the agent act on
+  stale requests nobody is waiting for; and core's only redelivery queue
+  (`Platform.Federation.DeliveryQueue`) is for offline runtimes.
+
+  THE BUSY BOUND. Busy (see `no_response/1`) stays the reading only while no
+  auth failure is observed. Once the agent host observes the agent
+  `needs_login`, the next watchdog check (`NATIVE_REPLY_WATCHDOG_S`, 45 s)
+  posts the `needs_login` notice whatever the heartbeat says. A sign-in that
+  fails while a message waits is found within `auth_recheck_ms/0`
+  (`NATIVE_REPLY_AUTH_RECHECK_S`, default 300 s): busy re-checks ask the host
+  again at most once per agent per interval. The existing busy cap
+  (`NATIVE_REPLY_BUSY_MAX_S`, 30 min) still posts the generic notice for
+  causes nobody can name.
   """
 
   require Logger
@@ -110,6 +138,7 @@ defmodule Platform.Chat.ReplyFailure do
                    gateway_provider_unavailable agent_paused agent_usage_off)a
   @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
   @default_dedupe_s 300
+  @default_auth_recheck_s 300
 
   @type cause ::
           :needs_login
@@ -151,7 +180,7 @@ defmodule Platform.Chat.ReplyFailure do
       else
         cause = cause_for(agent, reason)
 
-        case claim(agent, message) do
+        case claim(agent, message, cause, context) do
           :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
           :duplicate -> :deduped
         end
@@ -176,10 +205,13 @@ defmodule Platform.Chat.ReplyFailure do
   # the front door's hop waiter end a failed turn only on this notice, so the
   # per-agent window would leave a second person's turn waiting 45-60 s, or
   # forever on the native poll (task 01a2239d stage 6, review finding 2).
-  # Other chat keeps the window, which stops a down agent from posting a
-  # notice under every message in a busy channel.
-  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message) do
-    if voice_turn?(message),
+  # An expired sign-in addressed by a person is claimed per message too: it
+  # is a standing state, and a second person addressing the agent inside the
+  # window must still be told (task 01a27560 stage 2). Other chat, ambient
+  # deliveries included, keeps the window, which stops a down agent from
+  # posting a notice under every message in a busy channel.
+  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message, cause, context) do
+    if voice_turn?(message) or (cause == :needs_login and addressed_reason?(context[:reason])),
       do: Dedupe.claim_per_message(agent_id, message_id),
       else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
   end
@@ -383,14 +415,20 @@ defmodule Platform.Chat.ReplyFailure do
   (`Platform.Chat.ReplyFailure.Watchdog`): the agent neither replied nor
   showed turn activity inside the window.
 
-  If the agent has still not answered, the agent host is asked whether the
-  agent's API key works (`Platform.AgentHost.check_auth/2`). A rejected key
-  is `needs_login` (and the host reports the agent `needs_login`, which tags
-  its row). Otherwise the cause is what the host observes, else `unknown`.
-  Exactly one notice per message and per agent window, through `notify/2`,
-  which also clears "<Name> is thinking…".
+  If the agent has still not answered and the agent host already observes it
+  `needs_login`, the `needs_login` notice is posted, whatever the heartbeat
+  or the busy cap say (task 01a27560 stage 2). Otherwise the agent host is
+  asked whether the agent's sign-in works (`Platform.AgentHost.check_auth/2`):
+  always at the first verdict, and on a busy re-check only when it was last
+  asked for this agent more than `auth_recheck_ms/0` ago, so N waiting
+  messages cost one host check per interval. A rejected sign-in is
+  `needs_login` (and the host reports the agent `needs_login`, which tags its
+  row). Otherwise the cause is what the host observes, else `unknown`.
+  Exactly one notice per message and per agent window (per message for an
+  addressed `needs_login`), through `notify/2`, which also clears "<Name> is
+  thinking…".
 
-  BUSY IS NOT A FAILURE: when the key is not rejected and the agent's
+  BUSY IS NOT A FAILURE: when no auth failure is observed and the agent's
   runtime still has a heartbeat (`runtime_alive?/1`), no notice is posted.
   The agent is in the middle of something else and Claude Code delivers the
   message when that turn ends, so the space is told "<Agent> is busy"
@@ -410,12 +448,18 @@ defmodule Platform.Chat.ReplyFailure do
   def no_response(%{agent_id: agent_id, message_id: message_id} = watch) do
     case unanswered(agent_id, message_id) do
       {:ok, agent, message} ->
+        context = %{
+          agent: agent,
+          message: message,
+          agent_participant_id: watch[:agent_participant_id],
+          reason: watch[:reason]
+        }
+
         reason =
           cond do
-            # Asked once, at the first verdict; a busy re-check does not
-            # make the host test the key every window.
-            match?(%{}, watch[:busy]) -> :no_response
-            match?({:ok, :rejected}, AgentHost.check_auth(agent)) -> :auth_rejected
+            # The host already observes the sign-in failed: busy is over.
+            refuse_dispatch_cause(agent) == :needs_login -> :needs_login
+            auth_rejected?(agent, watch) -> :auth_rejected
             true -> :no_response
           end
 
@@ -426,10 +470,7 @@ defmodule Platform.Chat.ReplyFailure do
             "[ReplyFailure] no reply from native agent=#{agent_id} to message=#{message_id}: #{reason}"
           )
 
-          notify(
-            %{agent: agent, message: message, agent_participant_id: watch[:agent_participant_id]},
-            reason
-          )
+          notify(context, reason)
         end
 
       _ ->
@@ -448,6 +489,37 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def no_response(_watch), do: :none
+
+  # The first verdict always asks the host, and starts this agent's recheck
+  # interval. A busy re-check asks only once the interval has passed, and
+  # only one of the agent's waiting messages wins that claim.
+  defp auth_rejected?(%Agent{id: agent_id} = agent, watch) do
+    ask? =
+      if match?(%{}, watch[:busy]) do
+        Dedupe.claim_auth_check(agent_id, auth_recheck_ms()) == :ok
+      else
+        Dedupe.note_auth_check(agent_id, auth_recheck_ms())
+      end
+
+    ask? and match?({:ok, :rejected}, AgentHost.check_auth(agent))
+  end
+
+  @doc """
+  How often, at most, busy re-checks ask the agent host whether an agent's
+  sign-in still works, in ms (`NATIVE_REPLY_AUTH_RECHECK_S`, default 300 s;
+  read per call from `config :platform, :native_reply_auth_recheck_ms`).
+  """
+  @spec auth_recheck_ms() :: non_neg_integer()
+  def auth_recheck_ms do
+    case Application.get_env(
+           :platform,
+           :native_reply_auth_recheck_ms,
+           @default_auth_recheck_s * 1000
+         ) do
+      ms when is_integer(ms) and ms >= 0 -> ms
+      _ -> @default_auth_recheck_s * 1000
+    end
+  end
 
   @doc """
   True when `agent`'s runtime is connected and has a heartbeat

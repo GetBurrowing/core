@@ -404,6 +404,167 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
     end
   end
 
+  # Task 01a27560 stage 2. An expired sign-in ends busy: the host's
+  # observation is read at every check, and a sign-in that fails while a
+  # message waits is found by re-asking the host, at most once per agent per
+  # recheck interval.
+  describe "a busy agent whose sign-in fails" do
+    setup %{agent: agent} do
+      Application.put_env(:platform, :native_reply_busy_max_ms, 60_000)
+
+      on_exit(fn ->
+        Application.delete_env(:platform, :native_reply_busy_max_ms)
+        Application.delete_env(:platform, :native_reply_auth_recheck_ms)
+      end)
+
+      runtime = Platform.Federation.get_runtime_for_agent(agent)
+      RuntimePresence.track(runtime.runtime_id)
+
+      on_exit(fn ->
+        Watchdog.disarm(agent.id)
+        RuntimePresence.untrack(runtime.runtime_id)
+      end)
+
+      %{runtime: runtime}
+    end
+
+    # Mutant: remove the observed-needs_login branch from `no_response/1` →
+    # the first message stays busy until the 60 s cap and this fails.
+    test "a busy watch posts the needs_login notice once the host observes needs_login", ctx do
+      %{channel: channel, agent: agent, space: space} = ctx
+      first = delivered!(ctx, "@bea first question")
+      second = delivered!(ctx, "@bea second question")
+      answer_auth!(channel, agent, "ok")
+      answer_auth!(channel, agent, "ok")
+
+      assert_eventually(fn ->
+        match?([%{busy: %{}}, %{busy: %{}}], Watchdog.watches())
+      end)
+
+      assert notices(space) == []
+
+      # The host now observes the expired sign-in. Its report posts for the
+      # LAST delivery only (notify_pending/1); the first message was waiting
+      # busy and is told at its next check.
+      ref =
+        push(channel, "agent.state", %{
+          "agent_id" => agent.id,
+          "state" => "needs_login",
+          "detail" => "auth_error"
+        })
+
+      assert_reply ref, :ok
+
+      found =
+        assert_eventually(fn -> notices(space) |> then(&(length(&1) == 2 && &1)) end, 3_000)
+
+      assert Enum.all?(found, &(&1.metadata["cause"] == "needs_login"))
+
+      assert Enum.sort(Enum.map(found, & &1.metadata["message_id"])) ==
+               Enum.sort([first.id, second.id])
+
+      assert_eventually(fn -> Watchdog.watches() == [] end)
+    end
+
+    # Mutant: restore the once-only auth clause (a busy re-check never asks)
+    # → no second `agent.check_auth` push and this fails.
+    test "check_auth is re-asked on a busy re-check after the recheck interval, once per agent",
+         ctx do
+      Application.put_env(:platform, :native_reply_auth_recheck_ms, @window_ms * 6)
+      %{channel: channel, agent: agent, space: space} = ctx
+      _ = delivered!(ctx, "@bea one")
+      _ = delivered!(ctx, "@bea two")
+      # The first verdict of each message always asks.
+      answer_auth!(channel, agent, "ok")
+      answer_auth!(channel, agent, "ok")
+
+      assert_eventually(fn ->
+        match?([%{busy: %{}}, %{busy: %{}}], Watchdog.watches())
+      end)
+
+      # Two watches re-check every window; the host is asked once for both.
+      agent_id = agent.id
+      answer_auth!(channel, agent, "ok")
+      refute_push "agent.check_auth", %{"agent_id" => ^agent_id}, @window_ms * 2
+      assert notices(space) == []
+
+      # The next interval's question finds the sign-in rejected; the host
+      # reports needs_login as host.ts does. Both waiting messages are told.
+      answer_auth!(channel, agent, "rejected")
+
+      ref =
+        push(channel, "agent.state", %{
+          "agent_id" => agent.id,
+          "state" => "needs_login",
+          "detail" => "auth_error"
+        })
+
+      assert_reply ref, :ok
+
+      found =
+        assert_eventually(fn -> notices(space) |> then(&(length(&1) == 2 && &1)) end, 3_000)
+
+      assert Enum.all?(found, &(&1.metadata["cause"] == "needs_login"))
+    end
+
+    test "REGRESSION: a busy agent with a live heartbeat, recent turn activity and no auth failure gets no notice",
+         ctx do
+      %{channel: channel, agent: agent, space: space, user: user, agent_p: agent_p} = ctx
+      :ok = Watchdog.activity(agent.id, {:tool, "plan_get", %{"plan_id" => "p"}})
+
+      # Not remembered as a delivery, so no watch races this direct verdict.
+      {:ok, message} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: user.id,
+          content_type: "text",
+          content: "@bea are you there?"
+        })
+
+      watch = %{
+        agent_id: agent.id,
+        message_id: message.id,
+        space_id: space.id,
+        agent_participant_id: agent_p.id,
+        reason: :mention,
+        delivered_at: DateTime.utc_now()
+      }
+
+      verdict = Task.async(fn -> ReplyFailure.no_response(watch) end)
+      answer_auth!(channel, agent, "unknown")
+      assert {:busy, %{state: "busy"}} = Task.await(verdict, 5_000)
+
+      # A busy re-check inside the recheck interval: busy again, host not asked.
+      assert {:busy, %{state: "busy"}} =
+               ReplyFailure.no_response(Map.put(watch, :busy, %{state: "busy"}))
+
+      agent_id = agent.id
+      refute_push "agent.check_auth", %{"agent_id" => ^agent_id}, 0
+      assert notices(space) == []
+      assert Repo.aggregate(from_agent(agent, space), :count) == 0
+    end
+
+    # Regression lock for the field report: a subscription agent (the host
+    # answers `unknown`), live heartbeat, host reading `running`, the watch
+    # past the busy cap -> exactly one notice, cause unknown.
+    test "REGRESSION: past the busy cap a subscription agent the host reads running gets exactly one unknown notice",
+         ctx do
+      Application.put_env(:platform, :native_reply_busy_max_ms, @window_ms * 3)
+      %{channel: channel, agent: agent, space: space} = ctx
+      assert %{state: :running} = AgentHost.status(agent)
+      _ = delivered!(ctx, "@bea a scheduled check-in")
+      answer_auth!(channel, agent, "unknown")
+
+      [notice] = assert_eventually(fn -> notices(space) |> then(&(&1 != [] && &1)) end, 3_000)
+      assert notice.metadata["cause"] == "unknown"
+      assert ReplyFailure.runtime_alive?(agent)
+      assert_eventually(fn -> Watchdog.watches() == [] end)
+
+      Process.sleep(@window_ms * 4)
+      assert [_one] = notices(space)
+    end
+  end
+
   describe "what is never watched" do
     test "a federated agent", ctx do
       %{space: space, user: user} = ctx

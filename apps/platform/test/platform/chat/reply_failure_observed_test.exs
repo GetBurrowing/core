@@ -242,6 +242,84 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
       assert_receive {:agent_typing, %{participant_id: ^pid, typing: false}}
     end
 
+    # Task 01a27560 stage 2. Mutant: drop the per-message claim for an
+    # addressed needs_login (or the reason passed by dispatch_to_external/2)
+    # → the second person's message is deduped by the agent window.
+    test "two people addressing a needs_login agent inside the dedupe window are each told",
+         ctx do
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      %{channel: channel, agent: agent, space: space, user: user} = ctx
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+
+      second_owner =
+        Repo.insert!(%User{
+          email: "observed-second-#{System.unique_integer([:positive])}@example.com",
+          name: "Second",
+          oidc_sub: "oidc-observed-second-#{System.unique_integer([:positive])}"
+        })
+
+      {:ok, second} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: second_owner.id,
+          display_name: "Second",
+          joined_at: DateTime.utc_now()
+        })
+
+      messages =
+        for author <- [user, second] do
+          {:ok, message} =
+            Chat.post_message(%{
+              space_id: space.id,
+              participant_id: author.id,
+              content_type: "text",
+              content: "@#{agent.slug} are you there?"
+            })
+
+          :ok = GenServer.call(AttentionRouter, :__drain__)
+          message
+        end
+
+      found = notices(space)
+      assert length(found) == 2
+      assert Enum.all?(found, &(&1.metadata["cause"] == "needs_login"))
+
+      assert Enum.sort(Enum.map(found, & &1.metadata["message_id"])) ==
+               Enum.sort(Enum.map(messages, & &1.id))
+    end
+
+    # Mutant: apply the per-message claim to ambient reasons too → the second
+    # ambient delivery posts and this fails.
+    test "an ambient delivery to a needs_login agent keeps the per-agent window", ctx do
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      %{channel: channel, agent: agent, space: space, user: user, agent_p: agent_p} = ctx
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+
+      post = fn text ->
+        {:ok, message} =
+          Chat.post_message(%{
+            space_id: space.id,
+            participant_id: user.id,
+            content_type: "text",
+            content: text
+          })
+
+        message
+      end
+
+      context = fn message, reason ->
+        %{agent: agent, message: message, agent_participant: agent_p, reason: reason}
+      end
+
+      assert {:ok, _} = ReplyFailure.notify(context.(post.("Bingo"), :active_agent), :needs_login)
+      assert :deduped = ReplyFailure.notify(context.(post.("a link"), :watch), :needs_login)
+      assert length(notices(space)) == 1
+
+      # POSITIVE CONTROL: an addressed message inside the same window is told.
+      assert {:ok, _} = ReplyFailure.notify(context.(post.("@bea hi"), :mention), :needs_login)
+      assert length(notices(space)) == 2
+    end
+
     test "POSITIVE CONTROL: an agent observed running is not refused", ctx do
       assert ReplyFailure.refuse_dispatch_cause(ctx.agent) == nil
       assert ReplyFailure.refuse_dispatch_cause(%Agent{id: Ecto.UUID.generate()}) == nil

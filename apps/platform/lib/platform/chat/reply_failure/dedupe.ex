@@ -16,6 +16,9 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     * `{:message, agent_id, message_id}` expires after `@message_ttl_ms`, so a
       re-dispatch of the same message after the window still posts nothing.
 
+  `{:auth_check, agent_id}` throttles the busy re-check's sign-in question
+  to the agent host (`claim_auth_check/3`).
+
   A third key, `{:pending, agent_id}`, holds the LAST chat message delivered
   to an agent's runtime that has not yet been accounted for (stage 7, see
   `Platform.Chat.ReplyFailure.notify_pending/2`). It expires after
@@ -109,6 +112,29 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     if claim_key({:no_agent, agent_id, message_id}, now_ms + @message_ttl_ms, now_ms),
       do: :ok,
       else: :duplicate
+  end
+
+  @doc """
+  Claim the right to ask the agent host about `agent_id`'s sign-in on a busy
+  re-check (task 01a27560 stage 2). Returns `:ok` when no check was made or
+  noted for the agent in the last `interval_ms`, and then holds the claim for
+  another `interval_ms`; `:duplicate` otherwise. Per AGENT: N messages waiting
+  on one agent cost one host check per interval.
+  """
+  @spec claim_auth_check(binary(), non_neg_integer(), integer()) :: :ok | :duplicate
+  def claim_auth_check(agent_id, interval_ms, now_ms \\ System.monotonic_time(:millisecond)) do
+    if claim_key({:auth_check, agent_id}, now_ms + interval_ms, now_ms),
+      do: :ok,
+      else: :duplicate
+  end
+
+  @doc """
+  Note that the agent host was just asked about `agent_id`'s sign-in (a
+  first verdict, which always asks), starting a new interval. Returns true.
+  """
+  @spec note_auth_check(binary(), non_neg_integer(), integer()) :: true
+  def note_auth_check(agent_id, interval_ms, now_ms \\ System.monotonic_time(:millisecond)) do
+    :ets.insert(@table, {{:auth_check, agent_id}, now_ms + interval_ms})
   end
 
   @doc "How long a delivered message stays pending: 10 minutes."

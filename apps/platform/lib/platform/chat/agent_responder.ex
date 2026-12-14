@@ -362,7 +362,7 @@ defmodule Platform.Chat.AgentResponder do
           "[AgentResponder] not dispatching to #{context.agent.slug}: agent host observes #{cause}"
         )
 
-        _ = ReplyFailure.notify(context, cause)
+        _ = ReplyFailure.notify(Map.put(context, :reason, signal.reason), cause)
         {:error, cause}
     end
   end
