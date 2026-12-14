@@ -509,6 +509,16 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
 
     defp minute(at), do: %{at | second: 0, microsecond: {0, 6}}
 
+    # The plugin was on when the run at `at` happened. Without this, its
+    # `:on_since` is the moment setup loaded it (the wall clock), and when a
+    # 02:00 slot falls between a run an hour ago and that moment (any time
+    # between 02:00 and 03:00) the row rightly reads "Missed 1 run while
+    # Digest was off" instead of the state under test.
+    defp on_before!(at) do
+      status = Map.put(Registry.status("digest"), :on_since, DateTime.add(at, -60, :second))
+      :ok = Registry.put_status("digest", status)
+    end
+
     defp jobs_text(view),
       do: view |> element("#plugin-digest [data-role='plugin-jobs']") |> render()
 
@@ -530,6 +540,7 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     test "J2: a job that ran says when, and when it runs next", %{conn: conn, now: now} do
       at = minute(DateTime.add(now, -3600, :second))
       record("nightly_digest", at, "ok")
+      on_before!(at)
 
       {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
 
@@ -573,6 +584,7 @@ defmodule PlatformWeb.AdminPluginsLiveTest do
     test "J7: a run that caught up after a restart says so", %{conn: conn, now: now} do
       at = minute(DateTime.add(now, -3600, :second))
       record("nightly_digest", at, "ok", nil, late: true, now: DateTime.add(at, 420, :second))
+      on_before!(at)
 
       {:ok, view, _html} = live(admin_conn(conn), ~p"/admin/plugins")
 
