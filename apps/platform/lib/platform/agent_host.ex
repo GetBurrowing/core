@@ -41,9 +41,13 @@ defmodule Platform.AgentHost do
     * `agent.restart` may carry a `ref`; the host then answers
       `agent.restarted` `{ref, agent_id, outcome, before, after}` with the tool
       snapshots (`restart_with_tools/2`);
-    * `agent.check_auth` `{agent_id, ref}`: does the agent's API key still
+    * `agent.check_auth` `{agent_id, ref}`: does the agent's sign-in still
       work? Asked by the no-reply watchdog (stage 7 round 2,
-      `Platform.Chat.ReplyFailure.Watchdog`);
+      `Platform.Chat.ReplyFailure.Watchdog`), at its first verdict and again
+      on busy re-checks at most once per agent per
+      `NATIVE_REPLY_AUTH_RECHECK_S` (task 01a27560). An API key is tested
+      against the API; a subscription login is checked from the agent's
+      PANE, never its credential (task 01a27560 stage 1);
     * `agent.claude_login_start` `{agent_id, ref}`, `agent.claude_login_code`
       `{agent_id, ref, code}` and `agent.claude_logout` `{agent_id, ref}`: the
       owner's Claude subscription login (task 01a1b365,
@@ -62,8 +66,10 @@ defmodule Platform.AgentHost do
     * `agent.pane` `{ref, agent_id, lines, hidden}`: `hidden` is `"login"` (and
       `lines` empty) while the pane shows a login screen;
     * `agent.auth` `{ref, agent_id, result}`: `"ok"`, `"rejected"` (the API
-      answered 401; the host then also reports the agent `needs_login`) or
-      `"unknown"` (no API key, as with a subscription login, or no answer);
+      answered 401 for an API key, or a subscription login's pane shows an
+      auth error as its last turn; the host then also reports the agent
+      `needs_login` with detail `auth_error`) or `"unknown"` (a subscription
+      login whose pane shows no auth error, or no answer);
     * `agent.claude_login` `{ref, agent_id, result, url? | account?, plan?}`:
       `url` (a start), `ok` with account and plan, `bad_code`,
       `no_subscription`, `no_session` or `failed`. It never carries the code.
@@ -333,8 +339,11 @@ defmodule Platform.AgentHost do
   `{:ok, :ok | :rejected | :unknown | :endpoint_unreachable}`.
 
   The host sends one request to the Anthropic API with the agent's own key,
-  which is where Claude Code sends it. A subscription login is never checked
-  (`:unknown`). An `openai_compatible` agent is answered from its bridge's
+  which is where Claude Code sends it. A subscription login is checked from
+  the agent's pane, never its credential (task 01a27560 stage 1): `:rejected`
+  when the pane's last turn ended in a Claude auth error (such as "Login
+  expired"), else `:unknown`; the host never sends pane text, only the
+  result. An `openai_compatible` agent is answered from its bridge's
   status instead: `:ok`, or `:endpoint_unreachable` when the bridge cannot
   reach the model endpoint (task 01a2337d; `auth_result/1`). Used by the
   no-reply watchdog to name the cause honestly.

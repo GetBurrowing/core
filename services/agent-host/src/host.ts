@@ -20,6 +20,8 @@
  *        agent.pane                   {ref, agent_id, lines, hidden}
  *        agent.file                   {ref, agent_id, content, sha256} | {ref, agent_id, error}
  *        agent.auth                   {ref, agent_id, result}             ok | rejected | unknown
+ *                                     rejected: an API key's 401, or a subscription login's pane
+ *                                     ending in a Claude auth error (never the credential itself)
  *        agent.restarted              {ref, agent_id, outcome, before, after}   tool snapshots, names only
  *        agent.claude_login           {ref, agent_id, result, url?, account?, plan?}
  *                                     url (start only) | ok (+ account, plan) | bad_code |
