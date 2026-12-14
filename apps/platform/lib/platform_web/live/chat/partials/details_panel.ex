@@ -88,6 +88,8 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   attr(:agents_sheet_open, :boolean, default: false)
   attr(:show_members, :boolean, default: false)
   attr(:current_user_record, :any, default: nil)
+  # The viewer's own participant row: the Notifications row (task 01a14a91).
+  attr(:current_participant, :any, default: nil)
 
   @doc "The panel. The caller gates it on `@active_space && !@embedded`; closed renders nothing."
   def details_panel(assigns) do
@@ -154,6 +156,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
           scope_filter={@scope_filter}
           page_files={@details_files}
           page_links={@details_links}
+          current_participant={@current_participant}
         >
           <:members_popover>
             <.live_component

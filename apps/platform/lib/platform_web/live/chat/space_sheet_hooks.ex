@@ -90,7 +90,8 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
     "pinned" => :pinned,
     "threads" => :threads,
     "goal" => :goal,
-    "scope" => :scope
+    "scope" => :scope,
+    "notifications" => :notifications
   }
 
   @segments %{

@@ -386,11 +386,10 @@ defmodule PlatformWeb.ChatLive.Partials do
       group (`close_dm`). Nothing is deleted, so the red this sheet has never
       spent stays unspent.
 
-  NOT built: 'Mute' / 'Unmute' ('mentions still notify'). There is no mute
-  state to read or write: `chat_participants.attention_mode` defaults to
-  "mention", which already notifies on mentions only, so mapping Mute onto it
-  would show a false muted state for most people. Task 01a14a91 (per-channel
-  notifications) adds the Off mode, this row and the muted marker.
+  NOT built: a 'Mute' / 'Unmute' row. Per canvas 01a16962 rule 5 the
+  per-space notification control is the space sheet's Notifications row
+  (All / Mentions / Off, task 01a14a91), and the word "Mute" is avoided
+  because it suggests mentions are blocked too.
 
   Every item is a button, never a link, and every one closes the sheet: the
   handlers reset `@row_actions_space_id`, and `ChatListHooks` resets

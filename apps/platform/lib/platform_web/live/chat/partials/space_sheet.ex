@@ -56,6 +56,34 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   with NO `phx-click`: a bare-string `phx-click` on a patch link throws in
   the client, and a `JS.push` on a redirect link never reaches the server.
 
+  ## Notifications (task 01a14a91 stage 3)
+
+  The viewer's own per-space setting, spec canvas 01a16962 rev 1 (nodes
+  m1-m3). The row sits in the person's part of the Space rows, above "Start
+  a call" and "Space settings" (rule 7), and renders whenever the viewer has
+  a user participant row (`@current_participant`), in channels, groups and
+  DMs alike. Its label is "Notifications" and its trailing value, in body
+  ink, is "All", "Mentions" or "Off" (`notification_value/1`; rule 5 avoids
+  the word for silencing everything). It pushes the `:notifications` page:
+  heading "Notifications for " plus the masked, prefixed name, then a
+  radiogroup labelled by that heading with three `role="radio"` buttons,
+  each described by its meaning line (rule 6). The meaning lines are the
+  router's contract (rule 2) and must change with it. The selected radio is
+  neutral base-content, never primary (m1). A choice applies at once and
+  closes the list (rule 1): on the sheet it pushes `close_space_sheet` then
+  `notification_mode_set`; on the panel `notification_mode_set` then
+  `details_back`. `NotificationModeHooks` writes it and arms the undo toast
+  (`notification_undo_toast/1`).
+
+  Toast copy: the Off line is verbatim from canvas rule 1. The Mentions and
+  All lines are DERIVED from their meaning lines (the canvas gives only the
+  Off example).
+
+  Named deviations from the canvas: a pressed row is base-200, not base-300,
+  because this file's contrast guard pins the sheet's press; and on desktop
+  the picker is a pushed page in the details panel, not a popover, because
+  one `sections/1` body serves both surfaces.
+
   Palette: the sheet is base-100, so a pressed row is base-200
   (`active:bg-base-200`). No hover utility on the phone. Labels are body
   (`text-base text-base-content`), previews and counts `text-sm text-subtle`.
@@ -122,6 +150,9 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   # Stage 4's Links & files segments: nil until a segment first shows.
   attr(:space_sheet_files, :any, default: nil)
   attr(:space_sheet_links, :any, default: nil)
+  # The viewer's own `chat_participants` row in the space (task 01a14a91):
+  # the Notifications row reads its `attention_mode`.
+  attr(:current_participant, :any, default: nil)
 
   @doc "The space sheet. The caller gates it on `@active_space && !@embedded`."
   def space_sheet(assigns) do
@@ -181,6 +212,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         scope_filter={@scope_filter}
         page_files={@space_sheet_files}
         page_links={@space_sheet_links}
+        current_participant={@current_participant}
       />
     </.sheet>
     """
@@ -207,6 +239,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   def page_title(:threads, _name), do: "Threads"
   def page_title(:goal, _name), do: "Goal"
   def page_title(:scope, _name), do: "Scope"
+  def page_title(:notifications, name), do: "Notifications for " <> name
   def page_title(_page, name), do: name
 
   # ── Sections: one body for the phone sheet and the desktop panel ──────
@@ -253,6 +286,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   attr(:scope_filter, :any, required: true)
   attr(:page_files, :any, default: nil)
   attr(:page_links, :any, default: nil)
+  attr(:current_participant, :any, default: nil)
   # Panel only (Burrow redesign 22 stage 4): the desktop Members and Agents
   # popovers, rendered right under their rows so the row is their anchor.
   # The sheet passes neither; its rows open the phone sheets.
@@ -292,6 +326,8 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       assigns
       |> assign(:title, page_title(assigns.page, assigns.name))
       |> assign(:scope_label, scope_label(assigns))
+      |> assign(:notification_mode_row?, notification_mode_row?(assigns.current_participant))
+      |> assign(:notification_mode, notification_mode(assigns.current_participant))
 
     ~H"""
     <p
@@ -340,6 +376,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
           )
         }
         aria-hidden={pick(@surface, "true", nil)}
+        id={@prefix <> "-page-heading"}
         data-role={@prefix <> "-title"}
       >
         {@title}
@@ -446,8 +483,18 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         preview={scope_preview(@scope_label, @scope_filter == @active_space_scope)}
         click={JS.push(page_event(@surface), value: %{page: "scope"})}
       />
-      <%!-- Notifications (task 01a14a91) goes here, once a per-space
-           notification setting exists for it to open. --%>
+      <%!-- Notifications (task 01a14a91, canvas 01a16962): the viewer's
+           own setting, apart from the channel-wide rows below (rule 7). --%>
+      <.sheet_row
+        :if={@notification_mode_row?}
+        surface={@surface}
+        role={@prefix <> "-notifications"}
+        icon="hero-bell"
+        label="Notifications"
+        preview={notification_value(@notification_mode)}
+        preview_body
+        click={JS.push(page_event(@surface), value: %{page: "notifications"})}
+      />
       <.sheet_row
         :if={@meetings_enabled && !@in_meeting && !@external?}
         surface={@surface}
@@ -542,6 +589,12 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       label={@scope_label}
       on?={@scope_filter == @active_space_scope}
       value={scope_value(assigns)}
+    />
+    <.notifications_page
+      :if={@page == :notifications and @notification_mode_row?}
+      surface={@surface}
+      prefix={@prefix}
+      mode={@notification_mode}
     />
     """
   end
@@ -1162,6 +1215,149 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   defp scope_value(assigns) do
     value = if !assigns.mask_names? && assigns.active_space_org, do: assigns.active_space_org.slug
     to_string(value || assigns.active_space_scope)
+  end
+
+  # ── Notifications (task 01a14a91 stage 3) ────────────────────────────
+
+  # Canvas 01a16962 nodes m2/m3: option, name, VERBATIM meaning line. The
+  # meaning lines are the router's contract (rule 2).
+  @notification_options [
+    {"all", "All", "Every message notifies you"},
+    {"mention", "Mentions", "Only @mentions of you and @here"},
+    {"off", "Off", "Only direct @mentions of you"}
+  ]
+
+  defp notification_mode_row?(%{participant_type: "user"}), do: true
+  defp notification_mode_row?(_participant), do: false
+
+  defp notification_mode(%{participant_type: "user", attention_mode: mode}), do: mode
+  defp notification_mode(_participant), do: nil
+
+  @doc """
+  The Notifications row's trailing value for an `attention_mode`: "All"
+  ("all", and the legacy "active", which notifies on every message too),
+  "Mentions", "Off", or nil for anything else ("heartbeat", unknown), when
+  the row shows no value and no radio is checked.
+  """
+  def notification_value(mode) when mode in ["all", "active"], do: "All"
+  def notification_value("mention"), do: "Mentions"
+  def notification_value("off"), do: "Off"
+  def notification_value(_mode), do: nil
+
+  # The radio a stored mode checks: "active" reads as All, as the row does.
+  defp checked_option("active"), do: "all"
+  defp checked_option(mode), do: mode
+
+  attr(:surface, :atom, required: true)
+  attr(:prefix, :string, required: true)
+  attr(:mode, :any, required: true)
+
+  # The picker (I2-I7): the back row's heading names it, the radiogroup is
+  # labelled by that heading, each radio is described by its meaning line.
+  # A choice applies at once and closes the list; there is no Save.
+  defp notifications_page(assigns) do
+    assigns =
+      assigns
+      |> assign(:options, @notification_options)
+      |> assign(:checked, checked_option(assigns.mode))
+
+    ~H"""
+    <div
+      class="flex flex-col pb-2"
+      role="radiogroup"
+      aria-labelledby={@prefix <> "-page-heading"}
+      data-role={@prefix <> "-page"}
+      data-page="notifications"
+    >
+      <button
+        :for={{value, label, meaning} <- @options}
+        type="button"
+        role="radio"
+        aria-checked={to_string(@checked == value)}
+        aria-describedby={@prefix <> "-notifications-" <> value <> "-meaning"}
+        phx-click={choose_notification(@surface, value)}
+        data-role={@prefix <> "-notifications-option"}
+        data-mode={value}
+        class={
+          pick(
+            @surface,
+            "flex min-h-11 w-full items-center gap-3 px-4 py-2 text-left active:bg-base-200 focus-visible-ring",
+            DetailsPanel.paint(:switch)
+          )
+        }
+      >
+        <span
+          data-role={@prefix <> "-notifications-radio"}
+          class={[
+            "flex size-5 shrink-0 items-center justify-center rounded-full border-2",
+            if(@checked == value, do: "border-base-content", else: "border-subtle")
+          ]}
+          aria-hidden="true"
+        >
+          <span :if={@checked == value} class="size-2.5 rounded-full bg-base-content"></span>
+        </span>
+        <span class="flex min-w-0 flex-1 flex-col">
+          <span class="text-[15px] text-base-content">{label}</span>
+          <span
+            id={@prefix <> "-notifications-" <> value <> "-meaning"}
+            class="text-[13px] text-subtle"
+          >
+            {meaning}
+          </span>
+        </span>
+      </button>
+    </div>
+    """
+  end
+
+  defp choose_notification(:sheet, mode),
+    do: JS.push("close_space_sheet") |> JS.push("notification_mode_set", value: %{mode: mode})
+
+  defp choose_notification(:panel, mode),
+    do: JS.push("notification_mode_set", value: %{mode: mode}) |> JS.push("details_back")
+
+  @doc """
+  The toast after a Notifications choice: what will notify you now, and
+  Undo. Copy per mode: the Off line is verbatim from canvas 01a16962 rule 1;
+  the Mentions and All lines are derived from their meaning lines.
+  """
+  def notification_toast_text(name, "off"), do: name <> ": only direct @mentions will notify you"
+
+  def notification_toast_text(name, "mention"),
+    do: name <> ": only @mentions of you and @here will notify you"
+
+  def notification_toast_text(name, "all"), do: name <> ": every message will notify you"
+
+  attr(:undo, :map, required: true)
+
+  @doc """
+  The Notifications undo toast (`NotificationModeHooks`' `@notification_undo`),
+  rendered at the ChatLive template root on the phone and desktop alike.
+  base-100, the edge hairline and base-content ink, never primary. On the
+  phone it clears the bottom nav and the safe area.
+  """
+  def notification_undo_toast(assigns) do
+    ~H"""
+    <div
+      id="notification-undo-toast"
+      data-role="notification-undo-toast"
+      role="status"
+      class="fixed bottom-[calc(env(safe-area-inset-bottom)+1.5rem+var(--bottom-nav-height,0px))] left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center gap-3 rounded-box border border-edge bg-base-100 py-1 pl-4 pr-1 text-sm text-base-content shadow-md lg:bottom-6 lg:w-auto"
+    >
+      <p class="min-w-0 flex-1" data-role="notification-undo-text">
+        {notification_toast_text(@undo.name, @undo.mode)}
+      </p>
+      <button
+        :if={@undo.undoable?}
+        type="button"
+        phx-click="notification_mode_undo"
+        data-role="notification-undo-button"
+        class="min-h-11 shrink-0 rounded-box px-3 font-semibold text-base-content active:bg-base-200 focus-visible-ring"
+      >
+        Undo
+      </button>
+    </div>
+    """
   end
 
   attr(:surface, :atom, required: true)
