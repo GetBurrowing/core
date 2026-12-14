@@ -7,7 +7,7 @@
  *        agent.logs                   {agent_id, lines, ref}
  *        agent.pane                   {agent_id, lines, ref}              read only (pane.ts)
  *        agent.file_read              {agent_id, key, ref}                one file, redacted (files.ts)
- *        agent.check_auth             {agent_id, ref}                     does its API key work? (auth.ts)
+ *        agent.check_auth             {agent_id, ref}                     does its API key / sign-in work? (auth.ts)
  *        agent.claude_login_start     {agent_id, ref}                     start its own `claude auth login` (claude_login.ts)
  *        agent.claude_login_code      {agent_id, ref, code}               the owner's pasted code, to that login's stdin only
  *        agent.claude_logout          {agent_id, ref}                     `claude auth logout` as the agent
@@ -43,7 +43,11 @@
  *
  * An agent whose key a check found `rejected` reads `needs_login` (detail
  * `auth_error`) until its next start, which is the only thing that can give
- * it a new key.
+ * it a new key. A subscription-login Claude Code agent whose PANE a check
+ * found showing an auth error (auth.ts `paneAuthFailure`) reads the same,
+ * but not stickily: every observation re-reads its pane and it returns to
+ * `running` once the error is no longer the last turn (the owner ran
+ * `/login`, or a later turn succeeded).
  *
  * The host REPORTS its profile (`AGENT_HOST_PROFILE`, set by packaging); core
  * displays it and never branches on it.
@@ -67,13 +71,13 @@ import {
   type Observation,
   type StartCommand,
 } from "./agents.ts";
-import { checkApiKey, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
+import { authHeaders, checkApiKey, paneAuthFailure, PANE_AUTH_LINES, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
 import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.ts";
 import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
-import { agentPane, redactSandboxedOutput } from "./pane.ts";
+import { agentPane, captureArgv, redactSandboxedOutput } from "./pane.ts";
 import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
-import { assertNoSecretsInArgv } from "./exec.ts";
+import { assertNoSecretsInArgv, type Runner } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
 import type { Payload } from "./phoenix.ts";
 
@@ -100,6 +104,12 @@ export class Host {
   private readonly queues = new Map<string, Promise<void>>();
   /** Agents whose API key a check found rejected since their last start. */
   private readonly authRejected = new Set<string>();
+  /**
+   * Subscription-login agents whose pane a check found showing an auth error.
+   * Not sticky: {@link observe} re-reads the pane and drops the agent once
+   * the error is no longer the last turn.
+   */
+  private readonly paneRejected = new Set<string>();
 
   constructor(
     private readonly deps: AgentsDeps,
@@ -171,9 +181,17 @@ export class Host {
     }
   }
 
-  /** What the host reports: the unit and status file, then a rejected key on top. */
+  /** What the host reports: the unit and status file, then a rejected key or sign-in on top. */
   async observe(agentId: string): Promise<Observation> {
-    return withAuth(await observeAgent(this.deps, agentId), this.authRejected.has(agentId));
+    const o = await observeAgent(this.deps, agentId);
+    if (this.paneRejected.has(agentId) && (await this.paneFailure(agentId)) === null) this.paneRejected.delete(agentId);
+    return withAuth(o, this.authRejected.has(agentId) || this.paneRejected.has(agentId));
+  }
+
+  /** The auth error the agent's pane shows, or null (also when it cannot be read). Pane text stays here. */
+  private async paneFailure(agentId: string): Promise<string | null> {
+    const pane = this.auth.readPane ? await this.auth.readPane(agentId) : await capturePane(this.deps.runner, agentId);
+    return pane === null ? null : paneAuthFailure(pane);
   }
 
   /** Serialise work per agent. */
@@ -229,6 +247,7 @@ export class Host {
     }
     // A start is the only way an agent gets a new key: forget the old verdict.
     this.authRejected.delete(cmd.agent_id);
+    this.paneRejected.delete(cmd.agent_id);
     await this.report({ agent_id: cmd.agent_id, state: "starting", detail: null, files_applied: null }, true);
     try {
       await this.restartDeps.startAgent(this.deps, cmd);
@@ -357,20 +376,36 @@ export class Host {
    * core's no-reply watchdog asks whether the agent's key still works. The
    * answer goes back first; a rejected key then changes the observed state
    * (needs_login), which is reported as any change is.
+   *
+   * A Claude Code agent on a subscription login has no key to check
+   * (`checkApiKey` says `unknown`): its pane is read instead (auth.ts
+   * `paneAuthFailure`), and an auth error there is `rejected`. The result
+   * enum is unchanged, so an older core reads the answer as it always has.
+   * The log names the matched constant, never a pane line.
    */
   handleCheckAuth(payload: Payload): Promise<void> {
     const { agent_id: agentId, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return Promise.resolve();
     return this.enqueue(agentId, async () => {
       const env = this.auth.readEnv(agentId);
-      const result =
-        env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
-          ? piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId))
-          : await checkApiKey(env, this.auth.fetch);
-      this.deps.log(`agent ${agentId}: API key check: ${result}`);
+      let result: AuthResult;
+      let paneError: string | null = null;
+      if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
+        result = piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId));
+      } else {
+        result = await checkApiKey(env, this.auth.fetch);
+        if (result === "unknown" && subscriptionClaude(env)) {
+          paneError = await this.paneFailure(agentId);
+          if (paneError !== null) result = "rejected";
+        }
+      }
+      if (paneError !== null) this.deps.log(`agent ${agentId}: sign-in check: rejected (${paneError})`);
+      else if (subscriptionClaude(env)) this.deps.log(`agent ${agentId}: sign-in check: ${result}`);
+      else this.deps.log(`agent ${agentId}: API key check: ${result}`);
       await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
       if (result === "rejected") {
-        this.authRejected.add(agentId);
+        if (paneError !== null) this.paneRejected.add(agentId);
+        else this.authRejected.add(agentId);
         await this.report(await this.observe(agentId));
       }
     });
@@ -444,6 +479,26 @@ export interface AuthDeps {
   fetch: Fetch;
   /** The sandboxed harness's status file (agents.ts readPiStatus). */
   readPiStatus?(agentId: string): PiStatus | null;
+  /** Test seam: the agent's raw pane text, or null. Default: {@link capturePane} through the host's runner. */
+  readPane?(agentId: string): Promise<string | null>;
+}
+
+/**
+ * A Claude Code agent on its own subscription login: not Codex, not the
+ * sandboxed harness, and no ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN in its
+ * env (runner.ts runs Claude Code when no other harness is named). Pure.
+ */
+export function subscriptionClaude(env: Record<string, string> | null): boolean {
+  if (env === null) return false;
+  const harness = env.BURROW_AGENT_HARNESS;
+  if (harness === "codex" || harness === SANDBOXED_HARNESS) return false;
+  return authHeaders(env) === null;
+}
+
+/** The last {@link PANE_AUTH_LINES} lines of the agent's pane, raw, or null. Never leaves the host. */
+export async function capturePane(runner: Runner, agentId: string): Promise<string | null> {
+  const r = await runner.run(captureArgv(agentId, PANE_AUTH_LINES));
+  return r.exitCode === 0 ? r.stdout : null;
 }
 
 export const liveAuthDeps: AuthDeps = {

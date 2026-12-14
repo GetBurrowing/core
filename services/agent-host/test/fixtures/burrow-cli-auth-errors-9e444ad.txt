@@ -1,0 +1,7 @@
+# burrow-cli commit 9e444ad, src/claude_login.ts AUTH_ERRORS, one string per line
+Invalid API key · Fix external API key
+Invalid auth token · Fix external auth token
+Not logged in · Please run /login
+Authentication required · Sign in again to continue
+OAuth token revoked · Please run /login
+Login expired · Please run /login
