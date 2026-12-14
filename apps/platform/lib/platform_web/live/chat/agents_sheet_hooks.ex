@@ -112,8 +112,11 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
   participant list (`Chat.list_participants/1`). Rules, in order:
 
     1. No state, or the master switch is off: nil.
-    2. A one-to-one agent DM (`kind: "dm"` with exactly one user and one
-       agent participant): nil. The participant count decides, not the kind.
+    2. A one-to-one agent DM: nil. That is a `kind: "dm"` space where the
+       number of distinct human user ids is exactly 1 and the number of
+       distinct agent participants is exactly 1. Rows of any other type
+       (the per-space TaskRouter `system` participant, for one) are ignored.
+       The participant count decides, not the kind.
     3. The target is the same last-or-sole rule `resolve_armable/2` uses, but
        over EVERY agent, silenced included, so the slashed eye stays on the
        agent it silenced. No target (including several agents with nobody
@@ -161,12 +164,22 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooks do
     end
   end
 
+  # Counted positively (exactly one distinct "user" id and exactly one
+  # distinct "agent" id) rather than by excluding "system": an exclusion list
+  # silently readmits the next participant type someone adds.
   defp one_to_one_agent_dm?(%{kind: "dm"}, participants) do
-    types = Enum.map(participants || [], & &1.participant_type)
-    Enum.sort(types) == ["agent", "user"]
+    participants = participants || []
+    distinct_ids(participants, "user") == 1 and distinct_ids(participants, "agent") == 1
   end
 
   defp one_to_one_agent_dm?(_space, _participants), do: false
+
+  defp distinct_ids(participants, type) do
+    participants
+    |> Enum.filter(&(&1.participant_type == type))
+    |> Enum.uniq_by(& &1.participant_id)
+    |> length()
+  end
 
   # The space's remembered last agent if it is still in `agents` (the ghost
   # guard: the store can name a deleted participant), else the sole agent,

@@ -139,6 +139,49 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooksTest do
                nil
     end
 
+    test "one-to-one agent DM with a system participant row -> nil", %{space_id: space_id} do
+      # The per-space TaskRouter participant is a "system" row; it is not a
+      # person and must not turn a one-to-one DM into a group.
+      only = agent("Only")
+      participants = [user("Alex"), only, system()]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               nil
+    end
+
+    test "two rows for ONE user plus one agent -> nil", %{space_id: space_id} do
+      only = agent("Only")
+      alex = user("Alex")
+      duplicate = %{alex | id: Ecto.UUID.generate()}
+      participants = [alex, duplicate, only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               nil
+    end
+
+    test "dm with two distinct people, an agent and a system row -> eye", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), user("Ada"), only, system()]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               eye(only, false, [])
+    end
+
+    test "dm with one person and two agents -> eye on the last agent", %{space_id: space_id} do
+      first = agent("Archivist")
+      last = agent("Zephyr")
+      participants = [user("Alex"), first, last]
+
+      ActiveAgentStore.set_active(space_id, last.id)
+      ActiveAgentStore.clear_active(space_id)
+
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "dm"),
+               state([first, last]),
+               participants
+             ) == eye(last, false, ["Archivist"])
+    end
+
     test "group DM with two people and an agent -> eye", %{space_id: space_id} do
       only = agent("Only")
       participants = [user("Alex"), user("Ada"), only]
@@ -272,6 +315,15 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooksTest do
       participant_type: "agent",
       participant_id: Ecto.UUID.generate(),
       display_name: display_name
+    }
+  end
+
+  defp system do
+    %{
+      id: Ecto.UUID.generate(),
+      participant_type: "system",
+      participant_id: Ecto.UUID.generate(),
+      display_name: "System"
     }
   end
 

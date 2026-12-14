@@ -99,6 +99,20 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
     participant
   end
 
+  # The per-space TaskRouter participant shape (`ExecutionSpace`), inserted
+  # directly so the test does not depend on the orchestration context.
+  defp add_system(space) do
+    {:ok, participant} =
+      Chat.add_participant(space.id, %{
+        participant_type: "system",
+        participant_id: Ecto.UUID.generate(),
+        display_name: "System",
+        joined_at: DateTime.utc_now()
+      })
+
+    participant
+  end
+
   defp live_at(conn, user, space) do
     conn = init_test_session(conn, current_user_id: user.id)
 
@@ -177,6 +191,44 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       assert has_element?(view, "[data-role=space-title]")
       refute has_element?(view, @eye)
       refute has_element?(view, "[data-role=listening-eye-caption]")
+    end
+
+    # The per-space TaskRouter participant is a "system" row; production showed
+    # a one-to-one DM carrying one, and the eye rendered there.
+    test "one-to-one agent DM with a system participant -> no eye", %{conn: conn} do
+      %{user: user, space: space} = seeded(conn, "dm", ["Ada"])
+      add_system(space)
+
+      types = space.id |> Chat.list_participants() |> Enum.map(& &1.participant_type)
+      assert Enum.sort(types) == ["agent", "system", "user"]
+
+      view = live_at(conn, user, space)
+
+      assert has_element?(view, "[data-role=space-title]")
+      assert has_element?(view, "[data-role=main-head]")
+      assert count(view, @eye) == 0
+      assert count(view, @phone) == 0
+      assert count(view, @desktop) == 0
+      refute has_element?(view, "[data-role=listening-eye-caption]")
+    end
+
+    test "DM with two distinct humans and one agent -> eye", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "dm", ["Ada"])
+      add_user(space, insert_user("second"))
+      view = live_at(conn, user, space)
+
+      assert count(view, @eye) == 2
+      assert count(view, @phone) == 1
+      assert count(view, @desktop) == 1
+      assert attr(view, @eye, "phx-value-participant_id") == [ada.id, ada.id]
+    end
+
+    test "channel with one human and one agent -> eye", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "channel", ["Ada"])
+      view = live_at(conn, user, space)
+
+      assert count(view, @eye) == 2
+      assert attr(view, @eye, "phx-value-participant_id") == [ada.id, ada.id]
     end
 
     test "group DM with two people and an agent -> eye", %{conn: conn} do
@@ -367,6 +419,44 @@ defmodule PlatformWeb.ChatLiveListeningEyeTest do
       assert desktop_caption(view) == "· Bo listening"
       ActiveAgentStore.clear_active(space.id)
     end
+  end
+
+  describe "live updates in a one-to-one DM with a system participant" do
+    test "stays eyeless after agent_attention_changed and active_agent_changed", %{conn: conn} do
+      %{user: user, space: space, agents: [ada]} = seeded(conn, "dm", ["Ada"])
+      add_system(space)
+      view = live_at(conn, user, space)
+
+      assert has_element?(view, "[data-role=space-title]")
+      assert count(view, @eye) == 0
+
+      # {:agent_attention_changed, _}
+      {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, ada.id, true)
+      assert silenced_in_attention?(view, ada)
+      assert count(view, @eye) == 0
+
+      {:ok, _} = Chat.set_agent_silenced({:user, user.id}, space.id, ada.id, false)
+      refute silenced_in_attention?(view, ada)
+      assert count(view, @eye) == 0
+
+      # {:active_agent_changed, _, _}
+      ActiveAgentStore.set_active(space.id, ada.id)
+      assert count(view, @eye) == 0
+      assert count(view, @phone) == 0
+      assert count(view, @desktop) == 0
+      ActiveAgentStore.clear_active(space.id)
+      assert count(view, @eye) == 0
+    end
+  end
+
+  # Positive control for the broadcast path: the LiveView's own attention
+  # assign moved, so the handler ran and recomputed the eye.
+  defp silenced_in_attention?(view, participant) do
+    _ = render(view)
+
+    :sys.get_state(view.pid).socket.assigns.agent_attention.agents
+    |> Enum.find(&(&1.participant_id == participant.id))
+    |> Map.fetch!(:silenced)
   end
 
   # ── Stage 3: the click ───────────────────────────────────────────────
