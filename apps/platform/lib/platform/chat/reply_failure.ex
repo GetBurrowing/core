@@ -849,7 +849,7 @@ defmodule Platform.Chat.ReplyFailure do
   # Every notice is a `system` message from the space's system participant,
   # in the thread of the message it answers.
   defp post_system_line(%Message{} = message, content, metadata) do
-    with {:ok, system} <- ExecutionSpace.ensure_system_participant(message.space_id) do
+    with {:ok, system} <- system_participant(message.space_id) do
       Chat.post_message(%{
         space_id: message.space_id,
         thread_id: message.thread_id,
@@ -858,6 +858,19 @@ defmodule Platform.Chat.ReplyFailure do
         content: content,
         metadata: metadata
       })
+    end
+  end
+
+  # `ensure_system_participant/1` is a read then an insert. Two notices posted
+  # at once in a space that has no system participant yet (two waiting
+  # messages told at the same watchdog check, task 01a27560 stage 2) race on
+  # that insert, and the loser's unique-constraint error would drop its
+  # notice with the message already claimed, so it would never be posted.
+  # The winner's row exists by then: read it again once.
+  defp system_participant(space_id) do
+    case ExecutionSpace.ensure_system_participant(space_id) do
+      {:ok, _participant} = ok -> ok
+      {:error, _reason} -> ExecutionSpace.ensure_system_participant(space_id)
     end
   end
 

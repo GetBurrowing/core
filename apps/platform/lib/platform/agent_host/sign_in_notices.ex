@@ -10,9 +10,9 @@ defmodule Platform.AgentHost.SignInNotices do
   `needs_login` whose detail is `auth_error` (a credential that worked and
   then failed), and from every inventory that reports an agent that way;
   it calls `resolve/1` on a transition out of `needs_login` to `running`, and
-  from every inventory that reports the agent `running`. First-run login
-  steps (`login`, `login_method`, `login_url`, `not_logged_in`,
-  `device_code`) are setup, not expiry, and never reach here.
+  from every inventory that reports the agent `running`. A first-run login
+  step (any other `needs_login` detail) is setup, not expiry, and never
+  reaches here.
 
     * **Once per episode.** An admin who already holds a live (undismissed)
       row for the agent (`Platform.Inbox.active_source_row?/3`) is skipped.

@@ -17,6 +17,8 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
   """
   use PlatformWeb.ChannelCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Platform.Accounts.User
   alias Platform.AgentHost
@@ -318,6 +320,60 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
       # POSITIVE CONTROL: an addressed message inside the same window is told.
       assert {:ok, _} = ReplyFailure.notify(context.(post.("@bea hi"), :mention), :needs_login)
       assert length(notices(space)) == 2
+    end
+
+    # Task 01a27560 stage 2: N messages waiting on one agent can be told at
+    # the same check. The first notices in a space race to create its system
+    # participant; the loser's notice used to be dropped with its message
+    # already claimed, so it was never posted (seen as a flake of the
+    # recheck test). Mutant: drop the re-read in `system_participant/1`.
+    test "notices posted at once in a space with no system participant are all posted", ctx do
+      %{channel: channel, agent: agent, space: space, user: user, agent_p: agent_p} = ctx
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+
+      refute Repo.exists?(
+               from(p in Platform.Chat.Participant,
+                 where: p.space_id == ^space.id and p.participant_type == "system"
+               )
+             )
+
+      messages =
+        for i <- 1..8 do
+          {:ok, message} =
+            Chat.post_message(%{
+              space_id: space.id,
+              participant_id: user.id,
+              content_type: "text",
+              content: "@bea question #{i}"
+            })
+
+          message
+        end
+
+      parent = self()
+
+      tasks =
+        for message <- messages do
+          Task.async(fn ->
+            send(parent, {:ready, self()})
+
+            receive do
+              :go -> :ok
+            end
+
+            ReplyFailure.notify(
+              %{agent: agent, message: message, agent_participant: agent_p, reason: :mention},
+              :needs_login
+            )
+          end)
+        end
+
+      for _ <- tasks, do: assert_receive({:ready, _}, 2_000)
+      for task <- tasks, do: send(task.pid, :go)
+      results = Enum.map(tasks, &Task.await(&1, 10_000))
+
+      assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
+      assert length(notices(space)) == 8
     end
 
     test "POSITIVE CONTROL: an agent observed running is not refused", ctx do
