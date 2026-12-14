@@ -10,8 +10,10 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
       renders. It also writes `:current_participant` after a change.
     * Events:  `"notification_mode_set"` (`mode`) and `"notification_mode_undo"`.
     * Info:    `{:notification_undo_expired, ref}` (halted) and `:sidebar_changed`
-      (re-reads the viewer's own row for the space on screen, then CONTINUES
-      so ChatLive's own handler still runs).
+      (re-reads the viewer's own row for the space on screen and
+      `:muted_space_ids`, then CONTINUES so ChatLive's own handler still runs).
+    * After this session's own set or undo it also re-reads `:muted_space_ids`
+      (stage 4's Chat list marker).
 
   ## Own row only
 
@@ -80,7 +82,8 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
     end
   end
 
-  defp handle_info(:sidebar_changed, socket), do: {:cont, refresh_participant(socket)}
+  defp handle_info(:sidebar_changed, socket),
+    do: {:cont, socket |> refresh_participant() |> refresh_muted()}
 
   defp handle_info(_msg, socket), do: {:cont, socket}
 
@@ -101,6 +104,7 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
           {:ok, participant} ->
             socket
             |> assign(:current_participant, participant)
+            |> refresh_muted()
             |> arm_undo(space.id, previous, participant.attention_mode)
 
           {:error, _reason} ->
@@ -118,6 +122,7 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
           {:ok, participant} ->
             socket
             |> maybe_assign_participant(participant)
+            |> refresh_muted()
             |> assign(:notification_undo, nil)
 
           {:error, _reason} ->
@@ -155,6 +160,19 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
       assign(socket, :current_participant, participant)
     else
       _ -> socket
+    end
+  end
+
+  # The Chat list's Off markers (task 01a14a91 stage 4): re-read after this
+  # session's own set or undo, so the acting tab does not wait for its own
+  # broadcast, and on every `:sidebar_changed`.
+  defp refresh_muted(socket) do
+    case socket.assigns[:user_id] do
+      user_id when is_binary(user_id) ->
+        assign(socket, :muted_space_ids, Chat.muted_space_ids_for_user(user_id))
+
+      _ ->
+        socket
     end
   end
 
