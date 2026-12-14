@@ -294,7 +294,12 @@ defmodule PlatformWeb.ChatLiveNotificationModeTest do
     org = Tenancy.get_org_by_slug("vandelay-ind")
 
     {:ok, channel} =
-      Chat.create_space(%{name: @org, slug: "vandelay-ind", kind: "channel", org_id: org && org.id})
+      Chat.create_space(%{
+        name: @org,
+        slug: "vandelay-ind",
+        kind: "channel",
+        org_id: org && org.id
+      })
 
     seat_user(channel, user)
     channel
