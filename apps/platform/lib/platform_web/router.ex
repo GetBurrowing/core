@@ -1118,6 +1118,10 @@ defmodule PlatformWeb.Router do
       live("/control/:agent_slug", ControlCenterLive, :show)
       # Task 01a17b1c stage 5: the agent's configuration files and session strip.
       live("/control/:agent_slug/config", AgentConfigLive, :show)
+      # Issue #405: sign any Claude Code agent in with a Claude Pro or Max
+      # plan, the same two steps as /setup/connect-ai does for Burrow. The
+      # view checks `NativeAgents.can_manage?/2` and the harness on mount.
+      live("/control/:agent_slug/claude-login", AgentClaudeLoginLive, :show)
       # Task 01a17b17 stage 3: the owner's remote terminal. Keyed by runtime id
       # so a direct URL for someone else's runtime reaches the same refusal
       # core's channel gives.
