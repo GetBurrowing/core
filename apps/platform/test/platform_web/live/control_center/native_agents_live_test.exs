@@ -249,6 +249,35 @@ defmodule PlatformWeb.ControlCenter.NativeAgentsLiveTest do
              )
     end
 
+    # Burrow signs in with a Claude plan on Connect your AI, so its Log in goes
+    # there, not to a detail page that may already be open (legacypie,
+    # 2026-12-14: the owner clicked Log in with Burrow selected and nothing
+    # changed on screen). Mutant: make `login_path/1` always return the detail
+    # path → this fails while "the needs_login row keeps only an https login
+    # page" (a non-Burrow agent, still sent to its detail) stays green.
+    test "Burrow's Log in goes straight to Connect your AI", %{conn: conn, owner: owner} do
+      join_host!()
+      {:ok, burrow} = Platform.Agents.Burrow.ensure(owner.id, "claude_code")
+      assert Platform.Agents.Burrow.burrow?(burrow)
+
+      observe!(burrow, "needs_login", %{"login" => %{"step" => "login_method"}})
+
+      {:ok, view, html} = live(as(conn, owner), ~p"/control")
+
+      assert row_state(html, burrow.slug) == "needs_login"
+
+      assert has_element?(
+               view,
+               ~s{#agent-row-#{burrow.slug} a[data-role=row-action][href="/setup/connect-ai"]},
+               "Log in"
+             )
+
+      refute has_element?(
+               view,
+               ~s{#agent-row-#{burrow.slug} a[data-role=row-action][href="/control/#{burrow.slug}"]}
+             )
+    end
+
     test "no host connected: a running-desired agent reads Host offline, with no button", %{
       conn: conn,
       owner: owner

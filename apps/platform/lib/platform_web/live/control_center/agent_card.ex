@@ -16,6 +16,7 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
   use Phoenix.Component
   use PlatformWeb, :verified_routes
 
+  alias Platform.Agents.Burrow
   alias PlatformWeb.ControlCenter.NativeStatus
 
   attr :agent, :map, required: true
@@ -30,6 +31,7 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
       assigns
       |> assign(:view, NativeStatus.row(assigns.agent))
       |> assign(:meta, NativeStatus.meta_line(assigns.agent))
+      |> assign(:login_path, login_path(assigns.agent))
 
     ~H"""
     <article
@@ -87,6 +89,7 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
         view={@view}
         agent={@agent}
         can_manage?={@can_manage?}
+        login_path={@login_path}
       />
     </article>
     """
@@ -133,6 +136,8 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
   attr :view, :map, required: true
   attr :agent, :map, required: true
   attr :can_manage?, :boolean, required: true
+  # Where Log in goes (`login_path/1`); only the :log_in action reads it.
+  attr :login_path, :string, required: true
 
   defp row_action(%{view: %{action: :starting}} = assigns) do
     ~H"""
@@ -148,15 +153,22 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
     """
   end
 
-  # Log in opens the agent's detail page, where the login steps live (stage
-  # 6). It never links to the login page the host reported: that page ends in
-  # a code meant to be typed back into the CLI, which Burrow must not relay,
-  # so it would be a dead end.
+  # Log in opens where the sign-in actually happens. For Burrow that is
+  # Connect your AI (`/setup/connect-ai`), the one screen that signs in with
+  # a Claude Pro or Max plan; for every other native agent it is the detail
+  # page, where the login steps live (stage 6). It never links to the login
+  # page the host reported: that page ends in a code meant to be typed back
+  # into the CLI, which Burrow must not relay, so it would be a dead end.
+  #
+  # The button used to `patch` to Burrow's detail page for Burrow too. With
+  # Burrow already the selected agent, that patch changed nothing on screen,
+  # and the owner read the button as dead (legacypie, 2026-12-14; the same
+  # lesson as `ReplyFailureRow.action_path/2` on 2026-11-11).
   defp row_action(%{view: %{action: :log_in}} = assigns) do
     ~H"""
     <.link
       :if={@can_manage?}
-      patch={~p"/control/#{@agent.slug}"}
+      navigate={@login_path}
       data-role="row-action"
       class="btn btn-primary btn-sm w-20 shrink-0"
     >
@@ -202,5 +214,10 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
       Restart
     </button>
     """
+  end
+
+  defp login_path(entry) do
+    agent = Map.get(entry, :agent)
+    if Burrow.burrow?(agent), do: ~p"/setup/connect-ai", else: ~p"/control/#{entry.slug}"
   end
 end
