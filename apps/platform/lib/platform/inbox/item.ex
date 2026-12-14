@@ -76,13 +76,19 @@ defmodule Platform.Inbox.Item do
   # links to `/admin/updates#held`. Sent once per held release and then
   # changed in place (`Platform.Inbox.update_by_source/3`) as the hold is
   # replaced, applied, or a try fails. Acknowledged on open.
-  @kinds ~w(chat_mention task_plan_review review_request_pending meeting_starting meeting_invited meeting_cancelled task_sponsor_assigned lifecycle_step_failed briefing meeting_briefing ux_decision mailbox_reassigned mail_priority content_report update_held)
+  # `agent_sign_in_expired` (task 01a27560 stage 3) tells each root-org admin
+  # that a native agent's Claude sign-in failed and needs renewing
+  # (`Platform.AgentHost.SignInNotices`), with `source_type: "agent_sign_in"`
+  # and `source_id` = the agent id. It links to the agent's sign-in screen.
+  # One row per admin per episode; dismissed when the sign-in is renewed.
+  # Listed on open.
+  @kinds ~w(chat_mention task_plan_review review_request_pending meeting_starting meeting_invited meeting_cancelled task_sponsor_assigned lifecycle_step_failed briefing meeting_briefing ux_decision mailbox_reassigned mail_priority content_report update_held agent_sign_in_expired)
   # `task_review` is the per-task rollup source for review-gate attention rows:
   # one durable row per (sponsor, task) regardless of how many review requests
   # the task fans out (see `Platform.Tasks.ReviewRequests`). Kept distinct from
   # the plain `task` source so a rollup dismissal never touches a
   # `task_sponsor_assigned` / `task_plan_review` row that shares the task id.
-  @source_types ~w(chat_message task review_request meeting task_review briefing meeting_briefing ux_finding mail_account mail_triage_item content_report update_hold)
+  @source_types ~w(chat_message task review_request meeting task_review briefing meeting_briefing ux_finding mail_account mail_triage_item content_report update_hold agent_sign_in)
 
   # `inbox_items.title` is `varchar(255)` (`add(:title, :string)` in
   # `20260723185711_create_inbox_items.exs`). Producers build titles as a

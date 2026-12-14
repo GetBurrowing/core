@@ -99,7 +99,11 @@ defmodule Platform.Inbox do
   # question is reading it, and the row stays until it is answered
   # (`Platform.Ux.Decisions.answer/4` dismisses it) or dismissed. NOT an
   # approval, so never in `@action_kinds`.
-  @listed_on_open ~w(briefing meeting_briefing ux_decision)
+  # `agent_sign_in_expired` (task 01a27560 stage 3) is listed on open too:
+  # the renewal dismisses it (`Platform.AgentHost.SignInNotices.resolve/1`),
+  # and a row cleared by merely opening it would let the next report of the
+  # same episode send it again (its dedupe reads live rows).
+  @listed_on_open ~w(briefing meeting_briefing ux_decision agent_sign_in_expired)
 
   # The inbox kinds an EXTERNAL viewer has a destination for on their surface.
   # A new kind is excluded by default: the rule holds without anyone
@@ -200,6 +204,10 @@ defmodule Platform.Inbox do
   # and `restrict_sources/2` leaves an `update_hold` row listed for them.
   def resource_for("update_hold", _id), do: nil
 
+  # A sign-in renewal notice (task 01a27560 stage 3) has none either: its
+  # recipients are the install's root-org admins, picked when it is sent.
+  def resource_for("agent_sign_in", _id), do: nil
+
   def resource_for(_, _), do: nil
 
   defp resource_id(schema, id, field, type) do
@@ -225,11 +233,13 @@ defmodule Platform.Inbox do
   # a row AND a notification.
   # `update_held` (task 01a24683 stage 2): a held update reaches the root-org
   # admins the same way, once per held release.
+  # `agent_sign_in_expired` (task 01a27560 stage 3): an agent's failed
+  # sign-in reaches the root-org admins the same way, once per episode.
   # A runtime plugin's kind that declares `push: true` pushes too (task
   # 01a25b38 stage 3). Those are read per call from the plugins that are on,
   # never captured here: a plugin switched off, or updated to stop pushing,
   # must stop pushing at once.
-  @push_kinds ~w(task_plan_review review_request_pending content_report update_held)
+  @push_kinds ~w(task_plan_review review_request_pending content_report update_held agent_sign_in_expired)
 
   @doc """
   The inbox kinds `emit/1` also pushes (both transports, one notification):

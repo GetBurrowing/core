@@ -64,7 +64,7 @@ defmodule Platform.AgentHost.Reconciler do
 
   require Logger
 
-  alias Platform.AgentHost.{LoginCode, State}
+  alias Platform.AgentHost.{LoginCode, SignInNotices, State}
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents, NativeLogin}
   alias Platform.Federation
   alias Platform.Role.Peer
@@ -86,9 +86,27 @@ defmodule Platform.AgentHost.Reconciler do
   @spec host_joined(pid(), map()) :: :ok | {:error, :already_connected}
   def host_joined(pid, meta \\ %{}), do: GenServer.call(server(), {:host_joined, pid, meta})
 
-  @doc "The host's full report: its profile and every agent it runs."
+  @doc """
+  The host's full report: its profile and every agent it runs.
+
+  The admins' sign-in renewal notice is applied from every inventory, from
+  the CALLER's process (task 01a27560 stage 3): an agent reported
+  `needs_login` with detail `auth_error` is delivered (deduped by its Inbox
+  rows), an agent reported `running` is resolved.
+  """
   @spec inventory(pid(), map()) :: :ok | {:error, :not_host}
-  def inventory(pid, payload), do: GenServer.call(server(), {:inventory, pid, payload})
+  def inventory(pid, payload) do
+    result = GenServer.call(server(), {:inventory, pid, payload})
+
+    if result == :ok do
+      for %{"agent_id" => agent_id} = agent when is_binary(agent_id) <-
+            List.wrap(payload["agents"]) do
+        sign_in_notice(agent_id, nil, agent)
+      end
+    end
+
+    result
+  end
 
   @doc """
   One agent's observed state changed.
@@ -98,6 +116,12 @@ defmodule Platform.AgentHost.Reconciler do
   (`Platform.Chat.ReplyFailure.notify_pending/1`), posted from the CALLER's
   process after the state is recorded, so a slow post never holds this
   server (stage 7).
+
+  On a transition into `needs_login` with detail `auth_error` (a sign-in
+  that worked and then failed), each install admin is sent the sign-in
+  renewal notice; on a transition out of `needs_login` to `running`, the
+  notice is resolved (`Platform.AgentHost.SignInNotices`, task 01a27560
+  stage 3). First-run login steps never notify admins.
   """
   @spec agent_state(pid(), map()) :: :ok | {:error, term()}
   def agent_state(pid, payload) do
@@ -111,7 +135,30 @@ defmodule Platform.AgentHost.Reconciler do
       _ = Platform.Chat.ReplyFailure.notify_pending(agent_id)
     end
 
+    with :ok <- result,
+         %{"agent_id" => agent_id} when is_binary(agent_id) <- payload do
+      sign_in_notice(agent_id, before, payload)
+    end
+
     result
+  end
+
+  # `before` is the state recorded before this report, or nil for an
+  # inventory (which clears every observation, so cannot see a transition;
+  # SignInNotices' row dedupe makes a repeat harmless).
+  defp sign_in_notice(agent_id, before, payload) do
+    case {State.parse_state(payload["state"]), payload["detail"]} do
+      {{:ok, :needs_login}, "auth_error"} when before != :needs_login ->
+        _ = SignInNotices.deliver(agent_id)
+
+      {{:ok, :running}, _detail} when before in [nil, :needs_login] ->
+        _ = SignInNotices.resolve(agent_id)
+
+      _ ->
+        :ok
+    end
+
+    :ok
   end
 
   defp previous_state(%{"agent_id" => agent_id}) when is_binary(agent_id) do

@@ -301,7 +301,9 @@ defmodule PlatformWeb.Components.InboxItem do
     # Task 01a1934d stage 3: a person reported a chat message to the admins.
     "content_report" => %{long: "Message reported", short: "Report"},
     # Task 01a24683 stage 2: the host updater is holding a release for an admin.
-    "update_held" => %{long: "Update waiting", short: "Update"}
+    "update_held" => %{long: "Update waiting", short: "Update"},
+    # Task 01a27560 stage 3: a native agent's sign-in needs renewing.
+    "agent_sign_in_expired" => %{long: "Sign-in expired", short: "Sign-in"}
   }
 
   @doc "The core kinds `kind_label/2` has an explicit entry for."

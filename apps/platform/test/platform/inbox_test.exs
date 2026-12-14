@@ -1088,7 +1088,10 @@ defmodule Platform.InboxTest do
                "meeting_briefing",
                # Task 01a1af00 stage 3: opening the UX question is reading
                # it; it stays listed until answered.
-               "ux_decision"
+               "ux_decision",
+               # Task 01a27560 stage 3: opening the sign-in renewal notice is
+               # reading it; the renewal dismisses it.
+               "agent_sign_in_expired"
              ]
 
       assert Inbox.core_action_kinds() == Platform.Mobile.AppEntities.approval_kinds()
@@ -2107,8 +2110,9 @@ defmodule Platform.InboxPushTest do
   test "push_kinds excludes chat_mention" do
     # Task 01a1934d stage 3: a content report is a row AND a push to admins.
     # Task 01a24683 stage 2: so is a held-update notice.
+    # Task 01a27560 stage 3: so is an agent's sign-in renewal notice.
     assert Inbox.push_kinds() ==
-             ~w(task_plan_review review_request_pending content_report update_held)
+             ~w(task_plan_review review_request_pending content_report update_held agent_sign_in_expired)
   end
 
   describe "briefing_summary/1 (task 01a161f9)" do
