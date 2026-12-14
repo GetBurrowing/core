@@ -806,9 +806,6 @@ defmodule PlatformWeb.ChatLive do
       |> CanvasHooks.attach()
       |> Extensions.attach_live_hooks()
       |> AgentsSheetHooks.attach()
-      # The space sheet's Notifications picker and its undo toast (task
-      # 01a14a91 stage 3).
-      |> PlatformWeb.ChatLive.NotificationModeHooks.attach()
       # The Members sheet's open flag and its component messages (task
       # 01a1557a-8f80 stage 3); `MembersComponent` renders it.
       |> PlatformWeb.ChatLive.MembersSheetHooks.attach()

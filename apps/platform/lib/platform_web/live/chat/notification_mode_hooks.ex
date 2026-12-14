@@ -54,7 +54,10 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
   @doc "How long the undo toast stays, in milliseconds."
   def undo_ms, do: @undo_ms
 
-  @doc "Seed `@notification_undo` and attach the handlers. Call from `ChatLive.mount/3`."
+  @doc """
+  Seed `@notification_undo` and attach the handlers. `SpaceSheetHooks.attach/1`
+  calls this, so `ChatLive.mount/3` needs no line of its own.
+  """
   def attach(socket) do
     socket
     |> assign(:notification_undo, nil)
