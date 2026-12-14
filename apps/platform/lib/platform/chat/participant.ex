@@ -13,7 +13,10 @@ defmodule Platform.Chat.Participant do
   # remember a filter, and the ones that forget fail silently.
   @participant_types ~w(user agent system)
   @roles ~w(member admin observer principal)
-  @attention_modes ~w(mention heartbeat active all)
+  # "off" is the human-only, per-space Off setting (task 01a14a91): only a
+  # direct mention of the person notifies. `Platform.Chat.AttentionRouter`
+  # applies it as gate 3 of its human gate order. Meaningless on agent rows.
+  @attention_modes ~w(mention heartbeat active all off)
 
   schema "chat_participants" do
     field(:space_id, :binary_id)
