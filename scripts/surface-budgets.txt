@@ -72,5 +72,10 @@ SUM:plugins_loader 679
 # user_ids_for_source/2 and get_owned/2 are two documented Item reads that
 # must stay in the context that owns the schema. Publishing, keys, caps and
 # fan-out live in Platform.Plugins.Inbox.
-apps/platform/lib/platform/inbox.ex 1695
-SUM:inbox 1695
+# Raised 2026-12-14, 1695 -> 1705 (task 01a27560, expired agent sign-in): the
+# agent_sign_in_expired kind joins @listed_on_open and @push_kinds and gets a
+# resource_for/2 clause, each with its comment. Those are the context's own
+# kind tables; sending, dedupe and dismissal live in
+# Platform.AgentHost.SignInNotices.
+apps/platform/lib/platform/inbox.ex 1705
+SUM:inbox 1705
