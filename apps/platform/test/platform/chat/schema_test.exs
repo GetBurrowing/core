@@ -106,7 +106,7 @@ defmodule Platform.Chat.SchemaTest do
     end
 
     test "all valid attention_modes are accepted" do
-      for mode <- ~w(mention heartbeat active) do
+      for mode <- ~w(mention heartbeat active all off) do
         changeset =
           Participant.changeset(
             %Participant{},

@@ -123,6 +123,7 @@
       archived_open={@archived_open}
       restricted_channel_ids={@restricted_channel_ids}
       unread_counts={@unread_counts}
+      muted_space_ids={@muted_space_ids}
       list_excerpts={@list_excerpts}
       list_identities={@list_identities}
       list_private_ids={@list_private_ids}
@@ -263,6 +264,7 @@
           scope_filter={@scope_filter}
           space_sheet_files={@space_sheet_files}
           space_sheet_links={@space_sheet_links}
+          current_participant={@current_participant}
         />
 
         <%!-- The phone Agents sheet (task 01a1557a-8f80 stage 2), opened from
@@ -608,6 +610,7 @@
       agents_sheet_open={@agents_sheet_open}
       show_members={@show_members}
       current_user_record={assigns[:current_user_record]}
+      current_participant={@current_participant}
     />
   </div>
 </div>
@@ -689,6 +692,12 @@
      `@list_sheet == {:row, id}` (task 01a1557a-8562 stage 4). The desktop
      rail's `@row_actions_space_id` drives `row_actions_dialog/1` only. The
      name is masked like the row it came from. --%>
+<%!-- The Notifications undo toast (task 01a14a91 stage 3), phone and
+     desktop; `NotificationModeHooks` owns `@notification_undo`. --%>
+<PlatformWeb.ChatLive.Partials.SpaceSheet.notification_undo_toast
+  :if={!@embedded and @notification_undo}
+  undo={@notification_undo}
+/>
 <.row_actions_sheet
   :if={!@embedded and !@external?}
   target={

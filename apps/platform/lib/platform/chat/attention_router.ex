@@ -75,6 +75,10 @@ defmodule Platform.Chat.AttentionRouter do
     * `"active"` / `"all"` — always notified.
     * `"mention"` — notified only when @mentioned.
     * `"heartbeat"` — queued in ETS; drain with `flush/1`.
+    * `"off"` — the per-space Off setting (task 01a14a91): notified only when
+      directly @mentioned (a named mention, or added attention). At-here,
+      the DM rule and the `"all"` level floor do not reach an Off recipient.
+      Enforced by gate 3 below.
 
   ## Notification level (task 01a1557a-e538 stage 1)
 
@@ -100,13 +104,20 @@ defmodule Platform.Chat.AttentionRouter do
      Its "direct" gate runs at delivery, in `Platform.Push.permitted?/2`,
      because it must also cover the alerts that never pass through this
      router (task, review, meeting and admission pushes).
-  3. **Mute**: the reserved slot for per-channel Off/mute (task 01a14a91).
-     No mute state exists yet. When it lands it goes HERE, after the level,
-     so a muted space silences even an `"all"`-level person, and it extends
-     this order rather than adding a separate gate.
+  3. **Off** (task 01a14a91), applied by `apply_mute/2` ONCE to the combined
+     human decision list, after the cond that builds it. For every human
+     recipient whose `attention_mode` is `"off"` it keeps only `:mention`
+     decisions (a named direct mention, or added attention) and drops every
+     other reason: `:here`, `:all` (including the DM rule's `:all` and the
+     level floor's `:all`), `:active` and `:heartbeat` (so no ETS entry).
+     It runs after step 2, so a space set to Off silences even an
+     `"all"`-level person, and after the cond, so it also covers the
+     `@[here]` branch, which bypasses steps 1 and 2. Agent decisions never
+     pass through it.
 
   The `@[here]` branch below bypasses step 1 and the "all" floor (it already
-  notifies everyone); the "direct" gate in `Platform.Push` still applies to
+  notifies everyone), but NOT step 3: an Off recipient is dropped from the
+  broadcast. The "direct" gate in `Platform.Push` still applies to
   its `chat_message` pushes. Presence (`send_push?/2`) is applied after all
   three, per decision.
 
@@ -116,7 +127,10 @@ defmodule Platform.Chat.AttentionRouter do
   router bypasses `decide_human/2` entirely and emits one decision per
   human recipient (sender excluded) with reason `:here`. This overrides
   per-participant `attention_mode`, so `"mention"` and `"heartbeat"`
-  recipients alike receive a live notification. Agent routing is
+  recipients alike receive a live notification. The one exception is an
+  `"off"` recipient (task 01a14a91): gate 3 removes their `:here`, but a
+  named `@[Display Name]` mention of them in the same message keeps its
+  `:mention`, so they are notified exactly once. Agent routing is
   unchanged — `@[here]` does not wake the active-agent mutex.
 
   ## PubSub
@@ -557,6 +571,10 @@ defmodule Platform.Chat.AttentionRouter do
             end
           end)
       end
+
+    # Gate 3 of the order in the moduledoc: the per-space Off setting. Applied
+    # once, after the cond, so it covers every branch above.
+    human_decisions = apply_mute(human_decisions, human_recipients)
 
     decisions = human_decisions ++ agent_decisions
 
@@ -1652,7 +1670,26 @@ defmodule Platform.Chat.AttentionRouter do
 
   defp apply_level_floor(reason, _participant, _levels), do: reason
 
-  # ── Human participant decision (unchanged) ─────────────────────────────────
+  # Gate 3 (task 01a14a91): a human recipient whose per-space mode is "off"
+  # keeps only `:mention` decisions. A direct mention always notifies; every
+  # other reason (at-here, the DM rule, the level floor, active, heartbeat)
+  # is dropped. Humans only: agent decisions are never passed in.
+  defp apply_mute(decisions, human_recipients) do
+    off_ids =
+      for %Participant{attention_mode: "off", id: id} <- human_recipients,
+          into: MapSet.new(),
+          do: id
+
+    if MapSet.size(off_ids) == 0 do
+      decisions
+    else
+      Enum.filter(decisions, fn %{participant_id: pid, reason: reason} ->
+        reason == :mention or not MapSet.member?(off_ids, pid)
+      end)
+    end
+  end
+
+  # ── Human participant decision ─────────────────────────────────────────────
 
   # A DM is addressed to its other person by construction, so a human
   # recipient there attends to every message (`:all`), whatever their
@@ -1677,6 +1714,13 @@ defmodule Platform.Chat.AttentionRouter do
   end
 
   defp decide_human(%Participant{attention_mode: "heartbeat"}, _message), do: :heartbeat
+
+  # Off (task 01a14a91): only a direct mention. The DM rule's `|| :all` above
+  # still turns nil into `:all`; gate 3 (`apply_mute/2`) removes it.
+  defp decide_human(%Participant{attention_mode: "off"} = participant, message) do
+    if mentioned?(participant, message), do: :mention, else: nil
+  end
+
   defp decide_human(_participant, _message), do: nil
 
   # ── Mention detection ────────────────────────────────────────────────────────

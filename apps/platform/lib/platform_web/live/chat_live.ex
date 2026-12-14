@@ -671,6 +671,8 @@ defmodule PlatformWeb.ChatLive do
       # under runs. Seeding it a second time here would overwrite a state the
       # hook may already have reported.
       |> assign(:unread_counts, Chat.unread_counts_for_user(user_id))
+      # The spaces set to Off (task 01a14a91): the list's bell-slash marker.
+      |> assign(:muted_space_ids, Chat.muted_space_ids_for_user(user_id))
       # The phone Chat list's data (task 01a1557a-8562 stage 2). Seeded empty;
       # `handle_params/3` for `:index` loads all three, because that is the
       # only live action that renders the list, and it runs straight after
@@ -1696,6 +1698,10 @@ defmodule PlatformWeb.ChatLive do
      # than emptying it: a pinned task conversation renders a pill the rail
      # badge deliberately does not count, and this action does not clear it.
      |> assign(:unread_counts, if(user_id, do: Chat.unread_counts_for_user(user_id), else: %{}))
+     |> assign(
+       :muted_space_ids,
+       if(user_id, do: Chat.muted_space_ids_for_user(user_id), else: MapSet.new())
+     )
      # The rail badge is ShellLive's assign in THIS process (it mounts as a
      # hook on the same socket). Queue its recompute so the number the reader
      # just dismissed goes away without a navigation.

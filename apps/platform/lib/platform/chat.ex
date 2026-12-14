@@ -8226,6 +8226,89 @@ defmodule Platform.Chat do
     end
   end
 
+  # ── Per-space notification setting (task 01a14a91) ────────────────────────
+  #
+  # A person's own choice of how much one space may interrupt them: "all",
+  # "mention" (the default) or "off". Stored on that person's own
+  # `chat_participants.attention_mode`; `Platform.Chat.AttentionRouter`
+  # applies it (gate 3 there: under "off" only a direct mention notifies).
+  # Unread counts never read it. No MCP or federation tool exposes this and
+  # no agent path calls it.
+
+  @notification_modes ~w(all mention off)
+
+  @doc """
+  Set the calling person's own notification mode for one space.
+
+  `mode` must be one of `"all"`, `"mention"` or `"off"`; anything else
+  (including `"heartbeat"`, `"active"`, `""` and `"OFF"`) is
+  `{:error, :invalid_mode}`, decided before any read.
+
+  Only the ONE row with `space_id`, `participant_id == user_id` and
+  `participant_type == "user"` is written. There is no participant-id
+  argument, so a caller can reach only their own row by construction; a user
+  with no row in the space (or an agent id passed as `user_id`) gets
+  `{:error, :not_found}`.
+
+  Deliberately NOT gated by `SpaceAccess.authorize_writer/2`, unlike the
+  agent attention controls above: those govern a choice SHARED by every
+  member, while this governs only the caller's own interruptions. A
+  read-only member (an observer, or a member of an archived space) still owns
+  their own notifications.
+
+  On success the user's other sessions are told to re-read via
+  `Platform.Chat.PubSub.broadcast_sidebar_changed/1` on the per-user topic.
+  Nothing is broadcast on the space topic: that would hand one person's
+  preference to every member's socket.
+  """
+  @spec set_notification_mode(user_id :: binary(), space_id :: binary(), mode :: String.t()) ::
+          {:ok, Participant.t()} | {:error, :invalid_mode | :not_found | Ecto.Changeset.t()}
+  def set_notification_mode(user_id, space_id, mode) when mode in @notification_modes do
+    with {:ok, user_id} <- Platform.UUID.cast(user_id),
+         {:ok, space_id} <- Platform.UUID.cast(space_id),
+         %Participant{} = row <-
+           Repo.one(
+             from(p in Participant,
+               where:
+                 p.space_id == ^space_id and p.participant_id == ^user_id and
+                   p.participant_type == "user"
+             )
+           ),
+         {:ok, updated} <- row |> Participant.changeset(%{attention_mode: mode}) |> Repo.update() do
+      ChatPubSub.broadcast_sidebar_changed(user_id)
+      {:ok, updated}
+    else
+      :error -> {:error, :not_found}
+      nil -> {:error, :not_found}
+      {:error, %Ecto.Changeset{}} = error -> error
+    end
+  end
+
+  def set_notification_mode(_user_id, _space_id, _mode), do: {:error, :invalid_mode}
+
+  @doc """
+  The ids of the spaces where `user_id` has set notifications to `"off"`.
+
+  One query over the user's own `chat_participants` rows, scoped exactly like
+  `unread_counts_for_user/1` (same space join and `PeopleVisible.scope`), so
+  a space the person cannot see never appears.
+  """
+  @spec muted_space_ids_for_user(binary()) :: MapSet.t(binary())
+  def muted_space_ids_for_user(user_id) do
+    from(p in Participant,
+      join: s in Space,
+      as: :space,
+      on: s.id == p.space_id,
+      where:
+        p.participant_id == ^user_id and p.participant_type == "user" and
+          p.attention_mode == "off",
+      select: p.space_id
+    )
+    |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
+    |> Repo.all()
+    |> MapSet.new()
+  end
+
   # ── Get someone's attention (task 01a1557a-a30a stage 1) ───────────────────
   #
   # A member asks one or more participants to look at an ALREADY-SENT message.

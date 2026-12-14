@@ -691,7 +691,12 @@ defmodule PlatformWeb.ChatLiveCodeLineRatchetTest do
   # the success path moved unchanged into `open_space_route/3`; mount seeds
   # `@background_notice`. The decision, the notice and the render swap live
   # in `PlatformWeb.ChatLive.BackgroundNotice`.
-  @chat_live_code_line_count 2048
+  # Task 01a14a91 stage 4 (per-space notifications Off marker): +5, measured
+  # by this guard (2048 -> 2053). `:muted_space_ids` is assigned beside both
+  # `:unread_counts` assigns (mount, one line; `mark_all_read`, four lines as
+  # formatted), as the stage spec requires. The re-reads after a set, an undo
+  # and `:sidebar_changed` live in `NotificationModeHooks`.
+  @chat_live_code_line_count 2053
 
   @doc """
   Count the CODE lines of a source file.
