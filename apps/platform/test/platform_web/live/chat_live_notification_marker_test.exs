@@ -107,7 +107,11 @@ defmodule PlatformWeb.ChatLiveNotificationMarkerTest do
   defp row(space), do: "#chat-list a[data-role='chat-list-row'][data-space-id='#{space.id}']"
 
   defp q(view, selector) do
-    view |> element("#chat-list") |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
+    view
+    |> element("#chat-list")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query(selector)
   end
 
   defp count(view, selector), do: view |> q(selector) |> Enum.count()
