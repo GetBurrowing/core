@@ -53,6 +53,9 @@ defmodule Platform.AgentHost.NoLoginRelayTest do
   # unwraps one.
   @login_code_allowlist [
     "apps/platform/lib/platform_web/live/connect_ai_live.ex",
+    # The per-agent sign-in page (issue #405) wraps and hands on exactly as
+    # Connect AI does, and never unwraps one.
+    "apps/platform/lib/platform_web/live/agent_claude_login_live.ex",
     "apps/platform/lib/platform/agent_host/login_code.ex",
     "apps/platform/lib/platform/agent_host.ex",
     "apps/platform/lib/platform/agent_host/reconciler.ex",

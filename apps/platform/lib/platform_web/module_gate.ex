@@ -32,6 +32,10 @@ defmodule PlatformWeb.ModuleGate do
     # The configuration screen (task 01a17b1c stage 5): same module and
     # permission as the agent page; `ConfigFiles.Access` is the real gate.
     PlatformWeb.AgentConfigLive => {:agents, "agents.manage_own"},
+    # Claude plan sign-in for one agent (issue #405): same module and
+    # permission as the agent page; the view and `AgentHost` re-check
+    # `NativeAgents.can_manage?/2`.
+    PlatformWeb.AgentClaudeLoginLive => {:agents, "agents.manage_own"},
     PlatformWeb.ExtensionPageLive => {:extension, nil},
     PlatformWeb.UsageLive => {:admin, "agents.manage_own"},
     PlatformWeb.ExperimentsLive => {:experiments, nil},

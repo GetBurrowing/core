@@ -58,9 +58,6 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   def operator_code_line,
     do: "Type the login code into Claude Code's own prompt there. Burrow never sees it."
 
-  @doc "The subscription row's state."
-  def subscription_unavailable, do: "Not available yet"
-
   attr :agent, :map, required: true
   attr :can_manage?, :boolean, required: true
   attr :key_set?, :boolean, required: true
@@ -130,8 +127,8 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
         or use an Anthropic API key. You do this once.
       </p>
       <p :if={!@connect_ai?} class="mt-1 max-w-prose text-sm text-base-content">
-        {@agent.name} runs Claude Code on this server. Only Burrow can sign in with a Claude
-        plan, so {@agent.name} uses an Anthropic API key. You do this once.
+        {@agent.name} runs Claude Code on this server. Sign in with your Claude Pro or Max plan,
+        or use an Anthropic API key. You do this once.
       </p>
 
       <p
@@ -164,20 +161,26 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
             </.link>
           </div>
         </li>
+        <%!-- Any other Claude Code agent signs in on its own page (issue
+             #405); until 2026-12-14 this step said the plan sign-in was
+             Burrow's only. --%>
         <li :if={!@connect_ai?} id="native-login-subscription" class="flex items-start gap-3">
-          <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-base-200 text-xs font-semibold text-subtle">
+          <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-base-content text-xs font-semibold text-base-100">
             1
           </span>
-          <div class="min-w-0">
-            <p class="flex flex-wrap items-center gap-2 text-sm font-semibold text-subtle">
-              Claude subscription
-              <span class="rounded-field bg-base-200 px-2 py-0.5 text-xs font-medium text-base-content">
-                {subscription_unavailable()}
-              </span>
-            </p>
+          <div class="min-w-0 flex-1">
+            <h3 class="text-sm font-semibold text-base-content">Use your Claude Pro or Max plan</h3>
             <p class="mt-0.5 text-sm text-subtle">
-              Only Burrow can sign in with a Claude plan today. Other agents use an API key.
+              Sign in on Anthropic's page and paste the code it shows you. No API key needed.
             </p>
+            <.link
+              :if={@can_manage?}
+              id="native-login-claude-login"
+              navigate={~p"/control/#{@agent.slug}/claude-login"}
+              class="btn btn-primary btn-sm mt-2"
+            >
+              Sign in to Claude
+            </.link>
           </div>
         </li>
 
@@ -267,7 +270,13 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
         </.link>
       </p>
       <p :if={!@connect_ai?} class="mt-1 text-sm text-subtle">
-        Claude plan sign-in: Burrow only. Other agents use an API key.
+        Claude plan sign-in:
+        <.link
+          navigate={~p"/control/#{@agent.slug}/claude-login"}
+          class="underline underline-offset-2"
+        >
+          Sign in to Claude
+        </.link>
       </p>
 
       <details :if={@can_manage?} class="mt-3">
