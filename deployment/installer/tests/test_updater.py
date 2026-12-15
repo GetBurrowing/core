@@ -95,6 +95,16 @@ if os.path.basename(sys.argv[0]) == "systemctl":
             answer = answers
         sys.stdout.write(answer + "\n")
         sys.exit(0 if answer == "active" else 3)
+    if argv[:1] == ["list-units"]:
+        # "agent_units": the active burrow-agent@ units; "list_fails": rc 1.
+        if world.get("list_fails"):
+            sys.stderr.write("Failed to connect to bus\n")
+            sys.exit(1)
+        for unit in world.get("agent_units", []):
+            sys.stdout.write(f"{unit} loaded active running Burrow agent\n")
+        sys.exit(0)
+    if argv[:1] == ["restart"] and argv[1] in world.get("restart_fails", []):
+        sys.exit(1)
     sys.exit(0)
 images = world["images"]
 def find(ref):
@@ -528,6 +538,7 @@ class UpdaterCase(unittest.TestCase):
             "BURROW_UPDATE_SYSTEMCTL": self.systemctl,
             "BURROW_UPDATE_REGISTRY_URL": f"http://127.0.0.1:{self.registry.port}",
             "BURROW_UPDATE_NOW": str(now),
+            "TZ": "UTC",  # the agent restart window is a local hour
             "FAKE_WORLD": self.world_path,
             "FAKE_LOG": self.log_path,
         }
@@ -2197,7 +2208,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (3, "0602bf10f76cd8b33b54ab0597a44bdabc4c18772ccfeec177ed2e13c998224b")
+UPDATER_PIN = (3, "5206f49743bde0141c6b501a8eb2864ce51db33a55ec7e9cf07c82fe89522996")
 
 
 class SelfUpdateTest(UpdaterCase):
@@ -2594,9 +2605,41 @@ class AgentHostTest(UpdaterCase):
         self.assertFalse([a for a in docker if AH_REPO in " ".join(a)], docker)
         self.assertEqual(self.calls(["create"]) + self.calls(["cp"]), [])
         self.assertEqual(self.tools_runs(), [])
-        self.assertIsNone(self.read(self.p(upd.AH_TREE_FILE)))
-        self.assertEqual(self.read(self.p(upd.AH_SETUP)), self.old_setup("missing", True))
+        # A current run still pins the tree for the next boot (stage 3).
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertEqual(
+            self.read(self.p(upd.AH_SETUP)),
+            upd.rewrite_setup_script(self.old_setup("missing", True)),
+        )
+        self.assertTrue(status["agent_host"]["setup_rewritten"])
         self.assertIsNone(status["agent_host"]["agents_restart_pending"])
+
+    def test_a_current_run_writes_a_missing_tree_file_without_a_restart(self):
+        # A run that died after the daemon restart left the tree file and the
+        # setup script unwritten; the next (current) run writes both.
+        self.write(self.p("/opt/burrow/agent-host/BUILD_TREE"), T2 + "\n")
+        self.make_current()
+        self.assertIsNone(self.read(self.p(upd.AH_TREE_FILE)))
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "current")
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertIn(f"exec sh {upd.AH_INSTALL} ", self.read(self.p(upd.AH_SETUP)))
+        self.assertTrue(status["agent_host"]["setup_rewritten"])
+        self.assertEqual(self.host_restarts(), [])
+        self.assertEqual(self.systemctl_calls("is-active"), [])
+        self.write(self.p(upd.AH_TREE_FILE), T1 + "\n")  # stale
+        self.update(now=1_004_000)
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertEqual(self.host_restarts(), [])
+
+    def test_an_unmatched_setup_script_reports_setup_rewritten_false(self):
+        hand = self.old_setup("missing", True) + "echo hand edited\n"
+        self.write(self.p(upd.AH_SETUP), hand)
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertIs(status["agent_host"]["setup_rewritten"], False)
+        self.assertEqual(self.read(self.p(upd.AH_SETUP)), hand)  # a root boot script left alone
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
 
     def test_an_install_without_build_tree_is_refreshed(self):
         os.unlink(self.p("/opt/burrow/agent-host/BUILD_TREE"))  # every install before v3
@@ -2946,6 +2989,190 @@ class AtomicWriteTest(unittest.TestCase):
         with open(os.path.join(tmp, "meta.json")) as h:
             self.assertEqual(h.read(), "new\n")
         self.assertEqual(sorted(os.listdir(tmp)), ["compose.override.yaml", "meta.json"])
+
+
+def at(hour, minute=0, day=12):
+    """BURROW_UPDATE_NOW for ``hour:minute`` UTC (run_updater sets TZ=UTC)."""
+    return (day - 1) * 86400 + hour * 3600 + minute * 60
+
+
+AGENT_UNITS = ["burrow-agent@a1.service", "burrow-agent@b2.service"]
+
+
+class AgentRestartTest(UpdaterCase):
+    """Native agents restart once per refreshed agent-host tree, in a quiet window
+    (core task 01a27828 stage 3).
+
+    The fixture: core already runs the channel release (every timer run is
+    up_to_date), status.json carries agent_host.agents_restart_pending = T2
+    as a refresh leaves it, AGENT_RESTART_HOUR is the default 4 (window
+    04:00-06:59), and the fake systemctl lists two active agent units.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.registry.tags = {"core-stable": D_OLD}
+        self.world["agent_units"] = list(AGENT_UNITS)
+        self.save_world()
+        self.seed(agents_restart_pending=T2)
+
+    def seed(self, **agent_host):
+        status = json.loads(upd.initial_status("stable", True))
+        status["agent_host"] = {"result": "refreshed", "tree": T2, **agent_host}
+        self.write(self.p(upd.STATE + "/status.json"), json.dumps(status))
+
+    def agent_restarts(self):
+        return [
+            c["argv"][1] for c in self.calls()
+            if c["tool"] == "systemctl" and c["argv"][:1] == ["restart"]
+        ]  # fmt: skip
+
+    def list_calls(self):
+        return [
+            c for c in self.calls() if c["tool"] == "systemctl" and c["argv"][0] == "list-units"
+        ]
+
+    def test_a_timer_run_outside_the_window_restarts_nothing(self):
+        # THE TEMPTING WRONG IMPLEMENTATION (ignore the window) fails here.
+        for now in (at(13), at(3, 59), at(7), at(23, 30)):
+            status = self.run_updater(now=now)
+            self.assertEqual(status["last_result"], "up_to_date")
+            self.assertEqual(status["agent_host"]["agents_restart_pending"], T2, now)
+        self.assertEqual(self.agent_restarts(), [])
+        self.assertEqual(self.list_calls(), [])
+
+    def test_in_the_window_each_active_unit_restarts_exactly_once(self):
+        status = self.run_updater(now=at(5, 10))
+        self.assertEqual(status["last_result"], "up_to_date")  # core's result untouched
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+        self.assertEqual(
+            self.list_calls()[0]["argv"],
+            ["list-units", "burrow-agent@*.service", "--state=active", "--plain", "--no-legend"],
+        )
+        ah = status["agent_host"]
+        self.assertIsNone(ah["agents_restart_pending"])
+        self.assertEqual(ah["agents_restarted_tree"], T2)
+        self.assertEqual(ah["agents_restarted"], 2)
+        self.assertEqual(ah["agents_restarted_at"], upd.iso(at(5, 10)))
+        self.assertEqual(ah["agents_restart_failed"], [])
+        # The next in-window run, and the one after the window opened again: nothing.
+        self.run_updater(now=at(6, 10))
+        self.run_updater(now=at(4, 5, day=13))
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+        self.assertEqual(len(self.list_calls()), 1)
+
+    def test_the_same_tree_pending_again_restarts_nothing(self):
+        self.seed(agents_restart_pending=T2, agents_restarted_tree=T2)
+        status = self.run_updater(now=at(5))
+        self.assertIsNone(status["agent_host"]["agents_restart_pending"])
+        self.assertEqual(self.agent_restarts(), [])
+        self.assertEqual(self.list_calls(), [])
+        self.seed(agents_restart_pending=T3, agents_restarted_tree=T2)  # a new tree does
+        self.assertEqual(self.run_updater(now=at(5))["agent_host"]["agents_restarted_tree"], T3)
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_a_live_meeting_defers_the_restart_and_keeps_pending(self):
+        for answer in ([0, "1"], [2, ""]):  # live, and unknowable
+            with self.subTest(answer=answer):
+                self.world = self.load_world()
+                self.world["psql"] = [answer]
+                self.save_world()
+                status = self.run_updater(now=at(4, 20))
+                self.assertEqual(status["last_result"], "up_to_date")
+                self.assertIsNone(status["deferred_since"])
+                self.assertEqual(status["agent_host"]["agents_restart_pending"], T2)
+                self.assertEqual(self.agent_restarts(), [])
+                self.assertEqual(self.list_calls(), [])
+        self.world = self.load_world()
+        self.world["psql"] = [[0, "0"]]
+        self.save_world()
+        self.run_updater(now=at(5, 10))
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_one_failed_unit_does_not_stop_the_others(self):
+        units = ["burrow-agent@a1.service", "burrow-agent@b2.service", "burrow-agent@c3.service"]
+        self.world.update(agent_units=units, restart_fails=[units[0]])
+        self.save_world()
+        ah = self.run_updater(now=at(5))["agent_host"]
+        self.assertEqual(self.agent_restarts(), units)
+        self.assertEqual(ah["agents_restart_failed"], [units[0]])
+        self.assertEqual(ah["agents_restarted"], 2)
+        self.assertIsNone(ah["agents_restart_pending"])  # the list was read
+
+    def test_an_unreadable_unit_list_keeps_pending(self):
+        self.world["list_fails"] = True
+        self.save_world()
+        ah = self.run_updater(now=at(5))["agent_host"]
+        self.assertEqual(ah["agents_restart_pending"], T2)
+        self.assertIn("Failed to connect", ah["agents_restart_error"])
+        self.assertEqual(self.agent_restarts(), [])
+        self.world = self.load_world()
+        self.world["list_fails"] = False
+        self.save_world()
+        ah = self.run_updater(now=at(5, 30))["agent_host"]
+        self.assertIsNone(ah["agents_restart_error"])
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_nothing_pending_makes_no_list_call(self):
+        for agent_host in ({"agents_restart_pending": None}, None):
+            with self.subTest(agent_host=agent_host):
+                if agent_host is None:
+                    self.write(
+                        self.p(upd.STATE + "/status.json"), upd.initial_status("stable", True)
+                    )
+                else:
+                    self.seed(**agent_host)
+                status = self.run_updater(now=at(5))
+                self.assertEqual(status["last_result"], "up_to_date")
+                self.assertEqual(self.list_calls(), [])
+                self.assertEqual(self.agent_restarts(), [])
+                self.assertEqual(status.get("agent_host") is None, agent_host is None)
+
+    def test_update_now_never_restarts_agents(self):
+        for now in (at(5), at(13)):  # inside, and outside, the window
+            self.request("update", request_id=f"r{now}")
+            status = self.run_updater(mode="path", now=now)
+            self.assertEqual(status["last_request"]["request_id"], f"r{now}")
+            self.assertEqual(status["agent_host"]["agents_restart_pending"], T2)
+        self.assertEqual(self.agent_restarts(), [])
+        self.assertEqual(self.list_calls(), [])
+
+    def test_agents_restart_after_a_core_switch_in_the_window(self):
+        self.registry.tags = {"core-stable": D_NEW}
+        status = self.run_updater(now=at(4, 1))
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual(len(self.compose_ups()), 1)
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_agent_restart_hour_moves_and_wraps_the_window(self):
+        self.write_env(env_text() + "AGENT_RESTART_HOUR=23\n")
+        for now, restarts in ((at(22, 59), 0), (at(2), 0), (at(1, 59), 2)):
+            with self.subTest(now=now):
+                self.seed(agents_restart_pending=T2)
+                self.run_updater(now=now)
+                self.assertEqual(len(self.agent_restarts()), restarts)
+
+    def test_agent_restart_hour_out_of_range_is_a_config_error(self):
+        def load(value):
+            self.write_env(env_text() + f"AGENT_RESTART_HOUR={value}\n")
+            with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+                return upd.load_config()["restart_hour"]
+
+        for value in ("24", "-1", "x", "4.5", "007"):
+            with self.subTest(value=value), self.assertRaises(upd.ConfigError):
+                load(value)
+        self.assertEqual([load(v) for v in ("0", "23", "04", "")], [0, 23, 4, 4])
+        self.write_env(env_text())
+        with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+            self.assertEqual(upd.load_config()["restart_hour"], 4)  # absent: the default
+        self.write_env(env_text() + "AGENT_RESTART_HOUR=24\n")
+        proc = subprocess.run(
+            [sys.executable, "-I", UPDATER, "--self-test"],
+            env={"PATH": os.environ.get("PATH", ""), "BURROW_UPDATE_ROOT": self.root},
+            capture_output=True, text=True, timeout=60, check=False,
+        )  # fmt: skip
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("AGENT_RESTART_HOUR", proc.stderr)
 
 
 class ScriptHygieneTest(unittest.TestCase):

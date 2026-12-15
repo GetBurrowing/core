@@ -26,8 +26,10 @@ release (ok, or up_to_date: a retry), refresh_agent_host installs the agent-host
 tree the release was built with (label burrow.agent-host.tree) from
 <repo>:tree-<tree> (repo: the setup script's image) with
 bin/burrow-agent-host-install, the copy routine the boot setup script also
-runs, restarts burrow-agent-host.service (never an agent) and writes the tree
-to /etc/burrow-agent-host/tree, which that routine installs at boot. TRUST:
+runs, restarts burrow-agent-host.service and writes the tree to
+/etc/burrow-agent-host/tree, which that routine installs at boot. Timer runs
+restart each active burrow-agent@ unit once per refreshed tree, inside
+[AGENT_RESTART_HOUR, +3h) with no live meeting. TRUST:
 so this root updater now also replaces root-run code under /opt/burrow/agent-host
 with an image named by a label of the content-addressed release config.
 
@@ -66,10 +68,10 @@ the free-disk floor in bytes, default 4 GiB, accepted from 512 MiB to 1 TiB;
 and the optional UPDATER_SOURCE_URL: the https base self_update fetches the
 updater from (``<base>/<revision>/<repo path>``). Without it the base is the
 public raw-content URL of a ghcr.io core repo; any other repo gets none, and
-self-update is off.
-It may be set BELOW the default, for an install whose disk cannot keep 4 GiB
-free after the prune (otherwise even "Update now" ends low_disk there). The
-render never writes it; an operator adds it by hand.
+self-update is off. The optional AGENT_RESTART_HOUR: local hour 0-23, default 4.
+DISK_FLOOR_BYTES may be set BELOW the default, for an install whose disk cannot
+keep 4 GiB free after the prune (otherwise even "Update now" ends low_disk
+there). The render never writes either; an operator adds them by hand.
 
 Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
 BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
@@ -149,6 +151,7 @@ AH_INSTALL = INSTALL_ROOT + "/bin/burrow-agent-host-install"
 AH_VERSIONS = "/etc/burrow-agent-host/versions.env"
 AH_TREE_FILE = "/etc/burrow-agent-host/tree"
 AH_TREE_LABEL = "burrow.agent-host.tree"
+AGENT_UNIT_RE = r"burrow-agent@[^/]+\.service"
 # Active on 3 polls in a row, 2 s apart, within 20 polls.
 AH_POLL_S, AH_POLLS, AH_STREAK = 2, 20, 3
 
@@ -478,6 +481,10 @@ def load_config():
         r"^https://[^\s/]+(/[^\s'\"]*)?$", cfg["updater_source"]
     ):
         raise ConfigError("UPDATER_SOURCE_URL must be an https:// URL")
+    hour = env.get("AGENT_RESTART_HOUR") or "4"
+    if not re.fullmatch(r"[0-9]{1,2}", hour) or int(hour) > 23:
+        raise ConfigError("AGENT_RESTART_HOUR is an hour, 0 to 23")
+    cfg["restart_hour"] = int(hour)
     repos = "|".join(re.escape(r) for r in [cfg["repo"], *cfg["rollback_repos"]])
     cfg["ref_re"] = re.compile(rf"^({repos})@sha256:[0-9a-f]{{64}}$")
     return cfg
@@ -1226,13 +1233,7 @@ class Updater:
         return self.compose_up() and self.healthy(self.commit_of(ref))
 
     def retained_ids(self):
-        """Image IDs prune_images keeps, or None when core-platform cannot be inspected.
-
-        The running image: ``.Image`` of the core-platform container (the
-        argv running_ref runs first). The rollback target: the image ID of
-        state/previous_digest, when that is a configured-repo ref and the
-        image is local.
-        """
+        """Image IDs prune_images keeps; None when core-platform cannot be inspected."""
         rc, out, _ = docker("inspect", "--format", "{{.Image}}", CORE_SERVICE)
         running = out.strip()
         if rc != 0 or not running:
@@ -1248,24 +1249,13 @@ class Updater:
     def prune_images(self):
         """Remove every superseded core image; runs after every run, never raises.
 
-        IMAGE-RETENTION RULE. Retained = { the image ID of the core-platform
-        container (``docker inspect --format {{.Image}} core-platform``), and
-        the image ID of the rollback target, state/previous_digest (what
-        requested_rollback and auto_rollback switch to), resolved by
-        ``docker image inspect --format {{.Id}} <ref>`` when it is a valid ref
-        and the image is local }. Nothing else survives: after a hold the
-        candidate is deleted. The rule is keyed by image ID, not by
-        ``<repo>@<digest>`` string, so a running image that is untagged,
-        carries no RepoDigest for the configured repo, or is referenced only
-        by digest is still kept, as is every other ref of a retained ID.
-
-        Candidates are the ``<repo>@<digest>`` rows docker lists for the core
-        repo and each rollback repo. One is removed, by that ref (never by
-        bare ID, never ``image prune``, so db_safe still sees the ref), only
-        when it matches the configured refs and its ID is not retained. A
-        ``<none>`` digest row fails the ref match and is left alone.
-
-        FAIL CLOSED: when core-platform cannot be inspected nothing is
+        Retained, by image ID: the core-platform container's image and the
+        local image of state/previous_digest (the rollback target); after a
+        hold the candidate goes too. By ID, so an untagged or digest-only
+        running image is kept with all its refs. A candidate is a
+        ``<repo>@<digest>`` row of the core or a rollback repo, removed by
+        that ref (never by ID or ``image prune``: db_safe sees it); ``<none>``
+        rows are left. FAIL CLOSED: core-platform not inspectable, nothing
         removed. Records status["last_prune"] = {removed, kept, error}.
         """
         removed = kept = 0
@@ -1376,6 +1366,8 @@ class Updater:
         self.note_version()
         try:
             self.run_once()
+            if self.mode == "timer":
+                self.restart_agents()
         finally:
             self.prune_images()
             self.record_disk()
@@ -1391,13 +1383,8 @@ class Updater:
         }
 
     def prune_only(self):
-        """``--prune-only``: the prune and the disk measurement, nothing else.
-
-        No inbox, no registry read, no pull, no switch: bootstrap.sh runs it
-        once after it installs or refreshes the updater, so a full disk is
-        freed at once rather than at the next timer run. Returns the number
-        of images removed.
-        """
+        """``--prune-only`` (bootstrap.sh frees a full disk at once): the prune and
+        the disk measurement, nothing else. Returns the number removed."""
         self.note_version()
         self.prune_images()
         self.record_disk()
@@ -1570,7 +1557,8 @@ class Updater:
         info = dict(self.status.get("agent_host") or {})
         live = read_tree(P(AH_DIR + "/BUILD_TREE"))
         info.update(expected=None, result=None, error=None)
-        for key in ("previous_tree", "refreshed_at", "agents_restart_pending", "bad_tree"):
+        for key in ("previous_tree", "refreshed_at", "agents_restart_pending", "bad_tree",
+                    "setup_rewritten"):  # fmt: skip
             info.setdefault(key, None)
         try:
             info["result"] = self._refresh_agent_host(labels or {}, live, info)
@@ -1585,6 +1573,7 @@ class Updater:
         if not REV_RE.match(want or ""):
             return "no_label"
         if live == want:
+            self.pin_tree(want, info)  # a run that died after the restart left these
             return "current"
         if info["bad_tree"] == want:
             return "skipped_bad_tree"
@@ -1615,10 +1604,7 @@ class Updater:
         if packaged not in (None, unit):
             self.put_back(AH_UNIT, packaged)
         if self.restart_agent_host():
-            write_atomic(P(AH_TREE_FILE), want + "\n", 0o644)
-            setup = rewrite_setup_script(read_text(P(AH_SETUP)))
-            if setup:
-                write_atomic(P(AH_SETUP), setup, 0o755)
+            self.pin_tree(want, info)
             info.update(previous_tree=live, refreshed_at=iso(now()), agents_restart_pending=want)
             return "refreshed"
         remove_any(dest)
@@ -1627,6 +1613,44 @@ class Updater:
         self.put_back(AH_VERSIONS, versions)
         info.update(bad_tree=want, error=f"{AH_SERVICE} not active on {want}")
         return "rolled_back" if self.restart_agent_host() else "rollback_failed"
+
+    def pin_tree(self, want, info):
+        """Tree file and setup rewrite: a boot installs <repo>:tree-<want>."""
+        if read_tree(P(AH_TREE_FILE)) != want:
+            write_atomic(P(AH_TREE_FILE), want + "\n", 0o644)
+        text = read_text(P(AH_SETUP)) or ""
+        setup = rewrite_setup_script(text)
+        if setup:
+            write_atomic(P(AH_SETUP), setup, 0o755)
+        info["setup_rewritten"] = bool(setup) or f"exec sh {AH_INSTALL} " in text
+
+    def restart_agents(self):
+        """Restart the active agent units once per pending tree (module docstring)."""
+        info = self.status.get("agent_host") or {}
+        tree = info.get("agents_restart_pending")
+        if not tree or tree == info.get("agents_restarted_tree"):
+            info["agents_restart_pending"] = None
+            return
+        if (time.localtime(now()).tm_hour - self.cfg["restart_hour"]) % 24 > 2:
+            return
+        if self.live_meetings() != 0:  # None (unknowable) waits too
+            return
+        rc, out, err = systemctl(
+            "list-units", "burrow-agent@*.service", "--state=active", "--plain", "--no-legend"
+        )
+        if rc:
+            info["agents_restart_error"] = err.strip()[-200:]
+            return
+        units = [u for u in dict.fromkeys(out.split()) if re.fullmatch(AGENT_UNIT_RE, u)]
+        failed = [u for u in units if systemctl("restart", u)[0]]
+        info.update(
+            agents_restart_pending=None,
+            agents_restarted_at=iso(now()),
+            agents_restarted_tree=tree,
+            agents_restarted=len(units) - len(failed),
+            agents_restart_failed=failed,
+            agents_restart_error=None,
+        )
 
     def put_back(self, path, text):
         """Write ``text`` to ``path`` when it differs (a unit file: daemon-reload)."""

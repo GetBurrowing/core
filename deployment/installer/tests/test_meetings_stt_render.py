@@ -87,7 +87,8 @@ from burrow_install.validate import validate, warnings
 # Core task 01a27828 stage 2 (the updater refreshes a full_machine agent host)
 # re-pinned it: the stub's pin, the new copy routine and the setup script that
 # runs it, versions.env no longer rendered, and the two agent-host units now
-# gz+b64; no changed line is a meetings name.
+# gz+b64; no changed line is a meetings name. Its stage 3 (agent restarts in a
+# quiet window) moved the stub's pinned sha256 only.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -97,7 +98,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "f4840df08f91c047b4b48c36be5b90bbc1c1941d6391ac23b071b5ba09372b2d",
+    ): "b9a6ced9aafc571df4add94b561623c37ac629c3785a81a0fdc8bfb2ad8167c0",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",
