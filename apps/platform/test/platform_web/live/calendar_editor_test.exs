@@ -804,6 +804,61 @@ defmodule PlatformWeb.CalendarEditorTest do
     end
   end
 
+  # ── the People search box (task 01a27b4f) ───────────────────────────────
+
+  describe "the People search box" do
+    # The box searched only on `phx-keyup`, so text with no key event (an
+    # iOS QuickType tap, autocorrect, dictation, paste) never searched. The
+    # InviteSearchEnter hook now pushes the search on every `input`. This
+    # pins the wiring the browser relies on; the debounce and composition
+    # behaviour are pinned in assets/test/hooks/invite_search_enter.test.js.
+    test "searches through the hook, with no phx-keyup", ctx do
+      project!(ctx)
+      view = ctx |> open!() |> new!()
+      box = "#{@editor} input[data-role=meeting-invite-search]"
+
+      assert has_element?(view, "#{box}[phx-hook=InviteSearchEnter]")
+      assert has_element?(view, "#{box}[data-search-event=meeting_edit_invite_search]")
+      assert has_element?(view, "#{box}[data-commit-event=meeting_edit_invite_commit]")
+      refute has_element?(view, "#{box}[phx-keyup]")
+    end
+
+    test "a person found through the hook and staged survives a title change, as do the times",
+         ctx do
+      project!(ctx)
+      invitee = member!(ctx.org_id, "Hooked")
+      view = ctx |> open!() |> new!()
+      before = counts()
+
+      fill(view, %{date: @base_iso, start: "3:30 PM", end: "4:15 PM"})
+
+      view
+      |> element("#{@editor} input[data-role=meeting-invite-search]")
+      |> render_hook("meeting_edit_invite_search", %{"value" => invitee.name})
+
+      candidate = "#{@editor} [data-role=meeting-invite-candidate][data-user-id='#{invitee.id}']"
+      assert has_element?(view, candidate)
+      view |> element(candidate) |> render_click()
+
+      fill(view, %{title: "Renamed after staging"})
+
+      assert has_element?(
+               view,
+               "#{@editor} [data-role=meeting-edit-invitee][data-added]",
+               invitee.name
+             )
+
+      assert has_element?(
+               view,
+               "#{@editor} input[data-role=f-title][value='Renamed after staging']"
+             )
+
+      assert has_element?(view, "#{@editor} input[data-role=f-s][value='3:30 PM']")
+      assert has_element?(view, "#{@editor} input[data-role=f-e][value='4:15 PM']")
+      assert counts() == before
+    end
+  end
+
   defp stage_member!(view, user) do
     render_keyup(view, "meeting_edit_invite_search", %{"value" => user.name})
     render_click(view, "meeting_edit_invite_stage", %{"kind" => "user", "id" => user.id})

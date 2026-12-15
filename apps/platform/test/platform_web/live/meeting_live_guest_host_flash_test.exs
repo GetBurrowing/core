@@ -140,7 +140,7 @@ defmodule PlatformWeb.MeetingLiveGuestHostFlashTest do
 
     view
     |> element(in_panel(~s([data-role="meeting-invite-search"])))
-    |> render_keyup(%{"value" => address})
+    |> render_hook("meeting_invite_search", %{"value" => address})
 
     view
     |> element(in_panel(~s([data-role="meeting-invite-option"][data-option="guest"])))
