@@ -76,6 +76,28 @@ final class RingBannerTests: XCTestCase {
         XCTAssertNil(RingInvite(userInfo: ["meeting_id": "m2"]))
     }
 
+    /// Task 01a2391c stage 4: a busy callee's DM call reads as the server
+    /// wrote it. The banner's title is the caller as this person names
+    /// them and its subtitle the alert's body, "Calling you", never the
+    /// meeting invite line. An alert without a body keeps the meeting line.
+    func testADMCallRingWaitingAlertKeepsItsCallingYouBody() {
+        let userInfo: [AnyHashable: Any] = [
+            "aps": ["alert": ["title": "Alice Park", "body": "Calling you"], "category": "BURROW_RING_WAITING"],
+            "ring_id": sam.ringID, "meeting_id": "m3", "space_id": "s3", "install_host": "burrow.example.com",
+        ]
+        let invite = RingInvite(userInfo: userInfo)
+        XCTAssertEqual(invite?.title, "Alice Park")
+        XCTAssertEqual(invite?.subtitle, "Calling you")
+        XCTAssertEqual(invite?.initial, "A")
+
+        let bodiless: [AnyHashable: Any] = [
+            "aps": ["alert": ["title": "Alice Park", "body": "  "], "category": "BURROW_RING_WAITING"],
+            "ring_id": sam.ringID, "meeting_id": "m3", "install_host": "burrow.example.com",
+        ]
+        XCTAssertEqual(RingInvite(userInfo: bodiless)?.subtitle, "Invites you to join")
+        XCTAssertEqual(sam.subtitle, "Invites you to join", "an invite built without a subtitle keeps the meeting line")
+    }
+
     func testARingWaitingPushHasNoSystemPresentation() {
         XCTAssertEqual(NotificationRouter.presentation(forCategory: "SUITE_RING_WAITING"), [])
         XCTAssertEqual(NotificationRouter.presentation(forCategory: BurrowNotificationCategory.mention), [.banner, .list, .sound])
