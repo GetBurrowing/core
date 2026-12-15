@@ -859,6 +859,334 @@ defmodule PlatformWeb.CalendarEditorTest do
     end
   end
 
+  # ── every field's round trip (task 01a27b4f stage 3) ────────────────────
+
+  describe "a viewer with no project stages a person" do
+    # Staged people make a call record, which needs a project. A viewer who
+    # can see none has no Project picker, so "Pick a project for the call."
+    # pointed at a control that does not exist and the person could never
+    # be saved.
+    test "People says why, and Create event answers in the same words, keeping everything",
+         ctx do
+      invitee = member!(ctx.org_id, "Projectless")
+      view = ctx |> open!() |> new!()
+      stage_member!(view, invitee)
+
+      assert has_element?(
+               view,
+               "#{@editor} [data-role=calendar-editor-people-no-project]",
+               "Create a project before inviting people."
+             )
+
+      before = counts()
+
+      submit(view, %{
+        title: "No project yet",
+        date: @base_iso,
+        start: "3:30 PM",
+        end: "4:15 PM",
+        description: "kept notes"
+      })
+
+      assert has_element?(
+               view,
+               "#{@editor} [data-role=f-err]",
+               "Create a project before inviting people."
+             )
+
+      refute render(view) =~ "Pick a project for the call."
+      assert counts() == before
+
+      assert %{
+               "title" => "No project yet",
+               "date" => @base_iso,
+               "start" => "3:30 PM",
+               "end" => "4:15 PM",
+               "description" => "kept notes"
+             } = form_values(view)
+
+      assert has_element?(
+               view,
+               "#{@editor} [data-role=meeting-edit-invitee][data-added]",
+               invitee.name
+             )
+    end
+
+    test "with a project the hint is not shown (control)", ctx do
+      project!(ctx)
+      invitee = member!(ctx.org_id, "Projectful")
+      view = ctx |> open!() |> new!()
+      stage_member!(view, invitee)
+
+      refute has_element?(view, "#{@editor} [data-role=calendar-editor-people-no-project]")
+    end
+  end
+
+  # Regression guards: these passed before the change above. Each pushes
+  # ONLY the field it changes, so a server that kept just the incoming
+  # params (rather than merging them into what was typed) fails them.
+  describe "B after A on New event" do
+    test "each field keeps its value after a second field changes", ctx do
+      project = project!(ctx)
+      view = ctx |> open!() |> new!()
+      change(view, %{"title" => "Pairs", "date" => @base_iso})
+
+      for {a, b} <- [
+            {%{"start" => "3:30 PM"}, %{"title" => "Pairs, renamed"}},
+            {%{"end" => "4:15 PM"}, %{"date" => @next_iso}},
+            {%{"description" => "pair notes"}, %{"start" => "2:45 PM"}},
+            {%{"repeat" => "FREQ=MONTHLY"}, %{"visibility" => "busy"}},
+            {%{"where" => "project:" <> project.id}, %{"end" => "5:00 PM"}}
+          ] do
+        change(view, a)
+        change(view, b)
+        values = form_values(view)
+
+        for {field, value} <- Map.merge(a, b) do
+          assert values[field] == value, "#{field} after #{inspect(b)}: #{inspect(values)}"
+        end
+      end
+    end
+  end
+
+  describe "a validation error on New event" do
+    test "a blank title keeps every value, the custom repeat, call project and people", ctx do
+      _first = project!(ctx)
+      second = project!(ctx)
+      invitee = member!(ctx.org_id, "Kept")
+      view = ctx |> open!() |> new!()
+      stage_member!(view, invitee)
+
+      typed = %{
+        "title" => "Will be cleared",
+        "date" => @base_iso,
+        "start" => "9:00 AM",
+        "end" => "9:30 AM",
+        "description" => "kept",
+        "repeat" => "custom",
+        "custom_interval" => "2",
+        "custom_frequency" => "WEEKLY",
+        "custom_count" => "5",
+        "custom_until" => Date.to_iso8601(Date.add(@base, 60)),
+        "visibility" => "busy",
+        "where" => "private",
+        "call_project" => second.id
+      }
+
+      change(view, typed)
+      before = counts()
+      render_submit(view, "save", %{"event" => %{"title" => "  "}})
+
+      assert has_element?(view, "#{@editor} [data-role=f-err]", "Give the event a title.")
+      assert counts() == before
+      assert form_values(view) == Map.put(typed, "title", "  ")
+      assert has_element?(view, "#{@editor} [data-role=meeting-edit-invitee][data-added]")
+
+      # Where a project instead (the Project picker then hides).
+      change(view, %{"where" => "project:" <> second.id})
+      render_submit(view, "save", %{"event" => %{"title" => ""}})
+
+      assert has_element?(view, "#{@editor} [data-role=f-err]", "Give the event a title.")
+      assert form_values(view)["where"] == "project:" <> second.id
+      assert form_values(view)["repeat"] == "custom"
+      assert has_element?(view, "#{@editor} [data-role=meeting-edit-invitee][data-added]")
+      assert counts() == before
+    end
+  end
+
+  describe "the saved New event carries every field" do
+    test "with people and a call: title, times in the zone, notes, project, invitee", ctx do
+      project = project!(ctx)
+      invitee = member!(ctx.org_id, "Carried")
+      view = ctx |> open!() |> new!()
+      stage_member!(view, invitee)
+
+      submit(view, %{
+        title: "Carried",
+        date: @base_iso,
+        start: "3:30 PM",
+        end: "4:15 PM",
+        description: "carried notes",
+        where: "project:" <> project.id
+      })
+
+      [event] = Repo.all(Event)
+      draft = load!(ctx, event)
+
+      assert draft.title == "Carried"
+      assert draft.time_zone == @zone
+      assert draft.starts_at == utc_at(@base, ~T[15:30:00.000000])
+      assert draft.ends_at == utc_at(@base, ~T[16:15:00.000000])
+      assert draft.notes == "carried notes"
+      assert draft.project_id == project.id
+      assert draft.recurrence == nil
+      assert draft.call_enabled
+      assert [%Invite{user_id: user_id}] = Meetings.list_invites(draft.meeting_id)
+      assert user_id == invitee.id
+    end
+
+    test "with no people or call: recurrence and visibility", ctx do
+      project = project!(ctx)
+      view = ctx |> open!() |> new!()
+
+      submit(view, %{
+        title: "Repeats",
+        date: @base_iso,
+        start: "9:00 AM",
+        end: "9:30 AM",
+        description: "weekly notes",
+        repeat: "FREQ=WEEKLY",
+        visibility: "busy",
+        where: "project:" <> project.id,
+        call_enabled: "false"
+      })
+
+      [event] = Repo.all(Event)
+      draft = load!(ctx, event)
+
+      assert draft.title == "Repeats"
+      assert draft.starts_at == utc_at(@base, ~T[09:00:00.000000])
+      assert draft.ends_at == utc_at(@base, ~T[09:30:00.000000])
+      assert draft.notes == "weekly notes"
+      assert draft.recurrence == "FREQ=WEEKLY"
+      assert draft.visibility == "busy"
+      assert draft.project_id == project.id
+      assert draft.meeting_id == nil
+    end
+  end
+
+  describe "Edit event of a Calendar-made call event" do
+    test "B after A, a blank title and the saved event each keep every field", ctx do
+      project = project!(ctx)
+      first = member!(ctx.org_id, "First")
+      second = member!(ctx.org_id, "Second")
+      view = ctx |> open!() |> new!()
+      stage_member!(view, first)
+
+      submit(view, %{
+        title: "Editable",
+        date: @base_iso,
+        start: "10:00 AM",
+        end: "11:00 AM",
+        description: "first notes",
+        where: "project:" <> project.id
+      })
+
+      [event] = Repo.all(Event)
+      view |> element("[data-role=calendar-details] button", "Edit") |> render_click()
+      assert has_element?(view, "#{@editor} h2", "Edit event")
+
+      assert %{
+               "title" => "Editable",
+               "date" => @base_iso,
+               "start" => "10:00 AM",
+               "end" => "11:00 AM",
+               "description" => "first notes",
+               "where" => "project:" <> _
+             } = form_values(view)
+
+      for {a, b} <- [
+            {%{"start" => "3:30 PM"}, %{"title" => "Edited"}},
+            {%{"end" => "4:15 PM"}, %{"date" => @next_iso}},
+            {%{"description" => "edited notes"}, %{"visibility" => "busy"}}
+          ] do
+        change(view, a)
+        change(view, b)
+        values = form_values(view)
+
+        for {field, value} <- Map.merge(a, b) do
+          assert values[field] == value, "#{field} after #{inspect(b)}: #{inspect(values)}"
+        end
+      end
+
+      stage_member!(view, second)
+      before = counts()
+      render_submit(view, "save", %{"event" => %{"title" => " "}})
+
+      assert has_element?(view, "#{@editor} [data-role=f-err]", "Give the event a title.")
+      assert counts() == before
+
+      assert %{
+               "title" => " ",
+               "date" => @next_iso,
+               "start" => "3:30 PM",
+               "end" => "4:15 PM",
+               "description" => "edited notes",
+               "visibility" => "busy"
+             } = form_values(view)
+
+      assert has_element?(view, "#{@editor} [data-role=meeting-edit-invitee]", first.name)
+
+      assert has_element?(
+               view,
+               "#{@editor} [data-role=meeting-edit-invitee][data-added]",
+               second.name
+             )
+
+      render_submit(view, "save", %{"event" => %{"title" => "Edited"}})
+      refute has_element?(view, @editor)
+
+      draft = load!(ctx, event)
+      assert draft.title == "Edited"
+      assert draft.starts_at == utc_at(Date.add(@base, 1), ~T[15:30:00.000000])
+      assert draft.ends_at == utc_at(Date.add(@base, 1), ~T[16:15:00.000000])
+      assert draft.notes == "edited notes"
+      assert draft.visibility == "busy"
+      assert draft.project_id == project.id
+
+      assert draft.meeting_id
+             |> Meetings.list_invites()
+             |> Enum.map(& &1.user_id)
+             |> Enum.sort() == Enum.sort([first.id, second.id])
+    end
+  end
+
+  # Only the named fields, as a partial phx-change would send them.
+  defp change(view, params), do: render_change(view, "event_change", %{"event" => params})
+
+  defp load!(ctx, event) do
+    {:ok, draft} =
+      Platform.Calendar.Authoring.load_draft(
+        Platform.Access.Scope.for_user(ctx.owner),
+        {:event, event.id}
+      )
+
+    draft
+  end
+
+  # What the open editor shows for each field, read from the rendered form.
+  defp form_values(view) do
+    doc = view |> render() |> LazyHTML.from_fragment()
+
+    attr = fn selector, name ->
+      doc |> LazyHTML.query("#{@form} #{selector}") |> LazyHTML.attribute(name) |> List.first()
+    end
+
+    input = &attr.("input[name='event[#{&1}]']:not([type=hidden])", "value")
+    select = &attr.("select[name='event[#{&1}]'] option[selected]", "value")
+
+    %{
+      "title" => input.("title"),
+      "date" => input.("date"),
+      "start" => input.("start"),
+      "end" => input.("end"),
+      "description" =>
+        doc
+        |> LazyHTML.query("#{@form} textarea[name='event[description]']")
+        |> LazyHTML.text()
+        |> String.trim(),
+      "repeat" => select.("repeat"),
+      "custom_interval" => input.("custom_interval"),
+      "custom_frequency" => select.("custom_frequency"),
+      "custom_count" => input.("custom_count"),
+      "custom_until" => input.("custom_until"),
+      "visibility" => attr.("input[name='event[visibility]'][checked]", "value"),
+      "where" => select.("where"),
+      "call_project" => select.("call_project")
+    }
+    |> Map.reject(fn {_field, value} -> is_nil(value) end)
+  end
+
   defp stage_member!(view, user) do
     render_keyup(view, "meeting_edit_invite_search", %{"value" => user.name})
     render_click(view, "meeting_edit_invite_stage", %{"kind" => "user", "id" => user.id})

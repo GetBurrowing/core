@@ -2418,6 +2418,13 @@ defmodule PlatformWeb.CalendarLive.Components do
               id="calendar-editor-people"
               always_open
             />
+            <span
+              :if={@people? and @projects == [] and is_nil(@editor.base.meeting_id)}
+              class="cal-hint"
+              data-role="calendar-editor-people-no-project"
+            >
+              {Editor.no_project_people()}
+            </span>
           </div>
           <label :if={!@people?} class="cal-field" data-role="f-people" data-disabled="true">
             People<input
