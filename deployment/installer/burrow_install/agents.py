@@ -10,8 +10,10 @@ the real machine. This module renders, into cloud-init user-data:
 - ``/etc/sudoers.d/burrow-agents``: passwordless sudo for group burrow-agents;
 - ``burrow-agent-host.service`` and the agent host's ``burrow-agent@.service`` template;
 - ``burrow-agent-host-setup.service`` + ``bin/burrow-agent-host-setup``, which at
-  first boot copy the daemon out of the agent-host image (the same artefact
-  ``contained`` runs) and install the tools pinned in ``versions.env``;
+  boot copy the daemon out of the agent-host image (the same artefact
+  ``contained`` runs) and install the tools pinned in ``versions.env``, through
+  ``bin/burrow-agent-host-install``, the copy routine core's updater also runs
+  (its text lives in updater/burrow_update.py);
 - ``/etc/burrow-agent-host.env`` (0600 root): AGENT_HOST_TOKEN, the profile and
   the install's public URL. Agents reach core there, through Caddy, exactly as a
   federated agent does; an internal root CA is put in the system trust store.
@@ -30,32 +32,6 @@ tests/test_agents_render.py fails on any drift.
 """
 
 INSTALL_ROOT = "/opt/burrow"
-
-# services/agent-host/versions.env, verbatim.
-VERSIONS_ENV = """\
-# Tool versions the agent host installs, in BOTH capability profiles
-# (core task 01a10322 stage 3). One value per line, NAME=value, no quotes.
-#
-#   contained     Dockerfile runs packaging/install-tools.sh against this file.
-#   full_machine  burrow_install renders this file verbatim into cloud-init
-#                 user-data (/etc/burrow-agent-host/versions.env), and the host's
-#                 setup unit runs the same install-tools.sh against it.
-#
-# deployment/installer/tests/test_agents_render.py fails if the installer's
-# copy (burrow_install/agents.py VERSIONS_ENV) differs from this file by a byte.
-#
-# Claude Code 2.x needs node >= 22 (npm view @anthropic-ai/claude-code engines),
-# which neither Debian bookworm nor Ubuntu noble ship, so node is pinned here
-# and installed from nodejs.org, not apt.
-NODE_VERSION=22.23.3
-BUN_VERSION=1.4.2
-CLAUDE_CODE_VERSION=2.1.295
-CODEX_VERSION=0.162.0
-# The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
-PI_CODING_AGENT_VERSION=1.7.0
-# burrow-cli v0.27.3 (de01409, PR #74): the OpenClaw channel plugin is pinned at burrow-channel-openclaw 0.9.2; 0.27.2 (cd3800d, PR #73): the Claude Code channel plugin is pinned at 0.5.1; 0.27.1 (fb225f2, PR #72): a Codex agent sees the attachments on a message; 0.27.0 (59830aa, PR #71): remote terminal on by machine default, --no-remote-terminal, Codex parity. v0.26.1 (1b33a4a, PR #70): the Claude channel entry names a burrow launcher that exists (this image installs it outside every agent home) and an entry naming a missing command is rewritten at the next start; v0.26.0 (f8ff080, PR #69): status --json reports each Claude session's real channel state, a live session restarts on a changed token, one watchdog per init; 0.25.0 (d38d83e, PR #68): launch-warnings consent, UTF-8 tmux. v0.24.0 (6f905f1, PR #67): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
-BURROW_CLI_REF=de01409856cd993f505d92fbd36ffedefad56ad0
-"""
 
 # services/agent-host/packaging/sudoers-burrow-agents, verbatim.
 SUDOERS = """\
@@ -132,11 +108,15 @@ SETUP_UNIT_NAME = "burrow-agent-host-setup.service"
 FULL_MACHINE_UNITS = (SETUP_UNIT_NAME, HOST_UNIT_NAME)
 AGENT_TEMPLATE_UNIT_NAME = "burrow-agent@.service"
 SETUP_SCRIPT = "burrow-agent-host-setup"
+# The copy routine the setup script and core's updater both run.
+INSTALL_SCRIPT = "burrow-agent-host-install"
 # The OS group of native agents (services/agent-host/src/ids.ts AGENTS_GROUP).
 AGENTS_GROUP = "burrow-agents"
 # templates.py's stack unit; named here too because templates imports this module.
 STACK_UNIT_NAME = "burrow-stack.service"
 
+# The tool pins install-tools.sh reads. Not rendered: the copy routine
+# installs the image's own services/agent-host/versions.env here first.
 VERSIONS_PATH = "/etc/burrow-agent-host/versions.env"
 HOST_ENV_PATH = "/etc/burrow-agent-host.env"
 SUDOERS_PATH = "/etc/sudoers.d/burrow-agents"
@@ -224,21 +204,26 @@ def setup_unit(plan):
     return "\n".join(lines) + "\n"
 
 
+def _updater():
+    from .templates import updater_module
+
+    return updater_module()
+
+
+def install_script():
+    """bin/burrow-agent-host-install: the copy routine, the updater's own text."""
+    return _updater().AGENT_HOST_INSTALL_SH
+
+
 def setup_script(plan, image):
-    pull = "never" if plan.images_preloaded else "missing"
-    # Core's updater moves core only; this script is what moves the daemon. It
-    # used to take any local copy of the image (`--pull missing` alone), so a
-    # reboot or a restart of this unit reinstalled the boot-day daemon: one
-    # install's host was still the 31 Oct build when its core started asking
-    # for Claude logins, which that build silently ignores. Pull first; a
-    # failed pull (an offline boot) keeps the local image rather than leaving
-    # the install with no agent host.
-    refresh = ""
-    if not plan.images_preloaded:
-        refresh = (
-            'docker pull "$image" >/dev/null'
-            f' || echo "{SETUP_SCRIPT}: pull failed; using the local $image" >&2\n'
-        )
+    # The copy itself is bin/burrow-agent-host-install, the routine core's
+    # updater runs when it refreshes the daemon (burrow_update.py, one text
+    # for both). It pulls first (`always`): with `--pull missing` alone a
+    # reboot reinstalled the boot-day daemon, which ignored core's newer
+    # commands; a failed pull (an offline boot) keeps the local image. Once
+    # the updater has refreshed the daemon it installs the tree the updater
+    # wrote to /etc/burrow-agent-host/tree, not the floating tag.
+    pull = "never" if plan.images_preloaded else "always"
     trust = ""
     if plan.tls == "internal":
         trust = f"""\
@@ -258,27 +243,14 @@ getent group {AGENTS_GROUP} >/dev/null || groupadd --system {AGENTS_GROUP}
 {trust}# Agents reach core at its public URL, through Caddy on this host.
 grep -q ' {plan.primary}$' /etc/hosts || printf '127.0.0.1 {plan.primary}\\n' >> /etc/hosts
 # The daemon ships in the agent-host image, the artefact `contained` runs.
-{refresh}ctr="$(docker create --pull {pull} "$image")"
-trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
-rm -rf "$dest.incoming"
-docker cp "$ctr:{INSTALL_ROOT}/agent-host" "$dest.incoming"
-chown -R root:root "$dest.incoming"
-chmod -R go-w,a+rX "$dest.incoming"
-rm -rf "$dest"
-mv "$dest.incoming" "$dest"
-if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
-  snap install chromium
-fi
-sh "$dest/packaging/install-tools.sh" {VERSIONS_PATH}
-"""
+{_updater().setup_script_tail(pull)}"""
 
 
 def full_machine_files(plan, host_env_text):
     """{path: (text, mode)} for cloud-init write_files; absolute or install-relative."""
     image = plan.agent_host_image
-    return {
+    files = {
         SUDOERS_PATH: (SUDOERS, SUDOERS_MODE),
-        VERSIONS_PATH: (VERSIONS_ENV, FILE_MODE),
         HOST_ENV_PATH: (host_env_text, SECRET_MODE),
         f"/etc/systemd/system/{HOST_UNIT_NAME}": (HOST_UNIT, FILE_MODE),
         f"/etc/systemd/system/{HOST_UNIT_NAME}.d/10-full-machine.conf": (
@@ -289,6 +261,13 @@ def full_machine_files(plan, host_env_text):
         f"/etc/systemd/system/{SETUP_UNIT_NAME}": (setup_unit(plan), FILE_MODE),
         f"bin/{SETUP_SCRIPT}": (setup_script(plan, image), EXEC_MODE),
     }
+    if getattr(plan, "updater_stub", None) or plan.fetch_host_files is not None:
+        # bin/burrow-update in user-data is not the full updater (a stub, or
+        # fetched at first boot): ship the routine. With the full updater
+        # inline, the setup script has it write the routine
+        # (--write-agent-host-install), so user-data carries its text once.
+        files[f"bin/{INSTALL_SCRIPT}"] = (install_script(), EXEC_MODE)
+    return files
 
 
 def systemd_init_compose():

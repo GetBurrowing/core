@@ -805,7 +805,6 @@ class HostedFetchScriptRun(FetchScriptRun):
                 f"{root}/bin/burrow-migrate",
                 f"{root}/bin/burrow-backup",
                 f"{root}/bin/burrow-restore-drill",
-                "/etc/burrow-agent-host/versions.env",
                 "/etc/sudoers.d/burrow-agents",
                 "/etc/systemd/system/burrow-agent-host.service",
                 "/etc/systemd/system/burrow-agent@.service",

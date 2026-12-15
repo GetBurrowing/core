@@ -8,7 +8,8 @@ its .timer (hourly) and .path (core's inbox). Moves core-platform between
 digests of `<CORE_REPO>:<FLAVOUR>-<CHANNEL>` (updater.env only), holds while a
 meeting is live, records the previous digest before it switches and rolls
 back when /health does not come up. Migrations run on container start (the
-image's CMD); an update is a recreate, nothing more.
+image's CMD); an update is a recreate, nothing more. On a full_machine
+install it also moves the host's agent-host files (THE AGENT HOST, below).
 
 TRUST BOUNDARY. The core CONTAINER gets no root, no docker.sock or
 podman.sock, no privileged, no `user: root`, no pid: host, no cap_add. Its
@@ -19,6 +20,16 @@ the forward target is updater.env's, the rollback target only
 state/previous_digest. Out of scope: on full_machine installs the agent host
 runs as root and each native agent has sudo, so a core admin already reaches
 the host through an agent; this does not widen that.
+
+THE AGENT HOST (v3). On a full_machine install, after core is on the channel
+release (ok, or up_to_date: a retry), refresh_agent_host installs the agent-host
+tree the release was built with (label burrow.agent-host.tree) from
+<repo>:tree-<tree> (repo: the setup script's image) with
+bin/burrow-agent-host-install, the copy routine the boot setup script also
+runs, restarts burrow-agent-host.service (never an agent) and writes the tree
+to /etc/burrow-agent-host/tree, which that routine installs at boot. TRUST: so
+this root updater now also replaces root-run code under /opt/burrow/agent-host,
+from an image named by a label of the content-addressed release config.
 
 TRUST BOUNDARY, SELF-UPDATE. This updater runs as root and replaces itself
 with the updater published with the channel release. It does so only with a
@@ -64,7 +75,8 @@ Test-only env: BURROW_UPDATE_ROOT (prefix of every path), BURROW_UPDATE_DOCKER,
 BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
 go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s), BURROW_UPDATE_FREE_BYTES
 (replaces the measured free bytes), BURROW_UPDATE_SOURCE_URL (replaces the
-self-update source base; may be http://127.0.0.1).
+self-update source base; may be http://127.0.0.1),
+BURROW_UPDATE_AGENT_HOST_POLL_S (s between is-active polls).
 """
 
 import argparse
@@ -120,13 +132,132 @@ UPDATER_SHA_LABEL = "burrow.updater.sha256"
 # This file's version. Every edit bumps it (test_updater pins the pair
 # (UPDATER_VERSION, sha256 of this file)); self_update installs only a strictly
 # greater one. The updaters before it carried none: they are version 1.
-UPDATER_VERSION = 2
+UPDATER_VERSION = 3
 UPDATER_REPO_PATH = "deployment/installer/updater/burrow_update.py"
 UPDATER_PATH = INSTALL_ROOT + "/bin/burrow-update"
 UPDATER_CAP = 512 * 1024
 REV_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_RE = re.compile(r"^UPDATER_VERSION = ([0-9]+)$", re.MULTILINE)
+
+# The full_machine agent host (refresh_agent_host).
+AH_DIR = INSTALL_ROOT + "/agent-host"
+AH_UNIT = "/etc/systemd/system/burrow-agent-host.service"
+AH_SERVICE = "burrow-agent-host.service"
+AH_SETUP = INSTALL_ROOT + "/bin/burrow-agent-host-setup"
+AH_INSTALL = INSTALL_ROOT + "/bin/burrow-agent-host-install"
+AH_VERSIONS = "/etc/burrow-agent-host/versions.env"
+AH_TREE_FILE = "/etc/burrow-agent-host/tree"
+AH_TREE_LABEL = "burrow.agent-host.tree"
+# Active on 3 polls in a row, 2 s apart, within 20 polls.
+AH_POLL_S, AH_POLLS, AH_STREAK = 2, 20, 3
+
+AGENT_HOST_INSTALL_SH = r"""#!/bin/sh
+# Copies Burrow's agent host out of its image into /opt/burrow/agent-host.
+# One text (burrow_update.py), run by the boot setup script and burrow-update.
+# Usage: IMAGE always|missing|never [TREE]. TREE, or /etc/burrow-agent-host/tree
+# at boot, installs <repo>:tree-<TREE> and refuses another BUILD_TREE.
+# Exit 3 no image, 4 copy failed, 5 BUILD_TREE, 6 tools; else nothing swapped.
+set -eu
+r="${BURROW_UPDATE_ROOT:-}"
+d="${BURROW_UPDATE_DOCKER:-docker}"
+image="$1" pull="$2" tree="${3:-}" file=""
+dest="$r/opt/burrow/agent-host"
+v="$r/etc/burrow-agent-host/versions.env"
+hex() { [ "${#1}" -eq 40 ] && case "$1" in *[!0-9a-f]*) false ;; esac; }
+if [ -z "$tree" ] && [ -f "$r/etc/burrow-agent-host/tree" ]; then
+  t="$(head -n 1 "$r/etc/burrow-agent-host/tree" | tr -d '[:space:]')"
+  if hex "$t"; then tree="$t" file=1; fi
+fi
+[ -z "$tree" ] || hex "$tree" || exit 2
+repo="${image%@*}"
+case "${repo##*/}" in *:*) repo="${repo%:*}" ;; esac
+mk() {
+  p="$pull"
+  if [ "$p" = always ]; then
+    "$d" pull "$1" >/dev/null || echo "pull failed; using the local $1" >&2
+    p=missing
+  fi
+  "$d" create --pull "$p" "$1"
+}
+ref="$image"
+[ -z "$tree" ] || ref="$repo:tree-$tree"
+if ! c="$(mk "$ref")"; then
+  [ -n "$file" ] || exit 3
+  tree="" ref="$image"
+  c="$(mk "$ref")" || exit 3
+fi
+trap '"$d" rm -f "$c" >/dev/null 2>&1 || true' EXIT
+i="$dest.incoming"
+rm -rf "$i"
+"$d" cp "$c:/opt/burrow/agent-host" "$i" || exit 4
+[ "$(id -u)" != 0 ] || chown -R root:root "$i"
+chmod -R go-w,a+rX "$i"
+if [ -n "$tree" ] && [ "$(head -n 1 "$i/BUILD_TREE" 2>/dev/null)" != "$tree" ]; then
+  rm -rf "$i"
+  exit 5
+fi
+if [ -f "$i/versions.env" ]; then mkdir -p "${v%/*}" && cp "$i/versions.env" "$v.t" && mv "$v.t" "$v"; fi
+sh "$i/packaging/install-tools.sh" "$v" || { rm -rf "$i"; exit 6; }
+rm -rf "$dest.previous"
+[ ! -e "$dest" ] || mv "$dest" "$dest.previous"
+mv "$i" "$dest"
+"""
+
+
+def setup_script_tail(pull):
+    """The end of bin/burrow-agent-host-setup (agents.py and rewrite_setup_script)."""
+    return (
+        "if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then\n"
+        "  snap install chromium\n"
+        "fi\n"
+        f"[ -f {AH_INSTALL} ] || {UPDATER_PATH} --write-agent-host-install\n"
+        f'exec sh {AH_INSTALL} "$image" {pull}\n'
+    )
+
+
+# How every setup script rendered since the Burrow rename ends.
+_OLD_PULL = (
+    'docker pull "$image" >/dev/null || echo "burrow-agent-host-setup: pull failed;'
+    ' using the local $image" >&2\n'
+)
+_OLD_TAIL = """ctr="$(docker create --pull {} "$image")"
+trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
+rm -rf "$dest.incoming"
+docker cp "$ctr:/opt/burrow/agent-host" "$dest.incoming"
+chown -R root:root "$dest.incoming"
+chmod -R go-w,a+rX "$dest.incoming"
+rm -rf "$dest"
+mv "$dest.incoming" "$dest"
+if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
+  snap install chromium
+fi
+sh "$dest/packaging/install-tools.sh" /etc/burrow-agent-host/versions.env
+"""
+
+
+def rewrite_setup_script(text):
+    """``text`` with its old copy block replaced by setup_script_tail; None if
+    it does not end with that exact block (a root boot script is left alone)."""
+    for pull in ("never", "missing"):
+        tail = _OLD_TAIL.format(pull)
+        if (text or "").endswith(tail):
+            head = text[: -len(tail)]
+            head = head[: -len(_OLD_PULL)] if head.endswith(_OLD_PULL) else head
+            return head + setup_script_tail("never" if pull == "never" else "always")
+    return None
+
+
+def write_agent_host_install():
+    if read_text(P(AH_INSTALL)) != AGENT_HOST_INSTALL_SH:
+        write_atomic(P(AH_INSTALL), AGENT_HOST_INSTALL_SH, 0o755)
+
+
+def read_tree(path):
+    """The first line of ``path`` when it is 40 hex, else "unknown"."""
+    line = ((read_text(path) or "").splitlines() or [""])[0].strip()
+    return line if REV_RE.match(line) else "unknown"
+
 
 MAX_BYTES = 4096
 RATE_LIMIT_S = 60
@@ -431,6 +562,9 @@ _READ_ONLY = {"inspect", "ps", "logs", "top", "stats", "port", "version", "info"
 # The configured core repo (set by Updater from updater.env): the only repo a
 # pull may name. None until a config is loaded, so no pull is allowed before.
 _CORE_REPO = None
+# The full_machine agent-host repo (set by refresh_agent_host from the setup
+# script's image line): a pull may also name ``<it>:tree-<40 hex>``, nothing else.
+_AGENT_HOST_REPO = None
 
 
 def db_safe(argv, core_repo=None):
@@ -438,7 +572,8 @@ def db_safe(argv, core_repo=None):
 
     The database (DB_SERVICE, a pgvector image) changes only through the
     installer's documented upgrade step, never through this updater. Refused:
-    a pull outside the configured core repo; a compose up/pull/create/restart/
+    a pull outside the configured core repo (or the agent host's
+    ``<repo>:tree-<40 hex>``, once refresh_agent_host has read that repo); a compose up/pull/create/restart/
     stop/rm/down (and the like) that names DB_SERVICE or names no service;
     compose up without --no-deps; compose down; rm/stop/restart/kill (any
     non-read-only verb) naming DB_SERVICE; image rm/rmi/prune of a pgvector ref
@@ -461,12 +596,12 @@ def db_safe(argv, core_repo=None):
         return not names_db(operands[:1])
     if verb == "pull":
         refs = [a for a in rest if not a.startswith("-")]
-        return (
-            len(refs) == 1
-            and bool(repo)
-            and not names_db(refs)
-            and refs[0].startswith((repo + "@", repo + ":"))
-        )
+        if len(refs) != 1 or names_db(refs):
+            return False
+        host_repo = _AGENT_HOST_REPO
+        if host_repo and refs[0].startswith(host_repo + ":tree-"):
+            return bool(REV_RE.match(refs[0][len(host_repo) + 6 :]))
+        return bool(repo) and refs[0].startswith((repo + "@", repo + ":"))
     if verb == "compose":
         flags = [a for a in rest if a.startswith("-")]
         operands = [a for a in rest if not a.startswith("-")]
@@ -1340,6 +1475,9 @@ class Updater:
             self.self_update(labels)
         if new == current or digest == current.rpartition("@")[2]:
             self.result("up_to_date", available=None, pending_irreversible=None)
+            if not check_only:
+                # Retries an agent-host refresh an earlier run could not finish.
+                self.refresh_agent_host(labels)
             return
         if digest in self.bad_digests():
             self.result("skipped_bad_digest", available=None)
@@ -1406,6 +1544,7 @@ class Updater:
             self.meta["crossed_into"] = new if crossed else None
             self.result("ok", available=None, pending_irreversible=None, dump=None)
             self.status["current"] = self.current_info(new)
+            self.refresh_agent_host(labels)
             return
         self.mark_bad(new)
         if crossed:
@@ -1415,6 +1554,98 @@ class Updater:
             return
         self.auto_rollback(new, current)
         return None
+
+    # -- the full_machine agent host ----------------------------------------
+
+    def refresh_agent_host(self, labels):
+        """Bring AH_DIR to the release's agent-host tree (module docstring); never raises.
+
+        No-op unless AH_DIR/src/main.ts and AH_UNIT exist. Equal trees:
+        ``current``, nothing touched. Not active after the restart: the
+        previous copy, unit and versions.env go back (``rolled_back``) and
+        that tree is skipped until the label changes.
+        """
+        if not (os.path.isfile(P(AH_DIR + "/src/main.ts")) and os.path.isfile(P(AH_UNIT))):
+            return
+        info = dict(self.status.get("agent_host") or {})
+        live = read_tree(P(AH_DIR + "/BUILD_TREE"))
+        info.update(expected=None, result=None, error=None)
+        for key in ("previous_tree", "refreshed_at", "agents_restart_pending", "bad_tree"):
+            info.setdefault(key, None)
+        try:
+            info["result"] = self._refresh_agent_host(labels or {}, live, info)
+        except Exception as exc:  # noqa: BLE001  never fails core's run
+            info.update(result="failed", error=f"{type(exc).__name__}: {exc}")
+        info["tree"] = read_tree(P(AH_DIR + "/BUILD_TREE"))
+        self.status["agent_host"] = info
+
+    def _refresh_agent_host(self, labels, live, info):
+        global _AGENT_HOST_REPO
+        want = info["expected"] = labels.get(AH_TREE_LABEL)
+        if not REV_RE.match(want or ""):
+            return "no_label"
+        if live == want:
+            return "current"
+        if info["bad_tree"] == want:
+            return "skipped_bad_tree"
+        found = re.search(r"^image='([^'@\s]+)'$", read_text(P(AH_SETUP)) or "", re.M)
+        repo = re.sub(r":[^/:]*$", "", found.group(1)) if found else ""
+        if not REPO_RE.match(repo):
+            return "no_image"
+        _AGENT_HOST_REPO = repo  # db_safe lets a pull name <repo>:tree-<40 hex>
+        ref = f"{repo}:tree-{want}"
+        if self.disk()["low"]:
+            return "low_disk"
+        rc, _, err = docker("pull", ref)  # the routine's create names the same ref
+        if rc != 0:
+            info["error"] = err.strip()[-300:]
+            return (
+                "image_missing" if re.search(r"not found|manifest unknown", err) else "pull_failed"
+            )
+        dest, versions, unit = P(AH_DIR), read_text(P(AH_VERSIONS)), read_text(P(AH_UNIT))
+        write_agent_host_install()
+        rc, _, err = run(["/bin/sh", P(AH_INSTALL), ref, "never", want])
+        if rc != 0:
+            self.put_back(AH_VERSIONS, versions)
+            info["error"] = err.strip()[-300:]
+            return {3: "image_missing", 5: "tree_mismatch", 6: "tools_failed"}.get(
+                rc, "copy_failed"
+            )
+        packaged = read_text(dest + "/packaging/" + AH_SERVICE)
+        if packaged not in (None, unit):
+            self.put_back(AH_UNIT, packaged)
+        if self.restart_agent_host():
+            write_atomic(P(AH_TREE_FILE), want + "\n", 0o644)
+            setup = rewrite_setup_script(read_text(P(AH_SETUP)))
+            if setup:
+                write_atomic(P(AH_SETUP), setup, 0o755)
+            info.update(previous_tree=live, refreshed_at=iso(now()), agents_restart_pending=want)
+            return "refreshed"
+        remove_any(dest)
+        os.rename(dest + ".previous", dest)
+        self.put_back(AH_UNIT, unit)
+        self.put_back(AH_VERSIONS, versions)
+        info.update(bad_tree=want, error=f"{AH_SERVICE} not active on {want}")
+        return "rolled_back" if self.restart_agent_host() else "rollback_failed"
+
+    def put_back(self, path, text):
+        """Write ``text`` to ``path`` when it differs (a unit file: daemon-reload)."""
+        if text is not None and read_text(P(path)) != text:
+            write_atomic(P(path), text, 0o644)
+            if path == AH_UNIT:
+                systemctl("daemon-reload")
+
+    def restart_agent_host(self):
+        """Restart AH_SERVICE; True once it is active on AH_STREAK polls in a row."""
+        systemctl("restart", AH_SERVICE)
+        interval = float(os.environ.get("BURROW_UPDATE_AGENT_HOST_POLL_S", AH_POLL_S))
+        streak = 0
+        for _ in range(AH_POLLS):
+            streak = streak + 1 if systemctl("is-active", AH_SERVICE)[1].strip() == "active" else 0
+            if streak >= AH_STREAK:
+                return True
+            time.sleep(interval)
+        return False
 
     def release_labels(self, new):
         """The release's burrow.* and revision labels, read once per digest; None on failure."""
@@ -1619,7 +1850,15 @@ def main(argv=None):
         action="store_true",
         help="remove superseded core images and exit: no registry read, no pull, no switch",
     )
+    parser.add_argument(
+        "--write-agent-host-install",
+        action="store_true",
+        help="write bin/burrow-agent-host-install (the setup script's copy routine) and exit",
+    )
     args = parser.parse_args(argv)
+    if args.write_agent_host_install:
+        write_agent_host_install()
+        return 0
     if args.self_test:
         # What self_update runs on a candidate updater before installing it.
         try:

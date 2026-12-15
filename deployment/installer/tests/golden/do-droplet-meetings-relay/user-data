@@ -222,6 +222,61 @@ write_files:
       		header_up X-Forwarded-Proto https
       	}
       }
+  - path: "/opt/burrow/bin/burrow-agent-host-install"
+    owner: "root:root"
+    permissions: "0755"
+    encoding: "gz+b64"
+    content (gz+b64, shown decoded): |
+      #!/bin/sh
+      # Copies Burrow's agent host out of its image into /opt/burrow/agent-host.
+      # One text (burrow_update.py), run by the boot setup script and burrow-update.
+      # Usage: IMAGE always|missing|never [TREE]. TREE, or /etc/burrow-agent-host/tree
+      # at boot, installs <repo>:tree-<TREE> and refuses another BUILD_TREE.
+      # Exit 3 no image, 4 copy failed, 5 BUILD_TREE, 6 tools; else nothing swapped.
+      set -eu
+      r="${BURROW_UPDATE_ROOT:-}"
+      d="${BURROW_UPDATE_DOCKER:-docker}"
+      image="$1" pull="$2" tree="${3:-}" file=""
+      dest="$r/opt/burrow/agent-host"
+      v="$r/etc/burrow-agent-host/versions.env"
+      hex() { [ "${#1}" -eq 40 ] && case "$1" in *[!0-9a-f]*) false ;; esac; }
+      if [ -z "$tree" ] && [ -f "$r/etc/burrow-agent-host/tree" ]; then
+        t="$(head -n 1 "$r/etc/burrow-agent-host/tree" | tr -d '[:space:]')"
+        if hex "$t"; then tree="$t" file=1; fi
+      fi
+      [ -z "$tree" ] || hex "$tree" || exit 2
+      repo="${image%@*}"
+      case "${repo##*/}" in *:*) repo="${repo%:*}" ;; esac
+      mk() {
+        p="$pull"
+        if [ "$p" = always ]; then
+          "$d" pull "$1" >/dev/null || echo "pull failed; using the local $1" >&2
+          p=missing
+        fi
+        "$d" create --pull "$p" "$1"
+      }
+      ref="$image"
+      [ -z "$tree" ] || ref="$repo:tree-$tree"
+      if ! c="$(mk "$ref")"; then
+        [ -n "$file" ] || exit 3
+        tree="" ref="$image"
+        c="$(mk "$ref")" || exit 3
+      fi
+      trap '"$d" rm -f "$c" >/dev/null 2>&1 || true' EXIT
+      i="$dest.incoming"
+      rm -rf "$i"
+      "$d" cp "$c:/opt/burrow/agent-host" "$i" || exit 4
+      [ "$(id -u)" != 0 ] || chown -R root:root "$i"
+      chmod -R go-w,a+rX "$i"
+      if [ -n "$tree" ] && [ "$(head -n 1 "$i/BUILD_TREE" 2>/dev/null)" != "$tree" ]; then
+        rm -rf "$i"
+        exit 5
+      fi
+      if [ -f "$i/versions.env" ]; then mkdir -p "${v%/*}" && cp "$i/versions.env" "$v.t" && mv "$v.t" "$v"; fi
+      sh "$i/packaging/install-tools.sh" "$v" || { rm -rf "$i"; exit 6; }
+      rm -rf "$dest.previous"
+      [ ! -e "$dest" ] || mv "$dest" "$dest.previous"
+      mv "$i" "$dest"
   - path: "/opt/burrow/bin/burrow-agent-host-setup"
     owner: "root:root"
     permissions: "0755"
@@ -238,19 +293,11 @@ write_files:
       # Agents reach core at its public URL, through Caddy on this host.
       grep -q ' burrow-01a0d69d.test$' /etc/hosts || printf '127.0.0.1 burrow-01a0d69d.test\n' >> /etc/hosts
       # The daemon ships in the agent-host image, the artefact `contained` runs.
-      docker pull "$image" >/dev/null || echo "burrow-agent-host-setup: pull failed; using the local $image" >&2
-      ctr="$(docker create --pull missing "$image")"
-      trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
-      rm -rf "$dest.incoming"
-      docker cp "$ctr:/opt/burrow/agent-host" "$dest.incoming"
-      chown -R root:root "$dest.incoming"
-      chmod -R go-w,a+rX "$dest.incoming"
-      rm -rf "$dest"
-      mv "$dest.incoming" "$dest"
       if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
         snap install chromium
       fi
-      sh "$dest/packaging/install-tools.sh" /etc/burrow-agent-host/versions.env
+      [ -f /opt/burrow/bin/burrow-agent-host-install ] || /opt/burrow/bin/burrow-update --write-agent-host-install
+      exec sh /opt/burrow/bin/burrow-agent-host-install "$image" always
   - path: "/opt/burrow/bin/burrow-fetch-model"
     owner: "root:root"
     permissions: "0755"
@@ -320,9 +367,8 @@ write_files:
       retry_max_delay=900
       # sha256 mode dest url
       files=(
-        'c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
+        'f34942bfb6099861af3343a9b9f504f3a1ef578cf393fe51431a5723b93075f5 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
         '6ac45006226cbfa476dabfb6607a96198bdcad8776b86161c9e53bc4d6a05c0f 0755 /opt/burrow/bin/burrow-migrate https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/migrate/suite-to-burrow.sh'
-        'bac745c5f55118ac822b532804aa3a392367c8bea56c508912d5959ceece201e 0644 /etc/burrow-agent-host/versions.env https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/versions.env'
         '03fa158199b10a673b7351158467d0bf5d26a178b7a10cadb9a57fdacb103534 0440 /etc/sudoers.d/burrow-agents https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/sudoers-burrow-agents'
         '367bcd83a0d574a7b2d609f55619328c9708fa9a5ade3eb06a6b2876204d2569 0644 /etc/systemd/system/burrow-agent-host.service https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/burrow-agent-host.service'
         'a9154983143caceeae3c3197548fd28cc95f09907ac5447dfbe04cc58a6568c4 0644 /etc/systemd/system/burrow-agent@.service https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/services/agent-host/packaging/burrow-agent@.service'

@@ -89,7 +89,6 @@ BUNDLE = (
     (support.PRINCIPALS_BIN, "deployment/installer/support/burrow-support-principals", 0o755),
     (support.SETUP_BIN, "deployment/installer/support/burrow-support-setup.sh", 0o755),
     (support.AGENT_SHELL_BIN, "deployment/installer/support/burrow-support-agent-shell", 0o755),
-    (agents.VERSIONS_PATH, "services/agent-host/versions.env", 0o644),
     (agents.SUDOERS_PATH, "services/agent-host/packaging/sudoers-burrow-agents", 0o440),
     (
         f"{_UNIT_DIR}/{agents.HOST_UNIT_NAME}",
