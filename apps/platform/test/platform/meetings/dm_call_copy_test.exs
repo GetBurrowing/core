@@ -177,8 +177,10 @@ defmodule Platform.Meetings.DmCallCopyTest do
       call!(ctx.dm, ctx.alice)
       payload = voip_for(ctx.bob)
 
-      assert payload["caller_name"] == "Alice Park"
+      # Own-name check FIRST, so a caller-relative name is caught by it, not
+      # only by the exact-string assert below (Moore's mutant).
       refute_own_name([payload["caller_name"]], ctx.bob)
+      assert payload["caller_name"] == "Alice Park"
     end
 
     test "DM: follows the callee's sidebar, i.e. the participant row, not the account", ctx do
@@ -231,12 +233,12 @@ defmodule Platform.Meetings.DmCallCopyTest do
       refute_received {:voip, _, _}
       alert = notif_for(ctx.bob, "meeting_ring_waiting")
 
+      refute_own_name([alert.title, alert.body, alert.url], ctx.bob)
       assert alert.title == "Alice Park"
       assert alert.body == "Calling you"
       assert alert.url == "/chat/#{Chat.space_path_segment(ctx.dm)}"
       assert alert.url == "/chat/#{ctx.dm.id}", "a DM has no slug; the sidebar links its id"
       refute alert.url =~ "/meetings"
-      refute_own_name([alert.title, alert.body, alert.url], ctx.bob)
     end
   end
 
@@ -250,13 +252,13 @@ defmodule Platform.Meetings.DmCallCopyTest do
       assert {:ok, _} = Ringing.missed(ring)
       notice = notif_for(ctx.bob, "meeting_ring_missed")
 
+      refute_own_name([notice.title, notice.body, notice.url], ctx.bob)
       assert notice.title == "Missed call from Alice Park"
 
       assert notice.body ==
                "Alice Park called at #{at(ring)}. The call is still going. Tap to join."
 
       assert notice.url == "/chat/#{ctx.dm.id}"
-      refute_own_name([notice.title, notice.body, notice.url], ctx.bob)
     end
 
     test "DM, declined after the call ended", ctx do
@@ -267,10 +269,10 @@ defmodule Platform.Meetings.DmCallCopyTest do
       assert {:ok, _} = Ringing.decline(ring)
       notice = notif_for(ctx.bob, "meeting_ring_missed")
 
+      refute_own_name([notice.title, notice.body], ctx.bob)
       assert notice.title == "Missed call from Alice Park"
       assert notice.body == "Alice Park called at #{at(ring)}."
       assert notice.url == "/chat/#{ctx.dm.id}"
-      refute_own_name([notice.title, notice.body], ctx.bob)
     end
 
     test "unnamed group: \"Missed call in\" the group title the callee sees", ctx do
@@ -311,11 +313,11 @@ defmodule Platform.Meetings.DmCallCopyTest do
       assert {:ok, %{meeting: alice_side}} = NativeCall.join(ctx.alice, call.id)
       assert {:ok, %{meeting: bob_side}} = NativeCall.join(ctx.bob, call.id)
 
+      refute_own_name([bob_side.name], ctx.bob)
+      refute_own_name([alice_side.name], ctx.alice)
       assert alice_side.name == "Bob Lee"
       assert bob_side.name == "Alice Park"
       assert alice_side.id == call.id and bob_side.id == call.id
-      refute_own_name([bob_side.name], ctx.bob)
-      refute_own_name([alice_side.name], ctx.alice)
     end
 
     test "groups: the group title each viewer sees, or the group's name", ctx do
