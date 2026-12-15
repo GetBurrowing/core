@@ -88,7 +88,7 @@ from burrow_install.validate import validate, warnings
 # re-pinned it: the stub's pin, the new copy routine and the setup script that
 # runs it, versions.env no longer rendered, and the two agent-host units now
 # gz+b64; no changed line is a meetings name. Its stage 3 (agent restarts in a
-# quiet window) moved the stub's pinned sha256 only.
+# quiet window) and its exit-5 error string moved the stub's pinned sha256 only.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -98,7 +98,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "b9a6ced9aafc571df4add94b561623c37ac629c3785a81a0fdc8bfb2ad8167c0",
+    ): "a831b068e86d129243a50694098ebe9881c8a2df461c749df5cf9dcf75b60ff4",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

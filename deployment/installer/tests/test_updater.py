@@ -2208,7 +2208,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (3, "5206f49743bde0141c6b501a8eb2864ce51db33a55ec7e9cf07c82fe89522996")
+UPDATER_PIN = (3, "5a85838e7736f0d0d9c838b5805dbcb45db911c64e68c39602adb457ded6011f")
 
 
 class SelfUpdateTest(UpdaterCase):
@@ -2674,6 +2674,9 @@ class AgentHostTest(UpdaterCase):
         status = self.update()
         self.assertEqual(status["last_result"], "ok")  # core is not affected
         self.assertEqual(status["agent_host"]["result"], "tree_mismatch")
+        self.assertEqual(
+            status["agent_host"]["error"], "copied tree did not match the release label"
+        )
         self.assertEqual(self.build_tree(), T1)
         self.assertFalse(os.path.exists(self.p("/opt/burrow/agent-host.incoming")))
         self.assertFalse(os.path.exists(self.p("/opt/burrow/agent-host.previous")))
@@ -2858,6 +2861,36 @@ class AgentHostTest(UpdaterCase):
         proc = self.boot()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.build_tree(), T1)
+
+    def test_a_reboot_keeps_the_refreshed_tree_when_the_floating_tag_moves_on(self):
+        # The floating tag names T1 here only while the updater runs; it then
+        # moves to T3 in the registry, so "kept T2" differs from "fell back".
+        self.world["images"]["id-ah1"] = self.ah_image(T1)
+        self.world["images"]["id-ah1"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.world = self.load_world()
+        self.world["images"]["id-ah1"]["refs"] = []
+        self.world["remote"]["id-ah3"] = self.ah_image(T3)
+        self.world["remote"]["id-ah3"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        before = len(self.calls())
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T2)
+        boot = [c["argv"] for c in self.calls()[before:] if c["tool"] == "docker"]
+        self.assertIn(["create", "--pull", "missing", f"{AH_REPO}:tree-{T2}"], boot)
+        self.assertFalse([a for a in boot if f"{AH_REPO}:stable" in a], boot)
+        # Control: without the tree file the same boot installs T3.
+        os.unlink(self.p(upd.AH_TREE_FILE))
+        before = len(self.calls())
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T3)
+        boot = [c["argv"] for c in self.calls()[before:] if c["tool"] == "docker"]
+        self.assertIn(["pull", f"{AH_REPO}:stable"], boot)
 
     def test_a_boot_whose_tree_image_is_gone_falls_back_to_the_floating_tag(self):
         self.world["images"]["id-ah1"] = self.ah_image(T1)

@@ -363,6 +363,7 @@ AH_INSTALL = INSTALL_ROOT + "/bin/burrow-agent-host-install"
 AH_VERSIONS = "/etc/burrow-agent-host/versions.env"
 AH_TREE_FILE = "/etc/burrow-agent-host/tree"
 AH_TREE_LABEL = "burrow.agent-host.tree"
+MISMATCH = "copied tree did not match the release label"
 AGENT_UNIT_RE = r"burrow-agent@[^/]+\.service"
 # Active on 3 polls in a row, 2 s apart, within 20 polls.
 AH_POLL_S, AH_POLLS, AH_STREAK = 2, 20, 3
@@ -1808,7 +1809,7 @@ class Updater:
         rc, _, err = run(["/bin/sh", P(AH_INSTALL), ref, "never", want])
         if rc != 0:
             self.put_back(AH_VERSIONS, versions)
-            info["error"] = err.strip()[-300:]
+            info["error"] = MISMATCH if rc == 5 else err.strip()[-300:]
             return {3: "image_missing", 5: "tree_mismatch", 6: "tools_failed"}.get(
                 rc, "copy_failed"
             )
