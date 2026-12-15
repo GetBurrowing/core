@@ -389,7 +389,10 @@ defmodule Platform.CiBuildIdentityTest do
       assert tree =~ ~s|echo "tree=$tree" >> "$GITHUB_OUTPUT"|
 
       steps = step_bodies(job)
-      tree_index = Enum.find_index(steps, &String.starts_with?(&1, "      - name: Agent-host tree\n"))
+
+      tree_index =
+        Enum.find_index(steps, &String.starts_with?(&1, "      - name: Agent-host tree\n"))
+
       build_index = Enum.find_index(steps, &(&1 == step))
       assert tree_index < build_index
     end
