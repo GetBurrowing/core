@@ -1581,4 +1581,11 @@ defmodule PlatformWeb.Router do
     post("/", MCPController, :handle)
     get("/", MCPController, :stream)
   end
+
+  # A runtime reads who owns it with its own runtime token (task 01a27a49),
+  # so a join knows whose user id to trust. Same bearer plug as /mcp.
+  scope "/api/runtime", PlatformWeb do
+    pipe_through(:mcp)
+    get("/self", RuntimeSelfController, :show)
+  end
 end
