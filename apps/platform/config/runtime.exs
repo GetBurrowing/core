@@ -145,6 +145,23 @@ case System.get_env("NATIVE_REPLY_WATCHDOG_MAX_S") do
     end
 end
 
+# NATIVE_REPLY_AUTH_RECHECK_S: how often, at most, a busy re-check asks the agent
+# host again whether a native agent's sign-in still works, per agent, default
+# 300 (Platform.Chat.ReplyFailure.auth_recheck_ms/0); 0 asks on every re-check.
+case System.get_env("NATIVE_REPLY_AUTH_RECHECK_S") do
+  nil ->
+    :ok
+
+  value ->
+    case Integer.parse(String.trim(value)) do
+      {seconds, ""} when seconds >= 0 ->
+        config :platform, :native_reply_auth_recheck_ms, seconds * 1000
+
+      _ ->
+        :ok
+    end
+end
+
 case System.get_env("NATIVE_REPLY_BUSY_MAX_S") do
   nil ->
     :ok

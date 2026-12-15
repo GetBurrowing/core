@@ -29,11 +29,11 @@ import { alive, runAgent, type RunnerIo } from "../src/runner.ts";
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
-import { Host, withAuth, type AuthDeps } from "../src/host.ts";
+import { Host, subscriptionClaude, withAuth, type AuthDeps } from "../src/host.ts";
 import { carriesReplyRule, FALLBACK, HEADER, loadBurrowConventions, renderUserMemory, userMemoryPath, writeUserMemory } from "../src/conventions.ts";
 import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
-import { checkApiKey, parseEnvFile, type Fetch } from "../src/auth.ts";
+import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, parseEnvFile, type Fetch } from "../src/auth.ts";
 import { writeConventions } from "../src/agents.ts";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1002,5 +1002,190 @@ describe("ensureAgentUser with a missing home", () => {
     const { runner, calls } = fakeHost(true);
     await ensureAgentUser(runner, id);
     expect(calls.some((c) => c[0] === "cp")).toBe(false);
+  });
+});
+
+/**
+ * A subscription login's expiry, read from the pane (task 01a27560 stage 1).
+ * Fixtures under test/fixtures/pane-auth/:
+ *   invalid-key-turn.120.txt  MEASURED: burrow-cli
+ *     test/fixtures/claude-code-2.1.295-onboarding/invalid-key-turn.120.txt at
+ *     burrow-cli commit 9e444ad, copied verbatim.
+ *   login-expired-turn.120.txt  DERIVED: the same, with the error line
+ *     replaced by the field report's string. Not captured.
+ *   later-reply-{channel,prompt} / login-after-error /
+ *   busy-after-error-{channel,prompt}  DERIVED: an old auth error followed by
+ *     a newer reply, by `/login` and its output, and by a newer busy turn;
+ *     `-channel` turns arrive as `←` lines (no `❯` prompt, so only the `●`
+ *     stop can end the scan), `-prompt` turns as typed prompts. Not captured.
+ *   field-login-expired-channel.120.txt  DERIVED FROM AN OPERATOR'S
+ *     DESCRIPTION OF A FIELD PANE, NOT CAPTURED: channel turns (`←` inbound,
+ *     `●` error, `✻` done), the error line itself starting with `●`, and
+ *     unsent text left in the input box. Invented neutral text throughout.
+ */
+describe("a subscription login's expiry, read from the pane (task 01a27560)", () => {
+  const fixture = (name: string): string => readFileSync(resolve(import.meta.dir, "fixtures/pane-auth", name), "utf8");
+  const LIVE = "ActiveState=active\nSubState=running\n";
+
+  test("the copied auth errors are burrow-cli's at the cited commit, word for word", () => {
+    const pinned = readFileSync(resolve(import.meta.dir, "fixtures/burrow-cli-auth-errors-9e444ad.txt"), "utf8")
+      .split("\n")
+      .filter((l) => l !== "" && !l.startsWith("#"));
+    expect([...PANE_AUTH_ERRORS] as string[]).toEqual(pinned);
+  });
+
+  test("burrow-cli's measured invalid-key turn reads its error", () => {
+    expect(paneAuthFailure(fixture("invalid-key-turn.120.txt"))).toBe("Invalid API key · Fix external API key");
+  });
+
+  test("the field string under a turn reads Login expired", () => {
+    expect(paneAuthFailure(fixture("login-expired-turn.120.txt"))).toBe("Login expired · Please run /login");
+  });
+
+  test("the field pane shape: a ● error line, channel turns and unsent input-box text read Login expired", () => {
+    expect(paneAuthFailure(fixture("field-login-expired-channel.120.txt"))).toBe("Login expired · Please run /login");
+  });
+
+  test("a later reply after an old auth error is history: null", () => {
+    expect(paneAuthFailure(fixture("later-reply-channel.120.txt"))).toBeNull();
+    expect(paneAuthFailure(fixture("later-reply-prompt.120.txt"))).toBeNull();
+  });
+
+  test("/login and its output after the error: null", () => {
+    expect(paneAuthFailure(fixture("login-after-error.120.txt"))).toBeNull();
+  });
+
+  test("a newer busy turn (tool lines, a spinner) after an old error: null", () => {
+    expect(paneAuthFailure(fixture("busy-after-error-channel.120.txt"))).toBeNull();
+    expect(paneAuthFailure(fixture("busy-after-error-prompt.120.txt"))).toBeNull();
+  });
+
+  test("every copied string is recognised under ⎿ and as a ● line; nothing else is", () => {
+    const R = "─".repeat(40);
+    const box = `\n${R}\n❯ \n${R}\n  ⏵⏵ footer`;
+    for (const e of PANE_AUTH_ERRORS) {
+      expect(paneAuthFailure(`❯ hi\n  ⎿  ${e}\n\n✻ Crunched for 0s${box}`)).toBe(e);
+      expect(paneAuthFailure(`← burrow-channel: hi\n● ${e}\n✻ Brewed for 0s${box}`)).toBe(e);
+    }
+    expect(paneAuthFailure(`❯ hi\n  ⎿  Some other error${box}`)).toBeNull();
+    expect(paneAuthFailure("")).toBeNull();
+    // An error only in the footer or the input box is not a turn's.
+    expect(paneAuthFailure(`✻ Crunched for 0s${box.replace("❯ ", "❯ Login expired · Please run /login")}`)).toBeNull();
+  });
+
+  test("only the last 60 lines are read", () => {
+    const old = `❯ hi\n  ⎿  Login expired · Please run /login\n`;
+    expect(paneAuthFailure(old + "noise\n".repeat(30))).toBe("Login expired · Please run /login");
+    expect(paneAuthFailure(old + "noise\n".repeat(60))).toBeNull();
+  });
+
+  test("subscriptionClaude: Claude Code with no key or token only", () => {
+    expect(subscriptionClaude({ BURROW_AGENT_ID: A, BURROW_AGENT_HARNESS: "claude_code" })).toBe(true);
+    expect(subscriptionClaude({ BURROW_AGENT_ID: A })).toBe(true);
+    expect(subscriptionClaude({ BURROW_AGENT_HARNESS: "codex" })).toBe(false);
+    expect(subscriptionClaude({ BURROW_AGENT_HARNESS: "openai_compatible" })).toBe(false);
+    expect(subscriptionClaude({ ANTHROPIC_API_KEY: "sk-ant-api03-x" })).toBe(false);
+    expect(subscriptionClaude({ ANTHROPIC_AUTH_TOKEN: "brk_x" })).toBe(false);
+    expect(subscriptionClaude(null)).toBe(false);
+  });
+
+  const harness = (env: Record<string, string>, pane: { text: string | null }, status = 200) => {
+    const panes: string[] = [];
+    const logs: string[] = [];
+    const pushed: [string, Record<string, unknown>][] = [];
+    const fetched: string[] = [];
+    const runner: Runner = { run: async () => ({ exitCode: 0, stdout: LIVE, stderr: "" }) };
+    const auth: AuthDeps = {
+      readEnv: () => env,
+      fetch: async (url) => (fetched.push(url), { status }),
+      readPane: async (id) => (panes.push(id), pane.text),
+    };
+    const host = new Host(
+      { runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: (l) => logs.push(l) },
+      { push: async (e, p) => (pushed.push([e, p]), "ok") },
+      "contained",
+      auth,
+    );
+    return { host, panes, logs, pushed, fetched };
+  };
+  const SUB = { BURROW_AGENT_ID: A, BURROW_AGENT_HARNESS: "claude_code" };
+  // The unit reads active/running and there is no status file here, so the
+  // host's own observation is `starting`: the live state `withAuth` overrides
+  // (on a real host, with the status file saying ready, it is `running`).
+  const LIVE_STATE = "starting";
+
+  test("check_auth answers rejected for a subscription agent whose pane shows the error, then reports needs_login", async () => {
+    const h = harness(SUB, { text: fixture("field-login-expired-channel.120.txt") });
+    await h.host.handleCheckAuth({ agent_id: A, ref: "r1" });
+    expect(h.fetched).toEqual([]);
+    expect(h.pushed.map(([e]) => e)).toEqual(["agent.auth", "agent.state"]);
+    expect(h.pushed[0]![1]).toEqual({ ref: "r1", agent_id: A, result: "rejected" });
+    expect(h.pushed[1]![1]).toMatchObject({ agent_id: A, state: "needs_login", detail: "auth_error" });
+    // The log names the constant, never a pane line.
+    expect(h.logs).toEqual([`agent ${A}: sign-in check: rejected (Login expired · Please run /login)`]);
+    expect(h.logs.join("\n")).not.toContain("burrow-channel");
+  });
+
+  test("check_auth answers unknown for a subscription agent whose pane does not match", async () => {
+    const h = harness(SUB, { text: fixture("later-reply-channel.120.txt") });
+    await h.host.handleCheckAuth({ agent_id: A, ref: "r2" });
+    expect(h.panes).toEqual([A]);
+    expect(h.pushed).toEqual([["agent.auth", { ref: "r2", agent_id: A, result: "unknown" }]]);
+    expect((await h.host.observe(A)).state).toBe(LIVE_STATE);
+  });
+
+  test("an API-key agent's pane is never read: 200 is ok", async () => {
+    const h = harness({ BURROW_AGENT_HARNESS: "claude_code", ANTHROPIC_API_KEY: "sk-ant-api03-x" }, { text: fixture("login-expired-turn.120.txt") });
+    await h.host.handleCheckAuth({ agent_id: A, ref: "r3" });
+    expect(h.pushed).toEqual([["agent.auth", { ref: "r3", agent_id: A, result: "ok" }]]);
+    expect(h.panes).toEqual([]);
+    const metered = harness({ ANTHROPIC_AUTH_TOKEN: "brk_x", ANTHROPIC_BASE_URL: "http://core.invalid/llm" }, { text: fixture("login-expired-turn.120.txt") }, 503);
+    await metered.host.handleCheckAuth({ agent_id: A, ref: "r4" });
+    expect(metered.pushed).toEqual([["agent.auth", { ref: "r4", agent_id: A, result: "unknown" }]]);
+    expect(metered.panes).toEqual([]);
+    const codex = harness({ BURROW_AGENT_HARNESS: "codex" }, { text: fixture("login-expired-turn.120.txt") });
+    await codex.host.handleCheckAuth({ agent_id: A, ref: "r5" });
+    expect(codex.pushed).toEqual([["agent.auth", { ref: "r5", agent_id: A, result: "unknown" }]]);
+    expect(codex.panes).toEqual([]);
+  });
+
+  test("a pane rejection is not sticky: observe returns to the live state once the pane no longer shows the error", async () => {
+    const pane = { text: fixture("login-expired-turn.120.txt") as string | null };
+    const h = harness(SUB, pane);
+    await h.host.handleCheckAuth({ agent_id: A, ref: "r6" });
+    expect(await h.host.observe(A)).toMatchObject({ state: "needs_login", detail: "auth_error" });
+    expect(await h.host.observe(A)).toMatchObject({ state: "needs_login", detail: "auth_error" });
+    pane.text = fixture("login-after-error.120.txt");
+    expect((await h.host.observe(A)).state).toBe(LIVE_STATE);
+    // Once dropped, the pane is not read again until the next check.
+    const reads = h.panes.length;
+    pane.text = fixture("login-expired-turn.120.txt");
+    expect((await h.host.observe(A)).state).toBe(LIVE_STATE);
+    expect(h.panes.length).toBe(reads);
+  });
+
+  test("the default pane read is the read-only capture through the host's runner", async () => {
+    const seen: string[][] = [];
+    const runner: Runner = {
+      async run(argv) {
+        seen.push(argv);
+        return argv.includes("capture-pane")
+          ? { exitCode: 0, stdout: fixture("login-expired-turn.120.txt"), stderr: "" }
+          : { exitCode: 0, stdout: LIVE, stderr: "" };
+      },
+    };
+    const pushed: [string, Record<string, unknown>][] = [];
+    const host = new Host(
+      { runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: () => {} },
+      { push: async (e, p) => (pushed.push([e, p]), "ok") },
+      "contained",
+      { readEnv: () => SUB, fetch: async () => ({ status: 200 }) },
+    );
+    await host.handleCheckAuth({ agent_id: A, ref: "r7" });
+    expect(pushed[0]![1]).toEqual({ ref: "r7", agent_id: A, result: "rejected" });
+    const captures = seen.filter((a) => a.includes("capture-pane"));
+    expect(captures.length).toBeGreaterThan(0);
+    expect(captures[0]).toEqual(captureArgv(A, 60));
+    expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
   });
 });

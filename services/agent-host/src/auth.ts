@@ -21,10 +21,18 @@
  * the relay's `/v1/models`. An `ANTHROPIC_API_KEY` wins when both are set,
  * as it does in Claude Code.
  *
- * Scope, stated as scope: this checks the Burrow-mediated API-key path and
- * nothing else. A subscription login (Claude Code's own OAuth credentials)
- * is never read, sent or checked here: that login is the person's, through
- * Anthropic's own flow.
+ * A SUBSCRIPTION LOGIN (task 01a27560 stage 1). A Claude Code agent signed
+ * in with the person's own subscription has no key in its env, so the check
+ * above answers `unknown`. Its sign-in can still expire: every turn then
+ * ends in "Login expired · Please run /login" while the unit, and the
+ * status file, read running. For that agent the host reads the agent's PANE
+ * (the same read-only capture as "Recent output", pane.ts) and answers
+ * `rejected` when the last turn above the input box failed with one of
+ * Claude Code's auth errors ({@link paneAuthFailure}). The pane is read; the
+ * credential never is: Claude Code's OAuth credentials are never read, sent
+ * or checked here, that login stays the person's, through Anthropic's own
+ * flow. Pane text never leaves the host on this path: only the enum does,
+ * and the log names only the matched constant.
  *
  * The key travels in a request header from this process, never in an argv,
  * and is never logged.
@@ -113,4 +121,78 @@ export async function checkApiKey(env: Record<string, string> | null, fetchImpl:
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Claude Code 2.1.295's auth failures, copied word for word from burrow-cli
+ * src/claude_login.ts `AUTH_ERRORS` at burrow-cli commit 9e444ad (core
+ * cannot import burrow-cli). test/fixtures/burrow-cli-auth-errors-9e444ad.txt
+ * holds the same list with the commit, so a change on one side is a diff.
+ */
+export const PANE_AUTH_ERRORS = [
+  "Invalid API key · Fix external API key",
+  "Invalid auth token · Fix external auth token",
+  "Not logged in · Please run /login",
+  "Authentication required · Sign in again to continue",
+  "OAuth token revoked · Please run /login",
+  "Login expired · Please run /login",
+] as const;
+
+export type PaneAuthError = (typeof PANE_AUTH_ERRORS)[number];
+
+/** How far up the pane the check looks. */
+export const PANE_AUTH_LINES = 60;
+
+const PANE_RULE = /^─{10,}$/;
+
+/**
+ * The auth error of the last turn above Claude Code's input box, or null. Pure.
+ *
+ * Deliberately looser than burrow-cli's `authError`, and with no launch
+ * baseline: core asks only after a delivered, addressed message got no reply
+ * and no turn activity, so a stale error from before the launch is not the
+ * question here.
+ *
+ * The pane's bottom is the input box: a rule line, the `❯` line (which may
+ * hold text the person typed and never sent), a rule line, then the footer
+ * (`⏵⏵ …`). Everything from the upper of those two rules down is skipped,
+ * whatever it says. Above it, scanning the last {@link PANE_AUTH_LINES}
+ * lines bottom-up:
+ *   - passed over (neither a match nor a stop): blank lines, rule lines, an
+ *     empty `❯`, `✻` lines (a turn's "done" line or a spinner) and `←` lines
+ *     (an inbound channel message);
+ *   - a line that contains an auth error (a leading `⎿`, `●` or `⏺` stripped)
+ *     is the answer. This test comes BEFORE the reply stop: Claude Code draws
+ *     a failed channel turn's error as a `●` line (measured on a field pane);
+ *   - a `●` / `⏺` line with no auth error is a newer reply or tool call: null;
+ *   - a submitted `❯ <text>` prompt with turn output below it (any line the
+ *     rules above did not skip, e.g. `/login` and what it printed) is newer
+ *     than any error above it: null.
+ */
+export function paneAuthFailure(pane: string): PaneAuthError | null {
+  const all = pane.split("\n").map((l) => l.trimEnd());
+  while (all.length > 0 && all[all.length - 1]!.trim() === "") all.pop();
+  const lines = all.slice(-PANE_AUTH_LINES);
+  const rules: number[] = [];
+  for (let i = lines.length - 1; i >= 0 && rules.length < 2; i--) {
+    if (PANE_RULE.test(lines[i]!.trim())) rules.push(i);
+  }
+  // Two rules: the input box sits between them. Otherwise scan it all.
+  const end = rules.length === 2 ? rules[1]! : lines.length;
+  let output = false;
+  for (let i = end - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (line === "" || PANE_RULE.test(line) || line === "❯" || line.startsWith("←")) continue;
+    const body = line.replace(/^[⎿●⏺]\s*/, "").trim();
+    const error = PANE_AUTH_ERRORS.find((a) => body.includes(a));
+    if (error !== undefined) return error;
+    if (line.startsWith("●") || line.startsWith("⏺")) return null;
+    if (line.startsWith("❯ ")) {
+      if (output) return null;
+      continue;
+    }
+    // `✻`, a non-auth `⎿`, a dialog: any of it below a prompt is that prompt's output.
+    output = true;
+  }
+  return null;
 }

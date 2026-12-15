@@ -14,7 +14,9 @@ defmodule PlatformWeb.Dev.FakeAgentHost do
     * `POST /dev/fake-agent-host/<agent_id>/condition/<name>` makes that
       `openai_compatible` agent report a condition (task 01a2337d):
       `endpoint_unreachable`, `sandbox_unavailable`, `config_invalid`, or
-      `ok` again.
+      `ok` again; or makes that `claude_code` agent's sign-in expire
+      (`login_expired`, task 01a27560 stage 4: it reads `running` until core
+      asks `agent.check_auth`, then `needs_login`), or `ok` again.
 
   Answers JSON. 404 for an agent the fake host never started, 409 for a
   non-codex agent, 503 when the fake host is not running.
@@ -65,6 +67,7 @@ defmodule PlatformWeb.Dev.FakeAgentHost do
 
   defp condition_status(:not_running), do: 503
   defp condition_status(:not_openai_compatible), do: 409
+  defp condition_status(:not_claude_code), do: 409
   defp condition_status(_unknown), do: 404
 
   defp json(conn, status, body) do

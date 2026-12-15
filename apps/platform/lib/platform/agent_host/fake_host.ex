@@ -34,6 +34,18 @@ defmodule Platform.AgentHost.FakeHost do
   again. The reasons are fixed sample text; nothing of the endpoint or its key
   is kept here.
 
+  An expired Claude sign-in (task 01a27560 stage 4): condition
+  `login_expired`, for a `claude_code` agent only, reproduces the field state
+  where the agent reads `running` while every turn fails. Setting it reports
+  nothing new, so the agent keeps reading `running`, as the real host does
+  before anyone asks. The next `agent.check_auth` for the agent is answered
+  `rejected`, and the agent is then reported `needs_login` with detail
+  `auth_error`, which is what the real host's `withAuth` reports after a
+  pane rejection. Condition `ok`, or a successful fake Claude login
+  (`claude_login_code/0`), clears it and reports `running` again. With no
+  condition set, `agent.check_auth` still gets no answer, so no other dev
+  flow changes. The answer is the enum only.
+
   A stubbed Claude subscription login (task 01a1b365 stage 2,
   `claude_login_reply/3`): `agent.claude_login_start` is answered with a fake
   claude.com URL; `agent.claude_login_code` with `ok`, account
@@ -50,7 +62,8 @@ defmodule Platform.AgentHost.FakeHost do
   (`join/1`).
 
   `agent.stop` reports `stopped`. Logs, pane, file and auth requests get no
-  answer; their callers time out as they would against a host that is slow.
+  answer (an auth request for a `login_expired` agent excepted); their
+  callers time out as they would against a host that is slow.
 
   No real CLI runs and nothing leaves the BEAM.
   """
@@ -152,21 +165,31 @@ defmodule Platform.AgentHost.FakeHost do
     config_invalid: {"crashed", "config_invalid: the engine could not load the model settings"}
   }
 
+  # Conditions of a `claude_code` agent (task 01a27560 stage 4).
+  @claude_conditions [:login_expired]
+
   @doc "The conditions `set_condition/2` accepts."
-  def conditions, do: Map.keys(@conditions)
+  def conditions, do: Map.keys(@conditions) ++ @claude_conditions
 
   @doc """
-  Make the fake `openai_compatible` agent `agent_id` report `condition` (one
-  of `conditions/0`) now and on every later start, until set back to `:ok`.
+  Make the fake agent `agent_id` report `condition` (one of `conditions/0`).
+  An `openai_compatible` agent reports an endpoint condition now and on every
+  later start, until set back to `:ok`. A `claude_code` agent takes
+  `:login_expired` (see the moduledoc) or `:ok`.
   `{:error, :unknown_condition | :unknown_agent | :not_openai_compatible |
-  :not_running}` otherwise.
+  :not_claude_code | :not_running}` otherwise.
   """
   @spec set_condition(binary(), atom(), GenServer.server()) ::
           :ok
-          | {:error, :unknown_condition | :unknown_agent | :not_openai_compatible | :not_running}
+          | {:error,
+             :unknown_condition
+             | :unknown_agent
+             | :not_openai_compatible
+             | :not_claude_code
+             | :not_running}
   def set_condition(agent_id, condition, server \\ __MODULE__) when is_binary(agent_id) do
     cond do
-      not Map.has_key?(@conditions, condition) -> {:error, :unknown_condition}
+      condition not in conditions() -> {:error, :unknown_condition}
       GenServer.whereis(server) -> GenServer.call(server, {:condition, agent_id, condition})
       true -> {:error, :not_running}
     end
@@ -205,10 +228,23 @@ defmodule Platform.AgentHost.FakeHost do
       nil ->
         {:reply, {:error, :unknown_agent}, state}
 
-      %{harness: "openai_compatible"} = agent ->
+      %{harness: "openai_compatible"} = agent when condition not in @claude_conditions ->
         state = put_in(state.conditions[agent_id], condition)
         if agent.started?, do: report(agent_id, observation(agent_id, agent, state))
         {:reply, :ok, state}
+
+      # An expired sign-in changes nothing anyone can see until core asks
+      # (`agent.check_auth`); `ok` ends it and the agent reads its live state.
+      %{harness: "claude_code"} = agent when condition in [:ok | @claude_conditions] ->
+        state = put_in(state.conditions[agent_id], condition)
+
+        if condition == :ok and agent.started?,
+          do: report(agent_id, observation(agent_id, agent, state))
+
+        {:reply, :ok, state}
+
+      _ when condition in @claude_conditions ->
+        {:reply, {:error, :not_claude_code}, state}
 
       _ ->
         {:reply, {:error, :not_openai_compatible}, state}
@@ -280,13 +316,48 @@ defmodule Platform.AgentHost.FakeHost do
 
         if reply["result"] == "ok" and event == "agent.claude_login_code" do
           # The real host restarts the unit, which then reads running; every
-          # later start reads running too (the credentials persist).
+          # later start reads running too (the credentials persist). A renewed
+          # sign-in ends `login_expired`.
           report(id, %{"agent_id" => id, "state" => "running"})
-          {:noreply, %{state | claude_logged_in: MapSet.put(state.claude_logged_in, id)}}
+
+          {:noreply,
+           %{
+             state
+             | claude_logged_in: MapSet.put(state.claude_logged_in, id),
+               conditions: Map.delete(state.conditions, id)
+           }}
         else
           {:noreply, state}
         end
     end
+  end
+
+  # Only a `login_expired` agent's auth check is answered (task 01a27560
+  # stage 4): `rejected`, through the real channel handler, then the agent is
+  # reported needs_login/auth_error, as the real host does. Any other auth
+  # check still gets no answer.
+  def handle_info(
+        {:agent_host_push, "agent.check_auth", %{"agent_id" => id, "ref" => ref}},
+        state
+      )
+      when is_binary(id) and is_binary(ref) do
+    with :login_expired <- Map.get(state.conditions, id),
+         %{harness: "claude_code"} <- Map.get(state.agents, id) do
+      PlatformWeb.AgentHostChannel.handle_in(
+        "agent.auth",
+        %{"ref" => ref, "agent_id" => id, "result" => "rejected"},
+        %Phoenix.Socket{}
+      )
+
+      report(id, %{
+        "agent_id" => id,
+        "state" => "needs_login",
+        "detail" => "auth_error",
+        "login" => %{"step" => "auth_error"}
+      })
+    end
+
+    {:noreply, state}
   end
 
   def handle_info({:agent_host_push, _event, _payload}, state), do: {:noreply, state}

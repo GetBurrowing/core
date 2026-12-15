@@ -53,6 +53,20 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
   posted. A runtime that loses its heartbeat meanwhile gets the notice at the
   next check.
 
+  Busy stays the reading only while no auth failure is observed (task
+  01a27560 stage 2): once the agent host observes the agent `needs_login`,
+  the next check posts the `needs_login` notice whatever the heartbeat says;
+  a sign-in that fails while a message waits is found within
+  `ReplyFailure.auth_recheck_ms/0` (`NATIVE_REPLY_AUTH_RECHECK_S`, default
+  300 s), because busy re-checks ask the host again at most once per agent
+  per interval; and `busy_max_ms/0` still posts the generic notice for
+  causes nobody can name.
+
+  Messages that waited on an agent whose sign-in failed are NOT redelivered
+  when the sign-in is renewed: their senders got the `needs_login` notice and
+  can send them again (see `Platform.Chat.ReplyFailure`, "An expired
+  sign-in", for why).
+
   Turn activity is recorded with what it was (`activity/2`), so the busy line
   can name it: a Burrow tool (and the task it was about), or a reply in
   another space.
@@ -151,6 +165,7 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
            message_id: message_id,
            space_id: context.message.space_id,
            agent_participant_id: participant_id(context),
+           reason: context[:reason],
            delivered_at: DateTime.utc_now()
          }, window}
       )
