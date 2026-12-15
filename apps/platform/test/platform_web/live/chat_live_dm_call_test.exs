@@ -18,7 +18,9 @@ defmodule PlatformWeb.ChatLiveDmCallTest do
   alias Platform.Chat.Space
   alias Platform.Meetings.Invite
   alias Platform.Meetings.Meeting
+  alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Ring
+  alias Platform.Meetings.Ringing
   alias Platform.Repo
 
   defmodule Recorder do
@@ -157,5 +159,122 @@ defmodule PlatformWeb.ChatLiveDmCallTest do
     assert payload.meeting_id == nil
     assert Repo.aggregate(Meeting, :count) == meetings_before
     refute_received {:voip, _, _}
+  end
+
+  # ── Stage 3: the caller's decline / missed toast ──────────────────────────
+
+  defp dm_call!(space) do
+    Repo.one!(from(m in Meeting, where: m.chat_space_id == ^space.id and m.kind == "dm_call"))
+  end
+
+  defp ring_for!(call, user) do
+    Repo.one!(from(r in Ring, where: r.meeting_id == ^call.id and r.user_id == ^user.id))
+  end
+
+  defp group!(members) do
+    n = System.unique_integer([:positive])
+    {:ok, space} = Chat.create_space(%{slug: "dm-call-group-#{n}", kind: "group"})
+
+    for member <- members do
+      {:ok, _} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: member.id,
+          display_name: member.name,
+          joined_at: DateTime.utc_now()
+        })
+    end
+
+    space
+  end
+
+  describe "the caller's toast (task 01a2391c stage 3)" do
+    test "B declines: A's DM chat flashes `Bob Lee declined`", %{conn: conn} do
+      alice = user!("Alice Park")
+      bob = user!("Bob Lee")
+      {:ok, dm} = Chat.find_or_create_dm(alice.id, "user", bob.id)
+
+      view = open_as(conn, alice, dm)
+      press_call(view)
+      refute render(view) =~ "Bob Lee declined"
+
+      assert {:ok, _} = dm |> dm_call!() |> ring_for!(bob) |> Ringing.decline()
+
+      assert render(view) =~ "Bob Lee declined"
+    end
+
+    test "B misses it: A's DM chat flashes `Bob Lee missed the call`", %{conn: conn} do
+      alice = user!("Alice Park")
+      bob = user!("Bob Lee")
+      {:ok, dm} = Chat.find_or_create_dm(alice.id, "user", bob.id)
+
+      view = open_as(conn, alice, dm)
+      press_call(view)
+
+      assert {:ok, _} = dm |> dm_call!() |> ring_for!(bob) |> Ringing.missed()
+
+      assert render(view) =~ "Bob Lee missed the call"
+    end
+
+    test "only the caller is told: a third member in the same call sees nothing",
+         %{conn: conn} do
+      alice = user!("Alice Park")
+      bob = user!("Bob Lee")
+      carol = user!("Carol Diaz")
+      group = group!([alice, bob, carol])
+
+      alice_view = open_as(conn, alice, group)
+      press_call(alice_view)
+
+      # Carol answers on the web: the same call, so she holds its topic too.
+      carol_view = open_as(build_conn(), carol, group)
+      press_call(carol_view)
+      assert [_one_call] = Repo.all(from(m in Meeting, where: m.chat_space_id == ^group.id))
+
+      assert {:ok, _} = group |> dm_call!() |> ring_for!(bob) |> Ringing.decline()
+
+      assert render(alice_view) =~ "Bob Lee declined"
+      refute render(carol_view) =~ "Bob Lee declined"
+    end
+
+    test "after A leaves, a late decline toasts nothing", %{conn: conn} do
+      alice = user!("Alice Park")
+      bob = user!("Bob Lee")
+      {:ok, dm} = Chat.find_or_create_dm(alice.id, "user", bob.id)
+
+      view = open_as(conn, alice, dm)
+      press_call(view)
+      ring = dm |> dm_call!() |> ring_for!(bob)
+      render_click(view, "meeting_leave", %{})
+
+      assert {:ok, _} = Ringing.decline(ring)
+      refute render(view) =~ "Bob Lee declined"
+    end
+
+    test "an unrelated message on the DM call's topic does not crash the view",
+         %{conn: conn} do
+      alice = user!("Alice Park")
+      bob = user!("Bob Lee")
+      {:ok, dm} = Chat.find_or_create_dm(alice.id, "user", bob.id)
+
+      view = open_as(conn, alice, dm)
+      press_call(view)
+      call = dm_call!(dm)
+      topic = MeetingsPubSub.meeting_topic(call.id)
+
+      Phoenix.PubSub.broadcast(Platform.PubSub, topic, {:something_unheard_of, %{id: call.id}})
+      Phoenix.PubSub.broadcast(Platform.PubSub, topic, {:ring_declined, %{meeting_id: call.id}})
+
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        topic,
+        {:ring_declined,
+         %{meeting_id: Ecto.UUID.generate(), user_id: bob.id, inviter_user_id: alice.id}}
+      )
+
+      html = render(view)
+      assert Process.alive?(view.pid)
+      refute html =~ "declined"
+    end
   end
 end

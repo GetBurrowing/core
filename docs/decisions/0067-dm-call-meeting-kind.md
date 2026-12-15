@@ -168,3 +168,41 @@ filter, so a live DM call holds the update as a meeting does. That is kept on pu
   conflict with it;
 - the stale sweep above bounds how long a stuck DM call row can hold an update to the grace
   period plus one sweep tick, rather than `MEETING_STALE_HOURS`.
+
+## Addendum (task stage 3): what a person reads about a DM call
+
+A DM call row's stored `name` ("Call with Bob Lee") is built from the CALLER's view of the space
+and is shared by everyone in the call, so a callee reading it would see their own name. No
+person-facing string reads it. Every name is built for the person reading it from the space's
+participants, in one place: `Platform.Meetings.DmCall.name_for_viewer/2,3`.
+
+- **DM**: the other member as the reader's sidebar names them (`Chat.display_name_for_space/3`,
+  i.e. their participant `display_name`); when that is the `"DM"` fallback, the other user's
+  account name, else `"Someone"`.
+- **Group DM**: the group's `name` when it is not blank, else the title the reader's sidebar
+  shows (other members, comma-joined, truncated at 40 characters with `...`). CallKit has no
+  subtitle, so a named group does not show who is calling.
+
+The strings, exact (kind `dm_call` only; real meetings keep every existing string):
+
+| Surface | Reader | Text |
+| --- | --- | --- |
+| VoIP `caller_name` (CallKit name, Recents) | callee | `name_for_viewer`, e.g. `Alice Park`, `Alice Park, Carol Diaz`, `Design Crew` |
+| Busy alert `meeting_ring_waiting` | callee | title the same name, body `Calling you`, url `/chat/<Chat.space_path_segment(space)>` (the id for a DM) |
+| Missed or declined `meeting_ring_missed` | callee | DM title `Missed call from Alice Park`, group title `Missed call in <group name>`; body `Alice Park called at 9:41 PM UTC. The call is still going. Tap to join.` while live, `Alice Park called at 9:41 PM UTC.` once ended; same url |
+| `NativeCall.join/2` `meeting.name` (caller's own CallKit call, call screen, Recents, Siri donation) | joining user | `name_for_viewer` for that user, e.g. `Bob Lee` for the caller |
+| Decline / missed toast in the DM chat (web, Mac) | caller only | `Bob Lee declined` / `Bob Lee missed the call` |
+
+The caller in a notice body and the callee in the toast are named by `DmCall.member_name/2`: their
+participant `display_name` in the space, else their account name.
+
+The toast: `MeetingHooks` holds the DM call's `meeting_topic` from the join that resolved it until
+the leave (`hold_dm_call_topic/2`, released in `reset_meeting_state/1`), and flashes only when the
+report's `inviter_user_id` is the viewer. A report for any other meeting, and any other message on
+that topic, falls through to ChatLive's catch-all `handle_info/2`.
+
+Meeting surfaces: `test/platform/meetings/dm_call_surfaces_test.exs` renders the meetings index and
+archive (meet host), the calendar week, `GET /api/app/meetings`, the inbox rows and the transcript
+bridge for a live and an ended DM call, for both members, with a real meeting as the positive
+control on each. No surface shows a DM call, so no surface needed the viewer-relative
+`Call with <name>` fallback.

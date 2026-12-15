@@ -150,6 +150,87 @@ defmodule Platform.Meetings.DmCall do
       :ok
   end
 
+  # ── Viewer-relative names (stage 3) ──────────────────────────────────────
+
+  @doc """
+  The name a DM call reads as for `viewer_user_id`: what a person sees on a
+  CallKit call, in iOS Recents, on the native call screen and in every ring
+  notice (task 01a2391c stage 3).
+
+    * **DM**: the other member as the viewer's sidebar names them,
+      `Chat.display_name_for_space/3`. When that is its `"DM"` fallback, the
+      other user's account name, else `"Someone"`.
+    * **group DM**: the group's own name when it has one, else the title the
+      viewer's sidebar shows (`Chat.display_name_for_space/3`: the other
+      members, comma-joined, truncated at 40 characters).
+
+  It never reads `meeting.name`. That stored "Call with ..." is built from
+  the CALLER's view, so a callee reading it would see their own name.
+  """
+  @spec name_for_viewer(Meeting.t() | Space.t(), binary() | nil) :: String.t()
+  def name_for_viewer(%Meeting{chat_space_id: space_id}, viewer_user_id) do
+    case Chat.get_space(space_id) do
+      %Space{} = space -> name_for_viewer(space, viewer_user_id)
+      _ -> "Someone"
+    end
+  end
+
+  def name_for_viewer(%Space{} = space, viewer_user_id) do
+    name_for_viewer(space, Chat.list_participants(space.id), viewer_user_id)
+  end
+
+  @doc "`name_for_viewer/2` with the space's participants already read."
+  @spec name_for_viewer(Space.t(), list(), binary() | nil) :: String.t()
+  def name_for_viewer(%Space{kind: "group", name: name} = space, participants, viewer_user_id) do
+    if blank?(name),
+      do: Chat.display_name_for_space(space, participants, viewer_user_id),
+      else: String.trim(name)
+  end
+
+  def name_for_viewer(%Space{kind: "dm"} = space, participants, viewer_user_id) do
+    case Chat.display_name_for_space(space, participants, viewer_user_id) do
+      "DM" ->
+        participants
+        |> Enum.find(&(&1.participant_type == "user" and &1.participant_id != viewer_user_id))
+        |> case do
+          %{participant_id: id} -> account_name(id) || "Someone"
+          _ -> "Someone"
+        end
+
+      name ->
+        name
+    end
+  end
+
+  def name_for_viewer(%Space{} = space, participants, viewer_user_id),
+    do: Chat.display_name_for_space(space, participants, viewer_user_id)
+
+  @doc """
+  How `user_id` is named inside the DM call's space: their participant
+  `display_name` there, else their account name, else `"Someone"`. The
+  caller in a ring notice body and the callee in the caller's decline
+  toast both read through this.
+  """
+  @spec member_name(list(), binary() | nil) :: String.t()
+  def member_name(participants, user_id) do
+    case Enum.find(participants, &(&1.participant_id == user_id)) do
+      %{display_name: name} when is_binary(name) and name != "" -> name
+      _ -> account_name(user_id) || "Someone"
+    end
+  end
+
+  defp blank?(name), do: not is_binary(name) or String.trim(name) == ""
+
+  defp account_name(user_id) when is_binary(user_id) do
+    case Platform.Accounts.get_user(user_id) do
+      %{name: name} when is_binary(name) and name != "" -> name
+      %{email: email} when is_binary(email) and email != "" -> email
+      _ -> nil
+    end
+  end
+
+  defp account_name(_), do: nil
+
   # ── Internals ────────────────────────────────────────────────────────────
 
   # Any un-left participant row in the space's room. The caller's own row is

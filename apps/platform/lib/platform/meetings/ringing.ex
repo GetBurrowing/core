@@ -40,7 +40,13 @@ defmodule Platform.Meetings.Ringing do
   `meeting_ring_waiting` (category `SUITE_RING_WAITING`, sent as
   `BURROW_RING_WAITING` to a device that registered the `"burrow"` category
   scheme, task 01a14ba1) carrying `ring_id`, which the app shows as its
-  in-app "Invites you to join" banner.
+  in-app "Invites you to join" banner. A DM call's (ADR 0067) says
+  "Calling you" and opens the DM's chat route.
+
+  ## DM calls
+
+  A `dm_call` meeting is named per CALLEE from its space's participants
+  (`DmCall.name_for_viewer/3`), never from the stored `meeting.name`.
 
   ## Payload
 
@@ -62,7 +68,10 @@ defmodule Platform.Meetings.Ringing do
   require Logger
 
   alias Platform.Accounts
+  alias Platform.Chat
+  alias Platform.Chat.Space
   alias Platform.Meetings
+  alias Platform.Meetings.DmCall
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Participant
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
@@ -161,7 +170,8 @@ defmodule Platform.Meetings.Ringing do
   end
 
   defp deliver(%Meeting{} = meeting, %Ring{} = ring) do
-    caller_name = caller_name(meeting, ring)
+    copy = ring_copy(meeting, ring)
+    caller_name = copy.caller_name
 
     if busy?(ring.user_id) do
       notifications_module().fan_out_to_user(
@@ -169,8 +179,8 @@ defmodule Platform.Meetings.Ringing do
         Notification.new(%{
           kind: "meeting_ring_waiting",
           title: caller_name,
-          body: "Invites you to join",
-          url: "/meetings/#{meeting.slug}",
+          body: copy.waiting_body,
+          url: copy.url,
           meeting_id: meeting.id,
           space_id: meeting.chat_space_id,
           ring_id: ring.id,
@@ -208,6 +218,49 @@ defmodule Platform.Meetings.Ringing do
         where: p.user_id == ^user_id and is_nil(p.left_at) and r.status == "active"
       )
     )
+  end
+
+  # What the callee reads: the CallKit name, the busy alert, and the url
+  # both notices open.
+  #
+  # A DM call (task 01a2391c stage 3, ADR 0067) is named for the CALLEE from
+  # the space's participants, never from `meeting.name`, whose stored
+  # "Call with ..." is the caller's view (the callee would read their own
+  # name). DM: the caller as the callee's sidebar names them. Group DM: the
+  # group's name, else the group title the callee sees. Its notices open the
+  # DM chat route the sidebar links to; a DM call has no /meetings page.
+  defp ring_copy(%Meeting{kind: "dm_call"} = meeting, %Ring{} = ring) do
+    case Chat.get_space(meeting.chat_space_id) do
+      %Space{} = space ->
+        participants = Chat.list_participants(space.id)
+
+        %{
+          caller_name: DmCall.name_for_viewer(space, participants, ring.user_id),
+          caller: DmCall.member_name(participants, ring.inviter_user_id),
+          group?: space.kind == "group",
+          waiting_body: "Calling you",
+          url: "/chat/#{Chat.space_path_segment(space)}"
+        }
+
+      _ ->
+        caller = user_name(ring.inviter_user_id) || "Someone"
+
+        %{
+          caller_name: caller,
+          caller: caller,
+          group?: false,
+          waiting_body: "Calling you",
+          url: "/chat"
+        }
+    end
+  end
+
+  defp ring_copy(%Meeting{} = meeting, %Ring{} = ring) do
+    %{
+      caller_name: caller_name(meeting, ring),
+      waiting_body: "Invites you to join",
+      url: "/meetings/#{meeting.slug}"
+    }
   end
 
   # live_invite                       -> "{Inviter} in {Meeting name}"
@@ -330,6 +383,41 @@ defmodule Platform.Meetings.Ringing do
     )
 
     notify_callee(meeting, ring)
+  end
+
+  # A DM call (task 01a2391c stage 3):
+  #   DM:    "Missed call from {Caller}"
+  #   group: "Missed call in {Group name or title}"
+  #   body:  "{Caller} called at {time}. The call is still going. Tap to join."
+  #          or, once it ended, "{Caller} called at {time}."
+  defp notify_callee(%Meeting{kind: "dm_call"} = meeting, %Ring{} = ring) do
+    meeting = Meetings.get_meeting(meeting.id) || meeting
+    copy = ring_copy(meeting, ring)
+    at = Calendar.strftime(ring.inserted_at, "%-I:%M %p UTC")
+
+    title =
+      if copy.group?,
+        do: "Missed call in #{copy.caller_name}",
+        else: "Missed call from #{copy.caller_name}"
+
+    body =
+      if meeting.status == "live",
+        do: "#{copy.caller} called at #{at}. The call is still going. Tap to join.",
+        else: "#{copy.caller} called at #{at}."
+
+    notifications_module().fan_out_to_user(
+      ring.user_id,
+      Notification.new(%{
+        kind: "meeting_ring_missed",
+        title: title,
+        body: body,
+        url: copy.url,
+        meeting_id: meeting.id,
+        space_id: meeting.chat_space_id,
+        ring_id: ring.id,
+        collapse_id: ring.id
+      })
+    )
   end
 
   # "Missed call in {Meeting name}" /

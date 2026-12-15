@@ -22,6 +22,7 @@ defmodule Platform.Mobile.NativeCall do
 
   alias Platform.Accounts.User
   alias Platform.Meetings
+  alias Platform.Meetings.DmCall
   alias Platform.Meetings.Meeting
 
   @over_statuses ~w(ended cancelled)
@@ -63,7 +64,7 @@ defmodule Platform.Mobile.NativeCall do
          url: Meetings.livekit_url(),
          room_name: joined.room.livekit_room_name,
          identity: joined.identity,
-         meeting: meeting_summary(meeting)
+         meeting: meeting_summary(meeting, user)
        }}
     end
   end
@@ -100,14 +101,24 @@ defmodule Platform.Mobile.NativeCall do
   defp display_name(%User{email: email}) when is_binary(email) and email != "", do: email
   defp display_name(%User{}), do: "Guest"
 
-  defp meeting_summary(%Meeting{} = m) do
+  defp meeting_summary(%Meeting{} = m, %User{} = user) do
     %{
       id: m.id,
       slug: m.slug,
-      name: m.name,
+      name: summary_name(m, user),
       space_id: m.chat_space_id,
       status: m.status,
       started_at: m.started_at
     }
   end
+
+  # The app shows `name` on the caller's own CallKit call, the call screen
+  # and iOS Recents. A DM call (task 01a2391c stage 3, ADR 0067) is named
+  # for the JOINING user: the other member in a DM, the group's name or
+  # title in a group DM. Its stored "Call with ..." is the caller's view and
+  # would show the callee their own name.
+  defp summary_name(%Meeting{kind: "dm_call"} = m, %User{id: user_id}),
+    do: DmCall.name_for_viewer(m, user_id)
+
+  defp summary_name(%Meeting{name: name}, _user), do: name
 end

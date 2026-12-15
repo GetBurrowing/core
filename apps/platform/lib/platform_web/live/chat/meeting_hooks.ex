@@ -89,6 +89,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   alias Platform.Meetings
   alias Platform.Meetings.AgentActivity
   alias Platform.Meetings.DeviceTranscription
+  alias Platform.Meetings.DmCall
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Room
   alias Platform.Meetings.ServiceState
@@ -1715,7 +1716,47 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     {:cont, assign(socket, :agent_activity_now, DateTime.utc_now())}
   end
 
+  # The caller's decline / missed toast in a DM call (task 01a2391c stage 3,
+  # ADR 0067), the chat-side twin of MeetingLive's ring-report clause:
+  # `Ringing` reports a declined or missed ring on the DM call's meeting
+  # topic, which `hold_dm_call_topic/2` holds for the length of the call.
+  # Only the INVITER is told. The callee is named as this space names them
+  # (`DmCall.member_name/2`), never through the stored `meeting.name`.
+  #
+  # Every other message on that topic falls through to ChatLive's own
+  # catch-all `handle_info/2`, so nothing published there can crash the view.
+  defp handle_info({event, %{meeting_id: meeting_id, user_id: callee_id} = report}, socket)
+       when event in [:ring_declined, :ring_missed] and is_binary(meeting_id) and
+              is_binary(callee_id) do
+    if meeting_id == socket.assigns[:dm_call_meeting_id] do
+      inviter = Map.get(report, :inviter_user_id)
+
+      if is_binary(inviter) and inviter == socket.assigns[:user_id] do
+        name = dm_call_member_name(socket, callee_id, report)
+
+        toast =
+          if event == :ring_declined, do: "#{name} declined", else: "#{name} missed the call"
+
+        {:halt, put_flash(socket, :info, toast)}
+      else
+        {:halt, socket}
+      end
+    else
+      {:cont, socket}
+    end
+  end
+
   defp handle_info(_msg, socket), do: {:cont, socket}
+
+  defp dm_call_member_name(socket, callee_id, report) do
+    case socket.assigns[:call_space_id] do
+      space_id when is_binary(space_id) ->
+        space_id |> Chat.list_participants() |> DmCall.member_name(callee_id)
+
+      _ ->
+        Map.get(report, :display_name) || "Someone"
+    end
+  end
 
   @doc """
   Arm one `:agent_activity_tick` beat, `AgentActivity.tick_interval_ms/0`
@@ -2392,6 +2433,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       socket =
         socket
         |> join_call_shell(live_meeting)
+        |> hold_dm_call_topic(if(is_nil(live_meeting), do: call_meeting))
         |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
       MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
@@ -2617,6 +2659,44 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     end
   end
 
+  # The DM call's meeting topic (task 01a2391c stage 3), held for as long as
+  # the CALL lasts so the caller's chat can toast a decline or a missed ring.
+  # Only for a `dm_call` row (`live_meeting` is nil in a DM); a real meeting
+  # already holds the topic through `join_call_shell/2`. A rejoin of the
+  # same call does not subscribe twice; a different call drops the old one
+  # first. Released by `release_dm_call_topic/1` on leave.
+  defp hold_dm_call_topic(socket, %{id: meeting_id, kind: "dm_call"})
+       when is_binary(meeting_id) do
+    case socket.assigns[:dm_call_meeting_id] do
+      ^meeting_id ->
+        socket
+
+      _ ->
+        socket = release_dm_call_topic(socket)
+
+        if connected?(socket),
+          do: Phoenix.PubSub.subscribe(Platform.PubSub, MeetingsPubSub.meeting_topic(meeting_id))
+
+        assign(socket, :dm_call_meeting_id, meeting_id)
+    end
+  end
+
+  defp hold_dm_call_topic(socket, _meeting), do: socket
+
+  defp release_dm_call_topic(socket) do
+    case socket.assigns[:dm_call_meeting_id] do
+      meeting_id when is_binary(meeting_id) ->
+        if connected?(socket),
+          do:
+            Phoenix.PubSub.unsubscribe(Platform.PubSub, MeetingsPubSub.meeting_topic(meeting_id))
+
+        assign(socket, :dm_call_meeting_id, nil)
+
+      _ ->
+        socket
+    end
+  end
+
   # The quickmeet's hold on `space_agents:<space_id>` — the topic
   # `Chat.broadcast_roster_changed/3` publishes `{:roster_changed, _}` on, and
   # what makes the People tab's invite rows live (task 01a0691d stage 3).
@@ -2674,6 +2754,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   defp reset_meeting_state(socket) do
     socket
     |> leave_call_shell()
+    |> release_dm_call_topic()
     |> release_roster_topic()
     |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
