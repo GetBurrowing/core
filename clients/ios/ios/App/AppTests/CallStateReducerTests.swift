@@ -1,4 +1,5 @@
 import AVFoundation
+import LiveKit
 import XCTest
 
 @testable import App
@@ -262,5 +263,16 @@ final class CallAudioRouteTests: XCTestCase {
     func testAHeadsetIsLeftAlone() {
         XCTAssertEqual(CallAudioRoute.onRouteChange(reason: .other, preferSpeaker: true, outputs: [.external]), .none)
         XCTAssertEqual(CallAudioRoute.onRouteChange(reason: .override, preferSpeaker: true, outputs: [.external]), .none)
+    }
+
+    // Task 01a2391c stage 6: how a LiveKit disconnect ends the native call.
+    func testADuplicateIdentityDisconnectIsAReplacedConnection() {
+        XCTAssertEqual(MeetingSession.endReason(for: .duplicateIdentity), .replaced)
+    }
+
+    func testRemovalAndOtherDisconnectsKeepTheirEndings() {
+        XCTAssertEqual(MeetingSession.endReason(for: .participantRemoved), .removed)
+        XCTAssertEqual(MeetingSession.endReason(for: .roomDeleted), .remoteEnded)
+        XCTAssertEqual(MeetingSession.endReason(for: nil), .remoteEnded)
     }
 }

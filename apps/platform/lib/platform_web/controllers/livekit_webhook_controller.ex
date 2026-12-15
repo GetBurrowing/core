@@ -638,14 +638,19 @@ defmodule PlatformWeb.LivekitWebhookController do
         case Meetings.mark_live_participant_left(room, %{
                identity: participant["identity"],
                name: participant["name"],
-               sid: participant["sid"]
+               sid: participant["sid"],
+               # protojson names it `disconnectReason`; accept the proto
+               # name too so a server configured for proto names still works.
+               disconnect_reason:
+                 participant["disconnectReason"] || participant["disconnect_reason"]
              }) do
           {:ok, p} ->
             note_service_presence(room, p, false)
             conn |> put_status(:ok) |> json(%{status: "ok", participant_id: p.id})
 
           # An older LiveKit session of an identity that has since rejoined
-          # (DUPLICATE_IDENTITY); the row belongs to the newer session.
+          # (DUPLICATE_IDENTITY, by sid or by the reported disconnectReason);
+          # the row belongs to the newer session.
           {:error, :superseded} ->
             conn
             |> put_status(:ok)

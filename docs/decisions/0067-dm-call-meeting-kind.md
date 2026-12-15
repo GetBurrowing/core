@@ -206,3 +206,61 @@ archive (meet host), the calendar week, `GET /api/app/meetings`, the inbox rows 
 bridge for a live and an ended DM call, for both members, with a real meeting as the positive
 control on each. No surface shows a DM call, so no surface needed the viewer-relative
 `Call with <name>` fallback.
+
+## Addendum (task stage 6): one person, two connections
+
+The task-level review found the call ringing its own caller. A joined the DM call natively from the
+iOS app and from a browser. Both connections join LiveKit as `user:<A id>`, and LiveKit allows one
+participant per identity per room, so the second to arrive replaces the first with the disconnect
+reason `DUPLICATE_IDENTITY`. The replaced client then reported its leave. `meeting_participants`
+holds one row per (room, user), so that leave stamped `left_at` on A's only row while A's other
+connection was still talking. B's join then found no active participant, `DmCall.ensure/2` ended the
+call as stale, created a new one with B as caller and rang A.
+
+### Decision: a leave that says `DUPLICATE_IDENTITY` stamps nothing
+
+`Meetings.mark_live_participant_left/2` answers `{:error, :superseded}` and writes nothing when the
+leave carries `:disconnect_reason` `DUPLICATE_IDENTITY` (`Meetings.replaced_connection?/1` accepts
+`"duplicate_identity"`, `"DUPLICATE_IDENTITY"` and the wire value `2`). Every reporter passes it:
+
+- the web client: `meeting_client.js` pushes `meeting_left` with `reason: "duplicate_identity"` for
+  that Disconnected reason (`leftPayload/1`), and `MeetingHooks` hands it to
+  `Meetings.leave_for_user/3`. The tab's own call UI still ends;
+- the iOS app: `MeetingSession.endReason(for:)` maps LiveKit's `.duplicateIdentity` to
+  `CallEndReason.replaced`, and `CallController` posts it as `disconnect_reason` on
+  `POST /api/app/meetings/:id/leave` (`NativeCall.leave/3`);
+- the `participant_left` webhook: its `disconnectReason`, alongside the existing sid check.
+
+Why this over the alternatives:
+
+- The reason is LiveKit's own statement that a newer connection with this identity is in the room.
+  It needs no ordering between the two joins, the two leaves or the webhooks. The review's run shows
+  why ordering is unreliable: the web tab minted its token last but connected first, so the replaced
+  connection was the latest `join_for_user/3`, and "ignore a leave older than the latest join" would
+  have stamped the wrong row.
+- A per-connection sid would need every client to report its sid on connect (it is unknown when the
+  token is minted, and dev gets no webhooks). That would be a new endpoint, and the leave would still
+  depend on which report arrived first.
+- Asking LiveKit for room membership in `ensure/2` (option b) only masks the bad row. The 120 s
+  sweep (`end_stale_dm_calls/1`) would still end the call under A, the roster would drop A, and the
+  LiveKit call would be needed on every stale decision.
+- A per-row connection counter breaks on the web client's network-loss rejoin, which joins again
+  without leaving, so the row would never close.
+
+A genuinely empty call is unchanged: an ordinary leave (no reason, or any other reason) stamps
+`left_at` as before, so the stale guard and the sweep still end it, and the next press creates a
+fresh row and rings.
+
+### Scope: shared code, every call kind
+
+The collision is not DM-specific. Any call where the same user holds two connections (a channel quick
+call from two tabs, a meeting joined from the app and the web) had one row closed under a live
+connection: the roster dropped the person, and for a DM call the stale guard rang them. The fix is in
+the shared leave path, so it covers all of these. Nothing else about meetings or channels changes:
+their leaves without the reason behave exactly as before.
+
+### Residual
+
+An app build without this change still posts a reasonless leave when the browser replaces its
+connection, so that direction stays exposed until the next app build ships. The web direction, which
+is the one the review reproduced, is fixed by the server deploy alone.

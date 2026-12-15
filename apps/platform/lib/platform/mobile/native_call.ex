@@ -71,12 +71,17 @@ defmodule Platform.Mobile.NativeCall do
 
   @doc """
   Leave meeting `meeting_id`'s call: stamps the user's live participant row
-  left through `Meetings.leave_for_user/2`, the web leave's own helper.
+  left through `Meetings.leave_for_user/3`, the web leave's own helper.
+
+  `opts[:disconnect_reason]` is the app's LiveKit disconnect reason, when it
+  has one. `"duplicate_identity"` means the user's other connection (a
+  browser tab) replaced this one and is still in the call, so the row stays
+  open (task 01a2391c stage 6).
   """
-  @spec leave(User.t(), term()) :: :ok | {:error, :not_found}
-  def leave(%User{} = user, meeting_id) do
+  @spec leave(User.t(), term(), keyword()) :: :ok | {:error, :not_found}
+  def leave(%User{} = user, meeting_id, opts \\ []) do
     with {:ok, meeting} <- Meetings.get_meeting_for_user(user, meeting_id) do
-      Meetings.leave_for_user(meeting.chat_space_id, user.id)
+      Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
     end
   end
 

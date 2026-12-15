@@ -167,7 +167,18 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
         // The room ended, we were removed, or the connection is gone for good:
         // all of them end the call from the far side. Removal is its own
         // ending: the ended screen offers no rejoin.
-        emit(.ended(error?.type == .participantRemoved ? .removed : .remoteEnded))
+        emit(.ended(Self.endReason(for: error?.type)))
+    }
+
+    /// How a LiveKit disconnect ends the call. Removal is its own ending (the
+    /// ended screen offers no rejoin); a duplicate identity means this person
+    /// joined again elsewhere and that connection replaced this one.
+    static func endReason(for type: LiveKitErrorType?) -> CallEndReason {
+        switch type {
+        case .participantRemoved: return .removed
+        case .duplicateIdentity: return .replaced
+        default: return .remoteEnded
+        }
     }
 
     func room(_ room: Room, participant: Participant, didUpdateConnectionQuality quality: ConnectionQuality) {

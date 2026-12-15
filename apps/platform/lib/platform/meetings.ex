@@ -5427,11 +5427,24 @@ defmodule Platform.Meetings do
   so two jobs can join under one identity. Without this check, the first
   session's leave would close the row of the agent that is still in the call.
   A leave with no `:sid`, or a row with none recorded, is never superseded.
+
+  Also `{:error, :superseded}`, whatever the sids, when the leave carries
+  `:disconnect_reason` `DUPLICATE_IDENTITY` (task 01a2391c stage 6, ADR 0067
+  addendum 3). That reason is LiveKit's own statement that ANOTHER connection
+  with this identity joined the room and replaced the one now leaving, so the
+  person is still in the call. It is what a person's second device produces:
+  the iOS app and a browser both join as `user:<id>`, and the row is one per
+  (room, user), so the replaced connection's leave would otherwise close the
+  row of the connection that is still talking. Clients that see the reason
+  pass it (`meeting_client.js`'s `meeting_left`, the app's leave POST) and so
+  does the `participant_left` webhook (`disconnectReason`). See
+  `replaced_connection?/1` for the accepted spellings.
   """
   @spec mark_live_participant_left(Room.t(), %{
           required(:identity) => String.t() | nil,
           required(:name) => String.t() | nil,
-          optional(:sid) => String.t() | nil
+          optional(:sid) => String.t() | nil,
+          optional(:disconnect_reason) => term()
         }) ::
           {:ok, Participant.t()} | {:error, :not_found | :superseded | :companion_identity}
   def mark_live_participant_left(%Room{} = room, %{identity: identity} = attrs) do
@@ -5464,6 +5477,9 @@ defmodule Platform.Meetings do
     cond do
       is_nil(participant) ->
         {:error, :not_found}
+
+      replaced_connection?(Map.get(attrs, :disconnect_reason)) ->
+        {:error, :superseded}
 
       superseded_leave?(participant, Map.get(attrs, :sid)) ->
         {:error, :superseded}
@@ -5725,6 +5741,21 @@ defmodule Platform.Meetings do
   defp superseded_leave?(_participant, _leave_sid), do: false
 
   @doc """
+  True when a leave's disconnect reason is LiveKit's `DUPLICATE_IDENTITY`:
+  the leaving connection was replaced by a newer connection with the SAME
+  identity, which is still in the room (task 01a2391c stage 6). Accepts the
+  spellings each reporter uses: `"duplicate_identity"` (the web client and
+  the iOS app), `"DUPLICATE_IDENTITY"` (the webhook's protobuf JSON enum
+  name) and `2` (the enum's wire value). Anything else, nil included, is a
+  real leave.
+  """
+  @spec replaced_connection?(term()) :: boolean()
+  def replaced_connection?(reason) when reason in ["duplicate_identity", "DUPLICATE_IDENTITY", 2],
+    do: true
+
+  def replaced_connection?(_reason), do: false
+
+  @doc """
   Fire-and-forget durable cleanup for an explicit user-initiated leave,
   callable from any surface (in-chat MeetingHooks event handler OR the
   persistent meeting mini-bar in `ShellLive`) without depending on the
@@ -5740,17 +5771,30 @@ defmodule Platform.Meetings do
 
   See `MeetingHooks.stamp_local_left/1` for the leave-path contract and
   asymmetry-with-`on_terminate/1` rationale this helper preserves.
+
+  Options:
+
+    * `:disconnect_reason` — the departing connection's LiveKit disconnect
+      reason, when the client knows it. A `DUPLICATE_IDENTITY` leave stamps
+      nothing: the user's other connection replaced this one and is still
+      in the call (task 01a2391c stage 6, see `mark_live_participant_left/2`).
   """
-  @spec leave_for_user(binary(), binary()) :: :ok
-  def leave_for_user(space_id, user_id) when is_binary(space_id) and is_binary(user_id) do
+  @spec leave_for_user(binary(), binary(), keyword()) :: :ok
+  def leave_for_user(space_id, user_id, opts \\ [])
+
+  def leave_for_user(space_id, user_id, opts) when is_binary(space_id) and is_binary(user_id) do
     with %Room{} = room <- get_active_room(space_id) do
-      mark_live_participant_left(room, %{identity: "user:#{user_id}", name: nil})
+      mark_live_participant_left(room, %{
+        identity: "user:#{user_id}",
+        name: nil,
+        disconnect_reason: Keyword.get(opts, :disconnect_reason)
+      })
     end
 
     :ok
   end
 
-  def leave_for_user(_space_id, _user_id), do: :ok
+  def leave_for_user(_space_id, _user_id, _opts), do: :ok
 
   # FK attrs map for a parsed identity — drives both insert attrs and the
   # match-key lookup. Guest identities carry a randomly-minted UUID (not a

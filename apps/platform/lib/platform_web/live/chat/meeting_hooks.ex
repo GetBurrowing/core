@@ -1174,9 +1174,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   end
 
   # Fired from meeting_client.js on RoomEvent.Disconnected (including
-  # client-initiated leaves that already happened).
-  defp handle_event("meeting_left", _params, socket) do
-    stamp_local_left(socket)
+  # client-initiated leaves that already happened). A Disconnected whose
+  # reason is DUPLICATE_IDENTITY carries `reason: "duplicate_identity"`: this
+  # tab was replaced by the same user's other connection (the iOS app, another
+  # tab), which is still in the call, so the shared participant row stays
+  # open (task 01a2391c stage 6). This tab's own call UI still ends.
+  defp handle_event("meeting_left", params, socket) do
+    stamp_local_left(socket, disconnect_reason: left_reason(params))
     MeetingState.broadcast_left(socket.assigns.user_id)
     {:halt, reset_meeting_state(socket)}
   end
@@ -2006,15 +2010,18 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # `meeting_hooks_test.exs` v4-case-2 regressions stay byte-for-byte
   # identical: pull `space_id` + `user_id` from assigns, hand off.
   @doc false
-  @spec stamp_local_left(Phoenix.LiveView.Socket.t()) :: :ok
-  def stamp_local_left(socket) do
+  @spec stamp_local_left(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
+  def stamp_local_left(socket, opts \\ []) do
     with space when not is_nil(space) <- socket.assigns[:active_space],
          user_id when is_binary(user_id) <- socket.assigns[:user_id] do
-      Meetings.leave_for_user(space.id, user_id)
+      Meetings.leave_for_user(space.id, user_id, opts)
     end
 
     :ok
   end
+
+  defp left_reason(%{"reason" => reason}) when is_binary(reason), do: reason
+  defp left_reason(_params), do: nil
 
   # v4 stage 3: build the server-presence roster for the /chat quick-meet
   # rail. Delegates to `MeetingLive.build_meeting_participants/1` (the
