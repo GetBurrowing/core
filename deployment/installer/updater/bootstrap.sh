@@ -239,9 +239,9 @@ tree the release was built with (label burrow.agent-host.tree) from
 <repo>:tree-<tree> (repo: the setup script's image) with
 bin/burrow-agent-host-install, the copy routine the boot setup script also
 runs, restarts burrow-agent-host.service (never an agent) and writes the tree
-to /etc/burrow-agent-host/tree, which that routine installs at boot. TRUST: so
-this root updater now also replaces root-run code under /opt/burrow/agent-host,
-from an image named by a label of the content-addressed release config.
+to /etc/burrow-agent-host/tree, which that routine installs at boot. TRUST:
+so this root updater now also replaces root-run code under /opt/burrow/agent-host
+with an image named by a label of the content-addressed release config.
 
 TRUST BOUNDARY, SELF-UPDATE. This updater runs as root and replaces itself
 with the updater published with the channel release. It does so only with a
