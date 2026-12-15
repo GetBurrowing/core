@@ -432,7 +432,7 @@ defmodule PlatformWeb.HealthControllerTest do
       assert health(conn) == %{"status" => "ok", "commit" => @sha_a}
     end
 
-    test "update.agent_host carries the updater's refresh, setup_rewritten and failed units",
+    test "update.agent_host carries the refresh, setup_rewritten and a failed-unit COUNT, no ids",
          %{conn: conn} = ctx do
       ctx = Map.merge(ctx, setup_updater_dirs())
 
@@ -448,10 +448,19 @@ defmodule PlatformWeb.HealthControllerTest do
           "agents_restart_pending" => @tree_t2,
           "agents_restarted_at" => nil,
           "agents_restart_failed" => [
-            "burrow-agent@0193a1b2-0000-7000-8000-000000000003.service"
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000003.service",
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000005.service"
           ]
         }
       })
+
+      raw = conn |> get("/health") |> Map.fetch!(:resp_body)
+      refute raw =~ "burrow-agent@"
+
+      refute Regex.match?(
+               ~r/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+               raw
+             )
 
       assert drift(conn)["update"]["agent_host"] == %{
                "result" => "refreshed",
@@ -460,9 +469,7 @@ defmodule PlatformWeb.HealthControllerTest do
                "setup_rewritten" => false,
                "agents_restart_pending" => @tree_t2,
                "agents_restarted_at" => nil,
-               "agents_restart_failed" => [
-                 "burrow-agent@0193a1b2-0000-7000-8000-000000000003.service"
-               ]
+               "agents_restart_failed_count" => 2
              }
     end
   end

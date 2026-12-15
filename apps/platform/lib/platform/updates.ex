@@ -83,7 +83,7 @@ defmodule Platform.Updates do
               setup_rewritten: boolean() | nil,
               agents_restart_pending: String.t() | nil,
               agents_restarted_at: String.t() | nil,
-              agents_restart_failed: [String.t()] | nil
+              agents_restart_failed_count: non_neg_integer() | nil
             }
             | nil,
           error: String.t() | nil
@@ -160,16 +160,7 @@ defmodule Platform.Updates do
       last_request: sub(map["last_request"], request_id: &str/1, result: &str/1, reason: &str/1),
       disk: sub(map["disk"], free_bytes: &int/1, floor_bytes: &int/1, low: &bool/1),
       updater: sub(map["updater"], version: &int/1, error: &str/1),
-      agent_host:
-        sub(map["agent_host"],
-          result: &enum(&1, @agent_host_results),
-          tree: &tree/1,
-          refreshed_at: &str/1,
-          setup_rewritten: &bool/1,
-          agents_restart_pending: &tree/1,
-          agents_restarted_at: &str/1,
-          agents_restart_failed: &agent_units/1
-        ),
+      agent_host: agent_host(map["agent_host"]),
       error: str(map["error"])
     }
   end
@@ -204,15 +195,32 @@ defmodule Platform.Updates do
 
   defp tree(_value), do: nil
 
-  # Agent unit names only (`burrow-agent@<id>.service`); anything else is dropped.
-  defp agent_units(list) when is_list(list),
+  defp agent_host(%{} = map) do
+    map
+    |> sub(
+      result: &enum(&1, @agent_host_results),
+      tree: &tree/1,
+      refreshed_at: &str/1,
+      setup_rewritten: &bool/1,
+      agents_restart_pending: &tree/1,
+      agents_restarted_at: &str/1
+    )
+    |> Map.put(:agents_restart_failed_count, failed_count(map["agents_restart_failed"]))
+  end
+
+  defp agent_host(_other), do: nil
+
+  # How many agent units (`burrow-agent@<id>.service`) failed to restart. Only
+  # the count leaves status.json: the unit names carry agent ids, and /health
+  # is read without a key.
+  defp failed_count(list) when is_list(list),
     do:
-      Enum.filter(
+      Enum.count(
         list,
         &(is_binary(&1) and Regex.match?(~r/\Aburrow-agent@[^\/\s]+\.service\z/, &1))
       )
 
-  defp agent_units(_other), do: nil
+  defp failed_count(_other), do: nil
 
   @doc """
   The `update` object `/health` carries, or `nil` when the updater is not
@@ -247,11 +255,12 @@ defmodule Platform.Updates do
   full_machine install's host-installed agent host, or `nil` when the updater
   reported none (not a full_machine install, or an older updater):
   `%{result, tree, refreshed_at, setup_rewritten, agents_restart_pending,
-  agents_restarted_at, agents_restart_failed}`. `tree` and
+  agents_restarted_at, agents_restart_failed_count}`. `tree` and
   `agents_restart_pending` are agent-host tree ids; `setup_rewritten` is
   false when the boot setup script still installs the image's floating tag,
-  so a reboot would reinstall other code; `agents_restart_failed` lists the
-  agent units whose quiet-window restart failed. No paths, no error text.
+  so a reboot would reinstall other code; `agents_restart_failed_count` is how
+  many agent units failed their quiet-window restart (the unit names, which
+  carry agent ids, stay in status.json). No paths, no ids, no error text.
   """
   @spec health_summary() :: map() | nil
   def health_summary do

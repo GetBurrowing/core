@@ -145,7 +145,8 @@ those files stayed as they were on install day whatever core ran.
   boot setup script still installs the floating tag, so a reboot would
   reinstall other code until the next hourly run), `agents_restart_pending`
   (a tree whose agent restarts are still due), `agents_restarted_at` and
-  `agents_restart_failed` (agent units whose restart failed).
+  `agents_restart_failed_count` (how many agent units failed to restart; the
+  unit names stay in `status.json` on the host, since `/health` needs no key).
 
 ## A disk that is already 100% full
 

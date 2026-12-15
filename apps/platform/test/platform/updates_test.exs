@@ -304,9 +304,7 @@ defmodule Platform.UpdatesTest do
                setup_rewritten: true,
                agents_restart_pending: @tree_b,
                agents_restarted_at: "2026-12-15T04:10:00Z",
-               agents_restart_failed: [
-                 "burrow-agent@0193a1b2-0000-7000-8000-000000000001.service"
-               ]
+               agents_restart_failed_count: 1
              }
     end
 
@@ -335,7 +333,7 @@ defmodule Platform.UpdatesTest do
                setup_rewritten: nil,
                agents_restart_pending: nil,
                agents_restarted_at: nil,
-               agents_restart_failed: nil
+               agents_restart_failed_count: nil
              }
 
       for result <- ~w(no_label current skipped_bad_tree no_image low_disk image_missing
@@ -372,7 +370,7 @@ defmodule Platform.UpdatesTest do
 
   describe "health_summary/0" do
     # Task 01a27828 stage 4.
-    test "passes agent_host through, setup_rewritten and agents_restart_failed included",
+    test "passes agent_host through, setup_rewritten and agents_restart_failed_count included",
          ctx do
       write_status!(ctx.status_path, %{
         "agent_host" => %{
@@ -383,7 +381,8 @@ defmodule Platform.UpdatesTest do
           "agents_restart_pending" => nil,
           "agents_restarted_at" => "2026-12-15T04:10:00Z",
           "agents_restart_failed" => [
-            "burrow-agent@0193a1b2-0000-7000-8000-000000000002.service"
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000002.service",
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000004.service"
           ],
           "error" => "never shown"
         }
@@ -398,12 +397,13 @@ defmodule Platform.UpdatesTest do
                setup_rewritten: false,
                agents_restart_pending: nil,
                agents_restarted_at: "2026-12-15T04:10:00Z",
-               agents_restart_failed: [
-                 "burrow-agent@0193a1b2-0000-7000-8000-000000000002.service"
-               ]
+               agents_restart_failed_count: 2
              }
 
-      refute Jason.encode!(summary) =~ "never shown"
+      json = Jason.encode!(summary)
+      refute json =~ "never shown"
+      refute json =~ "burrow-agent@"
+      refute json =~ "0193a1b2-0000-7000-8000"
 
       write_status!(ctx.status_path)
       assert Map.has_key?(Updates.health_summary(), :agent_host)
