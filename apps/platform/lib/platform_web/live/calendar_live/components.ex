@@ -2419,7 +2419,7 @@ defmodule PlatformWeb.CalendarLive.Components do
               always_open
             />
             <span
-              :if={@people? and @projects == [] and is_nil(@editor.base.meeting_id)}
+              :if={@projects == [] and is_nil(@editor.base.meeting_id)}
               class="cal-hint"
               data-role="calendar-editor-people-no-project"
             >
