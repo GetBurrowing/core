@@ -728,13 +728,18 @@ defmodule PlatformWeb.CalendarConsolidationLiveTest do
              )
 
       refute has_element?(view, "#{@details} [data-role=calendar-detail-call]", "hosted by you")
-      assert has_element?(view, "#{@details} [data-role=calendar-detail-people]", "1 invited")
 
+      # The organiser's people are the call record's live list with Add
+      # people (task 01a27b4f stage 2), no longer a read-only row.
       assert has_element?(
                view,
-               "#{@details} [data-role=calendar-detail-people]",
-               ctx.invitee.name
+               "#{@details} [data-role=meeting-invite-list-header]",
+               "Invited · 1"
              )
+
+      assert has_element?(view, "#{@details} [data-role=meeting-invite-list]", ctx.invitee.name)
+      assert has_element?(view, "#{@details} [data-role=meeting-invite-add-people]")
+      refute has_element?(view, "#{@details} [data-role=calendar-detail-people]")
     end
 
     test "a removed invitee leaves the owner's invited list", ctx do
@@ -746,6 +751,14 @@ defmodule PlatformWeb.CalendarConsolidationLiveTest do
       view = calendar(ctx.owner, "?meeting=#{meeting.id}")
       assert has_element?(view, "#{@details} [data-role=calendar-detail-call]")
       refute has_element?(view, "#{@details} [data-role=calendar-detail-people]")
+
+      assert has_element?(
+               view,
+               "#{@details} [data-role=meeting-invite-list-header]",
+               "Invited · 0"
+             )
+
+      refute has_element?(view, "#{@details} [data-role=meeting-invite-list]", ctx.invitee.name)
     end
 
     # Third review pass: an invitee sees v7's "N invited / names" row, the
@@ -829,19 +842,23 @@ defmodule PlatformWeb.CalendarConsolidationLiveTest do
       refute has_element?(view, "#m-title-menu")
     end
 
-    test "the owner's call details keep the same row (control)", ctx do
+    # Task 01a27b4f stage 2: the organiser who may edit the call gets the
+    # live list with Add people in place of the read-only row; the same
+    # person is listed there.
+    test "the owner's call details list the same person, live (control)", ctx do
       %{meeting: meeting} = linked!(ctx)
       view = calendar(ctx.owner, "?meeting=#{meeting.id}")
 
-      row =
+      names =
         view
-        |> element("#{@details} [data-role=calendar-detail-people]")
+        |> element("#{@details} [data-role=meeting-invite-list]")
         |> render()
         |> Floki.parse_fragment!()
-        |> Floki.text(sep: " / ")
-        |> String.trim()
+        |> Floki.find("[data-role=meeting-invite-row-name]")
+        |> Enum.map(&(&1 |> Floki.text() |> String.trim()))
 
-      assert row == "1 invited / #{ctx.invitee.name}"
+      assert names == [ctx.invitee.name]
+      refute has_element?(view, "#{@details} [data-role=calendar-detail-people]")
     end
 
     # v7 app.js: kind native -> "Edit", a call -> "Edit event".
