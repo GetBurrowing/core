@@ -1215,6 +1215,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "fetch_plan/1 receives the `{:ok, uuid}` output of the cast above, which is always a well-formed 36-character UUID by construction; the guard itself is Platform.UUID.cast/1, recorded on the `:platform_uuid_guard` key for this file"},
     {"platform_web/live/agent_config/agent_config_live.ex", :get_by, "Agent", 1, :safe_internal,
      "`Repo.get_by(Agent, slug: slug)`: the URL segment is matched against `slug`, a text column, so a malformed segment is a miss (nil, then a redirect), never a cast. No id is cast here"},
+    {"platform_web/live/agent_claude_login_live.ex", :get_by, "Agent", 1, :safe_internal,
+     "`Repo.get_by(Agent, slug: slug)` (issue #405): the same shape as agent_config_live.ex above. The URL segment is matched against `slug`, a text column, so a malformed segment is a miss (nil, then a redirect to /control), never a cast. No id is cast here"},
     {"platform_web/live/terminal_live.ex", :get_by, "Agent", 1, :safe_internal,
      "`runtime.id` off the `%AgentRuntime{}` the mount just loaded by its `runtime_id` string (a text column, so a malformed path segment is a miss, never a cast), and the lookup runs only when the viewer is the runtime's owner. The key is a struct primary key, not request input"},
 

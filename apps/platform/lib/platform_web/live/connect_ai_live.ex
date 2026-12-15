@@ -134,6 +134,9 @@ defmodule PlatformWeb.ConnectAiLive do
   # is a submit's `%{account, plan}`. Never the code.
   @claude_idle %{url: nil, link: :idle, why: :server, opened?: false, status: :idle, login: nil}
 
+  @doc false
+  def claude_idle, do: @claude_idle
+
   @doc "The configured option order, unknown entries dropped, missing ones appended."
   @spec provider_order() :: [atom()]
   def provider_order do
@@ -660,16 +663,18 @@ defmodule PlatformWeb.ConnectAiLive do
 
   # `claude_login_timeout_ms:` in this module's config shortens the wait on
   # the agent host (tests); otherwise `AgentHost`'s own defaults apply.
-  defp login_opts do
+  @doc false
+  def login_opts do
     case Keyword.get(Application.get_env(:platform, __MODULE__, []), :claude_login_timeout_ms) do
       ms when is_integer(ms) and ms > 0 -> [timeout: ms]
       _ -> []
     end
   end
 
-  defp submit_failure(reason) when reason in [:bad_code, :no_session], do: :bad_code
-  defp submit_failure(:no_subscription), do: :no_subscription
-  defp submit_failure(_reason), do: :server
+  @doc false
+  def submit_failure(reason) when reason in [:bad_code, :no_session], do: :bad_code
+  def submit_failure(:no_subscription), do: :no_subscription
+  def submit_failure(_reason), do: :server
 
   defp idle_unless_failed({:failed, _} = status), do: status
   defp idle_unless_failed(_status), do: :idle
@@ -1199,7 +1204,8 @@ defmodule PlatformWeb.ConnectAiLive do
 
   attr(:n, :integer, required: true)
 
-  defp step_rail(assigns) do
+  @doc false
+  def step_rail(assigns) do
     ~H"""
     <div class="flex w-12 shrink-0 justify-center bg-base-200 pt-4" aria-hidden="true">
       <span class="flex size-7 items-center justify-center rounded-full border border-edge bg-base-100 text-sm font-semibold text-base-content">
@@ -1211,7 +1217,12 @@ defmodule PlatformWeb.ConnectAiLive do
 
   attr(:claude, :map, required: true)
 
-  defp claude_card(%{claude: %{status: :connected}} = assigns) do
+  # Public (`@doc false`) so `PlatformWeb.AgentClaudeLoginLive` renders the
+  # same two steps for any other Claude Code agent (issue #405): one card,
+  # one set of ids, one `ConnectAiCode` hook. The state it reads is
+  # `claude_idle/0` as the handlers here advance it.
+  @doc false
+  def claude_card(%{claude: %{status: :connected}} = assigns) do
     ~H"""
     <div id="connect-ai-claude-card" class="rounded-box border border-edge bg-base-100">
       <.claude_connected login={@claude.login} class="p-4" />
@@ -1219,7 +1230,7 @@ defmodule PlatformWeb.ConnectAiLive do
     """
   end
 
-  defp claude_card(assigns) do
+  def claude_card(assigns) do
     assigns =
       assigns
       |> assign(:active?, claude_step_two_active?(assigns.claude))
@@ -1380,7 +1391,8 @@ defmodule PlatformWeb.ConnectAiLive do
   attr(:login, :map, required: true)
   attr(:class, :string, default: nil)
 
-  defp claude_connected(assigns) do
+  @doc false
+  def claude_connected(assigns) do
     ~H"""
     <div
       id="connect-ai-claude-connected"
