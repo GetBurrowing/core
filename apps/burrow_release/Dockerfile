@@ -79,6 +79,11 @@ COPY docs/decisions priv/adr_decisions
 # when it resolves no docs (Platform.Regression.BurrowDocsPackagingTest).
 COPY docs/burrow priv/burrow_docs
 RUN printf '%s' "${GIT_SHA:-unknown}" > priv/build_commit
+# The services/agent-host tree this release was cut with (release_labels.py
+# in CI), beside build_commit and above `mix release` for the same reason, so
+# the release can compare it with the tree the connected agent host reports.
+ARG AGENT_HOST_TREE
+RUN printf '%s' "${AGENT_HOST_TREE:-unknown}" > priv/agent_host_tree
 
 RUN cd assets && npm ci
 
@@ -180,6 +185,11 @@ LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
 # file, fetched from this image's revision. Empty: no self-update from it.
 ARG BURROW_UPDATER_SHA256
 LABEL burrow.updater.sha256="${BURROW_UPDATER_SHA256}"
+# The git tree id of services/agent-host at this commit (release_labels.py in
+# CI): the host updater refreshes a full_machine install's agent-host files
+# from the agent-host image tagged tree-<this id>. `unknown` without the arg.
+ARG AGENT_HOST_TREE
+LABEL burrow.agent-host.tree="${AGENT_HOST_TREE:-unknown}"
 
 # ffmpeg: clip rendering (9:16 crop, burned-in captions, end card) shells
 # out to ffmpeg/ffprobe at runtime. The static build from the `ffmpeg` stage

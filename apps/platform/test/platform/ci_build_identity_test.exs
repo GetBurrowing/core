@@ -150,6 +150,26 @@ defmodule Platform.CiBuildIdentityTest do
                  "priv/build_commit and /health cannot report which commit is running."
       end
     end
+
+    # Task 01a27828: the agent-host source tree the release was cut with, as a
+    # raw literal. Without it the Dockerfile labels the image `unknown` and
+    # the host updater cannot name the agent-host image that matches it.
+    test "every build-push-action step passes AGENT_HOST_TREE from release_labels.py",
+         %{build_steps: core_steps, play_steps: play_steps} do
+      assert length(core_steps ++ play_steps) == 2
+
+      for step <- core_steps ++ play_steps do
+        [name_line | _] = String.split(step, "\n")
+
+        assert build_args(step) == [
+                 "GIT_SHA=${{ github.sha }}",
+                 "BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}",
+                 "BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}",
+                 "AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}"
+               ],
+               "#{String.trim(name_line)}: unexpected build-args list"
+      end
+    end
   end
 
   describe "the publish-manifest job" do
@@ -331,23 +351,47 @@ defmodule Platform.CiBuildIdentityTest do
   # name. A full list, so a dropped legacy tag fails as surely as a missing
   # burrow tag, and so does any tag on another registry.
   describe "the build-and-push-agent-host job" do
+    # Task 01a27828: plus tree-<tree id of services/agent-host>, burrow name
+    # only, which the host updater pulls by a core release's
+    # burrow.agent-host.tree label.
     @agent_host_ghcr_tags [
       "ghcr.io/getburrowing/suite-agent-host:latest",
       "ghcr.io/getburrowing/suite-agent-host:${{ github.sha }}",
       "ghcr.io/getburrowing/burrow-agent-host:latest",
-      "ghcr.io/getburrowing/burrow-agent-host:${{ github.sha }}"
+      "ghcr.io/getburrowing/burrow-agent-host:${{ github.sha }}",
+      "ghcr.io/getburrowing/burrow-agent-host:tree-${{ steps.tree.outputs.tree }}"
     ]
 
-    test "tags burrow-agent-host on GHCR beside the legacy suite-agent-host tags" do
-      step =
+    setup do
+      job =
         @ci_workflow
         |> File.read!()
         |> String.split("\n")
         |> job_body("build-and-push-agent-host")
-        |> named_step("Build and push agent-host")
 
+      {:ok, agent_host_job: job, step: named_step(job, "Build and push agent-host")}
+    end
+
+    test "tags burrow-agent-host on GHCR beside the legacy suite-agent-host tags",
+         %{step: step} do
       assert play_tags(step, "ghcr.io/") == @agent_host_ghcr_tags
       assert tag_list(step) == @agent_host_ghcr_tags
+    end
+
+    test "builds with AGENT_HOST_TREE from a step that reads the tree from git",
+         %{agent_host_job: job, step: step} do
+      assert build_args(step) == ["AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}"]
+
+      tree = job |> named_step("Agent-host tree") |> code_only()
+      assert tree =~ ~r/^\s+id: tree\s*$/m
+      assert tree =~ ~r/^\s+if: steps\.changed\.outputs\.agent_host == 'true'\s*$/m
+      assert tree =~ ~s|tree="$(git rev-parse HEAD:services/agent-host)"|
+      assert tree =~ ~s|echo "tree=$tree" >> "$GITHUB_OUTPUT"|
+
+      steps = step_bodies(job)
+      tree_index = Enum.find_index(steps, &String.starts_with?(&1, "      - name: Agent-host tree\n"))
+      build_index = Enum.find_index(steps, &(&1 == step))
+      assert tree_index < build_index
     end
   end
 
@@ -448,6 +492,18 @@ defmodule Platform.CiBuildIdentityTest do
     |> String.split("\n")
     |> Enum.map(&String.trim/1)
     |> Enum.filter(&String.starts_with?(&1, prefix))
+  end
+
+  # Every entry of a step's `build-args: |` list, in file order. Compared as a
+  # FULL list against a raw literal, so a dropped arg fails and so does a stray one.
+  defp build_args(step) do
+    [_, block] = String.split(code_only(step), ~r/^\s+build-args: \|\n/m, parts: 2)
+
+    block
+    |> String.split("\n")
+    |> Enum.take_while(&String.starts_with?(&1, "            "))
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
   end
 
   # Every entry of a step's `tags: |` list, whatever its registry, in file
