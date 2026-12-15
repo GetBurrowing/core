@@ -2348,6 +2348,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # slug does not point at.
       live_meeting = Meetings.get_live_meeting_for_space(space.id)
 
+      # The native hand-off id only (task 01a2391c stage 2): a DM or group-DM
+      # call is a `dm_call` row (ADR 0067) that `live_meeting` never is. The
+      # call shell and the deep-link slug below keep `live_meeting` (nil in a
+      # DM), because a dm_call has no /meetings page.
+      call_meeting = live_meeting || Meetings.get_live_dm_call_for_space(space.id)
+
       socket =
         socket
         |> assign(:current_participant, participant)
@@ -2368,13 +2374,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           # mic muted before Join stays muted through the connect.
           mic_enabled: socket.assigns.mic_enabled,
           camera_enabled: socket.assigns.camera_enabled,
-          # The live meeting this space is holding, or nil for a chat
-          # quick-meet with no meeting row. Inside the Burrow iOS app,
+          # The live meeting this space is holding (a DM call included), or
+          # nil for a chat quick-meet with no meeting row. Inside the Burrow iOS app,
           # `meeting_client.js` hands a non-nil id to the native call
           # (`SuiteMeetings.join`) instead of opening its own Room; nil keeps
           # the web path. Only a LIVE meeting is offered: the native join
           # refuses an ended one.
-          meeting_id: live_meeting && live_meeting.id
+          meeting_id: call_meeting && call_meeting.id
         })
 
       meeting_slug =

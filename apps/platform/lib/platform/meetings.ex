@@ -609,6 +609,23 @@ defmodule Platform.Meetings do
 
   def get_live_dm_call_for_space(_space_id), do: nil
 
+  @doc """
+  Create or reuse the live `dm_call` (ADR 0067) of a DM or group-DM space
+  for `caller_user_id` (task 01a2391c stage 2). `{:ok, nil}` for any other
+  space kind or with meetings disabled. See `Platform.Meetings.DmCall`.
+  """
+  @spec ensure_dm_call(binary(), binary()) ::
+          {:ok, nil} | {:ok, Meeting.t(), :created | :reused} | {:error, term()}
+  defdelegate ensure_dm_call(space_id, caller_user_id), to: Platform.Meetings.DmCall, as: :ensure
+
+  @doc """
+  End every live `dm_call` whose room has been empty for longer than
+  `Platform.Meetings.DmCall.stale_grace_seconds/0`; run by the meeting sweep
+  tick (`Platform.Meetings.CompletionSweeper`). Returns how many were ended.
+  """
+  @spec end_stale_dm_calls(DateTime.t()) :: non_neg_integer()
+  def end_stale_dm_calls(now \\ DateTime.utc_now()), do: Platform.Meetings.DmCall.end_stale(now)
+
   defp live_in_space(query, space_id) do
     query
     |> where([m], m.chat_space_id == ^space_id and m.status == "live")
@@ -5514,6 +5531,11 @@ defmodule Platform.Meetings do
          # (task 01a174e2): clear the mode so `room_finished` summarizes it.
          {:ok, room} <- clear_session_mode(room),
          {:ok, room} <- activate_room_on_join(room),
+         # A DM or group-DM call becomes a `dm_call` meeting row (task
+         # 01a2391c stage 2, ADR 0067). BEFORE the caller's live participant
+         # row below, so that row cannot make a stale call look active. A
+         # no-op `{:ok, nil}` for every other space kind.
+         dm_call = dm_call_on_join(space_id, user_id),
          identity = "user:#{user_id}",
          # Prefer the caller's resolved name over a stale/blank participant
          # row name (legacy rows may carry the literal "User") so the
@@ -5536,11 +5558,31 @@ defmodule Platform.Meetings do
          {:ok, _live_participant} <-
            upsert_live_participant(room, %{identity: identity, name: name}),
          {:ok, token} <- generate_token(room, %{identity: identity, name: name}) do
+      # Ring only a call this join CREATED, and only now that the token step
+      # succeeded: a failed join rings nobody, and the callee's answer or the
+      # caller's web-to-native hand-off (`:reused`) never rings again.
+      with {:ok, %Meeting{} = meeting, :created} <- dm_call,
+           do: Platform.Meetings.DmCall.ring(meeting)
+
       {:ok, %{token: token, room: room, participant: participant, identity: identity, name: name}}
     end
   end
 
   def join_for_user(_space_id, _user_id, _display_name), do: {:error, :invalid_join}
+
+  # A DM-call failure never fails the join: the call still works on the web
+  # path, it just does not ring.
+  defp dm_call_on_join(space_id, user_id) do
+    case ensure_dm_call(space_id, user_id) do
+      {:error, reason} ->
+        Logger.warning("[Meetings] ensure_dm_call failed — space=#{space_id}: #{inspect(reason)}")
+
+        {:ok, nil}
+
+      result ->
+        result
+    end
+  end
 
   # ── The join gate ────────────────────────────────────────────────────────
   #

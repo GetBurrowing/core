@@ -137,7 +137,14 @@ defmodule PlatformWeb.LivekitWebhookController do
     # — otherwise it stays "Live now" forever. The status_changeset rejects
     # illegal transitions, but we still guard on the live lookup so a space
     # with only scheduled/ended meetings is a clean no-op.
-    case Meetings.get_live_meeting_for_space(space_id_from_room_name(room["name"])) do
+    #
+    # A DM or group-DM call (task 01a2391c stage 2, ADR 0067) is a `dm_call`
+    # row that `get_live_meeting_for_space/1` never returns; its room
+    # emptying ends it the same way.
+    room_space_id = space_id_from_room_name(room["name"])
+
+    case Meetings.get_live_meeting_for_space(room_space_id) ||
+           Meetings.get_live_dm_call_for_space(room_space_id) do
       %Meetings.Meeting{} = live_meeting -> Meetings.end_meeting(live_meeting)
       _ -> :ok
     end

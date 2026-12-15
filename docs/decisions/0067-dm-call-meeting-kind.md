@@ -123,3 +123,48 @@ plus every `Meetings.get_meeting(` caller, on main at 7e2bec8b3 (after core #342
 - A code rollback past this migration after DM calls exist would let the old code list them for
   root admins (it has no kind predicate). The migration itself is old-code-compatible; the data
   it allows is not visible-safe to old code.
+
+## Addendum (task stage 2): starting, ringing and ending a DM call
+
+Written against main 7d23285c5 merged into the task branch.
+
+- **Start.** `Meetings.ensure_dm_call/2` (implemented in `Platform.Meetings.DmCall`) runs inside
+  `Meetings.join_for_user/3`, after `activate_room_on_join/1` and before
+  `upsert_live_participant/2`, so every surface that joins (web, Mac app, native app) goes
+  through it. It is a no-op for any space kind but `dm` and `group`, and with meetings disabled.
+  A live DM call whose room has an un-left `meeting_participants` row is reused; one whose room
+  is empty is ended and replaced; otherwise a row is created with `dm_call_changeset/2`. The
+  slug is the row's own id, as above: the plan's `call-<uuid>` slug predates core #342 and is
+  not used. A unique-index race loser adopts the winner's row.
+- **Invites.** In the same transaction, one `meeting_invites` row per other user participant
+  of the space (agents and the caller excluded), written directly rather than through
+  `invite_user/3`, which would run `InviteDelivery` (inbox row, alert push, invitation email)
+  and the live-invite ring. Each row carries `delivered_at` and `delivery_carrier =
+  "dm_call_ring"` (no CHECK constrains that column), so no delivery path claims it.
+- **Ring.** Only a join that created the call rings, and only after its token step succeeded:
+  `ring_for_start/1` through the existing `:ringing_module` seam. R1, R2, R4 and the busy-callee
+  alert are reused unchanged. Before this stage `ring_for_start/1`'s only caller was
+  `MeetingNotifier` on a project topic's `:meeting_started`; a DM call never reaches that topic.
+- **Hand-off id.** `MeetingHooks.attempt_join/1` sends the DM call's id as `join-meeting`'s
+  `meeting_id`; the call shell and the deep-link slug still use `get_live_meeting_for_space/1`
+  (nil in a DM), because a DM call has no `/meetings` page.
+- **End.** `room_finished` ends the live meeting or, failing that, the live DM call of the
+  room's space. Because that webhook can be lost (and never arrives in dev), the meeting sweep
+  tick (`Platform.Meetings.CompletionSweeper`, every 30 s, the scheduler that already retries
+  completion runs) also calls `Meetings.end_stale_dm_calls/1`. It ends a live DM call that
+  started more than `DmCall.stale_grace_seconds/0` (120 s) ago and whose space's room has no
+  participant row that is un-left or left within that window.
+
+### Decision: the installer's updater keeps holding during a live DM call
+
+`deployment/installer/updater/burrow_update.py` `live_meetings_args/1` (and the
+same query embedded in `deployment/installer/updater/bootstrap.sh`) count every `meetings` row with `status = 'live'` started within
+`MEETING_STALE_HOURS` and postpone a core update while that count is non-zero. It has no kind
+filter, so a live DM call holds the update as a meeting does. That is kept on purpose:
+
+- restarting core mid-call drops the call's signalling (LiveView, ring decline/answer
+  endpoints, the native join), which is the same harm the hold prevents for meetings;
+- the updater is being rewritten by another task's open change, so editing the query now would
+  conflict with it;
+- the stale sweep above bounds how long a stuck DM call row can hold an update to the grace
+  period plus one sweep tick, rather than `MEETING_STALE_HOURS`.
