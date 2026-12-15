@@ -24,6 +24,7 @@ defmodule Platform.Meetings.Meeting do
   """
   use Ecto.Schema
   import Ecto.Changeset
+  require Ecto.Query
 
   @primary_key {:id, Platform.Types.UUIDv7, autogenerate: true}
   @foreign_key_type :binary_id
