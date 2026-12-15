@@ -120,12 +120,44 @@ defmodule Platform.Meetings.Meeting do
     # withdrawn. Default true, which is every meeting that existed before the
     # column. Cast only by `edit_changeset/2` and `put_event_fields/2`.
     field(:call_enabled, :boolean, default: true)
+    # What this row is (task 01a2391c, ADR 0067). `"meeting"` is every row
+    # that existed before the column: project-scoped, listed, scribed. A
+    # `"dm_call"` is an ad-hoc call from a DM or group DM, bound to that DM's
+    # existing chat space with `project_id` NULL. The database enforces both
+    # directions (`meetings_project_required_for_meeting`,
+    # `meetings_dm_call_has_no_project`). Every meeting surface reads through
+    # `only_meetings/1`; only `dm_call_changeset/2` writes a `dm_call`.
+    field(:kind, :string, default: "meeting")
 
     timestamps(type: :utc_datetime_usec)
   end
 
   @doc "Returns the list of valid status values."
   def statuses, do: @statuses
+
+  @kinds ~w(meeting dm_call)
+
+  @doc "Returns the list of valid kind values (ADR 0067)."
+  def kinds, do: @kinds
+
+  @doc """
+  Narrow a query rooted on `Meeting` (binding `[m]`) to real meetings,
+  leaving out `dm_call` rows (task 01a2391c, ADR 0067).
+
+  THE one predicate every meeting surface composes: listings, the calendar,
+  the archive, the space-to-meeting bridges, completion. A new
+  `from(m in Meeting)` that feeds anything a person reads as a meeting pipes
+  through this; ADR 0067's table lists every site and why it does or does not.
+  """
+  @spec only_meetings(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def only_meetings(queryable \\ __MODULE__) do
+    Ecto.Query.where(queryable, [m], m.kind == "meeting")
+  end
+
+  @doc "Is this row a DM call (ADR 0067)?"
+  @spec dm_call?(%__MODULE__{} | term()) :: boolean()
+  def dm_call?(%__MODULE__{kind: "dm_call"}), do: true
+  def dm_call?(_), do: false
 
   @cast_fields ~w(project_id host_participant_id chat_space_id slug name status
                   livekit_room_name started_at ended_at
@@ -164,6 +196,40 @@ defmodule Platform.Meetings.Meeting do
     |> foreign_key_constraint(:project_id)
     |> foreign_key_constraint(:host_participant_id)
     |> foreign_key_constraint(:chat_space_id)
+  end
+
+  @dm_call_cast_fields ~w(chat_space_id name status livekit_room_name started_at
+                          started_by_user_id)a
+  @dm_call_required_fields ~w(chat_space_id slug name livekit_room_name kind)a
+
+  @doc """
+  Changeset for creating a `dm_call` row (task 01a2391c, ADR 0067): an ad-hoc
+  call bound to an existing DM or group-DM chat space, with no project.
+
+  `kind` is forced to `"dm_call"` and `project_id` to nil; neither is cast,
+  so no attrs map can turn this into a project meeting or the reverse. The
+  slug is the row's own id, the rule `Platform.Meetings.create_meeting/1`
+  follows for every new meeting (core #342): the id is minted here when the
+  struct has none, and `slug` is never cast. `changeset/2` is untouched, so
+  every other create path still requires a project.
+  """
+  @spec dm_call_changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+  def dm_call_changeset(%__MODULE__{} = meeting, attrs) do
+    id = meeting.id || Platform.Types.UUIDv7.generate()
+
+    meeting
+    |> cast(attrs, @dm_call_cast_fields)
+    |> put_change(:id, id)
+    |> put_change(:slug, id)
+    |> put_change(:kind, "dm_call")
+    |> put_change(:project_id, nil)
+    |> validate_required(@dm_call_required_fields)
+    |> validate_inclusion(:status, @statuses)
+    |> unique_constraint(:chat_space_id, name: :meetings_live_dm_call_per_space_index)
+    |> unique_constraint(:livekit_room_name)
+    |> check_constraint(:project_id, name: :meetings_dm_call_has_no_project)
+    |> foreign_key_constraint(:chat_space_id)
+    |> foreign_key_constraint(:started_by_user_id)
   end
 
   # The intended-time pair is both-nil or both-present with the end strictly
