@@ -197,13 +197,13 @@ defmodule PlatformWeb.DmCallSecondConnectionTest do
       # (DUPLICATE_IDENTITY); the web client reports that leave.
       render_hook(web, "meeting_left", %{"reason" => "duplicate_identity"})
 
-      assert [_a] = Meetings.active_participants_for_space(ctx.dm.id)
-
       # B answers by joining.
       b_meeting_id = ctx.bob |> open_as(ctx.dm) |> press_call()
 
       assert_one_call_and_nothing_for_a(ctx, meeting_id, b_meeting_id)
       assert voip_to(ctx.bob.id) == []
+      # A (still on the native connection) and B are both on the roster.
+      assert length(Meetings.active_participants_for_space(ctx.dm.id)) == 2
     end
 
     test "the replaced native connection's leave keeps A in the call: B's join reuses it, A is never rung",
