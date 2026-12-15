@@ -106,6 +106,47 @@ python3 -c 'import json; s = json.load(open("/var/lib/burrow-updater/outbox/stat
   small disk an operator may lower it by adding `DISK_FLOOR_BYTES=<bytes>`
   (512 MiB to 1 TiB) to `/etc/burrow-updater/updater.env`.
 
+## The agent host on a full_machine install (`UPDATER_VERSION` 3)
+
+On an install whose agent host runs from files on the server
+(`/opt/burrow/agent-host` plus `burrow-agent-host.service`, the full_machine
+profile), updater version 3 and later also moves the agent host. Before it,
+those files stayed as they were on install day whatever core ran.
+
+- **What it moves.** Each core release carries the label
+  `burrow.agent-host.tree`, the git tree id of `services/agent-host` it was
+  built beside. After a successful switch, and on every `up_to_date` run, the
+  updater compares it with `/opt/burrow/agent-host/BUILD_TREE` (absent counts
+  as stale). When they differ it pulls the agent-host image tagged
+  `tree-<tree>`, copies it in with the same routine the boot setup script runs
+  (`/opt/burrow/bin/burrow-agent-host-install`), keeps the old copy as
+  `agent-host.previous`, and restarts `burrow-agent-host.service` in the same
+  run. If the service does not come back, the previous copy is swapped back
+  (`rolled_back`). It writes the tree to `/etc/burrow-agent-host/tree`, so a
+  reboot reinstalls that tree, not the image's floating tag. Contained or
+  agent-less installs are untouched. A failure here never changes core's
+  `last_result`.
+- **Agent restarts.** Running agents keep the old runner code until they
+  restart. Timer runs restart every active `burrow-agent@` unit once per new
+  tree, inside the window `[AGENT_RESTART_HOUR, AGENT_RESTART_HOUR + 3)` in
+  host local time, and only while no meeting is live. `AGENT_RESTART_HOUR`
+  (0-23, default 4) is an optional line in
+  `/etc/burrow-updater/updater.env`; the render does not write it. An admin
+  "Update now" never restarts agents outside the window.
+- **Reading it from `/health`.** With an agent-host token configured the body
+  carries `agent_host: {expected, running, in_sync}`: the tree this core was
+  built beside, the tree the connected host reported (`"unknown"` from a host
+  built before it reported one, `null` with no host connected), and whether
+  they match (`null` when no host is connected or `expected` is `"unknown"`).
+  `in_sync: false` means the host runs code other than its core's; the status
+  stays 200 and `"ok"` either way. The updater's own view is
+  `update.agent_host`: `result` (`current`, `refreshed`, `image_missing`,
+  `rolled_back`, ...), `tree`, `refreshed_at`, `setup_rewritten` (false: the
+  boot setup script still installs the floating tag, so a reboot would
+  reinstall other code until the next hourly run), `agents_restart_pending`
+  (a tree whose agent restarts are still due), `agents_restarted_at` and
+  `agents_restart_failed` (agent units whose restart failed).
+
 ## A disk that is already 100% full
 
 Nothing can be written, so neither the bootstrap nor the updater can run.

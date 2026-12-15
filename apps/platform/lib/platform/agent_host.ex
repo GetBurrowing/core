@@ -110,7 +110,7 @@ defmodule Platform.AgentHost do
   def connected?, do: is_pid(Reconciler.host_pid())
 
   @doc """
-  The connected host, `%{profile, connected_at}`, or nil.
+  The connected host, `%{profile, connected_at, full_root, build}`, or nil.
   """
   @spec host() :: map() | nil
   def host do
@@ -119,6 +119,23 @@ defmodule Platform.AgentHost do
       Platform.Role.Peer.remote?() -> Platform.Role.Peer.read(State, :host, [], nil)
       true -> State.host()
     end
+  end
+
+  @doc """
+  The connected host's agent-host tree id from its hello (task 01a27828
+  stage 4): 40 hex, `"unknown"` for a host that sent none or a malformed one,
+  or nil when no host is connected or the read fails. Never raises.
+  """
+  @spec host_build() :: String.t() | nil
+  def host_build do
+    case host() do
+      %{} = host -> Map.get(host, :build, "unknown")
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  catch
+    :exit, _ -> nil
   end
 
   @doc """

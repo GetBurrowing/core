@@ -45,6 +45,12 @@ defmodule Platform.Updates do
 
   @channels ~w(stable edge candidate pinned)
 
+  # The updater's `agent_host.result` enum (task 01a27828 stages 2-3,
+  # burrow_update.py `refresh_agent_host`), verbatim.
+  @agent_host_results ~w(no_label current skipped_bad_tree no_image low_disk image_missing
+                         pull_failed tree_mismatch tools_failed copy_failed refreshed
+                         rolled_back rollback_failed failed)
+
   @actions %{check: "check", update: "update", rollback: "rollback"}
 
   @type status :: %{
@@ -69,6 +75,17 @@ defmodule Platform.Updates do
             }
             | nil,
           updater: %{version: non_neg_integer() | nil, error: String.t() | nil} | nil,
+          agent_host:
+            %{
+              result: String.t() | nil,
+              tree: String.t() | nil,
+              refreshed_at: String.t() | nil,
+              setup_rewritten: boolean() | nil,
+              agents_restart_pending: String.t() | nil,
+              agents_restarted_at: String.t() | nil,
+              agents_restart_failed: [String.t()] | nil
+            }
+            | nil,
           error: String.t() | nil
         }
 
@@ -143,6 +160,16 @@ defmodule Platform.Updates do
       last_request: sub(map["last_request"], request_id: &str/1, result: &str/1, reason: &str/1),
       disk: sub(map["disk"], free_bytes: &int/1, floor_bytes: &int/1, low: &bool/1),
       updater: sub(map["updater"], version: &int/1, error: &str/1),
+      agent_host:
+        sub(map["agent_host"],
+          result: &enum(&1, @agent_host_results),
+          tree: &tree/1,
+          refreshed_at: &str/1,
+          setup_rewritten: &bool/1,
+          agents_restart_pending: &tree/1,
+          agents_restarted_at: &str/1,
+          agents_restart_failed: &agent_units/1
+        ),
       error: str(map["error"])
     }
   end
@@ -169,12 +196,30 @@ defmodule Platform.Updates do
   defp str_list(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
   defp str_list(_other), do: nil
 
+  # A git tree id (40 lowercase hex) or the updater's "unknown", else nil.
+  defp tree("unknown"), do: "unknown"
+
+  defp tree(value) when is_binary(value),
+    do: if(Regex.match?(~r/\A[0-9a-f]{40}\z/, value), do: value)
+
+  defp tree(_value), do: nil
+
+  # Agent unit names only (`burrow-agent@<id>.service`); anything else is dropped.
+  defp agent_units(list) when is_list(list),
+    do:
+      Enum.filter(
+        list,
+        &(is_binary(&1) and Regex.match?(~r/\Aburrow-agent@[^\/\s]+\.service\z/, &1))
+      )
+
+  defp agent_units(_other), do: nil
+
   @doc """
   The `update` object `/health` carries, or `nil` when the updater is not
   installed or its status cannot be read.
 
   `%{channel, auto_update, last_result, last_checked_at, last_rollback, disk,
-  updater_version, held}`,
+  updater_version, held, agent_host}`,
   with `last_rollback` as `%{at, from, to}` in commits. No digests, paths or
   request ids: the updater records a rollback end as the image ref when it
   could not read a commit, and such an end is reported as `nil`.
@@ -197,6 +242,16 @@ defmodule Platform.Updates do
   reports holds (key present) from an older one (key absent). It never
   carries the held release's digest. `nil` too while
   `config :platform, :update_hold_notices` is false.
+
+  `agent_host` (task 01a27828 stage 4) is the updater's refresh of a
+  full_machine install's host-installed agent host, or `nil` when the updater
+  reported none (not a full_machine install, or an older updater):
+  `%{result, tree, refreshed_at, setup_rewritten, agents_restart_pending,
+  agents_restarted_at, agents_restart_failed}`. `tree` and
+  `agents_restart_pending` are agent-host tree ids; `setup_rewritten` is
+  false when the boot setup script still installs the image's floating tag,
+  so a reboot would reinstall other code; `agents_restart_failed` lists the
+  agent units whose quiet-window restart failed. No paths, no error text.
   """
   @spec health_summary() :: map() | nil
   def health_summary do
@@ -210,7 +265,8 @@ defmodule Platform.Updates do
           last_rollback: rollback_commits(status.last_rollback),
           disk: status.disk,
           updater_version: status.updater && status.updater.version,
-          held: held_summary()
+          held: held_summary(),
+          agent_host: status.agent_host
         }
 
       _ ->

@@ -15,6 +15,9 @@ defmodule Platform.UpdatesTest do
 
   setup :setup_updater_dirs
 
+  @tree_a "1111111111111111111111111111111111111111"
+  @tree_b "2222222222222222222222222222222222222222"
+
   defp inbox(%{core_dir: core}), do: core |> Path.join("inbox") |> File.ls!() |> Enum.sort()
   defp staging(%{core_dir: core}), do: core |> Path.join("staging") |> File.ls!()
 
@@ -182,6 +185,7 @@ defmodule Platform.UpdatesTest do
                  :last_request,
                  :disk,
                  :updater,
+                 :agent_host,
                  :error
                ])
 
@@ -268,6 +272,86 @@ defmodule Platform.UpdatesTest do
       assert Updates.health_summary().updater_version == nil
     end
 
+    # Task 01a27828 stage 4: the updater's full_machine agent-host refresh.
+    test "normalize keeps the agent_host whitelist and drops everything else", ctx do
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "expected" => @tree_b,
+          "result" => "refreshed",
+          "tree" => @tree_b,
+          "previous_tree" => @tree_a,
+          "refreshed_at" => "2026-12-15T15:00:00Z",
+          "error" => "docker: secret detail",
+          "bad_tree" => nil,
+          "setup_rewritten" => true,
+          "agents_restart_pending" => @tree_b,
+          "agents_restarted_at" => "2026-12-15T04:10:00Z",
+          "agents_restarted_tree" => @tree_a,
+          "agents_restarted" => 2,
+          "agents_restart_failed" => [
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000001.service",
+            "/etc/passwd",
+            42
+          ],
+          "agents_restart_error" => "list-units failed"
+        }
+      })
+
+      assert Updates.status().agent_host == %{
+               result: "refreshed",
+               tree: @tree_b,
+               refreshed_at: "2026-12-15T15:00:00Z",
+               setup_rewritten: true,
+               agents_restart_pending: @tree_b,
+               agents_restarted_at: "2026-12-15T04:10:00Z",
+               agents_restart_failed: [
+                 "burrow-agent@0193a1b2-0000-7000-8000-000000000001.service"
+               ]
+             }
+    end
+
+    test "agent_host: setup_rewritten false survives, unknown tree kept, wrong types nil", ctx do
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{"result" => "current", "tree" => "unknown", "setup_rewritten" => false}
+      })
+
+      assert %{result: "current", tree: "unknown", setup_rewritten: false} =
+               Updates.status().agent_host
+
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "result" => "pwned",
+          "tree" => "/opt/burrow/agent-host",
+          "setup_rewritten" => "yes",
+          "agents_restart_pending" => "abc",
+          "agents_restart_failed" => "burrow-agent@x.service"
+        }
+      })
+
+      assert Updates.status().agent_host == %{
+               result: nil,
+               tree: nil,
+               refreshed_at: nil,
+               setup_rewritten: nil,
+               agents_restart_pending: nil,
+               agents_restarted_at: nil,
+               agents_restart_failed: nil
+             }
+
+      for result <- ~w(no_label current skipped_bad_tree no_image low_disk image_missing
+                       pull_failed tree_mismatch tools_failed copy_failed refreshed
+                       rolled_back rollback_failed failed) do
+        write_status!(ctx.status_path, %{"agent_host" => %{"result" => result}})
+        assert Updates.status().agent_host.result == result
+      end
+
+      # Not a full_machine install, or an updater before version 3: no block.
+      write_status!(ctx.status_path)
+      assert Updates.status().agent_host == nil
+      write_status!(ctx.status_path, %{"agent_host" => "refreshed"})
+      assert Updates.status().agent_host == nil
+    end
+
     test "malformed JSON, a non-object and oversize are errors, never a crash", ctx do
       File.write!(ctx.status_path, "{not json")
       assert {:error, _} = Updates.status()
@@ -287,6 +371,45 @@ defmodule Platform.UpdatesTest do
   end
 
   describe "health_summary/0" do
+    # Task 01a27828 stage 4.
+    test "passes agent_host through, setup_rewritten and agents_restart_failed included",
+         ctx do
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "result" => "current",
+          "tree" => @tree_a,
+          "refreshed_at" => "2026-12-15T15:00:00Z",
+          "setup_rewritten" => false,
+          "agents_restart_pending" => nil,
+          "agents_restarted_at" => "2026-12-15T04:10:00Z",
+          "agents_restart_failed" => [
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000002.service"
+          ],
+          "error" => "never shown"
+        }
+      })
+
+      summary = Updates.health_summary()
+
+      assert summary.agent_host == %{
+               result: "current",
+               tree: @tree_a,
+               refreshed_at: "2026-12-15T15:00:00Z",
+               setup_rewritten: false,
+               agents_restart_pending: nil,
+               agents_restarted_at: "2026-12-15T04:10:00Z",
+               agents_restart_failed: [
+                 "burrow-agent@0193a1b2-0000-7000-8000-000000000002.service"
+               ]
+             }
+
+      refute Jason.encode!(summary) =~ "never shown"
+
+      write_status!(ctx.status_path)
+      assert Map.has_key?(Updates.health_summary(), :agent_host)
+      assert Updates.health_summary().agent_host == nil
+    end
+
     test "nil when not installed or unreadable", ctx do
       assert Updates.health_summary() == nil
       File.write!(ctx.status_path, "{")
@@ -309,6 +432,7 @@ defmodule Platform.UpdatesTest do
 
       assert summary |> Map.keys() |> Enum.sort() ==
                [
+                 :agent_host,
                  :auto_update,
                  :channel,
                  :disk,

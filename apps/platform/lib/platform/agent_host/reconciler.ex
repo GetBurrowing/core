@@ -516,11 +516,14 @@ defmodule Platform.AgentHost.Reconciler do
       # Commands the host handles beyond the original set (agent-host
       # host.ts HOST_FEATURES). A host older than the list sends none.
       features: features(meta["features"]),
+      # The agent-host tree id the host was built from (task 01a27828 stage
+      # 4; host.ts hello `build`). A host built before it sends none.
+      build: build(meta["build"]),
       connected_at: DateTime.utc_now()
     }
 
     State.clear()
-    State.put_host(Map.take(host, [:profile, :connected_at, :full_root]))
+    State.put_host(Map.take(host, [:profile, :connected_at, :full_root, :build]))
     broadcast(:host_connected)
     {:reply, :ok, %{state | host: host}}
   end
@@ -529,6 +532,13 @@ defmodule Platform.AgentHost.Reconciler do
     do: for(f <- list, is_binary(f), into: %{}, do: {f, true})
 
   defp features(_), do: %{}
+
+  # 40 lowercase hex, else "unknown": nothing else a host sends is kept.
+  defp build(value) when is_binary(value) do
+    if Regex.match?(~r/\A[0-9a-f]{40}\z/, value), do: value, else: "unknown"
+  end
+
+  defp build(_), do: "unknown"
 
   defp drop_host(%{host: host} = state) do
     Process.demonitor(host.ref, [:flush])

@@ -224,7 +224,8 @@ defmodule PlatformWeb.HealthControllerTest do
                },
                "disk" => nil,
                "updater_version" => nil,
-               "held" => nil
+               "held" => nil,
+               "agent_host" => nil
              }
 
       raw = ctx.conn |> get("/health") |> Map.fetch!(:resp_body)
@@ -300,6 +301,169 @@ defmodule PlatformWeb.HealthControllerTest do
              }
 
       refute Jason.encode!(body) =~ "sha256:"
+    end
+  end
+
+  # Task 01a27828 stage 4: agent-host drift, and the updater's refresh block.
+  describe "agent-host drift" do
+    @tree_t1 "1111111111111111111111111111111111111111"
+    @tree_t2 "2222222222222222222222222222222222222222"
+    @host_token "agent-host-token-01a27828-health"
+
+    setup do
+      previous_token = Application.get_env(:platform, :agent_host_token)
+      Application.put_env(:platform, :agent_host_token, @host_token)
+      Application.put_env(:platform, :agent_host_tree, @tree_t2)
+      Application.put_env(:platform, :build_commit, @sha_a)
+
+      on_exit(fn ->
+        if previous_token,
+          do: Application.put_env(:platform, :agent_host_token, previous_token),
+          else: Application.delete_env(:platform, :agent_host_token)
+
+        Application.delete_env(:platform, :agent_host_tree)
+      end)
+
+      :ok
+    end
+
+    # A process standing in for the host's channel process, joined with `hello`.
+    defp join_host!(hello) do
+      test = self()
+
+      pid =
+        spawn(fn ->
+          send(test, {:joined, Platform.AgentHost.Reconciler.host_joined(self(), hello)})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      assert_receive {:joined, :ok}
+
+      on_exit(fn ->
+        ref = Process.monitor(pid)
+        send(pid, :stop)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        end
+      end)
+
+      pid
+    end
+
+    # Every drift body is a 200 with status "ok" and the build commit.
+    defp drift(conn) do
+      conn = get(conn, "/health")
+      assert conn.status == 200
+      body = Jason.decode!(conn.resp_body)
+      assert body["status"] == "ok"
+      assert body["commit"] == @sha_a
+      refute conn.resp_body =~ @host_token
+      refute conn.resp_body =~ "/opt/"
+      body
+    end
+
+    test "configured, no host connected: running and in_sync are null", %{conn: conn} do
+      body = drift(conn)
+      assert Map.has_key?(body, "agent_host")
+
+      assert body["agent_host"] == %{
+               "expected" => @tree_t2,
+               "running" => nil,
+               "in_sync" => nil
+             }
+    end
+
+    test "a host whose hello build is the expected tree is in sync", %{conn: conn} do
+      join_host!(%{"profile" => "full_machine", "build" => @tree_t2})
+
+      assert drift(conn)["agent_host"] == %{
+               "expected" => @tree_t2,
+               "running" => @tree_t2,
+               "in_sync" => true
+             }
+    end
+
+    test "a host on another tree is out of sync, both trees shown, still 200 and ok",
+         %{conn: conn} do
+      join_host!(%{"profile" => "full_machine", "build" => @tree_t1})
+
+      assert drift(conn)["agent_host"] == %{
+               "expected" => @tree_t2,
+               "running" => @tree_t1,
+               "in_sync" => false
+             }
+    end
+
+    test "a host built before the hello carried build reads unknown and out of sync",
+         %{conn: conn} do
+      join_host!(%{"profile" => "full_machine"})
+
+      assert drift(conn)["agent_host"] == %{
+               "expected" => @tree_t2,
+               "running" => "unknown",
+               "in_sync" => false
+             }
+    end
+
+    test "a malformed hello build reads unknown", %{conn: conn} do
+      join_host!(%{"profile" => "full_machine", "build" => "../../etc/passwd"})
+      assert drift(conn)["agent_host"]["running"] == "unknown"
+      assert drift(conn)["agent_host"]["in_sync"] == false
+    end
+
+    test "an unknown expected tree gives in_sync null, whatever the host runs", %{conn: conn} do
+      Application.put_env(:platform, :agent_host_tree, "unknown")
+      join_host!(%{"profile" => "full_machine", "build" => @tree_t1})
+
+      assert drift(conn)["agent_host"] == %{
+               "expected" => "unknown",
+               "running" => @tree_t1,
+               "in_sync" => nil
+             }
+    end
+
+    test "not configured: no agent_host key, the body is unchanged", %{conn: conn} do
+      Application.delete_env(:platform, :agent_host_token)
+      join_host!(%{"profile" => "full_machine", "build" => @tree_t1})
+      assert health(conn) == %{"status" => "ok", "commit" => @sha_a}
+    end
+
+    test "update.agent_host carries the updater's refresh, setup_rewritten and failed units",
+         %{conn: conn} = ctx do
+      ctx = Map.merge(ctx, setup_updater_dirs())
+
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "expected" => @tree_t2,
+          "result" => "refreshed",
+          "tree" => @tree_t2,
+          "previous_tree" => @tree_t1,
+          "refreshed_at" => "2026-12-15T15:00:00Z",
+          "error" => nil,
+          "setup_rewritten" => false,
+          "agents_restart_pending" => @tree_t2,
+          "agents_restarted_at" => nil,
+          "agents_restart_failed" => [
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000003.service"
+          ]
+        }
+      })
+
+      assert drift(conn)["update"]["agent_host"] == %{
+               "result" => "refreshed",
+               "tree" => @tree_t2,
+               "refreshed_at" => "2026-12-15T15:00:00Z",
+               "setup_rewritten" => false,
+               "agents_restart_pending" => @tree_t2,
+               "agents_restarted_at" => nil,
+               "agents_restart_failed" => [
+                 "burrow-agent@0193a1b2-0000-7000-8000-000000000003.service"
+               ]
+             }
     end
   end
 

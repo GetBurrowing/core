@@ -11,6 +11,11 @@ defmodule Platform.BuildInfo do
 
   `commit/0` never raises and never returns an empty string; anything short
   of a readable, non-blank file yields `"unknown"`.
+
+  `agent_host_tree/0` (task 01a27828 stage 4) is the agent-host content
+  identity this release was built beside: the git tree id of
+  `services/agent-host`, written by the same Dockerfile to
+  `priv/agent_host_tree` from the `AGENT_HOST_TREE` build arg. Same rules.
   """
 
   @unknown "unknown"
@@ -24,6 +29,20 @@ defmodule Platform.BuildInfo do
   def commit do
     case Application.get_env(:platform, :build_commit) do
       nil -> commit_from_file(Application.app_dir(:platform, "priv/build_commit"))
+      value -> value
+    end
+  end
+
+  @doc """
+  The agent-host tree id the release expects its agent host to run.
+  `Application.get_env(:platform, :agent_host_tree)` wins when set (test
+  injection seam); otherwise `priv/agent_host_tree` inside the app dir is read
+  via `commit_from_file/1`, so a missing, empty or blank file is `"unknown"`.
+  """
+  @spec agent_host_tree() :: String.t()
+  def agent_host_tree do
+    case Application.get_env(:platform, :agent_host_tree) do
+      nil -> commit_from_file(Application.app_dir(:platform, "priv/agent_host_tree"))
       value -> value
     end
   end

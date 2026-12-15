@@ -65,6 +65,22 @@ defmodule PlatformWeb.HealthController do
   # If the read itself raises, `modules` is "unavailable" (never dropped, which
   # would read as a build with no modules) and one warning names only the
   # exception module.
+  #
+  # Agent-host drift (task 01a27828 stage 4): when the install has an agent
+  # host token (`Platform.AgentHost.configured?/0`), the body also carries
+  # `agent_host: %{expected, running, in_sync}`. `expected` is the agent-host
+  # tree id this release was built beside (`Platform.BuildInfo.agent_host_tree/0`),
+  # `running` the tree id the connected host sent in its hello
+  # (`Platform.AgentHost.host_build/0`: "unknown" from a host built before
+  # it reported one, null when no host is connected). `in_sync` is null when
+  # no host is connected or `expected` is "unknown", false when `running` is
+  # "unknown" or differs, else true. Tree ids only: no paths, no hostnames.
+  # Absent without a token, so a core-only body is unchanged. Status stays
+  # 200 and `status` stays "ok" whatever the drift: a host running other code
+  # leaves core serving, so a status-only probe must not restart core over it.
+  # The updater's own view of the refresh (result, tree, setup_rewritten,
+  # agents_restart_pending, ...) is `update.agent_host`
+  # (`Platform.Updates.health_summary/0`).
   def index(conn, params) do
     body = %{
       status: "ok",
@@ -77,6 +93,11 @@ defmodule PlatformWeb.HealthController do
         %{} = update -> Map.put(body, :update, update)
         nil -> body
       end
+
+    body =
+      if Platform.AgentHost.configured?(),
+        do: Map.put(body, :agent_host, agent_host_drift()),
+        else: body
 
     body =
       case module_states() do
@@ -112,6 +133,17 @@ defmodule PlatformWeb.HealthController do
   rescue
     _ -> %{status: "down", pieces: %{}}
   end
+
+  defp agent_host_drift do
+    expected = Platform.BuildInfo.agent_host_tree()
+    running = Platform.AgentHost.host_build()
+    %{expected: expected, running: running, in_sync: in_sync(expected, running)}
+  end
+
+  defp in_sync(_expected, nil), do: nil
+  defp in_sync("unknown", _running), do: nil
+  defp in_sync(_expected, "unknown"), do: false
+  defp in_sync(expected, running), do: expected == running
 
   # The reader is `Platform.ModuleAppWatch.states/0`; the app-env override
   # exists only so a test can inject a failing read.
