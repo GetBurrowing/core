@@ -424,6 +424,129 @@ class FullMachineTest(unittest.TestCase):
         self.assertIn("agent-host", ctx.exception.message)
 
 
+SETUP_UNIT_PATH = "/etc/systemd/system/burrow-agent-host-setup.service"
+SETUP_TIMER_PATH = "/etc/systemd/system/burrow-agent-host-setup.timer"
+HOST_FILES_UNIT_PATH = "/etc/systemd/system/burrow-host-files.service"
+LATE_START = "ExecStartPost=/usr/bin/systemctl --no-block start burrow-agent-host.service"
+TIMER_RUNCMD = '["systemctl", "enable", "--now", "burrow-agent-host-setup.timer"]'
+TIMER_EXEC_START_POST = "ExecStartPost=-systemctl enable --now burrow-agent-host-setup.timer"
+# A hosted full_machine render in fetch mode (test_render.py's golden inputs).
+RELAY = os.path.join(FIXTURES, "do-droplet-meetings-relay.toml")
+RELAY_AUTH = os.path.join(FIXTURES, "do-droplet-registry-auth.json")
+RELAY_CUSTOMER = os.path.join(FIXTURES, "do-droplet-meetings-relay-customer.env")
+FETCH_REF = "0123456789abcdef0123456789abcdef01234567"
+
+
+def blocking_starts(unit_text):
+    """ExecStartPost lines that start or restart a unit without --no-block."""
+    out = []
+    for line in unit_text.splitlines():
+        if not line.startswith("ExecStartPost="):
+            continue
+        words = line.split("=", 1)[1].lstrip("-+!@:").split()
+        if not words or not words[0].endswith("systemctl"):
+            continue
+        if {"start", "restart", "try-restart", "reload-or-restart"} & set(words) and (
+            "--no-block" not in words
+        ):
+            out.append(line)
+    return out
+
+
+def directives(unit_text, name):
+    return [ln for ln in unit_text.splitlines() if ln.split("=", 1)[0].strip() == name]
+
+
+class SetupRetryTest(unittest.TestCase):
+    """A failed agent-host setup is retried by a timer, with no give-up, and a
+    setup that succeeds late starts the agent host itself (core task 01a27d6c).
+
+    A timer, not Restart=: a oneshot in auto-restart holds its start job open
+    across every retry, which keeps multi-user.target and the updater's
+    blocking restart of the agent host waiting for as long as the outage lasts.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.user_data = build(manifest_from(FULL)).files["user-data"][0]
+        cls.files = write_files(cls.user_data)
+        cls.setup = cls.files[SETUP_UNIT_PATH][1]
+        cls.fetch_user_data = build(
+            manifest_from(RELAY),
+            registry_auth=RELAY_AUTH,
+            customer_secrets=RELAY_CUSTOMER,
+            host_files_ref=FETCH_REF,
+        ).files["user-data"][0]
+        cls.fetch_files = write_files(cls.fetch_user_data)
+
+    def test_a_setup_unit_has_no_start_limit_and_starts_the_host_without_blocking(self):
+        self.assertEqual(
+            directives(self.setup, "StartLimitIntervalSec"), ["StartLimitIntervalSec=0"]
+        )
+        self.assertEqual(directives(self.setup, "ExecStartPost"), [LATE_START])
+        # [Unit] carries the start limit, [Service] the ExecStartPost.
+        unit, service = self.setup.split("\n[Service]\n", 1)
+        self.assertIn("StartLimitIntervalSec=0", unit)
+        self.assertIn(LATE_START, service.split("\n[Install]\n", 1)[0])
+        # The image condition stays as it was.
+        self.assertIn("ExecStart=/opt/burrow/bin/burrow-agent-host-setup", self.setup)
+
+    def test_b_no_exec_start_post_starts_a_unit_without_no_block(self):
+        # Positive control: the checker flags a blocking start and a restart.
+        self.assertEqual(
+            blocking_starts(
+                "ExecStartPost=/usr/bin/systemctl start burrow-agent-host.service\n"
+                "ExecStartPost=-systemctl restart x.service\n"
+                f"{LATE_START}\n"
+            ),
+            [
+                "ExecStartPost=/usr/bin/systemctl start burrow-agent-host.service",
+                "ExecStartPost=-systemctl restart x.service",
+            ],
+        )
+        self.assertTrue(directives(self.setup, "ExecStartPost"), "no ExecStartPost to check")
+        self.assertEqual(blocking_starts(self.setup), [])
+
+    def test_c_timer_is_written_0644_every_15_minutes_from_boot(self):
+        for files in (self.files, self.fetch_files):
+            perms, timer = files[SETUP_TIMER_PATH]
+            self.assertEqual(perms, "0644")
+            self.assertEqual(directives(timer, "Unit"), ["Unit=burrow-agent-host-setup.service"])
+            self.assertEqual(directives(timer, "OnCalendar"), ["OnCalendar=*:0/15"])
+            self.assertEqual(directives(timer, "OnBootSec"), ["OnBootSec=15min"])
+            self.assertIn("\n[Install]\nWantedBy=timers.target\n", timer)
+        self.assertEqual(self.files[SETUP_TIMER_PATH][1], self.fetch_files[SETUP_TIMER_PATH][1])
+
+    def test_d_timer_never_gives_up(self):
+        timer = self.files[SETUP_TIMER_PATH][1]
+        for name in ("Persistent", "StartLimitIntervalSec", "StartLimitBurst", "RemainAfterElapse"):
+            self.assertEqual(directives(timer, name), [], name)
+
+    def test_e_runcmd_and_the_host_files_retry_enable_the_timer_now(self):
+        self.assertIn(f"  - {TIMER_RUNCMD}\n", self.user_data)
+        self.assertIn(f"  - {TIMER_RUNCMD}\n", self.fetch_user_data)
+        retry = self.fetch_files[HOST_FILES_UNIT_PATH][1]
+        self.assertIn(TIMER_EXEC_START_POST, directives(retry, "ExecStartPost"))
+        # After the units are enabled, so daemon-reload has already seen it.
+        posts = directives(retry, "ExecStartPost")
+        self.assertLess(
+            posts.index("ExecStartPost=-systemctl daemon-reload"),
+            posts.index(TIMER_EXEC_START_POST),
+        )
+
+    def test_f_setup_unit_has_no_restart(self):
+        # Positive control: the same reader finds the host unit's Restart=.
+        self.assertEqual(directives(agents.HOST_UNIT, "Restart"), ["Restart=always"])
+        self.assertEqual(directives(self.setup, "Restart"), [])
+        self.assertNotIn("Restart=", self.setup)
+
+    def test_g_off_and_contained_render_no_timer(self):
+        self.assertIn("burrow-agent-host-setup.timer", self.user_data)
+        for path in (EXAMPLE, CONTAINED):
+            user_data = build(manifest_from(path)).files["user-data"][0]
+            self.assertNotIn("burrow-agent-host-setup", user_data, path)
+
+
 class ContainedTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

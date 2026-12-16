@@ -444,6 +444,22 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         self.assertGreater(size, len(self.base["user-data"].encode("utf-8")))
         self.assertLess(size, DO_USER_DATA_MAX)
 
+    def test_full_updater_inline_ships_compose_compressed_and_secrets_plain(self):
+        # No published commit: the full updater is inline, and this full_machine
+        # render needs compose.yaml gz+b64 to fit the cap (core task 01a27d6c).
+        user_data = self.files["user-data"]
+        self.assertNotIn("bin/burrow-host-files", user_data)
+        self.assertNotIn('SHA256 = "', user_data)
+        literal = re.findall(
+            r'^  - path: "([^"]+)"\n(?:    (?!content|encoding).*\n)*    content: \|$',
+            user_data,
+            flags=re.MULTILINE,
+        )
+        # compose.yaml compresses; secret files (0600) stay plain for redacted().
+        self.assertNotIn("/opt/burrow/compose.yaml", literal)
+        self.assertIn("/opt/burrow/secrets.env", literal)
+        self.assertIn("/etc/burrow-agent-host.env", literal)
+
     def test_worst_hosted_meetings_plan_fits_under_the_guard(self):
         # The largest hosted meetings plan: hosted, the medium tier and an
         # s3-compatible backup (its two scripts ride in user_data too). Kept
