@@ -12,7 +12,26 @@ from the test's start:
   gap2     the recreated view's viewDidAppear until its didStartProvisional
   fin      `recovery recovered pages`
   shown    the first `plugin: tabBarState` check (the fixture rendered)
-  margin   timeout - (shown - W): how much of the wait was left
+  log_wait shown - W, from the log stamps above
+  log_mrg  timeout - log_wait
+  shown_s  the test's own measurement, from its `fixture-launch:` line:
+           seconds from launch() returning to the fixture shown, on a
+           monotonic clock (-1 when it never rendered)
+  timeout_s  the window from the same line
+  margin   timeout_s - shown_s: how much of the wait was left
+
+`margin` is the authoritative column: it is computed from the numbers the
+test printed, so it matches every run's `fixture-launch:` line. `log_wait`
+measures a different interval. It starts at the first predicate check, not
+when launch() returns, and stops at the first `plugin: tabBarState` check.
+In the recreated-bridge test that check comes BEFORE the predicate has also
+seen the `recreated: 1` marker and a hittable tab bar, and the predicate
+expectation is only re-evaluated about once a second. So there `log_wait`
+reads shorter than `shown_s` (9.6 vs 11.2 s in run 49789170168); in the
+single-launch tests the two agree to within 0.1 s. `log_wait` is kept
+because it is the clock of the pre-fix table and runs older than `shown_s`
+only have it. `margin` is `-` when the line has no `shown_s` (older runs)
+or reports -1 (never rendered).
 
 A cell is `-` when the event is not in the test's window (for example rec
 and gap2 in a test that does not recreate, or shown in a red run).
@@ -41,6 +60,7 @@ START_AT = re.compile(r"Start Test at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)")
 STEP = re.compile(r"^\s+t =\s+([\d.]+)s\s+(.*)$")
 WAIT = re.compile(r"^(Waiting [\d.]+s for |Checking existence of )")
 TIMEOUT_FIELD = re.compile(r"\btimeout_s=([\d.]+)")
+SHOWN_FIELD = re.compile(r"\bshown_s=(-?[\d.]+)")
 COLUMNS = (
     "run",
     "test",
@@ -52,6 +72,10 @@ COLUMNS = (
     "gap2",
     "fin",
     "shown",
+    "log_wait",
+    "log_mrg",
+    "shown_s",
+    "timeout_s",
     "margin",
 )
 
@@ -162,13 +186,22 @@ def rows(label, directory, timeouts, default):
         fin = first(events, "recovered pages")
         w = wait_start(steps)
         shown = shown_at(steps)
-        timeout = timeouts.get(test)
-        if timeout is None and fixture_line:
+        line_timeout = line_shown = None
+        if fixture_line:
             field = TIMEOUT_FIELD.search(fixture_line)
-            timeout = float(field.group(1)) if field else None
+            line_timeout = float(field.group(1)) if field else None
+            field = SHOWN_FIELD.search(fixture_line)
+            line_shown = float(field.group(1)) if field else None
+        timeout = timeouts.get(test)
         if timeout is None:
-            timeout = default
-        margin = timeout - (shown - w) if shown is not None and w is not None else None
+            timeout = line_timeout if line_timeout is not None else default
+        log_wait = gap(w, shown)
+        log_margin = timeout - log_wait if log_wait is not None else None
+        margin = None
+        if line_shown is not None and line_shown >= 0:
+            margin = (
+                line_timeout if line_timeout is not None else timeout
+            ) - line_shown
         yield {
             "run": label,
             "test": test,
@@ -180,6 +213,10 @@ def rows(label, directory, timeouts, default):
             "gap2": gap(vda2, prov2),
             "fin": fin,
             "shown": shown,
+            "log_wait": log_wait,
+            "log_mrg": log_margin,
+            "shown_s": line_shown,
+            "timeout_s": line_timeout,
             "margin": margin,
         }
 
