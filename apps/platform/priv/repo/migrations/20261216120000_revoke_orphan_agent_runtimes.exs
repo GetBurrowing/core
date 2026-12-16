@@ -44,6 +44,11 @@ defmodule Platform.Repo.Migrations.RevokeOrphanAgentRuntimes do
       abandons the old row's live dead letters on reuse.
 
   `down/0` is a no-op: a cleared token hash cannot be restored.
+
+  Version: written as 20261108041700 and re-dated to sort after every
+  migration on main when the branch was brought up to date; that version was
+  never merged, so no install has a row for it. The body is idempotent, so a
+  second run anywhere would revoke nothing new.
   """
   # old-code-compatible: data-only revoke of rows old code already refuses to authenticate; nothing structural changes
 

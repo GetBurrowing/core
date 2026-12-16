@@ -21,7 +21,7 @@ defmodule Platform.Repo.Migrations.RevokeOrphanAgentRuntimesTest do
   alias Platform.Tenancy.Org
 
   @migration Path.expand(
-               "../../../../priv/repo/migrations/20261108041700_revoke_orphan_agent_runtimes.exs",
+               "../../../../priv/repo/migrations/20261216120000_revoke_orphan_agent_runtimes.exs",
                __DIR__
              )
   Code.require_file(@migration)
