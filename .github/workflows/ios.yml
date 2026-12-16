@@ -131,14 +131,27 @@ jobs:
           wc -l "$OUT/webload.log"
           # WebKit's own process-launch and navigation lines (task 01a27c51):
           # names what a slow navigation start waits on (WebContent,
-          # Networking or GPU process launch, or something else). Any URL is
-          # cut to scheme and path, like the trace above: the authority
-          # becomes "-" and the query and fragment are dropped.
-          xcrun simctl spawn "$UDID" log show --style compact --info \
-            --predicate 'subsystem == "com.apple.WebKit" AND category IN {"ProcessLaunch", "Loading", "Process"}' 2>&1 \
-            | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*)://[^/[:space:]"<>]*|\1://-|g; s|(://-[^?#[:space:]"<>]*)[?#][^[:space:]"<>]*|\1|g' \
+          # Networking or GPU process launch, or something else). Read in the
+          # simulator, every WebKit message is "<compose failure [shared
+          # UUID]>" on this image (its format strings live in the shared
+          # cache), so the log is collected to an archive, which carries the
+          # cache's strings, and read on the host; the in-simulator read is
+          # the fallback. Any URL is cut to scheme and path, like the trace
+          # above: the authority becomes "-", the query and fragment go.
+          ARCHIVE="$RUNNER_TEMP/simulator.logarchive"
+          PREDICATE='subsystem == "com.apple.WebKit" AND category IN {"ProcessLaunch", "Loading", "Process"}'
+          {
+            if xcrun simctl spawn "$UDID" log collect --output "$ARCHIVE" > /dev/null 2>&1; then
+              /usr/bin/log show --style compact --info --predicate "$PREDICATE" "$ARCHIVE" 2>&1
+            else
+              echo "log collect failed; reading in the simulator"
+              xcrun simctl spawn "$UDID" log show --style compact --info --predicate "$PREDICATE" 2>&1
+            fi
+          } | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*)://[^/[:space:]"<>]*|\1://-|g; s|(://-[^?#[:space:]"<>]*)[?#][^[:space:]"<>]*|\1|g' \
             > "$OUT/webkit.log" || true
+          rm -rf "$ARCHIVE"
           wc -l "$OUT/webkit.log"
+          echo "uncomposed: $(grep -c 'compose failure' "$OUT/webkit.log" || true)"
 
       - name: Summaries
         if: always()
