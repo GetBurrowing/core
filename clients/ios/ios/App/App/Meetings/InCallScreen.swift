@@ -26,7 +26,8 @@ struct InCallScreen: View {
                 openFullMeeting: { controller.openFullMeeting() },
                 openSpace: { controller.openSpace() },
                 done: { controller.dismissEnded() }
-            )
+            ),
+            opensChat: controller.fullPageIsChat
         )
         .overlay(alignment: .top) {
             if let invite = waiting.current {

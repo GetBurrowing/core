@@ -21,6 +21,8 @@ defmodule Platform.Mobile.NativeCall do
   """
 
   alias Platform.Accounts.User
+  alias Platform.Chat
+  alias Platform.Chat.Space
   alias Platform.Meetings
   alias Platform.Meetings.DmCall
   alias Platform.Meetings.Meeting
@@ -38,7 +40,9 @@ defmodule Platform.Mobile.NativeCall do
             name: String.t(),
             space_id: String.t(),
             status: String.t(),
-            started_at: DateTime.t() | nil
+            started_at: DateTime.t() | nil,
+            kind: String.t(),
+            chat_path: String.t() | nil
           }
         }
 
@@ -113,9 +117,26 @@ defmodule Platform.Mobile.NativeCall do
       name: summary_name(m, user),
       space_id: m.chat_space_id,
       status: m.status,
-      started_at: m.started_at
+      started_at: m.started_at,
+      kind: m.kind,
+      chat_path: chat_path(m)
     }
   end
+
+  # The web page the app's in-call button opens for a DM call (task
+  # 01a27cea): a DM call has no /meetings page, its home is the DM chat.
+  # The same formula as the busy and missed notices' url in
+  # `Platform.Meetings.Ringing`. Sent for every kind; nil when the space is
+  # gone, so a join never crashes on it.
+  defp chat_path(%Meeting{chat_space: %Space{} = space}), do: chat_path_for(space)
+
+  defp chat_path(%Meeting{chat_space_id: space_id}) when is_binary(space_id),
+    do: space_id |> Chat.get_space() |> chat_path_for()
+
+  defp chat_path(%Meeting{}), do: nil
+
+  defp chat_path_for(%Space{} = space), do: "/chat/" <> Chat.space_path_segment(space)
+  defp chat_path_for(_), do: nil
 
   # The app shows `name` on the caller's own CallKit call, the call screen
   # and iOS Recents. A DM call (task 01a2391c stage 3, ADR 0067) is named

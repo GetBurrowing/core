@@ -52,6 +52,8 @@ struct InCallView: View {
     /// A 3 s one-liner: "Audio moved to {route}" or "Mic was paused for Siri".
     var note: String?
     var actions = InCallActions()
+    /// A DM call: the open button reads "Open chat" and opens its chat.
+    var opensChat = false
     /// The Audio tile's route picker. Off in render tests, which cannot draw it.
     var showsRoutePicker = true
 
@@ -192,7 +194,7 @@ struct InCallView: View {
             }
             Button(action: actions.openFullMeeting) {
                 HStack(spacing: 4) {
-                    Text(InCallCopy.openFullMeeting)
+                    Text(InCallCopy.openFull(chat: opensChat))
                     Image(systemName: "chevron.right")
                 }
                 .font(BurrowFont.body())

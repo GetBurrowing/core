@@ -13,6 +13,7 @@ defmodule Platform.Mobile.NativeCallTest do
   import Ecto.Query
   import Platform.ExternalUserFixtures, only: [create_user!: 0, plain_member!: 2]
 
+  alias Platform.Chat
   alias Platform.Meetings
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Participant
@@ -21,6 +22,13 @@ defmodule Platform.Mobile.NativeCallTest do
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Tenancy
+
+  defmodule Recorder do
+    @moduledoc false
+    def deliver_voip_to_user(_user_id, _payload), do: :ok
+    def fan_out_to_humans(_ids, _payload, _opts \\ []), do: :ok
+    def fan_out_to_user(_user_id, _payload, _opts \\ []), do: :ok
+  end
 
   setup do
     original = Application.get_env(:platform, :livekit, [])
@@ -127,6 +135,60 @@ defmodule Platform.Mobile.NativeCallTest do
 
       assert Repo.get!(Meeting, other.id).status == "scheduled"
       assert live_rows(other.chat_space_id) == []
+    end
+  end
+
+  # Task 01a27cea stage 1: the app's in-call page button reads `kind` and
+  # `chat_path` off the join response. A DM call has no /meetings page, so
+  # the app opens its chat instead.
+  describe "join/2 names the call's kind and its chat path" do
+    setup ctx do
+      meetings_enabled = Application.get_env(:platform, :meetings_enabled)
+      Application.put_env(:platform, :meetings_enabled, true)
+      Application.put_env(:platform, :notifications_module, Recorder)
+      Application.put_env(:platform, :voip_push_module, Recorder)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :meetings_enabled, meetings_enabled)
+        Application.delete_env(:platform, :notifications_module)
+        Application.delete_env(:platform, :voip_push_module)
+      end)
+
+      callee = create_user!()
+      plain_member!(callee, ctx.org)
+      {:ok, dm} = Chat.find_or_create_dm(ctx.user.id, "user", callee.id)
+      assert {:ok, _} = Meetings.join_for_user(dm.id, ctx.user.id, ctx.user.name)
+
+      assert [call] =
+               Repo.all(
+                 from(m in Meeting, where: m.chat_space_id == ^dm.id and m.kind == "dm_call")
+               )
+
+      %{callee: callee, dm: Chat.get_space(dm.id), call: call}
+    end
+
+    test "a DM call: kind dm_call and the DM chat's path, for the callee and the caller",
+         ctx do
+      expected = "/chat/" <> Chat.space_path_segment(ctx.dm)
+
+      for joiner <- [ctx.callee, ctx.user] do
+        assert {:ok, %{meeting: meeting}} = NativeCall.join(joiner, ctx.call.id)
+        assert meeting.id == ctx.call.id
+        assert meeting.kind == "dm_call"
+        assert meeting.chat_path == expected
+        assert meeting.space_id == ctx.dm.id
+      end
+    end
+
+    test "a project meeting: kind meeting, its slug unchanged, and its space's chat path",
+         ctx do
+      assert {:ok, %{meeting: meeting}} = NativeCall.join(ctx.user, ctx.meeting.id)
+
+      assert meeting.kind == "meeting"
+      assert meeting.slug == ctx.meeting.slug
+
+      assert meeting.chat_path ==
+               "/chat/" <> Chat.space_path_segment(Chat.get_space(ctx.meeting.chat_space_id))
     end
   end
 
