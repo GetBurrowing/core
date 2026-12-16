@@ -12,6 +12,11 @@ enum CallEndReason: Equatable {
     case meetingOver
     /// The host removed the person from the meeting (no rejoin).
     case removed
+    /// The same person joined the room from another connection (a browser
+    /// tab, another device), and LiveKit dropped this one for it
+    /// (`DUPLICATE_IDENTITY`). The person is still in the call there, so the
+    /// leave tells the server not to mark them gone (task 01a2391c stage 6).
+    case replaced
 }
 
 /// Where the call is. `alone` is a connected call with nobody else in it.

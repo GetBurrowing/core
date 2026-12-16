@@ -709,7 +709,10 @@ defmodule Platform.Meetings.Triage do
   defp meeting_ids_for_canvas(canvas) do
     case Map.get(canvas, :space_id) do
       space_id when is_binary(space_id) ->
-        Repo.all(from(m in Meeting, where: m.chat_space_id == ^space_id, select: m.id))
+        Repo.all(
+          from(m in Meeting, where: m.chat_space_id == ^space_id, select: m.id)
+          |> Meeting.only_meetings()
+        )
 
       _ ->
         []

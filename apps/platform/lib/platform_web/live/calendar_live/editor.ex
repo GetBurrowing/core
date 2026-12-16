@@ -353,7 +353,21 @@ defmodule PlatformWeb.CalendarLive.Editor do
     with_state(socket, fn state ->
       state = %{state | params: Map.merge(state.params, Map.take(params, fields()))}
 
-      case validate(state, socket) do
+      # A new call record needs a project. A viewer with none has no
+      # Project picker, so the refusal names what to do, not a control
+      # that is not there; nothing is written and every value stays.
+      validated =
+        case validate(state, socket) do
+          {:ok, _attrs} = ok ->
+            if people_without_project?(state, socket),
+              do: {:error, no_project_people(), []},
+              else: ok
+
+          error ->
+            error
+        end
+
+      case validated do
         {:error, message, invalid} ->
           {:noreply, put(socket, %{recompute(state, socket) | error: message, invalid: invalid})}
 
@@ -474,6 +488,17 @@ defmodule PlatformWeb.CalendarLive.Editor do
   def project_needed?(state) do
     is_nil(state.base.meeting_id) and people_enabled?(state) and
       (call_checked?(state) or state.added != []) and where_project(state.params) == nil
+  end
+
+  @doc """
+  The People hint and the save refusal for a viewer who can see no project:
+  a new call record (which staged people make) needs one (task 01a27b4f).
+  """
+  def no_project_people, do: "Create a project before inviting people."
+
+  defp people_without_project?(state, socket) do
+    is_nil(state.base.meeting_id) and people_enabled?(state) and state.added != [] and
+      projects(socket) == [] and where_project(state.params) == nil
   end
 
   @doc "The per-field 'was ...' markers of a call-backed edit (MeetingEdit's)."

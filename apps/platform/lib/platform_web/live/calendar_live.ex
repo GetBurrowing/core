@@ -1315,6 +1315,28 @@ defmodule PlatformWeb.CalendarLive do
   defp selected_meeting!(%{assigns: %{selected: %{kind: "meeting", entry: %{meeting: meeting}}}}),
     do: meeting
 
+  # The organiser's own Calendar-made event for a call (task 01a27b4f stage
+  # 2): `project_linked/3` shows the owner the native row and drops the
+  # meeting, so the call is re-read here from the selected entry's
+  # `meeting_id`, under this viewer, and only an organiser who may edit it
+  # gets it. The meeting is never a client value; anyone else raises and
+  # writes nothing, as the forged-event clause below does.
+  defp selected_meeting!(%{
+         assigns: %{
+           selected: %{kind: kind, entry: %{event: %{meeting_id: id}}},
+           meetings_on: true,
+           current_user_record: user
+         }
+       })
+       when kind in ["native", "tentative"] and is_binary(id) do
+    with {:ok, meeting} <- Platform.Meetings.get_meeting_for_user(user, id),
+         true <- Platform.Meetings.can_edit_meeting?(meeting, user) do
+      meeting
+    else
+      _ -> raise(ArgumentError, "cannot invite: only the organiser can add people to this call")
+    end
+  end
+
   defp selected_meeting!(_socket),
     do: raise(ArgumentError, "cannot invite: no meeting is selected in the details")
 
@@ -1394,7 +1416,9 @@ defmodule PlatformWeb.CalendarLive do
           # The owner's own native event for a call (task 01a1b8a5 stage 4):
           # `project_linked/3` shows the owner this row and drops the meeting,
           # so the call's Join and records ride here.
-          call: linked_call(assigns, event)
+          call: linked_call(assigns, event),
+          # The invite rows' expiry line, as on the call record's details.
+          time_zone: zone
         })
 
       "meeting" ->
@@ -1441,12 +1465,32 @@ defmodule PlatformWeb.CalendarLive do
   defp linked_call(%{meetings_on: true, current_user_record: user}, %{meeting_id: id})
        when is_binary(id) do
     case Platform.Meetings.get_meeting_for_user(user, id) do
-      {:ok, meeting} -> meeting |> call_info(user) |> Map.merge(call_people(meeting, user))
-      {:error, _} -> nil
+      {:ok, meeting} ->
+        meeting
+        |> call_info(user)
+        |> Map.merge(call_people(meeting, user))
+        |> Map.merge(call_invites(meeting, user))
+
+      {:error, _} ->
+        nil
     end
   end
 
   defp linked_call(_assigns, _event), do: nil
+
+  # The live invite list with Add people on the organiser's own call event
+  # (task 01a27b4f stage 2): the same rows the call record's details carry
+  # (`meeting_info/2`), present only when this viewer may edit the call, the
+  # same rule `selected_meeting!/1` applies to every write. Without them the
+  # details keep the read-only "N invited" row.
+  defp call_invites(meeting, user) do
+    if Platform.Meetings.can_edit_meeting?(meeting, user),
+      do: %{
+        meeting_id: meeting.id,
+        invite_entries: PlatformWeb.MeetingLive.detail_invite_rows(meeting)
+      },
+      else: %{}
+  end
 
   # v7's call row and invitee list on the owner's native event (stage 5
   # review): the call's space and host, and the people it invites, read the

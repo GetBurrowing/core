@@ -246,6 +246,32 @@ describe("MeetingClient reconnect state machine", () => {
     expect(hook._room).toBe(null)
   })
 
+  // Task 01a2391c stage 6: the same user's other connection (the iOS app,
+  // another tab) replaced this one. The leave says so, so the server keeps the
+  // shared participant row open; an ordinary deliberate leave names nothing.
+  it("DUPLICATE_IDENTITY pushes meeting_left naming the reason, no rejoin", async () => {
+    const hook = buildHook()
+    await hook._join(PAYLOAD)
+
+    fake.created[0].emit("disconnected", DisconnectReason.DUPLICATE_IDENTITY)
+    await vi.advanceTimersByTimeAsync(REJOIN_DELAY_MS * 2)
+
+    expect(left(hook)).toBe(1)
+    expect(hook.pushedPayloads.filter(([n]) => n === "meeting_left")).toEqual([
+      ["meeting_left", { reason: "duplicate_identity" }],
+    ])
+    expect(fake.created.length).toBe(1)
+  })
+
+  it("CLIENT_INITIATED's meeting_left names no reason", async () => {
+    const hook = buildHook()
+    await hook._join(PAYLOAD)
+
+    fake.created[0].emit("disconnected", DisconnectReason.CLIENT_INITIATED)
+
+    expect(hook.pushedPayloads.filter(([n]) => n === "meeting_left")).toEqual([["meeting_left", {}]])
+  })
+
   it("pagehide-style leave never starts the automatic rejoin", async () => {
     const hook = buildHook()
     await hook._join(PAYLOAD)
