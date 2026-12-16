@@ -232,7 +232,9 @@ defmodule Platform.Meetings.Ringing do
       from(p in Participant,
         join: r in Room,
         on: r.id == p.room_id,
-        where: p.user_id == ^user_id and is_nil(p.left_at) and r.status == "active"
+        where:
+          p.user_id == ^user_id and is_nil(p.left_at) and
+            r.status in ^Meetings.live_room_statuses()
       )
     )
   end
@@ -296,15 +298,23 @@ defmodule Platform.Meetings.Ringing do
     user_name(Meetings.host_user_id(meeting)) || user_name(meeting.started_by_user_id)
   end
 
-  defp user_name(user_id) when is_binary(user_id) do
-    case Accounts.get_user(user_id) do
-      %{name: name} when is_binary(name) and name != "" -> name
-      %{email: email} when is_binary(email) and email != "" -> email
-      _ -> nil
+  defp user_name(user_id), do: Accounts.display_name_or_email(user_id)
+
+  # " at 3:04 PM" in the recipient's stored time zone
+  # (`preferences["time_zone"]`, the zone invite mail reads), or "" when
+  # they have none: the text drops the time rather than guess a zone, and
+  # never prints a zone label.
+  defp called_at(%Ring{user_id: user_id, inserted_at: %DateTime{} = at}) do
+    with %{preferences: %{"time_zone" => zone}} when is_binary(zone) and zone != "" <-
+           Accounts.get_user(user_id),
+         {:ok, local} <- DateTime.shift_zone(at, zone) do
+      " at " <> Calendar.strftime(local, "%-I:%M %p")
+    else
+      _ -> ""
     end
   end
 
-  defp user_name(_), do: nil
+  defp called_at(_ring), do: ""
 
   # ── The ring's life after the push ───────────────────────────────────────
 
@@ -410,7 +420,7 @@ defmodule Platform.Meetings.Ringing do
   defp notify_callee(%Meeting{kind: "dm_call"} = meeting, %Ring{} = ring) do
     meeting = Meetings.get_meeting(meeting.id) || meeting
     copy = ring_copy(meeting, ring)
-    at = Calendar.strftime(ring.inserted_at, "%-I:%M %p UTC")
+    at = called_at(ring)
 
     title =
       if copy.group?,
@@ -419,8 +429,8 @@ defmodule Platform.Meetings.Ringing do
 
     body =
       if meeting.status == "live",
-        do: "#{copy.caller} called at #{at}. The call is still going. Tap to join.",
-        else: "#{copy.caller} called at #{at}."
+        do: "#{copy.caller} called#{at}. The call is still going. Tap to join.",
+        else: "#{copy.caller} called#{at}."
 
     notifications_module().fan_out_to_user(
       ring.user_id,
@@ -442,7 +452,7 @@ defmodule Platform.Meetings.Ringing do
   defp notify_callee(%Meeting{} = meeting, %Ring{} = ring) do
     meeting = Meetings.get_meeting(meeting.id) || meeting
     person = user_name(ring.inviter_user_id) || "Someone"
-    at = Calendar.strftime(ring.inserted_at, "%-I:%M %p UTC")
+    at = called_at(ring)
 
     tail =
       if meeting.status == "live",
@@ -454,7 +464,7 @@ defmodule Platform.Meetings.Ringing do
       Notification.new(%{
         kind: "meeting_ring_missed",
         title: "Missed call in #{meeting.name}",
-        body: "#{person} invited you at #{at}. #{tail}",
+        body: "#{person} invited you#{at}. #{tail}",
         url: "/meetings/#{meeting.slug}",
         meeting_id: meeting.id,
         space_id: meeting.chat_space_id,

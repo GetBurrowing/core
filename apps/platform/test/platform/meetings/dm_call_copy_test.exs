@@ -161,8 +161,6 @@ defmodule Platform.Meetings.DmCallCopyTest do
     notification
   end
 
-  defp at(ring), do: Calendar.strftime(ring.inserted_at, "%-I:%M %p UTC")
-
   defp refute_own_name(strings, user) do
     for s <- strings do
       refute s =~ user.name, "the callee is shown their own name: #{inspect(s)}"
@@ -256,7 +254,7 @@ defmodule Platform.Meetings.DmCallCopyTest do
       assert notice.title == "Missed call from Alice Park"
 
       assert notice.body ==
-               "Alice Park called at #{at(ring)}. The call is still going. Tap to join."
+               "Alice Park called. The call is still going. Tap to join."
 
       assert notice.url == "/chat/#{ctx.dm.id}"
     end
@@ -271,7 +269,7 @@ defmodule Platform.Meetings.DmCallCopyTest do
 
       refute_own_name([notice.title, notice.body], ctx.bob)
       assert notice.title == "Missed call from Alice Park"
-      assert notice.body == "Alice Park called at #{at(ring)}."
+      assert notice.body == "Alice Park called."
       assert notice.url == "/chat/#{ctx.dm.id}"
     end
 
@@ -286,7 +284,7 @@ defmodule Platform.Meetings.DmCallCopyTest do
       assert notice.title == "Missed call in Alice Park, Carol Diaz"
 
       assert notice.body ==
-               "Alice Park called at #{at(ring)}. The call is still going. Tap to join."
+               "Alice Park called. The call is still going. Tap to join."
 
       assert notice.url == "/chat/#{Chat.space_path_segment(group)}"
     end
@@ -300,7 +298,7 @@ defmodule Platform.Meetings.DmCallCopyTest do
       notice = notif_for(ctx.carol, "meeting_ring_missed")
 
       assert notice.title == "Missed call in Design Crew"
-      assert notice.body =~ "Alice Park called at #{at(ring)}."
+      assert notice.body =~ "Alice Park called."
     end
   end
 

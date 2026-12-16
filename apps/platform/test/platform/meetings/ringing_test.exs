@@ -514,6 +514,26 @@ defmodule Platform.Meetings.RingingTest do
     assert %Ring{user_id: ^user_id} = Repo.get!(Ring, ring_id)
   end
 
+  test "a callee in a recording room is busy", ctx do
+    put_livekit_env()
+    inviter = user!("Inviter")
+    a = user!("Recording A")
+    elsewhere = ctx.project |> meeting!() |> live!()
+    {:ok, _} = Meetings.join_for_user(elsewhere.chat_space_id, a.id, "Recording A")
+
+    elsewhere.chat_space_id
+    |> Meetings.get_live_room()
+    |> Ecto.Changeset.change(status: "recording")
+    |> Repo.update!()
+
+    meeting = ctx.project |> meeting!(%{name: "Sync"}) |> live!()
+    {:ok, _} = Meetings.invite_user(meeting, a.id, inviter_user_id: inviter.id)
+
+    assert voip_user_ids() == []
+    assert_received {:notif_user, user_id, %Notification{kind: "meeting_ring_waiting"}}
+    assert user_id == a.id
+  end
+
   # ── Ring lifecycle ─────────────────────────────────────────────────────────
 
   describe "decline and missed" do
@@ -543,8 +563,24 @@ defmodule Platform.Meetings.RingingTest do
       assert_received {:notif_user, user_id, %Notification{} = n}
       assert user_id == ctx.callee.id
       assert n.title == "Missed call in Review"
-      assert n.body =~ "Ines Inviter invited you at "
+      assert n.body =~ "Ines Inviter invited you. "
       assert n.body =~ "The meeting is still going. Tap to join."
+    end
+
+    test "missed-call text uses the recipient's time zone, never UTC", ctx do
+      zone = "America/New_York"
+
+      ctx.callee
+      |> Ecto.Changeset.change(preferences: %{"time_zone" => zone})
+      |> Repo.update!()
+
+      {:ok, ring} = Ringing.get_ring_for_user(ctx.callee.id, ctx.ring_id)
+      assert {:ok, %Ring{state: "missed"}} = Ringing.missed(ring)
+
+      local = ring.inserted_at |> DateTime.shift_zone!(zone) |> Calendar.strftime("%-I:%M %p")
+      assert_received {:notif_user, _, %Notification{body: body}}
+      assert body =~ "Ines Inviter invited you at #{local}. "
+      refute body =~ "UTC"
     end
 
     test "a missed ring after the meeting ended says so", ctx do

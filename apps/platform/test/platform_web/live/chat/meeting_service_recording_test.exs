@@ -236,7 +236,7 @@ defmodule PlatformWeb.ChatLive.MeetingServiceRecordingTest do
     {path, room} = surface(:meetings)
     {:ok, _recording} = Meetings.start_recording(room.id)
     assert Repo.reload(room).status == "recording"
-    assert Meetings.get_active_room(room.space_id) == nil
+    assert Meetings.get_active_room(room.space_id).id == room.id
 
     {:ok, view, _html} = live(member_conn(conn), path)
     assert has_element?(view, ~s([data-role="meeting-recording-pill"]))

@@ -1031,7 +1031,7 @@ defmodule Platform.Application do
   # their own instance per case for DataCase sandbox ownership.
   defp maybe_add_meeting_completion_sweeper(children, flag) do
     if flag.(:platform, :start_meeting_completion_sweeper, true) do
-      children ++ [Platform.Meetings.CompletionSweeper]
+      children ++ [Platform.Meetings.MeetingSweeper]
     else
       children
     end

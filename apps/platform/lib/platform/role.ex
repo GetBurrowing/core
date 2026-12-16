@@ -308,7 +308,7 @@ defmodule Platform.Role do
     Platform.Feedback.IntakeSweeper,
     # Records a release the host updater holds, every 5 minutes (task 01a24683).
     Platform.Updates.HoldWatcher,
-    Platform.Meetings.CompletionSweeper,
+    Platform.Meetings.MeetingSweeper,
     Platform.Security.Sweeper,
     Platform.Chat.SpacePurger,
     Platform.Experiments.Signals.MailSubscriber,

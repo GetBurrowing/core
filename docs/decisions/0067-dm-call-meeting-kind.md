@@ -150,7 +150,7 @@ Written against main 7d23285c5 merged into the task branch.
   (nil in a DM), because a DM call has no `/meetings` page.
 - **End.** `room_finished` ends the live meeting or, failing that, the live DM call of the
   room's space. Because that webhook can be lost (and never arrives in dev), the meeting sweep
-  tick (`Platform.Meetings.CompletionSweeper`, every 30 s, the scheduler that already retries
+  tick (`Platform.Meetings.MeetingSweeper`, every 30 s, the scheduler that already retries
   completion runs) also calls `Meetings.end_stale_dm_calls/1`. It ends a live DM call that
   started more than `DmCall.stale_grace_seconds/0` (120 s) ago and whose space's room has no
   participant row that is un-left or left within that window.

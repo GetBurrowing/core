@@ -621,7 +621,7 @@ defmodule Platform.Meetings do
   @doc """
   End every live `dm_call` whose room has been empty for longer than
   `Platform.Meetings.DmCall.stale_grace_seconds/0`; run by the meeting sweep
-  tick (`Platform.Meetings.CompletionSweeper`). Returns how many were ended.
+  tick (`Platform.Meetings.MeetingSweeper`). Returns how many were ended.
   """
   @spec end_stale_dm_calls(DateTime.t()) :: non_neg_integer()
   def end_stale_dm_calls(now \\ DateTime.utc_now()), do: Platform.Meetings.DmCall.end_stale(now)
@@ -4886,28 +4886,39 @@ defmodule Platform.Meetings do
     end
   end
 
-  @doc "Get the active (non-idle) room for a space, if any."
+  @live_room_statuses ~w(active recording)
+
+  @doc """
+  The room statuses that mean "a call is live in this room": `"active"`
+  and `"recording"` (a recording runs inside a live call). The one list
+  `get_active_room/1`, `get_live_room/1` and the ringing busy check share.
+  """
+  @spec live_room_statuses() :: [String.t()]
+  def live_room_statuses, do: @live_room_statuses
+
+  @doc """
+  Get the live room for a space (status in `live_room_statuses/0`, so a
+  recording room counts), newest first, if any.
+  """
   @spec get_active_room(binary()) :: Room.t() | nil
   def get_active_room(space_id) do
     Room
-    |> where([r], r.space_id == ^space_id and r.status == "active")
+    |> where([r], r.space_id == ^space_id and r.status in ^@live_room_statuses)
     |> order_by([r], desc: r.inserted_at)
     |> limit(1)
     |> Repo.one()
   end
 
   @doc """
-  The live room for a space: status `"active"` OR `"recording"`, newest
-  first, or nil (task 01a223a2 v3 stage 2). `start_recording/2` moves a
-  live room to `"recording"`, which `get_active_room/1` does not match; a
-  caller that must keep working while a recording runs (the assistant's
-  text backup, a voice runtime's service report) reads this one.
-  `get_active_room/1` keeps its meaning for its other callers.
+  The live room for a space: status in `live_room_statuses/0` (`"active"`
+  OR `"recording"`), newest first, or nil (task 01a223a2 v3 stage 2).
+  Same match as `get_active_room/1`, which now also counts a recording
+  room.
   """
   @spec get_live_room(binary()) :: Room.t() | nil
   def get_live_room(space_id) do
     Room
-    |> where([r], r.space_id == ^space_id and r.status in ["active", "recording"])
+    |> where([r], r.space_id == ^space_id and r.status in ^@live_room_statuses)
     |> order_by([r], desc: r.inserted_at)
     |> limit(1)
     |> Repo.one()
