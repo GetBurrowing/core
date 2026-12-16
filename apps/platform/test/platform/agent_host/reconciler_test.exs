@@ -104,6 +104,21 @@ defmodule Platform.AgentHost.ReconcilerTest do
       assert AgentHost.host_build() == "unknown"
     end
 
+    # Task 01a27d6a: the inventory write must not drop the hello's build.
+    test "the build survives a host.inventory push" do
+      tree = "0123456789abcdef0123456789abcdef01234567"
+      channel = join_with!(%{"profile" => "full_machine", "build" => tree})
+      inventory!(channel, [], "full_machine")
+      assert AgentHost.host_build() == tree
+      assert AgentHost.host()[:build] == tree
+    end
+
+    test "a host that sent no build still reads unknown after an inventory" do
+      channel = join_with!(%{"profile" => "full_machine"})
+      inventory!(channel, [], "full_machine")
+      assert AgentHost.host_build() == "unknown"
+    end
+
     test "no host connected: nil" do
       assert AgentHost.host_build() == nil
     end
