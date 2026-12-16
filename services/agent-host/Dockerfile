@@ -54,6 +54,18 @@ RUN groupadd --system burrow-agents \
     && install -m 0644 "packaging/burrow-agent@.service" "/etc/systemd/system/burrow-agent@.service" \
     && systemctl enable burrow-agent-host.service
 
+# Build identity: the git TREE id of services/agent-host this image was built
+# from (`git rev-parse HEAD:services/agent-host`, passed by CI). The daemon
+# reports it in its hello (src/build.ts); full_machine copies this whole
+# directory out of the image, so the file travels with the code it names.
+# Outside the git tree, so writing it changes no tree id. Built without the
+# arg it says `unknown`; anything else that is not 40 hex fails the build.
+# Last, so a new tree id rebuilds only this layer.
+ARG AGENT_HOST_TREE
+RUN tree="${AGENT_HOST_TREE:-unknown}" \
+    && { [ "$tree" = unknown ] || printf '%s' "$tree" | grep -Eqx '[0-9a-f]{40}'; } \
+    && printf '%s\n' "$tree" > /opt/burrow/agent-host/BUILD_TREE
+
 # Read through the unit's PassEnvironment; an EnvironmentFile entry wins.
 ENV AGENT_HOST_PROFILE=contained
 

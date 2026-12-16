@@ -51,7 +51,7 @@ and 65,003 B (zlib-ng): zlib-ng's deflate is larger on the big scripts.
 Fetch mode (burrow_install/host_files.py, task 01a252f0): a support render,
 and since task 01a2566c any hosted render, whose images are not preloaded
 leaves out the host scripts that are byte-for-byte copies of core repo files (the updater, the migrate, backup and support
-scripts, and the agent host's versions.env, sudoers file and units). User-data
+scripts, and the agent host's sudoers file and units). User-data
 carries bin/burrow-host-files instead, which fetches them at first boot from
 the pinned core commit, each checked against a sha256 written in user-data.
 Their size no longer counts here: a bigger updater or a burrow-cli re-pin
@@ -202,24 +202,28 @@ class HostedUserDataSize(unittest.TestCase):
         )
 
     def test_bundled_file_growth_does_not_move_size(self):
-        # A non-installer change (an updater edit, a burrow-cli re-pin that
-        # grows versions.env) only changes a fixed-length sha256 pin.
+        # A non-installer change (an updater edit, a unit edit) only changes
+        # a fixed-length sha256 pin. (A burrow-cli re-pin no longer reaches
+        # user-data at all: versions.env comes out of the agent-host image.)
         before = worst_user_data()
         updater = templates.updater_script() + "#" * 1999 + "\n"
-        versions = agents.VERSIONS_ENV + "# " + "x" * 1997 + "\n"
+        unit = agents.HOST_UNIT + "# " + "x" * 1997 + "\n"
         with (
             mock.patch.object(templates, "updater_script", return_value=updater),
-            mock.patch.object(agents, "VERSIONS_ENV", versions),
+            mock.patch.object(agents, "HOST_UNIT", unit),
         ):
             after = worst_user_data()
 
         # Positive control: the patches reached the render (both pins moved).
         # Only pin lines are compared: generated secrets differ per render.
         def pins(text):
-            return {line for line in text.split("\n") if line.endswith((".py'", ".env'"))}
+            return {line for line in text.split("\n") if line.endswith((".py'", ".service'"))}
 
         moved = {line.split()[2] for line in pins(before) ^ pins(after)}
-        self.assertEqual(moved, {"/opt/burrow/bin/burrow-update", agents.VERSIONS_PATH})
+        self.assertEqual(
+            moved,
+            {"/opt/burrow/bin/burrow-update", f"/etc/systemd/system/{agents.HOST_UNIT_NAME}"},
+        )
         self.assertEqual(len(after.encode()), len(before.encode()), diagnosis(after))
 
     def test_diagnosis_names_interpreter_zlib_and_largest_entries(self):

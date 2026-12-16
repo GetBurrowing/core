@@ -23,6 +23,7 @@
 import { resolve } from "node:path";
 import { SecretRegistry, liveRunner } from "./exec.ts";
 import { Host, WATCH_MS } from "./host.ts";
+import { readBuildTree } from "./build.ts";
 import { liveDockerFetch, socketPath } from "./docker.ts";
 import { adoptLegacy, liveLegacyFs } from "./legacy.ts";
 import { knownAgents } from "./agents.ts";
@@ -88,7 +89,17 @@ if (import.meta.main) {
     onJoined: () => void host.inventory().catch((e: unknown) => log(`inventory failed: ${String(e)}`)),
   });
   const fullRoot = process.env.AGENT_HOST_FULL_ROOT?.trim() === "true";
-  const host = new Host(deps, channel, profile, undefined, fullRoot, fullRoot ? liveDockerFetch(socketPath()) : null);
+  const host = new Host(
+    deps,
+    channel,
+    profile,
+    undefined,
+    fullRoot,
+    fullRoot ? liveDockerFetch(socketPath()) : null,
+    undefined,
+    undefined,
+    readBuildTree(),
+  );
 
   channel.on("agent.start", (p) => void host.handleStart(p));
   channel.on("agent.restart", (p) => void host.handleRestart(p));

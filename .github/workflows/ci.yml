@@ -1688,6 +1688,8 @@ jobs:
       # The irreversible-migrations list and the updater's sha256 as image
       # labels (task 01a25c59): the host updater decides a hold from them
       # without pulling the image, and replaces itself with that updater.
+      # Also the agent-host source tree id (task 01a27828): the label names
+      # the agent-host image (tag tree-<id>) built from this release's daemon.
       - name: Release labels
         id: release-labels
         run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"
@@ -1709,6 +1711,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
             BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
             BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}
+            AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}
           # Task 01a1449b: optional BuildKit secret for the ffmpeg stage, which
           # fetches the static tarball from the private vendor-ffmpeg-7.0.2
           # release (falls back to johnvansickle without it).
@@ -1932,6 +1935,8 @@ jobs:
       # The irreversible-migrations list and the updater's sha256 as image
       # labels (task 01a25c59): the host updater decides a hold from them
       # without pulling the image, and replaces itself with that updater.
+      # Also the agent-host source tree id (task 01a27828): the label names
+      # the agent-host image (tag tree-<id>) built from this release's daemon.
       - name: Release labels
         id: release-labels
         run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"
@@ -1948,6 +1953,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
             BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
             BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}
+            AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}
           secrets: |
             gh_token=${{ secrets.GITHUB_TOKEN }}
           outputs: type=image,"name=ghcr.io/getburrowing/core",push-by-digest=true,name-canonical=true,push=true
@@ -1989,7 +1995,8 @@ jobs:
 
   build-and-push-agent-host:
     # Native agents' host image, `contained` profile (task 01a10322 stage 3):
-    # ghcr.io/getburrowing/burrow-agent-host, :latest and :<sha>, from
+    # ghcr.io/getburrowing/burrow-agent-host, :latest, :<sha> and :tree-<tree id
+    # of services/agent-host> (task 01a27828), from
     # services/agent-host/Dockerfile. The pre-rename suite-agent-host tags are
     # still pushed beside it on GHCR, because hosts installed before the
     # rename pull that name (task 01a14dd8). Docker Hub is no longer a
@@ -2051,6 +2058,19 @@ jobs:
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # The content identity of this image (task 01a27828): the git tree id of
+      # services/agent-host, the same value release_labels.py gives every core
+      # release built from this content. It goes into the image's BUILD_TREE
+      # (reported in the host's hello) and the tree-<id> tag, which the host
+      # updater pulls by the core release's burrow.agent-host.tree label.
+      - name: Agent-host tree
+        id: tree
+        if: steps.changed.outputs.agent_host == 'true'
+        run: |
+          tree="$(git rev-parse HEAD:services/agent-host)"
+          printf '%s' "$tree" | grep -Eqx '[0-9a-f]{40}'
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
       - name: Build and push agent-host
         if: steps.changed.outputs.agent_host == 'true'
         uses: docker/build-push-action@v7
@@ -2060,11 +2080,14 @@ jobs:
           push: true
           cache-from: type=gha,scope=suite-agent-host
           cache-to: type=gha,mode=max,scope=suite-agent-host
+          build-args: |
+            AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}
           tags: |
             ghcr.io/getburrowing/suite-agent-host:latest
             ghcr.io/getburrowing/suite-agent-host:${{ github.sha }}
             ghcr.io/getburrowing/burrow-agent-host:latest
             ghcr.io/getburrowing/burrow-agent-host:${{ github.sha }}
+            ghcr.io/getburrowing/burrow-agent-host:tree-${{ steps.tree.outputs.tree }}
 
   # The agent host's typecheck and unit tests on every PULL REQUEST (task
   # 01a17b10 stage 1). Before this they ran only inside

@@ -706,6 +706,11 @@ COMPRESSED_FILES = (
     "bin/burrow-restore-drill",
     "bin/burrow-vapid",
     "bin/burrow-agent-host-setup",
+    "bin/burrow-agent-host-install",
+    # The agent host's units (task 01a27828: room for the updater's agent-host
+    # refresh in a self-hosted render that inlines the full updater).
+    f"/etc/systemd/system/{agents.HOST_UNIT_NAME}",
+    f"/etc/systemd/system/{agents.AGENT_TEMPLATE_UNIT_NAME}",
 )
 
 

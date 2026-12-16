@@ -50,3 +50,17 @@ def cut_migrate_script(text):
         for line in templates.migrate_script().splitlines()
     )
     return text.replace(body, ""), text.count(body)
+
+
+def cut_updater_script(text):
+    """``(text without bin/burrow-update's body, how many bodies were cut)``.
+
+    The updater refreshes a full_machine install's agent host (task 01a27828),
+    so it too names the agent host on every render. ``text`` must already be
+    expanded (``expand_compressed``, as cut_migrate_script does).
+    """
+    body = "".join(
+        ("      " + line if line else line) + "\n"
+        for line in templates.updater_script().splitlines()
+    )
+    return text.replace(body, ""), text.count(body)
