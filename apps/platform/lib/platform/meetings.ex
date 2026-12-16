@@ -213,7 +213,7 @@ defmodule Platform.Meetings do
       |> Repo.one()
       |> case do
         %Meeting{} = meeting -> {:ok, meeting}
-        nil -> {:error, :not_found}
+        nil -> dm_call_for_member(user_id, meeting_id)
       end
     else
       {:error, :not_found}
@@ -221,6 +221,29 @@ defmodule Platform.Meetings do
   end
 
   def get_meeting_for_user(_user, _meeting_id), do: {:error, :not_found}
+
+  # The ONE extra clause (task 01a2391c, ADR 0067). The listing rule above
+  # leaves every `dm_call` out, root admins included. A DM call is visible
+  # to a user iff they are a user participant of its DM space AND
+  # `join_permitted?/2` lets them join that space, which is what lets the
+  # callee's native join (`Platform.Mobile.NativeCall.join/2`) resolve the
+  # id the ring carried. Anyone else, an admin of the same org included, gets
+  # the same not_found as a missing id.
+  defp dm_call_for_member(user_id, meeting_id) do
+    case Repo.one(
+           from(m in Meeting,
+             where: m.id == ^meeting_id and m.kind == "dm_call" and is_nil(m.deleted_at)
+           )
+         ) do
+      %Meeting{chat_space_id: space_id} = meeting when is_binary(space_id) ->
+        if Chat.participant?(space_id, user_id) and join_permitted?(space_id, user_id),
+          do: {:ok, meeting},
+          else: {:error, :not_found}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
 
   # NOT YET on `Tenancy.scope/3`, and deliberately so — see the "Why this is
   # still hand-rolled" section of the moduledoc. The bypass predicate here is
@@ -265,8 +288,11 @@ defmodule Platform.Meetings do
 
   defp resolve_viewer_rows(_user, [_ | _]), do: {:error, :ambiguous}
 
+  # Both branches leave out `dm_call` rows (ADR 0067): a DM call has no
+  # meeting page, so its id or slug must answer not_found here.
   defp viewer_meeting_base_query(_user_id, true = _root_admin?) do
     from(m in Meeting, where: is_nil(m.deleted_at), limit: 2)
+    |> Meeting.only_meetings()
   end
 
   defp viewer_meeting_base_query(user_id, false = _root_admin?) do
@@ -278,6 +304,7 @@ defmodule Platform.Meetings do
       where: p.org_id in subquery(viewer_org_ids) and is_nil(m.deleted_at),
       limit: 2
     )
+    |> Meeting.only_meetings()
   end
 
   # ── Configuration ─────────────────────────────────────────────────────────
@@ -558,13 +585,54 @@ defmodule Platform.Meetings do
   @spec get_live_meeting_for_space(binary() | nil) :: Meeting.t() | nil
   def get_live_meeting_for_space(space_id) when is_binary(space_id) do
     Meeting
+    |> Meeting.only_meetings()
+    |> live_in_space(space_id)
+  end
+
+  def get_live_meeting_for_space(_space_id), do: nil
+
+  @doc """
+  The live `dm_call` (ADR 0067) bound to a DM or group-DM chat space, or nil.
+
+  The same query as `get_live_meeting_for_space/1`, for the other kind.
+  `get_live_meeting_for_space/1` never returns a DM call, so every caller of
+  it (the call shell, the canvas meeting scope, the inbox dismissal, the
+  LiveKit webhook) behaves in a DM exactly as it did before DM calls had a
+  row; a caller that wants the DM call asks for it by name.
+  """
+  @spec get_live_dm_call_for_space(binary() | nil) :: Meeting.t() | nil
+  def get_live_dm_call_for_space(space_id) when is_binary(space_id) do
+    Meeting
+    |> where([m], m.kind == "dm_call")
+    |> live_in_space(space_id)
+  end
+
+  def get_live_dm_call_for_space(_space_id), do: nil
+
+  @doc """
+  Create or reuse the live `dm_call` (ADR 0067) of a DM or group-DM space
+  for `caller_user_id` (task 01a2391c stage 2). `{:ok, nil}` for any other
+  space kind or with meetings disabled. See `Platform.Meetings.DmCall`.
+  """
+  @spec ensure_dm_call(binary(), binary()) ::
+          {:ok, nil} | {:ok, Meeting.t(), :created | :reused} | {:error, term()}
+  defdelegate ensure_dm_call(space_id, caller_user_id), to: Platform.Meetings.DmCall, as: :ensure
+
+  @doc """
+  End every live `dm_call` whose room has been empty for longer than
+  `Platform.Meetings.DmCall.stale_grace_seconds/0`; run by the meeting sweep
+  tick (`Platform.Meetings.CompletionSweeper`). Returns how many were ended.
+  """
+  @spec end_stale_dm_calls(DateTime.t()) :: non_neg_integer()
+  def end_stale_dm_calls(now \\ DateTime.utc_now()), do: Platform.Meetings.DmCall.end_stale(now)
+
+  defp live_in_space(query, space_id) do
+    query
     |> where([m], m.chat_space_id == ^space_id and m.status == "live")
     |> order_by([m], desc: m.started_at)
     |> limit(1)
     |> Repo.one()
   end
-
-  def get_live_meeting_for_space(_space_id), do: nil
 
   @doc """
   Whether the meeting `id` is still `live`.
@@ -645,6 +713,7 @@ defmodule Platform.Meetings do
   @spec list_all_meetings_unscoped() :: [Meeting.t()]
   def list_all_meetings_unscoped do
     Meeting
+    |> Meeting.only_meetings()
     |> where([m], is_nil(m.deleted_at))
     |> order_by([m], desc: m.inserted_at)
     |> Repo.all()
@@ -698,6 +767,7 @@ defmodule Platform.Meetings do
   @spec list_meetings_in_range(DateTime.t(), DateTime.t(), keyword()) :: [Meeting.t()]
   def list_meetings_in_range(%DateTime{} = from, %DateTime{} = to, opts \\ []) do
     Meeting
+    |> Meeting.only_meetings()
     |> where([m], m.scheduled_start_at >= ^from and m.scheduled_start_at < ^to)
     |> where([m], is_nil(m.deleted_at))
     |> scope_range_to_project(Keyword.get(opts, :project_id))
@@ -822,13 +892,20 @@ defmodule Platform.Meetings do
     |> where([m], is_nil(m.deleted_at))
   end
 
+  #
+  # Every branch also leaves out a `dm_call` (ADR 0067), through
+  # `Meeting.only_meetings/1`. The root-admin branch has no join to drop a
+  # NULL-project row, and the external branch is keyed on invites, which a
+  # DM call's callees hold; the predicate is what keeps a DM call out of
+  # /meetings, the calendar and GET /api/app/meetings for both.
   defp viewer_listing_base(user) do
     cond do
       Platform.Tenancy.root_admin?(user) ->
-        from(m in Meeting)
+        Meeting.only_meetings(from(m in Meeting))
 
       Platform.Tenancy.external_user?(user) ->
         from(m in Meeting, where: m.id in subquery(invited_meeting_ids_query(user)))
+        |> Meeting.only_meetings()
 
       true ->
         from(m in Meeting,
@@ -836,6 +913,7 @@ defmodule Platform.Meetings do
           on: p.id == m.project_id,
           where: p.org_id in subquery(Platform.Tenancy.viewer_org_ids_query(user.id))
         )
+        |> Meeting.only_meetings()
     end
   end
 
@@ -1089,6 +1167,7 @@ defmodule Platform.Meetings do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
 
     Meeting
+    |> Meeting.only_meetings()
     |> where([m], m.status == "scheduled")
     |> where([m], not is_nil(m.scheduled_start_at))
     |> where([m], m.scheduled_start_at < ^now)
@@ -1127,11 +1206,7 @@ defmodule Platform.Meetings do
          |> Meeting.status_changeset("live", attrs)
          |> Repo.update() do
       {:ok, updated} = ok ->
-        Phoenix.PubSub.broadcast(
-          Platform.PubSub,
-          project_meetings_topic(updated.project_id),
-          {:meeting_started, updated}
-        )
+        broadcast_project_meeting(updated, {:meeting_started, updated})
 
         # The one user-choice interaction family (`[:burrow, :interaction, ...]`)
         # that usage counts and learned defaults both consume (task 01a1b678
@@ -1213,11 +1288,7 @@ defmodule Platform.Meetings do
 
     case Repo.update(changeset) do
       {:ok, updated} = ok ->
-        Phoenix.PubSub.broadcast(
-          Platform.PubSub,
-          project_meetings_topic(updated.project_id),
-          {:meeting_resumed, updated}
-        )
+        broadcast_project_meeting(updated, {:meeting_resumed, updated})
 
         ok
 
@@ -1558,18 +1629,26 @@ defmodule Platform.Meetings do
          |> Meeting.status_changeset("ended", %{ended_at: DateTime.utc_now()})
          |> Repo.update() do
       {:ok, updated} = ok ->
-        Phoenix.PubSub.broadcast(
-          Platform.PubSub,
-          project_meetings_topic(updated.project_id),
-          {:meeting_ended, updated}
-        )
+        broadcast_project_meeting(updated, {:meeting_ended, updated})
 
-        Platform.Meetings.Completion.resume(updated.id)
+        # A DM call has no scribe, triage, brief synthesis or briefing canvas
+        # (ADR 0067), so it never opens a completion run.
+        unless Meeting.dm_call?(updated), do: Platform.Meetings.Completion.resume(updated.id)
         ok
 
       error ->
         error
     end
+  end
+
+  # The project lifecycle topic, for a row that has a project. A `dm_call`
+  # (ADR 0067) has none: nothing is broadcast, so the meetings index, the
+  # MeetingNotifier (no "started a meeting" push, no inbox row) and every
+  # other project-topic subscriber never hear of it.
+  defp broadcast_project_meeting(%Meeting{kind: "dm_call"}, _message), do: :ok
+
+  defp broadcast_project_meeting(%Meeting{project_id: project_id}, message) do
+    Phoenix.PubSub.broadcast(Platform.PubSub, project_meetings_topic(project_id), message)
   end
 
   @doc """
@@ -1611,11 +1690,7 @@ defmodule Platform.Meetings do
 
     case result do
       {:ok, {updated, events}} ->
-        Phoenix.PubSub.broadcast(
-          Platform.PubSub,
-          project_meetings_topic(updated.project_id),
-          {:meeting_cancelled, updated}
-        )
+        broadcast_project_meeting(updated, {:meeting_cancelled, updated})
 
         Platform.Calendar.broadcast_changed(events)
 
@@ -2284,7 +2359,10 @@ defmodule Platform.Meetings do
   project from inside it.
   """
   @spec can_move_meeting?(Meeting.t(), map() | nil) :: boolean()
-  def can_move_meeting?(%Meeting{deleted_at: nil, status: status} = meeting, user)
+  def can_move_meeting?(
+        %Meeting{kind: "meeting", deleted_at: nil, status: status} = meeting,
+        user
+      )
       when status in @movable_statuses,
       do: can_cancel_meeting?(meeting, user)
 
@@ -2403,7 +2481,13 @@ defmodule Platform.Meetings do
   # Public (undocumented) so the `:conflict` branch can be driven with a
   # struct whose project was changed underneath it, the one interleaving a
   # serial test cannot otherwise reach. Not an entry point: it checks nothing.
+  #
+  # A `dm_call` (ADR 0067) never moves: it has no project, and the database
+  # refuses one a project (`meetings_dm_call_has_no_project`). Refused here
+  # before any write, and the UPDATE is narrowed to `kind == "meeting"` too.
   @doc false
+  def commit_move(%Meeting{kind: "dm_call"}, _to), do: {:error, :not_found}
+
   def commit_move(%Meeting{id: id, project_id: from_id} = meeting, to) do
     now = DateTime.utc_now()
 
@@ -2412,6 +2496,7 @@ defmodule Platform.Meetings do
       # The meetings table is this context's own; the guard on `from_id` is what
       # turns a concurrent move into `:conflict` instead of a double move.
       from(m in Meeting, where: m.id == ^id and m.project_id == ^from_id, select: m)
+      |> Meeting.only_meetings()
       |> repo.update_all(set: [project_id: to, updated_at: now])
       |> case do
         {1, [moved]} -> {:ok, moved}
@@ -5342,11 +5427,24 @@ defmodule Platform.Meetings do
   so two jobs can join under one identity. Without this check, the first
   session's leave would close the row of the agent that is still in the call.
   A leave with no `:sid`, or a row with none recorded, is never superseded.
+
+  Also `{:error, :superseded}`, whatever the sids, when the leave carries
+  `:disconnect_reason` `DUPLICATE_IDENTITY` (task 01a2391c stage 6, ADR 0067
+  addendum 3). That reason is LiveKit's own statement that ANOTHER connection
+  with this identity joined the room and replaced the one now leaving, so the
+  person is still in the call. It is what a person's second device produces:
+  the iOS app and a browser both join as `user:<id>`, and the row is one per
+  (room, user), so the replaced connection's leave would otherwise close the
+  row of the connection that is still talking. Clients that see the reason
+  pass it (`meeting_client.js`'s `meeting_left`, the app's leave POST) and so
+  does the `participant_left` webhook (`disconnectReason`). See
+  `replaced_connection?/1` for the accepted spellings.
   """
   @spec mark_live_participant_left(Room.t(), %{
           required(:identity) => String.t() | nil,
           required(:name) => String.t() | nil,
-          optional(:sid) => String.t() | nil
+          optional(:sid) => String.t() | nil,
+          optional(:disconnect_reason) => term()
         }) ::
           {:ok, Participant.t()} | {:error, :not_found | :superseded | :companion_identity}
   def mark_live_participant_left(%Room{} = room, %{identity: identity} = attrs) do
@@ -5379,6 +5477,9 @@ defmodule Platform.Meetings do
     cond do
       is_nil(participant) ->
         {:error, :not_found}
+
+      replaced_connection?(Map.get(attrs, :disconnect_reason)) ->
+        {:error, :superseded}
 
       superseded_leave?(participant, Map.get(attrs, :sid)) ->
         {:error, :superseded}
@@ -5446,6 +5547,11 @@ defmodule Platform.Meetings do
          # (task 01a174e2): clear the mode so `room_finished` summarizes it.
          {:ok, room} <- clear_session_mode(room),
          {:ok, room} <- activate_room_on_join(room),
+         # A DM or group-DM call becomes a `dm_call` meeting row (task
+         # 01a2391c stage 2, ADR 0067). BEFORE the caller's live participant
+         # row below, so that row cannot make a stale call look active. A
+         # no-op `{:ok, nil}` for every other space kind.
+         dm_call = dm_call_on_join(space_id, user_id),
          identity = "user:#{user_id}",
          # Prefer the caller's resolved name over a stale/blank participant
          # row name (legacy rows may carry the literal "User") so the
@@ -5468,11 +5574,31 @@ defmodule Platform.Meetings do
          {:ok, _live_participant} <-
            upsert_live_participant(room, %{identity: identity, name: name}),
          {:ok, token} <- generate_token(room, %{identity: identity, name: name}) do
+      # Ring only a call this join CREATED, and only now that the token step
+      # succeeded: a failed join rings nobody, and the callee's answer or the
+      # caller's web-to-native hand-off (`:reused`) never rings again.
+      with {:ok, %Meeting{} = meeting, :created} <- dm_call,
+           do: Platform.Meetings.DmCall.ring(meeting)
+
       {:ok, %{token: token, room: room, participant: participant, identity: identity, name: name}}
     end
   end
 
   def join_for_user(_space_id, _user_id, _display_name), do: {:error, :invalid_join}
+
+  # A DM-call failure never fails the join: the call still works on the web
+  # path, it just does not ring.
+  defp dm_call_on_join(space_id, user_id) do
+    case ensure_dm_call(space_id, user_id) do
+      {:error, reason} ->
+        Logger.warning("[Meetings] ensure_dm_call failed — space=#{space_id}: #{inspect(reason)}")
+
+        {:ok, nil}
+
+      result ->
+        result
+    end
+  end
 
   # ── The join gate ────────────────────────────────────────────────────────
   #
@@ -5615,6 +5741,21 @@ defmodule Platform.Meetings do
   defp superseded_leave?(_participant, _leave_sid), do: false
 
   @doc """
+  True when a leave's disconnect reason is LiveKit's `DUPLICATE_IDENTITY`:
+  the leaving connection was replaced by a newer connection with the SAME
+  identity, which is still in the room (task 01a2391c stage 6). Accepts the
+  spellings each reporter uses: `"duplicate_identity"` (the web client and
+  the iOS app), `"DUPLICATE_IDENTITY"` (the webhook's protobuf JSON enum
+  name) and `2` (the enum's wire value). Anything else, nil included, is a
+  real leave.
+  """
+  @spec replaced_connection?(term()) :: boolean()
+  def replaced_connection?(reason) when reason in ["duplicate_identity", "DUPLICATE_IDENTITY", 2],
+    do: true
+
+  def replaced_connection?(_reason), do: false
+
+  @doc """
   Fire-and-forget durable cleanup for an explicit user-initiated leave,
   callable from any surface (in-chat MeetingHooks event handler OR the
   persistent meeting mini-bar in `ShellLive`) without depending on the
@@ -5630,17 +5771,30 @@ defmodule Platform.Meetings do
 
   See `MeetingHooks.stamp_local_left/1` for the leave-path contract and
   asymmetry-with-`on_terminate/1` rationale this helper preserves.
+
+  Options:
+
+    * `:disconnect_reason` — the departing connection's LiveKit disconnect
+      reason, when the client knows it. A `DUPLICATE_IDENTITY` leave stamps
+      nothing: the user's other connection replaced this one and is still
+      in the call (task 01a2391c stage 6, see `mark_live_participant_left/2`).
   """
-  @spec leave_for_user(binary(), binary()) :: :ok
-  def leave_for_user(space_id, user_id) when is_binary(space_id) and is_binary(user_id) do
+  @spec leave_for_user(binary(), binary(), keyword()) :: :ok
+  def leave_for_user(space_id, user_id, opts \\ [])
+
+  def leave_for_user(space_id, user_id, opts) when is_binary(space_id) and is_binary(user_id) do
     with %Room{} = room <- get_active_room(space_id) do
-      mark_live_participant_left(room, %{identity: "user:#{user_id}", name: nil})
+      mark_live_participant_left(room, %{
+        identity: "user:#{user_id}",
+        name: nil,
+        disconnect_reason: Keyword.get(opts, :disconnect_reason)
+      })
     end
 
     :ok
   end
 
-  def leave_for_user(_space_id, _user_id), do: :ok
+  def leave_for_user(_space_id, _user_id, _opts), do: :ok
 
   # FK attrs map for a parsed identity — drives both insert attrs and the
   # match-key lookup. Guest identities carry a randomly-minted UUID (not a
@@ -7219,7 +7373,7 @@ defmodule Platform.Meetings do
       join: r in Room,
       on: r.id == p.room_id,
       left_join: m in Meeting,
-      on: m.chat_space_id == r.space_id,
+      on: m.chat_space_id == r.space_id and m.kind == "meeting",
       where: p.joined_at >= ^window_start and p.joined_at < ^window_end,
       order_by: [asc: p.joined_at],
       select: %{
@@ -7263,7 +7417,7 @@ defmodule Platform.Meetings do
           join: r in Room,
           on: r.id == p.room_id,
           left_join: m in Meeting,
-          on: m.chat_space_id == r.space_id,
+          on: m.chat_space_id == r.space_id and m.kind == "meeting",
           where: ^transcript_room_filter(transcript),
           order_by: [asc: p.joined_at],
           select: %{
@@ -7447,6 +7601,7 @@ defmodule Platform.Meetings do
         order_by: [desc: m.started_at],
         limit: 1
       )
+      |> Meeting.only_meetings()
       |> Repo.one()
     else
       _ -> nil
@@ -7698,6 +7853,9 @@ defmodule Platform.Meetings do
   def meeting_id_for_space(nil, _not_ended_before), do: nil
 
   def meeting_id_for_space(space_id, not_ended_before) when is_binary(space_id) do
+    # A DM call (ADR 0067) is not "the meeting" a transcript belongs to: a DM
+    # transcript keeps `meeting_id` nil, so no candidate cards, intents or
+    # summaries change.
     from(m in Meeting,
       where: m.chat_space_id == ^space_id,
       order_by: [
@@ -7708,6 +7866,7 @@ defmodule Platform.Meetings do
       limit: 1,
       select: m.id
     )
+    |> Meeting.only_meetings()
     |> exclude_meetings_ended_before(not_ended_before)
     |> Repo.one()
   end

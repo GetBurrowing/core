@@ -137,7 +137,14 @@ defmodule PlatformWeb.LivekitWebhookController do
     # — otherwise it stays "Live now" forever. The status_changeset rejects
     # illegal transitions, but we still guard on the live lookup so a space
     # with only scheduled/ended meetings is a clean no-op.
-    case Meetings.get_live_meeting_for_space(space_id_from_room_name(room["name"])) do
+    #
+    # A DM or group-DM call (task 01a2391c stage 2, ADR 0067) is a `dm_call`
+    # row that `get_live_meeting_for_space/1` never returns; its room
+    # emptying ends it the same way.
+    room_space_id = space_id_from_room_name(room["name"])
+
+    case Meetings.get_live_meeting_for_space(room_space_id) ||
+           Meetings.get_live_dm_call_for_space(room_space_id) do
       %Meetings.Meeting{} = live_meeting -> Meetings.end_meeting(live_meeting)
       _ -> :ok
     end
@@ -631,14 +638,19 @@ defmodule PlatformWeb.LivekitWebhookController do
         case Meetings.mark_live_participant_left(room, %{
                identity: participant["identity"],
                name: participant["name"],
-               sid: participant["sid"]
+               sid: participant["sid"],
+               # protojson names it `disconnectReason`; accept the proto
+               # name too so a server configured for proto names still works.
+               disconnect_reason:
+                 participant["disconnectReason"] || participant["disconnect_reason"]
              }) do
           {:ok, p} ->
             note_service_presence(room, p, false)
             conn |> put_status(:ok) |> json(%{status: "ok", participant_id: p.id})
 
           # An older LiveKit session of an identity that has since rejoined
-          # (DUPLICATE_IDENTITY); the row belongs to the newer session.
+          # (DUPLICATE_IDENTITY, by sid or by the reported disconnectReason);
+          # the row belongs to the newer session.
           {:error, :superseded} ->
             conn
             |> put_status(:ok)

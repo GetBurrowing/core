@@ -47,18 +47,24 @@ struct RingInvite: Equatable, Identifiable {
     let ringID: String
     let meetingID: String
     let installHost: String
-    /// "{Inviter} in {Meeting}", or "{Meeting} meeting".
+    /// "{Inviter} in {Meeting}", or "{Meeting} meeting". A DM call: the
+    /// caller as this person names them (task 01a2391c stage 3).
     let title: String
+    /// The line under the title: the alert's body when the ring came as a
+    /// `meeting_ring_waiting` push ("Calling you" for a DM call), else
+    /// "Invites you to join".
+    let subtitle: String
 
     var id: String { ringID }
     /// The avatar letter: the caller's first letter.
     var initial: String { title.first.map { String($0).uppercased() } ?? "?" }
 
-    init(ringID: String, meetingID: String, installHost: String, title: String) {
+    init(ringID: String, meetingID: String, installHost: String, title: String, subtitle: String = RingBannerCopy.subtitle) {
         self.ringID = ringID
         self.meetingID = meetingID
         self.installHost = installHost
         self.title = title
+        self.subtitle = subtitle
     }
 
     init(_ payload: RingPayload) {
@@ -66,14 +72,18 @@ struct RingInvite: Equatable, Identifiable {
     }
 
     /// From the `meeting_ring_waiting` alert push (category
-    /// `SUITE_RING_WAITING` or `BURROW_RING_WAITING`): the title is the
-    /// alert's title.
+    /// `SUITE_RING_WAITING` or `BURROW_RING_WAITING`): the title and the
+    /// subtitle are the alert's title and body, so a DM call reads as the
+    /// server wrote it ("Calling you"), never as a meeting invite.
     init?(userInfo: [AnyHashable: Any]) {
         guard let ringID = userInfo["ring_id"] as? String, let meetingID = userInfo["meeting_id"] as? String,
             let rawHost = userInfo["install_host"] as? String, let host = InstallStore.normalizeHost(rawHost)
         else { return nil }
         let alert = (userInfo["aps"] as? [String: Any])?["alert"] as? [String: Any]
         let title = (alert?["title"] as? String) ?? RingPayload.fallbackCallerName
-        self.init(ringID: ringID, meetingID: meetingID, installHost: host, title: title)
+        let body = (alert?["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.init(
+            ringID: ringID, meetingID: meetingID, installHost: host, title: title,
+            subtitle: body.isEmpty ? RingBannerCopy.subtitle : body)
     }
 }

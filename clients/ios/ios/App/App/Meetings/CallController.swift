@@ -477,7 +477,9 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
         Task {
             await session?.disconnect()
             if ranWithoutCallKit { self.releaseAudioSessionAfterCall() }
-            if callLeave, let host, meetingID != "probe" { try? await api.leave(host: host, meetingID: meetingID) }
+            if callLeave, let host, meetingID != "probe" {
+                try? await api.leave(host: host, meetingID: meetingID, replaced: reason == .replaced)
+            }
         }
         ticker?.invalidate()
         ticker = nil

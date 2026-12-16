@@ -99,6 +99,13 @@ export function isDeliberateDisconnect(reason) {
   return DELIBERATE_DISCONNECT_REASONS.has(reason)
 }
 
+// The `meeting_left` payload for a Disconnected with `reason`. Only
+// DUPLICATE_IDENTITY is named: it is the one leave that must not close the
+// user's participant row, because their replacing connection is still in.
+export function leftPayload(reason) {
+  return reason === DisconnectReason.DUPLICATE_IDENTITY ? { reason: "duplicate_identity" } : {}
+}
+
 const MeetingClient = {
   mounted() {
     this._room = null
@@ -899,7 +906,11 @@ const MeetingClient = {
     if (this._leaving || isDeliberateDisconnect(reason)) {
       this._emitState("disconnected", room)
       this._cleanupRoom()
-      this.pushEvent("meeting_left", {})
+      // DUPLICATE_IDENTITY: the same user joined from another connection (the
+      // iOS app, another tab), which replaced this one and is still in the
+      // call. Say so, so the server keeps the shared participant row open
+      // (task 01a2391c stage 6).
+      this.pushEvent("meeting_left", leftPayload(reason))
       return
     }
     if (!this._joinCreds) {

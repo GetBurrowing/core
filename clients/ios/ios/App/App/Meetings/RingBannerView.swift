@@ -1,6 +1,8 @@
 import SwiftUI
 
 enum RingBannerCopy {
+    /// The subtitle when the ring carries none (a VoIP payload, or an alert
+    /// without a body).
     static let subtitle = "Invites you to join"
     static let notNow = "Not now"
     static let switchCall = "Switch"
@@ -44,7 +46,7 @@ struct RingBanner: View {
                         .foregroundStyle(BurrowColor.onSurface.color)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("ring-banner-title")
-                    Text(RingBannerCopy.subtitle)
+                    Text(invite.subtitle)
                         .font(BurrowFont.caption())
                         .foregroundStyle(BurrowColor.muted.color)
                 }

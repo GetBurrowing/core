@@ -770,6 +770,9 @@ defmodule Platform.Meetings.Archive do
       # A soft-deleted meeting is not looked back on (task 01a1b281 stage 2).
       where: m.status in ^@archived_statuses and is_nil(m.deleted_at)
     )
+    # The project join already drops a `dm_call` (NULL project); the named
+    # predicate says so out loud (ADR 0067).
+    |> Meeting.only_meetings()
     |> narrow_to_viewer(viewer)
     |> maybe_filter_project(Keyword.get(opts, :project_id))
     |> maybe_filter_person(Keyword.get(opts, :person_id))
