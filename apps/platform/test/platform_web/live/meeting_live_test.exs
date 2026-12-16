@@ -6020,7 +6020,7 @@ defmodule PlatformWeb.MeetingLiveTest do
 
       view
       |> element(in_panel(~s([data-role="meeting-invite-search"])))
-      |> render_keyup(%{"value" => "newguest@doeco.example"})
+      |> render_hook("meeting_invite_search", %{"value" => "newguest@doeco.example"})
 
       doc =
         view
@@ -6073,7 +6073,7 @@ defmodule PlatformWeb.MeetingLiveTest do
       doc =
         view
         |> element(in_panel(~s([data-role="meeting-invite-search"])))
-        |> render_keyup(%{"value" => "stranger@doeco.example"})
+        |> render_hook("meeting_invite_search", %{"value" => "stranger@doeco.example"})
         |> LazyHTML.from_fragment()
 
       dropdowns = LazyHTML.query(doc, ~s([data-role="meeting-invite-dropdown"]))
@@ -6154,7 +6154,7 @@ defmodule PlatformWeb.MeetingLiveTest do
 
       view
       |> element(in_panel(~s([data-role="meeting-invite-search"])))
-      |> render_keyup(%{"value" => "Guest Alpha"})
+      |> render_hook("meeting_invite_search", %{"value" => "Guest Alpha"})
 
       doc =
         view
@@ -6291,7 +6291,7 @@ defmodule PlatformWeb.MeetingLiveTest do
 
       view
       |> element(in_panel(~s([data-role="meeting-invite-search"])))
-      |> render_keyup(%{"value" => "guest.epsilon@doeco.example"})
+      |> render_hook("meeting_invite_search", %{"value" => "guest.epsilon@doeco.example"})
 
       view
       |> element(in_panel(~s([data-role="meeting-invite-option"][data-option="guest"])))

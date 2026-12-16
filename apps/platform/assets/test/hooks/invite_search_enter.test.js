@@ -1,8 +1,9 @@
-import { describe, it, expect } from "vitest"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import InviteSearchEnter, {
   clearIfStaged,
   clearIfTargeted,
   handleEnter,
+  SEARCH_DEBOUNCE_MS,
 } from "../../js/hooks/invite_search_enter.js"
 
 /**
@@ -19,10 +20,15 @@ function setup({ target = null } = {}) {
   const el = {
     id: "meeting-create-invite-search",
     value: "guest@example.com",
-    dataset: { commitEvent: "meeting_create_invite_commit" },
+    dataset: {
+      commitEvent: "meeting_create_invite_commit",
+      searchEvent: "meeting_create_invite_search",
+    },
     getAttribute: (name) => (name === "phx-target" ? target : null),
     addEventListener: (name, fn) => (listeners[name] = fn),
-    removeEventListener: () => {},
+    removeEventListener: (name, fn) => {
+      if (listeners[name] === fn) delete listeners[name]
+    },
   }
   const hook = Object.create(InviteSearchEnter)
   hook.el = el
@@ -126,19 +132,108 @@ describe("InviteSearchEnter", () => {
     expect(pushes).toEqual([])
   })
 
-  it("Enter's keyup stops propagating so the empty-query search never fires; other keyups pass", () => {
+  it("registers no keyup listener: the old phx-keyup guard is gone with the binding", () => {
     const { listeners } = setup()
-    const stopped = []
-    const up = (key) => ({ key, isComposing: false, stopPropagation: () => stopped.push(key) })
-
-    listeners.keyup(up("Enter"))
-    listeners.keyup(up("a"))
-    expect(stopped).toEqual(["Enter"])
+    expect(listeners.keyup).toBeUndefined()
   })
 
   it("handleEnter reports whether it handled the key", () => {
     const { hook } = setup()
     expect(handleEnter(hook, keyEvent("Enter"))).toBe(true)
     expect(handleEnter(hook, keyEvent("x"))).toBe(false)
+  })
+})
+
+// Task 01a27b4f: the search is pushed on `input`, so text that arrives with
+// no key event (an iOS QuickType tap, autocorrect, dictation, paste,
+// autofill) still opens the dropdown.
+describe("InviteSearchEnter search on input", () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const inputEvent = (extra = {}) => ({ isComposing: false, ...extra })
+  const searches = (pushes) => pushes.filter((p) => p.event === "meeting_create_invite_search")
+
+  it("debounces at the 120 ms phx-debounce used to apply", () => {
+    expect(SEARCH_DEBOUNCE_MS).toBe(120)
+  })
+
+  it("(a) an input with no key events pushes the search with the value after 120 ms", () => {
+    const { el, pushes, listeners } = setup()
+    el.value = "car"
+    listeners.input(inputEvent())
+
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1)
+    expect(pushes).toEqual([])
+
+    vi.advanceTimersByTime(1)
+    expect(pushes.length).toBe(1)
+    expect(pushes[0].to).toBe(el)
+    expect(pushes[0].event).toBe("meeting_create_invite_search")
+    expect(pushes[0].payload).toEqual({ value: "car" })
+  })
+
+  it("pushes the search to the phx-target when the control has one", () => {
+    const { el, pushes, listeners } = setup({ target: "#some-component" })
+    el.value = "bo"
+    listeners.input(inputEvent())
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS)
+    expect(pushes[0].to).toBe("#some-component")
+  })
+
+  it("(b) three quick inputs push once, with the last value", () => {
+    const { el, pushes, listeners } = setup()
+    for (const value of ["c", "ca", "car"]) {
+      el.value = value
+      listeners.input(inputEvent())
+      vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 20)
+    }
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS)
+
+    expect(searches(pushes).length).toBe(1)
+    expect(pushes[0].payload).toEqual({ value: "car" })
+  })
+
+  it("(c) a composing input pushes nothing until compositionend, then pushes once", () => {
+    const { el, pushes, listeners } = setup()
+    el.value = "か"
+    listeners.input(inputEvent({ isComposing: true }))
+    el.value = "かい"
+    listeners.input(inputEvent({ isComposing: true }))
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS * 5)
+    expect(pushes).toEqual([])
+
+    el.value = "会"
+    listeners.compositionend({})
+    // Some engines fire one more, non-composing input right after.
+    listeners.input(inputEvent())
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS)
+
+    expect(searches(pushes).length).toBe(1)
+    expect(pushes[0].payload).toEqual({ value: "会" })
+  })
+
+  it("(d) Enter commits and does not search, even with a search still debouncing", () => {
+    const { el, pushes, listeners } = setup()
+    el.value = "bob"
+    listeners.input(inputEvent())
+    listeners.keydown(keyEvent("Enter"))
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS * 5)
+
+    expect(pushes.map((p) => p.event)).toEqual(["meeting_create_invite_commit"])
+    expect(pushes[0].payload).toEqual({ value: "bob" })
+  })
+
+  it("destroyed removes the listeners and drops a pending search", () => {
+    const { hook, el, pushes, listeners } = setup()
+    el.value = "bo"
+    listeners.input(inputEvent())
+    hook.destroyed()
+    vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS * 5)
+
+    expect(pushes).toEqual([])
+    expect(listeners.input).toBeUndefined()
+    expect(listeners.compositionend).toBeUndefined()
+    expect(listeners.keydown).toBeUndefined()
   })
 })

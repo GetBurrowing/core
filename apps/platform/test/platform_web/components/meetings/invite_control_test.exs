@@ -137,12 +137,17 @@ defmodule PlatformWeb.Components.Meetings.InviteControlTest do
       assert count(html, "[data-role=meeting-invite-option]") == 0
     end
 
-    test "the search box refilters on every keystroke and clears 44px" do
+    test "the search box refilters on every text change and clears 44px" do
       html = control(candidates: [], email_option: nil, query: "sam@")
 
       input = one(html, "[data-role=meeting-invite-search]")
 
-      assert attr(input, "phx-keyup") == ["meeting_create_invite_search"]
+      # Task 01a27b4f: the hook searches on `input`, so a QuickType tap,
+      # autocorrect, dictation or paste searches too. A `phx-keyup` beside
+      # it would search twice per key and only ever on keys.
+      assert attr(input, "phx-keyup") == []
+      assert attr(input, "phx-hook") == ["InviteSearchEnter"]
+      assert attr(input, "data-search-event") == ["meeting_create_invite_search"]
       assert attr(input, "value") == ["sam@"]
 
       assert class_of(one(html, "[data-role=meeting-invite-control] label")) =~ "min-h-11"
@@ -367,8 +372,20 @@ defmodule PlatformWeb.Components.Meetings.InviteControlTest do
       assert attr(q(html, "[data-role=meeting-invite-option]"), "phx-click") |> Enum.uniq() ==
                ["meeting_invite_stage"]
 
-      assert attr(one(html, "[data-role=meeting-invite-search]"), "phx-keyup") ==
-               ["meeting_invite_search"]
+      input = one(html, "[data-role=meeting-invite-search]")
+      assert attr(input, "phx-keyup") == []
+      assert attr(input, "phx-hook") == ["InviteSearchEnter"]
+      assert attr(input, "data-search-event") == ["meeting_invite_search"]
+    end
+
+    test "the edit control's box searches through the hook with the edit event" do
+      html = control(mode: :edit, candidates: [], email_option: nil, query: "sa")
+
+      input = one(html, "[data-role=meeting-invite-search]")
+      assert attr(input, "phx-keyup") == []
+      assert attr(input, "phx-hook") == ["InviteSearchEnter"]
+      assert attr(input, "data-search-event") == ["meeting_edit_invite_search"]
+      assert attr(input, "data-commit-event") == ["meeting_edit_invite_commit"]
     end
   end
 

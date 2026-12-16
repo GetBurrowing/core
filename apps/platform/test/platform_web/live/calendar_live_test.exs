@@ -1174,7 +1174,7 @@ defmodule PlatformWeb.CalendarLiveTest do
       do:
         view
         |> element("#{@in_details} [data-role=meeting-invite-search]")
-        |> render_keyup(%{"value" => query})
+        |> render_hook("meeting_invite_search", %{"value" => query})
 
     defp invite_rows(meeting), do: Platform.Meetings.list_invites(meeting.id)
 

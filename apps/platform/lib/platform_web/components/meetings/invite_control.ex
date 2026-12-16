@@ -325,6 +325,12 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
   def invite_control(assigns) do
     ~H"""
     <div class="relative" data-role="meeting-invite-control" data-mode={@mode}>
+      <%!-- The search is pushed by the InviteSearchEnter hook on every
+         `input` event, never by `phx-keyup` (task 01a27b4f): an iOS
+         QuickType tap, autocorrect, dictation, paste and autofill change the
+         text with no key event, and a keyup-only box read the text with no
+         dropdown. `phx-debounce` stays for the enclosing form's own
+         `phx-change`, which this box's `input` events still reach. --%>
       <label class="flex items-center gap-2 rounded-lg border border-edge bg-base-100 px-3 min-h-11 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
         <span class="hero-magnifying-glass size-4 shrink-0 text-subtle" aria-hidden="true"></span>
         <input
@@ -338,7 +344,7 @@ defmodule PlatformWeb.Components.Meetings.InviteControl do
           name={@name}
           phx-hook="InviteSearchEnter"
           data-commit-event={event(@mode, :commit)}
-          phx-keyup={event(@mode, :search)}
+          data-search-event={event(@mode, :search)}
           phx-debounce="120"
           phx-target={@target}
           value={@query}

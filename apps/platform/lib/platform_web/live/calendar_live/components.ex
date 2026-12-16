@@ -1831,12 +1831,35 @@ defmodule PlatformWeb.CalendarLive.Components do
       data-role="calendar-detail-call"
     />
     <.detail_row
-      :if={@detail[:call] && @detail.call.invitees != []}
+      :if={@detail[:call] && !@detail.call[:invite_entries] && @detail.call.invitees != []}
       icon="hero-user-group"
       text={"#{length(@detail.call.invitees)} invited"}
       sub={Enum.join(@detail.call.invitees, ", ")}
       data-role="calendar-detail-people"
     />
+    <%!-- The organiser who may edit the call gets the call record's live
+         invite surface (task 01a27b4f stage 2), the same markup and ids as
+         the kind "meeting" clause below; see the notes there. --%>
+    <.invite_list
+      :if={@detail[:call] && @detail.call[:invite_entries]}
+      mode={:live}
+      entries={@detail.call.invite_entries}
+      id_prefix="calendar-detail-invite"
+      time_zone={@detail[:time_zone]}
+    />
+    <div
+      :if={@detail[:call] && @detail.call[:invite_entries] && @invite[:open]}
+      data-role="calendar-detail-invite-expansion"
+    >
+      <.invite_control
+        mode={:live}
+        id="calendar-detail-invite-control"
+        query={@invite.query}
+        candidates={@invite.candidates}
+        email_option={@invite.email}
+        dropdown={:inline}
+      />
+    </div>
     <%!-- An event set in another zone (canvas 01a2111c "Timezone"): the
          times above are the viewer's; this row names the event's own. --%>
     <.detail_row
@@ -1903,6 +1926,13 @@ defmodule PlatformWeb.CalendarLive.Components do
       sub={Enum.join(@detail.invitees, ", ")}
       data-role="calendar-detail-people"
     />
+    <p
+      :if={@detail[:invitee_view?]}
+      class="m-0 text-xs text-subtle"
+      data-role="calendar-detail-people-refusal"
+    >
+      Only the organiser can add people.
+    </p>
     <.rsvp_control :if={@detail[:my_rsvp] && !@detail[:cancelled?]} rsvp={@detail.my_rsvp} />
     <.invite_list
       :if={!@detail[:invitee_view?]}
@@ -2388,6 +2418,13 @@ defmodule PlatformWeb.CalendarLive.Components do
               id="calendar-editor-people"
               always_open
             />
+            <span
+              :if={@projects == [] and is_nil(@editor.base.meeting_id)}
+              class="cal-hint"
+              data-role="calendar-editor-people-no-project"
+            >
+              {Editor.no_project_people()}
+            </span>
           </div>
           <label :if={!@people?} class="cal-field" data-role="f-people" data-disabled="true">
             People<input
