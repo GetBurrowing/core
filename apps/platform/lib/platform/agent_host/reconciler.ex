@@ -72,6 +72,8 @@ defmodule Platform.AgentHost.Reconciler do
   @status_topic "agent_host:status"
   # The host ends a login nobody finished after 10 minutes (claude_login.ts IDLE_MS).
   @login_ttl_ms 10 * 60_000
+  # Both host-row writes (join and inventory) take these, so a field can't drift between them.
+  @host_row_fields [:profile, :connected_at, :full_root, :build]
 
   # ── Client ─────────────────────────────────────────────────────────
 
@@ -303,7 +305,7 @@ defmodule Platform.AgentHost.Reconciler do
     if host?(state, pid) do
       profile = string_or_nil(payload["profile"])
       host = %{state.host | profile: profile}
-      State.put_host(Map.take(host, [:profile, :connected_at, :full_root]))
+      State.put_host(Map.take(host, @host_row_fields))
       State.clear_agents()
 
       for agent <- List.wrap(payload["agents"]), is_map(agent) do
@@ -523,7 +525,7 @@ defmodule Platform.AgentHost.Reconciler do
     }
 
     State.clear()
-    State.put_host(Map.take(host, [:profile, :connected_at, :full_root, :build]))
+    State.put_host(Map.take(host, @host_row_fields))
     broadcast(:host_connected)
     {:reply, :ok, %{state | host: host}}
   end
