@@ -54,7 +54,11 @@ defmodule PlatformWeb.ControlCenterLive do
      socket
      |> assign(:page_title, "Agents")
      |> assign(:current_user_id, current_user_id)
-     |> assign_access_scope(Platform.Access.Scope.for_user(%{id: current_user_id}))
+     # Only the create permission here: :access_scope stays the one the
+     # on_mount hook assigned until the first event. Overwriting it at mount
+     # stops the first event from changing it, and the runtime panel then
+     # keeps its pre-save render (control_center_live_test, tool listing).
+     |> assign_create_permission(Platform.Access.Scope.for_user(%{id: current_user_id}))
      # Unattached runtimes (task 01a1b84c stage 2): admins only; a member's
      # list stays [] so the sidebar link and the pane never render for them.
      |> assign(:unattached_runtimes, [])
