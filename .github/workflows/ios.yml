@@ -129,6 +129,16 @@ jobs:
           xcrun simctl spawn "$UDID" log show --style compact --info \
             --predicate 'subsystem == "burrow.webload"' > "$OUT/webload.log" 2>&1 || true
           wc -l "$OUT/webload.log"
+          # WebKit's own process-launch and navigation lines (task 01a27c51):
+          # names what a slow navigation start waits on (WebContent,
+          # Networking or GPU process launch, or something else). Any URL is
+          # cut to scheme and path, like the trace above: the authority
+          # becomes "-" and the query and fragment are dropped.
+          xcrun simctl spawn "$UDID" log show --style compact --info \
+            --predicate 'subsystem == "com.apple.WebKit" AND category IN {"ProcessLaunch", "Loading", "Process"}' 2>&1 \
+            | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*)://[^/[:space:]"<>]*|\1://-|g; s|(://-[^?#[:space:]"<>]*)[?#][^[:space:]"<>]*|\1|g' \
+            > "$OUT/webkit.log" || true
+          wc -l "$OUT/webkit.log"
 
       - name: Summaries
         if: always()
