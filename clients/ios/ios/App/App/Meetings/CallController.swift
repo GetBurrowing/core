@@ -52,6 +52,11 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     private(set) var lastHost: String?
     private(set) var meetingSlug: String?
     private(set) var spaceID: String?
+    /// The page "Open full meeting" loads: the meeting's page, or for a DM
+    /// call (which has none) its chat (`MeetingJoin.Meeting.webPagePath`).
+    private(set) var fullPagePath: String?
+    /// The call is a DM call, so the button reads "Open chat".
+    @Published private(set) var fullPageIsChat = false
 
     var api = MeetingAPI()
 
@@ -236,11 +241,13 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
 
     // MARK: The in-call screen's actions (stage 4)
 
-    /// "Open full meeting": hide this screen, open the meeting's web page.
-    /// The native call keeps the audio; the page's own join is a no-op.
+    /// "Open full meeting": hide this screen, open the meeting's web page;
+    /// for a DM call ("Open chat") open its chat page instead, as a DM call
+    /// has no meeting page. The native call keeps the audio; a meeting
+    /// page's own join is a no-op.
     func openFullMeeting() {
         presented = false
-        if let host = lastHost, let slug = meetingSlug { openWeb?(host, "/meetings/\(slug)") }
+        if let host = lastHost, let path = fullPagePath { openWeb?(host, path) }
     }
 
     /// The Lock Screen Burrow button or a Recents tap brings the app back:
@@ -373,14 +380,24 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     private func prepare(_ join: MeetingJoin) {
         state = CallState.reduce(state, .startConnecting(meetingName: join.meeting.name))
         speakerPreferred = true
-        meetingSlug = join.meeting.slug
-        spaceID = join.meeting.spaceID
+        remember(join.meeting)
         let session = MeetingSession(join: join) { [weak self] event in
             self?.sessionEvent(event)
         }
         self.session = session
         observeAudioSession()
         startTicker()
+    }
+
+    /// What the last call's pages are, for "Open full meeting" / "Open
+    /// chat" and "Open the space". Internal so the tests can drive
+    /// `openFullMeeting()` without a LiveKit session.
+    func remember(_ meeting: MeetingJoin.Meeting, host: String? = nil) {
+        if let host { lastHost = host }
+        meetingSlug = meeting.slug
+        spaceID = meeting.spaceID
+        fullPagePath = meeting.webPagePath
+        fullPageIsChat = meeting.opensChat
     }
 
     private func begin(_ join: MeetingJoin) {

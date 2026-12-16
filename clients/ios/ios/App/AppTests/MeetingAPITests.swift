@@ -89,4 +89,78 @@ final class MeetingAPITests: XCTestCase {
         try await api(["a.example.com": "bearer-a"]).leave(host: "a.example.com", meetingID: "m1", replaced: true)
         XCTAssertEqual(StubURLProtocol.json(at: 0)?["disconnect_reason"] as? String, "duplicate_identity")
     }
+
+    // MARK: Which page "Open full meeting" opens (task 01a27cea)
+
+    private func meeting(_ json: String) throws -> MeetingJoin.Meeting {
+        let body = #"{"token":"t","url":null,"room_name":"r","identity":"user:u1","meeting":"# + json + "}"
+        return try JSONDecoder().decode(MeetingJoin.self, from: Data(body.utf8)).meeting
+    }
+
+    /// (1) A DM call opens its chat: the server's chat_path.
+    func testADMCallOpensItsChatPath() throws {
+        let m = try meeting(
+            #"{"id":"c1","slug":"call-abc123","name":"Call","space_id":"s-dm","status":"live","kind":"dm_call","chat_path":"/chat/dm-seg"}"#)
+        XCTAssertEqual(m.kind, "dm_call")
+        XCTAssertEqual(m.chatPath, "/chat/dm-seg")
+        XCTAssertTrue(m.opensChat)
+        XCTAssertEqual(m.webPagePath, "/chat/dm-seg")
+    }
+
+    /// (2) A meeting still opens its meeting page.
+    func testAMeetingOpensItsMeetingPage() throws {
+        let m = try meeting(
+            #"{"id":"m1","slug":"design-review","name":"Design review","space_id":"s1","status":"live","kind":"meeting","chat_path":"/chat/s1-seg"}"#)
+        XCTAssertFalse(m.opensChat)
+        XCTAssertEqual(m.webPagePath, "/meetings/design-review")
+    }
+
+    /// (3) An older server sends neither key: the join still decodes and
+    /// the button keeps today's meeting page (it is not hidden).
+    func testAJoinWithoutKindStillDecodesAndOpensTheMeetingPage() throws {
+        let join = try JSONDecoder().decode(MeetingJoin.self, from: joinJSON)
+        XCTAssertNil(join.meeting.kind)
+        XCTAssertNil(join.meeting.chatPath)
+        XCTAssertFalse(join.meeting.opensChat)
+        XCTAssertEqual(join.meeting.webPagePath, "/meetings/design-review")
+    }
+
+    /// (4) A DM call without a chat_path (or one that is not a /chat/ path)
+    /// opens the space by id, as "Open the space" does.
+    func testADMCallWithoutAChatPathOpensTheSpaceByID() throws {
+        let missing = try meeting(#"{"id":"c1","slug":"call-abc123","name":"Call","space_id":"s-dm","status":"live","kind":"dm_call"}"#)
+        XCTAssertTrue(missing.opensChat)
+        XCTAssertEqual(missing.webPagePath, "/chat/s-dm")
+        let null = try meeting(
+            #"{"id":"c1","slug":"call-abc123","name":"Call","space_id":"s-dm","status":"live","kind":"dm_call","chat_path":null}"#)
+        XCTAssertEqual(null.webPagePath, "/chat/s-dm")
+        let elsewhere = try meeting(
+            #"{"id":"c1","slug":"call-abc123","name":"Call","space_id":"s-dm","status":"live","kind":"dm_call","chat_path":"/settings"}"#)
+        XCTAssertEqual(elsewhere.webPagePath, "/chat/s-dm", "a server value never steers the shell off /chat/")
+    }
+
+    /// The controller hands the chat path to the shell for a DM call and the
+    /// meeting page for a meeting, and only hides the screen.
+    @MainActor
+    func testOpenFullMeetingHandsTheShellTheCallsPage() throws {
+        let controller = CallController.shared
+        try XCTSkipIf(controller.meetingID != nil, "a call is up in the host app")
+        let savedOpenWeb = controller.openWeb
+        defer { controller.openWeb = savedOpenWeb }
+        var opened: [String] = []
+        controller.openWeb = { host, path in opened.append("\(host)\(path)") }
+
+        controller.remember(
+            .init(id: "c1", slug: "call-abc123", name: "Call", spaceID: "s-dm", status: "live", kind: "dm_call", chatPath: "/chat/dm-seg"),
+            host: "a.example.com")
+        XCTAssertTrue(controller.fullPageIsChat)
+        controller.openFullMeeting()
+
+        controller.remember(.init(id: "m1", slug: "design-review", name: "Design review", spaceID: "s1", status: "live", kind: "meeting"))
+        XCTAssertFalse(controller.fullPageIsChat)
+        controller.openFullMeeting()
+
+        XCTAssertEqual(opened, ["a.example.com/chat/dm-seg", "a.example.com/meetings/design-review"])
+        XCTAssertFalse(controller.presented)
+    }
 }

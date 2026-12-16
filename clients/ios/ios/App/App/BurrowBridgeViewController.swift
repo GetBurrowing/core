@@ -444,8 +444,10 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
     }
 
-    /// "Open full meeting" and "Open the space": the page on the call's
-    /// install, switching installs only when the call's is not loaded.
+    /// "Open full meeting" (a DM call's "Open chat", which opens its chat
+    /// page) and "Open the space": the page on the call's install,
+    /// switching installs only when the call's is not loaded. Only the web
+    /// view moves; the native call is not touched.
     private func openCallPage(host: String, path: String) {
         guard let url = URL(string: "https://\(host)\(path)") else { return }
         if currentInstall?.host.lowercased() == host.lowercased() {

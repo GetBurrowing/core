@@ -216,6 +216,28 @@ defmodule Platform.Meetings.DmCallSurfacesTest do
                ctx.ran.id,
              "positive control: the bridge does attach a real meeting's transcript"
     end
+
+    # Task 01a27cea stage 1, the falsifier: the in-call "Open full meeting"
+    # button opened /meetings/<slug>, and a DM call has no meeting page.
+    # As the callee, a member of the DM space, both the slug and the id
+    # route refuse it and bounce to the meetings list.
+    test "has no meeting page: its slug and its id redirect the callee with not found",
+         %{conn: conn} = ctx do
+      assert ctx.call.status == "live"
+      assert is_binary(ctx.call.slug) and ctx.call.slug != ""
+      assert Enum.any?(Chat.list_participants(ctx.dm.id), &(&1.participant_id == ctx.bob.id))
+
+      for ref <- [ctx.call.slug, ctx.call.id] do
+        assert {:error,
+                {:live_redirect, %{to: "/meetings", flash: %{"error" => "Meeting not found."}}}} =
+                 live(app_conn(conn, ctx.bob), "/meetings/#{ref}")
+      end
+
+      # Positive control: the same viewer on the same route opens a real
+      # meeting's page rather than bouncing.
+      assert {:ok, _view, html} = live(app_conn(conn, ctx.bob), "/meetings/#{ctx.upcoming.slug}")
+      assert html =~ ctx.upcoming.name
+    end
   end
 
   describe "an ended DM call" do

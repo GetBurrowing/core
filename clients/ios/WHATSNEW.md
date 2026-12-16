@@ -12,6 +12,7 @@ New in this build:
 - Twenty Pocket TTS voices to choose from, listed as "Pocket TTS (Name)". Marius comes with the first download; each other voice downloads (about 4 to 8 MB) when you pick it, and your system voice reads until it is ready.
 - Pressing the mic stops the reply at once, and taking your AirPods out pauses it instead of moving it to the loudspeaker, just as before.
 - If a podcast or music is playing, it pauses or dips while you talk or a reply plays, and carries on afterwards.
+- In a call with one person from a direct message, the button under the call reads "Open chat" and opens your conversation with them, instead of a page that said the meeting was not found. The call keeps its audio while you read and type.
 - Pocket TTS by Kyutai · CC BY 4.0. Voices Alba (Alba MacKenna) and Anna, Vera, Fantine, Charles, Paul, Eponine, Azelma, George, Mary, Jane, Michael and Eve (VCTK corpus, CSTR, University of Edinburgh) are CC BY 4.0; the others are CC0.
 
 Please try:
