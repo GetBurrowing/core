@@ -355,6 +355,128 @@ defmodule Platform.Meetings.DmCallStartTest do
     end
   end
 
+  # ── Call-back while a worker row lingers (task 01a27ce2) ─────────────────
+
+  describe "call-back while a worker row lingers" do
+    # Seeded the way the LiveKit webhook writes a transcriber's join: no user
+    # or agent FK, `metadata["identity"]` set.
+    defp transcriber_row!(space) do
+      {:ok, room} = Meetings.ensure_room(space.id)
+
+      {:ok, row} =
+        Meetings.upsert_live_participant(room, %{
+          identity: "transcriber:" <> Ecto.UUID.generate(),
+          name: "Transcription"
+        })
+
+      row
+    end
+
+    defp agent_row!(space) do
+      {:ok, room} = Meetings.ensure_room(space.id)
+      agent = agent!("Helper")
+
+      {:ok, row} =
+        Meetings.upsert_live_participant(room, %{identity: "agent:" <> agent.id, name: agent.name})
+
+      row
+    end
+
+    defp hang_up_and_call_back!(ctx, seed_worker) do
+      join!(ctx.dm, ctx.alice)
+      join!(ctx.dm, ctx.bob)
+      worker = seed_worker.(ctx.dm)
+      assert worker.left_at == nil
+      [first] = dm_calls(ctx.dm)
+      _ = drain()
+
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.alice.id)
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.bob.id)
+
+      join!(ctx.dm, ctx.alice)
+
+      {first, worker}
+    end
+
+    defp assert_new_call_rang_bob(ctx, first) do
+      assert [old, new] = dm_calls(ctx.dm)
+      assert old.id == first.id
+      assert old.status == "ended"
+      assert new.status == "live"
+      assert new.id != old.id
+
+      assert [ring] = rings_for(new.id)
+      assert ring.user_id == ctx.bob.id
+      assert [{bob_id, payload}] = voip(drain())
+      assert bob_id == ctx.bob.id
+      assert payload["meeting_id"] == new.id
+    end
+
+    test "an un-left transcriber row does not keep the call alive: the call-back rings again",
+         ctx do
+      {first, _worker} = hang_up_and_call_back!(ctx, &transcriber_row!/1)
+      assert_new_call_rang_bob(ctx, first)
+    end
+
+    test "an un-left agent row does not keep the call alive: the call-back rings again", ctx do
+      {first, _worker} = hang_up_and_call_back!(ctx, &agent_row!/1)
+      assert_new_call_rang_bob(ctx, first)
+    end
+
+    test "ending the old call stamps left_at on its lingering worker rows; the space's room stays the new call's",
+         ctx do
+      {first, transcriber} = hang_up_and_call_back!(ctx, &transcriber_row!/1)
+
+      assert %Meeting{status: "ended", ended_at: %DateTime{}} = Repo.reload!(first)
+      assert %Participant{left_at: %DateTime{}} = Repo.reload!(transcriber)
+
+      # One room per space, shared by every call in it: the new call runs in
+      # it, so it stays active rather than being finished.
+      assert [room] = Repo.all(from(r in Meetings.Room, where: r.space_id == ^ctx.dm.id))
+      assert room.status == "active"
+      assert room.id == transcriber.room_id
+
+      assert [alice_row] =
+               Repo.all(
+                 from(p in Participant,
+                   where: p.room_id == ^room.id and is_nil(p.left_at)
+                 )
+               )
+
+      assert alice_row.user_id == ctx.alice.id
+    end
+
+    test "the same for an agent row", ctx do
+      {_first, agent_row} = hang_up_and_call_back!(ctx, &agent_row!/1)
+      assert %Participant{left_at: %DateTime{}} = Repo.reload!(agent_row)
+    end
+
+    test "a human still in the call keeps it reused: the answer and the hand-off ring nobody",
+         ctx do
+      join!(ctx.dm, ctx.alice)
+      transcriber = transcriber_row!(ctx.dm)
+      [call] = dm_calls(ctx.dm)
+      rings_before = rings_for(call.id)
+      assert [{:ring_for_start, _}] = tagged(drain(), :ring_for_start)
+
+      join!(ctx.dm, ctx.bob)
+
+      assert [%Meeting{id: id, status: "live"}] = dm_calls(ctx.dm)
+      assert id == call.id
+      assert rings_for(call.id) == rings_before
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+
+      join!(ctx.dm, ctx.alice)
+
+      assert [%Meeting{id: ^id, status: "live"}] = dm_calls(ctx.dm)
+      assert rings_for(call.id) == rings_before
+      assert tagged(drain(), :ring_for_start) == []
+      assert %Participant{left_at: nil} = Repo.reload!(transcriber)
+    end
+  end
+
   describe "concurrency" do
     test "A and B pressing call at once leaves exactly one live row", ctx do
       [a, b] =
@@ -535,6 +657,58 @@ defmodule Platform.Meetings.DmCallStartTest do
 
       assert Meetings.end_stale_dm_calls() == 0
       assert status(call) == "live"
+    end
+
+    test "ends a call whose only un-left row is the transcriber's, and stamps that row left",
+         ctx do
+      grace = DmCall.stale_grace_seconds()
+      call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
+      participant!(ctx.room, ctx.alice, ago(grace + 600), ago(grace + 60))
+      participant!(ctx.room, ctx.bob, ago(grace + 500), ago(grace + 30))
+
+      {:ok, transcriber} =
+        Meetings.upsert_live_participant(ctx.room, %{
+          identity: "transcriber:" <> Ecto.UUID.generate(),
+          name: "Transcription"
+        })
+
+      assert Meetings.end_stale_dm_calls() == 1
+      assert status(call) == "ended"
+      assert %Participant{left_at: %DateTime{}} = Repo.reload!(transcriber)
+    end
+
+    test "ends a call whose only un-left row is an agent's", ctx do
+      grace = DmCall.stale_grace_seconds()
+      call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
+      participant!(ctx.room, ctx.alice, ago(grace + 600), ago(grace + 60))
+      agent = agent!("Helper")
+
+      {:ok, agent_row} =
+        Meetings.upsert_live_participant(ctx.room, %{
+          identity: "agent:" <> agent.id,
+          name: agent.name
+        })
+
+      assert Meetings.end_stale_dm_calls() == 1
+      assert status(call) == "ended"
+      assert %Participant{left_at: %DateTime{}} = Repo.reload!(agent_row)
+    end
+
+    test "a human who left within the grace period still keeps it live beside a transcriber row",
+         ctx do
+      grace = DmCall.stale_grace_seconds()
+      call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
+      participant!(ctx.room, ctx.alice, ago(grace + 600), ago(div(grace, 2)))
+
+      {:ok, transcriber} =
+        Meetings.upsert_live_participant(ctx.room, %{
+          identity: "transcriber:" <> Ecto.UUID.generate(),
+          name: "Transcription"
+        })
+
+      assert Meetings.end_stale_dm_calls() == 0
+      assert status(call) == "live"
+      assert %Participant{left_at: nil} = Repo.reload!(transcriber)
     end
 
     test "the meeting sweep tick runs it", ctx do
