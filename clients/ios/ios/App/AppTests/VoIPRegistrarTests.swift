@@ -13,12 +13,13 @@ final class VoIPRegistrarTests: XCTestCase {
     private var clock = Date(timeIntervalSince1970: 1_000_000)
     private var posts: [(hex: String, host: String)] = []
     private var failNext = false
+    private lazy var installs = [host]
 
     private func makeRegistrar() -> VoIPRegistrar {
         let registrar = VoIPRegistrar(
             now: { [unowned self] in self.clock },
             isSignedIn: { _ in true },
-            hosts: { [host] in [host] },
+            hosts: { [unowned self] in self.installs },
             post: { [unowned self] hex, host in
                 self.posts.append((hex, host))
                 if self.failNext {
@@ -73,6 +74,19 @@ final class VoIPRegistrarTests: XCTestCase {
         XCTAssertNil(registrar.registeredHosts[host])
         await register(registrar)
         XCTAssertEqual(posts.count, 2)
+        XCTAssertNotNil(registrar.registeredHosts[host])
+    }
+
+    func testSignOutOfOneInstallLeavesOthersRegistered() async {
+        let other = "other.example"
+        installs = [host, other]
+        let registrar = makeRegistrar()
+        await register(registrar)
+        XCTAssertEqual(Set(posts.map(\.host)), [host, other])
+        registrar.forget(host: other)
+        await register(registrar)
+        XCTAssertEqual(posts.map(\.host).filter { $0 == host }.count, 1)
+        XCTAssertEqual(posts.map(\.host).filter { $0 == other }.count, 2)
         XCTAssertNotNil(registrar.registeredHosts[host])
     }
 }

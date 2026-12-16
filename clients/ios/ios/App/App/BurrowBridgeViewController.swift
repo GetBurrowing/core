@@ -256,11 +256,15 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             self?.openCallPage(host: host, path: path)
         }
         // Back in the app (the Lock Screen Burrow button, Recents) with a
-        // call up: show the call again.
+        // call up: show the call again. Also re-tell any install whose VoIP
+        // registration is missing or expired (VoIPRegistrar.reregisterInterval).
         activeObservation = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in CallController.shared.reopen() }
+            Task { @MainActor in
+                CallController.shared.reopen()
+                VoIPRegistrar.shared.registerWithSignedInInstalls()
+            }
         }
 
         NotificationRouter.shared.openHandler = { [weak self] install, url in
@@ -851,6 +855,9 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// the identity provider's end-session page is not opened in Safari;
     /// the sign-out ends on the install picker.
     func signOut(of install: Install) {
+        // The server drops this host's VoIP row with the session: the next
+        // sign-in must post the credential again (task 01a28136).
+        VoIPRegistrar.shared.forget(host: install.host)
         session.beginSignOut(host: install.host)
         cover.isHidden = false
         IntentAppHooks.forget(host: install.host)

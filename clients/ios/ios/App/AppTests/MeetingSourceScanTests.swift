@@ -177,4 +177,23 @@ final class MeetingSourceScanTests: XCTestCase {
         }
         return blocks
     }
+
+    /// Sign-out drops the server's VoIP row, so `signOut(of:)` must forget
+    /// the host or the next sign-in never posts the credential again (task
+    /// 01a28136). A revoked bearer (401) forgets it too.
+    func testSignOutCallsVoIPForget() throws {
+        let bridge = try String(
+            contentsOf: appRoot.appendingPathComponent("App/BurrowBridgeViewController.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(bridge.range(of: "func signOut(of install: Install) {"), "signOut(of:) not found")
+        let end = try XCTUnwrap(bridge.range(of: "\n    }\n", range: start.upperBound..<bridge.endIndex))
+        let body = bridge[start.upperBound..<end.lowerBound]
+        XCTAssertTrue(body.contains("VoIPRegistrar.shared.forget(host: install.host)"), "signOut(of:) must call VoIPRegistrar.shared.forget")
+
+        let launcher = try String(contentsOf: appRoot.appendingPathComponent("App/InstallSession.swift"), encoding: .utf8)
+        let revoked = try XCTUnwrap(launcher.range(of: "Failure.status(401)):"), "401 case not found")
+        let next = try XCTUnwrap(launcher.range(of: "case .failure:", range: revoked.upperBound..<launcher.endIndex))
+        XCTAssertTrue(
+            launcher[revoked.upperBound..<next.lowerBound].contains("VoIPRegistrar.shared.forget(host: install.host)"),
+            "a 401 must forget the host's VoIP registration")
+    }
 }
