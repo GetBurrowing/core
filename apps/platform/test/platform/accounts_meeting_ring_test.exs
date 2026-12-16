@@ -31,8 +31,8 @@ defmodule Platform.AccountsMeetingRingTest do
   test "a user with no stored choice is rung: the default is true" do
     user = insert_user()
 
-    assert Accounts.meeting_ring?(%User{user | preferences: %{}})
-    assert Accounts.meeting_ring?(%User{user | preferences: nil})
+    assert Accounts.meeting_ring?(%{user | preferences: %{}})
+    assert Accounts.meeting_ring?(%{user | preferences: nil})
     assert Accounts.meeting_ring?(user.id)
   end
 
@@ -47,7 +47,7 @@ defmodule Platform.AccountsMeetingRingTest do
     {:ok, _} = Accounts.update_user_preference(user.id, "meeting_ring", "false")
 
     assert Accounts.meeting_ring?(user.id)
-    assert Accounts.meeting_ring?(%User{user | preferences: %{"meeting_ring" => 0}})
+    assert Accounts.meeting_ring?(%{user | preferences: %{"meeting_ring" => 0}})
   end
 
   test "false round-trips, and true restores it" do
