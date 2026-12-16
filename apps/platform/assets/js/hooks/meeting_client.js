@@ -1649,10 +1649,15 @@ const MeetingClient = {
     // a guest who muted in the lobby is muted from the first packet, and
     // `_reconcileLocalMedia` below only ever turns things ON from the same
     // server intent, so the two cannot disagree.
+    let micFailed = false
     try {
       await room.localParticipant.setMicrophoneEnabled(desired.mic)
     } catch (err) {
       console.warn("[MeetingClient] could not set initial mic state:", err)
+      if (desired.mic) {
+        micFailed = true
+        this._pushMicFailed(err)
+      }
     }
 
     try {
@@ -1709,7 +1714,9 @@ const MeetingClient = {
     // the join payload — not the dataset: the two come from the same
     // server assigns, but the payload is the value at the moment of Join
     // and is the one the lobby test pins.
-    this._reconcileLocalMedia(room, desired)
+    // A mic that failed to start was reported OFF above; the reconcile must
+    // not quietly retry it into a live mic the server now shows as off.
+    this._reconcileLocalMedia(room, micFailed ? { ...desired, mic: false } : desired)
   },
 
   // The Room both connections use: the web call's and the app's companion
@@ -1960,7 +1967,17 @@ const MeetingClient = {
       // Server already flipped :mic_enabled optimistically via meeting_toggle_mic.
     } catch (err) {
       console.warn("[MeetingClient] mic toggle failed:", err)
+      if (!enabled) this._pushMicFailed(err)
     }
+  },
+
+  // The mic could not start (NotReadableError: another app holds it), so
+  // nothing is published. Tell the server, which turns the button, the
+  // committed intent and the mini bar OFF and shows why. Only the error's
+  // name crosses: never its message or a device id.
+  _pushMicFailed(err) {
+    const name = err && typeof err.name === "string" ? err.name : "Error"
+    Promise.resolve(this.pushEvent("meeting_mic_failed", { name })).catch(() => {})
   },
 
   // Race the plugin's confirmed `setMuted` against NATIVE_MUTE_TIMEOUT_MS.
