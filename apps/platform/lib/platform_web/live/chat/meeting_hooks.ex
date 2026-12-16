@@ -1048,8 +1048,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   def apply_native_media_state(socket, _params), do: socket
 
-  @mic_unavailable_in_use "Microphone unavailable - another app may be using it"
-  @mic_unavailable "Microphone unavailable"
+  # Copy from the design direction "an honest microphone": the cause, then
+  # the one consequence every down line shares ("so others can't hear you").
+  @mic_in_use "Another app may be using your microphone, so others can't hear you."
+  @mic_not_allowed "Microphone access is off for this site, so others can't hear you."
+  @mic_not_found "No microphone found, so others can't hear you."
+  @mic_did_not_start "Your microphone didn't start, so others can't hear you."
 
   @doc """
   `meeting_mic_failed` from `meeting_client.js`: the browser could not start
@@ -1074,8 +1078,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     |> broadcast_native(false, camera)
   end
 
-  defp mic_failed_error(%{"name" => "NotReadableError"}), do: @mic_unavailable_in_use
-  defp mic_failed_error(_params), do: @mic_unavailable
+  defp mic_failed_error(%{"name" => name}) when name in ["NotReadableError", "AbortError"],
+    do: @mic_in_use
+
+  defp mic_failed_error(%{"name" => "NotAllowedError"}), do: @mic_not_allowed
+  defp mic_failed_error(%{"name" => "NotFoundError"}), do: @mic_not_found
+  defp mic_failed_error(_params), do: @mic_did_not_start
 
   # With the companion the native snapshot's `camera` (always false) says
   # nothing about the camera: only `companion_media_state` moves it.

@@ -18,7 +18,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksMicFailedTest do
   alias PlatformWeb.ChatLive.MeetingHooks
   alias PlatformWeb.Components.Meetings.CallShell
 
-  @in_use "Microphone unavailable - another app may be using it"
+  @in_use "Another app may be using your microphone, so others can't hear you."
 
   defp user!(name) do
     n = System.unique_integer([:positive])
@@ -61,10 +61,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooksMicFailedTest do
     assert socket.assigns.mic_enabled == false
     assert socket.assigns.media_error == @in_use
 
-    # Any other name gets the generic line, never the browser's message.
-    other = MeetingHooks.apply_mic_failed(in_call_socket(user), %{"name" => "NotAllowedError"})
-    assert other.assigns.mic_enabled == false
-    assert other.assigns.media_error == "Microphone unavailable"
+    # Each name gets its own line; an unknown one gets the generic line,
+    # never the browser's message.
+    for {name, line} <- [
+          {"NotAllowedError", "Microphone access is off for this site, so others can't hear you."},
+          {"NotFoundError", "No microphone found, so others can't hear you."},
+          {"SomethingElse", "Your microphone didn't start, so others can't hear you."}
+        ] do
+      other = MeetingHooks.apply_mic_failed(in_call_socket(user), %{"name" => name})
+      assert other.assigns.mic_enabled == false
+      assert other.assigns.media_error == line
+    end
 
     # The browser bar renders the line (it used to be native-only) with the
     # mic button showing off.
@@ -83,7 +90,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksMicFailedTest do
            |> LazyHTML.query(~s([data-role="call-control-media-error"]))
            |> Enum.count() == 1
 
-    assert html =~ "another app may be using it"
+    assert html =~ "so others can&#39;t hear you."
     assert html =~ "hero-microphone-slash"
 
     # The next browser toggle clears the line.
