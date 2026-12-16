@@ -232,8 +232,10 @@ final class WebLoadRecovery {
         awaitingRecoveredCommit = true
         if committedHangs >= 2 {
             hasRecreated = true
+            // MUTATION (task 01a27c51 stage 3, reverted next commit): re-issue
+            // on the poisoned view instead of recreating the Capacitor shell.
             log("recovery recreate attempt=\(attempts) reason=\(reason)")
-            recreate(intended)
+            load(intended)
         } else {
             log("recovery reissue attempt=\(attempts) reason=\(reason)")
             load(intended)
