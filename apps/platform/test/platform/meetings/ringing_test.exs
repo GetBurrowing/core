@@ -569,6 +569,24 @@ defmodule Platform.Meetings.RingingTest do
       assert {:error, :not_found} = Ringing.get_ring_for_user(ctx.callee.id, "nope")
     end
 
+    test "answer on a ring whose meeting ended is not_ringing", ctx do
+      {:ok, ring} = Ringing.get_ring_for_user(ctx.callee.id, ctx.ring_id)
+      assert Ringing.effective_state(ring) == "ringing"
+
+      {:ok, _} =
+        ctx.meeting.id
+        |> Meetings.get_meeting()
+        |> Meeting.status_changeset("ended")
+        |> Repo.update()
+
+      # `ring` still carries the meeting preloaded as live.
+      assert {:error, :not_ringing} = Ringing.answer(ring)
+      assert %Ring{state: "ringing", answered_at: nil} = Repo.reload!(ring)
+
+      {:ok, current} = Ringing.get_ring_for_user(ctx.callee.id, ctx.ring_id)
+      assert Ringing.effective_state(current) == "over"
+    end
+
     test "a ring still ringing past the window reads as over", ctx do
       {:ok, ring} = Ringing.get_ring_for_user(ctx.callee.id, ctx.ring_id)
       assert Ringing.effective_state(ring) == "ringing"

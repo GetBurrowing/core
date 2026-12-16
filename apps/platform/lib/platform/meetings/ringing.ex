@@ -346,9 +346,32 @@ defmodule Platform.Meetings.Ringing do
     end
   end
 
-  @doc "Mark the ring answered. CAS on `state = 'ringing'`."
+  @doc """
+  Mark the ring answered. CAS on `state = 'ringing'`.
+
+  A ring whose `effective_state/2` is `"over"` (its meeting is no longer
+  live, or the ring window passed) is refused with `{:error, :not_ringing}`
+  and left as it is (task 01a28136 stage 1): answering a call that is over
+  joins nothing.
+  """
   @spec answer(Ring.t()) :: {:ok, Ring.t()} | {:error, :not_ringing}
-  def answer(%Ring{} = ring), do: transition(ring, "answered", :answered_at)
+  def answer(%Ring{} = ring) do
+    if ring |> Repo.preload(:meeting, force: true) |> effective_state() == "over",
+      do: {:error, :not_ringing},
+      else: transition(ring, "answered", :answered_at)
+  end
+
+  @doc """
+  Does `user_id` hold a ring (in any state) on meeting `meeting_id`? A
+  callee's native join of a call they were rung for is an ANSWER, which
+  joins that call or nothing (`Platform.Mobile.NativeCall.join/2`).
+  """
+  @spec rung?(binary(), binary()) :: boolean()
+  def rung?(meeting_id, user_id) when is_binary(meeting_id) and is_binary(user_id) do
+    Repo.exists?(from(r in Ring, where: r.meeting_id == ^meeting_id and r.user_id == ^user_id))
+  end
+
+  def rung?(_meeting_id, _user_id), do: false
 
   @doc """
   Mark the ring declined (CAS on `state = 'ringing'`), report it to the

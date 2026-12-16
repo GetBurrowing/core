@@ -87,33 +87,67 @@ defmodule Platform.Meetings.DmCall do
 
   @doc """
   Create or reuse the live DM call of `space_id` for `caller_user_id`.
-  See the moduledoc.
+  See the moduledoc. `ensure(space_id, caller_user_id, [])`.
   """
   @spec ensure(binary(), binary()) ::
           {:ok, nil} | {:ok, Meeting.t(), :created | :reused} | {:error, term()}
-  def ensure(space_id, caller_user_id) when is_binary(space_id) and is_binary(caller_user_id) do
+  def ensure(space_id, caller_user_id), do: ensure(space_id, caller_user_id, [])
+
+  @doc """
+  `ensure/2` with options (task 01a28136 stage 1).
+
+    * `only: meeting_id` — the joiner is ANSWERING a ring on `meeting_id`.
+      This mode never creates a call and never rings: when the live DM call
+      of the space is `meeting_id` and a human is still in it, it is
+      `{:ok, live, :reused}`; otherwise `{:error, :meeting_over}`. A live
+      `meeting_id` nobody is in any more is ended first, exactly as the
+      call-back path ends it. A different live call is left alone: the
+      ring was for a call that is over.
+  """
+  @spec ensure(binary(), binary(), keyword()) ::
+          {:ok, nil} | {:ok, Meeting.t(), :created | :reused} | {:error, term()}
+  def ensure(space_id, caller_user_id, opts)
+      when is_binary(space_id) and is_binary(caller_user_id) and is_list(opts) do
     with true <- Config.enabled?(),
          %Space{kind: kind} = space when kind in @call_kinds <- Chat.get_space(space_id) do
-      case Meetings.get_live_dm_call_for_space(space.id) do
-        nil ->
-          create(space, caller_user_id)
+      live = Meetings.get_live_dm_call_for_space(space.id)
 
-        %Meeting{} = live ->
-          if human_in_call?(space.id) do
-            {:ok, live, :reused}
-          else
-            # A concurrent end is harmless: the create below then either
-            # inserts or adopts whichever row is live.
-            _ = end_call(live)
-            create(space, caller_user_id)
-          end
+      case Keyword.get(opts, :only) do
+        nil -> ensure_any(space, live, caller_user_id)
+        meeting_id -> ensure_only(space, live, meeting_id)
       end
     else
       _ -> {:ok, nil}
     end
   end
 
-  def ensure(_space_id, _caller_user_id), do: {:ok, nil}
+  def ensure(_space_id, _caller_user_id, _opts), do: {:ok, nil}
+
+  defp ensure_any(%Space{} = space, nil, caller_user_id), do: create(space, caller_user_id)
+
+  defp ensure_any(%Space{} = space, %Meeting{} = live, caller_user_id) do
+    if human_in_call?(space.id) do
+      {:ok, live, :reused}
+    else
+      # A concurrent end is harmless: the create below then either
+      # inserts or adopts whichever row is live.
+      _ = end_call(live)
+      create(space, caller_user_id)
+    end
+  end
+
+  # An answer joins the rung call or nothing: it never reaches `create/2`,
+  # so a callee answering a ring that outlived its call rings nobody.
+  defp ensure_only(%Space{} = space, %Meeting{id: meeting_id} = live, meeting_id) do
+    if human_in_call?(space.id) do
+      {:ok, live, :reused}
+    else
+      _ = end_call(live)
+      {:error, :meeting_over}
+    end
+  end
+
+  defp ensure_only(%Space{}, _live, _meeting_id), do: {:error, :meeting_over}
 
   @doc """
   End every live DM call whose room has been empty for longer than
