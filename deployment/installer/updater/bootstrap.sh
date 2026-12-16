@@ -241,7 +241,10 @@ bin/burrow-agent-host-install, the copy routine the boot setup script also
 runs, restarts burrow-agent-host.service and writes the tree to
 /etc/burrow-agent-host/tree, which that routine installs at boot. Timer runs
 restart each active burrow-agent@ unit once per refreshed tree, inside
-[AGENT_RESTART_HOUR, +3h) with no live meeting. TRUST:
+[AGENT_RESTART_HOUR, +3h) with no live meeting. Since v4 every timer run, whatever
+its result, runs heal_agent_host_setup: it restarts a failed
+burrow-agent-host-setup.service and starts an enabled host that setup left
+inactive, and never waits on either job. TRUST:
 so this root updater now also replaces root-run code under /opt/burrow/agent-host
 with an image named by a label of the content-addressed release config.
 
@@ -346,7 +349,7 @@ UPDATER_SHA_LABEL = "burrow.updater.sha256"
 # This file's version. Every edit bumps it (test_updater pins the pair
 # (UPDATER_VERSION, sha256 of this file)); self_update installs only a strictly
 # greater one. The updaters before it carried none: they are version 1.
-UPDATER_VERSION = 3
+UPDATER_VERSION = 4
 UPDATER_REPO_PATH = "deployment/installer/updater/burrow_update.py"
 UPDATER_PATH = INSTALL_ROOT + "/bin/burrow-update"
 UPDATER_CAP = 512 * 1024
@@ -358,6 +361,8 @@ VERSION_RE = re.compile(r"^UPDATER_VERSION = ([0-9]+)$", re.MULTILINE)
 AH_DIR = INSTALL_ROOT + "/agent-host"
 AH_UNIT = "/etc/systemd/system/burrow-agent-host.service"
 AH_SERVICE = "burrow-agent-host.service"
+AH_SETUP_SERVICE = "burrow-agent-host-setup.service"
+AH_SETUP_UNIT = "/etc/systemd/system/" + AH_SETUP_SERVICE
 AH_SETUP = INSTALL_ROOT + "/bin/burrow-agent-host-setup"
 AH_INSTALL = INSTALL_ROOT + "/bin/burrow-agent-host-install"
 AH_VERSIONS = "/etc/burrow-agent-host/versions.env"
@@ -1582,6 +1587,11 @@ class Updater:
             if self.mode == "timer":
                 self.restart_agents()
         finally:
+            if self.mode == "timer":
+                try:
+                    self.heal_agent_host_setup()
+                except Exception:  # noqa: BLE001  never skips the prune
+                    pass
             self.prune_images()
             self.record_disk()
 
@@ -1864,6 +1874,46 @@ class Updater:
             agents_restart_failed=failed,
             agents_restart_error=None,
         )
+
+    def heal_agent_host_setup(self):
+        """A boot setup that failed (a full disk or a registry outage) stays failed and
+        leaves the host down: units older than the setup timer never retry it.
+        Failed setup: reset-failed, start it (``setup_restarted``). Setup active,
+        host enabled and inactive: start the host (``host_started``). Else ``ok``.
+        Starts are --no-block. No-op without AH_SETUP_UNIT; never raises."""
+        if not os.path.isfile(P(AH_SETUP_UNIT)):
+            return
+        info = self.status["agent_host"] = dict(self.status.get("agent_host") or {})
+        info.update(setup_heal=None, setup_heal_error=None)
+        try:
+            info["setup_heal"] = self._heal_agent_host_setup()
+        except Exception as exc:  # noqa: BLE001  never fails core's run
+            info.update(setup_heal="failed", setup_heal_error=f"{type(exc).__name__}: {exc}")
+
+    def _heal_agent_host_setup(self):
+        state = {}
+        for unit in (AH_SETUP_SERVICE, AH_SERVICE):
+            rc, out, err = systemctl("show", "-p", "ActiveState", "-p", "UnitFileState", unit)
+            if rc:
+                raise OSError(f"show {unit}: rc {rc} {err.strip()[-200:]}")
+            state[unit] = dict(ln.partition("=")[::2] for ln in out.splitlines())
+        setup, host = state[AH_SETUP_SERVICE], state[AH_SERVICE]
+        start = ("start", "--no-block")
+        if setup.get("ActiveState") == "failed":
+            steps = [("reset-failed", AH_SETUP_SERVICE), (*start, AH_SETUP_SERVICE)]
+            result = "setup_restarted"
+        elif setup.get("ActiveState") == "active" and host == {
+            "ActiveState": "inactive",
+            "UnitFileState": "enabled",
+        }:
+            steps, result = [(*start, AH_SERVICE)], "host_started"
+        else:
+            return "ok"
+        for argv in steps:
+            rc, _, err = systemctl(*argv)
+            if rc:
+                raise OSError(f"{' '.join(argv)}: rc {rc} {err.strip()[-200:]}")
+        return result
 
     def put_back(self, path, text):
         """Write ``text`` to ``path`` when it differs (a unit file: daemon-reload)."""

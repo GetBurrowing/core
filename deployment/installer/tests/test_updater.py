@@ -105,6 +105,16 @@ if os.path.basename(sys.argv[0]) == "systemctl":
         sys.exit(0)
     if argv[:1] == ["restart"] and argv[1] in world.get("restart_fails", []):
         sys.exit(1)
+    if argv[0] in world.get("systemctl_fails", []):
+        # A verb that fails: "show", "start", "reset-failed".
+        sys.stderr.write("Failed to connect to bus\n")
+        sys.exit(1)
+    if argv[:1] == ["show"]:
+        # "units": {unit: {"ActiveState": .., "UnitFileState": ..}}, as -p prints them.
+        props = world.get("units", {}).get(argv[-1], {})
+        for key in argv[2:-1:2]:
+            sys.stdout.write(f"{key}={props.get(key, '')}\n")
+        sys.exit(0)
     sys.exit(0)
 images = world["images"]
 def find(ref):
@@ -2208,7 +2218,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (3, "5a85838e7736f0d0d9c838b5805dbcb45db911c64e68c39602adb457ded6011f")
+UPDATER_PIN = (4, "e26afbe20e77522e3f8b059193a5fcfe0a733c6986a8b853f8089a6bac974c34")
 
 
 class SelfUpdateTest(UpdaterCase):
@@ -3206,6 +3216,154 @@ class AgentRestartTest(UpdaterCase):
         )  # fmt: skip
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("AGENT_RESTART_HOUR", proc.stderr)
+
+
+SETUP_UNIT_TEXT = "[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+
+
+class SetupHealTest(UpdaterCase):
+    """A failed boot setup is healed by the hourly timer run (core task 01a27d6c stage 2).
+
+    The fixture: core already runs the channel release (every timer run is
+    up_to_date) and AH_SETUP_UNIT exists, as on a full_machine install whose
+    units predate the setup timer. The fake systemctl answers ``show`` from
+    world["units"].
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.registry.tags = {"core-stable": D_OLD}
+        self.write(self.p(upd.AH_SETUP_UNIT), SETUP_UNIT_TEXT)
+        self.units(setup="failed", host="inactive")
+
+    def units(self, setup, host, host_file="enabled"):
+        self.world["units"] = {
+            upd.AH_SETUP_SERVICE: {"ActiveState": setup, "UnitFileState": "enabled"},
+            upd.AH_SERVICE: {"ActiveState": host, "UnitFileState": host_file},
+        }
+        self.save_world()
+
+    def heal_calls(self):
+        """systemctl calls naming the setup or host unit, in order."""
+        names = (upd.AH_SETUP_SERVICE, upd.AH_SERVICE)
+        return [
+            c["argv"] for c in self.calls()
+            if c["tool"] == "systemctl" and c["argv"][-1] in names
+        ]  # fmt: skip
+
+    def starts(self):
+        return [a for a in self.heal_calls() if a[0] in ("start", "restart")]
+
+    def show(self, unit):
+        return ["show", "-p", "ActiveState", "-p", "UnitFileState", unit]
+
+    def assert_never_blocks(self):
+        for argv in self.starts():
+            self.assertIn("--no-block", argv)
+
+    def test_a_failed_setup_is_reset_then_started_without_blocking(self):
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        self.assertEqual(
+            self.heal_calls(),
+            [
+                self.show(upd.AH_SETUP_SERVICE),
+                self.show(upd.AH_SERVICE),
+                ["reset-failed", upd.AH_SETUP_SERVICE],
+                ["start", "--no-block", upd.AH_SETUP_SERVICE],
+            ],
+        )
+        self.assert_never_blocks()
+        self.assertEqual(status["agent_host"]["setup_heal"], "setup_restarted")
+        self.assertIsNone(status["agent_host"]["setup_heal_error"])
+        # The heal runs before the prune (run's finally).
+        tools = [(c["tool"], c["argv"][:2]) for c in self.calls()]
+        heal = tools.index(("systemctl", ["start", "--no-block"]))
+        prune = tools.index(("docker", ["image", "ls"]))
+        self.assertLess(heal, prune)
+
+    def test_b_active_setup_with_an_enabled_inactive_host_starts_the_host(self):
+        self.units(setup="active", host="inactive")
+        status = self.run_updater()
+        self.assertEqual(self.starts(), [["start", "--no-block", upd.AH_SERVICE]])
+        self.assertEqual([a for a in self.heal_calls() if a[0] == "reset-failed"], [])
+        self.assertEqual(status["agent_host"]["setup_heal"], "host_started")
+
+    def test_c_active_setup_and_active_host_start_nothing(self):
+        self.units(setup="active", host="active")
+        status = self.run_updater()
+        self.assertEqual(
+            self.heal_calls(), [self.show(upd.AH_SETUP_SERVICE), self.show(upd.AH_SERVICE)]
+        )
+        self.assertEqual(status["agent_host"]["setup_heal"], "ok")
+
+    def test_c_a_setup_still_running_or_skipped_is_left_alone(self):
+        for setup in ("activating", "inactive"):
+            with self.subTest(setup=setup):
+                self.units(setup=setup, host="inactive")
+                status = self.run_updater()
+                self.assertEqual(self.starts(), [])
+                self.assertEqual(status["agent_host"]["setup_heal"], "ok")
+
+    def test_d_a_disabled_host_is_not_started(self):
+        for host_file in ("disabled", "masked"):
+            with self.subTest(host_file=host_file):
+                self.units(setup="active", host="inactive", host_file=host_file)
+                status = self.run_updater()
+                self.assertEqual(self.starts(), [])
+                self.assertEqual(status["agent_host"]["setup_heal"], "ok")
+
+    def test_e_no_setup_unit_means_no_systemctl_call(self):
+        # contained and off installs: no setup unit file.
+        os.remove(self.p(upd.AH_SETUP_UNIT))
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "up_to_date")
+        self.assertEqual(self.heal_calls(), [])
+        self.assertNotIn("setup_heal", status.get("agent_host") or {})
+
+    def test_f_a_path_run_does_not_heal(self):
+        self.request("check")
+        self.run_updater(mode="path")
+        self.assertTrue(self.calls(["inspect", "--format"]))  # positive control: it ran
+        self.assertEqual(self.heal_calls(), [])
+
+    def test_g_heal_runs_when_run_once_raises_and_on_the_pinned_channel(self):
+        # run_once raises Refused: the running image is in a rollback repo whose
+        # name db_safe reads as the database's (PruneTest's recipe), on a forward.
+        self.registry.tags = {"core-stable": D_NEW}
+        legacy = "registry.example.test/acme/pgvector-legacy"
+        self.world["images"]["id-old"]["refs"] = [f"{legacy}@{D_OLD}"]
+        self.save_world()
+        self.write_env(env_text(rollback=legacy))
+        status = self.run_updater(rc=1)
+        self.assertEqual(status["error"], "database_untouchable")
+        self.assertEqual(self.starts(), [["start", "--no-block", upd.AH_SETUP_SERVICE]])
+        self.assertEqual(status["agent_host"]["setup_heal"], "setup_restarted")
+
+        os.remove(self.log_path)
+        self.world["images"]["id-old"]["refs"] = [OLD]
+        self.save_world()
+        self.write_env(env_text(channel="pinned"))
+        status = self.run_updater()
+        self.assertEqual(status["last_result"], "pinned")
+        self.assertEqual(self.starts(), [["start", "--no-block", upd.AH_SETUP_SERVICE]])
+
+    def test_h_a_systemctl_error_is_recorded_never_raised(self):
+        for verb in ("show", "reset-failed", "start"):
+            with self.subTest(verb=verb):
+                self.world["systemctl_fails"] = [verb]
+                self.save_world()
+                status = self.run_updater()
+                self.assertEqual(status["last_result"], "up_to_date")
+                self.assertEqual(status["agent_host"]["setup_heal"], "failed")
+                self.assertIn(verb, status["agent_host"]["setup_heal_error"])
+                self.assertIn("Failed to connect to bus", status["agent_host"]["setup_heal_error"])
+                self.assertIn("last_prune", status)  # the prune still ran
+        self.world["systemctl_fails"] = []
+        self.save_world()
+        status = self.run_updater()
+        self.assertEqual(status["agent_host"]["setup_heal"], "setup_restarted")
+        self.assertIsNone(status["agent_host"]["setup_heal_error"])  # cleared on success
 
 
 class ScriptHygieneTest(unittest.TestCase):

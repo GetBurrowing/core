@@ -136,7 +136,9 @@ class DropletRenderTest(unittest.TestCase):
     def test_user_data_fits_digitaloceans_64_kib_cap(self):
         size = len(self.files["user-data"].encode("utf-8"))
         self.assertGreater(size, 1024)  # positive control: a real render was measured
-        self.assertLess(size, DO_USER_DATA_MAX)
+        # The guard, not the raw cap: an overrun fails here, not at droplet create.
+        self.assertLessEqual(size, DO_USER_DATA_GUARD)
+        self.assertLess(DO_USER_DATA_GUARD, DO_USER_DATA_MAX)
 
     def test_no_vapid_key_is_rendered(self):
         # The keys exist only on the host; the render carries the generator.
@@ -442,7 +444,9 @@ class DropletMeetingsRenderTest(unittest.TestCase):
     def test_user_data_fits_digitaloceans_64_kib_cap(self):
         size = len(self.files["user-data"].encode("utf-8"))
         self.assertGreater(size, len(self.base["user-data"].encode("utf-8")))
-        self.assertLess(size, DO_USER_DATA_MAX)
+        # The full updater rides inline here (no published commit): the guard,
+        # not the raw cap, so an overrun fails in CI (core task 01a27d6c).
+        self.assertLessEqual(size, DO_USER_DATA_GUARD)
 
     def test_full_updater_inline_ships_compose_compressed_and_secrets_plain(self):
         # No published commit: the full updater is inline, and this full_machine
