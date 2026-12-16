@@ -86,12 +86,12 @@ defmodule Platform.Meetings.DmCall do
           create(space, caller_user_id)
 
         %Meeting{} = live ->
-          if active_participant?(space.id) do
+          if human_in_call?(space.id) do
             {:ok, live, :reused}
           else
             # A concurrent end is harmless: the create below then either
             # inserts or adopts whichever row is live.
-            _ = Meetings.end_meeting(live)
+            _ = end_call(live)
             create(space, caller_user_id)
           end
       end
@@ -110,23 +110,22 @@ defmodule Platform.Meetings.DmCall do
   def end_stale(%DateTime{} = now \\ DateTime.utc_now()) do
     cutoff = DateTime.add(now, -@stale_grace_seconds, :second)
 
+    human_recently_in_call =
+      human_participant_rows()
+      |> where(
+        [participant: p, room: r],
+        r.space_id == parent_as(:meeting).chat_space_id and
+          (is_nil(p.left_at) or p.left_at >= ^cutoff)
+      )
+      |> select(1)
+
     from(m in Meeting,
       as: :meeting,
       where: m.kind == "dm_call" and m.status == "live" and m.started_at < ^cutoff,
-      where:
-        not exists(
-          from(p in Participant,
-            join: r in Room,
-            on: r.id == p.room_id,
-            where:
-              r.space_id == parent_as(:meeting).chat_space_id and
-                (is_nil(p.left_at) or p.left_at >= ^cutoff),
-            select: 1
-          )
-        )
+      where: not exists(subquery(human_recently_in_call))
     )
     |> Repo.all()
-    |> Enum.count(fn meeting -> match?({:ok, _}, Meetings.end_meeting(meeting)) end)
+    |> Enum.count(fn meeting -> match?({:ok, _}, end_call(meeting)) end)
   end
 
   @doc """
@@ -233,17 +232,58 @@ defmodule Platform.Meetings.DmCall do
 
   # ── Internals ────────────────────────────────────────────────────────────
 
-  # Any un-left participant row in the space's room. The caller's own row is
-  # written AFTER this check in `join_for_user/3`, so it cannot make a stale
-  # call look active.
-  defp active_participant?(space_id) do
-    Repo.exists?(
-      from(p in Participant,
-        join: r in Room,
-        on: r.id == p.room_id,
-        where: r.space_id == ^space_id and is_nil(p.left_at)
-      )
+  # The single definition of "a person is in this call", shared by
+  # `human_in_call?/1` (ensure/2) and the sweep in `end_stale/1`: participant
+  # rows with a `user_id`, i.e. a `user:` identity (`identity_fk/1` in
+  # `Platform.Meetings`). An allow-list of humans, not a deny-list of known
+  # workers: the transcriber, agents, an unresolved voice worker and any
+  # worker shape nobody has named yet never keep a DM call alive. The
+  # consequence: guest and phone rows (no FK) count as workers too, so
+  # guest-only rows do not keep a DM call alive on their own.
+  defp human_participant_rows do
+    from(p in Participant,
+      as: :participant,
+      join: r in Room,
+      as: :room,
+      on: r.id == p.room_id,
+      where: not is_nil(p.user_id)
     )
+  end
+
+  # A human row in the space's room is un-left. A worker row (the
+  # transcriber's can outlive the humans' by minutes) does not count, so a
+  # call-back after everyone hung up is a new, ringing call. The caller's own
+  # row is written AFTER this check in `join_for_user/3`, so it cannot make a
+  # stale call look active.
+  defp human_in_call?(space_id) do
+    human_participant_rows()
+    |> where([participant: p, room: r], r.space_id == ^space_id and is_nil(p.left_at))
+    |> Repo.exists?()
+  end
+
+  # End a DM call no person is in any more, from either caller. The rows
+  # still un-left in its room are, by the predicate above, workers; they are
+  # stamped `left_at` first, as `Meetings.finish_room/1` does on a normal
+  # `room_finished` end. The room itself is NOT finished: a space has one
+  # room, shared by every call in it, and on the ensure/2 path the call-back
+  # is joining it right now.
+  defp end_call(%Meeting{} = meeting) do
+    leave_worker_rows(meeting.chat_space_id)
+    Meetings.end_meeting(meeting)
+  end
+
+  defp leave_worker_rows(space_id) do
+    human_ids =
+      human_participant_rows()
+      |> where([room: r], r.space_id == ^space_id)
+      |> select([participant: p], p.id)
+
+    from(p in Participant,
+      join: r in Room,
+      on: r.id == p.room_id,
+      where: r.space_id == ^space_id and is_nil(p.left_at) and p.id not in subquery(human_ids)
+    )
+    |> Repo.update_all(set: [left_at: DateTime.utc_now()])
   end
 
   @doc false
