@@ -145,6 +145,8 @@ enum InCallCopy {
     static let openSpace = "Open the space"
     static let done = "Done"
     static let openFullMeeting = "Open full meeting"
+    /// A DM call's button: its web home is the chat, not a meeting page.
+    static let openChat = "Open chat"
     static let agentsHeader = "AGENTS"
     static let peopleHeader = "PEOPLE"
     static let agentTag = "Agent"
@@ -157,6 +159,7 @@ enum InCallCopy {
     /// "{Name} muted you" reads "The host" (deviation, stage 4 notes).
     static let mutedByHost = "The host muted you. Tap Mute to talk."
 
+    static func openFull(chat: Bool) -> String { chat ? openChat : openFullMeeting }
     static func answering(_ agent: String) -> String { "\(agent) is answering" }
     static func inMeeting(_ count: Int) -> String { "\(count) in meeting" }
     static func routeMoved(_ route: String) -> String { "Audio moved to \(route)" }

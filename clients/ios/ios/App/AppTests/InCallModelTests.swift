@@ -252,6 +252,32 @@ final class InCallModelTests: XCTestCase {
         XCTAssertEqual(InCallModel.make(state: s, elapsed: 5).ringed, [])
     }
 
+    // MARK: The open button's label (task 01a27cea)
+
+    func testADMCallsButtonReadsOpenChat() {
+        XCTAssertEqual(InCallCopy.openChat, "Open chat")
+        XCTAssertEqual(InCallCopy.openFull(chat: true), "Open chat")
+        XCTAssertEqual(InCallCopy.openFull(chat: false), "Open full meeting")
+        let dm = MeetingJoin.Meeting(id: "c1", slug: "call-abc123", name: "Call", spaceID: "s-dm", status: "live", kind: "dm_call")
+        let meeting = MeetingJoin.Meeting(id: "m1", slug: "design-review", name: "Design review", spaceID: "s1", status: "live", kind: "meeting")
+        let older = MeetingJoin.Meeting(id: "m1", slug: "design-review", name: "Design review", spaceID: "s1", status: "live")
+        XCTAssertEqual(InCallCopy.openFull(chat: dm.opensChat), "Open chat")
+        XCTAssertEqual(InCallCopy.openFull(chat: meeting.opensChat), "Open full meeting")
+        XCTAssertEqual(InCallCopy.openFull(chat: older.opensChat), "Open full meeting")
+    }
+
+    /// The screen threads the controller's DM flag into the view, and the
+    /// button keeps its accessibility id for scripts and UI tests.
+    func testTheScreenThreadsTheChatFlagAndKeepsTheButtonsID() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("App/Meetings")
+        let screen = try String(contentsOf: dir.appendingPathComponent("InCallScreen.swift"), encoding: .utf8)
+        let view = try String(contentsOf: dir.appendingPathComponent("InCallView.swift"), encoding: .utf8)
+        XCTAssertTrue(screen.contains("opensChat: controller.fullPageIsChat"))
+        XCTAssertTrue(view.contains("Text(InCallCopy.openFull(chat: opensChat))"))
+        XCTAssertTrue(view.contains(#".accessibilityIdentifier("incall-open-full")"#))
+    }
+
     // MARK: Forced dark
 
     func testTheInCallScreenIsForcedDark() {
