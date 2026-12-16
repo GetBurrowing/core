@@ -30,6 +30,7 @@ import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256H
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
 import { Host, subscriptionClaude, withAuth, type AuthDeps } from "../src/host.ts";
+import { BUILD_TREE_PATH, readBuildTree } from "../src/build.ts";
 import { carriesReplyRule, FALLBACK, HEADER, loadBurrowConventions, renderUserMemory, userMemoryPath, writeUserMemory } from "../src/conventions.ts";
 import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
@@ -900,9 +901,53 @@ describe("full root (task 01a17b10 stage 3)", () => {
     return { docker, calls };
   }
 
-  test("the hello advertises full_root, false by default, and the claude_login feature", () => {
-    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login"] });
-    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login"] });
+  test("the hello advertises full_root, false by default, the claude_login feature and an unknown build", () => {
+    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login"], build: "unknown" });
+    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login"], build: "unknown" });
+  });
+
+  describe("hello.build, read from BUILD_TREE beside src/", () => {
+    const TREE = "0123456789abcdef0123456789abcdef01234567";
+    const helloFrom = (path: string) =>
+      new Host(deps, { push: async () => "ok" }, "full_machine", undefined, false, null, undefined, undefined, readBuildTree(path)).hello();
+
+    function buildFile(content: string | null): string {
+      const dir = mkdtempSync(resolve(tmpdir(), "agent-host-build-"));
+      const path = resolve(dir, "BUILD_TREE");
+      if (content !== null) writeFileSync(path, content);
+      return path;
+    }
+
+    test("present: the hello carries the tree id in the file", () => {
+      const path = buildFile(`${TREE}\n`);
+      expect(readBuildTree(path)).toBe(TREE);
+      expect(helloFrom(path).build).toBe(TREE);
+      // A second tree is reported as itself, so the value is read, not constant.
+      const other = buildFile("fedcba9876543210fedcba9876543210fedcba98");
+      expect(helloFrom(other).build).toBe("fedcba9876543210fedcba9876543210fedcba98");
+    });
+
+    test("absent: the hello says unknown", () => {
+      const path = buildFile(null);
+      expect(existsSync(path)).toBe(false);
+      expect(readBuildTree(path)).toBe("unknown");
+      expect(helloFrom(path).build).toBe("unknown");
+    });
+
+    test("malformed: anything but one 40-hex id is unknown", () => {
+      for (const bad of ["", "unknown\n", TREE.slice(0, 39), `${TREE}0`, TREE.toUpperCase(), `${TREE}\n${TREE}\n`, `tree ${TREE}`]) {
+        expect(readBuildTree(buildFile(bad))).toBe("unknown");
+        expect(helloFrom(buildFile(bad)).build).toBe("unknown");
+      }
+      // A directory where the file should be is unreadable, not a crash.
+      const dir = mkdtempSync(resolve(tmpdir(), "agent-host-build-"));
+      expect(readBuildTree(dir)).toBe("unknown");
+    });
+
+    test("the default path is BUILD_TREE in the agent-host root, beside src/, whatever the cwd", () => {
+      expect(BUILD_TREE_PATH).toBe(resolve(import.meta.dir, "..", "BUILD_TREE"));
+      expect(existsSync(resolve(BUILD_TREE_PATH, "..", "src", "build.ts"))).toBe(true);
+    });
   });
 
   test("with full root off, restart/deploy/rollback answer requires_full_root and touch no socket", async () => {

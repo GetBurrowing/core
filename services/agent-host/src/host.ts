@@ -13,7 +13,9 @@
  *        agent.claude_logout          {agent_id, ref}                     `claude auth logout` as the agent
  *        host.env_names               {agent_id?, ref}                    env NAMES only, never values
  *        host.admin                   {op, service, tag?, ref}            restart|deploy|rollback, full_root only
- *   join hello                        {profile, full_root, features}      features: HOST_FEATURES
+ *   join hello                        {profile, full_root, features, build}
+ *                                     features: HOST_FEATURES; build: the services/agent-host
+ *                                     git tree id this code was built from, or "unknown" (build.ts)
  *   out  host.inventory               {profile, agents: [observation]}   on every join
  *        agent.state                  observation                         on every change
  *        agent.log                    {ref, agent_id, lines}
@@ -82,6 +84,7 @@ import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
 import { assertNoSecretsInArgv, type Runner } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
 import type { Payload } from "./phoenix.ts";
+import { UNKNOWN_BUILD } from "./build.ts";
 
 export interface Transport {
   push(event: string, payload: Payload): Promise<string>;
@@ -123,6 +126,8 @@ export class Host {
     private readonly docker: DockerFetch | null = null,
     restart?: Partial<RestartDeps>,
     claude?: ClaudeLogin,
+    /** The BUILD_TREE tree id (build.ts `readBuildTree`), advertised in the hello. */
+    private readonly build: string = UNKNOWN_BUILD,
   ) {
     this.claude =
       claude ??
@@ -141,11 +146,12 @@ export class Host {
   private readonly claude: ClaudeLogin;
 
   /**
-   * The host's hello: its profile, whether full root is on, and the commands
-   * it understands beyond the original set ({@link HOST_FEATURES}).
+   * The host's hello: its profile, whether full root is on, the commands it
+   * understands beyond the original set ({@link HOST_FEATURES}), and the
+   * agent-host tree it was built from (`build`, "unknown" when not stamped).
    */
   hello(): Payload {
-    return { profile: this.profile, full_root: this.fullRoot, features: [...HOST_FEATURES] };
+    return { profile: this.profile, full_root: this.fullRoot, features: [...HOST_FEATURES], build: this.build };
   }
 
   /** Env names (never values) of one agent's env file. Answered as `host.reply`. */

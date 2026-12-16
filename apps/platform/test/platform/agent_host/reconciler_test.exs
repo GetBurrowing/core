@@ -72,6 +72,58 @@ defmodule Platform.AgentHost.ReconcilerTest do
     )
   end
 
+  # Task 01a27828 stage 4: the hello's agent-host tree id.
+  describe "hello build" do
+    defp join_with!(hello) do
+      {:ok, socket} =
+        connect(PlatformWeb.AgentHostSocket, %{},
+          connect_info: %{x_headers: [{"x-agent-host-token", @token}]}
+        )
+
+      {:ok, _reply, channel} = subscribe_and_join(socket, "agent_host:control", hello)
+      channel
+    end
+
+    test "a 40-hex build is kept on the connected host" do
+      tree = "0123456789abcdef0123456789abcdef01234567"
+      join_with!(%{"profile" => "full_machine", "build" => tree})
+      assert AgentHost.host()[:build] == tree
+      assert AgentHost.host_build() == tree
+    end
+
+    test "a host that sends no build, or a malformed one, reads unknown" do
+      channel = join_with!(%{"profile" => "full_machine"})
+      assert AgentHost.host_build() == "unknown"
+
+      Process.unlink(channel.channel_pid)
+      ref = Process.monitor(channel.channel_pid)
+      Process.exit(channel.channel_pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+
+      join_with!(%{"profile" => "full_machine", "build" => "ABC /etc"})
+      assert AgentHost.host_build() == "unknown"
+    end
+
+    # Task 01a27d6a: the inventory write must not drop the hello's build.
+    test "the build survives a host.inventory push" do
+      tree = "0123456789abcdef0123456789abcdef01234567"
+      channel = join_with!(%{"profile" => "full_machine", "build" => tree})
+      inventory!(channel, [], "full_machine")
+      assert AgentHost.host_build() == tree
+      assert AgentHost.host()[:build] == tree
+    end
+
+    test "a host that sent no build still reads unknown after an inventory" do
+      channel = join_with!(%{"profile" => "full_machine"})
+      inventory!(channel, [], "full_machine")
+      assert AgentHost.host_build() == "unknown"
+    end
+
+    test "no host connected: nil" do
+      assert AgentHost.host_build() == nil
+    end
+  end
+
   describe "converging on join" do
     test "a running-desired agent the host does not run is started, with a fresh token", %{
       owner: owner

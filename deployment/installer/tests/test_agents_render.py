@@ -47,7 +47,7 @@ CI_WORKFLOW = os.path.join(REPO, ".github", "workflows", "ci.yml")
 sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
-from migrate_embed import cut_migrate_script
+from migrate_embed import cut_migrate_script, cut_updater_script
 
 from burrow_install import agents
 from burrow_install.manifest import load
@@ -209,8 +209,11 @@ class OffTest(unittest.TestCase):
             self.assertEqual(absent[rel], explicit[rel], rel)
 
     def test_off_renders_no_agent_literal(self):
-        # bin/burrow-migrate names the agent host on every render (migrate_embed.py).
+        # bin/burrow-migrate and bin/burrow-update name the agent host on every
+        # render (migrate_embed.py).
         text, cut = cut_migrate_script("\n".join(build(manifest_from(EXAMPLE)).redacted().values()))
+        self.assertEqual(cut, 1)
+        text, cut = cut_updater_script(text)
         self.assertEqual(cut, 1)
         for literal in ("AGENT_HOST", "agent-host", "burrow-agent", "sudoers", "agents"):
             self.assertNotIn(literal, text)
@@ -279,7 +282,8 @@ class FullMachineTest(unittest.TestCase):
         env = self.files["/etc/burrow-agent-host.env"]
         self.assertEqual(env[0], "0600")
         self.assertIn("Read by burrow-agent-host.service only.", env[1])
-        self.assertIn("/etc/burrow-agent-host/versions.env", self.files)
+        # versions.env is not rendered: the copy routine installs the image's own.
+        self.assertNotIn("/etc/burrow-agent-host/versions.env", self.files)
 
     def test_the_cli_pins_are_the_ones_in_versions_env(self):
         pins = [
@@ -298,19 +302,26 @@ class FullMachineTest(unittest.TestCase):
                 "PI_CODING_AGENT_VERSION",
             ],
         )
-        perms, text = self.files[agents.VERSIONS_PATH]
-        self.assertEqual(perms, "0644")
-        for pin in pins:
-            self.assertIn(pin, text.splitlines())
-        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
-        self.assertIn(f'install-tools.sh" {agents.VERSIONS_PATH}', script)
+        # The copy routine puts the image's versions.env (this file: the
+        # Dockerfile copies it into the daemon's directory) at VERSIONS_PATH
+        # and runs install-tools.sh against it.
+        routine = agents.install_script()
+        self.assertIn(f'v="$r{agents.VERSIONS_PATH}"', routine)
+        self.assertIn('cp "$i/versions.env" "$v.t" && mv "$v.t" "$v"', routine)
+        self.assertIn('sh "$i/packaging/install-tools.sh" "$v"', routine)
+        dockerfile = read(os.path.join(AGENT_HOST_DIR, "Dockerfile"))
+        self.assertIn("COPY versions.env ./versions.env", dockerfile)
 
     def test_setup_script_uses_the_burrow_group_and_daemon_path(self):
         # services/agent-host/src/ids.ts AGENTS_GROUP and the image's WORKDIR.
         script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
         self.assertIn("groupadd --system burrow-agents", script)
-        self.assertIn('docker cp "$ctr:/opt/burrow/agent-host" "$dest.incoming"', script)
         self.assertIn("dest=/opt/burrow/agent-host", script)
+        # The copy is the routine core's updater also runs (one text).
+        self.assertTrue(script.endswith(agents._updater().setup_script_tail("never")), script)
+        routine = agents.install_script()
+        self.assertIn('dest="$r/opt/burrow/agent-host"', routine)
+        self.assertIn('"$d" cp "$c:/opt/burrow/agent-host" "$i"', routine)
         ids = read(os.path.join(AGENT_HOST_DIR, "src", "ids.ts"))
         self.assertIn(f'"{agents.AGENTS_GROUP}"', ids)
 
@@ -318,13 +329,29 @@ class FullMachineTest(unittest.TestCase):
         # Core's updater moves core only. With `--pull missing` alone a reboot
         # reinstalled the boot-day daemon, which ignored core's newer commands
         # (Claude login). The pull comes first and a failed one is not fatal.
-        pull = 'docker pull "$image" >/dev/null || echo'
-        # This fixture preloads its images (`--pull never`): nothing to pull.
-        self.assertNotIn(pull, self.files["/opt/burrow/bin/burrow-agent-host-setup"][1])
-        # A droplet pulls from the registry.
+        # This fixture preloads its images: nothing to pull.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertTrue(script.endswith('"$image" never\n'), script)
+        # A droplet pulls from the registry: the routine's `always` pulls first.
         droplet = read(os.path.join(HERE, "golden", "do-droplet", "user-data"))
-        self.assertIn(pull, droplet)
-        self.assertLess(droplet.index(pull), droplet.index("docker create --pull missing"))
+        self.assertIn('/opt/burrow/bin/burrow-agent-host-install "$image" always\n', droplet)
+        routine = agents.install_script()
+        pull = '"$d" pull "$1" >/dev/null || echo "pull failed; using the local $1" >&2'
+        self.assertIn(pull, routine)
+        self.assertLess(routine.index(pull), routine.index('"$d" create --pull "$p" "$1"'))
+
+    def test_the_routine_ships_unless_the_full_updater_is_inline(self):
+        # The full updater carries the routine's text and writes it at boot
+        # (--write-agent-host-install); a stub or fetched updater cannot, so
+        # those renders carry the routine itself.
+        tail = agents._updater().setup_script_tail("never")
+        self.assertIn("|| /opt/burrow/bin/burrow-update --write-agent-host-install\n", tail)
+        self.assertNotIn("/opt/burrow/bin/burrow-agent-host-install", self.files)
+        ref = "0123456789abcdef0123456789abcdef01234567"
+        stub = write_files(build(manifest_from(FULL), host_files_ref=ref).files["user-data"][0])
+        self.assertEqual(
+            stub["/opt/burrow/bin/burrow-agent-host-install"], ("0755", agents.install_script())
+        )
 
     def test_agent_host_env_is_0600_and_carries_the_same_token_as_core(self):
         perms, text = self.files[agents.HOST_ENV_PATH]
@@ -619,7 +646,6 @@ class PackagingTest(unittest.TestCase):
 
     def test_embedded_texts_equal_the_agent_host_files(self):
         for name, path in (
-            ("VERSIONS_ENV", "versions.env"),
             ("SUDOERS", "packaging/sudoers-burrow-agents"),
             ("HOST_UNIT", "packaging/burrow-agent-host.service"),
             ("AGENT_TEMPLATE_UNIT", "packaging/burrow-agent@.service"),

@@ -84,6 +84,27 @@ with open(log_path, "a") as h:
         "override": snap("/opt/burrow/compose.override.yaml"),
     }) + "\n")
 if os.path.basename(sys.argv[0]) == "systemctl":
+    if argv[:1] == ["is-active"]:
+        # "host_active": a string, or a list consumed one answer per call.
+        answers = world.get("host_active", "active")
+        if isinstance(answers, list):
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            with open(world_path, "w") as h:
+                json.dump(world, h)
+        else:
+            answer = answers
+        sys.stdout.write(answer + "\n")
+        sys.exit(0 if answer == "active" else 3)
+    if argv[:1] == ["list-units"]:
+        # "agent_units": the active burrow-agent@ units; "list_fails": rc 1.
+        if world.get("list_fails"):
+            sys.stderr.write("Failed to connect to bus\n")
+            sys.exit(1)
+        for unit in world.get("agent_units", []):
+            sys.stdout.write(f"{unit} loaded active running Burrow agent\n")
+        sys.exit(0)
+    if argv[:1] == ["restart"] and argv[1] in world.get("restart_fails", []):
+        sys.exit(1)
     sys.exit(0)
 images = world["images"]
 def find(ref):
@@ -140,7 +161,50 @@ if argv[0] == "pull":
         images[rid] = remote.pop(rid)  # on disk from now on
         iid = rid
         save()
+    if not iid:
+        sys.stderr.write(world.get("pull_error", "Error response from daemon: manifest unknown") + "\n")
     out("", 0 if iid else 1)
+if argv[0] == "create":
+    # docker create --pull <policy> <ref>: the agent host's copy routine.
+    assert argv[1] == "--pull" and len(argv) == 4, argv
+    iid, _ = find(argv[3])
+    if not iid and argv[2] == "missing":
+        for rid in [k for k, v in world.setdefault("remote", {}).items() if argv[3] in v["refs"]]:
+            images[rid] = world["remote"].pop(rid)
+            iid = rid
+    if not iid:
+        sys.stderr.write("Error: No such image: " + argv[3] + "\n")
+        out("", 1)
+    world.setdefault("containers", {})["ctr-" + iid] = iid
+    save()
+    out("ctr-" + iid + "\n")
+if argv[0] == "cp":
+    ctr, _, src = argv[1].partition(":")
+    img = images.get(world.get("containers", {}).get(ctr))
+    if not img or src != "/opt/burrow/agent-host" or img.get("cp_fails"):
+        out("", 1)
+    dest = argv[2]
+    os.makedirs(os.path.join(dest, "src"))
+    os.makedirs(os.path.join(dest, "packaging"))
+    files = {
+        "BUILD_TREE": img["build_tree"] + "\n",
+        "src/main.ts": "// agent host " + img["build_tree"] + "\n",
+        "versions.env": img.get("versions", "NODE_VERSION=" + img["build_tree"][:6] + "\n"),
+        "packaging/burrow-agent-host.service": img.get("unit", world.get("unit", "")),
+        "packaging/install-tools.sh": (
+            # One line per run: the dir it ran from and its versions.env argument.
+            'printf "%s %s\n" "$(dirname "$0")" "$1" >> "$FAKE_LOG.tools"\n'
+            "exit " + str(img.get("tools_rc", 0)) + "\n"
+        ),
+    }
+    for rel, text in files.items():
+        with open(os.path.join(dest, rel), "w") as h:
+            h.write(text)
+    out("")
+if argv[:2] == ["rm", "-f"]:
+    world.get("containers", {}).pop(argv[2], None)
+    save()
+    out(argv[2] + "\n")
 if argv[0] == "run" and "--entrypoint" in argv:
     _, img = find(argv[argv.index("--entrypoint") + 2])
     if not img or img.get("irreversible") is None:
@@ -474,6 +538,7 @@ class UpdaterCase(unittest.TestCase):
             "BURROW_UPDATE_SYSTEMCTL": self.systemctl,
             "BURROW_UPDATE_REGISTRY_URL": f"http://127.0.0.1:{self.registry.port}",
             "BURROW_UPDATE_NOW": str(now),
+            "TZ": "UTC",  # the agent restart window is a local hour
             "FAKE_WORLD": self.world_path,
             "FAKE_LOG": self.log_path,
         }
@@ -2143,7 +2208,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (2, "c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac")
+UPDATER_PIN = (3, "5a85838e7736f0d0d9c838b5805dbcb45db911c64e68c39602adb457ded6011f")
 
 
 class SelfUpdateTest(UpdaterCase):
@@ -2404,6 +2469,526 @@ class PruneOnlyTest(UpdaterCase):
         self.assertIn("disk", status)
 
 
+T1, T2, T3 = "1" * 40, "2" * 40, "3" * 40
+AH_REPO = "registry.example.test/acme/burrow-agent-host"
+AH_UNIT_TEXT = "[Service]\nExecStart=/usr/local/bin/bun run /opt/burrow/agent-host/src/main.ts\n"
+# A setup script as burrow_install rendered it before this updater (agents.py
+# setup_script since the Burrow rename), with a head trimmed to what a test
+# may run: the copy block the updater replaces is exactly as rendered.
+OLD_SETUP_HEAD = f"""#!/bin/sh
+set -eu
+image='{AH_REPO}:stable'
+dest=/opt/burrow/agent-host
+# The daemon ships in the agent-host image, the artefact `contained` runs.
+"""
+
+
+class AgentHostTest(UpdaterCase):
+    """A full_machine install's agent-host files follow core (core task 01a27828 stage 2).
+
+    The fixture is the full_machine layout under the temp root: the daemon
+    (src/main.ts, BUILD_TREE T1), its unit and drop-in, the setup script
+    with its image line, versions.env. The release labels its agent-host
+    tree T2; the registry (the fake docker's "remote") holds
+    <AH_REPO>:tree-T2 whose copied BUILD_TREE says T2.
+    """
+
+    def setUp(self):
+        super().setUp()
+        ah = self.p("/opt/burrow/agent-host")
+        self.write(ah + "/src/main.ts", "// agent host T1\n")
+        self.write(ah + "/BUILD_TREE", T1 + "\n")
+        self.write(ah + "/packaging/burrow-agent-host.service", AH_UNIT_TEXT)
+        self.write(self.p(upd.AH_UNIT), AH_UNIT_TEXT)
+        self.dropin = self.p(upd.AH_UNIT + ".d/10-full-machine.conf")
+        self.write(self.dropin, "[Unit]\nRequires=burrow-agent-host-setup.service\n")
+        self.write(self.p(upd.AH_VERSIONS), "NODE_VERSION=old\n")
+        self.write(self.p(upd.AH_SETUP), self.old_setup("missing", pull_line=True))
+        os.chmod(self.p(upd.AH_SETUP), 0o755)
+        self.world["unit"] = AH_UNIT_TEXT
+        self.world["remote"] = {"id-ah2": self.ah_image(T2)}
+        self.save_world()
+        _, self.rel = self.release({upd.AH_TREE_LABEL: T2})
+
+    # -- fixture helpers -------------------------------------------------------
+
+    def ah_image(self, tree, label=None, **extra):
+        img = image(f"{AH_REPO}:tree-{label or tree}", None)
+        img.update(build_tree=tree, **extra)
+        return img
+
+    def old_setup(self, pull, pull_line):
+        refresh = upd._OLD_PULL if pull_line else ""
+        return OLD_SETUP_HEAD + refresh + upd._OLD_TAIL.format(pull)
+
+    def release(self, labels):
+        """Publish a core release labelled ``labels``; its image is remote."""
+        rel = self.registry.publish("core-stable", labels)
+        ref = f"{REPO}@{rel['index']}"
+        self.rel_id = "id-rel-" + rel["index"][-8:]
+        self.world.setdefault("remote", {})[self.rel_id] = image(ref, "re1ea5e")
+        self.save_world()
+        return rel, ref
+
+    def make_current(self):
+        """Core already runs the release (up_to_date on the next run)."""
+        self.world["images"][self.rel_id] = self.world["remote"].pop(self.rel_id)
+        self.world["running"] = self.rel_id
+        self.save_world()
+
+    def update(self, **kw):
+        env = {"BURROW_UPDATE_AGENT_HOST_POLL_S": "0"}
+        env.update(kw.pop("extra_env", {}))
+        return self.run_updater(extra_env=env, **kw)
+
+    def build_tree(self, suffix=""):
+        return (self.read(self.p("/opt/burrow/agent-host" + suffix + "/BUILD_TREE")) or "").strip()
+
+    def systemctl_calls(self, verb):
+        return [
+            c["argv"] for c in self.calls() if c["tool"] == "systemctl" and c["argv"][0] == verb
+        ]
+
+    def host_restarts(self):
+        return [a for a in self.systemctl_calls("restart") if a == ["restart", upd.AH_SERVICE]]
+
+    def tools_runs(self):
+        return (self.read(self.log_path + ".tools") or "").splitlines()
+
+    # -- the refresh -----------------------------------------------------------
+
+    def test_stale_host_is_refreshed_and_only_the_host_service_restarts(self):
+        status = self.update()
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual(self.build_tree(), T2)
+        self.assertEqual(self.build_tree(".previous"), T1)
+        self.assertEqual(self.host_restarts(), [["restart", upd.AH_SERVICE]])
+        # No native agent is touched: no burrow-agent@ unit in any systemctl argv.
+        sysargv = [" ".join(c["argv"]) for c in self.calls() if c["tool"] == "systemctl"]
+        self.assertFalse([a for a in sysargv if "burrow-agent@" in a], sysargv)
+        ah = status["agent_host"]
+        self.assertEqual(
+            {k: ah[k] for k in ("result", "tree", "previous_tree", "expected", "error")},
+            {"result": "refreshed", "tree": T2, "previous_tree": T1, "expected": T2,
+             "error": None},
+        )  # fmt: skip
+        self.assertEqual(ah["agents_restart_pending"], T2)
+        self.assertEqual(ah["refreshed_at"], upd.iso(1_000_000))
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertEqual(self.read(self.p(upd.AH_VERSIONS)), "NODE_VERSION=222222\n")
+        self.assertEqual(
+            self.tools_runs(),
+            [f"{self.p('/opt/burrow/agent-host.incoming/packaging')} {self.p(upd.AH_VERSIONS)}"],
+        )
+        self.assertEqual(self.read(self.p(upd.AH_INSTALL)), upd.AGENT_HOST_INSTALL_SH)
+        # Every docker argv of the run, the routine's included, passes db_safe.
+        argvs = [c["argv"] for c in self.calls() if c["tool"] == "docker"]
+        self.assertIn(["pull", f"{AH_REPO}:tree-{T2}"], argvs)
+        self.assertIn(["create", "--pull", "never", f"{AH_REPO}:tree-{T2}"], argvs)
+        with mock.patch.object(upd, "_AGENT_HOST_REPO", AH_REPO):
+            for argv in argvs:
+                self.assertTrue(upd.db_safe(argv, REPO), argv)
+        # The drop-in is never touched; the unit is unchanged (same bytes).
+        self.assertEqual(self.systemctl_calls("daemon-reload"), [])
+        self.assertTrue(os.path.isfile(self.dropin))
+
+    def test_a_current_host_is_not_touched_on_any_run(self):
+        # THE TEMPTING WRONG IMPLEMENTATION (restart on every run) fails here.
+        self.write(self.p("/opt/burrow/agent-host/BUILD_TREE"), T2 + "\n")
+        for now in (1_000_000, 1_004_000, 1_008_000):  # a switch, then up_to_date twice
+            status = self.update(now=now)
+            self.assertIn(status["last_result"], ("ok", "up_to_date"))
+            self.assertEqual(status["agent_host"]["result"], "current")
+        self.assertEqual(self.host_restarts(), [])
+        self.assertEqual(self.systemctl_calls("is-active"), [])
+        docker = [c["argv"] for c in self.calls() if c["tool"] == "docker"]
+        self.assertFalse([a for a in docker if AH_REPO in " ".join(a)], docker)
+        self.assertEqual(self.calls(["create"]) + self.calls(["cp"]), [])
+        self.assertEqual(self.tools_runs(), [])
+        # A current run still pins the tree for the next boot (stage 3).
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertEqual(
+            self.read(self.p(upd.AH_SETUP)),
+            upd.rewrite_setup_script(self.old_setup("missing", True)),
+        )
+        self.assertTrue(status["agent_host"]["setup_rewritten"])
+        self.assertIsNone(status["agent_host"]["agents_restart_pending"])
+
+    def test_a_current_run_writes_a_missing_tree_file_without_a_restart(self):
+        # A run that died after the daemon restart left the tree file and the
+        # setup script unwritten; the next (current) run writes both.
+        self.write(self.p("/opt/burrow/agent-host/BUILD_TREE"), T2 + "\n")
+        self.make_current()
+        self.assertIsNone(self.read(self.p(upd.AH_TREE_FILE)))
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "current")
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertIn(f"exec sh {upd.AH_INSTALL} ", self.read(self.p(upd.AH_SETUP)))
+        self.assertTrue(status["agent_host"]["setup_rewritten"])
+        self.assertEqual(self.host_restarts(), [])
+        self.assertEqual(self.systemctl_calls("is-active"), [])
+        self.write(self.p(upd.AH_TREE_FILE), T1 + "\n")  # stale
+        self.update(now=1_004_000)
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.assertEqual(self.host_restarts(), [])
+
+    def test_an_unmatched_setup_script_reports_setup_rewritten_false(self):
+        hand = self.old_setup("missing", True) + "echo hand edited\n"
+        self.write(self.p(upd.AH_SETUP), hand)
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertIs(status["agent_host"]["setup_rewritten"], False)
+        self.assertEqual(self.read(self.p(upd.AH_SETUP)), hand)  # a root boot script left alone
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+
+    def test_an_install_without_build_tree_is_refreshed(self):
+        os.unlink(self.p("/opt/burrow/agent-host/BUILD_TREE"))  # every install before v3
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertEqual(status["agent_host"]["previous_tree"], "unknown")
+        self.assertEqual(self.build_tree(), T2)
+        self.assertEqual(len(self.host_restarts()), 1)
+
+    def test_a_refresh_is_retried_on_an_up_to_date_run(self):
+        self.make_current()
+        remote = self.world["remote"].pop("id-ah2")
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["last_result"], "up_to_date")
+        self.assertEqual(status["agent_host"]["result"], "image_missing")
+        self.assertIn("manifest unknown", status["agent_host"]["error"])
+        self.assertEqual(self.build_tree(), T1)
+        self.assertEqual(self.host_restarts(), [])
+        self.assertEqual(self.calls(["create"]), [])
+        world = self.load_world()
+        world["remote"]["id-ah2"] = remote  # the tag is published later
+        self.world = world
+        self.save_world()
+        status = self.update(now=1_004_000)
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertEqual(self.build_tree(), T2)
+
+    def test_a_copy_whose_build_tree_is_not_the_label_is_refused(self):
+        self.world["remote"]["id-ah2"] = self.ah_image(T3, label=T2)
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["last_result"], "ok")  # core is not affected
+        self.assertEqual(status["agent_host"]["result"], "tree_mismatch")
+        self.assertEqual(
+            status["agent_host"]["error"], "copied tree did not match the release label"
+        )
+        self.assertEqual(self.build_tree(), T1)
+        self.assertFalse(os.path.exists(self.p("/opt/burrow/agent-host.incoming")))
+        self.assertFalse(os.path.exists(self.p("/opt/burrow/agent-host.previous")))
+        self.assertEqual(self.host_restarts(), [])
+        self.assertEqual(self.tools_runs(), [])
+        self.assertEqual(self.read(self.p(upd.AH_VERSIONS)), "NODE_VERSION=old\n")
+
+    def test_failed_tools_install_swaps_nothing(self):
+        self.world["remote"]["id-ah2"] = self.ah_image(T2, tools_rc=1)
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "tools_failed")
+        self.assertEqual(self.build_tree(), T1)
+        self.assertEqual(self.read(self.p(upd.AH_VERSIONS)), "NODE_VERSION=old\n")
+        self.assertEqual(self.host_restarts(), [])
+
+    def test_a_daemon_that_does_not_come_up_is_rolled_back(self):
+        new_unit = AH_UNIT_TEXT + "Environment=NEW=1\n"
+        self.world["remote"]["id-ah2"] = self.ah_image(T2, unit=new_unit)
+        # Active once, then failed: the streak of three is never reached. After
+        # the rollback's restart it is active again.
+        self.world["host_active"] = ["active", "failed"] * 10 + ["active"] * 3
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["last_result"], "ok")
+        ah = status["agent_host"]
+        self.assertEqual(ah["result"], "rolled_back")
+        self.assertEqual(ah["tree"], T1)
+        self.assertEqual(ah["bad_tree"], T2)
+        self.assertIsNone(ah["agents_restart_pending"])
+        self.assertEqual(self.build_tree(), T1)
+        self.assertFalse(os.path.exists(self.p("/opt/burrow/agent-host.previous")))
+        self.assertEqual(len(self.host_restarts()), 2)
+        self.assertEqual(self.read(self.p(upd.AH_UNIT)), AH_UNIT_TEXT)  # put back
+        self.assertEqual(len(self.systemctl_calls("daemon-reload")), 2)
+        self.assertEqual(self.read(self.p(upd.AH_VERSIONS)), "NODE_VERSION=old\n")
+        self.assertIsNone(self.read(self.p(upd.AH_TREE_FILE)))
+        # The same tree is not tried again (no restart every hour) ...
+        world = self.load_world()
+        world["host_active"] = "active"
+        self.world = world
+        self.save_world()
+        status = self.update(now=1_004_000)
+        self.assertEqual(status["agent_host"]["result"], "skipped_bad_tree")
+        self.assertEqual(len(self.host_restarts()), 2)
+        # ... until the release names another one.
+        self.world = self.load_world()
+        self.world["remote"]["id-ah3"] = self.ah_image(T3)
+        self.save_world()
+        self.registry.tags = {}
+        self.release({upd.AH_TREE_LABEL: T3})
+        status = self.update(now=1_008_000)
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertEqual(self.build_tree(), T3)
+
+    def test_a_changed_unit_is_installed_and_reloaded(self):
+        new_unit = AH_UNIT_TEXT + "Environment=NEW=1\n"
+        self.world["remote"]["id-ah2"] = self.ah_image(T2, unit=new_unit)
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertEqual(self.read(self.p(upd.AH_UNIT)), new_unit)
+        self.assertEqual(self.systemctl_calls("daemon-reload"), [["daemon-reload"]])
+        self.assertEqual(
+            self.read(self.dropin), "[Unit]\nRequires=burrow-agent-host-setup.service\n"
+        )
+
+    def test_not_full_machine_is_left_alone(self):
+        for missing in ("/opt/burrow/agent-host/src/main.ts", upd.AH_UNIT):
+            with self.subTest(missing=missing):
+                self.fresh()
+                os.unlink(self.p(missing))
+                status = self.update()
+                self.assertEqual(status["last_result"], "ok")
+                self.assertNotIn("agent_host", status)
+                self.assertEqual(self.host_restarts(), [])
+                self.assertEqual(self.build_tree(), T1)
+
+    def fresh(self):
+        self.registry.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.setUp()
+
+    def test_no_agent_host_action_when_core_does_not_switch(self):
+        cases = {
+            "core unhealthy, rolled back": lambda: self.world["remote"][self.rel_id].update(
+                health="unhealthy"
+            ),
+            "pinned channel": lambda: self.write_env(env_text(channel="pinned")),
+            "auto update off": lambda: self.drop("settings.json", {"auto_update": False}),
+            "meeting live": lambda: self.world.update(psql=[[0, "1"]]),
+        }
+        for name, arrange in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                arrange()
+                self.save_world()
+                status = self.update()
+                self.assertNotEqual(status["last_result"], "ok")
+                self.assertNotIn("agent_host", status)
+                self.assertEqual(self.build_tree(), T1)
+                self.assertEqual(self.host_restarts(), [])
+                self.assertEqual(self.calls(["create"]), [])
+
+    def test_a_check_request_does_not_refresh(self):
+        self.make_current()
+        self.request("check")
+        status = self.update(mode="path")
+        self.assertEqual(status["last_result"], "up_to_date")
+        self.assertNotIn("agent_host", status)
+        self.assertEqual(self.build_tree(), T1)
+
+    def test_no_label_or_no_image_line_touches_nothing(self):
+        for name in ("no label", "no image line", "digest-pinned image"):
+            with self.subTest(name):
+                self.fresh()
+                if name == "no label":
+                    self.registry.tags = {}
+                    self.release({upd.REVISION_LABEL: "x"})
+                elif name == "no image line":
+                    self.write(self.p(upd.AH_SETUP), "#!/bin/sh\n")
+                else:
+                    self.write(
+                        self.p(upd.AH_SETUP),
+                        self.old_setup("missing", True).replace(
+                            f"{AH_REPO}:stable", f"{AH_REPO}@{D_NEW}"
+                        ),
+                    )
+                status = self.update()
+                self.assertEqual(status["last_result"], "ok")
+                want = "no_label" if name == "no label" else "no_image"
+                self.assertEqual(status["agent_host"]["result"], want)
+                self.assertEqual(self.calls(["pull", f"{AH_REPO}:tree-{T2}"]), [])
+                self.assertEqual(self.host_restarts(), [])
+
+    def test_low_disk_pulls_nothing(self):
+        self.make_current()
+        status = self.update(extra_env={"BURROW_UPDATE_FREE_BYTES": "1"})
+        self.assertEqual(status["agent_host"]["result"], "low_disk")
+        self.assertEqual(self.calls(["pull"]), [])
+
+    # -- a reboot after the refresh ---------------------------------------------
+
+    def boot(self, extra=None):
+        """Run the install's setup script as its boot unit would, against the
+        temp root (its absolute /opt/burrow/bin paths pointed there)."""
+        text = self.read(self.p(upd.AH_SETUP))
+        text = text.replace("/opt/burrow/bin/", self.p("/opt/burrow/bin/"))
+        script = os.path.join(self.tmp, "boot-setup")
+        with open(script, "w") as h:
+            h.write(text)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "BURROW_UPDATE_ROOT": self.root,
+            "BURROW_UPDATE_DOCKER": self.docker,
+            "FAKE_WORLD": self.world_path,
+            "FAKE_LOG": self.log_path,
+        }
+        env.update(extra or {})
+        return subprocess.run(
+            ["/bin/sh", script], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
+
+    def test_a_reboot_after_a_refresh_keeps_the_refreshed_tree(self):
+        # The floating tag still names the OLD build (T1) on the host.
+        self.world["images"]["id-ah1"] = self.ah_image(T1)
+        self.world["images"]["id-ah1"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        setup = self.read(self.p(upd.AH_SETUP))
+        self.assertTrue(setup.endswith(upd.setup_script_tail("always")), setup)
+        self.assertTrue(setup.startswith(OLD_SETUP_HEAD), setup)
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T2)
+        boot_creates = [c["argv"] for c in self.calls(["create"])]
+        self.assertEqual(boot_creates[-1], ["create", "--pull", "missing", f"{AH_REPO}:tree-{T2}"])
+        # Positive control: without the tree file the same boot installs the
+        # floating tag, which is what an un-refreshed install's reboot does.
+        os.unlink(self.p(upd.AH_TREE_FILE))
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T1)
+
+    def test_a_reboot_keeps_the_refreshed_tree_when_the_floating_tag_moves_on(self):
+        # The floating tag names T1 here only while the updater runs; it then
+        # moves to T3 in the registry, so "kept T2" differs from "fell back".
+        self.world["images"]["id-ah1"] = self.ah_image(T1)
+        self.world["images"]["id-ah1"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        status = self.update()
+        self.assertEqual(status["agent_host"]["result"], "refreshed")
+        self.assertEqual(self.read(self.p(upd.AH_TREE_FILE)), T2 + "\n")
+        self.world = self.load_world()
+        self.world["images"]["id-ah1"]["refs"] = []
+        self.world["remote"]["id-ah3"] = self.ah_image(T3)
+        self.world["remote"]["id-ah3"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        before = len(self.calls())
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T2)
+        boot = [c["argv"] for c in self.calls()[before:] if c["tool"] == "docker"]
+        self.assertIn(["create", "--pull", "missing", f"{AH_REPO}:tree-{T2}"], boot)
+        self.assertFalse([a for a in boot if f"{AH_REPO}:stable" in a], boot)
+        # Control: without the tree file the same boot installs T3.
+        os.unlink(self.p(upd.AH_TREE_FILE))
+        before = len(self.calls())
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T3)
+        boot = [c["argv"] for c in self.calls()[before:] if c["tool"] == "docker"]
+        self.assertIn(["pull", f"{AH_REPO}:stable"], boot)
+
+    def test_a_boot_whose_tree_image_is_gone_falls_back_to_the_floating_tag(self):
+        self.world["images"]["id-ah1"] = self.ah_image(T1)
+        self.world["images"]["id-ah1"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        self.write(self.p(upd.AH_TREE_FILE), T3 + "\n")  # no such image anywhere
+        self.write(self.p(upd.AH_SETUP), OLD_SETUP_HEAD + upd.setup_script_tail("always"))
+        upd_root = {"BURROW_UPDATE_ROOT": self.root}
+        with mock.patch.dict(os.environ, upd_root):
+            upd.write_agent_host_install()
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.build_tree(), T1)
+
+    def test_a_boot_with_no_routine_has_the_updater_write_it(self):
+        # A full-updater render ships no routine file: the setup script has
+        # bin/burrow-update write it (--write-agent-host-install).
+        self.world["images"]["id-ah1"] = self.ah_image(T1)
+        self.world["images"]["id-ah1"]["refs"] = [f"{AH_REPO}:stable"]
+        self.save_world()
+        os.makedirs(self.p("/opt/burrow/bin"), exist_ok=True)
+        launcher = self.p(upd.UPDATER_PATH)
+        with open(launcher, "w") as h:
+            h.write(f'#!/bin/sh\nexec {sys.executable} -I {UPDATER} "$@"\n')
+        os.chmod(launcher, 0o755)
+        self.write(self.p(upd.AH_SETUP), OLD_SETUP_HEAD + upd.setup_script_tail("never"))
+        self.assertFalse(os.path.exists(self.p(upd.AH_INSTALL)))
+        proc = self.boot()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.read(self.p(upd.AH_INSTALL)), upd.AGENT_HOST_INSTALL_SH)
+        self.assertEqual(self.build_tree(), T1)
+        self.assertEqual(self.calls(["pull"]), [])  # never: a preloaded install
+
+    # -- the setup script rewrite -----------------------------------------------
+
+    def test_rewrite_turns_every_rendered_shape_into_the_current_render(self):
+        for preloaded in (False, True):
+            with self.subTest(preloaded=preloaded):
+                current = render_setup_script(preloaded)
+                pull = "never" if preloaded else "always"
+                tail = upd.setup_script_tail(pull)
+                self.assertTrue(current.endswith(tail))
+                head = current[: -len(tail)]
+                old = head + (
+                    upd._OLD_PULL + upd._OLD_TAIL.format("missing")
+                    if not preloaded
+                    else upd._OLD_TAIL.format("never")
+                )
+                self.assertEqual(upd.rewrite_setup_script(old), current)
+                self.assertIsNone(upd.rewrite_setup_script(current))  # already current
+                # The pre-pull shape (--pull missing alone) is upgraded to pull first.
+                if not preloaded:
+                    old = head + upd._OLD_TAIL.format("missing")
+                    self.assertEqual(upd.rewrite_setup_script(old), current)
+        # Anything else is left alone.
+        self.assertIsNone(upd.rewrite_setup_script("#!/bin/sh\necho hand edited\n"))
+        self.assertIsNone(upd.rewrite_setup_script(None))
+
+    def test_db_safe_lets_a_pull_name_only_the_agent_host_tree_tag(self):
+        with mock.patch.object(upd, "_AGENT_HOST_REPO", AH_REPO):
+            self.assertTrue(upd.db_safe(["pull", f"{AH_REPO}:tree-{T2}"], REPO))
+            for bad in (f"{AH_REPO}:stable", f"{AH_REPO}:tree-abc", f"{AH_REPO}@{D_NEW}"):
+                self.assertFalse(upd.db_safe(["pull", bad], REPO), bad)
+        self.assertFalse(upd.db_safe(["pull", f"{AH_REPO}:tree-{T2}"], REPO))  # before it is read
+
+    def test_agent_units_do_not_follow_the_host_service(self):
+        # Why restarting burrow-agent-host.service leaves agents running: in
+        # systemd only PartOf=, BindsTo= or Requires= on a unit propagate its
+        # restart or stop, and neither the agent template nor the per-agent
+        # drop-in the daemon writes names the host service.
+        from burrow_install import agents
+
+        units = os.path.join(REPO_ROOT, "services", "agent-host", "src", "units.ts")
+        with open(units, encoding="utf-8") as h:
+            units_ts = h.read()
+        for text in (agents.AGENT_TEMPLATE_UNIT, units_ts):
+            for line in text.splitlines():
+                if re.match(r"\s*\"?(PartOf|BindsTo|Requires|Requisite)=", line):
+                    self.assertNotIn("burrow-agent-host", line)
+        self.assertNotIn("burrow-agent-host.service", agents.AGENT_TEMPLATE_UNIT)
+        # Positive control: the host unit's own drop-in does use Requires=.
+        self.assertIn("Requires=", agents.host_unit_dropin(droplet_plan()))
+
+
+def render_setup_script(preloaded):
+    from burrow_install import agents
+
+    plan = droplet_plan()
+    plan.images_preloaded = preloaded
+    return agents.setup_script(plan, f"{AH_REPO}:stable")
+
+
+def droplet_plan():
+    from burrow_install.render import plan as make_plan
+
+    return make_plan(valid(load(DROPLET)))
+
+
 class AtomicWriteTest(unittest.TestCase):
     def test_a_failed_atomic_write_leaves_no_temp_file(self):
         # A full disk (ENOSPC) injected at each step of the write path, not a
@@ -2437,6 +3022,190 @@ class AtomicWriteTest(unittest.TestCase):
         with open(os.path.join(tmp, "meta.json")) as h:
             self.assertEqual(h.read(), "new\n")
         self.assertEqual(sorted(os.listdir(tmp)), ["compose.override.yaml", "meta.json"])
+
+
+def at(hour, minute=0, day=12):
+    """BURROW_UPDATE_NOW for ``hour:minute`` UTC (run_updater sets TZ=UTC)."""
+    return (day - 1) * 86400 + hour * 3600 + minute * 60
+
+
+AGENT_UNITS = ["burrow-agent@a1.service", "burrow-agent@b2.service"]
+
+
+class AgentRestartTest(UpdaterCase):
+    """Native agents restart once per refreshed agent-host tree, in a quiet window
+    (core task 01a27828 stage 3).
+
+    The fixture: core already runs the channel release (every timer run is
+    up_to_date), status.json carries agent_host.agents_restart_pending = T2
+    as a refresh leaves it, AGENT_RESTART_HOUR is the default 4 (window
+    04:00-06:59), and the fake systemctl lists two active agent units.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.registry.tags = {"core-stable": D_OLD}
+        self.world["agent_units"] = list(AGENT_UNITS)
+        self.save_world()
+        self.seed(agents_restart_pending=T2)
+
+    def seed(self, **agent_host):
+        status = json.loads(upd.initial_status("stable", True))
+        status["agent_host"] = {"result": "refreshed", "tree": T2, **agent_host}
+        self.write(self.p(upd.STATE + "/status.json"), json.dumps(status))
+
+    def agent_restarts(self):
+        return [
+            c["argv"][1] for c in self.calls()
+            if c["tool"] == "systemctl" and c["argv"][:1] == ["restart"]
+        ]  # fmt: skip
+
+    def list_calls(self):
+        return [
+            c for c in self.calls() if c["tool"] == "systemctl" and c["argv"][0] == "list-units"
+        ]
+
+    def test_a_timer_run_outside_the_window_restarts_nothing(self):
+        # THE TEMPTING WRONG IMPLEMENTATION (ignore the window) fails here.
+        for now in (at(13), at(3, 59), at(7), at(23, 30)):
+            status = self.run_updater(now=now)
+            self.assertEqual(status["last_result"], "up_to_date")
+            self.assertEqual(status["agent_host"]["agents_restart_pending"], T2, now)
+        self.assertEqual(self.agent_restarts(), [])
+        self.assertEqual(self.list_calls(), [])
+
+    def test_in_the_window_each_active_unit_restarts_exactly_once(self):
+        status = self.run_updater(now=at(5, 10))
+        self.assertEqual(status["last_result"], "up_to_date")  # core's result untouched
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+        self.assertEqual(
+            self.list_calls()[0]["argv"],
+            ["list-units", "burrow-agent@*.service", "--state=active", "--plain", "--no-legend"],
+        )
+        ah = status["agent_host"]
+        self.assertIsNone(ah["agents_restart_pending"])
+        self.assertEqual(ah["agents_restarted_tree"], T2)
+        self.assertEqual(ah["agents_restarted"], 2)
+        self.assertEqual(ah["agents_restarted_at"], upd.iso(at(5, 10)))
+        self.assertEqual(ah["agents_restart_failed"], [])
+        # The next in-window run, and the one after the window opened again: nothing.
+        self.run_updater(now=at(6, 10))
+        self.run_updater(now=at(4, 5, day=13))
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+        self.assertEqual(len(self.list_calls()), 1)
+
+    def test_the_same_tree_pending_again_restarts_nothing(self):
+        self.seed(agents_restart_pending=T2, agents_restarted_tree=T2)
+        status = self.run_updater(now=at(5))
+        self.assertIsNone(status["agent_host"]["agents_restart_pending"])
+        self.assertEqual(self.agent_restarts(), [])
+        self.assertEqual(self.list_calls(), [])
+        self.seed(agents_restart_pending=T3, agents_restarted_tree=T2)  # a new tree does
+        self.assertEqual(self.run_updater(now=at(5))["agent_host"]["agents_restarted_tree"], T3)
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_a_live_meeting_defers_the_restart_and_keeps_pending(self):
+        for answer in ([0, "1"], [2, ""]):  # live, and unknowable
+            with self.subTest(answer=answer):
+                self.world = self.load_world()
+                self.world["psql"] = [answer]
+                self.save_world()
+                status = self.run_updater(now=at(4, 20))
+                self.assertEqual(status["last_result"], "up_to_date")
+                self.assertIsNone(status["deferred_since"])
+                self.assertEqual(status["agent_host"]["agents_restart_pending"], T2)
+                self.assertEqual(self.agent_restarts(), [])
+                self.assertEqual(self.list_calls(), [])
+        self.world = self.load_world()
+        self.world["psql"] = [[0, "0"]]
+        self.save_world()
+        self.run_updater(now=at(5, 10))
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_one_failed_unit_does_not_stop_the_others(self):
+        units = ["burrow-agent@a1.service", "burrow-agent@b2.service", "burrow-agent@c3.service"]
+        self.world.update(agent_units=units, restart_fails=[units[0]])
+        self.save_world()
+        ah = self.run_updater(now=at(5))["agent_host"]
+        self.assertEqual(self.agent_restarts(), units)
+        self.assertEqual(ah["agents_restart_failed"], [units[0]])
+        self.assertEqual(ah["agents_restarted"], 2)
+        self.assertIsNone(ah["agents_restart_pending"])  # the list was read
+
+    def test_an_unreadable_unit_list_keeps_pending(self):
+        self.world["list_fails"] = True
+        self.save_world()
+        ah = self.run_updater(now=at(5))["agent_host"]
+        self.assertEqual(ah["agents_restart_pending"], T2)
+        self.assertIn("Failed to connect", ah["agents_restart_error"])
+        self.assertEqual(self.agent_restarts(), [])
+        self.world = self.load_world()
+        self.world["list_fails"] = False
+        self.save_world()
+        ah = self.run_updater(now=at(5, 30))["agent_host"]
+        self.assertIsNone(ah["agents_restart_error"])
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_nothing_pending_makes_no_list_call(self):
+        for agent_host in ({"agents_restart_pending": None}, None):
+            with self.subTest(agent_host=agent_host):
+                if agent_host is None:
+                    self.write(
+                        self.p(upd.STATE + "/status.json"), upd.initial_status("stable", True)
+                    )
+                else:
+                    self.seed(**agent_host)
+                status = self.run_updater(now=at(5))
+                self.assertEqual(status["last_result"], "up_to_date")
+                self.assertEqual(self.list_calls(), [])
+                self.assertEqual(self.agent_restarts(), [])
+                self.assertEqual(status.get("agent_host") is None, agent_host is None)
+
+    def test_update_now_never_restarts_agents(self):
+        for now in (at(5), at(13)):  # inside, and outside, the window
+            self.request("update", request_id=f"r{now}")
+            status = self.run_updater(mode="path", now=now)
+            self.assertEqual(status["last_request"]["request_id"], f"r{now}")
+            self.assertEqual(status["agent_host"]["agents_restart_pending"], T2)
+        self.assertEqual(self.agent_restarts(), [])
+        self.assertEqual(self.list_calls(), [])
+
+    def test_agents_restart_after_a_core_switch_in_the_window(self):
+        self.registry.tags = {"core-stable": D_NEW}
+        status = self.run_updater(now=at(4, 1))
+        self.assertEqual(status["last_result"], "ok")
+        self.assertEqual(len(self.compose_ups()), 1)
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_agent_restart_hour_moves_and_wraps_the_window(self):
+        self.write_env(env_text() + "AGENT_RESTART_HOUR=23\n")
+        for now, restarts in ((at(22, 59), 0), (at(2), 0), (at(1, 59), 2)):
+            with self.subTest(now=now):
+                self.seed(agents_restart_pending=T2)
+                self.run_updater(now=now)
+                self.assertEqual(len(self.agent_restarts()), restarts)
+
+    def test_agent_restart_hour_out_of_range_is_a_config_error(self):
+        def load(value):
+            self.write_env(env_text() + f"AGENT_RESTART_HOUR={value}\n")
+            with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+                return upd.load_config()["restart_hour"]
+
+        for value in ("24", "-1", "x", "4.5", "007"):
+            with self.subTest(value=value), self.assertRaises(upd.ConfigError):
+                load(value)
+        self.assertEqual([load(v) for v in ("0", "23", "04", "")], [0, 23, 4, 4])
+        self.write_env(env_text())
+        with mock.patch.dict(os.environ, {"BURROW_UPDATE_ROOT": self.root}):
+            self.assertEqual(upd.load_config()["restart_hour"], 4)  # absent: the default
+        self.write_env(env_text() + "AGENT_RESTART_HOUR=24\n")
+        proc = subprocess.run(
+            [sys.executable, "-I", UPDATER, "--self-test"],
+            env={"PATH": os.environ.get("PATH", ""), "BURROW_UPDATE_ROOT": self.root},
+            capture_output=True, text=True, timeout=60, check=False,
+        )  # fmt: skip
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("AGENT_RESTART_HOUR", proc.stderr)
 
 
 class ScriptHygieneTest(unittest.TestCase):

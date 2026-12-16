@@ -26,7 +26,7 @@ REPO = os.path.dirname(os.path.dirname(INSTALLER))
 sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
-from burrow_install import host_files, templates  # noqa: E402
+from burrow_install import agents, host_files, templates  # noqa: E402
 from burrow_install.manifest import load  # noqa: E402
 from burrow_install.render import RenderError, build  # noqa: E402
 from burrow_install.validate import validate  # noqa: E402
@@ -251,7 +251,14 @@ class FetchModeRender(unittest.TestCase):
                 self.assertNotIn(dest, self.fetch, "a fetched entry must leave write_files")
         # Everything else is unchanged, except the new script and the stack unit.
         rest_inline = {p: v for p, v in self.inline.items() if p not in bundled}
-        rest_fetch = {p: v for p, v in self.fetch.items() if p not in (FETCH_PATH, RETRY_UNIT_PATH)}
+        # And the agent host's copy routine: the full updater inline writes it
+        # at boot, a fetched one cannot until it is fetched (task 01a27828).
+        routine = f"{templates.INSTALL_ROOT}/bin/{agents.INSTALL_SCRIPT}"
+        self.assertEqual(self.fetch[routine][0], agents.install_script())
+        self.assertNotIn(routine, self.inline)
+        rest_fetch = {
+            p: v for p, v in self.fetch.items() if p not in (FETCH_PATH, RETRY_UNIT_PATH, routine)
+        }
         self.assertEqual(sorted(rest_inline), sorted(rest_fetch))
         for path in rest_inline:
             # Secret files (0600) hold values generated per render; never diffed.
@@ -805,7 +812,6 @@ class HostedFetchScriptRun(FetchScriptRun):
                 f"{root}/bin/burrow-migrate",
                 f"{root}/bin/burrow-backup",
                 f"{root}/bin/burrow-restore-drill",
-                "/etc/burrow-agent-host/versions.env",
                 "/etc/sudoers.d/burrow-agents",
                 "/etc/systemd/system/burrow-agent-host.service",
                 "/etc/systemd/system/burrow-agent@.service",
@@ -1063,6 +1069,12 @@ class GateAndResolution(unittest.TestCase):
             self.assertEqual(with_ref.pop(updater)[0], stub)
             full = write_files(inline)
             self.assertEqual(full.pop(updater)[0], templates.updater_script())
+            # The stub cannot write the agent host's copy routine at boot (the
+            # full updater does: --write-agent-host-install), so a stub render
+            # carries it (task 01a27828).
+            routine = f"{templates.INSTALL_ROOT}/bin/{agents.INSTALL_SCRIPT}"
+            self.assertEqual(with_ref.pop(routine)[0], agents.install_script())
+            self.assertNotIn(routine, full)
             self.assertEqual(with_ref, full)
             with (
                 mock.patch.object(host_files, "CORE_REF_FILE", os.path.join(tmp, "absent")),

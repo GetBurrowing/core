@@ -24,32 +24,6 @@ write_files:
       AGENT_HOST_PROFILE=full_machine
       AGENT_HOST_TOKEN=<secret:AGENT_HOST_TOKEN>
       BURROW_CORE_URL=https://burrow-01a0d69d.test
-  - path: "/etc/burrow-agent-host/versions.env"
-    owner: "root:root"
-    permissions: "0644"
-    content: |
-      # Tool versions the agent host installs, in BOTH capability profiles
-      # (core task 01a10322 stage 3). One value per line, NAME=value, no quotes.
-      #
-      #   contained     Dockerfile runs packaging/install-tools.sh against this file.
-      #   full_machine  burrow_install renders this file verbatim into cloud-init
-      #                 user-data (/etc/burrow-agent-host/versions.env), and the host's
-      #                 setup unit runs the same install-tools.sh against it.
-      #
-      # deployment/installer/tests/test_agents_render.py fails if the installer's
-      # copy (burrow_install/agents.py VERSIONS_ENV) differs from this file by a byte.
-      #
-      # Claude Code 2.x needs node >= 22 (npm view @anthropic-ai/claude-code engines),
-      # which neither Debian bookworm nor Ubuntu noble ship, so node is pinned here
-      # and installed from nodejs.org, not apt.
-      NODE_VERSION=22.23.3
-      BUN_VERSION=1.4.2
-      CLAUDE_CODE_VERSION=2.1.295
-      CODEX_VERSION=0.162.0
-      # The pi coding agent: the engine of the openai_compatible harness (core task 01a2337d, ADR 0063), installed with --ignore-scripts.
-      PI_CODING_AGENT_VERSION=1.7.0
-      # burrow-cli v0.27.3 (de01409, PR #74): the OpenClaw channel plugin is pinned at burrow-channel-openclaw 0.9.2; 0.27.2 (cd3800d, PR #73): the Claude Code channel plugin is pinned at 0.5.1; 0.27.1 (fb225f2, PR #72): a Codex agent sees the attachments on a message; 0.27.0 (59830aa, PR #71): remote terminal on by machine default, --no-remote-terminal, Codex parity. v0.26.1 (1b33a4a, PR #70): the Claude channel entry names a burrow launcher that exists (this image installs it outside every agent home) and an entry naming a missing command is rewritten at the next start; v0.26.0 (f8ff080, PR #69): status --json reports each Claude session's real channel state, a live session restarts on a changed token, one watchdog per init; 0.25.0 (d38d83e, PR #68): launch-warnings consent, UTF-8 tmux. v0.24.0 (6f905f1, PR #67): `burrow pi --no-session`, the openai_compatible bridge the sandboxed runner starts; 0.23.0 delivers a Codex turn's backlog as one turn; 0.22.0 added hermes --remote-terminal. v0.21.0 (f2a2a22, PR #63): channel tools are burrow_* (suite_* kept as deprecated aliases) and the Claude Code channel plugin is pinned at 0.5.0 (f55cfb6); 0.20.x moved the Hermes platform key to burrow; 0.19.0 added `watch --host-only`, which the agent host runs to serve the remote terminal; 0.15.0 added --remote-terminal.
-      BURROW_CLI_REF=de01409856cd993f505d92fbd36ffedefad56ad0
   - path: "/etc/burrow-updater/updater.env"
     owner: "root:root"
     permissions: "0644"
@@ -101,7 +75,8 @@ write_files:
   - path: "/etc/systemd/system/burrow-agent-host.service"
     owner: "root:root"
     permissions: "0644"
-    content: |
+    encoding: "gz+b64"
+    content (gz+b64, shown decoded): |
       # Burrow's agent host (core task 01a10322). The same unit in both capability
       # profiles: on full_machine it is a host service, on contained it runs under
       # the agent-host container's systemd.
@@ -140,7 +115,8 @@ write_files:
   - path: "/etc/systemd/system/burrow-agent@.service"
     owner: "root:root"
     permissions: "0644"
-    content: |
+    encoding: "gz+b64"
+    content (gz+b64, shown decoded): |
       # Managed by Burrow's agent host. One instance per native agent; %i is the agent id.
       # The per-agent drop-in in burrow-agent@<id>.service.d/ sets User, Group and paths.
       [Unit]
@@ -272,6 +248,61 @@ write_files:
       	tls internal
       	reverse_proxy core-platform:4000
       }
+  - path: "/opt/burrow/bin/burrow-agent-host-install"
+    owner: "root:root"
+    permissions: "0755"
+    encoding: "gz+b64"
+    content (gz+b64, shown decoded): |
+      #!/bin/sh
+      # Copies Burrow's agent host out of its image into /opt/burrow/agent-host.
+      # One text (burrow_update.py), run by the boot setup script and burrow-update.
+      # Usage: IMAGE always|missing|never [TREE]. TREE, or /etc/burrow-agent-host/tree
+      # at boot, installs <repo>:tree-<TREE> and refuses another BUILD_TREE.
+      # Exit 3 no image, 4 copy failed, 5 BUILD_TREE, 6 tools; else nothing swapped.
+      set -eu
+      r="${BURROW_UPDATE_ROOT:-}"
+      d="${BURROW_UPDATE_DOCKER:-docker}"
+      image="$1" pull="$2" tree="${3:-}" file=""
+      dest="$r/opt/burrow/agent-host"
+      v="$r/etc/burrow-agent-host/versions.env"
+      hex() { [ "${#1}" -eq 40 ] && case "$1" in *[!0-9a-f]*) false ;; esac; }
+      if [ -z "$tree" ] && [ -f "$r/etc/burrow-agent-host/tree" ]; then
+        t="$(head -n 1 "$r/etc/burrow-agent-host/tree" | tr -d '[:space:]')"
+        if hex "$t"; then tree="$t" file=1; fi
+      fi
+      [ -z "$tree" ] || hex "$tree" || exit 2
+      repo="${image%@*}"
+      case "${repo##*/}" in *:*) repo="${repo%:*}" ;; esac
+      mk() {
+        p="$pull"
+        if [ "$p" = always ]; then
+          "$d" pull "$1" >/dev/null || echo "pull failed; using the local $1" >&2
+          p=missing
+        fi
+        "$d" create --pull "$p" "$1"
+      }
+      ref="$image"
+      [ -z "$tree" ] || ref="$repo:tree-$tree"
+      if ! c="$(mk "$ref")"; then
+        [ -n "$file" ] || exit 3
+        tree="" ref="$image"
+        c="$(mk "$ref")" || exit 3
+      fi
+      trap '"$d" rm -f "$c" >/dev/null 2>&1 || true' EXIT
+      i="$dest.incoming"
+      rm -rf "$i"
+      "$d" cp "$c:/opt/burrow/agent-host" "$i" || exit 4
+      [ "$(id -u)" != 0 ] || chown -R root:root "$i"
+      chmod -R go-w,a+rX "$i"
+      if [ -n "$tree" ] && [ "$(head -n 1 "$i/BUILD_TREE" 2>/dev/null)" != "$tree" ]; then
+        rm -rf "$i"
+        exit 5
+      fi
+      if [ -f "$i/versions.env" ]; then mkdir -p "${v%/*}" && cp "$i/versions.env" "$v.t" && mv "$v.t" "$v"; fi
+      sh "$i/packaging/install-tools.sh" "$v" || { rm -rf "$i"; exit 6; }
+      rm -rf "$dest.previous"
+      [ ! -e "$dest" ] || mv "$dest" "$dest.previous"
+      mv "$i" "$dest"
   - path: "/opt/burrow/bin/burrow-agent-host-setup"
     owner: "root:root"
     permissions: "0755"
@@ -291,18 +322,11 @@ write_files:
       # Agents reach core at its public URL, through Caddy on this host.
       grep -q ' burrow-01a0d69d.test$' /etc/hosts || printf '127.0.0.1 burrow-01a0d69d.test\n' >> /etc/hosts
       # The daemon ships in the agent-host image, the artefact `contained` runs.
-      ctr="$(docker create --pull never "$image")"
-      trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
-      rm -rf "$dest.incoming"
-      docker cp "$ctr:/opt/burrow/agent-host" "$dest.incoming"
-      chown -R root:root "$dest.incoming"
-      chmod -R go-w,a+rX "$dest.incoming"
-      rm -rf "$dest"
-      mv "$dest.incoming" "$dest"
       if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
         snap install chromium
       fi
-      sh "$dest/packaging/install-tools.sh" /etc/burrow-agent-host/versions.env
+      [ -f /opt/burrow/bin/burrow-agent-host-install ] || /opt/burrow/bin/burrow-update --write-agent-host-install
+      exec sh /opt/burrow/bin/burrow-agent-host-install "$image" never
   - path: "/opt/burrow/bin/burrow-ca-bundle"
     owner: "root:root"
     permissions: "0755"
@@ -913,7 +937,7 @@ write_files:
       import urllib.parse
 
       SOURCE_URL = "https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py"
-      SHA256 = "c806203f483057c7875668193b58bec5c277d16062d42702397a00e3d3b886ac"
+      SHA256 = "5a85838e7736f0d0d9c838b5805dbcb45db911c64e68c39602adb457ded6011f"
 
       SELF = "/opt/burrow/bin/burrow-update"
       # The status core reads (outbox); the full updater keeps its own copy in state/.
