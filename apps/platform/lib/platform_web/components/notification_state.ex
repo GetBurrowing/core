@@ -422,11 +422,13 @@ defmodule PlatformWeb.Components.NotificationState do
 
   attr :id, :string, required: true, doc: "unique DOM id (the hook needs one)"
   attr :class, :string, default: nil
+  attr :label, :string, default: "Open iOS Settings"
 
   @doc """
   "Open iOS Settings": the OpenNativeSettings hook calls the iOS app's
   BurrowVoice.openSettings, which opens Burrow's page in iOS Settings.
-  Rendered only for native "ios", so a browser never sees it.
+  Rendered only for native "ios", so a browser never sees it. `label`
+  defaults to "Open iOS Settings"; the meeting ring row says "Open Settings".
   """
   def open_settings_button(assigns) do
     ~H"""
@@ -437,7 +439,7 @@ defmodule PlatformWeb.Components.NotificationState do
       data-role="notification-open-settings"
       class={["flex-shrink-0", @class]}
     >
-      Open iOS Settings
+      {@label}
     </button>
     """
   end
