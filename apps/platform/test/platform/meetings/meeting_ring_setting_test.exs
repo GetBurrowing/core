@@ -97,7 +97,11 @@ defmodule Platform.Meetings.MeetingRingSettingTest do
     n = System.unique_integer([:positive])
 
     %User{}
-    |> User.changeset(%{name: name, email: "ring-set-#{n}@example.com", oidc_sub: "ring-set-#{n}"})
+    |> User.changeset(%{
+      name: name,
+      email: "ring-set-#{n}@example.com",
+      oidc_sub: "ring-set-#{n}"
+    })
     |> Repo.insert!()
   end
 
@@ -167,6 +171,9 @@ defmodule Platform.Meetings.MeetingRingSettingTest do
     MeetingNotifier.subscribed_projects()
     live
   end
+
+  defp dm_calls(space),
+    do: Repo.all(from(m in Meeting, where: m.chat_space_id == ^space.id and m.kind == "dm_call"))
 
   defp rings_for(meeting_id),
     do: Repo.all(from(r in Ring, where: r.meeting_id == ^meeting_id))
@@ -300,8 +307,7 @@ defmodule Platform.Meetings.MeetingRingSettingTest do
 
     assert {:ok, _} = Meetings.join_for_user(dm.id, alice.id, alice.name)
 
-    assert [call] =
-             Repo.all(from(m in Meeting, where: m.chat_space_id == ^dm.id and m.kind == "dm_call"))
+    assert [call] = dm_calls(dm)
 
     assert [%Ring{trigger: "meeting_started"}] = rings_for(call.id, bob.id)
     assert [_] = voip_to(drain(), bob.id)
@@ -317,8 +323,7 @@ defmodule Platform.Meetings.MeetingRingSettingTest do
 
     assert {:ok, _} = Meetings.join_for_user(dm.id, alice.id, alice.name)
 
-    assert [call] =
-             Repo.all(from(m in Meeting, where: m.chat_space_id == ^dm.id and m.kind == "dm_call"))
+    assert [call] = dm_calls(dm)
 
     msgs = drain()
     assert voip_to(msgs, bob.id) == []
