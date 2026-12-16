@@ -51,6 +51,9 @@ defmodule Platform.Meetings.MeetingRingSettingTest do
       {:ok, attrs}
     end
 
+    # `:inbox_module`, called by `Meetings` when a user joins a room.
+    def dismiss_by_source(_user_id, _source_type, _source_id, _opts \\ []), do: {:ok, 0}
+
     defp notify(msg) do
       case :persistent_term.get({__MODULE__, :owner}, nil) do
         nil -> :ok
