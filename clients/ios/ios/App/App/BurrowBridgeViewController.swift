@@ -109,6 +109,19 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     // MARK: Capacitor hooks
 
     #if DEBUG
+        // STALL TOLERANCE (task 01a27c51 stage 3, reverted next commit): in
+        // the double-commit fixture, every Capacitor web view (the original
+        // and the recreated one) holds its first load, Capacitor's bootstrap
+        // navigation, for the measured worst stall excess of 23.5 s.
+        override func webView(with frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
+            guard UserDefaults.standard.string(forKey: "BurrowInjectNavigationFailure") == "double-commit" else {
+                return super.webView(with: frame, configuration: configuration)
+            }
+            return StallInjectedWebView(frame: frame, configuration: configuration)
+        }
+    #endif
+
+    #if DEBUG
         override func instanceDescriptor() -> InstanceDescriptor {
             let descriptor = super.instanceDescriptor()
             if UserDefaults.standard.string(forKey: "BurrowTabBarFixture") != nil {
@@ -1154,3 +1167,24 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         shell?.tabBarDocumentStarted()
     }
 }
+
+#if DEBUG
+    /// STALL TOLERANCE (task 01a27c51 stage 3, reverted next commit).
+    final class StallInjectedWebView: WKWebView {
+        static let stall: TimeInterval = 23.5
+        private var heldFirstLoad = false
+
+        override func load(_ request: URLRequest) -> WKNavigation? {
+            guard !heldFirstLoad else { return super.load(request) }
+            heldFirstLoad = true
+            WebLoadLog.event("stall-injection holding first load \(WebLoadLog.describe(request.url)) for \(Self.stall) s")
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.stall) { [weak self] in
+                WebLoadLog.event("stall-injection issuing held load \(WebLoadLog.describe(request.url))")
+                _ = self?.issue(request)
+            }
+            return nil
+        }
+
+        private func issue(_ request: URLRequest) -> WKNavigation? { super.load(request) }
+    }
+#endif
