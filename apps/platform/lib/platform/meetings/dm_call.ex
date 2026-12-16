@@ -13,12 +13,19 @@ defmodule Platform.Meetings.DmCall do
   A no-op `{:ok, nil}` unless meetings are enabled and the space is a `dm`
   or `group`. Otherwise:
 
-    * a live DM call whose room still has an un-left `meeting_participants`
-      row is REUSED (`{:ok, meeting, :reused}`): the callee answering, the
-      caller's web-to-native hand-off, a second tab;
-    * a live DM call whose room is empty is stale (the LiveKit
-      `room_finished` webhook never arrived, which is always the case in
-      dev): it is ended and a new one is created;
+    * a live DM call is REUSED (`{:ok, meeting, :reused}`) only while a
+      HUMAN user participant is un-left in its room: a `user:` identity,
+      i.e. a `meeting_participants` row with a `user_id`. That covers the
+      callee answering, the caller's web-to-native hand-off and a second
+      tab;
+    * a live DM call whose only un-left rows are agents, the transcriber or
+      other workers (or which has none at all: the LiveKit `room_finished`
+      webhook never arrived, which is always the case in dev) is stale: the
+      worker rows are stamped `left_at`, the call is ended and a new one is
+      created, so the callee is rung again. A worker row can outlive the
+      humans by minutes (the transcriber's has been observed up to ~3 min
+      after both people hung up), and reusing the call then would join the
+      caller to an empty call without ringing anyone;
     * a new row is created with `Meeting.dm_call_changeset/2` (the slug is
       the row's own id, core #342), and in the same transaction one
       `meeting_invites` row per OTHER user participant of the space (agents
@@ -38,10 +45,16 @@ defmodule Platform.Meetings.DmCall do
 
   `room_finished` ends a DM call when its room empties. When that webhook
   never arrives, `ensure/2` only notices on the next call press, so the
-  meeting sweep ends any live DM call that has had no un-left participant
-  for 120 seconds (`@stale_grace_seconds`, `stale_grace_seconds/0`): it started before the
-  cutoff and no participant row of its space's room is un-left or left
-  after the cutoff.
+  meeting sweep ends any live DM call that has had no human in it for 120
+  seconds (`@stale_grace_seconds`, `stale_grace_seconds/0`): it started
+  before the cutoff and no HUMAN participant row of its space's room is
+  un-left or left after the cutoff. Agent, transcriber and other worker
+  rows are ignored, exactly as in `ensure/2`.
+
+  Both callers read the same predicate, the private builder
+  `human_participant_rows/0` (rows with a non-nil `user_id`): it is the
+  one place that rule is defined. Guest and phone rows carry no `user_id`,
+  so they do not keep a DM call alive on their own either.
   """
 
   import Ecto.Query
@@ -86,12 +99,12 @@ defmodule Platform.Meetings.DmCall do
           create(space, caller_user_id)
 
         %Meeting{} = live ->
-          if active_participant?(space.id) do
+          if human_in_call?(space.id) do
             {:ok, live, :reused}
           else
             # A concurrent end is harmless: the create below then either
             # inserts or adopts whichever row is live.
-            _ = Meetings.end_meeting(live)
+            _ = end_call(live)
             create(space, caller_user_id)
           end
       end
@@ -110,23 +123,22 @@ defmodule Platform.Meetings.DmCall do
   def end_stale(%DateTime{} = now \\ DateTime.utc_now()) do
     cutoff = DateTime.add(now, -@stale_grace_seconds, :second)
 
+    human_recently_in_call =
+      human_participant_rows()
+      |> where(
+        [participant: p, room: r],
+        r.space_id == parent_as(:meeting).chat_space_id and
+          (is_nil(p.left_at) or p.left_at >= ^cutoff)
+      )
+      |> select(1)
+
     from(m in Meeting,
       as: :meeting,
       where: m.kind == "dm_call" and m.status == "live" and m.started_at < ^cutoff,
-      where:
-        not exists(
-          from(p in Participant,
-            join: r in Room,
-            on: r.id == p.room_id,
-            where:
-              r.space_id == parent_as(:meeting).chat_space_id and
-                (is_nil(p.left_at) or p.left_at >= ^cutoff),
-            select: 1
-          )
-        )
+      where: not exists(subquery(human_recently_in_call))
     )
     |> Repo.all()
-    |> Enum.count(fn meeting -> match?({:ok, _}, Meetings.end_meeting(meeting)) end)
+    |> Enum.count(fn meeting -> match?({:ok, _}, end_call(meeting)) end)
   end
 
   @doc """
@@ -233,17 +245,59 @@ defmodule Platform.Meetings.DmCall do
 
   # ── Internals ────────────────────────────────────────────────────────────
 
-  # Any un-left participant row in the space's room. The caller's own row is
-  # written AFTER this check in `join_for_user/3`, so it cannot make a stale
-  # call look active.
-  defp active_participant?(space_id) do
-    Repo.exists?(
-      from(p in Participant,
-        join: r in Room,
-        on: r.id == p.room_id,
-        where: r.space_id == ^space_id and is_nil(p.left_at)
-      )
+  # The single definition of "a person is in this call", shared by
+  # `human_in_call?/1` (ensure/2) and the sweep in `end_stale/1`: participant
+  # rows with a `user_id`, i.e. a `user:` identity (`identity_fk/1` in
+  # `Platform.Meetings`). An allow-list of humans, not a deny-list of known
+  # workers: the transcriber, agents, an unresolved voice worker and any
+  # worker shape nobody has named yet never keep a DM call alive. The
+  # consequence: guest and phone rows (no FK) count as workers too, so
+  # guest-only rows do not keep a DM call alive on their own.
+  defp human_participant_rows do
+    from(p in Participant,
+      as: :participant,
+      join: r in Room,
+      as: :room,
+      on: r.id == p.room_id,
+      where: not is_nil(p.user_id)
     )
+  end
+
+  # ensure/2's reuse test: a HUMAN row (per `human_participant_rows/0`) in
+  # the space's room is un-left. Agent, transcriber and other worker rows do
+  # not count (the transcriber's can outlive the humans' by minutes), so a
+  # call-back after everyone hung up ends the old call and is a new, ringing
+  # call. The caller's own row is written AFTER this check in
+  # `join_for_user/3`, so it cannot make a stale call look active.
+  defp human_in_call?(space_id) do
+    human_participant_rows()
+    |> where([participant: p, room: r], r.space_id == ^space_id and is_nil(p.left_at))
+    |> Repo.exists?()
+  end
+
+  # End a DM call no person is in any more, from either caller. The rows
+  # still un-left in its room are, by the predicate above, workers; they are
+  # stamped `left_at` first, as `Meetings.finish_room/1` does on a normal
+  # `room_finished` end. The room itself is NOT finished: a space has one
+  # room, shared by every call in it, and on the ensure/2 path the call-back
+  # is joining it right now.
+  defp end_call(%Meeting{} = meeting) do
+    leave_worker_rows(meeting.chat_space_id)
+    Meetings.end_meeting(meeting)
+  end
+
+  defp leave_worker_rows(space_id) do
+    human_ids =
+      human_participant_rows()
+      |> where([room: r], r.space_id == ^space_id)
+      |> select([participant: p], p.id)
+
+    from(p in Participant,
+      join: r in Room,
+      on: r.id == p.room_id,
+      where: r.space_id == ^space_id and is_nil(p.left_at) and p.id not in subquery(human_ids)
+    )
+    |> Repo.update_all(set: [left_at: DateTime.utc_now()])
   end
 
   @doc false
