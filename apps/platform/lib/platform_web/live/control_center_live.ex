@@ -36,6 +36,7 @@ defmodule PlatformWeb.ControlCenterLive do
   alias PlatformWeb.ControlCenter.OnboardingEvents
   alias PlatformWeb.ControlCenter.RolesPanel
   alias PlatformWeb.ControlCenter.RuntimeEvents
+  alias PlatformWeb.ControlCenter.UnattachedRuntimes
   alias PlatformWeb.ControlCenter.VaultEvents
   alias PlatformWeb.ControlCenter.WorkspaceEvents
 
@@ -53,7 +54,15 @@ defmodule PlatformWeb.ControlCenterLive do
      socket
      |> assign(:page_title, "Agents")
      |> assign(:current_user_id, current_user_id)
+     # Only the create permission here: :access_scope stays the one the
+     # on_mount hook assigned until the first event. Overwriting it at mount
+     # stops the first event from changing it, and the runtime panel then
+     # keeps its pre-save render (control_center_live_test, tool listing).
      |> assign_create_permission(Platform.Access.Scope.for_user(%{id: current_user_id}))
+     # Unattached runtimes (task 01a1b84c stage 2): admins only; a member's
+     # list stays [] so the sidebar link and the pane never render for them.
+     |> assign(:unattached_runtimes, [])
+     |> assign(:unattached_owners, %{})
      |> assign(:agent_host_connected?, AgentHost.connected?())
      |> assign(:restarting_agent_id, nil)
      |> assign(:manageable_agent_ids, MapSet.new())
@@ -109,6 +118,7 @@ defmodule PlatformWeb.ControlCenterLive do
        to_form(%{"runtime_id" => "", "display_name" => "", "agent_name" => ""}, as: :federate)
      )
      |> assign(:federate_result, nil)
+     |> assign(:federate_conflict, nil)
      |> assign(:federate_join, nil)
      |> assign(:import_agents, [])
      |> assign(:import_selected, MapSet.new())
@@ -158,8 +168,14 @@ defmodule PlatformWeb.ControlCenterLive do
       |> assign(:agents, agents)
       |> assign(:selected_agent, selected_agent)
       |> assign(:selected_agent_directory_entry, selected_entry)
-      |> assign(:mobile_roles_open?, socket.assigns.mobile_roles_open? and is_nil(selected_agent))
+      # The unattached-runtimes pane (task 01a1b84c) replaces the Roles view.
+      |> assign(
+        :mobile_roles_open?,
+        socket.assigns.mobile_roles_open? and is_nil(selected_agent) and
+          socket.assigns.live_action != :unattached_runtimes
+      )
       |> assign_builder_from_params(params)
+      |> assign_unattached_runtimes()
 
     socket =
       if selected_agent do
@@ -361,6 +377,9 @@ defmodule PlatformWeb.ControlCenterLive do
     "suspend_federated_runtime" => :manage_selected,
     "unsuspend_federated_runtime" => :manage_selected,
     "revoke_federated_runtime" => :manage_selected,
+    # Unattached runtimes (task 01a1b84c): no selected agent, so the gate is
+    # admin (agents.manage_all anywhere); the handler re-checks the row.
+    "revoke_unattached_runtime" => :unattached_runtimes,
     "regenerate_federated_token" => :manage_selected,
     "dismiss_regenerated_token" => :ui,
     "save_tool_profile" => :manage_selected,
@@ -404,11 +423,12 @@ defmodule PlatformWeb.ControlCenterLive do
   }
 
   @create_refused_message "You don't have permission to add agents to this org."
+  @unattached_refused_message "Only admins can revoke unattached runtimes."
 
   @impl true
   def handle_event(name, params, socket) do
     scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
-    socket = socket |> assign(:access_scope, scope) |> assign_create_permission(scope)
+    socket = assign_access_scope(socket, scope)
 
     permitted? =
       case Map.get(@event_policy, name) do
@@ -432,6 +452,9 @@ defmodule PlatformWeb.ControlCenterLive do
           GrantEvents.can_grant?(scope, socket.assigns[:selected_agent])
 
         :create_ownerless ->
+          Platform.Access.Agents.may_create_ownerless?(scope)
+
+        :unattached_runtimes ->
           Platform.Access.Agents.may_create_ownerless?(scope)
 
         :responsibility ->
@@ -458,6 +481,9 @@ defmodule PlatformWeb.ControlCenterLive do
 
           :create_ownerless ->
             @create_refused_message
+
+          :unattached_runtimes ->
+            @unattached_refused_message
 
           _ownership ->
             if NativeAgents.managed?(socket.assigns[:selected_agent]),
@@ -926,6 +952,9 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("revoke_federated_runtime", params, socket),
     do: RuntimeEvents.handle("revoke_federated_runtime", params, socket)
 
+  defp handle_control_event("revoke_unattached_runtime", params, socket),
+    do: RuntimeEvents.handle("revoke_unattached_runtime", params, socket)
+
   defp handle_control_event("regenerate_federated_token", params, socket),
     do: RuntimeEvents.handle("regenerate_federated_token", params, socket)
 
@@ -1056,6 +1085,7 @@ defmodule PlatformWeb.ControlCenterLive do
         template_form={@template_form}
         federate_form={@federate_form}
         federate_result={@federate_result}
+        federate_conflict={@federate_conflict}
         federate_join={@federate_join}
         import_agents={@import_agents}
         import_selected={@import_selected}
@@ -1121,6 +1151,27 @@ defmodule PlatformWeb.ControlCenterLive do
                 </button>
               </div>
             </div>
+            <%!-- Task 01a1b84c stage 2: admin-only entry to the unattached
+                 runtimes pane. The event policy stays the enforcement. --%>
+            <.link
+              :if={@can_create_ownerless?}
+              id="unattached-runtimes-link"
+              navigate={~p"/control/unattached-runtimes"}
+              class={[
+                "mt-3 inline-flex items-center gap-2 text-xs font-medium",
+                @live_action == :unattached_runtimes && "text-primary",
+                @live_action != :unattached_runtimes && "text-subtle hover:text-base-content"
+              ]}
+            >
+              <span class="hero-link-slash h-4 w-4" /> Unattached runtimes
+              <span
+                :if={@unattached_runtimes != []}
+                id="unattached-runtimes-count"
+                class="badge badge-warning badge-sm"
+              >
+                {length(@unattached_runtimes)}
+              </span>
+            </.link>
           </div>
 
           <nav
@@ -1221,11 +1272,15 @@ defmodule PlatformWeb.ControlCenterLive do
           id="control-main-panel"
           class={[
             "min-h-0 flex-1 overflow-y-auto clears-tab-bar",
-            is_nil(@selected_agent) && !@mobile_roles_open? && "hidden lg:block"
+            is_nil(@selected_agent) && !@mobile_roles_open? &&
+              @live_action != :unattached_runtimes && "hidden lg:block"
           ]}
         >
           <div
-            :if={is_nil(@selected_agent) and @mobile_roles_open?}
+            :if={
+              is_nil(@selected_agent) and @mobile_roles_open? and
+                @live_action != :unattached_runtimes
+            }
             class="px-4 pt-4 sm:px-6 lg:hidden"
           >
             <button
@@ -1237,6 +1292,15 @@ defmodule PlatformWeb.ControlCenterLive do
               <span class="hero-arrow-left h-4 w-4" /> Agents
             </button>
           </div>
+          <%!-- Unattached runtimes pane (task 01a1b84c stage 2) --%>
+          <UnattachedRuntimes.panel
+            :if={@live_action == :unattached_runtimes and @can_create_ownerless?}
+            runtimes={@unattached_runtimes}
+            owners={@unattached_owners}
+          />
+          <UnattachedRuntimes.admins_only :if={
+            @live_action == :unattached_runtimes and not @can_create_ownerless?
+          } />
           <%!-- Agent detail view --%>
           <div
             :if={@selected_agent}
@@ -1401,7 +1465,10 @@ defmodule PlatformWeb.ControlCenterLive do
 
           <%!-- No agent selected → Roles panel (M7 stage 5 + 6 advanced) --%>
           <RolesPanel.panel
-            :if={is_nil(@selected_agent) and @active_tab == :roles}
+            :if={
+              is_nil(@selected_agent) and @active_tab == :roles and
+                @live_action != :unattached_runtimes
+            }
             roles={@roles}
             role_bundles={@role_bundles}
             role_assignments_by_key={@role_assignments_by_key}
@@ -1497,6 +1564,30 @@ defmodule PlatformWeb.ControlCenterLive do
   # (task 01a1ae4b); the event policy stays the enforcement.
   defp assign_create_permission(socket, scope) do
     assign(socket, :can_create_ownerless?, Platform.Access.Agents.may_create_ownerless?(scope))
+  end
+
+  defp assign_access_scope(socket, scope) do
+    socket |> assign(:access_scope, scope) |> assign_create_permission(scope)
+  end
+
+  # Task 01a1b84c stage 2. Admins get the live list on every navigation (it
+  # feeds the sidebar count and the pane); everyone else keeps []. Owner rows
+  # are resolved once per list so the pane shows a name, not an id.
+  defp assign_unattached_runtimes(%{assigns: %{can_create_ownerless?: true}} = socket) do
+    runtimes = Federation.list_unattached_runtimes(socket.assigns.access_scope)
+
+    owners =
+      runtimes
+      |> Enum.map(& &1.owner_user_id)
+      |> Platform.Accounts.get_users_map(include_archived: true)
+
+    socket
+    |> assign(:unattached_runtimes, runtimes)
+    |> assign(:unattached_owners, owners)
+  end
+
+  defp assign_unattached_runtimes(socket) do
+    socket |> assign(:unattached_runtimes, []) |> assign(:unattached_owners, %{})
   end
 
   defp assign_roles_panel(socket) do
