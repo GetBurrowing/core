@@ -48,7 +48,8 @@ defmodule PlatformWeb.SettingsLive do
   Turning push off is web push only and per browser: `disable_notifications`
   makes the hook unsubscribe and set an opt-out, and ShellLive forgets that
   endpoint for this user with `Platform.Push.unsubscribe_for_user/2`. On the
-  native apps the switch is display-only when on.
+  native apps the switch is display-only when on. Last in the sheet, "Ring my
+  phone for meetings I'm invited to" (task 01a2805f): `SettingsLive.MeetingRing`.
 
   ## Mask names
 
@@ -134,6 +135,7 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
+  alias PlatformWeb.SettingsLive.MeetingRing
   alias PlatformWeb.SettingsLive.Support
 
   @usage_row %{
@@ -242,6 +244,7 @@ defmodule PlatformWeb.SettingsLive do
      )
      |> reset_feedback()
      |> Support.mount()
+     |> MeetingRing.mount()
      |> assign_switcher_keys()
      |> open_from_params(params)}
   end
@@ -452,6 +455,9 @@ defmodule PlatformWeb.SettingsLive do
         {:noreply, assign(socket, :level_error, "Couldn't save. Your setting hasn't changed.")}
     end
   end
+
+  def handle_event("set_meeting_ring", params, socket),
+    do: {:noreply, MeetingRing.set(socket, params)}
 
   def handle_event(event, params, socket)
       when event in ~w(set_support_access end_support_session open_support_activity),
@@ -930,6 +936,14 @@ defmodule PlatformWeb.SettingsLive do
         >
           {@level_error}
         </p>
+        <MeetingRing.row
+          on?={@meeting_ring?}
+          error={@meeting_ring_error}
+          push_state={@push_state}
+          row_class={sheet_row_class()}
+          track_class={track_class(@meeting_ring?)}
+          knob_class={knob_class(@meeting_ring?)}
+        />
       </.sheet>
 
       <.sheet

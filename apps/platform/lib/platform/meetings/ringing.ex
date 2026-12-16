@@ -25,6 +25,14 @@ defmodule Platform.Meetings.Ringing do
       scheduled meeting stays the alert push `InviteDelivery` sends.
     * **R4**: the user who started the meeting is never rung. A decline or a
       missed ring is reported back to the inviter.
+    * **R5, the per-person setting** (task 01a2805f): a ring that is not a
+      `dm_call` ring (R1 and R3) reaches user U only while U's meeting ring
+      preference in `Accounts` is on, which it is by default. When it is
+      off no `meeting_rings` row is written, so there is no VoIP push and no
+      busy `meeting_ring_waiting` alert. The start alert push and inbox row
+      `MeetingNotifier` sends, and the invite alert push and inbox row
+      `InviteDelivery` sends, still go out: neither depends on the ring. A
+      `dm_call` never reads the setting.
 
   ## Idempotency
 
@@ -47,6 +55,8 @@ defmodule Platform.Meetings.Ringing do
 
   A `dm_call` meeting is named per CALLEE from its space's participants
   (`DmCall.name_for_viewer/3`), never from the stored `meeting.name`.
+  The per-person meeting ring setting (R5) never applies: a DM call always
+  rings.
 
   ## Payload
 
@@ -131,11 +141,18 @@ defmodule Platform.Meetings.Ringing do
 
   def ring_for_live_invite(_meeting, _invitee_user_id, _inviter_user_id), do: []
 
-  # Not already in this meeting, and allowed to join it at all.
+  # Wants this ring (R5), not already in this meeting, and allowed to join
+  # it at all. `ring_wanted?/2` runs first: it is the cheapest refusal.
   defp ringable?(%Meeting{} = meeting, user_id) do
-    is_nil(Meetings.active_participant_for_user_in_space(meeting.chat_space_id, user_id)) and
+    ring_wanted?(meeting, user_id) and
+      is_nil(Meetings.active_participant_for_user_in_space(meeting.chat_space_id, user_id)) and
       Meetings.join_permitted?(meeting.chat_space_id, user_id)
   end
+
+  # R5: a DM call always rings; any other meeting rings only a person whose
+  # meeting ring setting is on.
+  defp ring_wanted?(%Meeting{kind: "dm_call"}, _user_id), do: true
+  defp ring_wanted?(%Meeting{}, user_id), do: Accounts.meeting_ring?(user_id)
 
   defp ring(%Meeting{} = meeting, user_id, inviter_user_id, trigger) do
     now = DateTime.utc_now()
