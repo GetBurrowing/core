@@ -38,9 +38,33 @@ defmodule Platform.Onboarding.FirstRunGoal do
       migration `20261101050000_backfill_first_run_goal_for_existing_users`).
     * `"submitting"` — a submit is in flight. It is the claim that makes a
       double submit post once; a failed post removes it again.
+    * `"owner"` — the install owner arrived by the hand-over link
+      (`mark_owner/1`). The owner is walked through `/setup/connect-ai`, not
+      the member goal box, so without this an owner who opens `/` before
+      finishing that setup would be bounced into the member flow.
 
-  A member is pending only while the key is ABSENT. Any value, including one
-  this module does not know, means "not pending".
+  A member is pending only while the key is ABSENT AND the install has not
+  turned the goal page off (see "Install setting" below). Any value of the
+  key, including one this module does not know, means "not pending".
+
+  ## Install setting: `goal_page: :off` (task 01a233c9)
+
+  An install can turn the goal page off for every member:
+
+      config :platform, Platform.Onboarding.FirstRunGoal, goal_page: :off
+
+  It is install data held as application config, mirroring
+  `PlatformWeb.ConnectAiLive.provider_order/0`, and it is read only by
+  `goal_page_off?/0`, inside `pending?/1`. With it set, `pending?/1` is false
+  for every user, so `/start`, `/` and the `/chat` gate all send the member to
+  `/chat`, and nothing is written to the user row. Only the atom `:off`
+  disables the page; any other value, or none, leaves it on.
+
+  One deliberate difference from `provider_order`: an operator must be able
+  to set this on an already-deployed install without a rebuild, so
+  `config/runtime.exs` sets it when the environment carries
+  `BURROW_FIRST_RUN_GOAL=off` (case-insensitive). No config file sets a
+  default.
 
   ## Writes are single-key and atomic
 
@@ -91,18 +115,30 @@ defmodule Platform.Onboarding.FirstRunGoal do
   def example_goals, do: @example_goals
 
   @doc """
-  True when `user` should see the goal box: a real, non-external user whose
-  stored preferences have no `"first_run_goal"` key. Reads the preferences
+  True when `user` should see the goal box: the install has not turned the
+  goal page off (`goal_page_off?/0`), and `user` is a real, non-external user
+  whose stored preferences have no `"first_run_goal"` key. Reads the preferences
   from the database, not from the struct, so a stale struct cannot re-show
   the box after a submit.
   """
   @spec pending?(User.t() | map() | nil) :: boolean()
   def pending?(%{id: user_id} = user) when is_binary(user_id) do
-    Platform.UUID.valid?(user_id) and not Tenancy.external_user?(user) and
+    not goal_page_off?() and Platform.UUID.valid?(user_id) and
+      not Tenancy.external_user?(user) and
       not Map.has_key?(Accounts.get_user_preferences(user_id), @pref_key)
   end
 
   def pending?(_), do: false
+
+  @doc """
+  True when the install has turned the goal page off
+  (`config :platform, Platform.Onboarding.FirstRunGoal, goal_page: :off`).
+  The only reader of that setting.
+  """
+  @spec goal_page_off?() :: boolean()
+  def goal_page_off? do
+    Application.get_env(:platform, __MODULE__, []) |> Keyword.get(:goal_page) == :off
+  end
 
   @doc """
   The Burrow agent when it exists AND the agent host reports it running.
@@ -171,6 +207,19 @@ defmodule Platform.Onboarding.FirstRunGoal do
         end
     end
   end
+
+  @doc """
+  Record that `user` is the install owner who arrived by the hand-over link,
+  so the goal box is never pending for them. Idempotent, and it overwrites
+  any earlier value: arriving by hand-over is the stronger fact. Writes only
+  this key (see "Writes are single-key and atomic" above).
+  """
+  @spec mark_owner(User.t() | map()) :: :ok | {:error, :not_found}
+  def mark_owner(%{id: user_id}) when is_binary(user_id) do
+    if Platform.UUID.valid?(user_id), do: put_pref(user_id, "owner"), else: {:error, :not_found}
+  end
+
+  def mark_owner(_), do: {:error, :not_found}
 
   @doc "Record that the member dismissed the box. Idempotent."
   @spec skip(User.t() | map()) :: :ok | {:error, :not_found}

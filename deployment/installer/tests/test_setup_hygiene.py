@@ -72,6 +72,10 @@ def public_meetings_manifest(directory):
 
 
 def compose_ps(argv, _input):
+    if "-q" in argv:
+        # setup up's database-image guard (core task 01a2557e) lists the
+        # core-postgres container first: a fresh install has none.
+        return Result(0, "", "")
     rows = [
         {"Service": s, "State": "running", "Health": h}
         for s, h in (

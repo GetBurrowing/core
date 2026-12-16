@@ -18,6 +18,7 @@ No test prints a key, a link or a code.
 
 import base64
 import contextlib
+import copy
 import gzip
 import hashlib
 import io
@@ -31,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.dirname(HERE)
@@ -48,7 +50,8 @@ sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
 from identity_terms import identity_hits
-from setup_fakes import FakePocketId, write_secret_file
+from render_identity_scan import identity_scan_files, planted_like
+from setup_fakes import FakePocketId, _Server, write_secret_file
 
 from burrow_install import registry, templates
 from burrow_install.__main__ import main
@@ -66,6 +69,8 @@ VAPID_PRE = "ExecStartPre=/opt/burrow/bin/burrow-vapid"
 DO_USER_DATA_MAX = 65536
 # 512 B under the cap: room for per-install values longer than a fixture's.
 DO_USER_DATA_GUARD = 65024
+# A fixture core commit (not a real one) for renders that pin host files.
+HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
 
 
 def valid(raw):
@@ -131,7 +136,9 @@ class DropletRenderTest(unittest.TestCase):
     def test_user_data_fits_digitaloceans_64_kib_cap(self):
         size = len(self.files["user-data"].encode("utf-8"))
         self.assertGreater(size, 1024)  # positive control: a real render was measured
-        self.assertLess(size, DO_USER_DATA_MAX)
+        # The guard, not the raw cap: an overrun fails here, not at droplet create.
+        self.assertLessEqual(size, DO_USER_DATA_GUARD)
+        self.assertLess(DO_USER_DATA_GUARD, DO_USER_DATA_MAX)
 
     def test_no_vapid_key_is_rendered(self):
         # The keys exist only on the host; the render carries the generator.
@@ -211,13 +218,48 @@ class DropletMeetingsRenderTest(unittest.TestCase):
     def setUpClass(cls):
         cls.rendered = meetings_droplet()
         cls.files = {rel: text for rel, (text, _mode) in cls.rendered.files.items()}
-        cls.base = {rel: text for rel, (text, _mode) in droplet().files.items()}
+        cls.base_rendered = droplet()
+        cls.base = {rel: text for rel, (text, _mode) in cls.base_rendered.files.items()}
+        # Literal searches run over these: secrets.env and the user-data carry
+        # random generated values, and a 48-char hex password holds '7881' or
+        # '7882' in about 0.3% of renders (task 01a1ef1b).
+        cls.scan = identity_scan_files(cls.rendered)
+        cls.base_scan = identity_scan_files(cls.base_rendered)
         cls.primary = load(DO_MEETINGS)["domain"]["primary"]
 
+    MEETINGS_LITERALS = ("livekit", "LIVEKIT_", "meeting-transcriber", ":4080", "7881", "7882")
+
     def test_00_positive_control_the_pre_meetings_droplet_has_none_of_it(self):
-        for absent in ("livekit", "LIVEKIT_", "meeting-transcriber", ":4080", "7881", "7882"):
+        for absent in self.MEETINGS_LITERALS:
             with self.subTest(absent=absent):
-                self.assertFalse([r for r, t in self.base.items() if absent in t])
+                # Positive control first: the same search hits the meetings droplet.
+                self.assertTrue([r for r, t in self.scan.items() if absent in t])
+                self.assertFalse([r for r, t in self.base_scan.items() if absent in t])
+
+    def test_00_literal_search_ignores_generated_values_that_contain_them(self):
+        # Plant same-length, same-alphabet values holding every port literal in
+        # each generated secret the droplet uses; the search must not see them.
+        names = sorted(self.base_rendered.generated)
+        self.assertGreater(len(names), 0)
+        planted = {}
+        with contextlib.ExitStack() as stack:
+            for index, name in enumerate(names):
+                secret = registry.SECRETS[name]
+                planted[name] = planted_like(secret.generate(), index)
+                stack.enter_context(
+                    mock.patch.object(secret, "generate", lambda v=planted[name]: v)
+                )
+            rendered = droplet()
+        # Positive control: the planted values reached the rendered files.
+        # assertTrue, not assertIn: a failure must not print the render.
+        self.assertTrue(rendered.generated == planted, "patched generators not used")
+        raw = "\n".join(text for text, _mode in rendered.files.values())
+        for literal in ("7881", "7882", ":4080"):
+            self.assertTrue(literal in raw, f"planted {literal!r} absent from the raw render")
+        scan = identity_scan_files(rendered)
+        for absent in self.MEETINGS_LITERALS:
+            with self.subTest(absent=absent):
+                self.assertFalse([r for r, t in scan.items() if absent in t])
 
     def test_fixture_is_do_droplet_plus_meetings_only(self):
         base, meet = load(DO_DROPLET), load(DO_MEETINGS)
@@ -238,7 +280,7 @@ class DropletMeetingsRenderTest(unittest.TestCase):
                     {
                         "name": "openai-stt",
                         "kind": "hosted",
-                        "base_url": "https://api.openai.com/v1",
+                        "base_url": "https://stt.example.test/v1",
                         "api_key_ref": "OPENAI_STT_API_KEY",
                     }
                 ]
@@ -265,7 +307,7 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         transcriber = blocks["meeting-transcriber"]
         self.assertIn('image: "ghcr.io/example/meeting-transcriber:0.1.1"', transcriber)
         self.assertIn('LIVEKIT_URL: "ws://livekit:7880"', transcriber)
-        self.assertIn('STT_BASE_URL: "https://api.openai.com/v1"', transcriber)
+        self.assertIn('STT_BASE_URL: "https://stt.example.test/v1"', transcriber)
         self.assertIn('STT_MODEL: "whisper-1"', transcriber)
         # PERSIST_URL and LiveKit's webhook reach core without leaving the
         # host: Caddy's internal listener, published on no host port.
@@ -361,15 +403,30 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         for needle in ("UDP 7882", "ICE-TCP on 7881", "443", "SNI", "follow-up"):
             self.assertIn(needle, joined)
 
-    def test_no_voice_worker_or_speaches_rendered(self):
+    def test_voice_worker_absent_and_speaches_only_where_the_tier_fits(self):
+        # Core task 01a223a2 stage 2 (deliberate edit; was
+        # test_no_voice_worker_or_speaches_rendered). The local speech server
+        # is now expected wherever the size tier's measured budget fits it,
+        # and a fresh `setup init` turns it on there. This fixture is the
+        # small tier, where no local model fits (registry.LOCAL_STT_MODELS), so
+        # it stays absent. The meeting voice worker is packaged for no
+        # installer target yet (its own break task) and stays absent always.
+        self.assertFalse(registry.local_speech_fits(load(DO_MEETINGS)["install"]["size_tier"]))
         raw = load(DO_MEETINGS)
         raw["services"]["voice"] = True
         raw["voice"]["accelerator"] = "cpu"
         voiced = build(valid(raw), registry_auth=DO_AUTH, customer_secrets=DO_MEETINGS_CUSTOMER)
-        self.assertIn("speaches", voiced.files["compose.yaml"][0])  # positive control
-        for rel, text in self.files.items():
+        # Positive control: the same (redacted) search finds speaches when voiced.
+        voiced_scan = identity_scan_files(voiced)
+        self.assertTrue("speaches" in voiced_scan["compose.yaml"], "speaches absent when voiced")
+        # Generated values redacted: 'TTS_' is four urlsafe characters.
+        for rel, text in self.scan.items():
             for absent in ("speaches", "voice-worker", "burrow-voice", "TTS_"):
                 with self.subTest(file=rel, absent=absent):
+                    self.assertNotIn(absent, text)
+        for rel, text in voiced_scan.items():
+            for absent in ("voice-worker", "burrow-voice", "meeting-voice-agent"):
+                with self.subTest(voiced=rel, absent=absent):
                     self.assertNotIn(absent, text)
 
     def test_files_service_gets_no_stt_base_url(self):
@@ -387,7 +444,25 @@ class DropletMeetingsRenderTest(unittest.TestCase):
     def test_user_data_fits_digitaloceans_64_kib_cap(self):
         size = len(self.files["user-data"].encode("utf-8"))
         self.assertGreater(size, len(self.base["user-data"].encode("utf-8")))
-        self.assertLess(size, DO_USER_DATA_MAX)
+        # The full updater rides inline here (no published commit): the guard,
+        # not the raw cap, so an overrun fails in CI (core task 01a27d6c).
+        self.assertLessEqual(size, DO_USER_DATA_GUARD)
+
+    def test_full_updater_inline_ships_compose_compressed_and_secrets_plain(self):
+        # No published commit: the full updater is inline, and this full_machine
+        # render needs compose.yaml gz+b64 to fit the cap (core task 01a27d6c).
+        user_data = self.files["user-data"]
+        self.assertNotIn("bin/burrow-host-files", user_data)
+        self.assertNotIn('SHA256 = "', user_data)
+        literal = re.findall(
+            r'^  - path: "([^"]+)"\n(?:    (?!content|encoding).*\n)*    content: \|$',
+            user_data,
+            flags=re.MULTILINE,
+        )
+        # compose.yaml compresses; secret files (0600) stay plain for redacted().
+        self.assertNotIn("/opt/burrow/compose.yaml", literal)
+        self.assertIn("/opt/burrow/secrets.env", literal)
+        self.assertIn("/etc/burrow-agent-host.env", literal)
 
     def test_worst_hosted_meetings_plan_fits_under_the_guard(self):
         # The largest hosted meetings plan: hosted, the medium tier and an
@@ -413,17 +488,33 @@ class DropletMeetingsRenderTest(unittest.TestCase):
                 handle.write(supplied.rstrip("\n") + "\n")
                 handle.write("BACKUP_ACCESS_KEY=" + "a" * 40 + "\n")
                 handle.write("BACKUP_SECRET_KEY=" + "b" * 60 + "\n")
-            worst = build(valid(raw), registry_auth=DO_AUTH, customer_secrets=path)
+            # A hosted render with registry images fetches its host scripts
+            # at first boot (host_files.py). The one hosted shape that keeps
+            # them inline is a preloaded one, which carries the updater STUB
+            # (task 01a25c59 stage 3): that is the shape this guard measures.
+            preloaded = copy.deepcopy(raw)
+            preloaded["images"]["source"] = "preloaded"
+            worst = build(
+                valid(preloaded),
+                registry_auth=DO_AUTH,
+                customer_secrets=path,
+                host_files_ref=HOST_FILES_REF,
+            )
+            # Comparison only, not guarded: the same plan with every host
+            # script inline and the FULL updater (host_files_inline, a
+            # test-only shape no provisioner sends).
+            comparison = build(
+                valid(raw), registry_auth=DO_AUTH, customer_secrets=path, host_files_inline=True
+            ).files["user-data"][0]
         user_data = worst.files["user-data"][0]
         self.assertIn(
             "s3-compatible", worst.files["compose.yaml"][0] + user_data
         )  # positive control
         size = len(user_data.encode("utf-8"))
-        self.assertGreater(size, len(self.files["user-data"].encode("utf-8")))
-        # The host updater is folded into this render now (task 01a1b7b6), so
-        # the guard below already counts it.
         self.assertIn('path: "/opt/burrow/bin/burrow-update"', user_data)  # positive control
+        self.assertNotIn("burrow-host-files", user_data)  # inline, not fetch mode
         self.assertLessEqual(size, DO_USER_DATA_GUARD)
+        self.assertLess(size, len(comparison.encode("utf-8")))
 
     def test_fixture_and_render_carry_no_install_identity(self):
         with open(DO_MEETINGS, encoding="utf-8") as handle:
@@ -785,6 +876,28 @@ def closed_port():
         return sock.getsockname()[1]
 
 
+class FakeCore(_Server):
+    """core's ``POST /api/install/handover-link`` (bearer-authenticated)."""
+
+    DURABLE = "https://acme.example.test/auth/link?token=FAKE-durable-token-0123456789"
+
+    def __init__(self, key, status=200):
+        super().__init__()
+        self.key = key
+        self.status = status
+        self.bodies = []
+
+    def dispatch(self, method, path, headers, data):
+        if (method, path) != ("POST", "/api/install/handover-link"):
+            return 404, None, None
+        if headers.get("Authorization") != f"Bearer {self.key}":
+            return 404, None, None
+        self.bodies.append(data)
+        if self.status != 200:
+            return self.status, {"error": "no_such_user"}, None
+        return 200, {"url": self.DURABLE}, None
+
+
 class BootstrapAdminTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="burrow-bootstrap-01a10315-")
@@ -952,6 +1065,88 @@ class BootstrapAdminTest(unittest.TestCase):
         self.assertIs(client["skipConsent"], True)
         self.assertEqual(client["description"], "kept")
 
+    def durable_flags(self, core):
+        self.durable_file = os.path.join(self.tmp, "durable-link")
+        return (
+            "--primary",
+            "acme.example.test",
+            "--durable-link-file",
+            self.durable_file,
+            "--core-base",
+            core.url,
+        )
+
+    def test_durable_link_is_fetched_from_core_and_written_next_to_the_one_time_link(self):
+        core = FakeCore(API_KEY)
+        self.addCleanup(core.close)
+        code, out, err = self.bootstrap(*self.durable_flags(core))
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(doc["durable_link"], "written")
+        self.assertEqual(doc["durable_link_file"], self.durable_file)
+        self.assertEqual(stat.S_IMODE(os.stat(self.durable_file).st_mode), 0o600)
+        with open(self.durable_file, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), FakeCore.DURABLE + "\n")
+        # The one-time link is unchanged, and core got the pocket-id user id as sub.
+        token = self.fake.tokens[-1]
+        self.assertEqual(
+            self.read_link(), f"https://acme.example.test/auth/handover?code={token}\n"
+        )
+        owner = [u for u in self.fake.users if u.get("email") == EMAIL][0]
+        self.assertEqual(core.bodies, [{"email": EMAIL, "sub": owner["id"]}])
+        # Neither the URL, its token nor the key is printed.
+        self.assertEqual(self.secret_hits(out + err), [])
+        self.assertNotIn("FAKE-durable-token", out + err)
+
+    def test_a_core_that_cannot_answer_leaves_the_one_time_link_and_reports_it(self):
+        # Wrong key (core answers 404) and nothing listening.
+        for core_base, error in (
+            (FakeCore("some-other-key"), "http_404"),
+            (None, "connection_refused"),
+        ):
+            with self.subTest(error=error):
+                if core_base is not None:
+                    self.addCleanup(core_base.close)
+                url = core_base.url if core_base else f"http://127.0.0.1:{closed_port()}"
+                flags = (
+                    "--primary",
+                    "acme.example.test",
+                    "--durable-link-file",
+                    os.path.join(self.tmp, "durable-link"),
+                    "--core-base",
+                    url,
+                )
+                code, out, err = self.bootstrap(*flags)
+                self.assertEqual(code, 0, out)
+                doc = json.loads(out)
+                self.assertEqual(doc["durable_link"], "unavailable")
+                self.assertEqual(doc["durable_link_error"], error)
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "durable-link")))
+                self.assertIn("/auth/handover?code=", self.read_link())
+                self.assertEqual(self.secret_hits(out + err), [])
+
+    def test_durable_link_flags_are_validated(self):
+        core = FakeCore(API_KEY)
+        self.addCleanup(core.close)
+        durable = os.path.join(self.tmp, "durable-link")
+        cases = {
+            "usage": self.bootstrap("--durable-link-file", durable),
+            "invalid_core_base": self.bootstrap(
+                "--primary",
+                "acme.example.test",
+                "--durable-link-file",
+                durable,
+                "--core-base",
+                "http://core.acme-bakery.test",
+            ),
+        }
+        for error, (code, out, _err) in cases.items():
+            with self.subTest(error=error):
+                self.assertEqual(code, 2, out)
+                self.assertEqual(json.loads(out)["error"], error)
+        self.assertEqual(core.bodies, [])
+        self.assertFalse(os.path.exists(durable))
+
     def test_runs_as_the_documented_module_command(self):
         env = dict(os.environ, PYTHONPATH=INSTALLER)
         proc = subprocess.run(
@@ -966,6 +1161,261 @@ class BootstrapAdminTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertTrue(json.loads(proc.stdout)["ok"])
         self.assertEqual(self.secret_hits(proc.stdout + proc.stderr), [])
+
+
+class BootstrapBrandingTest(unittest.TestCase):
+    """bootstrap-admin's appearance step: pocket-id's name, accent and logo, API only.
+
+    Against the in-process fake (always runs). The fake mirrors pocket-id v2.18.0:
+    GET /api/application-configuration/all, PUT replacing the whole config, and
+    PUT /api/application-images/logo. Nothing here has run against a real
+    pocket-id; the real-container gate in test_setup_pocketid.py is where that
+    check belongs.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="burrow-branding-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fake = FakePocketId(API_KEY)
+        self.addCleanup(self.fake.close)
+        self.key_file = write_secret_file(self.tmp, "api-key", API_KEY)
+        self.link_file = os.path.join(self.tmp, "login-link")
+        self.logo = os.path.join(self.tmp, "logo.svg")
+        with open(self.logo, "wb") as handle:
+            handle.write(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+        # The email login code step (core task 01a1e65e) runs before branding.
+        # These cases are about branding, so they start from an install where
+        # that step has nothing to write; BootstrapEmailLoginCodeTest covers it.
+        self.fake.config[pocketid.EMAIL_LOGIN_CODE_KEY] = "true"
+
+    def bootstrap(self, *extra):
+        return run_main(
+            "bootstrap-admin",
+            "--base",
+            self.fake.url,
+            "--api-key-file",
+            self.key_file,
+            "--email",
+            EMAIL,
+            "--link-file",
+            self.link_file,
+            *extra,
+        )
+
+    def config_requests(self):
+        return [r for r in self.fake.requests if "application-" in r[1]]
+
+    def test_no_flags_sends_nothing_and_says_skipped(self):
+        # Changed deliberately in core task 01a1e65e: with no branding flags,
+        # branding still sends nothing, but the email login code step now reads
+        # the config once and writes it once, changing only that one key.
+        self.fake.config[pocketid.EMAIL_LOGIN_CODE_KEY] = "false"
+        before = dict(self.fake.config)
+        code, out, _err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(doc["branding"], "skipped")
+        self.assertEqual(doc["email_login_code"], "applied")
+        self.assertEqual(
+            self.config_requests(),
+            [
+                ("GET", "/api/application-configuration/all"),
+                ("PUT", "/api/application-configuration"),
+            ],
+        )
+        self.assertEqual(self.fake.logos, [])
+        self.assertEqual(
+            self.fake.config_puts, [dict(before, **{pocketid.EMAIL_LOGIN_CODE_KEY: "true"})]
+        )
+
+    def test_name_and_accent_are_set_and_every_other_setting_is_kept(self):
+        before = dict(self.fake.config)
+        code, out, err = self.bootstrap("--app-name", "Legacy Pie", "--accent-color", "#a4123f")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["branding"], "applied")
+        self.assertEqual(len(self.fake.config_puts), 1)
+        after = self.fake.config
+        self.assertEqual((after["appName"], after["accentColor"]), ("Legacy Pie", "#a4123f"))
+        # The update replaces the whole config, so everything else must ride along unchanged,
+        # the secret included.
+        for key in set(before) - {"appName", "accentColor"}:
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(self.fake.config_puts[0].keys(), before.keys())
+        self.assertNotIn("smtp-secret-kept-exactly", out + err)
+        self.assertNotIn(API_KEY, out + err)
+
+    def test_a_second_run_finds_it_present_and_writes_nothing(self):
+        self.bootstrap("--app-name", "Legacy Pie")
+        code, out, _err = self.bootstrap("--app-name", "Legacy Pie")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["branding"], "present")
+        self.assertEqual(len(self.fake.config_puts), 1)
+
+    def test_only_the_name_leaves_the_accent_alone(self):
+        self.bootstrap("--app-name", "Legacy Pie")
+        self.assertEqual(self.fake.config["accentColor"], "default")
+
+    def test_the_logo_is_uploaded_for_light_and_dark(self):
+        code, out, _err = self.bootstrap("--logo-file", self.logo)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["branding"], "applied")
+        self.assertEqual([u["light"] for u in self.fake.logos], ["true", "false"])
+        for upload in self.fake.logos:
+            self.assertTrue(upload["content_type"].startswith("multipart/form-data; boundary="))
+            self.assertIn(b'name="file"; filename="logo.svg"', upload["body"])
+            self.assertIn(b"<svg xmlns=", upload["body"])
+        self.assertEqual(self.fake.config_puts, [])
+
+    def test_usage_errors_write_no_link_and_send_nothing(self):
+        too_long = "x" * 31
+        big = os.path.join(self.tmp, "big.png")
+        with open(big, "wb") as handle:
+            handle.write(b"0" * (pocketid.LOGO_MAX_BYTES + 1))
+        bad_ext = os.path.join(self.tmp, "logo.gif")
+        with open(bad_ext, "wb") as handle:
+            handle.write(b"GIF89a")
+        cases = {
+            "invalid_app_name": ["--app-name", too_long],
+            "invalid_app_name ": ["--app-name", " padded "],
+            "invalid_accent_color": ["--accent-color", "rgb(1,2,3)"],
+            "invalid_logo_file": ["--logo-file", big],
+            "invalid_logo_file ": ["--logo-file", bad_ext],
+            "invalid_logo_file  ": ["--logo-file", os.path.join(self.tmp, "absent.svg")],
+        }
+        for code_name, flags in cases.items():
+            with self.subTest(code_name):
+                code, out, _err = self.bootstrap(*flags)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(json.loads(out)["error"], code_name.strip())
+        self.assertFalse(os.path.exists(self.link_file))
+        self.assertEqual(self.fake.requests, [])
+
+    def test_a_branding_failure_does_not_strand_the_hand_over(self):
+        self.fake.config_put_status = 400
+        code, out, _err = self.bootstrap("--app-name", "Legacy Pie")
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["branding"]), (True, "failed"))
+        self.assertEqual(doc["branding_error"], "pocketid_api_error")
+        self.assertTrue(os.path.exists(self.link_file))
+        self.assertEqual(self.fake.config_puts, [])
+
+    def test_a_redacted_config_is_never_written_back(self):
+        self.fake.config["smtpPassword"] = pocketid.REDACTED
+        code, out, _err = self.bootstrap("--app-name", "Legacy Pie")
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(
+            (doc["branding"], doc["branding_error"]), ("failed", "pocketid_config_locked")
+        )
+        self.assertEqual(self.fake.config_puts, [])
+        self.assertEqual(self.fake.config["smtpPassword"], pocketid.REDACTED)
+
+    def test_an_empty_settings_list_is_a_reported_failure(self):
+        self.fake.config = {}
+        code, out, _err = self.bootstrap("--app-name", "Legacy Pie")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["branding_error"], "pocketid_config_unreadable")
+
+    def test_validators(self):
+        self.assertTrue(pocketid.valid_app_name("Legacy Pie"))
+        self.assertTrue(pocketid.valid_app_name("x" * 30))
+        for bad in ("", "x" * 31, " a", "a ", "line\nbreak", "e\u0301"):
+            self.assertFalse(pocketid.valid_app_name(bad), repr(bad))
+        for good in ("default", "#abc", "#a4123f", "#a4123fcc", "crimson"):
+            self.assertTrue(pocketid.valid_accent_color(good), good)
+        for bad in ("", "#abcd1", "rgb(1,2,3)", "red; x", "<b>", "url(x)"):
+            self.assertFalse(pocketid.valid_accent_color(bad), bad)
+
+
+class BootstrapEmailLoginCodeTest(unittest.TestCase):
+    """bootstrap-admin's email login code step (core task 01a1e65e).
+
+    Against the in-process fake, which starts at pocket-id v2.18.0's default
+    (the flag "false"). The PUT replaces the whole config, so the step must
+    send every setting back with only the one key changed.
+    """
+
+    FLAG = pocketid.EMAIL_LOGIN_CODE_KEY
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="burrow-email-code-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fake = FakePocketId(API_KEY)
+        self.addCleanup(self.fake.close)
+        self.key_file = write_secret_file(self.tmp, "api-key", API_KEY)
+        self.link_file = os.path.join(self.tmp, "login-link")
+        # An admin customised the name, the way an existing install would have.
+        self.fake.config["appName"] = "Legacy Pie Auth"
+
+    def bootstrap(self):
+        return run_main(
+            "bootstrap-admin", "--base", self.fake.url, "--api-key-file", self.key_file,
+            "--email", EMAIL, "--link-file", self.link_file,
+        )  # fmt: skip
+
+    def test_applied_and_every_other_setting_survives(self):
+        before = dict(self.fake.config)
+        self.assertEqual(before[self.FLAG], "false")
+        code, out, err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["email_login_code"]), (True, "applied"))
+        self.assertNotIn("email_login_code_error", doc)
+        self.assertEqual(len(self.fake.config_puts), 1)
+        self.assertEqual(self.fake.config_puts[0], dict(before, **{self.FLAG: "true"}))
+        # Positive control: the admin's customisation survives the full replace.
+        self.assertEqual(self.fake.config["appName"], "Legacy Pie Auth")
+        self.assertEqual(self.fake.config[self.FLAG], "true")
+        self.assertNotIn("smtp-secret-kept-exactly", out + err)
+        self.assertNotIn(API_KEY, out + err)
+
+    def test_a_second_run_says_present_and_writes_nothing(self):
+        self.bootstrap()
+        self.assertEqual(len(self.fake.config_puts), 1)
+        code, out, _err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["email_login_code"], "present")
+        self.assertEqual(len(self.fake.config_puts), 1)
+
+    def test_a_refused_put_is_reported_and_does_not_strand_the_hand_over(self):
+        self.fake.config_put_status = 500
+        code, out, _err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["email_login_code"]), (True, "failed"))
+        self.assertEqual(doc["email_login_code_error"], "pocketid_api_error")
+        self.assertTrue(os.path.exists(self.link_file))
+        self.assertEqual(self.fake.config[self.FLAG], "false")
+
+    def test_a_locked_config_is_never_written(self):
+        self.fake.config["smtpPassword"] = pocketid.REDACTED
+        code, out, _err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(
+            (doc["ok"], doc["email_login_code"], doc["email_login_code_error"]),
+            (True, "failed", "pocketid_config_locked"),
+        )
+        self.assertEqual(self.fake.count("PUT"), 0)
+        self.assertEqual(self.fake.config[self.FLAG], "false")
+
+    def test_a_put_that_does_not_keep_the_flag_is_not_saved(self):
+        original = self.fake.dispatch
+
+        def forgetful(method, path, headers, data):
+            if method == "PUT" and path == "/api/application-configuration":
+                data = dict(data, **{self.FLAG: "false"})
+            return original(method, path, headers, data)
+
+        self.fake.dispatch = forgetful
+        code, out, _err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(
+            (doc["email_login_code"], doc["email_login_code_error"]),
+            ("failed", "pocketid_email_login_code_not_saved"),
+        )
 
 
 if __name__ == "__main__":

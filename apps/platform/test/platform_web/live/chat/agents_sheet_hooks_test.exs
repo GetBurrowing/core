@@ -114,6 +114,197 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooksTest do
     end
   end
 
+  describe "listening_eye/3" do
+    test "no agent participant -> nil", %{space_id: space_id} do
+      participants = [user("Alex"), user("Ada")]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "channel"), state([]), participants) ==
+               nil
+    end
+
+    test "agents_awake false -> nil", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), only]
+      asleep = %{state([only]) | agents_awake: false}
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "group"), asleep, participants) == nil
+      assert AgentsSheetHooks.listening_eye(space(space_id, "group"), nil, participants) == nil
+    end
+
+    test "one-to-one agent DM -> nil", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               nil
+    end
+
+    test "one-to-one agent DM with a system participant row -> nil", %{space_id: space_id} do
+      # The per-space TaskRouter participant is a "system" row; it is not a
+      # person and must not turn a one-to-one DM into a group.
+      only = agent("Only")
+      participants = [user("Alex"), only, system()]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               nil
+    end
+
+    test "two rows for ONE user plus one agent -> nil", %{space_id: space_id} do
+      only = agent("Only")
+      alex = user("Alex")
+      duplicate = %{alex | id: Ecto.UUID.generate()}
+      participants = [alex, duplicate, only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               nil
+    end
+
+    test "dm with two distinct people, an agent and a system row -> eye", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), user("Ada"), only, system()]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               eye(only, false, [])
+    end
+
+    test "dm with one person and two agents -> eye on the last agent", %{space_id: space_id} do
+      first = agent("Archivist")
+      last = agent("Zephyr")
+      participants = [user("Alex"), first, last]
+
+      ActiveAgentStore.set_active(space_id, last.id)
+      ActiveAgentStore.clear_active(space_id)
+
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "dm"),
+               state([first, last]),
+               participants
+             ) == eye(last, false, ["Archivist"])
+    end
+
+    test "group DM with two people and an agent -> eye", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), user("Ada"), only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "group"), state([only]), participants) ==
+               eye(only, false, [])
+    end
+
+    test "group with one person and one agent -> eye", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "group"), state([only]), participants) ==
+               eye(only, false, [])
+    end
+
+    test "dm row with two people and an agent -> eye", %{space_id: space_id} do
+      only = agent("Only")
+      participants = [user("Alex"), user("Ada"), only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "dm"), state([only]), participants) ==
+               eye(only, false, [])
+    end
+
+    test "two agents: names the last active agent, not the first by name", %{space_id: space_id} do
+      first = agent("Archivist")
+      last = agent("Zephyr")
+      participants = [user("Alex"), first, last]
+
+      ActiveAgentStore.set_active(space_id, last.id)
+      ActiveAgentStore.clear_active(space_id)
+
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "channel"),
+               state([first, last]),
+               participants
+             ) == eye(last, false, ["Archivist"])
+    end
+
+    test "two agents, none active -> nil", %{space_id: space_id} do
+      participants = [user("Alex"), agent("A"), agent("B")]
+      [_user | agents] = participants
+
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "channel"),
+               state(agents),
+               participants
+             ) ==
+               nil
+    end
+
+    test "silenced last agent -> slashed eye on that agent, others_listening names the awake one",
+         %{space_id: space_id} do
+      awake = agent("Archivist")
+      target = Map.put(agent("Zephyr"), :silenced, true)
+      participants = [user("Alex"), awake, target]
+
+      ActiveAgentStore.set_active(space_id, target.id)
+      ActiveAgentStore.clear_active(space_id)
+
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "channel"),
+               state([awake, target]),
+               participants
+             ) == eye(target, true, ["Archivist"])
+    end
+
+    test "sole agent, silenced, no history -> slashed eye", %{space_id: space_id} do
+      only = Map.put(agent("Only"), :silenced, true)
+      participants = [user("Alex"), only]
+
+      assert AgentsSheetHooks.listening_eye(space(space_id, "group"), state([only]), participants) ==
+               eye(only, true, [])
+    end
+
+    test "ghost last agent with two live agents -> nil", %{space_id: space_id} do
+      deleted = agent("Deleted")
+      a = agent("A")
+      b = agent("B")
+
+      ActiveAgentStore.set_active(space_id, deleted.id)
+      ActiveAgentStore.clear_if_match(space_id, deleted.id)
+
+      assert AgentsSheetHooks.listening_eye(
+               space(space_id, "channel"),
+               state([a, b]),
+               [user("Alex"), a, b]
+             ) == nil
+    end
+  end
+
+  # `Chat.agent_attention_state/1`'s shape, sorted the way it sorts.
+  defp state(agents) do
+    %{
+      agents_awake: true,
+      policy: "on_mention",
+      effective_policy: "on_mention",
+      agents:
+        agents
+        |> Enum.map(fn a ->
+          %{
+            participant_id: a.id,
+            agent_id: a.participant_id,
+            name: a.display_name,
+            slot: nil,
+            silenced: Map.get(a, :silenced, false)
+          }
+        end)
+        |> Enum.sort_by(&{String.downcase(&1.name), &1.participant_id})
+    }
+  end
+
+  defp space(id, kind), do: %{id: id, kind: kind}
+
+  defp eye(agent, silenced, others) do
+    %{
+      participant_id: agent.id,
+      name: agent.display_name,
+      silenced: silenced,
+      others_listening: others
+    }
+  end
+
   # ── Fixtures ────────────────────────────────────────────────────────────
   # Plain maps in the shape `:space_participants` carries — no DB needed, the
   # resolver only reads `:id` and `:participant_type`.
@@ -124,6 +315,15 @@ defmodule PlatformWeb.ChatLive.AgentsSheetHooksTest do
       participant_type: "agent",
       participant_id: Ecto.UUID.generate(),
       display_name: display_name
+    }
+  end
+
+  defp system do
+    %{
+      id: Ecto.UUID.generate(),
+      participant_type: "system",
+      participant_id: Ecto.UUID.generate(),
+      display_name: "System"
     }
   end
 

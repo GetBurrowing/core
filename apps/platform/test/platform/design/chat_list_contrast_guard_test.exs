@@ -30,6 +30,14 @@ defmodule Platform.Design.ChatListContrastGuardTest do
   | collapsed count: base-content on base-200 (st. 3) | 4.5   |
   | header label pressed: --subtle on base-100 (painted, stage 3) | 4.5 |
   | channel unread count: base-content on base-300 (dense rows) | 4.5 |
+  | Off marker (bell-slash): --subtle on base-200 (painted) | 3 |
+  | Off marker pressed: --subtle on base-100 (painted) | 3 |
+  | Off unread dot: --subtle on base-200 (painted) | 3 |
+  | Off unread dot pressed: --subtle on base-100 (painted) | 3 |
+
+  The four Off rows are task 01a14a91 stage 4 (canvas 01a16962). The Off
+  dot is `bg-subtle`, not base-300: base-300 on the base-200 list ground
+  misses 3:1, which the "Off dot is subtle" test below measures.
 
   The last row is not in the stage's list. The avatar is `aria-hidden` and
   the name beside it carries the row, so it is measured as the inventory's
@@ -167,7 +175,14 @@ defmodule Platform.Design.ChatListContrastGuardTest do
        @aa_text},
       # Dense channel rows: the unread count is a neutral pill, never primary.
       {"channel unread count / base-300", ratio(b, "--color-base-content", "--color-base-300"),
-       @aa_text}
+       @aa_text},
+      # Task 01a14a91 stage 4: the Off marker and the Off unread dot.
+      {"Off marker: subtle / base-200 (painted)", subtle_on(b, "--color-base-200"), @non_text},
+      {"Off marker pressed: subtle / base-100 (painted)", subtle_on(b, "--color-base-100"),
+       @non_text},
+      {"Off dot: subtle / base-200 (painted)", subtle_on(b, "--color-base-200"), @non_text},
+      {"Off dot pressed: subtle / base-100 (painted)", subtle_on(b, "--color-base-100"),
+       @non_text}
     ]
   end
 
@@ -318,7 +333,32 @@ defmodule Platform.Design.ChatListContrastGuardTest do
     assert src =~ "font-normal"
     # Two weights only on the row: no medium.
     refute src =~ ~r/data-role="chat-list-row-name"[^>]*font-medium/s
-    assert src =~ ~S|"min-w-0 flex-1 truncate text-[15px] text-base-content"|
+    # Task 01a14a91 stage 4: the name no longer grows (its wrapper does), so
+    # the Off marker sits right after the text. Same colour, same weights.
+    assert src =~ ~S|"min-w-0 truncate text-[15px] text-base-content"|
+    assert src =~ "flex min-w-0 flex-1 items-center gap-1.5"
+  end
+
+  test "Off marker and Off dot: the markup these pairs assume", %{source: src} do
+    assert src =~ ~s(data-role="chat-list-muted")
+    assert src =~ ~s(aria-label="Notifications off")
+    assert src =~ "hero-bell-slash size-3.5 shrink-0 text-subtle"
+    assert src =~ ~S|if(@muted, do: "bg-subtle", else: "bg-primary")|
+  end
+
+  test "the Off dot is subtle because base-300 misses 3:1 on the list ground",
+       %{blocks: blocks} do
+    # Why not base-300 (the stage's first choice): measured, base-300 on the
+    # base-200 list ground misses the non-text floor in at least one variant.
+    assert length(blocks) == 12
+
+    base300 = for b <- blocks, do: {b, ratio(b, "--color-base-300", "--color-base-200")}
+    assert Enum.any?(base300, fn {_b, r} -> r < @non_text end)
+
+    IO.puts(
+      "\nOff dot candidates (non-text floor 3.0): base-300 / base-200 = " <>
+        Enum.map_join(base300, ", ", fn {b, r} -> "#{b.id} #{b.mode} #{f4(r)}" end)
+    )
   end
 
   # ── structure ──────────────────────────────────────────────────────────

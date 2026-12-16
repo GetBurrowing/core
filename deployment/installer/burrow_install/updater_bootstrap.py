@@ -121,9 +121,18 @@ SCRIPT = r"""#!/bin/sh
 #   sudo docker run --rm --entrypoint cat ghcr.io/getburrowing/core:core \
 #       /app/updater/bootstrap.sh | sudo sh -s -- --channel stable
 #
-# Flags: --channel stable|edge|pinned (default stable; pinned when the running
+# Flags: --channel stable|edge|candidate|pinned (default stable; pinned when the running
 # core image is a digest or a core-<sha>/play-<sha> tag), --auto-update on|off
 # (default on), --dry-run, --root <dir> (tests only: a prefix for every path).
+#
+# Re-run on an install the updater already manages (to refresh bin/burrow-update):
+# without --channel it KEEPS updater.env's CHANNEL, and the optional
+# DISK_FLOOR_BYTES and UPDATER_SOURCE_URL lines; without --auto-update it
+# leaves the auto-update setting alone. (The updater pins core by digest, so
+# the default above would otherwise read "pinned" and stop its updates.)
+# After a run that wrote anything (never with --dry-run) it runs
+# `burrow-update --prune-only` once, which removes every core image but the
+# running one and the rollback target.
 #
 # Refuses (exit 1, nothing written): not root; a pre-rename install directory
 # that is not a symlink (run burrow-migrate first); `-f` in the stack unit's ExecStart; a
@@ -142,7 +151,7 @@ DRY_RUN=0
 
 die() { echo "$PROG: refused: $*" >&2; exit 1; }
 usage() {
-	echo "usage: $PROG [--channel stable|edge|pinned] [--auto-update on|off] [--dry-run]" >&2
+	echo "usage: $PROG [--channel stable|edge|candidate|pinned] [--auto-update on|off] [--dry-run]" >&2
 	exit 2
 }
 
@@ -156,7 +165,7 @@ while [ $# -gt 0 ]; do
 	*) echo "$PROG: unknown argument: $1" >&2; usage ;;
 	esac
 done
-case "$CHANNEL" in ''|stable|edge|pinned) ;; *) echo "$PROG: --channel is stable, edge or pinned" >&2; usage ;; esac
+case "$CHANNEL" in ''|stable|edge|candidate|pinned) ;; *) echo "$PROG: --channel is stable, edge, candidate or pinned" >&2; usage ;; esac
 case "$AUTO_FLAG" in ''|on|off) ;; *) echo "$PROG: --auto-update is on or off" >&2; usage ;; esac
 
 INSTALL=$ROOT@INSTALL_ROOT@
@@ -265,7 +274,29 @@ for d in $DIGESTS; do
 done
 [ -n "$RUNNING" ] || die "$IMAGE_REF has no registry digest for $REPO (not pinnable)"
 
+# An updater.env the updater already reads: keep its CHANNEL unless --channel
+# says otherwise, and its optional keys always.
+ENV_FILE=$ROOT@ENV_FILE@
+OWN_ENV=0
+if [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] &&
+	grep -q '^# Read by @INSTALL_ROOT@/@UPDATER_BIN@ only' "$ENV_FILE"; then
+	OWN_ENV=1
+fi
 WHY=
+KEPT=
+if [ -z "$CHANNEL" ] && [ "$OWN_ENV" = 1 ]; then
+	KEPT=$(sed -n 's/^CHANNEL=//p' "$ENV_FILE" | head -n 1)
+	case "$KEPT" in
+	stable|edge|candidate|pinned)
+		CHANNEL=$KEPT
+		if [ "$CHANNEL" = pinned ]; then
+			WHY=$(sed -n 's/^# CHANNEL is pinned: \([^|]*\)\.$/\1/p' "$ENV_FILE" | head -n 1)
+			WHY=${WHY:-kept from the existing updater.env}
+		fi
+		;;
+	*) KEPT= ;;
+	esac
+fi
 if [ -z "$CHANNEL" ]; then
 	CHANNEL=stable
 	if [ "$BY_DIGEST" = 1 ] || printf '%s\n' "$TAG" | grep -Eq '^(core|play)-[0-9a-f]{7,40}$'; then
@@ -305,6 +336,9 @@ if [ -n "$WHY" ]; then
 	emit_env | fill | sed "s|@@WHY@@|$WHY|" >"$TMP/updater.env"
 else
 	emit_env | sed '/@@WHY@@/d' | fill >"$TMP/updater.env"
+fi
+if [ "$OWN_ENV" = 1 ]; then
+	grep -E '^(DISK_FLOOR_BYTES|UPDATER_SOURCE_URL)=' "$ENV_FILE" >>"$TMP/updater.env" || true
 fi
 emit_service | fill >"$TMP/service"
 emit_timer | fill >"$TMP/timer"
@@ -384,7 +418,7 @@ if [ "$CHANGES" = 0 ]; then
 	exit 0
 fi
 if [ "$DRY_RUN" = 1 ]; then
-	echo "$PROG: dry run: $CHANGES change(s), nothing written"
+	echo "$PROG: dry run: $CHANGES change(s), nothing written; channel $CHANNEL${KEPT:+ (kept)}"
 	exit 0
 fi
 APPLY=1
@@ -392,7 +426,15 @@ plan
 systemctl daemon-reload
 (cd "$INSTALL" && docker compose up -d --no-deps "$SERVICE")
 systemctl enable --now @TIMER_UNIT@ @PATH_UNIT@
-echo "$PROG: installed: channel $CHANNEL, pinned to $RUNNING; auto-update ${AUTO_FLAG:-on}"
+# Free the disk now rather than at the next timer run: every core image but
+# the running one and the rollback target goes (no registry read, no pull).
+if BURROW_UPDATE_ROOT=$ROOT BURROW_UPDATE_DOCKER=$(command -v docker) \
+	"$INSTALL/@UPDATER_BIN@" --prune-only; then
+	:
+else
+	echo "$PROG: warning: burrow-update --prune-only failed (exit $?); the next timer run prunes" >&2
+fi
+echo "$PROG: installed: channel $CHANNEL${KEPT:+ (kept)}, pinned to $RUNNING; auto-update ${AUTO_FLAG:-on}"
 """
 
 

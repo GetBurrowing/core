@@ -56,6 +56,7 @@ defmodule PlatformWeb.ChatLive.Partials.ListPopover do
   attr(:restricted_channel_ids, :any, required: true)
   attr(:list_private_ids, :any, required: true)
   attr(:unread_counts, :map, required: true)
+  attr(:muted_space_ids, :any, default: MapSet.new())
   attr(:list_excerpts, :map, required: true)
   attr(:list_identities, :map, required: true)
   attr(:mask_assigns, :map, required: true)
@@ -113,6 +114,7 @@ defmodule PlatformWeb.ChatLive.Partials.ListPopover do
         restricted_channel_ids={@restricted_channel_ids}
         list_private_ids={@list_private_ids}
         unread_counts={@unread_counts}
+        muted_space_ids={@muted_space_ids}
         list_excerpts={@list_excerpts}
         list_identities={@list_identities}
         mask_assigns={@mask_assigns}

@@ -83,7 +83,16 @@ final class WebLoadRecovery {
     // MARK: Events
 
     /// The shell is issuing a load (the caller issues it; this only records it).
-    func shellLoad(_ request: URLRequest) {
+    ///
+    /// `recoverable: false` is a load that must never be issued twice: the
+    /// sign-out's `/auth/logout` (task 01a1934d stage 7). Re-issued 25 s
+    /// later, it signed the person out of the install they were signing back
+    /// in to. It still supersedes whatever was pending, and nothing is armed.
+    func shellLoad(_ request: URLRequest, recoverable: Bool = true) {
+        guard recoverable else {
+            abandon()
+            return
+        }
         epoch += 1
         intended = request
         attempts = 0
@@ -96,6 +105,34 @@ final class WebLoadRecovery {
         awaitingRecoveredCommit = false
         recoveredCommitSeen = false
         armWatchdog()
+    }
+
+    /// The terminal error's Retry (task 01a23377 stage 4): the pending load
+    /// (or `fallback`, the shell's boot request, when nothing is pending) is
+    /// issued once more with the whole budget back: attempts, the recreate,
+    /// the committed-hang count and the epoch all reset through `shellLoad`.
+    func restart(fallback: URLRequest? = nil) {
+        guard let request = intended ?? fallback else {
+            log("recovery restart with nothing to load")
+            return
+        }
+        log("recovery restart after exhausted=\(exhausted) attempts=\(attempts)")
+        shellLoad(request)
+        load(request)
+    }
+
+    /// Forget the pending load: no watchdog, backoff or finish bound that
+    /// was armed for it runs, and a failure reported for it is ignored. The
+    /// next `shellLoad` or commit starts afresh.
+    func abandon() {
+        if intended != nil { log("recovery abandoned the pending load") }
+        epoch += 1
+        intended = nil
+        attempts = 0
+        committed = false
+        finished = false
+        awaitingRecoveredCommit = false
+        recoveredCommitSeen = false
     }
 
     /// Capacitor's own bootstrap page (`capacitor://…/`), not a load the shell

@@ -7,18 +7,23 @@
  *        agent.logs                   {agent_id, lines, ref}
  *        agent.pane                   {agent_id, lines, ref}              read only (pane.ts)
  *        agent.file_read              {agent_id, key, ref}                one file, redacted (files.ts)
- *        agent.check_auth             {agent_id, ref}                     does its API key work? (auth.ts)
+ *        agent.check_auth             {agent_id, ref}                     does its API key / sign-in work? (auth.ts)
  *        agent.claude_login_start     {agent_id, ref}                     start its own `claude auth login` (claude_login.ts)
  *        agent.claude_login_code      {agent_id, ref, code}               the owner's pasted code, to that login's stdin only
  *        agent.claude_logout          {agent_id, ref}                     `claude auth logout` as the agent
  *        host.env_names               {agent_id?, ref}                    env NAMES only, never values
  *        host.admin                   {op, service, tag?, ref}            restart|deploy|rollback, full_root only
+ *   join hello                        {profile, full_root, features, build}
+ *                                     features: HOST_FEATURES; build: the services/agent-host
+ *                                     git tree id this code was built from, or "unknown" (build.ts)
  *   out  host.inventory               {profile, agents: [observation]}   on every join
  *        agent.state                  observation                         on every change
  *        agent.log                    {ref, agent_id, lines}
  *        agent.pane                   {ref, agent_id, lines, hidden}
  *        agent.file                   {ref, agent_id, content, sha256} | {ref, agent_id, error}
  *        agent.auth                   {ref, agent_id, result}             ok | rejected | unknown
+ *                                     rejected: an API key's 401, or a subscription login's pane
+ *                                     ending in a Claude auth error (never the credential itself)
  *        agent.restarted              {ref, agent_id, outcome, before, after}   tool snapshots, names only
  *        agent.claude_login           {ref, agent_id, result, url?, account?, plan?}
  *                                     url (start only) | ok (+ account, plan) | bad_code |
@@ -42,7 +47,11 @@
  *
  * An agent whose key a check found `rejected` reads `needs_login` (detail
  * `auth_error`) until its next start, which is the only thing that can give
- * it a new key.
+ * it a new key. A subscription-login Claude Code agent whose PANE a check
+ * found showing an auth error (auth.ts `paneAuthFailure`) reads the same,
+ * but not stickily: every observation re-reads its pane and it returns to
+ * `running` once the error is no longer the last turn (the owner ran
+ * `/login`, or a later turn succeeded).
  *
  * The host REPORTS its profile (`AGENT_HOST_PROFILE`, set by packaging); core
  * displays it and never branches on it.
@@ -58,20 +67,24 @@ import {
   parseStart,
   statusSaysLogin,
   startAgent,
+  knownSecrets,
+  readPiStatus,
+  type PiStatus,
   stopAgent,
   type AgentsDeps,
   type Observation,
   type StartCommand,
 } from "./agents.ts";
-import { checkApiKey, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
+import { authHeaders, checkApiKey, paneAuthFailure, PANE_AUTH_LINES, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
 import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.ts";
-import { homeDir, isAgentId, userName, workDir } from "./ids.ts";
+import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
-import { agentPane } from "./pane.ts";
+import { agentPane, captureArgv, redactSandboxedOutput } from "./pane.ts";
 import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
-import { assertNoSecretsInArgv } from "./exec.ts";
+import { assertNoSecretsInArgv, type Runner } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
 import type { Payload } from "./phoenix.ts";
+import { UNKNOWN_BUILD } from "./build.ts";
 
 export interface Transport {
   push(event: string, payload: Payload): Promise<string>;
@@ -79,11 +92,29 @@ export interface Transport {
 
 export const WATCH_MS = 5_000;
 
+/**
+ * Commands this host handles that a host built before them silently ignores.
+ * Core reads the list from the hello and refuses a command the connected host
+ * does not list, at once and by name, instead of pushing it into a host that
+ * will never answer. A full_machine host's daemon is installed at boot from the
+ * agent-host image and is not moved by core's updater, so it can be older than
+ * core: a hosted install's ran 31 Oct code with no Claude login while its
+ * core asked for one, and every "Connect AI" waited out core's 35 s for
+ * nothing and showed "Burrow didn't answer".
+ */
+export const HOST_FEATURES = ["claude_login"] as const;
+
 export class Host {
   private readonly last = new Map<string, string>();
   private readonly queues = new Map<string, Promise<void>>();
   /** Agents whose API key a check found rejected since their last start. */
   private readonly authRejected = new Set<string>();
+  /**
+   * Subscription-login agents whose pane a check found showing an auth error.
+   * Not sticky: {@link observe} re-reads the pane and drops the agent once
+   * the error is no longer the last turn.
+   */
+  private readonly paneRejected = new Set<string>();
 
   constructor(
     private readonly deps: AgentsDeps,
@@ -95,6 +126,8 @@ export class Host {
     private readonly docker: DockerFetch | null = null,
     restart?: Partial<RestartDeps>,
     claude?: ClaudeLogin,
+    /** The BUILD_TREE tree id (build.ts `readBuildTree`), advertised in the hello. */
+    private readonly build: string = UNKNOWN_BUILD,
   ) {
     this.claude =
       claude ??
@@ -112,9 +145,13 @@ export class Host {
   private readonly restartDeps: RestartDeps;
   private readonly claude: ClaudeLogin;
 
-  /** The host's hello: its profile, and whether full root is on. */
+  /**
+   * The host's hello: its profile, whether full root is on, the commands it
+   * understands beyond the original set ({@link HOST_FEATURES}), and the
+   * agent-host tree it was built from (`build`, "unknown" when not stamped).
+   */
   hello(): Payload {
-    return { profile: this.profile, full_root: this.fullRoot };
+    return { profile: this.profile, full_root: this.fullRoot, features: [...HOST_FEATURES], build: this.build };
   }
 
   /** Env names (never values) of one agent's env file. Answered as `host.reply`. */
@@ -152,9 +189,17 @@ export class Host {
     }
   }
 
-  /** What the host reports: the unit and status file, then a rejected key on top. */
+  /** What the host reports: the unit and status file, then a rejected key or sign-in on top. */
   async observe(agentId: string): Promise<Observation> {
-    return withAuth(await observeAgent(this.deps, agentId), this.authRejected.has(agentId));
+    const o = await observeAgent(this.deps, agentId);
+    if (this.paneRejected.has(agentId) && (await this.paneFailure(agentId)) === null) this.paneRejected.delete(agentId);
+    return withAuth(o, this.authRejected.has(agentId) || this.paneRejected.has(agentId));
+  }
+
+  /** The auth error the agent's pane shows, or null (also when it cannot be read). Pane text stays here. */
+  private async paneFailure(agentId: string): Promise<string | null> {
+    const pane = this.auth.readPane ? await this.auth.readPane(agentId) : await capturePane(this.deps.runner, agentId);
+    return pane === null ? null : paneAuthFailure(pane);
   }
 
   /** Serialise work per agent. */
@@ -210,6 +255,7 @@ export class Host {
     }
     // A start is the only way an agent gets a new key: forget the old verdict.
     this.authRejected.delete(cmd.agent_id);
+    this.paneRejected.delete(cmd.agent_id);
     await this.report({ agent_id: cmd.agent_id, state: "starting", detail: null, files_applied: null }, true);
     try {
       await this.restartDeps.startAgent(this.deps, cmd);
@@ -301,6 +347,15 @@ export class Host {
   async handlePane(payload: Payload, pane: PaneDeps = { statusSaysLogin }): Promise<void> {
     const { agent_id: agentId, lines, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return;
+    const env = this.auth.readEnv(agentId);
+    if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
+      // No pane: the bridge's own journal lines, scrubbed again with the
+      // endpoint rules and every secret this host holds (pane.ts).
+      const raw = await agentLogs(this.deps, agentId, typeof lines === "number" ? lines : 80);
+      const out = redactSandboxedOutput(raw, [...knownSecrets(env), ...this.deps.secrets.values()]);
+      await this.transport.push("agent.pane", { ref, agent_id: agentId, lines: out.lines, hidden: out.hidden, harness: SANDBOXED_HARNESS });
+      return;
+    }
     const out = await agentPane(this.deps.runner, agentId, typeof lines === "number" ? lines : 80, pane.statusSaysLogin(agentId));
     await this.transport.push("agent.pane", { ref, agent_id: agentId, lines: out.lines, hidden: out.hidden });
   }
@@ -329,16 +384,36 @@ export class Host {
    * core's no-reply watchdog asks whether the agent's key still works. The
    * answer goes back first; a rejected key then changes the observed state
    * (needs_login), which is reported as any change is.
+   *
+   * A Claude Code agent on a subscription login has no key to check
+   * (`checkApiKey` says `unknown`): its pane is read instead (auth.ts
+   * `paneAuthFailure`), and an auth error there is `rejected`. The result
+   * enum is unchanged, so an older core reads the answer as it always has.
+   * The log names the matched constant, never a pane line.
    */
   handleCheckAuth(payload: Payload): Promise<void> {
     const { agent_id: agentId, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return Promise.resolve();
     return this.enqueue(agentId, async () => {
-      const result = await checkApiKey(this.auth.readEnv(agentId), this.auth.fetch);
-      this.deps.log(`agent ${agentId}: API key check: ${result}`);
+      const env = this.auth.readEnv(agentId);
+      let result: AuthResult;
+      let paneError: string | null = null;
+      if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
+        result = piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId));
+      } else {
+        result = await checkApiKey(env, this.auth.fetch);
+        if (result === "unknown" && subscriptionClaude(env)) {
+          paneError = await this.paneFailure(agentId);
+          if (paneError !== null) result = "rejected";
+        }
+      }
+      if (paneError !== null) this.deps.log(`agent ${agentId}: sign-in check: rejected (${paneError})`);
+      else if (subscriptionClaude(env)) this.deps.log(`agent ${agentId}: sign-in check: ${result}`);
+      else this.deps.log(`agent ${agentId}: API key check: ${result}`);
       await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
       if (result === "rejected") {
-        this.authRejected.add(agentId);
+        if (paneError !== null) this.paneRejected.add(agentId);
+        else this.authRejected.add(agentId);
         await this.report(await this.observe(agentId));
       }
     });
@@ -410,6 +485,28 @@ export interface RestartDeps {
 export interface AuthDeps {
   readEnv(agentId: string): Record<string, string> | null;
   fetch: Fetch;
+  /** The sandboxed harness's status file (agents.ts readPiStatus). */
+  readPiStatus?(agentId: string): PiStatus | null;
+  /** Test seam: the agent's raw pane text, or null. Default: {@link capturePane} through the host's runner. */
+  readPane?(agentId: string): Promise<string | null>;
+}
+
+/**
+ * A Claude Code agent on its own subscription login: not Codex, not the
+ * sandboxed harness, and no ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN in its
+ * env (runner.ts runs Claude Code when no other harness is named). Pure.
+ */
+export function subscriptionClaude(env: Record<string, string> | null): boolean {
+  if (env === null) return false;
+  const harness = env.BURROW_AGENT_HARNESS;
+  if (harness === "codex" || harness === SANDBOXED_HARNESS) return false;
+  return authHeaders(env) === null;
+}
+
+/** The last {@link PANE_AUTH_LINES} lines of the agent's pane, raw, or null. Never leaves the host. */
+export async function capturePane(runner: Runner, agentId: string): Promise<string | null> {
+  const r = await runner.run(captureArgv(agentId, PANE_AUTH_LINES));
+  return r.exitCode === 0 ? r.stdout : null;
 }
 
 export const liveAuthDeps: AuthDeps = {

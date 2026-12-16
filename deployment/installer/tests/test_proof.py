@@ -11,11 +11,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROOF = os.path.join(os.path.dirname(HERE), "proof")
-SCRIPTS = ("lib.sh", "vm-up.sh", "vm-down.sh", "vm-exec.sh", "preload.sh")
+SCRIPTS = ("lib.sh", "vm-up.sh", "vm-down.sh", "vm-exec.sh", "preload.sh", "meetings.sh")
 
 NAME = "t3st-01a0d69d"
 WORKDIR = f"/nonexistent/{NAME}-vm"
@@ -74,6 +75,42 @@ class SyntaxTest(unittest.TestCase):
                 continue
             with self.subTest(script=script), open(os.path.join(PROOF, script)) as fh:
                 self.assertIn("\nset -euo pipefail\n", fh.read())
+
+
+@unittest.skipIf(BASH is None, "bash not installed")
+class MeetingsCheckRenderTest(unittest.TestCase):
+    """meetings.sh --check-render (core task 01a223a2 stage 5): key NAMES only."""
+
+    def render(self, secrets, primary="none"):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "compose.yaml"), "w") as fh:
+            fh.write(f'      LIVEKIT_API_KEY: "suite"\n      MEETINGS_STT_PRIMARY: "{primary}"\n')
+        with open(os.path.join(d, "secrets.env"), "w") as fh:
+            fh.write("".join(f"{n}=redacted-value\n" for n in secrets))
+        return d
+
+    def check(self, d):
+        return subprocess.run(
+            [BASH, os.path.join(PROOF, "meetings.sh"), "--check-render", d],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def test_keys_present_pass_and_print_no_value(self):
+        r = self.check(self.render(["LIVEKIT_API_SECRET"]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("redacted-value", r.stdout + r.stderr)
+
+    def test_a_missing_key_fails_naming_piece_and_key(self):
+        r = self.check(self.render([]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAIL livekit missing_secret LIVEKIT_API_SECRET", r.stdout)
+        r = self.check(self.render(["LIVEKIT_API_SECRET"], primary="hosted"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAIL transcription_primary missing_secret STT_API_KEY", r.stdout)
 
 
 @unittest.skipIf(BASH is None, "bash not installed")
@@ -143,3 +180,86 @@ class ArgumentGuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(BASH is None, "bash not installed")
+class MeetingsRenderCopyCleanupTest(unittest.TestCase):
+    """meetings.sh leaves no render copy beside the workdir (core task 01a223a2
+    v3 stage 5). A copy of the render carries secrets.env (and, on targets
+    that render one, user-data); vm-down removes only the workdir, so every
+    copy the script made OUTSIDE it must go on every exit path.
+
+    No VM: the VM scripts are stubbed, vm-down removes the workdir as the
+    real one does, and the run stops at the first VM-dependent step after
+    the preload copy is made (the model check), which is exactly the path
+    that used to strand the copy.
+    """
+
+    def test_no_secrets_left_under_the_workdir_parent(self):
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+        tmp = tempfile.mkdtemp(prefix="meetings-cleanup-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        proof = os.path.join(tmp, "proof")
+        shutil.copytree(PROOF, proof)
+        stubs = {
+            "vm-up.sh": "exit 0",
+            "vm-exec.sh": "exit 0",
+            "preload.sh": "exit 1",
+            # The real vm-down removes the workdir and nothing beside it.
+            "vm-down.sh": (
+                'while [[ $# -gt 0 ]]; do case "$1" in --workdir) rm -rf "$2"; shift 2 ;; '
+                "*) shift ;; esac; done\nexit 0"
+            ),
+        }
+        for script, body in stubs.items():
+            with open(os.path.join(proof, script), "w") as fh:
+                fh.write("#!/usr/bin/env bash\n" + body + "\n")
+
+        name = "t3st-cleanup"
+        parent = os.path.join(tmp, "runs")
+        os.makedirs(parent)
+        workdir = os.path.join(parent, f"{name}-vm")
+        cache = os.path.join(tmp, "cache")
+        os.makedirs(cache)
+        # A wrong model in the cache: no download, and the sha check fails
+        # after the preload copy exists.
+        for model in ("Qwen3-Embedding-0.6B-f16.gguf", "Qwen3-Embedding-0.6B-Q8_0.gguf"):
+            with open(os.path.join(cache, model), "w") as fh:
+                fh.write("not the model\n")
+
+        env = dict(os.environ, MODEL_CACHE=cache, HOME=tmp)
+        result = subprocess.run(
+            [
+                BASH,
+                os.path.join(proof, "meetings.sh"),
+                "--name",
+                name,
+                "--workdir",
+                workdir,
+                "--src",
+                repo,
+                "--core-image",
+                "localhost/none:none",
+                "--https-port",
+                HTTPS,
+                "--ssh-port",
+                SSH,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+            env=env,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("a_init_render", result.stdout, result.stderr)
+
+        left = [
+            os.path.join(root, f)
+            for root, _dirs, files in os.walk(parent)
+            for f in files
+            if f in ("secrets.env", "user-data")
+        ]
+        self.assertEqual(left, [], "render copies left beside the workdir")
+

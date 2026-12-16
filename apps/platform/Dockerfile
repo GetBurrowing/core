@@ -50,6 +50,11 @@ COPY docs/decisions priv/adr_decisions
 # `Platform.Regression.BurrowDocsPackagingTest` guards it.
 COPY docs/burrow priv/burrow_docs
 RUN printf '%s' "${GIT_SHA:-unknown}" > priv/build_commit
+# The services/agent-host tree this release was cut with (release_labels.py
+# in CI), beside build_commit and above `mix release` for the same reason, so
+# the release can compare it with the tree the connected agent host reports.
+ARG AGENT_HOST_TREE
+RUN printf '%s' "${AGENT_HOST_TREE:-unknown}" > priv/agent_host_tree
 
 RUN cd assets && npm ci
 RUN sh /usr/local/bin/fetch-github-release-binaries.sh tailwind . && mix assets.deploy
@@ -126,6 +131,23 @@ FROM ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6bae
 # answers without dumping the environment.
 ARG GIT_SHA
 LABEL org.opencontainers.image.revision="${GIT_SHA:-unknown}"
+# The release's irreversible-migrations list as a label, "v1:<versions>"
+# (deployment/release/release_labels.py in CI). The host updater reads it
+# from the image config over the registry API and decides a hold without
+# pulling the image. Built without the arg it is empty, which the updater
+# treats as absent: it pulls and reads /app/release/irreversible-migrations.txt.
+ARG BURROW_IRREVERSIBLE_MIGRATIONS
+LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
+# The sha256 of deployment/installer/updater/burrow_update.py at this commit
+# (release_labels.py in CI): the host updater replaces itself only with that
+# file, fetched from this image's revision. Empty: no self-update from it.
+ARG BURROW_UPDATER_SHA256
+LABEL burrow.updater.sha256="${BURROW_UPDATER_SHA256}"
+# The git tree id of services/agent-host at this commit (release_labels.py in
+# CI): the host updater refreshes a full_machine install's agent-host files
+# from the agent-host image tagged tree-<this id>. `unknown` without the arg.
+ARG AGENT_HOST_TREE
+LABEL burrow.agent-host.tree="${AGENT_HOST_TREE:-unknown}"
 
 # ffmpeg: clip rendering (9:16 crop, burned-in captions, end card) shells
 # out to ffmpeg/ffprobe at runtime. The static build from the `ffmpeg` stage

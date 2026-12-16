@@ -6,6 +6,10 @@ characters). It must match `versionName` in `android/app/build.gradle`.
 
 ## v1.0
 New in this build:
+- Voice on Android: Pocket voices that don't sound right on this phone are no longer played; the Voice tab shows which voice is speaking.
+
+## v1.0, versionCode 8
+New in this build:
 - Today's briefing widget: how many of today's briefing items need your call, sized for small spaces. On a Galaxy Z Flip 5, add it to the cover screen under Settings > Cover screen > Widgets and check it fits.
 
 ## v1.0, versionCode 7

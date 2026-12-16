@@ -31,8 +31,21 @@ class PushPermissionTest {
     fun `enablePush steps`() {
         assertEquals(PermissionStep.REGISTER, PushPermission.nextStep(35, true, systemAsked = false, canAskAgain = false))
         assertEquals(PermissionStep.REGISTER, PushPermission.nextStep(30, true, systemAsked = false, canAskAgain = false))
-        // Below 13: no explainer, no prompt.
-        assertEquals(PermissionStep.DENIED, PushPermission.nextStep(32, false, systemAsked = false, canAskAgain = false))
+        // Below 13 there is no prompt: off means the person switched them off,
+        // so the settings variant (Open settings), never a dead button.
+        assertEquals(
+            PermissionStep.EXPLAIN_DENIED_PERMANENTLY,
+            PushPermission.nextStep(32, false, systemAsked = false, canAskAgain = false),
+        )
+        assertEquals(
+            PermissionStep.EXPLAIN_DENIED_PERMANENTLY,
+            PushPermission.nextStep(26, false, systemAsked = false, canAskAgain = false),
+        )
+        // Whatever the flags say, below 13 never shows the ask variant (no prompt to show).
+        assertEquals(
+            PermissionStep.EXPLAIN_DENIED_PERMANENTLY,
+            PushPermission.nextStep(32, false, systemAsked = true, canAskAgain = true),
+        )
         // 13+, never asked: the explainer.
         assertEquals(PermissionStep.EXPLAIN, PushPermission.nextStep(33, false, systemAsked = false, canAskAgain = false))
         // Denied once: Android allows one more prompt (re-ask from the settings row).

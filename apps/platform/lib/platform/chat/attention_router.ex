@@ -11,6 +11,11 @@ defmodule Platform.Chat.AttentionRouter do
   1. **Execution spaces** — `log_only` messages are silently skipped.
      **Voice tab records in a DM** (`dm_voice_record?/2`) are skipped too:
      no agent decision, no mutex, no push (reason `:voice_record`).
+     **A caller-suppressed message** (`caller_suppressed?/1`: metadata
+     `"attention" => "none"`, written only by `Platform.Chat.post_message/2`'s
+     `route: :none` option) is skipped in every space kind: no agent
+     decision, no mutex, no push (reason `:caller_suppressed`). The caller
+     triggers the agent some other way, so routing it would trigger it twice.
   2. **DM spaces** — always route to the single agent participant (`:directed`).
   3. **Single @mention or reply** — route (`:mention`, or `:reply` when the
      agent is addressed only as the REPLY TARGET, below) and set the agent as
@@ -70,6 +75,10 @@ defmodule Platform.Chat.AttentionRouter do
     * `"active"` / `"all"` — always notified.
     * `"mention"` — notified only when @mentioned.
     * `"heartbeat"` — queued in ETS; drain with `flush/1`.
+    * `"off"` — the per-space Off setting (task 01a14a91): notified only when
+      directly @mentioned (a named mention, or added attention). At-here,
+      the DM rule and the `"all"` level floor do not reach an Off recipient.
+      Enforced by gate 3 below.
 
   ## Notification level (task 01a1557a-e538 stage 1)
 
@@ -95,13 +104,20 @@ defmodule Platform.Chat.AttentionRouter do
      Its "direct" gate runs at delivery, in `Platform.Push.permitted?/2`,
      because it must also cover the alerts that never pass through this
      router (task, review, meeting and admission pushes).
-  3. **Mute**: the reserved slot for per-channel Off/mute (task 01a14a91).
-     No mute state exists yet. When it lands it goes HERE, after the level,
-     so a muted space silences even an `"all"`-level person, and it extends
-     this order rather than adding a separate gate.
+  3. **Off** (task 01a14a91), applied by `apply_mute/2` ONCE to the combined
+     human decision list, after the cond that builds it. For every human
+     recipient whose `attention_mode` is `"off"` it keeps only `:mention`
+     decisions (a named direct mention, or added attention) and drops every
+     other reason: `:here`, `:all` (including the DM rule's `:all` and the
+     level floor's `:all`), `:active` and `:heartbeat` (so no ETS entry).
+     It runs after step 2, so a space set to Off silences even an
+     `"all"`-level person, and after the cond, so it also covers the
+     `@[here]` branch, which bypasses steps 1 and 2. Agent decisions never
+     pass through it.
 
   The `@[here]` branch below bypasses step 1 and the "all" floor (it already
-  notifies everyone); the "direct" gate in `Platform.Push` still applies to
+  notifies everyone), but NOT step 3: an Off recipient is dropped from the
+  broadcast. The "direct" gate in `Platform.Push` still applies to
   its `chat_message` pushes. Presence (`send_push?/2`) is applied after all
   three, per decision.
 
@@ -111,7 +127,10 @@ defmodule Platform.Chat.AttentionRouter do
   router bypasses `decide_human/2` entirely and emits one decision per
   human recipient (sender excluded) with reason `:here`. This overrides
   per-participant `attention_mode`, so `"mention"` and `"heartbeat"`
-  recipients alike receive a live notification. Agent routing is
+  recipients alike receive a live notification. The one exception is an
+  `"off"` recipient (task 01a14a91): gate 3 removes their `:here`, but a
+  named `@[Display Name]` mention of them in the same message keeps its
+  `:mention`, so they are notified exactly once. Agent routing is
   unchanged — `@[here]` does not wake the active-agent mutex.
 
   ## PubSub
@@ -225,7 +244,8 @@ defmodule Platform.Chat.AttentionRouter do
 
   For a channel or group, the stored `chat_spaces.agent_attention_policy`;
   NULL (and every other kind) falls back to the kind default: channel
-  `on_mention`, group `collaborative`, DM and execution `directed`. The
+  `on_mention`, group `collaborative`, DM, execution and background
+  `directed`. The
   policy is a property of the SPACE (task 01a1557a-8f80 stage 1), so the
   participant argument is not read.
   """
@@ -242,6 +262,7 @@ defmodule Platform.Chat.AttentionRouter do
   defp default_for_kind("dm"), do: "directed"
   defp default_for_kind("group"), do: "collaborative"
   defp default_for_kind("execution"), do: "directed"
+  defp default_for_kind("background"), do: "directed"
   defp default_for_kind(_), do: "on_mention"
 
   # ── GenServer callbacks ─────────────────────────────────────────────────────
@@ -415,6 +436,15 @@ defmodule Platform.Chat.AttentionRouter do
       dm_voice_record?(message, space.kind) ->
         empty_attention_route(space, message, attention, :voice_record)
 
+      # A message its server-side poster marked as not a turn
+      # (`Platform.Chat.post_message/2` option `route: :none`, task 01a1eab6
+      # stage 2): the poster triggers the agent through another channel, so
+      # routing it here would be a second trigger for the same words. PubSub
+      # delivery to open screens happens in `Chat` and is unaffected. See
+      # `caller_suppressed?/1`.
+      caller_suppressed?(message) ->
+        empty_attention_route(space, message, attention, :caller_suppressed)
+
       true ->
         route_in_space(space, message, attention)
     end
@@ -542,12 +572,20 @@ defmodule Platform.Chat.AttentionRouter do
           end)
       end
 
+    # Gate 3 of the order in the moduledoc: the per-space Off setting. Applied
+    # once, after the cond, so it covers every branch above.
+    human_decisions = apply_mute(human_decisions, human_recipients)
+
     decisions = human_decisions ++ agent_decisions
 
     log_added_attention(space, message, attention, decisions, silenced_skipped, :none)
 
-    # Determine which participants are currently online via presence.
-    online_user_ids = space_id |> Presence.list_space() |> Map.keys() |> MapSet.new()
+    # Determine which participants are currently online via presence. Read
+    # ONCE: the online set and the Voice-listener set (task 01a21e8d) both
+    # come from this one map.
+    presences = Presence.list_space(space_id)
+    online_user_ids = presences |> Map.keys() |> MapSet.new()
+    voice_listener_ids = Presence.voice_listener_ids(presences)
 
     # Preload message author display name for notification body.
     # The author participant itself (task 01a111bb): the push carries its
@@ -555,11 +593,19 @@ defmodule Platform.Chat.AttentionRouter do
     # Service Extension can name the sender. "Someone" when unresolved.
     author = Enum.find(participants, &(&1.id == author_id))
 
+    # Only an AGENT's message is what a Voice listener hears spoken; a human's
+    # message keeps today's presence rules.
+    agent_authored? = match?(%Participant{participant_type: "agent"}, author)
+
     # Added attention is sent BY the adder: the push names who asked.
     sender = attention_adder(attention) || author || "Someone"
 
     # Build a lookup from participant record ID → participant for online checks
     participant_by_id = Map.new(participants, fn p -> {p.id, p} end)
+
+    # The users who blocked this author (or muted this agent) get no push for
+    # it (task 01a1934d stage 3). One read per message, for every recipient.
+    hiders = Platform.Chat.Moderation.user_ids_hiding(author)
 
     Enum.each(decisions, fn %{participant_id: pid, reason: reason} ->
       signal =
@@ -585,8 +631,23 @@ defmodule Platform.Chat.AttentionRouter do
           participant = Map.get(participant_by_id, pid)
           user_id = if participant, do: participant.participant_id, else: pid
 
-          if send_push?(reason, MapSet.member?(online_user_ids, user_id)) do
-            maybe_send_push(participant || pid, sender, message, reason, space)
+          online? = MapSet.member?(online_user_ids, user_id)
+          voice_listening? = agent_authored? and MapSet.member?(voice_listener_ids, user_id)
+
+          blocked_author? = MapSet.member?(hiders, user_id)
+
+          cond do
+            blocked_author? ->
+              :ok
+
+            send_push?(reason, online?, voice_listening?) ->
+              maybe_send_push(participant || pid, sender, message, reason, space)
+
+            voice_listening? ->
+              emit_voice_push_suppressed(reason)
+
+            true ->
+              :ok
           end
       end
 
@@ -753,14 +814,29 @@ defmodule Platform.Chat.AttentionRouter do
   def dm_voice_record?(message, "dm"), do: voice_record?(message)
   def dm_voice_record?(_message, _space_kind), do: false
 
-  @untrusted_inbound_sources ~w(email_inbound federation_inbound)
+  @doc """
+  True for a message whose poster said it is not a turn for any agent:
+  `metadata["attention"] == "none"`. Only `Platform.Chat.post_message/2`'s
+  `route: :none` option writes that key; `post_message` strips a
+  caller-supplied `"attention"` key, so no client post path can set it.
+  Such a message never produces an agent routing decision (reason
+  `:caller_suppressed`, task 01a1eab6 stage 2).
+  """
+  @spec caller_suppressed?(Message.t() | map()) :: boolean()
+  def caller_suppressed?(%{metadata: %{"attention" => "none"}}), do: true
+  def caller_suppressed?(_), do: false
+
+  @untrusted_inbound_sources ~w(email_inbound federation_inbound support_inbound)
 
   @doc """
   True for a message whose text came from OUTSIDE this install and was posted
   by a system participant on its behalf: `metadata["source"]` is
   `"email_inbound"` (the Email module's inbound poller, task 01a0cf21
   stage 3) or `"federation_inbound"` (a peer install's shared-space message,
-  `Platform.Federation.Peers.Ingest`, task 01a0d90f stage 5). Such a message
+  `Platform.Federation.Peers.Ingest`, task 01a0d90f stage 5) or
+  `"support_inbound"` (a vendor support agent's message, stamped by
+  `Platform.SupportAccess.stamp_message_source/1`, task 01a232d8 stage 3,
+  ADR 0064). Such a message
   never produces an agent routing decision, and never fires a chat-pattern
   responsibility (`Platform.Responsibilities.Router`).
   """
@@ -981,6 +1057,23 @@ defmodule Platform.Chat.AttentionRouter do
     end
   end
 
+  # Background (a plugin's space, task 01a246e2): every awake agent the plugin
+  # seated hears an un-mentioned message, as an execution assignee does; the
+  # plugin's requests name nobody. Not when an agent wrote it (rule 8: two
+  # seated agents must not loop on each other's replies). No roster check:
+  # the plugin seats its agents directly, as a DM does.
+  defp route_awake_no_mention(
+         %Space{kind: "background"},
+         %Message{author_participant_type: author_type},
+         agent_recipients,
+         _wake,
+         _roster
+       ) do
+    if author_type == "agent",
+      do: [],
+      else: Enum.map(agent_recipients, &%{participant_id: &1.id, reason: :directed})
+  end
+
   # Channel / group (and any other non-DM kind): the mutex holder, then the
   # space's attention policy (moduledoc rule 8).
   defp route_awake_no_mention(%Space{} = space, message, agent_recipients, wake, roster) do
@@ -1176,8 +1269,14 @@ defmodule Platform.Chat.AttentionRouter do
     # nothing and eliminates the flake. The notification itself is built by
     # `push_notification/5` (pure apart from one branding-row read for the
     # app name), which tests call directly.
+    # A hidden kind (background) never pushes to a person (`PeopleVisible`,
+    # task 01a246e2 stage 2).
     if not (Application.get_env(:platform, :env) == :test and
               notifications_module() == Platform.Notifications) and
+         Platform.Chat.PeopleVisible.visible?(space,
+           kinds: Platform.Chat.PeopleVisible.reachable_kinds(),
+           marker: false
+         ) and
          push_recipient_may_read?(recipient, space.id) do
       send = fn ->
         attachments = if blank?(message.content), do: message_attachments(message.id), else: []
@@ -1507,6 +1606,27 @@ defmodule Platform.Chat.AttentionRouter do
   def send_push?(_reason, online?), do: not online?
 
   @doc """
+  `send_push?/2` with the Voice-listening gate in front of it (task 01a21e8d).
+
+  `voice_listening?` is true when the recipient is listening on the Voice page
+  in this space (`Presence.voice_listener_ids/1`) AND the message is an
+  agent's. The person is hearing the reply spoken, so no reason pushes, not
+  even `:mention`. Otherwise this is exactly `send_push?/2`.
+
+  Pure, like `send_push?/2`: the call site computes both booleans.
+  """
+  @spec send_push?(atom(), boolean(), boolean()) :: boolean()
+  def send_push?(_reason, _online?, true), do: false
+  def send_push?(reason, online?, false), do: send_push?(reason, online?)
+
+  # Counts only: the reason atom, never ids, names or message text.
+  defp emit_voice_push_suppressed(reason) do
+    :telemetry.execute([:platform, :push, :suppressed_active_voice], %{count: 1}, %{
+      reason: reason
+    })
+  end
+
+  @doc """
   Build the push-notification title for a given sender + routing reason.
 
   The push itself now names the space (`push_notification/5`, task 01a10882);
@@ -1550,7 +1670,26 @@ defmodule Platform.Chat.AttentionRouter do
 
   defp apply_level_floor(reason, _participant, _levels), do: reason
 
-  # ── Human participant decision (unchanged) ─────────────────────────────────
+  # Gate 3 (task 01a14a91): a human recipient whose per-space mode is "off"
+  # keeps only `:mention` decisions. A direct mention always notifies; every
+  # other reason (at-here, the DM rule, the level floor, active, heartbeat)
+  # is dropped. Humans only: agent decisions are never passed in.
+  defp apply_mute(decisions, human_recipients) do
+    off_ids =
+      for %Participant{attention_mode: "off", id: id} <- human_recipients,
+          into: MapSet.new(),
+          do: id
+
+    if MapSet.size(off_ids) == 0 do
+      decisions
+    else
+      Enum.filter(decisions, fn %{participant_id: pid, reason: reason} ->
+        reason == :mention or not MapSet.member?(off_ids, pid)
+      end)
+    end
+  end
+
+  # ── Human participant decision ─────────────────────────────────────────────
 
   # A DM is addressed to its other person by construction, so a human
   # recipient there attends to every message (`:all`), whatever their
@@ -1575,6 +1714,13 @@ defmodule Platform.Chat.AttentionRouter do
   end
 
   defp decide_human(%Participant{attention_mode: "heartbeat"}, _message), do: :heartbeat
+
+  # Off (task 01a14a91): only a direct mention. The DM rule's `|| :all` above
+  # still turns nil into `:all`; gate 3 (`apply_mute/2`) removes it.
+  defp decide_human(%Participant{attention_mode: "off"} = participant, message) do
+    if mentioned?(participant, message), do: :mention, else: nil
+  end
+
   defp decide_human(_participant, _message), do: nil
 
   # ── Mention detection ────────────────────────────────────────────────────────

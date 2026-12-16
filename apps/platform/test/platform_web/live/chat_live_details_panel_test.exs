@@ -140,6 +140,8 @@ defmodule PlatformWeb.ChatLiveDetailsPanelTest do
                "details-members",
                "details-threads",
                "details-pinned",
+               # Task 01a14a91 stage 3: the viewer's own Notifications row.
+               "details-notifications",
                "details-settings",
                "details-hide"
              ]

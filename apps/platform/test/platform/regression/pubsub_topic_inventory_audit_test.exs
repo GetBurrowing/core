@@ -140,6 +140,10 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     {"meeting:transcript_chunk:<id>", :space},
     {"meetings:presence:<id>", :space},
     {"meetings:room:<id>", :space},
+    # Task 01a223a2 stage 4: a room's service tiers and gap entries only
+    # (ids, tiers, reason codes, times; no speech). Taken by a joined call's
+    # socket for the room it joined, so the same audience as the room topic.
+    {"meetings:service:<id>", :space},
     {"space_agents:<id>", :space},
 
     # ── user ──
@@ -147,6 +151,10 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # subscribes with its authenticated Access.Scope actor, never a client id,
     # and reloads its own permission-scoped entries on receipt.
     {"calendar:<id>", :user},
+    # Task 01a1b8a5 stage 3: a new agent draft for its owner. Draft.subscribe/1
+    # takes the authenticated Scope actor's id; the payload is the draft id,
+    # agent id and request key, and CalendarLive re-reads it owner-scoped.
+    {"calendar_drafts:<id>", :user},
     # Only the user's authenticated LiveView sessions subscribe. The payload
     # is a change id; ShellLive reloads that user's own scope after commit.
     {"access:user:<id>", :user},
@@ -160,6 +168,10 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     {"files:stars:<id>", :user},
     {"external_admission:<id>", :user},
     {"inbox:<id>", :user},
+    # Keyed by the owner's user id. Only GettingStartedLive subscribes, after
+    # a root-admin check, and the payload is the starter provisioning result
+    # (a space slug or an error), nothing another user could learn from.
+    {"onboarding:starter:<id>", :user},
     {"meeting:state:<id>", :user},
     # Dormant on BOTH sides: broadcast_user/2 and subscribe_user/1 have no
     # caller anywhere in lib.
@@ -191,6 +203,17 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
 
     # ── runtime ──
     {"runtime:<id>", :runtime},
+    # Task 01a1f42d stage 2. `NativeAgents.owner_topic/1`, keyed by one
+    # runtime's runtime_id slug. Payload is `{:runtime_owner_changed,
+    # %{runtime_id, previous_owner_user_id, new_owner_user_id}}`, IDs only.
+    # Subscribers are RuntimeChannel (the runtime itself; it re-reads its row
+    # and re-pushes capabilities) and TerminalViewChannel (a viewer already
+    # authorized for that runtime's terminal; it closes unless it is the new
+    # owner). A receiver learns only that this runtime's owner changed.
+    # Task 01a23500 stage 1 adds `{:runtime_listing_changed, %{runtime_id}}`
+    # on the same topic (RuntimeProfiles.set_tool_listing/2): RuntimeChannel
+    # re-pushes capabilities; TerminalViewChannel ignores it.
+    {"runtime_owner:<id>", :runtime},
 
     # ── resource ──
     {"audit:<id>:<id>", :resource},
@@ -254,6 +277,16 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # {:task_pin_removed, _}. See the verdict test below.
     {"chat:spaces", :global},
     {"external_admissions:admin", :global},
+    # Task 01a249a1 stage 1. `Platform.Plugins.ToolCalls` broadcasts one
+    # `{:plugin_tool_outcome, %{plugin, tool, space_id, owner_key, outcome,
+    # fields, caller_kind}}` per declared-tool call, keyed by the plugin's
+    # folder name; the subscriber is that plugin's own code (its page), which
+    # already runs with core's full authority. It carries NO argument or
+    # result value: a non-member who received it would learn only that a
+    # call to a named tool happened for one background space id and key,
+    # its outcome code and, for invalid_arguments, which fields failed.
+    # A plugin page rendering it must gate on its own item and permission.
+    {"plugin_tools:<id>", :global},
     # The six classified-intent topics are global on purpose: the
     # Responsibilities Router subscribes once at boot and cannot subscribe to a
     # topic whose name embeds a runtime meeting id.
@@ -262,9 +295,15 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # supervised Mail.Outbox singleton. A non-member learns only that SOME
     # org queued SOME mail at that moment.
     {"mail:outbox", :global},
+    # Task 01a26674 stage 4. Payload is the bare atom
+    # `:plugin_publisher_nudge`, no ids and no names; the only subscriber is
+    # the supervised Plugins.Directory.Publisher singleton. A non-member
+    # learns only that SOME plugin deploy queued a publish at that moment.
+    {"plugins:directory:publisher", :global},
     # Task 01a0d415 stage 3. Payload is `{:mail_inbound_ingested, %{id,
     # account_id, org_id}}` — IDs only, never body, subject or addresses — and
-    # the one subscriber is the supervised Experiments MailSubscriber, which
+    # the subscribers are the supervised Experiments MailSubscriber and (task
+    # 01a1f426 stage 3) Platform.Mail.Triage.Subscriber, each of which
     # re-reads the row itself. A non-member learns that an inbound mail row
     # with that id exists in that org, and nothing of its content.
     # Task 01a10322 stage 2. `{:agent_host_status, event}` where event is an
@@ -299,6 +338,11 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     {"plan:submitted", :global},
     {"stage:completed", :global},
     {"task:planning_started", :global},
+    # Task 01a1f048: declared by design.reflect / design.prototype_eval and
+    # fired directly by Platform.Designer.Loop; no publisher in lib, so a
+    # non-member receives nothing.
+    {"design:job_finished", :global},
+    {"prototype:published", :global},
     {"projects:lifecycle", :global},
     # Task 01a0e882 stage 2. Payload is the bare `{:responsibilities_changed,
     # :cron}`: no row, no key, no actor, no schedule. The one subscriber is the
@@ -363,6 +407,8 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     {"plan:submitted", :global},
     {"stage:completed", :global},
     {"task:planning_started", :global},
+    {"design:job_finished", :global},
+    {"prototype:published", :global},
     # Sentinel. Four security.* handlers declare it and no publisher exists, by
     # design (ADR-0043): the sweeper fires them, not the Router.
     {"platform.security.sweeper_only", :global},
@@ -378,6 +424,9 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # design: signed GitHub `issues` deliveries drive Platform.Feedback.Intake
     # and its tool-less classifier, never a Router fire (task 01a11ec3 stage 3).
     {"platform.feedback.intake_only", :global},
+    # Sentinel. `mail.triage` declares it and no publisher exists, by design:
+    # Platform.Mail.Triage runs the tool-less classifier (task 01a1f426 stage 1).
+    {"platform.mail.triage_only", :global},
     {"(dynamic) entry.topic", :global}
   ]
 

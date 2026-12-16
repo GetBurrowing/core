@@ -11,6 +11,25 @@ defmodule Mix.Tasks.Platform.TerminalFakeCli do
   `echo:<text>`, one line at a time once Enter completes it (a browser sends one
   frame per key, so typing `xyz` and Enter reads `echo:xyz`) and prints `in frames received: N` on every frame and on exit.
 
+  Sign-in output for the phone terminal's link handling (task 01a22883). Type
+  one of these and Enter; each writes what the Claude Code CLI writes when it
+  asks you to sign in, rebuilt from the captured bytes in
+  `test/fixtures/terminal_claude_login_40col.bin`, at the terminal's current
+  width (the browser's last resize; 44 columns before one arrives):
+
+    * `/login` - the long `https://claude.com/cai/oauth/authorize?code=true&...`
+      URL (388 chars), HARD-broken at the width: each row ends `\r\r\n` and is
+      its own OSC 8 link to the whole URL, then the paste prompt and input box.
+      This is the layout that took Open and Copy to the first row only.
+    * `/login soft` - the same URL as one line, no OSC 8 and no breaks, so the
+      terminal soft-wraps it (xterm marks the rows `isWrapped`).
+    * `/login edge` - a URL exactly as long as the width, `\r\r\n`, then the
+      plain row `Paste code here if prompted` (which must not join the link).
+    * `/login short` - a URL that fits on one row.
+
+  Every URL is a fixed placeholder. It is sent only as terminal output and is
+  never printed by this task.
+
       mix platform.terminal_fake_cli --runtime-id ID --token T [--no-terminal]
         [--url ws://localhost:4000] [--seconds N]
 

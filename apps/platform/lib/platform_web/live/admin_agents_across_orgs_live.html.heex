@@ -1,0 +1,120 @@
+<div class="flex h-full min-h-0 flex-col">
+  <.breadcrumb segments={[
+    %{label: "Admin", navigate: ~p"/admin"},
+    %{label: "Agents across organisations", navigate: nil}
+  ]} />
+  <div class="flex items-center justify-between border-b border-edge px-4 py-3">
+    <h1 class="text-sm font-semibold uppercase tracking-widest text-base-content">
+      Admin · Agents across organisations
+    </h1>
+  </div>
+
+  <div class="flex-1 min-h-0 overflow-y-auto p-4 clears-tab-bar">
+    <div class="mx-auto max-w-2xl space-y-6" data-role="agents-across-orgs">
+      <header class="space-y-1">
+        <h2 class="text-base font-semibold text-base-content">
+          Agents in another organisation's channels
+        </h2>
+        <p class="text-sm text-base-content tabular-nums" data-role="report-totals">
+          {plural(@totals.agents, "agent")} in {plural(@totals.channels, "channel")}
+        </p>
+        <p class="text-sm text-secondary">Read-only. Nothing here is removed automatically.</p>
+      </header>
+
+      <section class="space-y-3" data-role="section-outside-org">
+        <h3 class="text-sm font-semibold text-base-content">
+          In a channel their organisation doesn't own
+        </h3>
+        <p :if={@outside_groups == []} class="text-sm text-secondary" data-role="outside-empty">
+          No agent is in another organisation's channel.
+        </p>
+        <ul :if={@outside_groups != []} class="space-y-3">
+          <li
+            :for={group <- @outside_groups}
+            data-role="report-agent"
+            data-agent-id={group.row.agent.id}
+          >
+            <p class="text-sm text-base-content">
+              <span class="font-semibold">{group.row.agent.name}</span>
+              <span class="font-mono text-xs text-secondary">{group.row.agent.slug}</span>
+              belongs to {org_label(@org_names, group.row.agent.org_id)}
+            </p>
+            <ul class="mt-1 space-y-0.5 pl-4">
+              <li
+                :for={row <- group.rows}
+                class="text-sm text-secondary break-words"
+                data-role="report-channel"
+                data-space-id={row.space.id}
+              >
+                in
+                <.link
+                  navigate={~p"/chat/#{row.space.slug}"}
+                  class="text-base-content underline-offset-2 lg:hover:underline"
+                >
+                  #{row.space.name}
+                </.link>
+                · {org_label(@org_names, row.space.org_id)}<span :if={added_on(row.joined_at)}> · added {added_on(row.joined_at)}</span>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
+      <section class="space-y-3" data-role="section-unrecorded">
+        <div class="space-y-1">
+          <h3 class="text-sm font-semibold text-base-content">
+            No recorded organisation: compared with the owner's organisation
+          </h3>
+          <p class="text-sm text-secondary">
+            These agents are allowed in any channel. Each is listed where the channel's
+            organisation differs from its owner's. This is a comparison with the owner, not a placement rule.
+          </p>
+        </div>
+        <p
+          :if={@unrecorded_groups == []}
+          class="text-sm text-secondary"
+          data-role="unrecorded-empty"
+        >
+          No agent without a recorded organisation is in a channel outside its owner's organisation.
+        </p>
+        <ul :if={@unrecorded_groups != []} class="space-y-3">
+          <li
+            :for={group <- @unrecorded_groups}
+            data-role="report-agent"
+            data-agent-id={group.row.agent.id}
+          >
+            <p class="text-sm text-base-content">
+              <span class="font-semibold">{group.row.agent.name}</span>
+              <span class="font-mono text-xs text-secondary">{group.row.agent.slug}</span>
+              belongs to no recorded organisation,
+              <span class="text-secondary">
+                {owner_label(@org_names, group.row.owner_org_id)}
+              </span>
+            </p>
+            <ul class="mt-1 space-y-0.5 pl-4">
+              <li
+                :for={row <- group.rows}
+                class="text-sm text-secondary break-words"
+                data-role="report-channel"
+                data-space-id={row.space.id}
+              >
+                in
+                <.link
+                  navigate={~p"/chat/#{row.space.slug}"}
+                  class="text-base-content underline-offset-2 lg:hover:underline"
+                >
+                  #{row.space.name}
+                </.link>
+                · {org_label(@org_names, row.space.org_id)}<span :if={added_on(row.joined_at)}> · added {added_on(row.joined_at)}</span>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
+      <footer class="border-t border-edge pt-3 text-sm text-secondary">
+        To remove an agent from a channel, use the channel's members list.
+      </footer>
+    </div>
+  </div>
+</div>

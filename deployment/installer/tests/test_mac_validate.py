@@ -37,7 +37,7 @@ from identity_terms import identity_hits
 from burrow_install import registry
 from burrow_install.__main__ import main
 from burrow_install.manifest import load
-from burrow_install.validate import ERROR_CODES, MAC_ERROR_CODES, validate
+from burrow_install.validate import ERROR_CODES, MAC_ERROR_CODES, validate, warnings
 
 MAC_SERVICES = [
     "caddy",
@@ -326,9 +326,24 @@ class MacRuleTest(PositiveControlMixin, unittest.TestCase):
         self.assertIn("livekit", registry.enabled_containers(normalized))
         self.assertNotIn("meeting-transcriber", registry.enabled_containers(normalized))
 
-    def test_transcription_needs_an_stt_endpoint(self):
+    def test_transcription_without_an_stt_endpoint_is_device_mode_never_off(self):
+        # Core task 01a223a2 stage 2 (deliberate change): this used to be the
+        # error stt_endpoint_unknown. mac runs no local speech server, so with
+        # no endpoint the manifest is valid, transcribes on each participant's
+        # device (reduced), and validate warns naming the fix.
         raw = load(MAC)
         del raw["meetings"]["stt_endpoint"]
+        errors, normalized = validate(raw)
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            [(w.code, w.path) for w in warnings(normalized) if w.code != "deprecated"],
+            [("stt_endpoint_required", "meetings.stt_endpoint")],
+        )
+        route = registry.stt_route(normalized)
+        self.assertEqual((route["mode"], route["reason"]), ("device", "stt_endpoint_required"))
+        self.assertNotIn(registry.TRANSCRIBER, registry.enabled_containers(normalized))
+        # A NAMED endpoint that does not exist is still an error.
+        raw["meetings"]["stt_endpoint"] = "nope"
         self.assertEqual(pairs(raw), [("stt_endpoint_unknown", "meetings.stt_endpoint")])
 
     def test_node_ip_shapes(self):

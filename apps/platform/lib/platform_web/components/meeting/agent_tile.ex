@@ -64,6 +64,7 @@ defmodule PlatformWeb.Components.Meeting.AgentTile do
   import PlatformWeb.AvatarComponents, only: [agent_avatar: 1]
   import PlatformWeb.Components.Meetings.AgentActivityBadge, only: [agent_activity_badge: 1]
   import PlatformWeb.Components.Meeting.VoiceWaveform, only: [voice_waveform: 1]
+  import PlatformWeb.Components.Meeting.CohostFace, only: [cohost_face: 1]
 
   # `:failed` belongs here because `MeetingLive.agent_activity_state/2`
   # can return it and the strip's call site passes that straight through;
@@ -108,6 +109,14 @@ defmodule PlatformWeb.Components.Meeting.AgentTile do
       "the agent is in the call by VOICE (its row carries an agent LiveKit identity): " <>
         "the centre shows the voice waveform instead of the avatar, on the slot's tint " <>
         "(task 01a1117f stage 4; task 01a1557a rung 3 stage 3)"
+  )
+
+  attr(:cohost_face?, :boolean,
+    default: false,
+    doc:
+      "render the CRT face control on a voice tile. Part of the meeting cohost " <>
+        "feature, so the caller passes true only when the install has a cohost " <>
+        "profile (task 01a22de1 stage 2)"
   )
 
   attr(:id_prefix, :string,
@@ -158,6 +167,12 @@ defmodule PlatformWeb.Components.Meeting.AgentTile do
       }
       {@rest}
     >
+      <.cohost_face
+        :if={@voice? and @cohost_face?}
+        id={"#{@id_prefix}-face-#{@identity}"}
+        identity={@identity}
+        name={@name}
+      />
       <%!-- Avatar centred on the slot tint, or — for an agent in
            the call by voice — the voice waveform (task 01a1117f stage 4). A
            voice agent has no camera and is not a person, so a face does not

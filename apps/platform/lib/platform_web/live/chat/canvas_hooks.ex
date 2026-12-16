@@ -1186,9 +1186,11 @@ defmodule PlatformWeb.ChatLive.CanvasHooks do
     do: insight_card_action(:delete_task, key, nil, canvas, socket)
 
   # Unrecognized action values: keep the generic emit-only contract.
-  # Agent-side subscribers still see the click via the CanvasServer.emit_event
-  # broadcast above.
-  defp handle_canvas_action_value(_value, _canvas, socket), do: {:halt, socket}
+  # Agent-side subscribers still see the click via the
+  # CanvasServer.emit_event broadcast above.
+  defp handle_canvas_action_value(_value, _canvas, socket) do
+    {:halt, socket}
+  end
 
   defp handle_canvas_form("insight_flag_reason:" <> key, values, canvas, socket),
     do: insight_card_action(:flag, key, form_value(values, "reason"), canvas, socket)

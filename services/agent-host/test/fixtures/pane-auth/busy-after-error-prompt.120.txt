@@ -1,0 +1,29 @@
+ ▐▛███▛█   Claude Code v2.1.295
+▝▜██████▀  Opus 5.5 · Claude Max
+ ▝▝   ▝▝   ~/work
+
+❯ reply with the word PONG
+  ⎿  Login expired · Please run /login
+
+✻ Crunched for 0s · done 9:02 AM
+
+❯ list the files in this directory
+
+● Bash(ls)
+  ⎿  README.md
+     notes.txt
+
+● Read(README.md)
+  ⎿  Read 12 lines
+
+✻ Thinking… (6s · esc to interrupt)
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

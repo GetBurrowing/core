@@ -30,6 +30,7 @@ sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
 from test_droplet import block_list, compose_blocks
+from test_render import GOLDEN_HOST_FILES_REF, decode_gz_entries
 
 from burrow_install import registry
 from burrow_install.manifest import load
@@ -130,6 +131,46 @@ class MeetingsProfileTest(unittest.TestCase):
             (registry.MEETINGS_LIMITS_LINE, registry.MEETINGS_PEAKS_LINE), (0.90, 0.85)
         )
 
+    def test_local_speech_server_budget_per_tier(self):
+        # Core task 01a223a2 stage 3: speaches added to the single-host
+        # siblings at each tier, from the budgeted model footprints (Dalton
+        # measurement, 2026-11-28, int8: tiny.en peak 617 MB -> 700, base.en
+        # peak 775 MB -> 860). The lines are never raised to make it fit; a tier that fits no
+        # model runs no local server by default (its meetings transcribe on
+        # the device).
+        self.assertEqual(
+            registry.LOCAL_STT_MODELS,
+            (("Systran/faster-whisper-base.en", 860), ("Systran/faster-whisper-tiny.en", 700)),
+        )
+        self.assertNotIn("distil", " ".join(m for m, _ in registry.LOCAL_STT_MODELS))
+        for tier in ("small", "medium", "large"):
+            for model, peak in registry.LOCAL_STT_MODELS:
+                with self.subTest(tier=tier, model=model):
+                    base_limits, base_peaks, host = registry.meetings_budget(tier)
+                    limits, peaks, _ = registry.meetings_budget(tier, peak)
+                    self.assertEqual(limits - base_limits, math.ceil(1.2 * peak))
+                    self.assertEqual(peaks - base_peaks, peak)
+            fits = [
+                model
+                for model, peak in registry.LOCAL_STT_MODELS
+                if registry.meetings_budget(tier, peak)[0]
+                <= registry.MEETINGS_LIMITS_LINE * registry.meetings_budget(tier)[2]
+                and registry.meetings_budget(tier, peak)[1]
+                < registry.MEETINGS_PEAKS_LINE * registry.meetings_budget(tier)[2]
+            ]
+            self.assertEqual(registry.local_speech_model(tier), fits[0] if fits else None)
+        # Measured: small is 3479 of 3524 MiB before speaches, so tiny.en's
+        # 840 MiB limit does not fit; no measured tier fits today.
+        self.assertEqual(registry.meetings_budget("small"), (3479, 3133, 3915))
+        self.assertEqual(registry.meetings_budget("small", 700), (4319, 3833, 3915))
+        self.assertFalse(registry.local_speech_fits("small"))
+        self.assertEqual(registry.MEETINGS_LIMITS_LINE, 0.90)
+
+    def test_budget_helper_matches_this_files_sums(self):
+        for tier in ("small", "medium"):
+            with self.subTest(tier=tier):
+                self.assertEqual(registry.meetings_budget(tier), budget(tier))
+
     def test_medium_tier_unchanged(self):
         # The do-droplet-8gb golden (test_render.GoldenTest) pins the whole
         # render; here, its embeddings row is today's, not the small tier's.
@@ -138,14 +179,18 @@ class MeetingsProfileTest(unittest.TestCase):
         raw = load(DO_8GB)
         self.assertEqual(raw["install"]["size_tier"], "medium")
         self.assertFalse(raw["services"].get("meetings", False))
-        rendered = build(valid(raw), registry_auth=DO_AUTH).redacted()
+        # The golden is rendered at the golden core commit (its updater stub names it).
+        rendered = build(
+            valid(raw), registry_auth=DO_AUTH, host_files_ref=GOLDEN_HOST_FILES_REF
+        ).redacted()
         golden_dir = os.path.join(GOLDEN, "do-droplet-8gb")
         for rel, text in rendered.items():
             with (
                 self.subTest(file=rel),
                 open(os.path.join(golden_dir, rel), encoding="utf-8") as handle,
             ):
-                self.assertEqual(text, handle.read())
+                # Goldens store gz+b64 entries decoded (test_render.check_golden).
+                self.assertEqual(decode_gz_entries(text), handle.read())
 
     def test_mac_renders_no_meetings_mem_limit_or_idle_setting(self):
         raw = load(MAC)

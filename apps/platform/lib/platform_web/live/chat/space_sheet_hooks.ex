@@ -90,7 +90,8 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
     "pinned" => :pinned,
     "threads" => :threads,
     "goal" => :goal,
-    "scope" => :scope
+    "scope" => :scope,
+    "notifications" => :notifications
   }
 
   @segments %{
@@ -112,6 +113,9 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
     |> attach_hook(:space_sheet_events, :handle_event, &handle_event/3)
     |> attach_hook(:space_sheet_info, :handle_info, &handle_info/2)
     |> DetailsPanelHooks.attach()
+    # The Notifications page's writer and undo toast (task 01a14a91 stage
+    # 3), attached here like DetailsPanelHooks so chat_live.ex gains no line.
+    |> PlatformWeb.ChatLive.NotificationModeHooks.attach()
   end
 
   @doc """

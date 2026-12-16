@@ -16,9 +16,35 @@ defmodule Platform.AgentHost.FakeHost do
       `POST /dev/fake-agent-host/<agent_id>/complete`) marks it logged in;
       after that it reports `running`;
     * a `claude_code` agent reports `running` when its start carried an API
-      key (`env["ANTHROPIC_API_KEY"]`, which is never kept or logged here),
-      and otherwise `needs_login` at step `login`. Never a Claude login URL or
-      code in an observation (task 01a17b10).
+      key (`env["ANTHROPIC_API_KEY"]`, which is never kept or logged here), a
+      metered relay credential (`ANTHROPIC_AUTH_TOKEN` with
+      `ANTHROPIC_BASE_URL`, task 01a22e24), or
+      a fake Claude login has succeeded for it, and otherwise `needs_login`
+      at step `login`. Never a Claude login URL or code in an observation
+      (task 01a17b10). As on a real host, `agent.claude_logout` does NOT
+      change what a later start reports: a logged-out Claude Code agent whose
+      unit is up still reads `running` (the login prompt sits in its pane).
+
+  An `openai_compatible` agent (task 01a2337d) reports `running` when its
+  start carried an `endpoint`, and `crashed` with the real host's refusal
+  otherwise. `set_condition/2` (dev route
+  `POST /dev/fake-agent-host/<agent_id>/condition/<name>`) makes it report one
+  of the conditions the real host reports in its detail: `endpoint_unreachable`
+  (running), `sandbox_unavailable` or `config_invalid` (crashed), or `ok`
+  again. The reasons are fixed sample text; nothing of the endpoint or its key
+  is kept here.
+
+  An expired Claude sign-in (task 01a27560 stage 4): condition
+  `login_expired`, for a `claude_code` agent only, reproduces the field state
+  where the agent reads `running` while every turn fails. Setting it reports
+  nothing new, so the agent keeps reading `running`, as the real host does
+  before anyone asks. The next `agent.check_auth` for the agent is answered
+  `rejected`, and the agent is then reported `needs_login` with detail
+  `auth_error`, which is what the real host's `withAuth` reports after a
+  pane rejection. Condition `ok`, or a successful fake Claude login
+  (`claude_login_code/0`), clears it and reports `running` again. With no
+  condition set, `agent.check_auth` still gets no answer, so no other dev
+  flow changes. The answer is the enum only.
 
   A stubbed Claude subscription login (task 01a1b365 stage 2,
   `claude_login_reply/3`): `agent.claude_login_start` is answered with a fake
@@ -36,7 +62,8 @@ defmodule Platform.AgentHost.FakeHost do
   (`join/1`).
 
   `agent.stop` reports `stopped`. Logs, pane, file and auth requests get no
-  answer; their callers time out as they would against a host that is slow.
+  answer (an auth request for a `login_expired` agent excepted); their
+  callers time out as they would against a host that is slow.
 
   No real CLI runs and nothing leaves the BEAM.
   """
@@ -129,6 +156,45 @@ defmodule Platform.AgentHost.FakeHost do
       else: {:error, :not_running}
   end
 
+  @conditions %{
+    ok: nil,
+    endpoint_unreachable: {"running", "endpoint_unreachable: connect ECONNREFUSED"},
+    sandbox_unavailable:
+      {"crashed",
+       "sandbox_unavailable: bwrap: Can't mount proc on /newroot/proc: Permission denied"},
+    config_invalid: {"crashed", "config_invalid: the engine could not load the model settings"}
+  }
+
+  # Conditions of a `claude_code` agent (task 01a27560 stage 4).
+  @claude_conditions [:login_expired]
+
+  @doc "The conditions `set_condition/2` accepts."
+  def conditions, do: Map.keys(@conditions) ++ @claude_conditions
+
+  @doc """
+  Make the fake agent `agent_id` report `condition` (one of `conditions/0`).
+  An `openai_compatible` agent reports an endpoint condition now and on every
+  later start, until set back to `:ok`. A `claude_code` agent takes
+  `:login_expired` (see the moduledoc) or `:ok`.
+  `{:error, :unknown_condition | :unknown_agent | :not_openai_compatible |
+  :not_claude_code | :not_running}` otherwise.
+  """
+  @spec set_condition(binary(), atom(), GenServer.server()) ::
+          :ok
+          | {:error,
+             :unknown_condition
+             | :unknown_agent
+             | :not_openai_compatible
+             | :not_claude_code
+             | :not_running}
+  def set_condition(agent_id, condition, server \\ __MODULE__) when is_binary(agent_id) do
+    cond do
+      condition not in conditions() -> {:error, :unknown_condition}
+      GenServer.whereis(server) -> GenServer.call(server, {:condition, agent_id, condition})
+      true -> {:error, :not_running}
+    end
+  end
+
   # ── Server ─────────────────────────────────────────────────────────
 
   @impl true
@@ -136,9 +202,14 @@ defmodule Platform.AgentHost.FakeHost do
     state = %{
       agents: %{},
       completed: MapSet.new(),
+      claude_logged_in: MapSet.new(),
       claude_login: :ok,
+      conditions: %{},
       report_after_ms: Keyword.get(opts, :report_after_ms, @report_after_ms),
       endpoint: Keyword.get(opts, :endpoint, PlatformWeb.Endpoint),
+      # The hello's `features` (agent-host host.ts HOST_FEATURES); `[]` stands
+      # in for a host built before Claude login.
+      features: Keyword.get(opts, :features, ["claude_login"]),
       reconciler: nil
     }
 
@@ -151,6 +222,34 @@ defmodule Platform.AgentHost.FakeHost do
   @impl true
   def handle_call({:claude_login_mode, mode}, _from, state),
     do: {:reply, :ok, %{state | claude_login: mode}}
+
+  def handle_call({:condition, agent_id, condition}, _from, state) do
+    case Map.get(state.agents, agent_id) do
+      nil ->
+        {:reply, {:error, :unknown_agent}, state}
+
+      %{harness: "openai_compatible"} = agent when condition not in @claude_conditions ->
+        state = put_in(state.conditions[agent_id], condition)
+        if agent.started?, do: report(agent_id, observation(agent_id, agent, state))
+        {:reply, :ok, state}
+
+      # An expired sign-in changes nothing anyone can see until core asks
+      # (`agent.check_auth`); `ok` ends it and the agent reads its live state.
+      %{harness: "claude_code"} = agent when condition in [:ok | @claude_conditions] ->
+        state = put_in(state.conditions[agent_id], condition)
+
+        if condition == :ok and agent.started?,
+          do: report(agent_id, observation(agent_id, agent, state))
+
+        {:reply, :ok, state}
+
+      _ when condition in @claude_conditions ->
+        {:reply, {:error, :not_claude_code}, state}
+
+      _ ->
+        {:reply, {:error, :not_openai_compatible}, state}
+    end
+  end
 
   def handle_call({:complete, agent_id}, _from, state) do
     case Map.get(state.agents, agent_id) do
@@ -174,7 +273,14 @@ defmodule Platform.AgentHost.FakeHost do
 
     agent = %{
       harness: payload["harness"],
-      api_key?: is_binary(env["ANTHROPIC_API_KEY"]),
+      # A metered agent (task 01a22e24) carries no API key: Claude Code
+      # authenticates to core's LLM relay with ANTHROPIC_AUTH_TOKEN (its brk_
+      # key) at ANTHROPIC_BASE_URL, exactly as it would to any LLM gateway,
+      # and needs no Claude login. Either credential reads as logged in.
+      api_key?:
+        is_binary(env["ANTHROPIC_API_KEY"]) or
+          (is_binary(env["ANTHROPIC_AUTH_TOKEN"]) and is_binary(env["ANTHROPIC_BASE_URL"])),
+      endpoint?: is_map(payload["endpoint"]),
       started?: true
     }
 
@@ -198,7 +304,7 @@ defmodule Platform.AgentHost.FakeHost do
       when event in ["agent.claude_login_start", "agent.claude_login_code", "agent.claude_logout"] do
     case claude_login_reply(event, payload, state.claude_login) do
       nil ->
-        :ok
+        {:noreply, state}
 
       reply ->
         # Through the real channel handler's sanitising, as the host's reply would be.
@@ -208,8 +314,47 @@ defmodule Platform.AgentHost.FakeHost do
           %Phoenix.Socket{}
         )
 
-        if reply["result"] == "ok" and event == "agent.claude_login_code",
-          do: report(id, %{"agent_id" => id, "state" => "running"})
+        if reply["result"] == "ok" and event == "agent.claude_login_code" do
+          # The real host restarts the unit, which then reads running; every
+          # later start reads running too (the credentials persist). A renewed
+          # sign-in ends `login_expired`.
+          report(id, %{"agent_id" => id, "state" => "running"})
+
+          {:noreply,
+           %{
+             state
+             | claude_logged_in: MapSet.put(state.claude_logged_in, id),
+               conditions: Map.delete(state.conditions, id)
+           }}
+        else
+          {:noreply, state}
+        end
+    end
+  end
+
+  # Only a `login_expired` agent's auth check is answered (task 01a27560
+  # stage 4): `rejected`, through the real channel handler, then the agent is
+  # reported needs_login/auth_error, as the real host does. Any other auth
+  # check still gets no answer.
+  def handle_info(
+        {:agent_host_push, "agent.check_auth", %{"agent_id" => id, "ref" => ref}},
+        state
+      )
+      when is_binary(id) and is_binary(ref) do
+    with :login_expired <- Map.get(state.conditions, id),
+         %{harness: "claude_code"} <- Map.get(state.agents, id) do
+      PlatformWeb.AgentHostChannel.handle_in(
+        "agent.auth",
+        %{"ref" => ref, "agent_id" => id, "result" => "rejected"},
+        %Phoenix.Socket{}
+      )
+
+      report(id, %{
+        "agent_id" => id,
+        "state" => "needs_login",
+        "detail" => "auth_error",
+        "login" => %{"step" => "auth_error"}
+      })
     end
 
     {:noreply, state}
@@ -251,9 +396,32 @@ defmodule Platform.AgentHost.FakeHost do
     end
   end
 
+  def observation(id, %{harness: "openai_compatible"} = agent, state) do
+    case {agent[:endpoint?], Map.get(@conditions, Map.get(state.conditions, id, :ok))} do
+      {true, nil} ->
+        %{"agent_id" => id, "state" => "running"}
+
+      {true, {observed, detail}} ->
+        %{"agent_id" => id, "state" => observed, "detail" => detail}
+
+      _no_endpoint ->
+        %{
+          "agent_id" => id,
+          "state" => "crashed",
+          "detail" => "openai_compatible start without an endpoint"
+        }
+    end
+  end
+
   def observation(id, %{api_key?: true}, _state), do: %{"agent_id" => id, "state" => "running"}
 
-  def observation(id, _agent, _state),
+  def observation(id, _agent, state) do
+    if MapSet.member?(state.claude_logged_in, id),
+      do: %{"agent_id" => id, "state" => "running"},
+      else: needs_login(id)
+  end
+
+  defp needs_login(id),
     do: %{
       "agent_id" => id,
       "state" => "needs_login",
@@ -279,7 +447,8 @@ defmodule Platform.AgentHost.FakeHost do
         state
 
       {pid, _endpoint} ->
-        with :ok <- Reconciler.host_joined(self(), %{"profile" => "fake"}),
+        with :ok <-
+               Reconciler.host_joined(self(), %{"profile" => "fake", "features" => state.features}),
              :ok <- Reconciler.inventory(self(), %{"profile" => "fake", "agents" => []}) do
           %{state | reconciler: Process.monitor(pid)}
         else

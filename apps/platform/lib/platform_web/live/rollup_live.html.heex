@@ -1,0 +1,182 @@
+<div class="flex h-full min-h-0 flex-col" data-role="rollup-page">
+  <div class="flex items-center justify-between border-b border-edge px-4 py-3">
+    <h1 class="text-sm font-semibold uppercase tracking-widest text-base-content">
+      <%= case @live_action do %>
+        <% :index -> %>
+          Locations
+        <% :entry -> %>
+          <.link navigate={~p"/rollup"} class="underline">Locations</.link> · Entry
+        <% :source -> %>
+          <.link navigate={~p"/rollup"} class="underline">Locations</.link> · Source
+      <% end %>
+    </h1>
+  </div>
+
+  <div class="flex-1 min-h-0 overflow-y-auto p-4 clears-tab-bar">
+    <div class="mx-auto max-w-3xl space-y-6">
+      <%= if @live_action == :index do %>
+        <.async_result :let={o} assign={@overview}>
+          <:loading>
+            <p class="text-sm text-secondary" data-role="locations-loading">
+              Checking locations…
+            </p>
+          </:loading>
+          <:failed>
+            <p class="text-sm text-base-content" data-role="locations-failed">
+              Locations can't be read right now. Reload the page to try again.
+            </p>
+          </:failed>
+
+          <section
+            :if={o.status.lapsed_at}
+            class="rounded-box border border-edge bg-base-100 p-4 space-y-3"
+            data-role="rollup-lapsed"
+          >
+            <p class="text-sm text-base-content">
+              <.mark kind={:limit} glyph="ⓘ" />
+              Rollup updates stopped on {date(o.status.lapsed_at)}. Everything here stays readable and exportable.
+            </p>
+            <.kb_export :if={@admin?} />
+          </section>
+
+          <section class="space-y-2" data-role="locations">
+            <div class="flex items-baseline justify-between gap-3">
+              <h2 class="text-base font-semibold text-base-content">Locations</h2>
+              <span class="text-sm text-secondary tabular-nums" data-role="locations-count">
+                {o.status.linked} linked
+              </span>
+            </div>
+            <ul class="divide-y divide-edge">
+              <.location_row :for={row <- o.status.rows} row={row} now={o.now} />
+            </ul>
+            <.coverage_line coverage={o.status.coverage} id="coverage-locations" />
+          </section>
+
+          <section class="space-y-3" data-role="rollup-search">
+            <form phx-submit="search" role="search" class="flex gap-2">
+              <label for="rollup-q" class="sr-only">Search across locations</label>
+              <input
+                id="rollup-q"
+                type="search"
+                name="q"
+                value={@query}
+                placeholder="Search across locations"
+                class="input input-bordered w-full"
+              />
+              <button type="submit" class="btn btn-ghost border border-edge">Search</button>
+            </form>
+
+            <%= if results = @results do %>
+              <div class="space-y-3" data-role="search-answer">
+                <p :if={results.hits == []} class="text-sm text-base-content">
+                  Nothing at headquarters matches "{@query}".
+                </p>
+                <ul :if={results.hits != []} class="space-y-3">
+                  <li :for={hit <- results.hits} data-role="search-hit">
+                    <.link
+                      navigate={hit_href(hit)}
+                      class="font-semibold text-base-content underline"
+                    >
+                      {hit.title || "Message"}
+                    </.link>
+                    <p class="text-sm text-base-content">{hit.snippet}</p>
+                  </li>
+                </ul>
+                <.source_links
+                  :if={results.hits != []}
+                  sources={answer_sources(results.hits)}
+                  prefix="Sources:"
+                />
+                <.coverage_line coverage={results.coverage} id="coverage-search" />
+              </div>
+            <% end %>
+          </section>
+
+          <section class="space-y-2" data-role="rollup-entries">
+            <h2 class="text-base font-semibold text-base-content">Rolled-up entries</h2>
+            <p :if={o.entries == []} class="text-sm text-secondary">
+              No entries yet. They appear after headquarters curates its first updates.
+            </p>
+            <ul class="divide-y divide-edge">
+              <li :for={e <- o.entries} class="py-2 space-y-0.5" data-role="entry-row">
+                <.link
+                  navigate={~p"/rollup/entries/#{e.entry.id}"}
+                  class="font-semibold text-base-content"
+                >
+                  {e.entry.title}
+                </.link>
+                <.source_links sources={e.sources} as_of={e.entry.updated_at} />
+              </li>
+            </ul>
+            <.coverage_line coverage={o.status.coverage} id="coverage-entries" />
+          </section>
+
+          <section :if={@admin? and is_nil(o.status.lapsed_at)} data-role="kb-export">
+            <.kb_export />
+          </section>
+        </.async_result>
+      <% end %>
+
+      <%= if @live_action == :entry do %>
+        <%= if @entry do %>
+          <article class="space-y-4" data-role="rollup-entry">
+            <header class="space-y-1">
+              <h2 class="text-lg font-semibold text-base-content">{@entry.title}</h2>
+              <.source_links sources={@sources} as_of={@entry.updated_at} />
+            </header>
+            <section :for={s <- @sections} class="space-y-1" data-role="entry-section">
+              <h3 class="text-sm font-semibold text-base-content">
+                {s.location_name || "A location"}
+              </h3>
+              <p class="text-base text-base-content whitespace-pre-line">{s.body}</p>
+            </section>
+            <.coverage_line coverage={@coverage} id="coverage-entry" />
+          </article>
+        <% else %>
+          <p class="text-sm text-base-content" data-role="entry-missing">
+            This entry isn't at headquarters any more. It may have been withdrawn by a location.
+            <.link navigate={~p"/rollup"} class="underline">Back to Locations</.link>
+          </p>
+        <% end %>
+      <% end %>
+
+      <%= if @live_action == :source do %>
+        <article class="space-y-3" data-role="rollup-source">
+          <%= if @item do %>
+            <h2 :if={@item.title} class="text-lg font-semibold text-base-content">
+              {@item.title}
+            </h2>
+            <p class="text-sm text-base-content" data-role="source-from">
+              From {@location_name}
+              <span class="text-secondary">· as of {date(@item.updated_at)}</span>
+            </p>
+            <p :if={@item.author_name} class="text-sm text-secondary">{@item.author_name}</p>
+            <p class="text-base text-base-content whitespace-pre-line" data-role="source-body">
+              {@item.body}
+            </p>
+          <% else %>
+            <p class="text-sm text-base-content" data-role="source-purged">
+              Headquarters no longer holds this item from {@location_name}. Raw updates are kept for {@retention_days} days; the rolled-up entries stay.
+            </p>
+          <% end %>
+          <p :if={@outbound_url}>
+            <a
+              href={@outbound_url}
+              class="text-sm text-secondary underline"
+              rel="noopener noreferrer"
+              target="_blank"
+              data-role="open-at-location"
+            >
+              Open at {@location_name}
+            </a>
+          </p>
+          <p class="text-sm">
+            <.link navigate={~p"/rollup"} class="underline text-base-content">
+              Back to Locations
+            </.link>
+          </p>
+        </article>
+      <% end %>
+    </div>
+  </div>
+</div>

@@ -8,6 +8,12 @@ defmodule Platform.Agents.AgentRuntime do
   use Ecto.Schema
   import Ecto.Changeset
 
+  # A raw `inspect/1` of a runtime row (a crash report, an rpc error path, a
+  # `Logger` call) must never print the token hash; it reached an operator
+  # session that way once (task 01a2337d stage 1). Leaving the field out of
+  # Inspect makes printing a row structurally safe.
+  @derive {Inspect, except: [:auth_token_hash]}
+
   @primary_key {:id, Platform.Types.UUIDv7, autogenerate: true}
   @foreign_key_type :binary_id
 
@@ -17,7 +23,11 @@ defmodule Platform.Agents.AgentRuntime do
   # Install-managed (native) runtimes, task 01a10322 stage 1. `managed_by` is
   # nil for a federated runtime and "install" for one this install runs.
   @valid_managed_by ~w(install)
-  @valid_harnesses ~w(claude_code codex)
+  # `openai_compatible` (task 01a2337d): an agent harness that runs against any
+  # OpenAI-compatible chat-completions endpoint. The name is neutral on
+  # purpose: which engine implements it is an agent-host image detail, so no
+  # row ever names a vendor.
+  @valid_harnesses ~w(claude_code codex openai_compatible)
   @valid_desired_states ~w(running stopped)
   # `meetings` is a DEFAULT, not merely grantable (task 01a066af stage 4).
   # `meeting_say` is the only way an invited agent can speak in a room, and it
@@ -89,7 +99,59 @@ defmodule Platform.Agents.AgentRuntime do
     |> validate_inclusion(:harness, @valid_harnesses)
     |> validate_inclusion(:desired_state, @valid_desired_states)
     |> validate_managed_harness()
+    |> validate_endpoint()
     |> unique_constraint(:runtime_id)
+  end
+
+  @doc """
+  The model endpoint an `openai_compatible` runtime runs against,
+  `%{"base_url" => url, "model" => id}`, from `metadata["endpoint"]`, or nil
+  when none is set. The endpoint key is never part of it: it lives in the
+  Vault (`Platform.Agents.NativeLogin`).
+  """
+  @spec endpoint(%__MODULE__{} | map()) :: %{String.t() => String.t()} | nil
+  def endpoint(%{metadata: %{"endpoint" => %{"base_url" => url, "model" => model}}})
+      when is_binary(url) and is_binary(model),
+      do: %{"base_url" => url, "model" => model}
+
+  def endpoint(_), do: nil
+
+  # `metadata["endpoint"]`, when present, is exactly `%{base_url, model}`: an
+  # http(s) URL with a host and no userinfo (a key never rides in a URL), and a
+  # non-blank model id.
+  defp validate_endpoint(changeset) do
+    case get_field(changeset, :metadata) do
+      %{"endpoint" => endpoint} ->
+        if valid_endpoint?(endpoint),
+          do: changeset,
+          else:
+            add_error(
+              changeset,
+              :metadata,
+              "endpoint must be %{base_url, model} with an http(s) base_url and no userinfo"
+            )
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp valid_endpoint?(%{"base_url" => url, "model" => model} = endpoint)
+       when is_binary(url) and is_binary(model) and map_size(endpoint) == 2 do
+    String.trim(model) != "" and valid_base_url?(url)
+  end
+
+  defp valid_endpoint?(_), do: false
+
+  defp valid_base_url?(url) do
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host, userinfo: nil}
+      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        true
+
+      _ ->
+        false
+    end
   end
 
   # An install-managed runtime must name the harness the install runs for it;

@@ -250,6 +250,7 @@ defmodule Platform.SandboxHelpers do
     [
       {Platform.Chat.AttentionRouter, @singleton_settle_ms},
       {Platform.Chat.ContextPlane, @singleton_settle_ms},
+      {Platform.Chat.RecentElsewhere.Index, @singleton_settle_ms},
       {dlr, dlr.max_per_reconnect() * dlr.spacing_ms() + @dlr_settle_margin_ms}
     ]
   end

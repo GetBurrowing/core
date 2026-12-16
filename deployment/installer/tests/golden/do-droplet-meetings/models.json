@@ -2,7 +2,7 @@
   "endpoints": [
     {
       "api_key_ref": "OPENAI_STT_API_KEY",
-      "base_url": "https://api.openai.com/v1",
+      "base_url": "https://stt.example.test/v1",
       "kind": "hosted",
       "name": "openai-stt"
     }

@@ -24,6 +24,7 @@ defmodule Platform.Meetings.Meeting do
   """
   use Ecto.Schema
   import Ecto.Changeset
+  require Ecto.Query
 
   @primary_key {:id, Platform.Types.UUIDv7, autogenerate: true}
   @foreign_key_type :binary_id
@@ -53,6 +54,10 @@ defmodule Platform.Meetings.Meeting do
     # column existed and for agent/tool creates; those fall back to host or
     # admin.
     belongs_to(:created_by_user, Platform.Accounts.User)
+    # Who soft-deleted the meeting (task 01a1b281 stage 2), stamped with
+    # `deleted_at` by `Platform.Meetings.delete_meeting_for_user/2` only.
+    # Nilified, not cascaded, when the user goes.
+    belongs_to(:deleted_by_user, Platform.Accounts.User)
 
     field(:slug, :string)
     field(:name, :string)
@@ -100,12 +105,60 @@ defmodule Platform.Meetings.Meeting do
     # Deliberately NOT in `@cast_fields`: only the reschedule path bumps
     # it, so a stray attrs map can never move it backwards.
     field(:ical_sequence, :integer, default: 0)
+    # The meeting's notes (task 01a1b281 stage 2). Cast only by
+    # `edit_changeset/2`. Notes are not on anyone's calendar copy, so a
+    # notes-only edit neither bumps `ical_sequence` nor sends mail.
+    field(:description, :string)
+    # Soft delete (task 01a1b281 stage 2). Set ONLY by
+    # `Platform.Meetings.delete_meeting_for_user/2`'s guarded UPDATE and in
+    # no cast list, so no attrs map can delete or undelete a meeting. Every
+    # viewer-facing listing filters `is_nil(deleted_at)`; `get_meeting/1`
+    # and the background sweepers deliberately do not.
+    field(:deleted_at, :utc_datetime_usec)
+    # Whether this record still offers a call (task 01a1b8a5 stage 1). An
+    # event can keep its people, guests and notes with the call turned off:
+    # the row, id, slug, chat space and invite links stay, only the call is
+    # withdrawn. Default true, which is every meeting that existed before the
+    # column. Cast only by `edit_changeset/2` and `put_event_fields/2`.
+    field(:call_enabled, :boolean, default: true)
+    # What this row is (task 01a2391c, ADR 0067). `"meeting"` is every row
+    # that existed before the column: project-scoped, listed, scribed. A
+    # `"dm_call"` is an ad-hoc call from a DM or group DM, bound to that DM's
+    # existing chat space with `project_id` NULL. The database enforces both
+    # directions (`meetings_project_required_for_meeting`,
+    # `meetings_dm_call_has_no_project`). Every meeting surface reads through
+    # `only_meetings/1`; only `dm_call_changeset/2` writes a `dm_call`.
+    field(:kind, :string, default: "meeting")
 
     timestamps(type: :utc_datetime_usec)
   end
 
   @doc "Returns the list of valid status values."
   def statuses, do: @statuses
+
+  @kinds ~w(meeting dm_call)
+
+  @doc "Returns the list of valid kind values (ADR 0067)."
+  def kinds, do: @kinds
+
+  @doc """
+  Narrow a query rooted on `Meeting` (binding `[m]`) to real meetings,
+  leaving out `dm_call` rows (task 01a2391c, ADR 0067).
+
+  THE one predicate every meeting surface composes: listings, the calendar,
+  the archive, the space-to-meeting bridges, completion. A new
+  `from(m in Meeting)` that feeds anything a person reads as a meeting pipes
+  through this; ADR 0067's table lists every site and why it does or does not.
+  """
+  @spec only_meetings(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def only_meetings(queryable \\ __MODULE__) do
+    Ecto.Query.where(queryable, [m], m.kind == "meeting")
+  end
+
+  @doc "Is this row a DM call (ADR 0067)?"
+  @spec dm_call?(%__MODULE__{} | term()) :: boolean()
+  def dm_call?(%__MODULE__{kind: "dm_call"}), do: true
+  def dm_call?(_), do: false
 
   @cast_fields ~w(project_id host_participant_id chat_space_id slug name status
                   livekit_room_name started_at ended_at
@@ -146,6 +199,40 @@ defmodule Platform.Meetings.Meeting do
     |> foreign_key_constraint(:chat_space_id)
   end
 
+  @dm_call_cast_fields ~w(chat_space_id name status livekit_room_name started_at
+                          started_by_user_id)a
+  @dm_call_required_fields ~w(chat_space_id slug name livekit_room_name kind)a
+
+  @doc """
+  Changeset for creating a `dm_call` row (task 01a2391c, ADR 0067): an ad-hoc
+  call bound to an existing DM or group-DM chat space, with no project.
+
+  `kind` is forced to `"dm_call"` and `project_id` to nil; neither is cast,
+  so no attrs map can turn this into a project meeting or the reverse. The
+  slug is the row's own id, the rule `Platform.Meetings.create_meeting/1`
+  follows for every new meeting (core #342): the id is minted here when the
+  struct has none, and `slug` is never cast. `changeset/2` is untouched, so
+  every other create path still requires a project.
+  """
+  @spec dm_call_changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+  def dm_call_changeset(%__MODULE__{} = meeting, attrs) do
+    id = meeting.id || Platform.Types.UUIDv7.generate()
+
+    meeting
+    |> cast(attrs, @dm_call_cast_fields)
+    |> put_change(:id, id)
+    |> put_change(:slug, id)
+    |> put_change(:kind, "dm_call")
+    |> put_change(:project_id, nil)
+    |> validate_required(@dm_call_required_fields)
+    |> validate_inclusion(:status, @statuses)
+    |> unique_constraint(:chat_space_id, name: :meetings_live_dm_call_per_space_index)
+    |> unique_constraint(:livekit_room_name)
+    |> check_constraint(:project_id, name: :meetings_dm_call_has_no_project)
+    |> foreign_key_constraint(:chat_space_id)
+    |> foreign_key_constraint(:started_by_user_id)
+  end
+
   # The intended-time pair is both-nil or both-present with the end strictly
   # after the start. Every failure keys on `:scheduled_end_at`, because in all
   # three cases it is the end that is wrong or missing.
@@ -174,6 +261,52 @@ defmodule Platform.Meetings.Meeting do
         end
     end
   end
+
+  @edit_fields ~w(name description scheduled_start_at scheduled_end_at call_enabled)a
+
+  @doc """
+  Changeset for editing a meeting in place (task 01a1b281 stage 2): the
+  name, the notes, the intended-time pair and (task 01a1b8a5 stage 1)
+  whether the call is offered, nothing else.
+
+  `slug` is NEVER cast, so `/meetings/<slug>` and every `/g/<short_code>`
+  guest link stay the same across an edit. `status`, `ical_sequence` and
+  `deleted_at` are not cast either: the caller,
+  `Platform.Meetings.update_meeting_for_user/3`, owns those.
+  """
+  @spec edit_changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+  def edit_changeset(%__MODULE__{} = meeting, attrs) do
+    meeting
+    |> cast(attrs, @edit_fields, empty_values: [])
+    |> update_change(:name, &trim/1)
+    |> update_change(:description, &blank_to_nil/1)
+    |> validate_required([:name, :call_enabled])
+    |> validate_length(:name, max: 255)
+    |> validate_scheduled_window()
+  end
+
+  @doc """
+  The event fields a create may carry beyond `changeset/2`'s whitelist
+  (task 01a1b8a5 stage 1): the notes and whether the call is offered. Kept
+  apart from `@cast_fields` so `changeset/2`, which `reschedule_meeting/3`
+  also uses, still cannot touch either.
+  """
+  @spec put_event_fields(Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
+  def put_event_fields(%Ecto.Changeset{} = changeset, attrs) do
+    changeset
+    |> cast(attrs, [:description, :call_enabled])
+    |> update_change(:description, &blank_to_nil/1)
+    |> validate_required([:call_enabled])
+  end
+
+  defp trim(value) when is_binary(value), do: String.trim(value)
+  defp trim(value), do: value
+
+  defp blank_to_nil(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp blank_to_nil(value), do: value
 
   @doc """
   Changeset for transitioning a meeting's status.

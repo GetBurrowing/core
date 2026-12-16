@@ -45,6 +45,7 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
         case noCode
         case exchangeFailed(Int)
         case badResponse
+        case couldNotStart
     }
 
     private let install: Install
@@ -93,7 +94,17 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
         // in Safari is not asked again.
         session.prefersEphemeralWebBrowserSession = false
         self.session = session
-        session.start()
+        if !session.start() {
+            // It did not present (another sheet is up, or no window): say
+            // so, or the caller waits for a callback that never comes.
+            self.session = nil
+            DispatchQueue.main.async { completion(.failure(Failure.couldNotStart)) }
+        }
+    }
+
+    /// Closes the sheet; the completion reports `.cancelled`.
+    func cancel() {
+        session?.cancel()
     }
 
     static func exchange(host: String, code: String, verifier: String, completion: @escaping (Result<URL, Error>) -> Void) {

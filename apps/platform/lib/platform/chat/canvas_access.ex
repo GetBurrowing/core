@@ -98,7 +98,7 @@ defmodule Platform.Chat.CanvasAccess do
 
   **A null `org_id` DENIES.** `PlatformWeb.FileBlobController` (:83-103) treats
   a null org as a legacy artifact and *allows* it. In chat, null `org_id` is
-  every DM and every group — `create_dm_space/3` and
+  every DM and every group — `create_dm_space/5` and
   `do_create_group_conversation/2` never set it — so that arm is inverted here.
   The explicit `kind == "channel"` allowlist means a future `org_id` backfill
   cannot silently open DM canvases either.

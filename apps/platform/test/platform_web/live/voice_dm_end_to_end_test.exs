@@ -35,6 +35,14 @@ defmodule PlatformWeb.VoiceDmEndToEndTest do
 
   # ── rig ───────────────────────────────────────────────────────────────
 
+  # The front door (slug meeting-assistant) answers by relaying, so it is
+  # listed only while another agent can answer (task 01a23353).
+  setup do
+    Platform.AgentCapabilityFixtures.ensure_presence!()
+    Platform.AgentCapabilityFixtures.external_agent!()
+    :ok
+  end
+
   setup %{conn: conn} do
     original = Application.get_env(:platform, :livekit, [])
 
@@ -87,7 +95,11 @@ defmodule PlatformWeb.VoiceDmEndToEndTest do
         name: "Test User",
         email: "voice-e2e-#{n}@example.com",
         oidc_sub: "oidc-voice-e2e-#{n}",
-        preferences: %{"first_run_goal" => "existing"}
+        # Past the AI disclosure (task 01a1934d): this file is not about it.
+        preferences: %{
+          "first_run_goal" => "existing",
+          "ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"
+        }
       })
 
     # A member of the install's root org, as every signed-in internal user is.

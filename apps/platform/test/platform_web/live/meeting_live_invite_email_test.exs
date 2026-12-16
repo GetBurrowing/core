@@ -181,7 +181,7 @@ defmodule PlatformWeb.MeetingLiveInviteEmailTest do
 
     view
     |> element("#{@in_details} [data-role=meeting-invite-search]")
-    |> render_keyup(%{"value" => invitee.name})
+    |> render_hook("meeting_invite_search", %{"value" => invitee.name})
 
     view
     |> element(

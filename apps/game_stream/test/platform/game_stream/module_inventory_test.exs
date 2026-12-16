@@ -31,6 +31,8 @@ defmodule Platform.GameStream.ModuleInventoryTest do
   # Task 01a1aa47 added the core surface hr.profile.
   # Task 01a1af00 stage 1 added the core surface ux.friction_detection.
   # Task 01a1b6a1 added the core surface habits.learned_defaults.
+  # Task 01a1eaf6 stage 1 added the core surface showrunner.run_sheet;
+  # task 01a22de1 stage 5 removed it.
   test "the default allowed surfaces include Play's three" do
     rails = Guardrails.for_org(nil)
 

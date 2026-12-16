@@ -62,9 +62,13 @@ final class ShareSheetModel: ObservableObject {
         case tooLarge(bytes: Int64)
         /// Over the install's own limit, worded with the server's label.
         case overLimit(name: String, bytes: Int64, label: String)
+        /// The person has not seen the AI disclosure yet (task 01a1934d).
+        case openAppFirst
 
         var text: String {
             switch self {
+            case .openAppFirst:
+                return "Open Burrow to continue. Before your first message to an agent, Burrow shows how agents use what you send."
             case .sendFailed:
                 return "Couldn't send. Your item is still here. Try again."
             case .spacesFailed:
@@ -218,6 +222,9 @@ final class ShareSheetModel: ObservableObject {
                 case .failure(BurrowAPIClient.Failure.status(413)):
                     self.banner = .tooLarge(bytes: (try? form.contentLength()) ?? BurrowAPIClient.maxRequestBytes + 1)
                     self.phase = .ready
+                case .failure(BurrowAPIClient.Failure.refused(_, BurrowAPIClient.aiDisclosureRequired)):
+                    self.banner = .openAppFirst
+                    self.phase = .ready
                 case .failure(BurrowAPIClient.Failure.notSignedIn), .failure(BurrowAPIClient.Failure.status(401)):
                     self.phase = .notSignedIn
                 case .failure:
@@ -253,6 +260,9 @@ final class ShareSheetModel: ObservableObject {
                     DispatchQueue.main.asyncAfter(deadline: .now() + Self.sentDwell, execute: onSent)
                 case .failure(BurrowAPIClient.Failure.refused(413, _)):
                     self.checkSize()
+                    self.phase = .ready
+                case .failure(BurrowAPIClient.Failure.refused(_, BurrowAPIClient.aiDisclosureRequired)):
+                    self.banner = .openAppFirst
                     self.phase = .ready
                 case .failure(BurrowAPIClient.Failure.notSignedIn), .failure(BurrowAPIClient.Failure.refused(401, _)):
                     self.phase = .notSignedIn

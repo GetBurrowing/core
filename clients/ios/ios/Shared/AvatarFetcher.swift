@@ -35,14 +35,19 @@ final class AvatarFetcher {
     private let now: () -> Date
     private let session: URLSession
 
-    /// `protocolClasses` is for tests (a URLProtocol stub); the app passes nil.
-    init(tokens: TokenStore, cacheDirectory: URL?, protocolClasses: [AnyClass]? = nil, now: @escaping () -> Date = Date.init) {
+    /// `protocolClasses`, `now` and `timeouts` are for tests (a URLProtocol
+    /// stub, a fake clock, and a bound a stub that answers at once can never
+    /// hit on a loaded machine); the app passes none of them.
+    init(
+        tokens: TokenStore, cacheDirectory: URL?, protocolClasses: [AnyClass]? = nil, now: @escaping () -> Date = Date.init,
+        timeouts: (request: TimeInterval, resource: TimeInterval) = (requestTimeout, resourceTimeout)
+    ) {
         self.tokens = tokens
         self.cacheDirectory = cacheDirectory
         self.now = now
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = Self.requestTimeout
-        config.timeoutIntervalForResource = Self.resourceTimeout
+        config.timeoutIntervalForRequest = timeouts.request
+        config.timeoutIntervalForResource = timeouts.resource
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieStorage = nil

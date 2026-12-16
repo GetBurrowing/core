@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import ChatDock, { DOCK_VAR, DOCK_EVENT, MENTION_LIST_SELECTOR } from "../../js/hooks/chat_dock.js"
+import ChatDock, { DOCK_VAR, DOCK_EVENT, MENTION_LIST_SELECTOR, MENTION_MAX_H_VAR } from "../../js/hooks/chat_dock.js"
 import ScrollToBottom from "../../js/hooks/scroll_to_bottom.js"
 
 /**
@@ -170,6 +170,77 @@ describe("ChatDock writes the dock height on <html>", () => {
   })
 })
 
+describe("ChatDock fits channel suggestions above the entry", () => {
+  beforeEach(stubGlobals)
+  afterEach(restoreGlobals)
+
+  function mountWithViewport() {
+    const listeners = {}
+    const attrs = {}
+    document.documentElement.setAttribute = (k, v) => { attrs[k] = v }
+    document.documentElement.removeAttribute = (k) => { delete attrs[k] }
+    window.innerWidth = 812
+    window.innerHeight = 375
+    const viewport = window.visualViewport = {
+      height: 375, offsetTop: 0,
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn) },
+      removeEventListener(type, fn) { listeners[type] = listeners[type].filter(f => f !== fn) },
+    }
+    const el = dockEl(58)
+    const anchor = { top: 149 }
+    const zone = { top: 94 }
+    el.querySelector = (selector) => selector === '[data-role="compose-mention-anchor"]'
+      ? { getBoundingClientRect: () => anchor } : null
+    el.closest = () => ({ getBoundingClientRect: () => zone })
+    const hook = Object.create(ChatDock)
+    hook.el = el
+    hook.mounted()
+    return { hook, viewport, listeners, anchor, zone, attrs }
+  }
+
+  it("caps the panel to space above the pill, excluding header and panel border", () => {
+    const { hook } = mountWithViewport()
+    expect(rootStyle.props[MENTION_MAX_H_VAR]).toBe("53px")
+    expect(rootStyle.props[DOCK_VAR]).toBe("58px")
+    hook.destroyed()
+  })
+
+  it("recomputes on keyboard resize and pan even when dock clearance stays the same", () => {
+    const { hook, viewport, listeners, anchor, attrs } = mountWithViewport()
+    const seen = []
+    window.addEventListener(DOCK_EVENT, e => seen.push(e.detail))
+    viewport.height = 195
+    listeners.resize.forEach(fn => fn())
+    expect(attrs["data-keyboard-open"]).toBe("")
+    viewport.offsetTop = 120
+    anchor.top = 171
+    listeners.scroll.forEach(fn => fn())
+    expect(rootStyle.props[MENTION_MAX_H_VAR]).toBe("49px")
+    expect(seen).toEqual([])
+    hook.destroyed()
+  })
+
+  it("handles multiline growth and notification clearance, clamping negative space", () => {
+    const { hook, anchor, zone } = mountWithViewport()
+    anchor.top = 122
+    hook.updated()
+    expect(rootStyle.props[MENTION_MAX_H_VAR]).toBe("26px")
+    zone.top = 140
+    hook._observer.cb()
+    expect(rootStyle.props[MENTION_MAX_H_VAR]).toBe("0px")
+    hook.destroyed()
+  })
+
+  it("removes viewport listeners and the height cap on destroy", () => {
+    const { hook, listeners } = mountWithViewport()
+    hook.destroyed()
+    expect(listeners.resize).toEqual([])
+    expect(listeners.scroll).toEqual([])
+    expect(windowListeners.resize).toEqual([])
+    expect(rootStyle.props[MENTION_MAX_H_VAR]).toBeUndefined()
+  })
+})
+
 // The @mention list (redesign rung 10, stage 3) opens in flow INSIDE the
 // dock and grows it upward over the conversation. It is not clearance: the
 // field's height is. So inserting, resizing and removing the list must leave
@@ -328,5 +399,100 @@ describe("ScrollToBottom follows a dock resize through its existing pin", () => 
     const hook = settledScrollHook(scrollEl)
     hook.destroyed()
     expect(windowListeners[DOCK_EVENT] || []).toEqual([])
+  })
+})
+
+// Task 01a20618 stage 2: a fold, unfold or rotation of the open iPhone Duo
+// reaches the web as the native posture event (or a window resize), and may
+// arrive with NO visualViewport event of its own. The keyboard watcher must
+// put the new state on <html> BEFORE ChatDock measures, because the dock's
+// height follows `data-keyboard-open` (app.css drops its bar clearance while
+// the keyboard is up). Sizes are the open Duo's web view, measured on the
+// device: 669x951 portrait, 867x669 landscape beside the side strip.
+describe("ChatDock re-measures after the keyboard state on a posture change", () => {
+  beforeEach(stubGlobals)
+  afterEach(restoreGlobals)
+
+  const DOCK_UP = 52 // the pill and its 8px gap, keyboard up
+  const DOCK_DOWN = 86 // plus the bar clearance, keyboard down
+  const KEYBOARD = 380
+
+  function mountOnTheOpenDuo() {
+    const vvListeners = {}
+    const attrs = {}
+    const root = document.documentElement
+    root.setAttribute = (k, v) => {
+      attrs[k] = v
+    }
+    root.removeAttribute = (k) => {
+      delete attrs[k]
+    }
+    window.innerWidth = 669
+    window.innerHeight = 951
+    window.visualViewport = {
+      height: 951,
+      offsetTop: 0,
+      addEventListener(type, fn) {
+        ;(vvListeners[type] ||= []).push(fn)
+      },
+      removeEventListener(type, fn) {
+        vvListeners[type] = (vvListeners[type] || []).filter((f) => f !== fn)
+      },
+      fire(type) {
+        for (const fn of vvListeners[type] || []) fn()
+      },
+    }
+    const el = {
+      getBoundingClientRect: () => ({ height: "data-keyboard-open" in attrs ? DOCK_UP : DOCK_DOWN }),
+    }
+    const hook = Object.create(ChatDock)
+    hook.el = el
+    hook.mounted()
+    return { hook, attrs, vv: window.visualViewport }
+  }
+
+  it("a posture event with a width change and the keyboard gone leaves the keyboard-down dock and no inset", () => {
+    const { hook, attrs, vv } = mountOnTheOpenDuo()
+    expect(rootStyle.props[DOCK_VAR]).toBe(`${DOCK_DOWN}px`)
+
+    vv.height = 951 - KEYBOARD
+    vv.fire("resize")
+    expect(attrs["data-keyboard-open"]).toBe("")
+    expect(rootStyle.props[DOCK_VAR]).toBe(`${DOCK_UP}px`)
+
+    const resized = []
+    window.addEventListener(DOCK_EVENT, (e) => resized.push(e.detail.height))
+    // Unfolded to landscape with the keyboard dismissed: native sends the
+    // posture event; visualViewport fires nothing.
+    window.innerWidth = 867
+    window.innerHeight = 669
+    vv.height = 669
+    window.dispatchEvent({ type: "burrowNativeDuoPosture" })
+
+    expect(attrs["data-keyboard-open"]).toBeUndefined()
+    expect(rootStyle.props["--keyboard-inset"]).toBeUndefined()
+    expect(rootStyle.props[DOCK_VAR]).toBe(`${DOCK_DOWN}px`)
+    expect(resized.at(-1)).toBe(DOCK_DOWN)
+    hook.destroyed()
+  })
+
+  it("a window resize alone (a rotation within the open posture) does the same", () => {
+    const { hook, attrs, vv } = mountOnTheOpenDuo()
+    vv.height = 951 - KEYBOARD
+    vv.fire("resize")
+    window.innerWidth = 867
+    window.innerHeight = 669
+    vv.height = 669
+    window.dispatchEvent({ type: "resize" })
+    expect(attrs["data-keyboard-open"]).toBeUndefined()
+    expect(rootStyle.props[DOCK_VAR]).toBe(`${DOCK_DOWN}px`)
+    hook.destroyed()
+  })
+
+  it("detaching stops the posture listener", () => {
+    const { hook } = mountOnTheOpenDuo()
+    hook.destroyed()
+    expect((windowListeners.burrowNativeDuoPosture || []).length).toBe(0)
+    expect((windowListeners.resize || []).length).toBe(0)
   })
 })

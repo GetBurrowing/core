@@ -707,6 +707,50 @@ defmodule PlatformWeb.TasksLiveTest do
     assert has_element?(view, ~s(#tasks-mobile-list [data-role="mobile-board-sort-control"]))
   end
 
+  # Task 01a20937 stage 1: on the open iPhone Duo app.css shows the kanban as a
+  # row of fixed lanes that scrolls sideways (gated on <html> attributes, so
+  # LiveViewTest sees the same markup at every width). Each lane is a group
+  # VoiceOver can announce by position; the phone section list is untouched.
+  test "kanban lanes are labelled groups with their position and count; the section list is unchanged",
+       %{conn: conn} do
+    project = create_project()
+    create_task(project, %{title: "Lane backlog one", status: "backlog"})
+    create_task(project, %{title: "Lane backlog two", status: "backlog"})
+    create_task(project, %{title: "Lane in progress", status: "in_progress"})
+
+    conn = authenticated_conn(conn)
+    {:ok, view, html} = live(conn, ~p"/tasks")
+
+    lanes =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#kanban-board > [data-column]")
+      |> Enum.map(fn lane ->
+        {lane |> LazyHTML.attribute("data-column") |> hd(),
+         lane |> LazyHTML.attribute("role") |> hd(),
+         lane |> LazyHTML.attribute("aria-label") |> hd()}
+      end)
+
+    total = length(lanes)
+    assert total >= 3
+
+    for {{_col, role, label}, i} <- Enum.with_index(lanes, 1) do
+      assert role == "group"
+      assert label =~ ~r/^.+, column #{i} of #{total}, \d+ tasks?$/
+    end
+
+    labels = Map.new(lanes, fn {col, _role, label} -> {col, label} end)
+    assert labels["backlog"] =~ ~r/^Backlog, column 1 of #{total}, 2 tasks$/
+    assert labels["in_progress"] =~ ~r/, 1 task$/
+    assert labels["blocked"] =~ ~r/, 0 tasks$/
+
+    # The phone section list renders exactly as before.
+    assert html =~ ~s(class="lg:hidden flex flex-1 flex-col overflow-hidden")
+    assert html =~ ~s(class="hidden lg:flex flex-1 gap-3 overflow-x-auto p-4")
+    assert has_element?(view, ~s(#tasks-mobile-list [data-role="mobile-board-sort-control"]))
+    refute has_element?(view, ~s(#tasks-mobile-list [role="group"]))
+  end
+
   # ── Scope-filter rail (Stage 3 of Tasks v2 — 2026-05-19) ─────────────────
 
   describe "scope-filter rail (Stage 3 — desktop only)" do
@@ -2481,6 +2525,9 @@ defmodule PlatformWeb.TasksLiveTest do
   end
 
   test "create_and_plan requires an available agent", %{conn: conn} do
+    # The Voice front door is on every install since task 01a2239d stage 3.
+    Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
     project = create_project()
 
     conn = authenticated_conn(conn)
@@ -2679,6 +2726,39 @@ defmodule PlatformWeb.TasksLiveTest do
 
       assert created
       assert created.auto_approve_plan == true
+    end
+
+    test "the deploy strategy picker offers Plugin and saves a plugin strategy", %{conn: conn} do
+      project = create_project()
+      _agent = create_agent("Plugin Strategy Agent")
+
+      conn = authenticated_conn(conn)
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+
+      html = render_click(create(view), "taskcreate_toggle_sheet")
+      assert html =~ ~s(<option value="plugin">Plugin</option>)
+
+      render_submit(create(view), "taskcreate_submit", %{
+        "task" => %{
+          "title" => "Task with the plugin strategy",
+          "project_id" => project.id,
+          "what" => "Publish a plugin",
+          "why" => "Plugins ship without a core release",
+          "action" => "create",
+          "assignee_id" => "",
+          "assignee_type" => "agent",
+          "deploy_target" => "",
+          "deploy_strategy_type" => "plugin",
+          "epic_id" => ""
+        }
+      })
+
+      created =
+        Tasks.list_tasks_by_project(project.id)
+        |> Enum.find(&(&1.title == "Task with the plugin strategy"))
+
+      assert created
+      assert created.deploy_strategy == %{"type" => "plugin", "config" => %{}}
     end
 
     test "defaults auto_approve_plan to false when the checkbox is untouched", %{conn: conn} do
@@ -2913,6 +2993,9 @@ defmodule PlatformWeb.TasksLiveTest do
     end
 
     test "Create & Request Plan submit still functions with deploy_target", %{conn: conn} do
+      # The Voice front door is on every install since task 01a2239d stage 3.
+      Platform.Repo.query!("UPDATE agents SET status = 'paused' WHERE slug = 'meeting-assistant'")
+
       project = create_project()
 
       {:ok, project} =
@@ -3687,7 +3770,10 @@ defmodule PlatformWeb.TasksLiveTest do
       {:ok, _view, html} = live(conn, ~p"/tasks/#{task.id}")
 
       assert html =~ "Live stage"
-      assert html =~ "test_pass"
+      # The check reads as a word (task 01a23eab stage 5); the kind stays on
+      # the badge's data attribute.
+      assert html =~ ~s(data-validation-kind="test_pass")
+      assert html =~ ~s(<span class="break-words">Tests</span>)
       assert html =~ "Approve Plan"
       assert html =~ "phx-click=\"plan_approve\""
       # Stage 1 of task 019e30be: Reject button now opens an inline
@@ -5616,7 +5702,10 @@ defmodule PlatformWeb.TasksLiveTest do
     # One deliberate edit since: task 01a15907 stage 2 moved the three field
     # values from `text-[11px] ... text-base-content/80` to `text-xs ...
     # text-base-content` (secondary-text part 2), by hand in the string.
-    @unamended_card_on_main "<div data-role=\"e2e-behavior-validation\" data-validation-id=\"B_ID\" class=\"space-y-2 rounded border border-edge bg-base-100/40 p-2 text-xs\"><div class=\"flex items-center gap-2\"><span class=\"size-3 hero-clock text-subtle\"></span><span class=\"badge badge-xs badge-ghost\">pending</span></div><div data-role=\"e2e-setup\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Setup\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Seed case B fixture.</pre></div><div data-role=\"e2e-actions\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Actions\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Open task B and click the dependency badge.</pre></div><div data-role=\"e2e-expected\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Expected\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">The dependency badge renders the linked task title.</pre></div></div>"
+    # And one more: task 01a23eab stage 5 added the case's word name
+    # (`e2e-case-label`, "E2E case 2": B is the second case inserted) after
+    # the status icon, by hand.
+    @unamended_card_on_main "<div data-role=\"e2e-behavior-validation\" data-validation-id=\"B_ID\" class=\"space-y-2 rounded border border-edge bg-base-100/40 p-2 text-xs\"><div class=\"flex items-center gap-2\"><span class=\"size-3 hero-clock text-subtle\"></span><span data-role=\"e2e-case-label\" class=\"break-words font-medium text-base-content\">\n          E2E case 2\n        </span><span class=\"badge badge-xs badge-ghost\">pending</span></div><div data-role=\"e2e-setup\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Setup\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Seed case B fixture.</pre></div><div data-role=\"e2e-actions\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Actions\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">Open task B and click the dependency badge.</pre></div><div data-role=\"e2e-expected\" class=\"space-y-0.5\"><div class=\"text-[10px] font-semibold uppercase tracking-wider text-base-content\">\n            Expected\n          </div><pre class=\"whitespace-pre-wrap break-words rounded bg-base-100 p-2 text-xs leading-snug text-base-content\">The dependency badge renders the linked task title.</pre></div></div>"
 
     defp e2e_card_nodes(view, validation_id, selector) do
       view
@@ -7780,6 +7869,37 @@ defmodule PlatformWeb.TasksLiveTest do
 
       assert html =~ ~s|data-strategy="manual"|
       assert html =~ "Manual"
+    end
+
+    test "deploy_target_config plugin renders `Plugin <name>` and a rollback label",
+         %{conn: conn} do
+      project = create_project()
+
+      publish =
+        create_task(project, %{
+          title: "Plugin publish",
+          deploy_target_config: %{"strategy" => "plugin", "name" => "notes"}
+        })
+
+      rollback =
+        create_task(project, %{
+          title: "Plugin rollback",
+          deploy_target_config: %{
+            "strategy" => "plugin",
+            "name" => "notes",
+            "republish_version" => "0.1.0"
+          }
+        })
+
+      conn = authenticated_conn(conn)
+
+      {:ok, _view, html} = live(conn, ~p"/tasks/#{publish.id}")
+      assert html =~ ~s|data-strategy="plugin"|
+      assert html =~ "Plugin notes"
+      refute html =~ "rollback to"
+
+      {:ok, _view, html} = live(conn, ~p"/tasks/#{rollback.id}")
+      assert html =~ "Plugin notes rollback to 0.1.0"
     end
 
     test "deploy_target_config project_files renders `Project Files: <name>/<folder>`",

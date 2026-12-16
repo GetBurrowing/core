@@ -171,6 +171,72 @@ check_daemon_image() {
 	fi
 }
 
+# db_ref_is_running <ref>: true when <ref> names the running core-postgres image
+# ($dbk_img, whose repo digests are $dbk_digests) on this host.
+db_ref_is_running() {
+	case $1 in
+	*@sha256:*) printf '%s\n' "$dbk_digests" | grep -q "@${1##*@}\$" ;;
+	*) [ "$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null)" = "$dbk_img" ] ;;
+	esac
+}
+
+# db_image_keep <install dir>: keep core-postgres on the image it runs. When
+# <install dir>/compose.yaml names another image, rewrite its core-postgres
+# image line to the running one (the reference the container was created
+# from when that still resolves to it, else its repo digest), so the stack
+# comes back on the same image, and print one notice. Fails only when the
+# running image cannot be read. A POSIX sh port of the installer's
+# burrow_install/db_image.py (core task 01a2557e); tests/test_db_image.py
+# holds the two to the same decisions.
+db_image_keep() {
+	dbk_file="$1/compose.yaml"
+	dbk_ref=$(awk '
+		/^  core-postgres:$/ { inblock = 1; next }
+		inblock && /^  [^ ]/ { exit }
+		inblock && /^    image: / { sub(/^    image: "?/, ""); sub(/"$/, ""); print; exit }
+	' "$dbk_file" 2>/dev/null) || dbk_ref=""
+	[ -n "$dbk_ref" ] || return 0
+	dbk_ctr=$(cd "$1" && docker compose ps --all -q core-postgres) ||
+		die "db_image_unreadable: could not list the core-postgres container; nothing was changed"
+	dbk_ctr=$(printf '%s\n' "$dbk_ctr" | sed -n '1p')
+	[ -n "$dbk_ctr" ] || return 0
+	dbk_img=$(docker inspect --format '{{.Image}}' "$dbk_ctr") && [ -n "$dbk_img" ] ||
+		die "db_image_unreadable: the core-postgres image could not be read; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+	dbk_digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$dbk_img") ||
+		dbk_digests=""
+	if db_ref_is_running "$dbk_ref"; then return 0; fi
+	dbk_from=$(docker inspect --format '{{.Config.Image}}' "$dbk_ctr" 2>/dev/null) || dbk_from=""
+	dbk_first=$(printf '%s\n' "$dbk_digests" | sed -n '/@sha256:/{p;q;}')
+	if [ -n "$dbk_first" ]; then
+		dbk_name=${dbk_first%@*}
+		case $dbk_name in
+		*/*)
+			case ${dbk_name%%/*} in
+			*.* | *:* | localhost) ;;
+			*) dbk_name="docker.io/$dbk_name" ;;
+			esac
+			;;
+		*) dbk_name="docker.io/library/$dbk_name" ;;
+		esac
+		dbk_first="$dbk_name@${dbk_first##*@}"
+	fi
+	if [ -n "$dbk_from" ] && db_ref_is_running "$dbk_from"; then
+		dbk_keep=$dbk_from
+	elif [ -n "$dbk_first" ]; then
+		dbk_keep=$dbk_first
+	else
+		die "db_image_unreadable: the running core-postgres image ($dbk_img) has no repo digest to name in compose.yaml; nothing was changed (see docs/runbooks/installer-postgres-image-upgrade.md)"
+	fi
+	if [ -n "${rb:-}" ] && [ -d "$rb" ]; then cp -p "$dbk_file" "$rb/compose.yaml.before-db-keep"; fi
+	awk -v ref="$dbk_keep" '
+		/^  core-postgres:$/ { inblock = 1; print; next }
+		inblock && /^  [^ ]/ { inblock = 0 }
+		inblock && !done && /^    image: / { print "    image: \"" ref "\""; done = 1; next }
+		{ print }
+	' "$dbk_file" >"$dbk_file.db-keep" && cat "$dbk_file.db-keep" >"$dbk_file" && rm -f "$dbk_file.db-keep"
+	log "notice: the database was kept on its current image (${dbk_first:-$dbk_img}); compose.yaml names it as $dbk_keep instead of $dbk_ref, so the stack comes back on that same image. To move it to a new image on purpose, follow docs/runbooks/installer-postgres-image-upgrade.md."
+}
+
 preflight() {
 	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] ||
 		die "$OLD_ROOT is not a directory: there is no pre-rename install here to migrate"
@@ -243,6 +309,9 @@ record() {
 stop_and_move() {
 	moved && return 0
 	[ -d "$OLD_ROOT" ] && [ ! -L "$OLD_ROOT" ] || die "neither $OLD_ROOT nor $NEW_ROOT holds the install"
+	# Before the stack stops: the running database image is visible only while
+	# its container exists, and the stack must come back on that same image.
+	db_image_keep "$OLD_ROOT"
 	if [ -f "$UNITS/$OLD_STACK" ]; then
 		log "stopping $OLD_STACK (compose down, volumes kept)"
 		systemctl stop "$OLD_STACK"

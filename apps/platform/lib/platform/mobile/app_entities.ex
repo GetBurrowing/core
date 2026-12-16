@@ -43,6 +43,7 @@ defmodule Platform.Mobile.AppEntities do
   alias Platform.Chat
   alias Platform.Chat.ExternalScope
   alias Platform.Chat.Participant
+  alias Platform.Chat.PeopleVisible
   alias Platform.Chat.Space
   alias Platform.Inbox
   alias Platform.Inbox.Item
@@ -437,14 +438,18 @@ defmodule Platform.Mobile.AppEntities do
           {:ok, Meetings.Meeting.t()} | {:error, :forbidden | :no_project | term()}
   def create_meeting(%User{} = user, opts \\ []) do
     with {:ok, space} <- maybe_authorize_space(user, Keyword.get(opts, :space_id)),
-         {:ok, project_id} <- meeting_project_id(user, space, Keyword.get(opts, :project_id)) do
-      Meetings.create_meeting(%{
-        project_id: project_id,
-        name: meet_now_name(DateTime.utc_now()),
-        scheduled_start_at: nil,
-        scheduled_end_at: nil,
-        created_by_user_id: user.id
-      })
+         {:ok, project_id} <- meeting_project_id(user, space, Keyword.get(opts, :project_id)),
+         {:ok, meeting} <-
+           Meetings.create_instant_room(%{
+             project_id: project_id,
+             name: meet_now_name(DateTime.utc_now()),
+             scheduled_start_at: nil,
+             scheduled_end_at: nil,
+             created_by_user_id: user.id
+           }) do
+      # The app's Meet now is an instant room too: the same create path as
+      # the web surfaces, which seats its creator in the chat space.
+      {:ok, meeting}
     end
   end
 
@@ -495,6 +500,24 @@ defmodule Platform.Mobile.AppEntities do
   end
 
   @doc """
+  The project an instant room defaults to when the user names none: the
+  project of their most recent meeting if they can still see it, else their
+  first project, or nil when they have no project. The same rule as
+  `start_meeting/2` without a space or a requested project, and as the
+  meetings list's "Start a room now" preselection. Calendar's Meet now
+  reads it.
+  """
+  @spec default_meeting_project_id(User.t() | nil) :: binary() | nil
+  def default_meeting_project_id(%User{} = user) do
+    case meeting_project_id(user, nil, nil) do
+      {:ok, project_id} -> project_id
+      {:error, :no_project} -> nil
+    end
+  end
+
+  def default_meeting_project_id(_user), do: nil
+
+  @doc """
   The project of the newest meeting `user` can see whose project is one of
   `project_ids`, or nil when there is none. It never falls back to another
   project: the app reads nil as "no prior meeting, ask which project".
@@ -531,7 +554,13 @@ defmodule Platform.Mobile.AppEntities do
   defp project_org(%{id: id, name: name}), do: %{id: id, name: name}
   defp project_org(_), do: nil
 
-  defp meet_now_name(%DateTime{} = at),
+  @doc """
+  The default name of an instant room started at `at`, e.g.
+  "Meeting · 3 Dec 2026, 6:15 AM UTC". Shared by the app's Meet now and
+  Calendar's Meet now, so both name rooms the same way.
+  """
+  @spec meet_now_name(DateTime.t()) :: String.t()
+  def meet_now_name(%DateTime{} = at),
     do: "Meeting · " <> Calendar.strftime(at, "%-d %b %Y, %-I:%M %p UTC")
 
   # ── spaces ───────────────────────────────────────────────────────────
@@ -578,13 +607,17 @@ defmodule Platform.Mobile.AppEntities do
   def list_agents(%User{} = user) do
     space_ids =
       from(s in Space,
+        as: :space,
         join: p in Participant,
         on: p.space_id == s.id,
         where:
           p.participant_type == "user" and p.participant_id == ^user.id and
-            is_nil(s.archived_at) and s.kind != "execution",
+            is_nil(s.archived_at),
         select: s.id
       )
+      # The same kinds `AppApiController.spaces/2` lists (task 01a246e2
+      # stage 2): every kind people reach but execution, never a hidden one.
+      |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds() -- ["execution"])
       |> ExternalScope.scope_spaces(Access.Scope.for_user(user))
 
     agents =

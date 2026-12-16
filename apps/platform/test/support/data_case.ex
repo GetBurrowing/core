@@ -70,6 +70,7 @@ defmodule Platform.DataCase do
       Platform.Chat.AttentionRouter,
       Platform.Agents.ContextBroker,
       Platform.Chat.ContextPlane,
+      Platform.Chat.RecentElsewhere.Index,
       Platform.Responsibilities.Router
     ]
 

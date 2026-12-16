@@ -1,0 +1,21 @@
+ ▐▛███▛█   Claude Code v2.1.295
+▝▜██████▀  Opus 5.5 · Claude Max
+ ▝▝   ▝▝   ~/work
+
+← burrow-channel: hello
+● Login expired · Please run /login
+✻ Brewed for 0s · done 9:02 AM
+
+← burrow-channel: hello again
+● Hello! How can I help today?
+✻ Worked for 3s · done 9:40 AM
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

@@ -64,7 +64,7 @@ defmodule Platform.AgentHost.Reconciler do
 
   require Logger
 
-  alias Platform.AgentHost.{LoginCode, State}
+  alias Platform.AgentHost.{LoginCode, SignInNotices, State}
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents, NativeLogin}
   alias Platform.Federation
   alias Platform.Role.Peer
@@ -72,6 +72,8 @@ defmodule Platform.AgentHost.Reconciler do
   @status_topic "agent_host:status"
   # The host ends a login nobody finished after 10 minutes (claude_login.ts IDLE_MS).
   @login_ttl_ms 10 * 60_000
+  # Both host-row writes (join and inventory) take these, so a field can't drift between them.
+  @host_row_fields [:profile, :connected_at, :full_root, :build]
 
   # ── Client ─────────────────────────────────────────────────────────
 
@@ -86,9 +88,27 @@ defmodule Platform.AgentHost.Reconciler do
   @spec host_joined(pid(), map()) :: :ok | {:error, :already_connected}
   def host_joined(pid, meta \\ %{}), do: GenServer.call(server(), {:host_joined, pid, meta})
 
-  @doc "The host's full report: its profile and every agent it runs."
+  @doc """
+  The host's full report: its profile and every agent it runs.
+
+  The admins' sign-in renewal notice is applied from every inventory, from
+  the CALLER's process (task 01a27560 stage 3): an agent reported
+  `needs_login` with detail `auth_error` is delivered (deduped by its Inbox
+  rows), an agent reported `running` is resolved.
+  """
   @spec inventory(pid(), map()) :: :ok | {:error, :not_host}
-  def inventory(pid, payload), do: GenServer.call(server(), {:inventory, pid, payload})
+  def inventory(pid, payload) do
+    result = GenServer.call(server(), {:inventory, pid, payload})
+
+    if result == :ok do
+      for %{"agent_id" => agent_id} = agent when is_binary(agent_id) <-
+            List.wrap(payload["agents"]) do
+        sign_in_notice(agent_id, nil, agent)
+      end
+    end
+
+    result
+  end
 
   @doc """
   One agent's observed state changed.
@@ -98,6 +118,12 @@ defmodule Platform.AgentHost.Reconciler do
   (`Platform.Chat.ReplyFailure.notify_pending/1`), posted from the CALLER's
   process after the state is recorded, so a slow post never holds this
   server (stage 7).
+
+  On a transition into `needs_login` with detail `auth_error` (a sign-in
+  that worked and then failed), each install admin is sent the sign-in
+  renewal notice; on a transition out of `needs_login` to `running`, the
+  notice is resolved (`Platform.AgentHost.SignInNotices`, task 01a27560
+  stage 3). First-run login steps never notify admins.
   """
   @spec agent_state(pid(), map()) :: :ok | {:error, term()}
   def agent_state(pid, payload) do
@@ -111,7 +137,30 @@ defmodule Platform.AgentHost.Reconciler do
       _ = Platform.Chat.ReplyFailure.notify_pending(agent_id)
     end
 
+    with :ok <- result,
+         %{"agent_id" => agent_id} when is_binary(agent_id) <- payload do
+      sign_in_notice(agent_id, before, payload)
+    end
+
     result
+  end
+
+  # `before` is the state recorded before this report, or nil for an
+  # inventory (which clears every observation, so cannot see a transition;
+  # SignInNotices' row dedupe makes a repeat harmless).
+  defp sign_in_notice(agent_id, before, payload) do
+    case {State.parse_state(payload["state"]), payload["detail"]} do
+      {{:ok, :needs_login}, "auth_error"} when before != :needs_login ->
+        _ = SignInNotices.deliver(agent_id)
+
+      {{:ok, :running}, _detail} when before in [nil, :needs_login] ->
+        _ = SignInNotices.resolve(agent_id)
+
+      _ ->
+        :ok
+    end
+
+    :ok
   end
 
   defp previous_state(%{"agent_id" => agent_id}) when is_binary(agent_id) do
@@ -168,10 +217,13 @@ defmodule Platform.AgentHost.Reconciler do
   Record a pending Claude login for `agent_id`, bound to `actor_id` and
   `caller`, and ask the host to start one, answered under `ref`. `:ok`, or
   `{:error, :busy}` while someone else's login is pending for that agent, or
-  `{:error, :not_connected}`.
+  `{:error, :not_connected}`, or `{:error, :host_outdated}` when the connected
+  host's hello does not list the `claude_login` feature: a host built before
+  Claude login ignores the push, so nothing is pushed and the caller hears so
+  at once rather than after its whole timeout.
   """
   @spec claude_login_start(binary(), binary(), pid(), String.t()) ::
-          :ok | {:error, :busy | :not_connected}
+          :ok | {:error, :busy | :not_connected | :host_outdated}
   def claude_login_start(agent_id, actor_id, caller, ref),
     do: GenServer.call(server(), {:claude_login_start, agent_id, actor_id, caller, ref})
 
@@ -253,7 +305,7 @@ defmodule Platform.AgentHost.Reconciler do
     if host?(state, pid) do
       profile = string_or_nil(payload["profile"])
       host = %{state.host | profile: profile}
-      State.put_host(Map.take(host, [:profile, :connected_at, :full_root]))
+      State.put_host(Map.take(host, @host_row_fields))
       State.clear_agents()
 
       for agent <- List.wrap(payload["agents"]), is_map(agent) do
@@ -352,6 +404,14 @@ defmodule Platform.AgentHost.Reconciler do
          %{host: nil} = state
        ),
        do: {:reply, {:error, :not_connected}, state}
+
+  defp do_call(
+         {:claude_login_start, _agent_id, _actor, _caller, _ref},
+         _from,
+         %{host: %{features: features}} = state
+       )
+       when not is_map_key(features, "claude_login"),
+       do: {:reply, {:error, :host_outdated}, state}
 
   defp do_call({:claude_login_start, agent_id, actor_id, caller, ref}, _from, state) do
     case live_login(state, agent_id) do
@@ -455,14 +515,32 @@ defmodule Platform.AgentHost.Reconciler do
       profile: string_or_nil(meta["profile"]),
       # The host's hello says whether the install enabled `[agents] full_root`.
       full_root: meta["full_root"] == true,
+      # Commands the host handles beyond the original set (agent-host
+      # host.ts HOST_FEATURES). A host older than the list sends none.
+      features: features(meta["features"]),
+      # The agent-host tree id the host was built from (task 01a27828 stage
+      # 4; host.ts hello `build`). A host built before it sends none.
+      build: build(meta["build"]),
       connected_at: DateTime.utc_now()
     }
 
     State.clear()
-    State.put_host(Map.take(host, [:profile, :connected_at, :full_root]))
+    State.put_host(Map.take(host, @host_row_fields))
     broadcast(:host_connected)
     {:reply, :ok, %{state | host: host}}
   end
+
+  defp features(list) when is_list(list),
+    do: for(f <- list, is_binary(f), into: %{}, do: {f, true})
+
+  defp features(_), do: %{}
+
+  # 40 lowercase hex, else "unknown": nothing else a host sends is kept.
+  defp build(value) when is_binary(value) do
+    if Regex.match?(~r/\A[0-9a-f]{40}\z/, value), do: value, else: "unknown"
+  end
+
+  defp build(_), do: "unknown"
 
   defp drop_host(%{host: host} = state) do
     Process.demonitor(host.ref, [:flush])
@@ -624,6 +702,7 @@ defmodule Platform.AgentHost.Reconciler do
             # Drifted keys the owner has resolved; the host overwrites no other.
             "force_keys" => NativeAgents.force_keys(agent)
           }
+          |> put_endpoint(updated)
           |> Map.merge(extra)
         )
 
@@ -636,6 +715,15 @@ defmodule Platform.AgentHost.Reconciler do
         {:error, reason}
     end
   end
+
+  # An `openai_compatible` agent's start also carries the endpoint it runs
+  # against, `%{base_url, model}` or nil when none is saved (task 01a2337d).
+  # Its key is only ever in `env`. Every other harness's start is unchanged:
+  # it carries no `endpoint` key at all.
+  defp put_endpoint(payload, %AgentRuntime{harness: "openai_compatible"} = runtime),
+    do: Map.put(payload, "endpoint", AgentRuntime.endpoint(runtime))
+
+  defp put_endpoint(payload, _runtime), do: payload
 
   defp send_stop(host, agent_id) do
     push(host, "agent.stop", %{"agent_id" => agent_id})

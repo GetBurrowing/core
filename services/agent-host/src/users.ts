@@ -13,8 +13,13 @@
  *
  * Idempotent: every start calls {@link ensureAgentUser}, and an existing user
  * is reused, its modes re-asserted.
+ *
+ * An `openai_compatible` agent (core task 01a2337d stage 3) is the one
+ * exception to "not a boundary": its user's group is {@link SANDBOX_GROUP},
+ * which has no sudoers entry, and it is taken out of `burrow-agents` if an
+ * earlier harness put it there. Its engine runs in a sandbox (sandbox.ts).
  */
-import { AGENTS_GROUP, RUN_DIR, homeDir, runDir, userName, workDir } from "./ids.ts";
+import { AGENTS_GROUP, RUN_DIR, SANDBOX_GROUP, homeDir, runDir, userName, workDir } from "./ids.ts";
 import type { Runner } from "./exec.ts";
 
 export interface AgentUser {
@@ -47,18 +52,30 @@ async function homeOwner(runner: Runner, home: string): Promise<number | null> {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-export async function ensureGroup(runner: Runner): Promise<void> {
-  const r = await runner.run(["getent", "group", AGENTS_GROUP]);
-  if (r.exitCode !== 0) await must(runner, ["groupadd", "--system", AGENTS_GROUP], "groupadd");
+export async function ensureGroup(runner: Runner, group: string = AGENTS_GROUP): Promise<void> {
+  const r = await runner.run(["getent", "group", group]);
+  if (r.exitCode !== 0) await must(runner, ["groupadd", "--system", group], "groupadd");
 }
 
-export async function ensureAgentUser(runner: Runner, agentId: string): Promise<AgentUser> {
+/**
+ * A sandboxed agent's user: primary group {@link SANDBOX_GROUP}, and not a
+ * member of {@link AGENTS_GROUP} (whose sudoers grant would otherwise apply).
+ * Fixes a user an earlier harness created in the trusted group.
+ */
+async function ensureSandboxedMembership(runner: Runner, name: string): Promise<void> {
+  const primary = (await must(runner, ["id", "-gn", name], `id -gn ${name}`)).trim();
+  if (primary !== SANDBOX_GROUP) await must(runner, ["usermod", "-g", SANDBOX_GROUP, name], "usermod -g");
+  const groups = (await must(runner, ["id", "-Gn", name], `id -Gn ${name}`)).trim().split(/\s+/);
+  if (groups.includes(AGENTS_GROUP)) await must(runner, ["gpasswd", "-d", name, AGENTS_GROUP], "gpasswd -d");
+}
+
+export async function ensureAgentUser(runner: Runner, agentId: string, group: string = AGENTS_GROUP): Promise<AgentUser> {
   const name = userName(agentId);
   const home = homeDir(agentId);
   const work = workDir(agentId);
   const run = runDir(agentId);
 
-  await ensureGroup(runner);
+  await ensureGroup(runner, group);
   const exists = (await runner.run(["getent", "passwd", name])).exitCode === 0;
   if (!exists) {
     // A home with no user: on `contained` the homes are a volume and
@@ -70,10 +87,11 @@ export async function ensureAgentUser(runner: Runner, agentId: string): Promise<
     const homeArgs = reuse ? ["--uid", String(owner), "--no-create-home"] : ["--create-home"];
     await must(
       runner,
-      ["useradd", ...homeArgs, "--home-dir", home, "--shell", "/bin/bash", "--gid", AGENTS_GROUP, "--comment", `Burrow agent ${agentId}`, name],
+      ["useradd", ...homeArgs, "--home-dir", home, "--shell", "/bin/bash", "--gid", group, "--comment", `Burrow agent ${agentId}`, name],
       "useradd",
     );
   }
+  if (group === SANDBOX_GROUP) await ensureSandboxedMembership(runner, name);
   const uid = await idOf(runner, "-u", name);
   const gid = await idOf(runner, "-g", name);
 
@@ -81,26 +99,30 @@ export async function ensureAgentUser(runner: Runner, agentId: string): Promise<
   // `chown -R` does not follow symlinks inside the tree.
   const owner = await homeOwner(runner, home);
   if (owner !== null && owner !== uid) {
-    await must(runner, ["chown", "-R", `${name}:${AGENTS_GROUP}`, home], "chown home");
+    await must(runner, ["chown", "-R", `${name}:${group}`, home], "chown home");
   }
 
   // The user exists but its home does not: removed by hand, or the homes
   // volume was lost while the image kept its users. useradd only makes a home
   // for a NEW user, so make it here, seeded from /etc/skel as useradd would.
   if ((await runner.run(["stat", "--format", "%F", home])).exitCode !== 0) {
-    await must(runner, ["install", "-d", "-m", "0700", "-o", name, "-g", AGENTS_GROUP, home], "install home");
+    await must(runner, ["install", "-d", "-m", "0700", "-o", name, "-g", group, home], "install home");
     await must(runner, ["cp", "-a", "/etc/skel/.", `${home}/`], "seed home from skel");
-    await must(runner, ["chown", "-R", `${name}:${AGENTS_GROUP}`, home], "chown home");
+    await must(runner, ["chown", "-R", `${name}:${group}`, home], "chown home");
     console.error(`agent-host: recreated missing home ${home} for ${name}`);
   }
 
   // Re-asserted every time: a mode someone loosened by hand comes back.
   await must(runner, ["chmod", "0700", home], "chmod home");
-  await must(runner, ["install", "-d", "-m", "0700", "-o", name, "-g", AGENTS_GROUP, work], "install work dir");
+  await must(runner, ["install", "-d", "-m", "0700", "-o", name, "-g", group, work], "install work dir");
 
   // /run is a tmpfs: the per-agent dir is recreated on every start.
   await must(runner, ["install", "-d", "-m", "0711", "-o", "root", "-g", "root", RUN_DIR], "install run root");
-  await must(runner, ["install", "-d", "-m", "0700", "-o", name, "-g", AGENTS_GROUP, run], "install run dir");
+  await must(runner, ["install", "-d", "-m", "0700", "-o", name, "-g", group, run], "install run dir");
+
+  // A sandboxed agent gets no linger: its engine never sees systemd, and
+  // nothing of its own should run outside the sandbox beside the bridge.
+  if (group === SANDBOX_GROUP) return { name, uid, gid, home, work, runDir: run };
 
   // Linger: the agent's own user services and timers outlive its sessions.
   // Best effort where logind is absent (a container without systemd): the

@@ -11,6 +11,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
 
   import PlatformWeb.ControlCenter.Helpers
 
+  alias Platform.AgentHost.Condition
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
   alias PlatformWeb.ControlCenter.AgentCard
   alias PlatformWeb.ControlCenter.NativeStatus
@@ -138,6 +139,11 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
           >
             {native_meta_line(@native)}
           </p>
+          <.native_condition
+            :if={@native && @native[:condition]}
+            condition={@native.condition}
+            name={@agent.name}
+          />
           <div class="mt-3 flex flex-wrap gap-2 text-xs text-subtle">
             <span
               :if={@agent.runtime_type == "external" and is_nil(@native)}
@@ -309,6 +315,41 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
     """
   end
 
+  attr(:condition, :any, required: true)
+  attr(:name, :string, required: true)
+
+  # An openai_compatible agent's sandbox / endpoint condition in words, with
+  # what would change it (task 01a2337d; `Platform.AgentHost.Condition`).
+  defp native_condition(%{condition: {kind, reason}} = assigns) do
+    assigns =
+      assigns
+      |> assign(:kind, kind)
+      |> assign(:explanation, Condition.explanation(kind, reason, assigns.name))
+      |> assign(:fix, Condition.fix(kind))
+
+    ~H"""
+    <div
+      id="native-agent-condition"
+      data-condition={@kind}
+      class={[
+        "mt-2 max-w-prose space-y-1 rounded-box border p-3 text-sm text-base-content",
+        @kind == :endpoint_unreachable && "border-warning/40 bg-warning/10",
+        @kind != :endpoint_unreachable && "border-error/40 bg-error/10"
+      ]}
+    >
+      <p class="flex items-start gap-2">
+        <span class={[
+          "mt-0.5 size-4 shrink-0",
+          @kind == :endpoint_unreachable && "hero-exclamation-triangle text-warning",
+          @kind != :endpoint_unreachable && "hero-exclamation-circle text-error"
+        ]} />
+        <span id="native-agent-condition-explanation">{@explanation}</span>
+      </p>
+      <p id="native-agent-condition-fix" class="pl-6 text-subtle">{@fix}</p>
+    </div>
+    """
+  end
+
   # "Claude Code on this server · Contained", plus when it crashed. The
   # profile is what the host REPORTED; core never configures or branches on it.
   defp native_meta_line(native) do
@@ -406,6 +447,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
   attr(:can_grant?, :boolean, default: false)
   attr(:grant_panel, :map, default: nil)
   attr(:sheet_refusal, :string, default: nil)
+  attr(:owner_transfer, :map, default: nil)
 
   def federation_panels(assigns) do
     ~H"""
@@ -436,6 +478,8 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
         managed?={@managed?}
         can_grant?={@can_grant?}
         grant_panel={@grant_panel}
+        current_user_id={@current_user_id}
+        owner_transfer={@owner_transfer}
       />
       <PlatformWeb.TerminalPanel.entry agent={@agent} user_id={@current_user_id} />
     </section>

@@ -23,7 +23,9 @@ defmodule Platform.Social.Approvals do
 
   Each `decide_*` call, in ONE transaction:
 
-    1. locks the card by the CLICKED canvas id (`FOR UPDATE`); a canvas
+    1. preflights the card/post identifiers, then locks the profile and
+       account for share before the card/post locks (the global lock order);
+       locks the card by the CLICKED canvas id (`FOR UPDATE`); a canvas
        without a card is `:not_a_social_card` (a lookalike an agent made);
     2. requires the card `pending`, else `:already_decided`;
     3. compares the canvas document's digest with the stored `card_digest`,
@@ -65,7 +67,16 @@ defmodule Platform.Social.Approvals do
   alias Platform.Chat
   alias Platform.Repo
   alias Platform.Social
-  alias Platform.Social.{Account, ApprovalCard, OwnerDm, Post, PostEvents, Publishing}
+
+  alias Platform.Social.{
+    Account,
+    ApprovalCard,
+    OwnerDm,
+    Post,
+    PostEvents,
+    Publishing,
+    QualityReview
+  }
 
   @kind "social_post_approval"
   @source_type "social_post"
@@ -117,10 +128,17 @@ defmodule Platform.Social.Approvals do
   @spec request_approval(Post.t()) ::
           {:ok, %{card: ApprovalCard.t(), unreachable_approvers: [Ecto.UUID.t()]}}
           | {:error, term()}
+  def request_approval(%Post{flow: "studio"}), do: {:error, :studio_post}
+
   def request_approval(%Post{status: "needs_approval"} = post) do
-    with {:ok, profile} <- Social.profile_of_post(post),
+    with true <- Platform.UUID.valid?(post.id),
+         %Post{status: "needs_approval"} = post <- Repo.get(Post, post.id),
+         :ok <- Social.refuse_studio(post),
+         {:ok, profile} <- Social.profile_of_post(post),
+         :ok <- QualityReview.check_approval(profile, post),
          {:ok, account} <- fetch_account(post),
-         :ok <- Social.require_channel("needs_approval", profile, account) do
+         :ok <- Social.require_channel("needs_approval", profile, account),
+         :ok <- request_completeness(post, account) do
       case live_card(post.id) do
         %ApprovalCard{} = card ->
           with {:ok, card} <- rerender(card), do: {:ok, %{card: card, unreachable_approvers: []}}
@@ -128,10 +146,23 @@ defmodule Platform.Social.Approvals do
         nil ->
           create_card(post, profile, account)
       end
+    else
+      false -> {:error, :not_found}
+      nil -> {:error, :not_found}
+      %Post{} -> {:error, :not_needs_approval}
+      {:error, _} = error -> error
     end
   end
 
   def request_approval(%Post{}), do: {:error, :not_needs_approval}
+
+  defp request_completeness(_post, %Account{approval_mode: "draft_only"}), do: :ok
+
+  defp request_completeness(post, account) do
+    if live_card(post.id),
+      do: :ok,
+      else: Platform.Social.PublishingCompleteness.check(post, account)
+  end
 
   @doc """
   The post's live (pending or deciding) approval card, or nil. READ ONLY:
@@ -185,8 +216,8 @@ defmodule Platform.Social.Approvals do
     with {:ok, space_id, participant} <- card_sender(post, profile, account),
          {:ok, canvas, message} <-
            Chat.create_canvas_with_message(space_id, participant.id, %{
-             title: "Post approval",
-             message_content: "A post is waiting for a human approval.",
+             title: approval_message(profile, account),
+             message_content: approval_message(profile, account),
              document: card_document(card_id, 1)
            }),
          {:ok, card} <-
@@ -240,8 +271,6 @@ defmodule Platform.Social.Approvals do
   defp approval_candidates(%Account{owner_user_id: owner_id}, _profile), do: [owner_id]
 
   defp fan_out(post, profile, account, card, canvas, _message) do
-    url = queue_url(post, profile)
-
     {reachable, unreachable} =
       account
       |> approval_candidates(profile)
@@ -260,9 +289,9 @@ defmodule Platform.Social.Approvals do
           kind: @kind,
           source_type: @source_type,
           source_id: post.id,
-          title: "Post for #{profile.name} needs your approval",
-          body: "#{String.upcase(platform_label(account.platform))} · #{schedule_text(post)}",
-          url: url
+          title: approval_message(profile, account),
+          body: "#{platform_label(account.platform)} · #{profile.name} · #{schedule_text(post)}",
+          url: Platform.Social.PostPresentation.url(post, profile, {:user, user_id})
         })
     end
 
@@ -284,12 +313,8 @@ defmodule Platform.Social.Approvals do
   """
   @spec queue_url(Post.t(), Social.Profile.t()) :: String.t()
   def queue_url(%Post{} = post, profile) do
-    "/m/social?" <>
-      URI.encode_query([
-        {"profile", profile.id},
-        {"tab", "queue"},
-        {"idea", post.idea_id || post.id}
-      ])
+    query = [{"profile", profile.id}, {"tab", "queue"}, {"idea", post.idea_id || post.id}]
+    "/m/social?" <> URI.encode_query(query)
   end
 
   # ── Where the card goes (task 01a14ce1, stage 3) ──────────────────────
@@ -488,6 +513,22 @@ defmodule Platform.Social.Approvals do
     |> binary_part(0, 32)
   end
 
+  @doc """
+  The content identity a Studio approval receipt stores: the
+  same fields as `fingerprint/1` WITHOUT `scheduled_at`, plus
+  `platform_options`, `is_aigc` and `ai_disclosure`, so planning never stales
+  an approval. `fingerprint/1` is unchanged for legacy cards.
+  """
+  @spec content_fingerprint(Post.t()) :: String.t()
+  def content_fingerprint(%Post{} = post) do
+    {post.account_id, post.body, post.link_url, post.media_file_ids || [], post.cover_file_id,
+     post.cover_offset_ms, post.platform_options || %{}, post.is_aigc == true, post.ai_disclosure}
+    |> :erlang.term_to_binary([:deterministic])
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 32)
+  end
+
   # The authoritative document: the canvas server's in-memory copy (the
   # database row is an async write-through sink).
   defp current_document(canvas_id) do
@@ -542,9 +583,25 @@ defmodule Platform.Social.Approvals do
       else: {:error, :slot_passed}
   end
 
+  def decide_approve_at(_canvas_id, _clicker, _shown_fingerprint, _at),
+    do: {:error, :publish_time_required}
+
   defp do_approve(canvas_id, clicker, shown_fingerprint, at) do
     approve = fn card, post, account, profile, user_id ->
       with :ok <- refuse_draft_only(account),
+           :ok <- QualityReview.check_approval(profile, post),
+           # decide/5 has acquired the locks and checked current authority.
+           # Refuse an already-expired effective time before claim/time writes.
+           :ok <-
+             Platform.Social.ApprovalDeadline.check_approval(%{
+               post
+               | scheduled_at: at || post.scheduled_at
+             }),
+           :ok <-
+             Platform.Social.PublishingCompleteness.check(
+               %{post | scheduled_at: at || post.scheduled_at},
+               account
+             ),
            :ok <- claim(card),
            {:ok, _} <- put_slot(post, at),
            {:ok, approved} <- Social.approve_post(profile.org_id, post, user_id, lock: true),
@@ -567,16 +624,21 @@ defmodule Platform.Social.Approvals do
 
   defp put_slot(post, nil), do: {:ok, post}
 
-  defp put_slot(post, %DateTime{} = at),
-    do: post |> Changeset.change(scheduled_at: at) |> Repo.update()
+  defp put_slot(post, %DateTime{} = at) do
+    # datetime-local inputs can carry zero fractional digits; the column
+    # stores UTC microseconds, so normalize precision without changing time.
+    at = DateTime.from_unix!(DateTime.to_unix(at, :microsecond), :microsecond)
+    post |> Changeset.change(scheduled_at: at) |> Repo.update()
+  end
 
   defp slot_note(nil), do: nil
   defp slot_note(%DateTime{} = at), do: "Into the next slot, " <> DateTime.to_iso8601(at)
 
   @doc """
   A human approver edits the post's text from the card. Only `body`
-  changes; the post stays `needs_approval`, the card stays pending (with
-  `edited_by`), and the inbox rows stay.
+  changes; a gated post returns to quality review and its old final card is
+  superseded. Otherwise the post stays `needs_approval`, the card stays
+  pending (with `edited_by`), and the inbox rows stay.
   """
   @spec decide_edit(Ecto.UUID.t(), map(), map(), String.t() | nil) ::
           {:ok, map()} | {:error, refusal() | term()}
@@ -585,7 +647,11 @@ defmodule Platform.Social.Approvals do
     body = Map.get(attrs, :body) || Map.get(attrs, "body")
 
     edit = fn card, post, _account, profile, user_id ->
-      with {:ok, edited} <- post |> Post.human_edit_changeset(%{body: body}) |> Repo.update(),
+      with {:ok, edited} <-
+             post
+             |> Post.human_edit_changeset(%{body: body})
+             |> QualityReview.route_submission(profile)
+             |> Repo.update(),
            _event =
              PostEvents.record!(edited, "edited", {:human, user_id},
                body_before: post.body,
@@ -598,9 +664,11 @@ defmodule Platform.Social.Approvals do
 
     result = decide(:edit, canvas_id, clicker, shown_fingerprint, edit)
 
-    with {:ok, {card, edited, _profile}} <- result,
-         {:ok, card} <- rerender(card) do
-      {:ok, %{post: edited, card: card}}
+    with {:ok, {card, edited, _profile}} <- result do
+      if edited.status == "quality_review", do: Social.needs_approval_written(edited)
+      card = Repo.get!(ApprovalCard, card.id)
+
+      with {:ok, card} <- rerender(card), do: {:ok, %{post: edited, card: card}}
     end
   end
 
@@ -649,25 +717,47 @@ defmodule Platform.Social.Approvals do
     # transaction's connection would otherwise starve.
     live = live_document(canvas_id)
 
-    Repo.transaction(fn ->
-      with {:ok, card} <- lock_card(canvas_id),
-           :ok <- refuse_not_pending(card),
-           :ok <- check_digest(card, live),
-           {:ok, post} <- lock_post(card.post_id),
-           :ok <- refuse_not_needs_approval(post),
-           :ok <- check_fingerprint(post, shown_fingerprint),
-           {:ok, account} <- fetch_account(post),
-           {:ok, profile} <- Social.profile_of_post(post),
-           :ok <- decide_check(action, profile, account, user_id) do
-        case body.(card, post, account, profile, user_id) do
-          {:error, %Changeset{} = changeset} -> Repo.rollback(changeset_reason(changeset))
+    with {:ok, observed} <- decision_context(canvas_id) do
+      Repo.transaction(fn ->
+        with profile when not is_nil(profile) <-
+               Social.lock_profile(observed.profile.org_id, observed.profile.id, :share),
+             %Account{} = account <-
+               Social.lock_account(profile, observed.post.account_id, :share),
+             {:ok, card} <- lock_card(canvas_id),
+             true <- card.post_id == observed.post.id || {:error, :post_changed},
+             :ok <- refuse_not_pending(card),
+             :ok <- check_digest(card, live),
+             {:ok, post} <- lock_post(card.post_id),
+             true <- post.account_id == account.id || {:error, :post_changed},
+             :ok <- Social.refuse_studio(post),
+             :ok <- refuse_not_needs_approval(post),
+             :ok <- check_fingerprint(post, shown_fingerprint),
+             :ok <- decide_check(action, profile, account, user_id) do
+          case body.(card, post, account, profile, user_id) do
+            {:error, %Changeset{} = changeset} -> Repo.rollback(changeset_reason(changeset))
+            {:error, reason} -> Repo.rollback(reason)
+            result -> result
+          end
+        else
           {:error, reason} -> Repo.rollback(reason)
-          result -> result
+          _ -> Repo.rollback(:not_found)
         end
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
+      end)
+    end
+  end
+
+  # Preflight identifiers establish which profile to lock, never authority.
+  # The card/post binding and actor are checked again on locked rows above.
+  defp decision_context(canvas_id) do
+    with {:ok, id} <- Ecto.UUID.cast(canvas_id),
+         %ApprovalCard{} = card <- Repo.get_by(ApprovalCard, canvas_id: id),
+         %Post{} = post <- Repo.get(Post, card.post_id),
+         {:ok, profile} <- Social.profile_of_post(post) do
+      {:ok, %{post: post, profile: profile}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :not_a_social_card}
+    end
   end
 
   # Task 01a14ce1: the owner rule. Approve and edit need the account's owner
@@ -857,7 +947,7 @@ defmodule Platform.Social.Approvals do
   :approver` only.
   """
   @spec card_view(term(), term()) :: map()
-  def card_view(card_id, viewer) do
+  def card_view(card_id, viewer, context \\ nil) do
     with {:ok, card_id} <- Ecto.UUID.cast(card_id),
          %ApprovalCard{} = card <- Repo.get(ApprovalCard, card_id),
          %Post{} = post <- Repo.get(Post, card.post_id),
@@ -866,6 +956,12 @@ defmodule Platform.Social.Approvals do
       base = %{
         found: true,
         card_id: card.id,
+        post_id: post.id,
+        org_id: profile.org_id,
+        quality_required?:
+          card.state == "pending" and post.status == "needs_approval" and
+            QualityReview.check_approval(profile, post) != :ok,
+        quality_pass: quality_pass(post),
         state: card.state,
         status: status_line(card, post, account),
         profile_name: profile.name,
@@ -873,27 +969,47 @@ defmodule Platform.Social.Approvals do
         platform: account.platform,
         platform_label: platform_label(account.platform),
         scheduled_at: post.scheduled_at,
+        missed?: Platform.Social.ApprovalDeadline.missed?(post),
         owner_name: account.owner_user_id && first_name(account.owner_user_id),
         posts_as: nil,
         refusal: refusal(post, account, profile)
       }
 
-      case viewer_role(viewer, profile, account) do
-        :approver ->
-          base
-          |> Map.merge(approver_view(card, post, account, profile))
-          |> Map.put(:posts_as, posts_as(viewer, profile, account))
-          |> Map.update!(:refusal, &refusal_action(&1, viewer, profile))
+      context =
+        case context do
+          %{viewer: ^viewer} -> context
+          _ -> Platform.Social.PostPresentation.authorize(viewer, [profile.id])
+        end
 
-        :rejecter ->
-          Map.merge(base, rejecter_view(card, post, account, profile))
+      presentation = Platform.Social.PostPresentation.describe(post, account, context) || %{}
+      base = Map.merge(base, presentation)
 
-        :waiting ->
-          Map.merge(base, waiting_view(card, post, account, profile))
+      view =
+        case viewer_role(viewer, profile, account) do
+          :approver ->
+            base
+            |> Map.merge(approver_view(card, post, account, profile))
+            |> Map.put(:posts_as, posts_as(viewer, profile, account))
+            |> Map.update!(:refusal, &refusal_action(&1, viewer, profile))
 
-        :viewer ->
-          Map.put(base, :role, :viewer)
-      end
+          :rejecter ->
+            Map.merge(base, rejecter_view(card, post, account, profile))
+
+          :waiting ->
+            Map.merge(base, waiting_view(card, post, account, profile))
+
+          :viewer ->
+            Map.merge(base, %{
+              role: :viewer,
+              no_actions_note: no_actions_note(card, post, account, profile, presentation)
+            })
+        end
+
+      view = quality_actions(view, card, post, profile, account, viewer)
+
+      if Map.has_key?(view, :queue_url) and presentation[:post_url],
+        do: Map.put(view, :queue_url, presentation.post_url),
+        else: view
     else
       _ ->
         %{
@@ -903,6 +1019,38 @@ defmodule Platform.Social.Approvals do
         }
     end
   end
+
+  defp quality_pass(post) do
+    if QualityReview.valid_pass?(post),
+      do: %{name: user_name(post.quality_passed_by_user_id), at: post.quality_passed_at}
+  end
+
+  defp quality_actions(%{quality_required?: true} = view, card, post, profile, account, viewer) do
+    view =
+      if Map.has_key?(view, :actions),
+        do:
+          Map.update!(
+            view,
+            :actions,
+            &Enum.reject(&1, fn action -> action in [:approve, :copy] end)
+          ),
+        else: view
+
+    if card.state == "pending" and post.status == "needs_approval" and
+         match?({:user, _}, viewer) and
+         Social.post_preparer_check(profile.org_id, profile, account, elem(viewer, 1)) == :ok do
+      Map.update(
+        view,
+        :actions,
+        [:return_to_quality_review],
+        &(&1 ++ [:return_to_quality_review])
+      )
+    else
+      view
+    end
+  end
+
+  defp quality_actions(view, _card, _post, _profile, _account, _viewer), do: view
 
   # ── Refused publish (task 01a165f1) ──────────────────────────────────
 
@@ -935,6 +1083,9 @@ defmodule Platform.Social.Approvals do
         ),
       refused_at: post.refused_at,
       retry_after: post.retry_after,
+      existing_job?: is_binary(post.external_id) and String.trim(post.external_id) != "",
+      expected_external_id: Platform.Social.Publishing.existing_job_id(post),
+      scheduled_at: post.scheduled_at,
       action: nil,
       post_id: post.id,
       org_id: profile.org_id
@@ -976,14 +1127,14 @@ defmodule Platform.Social.Approvals do
     action =
       case kind do
         :media_rejected ->
-          %{kind: :retry_publish, label: "Retry publish", disabled?: false, href: nil}
+          %{kind: :retry_publish, label: retry_label(refusal), disabled?: false, href: nil}
 
         :rate_limited ->
           waiting? =
             match?(%DateTime{}, refusal.retry_after) and
               DateTime.compare(DateTime.utc_now(), refusal.retry_after) == :lt
 
-          %{kind: :publish_now, label: "Publish now", disabled?: waiting?, href: nil}
+          %{kind: :publish_now, label: retry_label(refusal), disabled?: waiting?, href: nil}
 
         :account_archived ->
           %{
@@ -1008,6 +1159,9 @@ defmodule Platform.Social.Approvals do
 
   defp refusal_action(refusal, _viewer, _profile), do: refusal
 
+  defp retry_label(%{existing_job?: true}), do: "Retry existing publish job"
+  defp retry_label(_), do: "Choose a new time"
+
   defp social_path(profile, tab),
     do: "/m/social?" <> URI.encode_query(%{"profile" => profile.id, "tab" => tab})
 
@@ -1031,6 +1185,47 @@ defmodule Platform.Social.Approvals do
   end
 
   defp viewer_role(_viewer, _profile, _account), do: :viewer
+
+  # Why a :viewer's card has no Approve or Reject: display copy only, it grants
+  # nothing. Said only while the card is still waiting for a decision; a decided
+  # or otherwise settled post has its own status line and gets none. A missed
+  # post keeps its missed line and gets this too: who can act is the same answer.
+  # An owned account answers to its owner, never "the brand's approvers"; an
+  # owner who is gone leaves only a brand approver's Reject. The
+  # approvers' names are the ones the Connections tab already lists for anyone
+  # who can open this brand (the same read check as `presentation` having a
+  # title); a viewer without that read gets the role sentence with no names.
+  defp no_actions_note(card, post, account, profile, presentation) do
+    cond do
+      card.state != "pending" or post.status != "needs_approval" ->
+        nil
+
+      owned?(account) and Social.owner_gone?(account) ->
+        "This account's owner is unavailable. A brand approver can reject this post."
+
+      owned?(account) ->
+        case first_name(account.owner_user_id) do
+          "someone" -> "Only this account's owner can approve or reject this."
+          name -> "Only #{name} can approve or reject this."
+        end
+
+      true ->
+        base = "Only this brand's approvers can approve or reject this."
+
+        names =
+          if Map.has_key?(presentation, :title),
+            do: approver_names(profile),
+            else: []
+
+        if names == [], do: base, else: base <> " Approvers: " <> Enum.join(names, ", ") <> "."
+    end
+  end
+
+  defp approver_names(%Platform.Social.Profile{} = profile) do
+    for id <- profile.approver_user_ids || [],
+        Social.approver_check(profile.org_id, profile, id) == :ok,
+        do: user_name(id)
+  end
 
   defp owned?(%Account{owner_user_id: owner_id}), do: is_binary(owner_id)
 
@@ -1078,7 +1273,11 @@ defmodule Platform.Social.Approvals do
 
     %{
       role: :approver,
+      queue_url: queue_url(post, profile),
       body: post.body || "",
+      publishing_title:
+        if(account.platform == "youtube", do: (post.platform_options || %{})["title"]),
+      review_details: Platform.Social.PublishingReview.details(post, account, profile.timezone),
       link_url: post.link_url,
       hashtags: profile.default_hashtags || [],
       media: media(post),
@@ -1200,6 +1399,9 @@ defmodule Platform.Social.Approvals do
           text: "Rejected by #{user_name(card.decided_by_user_id)}: #{post.rejection_reason}"
         }
 
+      Platform.Social.ApprovalDeadline.missed?(post) ->
+        %{tone: :error, text: "Missed: not approved in time"}
+
       post.status == "published" ->
         %{tone: :success, text: "Published on #{label}", external_url: post.external_url}
 
@@ -1235,6 +1437,9 @@ defmodule Platform.Social.Approvals do
 
   defp publishing_text(%Post{scheduled_at: %DateTime{} = at}), do: when_text(at)
   defp publishing_text(_), do: "now"
+
+  defp approval_message(profile, account),
+    do: "Needs approval: #{platform_label(account.platform)} post for #{profile.name}"
 
   defp schedule_text(%Post{scheduled_at: %DateTime{} = at}), do: when_text(at)
   defp schedule_text(_), do: "not scheduled"

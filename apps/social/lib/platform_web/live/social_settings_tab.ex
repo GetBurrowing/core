@@ -197,6 +197,7 @@ defmodule PlatformWeb.SocialSettingsTab do
       "voice_notes" => profile.voice_notes,
       "default_hashtags" => Enum.join(profile.default_hashtags || [], ", "),
       "approver_user_ids" => profile.approver_user_ids || [],
+      "quality_reviewer_user_ids" => profile.quality_reviewer_user_ids || [],
       "space_id" => profile.space_id
     }
 
@@ -212,6 +213,13 @@ defmodule PlatformWeb.SocialSettingsTab do
     approver_ids =
       params
       |> Map.get("approver_user_ids", [])
+      |> List.wrap()
+      |> Enum.filter(&MapSet.member?(offered_users, &1))
+      |> Enum.uniq()
+
+    quality_ids =
+      params
+      |> Map.get("quality_reviewer_user_ids", [])
       |> List.wrap()
       |> Enum.filter(&MapSet.member?(offered_users, &1))
       |> Enum.uniq()
@@ -236,6 +244,7 @@ defmodule PlatformWeb.SocialSettingsTab do
       voice_notes: blank_to_nil(params["voice_notes"]),
       default_hashtags: hashtags,
       approver_user_ids: approver_ids,
+      quality_reviewer_user_ids: quality_ids,
       space_id: space_id
     }
   end
@@ -505,15 +514,19 @@ defmodule PlatformWeb.SocialSettingsTab do
         type="text"
         label="Default hashtags (comma-separated)"
       />
+      <.approver_checkboxes field={@form[:approver_user_ids]} people={@options.approvers} />
       <.input
-        field={@form[:approver_user_ids]}
+        field={@form[:quality_reviewer_user_ids]}
         type="select"
         multiple
         class="w-full select h-auto min-h-24 bg-none py-1"
         size="4"
-        label="Approvers (people only)"
+        label="Quality reviewers (people only)"
         options={Enum.map(@options.approvers, &{&1.name || &1.email, &1.id})}
       />
+      <p class="text-sm text-subtle">
+        Quality reviewers pass posts to final review. Approvers make the final decision.
+      </p>
       <.input
         field={@form[:space_id]}
         type="select"
@@ -526,6 +539,54 @@ defmodule PlatformWeb.SocialSettingsTab do
       </button>
     </.form>
     <SocialProjectSetting.row :if={@project_setting} setting={@project_setting} />
+    """
+  end
+
+  # One checkbox per offered person, checked = currently an approver. A plain
+  # click toggles one person (the native multi-select it replaces silently
+  # swapped the whole selection on a plain click). The hidden "" keeps the
+  # key in the submit when nobody is checked; `settings_attrs/3` drops it,
+  # along with any id the picker did not offer.
+  attr(:field, Phoenix.HTML.FormField, required: true)
+  attr(:people, :list, required: true)
+
+  defp approver_checkboxes(assigns) do
+    assigns =
+      assigns
+      |> assign(:selected, assigns.field.value |> List.wrap() |> MapSet.new())
+      |> assign(
+        :errors,
+        Enum.map(assigns.field.errors, &PlatformWeb.CoreComponents.translate_error/1)
+      )
+
+    ~H"""
+    <fieldset class="fieldset py-0" id="social-approvers" data-role="social-approvers">
+      <legend class="label mb-1 font-medium whitespace-normal">Approvers (people only)</legend>
+      <p class="text-xs text-subtle">
+        Approvers give final approval on this profile's accounts. Posts on an owned
+        account need its owner's approval.
+      </p>
+      <input type="hidden" name={@field.name <> "[]"} value="" />
+      <label
+        :for={person <- @people}
+        for={"social-approver-#{person.id}"}
+        class="label cursor-pointer justify-start gap-2 py-1 text-base-content"
+      >
+        <input
+          type="checkbox"
+          id={"social-approver-#{person.id}"}
+          name={@field.name <> "[]"}
+          value={person.id}
+          checked={MapSet.member?(@selected, person.id)}
+          class="checkbox checkbox-sm"
+          data-role="social-approver-option"
+        />
+        <span>{person.name || person.email}</span>
+      </label>
+      <p :for={msg <- @errors} class="mt-1 text-sm text-error" data-role="social-approvers-error">
+        {msg}
+      </p>
+    </fieldset>
     """
   end
 end

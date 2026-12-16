@@ -34,6 +34,11 @@ env:
   # The same crash detector for the `Test (with Social)` job's module suite
   # (apps/social's own `mix test`): 47 tests at task 01a140a8's tip.
   MIN_SOCIAL_TEST_COUNT: 35
+  # The same crash detector for the `Test (with Goals)` job's module suite
+  # (apps/goals' own `mix test`). Provisional: Goals 1/8 stage 4 sets it to
+  # about three quarters of the final count; Goals 7/8 stage 4 raised it
+  # to 306, three quarters of the 408 the module suite ran then.
+  MIN_GOALS_TEST_COUNT: 352
 
 on:
   push:
@@ -41,6 +46,24 @@ on:
   pull_request:
     branches: [main, "feat/**", "stack/**"]
 
+# JOB TIMEOUTS. Every job carries a job-level `timeout-minutes`, set from a
+# measurement, not a guess: 60 green CI runs of this workflow between
+# 2026-12-05T23:02Z and 2026-12-08T12:14Z (36 pull_request, 24 push), job
+# duration = completed_at - started_at over success-concluded jobs from the
+# Actions jobs API. The rule: at least 2x the slowest green duration seen,
+# with a floor of 10 minutes (5 for `first-run-green`, which takes seconds).
+# Without a limit GitHub waits 360 minutes; one hung compile step held a
+# `Test (with Play)` job for 83 minutes before it was cancelled by hand.
+# `Platform.CiJobTimeoutsTest` pins that every job has an integer limit of
+# at most 60.
+#
+# A toolchain-key bump compiles everything cold and is the most likely reason
+# a limit trips. Raise the limit with a fresh measurement of green runs;
+# never remove it.
+#
+# How to read a timed-out job ("exceeded the maximum execution time"): it is
+# an infrastructure failure, cleared by a fresh run, not a red head. A head
+# is red only when a job fails on its own work inside its limit.
 jobs:
   # THE `Test` CHECK IS THREE JOBS (sharding). `test-checks` runs everything
   # that runs once (static checks, JS suites, warnings-as-errors compile,
@@ -58,6 +81,7 @@ jobs:
     # any other job: no workspace, no Docker config, no caches outside
     # actions/cache, and no host Postgres.
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # This container runs as root, which it must — `Install system packages`
     # below calls apt-get, and a non-root container fails there with
     # "List directory /var/lib/apt/lists/partial is missing". On a fresh VM
@@ -194,6 +218,19 @@ jobs:
           fi
           sh scripts/test/surface_budget_check_test.sh
 
+      # Core is the open-source distribution: an install's own brand or show
+      # names are install data, never literals in apps/*/{lib,priv,config},
+      # services/ or clients/.
+      - name: Check install-neutral literals
+        working-directory: ${{ github.workspace }}
+        run: |
+          chmod +x scripts/check-install-neutral-literals.sh
+          if ! sh scripts/check-install-neutral-literals.sh; then
+            echo "::error file=scripts/install-neutral-allowlist.txt::Install-neutral literal check failed. See annotations above. Move the literal into install data, or add the path to scripts/install-neutral-allowlist.txt with a '# reason'."
+            exit 1
+          fi
+          sh scripts/test/install_neutral_literals_check_test.sh
+
       - name: Install Hex and Rebar
         run: |
           mix local.hex --force
@@ -225,14 +262,19 @@ jobs:
           key: build-${{ steps.toolchain.outputs.key }}-dev-test-${{ hashFiles('apps/platform/mix.lock') }}
           restore-keys: build-${{ steps.toolchain.outputs.key }}-dev-test-
 
+      - name: Install dependencies
+        run: mix deps.get
+
       # The precompiled NIFs (wasmex, vix, lazy_html) come from GitHub
       # release URLs, which OTP 28's httpc can no longer download
       # (header_too_long); the script fetches them with curl into the cache
-      # the deps compile reads first. See the script's header.
-      - name: Install dependencies
-        run: |
-          mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+      # the deps compile reads first. See the script's header. The action
+      # keeps the tarballs between runs (actions/cache, keyed by the script's
+      # `cache-key`), so a warm run downloads nothing.
+      - name: Fetch precompiled NIFs (cached)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/platform
 
       # The JS suites had NO CI gate at all until this.
       #
@@ -436,6 +478,7 @@ jobs:
   test-shard:
     name: Test (shard ${{ matrix.partition }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # One leg per partition: `mix test --partitions $TEST_PARTITIONS` with
     # MIX_TEST_PARTITION from the matrix. The list must be 1..TEST_PARTITIONS
     # (Platform.CiTestShardsTest); `Test` refuses a run with any shard missing.
@@ -570,14 +613,19 @@ jobs:
           key: build-${{ steps.toolchain.outputs.key }}-test-${{ hashFiles('apps/platform/mix.lock') }}
           restore-keys: build-${{ steps.toolchain.outputs.key }}-test-
 
+      - name: Install dependencies
+        run: mix deps.get
+
       # The precompiled NIFs (wasmex, vix, lazy_html) come from GitHub
       # release URLs, which OTP 28's httpc can no longer download
       # (header_too_long); the script fetches them with curl into the cache
-      # the deps compile reads first. See the script's header.
-      - name: Install dependencies
-        run: |
-          mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+      # the deps compile reads first. See the script's header. The action
+      # keeps the tarballs between runs (actions/cache, keyed by the script's
+      # `cache-key`), so a warm run downloads nothing.
+      - name: Fetch precompiled NIFs (cached)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/platform
 
       # Node and the assets' node_modules, as in `test-checks`: the
       # unsharded job had both in place before `mix test`, so a test that
@@ -795,6 +843,7 @@ jobs:
     # keeps `Test` red when any shard or the checks are red.
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Read by the `first-run-green` job below. Task 01a08d81: a shard's
     # CONCLUSION is `success` for both first-run-green and failed-then-
     # retry-green, so branch protection requiring "Test" cannot tell them
@@ -888,10 +937,18 @@ jobs:
   # job: branch protection matches the check by name.
   # `Platform.CiFirstRunGreenTest` pins this job's presence, the literals it
   # depends on, and both clauses of the `continue-on-error` expression.
+  #
+  # Task 01a25417. It reads only `Test`, because `Test (with Play)`,
+  # `Test (with Social)` and `Test (with Goals)` have no serial retry: each
+  # runs its module's `mix test` once, so a first-pass failure there is that
+  # job's own red check, and there is no retry outcome to read.
+  # `Platform.CiFirstRunGreenTest` pins that those jobs never retry; adding a
+  # retry to one means writing a `retry_fired` output and reading it here.
   first-run-green:
     name: first-run-green
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     continue-on-error: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - name: Fail iff the Test job's serial retry fired on this run
@@ -931,6 +988,7 @@ jobs:
   test-with-play:
     name: Test (with Play)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # Root container for apt, as in `test` above.
     container:
       image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
@@ -1035,7 +1093,12 @@ jobs:
         run: |
           MIX_ENV=dev mix deps.get
           MIX_ENV=test mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Play)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/game_stream
 
       - name: Compile the module with warnings as errors (dev + test)
         run: |
@@ -1198,6 +1261,7 @@ jobs:
   test-with-social:
     name: Test (with Social)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     container:
       image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
       credentials:
@@ -1237,8 +1301,13 @@ jobs:
       - name: Install system packages (with Social)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git postgresql-client
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git postgresql-client python3 ffmpeg procps
           update-ca-certificates
+          python3 --version
+          ffmpeg -version
+          ffprobe -version
+          test -x /usr/bin/kill
+          dpkg-query -S /usr/bin/kill
 
       # The guard for the service's POSTGRES_INITDB_ARGS: fails unless the
       # running server reports every setting the lock-wait log depends on.
@@ -1287,7 +1356,12 @@ jobs:
         run: |
           MIX_ENV=dev mix deps.get
           MIX_ENV=test mix deps.get
-          sh "$GITHUB_WORKSPACE/scripts/fetch-github-release-binaries.sh" nifs .
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Social)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/social
 
       - name: Compile the module with warnings as errors (dev + test)
         run: |
@@ -1383,6 +1457,184 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # `Test (with Goals)` is meant to be a required check too; it must never gain
+  # an `if:` or a paths filter, because a skipped required check never reports.
+  test-with-goals:
+    name: Test (with Goals)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    services:
+      postgres:
+        image: ghcr.io/getburrowing/postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          # Lock-wait logging; the rationale is on the `test` job's service.
+          POSTGRES_INITDB_ARGS: >-
+            -c log_lock_waits=on -c deadlock_timeout=1s
+            -c logging_collector=on -c log_filename=postgresql.log
+            -c log_rotation_age=0 -c log_rotation_size=0
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      MIX_ENV: test
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    defaults:
+      run:
+        working-directory: apps/goals
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages (with Goals)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git postgresql-client
+          update-ca-certificates
+
+      # The guard for the service's POSTGRES_INITDB_ARGS: fails unless the
+      # running server reports every setting the lock-wait log depends on.
+      - name: Check Postgres lock-wait logging (with Goals)
+        working-directory: ${{ github.workspace }}
+        run: |
+          got=$(psql -Atc "SELECT current_setting('log_lock_waits') || ' ' || current_setting('deadlock_timeout') || ' ' || current_setting('logging_collector') || ' ' || coalesce(pg_current_logfile(), '-')")
+          echo "log_lock_waits deadlock_timeout logging_collector logfile: $got"
+          if [ "$got" != "on 1s on log/postgresql.log" ]; then
+            echo "::error::Postgres service is not logging lock waits: got '$got', expected 'on 1s on log/postgresql.log'. See POSTGRES_INITDB_ARGS on this job's postgres service."
+            exit 1
+          fi
+
+      - name: Install Hex and Rebar (with Goals)
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+
+      # Toolchain in the cache keys, as in `test-checks`.
+      - name: Toolchain version (cache key) (with Goals)
+        id: toolchain
+        run: |
+          key=$(elixir -e 'IO.write("elixir-" <> System.version() <> "-otp-" <> String.trim(File.read!(Path.join([to_string(:code.root_dir()), "releases", System.otp_release(), "OTP_VERSION"]))))')
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "toolchain cache key: $key"
+
+      - name: Cache module deps (with Goals)
+        uses: actions/cache@v5
+        with:
+          path: |
+            apps/goals/deps
+            apps/platform/deps
+          key: deps-with-goals-${{ steps.toolchain.outputs.key }}-dev-test-${{ hashFiles('apps/goals/mix.lock', 'apps/platform/mix.lock') }}
+          restore-keys: deps-with-goals-${{ steps.toolchain.outputs.key }}-dev-test-
+
+      # Compiled deps (dev and test), as in `Test (with Play)`.
+      - name: Cache module _build (with Goals)
+        uses: actions/cache@v5
+        with:
+          path: apps/goals/_build
+          key: build-with-goals-${{ steps.toolchain.outputs.key }}-dev-test-${{ hashFiles('apps/goals/mix.lock', 'apps/platform/mix.lock') }}
+          restore-keys: build-with-goals-${{ steps.toolchain.outputs.key }}-dev-test-
+
+      # Once per env, for the reason given on `Test (with Play)`.
+      - name: Install module dependencies (with Goals)
+        run: |
+          MIX_ENV=dev mix deps.get
+          MIX_ENV=test mix deps.get
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Goals)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/goals
+
+      - name: Compile the module with warnings as errors (dev + test)
+        run: |
+          if ! MIX_ENV=dev mix compile --force --warnings-as-errors; then
+            echo "::error::apps/goals: mix compile --warnings-as-errors failed in MIX_ENV=dev. Fix the warning; never suppress it."
+            exit 1
+          fi
+          if ! MIX_ENV=test mix compile --force --warnings-as-errors; then
+            echo "::error::apps/goals: mix compile --warnings-as-errors failed in MIX_ENV=test."
+            exit 1
+          fi
+
+      - name: Check module formatting (with Goals)
+        run: mix format --check-formatted
+
+      # Task 01a15cfd: the runner host's load and PSI around mix test (the job
+      # container sees the host's /proc), so a first-pass failure can be read
+      # against the runner host's load from this run alone. Never fails the job;
+      # the body is .github/scripts/host-pressure.sh.
+      - name: Host pressure (before mix test) (with Goals)
+        continue-on-error: true
+        working-directory: ${{ github.workspace }}
+        run: .github/scripts/host-pressure.sh "before mix test" || true
+
+      # Same crash-detector shape as `Run module tests` in `Test (with Play)`.
+      - name: Run module tests (with Goals)
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP:-.}/mix-test-with-goals.log"
+          mix test 2>&1 | tee "$log"
+          summary=$(grep -oE 'Result: [0-9]+(/[0-9]+)? (passed|tests)' "$log" | tail -n1 || true)
+          if [ -z "$summary" ]; then
+            echo
+            echo "::error::apps/goals mix test printed no ExUnit summary line (Result: N passed) — the suite did not run to completion"
+            exit 1
+          fi
+          count=$(printf '%s' "$summary" | grep -oE '[0-9]+' | tail -n1)
+          if [ "$count" -lt "$MIN_GOALS_TEST_COUNT" ]; then
+            echo
+            echo "::error::apps/goals mix test ran $count tests, below MIN_GOALS_TEST_COUNT=$MIN_GOALS_TEST_COUNT"
+            exit 1
+          fi
+          echo "apps/goals mix test ran $count tests (floor MIN_GOALS_TEST_COUNT=$MIN_GOALS_TEST_COUNT)"
+
+      # Task 01a15cfd: the runner host's load and PSI around mix test (the job
+      # container sees the host's /proc), so a first-pass failure can be read
+      # against the runner host's load from this run alone. Never fails the job;
+      # the body is .github/scripts/host-pressure.sh.
+      - name: Host pressure (after mix test) (with Goals)
+        if: always()
+        continue-on-error: true
+        working-directory: ${{ github.workspace }}
+        run: .github/scripts/host-pressure.sh "after mix test" || true
+
+      # This job has no serial retry, so a lock-wait timeout here fails it.
+      # pg_read_file is the only way to the log from here (see the
+      # service's POSTGRES_INITDB_ARGS). The lock-wait lines are also printed,
+      # so a reader without the artifact still gets the holder's pid.
+      - name: Collect the Postgres log (with Goals)
+        if: failure()
+        working-directory: ${{ github.workspace }}
+        run: |
+          log="postgres-${{ github.job }}.log"
+          psql -Atc "SELECT pg_read_file(pg_current_logfile())" > "$log" || echo "::warning::could not read the Postgres log"
+          waits=$(grep -c 'still waiting for' "$log" || true)
+          echo "Postgres log: $(wc -l < "$log") lines, $waits lock wait(s) over deadlock_timeout"
+          grep -A2 -E 'still waiting for|acquired .* after|deadlock detected' "$log" | head -n 300 || true
+
+      - name: Upload the Postgres log (with Goals)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-log-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: postgres-${{ github.job }}.log
+          if-no-files-found: warn
+          retention-days: 14
+
   # MULTI-ARCH IMAGE (task 01a0d6ab). One leg per architecture, each built
   # NATIVELY on a runner of that architecture, never under QEMU: the release
   # compiles every dep under MIX_ENV=prod, copies ERTS out of the build image,
@@ -1399,7 +1651,7 @@ jobs:
   build-and-push:
     name: Build and push image (${{ matrix.arch }})
     if: github.event_name == 'push'
-    needs: [test, test-with-play, test-with-social]
+    needs: [test, test-with-play, test-with-social, test-with-goals]
     strategy:
       fail-fast: true
       matrix:
@@ -1411,6 +1663,7 @@ jobs:
             platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -1432,6 +1685,15 @@ jobs:
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # The irreversible-migrations list and the updater's sha256 as image
+      # labels (task 01a25c59): the host updater decides a hold from them
+      # without pulling the image, and replaces itself with that updater.
+      # Also the agent-host source tree id (task 01a27828): the label names
+      # the agent-host image (tag tree-<id>) built from this release's daemon.
+      - name: Release labels
+        id: release-labels
+        run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7
@@ -1447,6 +1709,9 @@ jobs:
           # /health reports. On a push event github.sha is the commit being built.
           build-args: |
             GIT_SHA=${{ github.sha }}
+            BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
+            BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}
+            AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}
           # Task 01a1449b: optional BuildKit secret for the ffmpeg stage, which
           # fetches the static tarball from the private vendor-ffmpeg-7.0.2
           # release (falls back to johnvansickle without it).
@@ -1507,11 +1772,17 @@ jobs:
           # arch AND the vendored QuickJS wasm runs a script (suite_run).
           echo "$out" | grep -q '^code_mode={:ok, 2}$' || { echo "::error::wasmex NIF or code_mode wasm did not run"; exit 1; }
 
+      - name: Boot packaged core against a fresh database
+        env:
+          IMAGE: ghcr.io/getburrowing/core@${{ steps.build.outputs.digest }}
+        run: python3 deployment/release/boot_check.py "$IMAGE" "$GITHUB_SHA"
+
   publish-manifest:
     name: Publish multi-arch manifest
     if: github.event_name == 'push'
     needs: build-and-push
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -1620,6 +1891,7 @@ jobs:
     if: github.event_name == 'push'
     needs: publish-manifest
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -1660,60 +1932,71 @@ jobs:
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-      - name: Build and push play (main)
-        if: github.ref == 'refs/heads/main'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: apps/burrow_release/Dockerfile
-          push: true
-          cache-from: type=gha,scope=play
-          cache-to: type=gha,mode=max,scope=play
-          # Same build identity as the core flavour (task 01a089d5).
-          build-args: |
-            GIT_SHA=${{ github.sha }}
-          # Task 01a1449b: optional BuildKit secret for the ffmpeg stage, which
-          # fetches the static tarball from the private vendor-ffmpeg-7.0.2
-          # release (falls back to johnvansickle without it).
-          secrets: |
-            gh_token=${{ secrets.GITHUB_TOKEN }}
-          tags: |
-            ghcr.io/getburrowing/core:play
-            ghcr.io/getburrowing/core:play-edge
-            ghcr.io/getburrowing/core:play-${{ github.sha }}
-            ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }}
-            ghcr.io/getburrowing/core:latest
-            ghcr.io/getburrowing/core:${{ github.sha }}
-            ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }}
+      # The irreversible-migrations list and the updater's sha256 as image
+      # labels (task 01a25c59): the host updater decides a hold from them
+      # without pulling the image, and replaces itself with that updater.
+      # Also the agent-host source tree id (task 01a27828): the label names
+      # the agent-host image (tag tree-<id>) built from this release's daemon.
+      - name: Release labels
+        id: release-labels
+        run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"
 
-      - name: Build and push play (feature branch)
-        if: github.ref != 'refs/heads/main'
+      - name: Build play by digest (no public tags yet)
+        id: play-build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: apps/burrow_release/Dockerfile
-          push: true
           cache-from: type=gha,scope=play
           cache-to: type=gha,mode=max,scope=play
-          # Same build identity as the core flavour (task 01a089d5).
           build-args: |
             GIT_SHA=${{ github.sha }}
-          # Task 01a1449b: optional BuildKit secret for the ffmpeg stage, which
-          # fetches the static tarball from the private vendor-ffmpeg-7.0.2
-          # release (falls back to johnvansickle without it).
+            BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
+            BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}
+            AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}
           secrets: |
             gh_token=${{ secrets.GITHUB_TOKEN }}
-          tags: |
-            ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.branch_tag }}
-            ghcr.io/getburrowing/core:play-${{ github.sha }}
-            ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }}
-            ghcr.io/getburrowing/core:${{ steps.vars.outputs.branch_tag }}
-            ghcr.io/getburrowing/core:${{ github.sha }}
-            ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }}
+          outputs: type=image,"name=ghcr.io/getburrowing/core",push-by-digest=true,name-canonical=true,push=true
+
+      - name: Boot packaged Play against a fresh database
+        env:
+          IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
+        run: python3 deployment/release/boot_check.py "$IMAGE" "$GITHUB_SHA"
+
+      - name: Tag verified Play (main)
+        if: github.ref == 'refs/heads/main'
+        env:
+          IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
+        run: |
+          docker buildx imagetools create \
+            -t ghcr.io/getburrowing/core:play \
+            -t ghcr.io/getburrowing/core:play-edge \
+            -t ghcr.io/getburrowing/core:play-${{ github.sha }} \
+            -t ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }} \
+            -t ghcr.io/getburrowing/core:latest \
+            -t ghcr.io/getburrowing/core:${{ github.sha }} \
+            -t ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }} \
+            "$IMAGE"
+
+      - name: Tag verified Play (feature branch)
+        if: github.ref != 'refs/heads/main'
+        env:
+          IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
+        run: |
+          docker buildx imagetools create \
+            -t ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.branch_tag }} \
+            -t ghcr.io/getburrowing/core:play-${{ github.sha }} \
+            -t ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }} \
+            -t ghcr.io/getburrowing/core:${{ steps.vars.outputs.branch_tag }} \
+            -t ghcr.io/getburrowing/core:${{ github.sha }} \
+            -t ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }} \
+            "$IMAGE"
+
 
   build-and-push-agent-host:
     # Native agents' host image, `contained` profile (task 01a10322 stage 3):
-    # ghcr.io/getburrowing/burrow-agent-host, :latest and :<sha>, from
+    # ghcr.io/getburrowing/burrow-agent-host, :latest, :<sha> and :tree-<tree id
+    # of services/agent-host> (task 01a27828), from
     # services/agent-host/Dockerfile. The pre-rename suite-agent-host tags are
     # still pushed beside it on GHCR, because hosts installed before the
     # rename pull that name (task 01a14dd8). Docker Hub is no longer a
@@ -1726,6 +2009,7 @@ jobs:
     name: Build and push agent-host image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -1767,12 +2051,25 @@ jobs:
         if: steps.changed.outputs.agent_host == 'true'
         run: |
           docker run --rm -v "$PWD/services/agent-host:/src:ro" ghcr.io/getburrowing/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d sh -c \
-            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts'
+            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts test/runner_terminal.test.ts'
 
       - uses: docker/setup-buildx-action@v4
         if: steps.changed.outputs.agent_host == 'true'
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # The content identity of this image (task 01a27828): the git tree id of
+      # services/agent-host, the same value release_labels.py gives every core
+      # release built from this content. It goes into the image's BUILD_TREE
+      # (reported in the host's hello) and the tree-<id> tag, which the host
+      # updater pulls by the core release's burrow.agent-host.tree label.
+      - name: Agent-host tree
+        id: tree
+        if: steps.changed.outputs.agent_host == 'true'
+        run: |
+          tree="$(git rev-parse HEAD:services/agent-host)"
+          printf '%s' "$tree" | grep -Eqx '[0-9a-f]{40}'
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
 
       - name: Build and push agent-host
         if: steps.changed.outputs.agent_host == 'true'
@@ -1783,11 +2080,14 @@ jobs:
           push: true
           cache-from: type=gha,scope=suite-agent-host
           cache-to: type=gha,mode=max,scope=suite-agent-host
+          build-args: |
+            AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}
           tags: |
             ghcr.io/getburrowing/suite-agent-host:latest
             ghcr.io/getburrowing/suite-agent-host:${{ github.sha }}
             ghcr.io/getburrowing/burrow-agent-host:latest
             ghcr.io/getburrowing/burrow-agent-host:${{ github.sha }}
+            ghcr.io/getburrowing/burrow-agent-host:tree-${{ steps.tree.outputs.tree }}
 
   # The agent host's typecheck and unit tests on every PULL REQUEST (task
   # 01a17b10 stage 1). Before this they ran only inside
@@ -1799,6 +2099,7 @@ jobs:
     name: Agent host (typecheck + unit tests)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: read
@@ -1814,7 +2115,7 @@ jobs:
       - name: Typecheck and unit-test the agent host
         run: |
           docker run --rm -v "$PWD/services/agent-host:/src:ro" ghcr.io/getburrowing/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d sh -c \
-            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts'
+            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts test/runner_terminal.test.ts'
 
   # The meeting voice service's unit tests (task 01a17b10 stage 4). Mocked
   # backends only: tests/live is excluded twice over (the path and the
@@ -1822,6 +2123,7 @@ jobs:
   meeting-voice-agent:
     name: Meeting voice agent (pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: ghcr.io/getburrowing/python:3.12-slim@sha256:5b8b1421ccb6a525860a77863c049eab5847076cda34e030c75a80c58faf3f3c
       credentials:
@@ -1851,6 +2153,7 @@ jobs:
   installer:
     name: Installer (validate + render)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: ghcr.io/getburrowing/python:3.12-slim@sha256:5b8b1421ccb6a525860a77863c049eab5847076cda34e030c75a80c58faf3f3c
       credentials:
@@ -1864,3 +2167,38 @@ jobs:
           PYTHONPATH: deployment/installer
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s deployment/installer/tests -v
+
+      - name: Test release boot-check failure handling
+        env:
+          PYTHONPATH: deployment/release
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s deployment/release -v
+
+  # The self-test of scripts/fetch-github-release-binaries.sh (task 01a230e4):
+  # shellcheck, then the harness, which runs the real script against a stub
+  # of the release host on 127.0.0.1 (retry, checksum and cache-key behaviour)
+  # and the static guards on this workflow's use of the NIF tarball cache.
+  # No container, no Mix, no network beyond loopback.
+  #
+  # Deliberately in NO job's `needs`: it is not a gate for the build, and a
+  # red run here must not hide or delay the `Test` result.
+  fetch-script-tests:
+    name: Fetch script (shellcheck + harness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      # Preinstalled on the GitHub-hosted image. Absent is a failure, never a
+      # skip: a skipped lint reads as a clean one.
+      - name: Shellcheck the fetch script and its harness
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            echo "::error::shellcheck is not on this runner image; the fetch script is unlinted."
+            exit 1
+          fi
+          shellcheck --version
+          shellcheck scripts/fetch-github-release-binaries.sh scripts/test/fetch_github_release_binaries_test.sh
+
+      - name: Run the fetch script harness
+        run: sh scripts/test/fetch_github_release_binaries_test.sh

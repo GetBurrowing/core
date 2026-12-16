@@ -165,6 +165,7 @@ defmodule Platform.Social.EpisodeDiscoveryTest do
        profile_ids: [w.profile.id],
        interval_ms: :infinity,
        boot_sweep: true,
+       boot_delay_ms: 10,
        notify: self()}
     )
 

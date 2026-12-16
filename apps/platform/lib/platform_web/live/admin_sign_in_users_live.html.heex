@@ -11,7 +11,7 @@
     <div class="flex items-center justify-between gap-3">
       <div class="flex items-center gap-3">
         <h1 class="text-sm font-semibold uppercase tracking-widest text-base-content">
-          Admin · Users
+          Users
         </h1>
         <span class="badge badge-ghost badge-sm" data-role="user-count">{length(@rows)}</span>
       </div>
@@ -24,8 +24,7 @@
           class="hidden sm:inline-flex items-center gap-1 text-sm text-base-content underline underline-offset-2 lg:hover:decoration-2"
           data-role="pocket-id-admin-link"
         >
-          Manage sign-in in pocket-id
-          <span class="hero-arrow-up-right size-3.5" aria-hidden="true"></span>
+          Manage sign-in <span class="hero-arrow-up-right size-3.5" aria-hidden="true"></span>
           <span class="sr-only">(opens in a new tab)</span>
         </a>
         <button
@@ -49,8 +48,7 @@
       class="mt-2 inline-flex items-center gap-1 text-sm text-base-content underline underline-offset-2 lg:hover:decoration-2 sm:hidden"
       data-role="pocket-id-admin-link-mobile"
     >
-      Manage sign-in in pocket-id
-      <span class="hero-arrow-up-right size-3.5" aria-hidden="true"></span>
+      Manage sign-in <span class="hero-arrow-up-right size-3.5" aria-hidden="true"></span>
       <span class="sr-only">(opens in a new tab)</span>
     </a>
   </div>
@@ -65,7 +63,7 @@
       >
         <span class="hero-exclamation-circle size-5" aria-hidden="true"></span>
         <div class="flex-1 text-sm">
-          <strong>Can't reach the sign-in service.</strong>
+          <strong>Can't check sign-in right now.</strong>
           The list shows Burrow users only. Sign-in status and actions come back when it does.
         </div>
         <button type="button" class="btn btn-sm" phx-click="retry" data-role="retry">
@@ -146,15 +144,24 @@
                     {initials(row.name)}
                   </div>
                   <div class="min-w-0">
-                    <div class={[
-                      "text-sm font-medium truncate",
-                      if(row.status == :disabled,
-                        do: "text-base-content",
-                        else: "text-base-content"
-                      )
-                    ]}>
-                      {row.name}
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <div class={[
+                        "min-w-0 text-sm font-medium truncate",
+                        if(row.status == :disabled,
+                          do: "text-base-content",
+                          else: "text-base-content"
+                        )
+                      ]}>
+                        {row.name}
+                      </div>
+                      <.support_marker :if={row.support?} />
                     </div>
+                    <.support_leaves_at
+                      :if={row.support?}
+                      at={row.support_leaves_at}
+                      zone={@time_zone}
+                      class="block text-xs"
+                    />
                     <div class="text-xs text-subtle md:hidden truncate">{row.email}</div>
                   </div>
                 </div>
@@ -209,17 +216,26 @@
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-2">
-                <div class={[
-                  "text-sm font-medium truncate",
-                  if(row.status == :disabled,
-                    do: "text-base-content",
-                    else: "text-base-content"
-                  )
-                ]}>
-                  {row.name}
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <div class={[
+                    "min-w-0 text-sm font-medium truncate",
+                    if(row.status == :disabled,
+                      do: "text-base-content",
+                      else: "text-base-content"
+                    )
+                  ]}>
+                    {row.name}
+                  </div>
+                  <.support_marker :if={row.support?} />
                 </div>
                 <.status_pill row={row} />
               </div>
+              <.support_leaves_at
+                :if={row.support?}
+                at={row.support_leaves_at}
+                zone={@time_zone}
+                class="block text-xs"
+              />
               <div class="text-xs text-subtle truncate">
                 {row.email}<span :if={role_label(row.role)}> · {role_label(row.role)}</span>
               </div>
@@ -341,10 +357,12 @@
         />
       </div>
       <div>
-        <label class="label label-text text-xs font-medium" for="invite_role">Burrow role</label>
+        <label class="label label-text text-xs font-medium" for="invite_role">Access</label>
         <select id="invite_role" name="invite[role]" class="select select-bordered w-full">
           <option value="member" selected={@invite_values["role"] != "admin"}>Member</option>
-          <option value="admin" selected={@invite_values["role"] == "admin"}>Admin</option>
+          <option value="admin" selected={@invite_values["role"] == "admin"}>
+            Can manage Burrow
+          </option>
         </select>
       </div>
     </form>
@@ -414,12 +432,16 @@
               </code>
             </p>
             <p class="text-subtle" data-role="slip-expiry">
-              Expires at {clock(@slip.expires_at, @time_zone)}
+              This link works once. It expires {expiry_when(@slip.expires_at, @time_zone)}.
             </p>
           </div>
+
+          <p class="text-sm text-subtle" data-role="slip-earlier-links">
+            Any earlier link for this person still works until it expires. To cancel them, disable the person.
+          </p>
         <% else %>
           <p class="text-sm text-base-content" data-role="slip-expired">
-            This link expired at {clock(@slip.expires_at, @time_zone)}.
+            This link expired {expiry_when(@slip.expires_at, @time_zone)}.
           </p>
           <button
             :if={@slip.user_id}
@@ -463,7 +485,7 @@
   >
     <:title>Remove {@remove_target.name}?</:title>
     <p class="text-sm text-base-content" data-role="remove-copy">
-      {@remove_target.name} will lose access to Burrow and their passkeys will be deleted. Their messages, tasks and files stay in Burrow under their name. You can invite them again later with the same email.
+      {@remove_target.name} will lose access to Burrow and their Face ID or device unlock sign-in will be removed. Their messages, tasks and files stay in Burrow under their name. You can invite them again later with the same email.
     </p>
     <:actions>
       <button type="button" class="btn btn-ghost" phx-click="close_remove">Cancel</button>

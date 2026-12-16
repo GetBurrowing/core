@@ -10,7 +10,12 @@ import { lazyClipHook } from "./hooks/lazy_clip_hooks.js"
 const ClipReview = lazyClipHook("ClipReview")
 import SocialCalendarZone from "./hooks/social_calendar_zone.js"
 import QueueSwipe from "./hooks/queue_swipe.js"
+import StudioPostFocus from "./hooks/studio_post_focus.js"
+import SocialIdeas from "./hooks/social_ideas.js"
+import SocialTicker from "./hooks/social_ticker.js"
+import SocialThumbnail from "./hooks/social_thumbnail.js"
+import SocialVideo from "./hooks/social_video.js"
 
 const ClosingVideoPreview = lazyClipHook("ClosingVideoPreview")
 
-export default { ClosingVideoPreview, CoverPicker, ClipReview, SocialCalendarZone, QueueSwipe }
+export default { ClosingVideoPreview, CoverPicker, ClipReview, SocialCalendarZone, QueueSwipe, StudioPostFocus, SocialIdeas, SocialTicker, SocialThumbnail, SocialVideo }

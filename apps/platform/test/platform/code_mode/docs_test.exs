@@ -319,22 +319,138 @@ defmodule Platform.CodeMode.DocsTest do
     end
   end
 
-  describe "the burrow_run primer" do
-    test "is ten lines naming bindings, sync calls, store, limits, error kinds and the describe tool" do
-      tool = Enum.find(ToolSurface.tool_definitions(), &(&1.name == "burrow_run"))
-      lines = String.split(tool.description, "\n")
+  describe "query (task 01a23500 stage 3)" do
+    setup %{agent: agent} do
+      {runtime, _} = insert_runtime!(agent, bundles(["code_mode", "task", "canvas", "memory"]))
+      %{runtime: runtime}
+    end
 
-      assert length(lines) == 10
-      text = tool.description
-      assert text =~ "burrow.task_get({task_id})"
-      assert text =~ "synchronous"
-      assert text =~ "store.set(key, value, {ttl: seconds})"
-      assert text =~ "50 tool calls"
+    # name, bundle and first description sentence: the three fields a query
+    # searches, lowercased.
+    defp haystack(runtime, name) do
+      tool = Enum.find(ToolAuthorization.effective_tools(runtime), &(&1.name == name))
+      first = tool[:description] |> to_string() |> String.split(~r/(?<=\.)\s/, parts: 2) |> hd()
+      String.downcase("#{tool.name} #{tool.bundle} #{first}")
+    end
 
-      assert text =~
-               "timeout | memory | fuel | call_limit | output_limit | script_error | forbidden"
+    test "query canvas returns only tools matching canvas, every canvas tool among them",
+         %{runtime: runtime} do
+      {:ok, result} = Docs.describe(runtime, %{"query" => "canvas"})
 
-      assert text =~ "burrow_run_describe"
+      canvas_bundle =
+        runtime
+        |> ToolAuthorization.effective_tools()
+        |> Enum.filter(&(&1.bundle == "canvas"))
+        |> Enum.map(& &1.name)
+
+      assert canvas_bundle != []
+      assert Enum.all?(canvas_bundle, &(&1 in result.tools))
+      assert Enum.all?(result.tools, &(haystack(runtime, &1) =~ "canvas"))
+      refute "task_get" in result.tools
+      refute "memory_search" in result.tools
+      assert result.matched == length(result.tools)
+      assert Enum.sort(indexed(result.docs)) == Enum.sort(result.tools)
+      refute Map.has_key?(result, :hint)
+    end
+
+    test "a query is case-insensitive", %{runtime: runtime} do
+      {:ok, lower} = Docs.describe(runtime, %{"query" => "canvas"})
+      {:ok, upper} = Docs.describe(runtime, %{"query" => "CANVAS"})
+      assert upper.tools == lower.tools
+    end
+
+    test "a multi-term query ANDs its terms", %{runtime: runtime} do
+      {:ok, task} = Docs.describe(runtime, %{"query" => "task"})
+      {:ok, get} = Docs.describe(runtime, %{"query" => "get"})
+      {:ok, both} = Docs.describe(runtime, %{"query" => "task get"})
+
+      assert "task_get" in both.tools
+      assert both.matched < task.matched
+      assert both.matched < get.matched
+      assert Enum.all?(both.tools, &(&1 in task.tools and &1 in get.tools))
+
+      assert Enum.all?(both.tools, fn name ->
+               hay = haystack(runtime, name)
+               hay =~ "task" and hay =~ "get"
+             end)
+    end
+
+    test "a query naming an unheld tool returns nothing for it", %{agent: agent, runtime: runtime} do
+      {:ok, result} = Docs.describe(runtime, %{"query" => "plan_approve"})
+      assert result.tools == []
+      assert result.matched == 0
+
+      # Positive control: the same query on a runtime holding `plan` finds it.
+      {with_plan, _} = insert_runtime!(agent, bundles(["code_mode", "plan"]))
+      {:ok, held} = Docs.describe(with_plan, %{"query" => "plan_approve"})
+      assert "plan_approve" in held.tools
+    end
+
+    test "query plus bundle narrows within the bundle", %{runtime: runtime} do
+      {:ok, result} = Docs.describe(runtime, %{"query" => "get", "bundle" => "task"})
+      {:ok, whole} = Docs.describe(runtime, %{"bundle" => "task"})
+
+      assert "task_get" in result.tools
+      assert length(result.tools) < length(whole.tools)
+
+      bundles =
+        runtime
+        |> ToolAuthorization.effective_tools()
+        |> Map.new(&{&1.name, &1.bundle})
+
+      assert Enum.all?(result.tools, &(bundles[&1] == "task"))
+      assert Enum.all?(result.tools, &(haystack(runtime, &1) =~ "get"))
+      assert result.matched == length(result.tools)
+      assert Enum.sort(declared(result.docs)) == Enum.sort(result.tools)
+    end
+
+    test "zero matches is an empty index plus a hint naming bundles, not an error",
+         %{runtime: runtime} do
+      assert {:ok, result} = Docs.describe(runtime, %{"query" => "zzqqxx nothing"})
+      assert result.tools == []
+      assert result.matched == 0
+      assert indexed(result.docs) == []
+      assert result.hint =~ "bundles"
+      assert result.bundles != []
+    end
+
+    test "a non-string query is refused recoverably", %{runtime: runtime} do
+      assert {:error, %{code: "invalid_query", recoverable: true}} =
+               Docs.describe(runtime, %{"query" => 3})
+
+      assert {:error, %{code: "invalid_query"}} = Docs.describe(runtime, %{"query" => ["a"]})
+    end
+
+    test "the default no-argument index is unchanged", %{runtime: runtime} do
+      {:ok, index} = Docs.describe(runtime, %{})
+      expected = ToolAuthorization.tool_names(runtime) -- ["burrow_run"]
+
+      assert Enum.sort(index.tools) == Enum.sort(expected)
+      assert index.matched == length(expected)
+      assert index.docs == Docs.render(runtime)
+      assert index.docs =~ "// #{length(expected)} tools are bound on `burrow` for this runtime."
+      refute Map.has_key?(index, :hint)
+    end
+
+    test "a query result over /mcp conforms to the return schema", %{agent: agent} do
+      {_runtime, token} = insert_runtime!(agent, bundles(["code_mode", "canvas"]))
+      schema = ExJsonSchema.Schema.resolve(ReturnSchemas.for_tool("burrow_run_describe"))
+
+      hit = result_json(mcp_call(token, "burrow_run_describe", %{"query" => "canvas"}))
+      assert :ok = ExJsonSchema.Validator.validate(schema, hit)
+      assert hit["matched"] > 0
+
+      miss = result_json(mcp_call(token, "burrow_run_describe", %{"query" => "zzqqxx"}))
+      assert :ok = ExJsonSchema.Validator.validate(schema, miss)
+      assert miss["matched"] == 0
+      assert miss["hint"] =~ "bundles"
+    end
+
+    test "burrow_run_describe declares its query parameter" do
+      tool = Enum.find(ToolSurface.tool_definitions(), &(&1.name == "burrow_run_describe"))
+      assert %{type: "string", required: false} = tool.parameters.query
+      assert tool.description =~ "query"
+      assert tool.returns =~ "matched"
     end
   end
 

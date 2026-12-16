@@ -47,7 +47,7 @@ CI_WORKFLOW = os.path.join(REPO, ".github", "workflows", "ci.yml")
 sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
-from migrate_embed import cut_migrate_script
+from migrate_embed import cut_migrate_script, cut_updater_script
 
 from burrow_install import agents
 from burrow_install.manifest import load
@@ -78,7 +78,9 @@ def write_files(user_data):
     for entry in entries:
         lines = entry.split("\n")
         path = lines[0].strip('"')
-        perms = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE).group(1)
+        found = re.search(r'^    permissions: "(\d+)"$', entry, flags=re.MULTILINE)
+        # An entry may leave permissions to cloud-init's write_files default (0644).
+        perms = found.group(1) if found else "0644"
         if '    encoding: "gz+b64"' in lines:
             # A compressed entry (templates.COMPRESSED_FILES): one quoted base64 line.
             b64 = next(ln for ln in lines if ln.startswith("    content: "))[13:].strip('"')
@@ -141,7 +143,11 @@ class YamlTest(unittest.TestCase):
                 # The reader this file uses agrees with a real YAML parser.
                 for wpath, (perms, content) in write_files(rendered.files["user-data"][0]).items():
                     self.assertEqual(by_path[wpath]["permissions"], perms, wpath)
-                    self.assertEqual(by_path[wpath]["content"], content, wpath)
+                    entry = by_path[wpath]
+                    parsed_content = entry["content"]
+                    if entry.get("encoding") == "gz+b64":
+                        parsed_content = gzip.decompress(base64.b64decode(parsed_content)).decode()
+                    self.assertEqual(parsed_content, content, wpath)
                 self.assertEqual(len(by_path), len(write_files(rendered.files["user-data"][0])))
                 if path == CONTAINED:
                     ah = compose["services"]["agent-host"]
@@ -203,8 +209,11 @@ class OffTest(unittest.TestCase):
             self.assertEqual(absent[rel], explicit[rel], rel)
 
     def test_off_renders_no_agent_literal(self):
-        # bin/burrow-migrate names the agent host on every render (migrate_embed.py).
+        # bin/burrow-migrate and bin/burrow-update name the agent host on every
+        # render (migrate_embed.py).
         text, cut = cut_migrate_script("\n".join(build(manifest_from(EXAMPLE)).redacted().values()))
+        self.assertEqual(cut, 1)
+        text, cut = cut_updater_script(text)
         self.assertEqual(cut, 1)
         for literal in ("AGENT_HOST", "agent-host", "burrow-agent", "sudoers", "agents"):
             self.assertNotIn(literal, text)
@@ -273,7 +282,8 @@ class FullMachineTest(unittest.TestCase):
         env = self.files["/etc/burrow-agent-host.env"]
         self.assertEqual(env[0], "0600")
         self.assertIn("Read by burrow-agent-host.service only.", env[1])
-        self.assertIn("/etc/burrow-agent-host/versions.env", self.files)
+        # versions.env is not rendered: the copy routine installs the image's own.
+        self.assertNotIn("/etc/burrow-agent-host/versions.env", self.files)
 
     def test_the_cli_pins_are_the_ones_in_versions_env(self):
         pins = [
@@ -289,23 +299,59 @@ class FullMachineTest(unittest.TestCase):
                 "CLAUDE_CODE_VERSION",
                 "CODEX_VERSION",
                 "NODE_VERSION",
+                "PI_CODING_AGENT_VERSION",
             ],
         )
-        perms, text = self.files[agents.VERSIONS_PATH]
-        self.assertEqual(perms, "0644")
-        for pin in pins:
-            self.assertIn(pin, text.splitlines())
-        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
-        self.assertIn(f'install-tools.sh" {agents.VERSIONS_PATH}', script)
+        # The copy routine puts the image's versions.env (this file: the
+        # Dockerfile copies it into the daemon's directory) at VERSIONS_PATH
+        # and runs install-tools.sh against it.
+        routine = agents.install_script()
+        self.assertIn(f'v="$r{agents.VERSIONS_PATH}"', routine)
+        self.assertIn('cp "$i/versions.env" "$v.t" && mv "$v.t" "$v"', routine)
+        self.assertIn('sh "$i/packaging/install-tools.sh" "$v"', routine)
+        dockerfile = read(os.path.join(AGENT_HOST_DIR, "Dockerfile"))
+        self.assertIn("COPY versions.env ./versions.env", dockerfile)
 
     def test_setup_script_uses_the_burrow_group_and_daemon_path(self):
         # services/agent-host/src/ids.ts AGENTS_GROUP and the image's WORKDIR.
         script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
         self.assertIn("groupadd --system burrow-agents", script)
-        self.assertIn('docker cp "$ctr:/opt/burrow/agent-host" "$dest.incoming"', script)
         self.assertIn("dest=/opt/burrow/agent-host", script)
+        # The copy is the routine core's updater also runs (one text).
+        self.assertTrue(script.endswith(agents._updater().setup_script_tail("never")), script)
+        routine = agents.install_script()
+        self.assertIn('dest="$r/opt/burrow/agent-host"', routine)
+        self.assertIn('"$d" cp "$c:/opt/burrow/agent-host" "$i"', routine)
         ids = read(os.path.join(AGENT_HOST_DIR, "src", "ids.ts"))
         self.assertIn(f'"{agents.AGENTS_GROUP}"', ids)
+
+    def test_setup_script_pulls_the_daemon_before_installing_it(self):
+        # Core's updater moves core only. With `--pull missing` alone a reboot
+        # reinstalled the boot-day daemon, which ignored core's newer commands
+        # (Claude login). The pull comes first and a failed one is not fatal.
+        # This fixture preloads its images: nothing to pull.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertTrue(script.endswith('"$image" never\n'), script)
+        # A droplet pulls from the registry: the routine's `always` pulls first.
+        droplet = read(os.path.join(HERE, "golden", "do-droplet", "user-data"))
+        self.assertIn('/opt/burrow/bin/burrow-agent-host-install "$image" always\n', droplet)
+        routine = agents.install_script()
+        pull = '"$d" pull "$1" >/dev/null || echo "pull failed; using the local $1" >&2'
+        self.assertIn(pull, routine)
+        self.assertLess(routine.index(pull), routine.index('"$d" create --pull "$p" "$1"'))
+
+    def test_the_routine_ships_unless_the_full_updater_is_inline(self):
+        # The full updater carries the routine's text and writes it at boot
+        # (--write-agent-host-install); a stub or fetched updater cannot, so
+        # those renders carry the routine itself.
+        tail = agents._updater().setup_script_tail("never")
+        self.assertIn("|| /opt/burrow/bin/burrow-update --write-agent-host-install\n", tail)
+        self.assertNotIn("/opt/burrow/bin/burrow-agent-host-install", self.files)
+        ref = "0123456789abcdef0123456789abcdef01234567"
+        stub = write_files(build(manifest_from(FULL), host_files_ref=ref).files["user-data"][0])
+        self.assertEqual(
+            stub["/opt/burrow/bin/burrow-agent-host-install"], ("0755", agents.install_script())
+        )
 
     def test_agent_host_env_is_0600_and_carries_the_same_token_as_core(self):
         perms, text = self.files[agents.HOST_ENV_PATH]
@@ -315,7 +361,13 @@ class FullMachineTest(unittest.TestCase):
         self.assertIn(f"AGENT_HOST_TOKEN={token}\n", self.rendered.files["secrets.env"][0])
         self.assertIn("AGENT_HOST_PROFILE=full_machine\n", text)
         self.assertIn("BURROW_CORE_URL=https://burrow-01a0d69d.test\n", text)
-        self.assertNotIn("SUITE_", text)
+        # Generated values redacted: 'SUITE_' is six urlsafe characters and the
+        # file carries AGENT_HOST_TOKEN. Positive control: the same search finds
+        # the BURROW_ names the file does carry.
+        scan = write_files(self.rendered.redacted()["user-data"])[agents.HOST_ENV_PATH][1]
+        self.assertTrue("BURROW_CORE_URL=" in scan, "BURROW_CORE_URL absent")
+        self.assertTrue("AGENT_HOST_TOKEN=<secret:AGENT_HOST_TOKEN>\n" in scan, "not redacted")
+        self.assertNotIn("SUITE_", scan)
         # Only that: no other secret of the install reaches the host daemon.
         others = [v for k, v in self.rendered.generated.items() if k != "AGENT_HOST_TOKEN"]
         self.assertTrue(others)
@@ -339,6 +391,19 @@ class FullMachineTest(unittest.TestCase):
         ]
         self.assertNotIn("update-ca-certificates", acme[1])
 
+    def test_the_setup_script_never_writes_the_bwrap_apparmor_profile(self):
+        # core task 01a2337d stage 4: the profile grants every local user user
+        # namespaces through /usr/bin/bwrap, so the agent host writes it only
+        # while an openai_compatible agent is enabled (src/apparmor.ts). A
+        # machine with no such agent is left as it was.
+        script = self.files["/opt/burrow/bin/burrow-agent-host-setup"][1]
+        self.assertNotIn("apparmor", script.lower())
+        self.assertNotIn("burrow-bwrap", script)
+        self.assertNotIn("userns", script)
+        self.assertFalse(hasattr(agents, "BWRAP_APPARMOR"))
+        self.assertIn("bubblewrap", agents.FULL_MACHINE_PACKAGES)
+        self.assertNotIn("burrow-sandboxed", agents.SUDOERS)
+
     def test_host_packages_are_added_only_for_full_machine(self):
         for pkg in agents.FULL_MACHINE_PACKAGES:
             self.assertIn(f'  - "{pkg}"', self.user_data)
@@ -357,6 +422,129 @@ class FullMachineTest(unittest.TestCase):
             build(m)
         self.assertEqual(ctx.exception.code, "registry_auth_required")
         self.assertIn("agent-host", ctx.exception.message)
+
+
+SETUP_UNIT_PATH = "/etc/systemd/system/burrow-agent-host-setup.service"
+SETUP_TIMER_PATH = "/etc/systemd/system/burrow-agent-host-setup.timer"
+HOST_FILES_UNIT_PATH = "/etc/systemd/system/burrow-host-files.service"
+LATE_START = "ExecStartPost=/usr/bin/systemctl --no-block start burrow-agent-host.service"
+TIMER_RUNCMD = '["systemctl", "enable", "--now", "burrow-agent-host-setup.timer"]'
+TIMER_EXEC_START_POST = "ExecStartPost=-systemctl enable --now burrow-agent-host-setup.timer"
+# A hosted full_machine render in fetch mode (test_render.py's golden inputs).
+RELAY = os.path.join(FIXTURES, "do-droplet-meetings-relay.toml")
+RELAY_AUTH = os.path.join(FIXTURES, "do-droplet-registry-auth.json")
+RELAY_CUSTOMER = os.path.join(FIXTURES, "do-droplet-meetings-relay-customer.env")
+FETCH_REF = "0123456789abcdef0123456789abcdef01234567"
+
+
+def blocking_starts(unit_text):
+    """ExecStartPost lines that start or restart a unit without --no-block."""
+    out = []
+    for line in unit_text.splitlines():
+        if not line.startswith("ExecStartPost="):
+            continue
+        words = line.split("=", 1)[1].lstrip("-+!@:").split()
+        if not words or not words[0].endswith("systemctl"):
+            continue
+        if {"start", "restart", "try-restart", "reload-or-restart"} & set(words) and (
+            "--no-block" not in words
+        ):
+            out.append(line)
+    return out
+
+
+def directives(unit_text, name):
+    return [ln for ln in unit_text.splitlines() if ln.split("=", 1)[0].strip() == name]
+
+
+class SetupRetryTest(unittest.TestCase):
+    """A failed agent-host setup is retried by a timer, with no give-up, and a
+    setup that succeeds late starts the agent host itself (core task 01a27d6c).
+
+    A timer, not Restart=: a oneshot in auto-restart holds its start job open
+    across every retry, which keeps multi-user.target and the updater's
+    blocking restart of the agent host waiting for as long as the outage lasts.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.user_data = build(manifest_from(FULL)).files["user-data"][0]
+        cls.files = write_files(cls.user_data)
+        cls.setup = cls.files[SETUP_UNIT_PATH][1]
+        cls.fetch_user_data = build(
+            manifest_from(RELAY),
+            registry_auth=RELAY_AUTH,
+            customer_secrets=RELAY_CUSTOMER,
+            host_files_ref=FETCH_REF,
+        ).files["user-data"][0]
+        cls.fetch_files = write_files(cls.fetch_user_data)
+
+    def test_a_setup_unit_has_no_start_limit_and_starts_the_host_without_blocking(self):
+        self.assertEqual(
+            directives(self.setup, "StartLimitIntervalSec"), ["StartLimitIntervalSec=0"]
+        )
+        self.assertEqual(directives(self.setup, "ExecStartPost"), [LATE_START])
+        # [Unit] carries the start limit, [Service] the ExecStartPost.
+        unit, service = self.setup.split("\n[Service]\n", 1)
+        self.assertIn("StartLimitIntervalSec=0", unit)
+        self.assertIn(LATE_START, service.split("\n[Install]\n", 1)[0])
+        # The image condition stays as it was.
+        self.assertIn("ExecStart=/opt/burrow/bin/burrow-agent-host-setup", self.setup)
+
+    def test_b_no_exec_start_post_starts_a_unit_without_no_block(self):
+        # Positive control: the checker flags a blocking start and a restart.
+        self.assertEqual(
+            blocking_starts(
+                "ExecStartPost=/usr/bin/systemctl start burrow-agent-host.service\n"
+                "ExecStartPost=-systemctl restart x.service\n"
+                f"{LATE_START}\n"
+            ),
+            [
+                "ExecStartPost=/usr/bin/systemctl start burrow-agent-host.service",
+                "ExecStartPost=-systemctl restart x.service",
+            ],
+        )
+        self.assertTrue(directives(self.setup, "ExecStartPost"), "no ExecStartPost to check")
+        self.assertEqual(blocking_starts(self.setup), [])
+
+    def test_c_timer_is_written_0644_every_15_minutes_from_boot(self):
+        for files in (self.files, self.fetch_files):
+            perms, timer = files[SETUP_TIMER_PATH]
+            self.assertEqual(perms, "0644")
+            self.assertEqual(directives(timer, "Unit"), ["Unit=burrow-agent-host-setup.service"])
+            self.assertEqual(directives(timer, "OnCalendar"), ["OnCalendar=*:0/15"])
+            self.assertEqual(directives(timer, "OnBootSec"), ["OnBootSec=15min"])
+            self.assertIn("\n[Install]\nWantedBy=timers.target\n", timer)
+        self.assertEqual(self.files[SETUP_TIMER_PATH][1], self.fetch_files[SETUP_TIMER_PATH][1])
+
+    def test_d_timer_never_gives_up(self):
+        timer = self.files[SETUP_TIMER_PATH][1]
+        for name in ("Persistent", "StartLimitIntervalSec", "StartLimitBurst", "RemainAfterElapse"):
+            self.assertEqual(directives(timer, name), [], name)
+
+    def test_e_runcmd_and_the_host_files_retry_enable_the_timer_now(self):
+        self.assertIn(f"  - {TIMER_RUNCMD}\n", self.user_data)
+        self.assertIn(f"  - {TIMER_RUNCMD}\n", self.fetch_user_data)
+        retry = self.fetch_files[HOST_FILES_UNIT_PATH][1]
+        self.assertIn(TIMER_EXEC_START_POST, directives(retry, "ExecStartPost"))
+        # After the units are enabled, so daemon-reload has already seen it.
+        posts = directives(retry, "ExecStartPost")
+        self.assertLess(
+            posts.index("ExecStartPost=-systemctl daemon-reload"),
+            posts.index(TIMER_EXEC_START_POST),
+        )
+
+    def test_f_setup_unit_has_no_restart(self):
+        # Positive control: the same reader finds the host unit's Restart=.
+        self.assertEqual(directives(agents.HOST_UNIT, "Restart"), ["Restart=always"])
+        self.assertEqual(directives(self.setup, "Restart"), [])
+        self.assertNotIn("Restart=", self.setup)
+
+    def test_g_off_and_contained_render_no_timer(self):
+        self.assertIn("burrow-agent-host-setup.timer", self.user_data)
+        for path in (EXAMPLE, CONTAINED):
+            user_data = build(manifest_from(path)).files["user-data"][0]
+            self.assertNotIn("burrow-agent-host-setup", user_data, path)
 
 
 class ContainedTest(unittest.TestCase):
@@ -464,6 +652,68 @@ class LoginModeTest(unittest.TestCase):
         self.assertNotIn("NATIVE_AGENT_LOGIN", self.core_env({"profile": "off"}))
 
 
+class StarterKeyTest(unittest.TestCase):
+    """[agents] starter_api_key_ref (core Burrow.Starter): a customer-supplied
+    secret that lands in core-platform's secrets.env as
+    STARTER_ANTHROPIC_API_KEY, never in compose.yaml, and is optional."""
+
+    VALUE = "sk-ant-starter-fake-0123456789abcdef"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.supplied = os.path.join(self.tmp, "customer.env")
+        with open(self.supplied, "w", encoding="utf-8") as handle:
+            handle.write(f"BURROW_STARTER_KEY={self.VALUE}\n")
+
+    def table(self, **extra):
+        return {"profile": "full_machine", "starter_api_key_ref": "BURROW_STARTER_KEY", **extra}
+
+    def test_the_default_is_no_starter_key(self):
+        _e, m = validate(with_agents(EXAMPLE, {"profile": "full_machine"}))
+        self.assertIsNone(m["agents"]["starter_api_key_ref"])
+        rendered = build(m)
+        self.assertNotIn("STARTER_ANTHROPIC_API_KEY", rendered.files["secrets.env"][0])
+        self.assertNotIn("STARTER_ANTHROPIC_API_KEY", rendered.files["compose.yaml"][0])
+
+    def test_the_value_lands_in_secrets_env_only(self):
+        errors, m = validate(with_agents(EXAMPLE, self.table()))
+        self.assertEqual(errors, [])
+        rendered = build(m, customer_secrets=self.supplied)
+        self.assertIn(
+            f"STARTER_ANTHROPIC_API_KEY={self.VALUE}\n", rendered.files["secrets.env"][0]
+        )
+        for rel, (text, _mode) in rendered.files.items():
+            if rel != "secrets.env" and rel != "user-data":
+                self.assertNotIn(self.VALUE, text, rel)
+        # (user-data legitimately carries secrets.env, mode 0600.)
+        # A secret the container reads is not also parked in customer-secrets.env.
+        self.assertNotIn("customer-secrets.env", rendered.files)
+        self.assertNotIn("STARTER_ANTHROPIC_API_KEY: ", rendered.files["compose.yaml"][0])
+
+    def test_the_value_must_be_supplied(self):
+        _e, m = validate(with_agents(EXAMPLE, self.table()))
+        with self.assertRaises(RenderError) as ctx:
+            build(m)
+        self.assertEqual(ctx.exception.code, "customer_secret_missing")
+        self.assertEqual(ctx.exception.path, "agents.starter_api_key_ref")
+
+    def test_a_ref_is_a_name_not_a_value(self):
+        errors, _m = validate(
+            with_agents(EXAMPLE, self.table(starter_api_key_ref="sk-ant-real-value"))
+        )
+        self.assertEqual(
+            [(e.code, e.path) for e in errors], [("invalid_value", "agents.starter_api_key_ref")]
+        )
+
+    def test_profile_off_refuses_it(self):
+        errors, _m = validate(with_agents(EXAMPLE, self.table(profile="off")))
+        self.assertEqual(
+            [(e.code, e.path) for e in errors],
+            [("field_not_applicable", "agents.starter_api_key_ref")],
+        )
+
+
 class FullRootTest(unittest.TestCase):
     """[agents] full_root (core task 01a17b10 stage 3): off unless enabled; on
     mounts exactly one runtime socket into the contained agent-host container."""
@@ -519,7 +769,6 @@ class PackagingTest(unittest.TestCase):
 
     def test_embedded_texts_equal_the_agent_host_files(self):
         for name, path in (
-            ("VERSIONS_ENV", "versions.env"),
             ("SUDOERS", "packaging/sudoers-burrow-agents"),
             ("HOST_UNIT", "packaging/burrow-agent-host.service"),
             ("AGENT_TEMPLATE_UNIT", "packaging/burrow-agent@.service"),

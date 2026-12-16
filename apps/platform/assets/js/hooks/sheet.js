@@ -30,6 +30,23 @@ const focusOrigin = (el) => {
   return (selector && document.querySelector(selector)) || active || null
 }
 
+// Whether the sheet was opened from the keyboard: the element holding focus
+// shows its focus ring. A tap, a click, or the iOS app's native tab bar (which
+// opens the More sheet from outside the page, so WebKit has seen no pointer
+// input) leaves nothing focus-visible, and the first row then takes focus
+// WITHOUT a ring. Plain `focus()` there matched `:focus-visible` in WebKit and
+// painted the ring round the first row on every open. Engines that do not
+// know the `focusVisible` option ignore it and keep their own heuristic.
+const openedByKeyboard = () => {
+  const active = document.activeElement
+  if (!active || active === document.body || typeof active.matches !== "function") return false
+  try {
+    return active.matches(":focus-visible")
+  } catch (_e) {
+    return false
+  }
+}
+
 // Masters' threshold (master-mobile.html v3 :802-806): a downward drag of MORE
 // than this many pixels closes; anything shorter snaps back.
 export const SWIPE_CLOSE_PX = 60
@@ -92,6 +109,7 @@ const Sheet = {
   },
 
   destroyed() {
+    this._restoreFocusOnUnmount()
     if (this._unwatchKeyboard) {
       this._unwatchKeyboard()
       this._unwatchKeyboard = null
@@ -191,12 +209,31 @@ const Sheet = {
     panel.addEventListener("pointercancel", this.handleSwipeCancel)
   },
 
+  // A sheet rendered under `:if` never sees data-open flip to "false": closing
+  // it removes the node, so updated() never runs its restore and focus falls
+  // to <body> (task 01a1ecb3 stage 4, the Goals Change coach sheet). Restore
+  // here instead, but only when the origin is still in the document (a page
+  // navigation tears both down) and nothing else has taken focus by the next
+  // frame (a sheet mounted in the same patch keeps the focus it grabbed).
+  _restoreFocusOnUnmount() {
+    const target = this.previousFocus
+    this.previousFocus = null
+    if (!target || target === document.body || target.isConnected === false) return
+    requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      if (target.isConnected === false) return
+      try { target.focus() } catch (_e) { /* trigger may have unmounted */ }
+    })
+  },
+
   _captureFocusInto() {
+    const keyboard = openedByKeyboard()
     this.previousFocus = focusOrigin(this.el)
     const first = this.el.querySelector(
       'button:not([aria-label="Close"]), [href], input, textarea, select'
     )
-    if (first) first.focus()
+    if (first) first.focus({ focusVisible: keyboard })
   }
 }
 

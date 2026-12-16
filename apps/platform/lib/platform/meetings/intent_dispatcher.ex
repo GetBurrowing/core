@@ -280,6 +280,7 @@ defmodule Platform.Meetings.IntentDispatcher do
   alias Platform.Agents.Agent
   alias Platform.Federation.ToolAuthorization
   alias Platform.Meetings
+  alias Platform.Meetings.AssistantFallback
   alias Platform.Meetings.IntentClassifier
   alias Platform.Meetings.IntentQueue
   alias Platform.Meetings.IntentRouting
@@ -485,6 +486,11 @@ defmodule Platform.Meetings.IntentDispatcher do
       IntentRouting.unroutable_intent?(row.classified_intent) ->
         fail_dispatch(meeting_id, row, :no_target_role, state)
 
+      # Task 01a223a2 stage 3: addressed by name with intent off. The row
+      # already names its agent, so no role is resolved.
+      Map.get(row, :source) == "vocative" and is_binary(row.target_agent_id) ->
+        dispatch_to_named_agent(meeting_id, row, dispatch_started_at, state)
+
       # Checked BEFORE the target_role arms, deliberately: these rows
       # carry whatever role the cheap classifier guessed (usually
       # `meeting_scribe`), and resolving it would send a runtime
@@ -684,6 +690,23 @@ defmodule Platform.Meetings.IntentDispatcher do
     Ecto.NoResultsError -> nil
   end
 
+  defp dispatch_to_named_agent(meeting_id, row, dispatch_started_at, state) do
+    case safe_get_agent(row.target_agent_id) do
+      {:ok, %Agent{} = agent} ->
+        resolve_runtime_and_dispatch(
+          meeting_id,
+          row,
+          agent,
+          "meeting_assistant",
+          dispatch_started_at,
+          state
+        )
+
+      _ ->
+        fail_dispatch(meeting_id, row, :agent_not_found, state)
+    end
+  end
+
   defp resolve_and_dispatch(meeting_id, row, role_key, dispatch_started_at, state) do
     case safe_agent_id_for_role(role_key) do
       {:error, :sandbox_gone} ->
@@ -738,6 +761,26 @@ defmodule Platform.Meetings.IntentDispatcher do
   # we have broadcast we can no longer tell that from "sent, awaiting
   # ack".
   defp resolve_runtime_and_dispatch(meeting_id, row, agent, role_key, started_at, state) do
+    if AssistantFallback.assistant?(agent) and safe_voice_unreachable?(agent) do
+      # Task 01a223a2 stage 3: the meeting assistant's voice runtime cannot
+      # take this turn, so the same words go to its text backup. The row is
+      # closed in the same call, so "thinking" lasts one turn at most.
+      case AssistantFallback.hand_off(meeting_id, row, agent) do
+        {:ok, :text_backup} -> %{state | dispatched_count: state.dispatched_count + 1}
+        {:error, _reason} -> %{state | failed_count: state.failed_count + 1}
+      end
+    else
+      resolve_voice_reachable_runtime(meeting_id, row, agent, role_key, started_at, state)
+    end
+  end
+
+  defp safe_voice_unreachable?(agent) do
+    AssistantFallback.voice_unreachable?(agent)
+  rescue
+    _ -> false
+  end
+
+  defp resolve_voice_reachable_runtime(meeting_id, row, agent, role_key, started_at, state) do
     case safe_resolve_target(agent) do
       {:error, :sandbox_gone} ->
         Logger.debug(

@@ -25,7 +25,7 @@ an earlier render with more services on cannot survive into this one.
 import json
 import os
 
-from . import mac, registry, templates
+from . import host_files, mac, registry, support, templates
 from .secrets import (
     SecretsError,
     markers,
@@ -101,6 +101,13 @@ class Plan:
         self.config_files = {}
         self.secret_files = {}
         self.secret_file_values = {}  # filled by build(): {path: substituted value}
+        # Fetch mode (filled by build()): (core commit sha, https URL base)
+        # when the static host scripts are fetched at first boot, else None.
+        self.fetch_host_files = None
+        # Not fetch mode, but the core commit is known (filled by build()):
+        # (core commit sha, https URL base). bin/burrow-update is then the
+        # stub that fetches the full updater at its first run, sha256-pinned.
+        self.updater_stub = None
         self.generated_secrets = []
         self.customer_refs = {}
         self.endpoints = manifest["models"]["endpoints"]
@@ -167,9 +174,16 @@ def _customer_refs(m):
         refs[access[key]] = f"access.{key}"
     if m["auth"]["client_secret_ref"]:
         refs[m["auth"]["client_secret_ref"]] = "auth.client_secret_ref"
+    if m["agents"]["profile"] != "off" and m["agents"]["starter_api_key_ref"]:
+        refs[m["agents"]["starter_api_key_ref"]] = "agents.starter_api_key_ref"
     for key in ("access_key_ref", "secret_key_ref"):
         if m["backup"][key]:
             refs[m["backup"][key]] = f"backup.{key}"
+    if m["hosting"]["link_token_ref"]:
+        refs[m["hosting"]["link_token_ref"]] = "hosting.link_token_ref"
+    sm = m["system_mail"]
+    if sm["smtp_host"] and sm["smtp_password_ref"]:
+        refs[sm["smtp_password_ref"]] = "system_mail.smtp_password_ref"
     return refs
 
 
@@ -196,7 +210,7 @@ def plan(manifest):
         svc.secret_files = dict(entry.secret_files(ctx))
         svc.ports = entry.ports_for(ctx)
         svc.gpu = entry.gpu(ctx)
-        svc.healthcheck = entry.healthcheck
+        svc.healthcheck = entry.healthcheck_for(ctx)
         svc.networks = tuple(entry.networks(ctx))
         svc.systemd_init = entry.systemd_init
         svc.own_env_file = entry.own_env_file
@@ -310,30 +324,10 @@ class Rendered:
         return {path: redact(text, values) for path, (text, _mode) in self.files.items()}
 
 
-def build(
-    manifest,
-    target=None,
-    reuse_secrets=None,
-    customer_secrets=None,
-    registry_auth=None,
-):
-    """Return a ``Rendered`` for a valid manifest without touching the disk.
-
-    ``target`` defaults to the manifest's ``install.target``; naming a different
-    one is ``target_mismatch`` (the validator's per-target rules ran against
-    the manifest's). ``reuse_secrets`` / ``customer_secrets`` /
-    ``registry_auth`` are paths.
-    """
-    declared = manifest["install"]["target"]
-    if target is not None and target != declared:
-        raise RenderError(
-            "target_mismatch",
-            "--target",
-            f"the manifest declares install.target = {declared!r}; set it there instead",
-        )
-    target = declared
+def _plan_or_error(manifest):
+    """``plan(manifest)`` with the planner's refusals translated to RenderError."""
     try:
-        p = plan(manifest)
+        return plan(manifest)
     except registry.MediaIpUndetected as exc:
         raise RenderError(
             "media_ip_undetected",
@@ -345,6 +339,99 @@ def build(
         raise RenderError("missing_required", registry.IMAGE_REGISTRY_INPUT, str(exc)) from exc
     except registry.ImageUnpublished as exc:
         raise RenderError("missing_required", f"images.refs.{exc.container}", str(exc)) from exc
+
+
+def compose_text(manifest):
+    """The single-host ``compose.yaml`` text of a validated manifest, and nothing else.
+
+    INSTALLER-PRIVATE: ``support.enable_host`` is its only caller, to compare
+    the patched live compose.yaml with a fresh render. It is NOT a validated
+    render: it resolves no secret (generated or customer), checks no registry
+    auth and makes no ``target_mismatch`` check, all of which ``build()`` does.
+    compose.yaml needs none of them, because secrets reach containers through
+    ``env_file``, never inline. Anything that writes an install calls
+    ``build()``. The text equals ``build(manifest, ...).files["compose.yaml"]``
+    (tests/test_render.py pins that for every single-host fixture); the host
+    scripts' inline-or-fetched choice does not reach compose.yaml.
+    """
+    target = manifest["install"]["target"]
+    if TARGETS.get(target) is not templates.SingleHost:
+        raise RenderError(
+            "field_not_applicable",
+            "install.target",
+            f'compose_text renders target = "single-host" only, not {target!r}',
+        )
+    return templates.compose(_plan_or_error(manifest))
+
+
+def _hosted_cloud_init(manifest):
+    """A hosted single-host render (``install.hosted``): fetch mode, with or
+    without a ``[support]`` block."""
+    install = manifest["install"]
+    return install["hosted"] is True and install["target"] == "single-host"
+
+
+def build(
+    manifest,
+    target=None,
+    reuse_secrets=None,
+    customer_secrets=None,
+    registry_auth=None,
+    host_files_ref=None,
+    host_files_url_base=None,
+    host_files_inline=False,
+):
+    """Return a ``Rendered`` for a valid manifest without touching the disk.
+
+    ``target`` defaults to the manifest's ``install.target``; naming a different
+    one is ``target_mismatch`` (the validator's per-target rules ran against
+    the manifest's). ``reuse_secrets`` / ``customer_secrets`` /
+    ``registry_auth`` are paths.
+
+    ``host_files_ref`` / ``host_files_url_base``: the core commit and https
+    base a hosted or support render's static host scripts are fetched from
+    at first boot (host_files.py); the ref defaults to CORE_REF or git HEAD.
+    ``host_files_inline`` keeps them in user-data (tests, and callers that
+    use only compose.yaml).
+    """
+    declared = manifest["install"]["target"]
+    if target is not None and target != declared:
+        raise RenderError(
+            "target_mismatch",
+            "--target",
+            f"the manifest declares install.target = {declared!r}; set it there instead",
+        )
+    target = declared
+    p = _plan_or_error(manifest)
+
+    if host_files_ref is not None:
+        host_files.resolve_ref(host_files_ref)
+    if host_files_url_base is not None:
+        host_files.resolve_url_base(host_files_url_base)
+    if (
+        not host_files_inline
+        and not p.images_preloaded
+        and (support.host_enabled(manifest) or _hosted_cloud_init(manifest))
+    ):
+        # A support render, or any hosted single-host render (the provisioning
+        # service's renders carry no [support] block), fetches its static host
+        # scripts at first boot; inline, a hosted render leaves too little of
+        # the 64 KiB user-data cap. An offline (preloaded) install keeps
+        # everything inline. A hosted render whose ref cannot be resolved fails
+        # with host_files_ref_required: it never falls back to inline, the
+        # shape this gate exists to remove.
+        p.fetch_host_files = (
+            host_files.resolve_ref(host_files_ref),
+            host_files.resolve_url_base(host_files_url_base),
+        )
+    elif not host_files_inline:
+        # Everything stays inline (a self-hosted render, or preloaded images),
+        # except the updater when the render knows a published core commit:
+        # it ships as a stub that fetches the full updater at its first run
+        # (templates.updater_bin). Without such a commit it stays inline.
+        ref = host_files.published_ref(host_files_ref)
+        if ref is not None:
+            p.updater_stub = (ref, host_files.resolve_url_base(host_files_url_base))
 
     private_defaults = [
         c

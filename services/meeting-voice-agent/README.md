@@ -69,7 +69,7 @@ pointed at a `base_url` + `model` from `AgentConfig` (`src/meeting_voice_agent/c
 
 | Backend | `base_url` | Default model | Env prefix |
 |---|---|---|---|
-| STT | `MVA_STT_BASE_URL`, required (no default) | `faster-distil-whisper-small.en` | `MVA_STT_*` |
+| STT | `MVA_STT_BASE_URL`, required (no default) | `Systran/faster-whisper-tiny.en` | `MVA_STT_*` |
 | TTS | `MVA_TTS_BASE_URL`, required (no default) | `kokoro` (Kokoro-82M), voice `af_heart` | `MVA_TTS_*` |
 | LLM | `MVA_LLM_BASE_URL`, required (no default) | `qwen3.5-9b` (thinking off), fallback `granite4.1-8b` | `MVA_LLM_*` |
 

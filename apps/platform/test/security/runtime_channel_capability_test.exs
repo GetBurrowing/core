@@ -13,7 +13,8 @@ defmodule Platform.Security.RuntimeChannelCapabilityTest do
 
     * INTERNAL owner, `["federation"]` — the `capabilities` push carries
       exactly `["federation_status", "vault_fetch", "vault_list"]` (the
-      vault tools joined the bundle in task 01a131c5), and `tool_call
+      vault tools joined the bundle in task 01a131c5) plus `sharing_list` and
+      `sharing_set` (task 01a1b678 stage 3), and `tool_call
       task_create` is denied
       with `not in allowed bundles` WITHOUT creating a row;
     * EXTERNAL owner, broad bundles — the push is exactly the six chat tools,
@@ -82,8 +83,17 @@ defmodule Platform.Security.RuntimeChannelCapabilityTest do
 
       {socket, capabilities} = join_runtime(ctx, ctx.int.id, ["federation"])
 
-      assert tool_names(capabilities) == ["federation_status", "vault_fetch", "vault_list"]
-      assert capabilities.tool_count == 3
+      # sharing_list and sharing_set (task 01a1b678 stage 3) are always listed
+      # in `federation`; their handlers gate on an install-admin owner.
+      assert tool_names(capabilities) == [
+               "federation_status",
+               "sharing_list",
+               "sharing_set",
+               "vault_fetch",
+               "vault_list"
+             ]
+
+      assert capabilities.tool_count == 5
 
       # Otherwise-valid arguments: this call WOULD have created a row had the
       # channel executed it, which is exactly what it used to do.
@@ -122,6 +132,53 @@ defmodule Platform.Security.RuntimeChannelCapabilityTest do
 
       allowed = call_tool(socket, "space_list", %{})
       assert allowed.status == "ok"
+    end
+  end
+
+  # ── Owner change re-pushes capabilities (task 01a1f42d stage 2) ──────────
+
+  describe "an owner change on a connected runtime" do
+    # Mutant: drop the `{:runtime_owner_changed, _}` clause (or the subscribe
+    # in join/3) -> no second `capabilities` push arrives and this goes red.
+    test "re-reads the runtime and pushes the surface the NEW owner caps", ctx do
+      {socket, before} = join_runtime(ctx, ctx.int.id, @broad_bundles)
+      assert "task_create" in tool_names(before)
+
+      runtime = Platform.Federation.get_runtime(socket.assigns.runtime_pk)
+
+      {:ok, _} =
+        runtime |> AgentRuntime.changeset(%{owner_user_id: ctx.ext.id}) |> Repo.update()
+
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        Platform.Agents.NativeAgents.owner_topic(runtime.runtime_id),
+        {:runtime_owner_changed,
+         %{
+           runtime_id: runtime.runtime_id,
+           previous_owner_user_id: ctx.int.id,
+           new_owner_user_id: ctx.ext.id
+         }}
+      )
+
+      assert_push("capabilities", after_change)
+      assert tool_names(after_change) == Enum.sort(@chat_names)
+    end
+  end
+
+  # ── Tool listing change re-pushes capabilities (task 01a23500 stage 1) ──
+
+  describe "a tool listing change on a connected runtime" do
+    # Mutant: delete the broadcast in RuntimeProfiles.set_tool_listing/2, or
+    # the `{:runtime_listing_changed, _}` clause -> no second push, red.
+    test "pushes capabilities again without a reconnect", ctx do
+      {socket, before} = join_runtime(ctx, ctx.int.id, @broad_bundles)
+      runtime = Platform.Federation.get_runtime(socket.assigns.runtime_pk)
+
+      {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_listing(runtime, :compact)
+
+      assert_push("capabilities", after_change)
+      # This stage stores the setting only; the listing itself is unchanged.
+      assert tool_names(after_change) == tool_names(before)
     end
   end
 

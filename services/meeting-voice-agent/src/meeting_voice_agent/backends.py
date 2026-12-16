@@ -61,25 +61,48 @@ def build_turn_detector(config: TurnDetectorConfig):
 
 
 def build_stt(config: AgentConfig) -> stt_types.STT:
-    """STT client against an OpenAI-compatible endpoint (the test host's speaches by default)."""
-    return lk_openai.STT(
+    """STT client against an OpenAI-compatible endpoint (the test host's speaches by default).
+
+    With `config.stt_fallback` set (MVA_STT_FALLBACK_BASE_URL), the primary is
+    wrapped in livekit-agents' `stt.FallbackAdapter` with the backup second,
+    so a dead primary fails over within the turn (core task 01a223a2 stage 3).
+    """
+    primary = lk_openai.STT(
         base_url=config.stt.base_url,
         model=config.stt.model,
         api_key=config.stt.api_key,
     )
+    if config.stt_fallback is None:
+        return primary
+    backup = lk_openai.STT(
+        base_url=config.stt_fallback.base_url,
+        model=config.stt_fallback.model,
+        api_key=config.stt_fallback.api_key,
+    )
+    return stt_types.FallbackAdapter([primary, backup])
 
 
 def build_tts(config: AgentConfig) -> tts_types.TTS:
     """TTS client against an OpenAI-compatible endpoint.
 
-    Defaults to the test host's speaches Kokoro.
+    Defaults to the test host's speaches Kokoro. With `config.tts_fallback`
+    set (MVA_TTS_FALLBACK_BASE_URL), wrapped in `tts.FallbackAdapter`.
     """
-    return lk_openai.TTS(
+    primary = lk_openai.TTS(
         base_url=config.tts.base_url,
         model=config.tts.model,
         voice=config.tts_voice,
         api_key=config.tts.api_key,
     )
+    if config.tts_fallback is None:
+        return primary
+    backup = lk_openai.TTS(
+        base_url=config.tts_fallback.base_url,
+        model=config.tts_fallback.model,
+        voice=config.tts_voice,
+        api_key=config.tts_fallback.api_key,
+    )
+    return tts_types.FallbackAdapter([primary, backup])
 
 
 def build_llm(config: AgentConfig, *, use_fallback: bool = False) -> llm_types.LLM:

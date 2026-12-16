@@ -18,7 +18,7 @@ defmodule PlatformWeb.Tasks.TaskDisplay do
   alias Platform.Tasks
   alias Platform.Tasks.Task
 
-  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1]
+  import PlatformWeb.Tasks.StatusLabels, only: [status_label: 1, phase_label: 1]
 
   # The chip component (`core_components.ex` `chip/1`) emits exactly
   # `chip-soft chip-#{tone}`. This call site is a `{label, class}` TUPLE
@@ -122,14 +122,141 @@ defmodule PlatformWeb.Tasks.TaskDisplay do
 
   def current_phase_label(%{} = task), do: Tasks.current_phase(task)
 
-  def phase_assignee_id(%{phase_assignees: pa}, phase) when is_map(pa) do
+  @doc """
+  The id STORED in `phase_assignees[phase]`, or nil. Not the assignee
+  dispatch uses: a phase with no stored slot still goes to the task
+  assignee. Only the advanced picker's pre-selected value reads this; every
+  "who has this phase" question goes through `effective_phase_assignee/3`.
+  """
+  def stored_phase_assignee_id(%{phase_assignees: pa}, phase) when is_map(pa) do
     case Map.get(pa, phase) do
       %{"assignee_id" => id} when is_binary(id) and id != "" -> id
       _ -> nil
     end
   end
 
-  def phase_assignee_id(_, _), do: nil
+  def stored_phase_assignee_id(_, _), do: nil
+
+  @assignee_phases ~w(planning execution review)
+  @same_as_task "Same as task assignee"
+  @same_as_stack "Same as stack assignee"
+
+  @doc """
+  One Assignees row for `phase` of `task`: the assignee dispatch will use,
+  resolved by `Platform.Tasks.resolve_phase_assignee/3` (the stack is
+  consulted only when the task's `:stack` is loaded), plus what the row
+  says about it (task 01a2350b stage 2).
+
+  `ctx` keys, all optional:
+
+    * `:agents_by_id` — the page's ACTIVE agents (`Chat.list_agents_for_picker/0`)
+    * `:agents_any_status` — `Chat.agents_by_ids/1` for the resolved ids
+      missing from `:agents_by_id`, so a deactivated agent is still named
+    * `:users_by_id`
+
+  An agent is reachable only when it is in `:agents_by_id` with status
+  `"active"`. The returned `:second_line` is nil (chosen, or nobody),
+  `"Same as task assignee"`, `"Same as stack assignee"`, or `:unreachable`,
+  which replaces the "Same as" line, so a row never carries two.
+  """
+  def effective_phase_assignee(task, phase, ctx \\ %{}) do
+    resolved = Tasks.resolve_phase_assignee(task, phase, stack: loaded_stack(task))
+    identity = phase_identity(resolved, ctx)
+    label = phase_label(phase)
+
+    second_line =
+      cond do
+        resolved.source == :none -> nil
+        not identity.reachable? -> :unreachable
+        resolved.source == :task -> @same_as_task
+        resolved.source == :stack -> @same_as_stack
+        true -> nil
+      end
+
+    Map.merge(resolved, %{
+      phase: phase,
+      label: label,
+      name: identity.name,
+      kind: identity.kind,
+      avatar_url: identity.avatar_url,
+      reachable?: identity.reachable?,
+      second_line: second_line,
+      aria_label: phase_aria_label(label, resolved.source, identity)
+    })
+  end
+
+  @doc "`effective_phase_assignee/3` for Planning, Implementation and Review."
+  def phase_assignee_rows(task, ctx \\ %{}),
+    do: Enum.map(@assignee_phases, &effective_phase_assignee(task, &1, ctx))
+
+  @doc """
+  Agent ids the Assignees rows resolve to that `agents_by_id` (the active
+  picker list) does not hold, so the caller can load them by id once.
+  """
+  def unlisted_phase_agent_ids(task, agents_by_id) when is_map(agents_by_id) do
+    @assignee_phases
+    |> Enum.map(&Tasks.resolve_phase_assignee(task, &1, stack: loaded_stack(task)))
+    |> Enum.flat_map(fn
+      %{assignee_type: "agent", assignee_id: id} when is_binary(id) ->
+        if Map.has_key?(agents_by_id, id), do: [], else: [id]
+
+      _ ->
+        []
+    end)
+    |> Enum.uniq()
+  end
+
+  defp loaded_stack(%{stack: %Platform.Tasks.Stack{} = stack}), do: stack
+  defp loaded_stack(_), do: nil
+
+  defp phase_identity(%{source: :none}, _ctx),
+    do: %{name: nil, kind: nil, avatar_url: nil, reachable?: true}
+
+  defp phase_identity(%{assignee_type: "user", assignee_id: id}, ctx) do
+    user = Map.get(Map.get(ctx, :users_by_id, %{}), id)
+
+    %{
+      name: user_display_name(user),
+      kind: :user,
+      avatar_url: user && Map.get(user, :avatar_url),
+      reachable?: true
+    }
+  end
+
+  defp phase_identity(%{assignee_id: id}, ctx) do
+    listed = Map.get(Map.get(ctx, :agents_by_id, %{}), id)
+    agent = listed || Map.get(Map.get(ctx, :agents_any_status, %{}), id)
+
+    %{
+      name: agent_display_name(agent),
+      kind: :agent,
+      avatar_url: agent && Map.get(agent, :avatar_url),
+      reachable?: match?(%{status: "active"}, listed)
+    }
+  end
+
+  defp agent_display_name(%{name: name}) when is_binary(name) and name != "", do: name
+  defp agent_display_name(_), do: "Unknown agent"
+
+  defp user_display_name(%{name: name}) when is_binary(name) and name != "", do: name
+  defp user_display_name(%{email: email}) when is_binary(email) and email != "", do: email
+  defp user_display_name(_), do: "Unknown person"
+
+  # State, then action, in one accessible name: the row is one button.
+  defp phase_aria_label(label, :none, _identity), do: "#{label}: unassigned. Assign."
+
+  defp phase_aria_label(label, source, identity) do
+    following =
+      case source do
+        :task -> ["same as task assignee"]
+        :stack -> ["same as stack assignee"]
+        _ -> []
+      end
+
+    unreachable = if identity.reachable?, do: [], else: ["no longer available"]
+
+    "#{label}: #{Enum.join([identity.name | following ++ unreachable], ", ")}. Change."
+  end
 
   def agent_name_for(_agents_by_id, nil), do: nil
 

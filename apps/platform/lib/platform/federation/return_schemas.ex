@@ -196,8 +196,14 @@ defmodule Platform.Federation.ReturnSchemas do
       "tools" => array(string()),
       "not_available" =>
         described(array(string()), "requested names this runtime cannot call (or unknown)"),
-      "bundles" => array(string())
+      "bundles" => array(string()),
+      "matched" => described(int(), "how many tools `tools` covers (after any `query`)")
     })
+    # Task 01a23500 stage 3: present only when a `query` matched nothing.
+    |> optional(
+      "hint",
+      string("what to try next when a query matched nothing (names `bundles`)")
+    )
   end
 
   def for_tool(_), do: nil

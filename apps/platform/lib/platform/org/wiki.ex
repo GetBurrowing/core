@@ -328,6 +328,13 @@ defmodule Platform.Org.Wiki do
     * `:window_end`   (default `DateTime.utc_now/0`)
     * `:access_scope` — optional (task 01a1386d-e528 stage 4): only the
       pages the scope may `memory.read` (`scope_by/3`). Absent, unchanged.
+    * `:readers` — `:unrestricted` keeps only pages with NO `readers:`
+      frontmatter key (`Platform.Org.Wiki.Readers.unrestricted_only/1`),
+      for a caller with no reader to ask about, such as a feed that leaves
+      the install (task 01a23287 stage 3). Absent, unchanged.
+    * `:namespace` — only pages in this namespace (`"org"`,
+      `"project/<id>"`, `"space/<id>"`): `file_key` starts `<namespace>/`.
+    * `:exclude_namespaces` — drop pages in any of these namespaces.
   """
   @spec list_pages_updated_since(DateTime.t(), keyword()) :: [WikiPage.t()]
   def list_pages_updated_since(%DateTime{} = window_start, opts \\ []) do
@@ -378,7 +385,62 @@ defmodule Platform.Org.Wiki do
     )
     |> filter_workspace(workspace_id)
     |> maybe_scope_by(Keyword.get(opts, :access_scope))
+    |> filter_readers(Keyword.get(opts, :readers))
+    |> filter_page_namespaces(opts)
     |> order_by([p], asc: p.updated_at)
+  end
+
+  defp filter_readers(query, :unrestricted), do: Readers.unrestricted_only(query)
+  defp filter_readers(query, _), do: query
+
+  defp filter_page_namespaces(query, opts) do
+    query =
+      opts
+      |> Keyword.get(:exclude_namespaces, [])
+      |> Enum.reduce(query, fn ns, q ->
+        pattern = like_prefix(ns)
+        where(q, [p], not like(p.file_key, ^pattern))
+      end)
+
+    case Keyword.get(opts, :namespace) do
+      nil ->
+        query
+
+      ns ->
+        pattern = like_prefix(ns)
+        where(query, [p], like(p.file_key, ^pattern))
+    end
+  end
+
+  defp filter_journal_namespaces(query, opts) do
+    query =
+      case Keyword.get(opts, :exclude_namespaces, []) do
+        [] ->
+          query
+
+        namespaces ->
+          where(
+            query,
+            [e],
+            fragment("coalesce(? ->> 'namespace', 'org')", e.metadata) not in type(
+              ^namespaces,
+              {:array, :string}
+            )
+          )
+      end
+
+    case Keyword.get(opts, :namespace) do
+      nil ->
+        query
+
+      ns ->
+        where(query, [e], fragment("coalesce(? ->> 'namespace', 'org')", e.metadata) == ^ns)
+    end
+  end
+
+  # `<namespace>/%` with LIKE's wildcards in the namespace escaped.
+  defp like_prefix(namespace) do
+    String.replace(namespace, ["\\", "%", "_"], &("\\" <> &1)) <> "/%"
   end
 
   @doc """
@@ -393,6 +455,9 @@ defmodule Platform.Org.Wiki do
   ## Options
     * `:workspace_id` (default `nil` — org-scoped)
     * `:window_end`   (default `DateTime.utc_now/0`)
+    * `:namespace` — only entries whose `metadata.namespace` (absent =
+      `"org"`) is this one (task 01a23287 stage 3).
+    * `:exclude_namespaces` — drop entries in any of these namespaces.
   """
   @spec list_journal_entries_since(DateTime.t(), keyword()) ::
           [WikiJournalEntry.t()]
@@ -406,6 +471,7 @@ defmodule Platform.Org.Wiki do
       e.inserted_at >= ^window_start and e.inserted_at < ^window_end
     )
     |> filter_workspace(workspace_id)
+    |> filter_journal_namespaces(opts)
     |> order_by([e], asc: e.inserted_at)
     |> Repo.all()
   end

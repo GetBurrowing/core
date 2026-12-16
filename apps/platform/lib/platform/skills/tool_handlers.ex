@@ -28,10 +28,12 @@ defmodule Platform.Skills.ToolHandlers do
         q -> Enum.filter(skills, &matches?(&1, q))
       end
 
+    shipped = Skills.shipped_contents()
+
     # Task 01a04a7a stage 4: `Skills.list_skills/0` has no LIMIT, so every
     # match is returned; `count` keeps its meaning (== total).
     {:ok,
-     Platform.Federation.ResultBound.whole(:skills, Enum.map(filtered, &summary/1), %{
+     Platform.Federation.ResultBound.whole(:skills, Enum.map(filtered, &summary(&1, shipped)), %{
        count: length(filtered)
      })}
   end
@@ -46,8 +48,8 @@ defmodule Platform.Skills.ToolHandlers do
 
     skill =
       cond do
-        is_binary(slug) and slug != "" -> Skills.get_skill_by_slug(slug)
-        is_binary(id) and id != "" -> Skills.get_skill(id)
+        is_binary(slug) and slug != "" -> Skills.get_skill_by_slug(slug, owner: true)
+        is_binary(id) and id != "" -> Skills.get_skill(id, owner: true)
         true -> nil
       end
 
@@ -81,7 +83,9 @@ defmodule Platform.Skills.ToolHandlers do
 
   Slug is auto-derived from the name (same logic as the Skills.Skill
   changeset). Calling with an existing name replaces content and
-  description. Calling with a new name creates a new skill.
+  description. Calling with a new name creates a new skill. A write onto a
+  skill a runtime plugin bundles makes it the org's skill (the org's write
+  wins; `Platform.Skills.update_skill/2`).
   """
   @spec upsert(map(), map()) :: {:ok, map()} | {:error, map()}
   def upsert(args, _context) do
@@ -129,12 +133,18 @@ defmodule Platform.Skills.ToolHandlers do
 
   # ── Shape helpers ──────────────────────────────────────────────────────
 
-  defp summary(s) do
+  # `plugin`: the runtime plugin (folder name) that bundles the skill, else
+  # nil, so an agent can tell a plugin's skills from the org's.
+  # `seeded_update_available`: the org edited a seeded default and core now
+  # ships a different body (`Platform.Skills.seeded_update_available?/2`).
+  defp summary(s, shipped) do
     %{
       id: s.id,
       slug: s.slug,
       name: s.name,
       description: s.description,
+      plugin: Skills.plugin_of(s),
+      seeded_update_available: Skills.seeded_update_available?(s, shipped),
       content_size: (s.content || "") |> byte_size(),
       inserted_at: s.inserted_at,
       updated_at: s.updated_at
@@ -147,6 +157,8 @@ defmodule Platform.Skills.ToolHandlers do
       slug: s.slug,
       name: s.name,
       description: s.description,
+      plugin: Skills.plugin_of(s),
+      seeded_update_available: Skills.seeded_update_available?(s),
       content: s.content,
       inserted_at: s.inserted_at,
       updated_at: s.updated_at

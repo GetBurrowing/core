@@ -7,13 +7,22 @@ defmodule Platform.Access.ToolPermissions do
   # Includes tools hidden by runtime flags, so bundle translation is stable.
   @core for {permission, names} <- [
               {"access.manage", ~w(access_explain access_propose access_apply access_undo)},
+              # `plugin_call` (task 01a249a1 stage 2) is here, not under
+              # chat.write: a guest holds chat.read and chat.write, so any
+              # chat.write tool reaches external principals, and plugin_call
+              # must not. Members and admins hold agents.manage_own, and the
+              # default `space` and `federation` bundles already translate
+              # it, so a default-profile runtime calls plugin_call with no
+              # grant change. The real gate is the seat check in
+              # `Platform.Plugins.ToolCalls`.
               {"agents.manage_own",
-               ~w(dm_create federation_status feedback_submit principal_search space_create space_leave space_list_agents space_rename)},
+               ~w(dm_create federation_status feedback_submit plugin_call principal_search sharing_list sharing_set space_create space_leave space_list_agents space_rename)},
               {"calendar.read", ~w(calendar_list)},
-              {"calendar.write", ~w(calendar_propose)},
+              {"calendar.write", ~w(calendar_propose calendar_draft)},
               {"canvas.read",
                ~w(canvas_describe canvas_list_kinds canvas_template canvas_versions canvas_get canvas_list)},
-              {"canvas.write", ~w(canvas_create canvas_patch canvas_restore)},
+              {"canvas.write",
+               ~w(canvas_create canvas_patch canvas_restore design_critique_complete)},
               {"chat.read",
                ~w(space_get_context space_get_messages space_list space_search_messages)},
               {"chat.write", ~w(react send_media)},
@@ -28,17 +37,19 @@ defmodule Platform.Access.ToolPermissions do
               {"admin.use",
                ~w(admin_health admin_logs admin_env_names admin_migrations admin_rpc admin_restart admin_deploy admin_rollback)},
               {"mail.use",
-               ~w(mail_draft_create mail_draft_update mail_inbound_get mail_inbound_list)},
+               ~w(mail_digest mail_draft_create mail_draft_update mail_inbound_get mail_inbound_list)},
               {"meetings.join",
-               ~w(intent_ack meeting_activity_push meeting_create meeting_say meeting_scribe_complete meeting_triage_file voice_ask_agent voice_ask_poll)},
+               ~w(intent_ack meeting_activity_push meeting_create meeting_say meeting_scribe_complete meeting_summary_complete meeting_triage_file voice_ask_agent voice_ask_poll)},
               {"memory.journal", ~w(memory_create)},
               {"memory.read",
-               ~w(memory_search memory_view org_memory_feedback_at_path org_memory_recently_deleted org_memory_recently_edited)},
+               ~w(memory_search memory_view org_memory_feedback_at_path org_memory_recently_deleted org_memory_recently_edited rollup_search)},
               {"memory.write", ~w(memory_delete memory_insert memory_rename memory_str_replace)},
+              {"plugins.manage",
+               ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)},
               {"prompts.manage", ~w(prompt_template_update)},
               {"prompts.read", ~w(prompt_template_list)},
               {"prototypes.publish", ~w(prototype_publish prototype_rollback)},
-              {"prototypes.read", ~w(prototype_versions)},
+              {"prototypes.read", ~w(prototype_versions prototype_files)},
               {"skills.read", ~w(skill_get skill_list burrow_run burrow_run_describe)},
               {"skills.write", ~w(skill_upsert)},
               {"tasks.manage", ~w(plan_approve plan_reject)},
@@ -61,22 +72,26 @@ defmodule Platform.Access.ToolPermissions do
       ~w(canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions canvas_restore),
     "code_mode" => ~w(burrow_run burrow_run_describe),
     "context_read" =>
-      ~w(space_get_context space_search_messages space_get_messages canvas_list canvas_get principal_search calendar_list calendar_propose),
+      ~w(space_get_context space_search_messages space_get_messages canvas_list canvas_get principal_search calendar_list calendar_propose calendar_draft),
     "experiments" =>
       ~w(experiment_surface_list experiment_list experiment_get experiment_create experiment_variant_add experiment_start experiment_stop experiment_conclude experiment_results experiment_signals_list experiment_exclude experiment_goal_set experiment_goal_list experiment_promote dispatch_metrics_list code_mode_report),
-    "federation" => ~w(federation_status vault_fetch vault_list feedback_submit),
+    "federation" =>
+      ~w(federation_status vault_fetch vault_list feedback_submit sharing_list sharing_set),
     "files" => ~w(file_list file_get_text file_get_metadata file_search file_add file_delete),
-    "mail" => ~w(mail_draft_create mail_draft_update mail_inbound_list mail_inbound_get),
+    "mail" =>
+      ~w(mail_draft_create mail_draft_update mail_inbound_list mail_inbound_get mail_digest),
     "meetings" =>
-      ~w(meeting_create meeting_say meeting_scribe_complete meeting_triage_file meeting_activity_push intent_ack),
+      ~w(meeting_create meeting_say meeting_scribe_complete meeting_triage_file meeting_summary_complete meeting_activity_push intent_ack),
     "memory" =>
-      ~w(memory_view memory_create memory_str_replace memory_insert memory_delete memory_rename memory_search org_memory_recently_edited org_memory_recently_deleted org_memory_feedback_at_path),
-    "messaging" => ~w(send_media react),
+      ~w(memory_view memory_create memory_str_replace memory_insert memory_delete memory_rename memory_search org_memory_recently_edited org_memory_recently_deleted org_memory_feedback_at_path rollup_search),
+    "messaging" => ~w(send_media react plugin_call),
+    "plugins" =>
+      ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload),
     "plan" =>
       ~w(plan_create plan_update plan_get plan_submit plan_approve plan_reject validation_payload_amend plan_architecture_verdict stage_architecture_audit stage_start stage_list validation_evaluate validation_pass stage_complete report_blocker validation_list prompt_template_list prompt_template_update),
-    "prototype" => ~w(prototype_publish prototype_versions prototype_rollback),
+    "prototype" => ~w(prototype_publish prototype_versions prototype_files prototype_rollback),
     "review" =>
-      ~w(review_request_create review_request_get review_item_list design_critique_request),
+      ~w(review_request_create review_request_get review_item_list design_critique_request design_critique_complete),
     "skill" => ~w(skill_list skill_get skill_upsert),
     "space" => ~w(space_create space_list space_list_agents space_leave space_rename dm_create),
     "task" =>
@@ -90,6 +105,19 @@ defmodule Platform.Access.ToolPermissions do
   end
 
   def for_tool(_), do: nil
+
+  @doc "An extension's narrower runtime permission for a tool, if declared."
+  def delegated_for_tool(name) when is_binary(name) do
+    case Extensions.tool_owner(name) do
+      declaration when is_map(declaration) ->
+        declaration |> Map.get(:delegated_permissions, %{}) |> Map.get(name)
+
+      _ ->
+        nil
+    end
+  end
+
+  def delegated_for_tool(_), do: nil
 
   @spec bundle_permissions(String.t()) :: MapSet.t(String.t())
   def bundle_permissions(bundle) when is_binary(bundle) do

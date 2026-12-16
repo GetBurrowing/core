@@ -88,8 +88,11 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   alias Platform.Chat.SpaceAccess
   alias Platform.Meetings
   alias Platform.Meetings.AgentActivity
+  alias Platform.Meetings.DeviceTranscription
+  alias Platform.Meetings.DmCall
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Room
+  alias Platform.Meetings.ServiceState
   alias Platform.Meetings.State, as: MeetingState
   alias PlatformWeb.Components.Meetings.CallShell
   alias PlatformWeb.Components.Meetings.CandidateRail
@@ -132,6 +135,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       |> TranscriberMarkersHook.attach()
       |> attach_hook(:meeting_events, :handle_event, &handle_event/3)
       |> attach_hook(:meeting_info, :handle_info, &handle_info/2)
+      # Task 01a223a2 stage 4: the fallback notices.
+      |> PlatformWeb.ChatLive.MeetingServiceHooks.attach()
 
     socket = assign(socket, :meeting_reconnect?, reconnect_mount?(socket))
 
@@ -331,6 +336,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     # pass, for the same halt-order reason as in `attach/2`.
     |> TranscriberMarkersHook.attach()
     |> attach_hook(:meeting_events, :handle_event, &handle_guest_event/3)
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.assign_defaults()
   end
 
   @doc """
@@ -468,9 +474,293 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   place.
 
   Returns the new socket.
+
+  Goes through the per-socket write throttle (see "Write throttle" below), so
+  every explicit join shares one window with `meeting_rejoin_token`. That
+  throttle is a backstop for a runaway client, not a per-user limit. The
+  remount restore (`maybe_restore_on_reconnect/2` -> `do_join/1`) is exempt: it
+  runs once per mount against a fresh, empty window, so a check there could
+  never fire. A throttled
+  join returns the socket with a flash and changes nothing else. A caller that
+  does something before joining (the lobby clearing itself, starting the
+  meeting) must ask `join_throttled?/1` first, so a throttled press leaves
+  everything as it was.
   """
+  @join_throttled_message "Too many join attempts. Try again in a minute."
+
   @spec join(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
-  def join(socket), do: do_join(socket)
+  def join(socket) do
+    if join_throttled?(socket) do
+      Logger.debug("[MeetingHooks] meeting_join throttled")
+      put_flash(socket, :error, @join_throttled_message)
+    else
+      case attempt_join(socket) do
+        {:refused, socket} ->
+          socket
+
+        # Counted whether or not the join succeeded: a join that wrote and then
+        # failed to mint is still a write.
+        #
+        # `write_throttle/1` can still say `:throttled`: `join_throttled?/1`
+        # and the gate inside `join_for_user` are two reads, so an invite that
+        # lands between them lets a join through a full window. The join has
+        # already happened, so the socket is kept as it is (no slot taken, no
+        # crash).
+        {:attempted, socket} ->
+          case write_throttle(socket) do
+            {:ok, socket} -> socket
+            {:error, :throttled} -> socket
+          end
+      end
+    end
+  end
+
+  @doc """
+  Would `join/1` be refused by the write throttle right now? Read-only: takes
+  no slot and writes nothing. True only when the window is full AND the join
+  would otherwise be permitted, so a caller the join gate refuses still gets
+  the gate's own answer.
+  """
+  @spec join_throttled?(Phoenix.LiveView.Socket.t()) :: boolean()
+  def join_throttled?(socket),
+    do: write_window_full?(socket) and join_permitted_now?(socket)
+
+  @doc "The flash a throttled join shows."
+  @spec join_throttled_message() :: String.t()
+  def join_throttled_message, do: @join_throttled_message
+
+  @doc """
+  A fresh LiveKit token for a signed-in member who is already in the call,
+  for the client's rejoin after a network drop (`"meeting_rejoin_token"`).
+
+  It is the SAME gate and the same room/identity as `join/1`:
+  `Meetings.join_for_user/3` re-runs the join gate (an external user needs a
+  live invite, so a revoked one is refused) and mints for `user:<id>` in the
+  space's room. On top of that it refuses a socket that is not in the call,
+  and a member whose chat-space row is gone (removed): `join_for_user/3`
+  would quietly re-seat them, which a rejoin must never do.
+
+  Returns `{result, socket}`: `result` is `{:ok, %{token: _, url: _}}` or
+  `{:error, reason}`, and `socket` carries the updated write window. This is
+  the function the `meeting_rejoin_token` handler calls; the throttle lives
+  here, between the read-only gate and the write.
+  """
+  @spec rejoin_token(Phoenix.LiveView.Socket.t(), map()) ::
+          {{:ok, %{token: String.t(), url: String.t() | nil, room_name: String.t() | nil}}
+           | {:error, atom()}, Phoenix.LiveView.Socket.t()}
+  def rejoin_token(socket, params \\ %{}) do
+    with {:ok, space_id} <- rejoin_gate(socket, params),
+         {:ok, socket} <- write_throttle(socket) do
+      {rejoin_mint(socket, space_id), socket}
+    else
+      {:error, reason} -> {{:error, reason}, socket}
+    end
+  end
+
+  # The read-only half of a member rejoin: no write, no broadcast. Throttling
+  # runs between this and `rejoin_mint/2`, so a refused caller always gets the
+  # real refusal and never spends a throttle slot. Slot taken as soon as this
+  # passes, whether or not the mint then succeeds.
+  defp rejoin_gate(socket, params) do
+    # The space the call was JOINED in, never `:active_space`: that moves
+    # when the user navigates inside the same LiveView, and a token minted
+    # for wherever they are now would seat and activate the wrong room.
+    with {:ok, space_id, same_call?} <- held_space(socket, params),
+         :ok <- member_in_call_or_gate(socket, space_id, same_call?) do
+      {:ok, space_id}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :rejoin_refused}
+    end
+  end
+
+  # The write half: `join_for_user/3` upserts the participant and broadcasts.
+  # `rejoin_gate/2` has already refused unless `is_binary(user_id)`.
+  defp rejoin_mint(socket, space_id) do
+    case Meetings.join_for_user(
+           space_id,
+           socket.assigns[:user_id],
+           resolve_display_name(socket)
+         ) do
+      {:ok, %{token: token, room: room}} ->
+        {:ok, %{token: token, url: Meetings.livekit_url(), room_name: room.livekit_room_name}}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      _ ->
+        {:error, :rejoin_refused}
+    end
+  end
+
+  # The space of the call the client holds, and whether this socket is in THAT
+  # call. While the socket is in a call, `:call_space_id` (server-recorded by
+  # `do_join/1`) names it. A room name the client sends that differs from it is
+  # NOT evidence of a revoke (a remount's restore join can land in the URL's
+  # space while the client still holds another room), so the held room is
+  # mapped back to its space and gated on its own merits; the socket is then
+  # not in that call (`same_call?` false) and nothing is minted for either
+  # space. After a remount `:call_space_id` is gone and `:active_space` is the
+  # URL's space, which says nothing about the call, so the held room name is
+  # mapped by the server. The client never supplies a space id, and a name
+  # that maps to no space is refused.
+  defp held_space(socket, params) do
+    room_name = if is_map(params), do: params["room_name"], else: nil
+
+    case socket.assigns[:call_space_id] do
+      space_id when is_binary(space_id) ->
+        if is_nil(room_name) or room_name == Meetings.room_name_for_space(space_id),
+          do: {:ok, space_id, true},
+          else: map_held_room(room_name)
+
+      _ when not is_nil(room_name) ->
+        map_held_room(room_name)
+
+      _ ->
+        {:error, :not_in_meeting}
+    end
+  end
+
+  defp map_held_room(room_name) do
+    case Meetings.space_id_for_room_name(room_name) do
+      nil -> {:error, :unknown_room}
+      space_id -> {:ok, space_id, false}
+    end
+  end
+
+  # The gate every rejoin passes, in or out of the call: the same join gate
+  # the join uses (an external user needs a live invite), the org fence the
+  # mount's space resolution uses, and a surviving chat-space row (a removed
+  # member must not be re-seated by `join_for_user/3`). Only then does being
+  # in THIS call decide between a token (`:ok`) and `:not_in_meeting`, which
+  # is a benign remount, not a revoke.
+  defp member_in_call_or_gate(socket, space_id, same_call?) do
+    a = socket.assigns
+    user_id = a[:user_id]
+
+    # A user row that no longer exists would build a bare scope, which the
+    # fence reads as `:unfenced`. Refuse before any fence. `Accounts.get_user/1`
+    # does not filter `archived_at`, and archiving does not disconnect an open
+    # LiveView, so an archived user is refused here too.
+    with true <- is_binary(user_id) || {:error, :not_in_meeting},
+         %{} = user <- Accounts.get_user(user_id) || {:error, :join_not_permitted},
+         true <- is_nil(user.archived_at) || {:error, :join_not_permitted} do
+      cond do
+        not Meetings.join_permitted?(space_id, user_id) -> {:error, :join_not_permitted}
+        not space_in_mount_fence?(user, space_id) -> {:error, :join_not_permitted}
+        not still_seated?(space_id, user_id) -> {:error, :not_a_participant}
+        same_call? and a[:in_meeting] == true -> :ok
+        true -> {:error, :not_in_meeting}
+      end
+    end
+  end
+
+  # The fence the mount applies (`Access.fenced_ids(scope, :space)`), asked of
+  # the one space (`Access.space_in_fence?/2`). The scope is built fresh from
+  # the database on every rejoin, never the socket's `:access_scope`: that is
+  # a mount-time snapshot refreshed only by grant/role changes, so an org
+  # removal or switch mid-call would not show in it.
+  defp space_in_mount_fence?(user, space_id),
+    do: Platform.Access.space_in_fence?(Platform.Access.scope_for(user), space_id)
+
+  # One exists-query for this user's row, not a load of the space's roster.
+  defp still_seated?(space_id, user_id), do: Platform.Chat.participant?(space_id, user_id)
+
+  @doc """
+  The guest counterpart of `rejoin_token/2`. The guest keeps the identity
+  (`guest:...`) and display name the original join minted, so they remain a
+  guest in the same room. The invite link is re-checked first
+  (`Meetings.resolve_guest_invite/2`), so a link revoked or lapsed mid-call
+  gets no new token.
+
+  Returns `{result, socket}` like `rejoin_token/2`.
+  """
+  @spec guest_rejoin_token(Phoenix.LiveView.Socket.t()) ::
+          {{:ok, %{token: String.t(), url: String.t() | nil, room_name: String.t() | nil}}
+           | {:error, atom()}, Phoenix.LiveView.Socket.t()}
+  def guest_rejoin_token(socket) do
+    with {:ok, meeting} <- guest_rejoin_gate(socket),
+         {:ok, socket} <- write_throttle(socket) do
+      {guest_rejoin_mint(socket, meeting), socket}
+    else
+      {:error, reason} -> {{:error, reason}, socket}
+    end
+  end
+
+  # The read-only half (see `rejoin_gate/2`): the identity and invite checks.
+  defp guest_rejoin_gate(socket) do
+    a = socket.assigns
+
+    with slug when is_binary(slug) <- a[:meeting_slug] || {:error, :not_in_meeting},
+         invite when is_binary(invite) <- a[:guest_invite_token] || {:error, :not_in_meeting},
+         # The invite is re-checked whether or not the socket is still in the
+         # call: a remount (guest back in name entry) must not hide a revoke.
+         {:ok, %{meeting: meeting}} <- Meetings.resolve_guest_invite(slug, invite),
+         true <- a[:in_meeting] == true || {:error, :not_in_meeting} do
+      {:ok, meeting}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :rejoin_refused}
+    end
+  end
+
+  defp guest_rejoin_mint(socket, meeting) do
+    a = socket.assigns
+
+    case Meetings.guest_rejoin_token(meeting, a[:identity] || "", a[:display_name] || "") do
+      {:ok, bundle} ->
+        {:ok, %{token: bundle.token, url: bundle.livekit_url, room_name: bundle.room_name}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Reasons that mean "this person is not allowed back in". Only these reach
+  # the client as `denied`, and the client then gives up. Every other failure
+  # (not mounted in the call after a remount, LiveKit not configured, room
+  # setup failing) is `unavailable`: the held token may still be good, so the
+  # client falls back to it.
+  @rejoin_denials [
+    :join_not_permitted,
+    :not_a_participant,
+    :unknown_room,
+    :revoked,
+    :expired,
+    :invalid
+  ]
+
+  @doc false
+  # The reply carries a CLASS, never the reason: the join gate is
+  # deliberately indistinguishable (see `Meetings.join_for_user/3`), so a
+  # revoked external user must not learn which check refused them. The
+  # reason goes to the server log only.
+  @spec rejoin_reply({:ok, map()} | {:error, term()}) :: map()
+  def rejoin_reply({:ok, %{token: _, url: _} = reply}), do: reply
+
+  def rejoin_reply({:error, reason}) when reason in @rejoin_denials do
+    Logger.info("[MeetingHooks] rejoin token denied: #{inspect(reason)}")
+    %{error: "denied"}
+  end
+
+  # Debug, not warning: a hammering client would otherwise write a warning per
+  # request. The client sees the same `unavailable` as any other transient.
+  def rejoin_reply({:error, :throttled}) do
+    Logger.debug("[MeetingHooks] rejoin token throttled")
+    %{error: "unavailable"}
+  end
+
+  def rejoin_reply({:error, reason}) do
+    Logger.warning("[MeetingHooks] rejoin token unavailable: #{loggable_reason(reason)}")
+    %{error: "unavailable"}
+  end
+
+  # An atom is a code; anything else (an Ecto changeset with user ids and
+  # names, a Req/exception struct that may carry request headers) is logged
+  # by module name only.
+  defp loggable_reason(reason) when is_atom(reason), do: inspect(reason)
+  defp loggable_reason(%module{}), do: inspect(module)
+  defp loggable_reason(_other), do: "non-atom reason"
 
   @doc """
   Reset every meeting-local assign — media state AND the call shell the
@@ -776,10 +1066,101 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp native_bar_state(_socket), do: %{}
 
+  # ── Write throttle ────────────────────────────────────────────────────
+  #
+  # Every granted `meeting_rejoin_token` and `meeting_join` runs
+  # `Meetings.join_for_user/3`, which writes (participant upsert, room
+  # activation) and broadcasts. A sliding window per socket bounds how often
+  # one LiveView can do that.
+  #
+  # What it does and does not claim. It is a BACKSTOP FOR A RUNAWAY CLIENT
+  # (a stuck retry loop, a held key), not a limit on a member who wants to
+  # cause writes. The window lives in a socket assign, so:
+  #   * it is per LiveView process, not per user: a second tab or a remount
+  #     starts a fresh window, and a user with N sockets gets N windows;
+  #   * the remount restore (below) writes and broadcasts with no slot, and
+  #     it is triggered by a connect parameter the client controls, so a
+  #     client that reconnects on purpose is not bounded by this at all.
+  # A per-user cap would need state outside the socket; that is its own PR.
+  # Rejoin and join share ONE window: they are the same write, and a separate
+  # window for each would let a caller double the budget by alternating.
+  #
+  # The remount restore (`maybe_restore_on_reconnect/2`) is exempt: it joins
+  # once per mount, against a window that is empty because the mount just made
+  # it, so a check there could never fire.
+  #
+  # One rule for join and rejoin: a request takes a slot as soon as the
+  # read-only gate passes, and a throttled request changes nothing and says so.
+  # A rejoin that is refused gets the real refusal (`denied`) and no slot; a
+  # permitted rejoin with a full window gets `unavailable` (`rejoin_reply/1`).
+  # A permitted join with a full window gets a flash (`join/1`), and a caller
+  # that would clear state first (the lobby) checks `join_throttled?/1` before
+  # touching anything. A throttled request is not recorded, so it never
+  # extends the lockout.
+  #
+  # The limit, 120 per 60 s, against the real client (meeting_client.js): an
+  # automatic rejoin attempt starts REJOIN_DELAY_MS (1500 ms) after a drop and
+  # a failed attempt ends in "lost" with no automatic retry, so a flapping
+  # link cannot ask faster than one per 1.5 s: 40 per window. The manual Rejoin
+  # button ignores clicks while an attempt is in flight, so it adds no
+  # concurrency. 120 is three times that cadence; the window start is
+  # exclusive, so an exactly-at-cadence client would sit AT the limit with a
+  # limit of 40, which is why there is margin. The client's real ceiling is
+  # that 40 a minute: Rejoin is ignored while an attempt is in flight and
+  # each attempt takes at least REJOIN_DELAY_MS. `join/1` is a button press,
+  # a handful per minute at the extreme.
+  @write_throttle_window_ms 60_000
+  @write_throttle_limit 120
+
+  @doc false
+  def write_throttle_window_ms, do: @write_throttle_window_ms
+  @doc false
+  def write_throttle_limit, do: @write_throttle_limit
+
+  @doc false
+  # Records a write request at `now` (ms) in the socket's window. Returns the
+  # updated socket, or `{:error, :throttled}` when the window is full.
+  @spec write_throttle(Phoenix.LiveView.Socket.t(), integer()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, :throttled}
+  def write_throttle(socket, now \\ System.monotonic_time(:millisecond)) do
+    if write_window_full?(socket, now) do
+      {:error, :throttled}
+    else
+      {:ok, assign(socket, :write_requests, [now | recent_writes(socket, now)])}
+    end
+  end
+
+  defp write_window_full?(socket, now \\ System.monotonic_time(:millisecond)),
+    do: length(recent_writes(socket, now)) >= @write_throttle_limit
+
+  defp recent_writes(socket, now),
+    do:
+      Enum.filter(socket.assigns[:write_requests] || [], &(&1 > now - @write_throttle_window_ms))
+
+  # A join takes its slot unless the gate refused it before any write (see
+  # `attempt_join/1`): the attempt is counted, not the outcome, so a join that
+  # writes and then fails to mint is not free. Consulting
+  # `Meetings.join_permitted?/2` before every join would add an invite query
+  # that `MeetingHooksJoinGateTest` pins at one, so the predicate runs only
+  # when the window is already full (`join_throttled?/1`).
+  defp join_permitted_now?(socket) do
+    with %{id: space_id} <- socket.assigns[:active_space],
+         user_id when is_binary(user_id) <- socket.assigns[:user_id] do
+      Meetings.join_permitted?(space_id, user_id)
+    else
+      _ -> false
+    end
+  end
+
   # ── Hook callbacks ────────────────────────────────────────────────────
 
   defp handle_event("meeting_join", _params, socket) do
-    {:halt, do_join(socket)}
+    {:halt, join(socket)}
+  end
+
+  defp handle_event("meeting_rejoin_token", params, socket) do
+    {result, socket} = rejoin_token(socket, params)
+    {:halt, rejoin_reply(result), socket}
   end
 
   defp handle_event("meeting_leave", _params, socket) do
@@ -793,9 +1174,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   end
 
   # Fired from meeting_client.js on RoomEvent.Disconnected (including
-  # client-initiated leaves that already happened).
-  defp handle_event("meeting_left", _params, socket) do
-    stamp_local_left(socket)
+  # client-initiated leaves that already happened). A Disconnected whose
+  # reason is DUPLICATE_IDENTITY carries `reason: "duplicate_identity"`: this
+  # tab was replaced by the same user's other connection (the iOS app, another
+  # tab), which is still in the call, so the shared participant row stays
+  # open (task 01a2391c stage 6). This tab's own call UI still ends.
+  defp handle_event("meeting_left", params, socket) do
+    stamp_local_left(socket, disconnect_reason: left_reason(params))
     MeetingState.broadcast_left(socket.assigns.user_id)
     {:halt, reset_meeting_state(socket)}
   end
@@ -960,7 +1345,60 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     MeetingHumanInvite.handle_event(event, params, socket)
   end
 
+  # On-device transcription (task 01a223a2 stage 3). The client posts a
+  # segment its OWN recognizer heard from its OWN mic; the speaker is always
+  # this socket's user, never a participant the client names.
+  defp handle_event("meeting_device_segment", params, socket) when is_map(params) do
+    reply =
+      case DeviceTranscription.accept(device_caller(socket), params) do
+        {:ok, _} -> %{ok: true}
+        {:error, reason} -> %{ok: false, reason: Atom.to_string(reason)}
+      end
+
+    {:halt, reply, socket}
+  end
+
+  # The client has no recognizer, or the system voice failed: the room's
+  # state says so rather than going quiet (task 01a223a2 stage 3).
+  defp handle_event("device_transcription_unavailable", _params, socket) do
+    with %Room{} = room <- call_room(socket),
+         do: ServiceState.device_unavailable(room)
+
+    {:halt, socket}
+  end
+
+  # One browser's speech synthesis failing is that viewer's problem, not the
+  # room's (task 01a223a2 stage 6): the notice goes to this viewer only.
+  defp handle_event("system_voice_unavailable", _params, socket) do
+    {:halt, PlatformWeb.ChatLive.MeetingServiceHooks.local_notice(socket, :assistant_cant_speak)}
+  end
+
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  defp device_caller(socket) do
+    assigns = socket.assigns
+
+    if assigns[:in_meeting] do
+      participant = assigns[:current_participant]
+
+      %{
+        user_id: assigns[:user_id],
+        space_id: assigns[:call_space_id],
+        room_name: assigns[:call_room_name],
+        participant_id: participant && Map.get(participant, :id),
+        display_name: participant && Map.get(participant, :display_name)
+      }
+    else
+      %{}
+    end
+  end
+
+  defp call_room(socket) do
+    case socket.assigns[:in_meeting] && socket.assigns[:call_room_name] do
+      name when is_binary(name) -> Meetings.get_room_by_name(name)
+      _ -> nil
+    end
+  end
 
   # ── Guest-flavored event surface (task 019f498d stage 3) ────────────────
   #
@@ -1031,6 +1469,11 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # `01a02c4e` stage 4) — the LiveView survives the leave, so without this
   # it keeps receiving presence/room/meeting broadcasts for a meeting it is
   # no longer in. See `release_guest_topics/1`.
+  defp handle_guest_event("meeting_rejoin_token", _params, socket) do
+    {result, socket} = guest_rejoin_token(socket)
+    {:halt, rejoin_reply(result), socket}
+  end
+
   defp handle_guest_event("meeting_leave", _params, socket) do
     {:halt,
      socket
@@ -1277,7 +1720,47 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     {:cont, assign(socket, :agent_activity_now, DateTime.utc_now())}
   end
 
+  # The caller's decline / missed toast in a DM call (task 01a2391c stage 3,
+  # ADR 0067), the chat-side twin of MeetingLive's ring-report clause:
+  # `Ringing` reports a declined or missed ring on the DM call's meeting
+  # topic, which `hold_dm_call_topic/2` holds for the length of the call.
+  # Only the INVITER is told. The callee is named as this space names them
+  # (`DmCall.member_name/2`), never through the stored `meeting.name`.
+  #
+  # Every other message on that topic falls through to ChatLive's own
+  # catch-all `handle_info/2`, so nothing published there can crash the view.
+  defp handle_info({event, %{meeting_id: meeting_id, user_id: callee_id} = report}, socket)
+       when event in [:ring_declined, :ring_missed] and is_binary(meeting_id) and
+              is_binary(callee_id) do
+    if meeting_id == socket.assigns[:dm_call_meeting_id] do
+      inviter = Map.get(report, :inviter_user_id)
+
+      if is_binary(inviter) and inviter == socket.assigns[:user_id] do
+        name = dm_call_member_name(socket, callee_id, report)
+
+        toast =
+          if event == :ring_declined, do: "#{name} declined", else: "#{name} missed the call"
+
+        {:halt, put_flash(socket, :info, toast)}
+      else
+        {:halt, socket}
+      end
+    else
+      {:cont, socket}
+    end
+  end
+
   defp handle_info(_msg, socket), do: {:cont, socket}
+
+  defp dm_call_member_name(socket, callee_id, report) do
+    case socket.assigns[:call_space_id] do
+      space_id when is_binary(space_id) ->
+        space_id |> Chat.list_participants() |> DmCall.member_name(callee_id)
+
+      _ ->
+        Map.get(report, :display_name) || "Someone"
+    end
+  end
 
   @doc """
   Arm one `:agent_activity_tick` beat, `AgentActivity.tick_interval_ms/0`
@@ -1527,15 +2010,18 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # `meeting_hooks_test.exs` v4-case-2 regressions stay byte-for-byte
   # identical: pull `space_id` + `user_id` from assigns, hand off.
   @doc false
-  @spec stamp_local_left(Phoenix.LiveView.Socket.t()) :: :ok
-  def stamp_local_left(socket) do
+  @spec stamp_local_left(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
+  def stamp_local_left(socket, opts \\ []) do
     with space when not is_nil(space) <- socket.assigns[:active_space],
          user_id when is_binary(user_id) <- socket.assigns[:user_id] do
-      Meetings.leave_for_user(space.id, user_id)
+      Meetings.leave_for_user(space.id, user_id, opts)
     end
 
     :ok
   end
+
+  defp left_reason(%{"reason" => reason}) when is_binary(reason), do: reason
+  defp left_reason(_params), do: nil
 
   # v4 stage 3: build the server-presence roster for the /chat quick-meet
   # rail. Delegates to `MeetingLive.build_meeting_participants/1` (the
@@ -1692,7 +2178,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
          %Room{} = room <- Meetings.get_active_room(space_id) do
       invite_resolved_agent(socket, room, agent)
     else
-      _ -> put_flash(socket, :error, "That agent could not be invited.")
+      _ -> put_flash(socket, :error, not_invitable_flash(socket, agent_id))
+    end
+  end
+
+  # A stale client can still post an invite for a row the rail now draws
+  # disabled. For a chat-only agent (task 01a23353) say why; anything else
+  # keeps the catch-all.
+  defp not_invitable_flash(socket, agent_id) do
+    case Enum.find(socket.assigns[:invite_rows] || [], &(&1.agent.id == agent_id)) do
+      %{reason: :chat_only, agent: agent} -> invite_error_flash(agent, {:error, :chat_only})
+      _ -> "That agent could not be invited."
     end
   end
 
@@ -1705,7 +2201,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
     case ensure_agent_in_space(room, agent, actor) do
       {:ok, membership} ->
-        case Meetings.invite_agent(room, agent, actor) do
+        options =
+          Platform.Meetings.CohostProfile.invitation_options(
+            socket.assigns[:show_cohost?],
+            socket.assigns[:cohost_profile]
+          )
+
+        case Meetings.invite_agent(room, agent, actor, options) do
           {:ok, _participant} ->
             put_flash(socket, :info, invite_flash(agent, room, socket.assigns[:user_id]))
 
@@ -1727,6 +2229,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp invite_error_flash(%Agent{}, {:error, :forbidden}),
     do: "You do not have permission to invite an agent here."
+
+  # Task 01a23353: refused by `AgentCapabilities.can_join_call/2` before any
+  # roster row or dispatch.
+  defp invite_error_flash(%Agent{} = agent, {:error, :chat_only}),
+    do: "#{agent.name || agent.slug} is text only and can't join calls."
+
+  defp invite_error_flash(%Agent{} = agent, {:error, :sender_only}),
+    do: "#{agent.name || agent.slug} only sends meeting invites and can't join calls."
 
   # Distinguished from the catch-all because it is the one failure a human can
   # act on: the agent is real and on the roster, but no runtime is connected
@@ -1843,7 +2353,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   defp agent_label(%Agent{name: name}) when is_binary(name) and name != "", do: name
   defp agent_label(%Agent{}), do: "That agent"
 
-  defp do_join(socket) do
+  defp do_join(socket), do: socket |> attempt_join() |> elem(1)
+
+  # `{:refused, socket}` when the join gate (or a missing input) stopped it
+  # before any write: the socket is byte-identical. `{:attempted, socket}` for a
+  # join that reached `Meetings.join_for_user/3`, which may already have
+  # written when it errors.
+  defp attempt_join(socket) do
     # Stage 4 (task 019e2d1a) bugfix: the participant-row check used to
     # gate this `with`, which meant a fresh user — one who has never
     # touched the meeting's bound chat space and therefore has no
@@ -1880,10 +2396,20 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # slug does not point at.
       live_meeting = Meetings.get_live_meeting_for_space(space.id)
 
+      # The native hand-off id only (task 01a2391c stage 2): a DM or group-DM
+      # call is a `dm_call` row (ADR 0067) that `live_meeting` never is. The
+      # call shell and the deep-link slug below keep `live_meeting` (nil in a
+      # DM), because a dm_call has no /meetings page.
+      call_meeting = live_meeting || Meetings.get_live_dm_call_for_space(space.id)
+
       socket =
         socket
         |> assign(:current_participant, participant)
         |> assign(:in_meeting, true)
+        # The space and room this call was joined in. `:active_space` can
+        # move during the call; a rejoin token must follow the call.
+        |> assign(:call_space_id, space.id)
+        |> assign(:call_room_name, room.livekit_room_name)
         |> assign_roster(space.id)
         |> hold_roster_topic(space.id)
         |> push_event("join-meeting", %{
@@ -1896,13 +2422,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           # mic muted before Join stays muted through the connect.
           mic_enabled: socket.assigns.mic_enabled,
           camera_enabled: socket.assigns.camera_enabled,
-          # The live meeting this space is holding, or nil for a chat
-          # quick-meet with no meeting row. Inside the Burrow iOS app,
+          # The live meeting this space is holding (a DM call included), or
+          # nil for a chat quick-meet with no meeting row. Inside the Burrow iOS app,
           # `meeting_client.js` hands a non-nil id to the native call
           # (`SuiteMeetings.join`) instead of opening its own Room; nil keeps
           # the web path. Only a LIVE meeting is offered: the native join
           # refuses an ended one.
-          meeting_id: live_meeting && live_meeting.id
+          meeting_id: call_meeting && call_meeting.id
         })
 
       meeting_slug =
@@ -1911,7 +2437,11 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           _ -> space.slug
         end
 
-      socket = join_call_shell(socket, live_meeting)
+      socket =
+        socket
+        |> join_call_shell(live_meeting)
+        |> hold_dm_call_topic(if(is_nil(live_meeting), do: call_meeting))
+        |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
       MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
 
@@ -1928,7 +2458,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         camera_enabled: socket.assigns.camera_enabled
       })
 
-      socket
+      {:attempted, socket}
     else
       # Refusal, not failure. `Meetings.join_for_user/3`'s gate already emitted the
       # access_blocked telemetry; this arm exists so the refusal does not
@@ -1938,17 +2468,28 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # A partial join (row written, token withheld) would be worse than
       # none: the roster would show a person who is not in the call.
       {:error, :join_not_permitted} ->
-        socket
+        {:refused, socket}
+
+      # The call toggle (task 01a1b8a5 stage 4): the meeting this space
+      # backs has its call off. Nothing was written, so it is a refusal
+      # (the write throttle takes no slot); say why.
+      {:error, :call_disabled} ->
+        {:refused,
+         Phoenix.LiveView.put_flash(
+           socket,
+           :error,
+           "The organizer turned the Burrow call off for this event."
+         )}
 
       {:error, reason} ->
         Logger.warning("[ChatLive] meeting_join failed: #{inspect(reason)}")
-        socket
+        {:attempted, socket}
 
       nil ->
-        socket
+        {:refused, socket}
 
       _ ->
-        socket
+        {:refused, socket}
     end
   end
 
@@ -2125,6 +2666,44 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     end
   end
 
+  # The DM call's meeting topic (task 01a2391c stage 3), held for as long as
+  # the CALL lasts so the caller's chat can toast a decline or a missed ring.
+  # Only for a `dm_call` row (`live_meeting` is nil in a DM); a real meeting
+  # already holds the topic through `join_call_shell/2`. A rejoin of the
+  # same call does not subscribe twice; a different call drops the old one
+  # first. Released by `release_dm_call_topic/1` on leave.
+  defp hold_dm_call_topic(socket, %{id: meeting_id, kind: "dm_call"})
+       when is_binary(meeting_id) do
+    case socket.assigns[:dm_call_meeting_id] do
+      ^meeting_id ->
+        socket
+
+      _ ->
+        socket = release_dm_call_topic(socket)
+
+        if connected?(socket),
+          do: Phoenix.PubSub.subscribe(Platform.PubSub, MeetingsPubSub.meeting_topic(meeting_id))
+
+        assign(socket, :dm_call_meeting_id, meeting_id)
+    end
+  end
+
+  defp hold_dm_call_topic(socket, _meeting), do: socket
+
+  defp release_dm_call_topic(socket) do
+    case socket.assigns[:dm_call_meeting_id] do
+      meeting_id when is_binary(meeting_id) ->
+        if connected?(socket),
+          do:
+            Phoenix.PubSub.unsubscribe(Platform.PubSub, MeetingsPubSub.meeting_topic(meeting_id))
+
+        assign(socket, :dm_call_meeting_id, nil)
+
+      _ ->
+        socket
+    end
+  end
+
   # The quickmeet's hold on `space_agents:<space_id>` — the topic
   # `Chat.broadcast_roster_changed/3` publishes `{:roster_changed, _}` on, and
   # what makes the People tab's invite rows live (task 01a0691d stage 3).
@@ -2182,8 +2761,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   defp reset_meeting_state(socket) do
     socket
     |> leave_call_shell()
+    |> release_dm_call_topic()
     |> release_roster_topic()
+    |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
+    |> assign(:call_space_id, nil)
+    |> assign(:call_room_name, nil)
     |> assign(:speaking_identities, MapSet.new())
     |> assign(:muted_identities, MapSet.new())
     |> assign(:camera_off_identities, MapSet.new())

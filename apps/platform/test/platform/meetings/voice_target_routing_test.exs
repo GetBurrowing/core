@@ -387,6 +387,32 @@ defmodule Platform.Meetings.VoiceTargetRoutingTest do
       assert {:error, :no_runtime} = Meetings.resolve_voice_target(agent)
       assert {:error, :no_runtime} = Meetings.dispatch_meeting_join(agent, @room_name, %{})
     end
+
+    test "a reachability READ with no runtime logs no error; a real dispatch does" do
+      # `/health` reads `Readiness.summary/0` every minute, which asks
+      # `voice_reachable?/1` about the seeded meeting-assistant. On an install
+      # with no agents that agent has no runtime, and the read logged
+      # "[Meetings] meeting dispatch NOT possible" at error level once a
+      # minute although nothing was dispatched.
+      agent = agent!()
+
+      read_log =
+        ExUnit.CaptureLog.capture_log([level: :error], fn ->
+          assert {:error, :no_runtime} = Meetings.voice_reachable?(agent)
+          assert {:error, :no_runtime} = Meetings.resolve_voice_target(agent)
+          assert {:error, :no_runtime} = Meetings.meeting_join_topic(agent)
+        end)
+
+      refute read_log =~ "NOT possible"
+
+      dispatch_log =
+        ExUnit.CaptureLog.capture_log([level: :error], fn ->
+          assert {:error, :no_runtime} = Meetings.dispatch_meeting_join(agent, @room_name, %{})
+        end)
+
+      assert dispatch_log =~ "[Meetings] meeting dispatch NOT possible"
+      assert dispatch_log =~ agent.slug
+    end
   end
 
   # ── say/4 ────────────────────────────────────────────────────────────────

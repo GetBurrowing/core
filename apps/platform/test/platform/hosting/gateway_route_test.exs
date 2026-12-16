@@ -1,0 +1,240 @@
+defmodule Platform.Hosting.GatewayRouteTest do
+  @moduledoc """
+  `Platform.Hosting.GatewayRoute` (task 01a22918 stage 1): the route a
+  hosted install's metered AI traffic takes, from Burrow Cloud's last link
+  answer and the install's own key; persisted in the vault so a restart
+  with the cloud down keeps it.
+
+  `async: false`: the route's cache is a node-wide `:persistent_term` and the
+  own-key endpoint is application env.
+  """
+
+  use Platform.DataCase, async: false
+
+  alias Platform.Hosting.GatewayRoute
+
+  @token "bgw_route-test-token-5f4e3d2c1b0a"
+  @other_token "bgw_route-test-token-rotated-99"
+  @gateway "https://gateway.route.test/api/gateway/v1"
+  @own "https://own-stt.route.test/v1"
+  @own_key "own-stt-key-route-test-0a1b2c"
+
+  setup do
+    saved = Application.fetch_env(:platform, :meetings_stt_customer)
+    Application.delete_env(:platform, :meetings_stt_customer)
+    GatewayRoute.reset_cache()
+
+    on_exit(fn ->
+      case saved do
+        {:ok, value} -> Application.put_env(:platform, :meetings_stt_customer, value)
+        :error -> Application.delete_env(:platform, :meetings_stt_customer)
+      end
+
+      GatewayRoute.reset_cache()
+    end)
+
+    :ok
+  end
+
+  defp own_key!,
+    do:
+      Application.put_env(:platform, :meetings_stt_customer, %{base_url: @own, api_key: @own_key})
+
+  defp link(on?, token \\ @token) do
+    %{
+      "agent_credits" => on?,
+      "support_credits" => false,
+      "ai_usage_suspended" => false,
+      "gateway" => %{"base_url" => @gateway, "token" => token}
+    }
+  end
+
+  test "nothing applied and no own key: no route" do
+    assert GatewayRoute.current() == :none
+    refute GatewayRoute.entitlement().token_held
+  end
+
+  test "credits on with a token: the gateway, with that token" do
+    assert {:ok, {:stored, fp}} = GatewayRoute.apply_link(link(true))
+    assert fp == GatewayRoute.fingerprint(@token)
+    assert GatewayRoute.current() == {:gateway, @gateway}
+    assert GatewayRoute.resolve() == {:gateway, @gateway, @token}
+  end
+
+  test "credits on beat the own key; credits off fall to it" do
+    own_key!()
+    assert {:ok, {:stored, _}} = GatewayRoute.apply_link(link(true))
+    assert GatewayRoute.current() == {:gateway, @gateway}
+
+    assert {:ok, :off} = GatewayRoute.apply_link(link(false))
+    assert GatewayRoute.resolve() == {:customer, @own, @own_key}
+  end
+
+  test "credits off with a customer key routes to the customer endpoint, never a bgw_ token" do
+    own_key!()
+    {:ok, _} = GatewayRoute.apply_link(link(true))
+    {:ok, :off} = GatewayRoute.apply_link(link(false))
+
+    assert {:customer, @own, key} = GatewayRoute.resolve()
+    assert key == @own_key
+    refute String.starts_with?(key, "bgw_")
+    refute GatewayRoute.entitlement().token_held
+  end
+
+  test "on -> off -> on cycles store, drop and store again" do
+    assert {:ok, {:stored, _}} = GatewayRoute.apply_link(link(true))
+    assert GatewayRoute.current() == {:gateway, @gateway}
+
+    assert {:ok, :off} = GatewayRoute.apply_link(link(false))
+    assert GatewayRoute.current() == :none
+    refute GatewayRoute.entitlement().token_held
+
+    assert {:ok, {:stored, fp}} = GatewayRoute.apply_link(link(true, @other_token))
+    assert fp == GatewayRoute.fingerprint(@other_token)
+    assert GatewayRoute.resolve() == {:gateway, @gateway, @other_token}
+  end
+
+  test "credits on with no token sent and none held is token_missing, no route" do
+    assert {:ok, :token_missing} = GatewayRoute.apply_link(link(true, nil))
+    assert GatewayRoute.current() == :none
+  end
+
+  test "credits on with no token sent keeps the token already held" do
+    {:ok, _} = GatewayRoute.apply_link(link(true))
+    assert {:ok, {:stored, _}} = GatewayRoute.apply_link(link(true, nil))
+    assert GatewayRoute.resolve() == {:gateway, @gateway, @token}
+  end
+
+  test "after a restart the cached answer is read back from the vault" do
+    {:ok, _} = GatewayRoute.apply_link(link(true))
+    GatewayRoute.reset_cache()
+    assert GatewayRoute.resolve() == {:gateway, @gateway, @token}
+
+    own_key!()
+    {:ok, :off} = GatewayRoute.apply_link(link(false))
+    GatewayRoute.reset_cache()
+    assert GatewayRoute.current() == {:customer, @own}
+  end
+
+  test "a refusal is recorded by code, cleared, and dropped with a new token" do
+    {:ok, _} = GatewayRoute.apply_link(link(true))
+    :ok = GatewayRoute.record_refusal(:monthly_cap_reached)
+    assert %{code: :monthly_cap_reached, at: at} = GatewayRoute.last_refusal()
+    assert is_binary(at)
+
+    GatewayRoute.reset_cache()
+    assert %{code: :monthly_cap_reached} = GatewayRoute.last_refusal()
+
+    :ok = GatewayRoute.clear_refusal()
+    assert GatewayRoute.last_refusal() == nil
+
+    :ok = GatewayRoute.record_refusal(:out_of_credits)
+    {:ok, _} = GatewayRoute.apply_link(link(true, @other_token))
+    assert GatewayRoute.last_refusal() == nil
+  end
+
+  test "an unknown refusal atom is ignored" do
+    :ok = GatewayRoute.record_refusal(:not_a_gateway_code)
+    assert GatewayRoute.last_refusal() == nil
+  end
+
+  test "the fingerprint is a sha256 prefix and never contains the token" do
+    fp = GatewayRoute.fingerprint(@token)
+    assert fp =~ ~r/\A[0-9a-f]{12}\z/
+    refute String.contains?(@token, fp)
+    refute String.contains?(inspect(GatewayRoute.entitlement()), @token)
+  end
+
+  describe "billing mode" do
+    test "prepaid is the default when the cloud names none" do
+      assert GatewayRoute.entitlement().billing_mode == "prepaid"
+      {:ok, _} = GatewayRoute.apply_link(link(true))
+      assert GatewayRoute.entitlement().billing_mode == "prepaid"
+    end
+
+    test "postpaid is per-account data the cloud answers, and survives a restart" do
+      {:ok, _} = GatewayRoute.apply_link(Map.put(link(true), "billing_mode", "postpaid"))
+      assert GatewayRoute.entitlement().billing_mode == "postpaid"
+      GatewayRoute.reset_cache()
+      assert GatewayRoute.entitlement().billing_mode == "postpaid"
+
+      {:ok, _} = GatewayRoute.apply_link(Map.put(link(true), "billing_mode", "invoice_me"))
+      assert GatewayRoute.entitlement().billing_mode == "prepaid"
+    end
+  end
+
+  describe "refusal codes" do
+    test "monthly_cap_reached carries the mode" do
+      {:ok, _} = GatewayRoute.apply_link(link(true))
+      :ok = GatewayRoute.record_refusal(:monthly_cap_reached, %{"mode" => "postpaid"})
+      assert %{code: :monthly_cap_reached, mode: "postpaid"} = GatewayRoute.last_refusal()
+
+      GatewayRoute.reset_cache()
+      assert %{mode: "postpaid"} = GatewayRoute.last_refusal()
+    end
+
+    test "monthly_cap_reached with no mode reads as the prepaid default" do
+      :ok = GatewayRoute.record_refusal(:monthly_cap_reached)
+      assert %{code: :monthly_cap_reached, mode: "prepaid"} = GatewayRoute.last_refusal()
+    end
+
+    test "out_of_credits and ai_usage_suspended are refusals" do
+      for code <- [:out_of_credits, :ai_usage_suspended] do
+        assert code in Map.values(GatewayRoute.refusal_codes())
+        :ok = GatewayRoute.record_refusal(code)
+        assert %{code: ^code} = GatewayRoute.last_refusal()
+        :ok = GatewayRoute.clear_refusal()
+      end
+    end
+
+    test "the gateway's limit, raised_by, action, notice and cap are kept through closed lists" do
+      {:ok, _} = GatewayRoute.apply_link(link(true))
+
+      :ok =
+        GatewayRoute.record_refusal(:monthly_cap_reached, %{
+          "mode" => "postpaid",
+          "limit" => "dictation",
+          "raised_by" => "owner",
+          "cap_millicredits" => 20_000,
+          "spent_millicredits" => 20_000
+        })
+
+      GatewayRoute.reset_cache()
+
+      assert %{limit: "dictation", raised_by: "owner", cap_millicredits: 20_000, action: nil} =
+               GatewayRoute.last_refusal()
+
+      :ok =
+        GatewayRoute.record_refusal(:out_of_credits, %{
+          "action" => "buy_agent_credits",
+          "notice" => "reload_card_declined",
+          "pool" => "agent"
+        })
+
+      assert %{action: "buy_agent_credits", notice: "reload_card_declined", limit: nil} =
+               GatewayRoute.last_refusal()
+
+      # Any other text is dropped, never kept or atomized.
+      :ok =
+        GatewayRoute.record_refusal(:monthly_cap_reached, %{
+          "limit" => "everything",
+          "raised_by" => "anyone",
+          "action" => "open_a_shell",
+          "cap_millicredits" => "lots"
+        })
+
+      assert %{limit: nil, raised_by: nil, action: nil, cap_millicredits: nil} =
+               GatewayRoute.last_refusal()
+    end
+
+    test "reload_card_declined is a notice, never a refusal" do
+      refute Map.has_key?(GatewayRoute.refusal_codes(), "reload_card_declined")
+      assert GatewayRoute.notice_codes() == %{"reload_card_declined" => :reload_card_declined}
+
+      {:ok, _} = GatewayRoute.apply_link(link(true))
+      :ok = GatewayRoute.record_refusal(:reload_card_declined)
+      assert GatewayRoute.last_refusal() == nil
+      assert GatewayRoute.current() == {:gateway, @gateway}
+    end
+  end
+end

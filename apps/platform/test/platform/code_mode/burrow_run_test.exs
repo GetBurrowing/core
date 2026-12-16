@@ -88,6 +88,70 @@ defmodule Platform.CodeMode.BurrowRunTest do
     end
   end
 
+  # Task 01a23500 stage 3: with the compact listing a small local model sees
+  # only this description and burrow_run_describe. Each assertion pins one of
+  # the sentences it must contain; rewording one fails this test.
+  describe "the description" do
+    @example "const t = burrow.task_get({task_id: inputs.id}); ({title: t.title, status: t.status})"
+
+    test "burrow_run description teaches a small model" do
+      tool =
+        Enum.find(Platform.Federation.ToolSurface.tool_definitions(), &(&1.name == "burrow_run"))
+
+      text = tool.description
+
+      # (a) everything is reached through this tool, listed or not
+      assert text =~
+               "Every Burrow tool you may call is reached through burrow_run, including tools that are not in your tool list."
+
+      # (b) discovery: query first, then types
+      assert text =~ ~s|burrow_run_describe({query: "task"})|
+      assert text =~ ~s|burrow_run_describe({tools: ["task_get"]})|
+
+      # (c) one worked example, verbatim
+      assert text =~ @example
+      assert text =~ ~s|inputs: {id: "..."}|
+      assert text =~ ~s|{ok: true, result: {title: "...", status: "..."}}|
+
+      # (d) synchronous calls
+      assert text =~ "Calls are synchronous: no await, no promises."
+      assert text =~ "returns the tool's data or throws"
+
+      # (e) the error shapes, with both kind lists
+      assert text =~ "an Error with `kind`, `code` and `message`"
+
+      assert text =~
+               "forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error"
+
+      assert text =~ "{ok: false, error: {kind, message}}"
+
+      assert text =~
+               "timeout | memory | fuel | call_limit | output_limit | script_error | forbidden"
+
+      # Limits stay in `limitations` (ToolDoc folds it into MCP); not repeated.
+      refute text =~ "64 MB"
+      assert tool.limitations =~ "64 MB of memory"
+      assert tool.limitations =~ "store.set(key, value, {ttl: seconds})"
+    end
+
+    test "the worked example runs as written", %{agent: agent} do
+      {runtime, _token} = insert_runtime!(agent, bundles(["code_mode", "task"]))
+
+      {:ok, project} =
+        Platform.Tasks.create_project(%{
+          name: "Example #{u()}",
+          org_id: Platform.TenancyFixtures.acme_org_id()
+        })
+
+      {:ok, task} = Platform.Tasks.create_task(%{project_id: project.id, title: "Example #{u()}"})
+
+      assert {:ok, %{ok: true, result: result}} =
+               Run.execute(runtime, @example, inputs: %{"id" => task.id})
+
+      assert result == %{"title" => task.title, "status" => to_string(task.status)}
+    end
+  end
+
   describe "the legacy names (task 01a14b9e-50a4 stage 1)" do
     test "tools/list carries burrow_run and burrow_run_describe and neither suite name",
          %{agent: agent} do

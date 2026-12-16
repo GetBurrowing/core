@@ -18,6 +18,11 @@
     <string name="selected">Selected</string>
     <string name="sign_in_failed">Sign-in didn\'t finish. Try again.</string>
 
+    <!-- The load-error view (iOS WebLoadErrorView, task 01a23377), verbatim. -->
+    <string name="web_load_error">Unable to load Burrow. If it keeps happening, switch installs.</string>
+    <string name="web_load_retry">Retry</string>
+    <string name="web_load_switch_install">Switch install</string>
+
     <!-- Launcher shortcut (iOS UIApplicationShortcutItemTitle), verbatim. -->
     <string name="shortcut_switch_install">Switch install</string>
 

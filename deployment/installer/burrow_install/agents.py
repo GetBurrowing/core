@@ -10,8 +10,13 @@ the real machine. This module renders, into cloud-init user-data:
 - ``/etc/sudoers.d/burrow-agents``: passwordless sudo for group burrow-agents;
 - ``burrow-agent-host.service`` and the agent host's ``burrow-agent@.service`` template;
 - ``burrow-agent-host-setup.service`` + ``bin/burrow-agent-host-setup``, which at
-  first boot copy the daemon out of the agent-host image (the same artefact
-  ``contained`` runs) and install the tools pinned in ``versions.env``;
+  boot copy the daemon out of the agent-host image (the same artefact
+  ``contained`` runs) and install the tools pinned in ``versions.env``, through
+  ``bin/burrow-agent-host-install``, the copy routine core's updater also runs
+  (its text lives in updater/burrow_update.py);
+- ``burrow-agent-host-setup.timer``, which retries a failed setup every 15
+  minutes with no give-up; a setup that succeeds late starts the agent host
+  (core task 01a27d6c);
 - ``/etc/burrow-agent-host.env`` (0600 root): AGENT_HOST_TOKEN, the profile and
   the install's public URL. Agents reach core there, through Caddy, exactly as a
   federated agent does; an internal root CA is put in the system trust store.
@@ -30,30 +35,6 @@ tests/test_agents_render.py fails on any drift.
 """
 
 INSTALL_ROOT = "/opt/burrow"
-
-# services/agent-host/versions.env, verbatim.
-VERSIONS_ENV = """\
-# Tool versions the agent host installs, in BOTH capability profiles
-# (core task 01a10322 stage 3). One value per line, NAME=value, no quotes.
-#
-#   contained     Dockerfile runs packaging/install-tools.sh against this file.
-#   full_machine  burrow_install renders this file verbatim into cloud-init
-#                 user-data (/etc/burrow-agent-host/versions.env), and the host's
-#                 setup unit runs the same install-tools.sh against it.
-#
-# deployment/installer/tests/test_agents_render.py fails if the installer's
-# copy (burrow_install/agents.py VERSIONS_ENV) differs from this file by a byte.
-#
-# Claude Code 2.x needs node >= 22 (npm view @anthropic-ai/claude-code engines),
-# which neither Debian bookworm nor Ubuntu noble ship, so node is pinned here
-# and installed from nodejs.org, not apt.
-NODE_VERSION=22.23.3
-BUN_VERSION=1.4.2
-CLAUDE_CODE_VERSION=2.1.295
-CODEX_VERSION=0.162.0
-# burrow-cli v0.17.1 (GetBurrowing/burrow-cli 9a8ef75, PR #57): the plugin bun install is bounded (90 s per attempt, tree kill, two retries); 0.15.0 added --remote-terminal.
-BURROW_CLI_REF=9a8ef75be6961d4aa61c09ab35bec3d3accf922f
-"""
 
 # services/agent-host/packaging/sudoers-burrow-agents, verbatim.
 SUDOERS = """\
@@ -127,14 +108,20 @@ WantedBy=multi-user.target
 
 HOST_UNIT_NAME = "burrow-agent-host.service"
 SETUP_UNIT_NAME = "burrow-agent-host-setup.service"
+# Retries a failed setup (core task 01a27d6c); enabled --now by runcmd.
+SETUP_TIMER_NAME = "burrow-agent-host-setup.timer"
 FULL_MACHINE_UNITS = (SETUP_UNIT_NAME, HOST_UNIT_NAME)
 AGENT_TEMPLATE_UNIT_NAME = "burrow-agent@.service"
 SETUP_SCRIPT = "burrow-agent-host-setup"
+# The copy routine the setup script and core's updater both run.
+INSTALL_SCRIPT = "burrow-agent-host-install"
 # The OS group of native agents (services/agent-host/src/ids.ts AGENTS_GROUP).
 AGENTS_GROUP = "burrow-agents"
 # templates.py's stack unit; named here too because templates imports this module.
 STACK_UNIT_NAME = "burrow-stack.service"
 
+# The tool pins install-tools.sh reads. Not rendered: the copy routine
+# installs the image's own services/agent-host/versions.env here first.
 VERSIONS_PATH = "/etc/burrow-agent-host/versions.env"
 HOST_ENV_PATH = "/etc/burrow-agent-host.env"
 SUDOERS_PATH = "/etc/sudoers.d/burrow-agents"
@@ -147,8 +134,24 @@ EXEC_MODE = 0o755
 # Claude Code 2.x needs node >= 22 and Ubuntu noble ships 18, so
 # install-tools.sh installs the pinned node from nodejs.org. Chromium is a
 # snap on noble (its apt package is a transitional wrapper), installed by the
-# setup script.
-FULL_MACHINE_PACKAGES = ["tmux", "git", "curl", "ca-certificates", "xz-utils", "unzip", "cron"]
+# setup script. bubblewrap is the sandbox an openai_compatible agent's engine
+# runs in (core task 01a2337d; services/agent-host/src/sandbox.ts).
+FULL_MACHINE_PACKAGES = [
+    "tmux",
+    "git",
+    "curl",
+    "ca-certificates",
+    "xz-utils",
+    "unzip",
+    "cron",
+    "bubblewrap",
+]
+
+# The bwrap AppArmor profile (Ubuntu's restriction on unprivileged user
+# namespaces) is NOT written here: it grants every local user user namespaces
+# through /usr/bin/bwrap, so the agent host writes it only while an
+# openai_compatible agent is enabled and removes it after (core task
+# 01a2337d stage 4, services/agent-host/src/apparmor.ts).
 
 
 def _header(plan):
@@ -188,6 +191,8 @@ def setup_unit(plan):
         "Requires=docker.service",
         "After=docker.service network-online.target",
         "Wants=network-online.target",
+        # SETUP_TIMER_NAME retries a failed run; never start-limit it.
+        "StartLimitIntervalSec=0",
     ]
     if plan.images_preloaded:
         # The daemon is copied out of the agent-host image: wait for it.
@@ -198,6 +203,10 @@ def setup_unit(plan):
         "Type=oneshot",
         "RemainAfterExit=yes",
         f"ExecStart={INSTALL_ROOT}/bin/{SETUP_SCRIPT}",
+        # A failed setup fails the host's boot start job and nothing re-queues
+        # it, so a late success starts the host. --no-block: the host is
+        # After= this unit, so a blocking start here would deadlock.
+        f"ExecStartPost=/usr/bin/systemctl --no-block start {HOST_UNIT_NAME}",
         "TimeoutStartSec=30min",
         "",
         "[Install]",
@@ -206,8 +215,51 @@ def setup_unit(plan):
     return "\n".join(lines) + "\n"
 
 
+def setup_timer(plan):
+    """Retry a failed setup every 15 minutes with no give-up (core task 01a27d6c).
+
+    A timer, not Restart= on the oneshot: a oneshot in auto-restart holds its
+    start job open across every retry, which keeps multi-user.target and the
+    updater's blocking restart of the agent host waiting. Each timer start is a
+    finite job, and starting the active RemainAfterExit unit is a no-op.
+    """
+    lines = [
+        f"# {_header(plan)}",
+        "[Unit]",
+        "Description=Retry Burrow's agent host install until it succeeds",
+        "",
+        "[Timer]",
+        "OnBootSec=15min",
+        "OnCalendar=*:0/15",
+        "AccuracySec=1min",
+        f"Unit={SETUP_UNIT_NAME}",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _updater():
+    from .templates import updater_module
+
+    return updater_module()
+
+
+def install_script():
+    """bin/burrow-agent-host-install: the copy routine, the updater's own text."""
+    return _updater().AGENT_HOST_INSTALL_SH
+
+
 def setup_script(plan, image):
-    pull = "never" if plan.images_preloaded else "missing"
+    # The copy itself is bin/burrow-agent-host-install, the routine core's
+    # updater runs when it refreshes the daemon (burrow_update.py, one text
+    # for both). It pulls first (`always`): with `--pull missing` alone a
+    # reboot reinstalled the boot-day daemon, which ignored core's newer
+    # commands; a failed pull (an offline boot) keeps the local image. Once
+    # the updater has refreshed the daemon it installs the tree the updater
+    # wrote to /etc/burrow-agent-host/tree, not the floating tag.
+    pull = "never" if plan.images_preloaded else "always"
     trust = ""
     if plan.tls == "internal":
         trust = f"""\
@@ -227,27 +279,14 @@ getent group {AGENTS_GROUP} >/dev/null || groupadd --system {AGENTS_GROUP}
 {trust}# Agents reach core at its public URL, through Caddy on this host.
 grep -q ' {plan.primary}$' /etc/hosts || printf '127.0.0.1 {plan.primary}\\n' >> /etc/hosts
 # The daemon ships in the agent-host image, the artefact `contained` runs.
-ctr="$(docker create --pull {pull} "$image")"
-trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
-rm -rf "$dest.incoming"
-docker cp "$ctr:{INSTALL_ROOT}/agent-host" "$dest.incoming"
-chown -R root:root "$dest.incoming"
-chmod -R go-w,a+rX "$dest.incoming"
-rm -rf "$dest"
-mv "$dest.incoming" "$dest"
-if command -v snap >/dev/null 2>&1 && ! snap list chromium >/dev/null 2>&1; then
-  snap install chromium
-fi
-sh "$dest/packaging/install-tools.sh" {VERSIONS_PATH}
-"""
+{_updater().setup_script_tail(pull)}"""
 
 
 def full_machine_files(plan, host_env_text):
     """{path: (text, mode)} for cloud-init write_files; absolute or install-relative."""
     image = plan.agent_host_image
-    return {
+    files = {
         SUDOERS_PATH: (SUDOERS, SUDOERS_MODE),
-        VERSIONS_PATH: (VERSIONS_ENV, FILE_MODE),
         HOST_ENV_PATH: (host_env_text, SECRET_MODE),
         f"/etc/systemd/system/{HOST_UNIT_NAME}": (HOST_UNIT, FILE_MODE),
         f"/etc/systemd/system/{HOST_UNIT_NAME}.d/10-full-machine.conf": (
@@ -256,8 +295,17 @@ def full_machine_files(plan, host_env_text):
         ),
         f"/etc/systemd/system/{AGENT_TEMPLATE_UNIT_NAME}": (AGENT_TEMPLATE_UNIT, FILE_MODE),
         f"/etc/systemd/system/{SETUP_UNIT_NAME}": (setup_unit(plan), FILE_MODE),
+        # Rendered, not a repo file: inline in fetch mode too.
+        f"/etc/systemd/system/{SETUP_TIMER_NAME}": (setup_timer(plan), FILE_MODE),
         f"bin/{SETUP_SCRIPT}": (setup_script(plan, image), EXEC_MODE),
     }
+    if getattr(plan, "updater_stub", None) or plan.fetch_host_files is not None:
+        # bin/burrow-update in user-data is not the full updater (a stub, or
+        # fetched at first boot): ship the routine. With the full updater
+        # inline, the setup script has it write the routine
+        # (--write-agent-host-install), so user-data carries its text once.
+        files[f"bin/{INSTALL_SCRIPT}"] = (install_script(), EXEC_MODE)
+    return files
 
 
 def systemd_init_compose():

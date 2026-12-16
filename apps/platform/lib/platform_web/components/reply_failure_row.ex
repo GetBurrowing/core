@@ -20,6 +20,11 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     * everyone else reads "Someone who manages <Name> can fix this in Agent
       Resources."
 
+  Restart is offered only when the agent's runtime is actually down (no
+  heartbeat, `Platform.Chat.ReplyFailure.runtime_alive?/1` false) at render
+  time. A runtime that is connected may be in the middle of long work, and a
+  restart kills that work; such a row offers "Open <Name>" instead.
+
   A declined-chat notice (`cause: "chat_declined"`, task 01a1b20f) is one
   line, "<Name> doesn't take chat messages.", with no action and no
   hand-off: nothing is broken, so there is nothing to fix.
@@ -29,9 +34,12 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   import PlatformWeb.AvatarComponents, only: [agent_avatar: 1]
 
-  alias Platform.Agents.{Agent, NativeAgents}
+  alias Platform.Agents.{Agent, Burrow, NativeAgents}
   alias Platform.Chat.ReplyFailure
   alias Platform.Repo
+  alias PlatformWeb.AgentUsageCopy
+
+  @usage_causes Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1)
 
   attr :msg, :map, required: true
   # The viewing user's id; decides whether the action or the hand-off line
@@ -40,6 +48,80 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   attr :viewer_user_id, :string, default: nil
 
   def row(assigns) do
+    metadata = assigns.msg.metadata || %{}
+
+    if metadata["cause"] in @usage_causes,
+      do: usage_row(assigns),
+      else: failure_row(assigns)
+  end
+
+  # A metered usage refusal (task 01a22e24 stage 4): ONE line, rendered for
+  # the VIEWER's role from canvas 01a22e27 rev 9 ("Refusals in chat"). Only
+  # root-org admins see amounts and the one action; members get the
+  # ask-an-admin line. The posted content is the role-neutral record.
+  defp usage_row(assigns) do
+    metadata = assigns.msg.metadata || %{}
+    agent = load_agent(metadata["agent_id"])
+    name = (agent && agent.name) || "This agent"
+    cause = Enum.find(ReplyFailure.usage_causes(), &(Atom.to_string(&1) == metadata["cause"]))
+    admin? = admin?(assigns.viewer_user_id)
+
+    copy =
+      AgentUsageCopy.refusal(
+        cause,
+        name,
+        if(admin?, do: :admin, else: :member),
+        metadata["usage"] || %{}
+      )
+
+    assigns =
+      assigns
+      |> assign(:agent, agent)
+      |> assign(:name, name)
+      |> assign(:cause, metadata["cause"])
+      |> assign(:copy, copy)
+      |> assign(:admin?, admin?)
+      |> assign(:action_label, AgentUsageCopy.action_label(copy.action))
+
+    ~H"""
+    <div
+      data-role="reply-failure"
+      data-cause={@cause}
+      data-usage-role={if @admin?, do: "admin", else: "member"}
+      role="status"
+      class="my-1 flex items-start gap-3 rounded-box bg-error/10 px-3 py-3"
+    >
+      <div class="shrink-0 opacity-50">
+        <.agent_avatar name={@name} avatar_url={@agent && @agent.avatar_url} size="md" />
+      </div>
+      <span class="hero-x-circle mt-0.5 size-5 shrink-0 text-error" aria-hidden="true" />
+      <div class="min-w-0 flex-1 text-sm leading-5 text-base-content">
+        <p class="font-semibold" data-role="usage-refusal-line">{@copy.text}</p>
+        <p :if={@copy.note} data-role="usage-refusal-note">{@copy.note}</p>
+        <p
+          :if={@admin? && @copy.action == :add_credits}
+          data-role="usage-refusal-contact"
+          class="mt-1 text-xs leading-4 text-subtle"
+        >
+          {AgentUsageCopy.add_credits_line()}
+        </p>
+        <.link
+          :if={@admin? && @copy.action in [:raise_limit, :resume]}
+          navigate="/admin#agent-usage"
+          data-role="usage-refusal-action"
+          class="btn btn-sm btn-outline mt-2"
+        >
+          {@action_label}
+        </.link>
+      </div>
+    </div>
+    """
+  end
+
+  defp admin?(user_id) when is_binary(user_id), do: Platform.Tenancy.root_admin?(%{id: user_id})
+  defp admin?(_), do: false
+
+  defp failure_row(assigns) do
     metadata = assigns.msg.metadata || %{}
     agent = load_agent(metadata["agent_id"])
     name = (agent && agent.name) || "This agent"
@@ -61,6 +143,12 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       |> assign(:declined?, declined?)
       |> assign(:can_manage?, NativeAgents.can_manage?(assigns.viewer_user_id, agent))
       |> assign(:native?, NativeAgents.managed?(agent))
+      |> assign(:action_path, action_path(cause, agent))
+      |> then(fn a ->
+        # Only a manager's row has an action; only then is the runtime asked.
+        down? = a.can_manage? and restart_cause?(cause) and not ReplyFailure.runtime_alive?(agent)
+        assign(a, :runtime_down?, down?)
+      end)
 
     ~H"""
     <div
@@ -82,7 +170,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
         <p :if={@line2}>{@line2}</p>
         <.link
           :if={!@declined? && @can_manage? && @agent}
-          navigate={~p"/control/#{@agent.slug}"}
+          navigate={@action_path}
           data-role="reply-failure-action"
           class={[
             "btn btn-sm mt-2",
@@ -90,7 +178,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
             @cause not in ["needs_login", "stopped"] && "btn-outline"
           ]}
         >
-          {action_label(@cause, @name, @native?)}
+          {action_label(@cause, @name, @native?, @runtime_down?)}
         </.link>
         <p
           :if={!@declined? && !@can_manage?}
@@ -103,6 +191,22 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     </div>
     """
   end
+
+  @doc """
+  Where the action goes. Burrow's expired Claude login (`needs_login`) goes
+  to `/setup/connect-ai`, the one screen that signs an agent in with a Claude
+  Pro or Max plan (task 01a1b365); Agent Resources only takes an API key, so
+  sending the owner there read as "the Anthropic login never comes up"
+  (legacypie, 2026-11-11). Every other cause, and every other agent, goes to
+  the agent on Agent Resources.
+  """
+  @spec action_path(String.t() | nil, Agent.t() | nil) :: String.t() | nil
+  def action_path("needs_login", %Agent{} = agent) do
+    if Burrow.burrow?(agent), do: ~p"/setup/connect-ai", else: ~p"/control/#{agent.slug}"
+  end
+
+  def action_path(_cause, %Agent{} = agent), do: ~p"/control/#{agent.slug}"
+  def action_path(_cause, nil), do: nil
 
   @doc "The action a manager sees, by cause. Copy verbatim from the canvas."
   @spec action_label(String.t() | nil, String.t()) :: String.t()
@@ -123,8 +227,29 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   def action_label(cause, name, true) when cause in ["needs_login", "stopped", "crashed"],
     do: action_label(cause, name)
 
+  # A metered usage refusal (task 01a22e24 stage 3) is not fixed by a
+  # restart; stage 4 renders its own action. Until then: Open <Name>.
+  def action_label(cause, name, true) when cause in @usage_causes, do: action_label(cause, name)
+
   def action_label(_unknown, name, true), do: "Restart #{name}"
   def action_label(cause, name, _native?), do: action_label(cause, name)
+
+  @doc """
+  The action, given also whether the agent's runtime is down right now.
+  A cause whose action would be Restart (`crashed`, or `unknown` for a native
+  agent) offers "Open <Name>" while the runtime has a heartbeat: the agent
+  may be busy, and a restart would kill its work in progress.
+  """
+  @spec action_label(String.t() | nil, String.t(), boolean(), boolean()) :: String.t()
+  def action_label(cause, name, native?, runtime_down?) do
+    case action_label(cause, name, native?) do
+      "Restart " <> _ = restart -> if runtime_down?, do: restart, else: "Open #{name}"
+      other -> other
+    end
+  end
+
+  defp restart_cause?(cause),
+    do: cause not in ["needs_login", "stopped", "chat_declined" | @usage_causes]
 
   # The posted text is the record of what was true when it was posted; fall
   # back to the canvas copy when the body is not the two-line shape.

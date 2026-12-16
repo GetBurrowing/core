@@ -10,6 +10,7 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
   import ExUnit.CaptureLog
   import Platform.ExternalUserFixtures
 
+  alias Platform.Chat
   alias Platform.Meetings
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Ring
@@ -20,6 +21,13 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
   alias Platform.Tenancy
 
   @voip_token String.duplicate("7c0ff1ce", 8)
+
+  defmodule Recorder do
+    @moduledoc false
+    def deliver_voip_to_user(_user_id, _payload), do: :ok
+    def fan_out_to_humans(_ids, _payload, _opts \\ []), do: :ok
+    def fan_out_to_user(_user_id, _payload, _opts \\ []), do: :ok
+  end
 
   defp pkce do
     verifier = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
@@ -114,6 +122,55 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
       assert id == ctx.meeting.id
       assert space_id == ctx.meeting.chat_space_id
       assert Repo.get!(Meeting, ctx.meeting.id).started_by_user_id == ctx.user.id
+    end
+
+    # Task 01a27cea stage 1: the app opens `chat_path` for a DM call, which
+    # has no /meetings page, and `/meetings/<slug>` for a meeting.
+    test "a meeting's body names kind meeting, its slug and its space's chat path", ctx do
+      body =
+        ctx.conn
+        |> bearer(ctx.token)
+        |> post("/api/app/meetings/#{ctx.meeting.id}/join")
+        |> json_response(200)
+
+      space = Chat.get_space(ctx.meeting.chat_space_id)
+
+      assert body["meeting"]["kind"] == "meeting"
+      assert body["meeting"]["slug"] == ctx.meeting.slug
+      assert body["meeting"]["chat_path"] == "/chat/" <> Chat.space_path_segment(space)
+    end
+
+    test "a DM call's body names kind dm_call and the DM chat's path", ctx do
+      meetings_enabled = Application.get_env(:platform, :meetings_enabled)
+      Application.put_env(:platform, :meetings_enabled, true)
+      Application.put_env(:platform, :notifications_module, __MODULE__.Recorder)
+      Application.put_env(:platform, :voip_push_module, __MODULE__.Recorder)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :meetings_enabled, meetings_enabled)
+        Application.delete_env(:platform, :notifications_module)
+        Application.delete_env(:platform, :voip_push_module)
+      end)
+
+      caller = create_user!()
+      plain_member!(caller, ctx.org)
+      {:ok, dm} = Chat.find_or_create_dm(caller.id, "user", ctx.user.id)
+      assert {:ok, _} = Meetings.join_for_user(dm.id, caller.id, caller.name)
+
+      assert %Meeting{} =
+               call = Repo.get_by!(Meeting, chat_space_id: dm.id, kind: "dm_call")
+
+      body =
+        ctx.conn
+        |> bearer(ctx.token)
+        |> post("/api/app/meetings/#{call.id}/join")
+        |> json_response(200)
+
+      assert body["meeting"]["id"] == call.id
+      assert body["meeting"]["kind"] == "dm_call"
+
+      assert body["meeting"]["chat_path"] ==
+               "/chat/" <> Chat.space_path_segment(Chat.get_space(dm.id))
     end
 
     test "another org's meeting is 404 and is not started", ctx do

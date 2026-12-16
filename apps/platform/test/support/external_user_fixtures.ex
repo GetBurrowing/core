@@ -130,6 +130,20 @@ defmodule Platform.ExternalUserFixtures do
     %User{} |> User.changeset(attrs) |> Repo.insert!()
   end
 
+  @doc """
+  `create_user!/1` for a person who has already pressed Continue on the AI
+  disclosure (`Platform.Chat.AiDisclosure`, task 01a1934d), for tests whose
+  subject is not the disclosure but whose sends reach an agent.
+  """
+  def consented_user!(overrides \\ %{}) do
+    prefs = %{
+      "first_run_goal" => "existing",
+      Platform.Chat.AiDisclosure.preference_key() => "2026-01-01T00:00:00Z"
+    }
+
+    create_user!(Map.update(overrides, :preferences, prefs, &Map.merge(prefs, &1)))
+  end
+
   @doc "A plain (non-external) org membership."
   def plain_member!(user, org, role \\ "member") do
     %OrgMembership{}

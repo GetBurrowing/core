@@ -17,6 +17,13 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   | Needs login      | "Needs login", warning fill      | Log in            |
   | Restart to apply | "Restart to apply", lowest       | Restart           |
 
+  An `openai_compatible` agent (task 01a2337d) reports two more conditions in
+  its observation's detail (`Platform.AgentHost.Condition`): a crash whose
+  detail says `sandbox_unavailable` or `config_invalid` is tagged "No sandbox"
+  or "Settings refused" instead of "Crashed" (`Condition.tag/1`), and a
+  running agent whose detail says `endpoint_unreachable` is tagged "Endpoint
+  unreachable" (warning).
+
   Tags appear on exceptions only, and at most one shows: the order above
   (needs login, crashed, stopped / starting, restart to apply) is the
   priority. Green is never the only signal: every state that is not running
@@ -31,6 +38,8 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
     * no observation, desired `running`, no host connected: "Host offline",
       with no button, because nothing on this page can fix it.
   """
+
+  alias Platform.AgentHost.Condition
 
   @type tone :: :warning | :error | :muted
   @type action :: :log_in | :start | :restart | :starting | nil
@@ -77,7 +86,16 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
         %{quiet(:needs_login, false) | tag: {:warning, "Needs login"}, action: :log_in}
 
       :crashed ->
-        %{quiet(:crashed, false) | tag: {:error, "Crashed"}, action: :restart}
+        # An `openai_compatible` agent says why in the detail (task 01a2337d):
+        # the sandbox could not be created, or the engine refused its
+        # endpoint settings. The tag names that instead of a bare "Crashed".
+        tag =
+          case Condition.of(observed) do
+            {kind, _reason} -> Condition.tag(kind)
+            nil -> "Crashed"
+          end
+
+        %{quiet(:crashed, false) | tag: {:error, tag}, action: :restart}
 
       :stopped ->
         stopped()
@@ -86,10 +104,16 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
         starting()
 
       :running ->
-        if restart_to_apply?(entry) do
-          %{quiet(:running, true) | tag: {:muted, "Restart to apply"}, action: :restart}
-        else
-          quiet(:running, true)
+        cond do
+          # Up, and answering that it cannot reach its model (task 01a2337d).
+          match?({:endpoint_unreachable, _}, Condition.of(observed)) ->
+            %{quiet(:running, true) | tag: {:warning, Condition.tag(:endpoint_unreachable)}}
+
+          restart_to_apply?(entry) ->
+            %{quiet(:running, true) | tag: {:muted, "Restart to apply"}, action: :restart}
+
+          true ->
+            quiet(:running, true)
         end
 
       nil ->
@@ -142,6 +166,7 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   @doc "The harness as the meta line names it."
   @spec harness_label(String.t() | nil) :: String.t()
   def harness_label("codex"), do: "Codex CLI"
+  def harness_label("openai_compatible"), do: "OpenAI-compatible endpoint"
   def harness_label(_), do: "Claude Code"
 
   @doc "The host's reported capability profile, as the header names it."

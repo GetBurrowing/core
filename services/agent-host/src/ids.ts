@@ -28,6 +28,15 @@ export function userName(agentId: string): string {
 }
 
 export const AGENTS_GROUP = "burrow-agents";
+/**
+ * The group of an `openai_compatible` agent (core task 01a2337d stage 3). It
+ * has NO sudoers entry, and such an agent is never in {@link AGENTS_GROUP}:
+ * its engine runs in a per-agent sandbox (sandbox.ts), not as a trusted
+ * member of the install.
+ */
+export const SANDBOX_GROUP = "burrow-sandboxed";
+/** The harness whose agents run sandboxed (sandbox.ts, pi_runner.ts). */
+export const SANDBOXED_HARNESS = "openai_compatible";
 export const HOME_ROOT = "/home";
 export const ENV_DIR = "/etc/burrow-agents";
 export const RUN_DIR = "/run/burrow-agents";
@@ -85,6 +94,25 @@ export function connectionKey(dir: string): string {
   const name = cleaned === "" ? "session" : cleaned;
   return `${name}-${createHash("sha256").update(dir).digest("hex").slice(0, 16)}`;
 }
+
+/** burrow-cli's `burrow pi` state dir in the work dir: its status file and the engine's generated config. */
+export function piStateDir(agentId: string): string {
+  return `${workDir(agentId)}/.burrow-pi`;
+}
+
+/** Where `burrow pi` reports starting / ok / config_invalid / endpoint_unreachable (and the runner sandbox_unavailable). */
+export function piStatusFile(agentId: string): string {
+  return `${piStateDir(agentId)}/status.json`;
+}
+
+/** The bridge's model.sock and mcp.sock, outside the sandbox: under the agent's own 0700 runtime dir. */
+export function piSocketDir(agentId: string): string {
+  return `${runDir(agentId)}/pi`;
+}
+
+/** Where the sandbox sees the agent's work dir, and the socket dir. */
+export const SANDBOX_WORKSPACE = "/workspace";
+export const SANDBOX_SOCKET_DIR = "/run/burrow-pi";
 
 const RUNTIME_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 

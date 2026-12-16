@@ -219,10 +219,13 @@ defmodule Platform.ExtensionsTest do
       assert assets.css == nil
       assert assets.tailwind_sources == FixtureExtension.assets().tailwind_sources
 
-      # Stage 3 retired the stage-2 `children/0` seam: a module's processes
-      # are its own Application's, never core's.
+      # Stage 3 retired the stage-2 `children/0` seam: a BUILT-IN module's
+      # processes are its own Application's, never core's. ADR 0065 brings
+      # `children/0` back as an optional callback for RUNTIME plugins only,
+      # read by `Platform.Plugins.Loader`; `Extensions` still starts nothing.
       refute function_exported?(Extensions, :children, 0)
-      refute {:children, 0} in Platform.Extension.behaviour_info(:callbacks)
+      assert {:children, 0} in Platform.Extension.behaviour_info(:optional_callbacks)
+      refute function_exported?(FixtureExtension, :children, 0)
     end
 
     test "assets: the generated @extensions entry and wrapper stylesheet name every input" do
@@ -243,15 +246,17 @@ defmodule Platform.ExtensionsTest do
       end
     end
 
-    test "the deferred optional callbacks have no reader: implementing one changes nothing" do
-      # ADR 0055 section 2: telemetry handlers, responsibility providers and
-      # prompt templates are declared, and deliberately read by nobody yet.
-      # routes/0 got its reader in task 01a140a9 (see the routes/0 case).
+    test "telemetry_handlers/0 is the one deferred optional callback; the role trio has readers" do
+      # ADR 0055 section 2: telemetry handlers are declared and deliberately
+      # read by nobody yet. routes/0 got its reader in task 01a140a9; roles/0,
+      # responsibility_providers/0 and prompt_templates/0 got theirs in task
+      # 01a22de1 stage 4 (test/platform/roles/extension_roles_test.exs).
       optional = Platform.Extension.behaviour_info(:optional_callbacks)
 
       for callback <- [
             routes: 0,
             telemetry_handlers: 0,
+            roles: 0,
             responsibility_providers: 0,
             prompt_templates: 0
           ] do
@@ -259,8 +264,9 @@ defmodule Platform.ExtensionsTest do
       end
 
       refute function_exported?(Extensions, :telemetry_handlers, 0)
-      refute function_exported?(Extensions, :responsibility_providers, 0)
-      refute function_exported?(Extensions, :prompt_templates, 0)
+      assert function_exported?(Extensions, :roles, 0)
+      assert function_exported?(Extensions, :responsibility_providers, 0)
+      assert function_exported?(Extensions, :prompt_templates, 0)
     end
 
     test "canvas kind: the inline chat-message path passes the renderer's viewer through" do
@@ -361,10 +367,11 @@ defmodule Platform.ExtensionsTest do
       # Core's non-approval `briefing` and `meeting_briefing` stay listed on
       # open but are never core (Mobile approval) action kinds (tasks 01a15ee1
       # stage 1 and 01a1694a stage 2), and neither is the UX role's
-      # `ux_decision` (task 01a1af00 stage 3).
+      # `ux_decision` (task 01a1af00 stage 3), nor the sign-in renewal notice
+      # `agent_sign_in_expired` (task 01a27560 stage 3).
       assert Platform.Inbox.action_kinds() ==
                Platform.Inbox.core_action_kinds() ++
-                 ["briefing", "meeting_briefing", "ux_decision"]
+                 ["briefing", "meeting_briefing", "ux_decision", "agent_sign_in_expired"]
 
       assert PlatformWeb.Components.InboxItem.kind_label("fixture_request") == "Fixture request"
       assert PlatformWeb.Components.InboxItem.kind_icon("fixture_request") == "hero-bell"
@@ -592,6 +599,83 @@ defmodule Platform.ExtensionsTest do
       assert length(messages) == 2
     end
 
+    defmodule FeedbackNameClash do
+      @moduledoc false
+      @behaviour Platform.Extension
+      def canvas_kinds, do: []
+
+      def mcp_tool_bundles,
+        do: [
+          %{
+            name: "feedback_clash",
+            definitions: [],
+            tool_names: ["feedback_submit"],
+            execute: fn _, _, _ -> :ok end
+          }
+        ]
+
+      def runtime_channel_events, do: []
+      def handle_runtime_event(_e, _r, _p), do: :ok
+      def runtime_disconnected(_r), do: :ok
+      def live_hooks, do: []
+      def live_pages, do: []
+      def experiment_surfaces, do: []
+      def experiment_metrics, do: %{}
+      def migrations_path, do: nil
+    end
+
+    defp with_feedback_policy(policy, fun) do
+      previous = Application.fetch_env(:platform, :feedback_policy)
+      Application.put_env(:platform, :feedback_policy, policy)
+
+      try do
+        fun.()
+      after
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :feedback_policy, value)
+          :error -> Application.delete_env(:platform, :feedback_policy)
+        end
+      end
+    end
+
+    # `validate!/0` runs in `Platform.Application.start/2` before
+    # `Platform.Repo` starts, so it must not query. With the feedback mode on,
+    # listing the `federation` bundle reads `install_sharing`; on 2026-11-08
+    # that crash-looped an install with extensions configured at boot. The
+    # handler is global, so it counts only queries from this process.
+    test "validate runs no database query, even with the feedback mode on" do
+      FixtureExtension.register([FixtureExtension])
+      test_pid = self()
+      handler_id = "extensions-validate-queries-#{unique()}"
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:platform, :repo, :query],
+          fn _event, _measurements, meta, _config ->
+            if self() == test_pid, do: send(test_pid, {:repo_query, Map.get(meta, :query)})
+          end,
+          nil
+        )
+
+      try do
+        with_feedback_policy("trusted", fn -> assert Extensions.validate() == :ok end)
+      after
+        :telemetry.detach(handler_id)
+      end
+
+      refute_received {:repo_query, _}
+    end
+
+    test "a gated core tool keeps its name while its capability is off" do
+      with_feedback_policy("disabled", fn ->
+        FixtureExtension.register([FeedbackNameClash])
+        assert {:error, messages} = Extensions.validate()
+
+        assert ~s(tool name "feedback_submit" is claimed by core and by #{inspect(FeedbackNameClash)}) in messages
+      end)
+    end
+
     defmodule CoreInboxClash do
       @moduledoc false
       @behaviour Platform.Extension
@@ -676,6 +760,7 @@ defmodule Platform.ExtensionsTest do
       {"canvas_restore", "canvas"},
       {"send_media", "messaging"},
       {"react", "messaging"},
+      {"plugin_call", "messaging"},
       {"project_list", "task"},
       {"org_list_descendants", "task"},
       {"project_update", "task"},
@@ -755,6 +840,9 @@ defmodule Platform.ExtensionsTest do
       {"federation_status", "federation"},
       {"vault_fetch", "federation"},
       {"vault_list", "federation"},
+      # Task 01a1b678 stage 3: always listed, gated in the handler.
+      {"sharing_list", "federation"},
+      {"sharing_set", "federation"},
       {"memory_view", "memory"},
       {"memory_create", "memory"},
       {"memory_str_replace", "memory"},
@@ -801,6 +889,7 @@ defmodule Platform.ExtensionsTest do
       {"burrow_run_describe", "code_mode"},
       {"prototype_publish", "prototype"},
       {"prototype_versions", "prototype"},
+      {"prototype_files", "prototype"},
       {"prototype_rollback", "prototype"}
     ]
 
@@ -941,12 +1030,66 @@ defmodule Platform.ExtensionsTest do
     # agent can tell a Voice tab record in its DM. Names, bundles, summaries
     # and parameter schemas are unchanged. Measured on the test rig at the
     # stage's branch.
-    @main_tool_digest_off "557dba2378186c61e36b356459448cb5fabaf6b6e4e7ad46d0522dade251c8c1"
+    # Task 01a1b6e1 deploy integration: voice return metadata plus sharing
+    # definitions measured by CI 42440127890 at 3dd284545; exact names remain pinned.
+    #
+    # Re-pinned by task 01a1eaf6 stage 2: the core canvas kinds
+    # `production_rail`, `needs_you` and `run_sheet`, appended after
+    # `prototype`, enter canvas_create/patch's document schema, the kind
+    # summaries and the tool schemas, so all four values move. Names and
+    # bundles are unchanged. Measured locally at the stage's branch.
+    #
+    # Re-pinned by task 01a1eb2f: `design_critique_request`'s description,
+    # returns and limitations now describe the native Designer's dispatched
+    # (`pending`) critique, so both tool-definition digests move. Names,
+    # bundles, kinds and parameter schemas are unchanged. Measured locally.
+    #
+    # Re-pinned by task 01a1f53c-1825: `intent_ack`'s `subagent_id` is no
+    # longer `required` (optional for `rejected` only) and its description,
+    # parameter text and limitations say so, so both tool-definition digests
+    # move. Names, bundles and the kind digests are unchanged.
+    # Measured by CI 44620991816 on the PR #235 merge ref.
+    #
+    # Re-pinned by task 01a223a2 stage 3: `meeting_activity_push` gains an
+    # optional `service` parameter and its `state` is no longer `required`
+    # (refused in the handler unless `service` is given), so both
+    # tool-definition digests move. Names, bundles and the kind digests are
+    # unchanged. Measured on the test host at the stage's branch.
+    #
+    # Re-pinned by task 01a22de1 stage 5: the core canvas kinds
+    # `production_rail`, `needs_you` and `run_sheet` left core, so they leave
+    # canvas_create/patch's document schema, the kind summaries and the tool
+    # schemas, and every tool-definition and kind digest moves. Names and
+    # bundles are unchanged. Measured on the test host at the stage's branch.
+    #
+    # Re-pinned by task 01a2350b stage 1: `task_create` and `task_update`
+    # (descriptions and their `auto_approve_plan` parameter text) now say an
+    # agent-typed flat assignee fills every absent phase slot with or
+    # without the flag, so both tool-definition digests move. Names,
+    # bundles and the kind digests are unchanged. Measured on the test host
+    # at the stage's branch.
+    #
+    # Re-pinned by task 01a246ee stage 1: the read-only `prototype_files`
+    # joins the `prototype` bundle after `prototype_versions`, so both
+    # tool-definition digests move. Bundles and the kind digests are
+    # unchanged. Measured on the test host at the stage's branch.
+    #
+    # Re-pinned by task 01a246ee stage 2: the `returns` text of `skill_list`,
+    # `skill_get` and `skill_upsert` now names `plugin` and
+    # `seeded_update_available`, so both tool-definition digests move. Names,
+    # bundles and the kind digests are unchanged. Measured on the test host
+    # at the stage's branch.
+    #
+    # Re-pinned by task 01a249a1 stage 2: the generic `plugin_call` joins the
+    # `messaging` bundle after `react`, so both tool-definition digests move.
+    # The kind digests are unchanged. Measured on the test host at the
+    # stage's branch.
+    @main_tool_digest_off "e32c2afb31dda4412d56d25c5848987c8a7c26ae5b9e07da1773592be260e09e"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
-    @core_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
-    @core_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask)
+    @core_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins)
+    @core_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins)
     @main_rail [
       :chat,
       # The Voice tab (task 01a1557a-eab7 stage 2).
@@ -971,7 +1114,7 @@ defmodule Platform.ExtensionsTest do
     ]
     # main's lists minus exactly Play's two metric slugs and two surface keys,
     # in main's order.
-    @core_metrics ~w(cycle_time habits.prefill_accept_rate insight_acceptance_rate manual_gate_rejection_rate meeting_synthesis_resolution_rate overscoped_gate_count plan_revision_count stages_per_plan time_in_phase ux_finding_keep_rate validation_failure_rate)
+    @core_metrics ~w(cycle_time habits.prefill_accept_rate insight_acceptance_rate manual_gate_rejection_rate meeting_synthesis_resolution_rate overscoped_gate_count plan_revision_count stages_per_plan time_in_phase ux_finding_keep_rate ux_friction_drop validation_failure_rate)
     @core_surfaces ~w(dispatch.prompt mail.draft.generator planner.stage_budget chat.context_summary meetings.brief_synthesis meetings.open_question_classifier dispatch.product_docs_preamble dispatch.code_mode agents.tool_profile memory.insight_synthesis hr.profile ux.friction_detection habits.learned_defaults)
 
     defp canon(%_{} = s), do: canon(Map.from_struct(s))
@@ -986,6 +1129,124 @@ defmodule Platform.ExtensionsTest do
 
     defp canon(f) when is_function(f), do: {:fun, inspect(f)}
     defp canon(x), do: x
+
+    # Preserve the previous byte oracle after removing ONLY this task's
+    # independently named enum values and generated disclosure suffixes.
+    # Stage 4 adds precisely one common-transport switch. Its complete enum
+    # is pinned literally in SharingToolsTest; preserve the older byte oracle
+    # after removing only that independently approved additive field/copy.
+    defp without_learned_shapes(definitions) do
+      Enum.map(definitions, fn
+        %{name: "sharing_set"} = tool ->
+          update_in(tool, [:parameters, :key], fn key ->
+            key
+            |> update_in([:schema, :enum], &List.delete(&1, "learned_default_shapes"))
+            |> Map.update!(
+              :description,
+              &String.replace_suffix(&1, ", learned_default_shapes", "")
+            )
+          end)
+
+        tool ->
+          tool
+      end)
+    end
+
+    defp without_instruction_updates(definitions) do
+      Enum.map(definitions, fn
+        %{name: "sharing_set"} = tool ->
+          update_in(tool, [:parameters, :key], fn key ->
+            key
+            |> update_in(
+              [:schema, :enum],
+              &Enum.reject(&1, fn value ->
+                value in ~w(instruction_updates learned_default_shapes)
+              end)
+            )
+            |> Map.update!(
+              :description,
+              &(&1
+                |> String.replace_suffix(", learned_default_shapes", "")
+                |> String.replace_suffix(", instruction_updates", ""))
+            )
+          end)
+
+        tool ->
+          tool
+      end)
+    end
+
+    # Task 01a23500 stage 3 rewrote burrow_run's description for small local
+    # models (store and logs moved into its limitations, plus the reply-path
+    # sentence) and gave burrow_run_describe a `query` and a `matched` /
+    # `hint` result. The new contract is pinned in burrow_run_test.exs and
+    # docs_test.exs; restore main's values of ONLY those fields here so the
+    # byte oracle still covers every other field of every tool.
+    @main_burrow_run_description Enum.join(
+                                   [
+                                     "Run a short JavaScript program (QuickJS, ES2023) that calls your Burrow tools and returns one JSON result, instead of making many tool calls one by one.",
+                                     "1. Bindings: every tool you can call is a function on `burrow` (also bound as `suite`, the same object): `burrow.task_get({task_id})`; `burrow.canvas_create({...})`; `burrow.call(name, args)` takes any name.",
+                                     "2. Calls are synchronous: each returns the tool's data (the same JSON a direct call returns) or throws an Error with `kind`, `code` and `message`.",
+                                     "3. Thrown kinds: forbidden | tool_error | result_too_large | invalid_args | call_limit | store_error.",
+                                     "4. The last expression is the result (top-level `await` is allowed; a script that uses `return` runs as a function body). `inputs` is the JSON you pass.",
+                                     "5. `console.log` is captured (8 KB). There is no fetch, require, import(), timer or filesystem.",
+                                     "6. `store.get(key)`, `store.set(key, value, {ttl: seconds})`, `store.delete(key)`: JSON kept across runs of the same `session` (or runtime), 30 min by default, 6 h at most, ephemeral.",
+                                     "7. Limits: 50 tool calls, 64 MB memory, a CPU budget, 10 s wall (timeout_ms up to 30 s), a 100 KB result, 1 MB per inner result, 2 concurrent runs per runtime.",
+                                     "8. A failed run returns {ok: false, error: {kind, message}} with kind timeout | memory | fuel | call_limit | output_limit | script_error | forbidden.",
+                                     "9. Call burrow_run_describe first: with no arguments it lists your tools; with {tools: [names]} it returns their TypeScript argument and return types."
+                                   ],
+                                   "\n"
+                                 )
+    @main_burrow_run_limitations "No network, filesystem, modules, timers or setTimeout: `fetch`, `require` and `import()` fail with script_error. 50 tool calls per run (past that the run ends call_limit), 64 MB of memory, a CPU (fuel) budget and a 10 s wall limit (timeout_ms up to 30 s), a result of at most 100 KB of JSON, 1 MB per inner result. At most 2 concurrent runs per runtime and 8 per node; a run over the cap is refused with code concurrency_limit, not queued. A script can only call the tools your runtime may call; burrow_run cannot call itself. The script, inputs and result are never stored; the ledger keeps the script's sha256 and length."
+    @main_describe_description "TypeScript declarations of the tools a burrow_run script can call: exactly your runtime's tools, no others. With no arguments, an index (one line per tool, grouped by bundle). With `tools` and/or `bundle`, declarations for those tools: argument types and return types (where the tool declares a return schema). Types only by default, with one summary line per tool; `detail: \"full\"` adds limitations and usage prose."
+    @main_describe_returns "{docs, tools, not_available, bundles}: `docs` is the declaration text; `tools` the names it covers; `not_available` the requested names you cannot call; `bundles` your bundles."
+    @main_describe_when_to_use "Before writing a burrow_run script: read the index once, then fetch types for the few tools the script will call."
+
+    # Task 01a23daf stage 2: meeting_create's retired `slug` parameter and
+    # its limitations as they stand on main, restored before the digest.
+    @main_meeting_create_slug %{
+      type: "string",
+      required: false,
+      description:
+        "URL-friendly slug, unique per project. Auto-generated from the name (with a numeric suffix on collision) when omitted."
+    }
+    @main_meeting_create_limitations "Requires a valid project_id and name. If an explicit slug collides with an existing meeting in the project, a clean changeset error is returned (auto-generated slugs are de-duplicated instead). The intended-time pair is all-or-nothing: supply both scheduled_start_at and scheduled_end_at or neither, with the end strictly after the start; a malformed or half-supplied pair is refused rather than dropped, and creates no meeting."
+
+    # Task 01a23eab stage 2: main's task_complete returns/limitations, restored
+    # after the new text is pinned so the frozen oracle covers every other byte.
+    @main_task_complete_returns "%{task_id, status: \"done\", updated_at, previous_updated_at} \u2014 `previous_updated_at` is the `updated_at` the row held BEFORE this call, so a caller that passed no base can still see which revision it completed over. The status transition is RECORDED AGAINST THE CALLING AGENT: the resulting `task_phase_transitions` row carries `via: \"mcp_task_complete\"` and, when the call context carries an `agent_id`, `actor_kind: \"agent\"` with `actor_id` set to that id and `actor_label: \"agent\"`. The via is deliberately distinct from task_update's `\"mcp_task_update\"` so an agent ruling its own gate delivered is distinguishable from the same agent editing status."
+    @main_task_complete_limitations "`base_updated_at` GUARDS THE STATUS WRITE, WHICH IS THE ONLY WRITE THIS TOOL MAKES \u2014 so when it is supplied and the row has advanced, nothing at all happens: the status stays as it was and no `task_phase_transitions` row is written. An unparseable base is rejected before any write. Without it this tool is last-write-wins, unchanged. Task must exist and allow transition to done status. Attribution scope: this stamps the status write that this tool makes, and nothing else — it does not resolve, evaluate or hide any validation, so a `done` task can sit beside a still-`pending` gate. When the call context carries NO `agent_id`, the actor falls back to the bare `:agent` atom, which `TransitionActor.normalize/1` does not match and therefore records as `actor_kind: \"unknown\"`, `actor_id: nil`, `actor_label: nil` — `via` is still `\"mcp_task_complete\"`, so the row reads as \"known code path, caller not identifiable\" rather than \"not captured\"."
+
+    defp with_main_code_mode(definitions) do
+      Enum.map(definitions, fn
+        %{name: "burrow_run"} = tool ->
+          %{
+            tool
+            | description: @main_burrow_run_description,
+              limitations: @main_burrow_run_limitations
+          }
+
+        %{name: "burrow_run_describe"} = tool ->
+          assert %{type: "string", required: false} = tool.parameters.query
+
+          schema =
+            tool.returns_schema
+            |> update_in(["properties"], &Map.drop(&1, ["matched", "hint"]))
+            |> update_in(["required"], &List.delete(&1, "matched"))
+
+          %{
+            tool
+            | description: @main_describe_description,
+              parameters: Map.delete(tool.parameters, :query),
+              returns: @main_describe_returns,
+              when_to_use: @main_describe_when_to_use,
+              returns_schema: schema
+          }
+
+        tool ->
+          tool
+      end)
+    end
 
     defp digest(term),
       do:
@@ -1022,21 +1283,27 @@ defmodule Platform.ExtensionsTest do
     test "tool_definitions/0 is main's flag-off list, name for name and byte for byte" do
       defs = ToolSurface.tool_definitions()
 
-      # Calendar task 01a16991 adds two owner-grant tools. Pin their contract
-      # explicitly and retain the existing byte oracle for every older tool.
+      # Calendar task 01a16991 adds two owner-grant tools, and task 01a1b8a5
+      # stage 3 the write-free calendar_draft. Pin their contract explicitly
+      # and retain the existing byte oracle for every older tool.
       {calendar, defs} =
-        Enum.split_with(defs, &(&1.name in ["calendar_list", "calendar_propose"]))
+        Enum.split_with(
+          defs,
+          &(&1.name in ["calendar_list", "calendar_propose", "calendar_draft"])
+        )
 
       assert Enum.map(calendar, &{&1.name, &1.bundle}) == [
                {"calendar_list", "context_read"},
-               {"calendar_propose", "context_read"}
+               {"calendar_propose", "context_read"},
+               {"calendar_draft", "context_read"}
              ]
 
       by_name = Map.new(calendar, &{&1.name, &1})
 
       for {name, required} <- [
             {"calendar_list", ~w(owner_id from to)a},
-            {"calendar_propose", ~w(owner_id operation attributes request_key)a}
+            {"calendar_propose", ~w(owner_id operation attributes request_key)a},
+            {"calendar_draft", ~w(owner_id request_key time_zone)a}
           ] do
         actual =
           for {key, parameter} <- by_name[name].parameters, parameter[:required] == true, do: key
@@ -1079,18 +1346,101 @@ defmodule Platform.ExtensionsTest do
 
       # Task 01a17f00 stage 2 adds authenticated completion tools. Pin these
       # explicitly while preserving the frozen byte oracle for existing tools.
+      # `meeting_summary_complete` (the delegated-summary return path) is
+      # additive in the same way, and so is `design_critique_complete` (the
+      # native Designer's critique return path, task 01a1eb2f).
       {completion, defs} =
-        Enum.split_with(defs, &(&1.name in ["meeting_scribe_complete", "meeting_triage_file"]))
+        Enum.split_with(
+          defs,
+          &(&1.name in [
+              "meeting_scribe_complete",
+              "meeting_triage_file",
+              "meeting_summary_complete",
+              "design_critique_complete"
+            ])
+        )
 
       assert Enum.map(completion, &{&1.name, &1.bundle}) == [
+               {"design_critique_complete", "review"},
                {"meeting_scribe_complete", "meetings"},
-               {"meeting_triage_file", "meetings"}
+               {"meeting_triage_file", "meetings"},
+               {"meeting_summary_complete", "meetings"}
              ]
 
-      {extra, legacy} =
-        Enum.split_with(defs, &(&1.bundle in ["access", "admin", "voice_ask"]))
+      # Task 01a23daf stage 2 retires meeting_create's `slug` parameter and
+      # rewrites its limitations. Pin the new shape, then restore main's two
+      # fields so the frozen oracle still covers every other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "meeting_create"} = tool ->
+            refute Map.has_key?(tool.parameters, :slug)
+            assert tool.limitations =~ "slug_not_accepted"
 
+            %{
+              tool
+              | parameters: Map.put(tool.parameters, :slug, @main_meeting_create_slug),
+                limitations: @main_meeting_create_limitations
+            }
+
+          tool ->
+            tool
+        end)
+
+      # Task 01a23eab stage 2 moves task_complete onto Tasks.complete_task/3
+      # and rewrites its returns and limitations. Pin the new text, then
+      # restore main's two fields so the frozen oracle still covers every
+      # other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "task_complete"} = tool ->
+            assert tool.returns =~ "previous_updated_at, left, leases_released}"
+            assert tool.limitations =~ "AND THE LEFT STAMPS SHARE ITS TRANSACTION"
+            assert tool.limitations =~ "does NOT pass any validation"
+            assert tool.limitations =~ "gains `evidence.left`"
+            refute tool.limitations =~ "THE ONLY WRITE THIS TOOL MAKES"
+
+            %{
+              tool
+              | returns: @main_task_complete_returns,
+                limitations: @main_task_complete_limitations
+            }
+
+          tool ->
+            tool
+        end)
+
+      # Task 01a26674 stage 3 adds the `plugin` deploy strategy to
+      # project_update's deploy_config description. Pin the new text, then
+      # restore main's so the frozen oracle still covers every other byte.
+      defs =
+        Enum.map(defs, fn
+          %{name: "project_update"} = tool ->
+            description = tool.parameters.deploy_config.description
+            assert description =~ "skill_driven, manual, project_files, plugin."
+
+            main_description =
+              String.replace(
+                description,
+                "project_files, plugin.",
+                "project_files."
+              )
+
+            put_in(tool.parameters.deploy_config.description, main_description)
+
+          tool ->
+            tool
+        end)
+
+      {extra, legacy} =
+        Enum.split_with(defs, &(&1.bundle in ["access", "admin", "voice_ask", "plugins"]))
+
+      {plugins, extra} = Enum.split_with(extra, &(&1.bundle == "plugins"))
       {voice_ask, extra} = Enum.split_with(extra, &(&1.bundle == "voice_ask"))
+
+      # Task 01a241aa stage 4: the `plugins` bundle, additive like `admin`.
+      assert Enum.map(plugins, & &1.name) ==
+               ~w(plugin_list plugin_read_file plugin_write_file plugin_delete_file plugin_load plugin_unload)
+
       {access, admin} = Enum.split_with(extra, &(&1.bundle == "access"))
 
       # Task 01a17b10 stage 4: the `voice_ask` bundle, additive like `admin`.
@@ -1107,7 +1457,13 @@ defmodule Platform.ExtensionsTest do
       assert Enum.map(legacy, &{&1.name, &1.bundle}) == @main_tool_names_off
       # canvas_create embeds the kind union. Strip only the two additive
       # consent-card properties, preserving the legacy definition oracle.
-      assert digest(legacy_kind_props(legacy)) == @main_tool_digest_off
+      assert [
+               digest(without_learned_shapes(legacy_kind_props(with_main_code_mode(legacy)))),
+               digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
+             ] == [
+               @main_tool_digest_off,
+               "cdb0f8f814f543b07293af72f2b9caa80d3675f59ff756f974d06bd4669300f0"
+             ]
     end
 
     test "bundles, kinds, metrics, surfaces and rail are main's minus the module's entries" do
@@ -1147,8 +1503,37 @@ defmodule Platform.ExtensionsTest do
         |> update_in(text_path, &Map.delete(&1, "principal_id"))
         |> update_in(action_path, &Map.delete(&1, "disabled"))
 
-      assert digest(summaries) == @main_kinds_summaries_digest_off
-      assert digest(legacy_schemas) == @main_kinds_tool_schemas_digest_off
+      assert {digest(summaries), digest(legacy_schemas)} ==
+               {@main_kinds_summaries_digest_off, @main_kinds_tool_schemas_digest_off}
     end
+  end
+
+  defmodule BadBriefingSection do
+    def briefing_sections, do: [%{key: "Bad Key"}]
+    defdelegate mcp_tool_bundles(), to: Platform.FixtureExtension
+    defdelegate runtime_channel_events(), to: Platform.FixtureExtension
+    defdelegate canvas_kinds(), to: Platform.FixtureExtension
+    defdelegate experiment_surfaces(), to: Platform.FixtureExtension
+    defdelegate experiment_metrics(), to: Platform.FixtureExtension
+  end
+
+  test "briefing sections are optional, listed live and validate their keys" do
+    assert {:briefing_sections, 0} in Platform.Extension.behaviour_info(:optional_callbacks)
+    FixtureExtension.register([])
+    assert Extensions.briefing_sections() == []
+    FixtureExtension.register([FixtureExtension.Twin])
+    assert Extensions.briefing_sections() == []
+    FixtureExtension.register()
+    assert [%{key: "fixture"}] = Extensions.briefing_sections()
+    FixtureExtension.register([FixtureExtension, FixtureExtension])
+    assert {:error, errors} = Extensions.validate()
+    assert Enum.any?(errors, &String.contains?(&1, "briefing section key"))
+    FixtureExtension.register([BadBriefingSection])
+    assert {:error, errors} = Extensions.validate()
+
+    assert Enum.any?(
+             errors,
+             &(String.contains?(&1, "Bad Key") and String.contains?(&1, "BadBriefingSection"))
+           )
   end
 end

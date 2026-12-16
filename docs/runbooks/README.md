@@ -37,3 +37,15 @@ rollback, verification.
   — Two dev installs on the test-rig host pair, share a channel, exchange messages both
   ways, catch up after one goes offline and stop after a unilateral revoke
   (ADR 0054, task `01a199b2`). States where the catch-up cursor lives.
+- [`installer-postgres-image-upgrade.md`](installer-postgres-image-upgrade.md)
+  — Move an installer-rendered install's `core-postgres` to a new pg16 digest
+  on purpose: registry-read digest, backup and restore drill, C library and
+  collation-version check, `REINDEX` and `REFRESH COLLATION VERSION`
+  (task `01a2557e`). Why the image is pinned, and why an existing install
+  keeps its running database image (with one notice) until this is done.
+- [`installer-updater-refresh.md`](installer-updater-refresh.md)
+  — Move an existing install onto a current host updater once: fetch
+  `bootstrap.sh` at a named core commit and check its sha256 (never pull the
+  image for it), dry run, apply, read `updater.version` and `last_prune`
+  (task `01a25c59`). How the render's updater stub and self-update interact
+  with it, and what to do on a 100% full disk.

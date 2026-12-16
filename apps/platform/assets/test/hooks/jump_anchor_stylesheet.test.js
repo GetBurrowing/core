@@ -218,7 +218,7 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
     expect(hover.some((r) => r.selector.includes(":focus-visible"))).toBe(true);
   });
 
-  it("the shared 1023.98px breakpoint survives, and governs only the bottom nav and its clearance", () => {
+  it("the shared 1023.98px breakpoint governs phone composer, mentions and bottom-nav clearance", () => {
     // NOT "zero occurrences of 1023.98". It is the shared mobile breakpoint and
     // deleting it would break an unrelated live rule. What matters is that no
     // occurrence of it reaches a `.chat-jump` selector — which the media-query
@@ -245,6 +245,10 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
     // rule. Send feel "4g" adds the phone disc's flash and ring inset.
     // Still no `.chat-jump` selector.
     expect(gated.map((r) => r.selector)).toEqual([
+      // Mobile mention capping shares this breakpoint; the jump chip still
+      // has no breakpoint-specific selector. (The reply list's fixed
+      // anchoring is no longer gated: it applies at every width.)
+      "#compose-form > .mention-list:not(.mention-list--pick) .mention-list-box",
       ".compose-input-area",
       ":root .compose-input-area .compose-pill-bar",
       ".compose-input-area .compose-pill-bar:not(:focus-within)",
@@ -278,8 +282,10 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
       // Task 01a1557b stage 3: inside the iOS app the clearance tracks the
       // native tab bar, and the hide rules restate the drop to 0. Still the
       // bottom nav's clearance, still no `.chat-jump` selector.
-      ":root[data-native-tab-bar]:has([data-bottom-rail])",
-      ':root[data-native-tab-bar]:has([data-bottom-rail]):has([phx-hook="ComposeInput"]:focus),\n  :root[data-native-tab-bar]:has([data-bottom-rail]):has([data-fullscreen-viewer]),\n  :root[data-native-tab-bar]:has([data-bottom-rail]):has([data-in-call])',
+      ":root[data-native-tab-bar]:has([data-bottom-rail]:not([data-web-tabs]))",
+      // Task 01a1ecb3 stage 1: a focused Goals field ([data-hides-tab-bar])
+      // hides the native tab bar as a focused composer does.
+      ':root[data-native-tab-bar]:has([data-bottom-rail]):has([phx-hook="ComposeInput"]:focus),\n  :root[data-native-tab-bar]:has([data-bottom-rail]):has([data-hides-tab-bar]:focus),\n  :root[data-native-tab-bar]:has([data-bottom-rail]):has([data-fullscreen-viewer]),\n  :root[data-native-tab-bar]:has([data-bottom-rail]):has([data-in-call]:not(.hidden))',
       ".compose-input-area",
       ".sheet-panel .compose-input-area",
       ".clears-tab-bar",
@@ -292,5 +298,30 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
     const token = gated.find((r) => r.selector === ":root:has([data-bottom-rail])");
     expect(token.body).toContain("--bottom-nav-height");
     expect(gated.every((r) => !r.selector.includes(".chat-jump"))).toBe(true);
+  });
+});
+
+// Regression (2026-11-12, "the cut off tagging"): the reply's @mention list
+// lives inside #chat-message-scroller (overflow: auto). Absolutely
+// positioned, the scroller clipped its top rows at >=1024px. It must be
+// fixed at EVERY width, opening upward from the field (translateY(-100%)).
+describe("app.css — the reply @mention list escapes the scroller at every width", () => {
+  it("is position: fixed and translated above the field, outside any @media", () => {
+    const rules = parseRules(readSource()).filter(
+      (r) => r.selector === ".thread-field-box .mention-list",
+    );
+    expect(rules.length).toBeGreaterThan(0);
+    expect(rules.every((r) => !inMedia(r))).toBe(true);
+    const body = rules.map((r) => r.body).join("\n");
+    expect(body).toMatch(/position:\s*fixed/);
+    expect(body).toMatch(/transform:\s*translateY\(-100%\)/);
+    expect(body).not.toMatch(/position:\s*absolute/);
+  });
+
+  it("lifts the focused row's transform at every width (fixed needs no transformed ancestor)", () => {
+    const rules = parseRules(readSource()).filter(
+      (r) => r.selector === ".message-row-inner:has(.thread-input:focus)",
+    );
+    expect(rules.some((r) => !inMedia(r) && /transform:\s*none/.test(r.body))).toBe(true);
   });
 });

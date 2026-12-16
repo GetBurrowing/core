@@ -79,7 +79,7 @@ defmodule PlatformWeb.ControlCenter.NativeLoginLiveTest do
         host_loop(test, pane)
       end)
 
-    :ok = Reconciler.host_joined(pid, %{"profile" => "contained"})
+    :ok = Reconciler.host_joined(pid, %{"profile" => "contained", "features" => ["claude_login"]})
     pid
   end
 
@@ -125,7 +125,7 @@ defmodule PlatformWeb.ControlCenter.NativeLoginLiveTest do
   # ── The login steps ───────────────────────────────────────────────
 
   describe "needs login" do
-    test "the login steps replace the files area; subscription is not available", %{
+    test "the login steps replace the files area; the plan sign-in is the agent's own page", %{
       conn: conn,
       owner: owner
     } do
@@ -137,7 +137,14 @@ defmodule PlatformWeb.ControlCenter.NativeLoginLiveTest do
 
       assert has_element?(view, "#native-login h2", "Log Ada in to Claude")
       refute has_element?(view, "#native-files")
-      assert has_element?(view, "#native-login-subscription", "Not available yet")
+      # Issue #405: any Claude Code agent signs in with a plan on its own page.
+      assert has_element?(
+               view,
+               ~s{#native-login-subscription a[href="/control/#{agent.slug}/claude-login"]},
+               "Sign in to Claude"
+             )
+
+      refute html =~ "Not available yet"
       assert has_element?(view, "#native-login", "Use an Anthropic API key")
       assert has_element?(view, "#native-api-key-form label", "API key")
 

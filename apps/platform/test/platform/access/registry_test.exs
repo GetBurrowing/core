@@ -41,12 +41,19 @@ defmodule Platform.Access.RegistryTest do
   @destinationless_entries [:activity]
 
   defp entry_keys,
-    do: Enum.map(Registry.rail_entries(), & &1.key) -- (@destinationless_entries ++ games_off())
+    do:
+      Enum.map(Registry.rail_entries(), & &1.key) --
+        (@destinationless_entries ++ games_off() ++ locations_off())
 
   # `:games` (task 01a1557a-efdd stage 1) is a destination only while an
   # extension registers the game_stream kind (its `enabled?`, as Mail's is
   # `:mail_enabled`); its registry entry is declared regardless.
   defp games_off, do: if(Platform.Files.Browser.games_enabled?(), do: [], else: [:games])
+
+  # `:locations` (task 01a23287 stage 5) is a destination only on a rollup
+  # headquarters install (its `enabled?` is `Platform.Rollup.Link.parent?/0`);
+  # its registry entry is declared regardless, like `:games`.
+  defp locations_off, do: if(Platform.Rollup.Link.parent?(), do: [], else: [:locations])
 
   describe "core registry (no extensions)" do
     setup do
@@ -141,9 +148,10 @@ defmodule Platform.Access.RegistryTest do
 
       assert Registry.install_level_permissions() == ["install.admin"]
       # `admin.use` (task 01a17b10 stage 3): the `admin` MCP bundle, held only
-      # through the root-admin rule, like the other two.
+      # through the root-admin rule, like the other two. `plugins.manage`
+      # (task 01a241aa stage 4): the `plugins` MCP bundle, the same way.
       assert Enum.sort(Registry.module_admin_permissions()) ==
-               ["admin.use", "prompts.manage", "tasks.manage"]
+               ["admin.use", "plugins.manage", "prompts.manage", "tasks.manage"]
     end
 
     test "org visibility is the one derived permission (stage 2)" do

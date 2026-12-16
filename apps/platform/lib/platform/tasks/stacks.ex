@@ -5008,24 +5008,21 @@ defmodule Platform.Tasks.Stacks do
   @doc """
   Resolve the planning-phase assignee for a stack member.
 
-  Returns `{assignee_id, assignee_type}`, resolved in this order:
-
-    1. `Platform.Tasks.assignee_for_phase(member, "planning")` — which
-       already folds in the top-level `assignee_id`/`assignee_type`
-       fallback, so this must not be reimplemented here.
-    2. `stack_assignee_for_phase(stack, "planning")` — the stack-level
-       ADR-0041 default, used only when the task resolves to `{nil, nil}`.
-    3. `{nil, nil}` when neither supplies one.
+  Returns `{assignee_id, assignee_type}`: the projection of
+  `Platform.Tasks.resolve_phase_assignee(member, "planning", stack: stack)`,
+  which owns the order (per-phase slot, then the top-level assignee, then
+  the stack-level ADR-0041 default from `stack_assignee_for_phase/2`, then
+  `{nil, nil}`). The order must not be reimplemented here.
   """
   @spec resolve_planning_assignee(Task.t(), Stack.t() | nil) ::
           {String.t() | nil, String.t() | nil}
   def resolve_planning_assignee(member, stack \\ nil)
 
   def resolve_planning_assignee(%Task{} = member, stack) do
-    case Tasks.assignee_for_phase(member, "planning") do
-      {nil, nil} -> stack_assignee_for_phase(stack, "planning")
-      pair -> pair
-    end
+    %{assignee_id: id, assignee_type: type} =
+      Tasks.resolve_phase_assignee(member, "planning", stack: stack)
+
+    {id, type}
   end
 
   def resolve_planning_assignee(_, _), do: {nil, nil}

@@ -24,11 +24,15 @@
 # not "known-red", and borrowing either label to gain excludability is the lie
 # both moduledocs forbid. CI runs `mix test --include slow`, so excluding here
 # shortens the LOCAL default only; nothing stops running where it is enforced.
+# `:plugin_dir` (task 01a241aa stage 5) runs a runtime plugin's own tests
+# from the folder named by the `PLUGIN_DIR` env var; it has nothing to run
+# without one, so it is opt-in (`--include plugin_dir`), not a registry entry.
 ExUnit.start(
   exclude:
     Platform.TestQuarantine.excluded_tags() ++
       Platform.PendingFix.excluded_tags() ++
-      Platform.SlowTests.excluded_tags() ++ Platform.IsolatedBeamTests.excluded_tags()
+      Platform.SlowTests.excluded_tags() ++
+      Platform.IsolatedBeamTests.excluded_tags() ++ [:plugin_dir]
 )
 
 # Task 01a17ac3: on CI, print the 100 slowest tests and 50 slowest modules at
@@ -232,8 +236,12 @@ if Process.whereis(Platform.Repo) do
       "priv/repo/migrations/20260921190000_add_color_lightness_to_orgs.exs"
     ])
 
-  Code.require_file(color_migration_path)
-  color_migration = Platform.Repo.Migrations.AddColorLightnessToOrgs
+  # On a database that has just been created, `prepare_test_database/0` has just run
+  # this very migration, so its module is already in memory. Requiring the file
+  # again redefines the module (a compiler warning, an error under
+  # `--warnings-as-errors`). Load the file only when nothing has loaded it.
+  color_migration = Module.concat(Platform.Repo.Migrations, AddColorLightnessToOrgs)
+  unless Code.ensure_loaded?(color_migration), do: Code.require_file(color_migration_path)
 
   # The migration keys the shipped tenant rows by slug digest; the seeded
   # tenants above carry placeholder slugs, so relabel the rows onto them.

@@ -16,6 +16,8 @@ defmodule Platform.Prototypes.Tools do
   alias Platform.Chat.Attachments.ToolHandlers, as: AttachmentHandlers
   alias Platform.Prototypes
   alias Platform.Prototypes.Prototype
+  alias Platform.Prototypes.Storage
+  alias Platform.Prototypes.Version
   alias Platform.Tenancy
 
   @spec execute(String.t(), map(), map()) :: {:ok, map()} | {:error, map()}
@@ -79,6 +81,17 @@ defmodule Platform.Prototypes.Tools do
     end
   end
 
+  def execute("prototype_files", args, context) do
+    with {:ok, prototype} <- fetch_in_scope(args, context),
+         {:ok, number} <- optional_integer(args, "version", prototype.latest_version),
+         {:ok, version} <- fetch_live_version(prototype, number) do
+      case blank_to_nil(Map.get(args, "path")) do
+        nil -> {:ok, file_list(prototype, version)}
+        path -> read_file(prototype, version, path)
+      end
+    end
+  end
+
   def execute("prototype_rollback", args, context) do
     with {:ok, agent_id} <- agent_id(context),
          {:ok, prototype} <- fetch_in_scope(args, context),
@@ -102,6 +115,86 @@ defmodule Platform.Prototypes.Tools do
 
   def execute(tool, _args, _context),
     do: error(:unknown_tool, "unknown prototype tool #{inspect(tool)}")
+
+  # ── Source reads (prototype_files) ─────────────────────────────────────
+
+  # Files whose bytes are returned as text; anything else is metadata only.
+  @text_extensions ~w(.html .htm .js .mjs .css .json .svg .md)
+  # Stated in the tool's `limitations`; keep the two in step.
+  @text_cap_bytes 200_000
+
+  @doc false
+  def text_cap_bytes, do: @text_cap_bytes
+
+  defp fetch_live_version(prototype, number) do
+    case is_integer(number) && Prototypes.get_live_version(prototype.id, number) do
+      %Version{} = v -> {:ok, v}
+      _ -> error(:not_found, "prototype #{prototype.id} version #{inspect(number)} not found")
+    end
+  end
+
+  defp file_list(prototype, version) do
+    files =
+      Enum.map(version.manifest, fn f ->
+        %{path: f["path"], bytes: f["byte_size"], content_type: f["content_type"]}
+      end)
+
+    %{
+      prototype_id: prototype.id,
+      version: version.version,
+      entry_path: version.entry_path,
+      files: files,
+      total: length(files),
+      has_more: false
+    }
+  end
+
+  defp read_file(prototype, version, path) do
+    case Version.file(version, path) do
+      %{} = entry ->
+        meta = %{
+          prototype_id: prototype.id,
+          version: version.version,
+          path: entry["path"],
+          bytes: entry["byte_size"],
+          content_type: entry["content_type"]
+        }
+
+        if text_file?(path), do: read_text(meta, entry), else: {:ok, binary_meta(meta)}
+
+      nil ->
+        error(:not_found, "prototype #{prototype.id} version #{version.version} has no #{path}")
+    end
+  end
+
+  defp binary_meta(meta), do: Map.merge(meta, %{text: false, content: nil, truncated: false})
+
+  defp read_text(meta, %{"storage_key" => key}) when is_binary(key) do
+    case Storage.read(key) do
+      {:ok, bytes} ->
+        {content, truncated} = cap_text(bytes)
+        {:ok, Map.merge(meta, %{text: true, content: content, truncated: truncated})}
+
+      {:error, _} ->
+        error(:storage_failed, "could not read #{meta.path}")
+    end
+  end
+
+  defp read_text(meta, _entry), do: error(:storage_failed, "could not read #{meta.path}")
+
+  defp text_file?(path), do: String.downcase(Path.extname(path)) in @text_extensions
+
+  defp cap_text(bytes) when byte_size(bytes) <= @text_cap_bytes, do: {bytes, false}
+
+  defp cap_text(bytes), do: {valid_prefix(binary_part(bytes, 0, @text_cap_bytes)), true}
+
+  # Drop at most three trailing bytes so a cut through a UTF-8 sequence does
+  # not return an invalid string.
+  defp valid_prefix(bin, dropped \\ 0) do
+    if String.valid?(bin) or dropped == 3 or bin == "",
+      do: bin,
+      else: valid_prefix(binary_part(bin, 0, byte_size(bin) - 1), dropped + 1)
+  end
 
   # ── Target resolution ──────────────────────────────────────────────────
 
@@ -262,6 +355,13 @@ defmodule Platform.Prototypes.Tools do
 
       _ ->
         error(:invalid_argument, "missing or invalid #{inspect(key)} (integer)")
+    end
+  end
+
+  defp optional_integer(args, key, default) do
+    case Map.get(args, key) do
+      nil -> {:ok, default}
+      _ -> require_integer(args, key)
     end
   end
 

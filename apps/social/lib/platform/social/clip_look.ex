@@ -21,7 +21,7 @@ defmodule Platform.Social.ClipLook do
   Read from htc-clip-tool 5896057 (clip 0.9.0):
   `clip-agent/src/clip_agent/config.py` `CaptionConfig`, `ReframeConfig`,
   `AudioConfig`; `captions.py` `HOOK_TITLE_FONT`; and
-  `profiles/how-to-computer.toml`, which extends `podcast`. MusicConfig is verified
+  the built-in show profile, which extends `podcast`. MusicConfig is verified
   from upstream 82ef513; older installs with the same 0.9.0 version lack it, so the
   canonical runner checks the music.enabled configuration contract before use.
 

@@ -59,11 +59,6 @@ defmodule Mix.Tasks.Responsibilities.PromptAudit do
 
   @shortdoc "Audit every responsibility's declared prompt template against the templates table."
 
-  # `trigger_kind` values that fire with nobody watching. Kept as a list
-  # rather than `== "cron"` so a future unattended trigger is a one-word
-  # change at the place the rule is stated.
-  @unattended_triggers ~w(cron)
-
   @impl true
   def run(_args) do
     {:ok, _} = Application.ensure_all_started(:platform)
@@ -118,7 +113,8 @@ defmodule Mix.Tasks.Responsibilities.PromptAudit do
   @spec failing_entries([map()]) :: [map()]
   def failing_entries(entries) when is_list(entries) do
     Enum.filter(entries, fn entry ->
-      entry.trigger_kind in @unattended_triggers and verdict(entry) in ["MISSING", "BLANK"]
+      Responsibilities.unattended_trigger?(entry.trigger_kind) and
+        verdict(entry) in ["MISSING", "BLANK"]
     end)
   end
 

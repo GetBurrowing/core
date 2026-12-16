@@ -79,7 +79,10 @@ defmodule PlatformWeb.SocialClipsReviewPhoneTest do
   defp selected?(child, clip),
     do: has_element?(child, "[data-role='clips-bay'][data-clip-id='#{clip.id}']")
 
-  test "the bottom bar carries Reject and Approve with the desktop rules", %{conn: conn, w: w} do
+  test "the bottom bar carries Reject and Create drafts with the desktop rules", %{
+    conn: conn,
+    w: w
+  } do
     clip = clip!(w, "Phone decide")
     child = open(conn, w.approver)
 
@@ -100,8 +103,8 @@ defmodule PlatformWeb.SocialClipsReviewPhoneTest do
 
     assert has_element?(
              child,
-             "#{pbar} [data-role='clips-pbar-approve'].btn.btn-primary.btn-lg:not([disabled])",
-             "Approve and publish"
+             "#{pbar} [data-role='clips-pbar-draft'].btn.btn-primary.btn-lg:not([disabled])",
+             "Create drafts"
            )
 
     # A note enables Reject (no title), like the desktop footer.
@@ -112,20 +115,49 @@ defmodule PlatformWeb.SocialClipsReviewPhoneTest do
     assert has_element?(child, "[data-role='clips-pbar-reject']:not([disabled]):not([title])")
     assert has_element?(child, "[data-role='clip-reject']:not([disabled])")
 
-    # No platform: "Pick a platform", disabled, on both.
+    # No platform: still "Create drafts", disabled, on both.
     for p <- ~w(instagram youtube),
         do: bay(child) |> render_click("toggle_platform", %{"platform" => p})
 
-    assert has_element?(child, "[data-role='clips-pbar-approve'][disabled]", "Pick a platform")
-    assert has_element?(child, "[data-role='clip-approve'][disabled]", "Pick a platform")
+    assert has_element?(child, "[data-role='clips-pbar-draft'][disabled]", "Create drafts")
+    assert has_element?(child, "[data-role='clip-draft'][disabled]", "Create drafts")
 
-    # The bar fires the same approve event as the desktop button.
+    # The phone bar says what to do first (the switches are the chips under
+    # the title) and why Reject is only waiting for a note.
+    assert has_element?(
+             child,
+             "[data-role='clips-pbar'] [data-role='clips-pbar-why']",
+             "First switch on where this should post, using the buttons under the title."
+           )
+
+    refute has_element?(child, "[data-role='clips-pbar-reject-why']")
+
+    # The bar fires the same draft event as the desktop button.
     bay(child) |> render_click("toggle_platform", %{"platform" => "youtube"})
-    child |> element("[data-role='clips-pbar-approve']") |> render_click()
+    child |> element("[data-role='clips-pbar-draft']") |> render_click()
 
     assert %{review_status: "approved"} = Repo.reload!(clip)
-    assert has_element?(child, "[data-role='clip-toast'][data-kind='approved']")
+    assert has_element?(child, "[data-role='clip-toast'][data-kind='drafted']")
     refute has_element?(child, "[data-role='clips-pbar']")
+  end
+
+  test "the bottom bar says to write a note while Reject is greyed", %{conn: conn, w: w} do
+    clip!(w, "Phone note hint")
+    child = open(conn, w.approver)
+
+    assert has_element?(
+             child,
+             "[data-role='clips-pbar'] [data-role='clips-pbar-reject-why']",
+             "To reject, write a note first."
+           )
+
+    refute has_element?(child, "[data-role='clips-pbar-why']")
+
+    child
+    |> form("[data-role='clips-details'] form[phx-change='note']")
+    |> render_change(%{"note" => "too long"})
+
+    refute has_element?(child, "[data-role='clips-pbar-reject-why']")
   end
 
   test "the bottom bar's Reject fires the desktop reject", %{conn: conn, w: w} do
@@ -149,7 +181,7 @@ defmodule PlatformWeb.SocialClipsReviewPhoneTest do
 
     assert has_element?(child, "[data-role='clips-details']")
     refute has_element?(child, "[data-role='clips-pbar']")
-    refute has_element?(child, "[data-role='clips-pbar-approve']")
+    refute has_element?(child, "[data-role='clips-pbar-draft']")
     refute has_element?(child, "[data-role='clips-pbar-reject']")
     refute has_element?(child, "[data-role='clip-platform-chip']:not([disabled])")
   end

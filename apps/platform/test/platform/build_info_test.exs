@@ -58,6 +58,27 @@ defmodule Platform.BuildInfoTest do
     end
   end
 
+  # Task 01a27828 stage 4: the agent-host tree the release was built beside.
+  describe "agent_host_tree/0" do
+    setup do
+      on_exit(fn -> Application.delete_env(:platform, :agent_host_tree) end)
+    end
+
+    test "the app-env seam wins and is tracked when it changes" do
+      Application.put_env(:platform, :agent_host_tree, @sha_a)
+      assert BuildInfo.agent_host_tree() == @sha_a
+      Application.put_env(:platform, :agent_host_tree, @sha_b)
+      assert BuildInfo.agent_host_tree() == @sha_b
+    end
+
+    test "falls back to priv/agent_host_tree, unknown when the test env ships none" do
+      Application.delete_env(:platform, :agent_host_tree)
+      path = Application.app_dir(:platform, "priv/agent_host_tree")
+      refute File.exists?(path), "test env unexpectedly ships priv/agent_host_tree"
+      assert BuildInfo.agent_host_tree() == "unknown"
+    end
+  end
+
   describe "Dockerfile ordering guard" do
     test "ARG GIT_SHA precedes the priv/build_commit write, which precedes mix release" do
       lines = @dockerfile |> File.read!() |> String.split("\n")

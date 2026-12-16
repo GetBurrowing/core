@@ -37,12 +37,19 @@ defmodule Platform.Updates do
   # status.json is a few hundred bytes; anything past this is not the updater's.
   @max_status_bytes 65_536
 
-  # stage 1's last_result enum, verbatim.
+  # stage 1's last_result enum, verbatim, plus `low_disk` (task 01a25c59
+  # stage 3: the updater refused a pull below its free-disk floor).
   @last_results ~w(never_run ok up_to_date skipped_bad_digest no_release_on_channel
                    deferred_meeting_live held_irreversible rolled_back rollback_failed
-                   failed_rollback_blocked pinned not_pinnable refused checked)
+                   failed_rollback_blocked pinned not_pinnable refused checked low_disk)
 
-  @channels ~w(stable edge pinned)
+  @channels ~w(stable edge candidate pinned)
+
+  # The updater's `agent_host.result` enum (task 01a27828 stages 2-3,
+  # burrow_update.py `refresh_agent_host`), verbatim.
+  @agent_host_results ~w(no_label current skipped_bad_tree no_image low_disk image_missing
+                         pull_failed tree_mismatch tools_failed copy_failed refreshed
+                         rolled_back rollback_failed failed)
 
   @actions %{check: "check", update: "update", rollback: "rollback"}
 
@@ -59,6 +66,25 @@ defmodule Platform.Updates do
           pending_irreversible: [String.t()] | nil,
           last_request:
             %{request_id: String.t() | nil, result: String.t() | nil, reason: String.t() | nil}
+            | nil,
+          disk:
+            %{
+              free_bytes: non_neg_integer() | nil,
+              floor_bytes: non_neg_integer() | nil,
+              low: boolean() | nil
+            }
+            | nil,
+          updater: %{version: non_neg_integer() | nil, error: String.t() | nil} | nil,
+          agent_host:
+            %{
+              result: String.t() | nil,
+              tree: String.t() | nil,
+              refreshed_at: String.t() | nil,
+              setup_rewritten: boolean() | nil,
+              agents_restart_pending: String.t() | nil,
+              agents_restarted_at: String.t() | nil,
+              agents_restart_failed_count: non_neg_integer() | nil
+            }
             | nil,
           error: String.t() | nil
         }
@@ -132,6 +158,9 @@ defmodule Platform.Updates do
       last_rollback: sub(map["last_rollback"], at: &str/1, from: &str/1, to: &str/1),
       pending_irreversible: str_list(map["pending_irreversible"]),
       last_request: sub(map["last_request"], request_id: &str/1, result: &str/1, reason: &str/1),
+      disk: sub(map["disk"], free_bytes: &int/1, floor_bytes: &int/1, low: &bool/1),
+      updater: sub(map["updater"], version: &int/1, error: &str/1),
+      agent_host: agent_host(map["agent_host"]),
       error: str(map["error"])
     }
   end
@@ -151,17 +180,87 @@ defmodule Platform.Updates do
   defp str(value) when is_binary(value), do: value
   defp str(_value), do: nil
 
+  # A non-negative integer (byte counts), else nil.
+  defp int(value) when is_integer(value) and value >= 0, do: value
+  defp int(_value), do: nil
+
   defp str_list(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
   defp str_list(_other), do: nil
+
+  # A git tree id (40 lowercase hex) or the updater's "unknown", else nil.
+  defp tree("unknown"), do: "unknown"
+
+  defp tree(value) when is_binary(value),
+    do: if(Regex.match?(~r/\A[0-9a-f]{40}\z/, value), do: value)
+
+  defp tree(_value), do: nil
+
+  defp agent_host(%{} = map) do
+    map
+    |> sub(
+      result: &enum(&1, @agent_host_results),
+      tree: &tree/1,
+      refreshed_at: &str/1,
+      setup_rewritten: &bool/1,
+      agents_restart_pending: &tree/1,
+      agents_restarted_at: &str/1
+    )
+    |> Map.put(:agents_restart_failed_count, failed_count(map["agents_restart_failed"]))
+  end
+
+  defp agent_host(_other), do: nil
+
+  # How many agent units (`burrow-agent@<id>.service`) failed to restart. Only
+  # the count leaves status.json: the unit names carry agent ids, and /health
+  # is read without a key.
+  defp failed_count(list) when is_list(list),
+    do:
+      Enum.count(
+        list,
+        &(is_binary(&1) and Regex.match?(~r/\Aburrow-agent@[^\/\s]+\.service\z/, &1))
+      )
+
+  defp failed_count(_other), do: nil
 
   @doc """
   The `update` object `/health` carries, or `nil` when the updater is not
   installed or its status cannot be read.
 
-  `%{channel, auto_update, last_result, last_checked_at, last_rollback}`,
+  `%{channel, auto_update, last_result, last_checked_at, last_rollback, disk,
+  updater_version, held, agent_host}`,
   with `last_rollback` as `%{at, from, to}` in commits. No digests, paths or
   request ids: the updater records a rollback end as the image ref when it
   could not read a commit, and such an end is reported as `nil`.
+
+  `disk` (task 01a25c59 stage 3) is `%{free_bytes, floor_bytes, low}` from
+  the updater's last free-disk measurement, or `nil` when the updater did not
+  report one (an older updater). `low` is true when free space was under the
+  floor the updater refuses to pull below; `last_result` is then `low_disk`
+  unless the run needed no pull. Byte counts only: no paths.
+
+  `updater_version` (task 01a25c59 stage 4) is the host updater's own
+  `UPDATER_VERSION` (0 while only the render's stub is installed), or `nil`
+  when the updater did not report one: an updater older than version 2, which
+  cannot replace itself, on a core that has this change.
+
+  `held` (task 01a24683 stage 1) is always present: `nil` when no hold is
+  open, else `%{since, changes, last_try, last_try_at}` from
+  `Platform.Updates.Holds.current/0`, with `changes` the number of pending
+  irreversible migrations. Always present so a reader can tell a core that
+  reports holds (key present) from an older one (key absent). It never
+  carries the held release's digest. `nil` too while
+  `config :platform, :update_hold_notices` is false.
+
+  `agent_host` (task 01a27828 stage 4) is the updater's refresh of a
+  full_machine install's host-installed agent host, or `nil` when the updater
+  reported none (not a full_machine install, or an older updater):
+  `%{result, tree, refreshed_at, setup_rewritten, agents_restart_pending,
+  agents_restarted_at, agents_restart_failed_count}`. `tree` and
+  `agents_restart_pending` are agent-host tree ids; `setup_rewritten` is
+  false when the boot setup script still installs the image's floating tag,
+  so a reboot would reinstall other code; `agents_restart_failed_count` is how
+  many agent units failed their quiet-window restart (the unit names, which
+  carry agent ids, stay in status.json). No paths, no ids, no error text.
   """
   @spec health_summary() :: map() | nil
   def health_summary do
@@ -172,13 +271,42 @@ defmodule Platform.Updates do
           auto_update: status.auto_update,
           last_result: status.last_result,
           last_checked_at: status.last_checked_at,
-          last_rollback: rollback_commits(status.last_rollback)
+          last_rollback: rollback_commits(status.last_rollback),
+          disk: status.disk,
+          updater_version: status.updater && status.updater.version,
+          held: held_summary(),
+          agent_host: status.agent_host
         }
 
       _ ->
         nil
     end
   end
+
+  defp held_summary do
+    if Application.get_env(:platform, :update_hold_notices, true) do
+      case Platform.Updates.Holds.current() do
+        %Platform.Updates.Hold{} = hold ->
+          %{
+            since: iso(hold.held_since),
+            changes: length(hold.pending_irreversible || []),
+            last_try: hold.last_try,
+            last_try_at: iso(hold.last_try_at)
+          }
+
+        nil ->
+          nil
+      end
+    end
+  rescue
+    # /health must answer even when the database does not.
+    error ->
+      Logger.warning("update hold read failed: #{inspect(error.__struct__)}")
+      nil
+  end
+
+  defp iso(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
+  defp iso(nil), do: nil
 
   defp rollback_commits(%{} = rollback) do
     %{at: rollback.at, from: commit(rollback.from), to: commit(rollback.to)}

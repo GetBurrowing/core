@@ -8,8 +8,16 @@
     <div class="mx-auto max-w-3xl">
       <h1 class="mb-3 text-xl font-bold text-base-content" data-role="admin-heading">Admin</h1>
 
-      <div class="flex flex-col gap-2" data-role="admin-card-list">
+      <div class="flex flex-col gap-2" data-role="admin-card-list" phx-no-format>
         <.link
+          :if={@plugins_off_line}
+          navigate="/admin/plugins"
+          class="flex items-center gap-2 rounded-box border border-edge bg-base-200 px-4 py-3 text-sm text-base-content transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-plugins-off-notice"
+        >
+          <span class="inline-block size-2 shrink-0 rounded-full bg-error" aria-hidden="true"></span>
+          <span data-role="admin-plugins-notice">{@plugins_off_line}</span>
+        </.link><.link
           :if={@connect_ai?}
           navigate="/setup/connect-ai"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
@@ -128,6 +136,25 @@
         </.link>
 
         <.link
+          navigate="/admin/reports"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-admin-card="reports"
+        >
+          <h3 class="text-base font-semibold text-base-content">Reports</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Messages people reported. Delete them, or remove the person from a space or this install.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
           :if={@sign_in_admin?}
           navigate="/admin/sign-in-users"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
@@ -137,6 +164,25 @@
           <h3 class="text-base font-semibold text-base-content">Users</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
             Invite people, send sign-in links, and disable or remove sign-in.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
+          navigate="/admin/games"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-admin-card="games"
+        >
+          <h3 class="text-base font-semibold text-base-content">Games</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Publish game downloads, updates and player communities.
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span
@@ -209,6 +255,26 @@
         </.link>
 
         <.link
+          navigate="/admin/meeting-cohost"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-meeting-cohost-link"
+          data-admin-card="meeting-cohost"
+        >
+          <h3 class="text-base font-semibold text-base-content">Cohost</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Whether meetings offer an agent cohost, and the name, persona and briefing it uses.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
           navigate="/admin/themes"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring max-lg:hidden"
           data-role="admin-themes-link"
@@ -249,6 +315,25 @@
         </.link>
 
         <.link
+          :if={@plugins_enabled?}
+          navigate="/admin/plugins"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-plugins-link"
+          data-admin-card="plugins"
+        >
+          <h3 class="text-base font-semibold text-base-content">Plugins</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See which runtime plugins are on, which are off, and why.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link><.link
           navigate="/admin/insights"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
           data-role="admin-insights-link"
@@ -289,6 +374,27 @@
         </.link>
 
         <.link
+          :if={@root_admin?}
+          navigate="/admin/agents-across-orgs"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-agents-across-orgs-link"
+          data-admin-card="agents-across-orgs"
+        >
+          <h3 class="text-base font-semibold text-base-content">Agents across organisations</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See which agents sit in another organisation's channels. Read-only.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <.link
           navigate="/admin/updates"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
           data-role="admin-updates-link"
@@ -297,6 +403,32 @@
           <h3 class="text-base font-semibold text-base-content">Updates</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
             Turn automatic updates on or off, update now, and see how the last update went.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
+        <%!-- Task 01a22e24 stage 4: the Agent usage panel, only while metered
+             agent usage is on (PlatformWeb.Components.AgentUsagePanel). --%>
+        <AgentUsagePanel.panel :if={@agent_usage} panel={@agent_usage} />
+
+        <%!-- Task 01a223a2 stage 4: one Meetings status row, linking to the
+             latest readiness check (`/health`, meetings object). --%>
+        <.link
+          href="/health"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-meetings-link"
+          data-admin-card="meetings"
+        >
+          <h3 class="text-base font-semibold text-base-content">Meetings</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle" data-role="admin-meetings-status">
+            {@meetings_line}
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span
@@ -336,6 +468,25 @@
           <h3 class="text-base font-semibold text-base-content">Recovery</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
             Restore archived orgs and projects, or cancel a scheduled deletion before the retention window closes.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link><.link
+          :if={@rollup_child?}
+          navigate="/admin/headquarters"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-role="admin-headquarters-link"
+          data-admin-card="headquarters"
+        >
+          <h3 class="text-base font-semibold text-base-content">Headquarters</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            The headquarters this location sends to, what it receives, and its limits.
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span

@@ -12,10 +12,52 @@ struct MeetingJoin: Decodable, Equatable, CustomStringConvertible, CustomDebugSt
         let name: String
         let spaceID: String
         let status: String
+        /// `"meeting"` or `"dm_call"` (task 01a27cea). Nil from a server
+        /// older than that task, which cannot tell the two apart.
+        let kind: String?
+        /// The call's chat page, `/chat/<segment>`. Nil from an older server
+        /// or when the space is gone.
+        let chatPath: String?
+
+        init(id: String, slug: String, name: String, spaceID: String, status: String, kind: String? = nil, chatPath: String? = nil) {
+            self.id = id
+            self.slug = slug
+            self.name = name
+            self.spaceID = spaceID
+            self.status = status
+            self.kind = kind
+            self.chatPath = chatPath
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            slug = try c.decode(String.self, forKey: .slug)
+            name = try c.decode(String.self, forKey: .name)
+            spaceID = try c.decode(String.self, forKey: .spaceID)
+            status = try c.decode(String.self, forKey: .status)
+            kind = try c.decodeIfPresent(String.self, forKey: .kind)
+            chatPath = try c.decodeIfPresent(String.self, forKey: .chatPath)
+        }
 
         private enum CodingKeys: String, CodingKey {
-            case id, slug, name, status
+            case id, slug, name, status, kind
             case spaceID = "space_id"
+            case chatPath = "chat_path"
+        }
+
+        /// A DM call has no meeting page: its web home is its chat.
+        var opensChat: Bool { kind == "dm_call" }
+
+        /// The web page "Open full meeting" (or "Open chat") loads. A DM call
+        /// opens the server's `chat_path` when it is a `/chat/` path (so a
+        /// server value cannot steer the shell elsewhere), else the space by
+        /// id, the route "Open the space" uses. Any other kind, or no kind
+        /// at all (an older server), opens the meeting page as before.
+        var webPagePath: String {
+            guard opensChat else { return "/meetings/\(slug)" }
+            if let chatPath, chatPath.hasPrefix("/chat/"), chatPath.count > "/chat/".count { return chatPath }
+            return "/chat/\(spaceID)"
         }
     }
 
@@ -61,9 +103,13 @@ struct MeetingAPI {
         }
     }
 
-    func leave(host: String, meetingID: String) async throws {
+    /// `POST /api/app/meetings/:id/leave`. `replaced` says LiveKit dropped
+    /// this connection for the same person's newer one (`DUPLICATE_IDENTITY`),
+    /// so the server keeps their participant row open (task 01a2391c stage 6).
+    func leave(host: String, meetingID: String, replaced: Bool = false) async throws {
         let path = "/api/app/meetings/\(BurrowAPIClient.segment(meetingID))/leave"
-        let response = try await client.send(host: host, path: path, method: "POST", json: [:])
+        let body: [String: Any] = replaced ? ["disconnect_reason": "duplicate_identity"] : [:]
+        let response = try await client.send(host: host, path: path, method: "POST", json: body)
         guard response.isSuccess else { throw Self.failure(response) }
     }
 

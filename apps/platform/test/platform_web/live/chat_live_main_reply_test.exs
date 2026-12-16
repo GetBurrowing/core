@@ -33,6 +33,11 @@ defmodule PlatformWeb.ChatLiveMainReplyTest do
         avatar_url: nil
       })
 
+    # This member has already seen the first-use AI disclosure (task
+    # 01a1934d stage 5); these tests are about what a send carries, not the
+    # disclosure, which `AiDisclosureUITest` covers.
+    {:ok, _} = Platform.Chat.AiDisclosure.acknowledge(user.id)
+
     space = channel("Reply #{n}", "reply-#{n}")
     viewer = add_user(space, user)
     agent = add_agent(space, "Agent A #{n}")

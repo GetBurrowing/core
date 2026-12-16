@@ -22,6 +22,7 @@ defmodule PlatformWeb.AdminCatchAllHandleInfoTest do
 
   @already [
     PlatformWeb.AdminLive,
+    PlatformWeb.AdminPluginsLive,
     PlatformWeb.AdminBrandingLive,
     PlatformWeb.AdminFederationLive,
     PlatformWeb.AdminSignInUsersLive,

@@ -51,7 +51,7 @@ ENDPOINT_KINDS = ("local", "hosted", "byo")
 AUTH_MODES = tuple(registry.AUTH_CONTAINERS)
 BACKUP_TARGETS = ("none", "local-path", "s3-compatible")
 IMAGE_SOURCES = ("registry", "preloaded")
-UPGRADE_CHANNELS = ("stable", "edge", "pinned")
+UPGRADE_CHANNELS = ("stable", "edge", "candidate", "pinned")
 # Render targets (task 01a0d6ab). ``single-host`` is ADR 0053's VM target and
 # the default, so a manifest without ``install.target`` renders unchanged.
 TARGETS = ("single-host", "mac")
@@ -72,12 +72,25 @@ AGENT_LOGINS = ("api_key", "operator")
 # "generate-on-host" makes the host generate a VAPID key pair at first start
 # (bin/burrow-vapid), so the private key never exists anywhere but the box.
 VAPID_MODES = ("off", "generate-on-host")
+# TLS vocabulary of core's mail accounts (`smtp_tls`) and of
+# Platform.Mail.System (SYSTEM_SMTP_TLS).
+SMTP_TLS_MODES = ("tls", "starttls", "none")
+# [sharing] keys (core task 01a1b678): Platform.Sharing.registry/0, in order.
+# `setup init` writes each as explicit true into a NEW manifest.
+SHARING_KEYS = ("feedback", "usage_counts", "friction_reports", "help_channel_reports", "instruction_updates", "learned_default_shapes")
 # Where the local embeddings model comes from (core task 01a10315 stage 6).
 # "operator" (the default, every manifest written before this knob): the
 # operator places models/<file> on the host before the stack starts.
 # "download": the host fetches it at first boot from a pinned URL and checks
 # its sha256 (bin/burrow-fetch-model, registry.EMBEDDINGS_MODEL_SOURCE).
 MODEL_SOURCES = ("operator", "download")
+# [support] access_default (core task 01a1b362 stage 3): core's
+# SUPPORT_ACCESS_DEFAULT, where exactly "on" seeds the switch on.
+SUPPORT_ACCESS_DEFAULTS = ("on", "off")
+# The meeting intent classifier's install-level model (core task 01a1e5da
+# stage 4): core's Platform.Meetings.IntentModel providers. No default: unset
+# leaves meeting intent off unless the classifier's agent brings its own model.
+INTENT_PROVIDERS = ("anthropic", "openai", "ollama")
 
 # Every key the manifest may contain, at every depth. A key outside this tree
 # is `unknown_key` (or `unknown_service` under [services]), so a typo can never
@@ -192,6 +205,34 @@ SCHEMA = {
         "transcription": _bool(False),
         "stt_endpoint": _str(),
         "stt_model": _str(),
+        # Core task 01a223a2 stage 2: a second [[models.endpoints]] entry the
+        # transcriber falls back to (STT_FALLBACK_*). Unset, with a declared
+        # primary and the local speech server running, the local server is
+        # the implicit backup. Unset stt_endpoint with the local server
+        # running makes the local server the primary.
+        "stt_fallback_endpoint": _str(),
+        "stt_fallback_model": _str(),
+        # Core task 01a22918 stage 1: with stt_endpoint = "install-relay" (a
+        # hosted install), the install's OWN [[models.endpoints]] STT entry,
+        # which core's relay uses while Burrow Cloud credits are off. Rendered
+        # into core-platform only (MEETINGS_STT_CUSTOMER_*), never the
+        # transcriber, which talks to core alone on a relay install.
+        "stt_own_endpoint": _str(),
+        # Meeting intent model (core task 01a1e5da stage 4): rendered into
+        # core-platform's env as MEETINGS_INTENT_* (registry.meetings_intent_env).
+        # intent_endpoint names a [[models.endpoints]] entry, like stt_endpoint.
+        "intent_provider": _enum(INTENT_PROVIDERS),
+        "intent_endpoint": _str(),
+        "intent_model": _str(),
+    },
+    # Burrow Cloud link (core task 01a22918 stage 1), hosted installs only.
+    # cloud_url is non-secret (core-platform's BURROW_CLOUD_URL);
+    # link_token_ref names a customer secret rendered into core-platform's
+    # secrets.env as BURROW_CLOUD_LINK_TOKEN. Both or neither: with both set
+    # core's Platform.Hosting.CloudLink polls the cloud for its credit state.
+    "hosting": {
+        "cloud_url": _str(),
+        "link_token_ref": _str(),
     },
     # Day-2 operations (ADR 0053). upgrade_channel is acted on: the host
     # updater's CHANNEL (templates.updater_settings; pinned when
@@ -213,6 +254,12 @@ SCHEMA = {
         # advertises full_root in its hello. Gates the admin_restart,
         # admin_deploy and admin_rollback tools.
         "full_root": _bool(False),
+        # Core's starter allowance for Burrow (optional): a secret ref, read
+        # from --customer-secrets like auth.client_secret_ref, for an
+        # Anthropic API key. Rendered into core-platform's secrets.env as
+        # STARTER_ANTHROPIC_API_KEY. The spend cap is set on the key at
+        # Anthropic's console; nothing here or in core enforces one.
+        "starter_api_key_ref": _str(),
     },
     # External feedback (core task 01a1a6a5 stage 4). NO default: unset means
     # "follow install.hosted", so a hosted install renders
@@ -221,9 +268,54 @@ SCHEMA = {
     "feedback": {
         "enabled": Field("bool"),
     },
+    # Runtime plugins (core ADR 0065). NO default: core's prod release loads
+    # plugins from /data/platform/plugins when PLATFORM_PLUGINS_DIR is unset,
+    # so absent or true renders nothing and every existing manifest renders
+    # byte-unchanged. Only an explicit false renders the off switch.
+    "plugins": {
+        "enabled": Field("bool"),
+    },
+    # Sharing with Burrow (core task 01a1b678 stage 1): one switch per
+    # `Platform.Sharing.registry/0` key. NO defaults: an absent key renders
+    # exactly what it rendered before this table existed, so an existing
+    # manifest is unchanged. `setup init` writes all four as explicit true
+    # into a NEW manifest only. Each value seeds the install's row once;
+    # after that the owner's switch in Settings wins.
+    "sharing": {key: Field("bool") for key in SHARING_KEYS},
+    # The install-wide system sender (core Platform.Mail.System): invite and
+    # sign-in mail from the install itself. NO defaults except the TLS mode:
+    # an absent smtp_host renders nothing and core's sender stays off.
+    "system_mail": {
+        "from": _str(),
+        "smtp_host": _str(),
+        "smtp_port": Field("int"),
+        "smtp_username": _str(),
+        "smtp_password_ref": _str(),
+        "smtp_tls": _enum(SMTP_TLS_MODES, "starttls"),
+    },
     # Web Push (VAPID) keys for core (core task 01a10315 stage 1).
     "push": {
         "vapid": _enum(VAPID_MODES, "off"),
+    },
+    # Vendor support access (core task 01a1b362 stage 3, ADR 0059). The vendor's
+    # support system passes this block; nothing in code renders it by default.
+    # ABSENT (validate.validate sets it to None) renders nothing at all, so
+    # every manifest written before it renders byte-unchanged and core refuses
+    # every grant (no vendor key: the grant route is a 404).
+    "support": {
+        # Seeds core's switch at FIRST migrate only (SUPPORT_ACCESS_DEFAULT).
+        "access_default": _enum(SUPPORT_ACCESS_DEFAULTS, "off"),
+        # Display name only (SUPPORT_VENDOR_NAME).
+        "vendor_name": _str(),
+        # The PUBLIC halves of the grant-signing keys (SUPPORT_VENDOR_KEYS).
+        "vendor_grant_keys": ArrayOf({"kid": _str(), "public_key": _str()}),
+        # The SSH user CA's PUBLIC key (ssh-ed25519 only). Set, the host gets
+        # the burrow-support user, sshd drop-in and principals command; two
+        # lines (newline-separated) during a CA rollover.
+        "ssh_user_ca": _str(),
+        # INSTALL_ID, "this install's id as the vendor knows it". Unset, it
+        # is install.name.
+        "install_id": _str(),
     },
 }
 

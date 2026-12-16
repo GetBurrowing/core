@@ -60,6 +60,11 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
     "lib/platform_web/components/meeting/voice_waveform.ex",
     "lib/platform_web/components/meetings/participant_rail.ex",
     "lib/platform_web/components/meetings/call_shell.ex",
+    # Task 01a1f4c5 stage 2: the Sound and video panel and its hook.
+    "lib/platform_web/components/meetings/device_panel.ex",
+    "assets/js/hooks/meeting_device_panel.js",
+    # Stage 3: the lobby's "You'll join with" rows, mic check and meter.
+    "assets/js/hooks/meeting_lobby_preview.js",
     "lib/platform_web/components/meetings/call_rail_frame.ex",
     "lib/platform_web/components/meetings/transcript_pane.ex",
     "lib/platform_web/components/meetings/agent_activity_badge.ex",
@@ -104,6 +109,13 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
   # Hue classes written outside a tag, each of which only ever reaches an
   # icon (an aria-hidden glyph). {file, line pattern}.
   @icon_tone_helpers [
+    # The device panel's blocked / switch-failed glyph (task 01a1f4c5 stage
+    # 2): a hero-* icon rendered aria-hidden beside base-content text.
+    {"assets/js/hooks/meeting_device_panel.js",
+     ~r/^const ERROR_ICON_CLASS = "hero-exclamation-circle [^"]* text-error"$/},
+    # The device strap's switched-tier glyph (task 01a223a2 stage 4).
+    {"assets/js/hooks/meeting_device_panel.js",
+     ~r/^const SWITCHED_ICON_CLASS = "hero-information-circle [^"]* text-info"$/},
     # (VideoTile's mic/camera-off glyph left this list in stage 3: it is
     # `text-error-content` on a solid error well, not a hue on text.)
     # The People tab's mic/camera glyph (hero-* span).
@@ -111,7 +123,13 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
      ~r/^\s*defp glyph_tone\(:off\), do: "text-error"$/},
     # The activity ring and corner glyph, both `aria-hidden="true"`.
     {"lib/platform_web/components/meetings/agent_activity_badge.ex",
-     ~r/^\s*ring: "border-(info|success|error) text-(info|success|error)",$/}
+     ~r/^\s*ring: "border-(info|success|error) text-(info|success|error)",$/},
+    # The in-call top bar's "off" chip (task 01a1e82a stage 1): the inverted
+    # band, `text-success` on a solid `bg-success-content` fill (warning on
+    # warning-content while reconnecting). Not a hue on a base surface: it
+    # is the band's own token pair with fill and text swapped.
+    {"lib/platform_web/live/meeting_bar_live.ex",
+     ~r/^\s*"bg-success-content text-success group-data-\[state=reconnecting\]:bg-warning-content group-data-\[state=reconnecting\]:text-warning lg:hover:opacity-90"$/}
   ]
 
   @app_css_selectors MapSet.new([
@@ -382,7 +400,7 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
   # ── tests ─────────────────────────────────────────────────────────────
 
   test "the named file list is non-empty and every path exists" do
-    assert length(@files) == 24
+    assert length(@files) == 27
 
     for rel <- @files do
       assert File.regular?(Path.join(@root, rel)), "missing scope file: #{rel}"
@@ -399,9 +417,10 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
     assert scoped =~ ~s(data-role="meeting-captions")
     assert scoped =~ ~s(data-role="meeting-live-pill")
     assert scoped =~ ~s(data-role="meeting-agent-removed-toast")
-    # Index, detail, archive and new-meeting sheet (stage 2).
+    # Index, detail and archive (stage 2). The new-meeting sheet left with
+    # the scheduled-meeting create flow (task 01a1b8a5 stage 4).
     assert scoped =~ @heex_index_open
-    assert scoped =~ ~s(data-role="start-meeting-sheet")
+    refute scoped =~ ~s(data-role="start-meeting-sheet")
     assert scoped =~ ~s(data-role="archive-row")
     assert scoped =~ ~s(data-role="meeting-detail-sheet-backdrop")
 

@@ -21,3 +21,15 @@
 # listed here to name an existing migration file.
 #
 # The file ships in both images at /app/release/irreversible-migrations.txt.
+
+# Social Studio flow marker: the previous release's send, retry, sweep and
+# webhook paths have no flow filter and would treat approved Studio posts as
+# legacy posts to publish.
+20261114100000
+
+# Old binaries ignore discard markers and may expose discarded drafts.
+20261122120000
+
+# Old binaries cannot handle quality_review and do not enforce the quality
+# pass before final approval. Fix forward after crossing this migration.
+20261123120000

@@ -219,6 +219,22 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   `@pinned_undo` is set, desktop only, on the base-100 surface with no
   primary.
 
+  ## Notifications off marker (task 01a14a91)
+
+  Canvas 01a16962 rev 1 (nodes m1 and m3). A space the viewer set to Off
+  (`@muted_space_ids`, `Chat.muted_space_ids_for_user/1`) shows a 14px
+  `hero-bell-slash` in `text-subtle` right after the name, `role="img"`,
+  `aria-label="Notifications off"`, `data-role="chat-list-muted"`, on both
+  row shapes. All and Mentions show no icon (rule 3). The name keeps its body
+  weight and `text-base-content` (never dimmed). Unread still counts (rule 4):
+  the dense pill is already neutral (base-300 fill, base-content ink) and is
+  left alone; the avatar row's 8px dot turns from `bg-primary` to
+  `bg-subtle`. Not base-300: base-300 on the base-200 list ground misses the
+  3:1 non-text floor, which `chat_list_contrast_guard_test.exs` measures.
+  The canvas's "mention badge keeps its colour" has nothing to apply to: the
+  list has no mention badge, and none is invented. Restricted rows, the
+  Agents row and the order are untouched.
+
   ## THE MASKING ATTRS ARE NOT OPTIONAL
 
   `ChatLive.masked_space_name/2` reads `:sidebar_sections`, `:mask_names?` and
@@ -275,6 +291,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   attr(:archived_open, :boolean, required: true)
   attr(:restricted_channel_ids, :any, required: true)
   attr(:unread_counts, :map, required: true)
+  attr(:muted_space_ids, :any, default: MapSet.new())
   attr(:list_excerpts, :map, required: true)
   attr(:list_identities, :map, required: true)
   # Private channels the reader can open: the lock glyph (`## Channel rows`).
@@ -305,6 +322,8 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   attr(:pinned_undo, :any, default: nil)
 
   @doc "The list. Renders nothing unless the gate in the moduledoc holds."
+  attr(:gaming, :boolean, default: false)
+
   def chat_list(assigns) do
     assigns =
       assigns
@@ -313,6 +332,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
       |> assign(:active_id, active_id(assigns.active_space))
       |> assign_sorted_rows()
       |> assign_folds()
+      |> assign(:game_groups, game_groups(assigns))
 
     ~H"""
     <section
@@ -383,6 +403,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
           restricted_channel_ids={@restricted_channel_ids}
           list_private_ids={@list_private_ids}
           unread_counts={@unread_counts}
+          muted_space_ids={@muted_space_ids}
           list_excerpts={@list_excerpts}
           list_identities={@list_identities}
           mask_assigns={@mask_assigns}
@@ -460,6 +481,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                     agent={row_agent(space, @list_identities)}
                     human={row_human(space, @list_identities)}
                     unread={Map.get(@unread_counts, space.id, 0)}
+                    muted={MapSet.member?(@muted_space_ids, space.id)}
                     excerpt={Map.get(@list_excerpts, space.id)}
                     mask_assigns={@mask_assigns}
                     restricted?={MapSet.member?(@restricted_channel_ids, space.id)}
@@ -490,13 +512,23 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                     event="new_channel_open"
                   />
                 <% else %>
-                  <%= for space <- @space_rows do %>
+                  <%= for {space, index} <- Enum.with_index(@space_rows) do %>
+                    <% group = @game_groups[space.id] %>
+                    <% previous = Enum.at(@space_rows, index - 1) %>
+                    <h3
+                      :if={group && (index == 0 || @game_groups[previous.id] != group)}
+                      class="cg-space-group"
+                      data-game-space-heading
+                    >
+                      {group}
+                    </h3>
                     <.row
                       space={space}
                       kind={:channel}
                       name={space.name}
                       agent={nil}
                       unread={Map.get(@unread_counts, space.id, 0)}
+                      muted={MapSet.member?(@muted_space_ids, space.id)}
                       excerpt={Map.get(@list_excerpts, space.id)}
                       mask_assigns={@mask_assigns}
                       restricted?={MapSet.member?(@restricted_channel_ids, space.id)}
@@ -534,6 +566,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                       agent={row_agent(space, @list_identities)}
                       human={row_human(space, @list_identities)}
                       unread={Map.get(@unread_counts, space.id, 0)}
+                      muted={MapSet.member?(@muted_space_ids, space.id)}
                       excerpt={Map.get(@list_excerpts, space.id)}
                       mask_assigns={@mask_assigns}
                       restricted?={false}
@@ -563,6 +596,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
                   name={space.name}
                   agent={nil}
                   unread={Map.get(@unread_counts, space.id, 0)}
+                  muted={MapSet.member?(@muted_space_ids, space.id)}
                   excerpt={Map.get(@list_excerpts, space.id)}
                   mask_assigns={@mask_assigns}
                   restricted?={MapSet.member?(@restricted_channel_ids, space.id)}
@@ -596,6 +630,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
         restricted_channel_ids={@restricted_channel_ids}
         list_private_ids={@list_private_ids}
         unread_counts={@unread_counts}
+        muted_space_ids={@muted_space_ids}
         list_excerpts={@list_excerpts}
         list_identities={@list_identities}
         mask_assigns={@mask_assigns}
@@ -680,6 +715,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   attr(:restricted_channel_ids, :any, required: true)
   attr(:list_private_ids, :any, required: true)
   attr(:unread_counts, :map, required: true)
+  attr(:muted_space_ids, :any, default: MapSet.new())
   attr(:list_excerpts, :map, required: true)
   attr(:list_identities, :map, required: true)
   attr(:mask_assigns, :map, required: true)
@@ -709,6 +745,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
         restricted_channel_ids={@restricted_channel_ids}
         list_private_ids={@list_private_ids}
         unread_counts={@unread_counts}
+        muted_space_ids={@muted_space_ids}
         list_excerpts={@list_excerpts}
         list_identities={@list_identities}
         mask_assigns={@mask_assigns}
@@ -725,6 +762,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   attr(:restricted_channel_ids, :any, required: true)
   attr(:list_private_ids, :any, required: true)
   attr(:unread_counts, :map, required: true)
+  attr(:muted_space_ids, :any, default: MapSet.new())
   attr(:list_excerpts, :map, required: true)
   attr(:list_identities, :map, required: true)
   attr(:mask_assigns, :map, required: true)
@@ -803,6 +841,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
               prefix={@prefix}
               pressed={@pressed}
               unread_counts={@unread_counts}
+              muted_space_ids={@muted_space_ids}
               list_excerpts={@list_excerpts}
               list_identities={@list_identities}
               mask_assigns={@mask_assigns}
@@ -819,6 +858,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
               prefix={@prefix}
               pressed={@pressed}
               unread_counts={@unread_counts}
+              muted_space_ids={@muted_space_ids}
               list_excerpts={@list_excerpts}
               list_identities={@list_identities}
               mask_assigns={@mask_assigns}
@@ -834,6 +874,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
               prefix={@prefix}
               pressed={@pressed}
               unread_counts={@unread_counts}
+              muted_space_ids={@muted_space_ids}
               list_excerpts={@list_excerpts}
               list_identities={@list_identities}
               mask_assigns={@mask_assigns}
@@ -873,6 +914,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
 
   attr(:space, :map, required: true)
   attr(:unread_counts, :map, required: true)
+  attr(:muted_space_ids, :any, default: MapSet.new())
   attr(:list_excerpts, :map, required: true)
   attr(:list_identities, :map, required: true)
   attr(:mask_assigns, :map, required: true)
@@ -895,6 +937,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
       agent={row_agent(@space, @list_identities)}
       human={row_human(@space, @list_identities)}
       unread={Map.get(@unread_counts, @space.id, 0)}
+      muted={MapSet.member?(@muted_space_ids, @space.id)}
       excerpt={Map.get(@list_excerpts, @space.id)}
       mask_assigns={@mask_assigns}
       restricted?={MapSet.member?(@restricted_channel_ids, @space.id)}
@@ -1305,6 +1348,9 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   # In the unread-first active run (`floated_ids/2`): `data-floated` on the
   # wrap, which `ChatListSettle` reads for the desktop float highlight.
   attr(:floated, :boolean, default: false)
+  # The viewer set this space's notifications to Off (task 01a14a91): the
+  # bell-slash after the name, and a neutral unread dot on avatar rows.
+  attr(:muted, :boolean, default: false)
 
   # One row. The whole row is the link (at least 44px tall), with no
   # phx-click. Name `min-w-0 truncate`; time, dot and count never shrink.
@@ -1391,14 +1437,17 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
             >
             </span>
             <span :if={@private?} class="sr-only">Private channel</span>
-            <span
-              data-role="chat-list-row-name"
-              class={[
-                "min-w-0 flex-1 truncate text-[15px] text-base-content",
-                if(@unread > 0, do: "font-semibold", else: "font-normal")
-              ]}
-            >
-              {@shown_name}
+            <span class="flex min-w-0 flex-1 items-center gap-1.5">
+              <span
+                data-role="chat-list-row-name"
+                class={[
+                  "min-w-0 truncate text-[15px] text-base-content",
+                  if(@unread > 0, do: "font-semibold", else: "font-normal")
+                ]}
+              >
+                {@shown_name}
+              </span>
+              <.muted_marker :if={@muted} />
             </span>
             <span
               :if={@unread_text}
@@ -1456,14 +1505,17 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
             />
             <span class="min-w-0 flex-1">
               <span class={["flex items-baseline gap-2", @reorder && "relative"]}>
-                <span
-                  data-role="chat-list-row-name"
-                  class={[
-                    "min-w-0 flex-1 truncate text-[15px] text-base-content",
-                    if(@unread > 0, do: "font-semibold", else: "font-normal")
-                  ]}
-                >
-                  {@shown_name}
+                <span class="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span
+                    data-role="chat-list-row-name"
+                    class={[
+                      "min-w-0 truncate text-[15px] text-base-content",
+                      if(@unread > 0, do: "font-semibold", else: "font-normal")
+                    ]}
+                  >
+                    {@shown_name}
+                  </span>
+                  <.muted_marker :if={@muted} />
                 </span>
                 <time
                   :if={@excerpt}
@@ -1504,7 +1556,7 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
             <span
               :if={@unread_text}
               data-role="chat-list-unread-dot"
-              class="size-2 shrink-0 rounded-full bg-primary"
+              class={["size-2 shrink-0 rounded-full", if(@muted, do: "bg-subtle", else: "bg-primary")]}
               role="img"
               aria-label={"#{@unread_text} unread"}
             >
@@ -1512,6 +1564,21 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
           </.link>
         </div>
     <% end %>
+    """
+  end
+
+  # The Off marker (task 01a14a91, canvas 01a16962 nodes m1/m3 rules 3 and
+  # 6): a 14px bell-slash in subtle, right after the name, labelled for
+  # assistive tech. Only Off shows it; All and Mentions show nothing.
+  defp muted_marker(assigns) do
+    ~H"""
+    <span
+      data-role="chat-list-muted"
+      role="img"
+      aria-label="Notifications off"
+      class="hero-bell-slash size-3.5 shrink-0 text-subtle"
+    >
+    </span>
     """
   end
 
@@ -1749,6 +1816,19 @@ defmodule PlatformWeb.ChatLive.Partials.ChatList do
   # Every section's rows in display order (the moduledoc's `## Order` and
   # `## Holding the order`). The Agents row is not among `:pinned_rows`: it
   # renders first on its own.
+  # Label the already-authorized rows without changing unread/manual ordering.
+  defp game_groups(%{gaming: true, mask_names?: false}) do
+    Platform.Games.list_published()
+    |> Enum.flat_map(fn game ->
+      for id <- [game["community_space_id"], game["development_space_id"]],
+          is_binary(id),
+          do: {id, game["title"]}
+    end)
+    |> Map.new()
+  end
+
+  defp game_groups(_), do: %{}
+
   defp assign_sorted_rows(assigns) do
     rows = sorted_rows(assigns, assigns[:list_order_hold])
 

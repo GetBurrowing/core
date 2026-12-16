@@ -59,6 +59,7 @@ defmodule Platform.Social do
     Post,
     Profile,
     Publisher,
+    QualityReview,
     RenderQueue
   }
 
@@ -267,11 +268,53 @@ defmodule Platform.Social do
     end
   end
 
-  @doc "Deletes the profile and (FK `delete_all`) its accounts, posts and clips."
+  @doc """
+  Deletes the profile and (FK `delete_all`) its accounts, posts and clips.
+  Refused with `{:error, :has_studio_posts}`, then `{:error, :has_studio_clips}`
+  (in that order), while the profile holds a Studio post or clip.
+  """
   @spec delete_profile(Ecto.UUID.t(), Profile.t() | Ecto.UUID.t()) ::
           {:ok, Profile.t()} | {:error, term()}
   def delete_profile(org_id, profile) do
-    with {:ok, profile} <- fetch(Profile, org_id, profile), do: Repo.delete(profile)
+    # One transaction under the profile row lock (`lock_profile/3`, :update):
+    # `Studio.create_post/4` takes the same row `:share`, so a post is either
+    # committed before this check (and the delete is refused) or waits for the
+    # delete and then finds no profile. Never a post created and then cascaded.
+    Repo.transaction(fn ->
+      with %Profile{} = locked <- lock_profile(org_id, profile) || {:error, :not_found},
+           :ok <- refuse_studio_posts(locked),
+           :ok <- refuse_studio_clips(locked),
+           {:ok, deleted} <- Repo.delete(locked) do
+        deleted
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  # Social Studio: a profile that still holds Studio posts is never deleted by
+  # this code (the FK cascade would remove them; see `Platform.Social.Studio`
+  # for the documented limitation of a direct SQL delete).
+  defp refuse_studio_posts(%Profile{id: profile_id}) do
+    studio? =
+      Repo.exists?(
+        from(po in Post,
+          join: a in Account,
+          on: a.id == po.account_id,
+          where: a.profile_id == ^profile_id and po.flow == "studio"
+        )
+      )
+
+    if studio?, do: {:error, :has_studio_posts}, else: :ok
+  end
+
+  # Same rule for Studio clips (the FK would cascade them and their renders).
+  # Runs after the post check, inside the same `:update` profile lock.
+  defp refuse_studio_clips(%Profile{id: profile_id}) do
+    studio? =
+      Repo.exists?(from(c in Clip, where: c.profile_id == ^profile_id and c.flow == "studio"))
+
+    if studio?, do: {:error, :has_studio_clips}, else: :ok
   end
 
   defp validate_profile(changeset, org_id) do
@@ -279,6 +322,7 @@ defmodule Platform.Social do
     |> validate_project_in_org(org_id)
     |> validate_space_in_org(org_id)
     |> validate_approvers()
+    |> validate_quality_reviewers()
     |> validate_notify_subset()
     |> validate_drafting_agent(org_id)
   end
@@ -401,6 +445,14 @@ defmodule Platform.Social do
       else: Changeset.add_error(changeset, :approver_user_ids, @not_a_user)
   end
 
+  defp validate_quality_reviewers(changeset) do
+    ids = Changeset.get_field(changeset, :quality_reviewer_user_ids) || []
+
+    if Enum.all?(ids, &human_user?/1),
+      do: changeset,
+      else: Changeset.add_error(changeset, :quality_reviewer_user_ids, @not_a_user)
+  end
+
   # Through core's context, never a Repo query on core's users table. An
   # agent id is not in users, so it answers nil here.
   defp human_user?(id) do
@@ -463,7 +515,7 @@ defmodule Platform.Social do
   @doc """
   Social authoring 4/11: writes an account's `posting_slots` (a list of
   `%{weekday: 1..7, time: "HH:MM"}` in the profile's timezone) and
-  `weekly_goal` (nil or 1..100), and nothing else
+  `weekly_goal` (nil or 1..100) and optional positive `follower_target`
   (`Account.schedule_changeset/2`). Who may call it is the caller's rule
   (Settings checks the approver).
   """
@@ -608,7 +660,10 @@ defmodule Platform.Social do
 
   defp cancellable_query(%Account{id: account_id}) do
     Post
-    |> where([p], p.account_id == ^account_id and p.status in ^@cancellable_on_removal)
+    |> where(
+      [p],
+      p.account_id == ^account_id and p.status in ^@cancellable_on_removal and p.flow == "legacy"
+    )
     |> order_by([p], asc: p.inserted_at, asc: p.id)
   end
 
@@ -791,16 +846,86 @@ defmodule Platform.Social do
     end
   end
 
-  defp lock_profile(org_id, %Profile{id: id}), do: lock_profile(org_id, id)
+  @doc """
+  Locks one profile row inside the caller's transaction and returns it, or
+  `nil` when it does not exist in `org_id` (the caller maps that to
+  `:not_found`). Must run inside `Repo.transaction/1`.
 
-  defp lock_profile(org_id, id) do
+  Lock modes (`mode`):
+
+    * `:update` (default) is `FOR UPDATE`: the writer's lock. It conflicts with
+      every other mode, so it is the one that serialises the profile's
+      check-then-act sequences (account removal, connect, `delete_profile/2`).
+    * `:share` is `FOR SHARE`: it conflicts with `:update` (and any profile row
+      update or delete) but not with another `:share`. A writer that only needs
+      the profile to *stay* (Studio post creation) takes this, so concurrent
+      creators do not queue behind each other while `delete_profile/2` still
+      waits for them and they still wait for it.
+
+  ## Lock order (one order, everywhere)
+
+  The profile row is ALWAYS locked first; accounts and posts are locked or
+  written only after it, in the same transaction. Never take a post or account
+  row lock and then ask for the profile lock: that is the inversion that
+  deadlocks against `delete_profile/2`, which holds the profile and cascades to
+  accounts and posts. Anything that reads the profile after a post lock must do
+  so without locking it.
+  """
+  @spec lock_profile(Ecto.UUID.t(), Profile.t() | Ecto.UUID.t(), :update | :share) ::
+          Profile.t() | nil
+  def lock_profile(org_id, profile, mode \\ :update)
+
+  def lock_profile(org_id, %Profile{id: id}, mode), do: lock_profile(org_id, id, mode)
+
+  def lock_profile(org_id, id, mode) when mode in [:update, :share] do
     case Ecto.UUID.cast(id) do
       {:ok, id} ->
-        Profile
-        |> scoped_query(org_id)
-        |> where([x], x.id == ^id)
-        |> lock("FOR UPDATE")
-        |> Repo.one()
+        query = Profile |> scoped_query(org_id) |> where([x], x.id == ^id)
+
+        case mode do
+          :update -> query |> lock("FOR UPDATE") |> Repo.one()
+          :share -> query |> lock("FOR SHARE") |> Repo.one()
+        end
+
+      :error ->
+        nil
+    end
+  end
+
+  @doc """
+  Reads an account of `profile` UNDER a row lock, for a decision about who may
+  write to it. `profile` MUST be the row `lock_profile/3` returned in this
+  transaction (the profile is always locked first; see the lock order there).
+  Returns the account only when it belongs to that profile, else `nil`.
+
+  Modes are those of `lock_profile/3`; `:share` (default) is `FOR SHARE`, which
+  is what a creator takes. `set_account_owner/3`, `archive_account/2` and
+  `update_account/3` do not lock the account themselves, but their plain
+  `UPDATE` conflicts with `FOR SHARE`: such a writer WAITS for creates in
+  flight, and a create that starts after it commits reads the new owner or
+  `archived_at`. Creates do not queue behind each other.
+
+  ## Authority convention (Studio slices A, B and C)
+
+  A check made before the lock does not stand in for the one under it. After
+  the profile lock, re-read the account here and decide again on the locked
+  rows: `studio_enabled`, flow, account archived, then the actor
+  (`post_approver_check/4` on the locked profile and account, then
+  `Platform.Social.Studio.authorize_studio_actor/2`). A pre-lock check may
+  remain as a cheap early refusal; the decision of record is the one under
+  the lock.
+  """
+  @spec lock_account(Profile.t(), Ecto.UUID.t(), :update | :share) :: Account.t() | nil
+  def lock_account(%Profile{id: profile_id}, account_id, mode \\ :share)
+      when mode in [:update, :share] do
+    case Ecto.UUID.cast(account_id) do
+      {:ok, id} ->
+        query = from(a in Account, where: a.id == ^id and a.profile_id == ^profile_id)
+
+        case mode do
+          :update -> query |> lock("FOR UPDATE") |> Repo.one()
+          :share -> query |> lock("FOR SHARE") |> Repo.one()
+        end
 
       :error ->
         nil
@@ -1180,8 +1305,12 @@ defmodule Platform.Social do
     |> Changeset.change(status: "connected", disconnect_alerted_at: nil)
     |> Repo.update()
     |> case do
-      {:ok, account} -> account
-      {:error, changeset} -> Repo.rollback(changeset)
+      {:ok, account} ->
+        Platform.Social.PublicationSync.invalidate_connection!(account)
+        account
+
+      {:error, changeset} ->
+        Repo.rollback(changeset)
     end
   end
 
@@ -1655,7 +1784,8 @@ defmodule Platform.Social do
   end
 
   @doc """
-  Lists the org's posts. Filters: `:account_id`, `:profile_id` (posts on any
+  Lists the org's LEGACY posts (`flow: "studio"` asks for Studio's instead).
+  Filters: `:account_id`, `:profile_id` (posts on any
   of the profile's accounts), `:status`, `:statuses` (a list), `:task_id`
   (Social 6/7: the drafts linked to one task), and `:placed_from` /
   `:placed_to` (Social 7/7's calendar: a half-open `[from, to)` range of
@@ -1675,6 +1805,8 @@ defmodule Platform.Social do
 
     Post
     |> scoped_query(org_id)
+    # Legacy lists never see Studio rows; Studio asks with `flow: "studio"`.
+    |> where([po], po.flow == ^Map.get(filters, :flow, "legacy"))
     |> then(fn q ->
       case filters[:account_id] do
         nil -> q
@@ -1804,28 +1936,63 @@ defmodule Platform.Social do
   @spec create_post(Ecto.UUID.t(), Account.t() | Ecto.UUID.t(), map(), keyword()) ::
           {:ok, Post.t()} | {:error, term()}
   def create_post(org_id, account, attrs, opts \\ []) do
-    with {:ok, account} <- fetch(Account, org_id, account),
-         :ok <- refuse_archived(account),
-         {:ok, idea_id} <- post_idea(org_id, account, Keyword.get(opts, :idea_id)) do
-      changeset =
-        %Post{account_id: account.id, idea_id: idea_id}
-        |> Post.changeset(attrs)
-        |> ClipMedia.put_media_meta(account.profile_id)
+    with {:ok, account} <- fetch(Account, org_id, account) do
+      result =
+        Repo.transaction(fn ->
+          with %Profile{} = profile <-
+                 lock_profile(org_id, account.profile_id, :share) || {:error, :not_found},
+               %Account{} = account <-
+                 lock_account(profile, account.id, :share) || {:error, :not_found},
+               :ok <- refuse_archived(account),
+               {:ok, post} <-
+                 insert_post_for_idea(
+                   org_id,
+                   account,
+                   attrs,
+                   Keyword.get(opts, :idea_id),
+                   profile
+                 ) do
+            post
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
 
-      with :ok <- require_channel(changeset, account.profile_id, account),
-           {:ok, post} <- Repo.insert(changeset) do
-        {:ok, needs_approval_written(post)}
+      case result do
+        {:ok, post} -> {:ok, needs_approval_written(post)}
+        error -> error
       end
     end
+  end
+
+  defp insert_post_for_idea(org_id, account, attrs, idea_id, profile) do
+    with {:ok, idea_id} <- post_idea(org_id, account, idea_id) do
+      changeset = prepare_post_changeset(account, attrs, idea_id, profile)
+
+      with :ok <- require_valid_quality_advance(changeset, profile),
+           :ok <- require_channel(changeset, profile, account),
+           do: Repo.insert(changeset)
+    end
+  end
+
+  @doc false
+  # Shared candidate preparation only: callers still perform their own scope,
+  # authority and channel checks; the writer always revalidates before insert.
+  def prepare_post_changeset(account, attrs, idea_id \\ nil, profile \\ nil) do
+    %Post{account_id: account.id, idea_id: idea_id}
+    |> Post.changeset(attrs)
+    |> Platform.Social.PublishingCompleteness.put_title(attrs, account)
+    |> ClipMedia.put_media_meta(account.profile_id)
+    |> QualityReview.route_submission(profile || Repo.get!(Profile, account.profile_id))
   end
 
   defp post_idea(_org_id, _account, nil), do: {:ok, nil}
 
   defp post_idea(org_id, %Account{profile_id: profile_id}, idea_id) do
-    case Platform.Social.Ideas.get(org_id, idea_id) do
-      %Platform.Social.Idea{profile_id: ^profile_id, id: id} -> {:ok, id}
-      %Platform.Social.Idea{} -> {:error, :idea_profile_mismatch}
-      nil -> {:error, :not_found}
+    case Platform.Social.Ideas.fetch_for_draft(org_id, idea_id) do
+      {:ok, %Platform.Social.Idea{profile_id: ^profile_id, id: id}} -> {:ok, id}
+      {:ok, %Platform.Social.Idea{}} -> {:error, :idea_profile_mismatch}
+      error -> error
     end
   end
 
@@ -1837,20 +2004,136 @@ defmodule Platform.Social do
   @spec update_post(Ecto.UUID.t(), Post.t() | Ecto.UUID.t(), map()) ::
           {:ok, Post.t()} | {:error, term()}
   def update_post(org_id, post, attrs) do
-    with {:ok, post} <- fetch(Post, org_id, post) do
-      changeset =
-        post
-        |> Post.changeset(attrs)
-        |> ClipMedia.put_media_meta(profile_id_of_account(post.account_id))
+    Repo.transaction(fn ->
+      with {:ok, {post, account, profile}} <- QualityReview.lock_context(org_id, post),
+           :ok <- refuse_studio(post) do
+        changeset =
+          post
+          |> Post.changeset(attrs)
+          |> Platform.Social.PublishingCompleteness.put_title(attrs, account)
+          |> ClipMedia.put_media_meta(profile.id)
+          |> QualityReview.route_submission(profile)
 
-      with :ok <- refuse_scheduling_on_archived(org_id, post, changeset),
-           :ok <-
-             require_channel(changeset, profile_id_of(post), Repo.get(Account, post.account_id)),
-           {:ok, updated} <- Repo.update(changeset) do
-        {:ok, needs_approval_written(updated)}
+        with :ok <- refuse_scheduling_on_archived(org_id, post, changeset),
+             :ok <- require_valid_quality_advance(changeset, profile),
+             :ok <- require_channel(changeset, profile, account),
+             {:ok, updated} <- Repo.update(changeset) do
+          updated
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      else
+        {:error, reason} -> Repo.rollback(reason)
       end
+    end)
+    |> case do
+      {:ok, updated} -> {:ok, needs_approval_written(updated)}
+      error -> error
     end
   end
+
+  # Generic attrs cannot advance an unpassed gated post past final review.
+  # Ordinary approval alone supplies authority; this is a second boundary for
+  # existing generic writers, which still cannot cast either approval record.
+  defp require_valid_quality_advance(changeset, profile) do
+    post = Changeset.apply_changes(changeset)
+
+    if post.status in ~w(approved scheduled published) and
+         (is_nil(changeset.data.id) or Map.has_key?(changeset.changes, :status)),
+       do: QualityReview.check_approval(profile, post),
+       else: :ok
+  end
+
+  @doc """
+  A human edits a legacy draft from the Queue's Drafts group (B3).
+
+  `attrs` may hold only `:body`, `:scheduled_at` (a `DateTime` or nil) and
+  `:title` (the YouTube publishing title, through
+  `PublishingCompleteness.put_title/3`, which leaves other platform options
+  alone; a title for any other platform is refused here); other keys are ignored.
+  Everything happens in ONE transaction on the row locked `FOR UPDATE`: a
+  legacy `draft` is required (`:studio_post` / `:not_a_draft`), and the actor
+  passes `post_preparer_check/4` on the current profile and account.
+  Final approval keeps its separate approver check.
+
+  `submit: false` (default) saves the edits, even if incomplete, but through
+  the ordinary field validators. `submit: true` also moves the draft to
+  `needs_approval` through the ordinary review-status gate
+  (`require_channel/3`, which runs `PublishingCompleteness`) on the EDITED
+  row; if it is incomplete, everything rolls back and the answer is
+  `{:error, {:incomplete_post, lines}}`. `attrs` takes atom keys only; any
+  other key is refused with `{:error, {:invalid_keys, keys}}` and nothing is
+  written (it would otherwise be dropped silently). The approval-card hook
+  (`needs_approval_written/1`) runs only after the transaction has committed.
+  """
+  @spec edit_draft(Ecto.UUID.t(), Ecto.UUID.t(), term(), map(), keyword()) ::
+          {:ok, Post.t()} | {:error, term()}
+  def edit_draft(org_id, post_id, actor_user_id, attrs, opts \\ []) when is_map(attrs) do
+    case Enum.reject(Map.keys(attrs), &is_atom/1) do
+      [] -> do_edit_draft(org_id, post_id, actor_user_id, attrs, opts)
+      bad -> {:error, {:invalid_keys, bad}}
+    end
+  end
+
+  defp do_edit_draft(org_id, post_id, actor_user_id, attrs, opts) do
+    submit? = Keyword.get(opts, :submit, false) == true
+
+    Repo.transaction(fn ->
+      with {:ok, {locked, account, profile}} <- QualityReview.lock_context(org_id, post_id),
+           :ok <- refuse_studio(locked),
+           :ok <- require_legacy_draft(locked),
+           :ok <- post_preparer_check(profile.org_id, profile, account, actor_user_id),
+           changeset = draft_edit_changeset(locked, attrs, account, submit?),
+           changeset = QualityReview.route_submission(changeset, profile),
+           :ok <- draft_changeset_valid(changeset),
+           :ok <- refuse_scheduling_on_archived(org_id, locked, changeset),
+           :ok <- require_channel(changeset, profile, account),
+           {:ok, updated} <- Repo.update(changeset) do
+        if changeset.changes != %{} do
+          Platform.Social.PostEvents.record!(updated, "edited", {:human, actor_user_id},
+            body_before: locked.body,
+            body_after: updated.body
+          )
+        end
+
+        updated
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, updated} when submit? -> {:ok, needs_approval_written(updated)}
+      result -> result
+    end
+  end
+
+  defp require_legacy_draft(%Post{flow: "legacy", status: "draft"}), do: :ok
+  defp require_legacy_draft(%Post{}), do: {:error, :not_a_draft}
+
+  defp draft_edit_changeset(locked, attrs, account, submit?) do
+    changeset =
+      Post.draft_edit_changeset(locked, Map.take(attrs, [:body, :scheduled_at]), submit?)
+
+    cond do
+      not Map.has_key?(attrs, :title) ->
+        changeset
+
+      # `put_title/3` ignores a title for a platform that has none; an edit
+      # that names one is a mistake the person should see.
+      account.platform != "youtube" ->
+        Changeset.add_error(changeset, :title, "is only used for YouTube")
+
+      true ->
+        Platform.Social.PublishingCompleteness.put_title(
+          changeset,
+          %{title: attrs.title},
+          account
+        )
+    end
+  end
+
+  defp draft_changeset_valid(%Changeset{valid?: true}), do: :ok
+  defp draft_changeset_valid(%Changeset{} = changeset), do: {:error, changeset}
 
   @doc """
   A human sets or clears a video post's cover (task 01a165ec stage 2).
@@ -1861,9 +2144,9 @@ defmodule Platform.Social do
       browser's `<video>.duration`, stored only when no duration is known);
     * `:clear` (or `%{clear: true}`): no cover.
 
-  The actor is checked exactly as for the approval card's edit
-  (`post_approver_check/4`, the rule `Approvals.decide_edit/4` applies),
-  on the row locked `FOR UPDATE`; a post past `needs_approval` is
+  Draft edits require preparation authority; quality-stage edits require a
+  quality reviewer; edits in final review require the final approver. The profile, account and post are
+  locked in that order; a post past `needs_approval` is
   `{:error, :post_locked}`. The cover goes through the one cover rule
   (`Platform.Social.Cover`), so a refusal is `{:error, changeset}`. A
   cover change changes `Approvals.fingerprint/1`, so a card shown before
@@ -1874,26 +2157,24 @@ defmodule Platform.Social do
   def set_cover(org_id, actor_user_id, post_id, attrs) do
     attrs = cover_attrs(attrs)
 
-    with {:ok, post} <- fetch(Post, org_id, post_id) do
-      Repo.transaction(fn ->
-        locked = Repo.one(from(p in Post, where: p.id == ^post.id, lock: "FOR UPDATE"))
-
-        with %Post{} <- locked || {:error, :not_found},
-             :ok <- refuse_cover_locked(locked),
-             {:ok, profile} <- profile_of_post(locked),
-             account = Repo.get!(Account, locked.account_id),
-             :ok <- post_approver_check(profile.org_id, profile, account, actor_user_id),
-             ctx = %{org_id: profile.org_id, profile_id: profile.id},
-             {:ok, updated} <- locked |> Post.cover_changeset(attrs, ctx) |> Repo.update() do
-          updated
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
-      |> case do
-        {:ok, updated} -> {:ok, needs_approval_written(updated)}
-        error -> error
+    Repo.transaction(fn ->
+      with {:ok, {locked, account, profile}} <- QualityReview.lock_context(org_id, post_id),
+           :ok <- refuse_studio(locked),
+           :ok <- refuse_cover_locked(locked),
+           :ok <- post_content_editor_check(locked, profile, account, actor_user_id),
+           ctx = %{org_id: profile.org_id, profile_id: profile.id},
+           changeset = Post.cover_changeset(locked, attrs, ctx),
+           changeset = QualityReview.route_submission(changeset, profile),
+           :ok <- require_channel(changeset, profile, account),
+           {:ok, updated} <- Repo.update(changeset) do
+        updated
+      else
+        {:error, reason} -> Repo.rollback(reason)
       end
+    end)
+    |> case do
+      {:ok, updated} -> {:ok, needs_approval_written(updated)}
+      error -> error
     end
   end
 
@@ -1912,17 +2193,27 @@ defmodule Platform.Social do
 
   defp cover_attrs(_), do: %{}
 
-  defp refuse_cover_locked(%Post{status: status}) when status in ~w(draft needs_approval),
-    do: :ok
+  defp refuse_cover_locked(%Post{status: status})
+       when status in ~w(draft quality_review needs_approval),
+       do: :ok
 
   defp refuse_cover_locked(%Post{}), do: {:error, :post_locked}
+
+  defp post_content_editor_check(%Post{status: "draft"}, profile, account, user_id),
+    do: post_preparer_check(profile.org_id, profile, account, user_id)
+
+  defp post_content_editor_check(%Post{status: "quality_review"}, profile, _account, user_id),
+    do: quality_reviewer_check(profile.org_id, profile, user_id)
+
+  defp post_content_editor_check(%Post{}, profile, account, user_id),
+    do: post_approver_check(profile.org_id, profile, account, user_id)
 
   @doc """
   A human sets a version's platform options (Social authoring 7/11):
   `attrs` (string keys) cleaned by `Platform.Social.PlatformOptions.validate/2`
   for the account's platform, so a key that platform does not take is
-  dropped. The actor is checked as for the cover (`post_approver_check/4`
-  on the row locked `FOR UPDATE`); a post past `needs_approval` is
+  dropped. Authority and lock order match the cover edit: preparation for
+  drafts, quality reviewer for quality review, final approver for final review. A post past final review is
   `{:error, :post_locked}`; an over-long value is
   `{:error, {:invalid_options, %{key => message}}}`. A change is logged as
   a human `edited` event whose note names the options.
@@ -1930,31 +2221,33 @@ defmodule Platform.Social do
   @spec set_platform_options(Ecto.UUID.t(), term(), Ecto.UUID.t(), map()) ::
           {:ok, Post.t()} | {:error, term()}
   def set_platform_options(org_id, actor_user_id, post_id, attrs) when is_map(attrs) do
-    with {:ok, post} <- fetch(Post, org_id, post_id) do
-      Repo.transaction(fn ->
-        locked = Repo.one(from(p in Post, where: p.id == ^post.id, lock: "FOR UPDATE"))
-
-        with %Post{} <- locked || {:error, :not_found},
-             :ok <- refuse_cover_locked(locked),
-             {:ok, profile} <- profile_of_post(locked),
-             account = Repo.get!(Account, locked.account_id),
-             :ok <- post_approver_check(profile.org_id, profile, account, actor_user_id),
-             {:ok, options} <- options_for(account.platform, attrs) do
-          if options == (locked.platform_options || %{}) do
-            locked
-          else
-            updated = locked |> Post.options_changeset(options) |> Repo.update!()
-
-            Platform.Social.PostEvents.record!(updated, "edited", {:human, actor_user_id},
-              note: "Platform options: " <> options_note(account.platform, options)
-            )
-
-            updated
-          end
+    Repo.transaction(fn ->
+      with {:ok, {locked, account, profile}} <- QualityReview.lock_context(org_id, post_id),
+           :ok <- refuse_studio(locked),
+           :ok <- refuse_cover_locked(locked),
+           :ok <- post_content_editor_check(locked, profile, account, actor_user_id),
+           {:ok, options} <- options_for(account.platform, attrs),
+           changeset = Post.options_changeset(locked, options),
+           changeset = QualityReview.route_submission(changeset, profile),
+           :ok <- require_channel(changeset, profile, account) do
+        if changeset.changes == %{} do
+          locked
         else
-          {:error, reason} -> Repo.rollback(reason)
+          updated = Repo.update!(changeset)
+
+          Platform.Social.PostEvents.record!(updated, "edited", {:human, actor_user_id},
+            note: "Platform options: " <> options_note(account.platform, options)
+          )
+
+          updated
         end
-      end)
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, updated} -> {:ok, needs_approval_written(updated)}
+      error -> error
     end
   end
 
@@ -1998,7 +2291,11 @@ defmodule Platform.Social do
   def require_channel(status, profile, account \\ nil)
 
   def require_channel(%Changeset{} = changeset, profile, account),
-    do: require_channel(Changeset.get_field(changeset, :status), profile, account)
+    do:
+      with(
+        :ok <- require_channel(Changeset.get_field(changeset, :status), profile, account),
+        do: Platform.Social.PublishingCompleteness.submission(changeset, account)
+      )
 
   def require_channel("needs_approval", _profile, %Account{owner_user_id: owner_id})
       when is_binary(owner_id),
@@ -2019,14 +2316,25 @@ defmodule Platform.Social do
   def require_channel(_status, _profile, _account), do: :ok
 
   @doc """
-  The ONE hook every write path calls after a post is committed: when the
-  post is `needs_approval`, `Platform.Social.Approvals.request_approval/1`
+  The ONE hook every write path calls after a post is committed. A quality
+  post retires final cards and notifies reviewers. When the post is
+  `needs_approval`, `Platform.Social.Approvals.request_approval/1`
   posts its approval card and inbox rows, or re-renders the live card when
   one exists (an agent re-edit). Returns the post unchanged. A fan-out
   failure is logged, never raised: the post is already saved.
   """
   @spec needs_approval_written(Post.t()) :: Post.t()
+  # A Studio post never gets an approval card: Studio approval is its own flow.
+  def needs_approval_written(%Post{flow: "studio"} = post), do: post
+
+  def needs_approval_written(%Post{status: "quality_review"} = post) do
+    QualityReview.after_write(post)
+    post
+  end
+
   def needs_approval_written(%Post{status: "needs_approval"} = post) do
+    QualityReview.dismiss_quality(post)
+
     case Platform.Social.Approvals.request_approval(post) do
       {:ok, _} ->
         post
@@ -2039,14 +2347,12 @@ defmodule Platform.Social do
 
   def needs_approval_written(%Post{} = post), do: post
 
-  defp profile_id_of(%Post{account_id: account_id}) do
-    Repo.one(from(a in Account, where: a.id == ^account_id, select: a.profile_id))
-  end
-
   @spec delete_post(Ecto.UUID.t(), Post.t() | Ecto.UUID.t()) ::
           {:ok, Post.t()} | {:error, term()}
   def delete_post(org_id, post) do
-    with {:ok, post} <- fetch(Post, org_id, post), do: Repo.delete(post)
+    with {:ok, post} <- fetch(Post, org_id, post),
+         :ok <- refuse_studio(post),
+         do: Repo.delete(post)
   end
 
   @doc """
@@ -2066,52 +2372,115 @@ defmodule Platform.Social do
       `{:error, :not_the_owner}`, and an archived owner is
       `{:error, :approver_archived}`.
 
-  Pass `lock: true` from inside a transaction to re-read the post `FOR
-  UPDATE` (`Platform.Social.Approvals` does).
+  Every call re-reads the post `FOR UPDATE` in a transaction, including
+  calls passed an earlier post struct. The legacy `lock:` option remains
+  accepted, but cannot disable this check. An expired scheduled time is
+  `{:error, :slot_passed}`; publishing approval also requires a complete item and explicit future time.
   """
   @spec approve_post(Ecto.UUID.t(), Post.t() | Ecto.UUID.t(), Ecto.UUID.t(), keyword()) ::
           {:ok, Post.t()} | {:error, term()}
   def approve_post(org_id, post, approver_user_id, opts \\ []) do
-    with {:ok, post} <- fetch_for_approval(org_id, post, opts),
-         :ok <- refuse_approved_again(post),
-         {:ok, profile} <- profile_of_post(post),
-         {:ok, account} <- account_of_post(post) do
-      changeset = Post.approval_changeset(post, approver_user_id)
+    Repo.transaction(fn ->
+      case approve_locked(org_id, post, approver_user_id, Keyword.put(opts, :lock, true)) do
+        {:ok, approved} -> approved
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
 
-      case post_approver_check(profile.org_id, profile, account, approver_user_id) do
-        :ok ->
+  defp approve_locked(org_id, post, approver_user_id, opts) do
+    with {:ok, {post, account, profile}} <- QualityReview.lock_context(org_id, post),
+         :ok <- refuse_studio(post),
+         :ok <- approval_actor_check(profile, account, post, approver_user_id),
+         :ok <- QualityReview.check_approval(profile, post),
+         :ok <- refuse_approved_again(post) do
+      write_checked_approval(post, profile, account, approver_user_id, opts)
+    end
+  end
+
+  @doc false
+  # Retry caller retains its eligibility checks; this boundary repeats them
+  # on the locked row and shares authority/completeness with ordinary approval.
+  def reapprove_post(org_id, post_id, approver_user_id, opts \\ []) do
+    Repo.transaction(fn ->
+      with {:ok, {post, account, profile}} <- QualityReview.lock_context(org_id, post_id),
+           :ok <- refuse_studio(post),
+           :ok <- retry_approval_status(post),
+           :ok <- approval_actor_check(profile, account, post, approver_user_id),
+           :ok <- QualityReview.check_approval(profile, post),
+           {:ok, updated} <-
+             write_checked_approval(
+               post,
+               profile,
+               account,
+               approver_user_id,
+               Keyword.put(opts, :retry, true)
+             ) do
+        updated
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp retry_approval_status(%Post{status: "failed", error: error})
+       when error != "cancelled before publishing", do: :ok
+
+  defp retry_approval_status(%Post{status: "approved", refused_reason: reason})
+       when is_binary(reason), do: :ok
+
+  defp retry_approval_status(_), do: {:error, :not_failed}
+
+  defp approval_actor_check(profile, account, post, approver_user_id) do
+    case post_approver_check(profile.org_id, profile, account, approver_user_id) do
+      {:error, :not_a_human} ->
+        {:error,
+         post
+         |> Post.approval_changeset(approver_user_id)
+         |> Changeset.add_error(:approved_by_user_id, @not_a_user, reason: :not_a_human)}
+
+      result ->
+        result
+    end
+  end
+
+  defp write_checked_approval(post, profile, account, approver_user_id, opts) do
+    at = Keyword.get(opts, :scheduled_at, post.scheduled_at)
+
+    at =
+      if match?(%DateTime{}, at),
+        do: DateTime.from_unix!(DateTime.to_unix(at, :microsecond), :microsecond),
+        else: at
+
+    effective = %{post | scheduled_at: at}
+    changeset = Post.approval_changeset(post, approver_user_id)
+
+    case post_approver_check(profile.org_id, profile, account, approver_user_id) do
+      :ok ->
+        with :ok <- Platform.Social.ApprovalDeadline.check_approval(effective),
+             :ok <- Platform.Social.PublishingCompleteness.check(effective, account) do
+          changeset = Changeset.put_change(changeset, :scheduled_at, effective.scheduled_at)
+
+          changeset =
+            if opts[:retry], do: Changeset.change(changeset, error: nil), else: changeset
+
           Repo.update(changeset)
+        end
 
-        {:error, :not_a_human} ->
-          {:error,
-           Changeset.add_error(changeset, :approved_by_user_id, @not_a_user, reason: :not_a_human)}
+      {:error, :not_a_human} ->
+        {:error,
+         Changeset.add_error(changeset, :approved_by_user_id, @not_a_user, reason: :not_a_human)}
 
-        {:error, reason} ->
-          {:error, reason}
-      end
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp fetch_for_approval(org_id, post, opts) do
-    if Keyword.get(opts, :lock, false) do
-      case lock_post(org_id, post_id(post)) do
-        nil -> {:error, :not_found}
-        post -> {:ok, post}
-      end
-    else
-      fetch(Post, org_id, post)
-    end
-  end
-
-  defp account_of_post(%Post{account_id: account_id}) do
-    case Repo.get(Account, account_id) do
-      nil -> {:error, :not_found}
-      account -> {:ok, account}
-    end
-  end
-
-  defp post_id(%Post{id: id}), do: id
-  defp post_id(id), do: id
+  # Social Studio: the legacy write paths act on legacy posts only.
+  @doc false
+  @spec refuse_studio(Post.t()) :: :ok | {:error, :studio_post}
+  def refuse_studio(%Post{flow: "studio"}), do: {:error, :studio_post}
+  def refuse_studio(%Post{}), do: :ok
 
   @doc false
   # The profile a post belongs to (through its account), unscoped: callers
@@ -2164,6 +2533,57 @@ defmodule Platform.Social do
         else: {:error, :approver_no_access}
     end
   end
+
+  @doc "Whether a live human may perform this brand's quality review."
+  def quality_reviewer_check(org_id, %Profile{} = profile, user_id) do
+    with {:ok, user} <- live_user(user_id),
+         :ok <- not_archived(user) do
+      cond do
+        user.id not in (profile.quality_reviewer_user_ids || []) ->
+          {:error, :not_a_quality_reviewer}
+
+        org_id != profile.org_id or not approver_access?(user, profile) ->
+          {:error, :approver_no_access}
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  @doc "Profile preparation authority: approver or quality reviewer, without final approval authority."
+  def preparer_check(org_id, %Profile{} = profile, user_id) do
+    case approver_check(org_id, profile, user_id) do
+      :ok ->
+        :ok
+
+      {:error, _} = refused ->
+        if quality_reviewer_check(org_id, profile, user_id) == :ok, do: :ok, else: refused
+    end
+  end
+
+  @doc "Post preparation authority, preserving the final approver's account-owner rule."
+  def post_preparer_check(org_id, %Profile{} = profile, %Account{} = account, user_id) do
+    case post_approver_check(org_id, profile, account, user_id) do
+      :ok ->
+        :ok
+
+      {:error, _} = refused ->
+        if quality_reviewer_check(org_id, profile, user_id) == :ok, do: :ok, else: refused
+    end
+  end
+
+  def pass_quality_review(org_id, post_id, user_id, opts \\ []),
+    do: QualityReview.pass(org_id, post_id, user_id, opts)
+
+  def edit_quality_review(org_id, post_id, user_id, attrs),
+    do: QualityReview.edit(org_id, post_id, user_id, attrs)
+
+  def send_back_quality_review(org_id, post_id, user_id, note),
+    do: QualityReview.send_back(org_id, post_id, user_id, note)
+
+  def return_to_quality_review(org_id, post_id, user_id),
+    do: QualityReview.return_to_review(org_id, post_id, user_id)
 
   @doc """
   Whether `user_id` may approve or edit posts on `account` RIGHT NOW
@@ -2223,9 +2643,15 @@ defmodule Platform.Social do
     if owner_id == user_id, do: :ok, else: {:error, :not_the_owner}
   end
 
-  defp owner_gone?(%Account{owner_user_id: nil}), do: false
+  @doc """
+  Whether `account` has an owner who can no longer act (archived or gone).
+  `post_rejecter_check/4` then lets the brand's approvers reject (never
+  approve); the Queue card's no-actions line reads the same answer.
+  """
+  @spec owner_gone?(Account.t()) :: boolean()
+  def owner_gone?(%Account{owner_user_id: nil}), do: false
 
-  defp owner_gone?(%Account{owner_user_id: owner_id}) do
+  def owner_gone?(%Account{owner_user_id: owner_id}) do
     case live_user(owner_id) do
       {:ok, owner} -> not_archived(owner) != :ok
       {:error, _} -> true
@@ -2369,7 +2795,28 @@ defmodule Platform.Social do
       from(po in Post,
         join: a in Account,
         on: a.id == po.account_id,
-        where: a.profile_id in ^profile_ids and po.status == "needs_approval",
+        where:
+          a.profile_id in ^profile_ids and po.status == "needs_approval" and po.flow == "legacy",
+        group_by: a.profile_id,
+        select: {a.profile_id, count(po.id)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    Map.new(profile_ids, &{&1, Map.get(counts, &1, 0)})
+  end
+
+  @doc "Quality-review counts for profile ids already read through the caller's scope."
+  @spec quality_review_counts([Ecto.UUID.t()]) :: %{Ecto.UUID.t() => non_neg_integer()}
+  def quality_review_counts([]), do: %{}
+
+  def quality_review_counts(profile_ids) when is_list(profile_ids) do
+    counts =
+      from(po in Post,
+        join: a in Account,
+        on: a.id == po.account_id,
+        where:
+          a.profile_id in ^profile_ids and po.status == "quality_review" and po.flow == "legacy",
         group_by: a.profile_id,
         select: {a.profile_id, count(po.id)}
       )
@@ -2389,7 +2836,8 @@ defmodule Platform.Social do
   defp refuse_archived(%Account{archived_at: nil}), do: :ok
   defp refuse_archived(%Account{}), do: {:error, :account_archived}
 
-  defp refuse_scheduling_on_archived(org_id, post, changeset) do
+  @doc false
+  def refuse_scheduling_on_archived(org_id, post, changeset) do
     scheduling? =
       Changeset.get_change(changeset, :scheduled_at) != nil or
         Changeset.get_change(changeset, :status) == "scheduled"
@@ -2409,11 +2857,15 @@ defmodule Platform.Social do
   @spec get_clip(Ecto.UUID.t(), Ecto.UUID.t()) :: Clip.t() | nil
   def get_clip(org_id, id), do: scoped_get(Clip, org_id, id)
 
-  @doc "Lists the org's clips. Options: `:profile_id`, `:status`."
+  @doc """
+  Lists the org's LEGACY clips (`flow: "studio"` asks for Studio's).
+  Options: `:profile_id`, `:status`, `:flow`.
+  """
   @spec list_clips(Ecto.UUID.t(), keyword()) :: [Clip.t()]
   def list_clips(org_id, opts \\ []) do
     Clip
     |> scoped_query(org_id)
+    |> where([c], c.flow == ^Keyword.get(opts, :flow, "legacy"))
     |> filter_profile(opts[:profile_id])
     |> then(fn q ->
       case opts[:status] do
@@ -2453,10 +2905,13 @@ defmodule Platform.Social do
 
   # Clip decisions (Clip Studio 2/9)
   #
-  # A human's one-step clip decision (task 01a16662): see
+  # A human's clip decision (task 01a16662; choosing a clip makes drafts, B3): see
   # `Platform.Social.ClipDecisions`. Each takes opts with an injectable `:now`.
 
-  defdelegate approve_clip(org_id, clip_id, user_id, attrs, opts \\ []),
+  # `attrs["copy_rev"]` is mandatory (`ClipDecisions.draft_clip/5`): the caller
+  # passes the token of the copy its reviewer saw. This wrapper never fetches
+  # one, so a caller with no observation is refused.
+  defdelegate draft_clip(org_id, clip_id, user_id, attrs, opts \\ []),
     to: Platform.Social.ClipDecisions
 
   defdelegate reject_clip(org_id, clip_id, user_id, note, opts \\ []),
@@ -2465,7 +2920,7 @@ defmodule Platform.Social do
   defdelegate undo_clip_decision(org_id, clip_id, user_id, opts \\ []),
     to: Platform.Social.ClipDecisions
 
-  defdelegate retry_post(org_id, post_id, user_id), to: Platform.Social.ClipDecisions
+  defdelegate retry_post(org_id, post_id, user_id, opts \\ []), to: Platform.Social.ClipDecisions
 
   # ── Clip rendering (Social 5/7) ──────────────────────────────────────
 
@@ -2593,9 +3048,5 @@ defmodule Platform.Social do
       {1, [clip]} -> {:ok, clip}
       _ -> {:error, :already_rendering}
     end
-  end
-
-  defp profile_id_of_account(account_id) do
-    Repo.one(from(a in Account, where: a.id == ^account_id, select: a.profile_id))
   end
 end

@@ -1274,6 +1274,20 @@ defmodule Platform.Orchestration.RuntimeSupervision do
   # text `'true'`; a NULL `metadata` coalesces to `'false'`, so this fails
   # CLOSED the same way the Elixir predicate does.
   defp needs_human_hold_row do
+    needs_human_hold_condition()
+  end
+
+  @doc """
+  The `needs_human` HOLD row as a query condition on the FIRST binding of an
+  `ExecutionLease` query (task 01a19f54 stage 3).
+
+  The same condition every reader and writer in this module uses, made public
+  so a read-only query elsewhere (`Platform.Tasks.OwedFixStages`) can ask "is
+  any hold open?" without a second copy of the predicate and without calling
+  `current_lease_for_stage/2`, which expires stale leases as a side effect.
+  """
+  @spec needs_human_hold_condition() :: struct()
+  def needs_human_hold_condition do
     dynamic(
       [l],
       l.status == "blocked" and not is_nil(l.stage_id) and

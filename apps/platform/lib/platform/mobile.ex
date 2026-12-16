@@ -72,12 +72,24 @@ defmodule Platform.Mobile do
   @doc """
   Mint the single-use exchange code for `user`, bound to `challenge`.
   Returns the raw code; only its hash is stored.
+
+  `opts[:landing]` (task 01a1e58b stage 3) is where the app's web view lands
+  once the code is exchanged, for example `/settings?passkey=add` after an
+  email-code sign-in. It is stored through `safe_return_path/1`, and `/` (or
+  anything that function refuses) is stored as nil: the ordinary landing.
   """
-  @spec issue_exchange_code(User.t(), String.t()) ::
+  @spec issue_exchange_code(User.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, :invalid_challenge | Ecto.Changeset.t()}
-  def issue_exchange_code(%User{id: user_id}, challenge) do
+  def issue_exchange_code(%User{id: user_id}, challenge, opts \\ []) do
     with {:ok, challenge} <- begin_app_login(challenge) do
-      insert_code(user_id, "exchange", challenge)
+      insert_code(user_id, "exchange", challenge, stored_landing(opts[:landing]))
+    end
+  end
+
+  defp stored_landing(landing) do
+    case safe_return_path(landing) do
+      "/" -> nil
+      path -> path
     end
   end
 
@@ -87,10 +99,17 @@ defmodule Platform.Mobile do
   The code is consumed atomically BEFORE the verifier is checked, so a wrong
   verifier burns the code: an intercepted code cannot be retried. On success,
   returns the raw bearer token (this is the only time it exists outside the
-  app), the new session, and a raw one-time handoff code for the web view.
+  app), the new session, a raw one-time handoff code for the web view, and
+  the `landing` the exchange code was minted with (nil for `/`).
   """
   @spec exchange_code(term(), term(), map()) ::
-          {:ok, %{token: String.t(), session: AppSession.t(), handoff_code: String.t()}}
+          {:ok,
+           %{
+             token: String.t(),
+             session: AppSession.t(),
+             handoff_code: String.t(),
+             landing: String.t() | nil
+           }}
           | {:error, :invalid_code}
   def exchange_code(code, verifier, attrs \\ %{})
 
@@ -99,7 +118,7 @@ defmodule Platform.Mobile do
          true <- verifier_matches?(verifier, login_code.code_challenge),
          %User{archived_at: nil} = user <- Accounts.get_user(login_code.user_id),
          {:ok, result} <- create_session(user, attrs) do
-      {:ok, result}
+      {:ok, Map.put(result, :landing, login_code.landing)}
     else
       _ -> {:error, :invalid_code}
     end
@@ -366,6 +385,47 @@ defmodule Platform.Mobile do
     else
       {:error, changeset}
     end
+  end
+
+  @doc """
+  Close every native-app door a user holds, for
+  `Platform.Accounts.delete_own_account/2` (task 01a1934d stage 2): stamp
+  `revoked_at` on each live session (as `revoke_session/1` does), delete every
+  APNs alert, FCM and PushKit VoIP device row the user registered (as
+  `unregister_device/2` does, across all installs), and delete every
+  unconsumed exchange and handoff login code.
+
+  Bulk statements, so it can run inside the caller's transaction. Returns
+  the counts.
+  """
+  @spec revoke_all_for_user(String.t()) :: %{
+          sessions: non_neg_integer(),
+          devices: non_neg_integer(),
+          codes: non_neg_integer()
+        }
+  def revoke_all_for_user(user_id) when is_binary(user_id) do
+    now = DateTime.utc_now()
+
+    {sessions, _} =
+      from(s in AppSession, where: s.user_id == ^user_id and is_nil(s.revoked_at))
+      |> Repo.update_all(set: [revoked_at: now])
+
+    devices =
+      for schema <- [ApnsDevice, FcmDevice, ApnsVoipDevice], reduce: 0 do
+        acc ->
+          {n, _} = Repo.delete_all(from(d in schema, where: d.user_id == ^user_id), log: false)
+          acc + n
+      end
+
+    {codes, _} =
+      from(c in AppLoginCode,
+        where:
+          c.user_id == ^user_id and is_nil(c.consumed_at) and
+            c.purpose in ^AppLoginCode.purposes()
+      )
+      |> Repo.delete_all()
+
+    %{sessions: sessions, devices: devices, codes: codes}
   end
 
   @doc """
@@ -644,7 +704,7 @@ defmodule Platform.Mobile do
     end
   end
 
-  defp insert_code(user_id, purpose, challenge) do
+  defp insert_code(user_id, purpose, challenge, landing \\ nil) do
     code = random_secret()
 
     %AppLoginCode{}
@@ -653,6 +713,7 @@ defmodule Platform.Mobile do
       code_hash: hash(code),
       code_challenge: challenge,
       purpose: purpose,
+      landing: landing,
       expires_at: DateTime.add(DateTime.utc_now(), @code_ttl_seconds, :second)
     })
     |> Repo.insert()

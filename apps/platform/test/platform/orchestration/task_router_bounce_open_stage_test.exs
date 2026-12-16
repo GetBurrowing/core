@@ -186,9 +186,21 @@ defmodule Platform.Orchestration.TaskRouterBounceOpenStageTest do
     test "re-passing every validation reopens and advances the failed stage", %{
       project: project
     } do
-      %{gate_stage: gate_stage} = gated_task(project)
+      %{task: task, gate_stage: gate_stage} = gated_task(project)
 
       {:ok, _running} = PlanEngine.start_stage(gate_stage.id)
+
+      # Task 01a19f54 stage 1: the task HOLDS `in_review` here, as it does
+      # whenever a gate runs under a router. A gate that fails on an
+      # `in_progress` task is now settled by the engine itself
+      # (`ReviewFailureSettlement`), router or no router: it opens the fix
+      # stage and resets the gate to `pending`, so on that status the
+      # failed-then-repassed state this test observes is no longer reachable,
+      # for the same reason the router was removed from this test in stage 4.
+      # At `in_review` with no router nothing settles the failure, which leaves
+      # the engine property this test pins as the only thing acting.
+      {:ok, _in_review} =
+        Tasks.transition_task_status(Tasks.get_task_record(task.id), "in_review")
 
       validations = Tasks.list_validations(gate_stage.id)
       [failing | rest] = validations

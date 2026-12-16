@@ -128,7 +128,9 @@ defmodule Platform.Access.ScopeTest do
     "tasks.manage" => :all,
     "prompts.manage" => :all,
     # Task 01a17b10 stage 3: the `admin` MCP bundle's permission.
-    "admin.use" => :all
+    "admin.use" => :all,
+    # Task 01a241aa stage 4: the `plugins` MCP bundle's permission.
+    "plugins.manage" => :all
   }
 
   defp guest_map(p), do: %{"chat.read" => p, "chat.write" => p}

@@ -28,7 +28,10 @@ defmodule Platform.AgentHost do
       written into the agent's work dir AS THE AGENT before it launches;
       `force_keys` names the drifted keys (edited on disk by the agent since the
       host wrote them) the owner has resolved; the host overwrites no other
-      drifted key (`NativeAgents.force_keys/1`);
+      drifted key (`NativeAgents.force_keys/1`); an `openai_compatible` agent's
+      start also carries `endpoint` `%{base_url, model}` (or nil), and its
+      endpoint key only as an `env` entry (task 01a2337d); no other harness's
+      start carries `endpoint`;
     * `agent.stop` `{agent_id}`;
     * `agent.logs` `{agent_id, lines, ref}`;
     * `agent.pane` `{agent_id, lines, ref}`: the agent's recent pane text, for
@@ -38,9 +41,13 @@ defmodule Platform.AgentHost do
     * `agent.restart` may carry a `ref`; the host then answers
       `agent.restarted` `{ref, agent_id, outcome, before, after}` with the tool
       snapshots (`restart_with_tools/2`);
-    * `agent.check_auth` `{agent_id, ref}`: does the agent's API key still
+    * `agent.check_auth` `{agent_id, ref}`: does the agent's sign-in still
       work? Asked by the no-reply watchdog (stage 7 round 2,
-      `Platform.Chat.ReplyFailure.Watchdog`);
+      `Platform.Chat.ReplyFailure.Watchdog`), at its first verdict and again
+      on busy re-checks at most once per agent per
+      `NATIVE_REPLY_AUTH_RECHECK_S` (task 01a27560). An API key is tested
+      against the API; a subscription login is checked from the agent's
+      PANE, never its credential (task 01a27560 stage 1);
     * `agent.claude_login_start` `{agent_id, ref}`, `agent.claude_login_code`
       `{agent_id, ref, code}` and `agent.claude_logout` `{agent_id, ref}`: the
       owner's Claude subscription login (task 01a1b365,
@@ -59,8 +66,10 @@ defmodule Platform.AgentHost do
     * `agent.pane` `{ref, agent_id, lines, hidden}`: `hidden` is `"login"` (and
       `lines` empty) while the pane shows a login screen;
     * `agent.auth` `{ref, agent_id, result}`: `"ok"`, `"rejected"` (the API
-      answered 401; the host then also reports the agent `needs_login`) or
-      `"unknown"` (no API key, as with a subscription login, or no answer);
+      answered 401 for an API key, or a subscription login's pane shows an
+      auth error as its last turn; the host then also reports the agent
+      `needs_login` with detail `auth_error`) or `"unknown"` (a subscription
+      login whose pane shows no auth error, or no answer);
     * `agent.claude_login` `{ref, agent_id, result, url? | account?, plan?}`:
       `url` (a start), `ok` with account and plan, `bad_code`,
       `no_subscription`, `no_session` or `failed`. It never carries the code.
@@ -101,7 +110,7 @@ defmodule Platform.AgentHost do
   def connected?, do: is_pid(Reconciler.host_pid())
 
   @doc """
-  The connected host, `%{profile, connected_at}`, or nil.
+  The connected host, `%{profile, connected_at, full_root, build}`, or nil.
   """
   @spec host() :: map() | nil
   def host do
@@ -110,6 +119,23 @@ defmodule Platform.AgentHost do
       Platform.Role.Peer.remote?() -> Platform.Role.Peer.read(State, :host, [], nil)
       true -> State.host()
     end
+  end
+
+  @doc """
+  The connected host's agent-host tree id from its hello (task 01a27828
+  stage 4): 40 hex, `"unknown"` for a host that sent none or a malformed one,
+  or nil when no host is connected or the read fails. Never raises.
+  """
+  @spec host_build() :: String.t() | nil
+  def host_build do
+    case host() do
+      %{} = host -> Map.get(host, :build, "unknown")
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  catch
+    :exit, _ -> nil
   end
 
   @doc """
@@ -327,14 +353,21 @@ defmodule Platform.AgentHost do
 
   @doc """
   Ask the host whether `agent`'s API key still works, and wait for the answer:
-  `{:ok, :ok | :rejected | :unknown}`.
+  `{:ok, :ok | :rejected | :unknown | :endpoint_unreachable}`.
 
   The host sends one request to the Anthropic API with the agent's own key,
-  which is where Claude Code sends it. A subscription login is never checked
-  (`:unknown`). Used by the no-reply watchdog to name the cause honestly.
+  which is where Claude Code sends it. A subscription login is checked from
+  the agent's pane, never its credential (task 01a27560 stage 1): `:rejected`
+  when the pane's last turn ended in a Claude auth error (such as "Login
+  expired"), else `:unknown`; the host never sends pane text, only the
+  result. An `openai_compatible` agent is answered from its bridge's
+  status instead: `:ok`, or `:endpoint_unreachable` when the bridge cannot
+  reach the model endpoint (task 01a2337d; `auth_result/1`). Used by the
+  no-reply watchdog to name the cause honestly.
   """
   @spec check_auth(Agent.t() | binary(), keyword()) ::
-          {:ok, :ok | :rejected | :unknown} | {:error, :not_connected | :timeout}
+          {:ok, :ok | :rejected | :unknown | :endpoint_unreachable}
+          | {:error, :not_connected | :timeout}
   def check_auth(agent, opts \\ [])
   def check_auth(%Agent{id: id}, opts), do: check_auth(id, opts)
 
@@ -347,7 +380,7 @@ defmodule Platform.AgentHost do
     try do
       with :ok <- Reconciler.request_auth_check(agent_id, ref) do
         receive do
-          {:agent_host_auth, ^ref, result} -> {:ok, parse_auth(result)}
+          {:agent_host_auth, ^ref, result} -> {:ok, auth_result(result)}
         after
           timeout -> {:error, :timeout}
         end
@@ -360,9 +393,16 @@ defmodule Platform.AgentHost do
   @doc false
   def auth_topic(ref), do: "agent_host:auth:" <> ref
 
-  defp parse_auth("ok"), do: :ok
-  defp parse_auth("rejected"), do: :rejected
-  defp parse_auth(_), do: :unknown
+  @doc """
+  The host's `agent.auth` result as `check_auth/2` returns it: `"ok"`,
+  `"rejected"` and `"endpoint_unreachable"` (an `openai_compatible` agent's
+  bridge, task 01a2337d) map to atoms; anything else is `:unknown`.
+  """
+  @spec auth_result(term()) :: :ok | :rejected | :unknown | :endpoint_unreachable
+  def auth_result("ok"), do: :ok
+  def auth_result("rejected"), do: :rejected
+  def auth_result("endpoint_unreachable"), do: :endpoint_unreachable
+  def auth_result(_), do: :unknown
 
   # ── Claude subscription login (task 01a1b365 stage 2) ────────────────
 
@@ -381,9 +421,13 @@ defmodule Platform.AgentHost do
   Claude Code.
 
   One pending login per agent (`Platform.AgentHost.Reconciler`): it is bound
-  to `actor` and to the calling process, and a start by anyone else while it
-  is pending is `{:error, :busy}`. Otherwise `{:error, :not_connected}`,
-  `{:error, :timeout}`, or `{:error, :refused}` when the host printed no URL.
+  to `actor` and to the calling process (or `opts[:caller]`, for a screen
+  that waits for the host in a task of its own and must stay the login's
+  owner), and a start by anyone else while it is pending is `{:error,
+  :busy}`. Otherwise `{:error, :not_connected}`, `{:error, :timeout}`,
+  `{:error, :refused}` when the host printed no URL, or
+  `{:error, :host_outdated}` at once when the connected host predates Claude
+  login (its hello lists no `claude_login` feature) and would never answer.
 
   The URL is returned to the caller only: it is never put in
   `Platform.AgentHost.State`, broadcast on the status topic, audited or
@@ -391,16 +435,19 @@ defmodule Platform.AgentHost do
   """
   @spec claude_login_start(map() | binary() | nil, Agent.t(), keyword()) ::
           {:ok, String.t()}
-          | {:error, login_refusal() | :busy | :not_connected | :timeout | :refused}
+          | {:error,
+             login_refusal() | :busy | :not_connected | :host_outdated | :timeout | :refused}
   def claude_login_start(actor, %Agent{} = agent, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @login_start_timeout_ms)
 
     with {:ok, actor_id} <- login_gate(actor, agent) do
       ref = new_ref()
 
+      caller = Keyword.get(opts, :caller, self())
+
       result =
         await_claude_login(ref, timeout, fn ->
-          Reconciler.claude_login_start(agent.id, actor_id, self(), ref)
+          Reconciler.claude_login_start(agent.id, actor_id, caller, ref)
         end)
 
       case result do
@@ -454,14 +501,19 @@ defmodule Platform.AgentHost do
 
     with {:ok, actor_id} <- login_gate(actor, agent) do
       ref = new_ref()
+      caller = Keyword.get(opts, :caller, self())
 
       result =
         await_claude_login(ref, timeout, fn ->
-          Reconciler.claude_login_code(agent.id, actor_id, self(), ref, code)
+          Reconciler.claude_login_code(agent.id, actor_id, caller, ref, code)
         end)
 
       case result do
         {:ok, %{"result" => "ok", "account" => account, "plan" => plan}} ->
+          # The host restarts the unit so it starts logged in; a logout left
+          # the agent desired `stopped` (`claude_logout/3`), so the desire is
+          # set back to running here, or the reconciler would stop it again.
+          _ = start_agent(agent)
           {:ok, %{account: account, plan: plan}}
 
         {:ok, %{"result" => r}} when r in ["bad_code", "no_subscription", "no_session"] ->
@@ -482,9 +534,15 @@ defmodule Platform.AgentHost do
   `claude auth status` reads logged out, else `{:error, :failed | :timeout |
   :not_connected}`, or refused like `claude_login_start/3`.
 
-  Logout does not restart the agent's unit on the host, so a running agent
-  keeps its session until it restarts. With `restart: true` (the default) a
-  successful logout is followed by `restart_agent/1`.
+  Logout does not touch the agent's unit on the host, so a running agent
+  keeps its session until it restarts. With `stop: true` (the default) a
+  successful logout is followed by `stop_agent/1`: the agent stays stopped
+  until the next sign-in (`claude_login_submit/4` sets it running again).
+
+  Not a restart: a logged-out Claude Code agent whose unit is up reads
+  `running` to the host (the login prompt sits in its pane and nothing
+  observes it), so a restart here made Connect your AI show "connected" and
+  never offer the sign-in, and the chat found out only at the next reply.
   """
   @spec claude_logout(map() | binary() | nil, Agent.t(), keyword()) ::
           :ok | {:error, login_refusal() | :failed | :timeout | :not_connected | term()}
@@ -496,7 +554,7 @@ defmodule Platform.AgentHost do
 
       case await_claude_login(ref, timeout, fn -> Reconciler.claude_logout(agent.id, ref) end) do
         {:ok, %{"result" => "ok"}} ->
-          if Keyword.get(opts, :restart, true), do: restart_agent(agent), else: :ok
+          if Keyword.get(opts, :stop, true), do: stop_agent(agent), else: :ok
 
         {:ok, _} ->
           {:error, :failed}

@@ -35,7 +35,8 @@ defmodule BurrowRelease.MixProject do
     [
       {:platform, path: "../platform", env: Mix.env()},
       {:game_stream, path: "../game_stream", env: Mix.env()},
-      {:social, path: "../social", env: Mix.env()}
+      {:social, path: "../social", env: Mix.env()},
+      {:goals, path: "../goals", env: Mix.env()}
     ]
   end
 
@@ -74,7 +75,16 @@ defmodule BurrowRelease.MixProject do
   defp releases do
     [
       platform: [
-        applications: [platform: :permanent, game_stream: :permanent, social: :permanent],
+        # Core is permanent; every optional module is temporary, so a module
+        # whose supervisor gives up stops alone and the node keeps serving
+        # (`:transient` would still halt the node on a `shutdown` exit).
+        # 0055-extension-contract-and-build-time-modules.md § A module cannot halt the node.
+        applications: [
+          platform: :permanent,
+          game_stream: :temporary,
+          social: :temporary,
+          goals: :temporary
+        ],
         runtime_config_path: "../platform/config/runtime.exs"
       ]
     ]

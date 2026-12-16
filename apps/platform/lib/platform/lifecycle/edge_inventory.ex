@@ -55,6 +55,11 @@ defmodule Platform.Lifecycle.EdgeInventory do
   change the behaviour of manual board drops, plan approval, supersession and
   operator corrections.
 
+  (`Platform.Tasks.complete_task/3`, task 01a23eab, is NOT one of them: it
+  writes through `transition_task_status/2` inside its own transaction and
+  then calls the same post-commit `finish_transition/4` as
+  `transition_task/3`, so it does reach the choke point.)
+
     * `Platform.Tasks.drop_task_to_column/3` — the human drag-and-drop path.
       It writes `task |> Task.changeset(%{status: target_status})
       |> Repo.update()` directly, as its own in-code comment states. It is

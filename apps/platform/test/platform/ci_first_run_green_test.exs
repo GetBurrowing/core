@@ -17,6 +17,17 @@ defmodule Platform.CiFirstRunGreenTest do
   Each assertion is scoped to the relevant slice of the workflow (the
   `Run tests` step body, the `first-run-green` job body, the `test` job's
   `outputs:` block), so prose elsewhere in the file cannot satisfy it.
+
+  Task 01a25417 asked to extend `first-run-green` to the `Test (with Play)`,
+  `Test (with Social)` and `Test (with Goals)` jobs. It does not: none of
+  those jobs has a serial retry. Each runs its module's `mix test` once and
+  fails on any failure, so a first-pass failure there is already its own red
+  check, and there is no retry outcome for `first-run-green` to read. The
+  "the variant jobs have no serial retry" block below pins that, so adding a
+  retry to one of them fails here until it also writes a `retry_fired` output
+  that `first-run-green` reads. It also pins that `Test (with Goals)` can
+  never be skipped (no job-level `if:`, no paths filter on the workflow), so
+  it can be a required check.
   """
 
   use ExUnit.Case, async: true
@@ -221,6 +232,94 @@ defmodule Platform.CiFirstRunGreenTest do
       refute expr in ["true", "${{ true }}"],
              "`continue-on-error` is unconditional, which un-gates the required " <>
                "`first-run-green` check on PRs."
+    end
+  end
+
+  describe "the variant jobs have no serial retry" do
+    @variant_jobs ["test-with-play", "test-with-social", "test-with-goals"]
+
+    # The `- name: Run module tests...` step inside one job's body, sliced the
+    # same way as `run_tests_step_body/1` but scoped to that job, so another
+    # job's step of the same name cannot satisfy or defeat the assertions.
+    defp module_tests_step_body(job_name) do
+      lines = @ci_workflow |> File.read!() |> String.split("\n")
+      job_lines = lines |> job_body(job_name) |> String.split("\n")
+
+      start =
+        Enum.find_index(
+          job_lines,
+          &String.starts_with?(String.trim(&1), "- name: Run module tests")
+        ) ||
+          flunk("no `- name: Run module tests` step in the `#{job_name}` job")
+
+      rest = Enum.drop(job_lines, start + 1)
+
+      len =
+        Enum.find_index(rest, fn line -> Regex.match?(~r/^      (- name:|#)/, line) end) ||
+          length(rest)
+
+      rest |> Enum.take(len) |> Enum.join("\n")
+    end
+
+    # `mix test` as a command: at the start of a line or after a shell
+    # separator. A `mix test` inside an `echo` message is prose, not a run.
+    defp mix_test_invocations(code) do
+      Regex.scan(~r/(?:^|&&|\|\||;|\()\s*mix test\b/m, code) |> length()
+    end
+
+    @retry_message "a retry here makes a retry-green invisible to `first-run-green`. " <>
+                     "If you add one, also write a `retry_fired` output from the step " <>
+                     "and read it in `first-run-green`, exactly as `Test` does."
+
+    for job_name <- @variant_jobs do
+      @job_name job_name
+
+      test "#{job_name} runs its module tests exactly once" do
+        code = @job_name |> module_tests_step_body() |> code_only()
+
+        assert code =~ ~r/mix test/,
+               "the `#{@job_name}` `Run module tests` step no longer runs `mix test`; " <>
+                 "this assertion would pass vacuously."
+
+        assert mix_test_invocations(code) == 1,
+               "the `#{@job_name}` `Run module tests` step invokes `mix test` " <>
+                 "#{mix_test_invocations(code)} times: " <> @retry_message
+
+        refute code =~ ~r/--failed/,
+               "the `#{@job_name}` `Run module tests` step uses `--failed`: " <> @retry_message
+
+        refute code =~ ~r/mix test[^\n]*\|\|/,
+               "the `#{@job_name}` `Run module tests` step has a `||` after `mix test`: " <>
+                 @retry_message
+      end
+    end
+
+    test "test-with-goals has no job-level if:, so the check always reports" do
+      lines = @ci_workflow |> File.read!() |> String.split("\n")
+
+      refute lines |> job_body("test-with-goals") |> code_only() =~ ~r/^    if:/m,
+             "`test-with-goals` has a job-level `if:`. `Test (with Goals)` is meant to " <>
+               "be a required check, and a skipped required check never reports."
+    end
+
+    test "the workflow triggers carry no paths filter" do
+      doc = @ci_workflow |> File.read!() |> YamlElixir.read_from_string!()
+
+      triggers =
+        Map.get(doc, "on") || Map.get(doc, true) ||
+          flunk("ci.yml has no `on:` key (read as \"on\" or true); cannot check its triggers")
+
+      assert is_map(triggers),
+             "ci.yml's `on:` is not a map of events: #{inspect(triggers)}"
+
+      for {event, config} <- triggers, is_map(config), key <- ["paths", "paths-ignore"] do
+        refute Map.has_key?(config, key),
+               "ci.yml's `#{event}` trigger has `#{key}`. A paths filter can skip the " <>
+                 "whole workflow, and a skipped required check never reports."
+      end
+
+      assert Map.has_key?(triggers, "pull_request"),
+             "ci.yml no longer triggers on pull_request: #{inspect(Map.keys(triggers))}"
     end
   end
 end

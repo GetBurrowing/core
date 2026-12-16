@@ -231,6 +231,41 @@ defmodule Platform.Access.ModuleGatingAcceptanceTest do
     end
   end
 
+  describe "module_access_for?/3 (the decision module_access?/3 delegates to)" do
+    test "a nil scope is false", _ctx do
+      refute Access.module_access_for?(nil, "tasks.read", true)
+      refute Access.module_access_for?(nil, "tasks.read", false)
+    end
+
+    test "a guest holding the permission passes only when guests are admitted", ctx do
+      {:ok, _} = Grants.grant(%{principal: ctx.guest, permission: "tasks.read", resource: ctx.p})
+      guest = scope(ctx.guest)
+      assert Scope.guest?(guest)
+      assert Access.holds_anywhere?(guest, "tasks.read")
+
+      assert Access.module_access_for?(guest, "tasks.read", true)
+      refute Access.module_access_for?(guest, "tasks.read", false)
+    end
+
+    test "an internal holder passes whatever the guest flag", ctx do
+      {:ok, _} =
+        Grants.grant(%{principal: ctx.member, permission: "tasks.manage", resource: ctx.p})
+
+      holder = scope(ctx.member)
+      refute Scope.guest?(holder)
+      assert Access.module_access_for?(holder, "tasks.manage", false)
+      assert Access.module_access_for?(holder, "tasks.manage", true)
+      assert Access.module_access?(holder, :tasks, "tasks.manage")
+    end
+
+    test "an internal non-holder fails whatever the guest flag", ctx do
+      non_holder = scope(ctx.member)
+      refute Access.holds_anywhere?(non_holder, "tasks.manage")
+      refute Access.module_access_for?(non_holder, "tasks.manage", false)
+      refute Access.module_access_for?(non_holder, "tasks.manage", true)
+    end
+  end
+
   describe "5. a module lock closes federation for its holder (task 01a14721 stage 3)" do
     test "agents locked: may_federate? and every federation entry reading it refuse", ctx do
       twin = user!("twin", ctx.child, "member")

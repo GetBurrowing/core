@@ -121,6 +121,103 @@ defmodule Platform.FederationTest do
     end
   end
 
+  describe "touch_last_connected/2" do
+    setup do
+      user = create_user()
+
+      {:ok, runtime} =
+        Federation.register_runtime(user.id, %{
+          runtime_id: "test-runtime-#{System.unique_integer([:positive])}"
+        })
+
+      %{runtime: runtime}
+    end
+
+    test "a runtime that never connected is written", %{runtime: runtime} do
+      assert runtime.last_connected_at == nil
+      now = DateTime.utc_now()
+
+      assert {:ok, 1} = Federation.touch_last_connected(runtime, now)
+
+      row = Repo.get(AgentRuntime, runtime.id)
+      assert DateTime.compare(row.last_connected_at, now) == :eq
+      assert DateTime.compare(row.updated_at, now) == :eq
+    end
+
+    test "a recently connected struct issues no query at all", %{runtime: runtime} do
+      recent = %{runtime | last_connected_at: DateTime.add(DateTime.utc_now(), -10, :second)}
+
+      {result, sources} = count_queries(fn -> Federation.touch_last_connected(recent) end)
+
+      assert result == :skipped
+      assert sources == []
+    end
+
+    test "a stale struct whose row a concurrent join already refreshed updates no rows",
+         %{runtime: runtime} do
+      stale = DateTime.add(DateTime.utc_now(), -3_600, :second)
+      fresh = DateTime.add(DateTime.utc_now(), -5, :second)
+
+      Repo.update_all(from(r in AgentRuntime, where: r.id == ^runtime.id),
+        set: [last_connected_at: fresh]
+      )
+
+      assert {:ok, 0} =
+               Federation.touch_last_connected(%{runtime | last_connected_at: stale})
+
+      row = Repo.get(AgentRuntime, runtime.id)
+      assert DateTime.compare(row.last_connected_at, fresh) == :eq
+    end
+
+    test "a stale row is written again", %{runtime: runtime} do
+      stale = DateTime.add(DateTime.utc_now(), -3_600, :second)
+
+      Repo.update_all(from(r in AgentRuntime, where: r.id == ^runtime.id),
+        set: [last_connected_at: stale]
+      )
+
+      assert {:ok, 1} =
+               Federation.touch_last_connected(%{runtime | last_connected_at: stale})
+
+      row = Repo.get(AgentRuntime, runtime.id)
+      assert DateTime.compare(row.last_connected_at, stale) == :gt
+    end
+  end
+
+  # Sources of every query the calling process issues while `fun` runs.
+  defp count_queries(fun) do
+    test_pid = self()
+    ref = make_ref()
+    handler_id = {__MODULE__, ref}
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:platform, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          if self() == test_pid, do: send(test_pid, {ref, meta[:source]})
+        end,
+        nil
+      )
+
+    result =
+      try do
+        fun.()
+      after
+        :telemetry.detach(handler_id)
+      end
+
+    {result, drain_sources(ref, [])}
+  end
+
+  defp drain_sources(ref, acc) do
+    receive do
+      {^ref, source} -> drain_sources(ref, [source | acc])
+    after
+      0 -> acc
+    end
+  end
+
   describe "RuntimeProfiles.set_tool_profile/2" do
     test "replaces the ordered module profile when all values are valid" do
       user = create_user()

@@ -340,6 +340,8 @@ public class BurrowNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "donate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "installBadges", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "tabBarState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "navBarState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "copyText", returnType: CAPPluginReturnPromise),
     ]
 
     /// The shell's navigation policy, consulted for every web view
@@ -433,6 +435,46 @@ public class BurrowNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self.shell?.applyTabBarState(payload)
             call.resolve()
         }
+    }
+
+    /// `{back: {kind: "back" | "close", label} | null}`: the web's back
+    /// target, drawn as the system Back or Close at the top of the closed
+    /// iPhone Duo's side strip (task 01a1fa7c stage 4; native_back.js).
+    /// Resolves everywhere; off the Duo it draws nothing.
+    @objc func navBarState(_ call: CAPPluginCall) {
+        let payload = Dictionary(uniqueKeysWithValues: call.options.compactMap { key, value in (key as? String).map { ($0, value) } })
+        DispatchQueue.main.async {
+            self.shell?.applyNavBarState(payload)
+            call.resolve()
+        }
+    }
+
+    /// `{text}` -> `{copied: Bool}`: puts `text` on the system pasteboard
+    /// (task 01a22883). The agent terminal calls it when the program it runs
+    /// copies a link (OSC 52, the Claude CLI's "c to copy"), which arrives
+    /// without a tap, so the page's own clipboard would refuse it
+    /// (js/terminal/native_copy.js). Only while the app is active; the text is
+    /// never logged.
+    @objc func copyText(_ call: CAPPluginCall) {
+        let text = call.getString("text")
+        DispatchQueue.main.async {
+            let copied = Self.copy(text, active: UIApplication.shared.applicationState == .active) {
+                UIPasteboard.general.string = $0
+            }
+            call.resolve(["copied": copied])
+        }
+    }
+
+    /// The largest text copyText takes, in UTF-16 units (the JS side caps an
+    /// OSC 52 link at the same 4096).
+    static let copyTextLimit = 4096
+
+    /// Writes `text` through `write` when the app is `active` and the text is
+    /// non-empty and within `copyTextLimit`. Returns whether it wrote.
+    static func copy(_ text: String?, active: Bool, write: (String) -> Void) -> Bool {
+        guard active, let text, !text.isEmpty, text.utf16.count <= copyTextLimit else { return false }
+        write(text)
+        return true
     }
 
     static func othersUnread(store: InstallUnreadStore = .shared, selectedHost: String? = InstallStore.shared.selectedHost) -> Bool {

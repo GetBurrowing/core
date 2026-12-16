@@ -16,6 +16,14 @@ defmodule Platform.AgentHost.Redact do
       `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_*`, OAuth `code` / `state`
       / `code_challenge` query values, and `Bearer` tokens.
     * At most #{200} lines of at most #{500} characters each.
+    * **An `openai_compatible` agent's output** (task 01a2337d stage 3; the
+      host marks its `agent.pane` payload `"harness" => "openai_compatible"`)
+      also loses what burrow-cli's `burrow pi` redactor removes: a `Bearer`
+      value, an `sk-`-shaped key, URL userinfo, a `token=` / `access_token=` /
+      `api_key=` / `apikey=` / `key=` query value, and JSON or YAML / env
+      `apiKey`, `api_key`, `token`, `secret`, `password` (JSON also
+      `authorization`, `auth`) values (`endpoint_line/1`). The bridge and the
+      host already ran the same rules with the known key and token values.
   """
 
   @max_lines 200
@@ -40,6 +48,21 @@ defmodule Platform.AgentHost.Redact do
     {~r/\b(Bearer\s+)\S+/i, "\\1[redacted]"}
   ]
 
+  @endpoint_redacted "[redacted]"
+
+  # The same shapes as burrow-cli src/pi/redact.ts and the agent host's
+  # src/pane.ts ENDPOINT_SCRUBS. Idempotent: a second pass changes nothing.
+  @endpoint_scrubs [
+    {~r/\b(Bearer)\s+[^\s"',;}]+/i, "\\1 #{@endpoint_redacted}"},
+    {~r/\bsk-[A-Za-z0-9_-]{6,}/, @endpoint_redacted},
+    {~r/\b([a-z][a-z0-9+.-]*:\/\/)[^\s\/@"']+@/i, "\\1#{@endpoint_redacted}@"},
+    {~r/([?&](?:token|access_token|api_key|apikey|key)=)[^&\s"']+/i, "\\1#{@endpoint_redacted}"},
+    {~r/("(?:api[_-]?key|apikey|token|secret|password|authorization|auth)"\s*:\s*)"[^"]*"/i,
+     "\\1\"#{@endpoint_redacted}\""},
+    {~r/\b((?:api[_-]?key|apikey|token|secret|password)\s*[:=]\s*)(['"]?)[^\s'",}&]+\2/i,
+     "\\1\\2#{@endpoint_redacted}\\2"}
+  ]
+
   @doc "The markers that make a pane a login screen."
   def login_markers, do: @login_markers
 
@@ -51,10 +74,15 @@ defmodule Platform.AgentHost.Redact do
   def pane(payload) when is_map(payload) do
     lines = payload |> Map.get("lines") |> List.wrap() |> Enum.filter(&is_binary/1)
 
-    if Map.get(payload, "hidden") == "login" or login_screen?(lines) do
-      %{lines: [], hidden: :login}
-    else
-      %{lines: lines(lines), hidden: nil}
+    cond do
+      Map.get(payload, "hidden") == "login" or login_screen?(lines) ->
+        %{lines: [], hidden: :login}
+
+      Map.get(payload, "harness") == "openai_compatible" ->
+        %{lines: lines |> lines() |> Enum.map(&endpoint_line/1), hidden: nil}
+
+      true ->
+        %{lines: lines(lines), hidden: nil}
     end
   end
 
@@ -75,6 +103,19 @@ defmodule Platform.AgentHost.Redact do
     |> Enum.filter(&is_binary/1)
     |> Enum.take(-@max_lines)
     |> Enum.map(&line/1)
+  end
+
+  @doc """
+  Scrub one line of an `openai_compatible` agent's output with the endpoint
+  rules (moduledoc), after `line/1`.
+  """
+  @spec endpoint_line(String.t()) :: String.t()
+  def endpoint_line(line) when is_binary(line) do
+    @endpoint_scrubs
+    |> Enum.reduce(line(line), fn {re, replacement}, acc ->
+      Regex.replace(re, acc, replacement)
+    end)
+    |> String.slice(0, @max_line)
   end
 
   @doc "Scrub one line."

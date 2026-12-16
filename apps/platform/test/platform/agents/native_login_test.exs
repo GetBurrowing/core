@@ -19,7 +19,11 @@ defmodule Platform.Agents.NativeLoginTest do
     * let `start_env/1` return the saved key in operator mode → "operator
       mode carries no API key" goes red (task 01a17b10 stage 1);
     * default `login_mode/0` to `:operator` → "the default is api_key" goes
-      red.
+      red;
+    * put the held bgw_ (or the Vault's ANTHROPIC_API_KEY) into `start_env/1`
+      for a metered agent → "metered start_env never carries a gateway token
+      or key" goes red (task 01a22e24 stage 3; compared by sha256 prefix and
+      by containment, never printed).
   """
   use PlatformWeb.ChannelCase, async: false
 
@@ -313,6 +317,81 @@ defmodule Platform.Agents.NativeLoginTest do
       assert NativeLogin.step(%{state: :stopped}, true) == :idle
       assert NativeLogin.step(%{state: :crashed}, true) == :idle
       assert NativeLogin.step(nil, true) == :idle
+    end
+  end
+
+  describe "metered agents (task 01a22e24 stage 3)" do
+    import Platform.AgentUsageFixtures, only: [link!: 0, fp: 1]
+
+    alias Platform.Hosting.AgentUsage.RelayKey
+
+    # Counts env values that equal or contain `secret`, without ever putting
+    # a value or the secret into an assertion message.
+    defp leaks(env, secret) do
+      Enum.count(Map.values(env), fn value ->
+        fp(value) == fp(secret) or String.contains?(value, secret)
+      end)
+    end
+
+    test "metered start_env never carries a gateway token or key", %{owner: owner} do
+      link = link!()
+
+      {:ok, agent, _} =
+        NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
+
+      # A Vault key saved for the agent anyway must not reach a metered start.
+      :ok = NativeLogin.put_api_key(owner.id, agent, @key)
+
+      for mode <- ["api_key", "operator"] do
+        Application.put_env(:platform, :native_agent_login, mode)
+        env = NativeLogin.start_env(Repo.reload!(agent))
+
+        assert Map.keys(env) |> Enum.sort() == [
+                 "ANTHROPIC_AUTH_TOKEN",
+                 "ANTHROPIC_BASE_URL",
+                 "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                 "ANTHROPIC_MODEL",
+                 "ANTHROPIC_SMALL_FAST_MODEL"
+               ]
+
+        assert leaks(env, link.token) == 0
+        assert leaks(env, @key) == 0
+        assert leaks(env, "bgw_") == 0
+        refute Map.has_key?(env, "ANTHROPIC_API_KEY")
+
+        assert env["ANTHROPIC_BASE_URL"] ==
+                 String.trim_trailing(Platform.AgentHost.core_url(), "/") <> "/api/agents/llm"
+
+        assert env["ANTHROPIC_MODEL"] == "fake-claude"
+        assert env["ANTHROPIC_SMALL_FAST_MODEL"] == "fake-claude"
+        assert "brk_" <> _ = env["ANTHROPIC_AUTH_TOKEN"]
+        assert {:ok, %{id: id}} = RelayKey.verify(env["ANTHROPIC_AUTH_TOKEN"])
+        assert id == agent.id
+      end
+
+      Application.delete_env(:platform, :native_agent_login)
+    end
+
+    test "every start mints a fresh relay key and retires the previous one", %{owner: owner} do
+      link!()
+
+      {:ok, agent, _} =
+        NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
+
+      first = NativeLogin.start_env(agent)["ANTHROPIC_AUTH_TOKEN"]
+      second = NativeLogin.start_env(Repo.reload!(agent))["ANTHROPIC_AUTH_TOKEN"]
+
+      refute fp(first) == fp(second)
+      assert RelayKey.verify(first) == :error
+      assert {:ok, _} = RelayKey.verify(second)
+    end
+
+    test "a non-metered agent's start env is unchanged", %{owner: owner} do
+      link!()
+      {agent, _} = native!(owner, "Plain")
+      :ok = NativeLogin.put_api_key(owner.id, agent, @key)
+      refute NativeLogin.metered?(agent)
+      assert NativeLogin.start_env(agent) == %{"ANTHROPIC_API_KEY" => @key}
     end
   end
 end

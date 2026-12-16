@@ -99,7 +99,11 @@ defmodule Platform.Inbox do
   # question is reading it, and the row stays until it is answered
   # (`Platform.Ux.Decisions.answer/4` dismisses it) or dismissed. NOT an
   # approval, so never in `@action_kinds`.
-  @listed_on_open ~w(briefing meeting_briefing ux_decision)
+  # `agent_sign_in_expired` (task 01a27560 stage 3) is listed on open too:
+  # the renewal dismisses it (`Platform.AgentHost.SignInNotices.resolve/1`),
+  # and a row cleared by merely opening it would let the next report of the
+  # same episode send it again (its dedupe reads live rows).
+  @listed_on_open ~w(briefing meeting_briefing ux_decision agent_sign_in_expired)
 
   # The inbox kinds an EXTERNAL viewer has a destination for on their surface.
   # A new kind is excluded by default: the rule holds without anyone
@@ -195,6 +199,15 @@ defmodule Platform.Inbox do
     end
   end
 
+  # A held-update notice (task 01a24683 stage 2) has no resource to guard:
+  # its recipients are the install's root-org admins, picked when it is sent,
+  # and `restrict_sources/2` leaves an `update_hold` row listed for them.
+  def resource_for("update_hold", _id), do: nil
+
+  # A sign-in renewal notice (task 01a27560 stage 3) has none either: its
+  # recipients are the install's root-org admins, picked when it is sent.
+  def resource_for("agent_sign_in", _id), do: nil
+
   def resource_for(_, _), do: nil
 
   defp resource_id(schema, id, field, type) do
@@ -216,24 +229,60 @@ defmodule Platform.Inbox do
   # before: the row was the only signal. `chat_mention` is deliberately NOT
   # here: `Platform.Chat.AttentionRouter` already pushes every mention, so
   # pushing it again from its inbox row would double-notify.
-  @push_kinds ~w(task_plan_review review_request_pending)
+  # `content_report` (task 01a1934d stage 3): a report reaches the admins as
+  # a row AND a notification.
+  # `update_held` (task 01a24683 stage 2): a held update reaches the root-org
+  # admins the same way, once per held release.
+  # `agent_sign_in_expired` (task 01a27560 stage 3): an agent's failed
+  # sign-in reaches the root-org admins the same way, once per episode.
+  # A runtime plugin's kind that declares `push: true` pushes too (task
+  # 01a25b38 stage 3). Those are read per call from the plugins that are on,
+  # never captured here: a plugin switched off, or updated to stop pushing,
+  # must stop pushing at once.
+  @push_kinds ~w(task_plan_review review_request_pending content_report update_held agent_sign_in_expired)
 
-  @doc "The inbox kinds `emit/1` also pushes (both transports, one notification)."
+  @doc """
+  The inbox kinds `emit/1` also pushes (both transports, one notification):
+  core's own, then every kind of a runtime plugin that is on and declares
+  `push: true`. Read per call.
+  """
   @spec push_kinds() :: [String.t()]
-  def push_kinds, do: @push_kinds
+  def push_kinds, do: @push_kinds ++ Enum.map(plugin_push_kinds(), & &1.kind)
+
+  defp plugin_push_kinds do
+    for %{plugin: name, push: true} = kind <- Platform.Extensions.inbox_kinds(),
+        is_binary(name),
+        do: kind
+  end
 
   # A push failure never fails the emit: the row is the durable record and is
   # already written and broadcast.
-  defp maybe_push(%Item{kind: kind, user_id: user_id} = item) when kind in @push_kinds do
-    notifications_module().fan_out_to_user(user_id, Notification.from_inbox_item(item))
+  defp maybe_push(%Item{kind: kind, user_id: user_id} = item) do
+    cond do
+      kind in @push_kinds ->
+        notifications_module().fan_out_to_user(user_id, Notification.from_inbox_item(item))
+
+      plugin = Enum.find_value(plugin_push_kinds(), &(&1.kind == kind && &1.plugin)) ->
+        # Titled with the plugin's name, so a person can tell a plugin's
+        # notification from core's (canvas I9); the body is the row's title.
+        notification = %{
+          Notification.from_inbox_item(item)
+          | title: Platform.Plugins.display_name(plugin),
+            body: item.title
+        }
+
+        notifications_module().fan_out_to_user(user_id, notification)
+
+      true ->
+        :ok
+    end
+
     :ok
   rescue
     e ->
       Logger.warning("[Inbox] push for item #{item.id} raised: #{inspect(e.__struct__)}")
       :ok
   end
-
-  defp maybe_push(_item), do: :ok
 
   # Same indirection as `Platform.Tasks` and `MeetingNotifier`, so tests can
   # swap in a Recorder double (the real `fan_out_to_user/3` short-circuits in
@@ -1081,6 +1130,110 @@ defmodule Platform.Inbox do
   end
 
   @doc """
+  The ids of the users who have a row for `(source_type, source_id)`,
+  dismissed or not. For a producer that withdraws one source from everyone
+  it reached (`Platform.Plugins.Inbox`).
+  """
+  @spec user_ids_for_source(String.t(), Ecto.UUID.t()) :: [Ecto.UUID.t()]
+  def user_ids_for_source(source_type, source_id) do
+    Item
+    |> where([i], i.source_type == ^source_type and i.source_id == ^source_id)
+    |> select([i], i.user_id)
+    |> distinct(true)
+    |> Repo.all()
+  end
+
+  @doc """
+  Change the words of every row for a source in place (task 01a24683 stage 2,
+  the held-update notice): `title`, `body` and `url` from `attrs`, on EVERY
+  row whose `(source_type, source_id)` matches, for every user, dismissed or
+  not. It never inserts, and it leaves `read_at` and `dismissed_at` alone, so
+  a dismissed row is updated but not listed again. The title goes through the
+  same 255-character cut as `emit/1`.
+
+  Broadcasts `{:inbox_changed, user_id}` once per user whose rows changed.
+  Returns `{:ok, count}`.
+  """
+  @spec update_by_source(String.t(), Ecto.UUID.t(), map()) :: {:ok, non_neg_integer()}
+  def update_by_source(source_type, source_id, attrs) when is_map(attrs) do
+    set =
+      attrs
+      |> Map.take([:title, :body, :url])
+      |> Enum.flat_map(fn
+        {:title, nil} -> []
+        {:title, title} -> [title: Item.truncate_title(title)]
+        pair -> [pair]
+      end)
+
+    {count, user_ids} =
+      Item
+      |> where([i], i.source_type == ^source_type and i.source_id == ^source_id)
+      |> select([i], i.user_id)
+      |> Repo.update_all(set: set)
+
+    user_ids |> Enum.uniq() |> Enum.each(&broadcast_changed/1)
+
+    {:ok, count}
+  end
+
+  @doc """
+  Whether any row for a source reads differently from `attrs`' `title` and
+  `body`, so a caller can skip an `update_by_source/3` that would change
+  nothing.
+  """
+  @spec source_copy_differs?(String.t(), Ecto.UUID.t(), map()) :: boolean()
+  def source_copy_differs?(source_type, source_id, %{title: title} = attrs) do
+    title = Item.truncate_title(title)
+    body = Map.get(attrs, :body)
+
+    Item
+    |> where([i], i.source_type == ^source_type and i.source_id == ^source_id)
+    |> where(
+      [i],
+      fragment("? IS DISTINCT FROM ?", i.title, ^title) or
+        fragment("? IS DISTINCT FROM ?", i.body, ^body)
+    )
+    |> Repo.exists?()
+  end
+
+  @typedoc "Where a held-update notice's hold stands, for its Inbox row."
+  @type update_hold_state :: %{
+          state: :open | :replaced | :applied,
+          last_try: String.t() | nil
+        }
+
+  @doc """
+  The hold each `update_held` row points at, keyed by ITEM id: `%{state,
+  last_try}` (task 01a24683 stage 2). `state` is `:open` while the hold is
+  unresolved, else its resolution. One query over the rows' hold ids; rows of
+  any other kind, and rows whose hold is gone, get no entry.
+
+  THIS DOES NOT AUTHORISE, like `source_titles/1`: pass only rows already in
+  the viewer's reachable list.
+  """
+  @spec update_hold_states([Item.t()]) :: %{Ecto.UUID.t() => update_hold_state()}
+  def update_hold_states(items) when is_list(items) do
+    rows = for %Item{kind: "update_held", source_type: "update_hold"} = i <- items, do: i
+
+    if rows == [] do
+      %{}
+    else
+      # The hold facts come from the Updates context, so Inbox never names
+      # its schema.
+      holds = rows |> Enum.map(& &1.source_id) |> Platform.Updates.Holds.states_for()
+
+      for %Item{id: id, source_id: source_id} <- rows,
+          hold = Map.get(holds, source_id),
+          into: %{},
+          do: {id, %{state: hold_state(hold.resolution), last_try: hold.last_try}}
+    end
+  end
+
+  defp hold_state("replaced"), do: :replaced
+  defp hold_state("applied"), do: :applied
+  defp hold_state(_open), do: :open
+
+  @doc """
   DELETE `user_id`'s rows for a source triple: the notification itself is
   withdrawn, not dealt with (task 01a1b6a1 stage 3, the undo of an attention
   ask in `Platform.Chat.remove_message_attention/4`). A dismissal would leave
@@ -1535,6 +1688,15 @@ defmodule Platform.Inbox do
   # `open_item/2`: scoped by `id` AND `user_id`. `item_id` arrives from a
   # client event (`InboxLive` "open"/"dismiss"), so a malformed id is
   # `nil` (-> `{:error, :not_found}`) rather than an `Ecto.Query.CastError`.
+  @doc """
+  `user_id`'s own item `item_id`, dismissed or not, else nil (a malformed id
+  included). A read for the open item of a runtime plugin's row
+  (`PlatformWeb.InboxLive`, `/inbox/plugin/:item_id`); it acknowledges
+  nothing.
+  """
+  @spec get_owned(term(), term()) :: Item.t() | nil
+  def get_owned(item_id, user_id), do: fetch_owned(item_id, user_id)
+
   defp fetch_owned(item_id, user_id) do
     if Platform.UUID.valid?(item_id) and Platform.UUID.valid?(user_id) do
       Repo.one(from(i in Item, where: i.id == ^item_id and i.user_id == ^user_id))

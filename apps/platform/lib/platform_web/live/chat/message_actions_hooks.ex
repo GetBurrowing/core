@@ -10,7 +10,8 @@ defmodule PlatformWeb.ChatLive.MessageActionsHooks do
   `attach/1` also attaches `MessageAttentionHooks` ("Get someone's
   attention", redesign rung 12), the picker the sheet's second row opens,
   and `ReplyHooks` (the main-log 'Reply' to an agent message, task 01a174f5
-  stage 2), so neither needs a line in the ratcheted `chat_live.ex`.
+  stage 2), and `ModerationHooks` (Report, Block and Mute, task 01a1934d
+  stage 3), so none needs a line in the ratcheted `chat_live.ex`.
 
   `open_message_actions` / `close_message_actions` were moved here from
   `ChatLive` in place; `delete_message` is new. Stage 3 added the reactors
@@ -72,6 +73,9 @@ defmodule PlatformWeb.ChatLive.MessageActionsHooks do
     |> attach_hook(:message_actions_events, :handle_event, &handle_event/3)
     |> MessageAttentionHooks.attach()
     |> ReplyHooks.attach()
+    # Report and Block (task 01a1934d stage 3): the sheet's Report, Block and
+    # Mute rows open its sheets.
+    |> PlatformWeb.ChatLive.ModerationHooks.attach()
   end
 
   defp handle_event("open_message_actions", %{"id" => msg_id}, socket) when is_binary(msg_id) do

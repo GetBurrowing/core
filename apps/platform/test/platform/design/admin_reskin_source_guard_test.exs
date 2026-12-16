@@ -48,7 +48,8 @@ defmodule Platform.Design.AdminReskinSourceGuardTest do
      false},
     {"lib/platform_web/live/access_live.html.heex", ~s(id="access-panel"), false},
     {"lib/platform_web/live/admin_insights_live.ex", ~s(id="admin-insights-form"), false},
-    {"lib/platform_web/live/admin_prototypes_live.ex", ~s(id="admin-prototypes-form"), false}
+    {"lib/platform_web/live/admin_prototypes_live.ex", ~s(id="admin-prototypes-form"), false},
+    {"lib/platform_web/live/admin_plugins_live.ex", ~s(data-role="admin-plugins"), false}
   ]
 
   # The one exempt region: AdminBrandingLive's App colours preview paints the
@@ -88,7 +89,7 @@ defmodule Platform.Design.AdminReskinSourceGuardTest do
   end
 
   test "anti-vacuity: each file is its surface and paints the permitted slots" do
-    assert length(@files) == 16
+    assert length(@files) == 17
     hover? = Map.new(@files, fn {rel, _, h} -> {rel, h} end)
 
     for {rel, marker, source} <- sources() do

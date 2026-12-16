@@ -65,4 +65,38 @@ defmodule Platform.AgentHost.RedactTest do
     assert length(out) == 200
     assert String.length(List.last(out)) == 500
   end
+
+  describe "an openai_compatible agent's output (task 01a2337d stage 3)" do
+    @cases [
+      {"Authorization: Bearer abc.def-123", "Authorization: Bearer [redacted]"},
+      {"key sk-proj-ABCDEFGH123 used", "key [redacted] used"},
+      {"GET https://user:pass@host/v1", "GET https://[redacted]@host/v1"},
+      {"GET /x?token=abc&key=def&api_key=g&apikey=h&access_token=i&q=1",
+       "GET /x?token=[redacted]&key=[redacted]&api_key=[redacted]&apikey=[redacted]&access_token=[redacted]&q=1"},
+      {~s({"apiKey": "v1", "token":"v2", "secret": "v3", "password": "v4", "authorization": "v5", "auth": "v6"}),
+       ~s({"apiKey": "[redacted]", "token":"[redacted]", "secret": "[redacted]", "password": "[redacted]", "authorization": "[redacted]", "auth": "[redacted]"})},
+      {"apiKey: v1 api_key=v2 token: 'v3' secret=v4 password: v5",
+       "apiKey: [redacted] api_key=[redacted] token: '[redacted]' secret=[redacted] password: [redacted]"}
+    ]
+
+    test "each endpoint rule, the same as the bridge's and the host's, and idempotent" do
+      for {input, want} <- @cases do
+        assert Redact.endpoint_line(input) == want, input
+        assert Redact.endpoint_line(want) == want, want
+      end
+    end
+
+    test "the rules apply when the host marks the pane with the harness" do
+      assert Redact.pane(%{
+               "lines" => ["see ?token=abc", "GET https://u:p@h/"],
+               "hidden" => nil,
+               "harness" => "openai_compatible"
+             }) == %{lines: ["see ?token=[redacted]", "GET https://[redacted]@h/"], hidden: nil}
+    end
+
+    test "POSITIVE CONTROL: a Claude Code pane without the mark is scrubbed exactly as before" do
+      assert Redact.pane(%{"lines" => ["see ?token=abc"], "hidden" => nil}) ==
+               %{lines: ["see ?token=abc"], hidden: nil}
+    end
+  end
 end

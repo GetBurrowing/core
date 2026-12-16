@@ -66,6 +66,18 @@ defmodule Platform.Meetings.Transcript do
     timestamps(type: :utc_datetime_usec)
   end
 
+  @doc """
+  The kind of one `segments` entry (task 01a223a2 stage 3): `"gap"` iff the
+  entry says `"kind" => "gap"` (`Platform.Meetings.TranscriptGap`), and
+  `"segment"` for everything else, including every entry written before
+  gap markers existed (no `"kind"` key). Every reader of `segments` that
+  formats speech asks this first.
+  """
+  @spec entry_kind(map() | term()) :: String.t()
+  def entry_kind(%{"kind" => "gap"}), do: "gap"
+  def entry_kind(%{kind: "gap"}), do: "gap"
+  def entry_kind(_entry), do: "segment"
+
   @doc "Fingerprint the producer input, including the reopen generation. Capture before dispatch."
   def summary_fingerprint(transcript, segments \\ nil) do
     captured_segments = segments || Map.get(transcript, :segments) || []

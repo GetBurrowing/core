@@ -104,6 +104,62 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     end
   end
 
+  # legacypie, 2026-11-11: Burrow's Claude login expired and "Log in" sent the
+  # owner to Agent Resources, which only takes an API key, so no Anthropic
+  # page ever opened. Burrow's needs_login goes to /setup/connect-ai, the
+  # screen that signs it in with a Claude plan (task 01a1b365). Mutant: route
+  # every needs_login there → the Ada case above (an agent that is not
+  # Burrow) fails.
+  test "Burrow's expired Claude login goes to Connect your AI", %{owner: owner} do
+    {:ok, burrow} = Platform.Agents.Burrow.ensure(owner.id, "claude_code")
+    assert Platform.Agents.Burrow.burrow?(burrow)
+
+    doc = notice(burrow, "needs_login") |> row_html(owner) |> LazyHTML.from_fragment()
+    [action] = doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.to_list()
+    assert String.trim(LazyHTML.text(action)) == "Log in"
+    assert LazyHTML.attribute(action, "href") == ["/setup/connect-ai"]
+
+    # Any other cause still goes to the agent on Agent Resources.
+    doc = notice(burrow, "crashed") |> row_html(owner) |> LazyHTML.from_fragment()
+    [action] = doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.to_list()
+    assert LazyHTML.attribute(action, "href") == ["/control/#{burrow.slug}"]
+  end
+
+  # The reported bug: people pressed Restart on an agent that was only busy,
+  # and the restart killed its work in progress. Restart is offered only
+  # while the runtime is down; a connected runtime gets "Open <Name>".
+  # Mutant: drop the heartbeat check → the alive half fails; offer Open
+  # always → the test above (runtime down) fails.
+  test "Restart only while the runtime is down; a connected agent gets Open", %{
+    owner: owner,
+    agent: agent
+  } do
+    presence =
+      Process.whereis(Platform.Federation.RuntimePresence) ||
+        start_supervised!(Platform.Federation.RuntimePresence)
+
+    Ecto.Adapters.SQL.Sandbox.allow(Repo, self(), presence)
+    runtime = Platform.Federation.get_runtime_for_agent(agent)
+    Platform.Federation.RuntimePresence.track(runtime.runtime_id)
+    on_exit(fn -> Platform.Federation.RuntimePresence.untrack(runtime.runtime_id) end)
+
+    for cause <- ["crashed", "unknown"] do
+      doc = notice(agent, cause) |> row_html(owner) |> LazyHTML.from_fragment()
+      [action] = doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.to_list()
+      assert String.trim(LazyHTML.text(action)) == "Open Ada"
+    end
+
+    # Causes whose action is not a restart are unchanged.
+    doc = notice(agent, "stopped") |> row_html(owner) |> LazyHTML.from_fragment()
+    [action] = doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.to_list()
+    assert String.trim(LazyHTML.text(action)) == "Start Ada"
+
+    Platform.Federation.RuntimePresence.untrack(runtime.runtime_id)
+    doc = notice(agent, "unknown") |> row_html(owner) |> LazyHTML.from_fragment()
+    [action] = doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.to_list()
+    assert String.trim(LazyHTML.text(action)) == "Restart Ada"
+  end
+
   test "an admin who does not own the agent is a manager too", %{agent: agent} do
     admin = user!("admin", "admin")
     html = row_html(notice(agent, "stopped"), admin)
@@ -193,5 +249,76 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     assert html =~ ~s(data-role="reply-failure")
     assert html =~ "Start Ada"
     refute html =~ "message-row-inner"
+  end
+
+  describe "metered usage refusals (task 01a22e24 stage 4)" do
+    defp usage_notice(agent, cause, ctx) do
+      msg = notice(agent, cause)
+      %{msg | metadata: Map.put(msg.metadata, "usage", ctx)}
+    end
+
+    defp text(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.text()
+
+    test "an admin reads the amount and the one action; a member asks an admin", %{agent: agent} do
+      admin = user!("admin", "admin")
+      member = user!("member", "member")
+
+      ctx = %{
+        "code" => "monthly_cap_reached",
+        "limit_millicredits" => 50_000,
+        "at_ceiling" => false
+      }
+
+      admin_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
+      assert text(admin_html) =~ "Ada can't reply: this install reached its $50 monthly limit."
+      assert admin_html =~ ~s(data-usage-role="admin")
+      doc = LazyHTML.from_fragment(admin_html)
+      [action] = doc |> LazyHTML.query(~s([data-role="usage-refusal-action"])) |> Enum.to_list()
+      assert String.trim(LazyHTML.text(action)) == "Raise limit"
+      assert LazyHTML.attribute(action, "href") == ["/admin#agent-usage"]
+      # Never Restart: a restart cannot fix a limit.
+      refute text(admin_html) =~ "Restart"
+
+      member_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(member)
+      assert text(member_html) =~ "Ada can't reply. Ask an admin about the monthly limit."
+      refute text(member_html) =~ "$"
+      refute member_html =~ "usage-refusal-action"
+    end
+
+    test "at the ceiling the admin gets the ceiling clause, not Raise limit", %{agent: agent} do
+      admin = user!("admin", "admin")
+
+      ctx = %{
+        "code" => "monthly_cap_reached",
+        "limit_millicredits" => 50_000,
+        "at_ceiling" => true
+      }
+
+      html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
+
+      assert text(html) =~ "Ask the install's owner to raise the ceiling."
+      refute html =~ "usage-refusal-action"
+    end
+
+    test "every usage cause renders a system line with the error mark, for both roles", %{
+      agent: agent
+    } do
+      admin = user!("admin", "admin")
+      member = user!("member", "member")
+
+      for cause <- Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1),
+          viewer <- [admin, member] do
+        html = agent |> usage_notice(cause, %{"code" => cause}) |> row_html(viewer)
+        assert html =~ ~s(data-role="reply-failure"), cause
+        assert html =~ "hero-x-circle", cause
+        refute text(html) =~ "couldn't reply to this message", cause
+        if viewer == member, do: refute(text(html) =~ "$", cause)
+      end
+
+      # The model service is down: no action at all (a retry cannot succeed).
+      html = agent |> usage_notice("gateway_provider_unavailable", %{}) |> row_html(admin)
+      refute html =~ "usage-refusal-action"
+      refute text(html) =~ "Retry"
+    end
   end
 end

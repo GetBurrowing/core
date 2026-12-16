@@ -26,14 +26,25 @@ defmodule PlatformWeb.AdminLiveTest do
     {"federation", "/admin/federation"},
     {"usage", "/control/usage"},
     {"users", "/admin/users"},
+    # Task 01a1934d stage 3: reported chat messages.
+    {"reports", "/admin/reports"},
+    {"games", "/admin/games"},
     {"orgs", "/admin/orgs"},
     {"vault", "/admin/vault"},
     {"branding", "/admin/branding"},
+    # Task 01a22de1 stage 3: the install's meeting cohost profile.
+    {"meeting-cohost", "/admin/meeting-cohost"},
     {"themes", "/admin/themes"},
     {"prototypes", "/admin/prototypes"},
     {"insights", "/admin/insights"},
     {"link-unfurls", "/admin/link-unfurls"},
+    # Task 01a23366 stage 4: the read-only cross-organisation agent report,
+    # root admin only.
+    {"agents-across-orgs", "/admin/agents-across-orgs"},
     {"updates", "/admin/updates"},
+    # Task 01a223a2 stage 4: the Meetings status row, linking to the latest
+    # readiness check.
+    {"meetings", "/health"},
     {"external-logins", "/admin/external-logins"},
     {"recovery", "/admin/recovery"}
   ]
@@ -81,7 +92,15 @@ defmodule PlatformWeb.AdminLiveTest do
       __changed__: nil,
       access_scope: scope,
       sign_in_admin?: sign_in?,
-      connect_ai?: false
+      root_admin?: false,
+      connect_ai?: false,
+      meetings_line: "Meetings: all working",
+      agent_usage: nil,
+      # Task 01a23287 stage 5: the Headquarters card (a rollup location only).
+      rollup_child?: false,
+      # Task 01a241aa stage 3: the runtime plugins notice and card.
+      plugins_off_line: nil,
+      plugins_enabled?: false
     })
     |> rendered_to_string()
   end
@@ -92,6 +111,7 @@ defmodule PlatformWeb.AdminLiveTest do
 
     assert cards(html) == @always
     assert has_element?(view, "h1[data-role=admin-heading]", "Admin")
+    assert has_element?(view, "[data-role=admin-meetings-status]", "Meetings:")
     refute html =~ "Admin · Operations"
 
     # Each card is the panel anatomy: an h3, a subtle p and an always-visible
@@ -164,5 +184,23 @@ defmodule PlatformWeb.AdminLiveTest do
 
     assert render(view) =~ "data-admin-card"
     assert Process.alive?(view.pid)
+  end
+
+  # Task 01a25b38 stage 4: the one rolling Plugins notice (canvas N1-N3b).
+  test "the Plugins notice counts off plugins and failed jobs, each with its own plural" do
+    assert PlatformWeb.AdminLive.plugins_notice_line(0, 0) == nil
+    assert PlatformWeb.AdminLive.plugins_notice_line(1, 0) == "1 plugin is off. See Plugins."
+    assert PlatformWeb.AdminLive.plugins_notice_line(2, 0) == "2 plugins are off. See Plugins."
+    assert PlatformWeb.AdminLive.plugins_notice_line(0, 1) == "1 job failed. See Plugins."
+    assert PlatformWeb.AdminLive.plugins_notice_line(0, 3) == "3 jobs failed. See Plugins."
+
+    assert PlatformWeb.AdminLive.plugins_notice_line(1, 2) ==
+             "1 plugin is off and 2 jobs failed. See Plugins."
+
+    assert PlatformWeb.AdminLive.plugins_notice_line(2, 1) ==
+             "2 plugins are off and 1 job failed. See Plugins."
+
+    assert PlatformWeb.AdminLive.plugins_notice_line(1, 1) ==
+             "1 plugin is off and 1 job failed. See Plugins."
   end
 end

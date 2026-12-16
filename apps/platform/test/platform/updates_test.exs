@@ -11,8 +11,12 @@ defmodule Platform.UpdatesTest do
   import Platform.UpdaterFixtures
 
   alias Platform.Updates
+  alias Platform.Updates.HoldWatcher
 
   setup :setup_updater_dirs
+
+  @tree_a "1111111111111111111111111111111111111111"
+  @tree_b "2222222222222222222222222222222222222222"
 
   defp inbox(%{core_dir: core}), do: core |> Path.join("inbox") |> File.ls!() |> Enum.sort()
   defp staging(%{core_dir: core}), do: core |> Path.join("staging") |> File.ls!()
@@ -147,6 +151,11 @@ defmodule Platform.UpdatesTest do
   end
 
   describe "status/0" do
+    test "recognizes the vendor's held candidate channel", ctx do
+      write_status!(ctx.status_path, %{"channel" => "candidate"})
+      assert Updates.status().channel == "candidate"
+    end
+
     test "missing is :not_installed", ctx do
       refute File.exists?(ctx.status_path)
       assert Updates.status() == :not_installed
@@ -174,6 +183,9 @@ defmodule Platform.UpdatesTest do
                  :last_rollback,
                  :pending_irreversible,
                  :last_request,
+                 :disk,
+                 :updater,
+                 :agent_host,
                  :error
                ])
 
@@ -195,6 +207,149 @@ defmodule Platform.UpdatesTest do
       assert status.channel == nil
     end
 
+    # Task 01a25c59 stage 3: the updater's free-disk floor.
+    test "normalize keeps disk and low_disk", ctx do
+      write_status!(ctx.status_path, %{
+        "last_result" => "low_disk",
+        "disk" => %{
+          "free_bytes" => 1_073_741_824,
+          "floor_bytes" => 4_294_967_296,
+          "low" => true,
+          "checked_at" => "2026-12-09T20:00:00Z",
+          "path" => "/var/lib/docker"
+        }
+      })
+
+      status = Updates.status()
+      assert status.last_result == "low_disk"
+      assert "low_disk" in Updates.last_results()
+
+      assert status.disk == %{
+               free_bytes: 1_073_741_824,
+               floor_bytes: 4_294_967_296,
+               low: true
+             }
+
+      # Wrong types read as nil, field by field; a non-map is nil.
+      write_status!(ctx.status_path, %{
+        "disk" => %{"free_bytes" => -1, "floor_bytes" => "4 GiB", "low" => "yes"}
+      })
+
+      assert Updates.status().disk == %{free_bytes: nil, floor_bytes: nil, low: nil}
+
+      write_status!(ctx.status_path, %{"disk" => "full"})
+      assert Updates.status().disk == nil
+
+      # An older updater writes no disk key at all.
+      write_status!(ctx.status_path)
+      assert Updates.status().disk == nil
+    end
+
+    # Task 01a25c59 stage 4: the updater replaces itself; it reports its version.
+    test "normalize keeps updater.version", ctx do
+      write_status!(ctx.status_path, %{
+        "updater" => %{
+          "version" => 3,
+          "available_version" => 4,
+          "replaced_at" => "2026-12-09T21:00:00Z",
+          "error" => "release updater version 2 is not newer"
+        }
+      })
+
+      assert Updates.status().updater == %{
+               version: 3,
+               error: "release updater version 2 is not newer"
+             }
+
+      assert Updates.health_summary().updater_version == 3
+
+      write_status!(ctx.status_path, %{"updater" => %{"version" => "3"}})
+      assert Updates.status().updater == %{version: nil, error: nil}
+
+      # An updater before version 2 writes no updater key at all.
+      write_status!(ctx.status_path)
+      assert Updates.status().updater == nil
+      assert Updates.health_summary().updater_version == nil
+    end
+
+    # Task 01a27828 stage 4: the updater's full_machine agent-host refresh.
+    test "normalize keeps the agent_host whitelist and drops everything else", ctx do
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "expected" => @tree_b,
+          "result" => "refreshed",
+          "tree" => @tree_b,
+          "previous_tree" => @tree_a,
+          "refreshed_at" => "2026-12-15T15:00:00Z",
+          "error" => "docker: secret detail",
+          "bad_tree" => nil,
+          "setup_rewritten" => true,
+          "agents_restart_pending" => @tree_b,
+          "agents_restarted_at" => "2026-12-15T04:10:00Z",
+          "agents_restarted_tree" => @tree_a,
+          "agents_restarted" => 2,
+          "agents_restart_failed" => [
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000001.service",
+            "/etc/passwd",
+            42
+          ],
+          "agents_restart_error" => "list-units failed"
+        }
+      })
+
+      assert Updates.status().agent_host == %{
+               result: "refreshed",
+               tree: @tree_b,
+               refreshed_at: "2026-12-15T15:00:00Z",
+               setup_rewritten: true,
+               agents_restart_pending: @tree_b,
+               agents_restarted_at: "2026-12-15T04:10:00Z",
+               agents_restart_failed_count: 1
+             }
+    end
+
+    test "agent_host: setup_rewritten false survives, unknown tree kept, wrong types nil", ctx do
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{"result" => "current", "tree" => "unknown", "setup_rewritten" => false}
+      })
+
+      assert %{result: "current", tree: "unknown", setup_rewritten: false} =
+               Updates.status().agent_host
+
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "result" => "pwned",
+          "tree" => "/opt/burrow/agent-host",
+          "setup_rewritten" => "yes",
+          "agents_restart_pending" => "abc",
+          "agents_restart_failed" => "burrow-agent@x.service"
+        }
+      })
+
+      assert Updates.status().agent_host == %{
+               result: nil,
+               tree: nil,
+               refreshed_at: nil,
+               setup_rewritten: nil,
+               agents_restart_pending: nil,
+               agents_restarted_at: nil,
+               agents_restart_failed_count: nil
+             }
+
+      for result <- ~w(no_label current skipped_bad_tree no_image low_disk image_missing
+                       pull_failed tree_mismatch tools_failed copy_failed refreshed
+                       rolled_back rollback_failed failed) do
+        write_status!(ctx.status_path, %{"agent_host" => %{"result" => result}})
+        assert Updates.status().agent_host.result == result
+      end
+
+      # Not a full_machine install, or an updater before version 3: no block.
+      write_status!(ctx.status_path)
+      assert Updates.status().agent_host == nil
+      write_status!(ctx.status_path, %{"agent_host" => "refreshed"})
+      assert Updates.status().agent_host == nil
+    end
+
     test "malformed JSON, a non-object and oversize are errors, never a crash", ctx do
       File.write!(ctx.status_path, "{not json")
       assert {:error, _} = Updates.status()
@@ -214,13 +369,54 @@ defmodule Platform.UpdatesTest do
   end
 
   describe "health_summary/0" do
+    # Task 01a27828 stage 4.
+    test "passes agent_host through, setup_rewritten and agents_restart_failed_count included",
+         ctx do
+      write_status!(ctx.status_path, %{
+        "agent_host" => %{
+          "result" => "current",
+          "tree" => @tree_a,
+          "refreshed_at" => "2026-12-15T15:00:00Z",
+          "setup_rewritten" => false,
+          "agents_restart_pending" => nil,
+          "agents_restarted_at" => "2026-12-15T04:10:00Z",
+          "agents_restart_failed" => [
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000002.service",
+            "burrow-agent@0193a1b2-0000-7000-8000-000000000004.service"
+          ],
+          "error" => "never shown"
+        }
+      })
+
+      summary = Updates.health_summary()
+
+      assert summary.agent_host == %{
+               result: "current",
+               tree: @tree_a,
+               refreshed_at: "2026-12-15T15:00:00Z",
+               setup_rewritten: false,
+               agents_restart_pending: nil,
+               agents_restarted_at: "2026-12-15T04:10:00Z",
+               agents_restart_failed_count: 2
+             }
+
+      json = Jason.encode!(summary)
+      refute json =~ "never shown"
+      refute json =~ "burrow-agent@"
+      refute json =~ "0193a1b2-0000-7000-8000"
+
+      write_status!(ctx.status_path)
+      assert Map.has_key?(Updates.health_summary(), :agent_host)
+      assert Updates.health_summary().agent_host == nil
+    end
+
     test "nil when not installed or unreadable", ctx do
       assert Updates.health_summary() == nil
       File.write!(ctx.status_path, "{")
       assert Updates.health_summary() == nil
     end
 
-    test "carries the five fields and no digest", ctx do
+    test "carries the six fields and no digest", ctx do
       write_status!(ctx.status_path, %{
         "last_result" => "rolled_back",
         "available" => %{"digest" => "ghcr.io/example/core@sha256:" <> String.duplicate("b", 64)},
@@ -235,7 +431,17 @@ defmodule Platform.UpdatesTest do
       summary = Updates.health_summary()
 
       assert summary |> Map.keys() |> Enum.sort() ==
-               [:auto_update, :channel, :last_checked_at, :last_result, :last_rollback]
+               [
+                 :agent_host,
+                 :auto_update,
+                 :channel,
+                 :disk,
+                 :held,
+                 :last_checked_at,
+                 :last_result,
+                 :last_rollback,
+                 :updater_version
+               ]
 
       assert summary.last_rollback == %{
                at: "2026-11-07T03:10:00Z",
@@ -244,6 +450,78 @@ defmodule Platform.UpdatesTest do
              }
 
       refute Jason.encode!(summary) =~ "sha256:"
+    end
+
+    # Task 01a24683 stage 1: the held-release summary.
+    test "held is a map while a hold is open, nil after it is applied; never a digest", ctx do
+      digest = "ghcr.io/example/core@sha256:" <> String.duplicate("d", 64)
+      now = ~U[2026-12-05 10:00:00.000000Z]
+
+      held = %{
+        "last_result" => "held_irreversible",
+        "available" => %{"digest" => digest},
+        "pending_irreversible" => ["20261201000000_drop_a.exs", "20261202000000_drop_b.exs"]
+      }
+
+      write_status!(ctx.status_path, held)
+      assert Updates.health_summary().held == nil
+
+      assert {:opened, _} = HoldWatcher.sweep(now: now)
+
+      summary = Updates.health_summary()
+
+      assert summary.held == %{
+               since: "2026-12-05T10:00:00.000000Z",
+               changes: 2,
+               last_try: nil,
+               last_try_at: nil
+             }
+
+      json = Jason.encode!(summary)
+      refute json =~ "sha256"
+      refute json =~ String.duplicate("d", 64)
+
+      write_status!(
+        ctx.status_path,
+        Map.merge(held, %{
+          "last_result" => "refused",
+          "last_request" => %{
+            "request_id" => "r-1",
+            "result" => "refused",
+            "reason" => "dump_failed"
+          }
+        })
+      )
+
+      assert {:changed, _} = HoldWatcher.sweep(now: now)
+      assert Updates.health_summary().held.last_try == "backup_failed"
+      assert Updates.health_summary().held.last_try_at == "2026-11-07T20:00:00.000000Z"
+
+      write_status!(ctx.status_path, %{"last_result" => "ok"})
+      assert {:changed, _} = HoldWatcher.sweep(now: now)
+
+      summary = Updates.health_summary()
+      assert Map.has_key?(summary, :held)
+      assert summary.held == nil
+      refute Jason.encode!(summary) =~ "sha256"
+    end
+
+    test "held stays nil while hold notices are off", ctx do
+      write_status!(ctx.status_path, %{
+        "last_result" => "held_irreversible",
+        "available" => %{"digest" => "ghcr.io/example/core@sha256:" <> String.duplicate("d", 64)},
+        "pending_irreversible" => ["20261201000000_drop_a.exs"]
+      })
+
+      assert {:opened, _} = HoldWatcher.sweep()
+      assert %{} = Updates.health_summary().held
+
+      Application.put_env(:platform, :update_hold_notices, false)
+      on_exit(fn -> Application.delete_env(:platform, :update_hold_notices) end)
+
+      summary = Updates.health_summary()
+      assert Map.has_key?(summary, :held)
+      assert summary.held == nil
     end
   end
 end
