@@ -19,8 +19,11 @@ defmodule Platform.Meetings.Completion do
 
   alias Platform.Chat.Canvas
 
+  # Only a real meeting opens a completion run: a `dm_call` (ADR 0067) has no
+  # scribe, triage, brief synthesis or briefing canvas, so it answers like a
+  # meeting that has not ended.
   def resume(meeting_id) do
-    with %Meeting{status: "ended"} = meeting <- Repo.get(Meeting, meeting_id) do
+    with %Meeting{status: "ended", kind: "meeting"} = meeting <- Repo.get(Meeting, meeting_id) do
       Repo.insert!(%CompletionRun{meeting_id: meeting.id},
         on_conflict: :nothing,
         conflict_target: :meeting_id
@@ -54,6 +57,7 @@ defmodule Platform.Meetings.Completion do
              order_by: [desc: m.started_at],
              limit: 1
            )
+           |> Meeting.only_meetings()
          ) do
       nil -> :ok
       meeting -> resume(meeting.id)
@@ -67,6 +71,7 @@ defmodule Platform.Meetings.Completion do
              order_by: [desc: m.started_at],
              limit: 1
            )
+           |> Meeting.only_meetings()
          ) do
       nil ->
         :ok
@@ -119,6 +124,7 @@ defmodule Platform.Meetings.Completion do
             where: m.chat_space_id == ^transcript.space_id,
             order_by: [desc: m.started_at]
           )
+          |> Meeting.only_meetings()
         )
         |> Enum.find(&belongs_to_meeting?(transcript, &1))
       end
@@ -148,7 +154,10 @@ defmodule Platform.Meetings.Completion do
   end
 
   def sweep do
-    Repo.all(from(m in Meeting, where: m.status == "ended", select: m.id))
+    Repo.all(
+      from(m in Meeting, where: m.status == "ended", select: m.id)
+      |> Meeting.only_meetings()
+    )
     |> Enum.each(&resume/1)
 
     :ok

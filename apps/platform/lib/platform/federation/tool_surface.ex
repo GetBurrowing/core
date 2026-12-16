@@ -3669,7 +3669,7 @@ defmodule Platform.Federation.ToolSurface do
   defp meeting_completion_access(args, context) do
     with %Platform.Access.Scope{} = scope <- prompt_update_scope(context),
          {:ok, meeting_id} <- Platform.UUID.cast(Map.get(args, "meeting_id")),
-         %Platform.Meetings.Meeting{} = meeting <- Meetings.get_meeting(meeting_id),
+         %Platform.Meetings.Meeting{kind: "meeting"} = meeting <- Meetings.get_meeting(meeting_id),
          %Platform.Tasks.Project{} = project <-
            Repo.get(Platform.Tasks.Project, meeting.project_id),
          :ok <- Platform.Access.check(scope, "meetings.join", project) do

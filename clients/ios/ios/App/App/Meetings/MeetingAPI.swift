@@ -61,9 +61,13 @@ struct MeetingAPI {
         }
     }
 
-    func leave(host: String, meetingID: String) async throws {
+    /// `POST /api/app/meetings/:id/leave`. `replaced` says LiveKit dropped
+    /// this connection for the same person's newer one (`DUPLICATE_IDENTITY`),
+    /// so the server keeps their participant row open (task 01a2391c stage 6).
+    func leave(host: String, meetingID: String, replaced: Bool = false) async throws {
         let path = "/api/app/meetings/\(BurrowAPIClient.segment(meetingID))/leave"
-        let response = try await client.send(host: host, path: path, method: "POST", json: [:])
+        let body: [String: Any] = replaced ? ["disconnect_reason": "duplicate_identity"] : [:]
+        let response = try await client.send(host: host, path: path, method: "POST", json: body)
         guard response.isSuccess else { throw Self.failure(response) }
     }
 

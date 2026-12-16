@@ -517,6 +517,7 @@ defmodule Platform.Meetings.MeetingBriefings do
   def refresh_for_transcript(%Transcript{} = transcript) do
     query =
       from(m in Meeting, where: m.status == "ended" and m.chat_space_id == ^transcript.space_id)
+      |> Meeting.only_meetings()
 
     Repo.all(query)
     |> Enum.filter(&Platform.Meetings.Completion.belongs_to_meeting?(transcript, &1))

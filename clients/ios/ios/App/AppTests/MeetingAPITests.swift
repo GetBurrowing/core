@@ -79,5 +79,14 @@ final class MeetingAPITests: XCTestCase {
         let request = try XCTUnwrap(StubURLProtocol.requests.first)
         XCTAssertEqual(request.url?.absoluteString, "https://a.example.com/api/app/meetings/m%201/leave")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-a")
+        XCTAssertNil(StubURLProtocol.json(at: 0)?["disconnect_reason"], "an ordinary leave names no reason")
+    }
+
+    /// Task 01a2391c stage 6: a connection LiveKit dropped for the same
+    /// person's newer one says so, so the server keeps their row open.
+    func testAReplacedConnectionsLeaveNamesTheDuplicateIdentity() async throws {
+        StubURLProtocol.respond = { _ in (204, Data()) }
+        try await api(["a.example.com": "bearer-a"]).leave(host: "a.example.com", meetingID: "m1", replaced: true)
+        XCTAssertEqual(StubURLProtocol.json(at: 0)?["disconnect_reason"] as? String, "duplicate_identity")
     }
 }

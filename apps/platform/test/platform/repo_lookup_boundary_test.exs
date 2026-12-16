@@ -1975,7 +1975,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     # (`AssistantFallback.room_for_meeting/1`, after `meeting_space/1`
     # guarded the meeting id, and `ServiceState.report_runtime/2` with a
     # `%Meeting{}` struct), so no boundary id reaches it unguarded.
-    "platform/meetings.ex" => 28,
+    #
+    # 28 -> 29 with task 01a2391c stage 1: `dm_call_for_member/2` pins
+    # `m.id == ^meeting_id`, the native app's id, and is reached only from
+    # `get_meeting_for_user/2` inside its `Platform.UUID.valid?/1` branch, so a
+    # malformed id answers {:error, :not_found} before any query runs.
+    "platform/meetings.ex" => 29,
     # Task01a17f00: row locks/retries pin persisted meeting/transcript FK ids;
     # legacy transcript hook resolves a schema space_id and capture timestamp.
     # Task01a1830b synthesis hook also locks its validated meeting identity.

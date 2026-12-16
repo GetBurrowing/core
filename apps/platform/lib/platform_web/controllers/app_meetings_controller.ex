@@ -66,8 +66,16 @@ defmodule PlatformWeb.AppMeetingsController do
     end
   end
 
-  def leave(conn, %{"id" => id}) do
-    case NativeCall.leave(conn.assigns.current_user, id) do
+  # `disconnect_reason` (optional): the app's LiveKit disconnect reason.
+  # `"duplicate_identity"` leaves the row open; see `NativeCall.leave/3`.
+  def leave(conn, %{"id" => id} = params) do
+    opts =
+      case params["disconnect_reason"] do
+        reason when is_binary(reason) -> [disconnect_reason: reason]
+        _ -> []
+      end
+
+    case NativeCall.leave(conn.assigns.current_user, id, opts) do
       :ok -> send_resp(conn, :no_content, "")
       {:error, :not_found} -> error(conn, :not_found, "not_found")
     end
