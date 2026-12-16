@@ -5259,11 +5259,20 @@ defmodule Platform.Meetings do
   Match key: `(room_id, user_id)` when a user FK is present, else
   `(room_id, agent_id)`, else `(room_id, display_name)` so identityless
   rows still dedupe by name.
+
+  `:livekit_seen_at` (an ISO8601 string) is passed ONLY by the LiveKit
+  `participant_joined` webhook: it is stored as `metadata["livekit_seen_at"]`
+  and marks the row as confirmed by LiveKit, which is what keeps a DM call
+  counted as occupied past `Platform.Meetings.DmCall`'s unconfirmed-row cap
+  (task 01a28136). A row already stamped keeps its first stamp, and every
+  later upsert (a reconnect, or `join_for_user/3` again) MERGES `metadata`,
+  so the stamp is never dropped.
   """
   @spec upsert_live_participant(Room.t(), %{
           required(:identity) => String.t() | nil,
           required(:name) => String.t() | nil,
-          optional(:sid) => String.t() | nil
+          optional(:sid) => String.t() | nil,
+          optional(:livekit_seen_at) => String.t() | nil
         }) ::
           {:ok, Participant.t()} | {:error, Ecto.Changeset.t() | :companion_identity}
   def upsert_live_participant(%Room{} = room, %{identity: identity} = attrs) do
@@ -5307,6 +5316,13 @@ defmodule Platform.Meetings do
 
         _ ->
           metadata
+      end
+
+    # Task 01a28136: the webhook's LiveKit confirmation (see the @doc).
+    metadata =
+      case Map.get(attrs, :livekit_seen_at) do
+        seen when is_binary(seen) and seen != "" -> Map.put(metadata, "livekit_seen_at", seen)
+        _ -> metadata
       end
 
     existing =
@@ -5388,6 +5404,13 @@ defmodule Platform.Meetings do
   # session, or the old session's late leave would close it.
   defp maybe_backfill_identity(%Room{} = room, %Participant{} = existing, metadata) do
     current = existing.metadata || %{}
+    # A row LiveKit already confirmed keeps its first `livekit_seen_at`, so a
+    # reconnect re-stamping it is not a write of its own (task 01a28136).
+    metadata =
+      if Map.has_key?(current, "livekit_seen_at"),
+        do: Map.delete(metadata, "livekit_seen_at"),
+        else: metadata
+
     merged = Map.merge(current, metadata)
 
     if map_size(metadata) > 0 and merged != current do
