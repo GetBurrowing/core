@@ -245,12 +245,40 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           socket
           |> assign(:mic_enabled, mic)
           |> assign(:camera_enabled, camera)
+          |> assign(:media_intent_seeded_at, MeetingState.media_intent_at(user_id))
         end
 
       nil ->
         socket
     end
   end
+
+  # The JOIN-time half of the check above (task 01a28136 stage 4). At mount
+  # there may be no live call yet: the sweep ended the old one, and the person
+  # whose row is stale is about to start the next one themselves. So a pair
+  # this socket only SEEDED from the row (never toggled here) is dropped back
+  # to the first-join defaults when the call being joined started after that
+  # pair was committed, which a call this join just created always did. A
+  # mute made in this socket (the lobby, or the same call) cleared the marker
+  # and stands.
+  defp drop_stale_seeded_intent(socket, %{started_at: %DateTime{} = started}) do
+    case socket.assigns[:media_intent_seeded_at] do
+      %DateTime{} = at ->
+        if DateTime.compare(at, started) == :lt do
+          socket
+          |> assign(:mic_enabled, true)
+          |> assign(:camera_enabled, true)
+          |> assign(:media_intent_seeded_at, nil)
+        else
+          socket
+        end
+
+      _ ->
+        socket
+    end
+  end
+
+  defp drop_stale_seeded_intent(socket, _call), do: socket
 
   defp intent_predates_live_call?(user_id) do
     with %DateTime{} = at <- MeetingState.media_intent_at(user_id),
@@ -820,6 +848,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     socket
     |> assign(:mic_enabled, new_mic)
     |> assign(:media_error, nil)
+    |> assign(:media_intent_seeded_at, nil)
     |> push_event("toggle-mic", %{})
     |> broadcast_media(new_mic, socket.assigns.camera_enabled)
   end
@@ -846,6 +875,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
     socket
     |> assign(:camera_enabled, new_camera)
+    |> assign(:media_intent_seeded_at, nil)
     |> push_event("toggle-camera", %{})
     |> broadcast_media(socket.assigns.mic_enabled, new_camera)
   end
@@ -2033,9 +2063,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   def apply_media_state(socket, %{user_id: uid, mic_enabled: mic, camera_enabled: camera})
       when is_binary(uid) and is_boolean(mic) and is_boolean(camera) do
     if uid == socket.assigns[:user_id] do
+      # A change made on another surface (the shell bar) is a choice for now,
+      # not a seed from an earlier call: the join keeps it.
       socket
       |> assign(:mic_enabled, mic)
       |> assign(:camera_enabled, camera)
+      |> assign(:media_intent_seeded_at, nil)
     else
       socket
     end
@@ -2471,6 +2504,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
       socket =
         socket
+        |> drop_stale_seeded_intent(call_meeting)
         |> assign(:current_participant, participant)
         |> assign(:in_meeting, true)
         # The space and room this call was joined in. `:active_space` can

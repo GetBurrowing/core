@@ -12,6 +12,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksMicFailedTest do
 
   alias Platform.Accounts.User
   alias Platform.Chat
+  alias Platform.Meetings
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.State, as: MeetingState
   alias Platform.Repo
@@ -160,5 +161,100 @@ defmodule PlatformWeb.ChatLive.MeetingHooksMicFailedTest do
     fresh = MeetingHooks.attach(lifecycle_socket(%{user_id: alice.id}), [])
     assert fresh.assigns.mic_enabled == true
     assert fresh.assigns.camera_enabled == true
+  end
+
+  describe "the join-time check (stage 4)" do
+    setup do
+      livekit = Application.get_env(:platform, :livekit, [])
+      meetings_enabled = Application.get_env(:platform, :meetings_enabled)
+
+      Application.put_env(:platform, :livekit,
+        api_key: "test-livekit-key",
+        api_secret: "test-livekit-secret-0123456789abcdef",
+        url: "wss://livekit.test"
+      )
+
+      Application.put_env(:platform, :meetings_enabled, true)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :livekit, livekit)
+        Application.put_env(:platform, :meetings_enabled, meetings_enabled)
+      end)
+
+      carol = user!("Carol")
+      dave = user!("Dave")
+      {:ok, dm} = Chat.find_or_create_dm(carol.id, "user", dave.id)
+      %{carol: carol, dm: dm}
+    end
+
+    # Call 1 ended by the sweep: carol's row (and its muted pair) outlived it,
+    # and no call is live when her page mounts.
+    defp stale_muted_row(user, dm) do
+      MeetingState.broadcast_joined(user.id, dm.id, dm.name, dm.slug, nil)
+      on_exit(fn -> MeetingState.broadcast_left(user.id) end)
+      MeetingState.broadcast_media_state(user.id, %{mic_enabled: false, camera_enabled: false})
+      assert Meetings.get_live_dm_call_for_space(dm.id) == nil
+    end
+
+    defp mounted(user, dm) do
+      lifecycle_socket(%{user_id: user.id})
+      |> MeetingHooks.attach([])
+      |> Phoenix.Component.assign(:active_space, dm)
+      |> Phoenix.Component.assign(:current_participant, nil)
+    end
+
+    defp join_payload(socket) do
+      push_events = socket.private[:live_temp][:push_events] || []
+      assert [payload] = for(["join-meeting", payload] <- push_events, do: payload)
+      payload
+    end
+
+    test "a stale mute intent is ignored when the same user starts the next call", %{
+      carol: carol,
+      dm: dm
+    } do
+      stale_muted_row(carol, dm)
+      socket = mounted(carol, dm)
+      # At mount nothing is live, so the stale pair is seeded...
+      assert socket.assigns.mic_enabled == false
+
+      joined = MeetingHooks.join(socket)
+
+      # ...and carol's own Call starts the new call unmuted.
+      assert %{status: "live"} = Meetings.get_live_dm_call_for_space(dm.id)
+      assert joined.assigns.in_meeting == true
+      assert joined.assigns.mic_enabled == true
+      assert joined.assigns.camera_enabled == true
+      assert %{mic_enabled: true, camera_enabled: true} = join_payload(joined)
+      assert MeetingState.media_intent(carol.id) == %{mic_enabled: true, camera_enabled: true}
+    end
+
+    test "a lobby mute is still honoured on the first join", %{carol: carol, dm: dm} do
+      # No row at all: a plain first join, muted in the lobby.
+      fresh = mounted(carol, dm) |> MeetingHooks.toggle_mic()
+      assert fresh.assigns.mic_enabled == false
+      joined = MeetingHooks.join(fresh)
+      assert joined.assigns.mic_enabled == false
+      assert %{mic_enabled: false} = join_payload(joined)
+      MeetingState.broadcast_left(carol.id)
+
+      Platform.Repo.update_all(
+        Ecto.Query.from(m in Meeting, where: m.chat_space_id == ^dm.id),
+        set: [status: "ended", ended_at: DateTime.utc_now()]
+      )
+
+      # A stale row, then a mute chosen in the lobby: the choice stands.
+      stale_muted_row(carol, dm)
+
+      lobby =
+        mounted(carol, dm)
+        |> MeetingHooks.toggle_mic()
+        |> MeetingHooks.toggle_mic()
+
+      assert lobby.assigns.mic_enabled == false
+      joined = MeetingHooks.join(lobby)
+      assert joined.assigns.mic_enabled == false
+      assert %{mic_enabled: false} = join_payload(joined)
+    end
   end
 end
