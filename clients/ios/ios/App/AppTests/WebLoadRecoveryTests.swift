@@ -347,6 +347,105 @@ final class WebLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(reported, [1])
     }
 
+    // MARK: Settled (task 01a285d6)
+
+    /// Run 50143721849 (ipad), in its order: the fixture commits and does not
+    /// finish; the bound re-issues it; the OLD document then finishes late;
+    /// the re-issue commits and does not finish either; the shell is
+    /// recreated; its load commits and finishes. Settled fires once, on that
+    /// last finish, never on the late finish of the document being replaced.
+    func testSettledFiresOnceOnTheRecreatedLoadInTheFailingRunsOrder() {
+        let recovery = makeRecovery()
+        var settled: [(recovered: Int, recreated: Bool)] = []
+        recovery.onSettled = { settled.append((recovery.recoveredPages, recovery.hasRecreated)) }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)  // 20:19:08.4
+        fire()  // 20:19:18.5: the finish bound, no progress
+        XCTAssertTrue(loads.isEmpty)
+        fire()  // 20:19:19.05: the re-issue
+        XCTAssertEqual(loads.map(\.url), [fixture.url])
+        recovery.didFinish(url: fixture.url)  // 20:19:19.683: the old document finishes late
+        XCTAssertTrue(settled.isEmpty, "a finish after the re-issue is not the intended load settling")
+        recovery.didCommit(url: fixture.url)  // 20:19:21.8: the re-issue commits
+        fire()  // the shorter bound, no progress
+        fire()  // 20:19:28.99: recreate
+        XCTAssertEqual(recreates.map(\.url), [fixture.url])
+        XCTAssertTrue(settled.isEmpty)
+        recovery.didCommit(url: fixture.url)  // the recreated shell's load
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.recovered, 1)
+        XCTAssertEqual(settled.first?.recreated, true)
+        // Nothing left to run re-issues it or settles it again.
+        recovery.didFinish(url: fixture.url)
+        advance(120)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(loads.count, 1)
+        XCTAssertEqual(recreates.count, 1)
+    }
+
+    func testSettledFiresOnAPlainCommitThenFinish() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        XCTAssertEqual(settled, 0, "a commit is not settled")
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1, "at most once per epoch")
+    }
+
+    /// A finish inside the backoff of an already scheduled re-issue: the
+    /// re-issue still runs, so this document is not the settled one.
+    func testSettledDoesNotFireWhileAReissueIsPending() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        fire()  // the finish bound schedules the re-issue
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 0)
+        fire()  // the re-issue runs anyway
+        XCTAssertEqual(loads.map(\.url), [fixture.url])
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+    }
+
+    func testSettledDoesNotFireAfterExhaustion() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        for _ in 0..<4 {
+            fire()
+            fire()
+            recovery.didCommit(url: fixture.url)
+        }
+        XCTAssertTrue(recovery.exhausted)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 0)
+    }
+
+    func testSettledDoesNotFireForTheCapacitorBootstrapPage() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        let bootstrap = URL(string: "capacitor://localhost/")!
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: bootstrap)
+        recovery.didFinish(url: bootstrap)
+        XCTAssertEqual(settled, 0)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+    }
+
     // MARK: Sign-out (task 01a1934d stage 7)
 
     private let logout = URLRequest(url: URL(string: "https://burrow.example.net/auth/logout")!)

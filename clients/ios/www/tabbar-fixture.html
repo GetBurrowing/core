@@ -304,6 +304,15 @@
           document.getElementById("native").textContent = "transition: " + report.transition + "\n" + report.tree;
           if (report.selection) document.getElementById("selection").textContent = "selection: " + report.selection;
         };
+
+        // The LAST statement (task 01a285d6): the parser reached the end of
+        // this script. The shell's native settled stamp (BurrowBridgeViewController,
+        // DEBUG) quotes this line, so a document torn down before its script
+        // ran says "no ready line" instead of passing on the h1 alone.
+        var ready = document.createElement("p");
+        ready.id = "ready";
+        ready.textContent = "ready: plugin: " + (p && typeof p.tabBarState === "function" ? "tabBarState present" : "tabBarState missing");
+        document.body.appendChild(ready);
       })();
     </script>
   </body>

@@ -40,6 +40,12 @@ final class WebLoadRecovery {
 
     /// Called on didFinish of a page that a re-issue brought up.
     var onRecoveredPage: ((Int) -> Void)?
+    /// Called once per epoch on didFinish of the load this type is waiting
+    /// on: committed and finished, not the bootstrap page of another load,
+    /// not exhausted, and no re-issue pending. A finish that lands after a
+    /// re-issue (the old document finishing late, run 50143721849) does not
+    /// count: the re-issue already cleared `committed`.
+    var onSettled: (() -> Void)?
     var onExhausted: (() -> Void)?
     private(set) var hasRecreated = false
     private(set) var exhausted = false
@@ -57,6 +63,11 @@ final class WebLoadRecovery {
     private var recoveredCommitSeen = false
     /// Invalidates every scheduled backoff and watchdog it was captured before.
     private var epoch = 0
+    /// The epoch a retry was scheduled in. The retry runs only while the
+    /// epoch is unchanged, so a retry is pending exactly when they match.
+    private var retryEpoch: Int?
+    /// The epoch `onSettled` last fired in.
+    private var settledEpoch: Int?
 
     init(
         config: Config = Config(),
@@ -170,11 +181,19 @@ final class WebLoadRecovery {
         // just after the finish) must still run. The finish bound checks
         // `finished` itself.
         finished = true
-        guard recoveredCommitSeen else { return }
-        recoveredCommitSeen = false
-        recoveredPages += 1
-        log("recovery recovered pages=\(recoveredPages)")
-        onRecoveredPage?(recoveredPages)
+        if recoveredCommitSeen {
+            recoveredCommitSeen = false
+            recoveredPages += 1
+            log("recovery recovered pages=\(recoveredPages)")
+            onRecoveredPage?(recoveredPages)
+        }
+        settleIfCurrent()
+    }
+
+    private func settleIfCurrent() {
+        guard committed, finished, !exhausted, retryEpoch != epoch, settledEpoch != epoch else { return }
+        settledEpoch = epoch
+        onSettled?()
     }
 
     /// `didFail` or `didFailProvisionalNavigation`. `url` is the failing URL
@@ -214,6 +233,7 @@ final class WebLoadRecovery {
         }
         epoch += 1
         let captured = epoch
+        retryEpoch = captured
         let delay = config.backoff.isEmpty ? 0 : config.backoff[min(attempts, config.backoff.count - 1)]
         log("recovery scheduled attempt=\(attempts + 1) delay=\(delay) reason=\(reason)")
         schedule(delay) { [weak self] in
