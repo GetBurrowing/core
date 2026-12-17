@@ -1,3 +1,4 @@
+import CallKit
 import SwiftUI
 import XCTest
 
@@ -294,5 +295,160 @@ final class InCallModelTests: XCTestCase {
                 .appendingPathComponent("App/BurrowBridgeViewController.swift"), encoding: .utf8)
         XCTAssertTrue(source.contains("InCallHostingController(rootView: InCallScreen("))
         XCTAssertFalse(source.contains("UIHostingController(rootView: InCallScreen("))
+    }
+}
+
+// MARK: Call audio (task 01a28136 stage 3)
+
+/// Thread-safe event log for the session seams, which run off the main actor.
+private final class AudioEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+    func add(_ event: String) {
+        lock.lock()
+        events.append(event)
+        lock.unlock()
+    }
+    var all: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+    func count(_ event: String) -> Int { all.filter { $0 == event }.count }
+}
+
+/// Holds the seam's room connect open until the test releases it.
+private actor ConnectGate {
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if open { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        open = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
+@MainActor
+final class MeetingAudioTests: XCTestCase {
+    private let join = MeetingJoin(
+        token: "t", url: "wss://livekit.example", roomName: "room", identity: "probe",
+        meeting: .init(id: "probe", slug: "probe", name: "Probe", spaceID: "probe", status: "live"))
+
+    /// A controller whose sessions run on seams: no LiveKit room, no engine.
+    private func controller(_ log: AudioEventLog, gate: ConnectGate) -> CallController {
+        let controller = CallController()
+        controller.makeSession = { join, onEvent in
+            let session = MeetingSession(join: join, onEvent: onEvent)
+            session.setEngine = { log.add($0 ? "engine on" : "engine off") }
+            session.connectRoom = { _ in
+                log.add("connect start")
+                await gate.wait()
+                log.add("connect done")
+            }
+            session.publishMic = { log.add("publish mic") }
+            return session
+        }
+        return controller
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<300 where !condition() {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(condition(), "timed out", file: file, line: line)
+    }
+
+    /// I1: `connect` turns the engine off first, so enabling it before the
+    /// connect returned left a non-CallKit call with no audio.
+    func testNonCallKitConnectEnablesAudioAfterConnect() async {
+        let log = AudioEventLog()
+        let gate = ConnectGate()
+        let controller = controller(log, gate: gate)
+        controller.adoptCallForTesting(meetingID: "probe", host: "host.example", callUUID: nil)
+        controller.prepare(join)
+        controller.connectWithoutCallKit()
+
+        await waitUntil { log.all.contains("connect start") }
+        XCTAssertEqual(log.count("engine on"), 0, "the engine came on before the connect returned")
+
+        await gate.release()
+        await waitUntil { log.all.contains("engine on") }
+        let events = log.all
+        XCTAssertEqual(events.last { $0.hasPrefix("engine") }, "engine on")
+        XCTAssertLessThan(events.firstIndex(of: "connect done")!, events.firstIndex(of: "engine on")!)
+        controller.leave()
+    }
+
+    /// I4: a mute chosen while connecting is honoured: the mic is not
+    /// published by the connect.
+    func testMuteDuringConnectIsHonoured() async {
+        let log = AudioEventLog()
+        let gate = ConnectGate()
+        let controller = controller(log, gate: gate)
+        controller.adoptCallForTesting(meetingID: "probe", host: "host.example", callUUID: nil)
+        controller.prepare(join)
+        controller.connectWithoutCallKit()
+
+        await waitUntil { log.all.contains("connect start") }
+        controller.setMuted(true)
+        XCTAssertTrue(controller.state.isMuted)
+        await gate.release()
+        await waitUntil { log.all.contains("engine on") }
+        XCTAssertEqual(log.count("publish mic"), 0, "the connect published a mic muted while connecting")
+        controller.leave()
+
+        // Control: unmuted, the same connect publishes it.
+        let log2 = AudioEventLog()
+        let gate2 = ConnectGate()
+        let unmuted = self.controller(log2, gate: gate2)
+        unmuted.adoptCallForTesting(meetingID: "probe", host: "host.example", callUUID: nil)
+        unmuted.prepare(join)
+        unmuted.connectWithoutCallKit()
+        await gate2.release()
+        await waitUntil { log2.all.contains("engine on") }
+        XCTAssertEqual(log2.count("publish mic"), 1)
+        unmuted.leave()
+    }
+
+    /// I2: CallKit allows one call, so Try again ends the old CallKit call
+    /// and starts the new one only once CallKit has answered.
+    func testTryAgainEndsTheOldCallKitCallBeforeStarting() async {
+        let controller = CallController()
+        var transactions: [CXTransaction] = []
+        var answer: ((Error?) -> Void)?
+        controller.requestCallKit = { transaction, completion in
+            transactions.append(transaction)
+            answer = completion
+        }
+        let old = UUID()
+        controller.adoptCallForTesting(meetingID: "m-1", host: "host.invalid", callUUID: old)
+
+        controller.tryAgain()
+
+        XCTAssertEqual(transactions.count, 1)
+        let end = transactions.first?.actions.first as? CXEndCallAction
+        XCTAssertEqual(end?.callUUID, old)
+        XCTAssertFalse(controller.presented, "the new call started before CallKit ended the old one")
+
+        answer?(nil)
+        await waitUntil { controller.presented }
+    }
+
+    /// I3: a route change that left the call's category is put back on any
+    /// route, a headset included.
+    func testRouteChangeReassertsCategory() {
+        XCTAssertEqual(
+            CallAudioRoute.onRouteChange(reason: .other, preferSpeaker: true, outputs: [.external], isCallCategory: false),
+            .reassertCategory)
+        XCTAssertEqual(
+            CallAudioRoute.onRouteChange(reason: .override, preferSpeaker: true, outputs: [.speaker], isCallCategory: false),
+            .reassertCategory)
+        // Control: in the call's category a headset is still left alone.
+        XCTAssertEqual(
+            CallAudioRoute.onRouteChange(reason: .other, preferSpeaker: true, outputs: [.external], isCallCategory: true), .none)
     }
 }
