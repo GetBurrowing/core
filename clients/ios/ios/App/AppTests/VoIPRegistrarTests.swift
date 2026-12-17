@@ -89,4 +89,24 @@ final class VoIPRegistrarTests: XCTestCase {
         XCTAssertEqual(posts.map(\.host).filter { $0 == other }.count, 2)
         XCTAssertNotNil(registrar.registeredHosts[host])
     }
+
+    /// The didBecomeActive path, not the registrar alone (review of stage 2).
+    func testBecomingActiveReRegistersVoIPAfterTheInterval() async {
+        let registrar = makeRegistrar()
+        var reopened = 0
+        for task in BurrowBridgeViewController.handleBecameActive(registrar: registrar, reopenCall: { reopened += 1 }) {
+            await task.value
+        }
+        XCTAssertEqual(posts.count, 1)
+        for task in BurrowBridgeViewController.handleBecameActive(registrar: registrar, reopenCall: { reopened += 1 }) {
+            await task.value
+        }
+        XCTAssertEqual(posts.count, 1, "a foreground inside the interval posts nothing")
+        clock += VoIPRegistrar.reregisterInterval + 1
+        for task in BurrowBridgeViewController.handleBecameActive(registrar: registrar, reopenCall: { reopened += 1 }) {
+            await task.value
+        }
+        XCTAssertEqual(posts.count, 2)
+        XCTAssertEqual(reopened, 3)
+    }
 }

@@ -256,15 +256,11 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             self?.openCallPage(host: host, path: path)
         }
         // Back in the app (the Lock Screen Burrow button, Recents) with a
-        // call up: show the call again. Also re-tell any install whose VoIP
-        // registration is missing or expired (VoIPRegistrar.reregisterInterval).
+        // call up: show the call again (`handleBecameActive`).
         activeObservation = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in
-                CallController.shared.reopen()
-                VoIPRegistrar.shared.registerWithSignedInInstalls()
-            }
+            Task { @MainActor in Self.handleBecameActive() }
         }
 
         NotificationRouter.shared.openHandler = { [weak self] install, url in
@@ -848,6 +844,19 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private func uncoverIfOnCurrentInstall(_ url: URL?) {
         guard let host = url?.host?.lowercased(), host == currentInstall?.host.lowercased() else { return }
         cover.isHidden = true
+    }
+
+    /// The app became active. Re-telling any install whose VoIP
+    /// registration is missing or expired (`VoIPRegistrar.reregisterInterval`)
+    /// is unconditional: whatever decides whether the call reopens must not
+    /// gate it (task 01a28136).
+    @discardableResult
+    static func handleBecameActive(
+        registrar: VoIPRegistrar = .shared, reopenCall: @MainActor () -> Void = { CallController.shared.reopen() }
+    ) -> [Task<Void, Never>] {
+        let posts = registrar.registerWithSignedInInstalls()
+        reopenCall()
+        return posts
     }
 
     /// The web "Log out": revoke the device and the session, forget the
