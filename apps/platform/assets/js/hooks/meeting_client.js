@@ -2416,8 +2416,12 @@ const MeetingClient = {
           : null)
 
       // reparent, do not re-attach — `track.attach()` called repeatedly
-      // creates duplicate elements and doubled audio.
-      if (existing && existing.isConnected !== false && existing.parentElement) {
+      // creates duplicate elements and doubled audio. But only an element
+      // still playing THIS track: one left by an earlier connection under the
+      // same sid holds a dead stream, and re-adopting it is a silent call.
+      const current = existing?.srcObject?.getTracks?.().includes(track.mediaStreamTrack)
+      if (existing && !current) existing.remove()
+      else if (existing && existing.isConnected !== false && existing.parentElement) {
         sink.appendChild(existing)
         if (key) this._audioEls?.set(key, existing)
         return
