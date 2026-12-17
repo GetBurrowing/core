@@ -430,4 +430,483 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
                DateTime.add(next, 60, :second)
              )
   end
+
+  describe "runtime receipt and delivery rejection (GitHub issue #424)" do
+    # A dispatch is recorded as `execution.dispatch_attempt` with
+    # `runtime_receipt: "unknown"`, and before this change a runtime had no
+    # event type with which to move it: lost delivery and a runtime refusing
+    # the dispatch looked identical. These tests push through the real channel
+    # handler, so `runtime_id` is the authenticated socket's, never a payload
+    # field.
+
+    setup ctx do
+      on_exit(fn ->
+        Platform.Federation.RuntimePresence.untrack(ctx.runtime)
+        Platform.Federation.RuntimePresence.untrack("runtime-not-addressed")
+      end)
+
+      :ok
+    end
+
+    defp push_execution_event(runtime_id, params) do
+      socket = %Phoenix.Socket{
+        assigns: %{runtime_id: runtime_id},
+        joined: true,
+        topic: "runtime:" <> runtime_id,
+        join_ref: "1",
+        transport_pid: self(),
+        serializer: Phoenix.ChannelTest.NoopSerializer
+      }
+
+      assert {:noreply, _socket} =
+               PlatformWeb.RuntimeChannel.handle_in("execution_event", params, socket)
+
+      assert_receive %Phoenix.Socket.Message{event: "execution_event_ack", payload: ack}
+      ack
+    end
+
+    defp receipt_params(ctx, type, payload) do
+      %{
+        "task_id" => ctx.task.id,
+        "event_type" => type,
+        "idempotency_key" => "#{type}:#{System.unique_integer([:positive])}",
+        "payload" => payload
+      }
+    end
+
+    defp persisted(ctx, type) do
+      Repo.all(
+        from(e in RuntimeEvent,
+          where: e.task_id == ^ctx.task.id and e.event_type == ^type,
+          order_by: [asc: e.inserted_at]
+        )
+      )
+    end
+
+    defp lease_rows(ctx),
+      do: Repo.aggregate(from(l in ExecutionLease, where: l.task_id == ^ctx.task.id), :count)
+
+    test "the addressed runtime's execution.received is persisted and applied", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+
+      ack =
+        push_execution_event(
+          ctx.runtime,
+          receipt_params(ctx, "execution.received", %{
+            "correlation_id" => correlation,
+            "stage_id" => ctx.stage.id,
+            "runtime_worker_ref" => "gateway-session-1"
+          })
+        )
+
+      assert ack.status == "ok", "execution.received was refused: #{inspect(ack)}"
+      assert ack.correlation_id == correlation
+
+      assert [received] = persisted(ctx, "execution.received")
+      assert received.runtime_id == ctx.runtime
+      assert received.payload["correlation_id"] == correlation
+      assert received.payload["stage_id"] == ctx.stage.id
+      assert received.payload["runtime_worker_ref"] == "gateway-session-1"
+      assert received.payload["worker_event_applied"] == true
+      # `phase` was absent: it defaults to the task's phase, as the attempt's did.
+      assert received.phase == Tasks.current_phase(ctx.task)
+      assert received.phase == attempt.phase
+    end
+
+    test "a receipt without stage_id takes the stage from its dispatch attempt", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      ack =
+        push_execution_event(
+          ctx.runtime,
+          receipt_params(ctx, "execution.received", %{
+            "correlation_id" => attempt.payload["correlation_id"]
+          })
+        )
+
+      assert ack.status == "ok"
+      assert [received] = persisted(ctx, "execution.received")
+      assert received.payload["stage_id"] == ctx.stage.id
+      assert received.payload["worker_event_applied"] == true
+    end
+
+    test "execution.delivery_rejected is persisted with its reason code", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      ack =
+        push_execution_event(
+          ctx.runtime,
+          receipt_params(ctx, "execution.delivery_rejected", %{
+            "correlation_id" => attempt.payload["correlation_id"],
+            "stage_id" => ctx.stage.id,
+            "reason" => "duplicate_in_window"
+          })
+        )
+
+      assert ack.status == "ok", "execution.delivery_rejected was refused: #{inspect(ack)}"
+      assert [rejected] = persisted(ctx, "execution.delivery_rejected")
+      assert rejected.runtime_id == ctx.runtime
+      assert rejected.payload["reason"] == "duplicate_in_window"
+      refute Map.has_key?(rejected.payload, "reason_normalized")
+      assert rejected.payload["worker_event_applied"] == true
+      assert "duplicate_in_window" in RuntimeSupervision.delivery_rejection_reasons()
+    end
+
+    test "a rejection reason outside the allow-list is stored as \"other\", never as text",
+         ctx do
+      {:ok, space} = Platform.Orchestration.ExecutionSpace.find_or_create(ctx.task.id)
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      free_text = "Traceback: handler crashed reading prompt-text-#{System.unique_integer()}"
+
+      ack =
+        push_execution_event(
+          ctx.runtime,
+          receipt_params(ctx, "execution.delivery_rejected", %{
+            "correlation_id" => attempt.payload["correlation_id"],
+            "stage_id" => ctx.stage.id,
+            "reason" => free_text,
+            "message" => free_text,
+            "description" => free_text
+          })
+        )
+
+      assert ack.status == "ok"
+      assert [rejected] = persisted(ctx, "execution.delivery_rejected")
+      assert rejected.payload["reason"] == "other"
+      assert rejected.payload["reason_normalized"] == true
+      refute inspect(rejected.payload) =~ free_text
+
+      log =
+        space.id
+        |> Platform.Orchestration.ExecutionSpace.list_messages_with_participants()
+        |> Enum.map_join("\n", & &1.content)
+
+      assert log =~ "rejected delivery"
+      refute log =~ free_text
+    end
+
+    test "a receipt for an unknown correlation_id is persisted but not applied", ctx do
+      {:ok, {:reserved, _attempt}} = reserve(ctx)
+
+      ack =
+        push_execution_event(
+          ctx.runtime,
+          receipt_params(ctx, "execution.received", %{
+            "correlation_id" => Ecto.UUID.generate(),
+            "stage_id" => ctx.stage.id
+          })
+        )
+
+      assert ack.status == "ok"
+      assert [received] = persisted(ctx, "execution.received")
+      assert received.payload["worker_event_applied"] == false
+    end
+
+    test "a receipt for a superseded dispatch attempt is persisted but not applied", ctx do
+      {:ok, {:reserved, first}} = reserve(ctx)
+      {:ok, _} = RuntimeSupervision.dispatch_result(first, {:error, :endpoint_not_ready}, false)
+      {:ok, {:reserved, second}} = reserve(ctx, 1)
+      refute first.payload["correlation_id"] == second.payload["correlation_id"]
+
+      for correlation <- [first.payload["correlation_id"], second.payload["correlation_id"]] do
+        assert %{status: "ok"} =
+                 push_execution_event(
+                   ctx.runtime,
+                   receipt_params(ctx, "execution.received", %{
+                     "correlation_id" => correlation,
+                     "stage_id" => ctx.stage.id
+                   })
+                 )
+      end
+
+      applied =
+        ctx
+        |> persisted("execution.received")
+        |> Map.new(&{&1.payload["correlation_id"], &1.payload["worker_event_applied"]})
+
+      assert applied == %{
+               first.payload["correlation_id"] => false,
+               second.payload["correlation_id"] => true
+             }
+    end
+
+    test "a receipt or rejection from a runtime the dispatch was not addressed to is not applied",
+         ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+
+      for type <- ["execution.received", "execution.delivery_rejected"] do
+        ack =
+          push_execution_event(
+            "runtime-not-addressed",
+            receipt_params(ctx, type, %{
+              "correlation_id" => correlation,
+              "stage_id" => ctx.stage.id,
+              "reason" => "content_less",
+              # A forged runtime field in the frame must not matter: the
+              # channel forces the socket's runtime.
+              "runtime_id" => ctx.runtime
+            })
+            |> Map.put("runtime_id", ctx.runtime)
+          )
+
+        assert ack.status == "ok"
+        assert [event] = persisted(ctx, type)
+        assert event.runtime_id == "runtime-not-addressed"
+        assert event.payload["correlation_id"] == correlation
+
+        assert event.payload["worker_event_applied"] == false,
+               "#{type} from a runtime the dispatch was not addressed to was applied"
+      end
+    end
+
+    test "a receipt without a well-formed correlation_id is refused", ctx do
+      {:ok, {:reserved, _attempt}} = reserve(ctx)
+
+      ack =
+        push_execution_event(
+          ctx.runtime,
+          receipt_params(ctx, "execution.received", %{"stage_id" => ctx.stage.id})
+        )
+
+      assert ack.status == "error"
+      assert ack.error == inspect(:correlation_id_required)
+
+      for malformed <- ["not-a-uuid", :crypto.strong_rand_bytes(16)] do
+        ack =
+          push_execution_event(
+            ctx.runtime,
+            receipt_params(ctx, "execution.received", %{
+              "correlation_id" => malformed,
+              "stage_id" => ctx.stage.id
+            })
+          )
+
+        assert ack.error == inspect(:invalid_correlation_id)
+      end
+
+      assert persisted(ctx, "execution.received") == []
+    end
+
+    test "receipts and rejections create no execution_lease row", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+      assert lease_rows(ctx) == 0
+
+      for {runtime, type} <- [
+            {ctx.runtime, "execution.received"},
+            {ctx.runtime, "execution.delivery_rejected"},
+            {"runtime-not-addressed", "execution.received"}
+          ] do
+        assert %{status: "ok"} =
+                 push_execution_event(
+                   runtime,
+                   receipt_params(ctx, type, %{
+                     "correlation_id" => correlation,
+                     "stage_id" => ctx.stage.id,
+                     "reason" => "handler_error"
+                   })
+                 )
+      end
+
+      assert lease_rows(ctx) == 0
+    end
+
+    test "an execution.received alone is not an acknowledgment", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      :ok =
+        LeaseManager.record_dispatch(ctx.task.id, ctx.stage.id, "coding", ctx.now, ctx.runtime)
+
+      lease_before = LeaseManager.get(ctx.task.id)
+
+      activity_before =
+        RuntimeSupervision.dispatch_activity(ctx.task.id, ctx.stage.id, ctx.runtime)
+
+      assert is_nil(lease_before.ack_at)
+      assert activity_before == {nil, nil}
+
+      assert %{status: "ok"} =
+               push_execution_event(
+                 ctx.runtime,
+                 receipt_params(ctx, "execution.received", %{
+                   "correlation_id" => attempt.payload["correlation_id"],
+                   "stage_id" => ctx.stage.id
+                 })
+               )
+
+      assert [%{payload: %{"worker_event_applied" => true}}] =
+               persisted(ctx, "execution.received")
+
+      assert LeaseManager.get(ctx.task.id) == lease_before
+
+      assert RuntimeSupervision.dispatch_activity(ctx.task.id, ctx.stage.id, ctx.runtime) ==
+               activity_before
+    end
+  end
+
+  describe "dispatch_receipt_state/3 (GitHub issue #424 stage 2)" do
+    defp receipt(ctx, type, payload, offset, runtime \\ nil) do
+      RuntimeSupervision.record_event(%{
+        task_id: ctx.task.id,
+        runtime_id: runtime || ctx.runtime,
+        event_type: type,
+        occurred_at: DateTime.add(ctx.now, offset, :second),
+        payload: payload
+      })
+    end
+
+    defp receipt_state(ctx),
+      do: RuntimeSupervision.dispatch_receipt_state(ctx.task.id, ctx.stage.id, ctx.runtime)
+
+    test "no dispatch and no receipt read as :not_received", ctx do
+      assert receipt_state(ctx) == :not_received
+      {:ok, {:reserved, _}} = reserve(ctx)
+      assert receipt_state(ctx) == :not_received
+    end
+
+    test "an applied receipt reads as {:received, at}", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{"correlation_id" => attempt.payload["correlation_id"], "stage_id" => ctx.stage.id},
+          1
+        )
+
+      assert event.payload["worker_event_applied"] == true
+      assert receipt_state(ctx) == {:received, event.occurred_at}
+      # Derived, never written back: the attempt row still says "unknown".
+      assert Repo.get!(RuntimeEvent, attempt.id).payload["runtime_receipt"] == "unknown"
+    end
+
+    test "an applied rejection reads as {:rejected, code, at}", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{
+            "correlation_id" => attempt.payload["correlation_id"],
+            "stage_id" => ctx.stage.id,
+            "reason" => "content_less"
+          },
+          1
+        )
+
+      assert receipt_state(ctx) == {:rejected, "content_less", event.occurred_at}
+    end
+
+    test "an applied receipt outranks a later rejection of a second copy", ctx do
+      # The first copy was received; only a re-delivered copy was rejected as a
+      # duplicate. The dispatch WAS received, so the rejection must not win.
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+
+      {:ok, received} =
+        receipt(ctx, "execution.received", %{"correlation_id" => correlation}, 1)
+
+      {:ok, _} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{"correlation_id" => correlation, "reason" => "duplicate_in_window"},
+          2
+        )
+
+      assert receipt_state(ctx) == {:received, received.occurred_at}
+    end
+
+    test "with no receipt, the latest applied rejection wins", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+
+      {:ok, _} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{"correlation_id" => correlation, "reason" => "content_less"},
+          1
+        )
+
+      {:ok, rejected} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{"correlation_id" => correlation, "reason" => "handler_error"},
+          2
+        )
+
+      assert receipt_state(ctx) == {:rejected, "handler_error", rejected.occurred_at}
+    end
+
+    test "the allowed rejection codes are exactly the codes the plugin sends, plus \"other\"" do
+      # Drift guard. The plugin-sent literals below must match
+      # `REJECTION_REASONS` in burrow-channel-hermes's
+      # `hermes_burrow_channel/burrow_client.py`. "other" is core's own
+      # fallback for an unknown code and is never sent by the plugin. Changing
+      # either side without the other silently turns a real code into "other".
+      plugin_sends = ~w(content_less duplicate_in_window self_authored handler_error)
+
+      assert Enum.sort(RuntimeSupervision.delivery_rejection_reasons()) ==
+               Enum.sort(plugin_sends ++ ["other"])
+    end
+
+    test "an unapplied receipt with the wrong correlation reads as :not_received", ctx do
+      {:ok, {:reserved, _attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{"correlation_id" => Ecto.UUID.generate(), "stage_id" => ctx.stage.id},
+          1
+        )
+
+      assert event.payload["worker_event_applied"] == false
+      assert receipt_state(ctx) == :not_received
+    end
+
+    test "an unapplied receipt carrying the latest correlation still reads as :not_received",
+         ctx do
+      # Same runtime, same correlation_id, but the frame names a different
+      # stage, so it was not applied. Only `worker_event_applied` separates it
+      # from a real receipt.
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{
+            "correlation_id" => attempt.payload["correlation_id"],
+            "stage_id" => Ecto.UUID.generate()
+          },
+          1
+        )
+
+      assert event.payload["worker_event_applied"] == false
+      assert event.runtime_id == ctx.runtime
+      assert receipt_state(ctx) == :not_received
+    end
+
+    test "a receipt from another runtime reads as :not_received", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, _} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{"correlation_id" => attempt.payload["correlation_id"], "stage_id" => ctx.stage.id},
+          1,
+          "runtime-not-addressed"
+        )
+
+      assert receipt_state(ctx) == :not_received
+    end
+  end
 end
