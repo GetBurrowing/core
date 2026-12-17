@@ -596,6 +596,98 @@ defmodule Platform.Meetings.RingingTest do
     end
   end
 
+  # ── A DM call ending (task 01a28136 stage 2) ─────────────────────────────
+
+  describe "a dm_call ending" do
+    setup do
+      put_livekit_env()
+      prior = Application.fetch_env(:platform, :meetings_enabled)
+      Application.put_env(:platform, :meetings_enabled, true)
+
+      on_exit(fn ->
+        case prior do
+          {:ok, v} -> Application.put_env(:platform, :meetings_enabled, v)
+          :error -> Application.delete_env(:platform, :meetings_enabled)
+        end
+      end)
+
+      caller = user!("Cal Caller")
+      callee = user!("Rhea Callee")
+      {:ok, dm} = Chat.find_or_create_dm(caller.id, "user", callee.id)
+      {:ok, _} = Meetings.join_for_user(dm.id, caller.id, caller.name)
+      call = Meetings.get_live_dm_call_for_space(dm.id)
+      assert %Meeting{kind: "dm_call"} = call
+
+      assert [%Ring{state: "ringing"} = ring] =
+               Repo.all(from(r in Ring, where: r.meeting_id == ^call.id))
+
+      assert ring.user_id == callee.id
+      assert_received {:voip, _, %{"ring_id" => _}}
+      refute_received {:voip, _, _}
+
+      %{caller: caller, callee: callee, dm: dm, call: call, ring: ring}
+    end
+
+    defp cancel_pushes do
+      receive do
+        {:voip, user_id, %{"type" => "ring_cancel"} = payload} ->
+          [{user_id, payload} | cancel_pushes()]
+      after
+        0 -> []
+      end
+    end
+
+    test "end_meeting with an open ring marks it missed and sends one ring_cancel push", ctx do
+      assert {:ok, %Meeting{status: "ended"}} = Meetings.end_meeting(ctx.call)
+
+      assert %Ring{state: "missed", missed_at: %DateTime{}} = Repo.reload!(ctx.ring)
+      callee_id = ctx.callee.id
+      ring_id = ctx.ring.id
+      call_id = ctx.call.id
+
+      assert [
+               {^callee_id,
+                %{"type" => "ring_cancel", "ring_id" => ^ring_id, "meeting_id" => ^call_id}}
+             ] = cancel_pushes()
+
+      assert [] = Ringing.cancel_for_meeting(Repo.reload!(ctx.call))
+      assert cancel_pushes() == []
+    end
+
+    test "an answered ring is untouched and gets no cancel push", ctx do
+      assert {:ok, %Ring{state: "answered"}} = Ringing.answer(ctx.ring)
+      answered = Repo.reload!(ctx.ring)
+
+      assert {:ok, %Meeting{status: "ended"}} = Meetings.end_meeting(ctx.call)
+
+      assert Repo.reload!(ctx.ring) == answered
+      assert cancel_pushes() == []
+    end
+
+    test "a ringing ring reads over once the caller left the room", ctx do
+      assert Ringing.effective_state(ctx.ring) == "ringing"
+
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.caller.id)
+
+      assert Ringing.effective_state(Repo.reload!(ctx.ring)) == "over"
+      assert %Ring{state: "ringing"} = Repo.reload!(ctx.ring)
+      assert %Meeting{status: "live"} = Repo.reload!(ctx.call)
+    end
+
+    test "a non-dm meeting ending sends no ring_cancel", ctx do
+      inviter = user!("Ines Inviter")
+      invitee = user!("Dana")
+      meeting = ctx.project |> meeting!(%{name: "Review"}) |> live!()
+      {:ok, _} = Meetings.invite_user(meeting, invitee.id, inviter_user_id: inviter.id)
+      assert_received {:voip, _, %{"ring_id" => ring_id}}
+
+      assert {:ok, %Meeting{status: "ended"}} = Meetings.end_meeting(meeting)
+
+      assert cancel_pushes() == []
+      assert %Ring{state: "ringing"} = Repo.get!(Ring, ring_id)
+    end
+  end
+
   defp put_livekit_env do
     original = Application.get_env(:platform, :livekit, [])
 

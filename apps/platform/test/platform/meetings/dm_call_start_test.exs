@@ -178,11 +178,18 @@ defmodule Platform.Meetings.DmCallStartTest do
   # earlier filter already emptied.
   defp drain, do: receive_all([])
 
+  # The RING pushes. A `ring_cancel` push (sent when a DM call ends with a
+  # ring still open, task 01a28136 stage 2) is read with `cancels/1`.
   defp voip(msgs) do
     Enum.flat_map(msgs, fn
+      {:voip, _user_id, %{"type" => "ring_cancel"}} -> []
       {:voip, user_id, payload} -> [{user_id, payload}]
       _ -> []
     end)
+  end
+
+  defp cancels(msgs) do
+    for {:voip, user_id, %{"type" => "ring_cancel"} = payload} <- msgs, do: {user_id, payload}
   end
 
   defp tagged(msgs, tag), do: Enum.filter(msgs, &(elem(&1, 0) == tag))
@@ -505,6 +512,8 @@ defmodule Platform.Meetings.DmCallStartTest do
       msgs = drain()
       assert tagged(msgs, :ring_for_start) == []
       assert voip(msgs) == []
+      assert [{^bob_id, %{"meeting_id" => cancelled_id}}] = cancels(msgs)
+      assert cancelled_id == call.id
       assert %Meeting{status: "ended"} = Repo.reload!(call)
     end
 

@@ -1636,11 +1636,20 @@ defmodule Platform.Meetings do
         # A DM call has no scribe, triage, brief synthesis or briefing canvas
         # (ADR 0067), so it never opens a completion run.
         unless Meeting.dm_call?(updated), do: Platform.Meetings.Completion.resume(updated.id)
+        cancel_dm_call_rings(updated)
         ok
 
       error ->
         error
     end
+  end
+
+  # A DM call that ends or is cancelled stops ringing its callees: their
+  # open rings become missed and each gets a `ring_cancel` VoIP push
+  # (task 01a28136 stage 2).
+  defp cancel_dm_call_rings(%Meeting{} = meeting) do
+    if Meeting.dm_call?(meeting), do: Platform.Meetings.Ringing.cancel_for_meeting(meeting)
+    :ok
   end
 
   # The project lifecycle topic, for a row that has a project. A `dm_call`
@@ -1693,6 +1702,7 @@ defmodule Platform.Meetings do
     case result do
       {:ok, {updated, events}} ->
         broadcast_project_meeting(updated, {:meeting_cancelled, updated})
+        cancel_dm_call_rings(updated)
 
         Platform.Calendar.broadcast_changed(events)
 
