@@ -654,6 +654,24 @@ defmodule Platform.Meetings.RingingTest do
       assert cancel_pushes() == []
     end
 
+    test "end_meeting with an open ring sends ring_cancel AND writes one meeting_ring_missed notice",
+         ctx do
+      callee_id = ctx.callee.id
+      ring_id = ctx.ring.id
+      Phoenix.PubSub.subscribe(Platform.PubSub, Meetings.PubSub.meeting_topic(ctx.call.id))
+
+      assert {:ok, %Meeting{status: "ended"}} = Meetings.end_meeting(ctx.call)
+
+      assert [{^callee_id, %{"ring_id" => ^ring_id}}] = cancel_pushes()
+      assert_received {:notif_user, ^callee_id, %Notification{kind: "meeting_ring_missed"} = n}
+      assert n.title == "Missed call from Cal Caller"
+      refute_received {:notif_user, ^callee_id, %Notification{kind: "meeting_ring_missed"}}
+      assert_received {:ring_missed, %{ring_id: ^ring_id, user_id: ^callee_id}}
+
+      assert {:error, :not_ringing} = Ringing.missed(Repo.reload!(ctx.ring))
+      refute_received {:notif_user, ^callee_id, %Notification{kind: "meeting_ring_missed"}}
+    end
+
     test "an answered ring is untouched and gets no cancel push", ctx do
       assert {:ok, %Ring{state: "answered"}} = Ringing.answer(ctx.ring)
       answered = Repo.reload!(ctx.ring)

@@ -367,9 +367,11 @@ defmodule Platform.Meetings.Ringing do
   @doc """
   A DM call ended (task 01a28136 stage 2): every ring of `meeting` still
   `ringing` becomes `missed` in ONE `update_all` (a CAS on
-  `state = 'ringing'`), and each row that update actually moved gets a
-  `ring_cancel` VoIP push, so the callee's phone stops ringing. A ring that
-  was answered, declined or already missed is untouched and gets no push.
+  `state = 'ringing'`). Each row that update actually moved is reported
+  exactly as `missed/1` reports it (the `:ring_missed` broadcast and the
+  callee's missed-call notice), then gets a `ring_cancel` VoIP push, so the
+  callee's phone stops ringing. A ring that was answered, declined or
+  already missed is untouched: no notice, no push.
   A push that raises is logged and swallowed, as in `deliver/2`. Returns
   the rings it moved.
   """
@@ -381,7 +383,11 @@ defmodule Platform.Meetings.Ringing do
       from(r in Ring, where: r.meeting_id == ^meeting_id and r.state == "ringing", select: r)
       |> Repo.update_all(set: [state: "missed", missed_at: now, updated_at: now])
 
-    Enum.each(rings, &deliver_cancel(meeting, &1))
+    Enum.each(rings, fn ring ->
+      report(ring, :ring_missed)
+      deliver_cancel(meeting, ring)
+    end)
+
     rings
   end
 
