@@ -55,6 +55,21 @@ defmodule Platform.Meetings.DmCall do
   `human_participant_rows/0` (rows with a non-nil `user_id`): it is the
   one place that rule is defined. Guest and phone rows carry no `user_id`,
   so they do not keep a DM call alive on their own either.
+
+  ## Unconfirmed human rows age out (task 01a28136)
+
+  A human row can be written and never left: `join_for_user/3` writes it
+  BEFORE the client connects, so a connect that fails, a closed tab or a
+  killed app leaves it un-left for good. Counting it forever makes every
+  later press `:reused` and rings nobody. So an un-left human row counts as
+  "in the call" only while it is LiveKit-confirmed (the `participant_joined`
+  webhook stamped `metadata["livekit_seen_at"]` on it) OR it joined less
+  than 60 seconds ago (`@unconfirmed_row_cap_seconds`,
+  `unconfirmed_row_cap_seconds/0`). Both `ensure/2` and the un-left half of
+  `end_stale/1` apply it; `leave_worker_rows/1` does not (an aged-out human
+  row is not stamped left). An environment without LiveKit webhooks (dev)
+  never stamps a row, so there every human row ages out after the cap and a
+  press past it ends the call and rings again.
   """
 
   import Ecto.Query
@@ -75,11 +90,20 @@ defmodule Platform.Meetings.DmCall do
 
   @stale_grace_seconds 120
 
+  @unconfirmed_row_cap_seconds 60
+
   @delivery_carrier "dm_call_ring"
 
   @doc "Seconds a live DM call may sit with an empty room before the sweep ends it."
   @spec stale_grace_seconds() :: pos_integer()
   def stale_grace_seconds, do: @stale_grace_seconds
+
+  @doc """
+  Seconds an un-left human row that LiveKit never confirmed still counts as
+  in the call. See the moduledoc.
+  """
+  @spec unconfirmed_row_cap_seconds() :: pos_integer()
+  def unconfirmed_row_cap_seconds, do: @unconfirmed_row_cap_seconds
 
   @doc "The `delivery_carrier` stamped on a DM call's invite rows."
   @spec delivery_carrier() :: String.t()
@@ -122,13 +146,17 @@ defmodule Platform.Meetings.DmCall do
   @spec end_stale(DateTime.t()) :: non_neg_integer()
   def end_stale(%DateTime{} = now \\ DateTime.utc_now()) do
     cutoff = DateTime.add(now, -@stale_grace_seconds, :second)
+    unconfirmed_cutoff = DateTime.add(now, -@unconfirmed_row_cap_seconds, :second)
 
     human_recently_in_call =
       human_participant_rows()
       |> where(
         [participant: p, room: r],
         r.space_id == parent_as(:meeting).chat_space_id and
-          (is_nil(p.left_at) or p.left_at >= ^cutoff)
+          ((is_nil(p.left_at) and
+              (fragment("(?->>'livekit_seen_at') IS NOT NULL", p.metadata) or
+                 p.joined_at >= ^unconfirmed_cutoff)) or
+             p.left_at >= ^cutoff)
       )
       |> select(1)
 
@@ -260,10 +288,20 @@ defmodule Platform.Meetings.DmCall do
   # not count (the transcriber's can outlive the humans' by minutes), so a
   # call-back after everyone hung up ends the old call and is a new, ringing
   # call. The caller's own row is written AFTER this check in
-  # `join_for_user/3`, so it cannot make a stale call look active.
+  # `join_for_user/3`, so it cannot make a stale call look active. An
+  # un-left row counts only while LiveKit-confirmed or younger than
+  # `@unconfirmed_row_cap_seconds` (moduledoc): a row whose client never
+  # connected must not keep the call "live" forever.
   defp human_in_call?(space_id) do
+    unconfirmed_cutoff = DateTime.add(DateTime.utc_now(), -@unconfirmed_row_cap_seconds, :second)
+
     human_participant_rows()
-    |> where([participant: p, room: r], r.space_id == ^space_id and is_nil(p.left_at))
+    |> where(
+      [participant: p, room: r],
+      r.space_id == ^space_id and is_nil(p.left_at) and
+        (fragment("(?->>'livekit_seen_at') IS NOT NULL", p.metadata) or
+           p.joined_at >= ^unconfirmed_cutoff)
+    )
     |> Repo.exists?()
   end
 
