@@ -133,13 +133,17 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
     """
   end
 
-  @admin_line_title "Only org admins can add external agents."
-  @admin_line_body "Ask an admin to add it or to grant you agent management."
+  # The chooser's ownerless options, by their own labels (task 01a285eb
+  # stage 2): a member under "All members" keeps Federate and Run on this
+  # server, and these stay with admins under either setting.
+  @admin_line_title Platform.Access.Agents.ownerless_locked_message([:import, :custom, :external])
+  @admin_line_body nil
 
   @doc """
-  The reason a member sees on the locked create paths (task 01a1ae4b).
+  The reason a member sees on the locked ownerless create paths (task
+  01a1ae4b; one line since task 01a285eb stage 2).
   """
-  def admin_line, do: @admin_line_title <> " " <> @admin_line_body
+  def admin_line, do: @admin_line_title
 
   attr :agent_host_connected?, :boolean, default: false
   attr :can_create_ownerless?, :boolean, default: false
@@ -225,8 +229,8 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         icon="hero-arrow-down-tray"
         title="Import"
         subtitle="From an OpenClaw or Claude Code workspace"
-        line_id="add-chooser-admin-line"
-        show_line
+        line_id={ownerless_line_id(@can_add_agents?)}
+        show_line={@can_add_agents?}
       />
 
       <button
@@ -247,7 +251,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         icon="hero-wrench-screwdriver"
         title="Create Custom"
         subtitle="Full manual setup"
-        line_id="add-chooser-admin-line"
+        line_id={ownerless_line_id(@can_add_agents?)}
       />
 
       <button
@@ -273,12 +277,17 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         icon="hero-bolt"
         title="External Agent"
         subtitle="OpenAI-compatible (vLLM / llama.cpp / etc.) or Ollama-native — no Burrow-managed runtime."
-        line_id="add-chooser-admin-line"
+        line_id={ownerless_line_id(@can_add_agents?)}
         class="sm:col-span-2"
       />
     </div>
     """
   end
+
+  # Under "Admins only" every card points at the one restricted line above
+  # the grid; under "All members" the ownerless cards point at their own.
+  defp ownerless_line_id(true), do: "add-chooser-admin-line"
+  defp ownerless_line_id(_), do: "add-chooser-restricted-line"
 
   @doc """
   A create path the user may not take (task 01a1ae4b). Visible so members

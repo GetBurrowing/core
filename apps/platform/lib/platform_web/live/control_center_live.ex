@@ -346,8 +346,8 @@ defmodule PlatformWeb.ControlCenterLive do
     "cancel_avatar_upload" => :manage_selected,
     "toggle_credential_form" => :vault,
     "create_credential" => :vault,
-    "create_agent" => :create_ownerless,
-    "toggle_create_agent" => :create_ownerless,
+    "create_agent" => {:create, :custom},
+    "toggle_create_agent" => {:create, :custom},
     "request_delete_agent" => :manage_selected,
     "cancel_delete_agent" => :manage_selected,
     "delete_agent" => :manage_selected,
@@ -361,18 +361,18 @@ defmodule PlatformWeb.ControlCenterLive do
     "choose_onboarding" => :ui,
     "select_template" => :ui,
     "back_to_templates" => :ui,
-    "create_from_template" => :create_ownerless,
-    "submit_federate" => :federate,
+    "create_from_template" => {:create, :template},
+    "submit_federate" => {:create, :federate},
     "federate_done" => :ui,
     # Task 01a23366 stage 5: the org select recomputes the channel count.
     "federate_change" => :ui,
-    "toggle_import_agent" => :create_ownerless,
-    "submit_import" => :create_ownerless,
+    "toggle_import_agent" => {:create, :import},
+    "submit_import" => {:create, :import},
     # Field validation only (slug re-derivation, form round-trip; no DB or
     # network), so it is :ui: refusing it fired a refusal on every keystroke
     # (task 01a1ae4b). The create itself is submit_external, still gated.
     "external_agent_change" => :ui,
-    "submit_external" => :create_ownerless,
+    "submit_external" => {:create, :external},
     "set_vault_mode" => :vault,
     "suspend_federated_runtime" => :manage_selected,
     "unsuspend_federated_runtime" => :manage_selected,
@@ -405,7 +405,7 @@ defmodule PlatformWeb.ControlCenterLive do
     "native_start" => :ui,
     "native_stop" => :ui,
     "native_restart" => :ui,
-    "submit_native" => :federate,
+    "submit_native" => {:create, :native},
     # The metered Model picker (task 01a22e24 stage 4): reads only; the
     # create itself is submit_native.
     "metered_retry" => :ui,
@@ -445,16 +445,14 @@ defmodule PlatformWeb.ControlCenterLive do
             (not NativeAgents.managed?(agent) or
                NativeAgents.can_manage?(socket.assigns.current_user_id, agent))
 
-        # Adding an agent the actor owns (federate, native): may_federate?
-        # AND the install's "who can add agents" setting (AddPolicy).
-        :federate ->
-          Platform.Access.Agents.may_add?(scope)
+        # Every create event names its path; the path's one gate lives in
+        # `Platform.Access.Agents.may_create?/2` (owned paths: may_add?/1,
+        # ownerless paths: may_create_ownerless?/1).
+        {:create, path} ->
+          Platform.Access.Agents.may_create?(scope, path)
 
         :access_admin ->
           GrantEvents.can_grant?(scope, socket.assigns[:selected_agent])
-
-        :create_ownerless ->
-          Platform.Access.Agents.may_create_ownerless?(scope)
 
         :unattached_runtimes ->
           Platform.Access.Agents.may_create_ownerless?(scope)
@@ -481,13 +479,8 @@ defmodule PlatformWeb.ControlCenterLive do
           :access_admin ->
             GrantEvents.forbidden_message()
 
-          :create_ownerless ->
-            @create_refused_message
-
-          :federate ->
-            if Platform.Access.Agents.may_federate?(scope),
-              do: Platform.Access.Agents.add_revoked_message(),
-              else: @create_refused_message
+          {:create, path} ->
+            create_refused_message(scope, path)
 
           :unattached_runtimes ->
             @unattached_refused_message
@@ -499,6 +492,22 @@ defmodule PlatformWeb.ControlCenterLive do
         end
 
       {:noreply, refuse(socket, message)}
+    end
+  end
+
+  # A refused create names why: an actor without the agents module gets the
+  # generic line; an owned path refused by the install's "Admins only"
+  # setting gets the revoked line; an ownerless path names its option.
+  defp create_refused_message(scope, path) do
+    cond do
+      not Platform.Access.Agents.may_federate?(scope) ->
+        @create_refused_message
+
+      path in Platform.Access.Agents.owned_create_paths() ->
+        Platform.Access.Agents.add_revoked_message()
+
+      true ->
+        Platform.Access.Agents.ownerless_locked_message(path)
     end
   end
 
@@ -1336,6 +1345,7 @@ defmodule PlatformWeb.ControlCenterLive do
               <Onboarding.admin_line_note
                 :if={@can_add_agents? and !@can_create_ownerless?}
                 id="empty-state-admin-line"
+                line_title={Platform.Access.Agents.ownerless_locked_message([:import, :custom])}
               />
             </div>
           </nav>
