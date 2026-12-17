@@ -573,9 +573,17 @@ defmodule Platform.Federation do
     * `owner_user_id` owns the runtime row.
     * `agent_attrs` are the new agent's attrs, with ATOM keys (as
       `link_agent/2` takes them). `runtime_type` and `runtime_id` are always
-      set by `link_agent/2`.
+      set by `link_agent/2`. It may instead be an existing `%Agent{}`
+      (task 01a285ef): a saved agent connected later. `link_agent/3`'s
+      existing-agent clause links it, and every runtime it had before is
+      revoked and detached (`agent_id` cleared) first, so the agent ends
+      with exactly one runtime and `Access.Agents.manage?/2` sees exactly
+      one owner. Through a `%Scope{}`, the actor must already `manage?` the
+      agent, otherwise `{:error, :unauthorized}`.
     * `runtime_attrs` are the runtime's attrs, atom or string keys.
-      `status` starts "pending" and becomes "active" on activation.
+      `status` starts "pending" and becomes "active" on activation. With no
+      `runtime_id`, one is generated here, `<agent slug>-<8 hex>`, as
+      native agents' are.
 
   ## First-agent grant
 
@@ -619,10 +627,19 @@ defmodule Platform.Federation do
           {:ok, Agent.t(), AgentRuntime.t(), String.t()} | {:error, term()}
   def provision_agent_runtime(%Scope{} = scope, agent_attrs, runtime_attrs, opts)
       when is_list(opts) do
-    if Agents.may_federate?(scope) and match?(%{id: id} when is_binary(id), scope.actor) do
-      do_provision(scope.actor.id, scope, agent_attrs, runtime_attrs, opts)
-    else
-      {:error, :unauthorized}
+    cond do
+      not (Agents.may_federate?(scope) and
+               match?(%{id: id} when is_binary(id), scope.actor)) ->
+        {:error, :unauthorized}
+
+      # Connecting a saved agent makes the actor its owner, so only someone
+      # who already manages it may (an ownerless agent needs
+      # `agents.manage_all`, another member's agent is refused).
+      match?(%Agent{}, agent_attrs) and not Agents.manage?(scope, agent_attrs) ->
+        {:error, :unauthorized}
+
+      true ->
+        do_provision(scope.actor.id, scope, agent_attrs, runtime_attrs, opts)
     end
   end
 
@@ -636,7 +653,10 @@ defmodule Platform.Federation do
        when is_map(agent_attrs) and is_map(runtime_attrs) do
     # Atom keys: `register_runtime/2` merges an atom `owner_user_id` in, and a
     # changeset refuses mixed keys.
-    runtime_attrs = Map.new(runtime_attrs, fn {k, v} -> {runtime_attr_key(k), v} end)
+    runtime_attrs =
+      runtime_attrs
+      |> Map.new(fn {k, v} -> {runtime_attr_key(k), v} end)
+      |> Map.put_new_lazy(:runtime_id, fn -> generated_runtime_id(agent_attrs) end)
 
     Repo.transaction(fn ->
       Repo.query!("SELECT pg_advisory_xact_lock($1)", [@first_agent_grant_lock_key])
@@ -649,8 +669,9 @@ defmodule Platform.Federation do
       with {:ok, org_id} <- resolve_provision_org(owner_user_id, scope, opts),
            agent_attrs = put_provision_org(agent_attrs, org_id),
            roster = provision_roster(org_id, Keyword.get(opts, :roster, :org_channels)),
+           :ok <- detach_previous_runtimes(agent_attrs),
            {:ok, runtime} <- register_runtime(owner_user_id, runtime_attrs),
-           {:ok, agent} <- link_agent(runtime, agent_attrs, roster: roster),
+           {:ok, agent} <- link_agent(runtime, agent_attrs, roster: roster, org_id: org_id),
            {:ok, runtime, raw_token} <- activate_runtime(runtime) do
         {agent, %{runtime | agent_id: agent.id}, raw_token}
       else
@@ -695,6 +716,58 @@ defmodule Platform.Federation do
 
   defp default_provision_org_id(%Scope{org: %{id: org_id}}) when is_binary(org_id), do: org_id
   defp default_provision_org_id(_scope), do: nil
+
+  # A runtime_id generated server-side (task 01a285ef), the shape native
+  # agents use: the agent's slug and 8 random hex digits.
+  defp generated_runtime_id(agent_attrs) do
+    slug =
+      case agent_attrs do
+        %Agent{slug: slug} -> slug
+        %{} -> Map.get(agent_attrs, :slug) || Map.get(agent_attrs, :name)
+      end
+
+    base =
+      (slug || "agent")
+      |> to_string()
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/u, "-")
+      |> String.trim("-")
+      |> case do
+        "" -> "agent"
+        base -> base
+      end
+
+    base <> "-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+  end
+
+  # Replacing how a saved agent runs (task 01a285ef): every runtime bound to
+  # it is revoked (token cleared, so it cannot reconnect) and detached
+  # (`agent_id` nil), so the new runtime is the only one `manage?/2` reads.
+  defp detach_previous_runtimes(%Agent{id: agent_id}) do
+    revoked_at = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    agent_id
+    |> bound_runtimes_query()
+    |> lock("FOR UPDATE")
+    |> Repo.all()
+    |> Enum.reduce_while(:ok, fn runtime, :ok ->
+      metadata =
+        (runtime.metadata || %{})
+        |> Map.put("revoked_agent_id", agent_id)
+        |> Map.put("revoked_at", revoked_at)
+
+      case runtime |> revoke_changeset(%{agent_id: nil, metadata: metadata}) |> Repo.update() do
+        {:ok, _} -> {:cont, :ok}
+        {:error, changeset} -> {:halt, {:error, changeset}}
+      end
+    end)
+  end
+
+  defp detach_previous_runtimes(_new_agent_attrs), do: :ok
+
+  # An existing agent's org is set by `link_agent/3` (`:org_id`), and only
+  # when it has none.
+  defp put_provision_org(%Agent{} = agent, _org_id), do: agent
 
   defp put_provision_org(agent_attrs, org_id) do
     agent_attrs
@@ -880,16 +953,21 @@ defmodule Platform.Federation do
 
   Options: `:roster` — `:org_channels` (default) runs
   `auto_roster_federated_agent/1` after the link; `:none` skips it, so the
-  agent joins no channel (task 01a23366).
+  agent joins no channel (task 01a23366). `:org_id` — for an existing agent
+  with no org, the org it takes (task 01a285ef); an agent that has one keeps it.
   """
   def link_agent(runtime, agent_or_attrs, opts \\ [])
 
   def link_agent(%AgentRuntime{} = runtime, %Agent{} = agent, opts) when is_list(opts) do
+    attrs =
+      case {agent.org_id, Keyword.get(opts, :org_id)} do
+        {nil, org_id} when is_binary(org_id) -> %{org_id: org_id}
+        _ -> %{}
+      end
+      |> Map.merge(%{runtime_type: "external", runtime_id: runtime.id})
+
     Ecto.Multi.new()
-    |> Ecto.Multi.update(
-      :agent,
-      Agent.changeset(agent, %{runtime_type: "external", runtime_id: runtime.id})
-    )
+    |> Ecto.Multi.update(:agent, Agent.changeset(agent, attrs))
     |> Ecto.Multi.update(
       :runtime,
       AgentRuntime.changeset(runtime, %{agent_id: agent.id})

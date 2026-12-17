@@ -447,7 +447,9 @@ defmodule Platform.Agents.Character do
     """
   end
 
-  defp file_contents(b) do
+  @doc "The three files' contents, keyed by file name."
+  @spec file_contents(map()) :: %{String.t() => String.t()}
+  def file_contents(b) do
     %{"SOUL.md" => soul_md(b), "IDENTITY.md" => identity_md(b), "TOOLS.md" => tools_md(b)}
   end
 
@@ -706,7 +708,12 @@ defmodule Platform.Agents.Character do
       else: name
   end
 
-  defp agent_attrs(b) do
+  @doc """
+  The agent row a character becomes: slug, name, colour, the class's model
+  and tools (with `"toolkit"`) and `metadata["character"]`.
+  """
+  @spec agent_attrs(map()) :: map()
+  def agent_attrs(b) do
     a = Archetypes.fetch(b.cls)
     template = RoleTemplates.get(a.template)
 
