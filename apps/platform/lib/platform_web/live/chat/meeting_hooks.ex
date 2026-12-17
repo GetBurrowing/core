@@ -2502,9 +2502,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # DM), because a dm_call has no /meetings page.
       call_meeting = live_meeting || Meetings.get_live_dm_call_for_space(space.id)
 
+      # Before the pipeline below: its `join-meeting` payload reads the
+      # pair from `socket`.
+      socket = drop_stale_seeded_intent(socket, call_meeting)
+
       socket =
         socket
-        |> drop_stale_seeded_intent(call_meeting)
         |> assign(:current_participant, participant)
         |> assign(:in_meeting, true)
         # The space and room this call was joined in. `:active_space` can
