@@ -269,4 +269,60 @@ defmodule Platform.Agents.NativeCharacterTest do
       refute Access.holds_anywhere?(owner_scope, "agents.manage_all")
     end
   end
+
+  describe "Character.update/3 re-inlines the character (task 01a285ef stage 2)" do
+    test "a new personality reaches the instructions file, the template above it kept" do
+      b = lark()
+      {:ok, agent, _} = NativeAgents.create(member!().id, %{harness: "claude_code", character: b})
+      agent = Repo.reload!(agent)
+      head = instructions(agent) |> String.split("## Who you are") |> hd()
+
+      new_sl = %{"chatty" => 95, "bold" => 5, "playful" => 90, "collab" => 10}
+      assert {:ok, %{agent: agent}} = Character.update(agent, %{sl: new_sl, traits: ["tidy"]})
+
+      updated = %{b | sl: new_sl, traits: ["tidy"]}
+      stored = files(agent)["CLAUDE.md"]
+      assert_soul_in(stored, updated)
+      assert String.starts_with?(stored, head)
+      # One section, replaced, not appended.
+      assert length(Regex.scan(~r/^## Who you are$/m, stored)) == 1
+      refute stored =~ "night owl"
+    end
+
+    test "an agent this install does not run is left without an instructions file" do
+      {:ok, %{agent: agent}} = Character.create(lark(), Platform.TenancyFixtures.root_admin!())
+      assert {:ok, %{agent: agent}} = Character.update(agent, %{traits: ["tidy"]})
+      refute Map.has_key?(files(agent), "CLAUDE.md")
+    end
+  end
+
+  describe "Character.connect/3 runs a saved agent on this install (task 01a285ef stage 2)" do
+    test "an admin connects a saved agent natively: owned, its SOUL inlined" do
+      admin = Platform.TenancyFixtures.root_admin!()
+      b = lark()
+      {:ok, %{agent: agent}} = Character.create(b, admin)
+
+      assert {:ok, %{agent: agent, runtime: runtime}} = Character.connect(agent, admin, :native)
+      assert runtime.owner_user_id == admin.id
+      assert runtime.harness == "claude_code"
+      assert NativeAgents.managed?(Repo.reload!(agent))
+      assert_soul_in(files(agent)["CLAUDE.md"], b)
+    end
+
+    test "a member may not take an ownerless saved agent, and nothing is written" do
+      {:ok, %{agent: agent}} = Character.create(lark(), Platform.TenancyFixtures.root_admin!())
+      before = Repo.aggregate(AgentRuntime, :count)
+
+      assert {:error, :unauthorized} = Character.connect(agent, member!(), :native)
+      assert {:error, :unauthorized} = Character.connect(agent, member!(), :federate)
+      assert Repo.aggregate(AgentRuntime, :count) == before
+    end
+
+    test "way :none is not a way to connect" do
+      {:ok, %{agent: agent}} = Character.create(lark(), Platform.TenancyFixtures.root_admin!())
+
+      assert {:error, {:invalid, :way}} =
+               Character.connect(agent, Platform.TenancyFixtures.root_admin!(), :none)
+    end
+  end
 end

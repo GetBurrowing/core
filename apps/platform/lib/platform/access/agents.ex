@@ -78,11 +78,14 @@ defmodule Platform.Access.Agents do
   # of `agents.manage_all` (`may_create_ownerless?/1`) under either setting.
   # There is no `agents.owner_user_id` column: ownership lives on the runtime.
   #
-  # `:builder` is the character builder's "Bring to life". Its LiveComponent
-  # calls `may_create_ownerless?/1` directly today; task 01a285ef moves it
-  # to an owned path.
-  @owned_create_paths [:federate, :native]
-  @ownerless_create_paths [:import, :custom, :external, :template, :builder]
+  # The character builder's final button has two entries (task 01a285ef):
+  # `:builder` is a way that runs the agent (`Character.create/3` way
+  # `:native`, `{:native, :metered, model}` or `:federate`), so the creator
+  # owns it; `:builder_none` is "Save for later" (way `:none`), an agent
+  # with no runtime and so no owner. `builder_path/1` maps a way to its
+  # entry, so the builder's LiveComponent asks only `may_create?/2`.
+  @owned_create_paths [:federate, :native, :builder]
+  @ownerless_create_paths [:import, :custom, :external, :template, :builder_none]
 
   # The chooser's own labels, so a refusal names the option, never a kind
   # of agent (a member may well connect their own agent).
@@ -91,11 +94,28 @@ defmodule Platform.Access.Agents do
     custom: "Create Custom",
     external: "External Agent",
     template: "From a Template",
-    builder: "Bring to life"
+    builder_none: "Save for later"
   }
 
   @typedoc "A user-initiated way to add an agent."
-  @type create_path :: :federate | :native | :import | :custom | :external | :template | :builder
+  @type create_path ::
+          :federate
+          | :native
+          | :builder
+          | :import
+          | :custom
+          | :external
+          | :template
+          | :builder_none
+
+  @doc """
+  The create path of a character builder way (`Platform.Agents.Character.
+  create/3`'s `:way`): `:none` is `:builder_none` (ownerless), every way
+  with a runtime is `:builder` (owned by its creator).
+  """
+  @spec builder_path(term()) :: :builder | :builder_none
+  def builder_path(:none), do: :builder_none
+  def builder_path(_runtime_way), do: :builder
 
   @doc "Create paths that end in an agent the actor owns (through its runtime)."
   @spec owned_create_paths() :: [create_path()]

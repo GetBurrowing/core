@@ -7,6 +7,7 @@ defmodule PlatformWeb.ControlCenterLive do
     Agent,
     AgentServer,
     Burrow,
+    Character,
     Config,
     MemoryContext
   }
@@ -21,6 +22,8 @@ defmodule PlatformWeb.ControlCenterLive do
 
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
   alias PlatformWeb.ControlCenter.CharacterBuilder
+  alias PlatformWeb.ControlCenter.CharacterWays
+  alias PlatformWeb.ControlCenter.MeteredPicker
   alias PlatformWeb.ControlCenter.AgentCard
   alias PlatformWeb.ControlCenter.AgentCrudEvents
   alias PlatformWeb.ControlCenter.AgentData
@@ -108,6 +111,10 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign(:selected_agent_directory_entry, nil)
      # Character builder (task 01a1b6ad stage 2): nil, or how it was opened.
      |> assign(:builder, nil)
+     # The way chooser and connect screens of a saved character (task
+     # 01a285ef stage 2): nil, or %{phase: :choose | :pick_model |
+     # :federated, agent: agent, ...}.
+     |> assign(:character_connect, nil)
      # Onboarding flow assigns
      |> assign(:show_onboarding_chooser, false)
      |> assign(:onboarding_flow, nil)
@@ -210,12 +217,29 @@ defmodule PlatformWeb.ControlCenterLive do
     {:noreply, socket}
   end
 
-  def handle_info({:character_builder, {:created, %Agent{} = agent}}, socket) do
-    {:noreply,
-     socket
-     |> assign(:builder, nil)
-     |> put_flash(:info, "#{agent.name} is alive")
-     |> push_patch(to: ~p"/control/#{agent.slug}")}
+  # Task 01a285ef stage 2: no "is alive" flash. Arriving on the next
+  # screen, under the character strip, is the confirmation: the Claude
+  # sign-in, the federate result, or (metered, already started) the agent.
+  def handle_info({:character_builder, {:created, %Agent{} = agent, info}}, socket) do
+    socket = assign(socket, :builder, nil)
+
+    case info do
+      %{way: "install"} ->
+        {:noreply, push_navigate(socket, to: ~p"/control/#{agent.slug}/claude-login")}
+
+      %{way: "federate", runtime: runtime, token: token} ->
+        {:noreply,
+         socket
+         |> assign(:character_connect, federated(agent, runtime, token))
+         |> push_patch(to: ~p"/control/#{agent.slug}")}
+
+      %{way: "metered"} ->
+        _ = AgentHost.start_agent(agent)
+        {:noreply, push_patch(socket, to: ~p"/control/#{agent.slug}")}
+
+      _none ->
+        {:noreply, push_patch(socket, to: ~p"/control/#{agent.slug}")}
+    end
   end
 
   def handle_info({:character_builder, {:error, reason}}, socket) do
@@ -236,6 +260,19 @@ defmodule PlatformWeb.ControlCenterLive do
 
   @impl true
   def handle_async(:session_restart, result, socket), do: Session.handle_async(result, socket)
+
+  def handle_async(:character_models, result, socket) do
+    case {socket.assigns.character_connect, result} do
+      {%{phase: :pick_model} = c, {:ok, %{} = picker}} ->
+        {:noreply, assign(socket, :character_connect, %{c | picker: picker})}
+
+      {%{phase: :pick_model, picker: %{} = picker} = c, _failed} ->
+        {:noreply, assign(socket, :character_connect, %{c | picker: %{picker | status: :failed}})}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_async(:metered_picker, result, socket),
     do: NativeAgentEvents.handle_async(:metered_picker, result, socket)
@@ -402,6 +439,16 @@ defmodule PlatformWeb.ControlCenterLive do
     "show_add_space_modal" => :manage_selected,
     "hide_add_space_modal" => :ui,
     "add_agent_to_space" => :manage_selected,
+    # The way chooser of a saved character (task 01a285ef stage 2). Opening
+    # and picking read only; connecting adds a runtime, so it is the
+    # builder's owned create path, and `Character.connect/3` (through
+    # `Federation.provision_agent_runtime/3`) also requires managing it.
+    "character_connect_open" => :manage_selected,
+    "character_connect_pick" => :ui,
+    "character_connect_back" => :ui,
+    "character_connect_close" => :ui,
+    "character_connect_submit" => {:create, :builder},
+    "character_connect_model" => {:create, :builder},
     "native_start" => :ui,
     "native_stop" => :ui,
     "native_restart" => :ui,
@@ -519,6 +566,18 @@ defmodule PlatformWeb.ControlCenterLive do
   # renders at the top of its body; the form assigns are left alone, so what
   # was typed stays. With no sheet open it is the page flash, as before.
   defp refuse(socket, message) do
+    connect = socket.assigns[:character_connect]
+
+    cond do
+      is_map(connect) ->
+        assign(socket, :character_connect, Map.put(connect, :refusal, message))
+
+      true ->
+        refuse_page(socket, message)
+    end
+  end
+
+  defp refuse_page(socket, message) do
     if sheet_open?(socket.assigns) do
       assign(socket, :sheet_refusal, message)
     else
@@ -913,6 +972,99 @@ defmodule PlatformWeb.ControlCenterLive do
 
   # ── Native agents (delegated, task 01a10322 stage 4) ──────────────
 
+  # ── The way chooser of a saved character (task 01a285ef stage 2) ──
+
+  defp handle_control_event("character_connect_open", _params, socket) do
+    case socket.assigns.selected_agent do
+      %Agent{} = agent -> {:noreply, assign(socket, :character_connect, choose(socket, agent))}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  defp handle_control_event("character_connect_pick", %{"way" => way}, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :choose, ways: ways} = c ->
+        if way in ways,
+          do: {:noreply, assign(socket, :character_connect, %{c | way: way})},
+          else: {:noreply, socket}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp handle_control_event("character_connect_pick", _params, socket), do: {:noreply, socket}
+
+  defp handle_control_event("character_connect_back", _params, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :pick_model} = c ->
+        {:noreply, assign(socket, :character_connect, %{c | phase: :choose, picker: nil})}
+
+      _ ->
+        {:noreply, assign(socket, :character_connect, nil)}
+    end
+  end
+
+  defp handle_control_event("character_connect_close", _params, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :federated, agent: agent} ->
+        {:noreply,
+         socket
+         |> assign(:character_connect, nil)
+         |> push_patch(to: ~p"/control/#{agent.slug}")}
+
+      _ ->
+        {:noreply, assign(socket, :character_connect, nil)}
+    end
+  end
+
+  defp handle_control_event("character_connect_submit", %{"way" => way}, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :choose, ways: ways, agent: agent} = c ->
+        cond do
+          way not in ways ->
+            {:noreply, socket}
+
+          way == "metered" ->
+            admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+
+            {:noreply,
+             socket
+             |> assign(:character_connect, %{
+               c
+               | phase: :pick_model,
+                 way: way,
+                 refusal: nil,
+                 picker: MeteredPicker.loading(admin?)
+             })
+             |> start_async(:character_models, fn -> MeteredPicker.load(admin?) end)}
+
+          true ->
+            connect_character(socket, agent, way, CharacterWays.to_way(way, nil))
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp handle_control_event("character_connect_submit", _params, socket), do: {:noreply, socket}
+
+  defp handle_control_event("character_connect_model", params, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :pick_model, agent: agent, picker: %{status: :ready} = picker} ->
+        model = params["model"] || picker.selected
+
+        if MeteredPicker.blocked_reason(picker),
+          do: {:noreply, socket},
+          else:
+            connect_character(socket, agent, "metered", CharacterWays.to_way("metered", model))
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
   defp handle_control_event("native_start", params, socket),
     do: NativeAgentEvents.handle("native_start", params, socket)
 
@@ -1117,6 +1269,8 @@ defmodule PlatformWeb.ControlCenterLive do
         sheet_refusal={@sheet_refusal}
         metered_picker={@metered_picker}
       />
+
+      <CharacterWays.connect_modal :if={@character_connect} connect={@character_connect} />
 
       <.live_component
         :if={@builder}
@@ -1403,6 +1557,12 @@ defmodule PlatformWeb.ControlCenterLive do
               native={@native_header}
             />
 
+            <CharacterWays.unconnected
+              :if={unconnected_character?(@selected_agent)}
+              agent={@selected_agent}
+              can_connect?={Platform.Access.Agents.manage?(@access_scope, @selected_agent)}
+            />
+
             <AgentDetail.chat_toggle
               :if={Platform.Access.Agents.manage?(@access_scope, @selected_agent)}
               agent={@selected_agent}
@@ -1592,6 +1752,70 @@ defmodule PlatformWeb.ControlCenterLive do
     """
   end
 
+  # ── Private: the way chooser (task 01a285ef stage 2) ──────────────
+
+  defp choose(socket, %Agent{} = agent) do
+    opts = CharacterWays.options(socket.assigns.access_scope)
+
+    %{
+      phase: :choose,
+      agent: agent,
+      ways: opts.ways,
+      stopped: opts.stopped,
+      way: List.first(opts.ways),
+      picker: nil,
+      refusal: nil
+    }
+  end
+
+  # A saved character with nothing behind it (B-unconnected): built in the
+  # builder, never given a runtime.
+  defp unconnected_character?(%Agent{runtime_type: "built_in"} = agent),
+    do: Character.from_agent(agent) != nil
+
+  defp unconnected_character?(_agent), do: false
+
+  defp federated(agent, runtime, token) do
+    %{
+      phase: :federated,
+      agent: agent,
+      runtime_id: runtime.runtime_id,
+      token: token,
+      ws_url: CharacterWays.ws_url(),
+      refusal: nil
+    }
+  end
+
+  defp connect_character(socket, agent, way_id, way) do
+    case Character.connect(agent, %{id: socket.assigns.current_user_id}, way) do
+      {:ok, %{agent: agent, runtime: runtime, token: token}} ->
+        {:noreply, assign(socket, :character_connect, federated(agent, runtime, token))}
+
+      {:ok, %{agent: agent}} when way_id == "install" ->
+        {:noreply,
+         socket
+         |> assign(:character_connect, nil)
+         |> push_navigate(to: ~p"/control/#{agent.slug}/claude-login")}
+
+      {:ok, %{agent: agent}} ->
+        _ = AgentHost.start_agent(agent)
+
+        {:noreply,
+         socket
+         |> assign(:character_connect, nil)
+         |> push_patch(to: ~p"/control/#{agent.slug}")}
+
+      {:error, :adding_restricted} ->
+        {:noreply, refuse(socket, Platform.Access.Agents.add_revoked_message())}
+
+      {:error, :unauthorized} ->
+        {:noreply, refuse(socket, "Only someone who manages #{agent.name} can connect it.")}
+
+      {:error, reason} ->
+        {:noreply, refuse(socket, "Couldn't connect #{agent.name} (#{inspect(reason)}).")}
+    end
+  end
+
   # ── Private: character builder (task 01a1b6ad stage 2) ────────────
 
   # ?create=1&step=<id>&cls=<id> opens the builder at that step and class.
@@ -1620,7 +1844,7 @@ defmodule PlatformWeb.ControlCenterLive do
     |> assign(
       :builder,
       Map.merge(%{step: nil, cls: nil}, opts)
-      |> Map.put(:can_create?, Platform.Access.Agents.may_create_ownerless?(scope))
+      |> Map.put(:can_create?, Platform.Access.Agents.may_add?(scope))
     )
   end
 

@@ -56,6 +56,8 @@ defmodule Platform.Agents.NativeAgents do
   alias Platform.Tenancy
 
   @managed_by "install"
+  # Where a character's inlined section starts in its instructions file.
+  @character_heading "## Who you are\n"
   # The one list of harnesses (task 01a2337d), read from `AgentRuntime`.
   @harnesses AgentRuntime.valid_harnesses()
   @created_event "platform.agents.native_runtime_created"
@@ -234,6 +236,106 @@ defmodule Platform.Agents.NativeAgents do
     |> case do
       {:ok, {agent, runtime}} -> {:ok, agent, runtime}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Run a saved character agent on this install (task 01a285ef stage 2, the
+  way chooser's "Run it on this install"): the agent row exists already
+  (`Platform.Agents.Character.create/3` way `:none`), so this provisions
+  a managed runtime for it through `Federation.provision_agent_runtime/3`'s
+  existing-agent clause. That clause is the gate: the actor must pass
+  `Access.Agents.may_add?/1` and already manage the agent, and becomes its
+  owner. The harness's instructions file is seeded with the character's
+  stored IDENTITY and SOUL inlined. `attrs` takes `harness` (default
+  `"claude_code"`) or `usage: :metered` with `model`, as `create/3`.
+
+  Returns `{:ok, agent, runtime}` or `{:error, reason}`; nothing persists
+  on an error.
+  """
+  @spec connect(Agent.t(), binary(), map()) ::
+          {:ok, Agent.t(), AgentRuntime.t()} | {:error, term()}
+  def connect(%Agent{} = agent, actor_id, attrs) when is_binary(actor_id) and is_map(attrs) do
+    with {:ok, harness, usage} <- metered_usage(attrs, fetch(attrs, :harness)) do
+      harness = harness || "claude_code"
+
+      runtime_attrs = %{
+        runtime_id: "#{agent.slug}-native-#{short_suffix()}",
+        display_name: agent.name,
+        transport: "websocket",
+        managed_by: @managed_by,
+        harness: harness,
+        desired_state: "stopped"
+      }
+
+      Repo.transaction(fn ->
+        with {:ok, agent, runtime, _raw_token} <-
+               Federation.provision_agent_runtime(
+                 Platform.Access.Scope.for_user(%{id: actor_id}),
+                 agent,
+                 runtime_attrs
+               ),
+             {:ok, agent} <- put_usage(agent, usage),
+             :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
+             {:ok, agent} <- mint_relay_key(agent, usage),
+             {:ok, _event} <- record_created(agent, runtime, actor_id, "character") do
+          {agent, runtime}
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+      |> case do
+        {:ok, {agent, runtime}} -> {:ok, agent, runtime}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp put_usage(agent, nil), do: {:ok, agent}
+
+  defp put_usage(agent, usage) do
+    agent
+    |> Agent.changeset(%{metadata: Map.put(agent.metadata || %{}, "usage", usage)})
+    |> Repo.update()
+  end
+
+  @doc """
+  Re-inline a character agent's IDENTITY and SOUL into the instructions
+  file of the harness it runs (task 01a285ef stage 2): `Character.update/3`
+  calls it after rewriting `SOUL.md`/`IDENTITY.md`, so the agent is told
+  what its owner last saved. Only the "Who you are" section is replaced;
+  anything above it (the harness template and any edits to it) is kept.
+  `files` maps `"IDENTITY.md"` and `"SOUL.md"` to their new text. A no-op
+  for an agent this install does not run.
+  """
+  @spec reinline_character(Agent.t(), %{String.t() => String.t()}) :: :ok | {:error, term()}
+  def reinline_character(%Agent{} = agent, files) do
+    with %AgentRuntime{harness: harness} <- get_managed_runtime(agent),
+         key when is_binary(key) <- instructions_key(harness) do
+      current =
+        case MemoryContext.list_workspace_files(agent.id, keys: [key]) do
+          [%WorkspaceFile{content: content}] -> content
+          _ -> seed_instructions(agent.name, harness, nil)
+        end
+
+      head =
+        case String.split(current, @character_heading, parts: 2) do
+          [head, _old] -> head
+          [whole] -> String.trim_trailing(whole) <> "\n\n"
+        end
+
+      content = head <> character_section(files)
+
+      if content == current do
+        :ok
+      else
+        case MemoryContext.upsert_workspace_file(agent.id, key, content) do
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+      end
+    else
+      _ -> :ok
     end
   end
 

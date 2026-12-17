@@ -123,7 +123,9 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilderTest do
         assert has_element?(view, ".ba-bside #ba-live .ba-card") == not last?
 
         if last? do
-          assert has_element?(view, ".ba-ffoot .ba-btn.ag.full#ba-life", "Bring Forge to life")
+          # Task 01a285ef stage 2: the final button names the next real
+          # thing; with no agent host, federate is the only way.
+          assert has_element?(view, ".ba-ffoot #ba-life.btn-primary", "Next: connect your agent")
           assert has_element?(view, ".ba-ffoot .ba-link#ba-restart", "Change something")
         else
           label = if id == "voice", do: "Reveal", else: "Next"
@@ -447,7 +449,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilderTest do
       assert_patch(view, ~p"/control")
     end
 
-    test "Bring to life writes the agent, its three files and the DM, then opens it", %{
+    test "the final button writes the agent, its three files and the DM, then opens it", %{
       conn: conn
     } do
       before = counts()
@@ -473,7 +475,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilderTest do
       go_to(view, "reveal")
       assert counts() == before
 
-      click(view, "#ba-life")
+      view |> element("#ba-life-form") |> render_submit()
 
       agent = Repo.get_by!(Agent, name: "Lark")
       assert_patch(view, ~p"/control/#{agent.slug}")
@@ -497,7 +499,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilderTest do
 
   # ── Permission (task 01a1ae4b's rule) ─────────────────────────────
 
-  describe "a member who may not create an ownerless agent" do
+  describe "a member (task 01a285ef stage 2: unlocked when may_add?)" do
     setup %{conn: conn} do
       user = World.create_user!()
 
@@ -509,17 +511,19 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilderTest do
       %{member_conn: init_test_session(conn, current_user_id: user.id)}
     end
 
-    test "sees Bring to life disabled with the reason, and a forged life writes nothing", %{
+    test "sees the ways, never Save for later, and a forged way=none writes nothing", %{
       member_conn: conn
     } do
       before = counts()
       view = open(conn, "reveal")
-      assert has_element?(view, ~s{#ba-life[aria-disabled="true"]})
-      refute has_element?(view, "#ba-life[phx-click]")
-      assert has_element?(view, "#ba-life-locked", CharacterBuilder.locked_line())
+      refute has_element?(view, ~s{#ba-life[aria-disabled="true"]})
+      refute has_element?(view, "#ba-life-locked")
+      assert has_element?(view, "#ba-ways-federate")
+      refute render(view) =~ "for later"
 
-      view |> with_target("#character-builder") |> render_click("life", %{})
+      view |> with_target("#character-builder") |> render_click("life", %{"way" => "none"})
       assert counts() == before
+      assert has_element?(view, "#ba-life-refused")
     end
   end
 

@@ -534,6 +534,50 @@ defmodule Platform.Agents.Character do
     end
   end
 
+  @doc """
+  Give a saved character agent (way `:none`, no runtime) a way to run
+  (task 01a285ef stage 2, the way chooser): `:native`,
+  `{:native, :metered, model}` or `:federate`. The actor becomes its
+  owner. `Federation.provision_agent_runtime/3`'s existing-agent clause is
+  the one gate: `Access.Agents.may_add?/1` (`{:error, :adding_restricted}`
+  under "Admins only") and `Access.Agents.manage?/2` on the agent
+  (`{:error, :unauthorized}`).
+
+  Returns `{:ok, %{agent: agent, runtime: runtime}}`, plus `:token` (the
+  raw token, once) for `:federate`, or `{:error, reason}`.
+  """
+  def connect(%Agent{} = agent, %{id: actor_id}, way) when is_binary(actor_id) do
+    case validate_way(way) do
+      {:ok, :none} ->
+        {:error, {:invalid, :way}}
+
+      {:ok, :federate} ->
+        case Federation.provision_agent_runtime(
+               Scope.for_user(%{id: actor_id}),
+               agent,
+               %{display_name: agent.name, transport: "websocket"}
+             ) do
+          {:ok, agent, runtime, token} -> {:ok, %{agent: agent, runtime: runtime, token: token}}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, native} ->
+        attrs =
+          case native do
+            :native -> %{harness: "claude_code"}
+            {:native, :metered, model} -> %{usage: :metered, model: model}
+          end
+
+        case NativeAgents.connect(agent, actor_id, attrs) do
+          {:ok, agent, runtime} -> {:ok, %{agent: agent, runtime: runtime}}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   @doc "The ways `create/3` accepts (see its `:way`)."
   def ways, do: [:native, :federate, :none]
 
@@ -704,6 +748,18 @@ defmodule Platform.Agents.Character do
             end
           end
         end)
+      end)
+      # A native character agent carries IDENTITY and SOUL inlined in its
+      # instructions file; rewrite that copy too, so it is told what was
+      # saved (a no-op for an agent this install does not run).
+      |> Multi.run(:instructions, fn _repo, _ ->
+        case NativeAgents.reinline_character(
+               agent,
+               Map.take(contents, ["IDENTITY.md", "SOUL.md"])
+             ) do
+          :ok -> {:ok, :ok}
+          {:error, reason} -> {:error, reason}
+        end
       end)
       |> Multi.update(:agent, Agent.changeset(agent, update_attrs(agent, b0, b)))
       |> Repo.transaction()

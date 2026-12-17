@@ -12,20 +12,33 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   goes through `Character.apply_class/3`, the comp's `applyClass`: it never
   overwrites a field already in `touched`. Back and Next only move the step.
 
-  ## Nothing persists until Bring to life
+  ## Nothing persists until the final button
 
   Every event before "life" changes assigns only. Cancel, Esc and a click
   outside the modal tell the parent to drop the component, which discards
   the state with it; so does navigating away. "life" calls
   `Character.create/3` (one transaction: agent, SOUL.md, IDENTITY.md,
-  TOOLS.md, the creator's DM), then stores the uploaded face through
-  `AgentAvatarUpload`, the Control Center's existing avatar path.
+  TOOLS.md, the creator's DM, and the runtime of the chosen way), then
+  stores the uploaded face through `AgentAvatarUpload`, the Control
+  Center's existing avatar path.
+
+  ## How <Name> will run (task 01a285ef stage 2)
+
+  The final step carries the "How <Name> will run" fieldset
+  (`PlatformWeb.ControlCenter.CharacterWays`): the ways this install offers
+  this person, and a final button named for the next real thing ("Next:
+  sign in", "Next: pick a model", "Next: connect your agent", or, for an
+  admin on an install with no way, "Save <Name> for later"). "metered"
+  first shows the model step inside the builder; the agent is saved when a
+  model is chosen, because a metered agent cannot exist without one.
 
   Events here target the component, so the Control Center's event policy
-  never sees them. "life" therefore checks
-  `Platform.Access.Agents.may_create_ownerless?/1` itself, and a member
-  without it sees Bring to life disabled with the reason (the same rule
-  task 01a1ae4b applies to the Add chooser's create paths).
+  never sees them. "life" therefore asks the one gate itself,
+  `Platform.Access.Agents.may_create?/2` with the way's path
+  (`Access.Agents.builder_path/1`): a way with a runtime is `:builder`
+  (`may_add?/1`, so members may), way `:none` is `:builder_none`
+  (`may_create_ownerless?/1`, admins only). A member who may not add sees
+  the final button disabled with the reason.
 
   ## Layout
 
@@ -36,14 +49,16 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
 
   The parent (`ControlCenterLive`) receives `{:character_builder, :closed}`,
   `{:character_builder, :advanced}` and
-  `{:character_builder, {:created, agent}}`.
+  `{:character_builder, {:created, agent, %{way: way_id, token: token | nil,
+  runtime: runtime | nil}}}`.
   """
   use PlatformWeb, :live_component
 
   alias Phoenix.LiveView.JS
   alias Platform.Accounts
-  alias Platform.Agents.{Archetypes, Character, ColorPalette}
-  alias PlatformWeb.ControlCenter.AgentAvatarUpload
+  alias Platform.Access.Agents, as: AccessAgents
+  alias Platform.Agents.{AddPolicy, Archetypes, Character, ColorPalette}
+  alias PlatformWeb.ControlCenter.{AgentAvatarUpload, CharacterWays, MeteredPicker}
 
   import PlatformWeb.AgentPortrait, only: [agent_portrait: 1]
 
@@ -60,9 +75,12 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
 
   def step_index(_), do: 0
 
-  @doc "The reason a member sees on a disabled Bring to life."
-  def locked_line,
-    do: "Only org admins can add agents. Ask an admin to add it or to grant you agent management."
+  @doc "The reason a member sees on a disabled final button."
+  def locked_line do
+    if AddPolicy.admins_only?(),
+      do: AccessAgents.add_restricted_message(),
+      else: "You can't add agents here. Ask an admin to give you access to agents."
+  end
 
   # ── Lifecycle ──────────────────────────────────────────────────────
 
@@ -72,6 +90,10 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
      socket
      |> assign(:b, nil)
      |> assign(:typing, false)
+     |> assign(:way, nil)
+     |> assign(:phase, :steps)
+     |> assign(:picker, nil)
+     |> assign(:refusal, nil)
      |> allow_upload(AgentAvatarUpload.upload_name(),
        accept: AgentAvatarUpload.accept(),
        max_entries: 1,
@@ -85,12 +107,19 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
 
   def update(assigns, socket) do
     agents = Map.get(assigns, :agents, [])
+    scope = Platform.Access.Scope.for_user(%{id: assigns.current_user_id})
+    opts = CharacterWays.options(scope)
+
+    way =
+      if socket.assigns.way in opts.ways, do: socket.assigns.way, else: List.first(opts.ways)
 
     socket =
       socket
       |> assign(:id, assigns.id)
       |> assign(:current_user_id, assigns.current_user_id)
-      |> assign(:can_create?, Map.get(assigns, :can_create?, false))
+      |> assign(:can_create?, opts.may_add?)
+      |> assign(:opts, opts)
+      |> assign(:way, way)
       |> assign(:used_names, Enum.map(agents, & &1.name))
       |> assign(:used_by, used_by(agents))
       |> assign(:number, length(agents) + 1)
@@ -309,22 +338,111 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
     end
   end
 
-  def handle_event("life", _params, socket) do
-    user_id = socket.assigns.current_user_id
-    scope = Platform.Access.Scope.for_user(%{id: user_id})
+  def handle_event("pick_way", %{"way" => way}, socket) do
+    if way in socket.assigns.opts.ways,
+      do: {:noreply, assign(socket, :way, way)},
+      else: {:noreply, socket}
+  end
 
-    if Platform.Access.Agents.may_create_ownerless?(scope) do
-      bring_to_life(socket, user_id)
-    else
-      {:noreply, assign(socket, :can_create?, false)}
+  # The final button. Its way goes through the one create gate,
+  # `Access.Agents.may_create?/2` with the way's path: `:builder` for a
+  # way with a runtime, `:builder_none` for "Save for later". A way this
+  # install does not offer now is ignored.
+  def handle_event("life", params, socket) do
+    way_id = params["way"]
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+    offered? = way_id == "none" or way_id in socket.assigns.opts.ways
+
+    cond do
+      # Refused visibly on any step: one who may not add gets the reason,
+      # anyone else is asked to choose a way the install offers.
+      not offered? and not socket.assigns.can_create? ->
+        {:noreply, refuse(socket, way_id)}
+
+      not offered? ->
+        {:noreply, assign(socket, :refusal, "Choose how #{socket.assigns.b.n} will run first.")}
+
+      not AccessAgents.may_create?(scope, AccessAgents.builder_path(way_id_path(way_id))) ->
+        {:noreply, refuse(socket, way_id)}
+
+      way_id == "metered" ->
+        {:noreply, open_models(socket)}
+
+      true ->
+        bring_to_life(socket, CharacterWays.to_way(way_id, nil), way_id)
+    end
+  end
+
+  def handle_event("models_back", _params, socket),
+    do: {:noreply, socket |> assign(:phase, :steps) |> assign(:picker, nil)}
+
+  def handle_event("pick_model", %{"model" => model}, socket) when is_binary(model) do
+    case socket.assigns.picker do
+      %{} = picker -> {:noreply, assign(socket, :picker, %{picker | selected: model})}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("models_submit", params, socket) do
+    picker = socket.assigns.picker
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+    model = params["model"] || (picker && picker.selected)
+
+    cond do
+      not is_map(picker) or picker.status != :ready or MeteredPicker.blocked_reason(picker) ->
+        {:noreply, socket}
+
+      not AccessAgents.may_create?(scope, :builder) ->
+        {:noreply, refuse(socket, "metered")}
+
+      true ->
+        bring_to_life(socket, CharacterWays.to_way("metered", model), "metered")
     end
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
-  defp bring_to_life(socket, user_id) do
-    case Character.create(socket.assigns.b, %{id: user_id}) do
-      {:ok, %{agent: agent}} ->
+  @impl true
+  def handle_async(:models, {:ok, %{} = picker}, socket),
+    do: {:noreply, assign(socket, :picker, picker)}
+
+  def handle_async(:models, _failed, socket) do
+    case socket.assigns.picker do
+      %{} = picker -> {:noreply, assign(socket, :picker, %{picker | status: :failed})}
+      _ -> {:noreply, socket}
+    end
+  end
+
+  defp way_id_path("none"), do: :none
+  defp way_id_path(_runtime_way), do: :runtime
+
+  defp open_models(socket) do
+    admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+
+    socket
+    |> assign(:phase, :pick_model)
+    |> assign(:refusal, nil)
+    |> assign(:picker, MeteredPicker.loading(admin?))
+    |> start_async(:models, fn -> MeteredPicker.load(admin?) end)
+  end
+
+  # A refused final button: an owned way under "Admins only" gets 01a285eb's
+  # revoked line (nothing was kept); "Save for later" names its option.
+  defp refuse(socket, "none"),
+    do: assign(socket, :refusal, AccessAgents.ownerless_locked_message(:builder_none))
+
+  defp refuse(%{assigns: %{can_create?: false}} = socket, _way_id),
+    do: assign(socket, :refusal, locked_line())
+
+  defp refuse(socket, _way_id) do
+    socket
+    |> assign(:refusal, AccessAgents.add_revoked_message())
+    |> assign(:can_create?, false)
+  end
+
+  defp bring_to_life(socket, way, way_id) do
+    case Character.create(socket.assigns.b, %{id: socket.assigns.current_user_id}, way: way) do
+      {:ok, %{agent: agent} = result} ->
         agent =
           with {:ok, attrs} <- AgentAvatarUpload.consume(socket, agent),
                {:ok, updated} <- Character.put_avatar(agent, attrs) do
@@ -333,8 +451,12 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
             _ -> agent
           end
 
-        send(self(), {:character_builder, {:created, agent}})
+        info = %{way: way_id, token: result[:token], runtime: result[:runtime]}
+        send(self(), {:character_builder, {:created, agent, info}})
         {:noreply, socket}
+
+      {:error, _step, reason} when reason in [:adding_restricted, :unauthorized] ->
+        {:noreply, refuse(socket, way_id)}
 
       {:error, _step, reason} ->
         send(self(), {:character_builder, {:error, reason}})
@@ -455,6 +577,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                 </button>
               </span>
             </div>
+            <p :if={@refusal} id="ba-life-refused" role="alert" class="ba-sub">{@refusal}</p>
             <div :if={!@last?} class="ba-mini" id="ba-mini">
               <.face b={@b} entry={@entry} size={56} prefix="mini" />
               <div class="tx">
@@ -463,36 +586,109 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                 <div class="tr"><i :for={t <- @b.traits}>{t}</i></div>
               </div>
             </div>
-            <div class="ba-fbody">
+            <div :if={@phase == :steps} class="ba-fbody">
               <div class="ba-step" id={"ba-step-" <> @step_id}>
                 {step_body(assigns)}
               </div>
             </div>
-            <div class="ba-ffoot">
+            <form
+              :if={@phase == :pick_model}
+              id="ba-models"
+              class="ba-fbody ba-ways"
+              phx-change="pick_model"
+              phx-submit="models_submit"
+              phx-target={@myself}
+            >
+              <CharacterWays.strip
+                id="ba-models-strip"
+                name={@b.n}
+                portrait={@b.portrait}
+                color={@b.color}
+              />
+              <CharacterWays.model_choices id="ba-model-list" picker={@picker} />
+              <button
+                id="ba-models-submit"
+                type="submit"
+                class="btn btn-primary min-h-11 w-full"
+                aria-disabled={to_string(MeteredPicker.blocked_reason(@picker) != nil)}
+              >
+                Bring {@b.n} to life
+              </button>
+              <button
+                id="ba-models-back"
+                type="button"
+                class="ba-link"
+                style="padding:4px"
+                phx-click="models_back"
+                phx-target={@myself}
+              >
+                Back
+              </button>
+            </form>
+            <div :if={@phase == :steps} class="ba-ffoot">
               <%= if @last? do %>
-                <button
-                  :if={@can_create?}
-                  id="ba-life"
-                  type="button"
-                  class="ba-btn ag full"
-                  phx-click="life"
+                <form
+                  id="ba-life-form"
+                  class="ba-ways"
+                  phx-change="pick_way"
+                  phx-submit="life"
                   phx-target={@myself}
-                  phx-disable-with={"✨ Bringing #{@b.n} to life…"}
                 >
-                  ✨ Bring {@b.n} to life
-                </button>
-                <button
-                  :if={!@can_create?}
-                  id="ba-life"
-                  type="button"
-                  class="ba-btn ag full"
-                  aria-disabled="true"
-                  aria-describedby="ba-life-locked"
-                  data-locked="true"
-                >
-                  ✨ Bring {@b.n} to life
-                </button>
-                <p :if={!@can_create?} id="ba-life-locked" class="ba-sub">{locked_line()}</p>
+                  <CharacterWays.fieldset
+                    :if={@can_create? and (@opts.ways != [] or @opts.stopped)}
+                    id="ba-ways"
+                    name={@b.n}
+                    ways={@opts.ways}
+                    selected={@way}
+                    stopped={@opts.stopped}
+                  />
+                  <%= cond do %>
+                    <% !@can_create? -> %>
+                      <button
+                        id="ba-life"
+                        type="button"
+                        class="btn btn-primary min-h-11 w-full"
+                        aria-disabled="true"
+                        aria-describedby="ba-life-locked"
+                        data-locked="true"
+                      >
+                        Bring {@b.n} to life
+                      </button>
+                      <p id="ba-life-locked" class="ba-sub">{locked_line()}</p>
+                    <% @way -> %>
+                      <button
+                        id="ba-life"
+                        type="submit"
+                        class="btn btn-primary min-h-11 w-full"
+                        phx-disable-with={CharacterWays.button_label(@way, @b.n)}
+                      >
+                        {CharacterWays.button_label(@way, @b.n)}
+                      </button>
+                    <% @opts.admin? -> %>
+                      <p :if={is_nil(@opts.stopped)} id="ba-ways-none" class="ba-sub">
+                        {CharacterWays.none_line(@b.n)}
+                      </p>
+                      <input type="hidden" name="way" value="none" />
+                      <button id="ba-life" type="submit" class="btn btn-primary min-h-11 w-full">
+                        {CharacterWays.button_label("none", @b.n)}
+                      </button>
+                      <button
+                        :if={is_nil(@opts.stopped)}
+                        id="ba-ways-setup"
+                        type="button"
+                        class="ba-link"
+                        style="padding:4px"
+                        phx-click="advanced"
+                        phx-target={@myself}
+                      >
+                        Set up how agents run
+                      </button>
+                    <% true -> %>
+                      <p :if={is_nil(@opts.stopped)} id="ba-ways-noway" class="ba-sub">
+                        {CharacterWays.noway_line(@b.n)}
+                      </p>
+                  <% end %>
+                </form>
                 <button
                   id="ba-restart"
                   type="button"
