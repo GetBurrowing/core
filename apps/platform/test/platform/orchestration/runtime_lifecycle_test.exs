@@ -801,12 +801,37 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
       assert receipt_state(ctx) == {:rejected, "content_less", event.occurred_at}
     end
 
-    test "the latest applied report wins", ctx do
+    test "an applied receipt outranks a later rejection of a second copy", ctx do
+      # The first copy was received; only a re-delivered copy was rejected as a
+      # duplicate. The dispatch WAS received, so the rejection must not win.
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+
+      {:ok, received} =
+        receipt(ctx, "execution.received", %{"correlation_id" => correlation}, 1)
+
+      {:ok, _} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{"correlation_id" => correlation, "reason" => "duplicate_in_window"},
+          2
+        )
+
+      assert receipt_state(ctx) == {:received, received.occurred_at}
+    end
+
+    test "with no receipt, the latest applied rejection wins", ctx do
       {:ok, {:reserved, attempt}} = reserve(ctx)
       correlation = attempt.payload["correlation_id"]
 
       {:ok, _} =
-        receipt(ctx, "execution.received", %{"correlation_id" => correlation}, 1)
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{"correlation_id" => correlation, "reason" => "content_less"},
+          1
+        )
 
       {:ok, rejected} =
         receipt(
@@ -817,6 +842,18 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
         )
 
       assert receipt_state(ctx) == {:rejected, "handler_error", rejected.occurred_at}
+    end
+
+    test "the allowed rejection codes are exactly the codes the plugin sends, plus \"other\"" do
+      # Drift guard. The plugin-sent literals below must match
+      # `REJECTION_REASONS` in burrow-channel-hermes's
+      # `hermes_burrow_channel/burrow_client.py`. "other" is core's own
+      # fallback for an unknown code and is never sent by the plugin. Changing
+      # either side without the other silently turns a real code into "other".
+      plugin_sends = ~w(content_less duplicate_in_window self_authored handler_error)
+
+      assert Enum.sort(RuntimeSupervision.delivery_rejection_reasons()) ==
+               Enum.sort(plugin_sends ++ ["other"])
     end
 
     test "an unapplied receipt with the wrong correlation reads as :not_received", ctx do

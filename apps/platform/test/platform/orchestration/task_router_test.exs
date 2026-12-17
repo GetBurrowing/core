@@ -1311,6 +1311,67 @@ defmodule Platform.Orchestration.TaskRouterTest do
       assert get_in(blocker.metadata, ["runtime_receipt"]) == "rejected"
     end
 
+    test "no-ack path: a receipt followed by a duplicate_in_window rejection reads as received",
+         %{task: task, assignee: assignee, stage: stage} do
+      # The first copy was received; only a second copy was rejected as a
+      # duplicate. The park sentence must carry the received clause, not the
+      # rejection (GitHub issue #424, receipt precedence).
+      stage
+      |> Ecto.Changeset.change(%{status: "running", started_at: DateTime.utc_now()})
+      |> Platform.Repo.update!()
+
+      {:ok, pid} = TaskRouter.start_link(task_id: task.id, assignee: assignee)
+      :ok = sync_router(task.id)
+
+      attempt =
+        Platform.Repo.one!(
+          from(e in Platform.Orchestration.RuntimeEvent,
+            where:
+              e.task_id == ^task.id and e.event_type == "execution.dispatch_attempt" and
+                e.payload["stage_id"] == ^stage.id,
+            order_by: [desc: e.inserted_at],
+            limit: 1
+          )
+        )
+
+      received_at = ~U[2026-12-17 12:00:00.123456Z]
+      correlation = attempt.payload["correlation_id"]
+
+      {:ok, _} =
+        RuntimeSupervision.record_event(%{
+          task_id: task.id,
+          runtime_id: assignee.id,
+          event_type: "execution.received",
+          occurred_at: received_at,
+          payload: %{"stage_id" => stage.id, "correlation_id" => correlation}
+        })
+
+      {:ok, _} =
+        RuntimeSupervision.record_event(%{
+          task_id: task.id,
+          runtime_id: assignee.id,
+          event_type: "execution.delivery_rejected",
+          occurred_at: DateTime.add(received_at, 5, :second),
+          payload: %{
+            "stage_id" => stage.id,
+            "correlation_id" => correlation,
+            "reason" => "duplicate_in_window"
+          }
+        })
+
+      :ok = sync_router(task.id)
+      expire_no_ack_deadline!(task.id)
+      send(pid, :check_no_ack)
+      :ok = sync_router(task.id)
+
+      reason = Tasks.get_task_record(task.id).metadata["blocked_reason"]
+
+      assert reason =~
+               "Delivery: runtime received it at 2026-12-17T12:00:00Z but no worker acknowledged."
+
+      refute reason =~ "duplicate_in_window"
+    end
+
     test "safety-net path: stamps blocked_reason independently of the no-ack path",
          %{task: task, assignee: assignee, stage: stage} do
       stage

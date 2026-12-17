@@ -1004,8 +1004,11 @@ defmodule Platform.Orchestration.RuntimeSupervision do
   Derived from the append-only events, never from the attempt row's
   `runtime_receipt` field, and only from APPLIED receipts (`worker_event_applied`
   not false): a receipt from another runtime, for another attempt, or naming
-  another stage reads as `:not_received`. When both kinds exist, the latest
-  wins. Reading this changes nothing; a receipt is not an acknowledgment.
+  another stage reads as `:not_received`. Any applied `execution.received`
+  takes precedence over every rejection: a runtime that received the first
+  copy and rejected only a later copy (`duplicate_in_window`) did receive the
+  dispatch. The latest applied rejection is reported only when no receipt
+  exists. Reading this changes nothing; a receipt is not an acknowledgment.
   """
   @spec dispatch_receipt_state(term(), term(), term()) ::
           :not_received | {:received, DateTime.t()} | {:rejected, String.t(), DateTime.t()}
@@ -1025,7 +1028,11 @@ defmodule Platform.Orchestration.RuntimeSupervision do
                 e.event_type in ^@receipt_event_types and
                 e.payload["correlation_id"] == ^correlation and
                 fragment("COALESCE(?->>'worker_event_applied', 'true') <> 'false'", e.payload),
-            order_by: [desc: e.occurred_at, desc: e.inserted_at],
+            order_by: [
+              desc: e.event_type == "execution.received",
+              desc: e.occurred_at,
+              desc: e.inserted_at
+            ],
             limit: 1
           )
         )
