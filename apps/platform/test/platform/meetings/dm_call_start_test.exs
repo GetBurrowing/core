@@ -789,6 +789,37 @@ defmodule Platform.Meetings.DmCallStartTest do
       assert payload["meeting_id"] == new.id
     end
 
+    test "a reused participant row gets a fresh joined_at, so B's answer does not end the caller's new call",
+         ctx do
+      join!(ctx.dm, ctx.alice)
+      _ = drain()
+      [ghost] = user_rows(ctx.dm, ctx.alice)
+      backdate!(ghost, DmCall.unconfirmed_row_cap_seconds() + 30)
+
+      # A presses call again: the ghost call ends, a new one rings B, and A's
+      # un-left row is reused with a fresh joined_at.
+      join!(ctx.dm, ctx.alice)
+      assert [_old, new] = dm_calls(ctx.dm)
+      assert new.status == "live"
+      [reused] = user_rows(ctx.dm, ctx.alice)
+      assert reused.id == ghost.id
+
+      assert DateTime.diff(DateTime.utc_now(), reused.joined_at) <
+               DmCall.unconfirmed_row_cap_seconds()
+
+      _ = drain()
+
+      # B answers before any webhook confirms A's row.
+      join!(ctx.dm, ctx.bob)
+
+      assert [_old, %Meeting{id: id, status: "live"}] = dm_calls(ctx.dm)
+      assert id == new.id
+      refute Enum.any?(rings_for(new.id), &(&1.user_id == ctx.alice.id))
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+    end
+
     test "a fresh unconfirmed human row still counts: the join reuses and rings nobody", ctx do
       join!(ctx.dm, ctx.alice)
       [call] = dm_calls(ctx.dm)
