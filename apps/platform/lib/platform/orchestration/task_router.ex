@@ -3950,18 +3950,23 @@ defmodule Platform.Orchestration.TaskRouter do
       "[TaskRouter] task #{state.task_id} stage #{lease.stage_id} — no ack after #{div(elapsed_ms, 1_000)}s; firing execution.no_ack_timeout"
     )
 
+    {runtime_receipt, receipt_clause} =
+      no_ack_receipt(state.task_id, lease.stage_id, Map.get(lease, :owner_runtime_id))
+
     broadcast_router_event("execution.no_ack_timeout", state.task_id, lease.stage_id, %{
       task_id: state.task_id,
       stage_id: lease.stage_id,
-      elapsed_ms_since_dispatch: elapsed_ms
+      elapsed_ms_since_dispatch: elapsed_ms,
+      runtime_receipt: runtime_receipt
     })
 
-    # The sentence carries only what the router measured (no ack within N seconds).
+    # The sentence carries only what the router measured (no ack within N seconds,
+    # and what the runtime itself reported about delivery — GitHub issue #424).
     # A cause belongs in this text only after someone measures it (task 01a0a3fc).
     sentence =
       "Executor never acked the dispatch. No `task_ack` runtime event received within " <>
-        "#{div(elapsed_ms, 1_000)}s of dispatch. The cause is not known to the router. " <>
-        "Manual intervention required."
+        "#{div(elapsed_ms, 1_000)}s of dispatch. Delivery: #{receipt_clause}. " <>
+        "The cause is not known to the router. Manual intervention required."
 
     stamp_blocked_reason(state.task_id, sentence, %{
       kind: "execution.no_ack_timeout",
@@ -3976,9 +3981,38 @@ defmodule Platform.Orchestration.TaskRouter do
         "reason" => "execution.no_ack_timeout",
         "stage_id" => lease.stage_id,
         "needs_human" => true,
-        "elapsed_ms_since_dispatch" => elapsed_ms
+        "elapsed_ms_since_dispatch" => elapsed_ms,
+        "runtime_receipt" => runtime_receipt
       }
     )
+  end
+
+  # GitHub issue #424: what the dispatched runtime reported about delivery,
+  # derived from applied receipt events (never the attempt row). "never
+  # reported receipt" is the normal reading for runtimes built before
+  # receipts existed, so it is worded as an absence, not a fault. Only the
+  # allow-listed reason code is rendered, never runtime text. A failed read
+  # must not stop the park, so it degrades to the absence wording.
+  defp no_ack_receipt(task_id, stage_id, runtime_id) do
+    case RuntimeSupervision.dispatch_receipt_state(task_id, stage_id, runtime_id) do
+      {:received, at} ->
+        {"received",
+         "runtime received it at #{at |> DateTime.truncate(:second) |> DateTime.to_iso8601()} " <>
+           "but no worker acknowledged"}
+
+      {:rejected, reason, _at} ->
+        {"rejected", "runtime rejected delivery: #{reason}"}
+
+      :not_received ->
+        {"none", "runtime never reported receipt"}
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "[TaskRouter] task #{task_id} — dispatch receipt read raised: #{Exception.message(error)}"
+      )
+
+      {"none", "runtime never reported receipt"}
   end
 
   defp fire_safety_net_alert(%State{} = state, lease) do

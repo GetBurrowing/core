@@ -2188,7 +2188,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `task_id` to the `id` of the `%Task{}` `fetch_task/1` just loaded, and
     # compares the correlation_id inside the jsonb payload as text, after
     # `Platform.UUID.cast/1` has accepted it. Nothing there is cast to uuid.
-    "platform/orchestration/runtime_supervision.ex" => 11,
+    # 11 -> 12 (#424 stage 2): `dispatch_receipt_state/3` pins `task_id` and
+    # `runtime_id` (a string column) and a correlation_id read off the latest
+    # persisted dispatch_attempt row; its only caller passes the router's own
+    # task id and the LeaseManager owner. Guarded by `is_binary` clauses.
+    "platform/orchestration/runtime_supervision.ex" => 12,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged

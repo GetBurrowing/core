@@ -745,4 +745,131 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
                activity_before
     end
   end
+
+  describe "dispatch_receipt_state/3 (GitHub issue #424 stage 2)" do
+    defp receipt(ctx, type, payload, offset, runtime \\ nil) do
+      RuntimeSupervision.record_event(%{
+        task_id: ctx.task.id,
+        runtime_id: runtime || ctx.runtime,
+        event_type: type,
+        occurred_at: DateTime.add(ctx.now, offset, :second),
+        payload: payload
+      })
+    end
+
+    defp receipt_state(ctx),
+      do: RuntimeSupervision.dispatch_receipt_state(ctx.task.id, ctx.stage.id, ctx.runtime)
+
+    test "no dispatch and no receipt read as :not_received", ctx do
+      assert receipt_state(ctx) == :not_received
+      {:ok, {:reserved, _}} = reserve(ctx)
+      assert receipt_state(ctx) == :not_received
+    end
+
+    test "an applied receipt reads as {:received, at}", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{"correlation_id" => attempt.payload["correlation_id"], "stage_id" => ctx.stage.id},
+          1
+        )
+
+      assert event.payload["worker_event_applied"] == true
+      assert receipt_state(ctx) == {:received, event.occurred_at}
+      # Derived, never written back: the attempt row still says "unknown".
+      assert Repo.get!(RuntimeEvent, attempt.id).payload["runtime_receipt"] == "unknown"
+    end
+
+    test "an applied rejection reads as {:rejected, code, at}", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{
+            "correlation_id" => attempt.payload["correlation_id"],
+            "stage_id" => ctx.stage.id,
+            "reason" => "content_less"
+          },
+          1
+        )
+
+      assert receipt_state(ctx) == {:rejected, "content_less", event.occurred_at}
+    end
+
+    test "the latest applied report wins", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+      correlation = attempt.payload["correlation_id"]
+
+      {:ok, _} =
+        receipt(ctx, "execution.received", %{"correlation_id" => correlation}, 1)
+
+      {:ok, rejected} =
+        receipt(
+          ctx,
+          "execution.delivery_rejected",
+          %{"correlation_id" => correlation, "reason" => "handler_error"},
+          2
+        )
+
+      assert receipt_state(ctx) == {:rejected, "handler_error", rejected.occurred_at}
+    end
+
+    test "an unapplied receipt with the wrong correlation reads as :not_received", ctx do
+      {:ok, {:reserved, _attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{"correlation_id" => Ecto.UUID.generate(), "stage_id" => ctx.stage.id},
+          1
+        )
+
+      assert event.payload["worker_event_applied"] == false
+      assert receipt_state(ctx) == :not_received
+    end
+
+    test "an unapplied receipt carrying the latest correlation still reads as :not_received",
+         ctx do
+      # Same runtime, same correlation_id, but the frame names a different
+      # stage, so it was not applied. Only `worker_event_applied` separates it
+      # from a real receipt.
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, event} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{
+            "correlation_id" => attempt.payload["correlation_id"],
+            "stage_id" => Ecto.UUID.generate()
+          },
+          1
+        )
+
+      assert event.payload["worker_event_applied"] == false
+      assert event.runtime_id == ctx.runtime
+      assert receipt_state(ctx) == :not_received
+    end
+
+    test "a receipt from another runtime reads as :not_received", ctx do
+      {:ok, {:reserved, attempt}} = reserve(ctx)
+
+      {:ok, _} =
+        receipt(
+          ctx,
+          "execution.received",
+          %{"correlation_id" => attempt.payload["correlation_id"], "stage_id" => ctx.stage.id},
+          1,
+          "runtime-not-addressed"
+        )
+
+      assert receipt_state(ctx) == :not_received
+    end
+  end
 end

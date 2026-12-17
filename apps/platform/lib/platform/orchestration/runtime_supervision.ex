@@ -995,6 +995,62 @@ defmodule Platform.Orchestration.RuntimeSupervision do
     end
   end
 
+  @doc """
+  What the addressed runtime reported about the latest dispatch to it for this
+  stage (GitHub issue #424): `:not_received` when it reported nothing — the
+  normal case for a runtime built before receipts existed, not a fault —
+  `{:received, at}` or `{:rejected, reason_code, at}`.
+
+  Derived from the append-only events, never from the attempt row's
+  `runtime_receipt` field, and only from APPLIED receipts (`worker_event_applied`
+  not false): a receipt from another runtime, for another attempt, or naming
+  another stage reads as `:not_received`. When both kinds exist, the latest
+  wins. Reading this changes nothing; a receipt is not an acknowledgment.
+  """
+  @spec dispatch_receipt_state(term(), term(), term()) ::
+          :not_received | {:received, DateTime.t()} | {:rejected, String.t(), DateTime.t()}
+  def dispatch_receipt_state(task_id, stage_id, runtime_id)
+      when is_binary(task_id) and is_binary(stage_id) and is_binary(runtime_id) do
+    case latest_dispatch(task_id, stage_id, runtime_id) do
+      nil ->
+        :not_received
+
+      attempt ->
+        correlation = attempt.payload["correlation_id"]
+
+        Repo.one(
+          from(e in RuntimeEvent,
+            where:
+              e.task_id == ^task_id and e.runtime_id == ^runtime_id and
+                e.event_type in ^@receipt_event_types and
+                e.payload["correlation_id"] == ^correlation and
+                fragment("COALESCE(?->>'worker_event_applied', 'true') <> 'false'", e.payload),
+            order_by: [desc: e.occurred_at, desc: e.inserted_at],
+            limit: 1
+          )
+        )
+        |> receipt_state()
+    end
+  end
+
+  def dispatch_receipt_state(_task_id, _stage_id, _runtime_id), do: :not_received
+
+  defp receipt_state(nil), do: :not_received
+  defp receipt_state(%{event_type: "execution.received", occurred_at: at}), do: {:received, at}
+
+  # The stored reason was normalised on the way in; re-check it on the way out
+  # so a row written any other way still renders only a known code.
+  defp receipt_state(%{
+         event_type: "execution.delivery_rejected",
+         payload: payload,
+         occurred_at: at
+       }) do
+    reason = payload["reason"]
+
+    {:rejected,
+     if(reason in @delivery_rejection_reasons, do: reason, else: @other_rejection_reason), at}
+  end
+
   @doc "Durable activity for the current worker token, used only to restore a lost watchdog row."
   def dispatch_activity(task_id, stage_id, runtime_id) do
     case latest_dispatch(task_id, stage_id, runtime_id) do
