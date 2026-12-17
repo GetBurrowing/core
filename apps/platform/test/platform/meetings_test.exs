@@ -3120,12 +3120,12 @@ defmodule Platform.MeetingsTest do
       assert id == room.id
     end
 
-    test "a recording room is live, and get_active_room/1 keeps its meaning",
+    test "a recording room is live, for get_active_room/1 too",
          %{space: space, room: room} do
       set_status!(room, "recording")
       assert %Meetings.Room{id: id} = Meetings.get_live_room(space.id)
       assert id == room.id
-      assert Meetings.get_active_room(space.id) == nil
+      assert Meetings.get_active_room(space.id).id == room.id
     end
   end
 end

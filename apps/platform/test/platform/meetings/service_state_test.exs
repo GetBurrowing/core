@@ -386,7 +386,7 @@ defmodule Platform.Meetings.ServiceStateTest do
   describe "report_runtime/2 on a room that is recording" do
     test "a voice runtime's report moves the tier while a recording runs", %{room: room} do
       {:ok, room} = room |> Meetings.Room.changeset(%{status: "recording"}) |> Repo.update()
-      assert Meetings.get_active_room(room.space_id) == nil
+      assert Meetings.get_active_room(room.space_id).id == room.id
 
       meeting = %Platform.Meetings.Meeting{id: Ecto.UUID.generate(), chat_space_id: room.space_id}
 
