@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { RoomEvent } from "livekit-client"
-import MeetingClient from "../../js/hooks/meeting_client.js"
+import { DisconnectReason, RoomEvent } from "livekit-client"
+import MeetingClient, { REJOIN_DELAY_MS } from "../../js/hooks/meeting_client.js"
 
 /**
  * A person who joins a call must hear the people already in it, without a
@@ -155,15 +155,26 @@ function remoteAudioTrack(sid, mediaStreamTrack = fakeMediaStreamTrack()) {
     sid,
     mediaStreamTrack,
     attachCalls: 0,
+    attached: [],
     attach() {
       this.attachCalls += 1
       const el = globalThis.document.createElement("audio")
       const mst = this.mediaStreamTrack
       el.srcObject = { getTracks: () => [mst], getAudioTracks: () => [mst] }
       el.paused = false
+      this.attached.push(el)
       return el
     },
-    detach: () => [],
+    // As livekit-client: detach() returns the elements it was attached to
+    // and clears their stream.
+    detach() {
+      const els = this.attached.splice(0)
+      for (const el of els) {
+        el.srcObject = null
+        el.paused = true
+      }
+      return els
+    },
   }
 }
 
@@ -199,7 +210,11 @@ function buildHook() {
   hook.el = { dataset: {}, querySelector: () => null, querySelectorAll: () => [] }
   hook._connBanner = { dataset: { state: "idle" } }
   hook.handleEvent = () => {}
-  hook.pushEvent = () => Promise.resolve()
+  // Answers the rejoin path's token request the way the server does.
+  hook.pushEvent = (name, _payload, cb) => {
+    if (name === "meeting_rejoin_token" && cb) cb({ token: "fresh", url: "wss://lk.test" })
+    return Promise.resolve()
+  }
   return hook
 }
 
@@ -231,6 +246,7 @@ describe("MeetingClient — a joiner hears the people already in the call", () =
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     globalThis.window = prior.window
     globalThis.document = prior.document
     Object.defineProperty(globalThis, "navigator", { value: prior.nav, configurable: true })
@@ -340,5 +356,87 @@ describe("MeetingClient — a joiner hears the people already in the call", () =
 
     expect(track.attachCalls).toBe(1)
     expect(sinkAudio("TR_a_mic")).toEqual([el])
+  })
+
+  // ── session changes (stage 2) ───────────────────────────────────────────
+
+  async function joinedWithAlice() {
+    const pub = { trackSid: "TR_a_mic", kind: "audio", source: "microphone", track: undefined }
+    const alice = remoteParticipant("user:alice", [pub])
+    fake.onConnect = (room) => room.remoteParticipants.set(alice.identity, alice)
+    const hook = buildHook()
+    await hook._join(PAYLOAD)
+    const room = fake.created[0]
+    const track = remoteAudioTrack("TR_a_mic")
+    pub.track = track
+    room.emit(RoomEvent.TrackSubscribed, track, pub, alice)
+    expect(sinkAudio("TR_a_mic")).toHaveLength(1)
+    return { hook, room, pub, alice, track }
+  }
+
+  it("(3) Reconnected: a full reconnect re-subscribes the same sid with a new MediaStreamTrack; the sink plays the new one", async () => {
+    const { room, pub, alice } = await joinedWithAlice()
+
+    room.emit(RoomEvent.Reconnected)
+    const again = remoteAudioTrack("TR_a_mic")
+    pub.track = again
+    room.emit(RoomEvent.TrackSubscribed, again, pub, alice)
+
+    const els = sinkAudio("TR_a_mic")
+    expect(els).toHaveLength(1)
+    expect(playingTrackId(els[0])).toBe(again.mediaStreamTrack.id)
+  })
+
+  it("(4) rejoin after a drop: the new Room's publisher keeps the sid; no old-room element is re-adopted", async () => {
+    vi.useFakeTimers()
+    const { hook, room, track: old } = await joinedWithAlice()
+    const oldEl = sinkAudio("TR_a_mic")[0]
+
+    // The new Room arrives with alice already subscribed under the same sid.
+    const fresh = remoteAudioTrack("TR_a_mic")
+    const pub2 = { trackSid: "TR_a_mic", kind: "audio", source: "microphone", track: fresh }
+    const alice2 = remoteParticipant("user:alice", [pub2])
+    fake.onConnect = (r) => r.remoteParticipants.set(alice2.identity, alice2)
+
+    room.emit(RoomEvent.Disconnected, DisconnectReason.UNKNOWN_REASON)
+    await vi.advanceTimersByTimeAsync(REJOIN_DELAY_MS)
+    expect(fake.created).toHaveLength(2)
+    expect(hook._room).toBe(fake.created[1])
+
+    const els = sinkAudio("TR_a_mic")
+    expect(els).toHaveLength(1)
+    expect(els[0]).not.toBe(oldEl)
+    expect(playingTrackId(els[0])).toBe(fresh.mediaStreamTrack.id)
+    expect(playingTrackId(els[0])).not.toBe(old.mediaStreamTrack.id)
+  })
+
+  it("(5) live-nav re-mount: the element whose srcObject matches is re-adopted, never re-attached", async () => {
+    const { hook, room, track } = await joinedWithAlice()
+    const el = sinkAudio("TR_a_mic")[0]
+
+    hook.destroyed()
+    expect(window.__livekit_room).toBe(room)
+    const next = buildHook()
+    next.mounted()
+    expect(next._room).toBe(room)
+
+    expect(track.attachCalls).toBe(1)
+    expect(sinkAudio("TR_a_mic")).toEqual([el])
+    expect(playingTrackId(el)).toBe(track.mediaStreamTrack.id)
+  })
+
+  it("(6) TrackUnsubscribed then TrackSubscribed for the same sid: one element, current track", async () => {
+    const { room, pub, alice, track } = await joinedWithAlice()
+
+    room.emit(RoomEvent.TrackUnsubscribed, track, pub, alice)
+    expect(sinkAudio("TR_a_mic")).toEqual([])
+
+    const again = remoteAudioTrack("TR_a_mic")
+    pub.track = again
+    room.emit(RoomEvent.TrackSubscribed, again, pub, alice)
+
+    const els = sinkAudio("TR_a_mic")
+    expect(els).toHaveLength(1)
+    expect(playingTrackId(els[0])).toBe(again.mediaStreamTrack.id)
   })
 })
