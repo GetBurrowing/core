@@ -484,8 +484,7 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
     end
 
     defp lease_rows(ctx),
-      do:
-        Repo.aggregate(from(l in ExecutionLease, where: l.task_id == ^ctx.task.id), :count)
+      do: Repo.aggregate(from(l in ExecutionLease, where: l.task_id == ^ctx.task.id), :count)
 
     test "the addressed runtime's execution.received is persisted and applied", ctx do
       {:ok, {:reserved, attempt}} = reserve(ctx)
@@ -662,7 +661,7 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
       end
     end
 
-    test "a receipt without a correlation_id is refused", ctx do
+    test "a receipt without a well-formed correlation_id is refused", ctx do
       {:ok, {:reserved, _attempt}} = reserve(ctx)
 
       ack =
@@ -673,6 +672,20 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
 
       assert ack.status == "error"
       assert ack.error == inspect(:correlation_id_required)
+
+      for malformed <- ["not-a-uuid", :crypto.strong_rand_bytes(16)] do
+        ack =
+          push_execution_event(
+            ctx.runtime,
+            receipt_params(ctx, "execution.received", %{
+              "correlation_id" => malformed,
+              "stage_id" => ctx.stage.id
+            })
+          )
+
+        assert ack.error == inspect(:invalid_correlation_id)
+      end
+
       assert persisted(ctx, "execution.received") == []
     end
 
@@ -702,9 +715,15 @@ defmodule Platform.Orchestration.RuntimeLifecycleTest do
 
     test "an execution.received alone is not an acknowledgment", ctx do
       {:ok, {:reserved, attempt}} = reserve(ctx)
-      :ok = LeaseManager.record_dispatch(ctx.task.id, ctx.stage.id, "coding", ctx.now, ctx.runtime)
+
+      :ok =
+        LeaseManager.record_dispatch(ctx.task.id, ctx.stage.id, "coding", ctx.now, ctx.runtime)
+
       lease_before = LeaseManager.get(ctx.task.id)
-      activity_before = RuntimeSupervision.dispatch_activity(ctx.task.id, ctx.stage.id, ctx.runtime)
+
+      activity_before =
+        RuntimeSupervision.dispatch_activity(ctx.task.id, ctx.stage.id, ctx.runtime)
+
       assert is_nil(lease_before.ack_at)
       assert activity_before == {nil, nil}
 

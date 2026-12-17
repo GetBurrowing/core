@@ -66,6 +66,22 @@ defmodule Platform.Orchestration.RuntimeSupervision do
     "execution.dispatch_unanswered" => nil,
     "execution.dispatch_attempt" => nil,
     "execution.dispatch_result" => nil,
+    # GitHub issue #424. A runtime's own report on a dispatch frame it was
+    # sent: `received` (the frame reached the runtime and was handed on) or
+    # `delivery_rejected` (the runtime dropped it, with a reason CODE from
+    # `delivery_rejection_reasons/0`). `nil` is LOAD-BEARING, same rationale
+    # as `execution.acked`: `upsert_lease/2` short-circuits, so neither event
+    # inserts an execution_lease row. A receipt is NOT an acknowledgment: it
+    # stays out of `dispatch_activity/3`, LeaseManager and LateAckReconcile.
+    # Applied only from the dispatch's addressed runtime for the latest
+    # attempt's correlation_id (`receipt_applies?/1`); anything else is kept
+    # with `worker_event_applied: false`. Payload shape after
+    # `normalize_receipt/2`: %{"correlation_id" => uuid, "stage_id" => binary,
+    # "runtime_worker_ref" => binary | absent, "reason" => code (rejected
+    # only), "reason_normalized" => true (only when the sent reason was not a
+    # known code), "worker_event_applied" => boolean}.
+    "execution.received" => nil,
+    "execution.delivery_rejected" => nil,
     "execution.dispatch_suppressed" => nil,
     "execution.started" => "active",
     "execution.heartbeat" => "active",
@@ -77,6 +93,19 @@ defmodule Platform.Orchestration.RuntimeSupervision do
     "execution.abandoned" => "abandoned"
   }
 
+  @receipt_event_types ~w(execution.received execution.delivery_rejected)
+
+  # The only values `execution.delivery_rejected` may carry in `reason`. A
+  # runtime is a separate codebase and its text is untrusted: anything not on
+  # this list is stored as `@other_rejection_reason`, never verbatim, so no
+  # runtime-supplied prose reaches a payload a person reads.
+  @delivery_rejection_reasons ~w(content_less duplicate_in_window self_authored handler_error other)
+  @other_rejection_reason "other"
+
+  @doc "Reason codes `execution.delivery_rejected` may carry; any other value is stored as \"other\"."
+  @spec delivery_rejection_reasons() :: [String.t()]
+  def delivery_rejection_reasons, do: @delivery_rejection_reasons
+
   @doc "Record a normalized runtime execution event and update the active lease."
   def record_event(attrs, opts \\ []) when is_map(attrs) do
     attrs = attrs |> normalize_attrs() |> associate_dispatch()
@@ -86,6 +115,7 @@ defmodule Platform.Orchestration.RuntimeSupervision do
     with :ok <- validate_phase(attrs.phase),
          :ok <- validate_event_type(attrs.event_type),
          {:ok, task} <- fetch_task(attrs.task_id),
+         {:ok, attrs} <- normalize_receipt(attrs, task),
          {:ok, attrs} <- normalize_dependency_block(attrs) do
       case existing_event(attrs) do
         %RuntimeEvent{} = event ->
@@ -207,6 +237,93 @@ defmodule Platform.Orchestration.RuntimeSupervision do
     do: Platform.Orchestration.BlockerReassessment.normalize_block(attrs)
 
   defp normalize_dependency_block(attrs), do: {:ok, attrs}
+
+  # Receipt and rejection payloads keep only the contract's keys, so free text
+  # a runtime adds (a message, an error string) is never persisted. When the
+  # frame names no phase the event takes the task's, as the dispatch attempt
+  # did; when it names no stage it takes the stage of the attempt carrying its
+  # correlation_id. The idempotency key is untouched: it was derived from the
+  # frame as sent, so a replayed frame still finds its row.
+  defp normalize_receipt(%{event_type: type} = attrs, task) when type in @receipt_event_types do
+    # Only the canonical 36-character form is accepted; `Ecto.UUID.cast/1`
+    # would also take a raw 16-byte binary, which is not text.
+    correlation = attrs.payload["correlation_id"]
+
+    cond do
+      not is_binary(correlation) ->
+        {:error, :correlation_id_required}
+
+      byte_size(correlation) != 36 or Ecto.UUID.cast(correlation) == :error ->
+        {:error, :invalid_correlation_id}
+
+      true ->
+        attempt = dispatch_attempt_for(attrs.task_id, correlation)
+
+        stage_id =
+          attrs.stage_id || (attempt && attempt.payload["stage_id"])
+
+        payload =
+          %{"correlation_id" => correlation}
+          |> put_if_binary("stage_id", stage_id)
+          |> put_if_binary("runtime_worker_ref", bounded(attrs.runtime_worker_ref, 128))
+          |> put_rejection_reason(type, attrs.payload["reason"])
+
+        phase = if attrs.phase_given?, do: attrs.phase, else: Tasks.current_phase(task)
+
+        {:ok, %{attrs | payload: payload, stage_id: stage_id, phase: phase}}
+    end
+  end
+
+  defp normalize_receipt(attrs, _task), do: {:ok, attrs}
+
+  defp put_if_binary(map, key, value) when is_binary(value), do: Map.put(map, key, value)
+  defp put_if_binary(map, _key, _value), do: map
+
+  defp bounded(value, max) when is_binary(value) and byte_size(value) <= max, do: value
+  defp bounded(_value, _max), do: nil
+
+  defp put_rejection_reason(payload, "execution.delivery_rejected", reason)
+       when reason in @delivery_rejection_reasons,
+       do: Map.put(payload, "reason", reason)
+
+  defp put_rejection_reason(payload, "execution.delivery_rejected", _reason),
+    do: Map.merge(payload, %{"reason" => @other_rejection_reason, "reason_normalized" => true})
+
+  defp put_rejection_reason(payload, _type, _reason), do: payload
+
+  defp dispatch_attempt_for(task_id, correlation) do
+    Repo.one(
+      from(e in RuntimeEvent,
+        where:
+          e.task_id == ^task_id and e.runtime_id == ^@self_filed_runtime_id and
+            e.event_type == "execution.dispatch_attempt" and
+            e.payload["correlation_id"] == ^correlation,
+        order_by: [desc: e.inserted_at],
+        limit: 1
+      )
+    )
+  end
+
+  # Moore's rule for #424: a receipt counts only when the AUTHENTICATED runtime
+  # (`attrs.runtime_id`, forced from the socket by the channel) is the runtime
+  # the attempt was addressed to, the attempt is still the latest for its
+  # stage, and any stage the frame named is that attempt's stage. An unknown
+  # correlation_id, a superseded attempt, or any other runtime is kept on the
+  # record and changes nothing.
+  defp receipt_applies?(attrs) do
+    case dispatch_attempt_for(attrs.task_id, attrs.payload["correlation_id"]) do
+      nil ->
+        false
+
+      attempt ->
+        stage_id = attempt.payload["stage_id"]
+        latest = latest_stage_dispatch(attrs.task_id, stage_id)
+
+        attempt.payload["addressed_runtime"] == attrs.runtime_id and
+          attrs.stage_id == stage_id and
+          not is_nil(latest) and latest.id == attempt.id
+    end
+  end
 
   # Task 01a0e7ac stage 2. A NEW `execution.acked` row may be the late ack of
   # a dispatch the no-ack alarm already blocked; `LateAckReconcile` decides.
@@ -407,7 +524,8 @@ defmodule Platform.Orchestration.RuntimeSupervision do
   defp maybe_log_owner_unknown_breadcrumb(_attrs), do: :ok
 
   defp normalize_attrs(attrs) do
-    phase = Map.get(attrs, :phase) || Map.get(attrs, "phase") || "execution"
+    given_phase = Map.get(attrs, :phase) || Map.get(attrs, "phase")
+    phase = given_phase || "execution"
     runtime_id = Map.get(attrs, :runtime_id) || Map.get(attrs, "runtime_id")
     event_type = Map.get(attrs, :event_type) || Map.get(attrs, "event_type")
     task_id = Map.get(attrs, :task_id) || Map.get(attrs, "task_id")
@@ -471,6 +589,7 @@ defmodule Platform.Orchestration.RuntimeSupervision do
       task_id: task_id,
       stage_id: stage_id,
       phase: phase,
+      phase_given?: not is_nil(given_phase),
       runtime_id: runtime_id,
       event_type: event_type,
       occurred_at: occurred_at,
@@ -608,6 +727,9 @@ defmodule Platform.Orchestration.RuntimeSupervision do
         end
     end
   end
+
+  defp lifecycle_payload(%{event_type: type} = attrs, _lease) when type in @receipt_event_types,
+    do: Map.put(attrs.payload, "worker_event_applied", receipt_applies?(attrs))
 
   defp lifecycle_payload(attrs, lease) do
     payload =
@@ -1480,6 +1602,11 @@ defmodule Platform.Orchestration.RuntimeSupervision do
 
   defp ack_from_owner?(_caller, _owner), do: false
 
+  defp receipt_not_applied_suffix(%{payload: %{"worker_event_applied" => false}}),
+    do: " (not counted: it does not match the latest dispatch to this runtime)"
+
+  defp receipt_not_applied_suffix(_event), do: ""
+
   defp format_log_message(event, lease) do
     runtime = event.runtime_id
 
@@ -1536,6 +1663,15 @@ defmodule Platform.Orchestration.RuntimeSupervision do
 
       "execution.abandoned" ->
         "Runtime #{runtime} abandoned execution"
+
+      # Only the normalised reason CODE is rendered, never runtime text.
+      "execution.received" ->
+        "Runtime #{runtime} reported receipt of the dispatch for #{event.phase}" <>
+          receipt_not_applied_suffix(event)
+
+      "execution.delivery_rejected" ->
+        "Runtime #{runtime} rejected delivery of the dispatch for #{event.phase}: " <>
+          "#{event.payload["reason"]}" <> receipt_not_applied_suffix(event)
 
       "execution.dispatch_stageless" ->
         case event.payload["description"] || event.payload[:description] do

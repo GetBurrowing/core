@@ -4315,6 +4315,14 @@ defmodule Platform.Orchestration.TaskRouter do
        when type in ~w(execution.dispatch_attempt execution.dispatch_result execution.dispatch_suppressed),
        do: state
 
+  # GitHub issue #424. A runtime's receipt or delivery rejection says the frame
+  # arrived (or was dropped); it says nothing about a worker. It must not stamp
+  # liveness or reset a `:stalled` router the way the generic arm below would.
+  # The no-ack alarm stays keyed on `execution.acked` alone.
+  defp apply_runtime_event(state, %{event_type: type})
+       when type in ~w(execution.received execution.delivery_rejected),
+       do: state
+
   defp apply_runtime_event(state, event) do
     if RuntimeSupervision.event_matches_worker?(event, state.current_stage_id, state.assignee.id) do
       apply_owned_runtime_event(state, event)
