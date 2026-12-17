@@ -51,7 +51,7 @@ defmodule Platform.Agents.CharacterWaysTest do
   # Installs restricted to admins (task 01a285eb's install setting).
   defp admins_only! do
     admin = Platform.TenancyFixtures.root_admin!()
-    assert {:ok, _} = Platform.Agents.AddPolicy.update(Scope.for_user(admin), "admins")
+    assert {:ok, _} = Platform.Agents.AddPolicy.update(admin, %{who_can_add: "admins"})
   end
 
   describe "a member" do
@@ -109,9 +109,10 @@ defmodule Platform.Agents.CharacterWaysTest do
       member = member!()
       before = counts()
 
-      assert {:error, :authorize, :unauthorized} = Character.create(lark(), member, way: :native)
+      assert {:error, :runtime, :adding_restricted} =
+               Character.create(lark(), member, way: :native)
 
-      assert {:error, :authorize, :unauthorized} =
+      assert {:error, :runtime, :adding_restricted} =
                Character.create(lark(), member, way: :federate)
 
       assert counts() == before

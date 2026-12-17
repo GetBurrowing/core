@@ -483,8 +483,11 @@ defmodule Platform.Agents.Character do
     * `:none` (the default) - today's `built_in` row with no runtime and no
       owner. Only `Access.Agents.may_create_ownerless?/1` may.
 
-  The three runtime ways need `Access.Agents.may_add?/1`. A refusal is
-  `{:error, :authorize, :unauthorized}` and writes nothing. Ownership lives
+  The runtime ways need `Access.Agents.may_add?/1`, checked by
+  `Federation.provision_agent_runtime/3`: a refusal is
+  `{:error, :runtime, :adding_restricted}` (or `:unauthorized` for one who
+  may not federate at all) and writes nothing. `:none` refused is
+  `{:error, :authorize, :unauthorized}`. Ownership lives
   only on `agent_runtimes`; the agent row has no owner column.
 
   `:fail_after` names a step (`:agent`, `:soul`, `:identity`, `:tools`,
@@ -542,15 +545,15 @@ defmodule Platform.Agents.Character do
   defp validate_way(_), do: {:error, {:invalid, :way}}
 
   # Members never create ownerless agents: `:none` needs `agents.manage_all`.
-  # A way with a runtime gives the agent an owner, the creator, and needs
-  # the install's add-agents rule.
+  # A way with a runtime gives the agent an owner, the creator; the install's
+  # add-agents rule (`Access.Agents.may_add?/1`) is enforced once, by
+  # `Federation.provision_agent_runtime/3`, which both runtime ways go
+  # through, and refuses with `{:error, :runtime, :adding_restricted}`.
   defp authorize_way(scope, :none) do
     if Access.Agents.may_create_ownerless?(scope), do: :ok, else: {:error, :unauthorized}
   end
 
-  defp authorize_way(scope, _runtime_way) do
-    if Access.Agents.may_add?(scope), do: :ok, else: {:error, :unauthorized}
-  end
+  defp authorize_way(_scope, _runtime_way), do: :ok
 
   defp bring_up(multi, :none, b, _creator),
     do: Multi.insert(multi, :agent, Agent.changeset(%Agent{}, agent_attrs(b)))
