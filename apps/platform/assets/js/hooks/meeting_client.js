@@ -1643,7 +1643,14 @@ const MeetingClient = {
     // island decides the join's microphone there.
     await Promise.all([refreshDevices().catch(() => {}), loadMeetingAudio()])
     const room = this._newRoom()
-    if (!(await this._connectRoom(room, url, token))) return
+    if (!(await this._connectRoom(room, url, token))) {
+      // The server already wrote this user's participant row on the join, and
+      // a rejected connect emits no Disconnected: say we left, as
+      // `_joinNative`'s failure path does, so the row is stamped left.
+      this._cleanupRoom()
+      this.pushEvent("meeting_left", {})
+      return
+    }
 
     await this._enterRoom(room, desired)
   },
