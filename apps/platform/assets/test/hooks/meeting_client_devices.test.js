@@ -661,6 +661,12 @@ describe("virtual microphones at join", () => {
     expect(skips()).toEqual([])
   })
 
+  it("a real default mic is left to the browser, with no notice", async () => {
+    await buildHook()._join({ ...PAYLOAD, mic_enabled: true, camera_enabled: false })
+    expect(livekitFake.created[0].opts.audioCaptureDefaults).toBeUndefined()
+    expect(skips()).toEqual([])
+  })
+
   it("only virtual inputs: the virtual default is used, with no notice", async () => {
     devices = [...VIRTUAL_DEFAULT.slice(0, 2), ...CAMS]
     await buildHook()._join({ ...PAYLOAD, mic_enabled: true, camera_enabled: false })
