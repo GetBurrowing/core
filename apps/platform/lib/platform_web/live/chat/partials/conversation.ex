@@ -119,6 +119,10 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
   # Task 01a270ac stage 2: the header listening eye,
   # `AgentsSheetHooks.listening_eye/3` (nil = no eye, no caption, no gap).
   attr(:listening_eye, :map, default: nil)
+  # Task 01a285ef stage 3: a character agent's start state
+  # (`AgentStartHooks`); before a runtime connects the phone subtitle says
+  # so instead of the install's "Online".
+  attr(:agent_start, :map, default: nil)
 
   @doc """
   The conversation `<header>`. Phone: back link, the title button into the
@@ -208,7 +212,8 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
                   true -> "shrink-0"
                 end
               }>
-                {space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
+                {start_subtitle(@agent_start) ||
+                  space_subtitle(@active_space, @space_participants, @user_id, @agent_status)}
               </span>
               <.listening_eye_caption
                 :if={@listening_eye}
@@ -1216,6 +1221,14 @@ defmodule PlatformWeb.ChatLive.Partials.Conversation do
   @doc "The `#` a channel's title carries; nothing for any other kind."
   def title_prefix(%{kind: "channel"}), do: "#"
   def title_prefix(_space), do: ""
+
+  @doc """
+  The phone subtitle of a character agent's DM before a runtime has
+  connected (task 01a285ef stage 3): its start state's words, never
+  "Online". nil otherwise, and the usual subtitle shows.
+  """
+  def start_subtitle(%{state: state}), do: Platform.Agents.StartState.row_label(state)
+  def start_subtitle(_agent_start), do: nil
 
   @doc """
   The phone title button's subtitle (task 01a1557a-8a6d stage 1). A direct

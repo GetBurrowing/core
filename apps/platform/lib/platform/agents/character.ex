@@ -541,12 +541,25 @@ defmodule Platform.Agents.Character do
   owner. `Federation.provision_agent_runtime/3`'s existing-agent clause is
   the one gate: `Access.Agents.may_add?/1` (`{:error, :adding_restricted}`
   under "Admins only") and `Access.Agents.manage?/2` on the agent
-  (`{:error, :unauthorized}`).
+  (`{:error, :unauthorized}`). A success is broadcast on
+  `Platform.Agents.StartState.topic/1`.
 
   Returns `{:ok, %{agent: agent, runtime: runtime}}`, plus `:token` (the
   raw token, once) for `:federate`, or `{:error, reason}`.
   """
   def connect(%Agent{} = agent, %{id: actor_id}, way) when is_binary(actor_id) do
+    case do_connect(agent, actor_id, way) do
+      {:ok, %{agent: connected}} = ok ->
+        # Every open DM and Agents list row of it re-reads its start state.
+        Platform.Agents.StartState.broadcast(connected.id)
+        ok
+
+      error ->
+        error
+    end
+  end
+
+  defp do_connect(agent, actor_id, way) do
     case validate_way(way) do
       {:ok, :none} ->
         {:error, {:invalid, :way}}

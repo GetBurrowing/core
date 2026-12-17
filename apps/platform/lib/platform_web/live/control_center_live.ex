@@ -9,6 +9,7 @@ defmodule PlatformWeb.ControlCenterLive do
     Burrow,
     Character,
     Config,
+    StartState,
     MemoryContext
   }
 
@@ -69,6 +70,12 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign(:agent_host_connected?, AgentHost.connected?())
      |> assign(:restarting_agent_id, nil)
      |> assign(:manageable_agent_ids, MapSet.new())
+     # Task 01a285ef stage 3: per character agent that has not answered yet,
+     # what this viewer may do about it (`start_rows/1`); the agent ids this
+     # view hears `StartState.topic/1` for, and holds a limit timer for.
+     |> assign(:start_rows, %{})
+     |> assign(:start_subs, MapSet.new())
+     |> assign(:start_timers, MapSet.new())
      |> assign(:native_header, nil)
      |> assign(:metered_picker, nil)
      |> assign(:agents, [])
@@ -183,6 +190,7 @@ defmodule PlatformWeb.ControlCenterLive do
       )
       |> assign_builder_from_params(params)
       |> assign_unattached_runtimes()
+      |> assign_start_rows()
 
     socket =
       if selected_agent do
@@ -194,13 +202,47 @@ defmodule PlatformWeb.ControlCenterLive do
         assign_empty_panel(socket)
       end
 
-    {:noreply, socket}
+    {:noreply, maybe_open_connect(socket, params)}
+  end
+
+  # `?connect=1` (task 01a285ef stage 3): Connect and Choose another way, from
+  # the Agents list row or the agent's DM, open stage 2's way chooser
+  # (B-choose), the one chooser. Only for a character agent waiting on a way
+  # and only for whoever may connect it (the `:manage_selected` rule, as the
+  # detail's Connect); anyone else lands on the agent with nothing opened.
+  defp maybe_open_connect(socket, %{"connect" => "1"}) do
+    agent = socket.assigns.selected_agent
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+
+    if is_nil(socket.assigns.character_connect) and match?(%Agent{}, agent) and
+         StartState.of(agent) in [:unconnected, :startfail] and may_connect?(scope, agent, socket),
+       do: assign(socket, :character_connect, choose(socket, agent)),
+       else: socket
+  end
+
+  defp maybe_open_connect(socket, _params), do: socket
+
+  defp may_connect?(scope, agent, socket) do
+    Platform.Access.Agents.manage?(scope, agent) and
+      (not NativeAgents.managed?(agent) or
+         NativeAgents.can_manage?(socket.assigns.current_user_id, agent))
   end
 
   # ── Agent host (native agents, task 01a10322 stage 4) ─────────────
 
   @impl true
   def handle_info({:agent_host_status, _event}, socket) do
+    {:noreply, refresh_native(socket)}
+  end
+
+  # A character agent's start state moved (task 01a285ef stage 3): a runtime
+  # joined, someone pressed Retry or connected it, or its start limit passed.
+  def handle_info({:agent_start_changed, _agent_id}, socket) do
+    {:noreply, refresh_native(socket)}
+  end
+
+  def handle_info({:agent_start_limit, agent_id}, socket) do
+    socket = assign(socket, :start_timers, MapSet.delete(socket.assigns.start_timers, agent_id))
     {:noreply, refresh_native(socket)}
   end
 
@@ -292,7 +334,69 @@ defmodule PlatformWeb.ControlCenterLive do
       selected && AgentData.find_agent_directory_entry(agents, selected.slug)
     )
     |> assign_native()
+    |> assign_start_rows()
   end
+
+  @doc """
+  What this viewer may do about each character agent that has not answered
+  yet (task 01a285ef stage 3): `%{agent_id => %{can_connect?, noway?,
+  admin?, only_way?}}`. `can_connect?` is `Access.Agents.manage?/2`; the
+  ways are `CharacterWays.options/1`, the same ones B-choose offers. Also
+  subscribes to each one's `StartState.topic/1` and sets one timer per
+  starting agent for its limit.
+  """
+  def start_rows(socket) do
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+
+    waiting =
+      for %{agent: %Agent{} = agent, start_state: state} <- socket.assigns.agents,
+          StartState.blocks_composer?(state),
+          do: {agent, state}
+
+    opts = if waiting != [], do: CharacterWays.options(scope)
+
+    Map.new(waiting, fn {agent, state} ->
+      can? = state in [:unconnected, :startfail] and may_connect?(scope, agent, socket)
+
+      {agent.id,
+       %{
+         can_connect?: can?,
+         noway?: can? and opts.ways == [] and is_nil(opts.stopped),
+         admin?: can? and Platform.Access.Agents.may_create_ownerless?(scope),
+         only_way?: length(opts.ways) <= 1 and is_nil(opts.stopped)
+       }}
+    end)
+  end
+
+  defp assign_start_rows(socket) do
+    socket = assign(socket, :start_rows, start_rows(socket))
+
+    if connected?(socket) do
+      Enum.reduce(socket.assigns.agents, socket, &watch_start/2)
+    else
+      socket
+    end
+  end
+
+  defp watch_start(%{agent: %Agent{id: id} = agent, start_state: state}, socket)
+       when state in [:unconnected, :starting, :startfail] do
+    socket =
+      if MapSet.member?(socket.assigns.start_subs, id) do
+        socket
+      else
+        StartState.subscribe(id)
+        assign(socket, :start_subs, MapSet.put(socket.assigns.start_subs, id))
+      end
+
+    if state == :starting and not MapSet.member?(socket.assigns.start_timers, id) do
+      Process.send_after(self(), {:agent_start_limit, id}, StartState.remaining_ms(agent) + 50)
+      assign(socket, :start_timers, MapSet.put(socket.assigns.start_timers, id))
+    else
+      socket
+    end
+  end
+
+  defp watch_start(_entry, socket), do: socket
 
   defp assign_native(socket) do
     agents = socket.assigns.agents
@@ -449,6 +553,10 @@ defmodule PlatformWeb.ControlCenterLive do
     "character_connect_close" => :ui,
     "character_connect_submit" => {:create, :builder},
     "character_connect_model" => {:create, :builder},
+    # Retry on a character agent that didn't start (task 01a285ef stage 3).
+    # `StartState.retry/2` is the gate (`Access.Agents.manage?/2` on the
+    # agent the param names), so a forged retry changes nothing.
+    "agent_start_retry" => :ui,
     "native_start" => :ui,
     "native_stop" => :ui,
     "native_restart" => :ui,
@@ -1065,6 +1173,30 @@ defmodule PlatformWeb.ControlCenterLive do
     end
   end
 
+  defp handle_control_event("agent_start_retry", %{"agent_id" => id}, socket)
+       when is_binary(id) do
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+
+    case Repo.get(Agent, id) do
+      %Agent{} = agent ->
+        case StartState.retry(scope, agent) do
+          :ok ->
+            {:noreply, refresh_native(socket)}
+
+          {:error, :unauthorized} ->
+            {:noreply, refuse(socket, "Only someone who can connect #{agent.name} can retry it.")}
+
+          {:error, _} ->
+            {:noreply, refresh_native(socket)}
+        end
+
+      nil ->
+        {:noreply, socket}
+    end
+  end
+
+  defp handle_control_event("agent_start_retry", _params, socket), do: {:noreply, socket}
+
   defp handle_control_event("native_start", params, socket),
     do: NativeAgentEvents.handle("native_start", params, socket)
 
@@ -1380,6 +1512,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 agent[:managed?] == true and
                   MapSet.member?(@manageable_agent_ids, agent.agent.id)
               }
+              start={agent[:agent] && Map.get(@start_rows, agent.agent.id)}
             />
 
             <%!-- ── Empty state ─────────────────────────────────── --%>
@@ -1770,10 +1903,8 @@ defmodule PlatformWeb.ControlCenterLive do
 
   # A saved character with nothing behind it (B-unconnected): built in the
   # builder, never given a runtime.
-  defp unconnected_character?(%Agent{runtime_type: "built_in"} = agent),
-    do: Character.from_agent(agent) != nil
-
-  defp unconnected_character?(_agent), do: false
+  # Task 01a285ef stage 3: the same derivation as the list row and the DM.
+  defp unconnected_character?(agent), do: StartState.of(agent) == :unconnected
 
   defp federated(agent, runtime, token) do
     %{
