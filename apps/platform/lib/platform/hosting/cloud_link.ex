@@ -26,6 +26,13 @@ defmodule Platform.Hosting.CloudLink do
   "token_sha256_prefix": <12 hex>}`. `rollup: null` writes and sends
   nothing, and a rollup failure never changes the gateway outcome.
 
+  It may also carry `system_mail` (task 01a284fb stage 3), the install-wide
+  sender the vendor set up for this install, applied last by
+  `Platform.Hosting.SystemMail.apply_link/1`. A newly held password is acked
+  with `{"status": "system_mail_applied", "password_sha256_prefix": <12
+  hex>}`, never the password. `system_mail: null` changes nothing, and a
+  failure there never changes the gateway or rollup outcome.
+
   Polled every `config :platform, :burrow_cloud_link_poll_ms` (default
   300_000) and on demand (`refresh/0`, the admin panel). A 404, a timeout or
   any other failure keeps the last applied state (GatewayRoute caches it in
@@ -38,6 +45,7 @@ defmodule Platform.Hosting.CloudLink do
   require Logger
 
   alias Platform.Hosting.GatewayRoute
+  alias Platform.Hosting.SystemMail
   alias Platform.Rollup.Link
 
   @default_poll_ms 300_000
@@ -77,7 +85,14 @@ defmodule Platform.Hosting.CloudLink do
   @impl GenServer
   def init(settings) do
     send(self(), :poll)
-    {:ok, settings |> Map.put(:acked, nil) |> Map.put(:rollup_acked, nil)}
+
+    state =
+      settings
+      |> Map.put(:acked, nil)
+      |> Map.put(:rollup_acked, nil)
+      |> Map.put(:system_mail_acked, nil)
+
+    {:ok, state}
   end
 
   @impl GenServer
@@ -104,7 +119,9 @@ defmodule Platform.Hosting.CloudLink do
         # The rollup rides the same answer (task 01a23287 stage 3) and is
         # applied AFTER the gateway, in its own step: whatever it does, the
         # gateway's outcome above is the reply.
-        {reply, apply_rollup(state, link)}
+        # The sender rides it too (task 01a284fb stage 3), last and
+        # isolated the same way.
+        {reply, state |> apply_rollup(link) |> apply_system_mail(link)}
 
       {:error, code} ->
         log(code)
@@ -154,6 +171,40 @@ defmodule Platform.Hosting.CloudLink do
     _ ->
       log("rollup_failed")
       state
+  end
+
+  # `system_mail: null` (or an older cloud) changes nothing and sends
+  # nothing. A held password is acked once by its sha256 prefix. Any failure
+  # here is logged by code and changes nothing else.
+  defp apply_system_mail(state, link) do
+    case SystemMail.apply_link(link) do
+      {:ok, {held, fp}} when held in [:stored, :held] ->
+        ack_system_mail(state, fp)
+
+      {:ok, :unchanged} ->
+        state
+
+      {:ok, :password_missing} ->
+        log("system_mail_password_missing")
+        state
+
+      {:error, code} ->
+        log("system_mail_#{code}")
+        state
+    end
+  rescue
+    _ ->
+      log("system_mail_failed")
+      state
+  end
+
+  defp ack_system_mail(%{system_mail_acked: fp} = state, fp), do: state
+
+  defp ack_system_mail(state, fp) do
+    case ack(state, %{status: "system_mail_applied", password_sha256_prefix: fp}) do
+      :ok -> %{state | system_mail_acked: fp}
+      :error -> state
+    end
   end
 
   defp ack_rollup(state, nil), do: state
