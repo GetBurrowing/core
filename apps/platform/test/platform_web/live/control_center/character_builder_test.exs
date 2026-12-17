@@ -125,7 +125,12 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilderTest do
         if last? do
           # Task 01a285ef stage 2: the final button names the next real
           # thing; with no agent host, federate is the only way.
-          assert has_element?(view, ".ba-ffoot #ba-life.btn-primary", "Next: connect your agent")
+          assert has_element?(
+                   view,
+                   ".ba-ffoot #ba-life.ba-btn.pri.full",
+                   "Next: connect your agent"
+                 )
+
           assert has_element?(view, ".ba-ffoot .ba-link#ba-restart", "Change something")
         else
           label = if id == "voice", do: "Reveal", else: "Next"

@@ -609,7 +609,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
               <button
                 id="ba-models-submit"
                 type="submit"
-                class="btn btn-primary min-h-11 w-full"
+                class="ba-btn pri full md:self-end"
                 aria-disabled={to_string(MeteredPicker.blocked_reason(@picker) != nil)}
               >
                 Bring {@b.n} to life
@@ -629,7 +629,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
               <%= if @last? do %>
                 <form
                   id="ba-life-form"
-                  class="ba-ways"
+                  class="ba-ways flex min-w-0 flex-1 flex-col items-stretch gap-3"
                   phx-change="pick_way"
                   phx-submit="life"
                   phx-target={@myself}
@@ -647,7 +647,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                       <button
                         id="ba-life"
                         type="button"
-                        class="btn btn-primary min-h-11 w-full"
+                        class="ba-btn pri full md:self-end"
                         aria-disabled="true"
                         aria-describedby="ba-life-locked"
                         data-locked="true"
@@ -659,7 +659,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                       <button
                         id="ba-life"
                         type="submit"
-                        class="btn btn-primary min-h-11 w-full"
+                        class="ba-btn pri full md:self-end"
                         phx-disable-with={CharacterWays.button_label(@way, @b.n)}
                       >
                         {CharacterWays.button_label(@way, @b.n)}
@@ -669,7 +669,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                         {CharacterWays.none_line(@b.n)}
                       </p>
                       <input type="hidden" name="way" value="none" />
-                      <button id="ba-life" type="submit" class="btn btn-primary min-h-11 w-full">
+                      <button id="ba-life" type="submit" class="ba-btn pri full md:self-end">
                         {CharacterWays.button_label("none", @b.n)}
                       </button>
                       <button
