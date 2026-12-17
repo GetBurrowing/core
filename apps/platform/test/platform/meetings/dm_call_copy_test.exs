@@ -264,7 +264,11 @@ defmodule Platform.Meetings.DmCallCopyTest do
     test "DM, declined after the call ended", ctx do
       call = call!(ctx.dm, ctx.alice)
       ring = ring_for!(call, ctx.bob)
-      assert {:ok, _} = Meetings.end_meeting(call)
+
+      # The row is ended directly: `end_meeting/1` itself moves an open ring
+      # to missed with a `ring_cancel` push (task 01a28136 stage 2), and this
+      # test is about the copy of a decline that lands after the end.
+      {:ok, _} = call |> Meeting.status_changeset("ended") |> Repo.update()
 
       assert {:ok, _} = Ringing.decline(ring)
       notice = notif_for(ctx.bob, "meeting_ring_missed")
