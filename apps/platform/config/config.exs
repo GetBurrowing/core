@@ -460,7 +460,8 @@ config :esbuild,
 # under its byte ceiling (test/no_excalidraw_in_app_bundle_test.mjs).
 config :esbuild,
   meeting_audio: [
-    args: ~w(js/meeting_audio_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    args:
+      ~w(js/meeting_audio_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
     cd: Path.expand("../assets", __DIR__)
   ]
 
