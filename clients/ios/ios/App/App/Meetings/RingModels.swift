@@ -41,6 +41,25 @@ struct RingPayload: Equatable {
     }
 }
 
+/// A `ring_cancel` VoIP push (server: `Ringing.cancel_for_meeting/1`, task
+/// 01a28136): the call this ring belongs to ended while it was still
+/// ringing. Ids only.
+struct RingCancel: Equatable {
+    static let type = "ring_cancel"
+
+    let ringID: String
+
+    /// The CallKit call's UUID: the ring id, as for `RingPayload`.
+    var callUUID: UUID { UUID(uuidString: ringID)! }
+
+    /// Nil unless `type` is `ring_cancel` and `ring_id` is a UUID.
+    init?(_ payload: [AnyHashable: Any]) {
+        guard payload["type"] as? String == Self.type, let ringID = payload["ring_id"] as? String, UUID(uuidString: ringID) != nil
+        else { return nil }
+        self.ringID = ringID
+    }
+}
+
 /// What the person sees when a ring arrives during a call: the in-call
 /// invite banner (canvas "Invites you to join").
 struct RingInvite: Equatable, Identifiable {
