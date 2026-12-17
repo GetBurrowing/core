@@ -1260,6 +1260,7 @@ defmodule PlatformWeb.Router do
       # previews, install-wide for the same reason as insights.
       # `Platform.Chat.LinkUnfurls.Settings.update/2` re-checks root admin.
       live("/admin/link-unfurls", AdminLinkUnfurlsLive, :index)
+      live("/admin/agents-settings", AdminAgentsSettingsLive, :index)
       # Task 01a1b7b6 stage 3: the host updater. The view re-checks root
       # admin on mount and on every event.
       live("/admin/updates", AdminUpdatesLive, :index)

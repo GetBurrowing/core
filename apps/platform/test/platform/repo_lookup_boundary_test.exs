@@ -1458,6 +1458,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written
     # by the runtime insert; never a boundary value.
     "platform/agents/native_agents.ex" => 1,
+    # Task 01a285eb: `AddPolicy.get/0` reads the install_agent_settings
+    # singleton with `limit: 1` and no where clause, so no id is ever pinned.
+    "platform/agents/add_policy.ex" => 1,
     # Canonical publication is keyed by id from a loaded %Canvas{} and locks
     # that same row, ordering its delivery before any ownership move.
     "platform/chat/canvas/broadcasts.ex" => 1,

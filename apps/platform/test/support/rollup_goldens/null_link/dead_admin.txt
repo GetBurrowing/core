@@ -989,6 +989,18 @@ status: 200
           </div>
         </a>
 
+        <a href="/admin/agents-settings" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-agents-settings-link" data-admin-card="agents-settings">
+          <h3 class="text-base font-semibold text-base-content">Who can add agents</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Choose whether all members can add agents of their own, or only admins.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
         <a href="/admin/link-unfurls" data-phx-link="redirect" data-phx-link-state="push" class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-role="admin-link-unfurls-link" data-admin-card="link-unfurls">
           <h3 class="text-base font-semibold text-base-content">Link previews</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
