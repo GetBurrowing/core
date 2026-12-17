@@ -445,8 +445,10 @@ defmodule PlatformWeb.ControlCenterLive do
             (not NativeAgents.managed?(agent) or
                NativeAgents.can_manage?(socket.assigns.current_user_id, agent))
 
+        # Adding an agent the actor owns (federate, native): may_federate?
+        # AND the install's "who can add agents" setting (AddPolicy).
         :federate ->
-          Platform.Access.Agents.may_federate?(scope)
+          Platform.Access.Agents.may_add?(scope)
 
         :access_admin ->
           GrantEvents.can_grant?(scope, socket.assigns[:selected_agent])
@@ -481,6 +483,11 @@ defmodule PlatformWeb.ControlCenterLive do
 
           :create_ownerless ->
             @create_refused_message
+
+          :federate ->
+            if Platform.Access.Agents.may_federate?(scope),
+              do: Platform.Access.Agents.add_revoked_message(),
+              else: @create_refused_message
 
           :unattached_runtimes ->
             @unattached_refused_message
@@ -1097,6 +1104,7 @@ defmodule PlatformWeb.ControlCenterLive do
         role_assignments_by_key={@role_assignments_by_key}
         agent_host_connected?={@agent_host_connected?}
         can_create_ownerless?={@can_create_ownerless?}
+        can_add_agents?={@can_add_agents?}
         sheet_refusal={@sheet_refusal}
         metered_picker={@metered_picker}
       />
@@ -1142,6 +1150,7 @@ defmodule PlatformWeb.ControlCenterLive do
                   <span class="hero-user-group h-4 w-4" /> Roles
                 </button>
                 <button
+                  :if={@can_add_agents?}
                   id="add-agent-btn-sidebar"
                   type="button"
                   phx-click="open_onboarding_chooser"
@@ -1149,8 +1158,30 @@ defmodule PlatformWeb.ControlCenterLive do
                 >
                   <span class="hero-plus h-4 w-4" /> Add
                 </button>
+                <%!-- "Admins only" (Platform.Agents.AddPolicy): the locked
+                     treatment, never a silent no-op. No phx-click, so a
+                     tap sends nothing; the event policy stays the gate. --%>
+                <button
+                  :if={!@can_add_agents?}
+                  id="add-agent-btn-sidebar"
+                  type="button"
+                  aria-disabled="true"
+                  aria-describedby="add-agent-restricted-line"
+                  data-locked="true"
+                  class="btn btn-sm cursor-not-allowed gap-1 border border-edge bg-base-200 text-subtle"
+                >
+                  <span class="hero-lock-closed h-4 w-4 text-info" aria-hidden="true" /> Add
+                </button>
               </div>
             </div>
+            <p
+              :if={!@can_add_agents?}
+              id="add-agent-restricted-line"
+              data-role="add-restricted-line"
+              class="mt-2 min-w-0 text-[13px] leading-snug text-subtle"
+            >
+              {Platform.Access.Agents.add_restricted_message()}
+            </p>
             <%!-- Task 01a1b84c stage 2: admin-only entry to the unattached
                  runtimes pane. The event policy stays the enforcement. --%>
             <.link
@@ -1201,7 +1232,52 @@ defmodule PlatformWeb.ControlCenterLive do
                 </p>
               </div>
 
-              <div id="empty-state-add-grid" class="grid w-full max-w-sm grid-cols-2 gap-3">
+              <div
+                :if={!@can_add_agents?}
+                id="empty-state-add-grid"
+                class="grid w-full max-w-sm grid-cols-2 gap-3"
+              >
+                <Onboarding.locked_card
+                  id="empty-state-create-agent"
+                  icon="hero-sparkles"
+                  title="Create"
+                  line_id="empty-state-restricted-line"
+                  compact
+                />
+                <Onboarding.locked_card
+                  id="empty-state-federate"
+                  icon="hero-globe-alt"
+                  title="Federate"
+                  line_id="empty-state-restricted-line"
+                  compact
+                />
+                <Onboarding.locked_card
+                  id="empty-state-import"
+                  icon="hero-arrow-down-tray"
+                  title="Import"
+                  line_id="empty-state-restricted-line"
+                  compact
+                />
+                <Onboarding.locked_card
+                  id="empty-state-create"
+                  icon="hero-wrench-screwdriver"
+                  title="Custom"
+                  line_id="empty-state-restricted-line"
+                  compact
+                />
+              </div>
+              <Onboarding.admin_line_note
+                :if={!@can_add_agents?}
+                id="empty-state-restricted-line"
+                line_title={Platform.Access.Agents.add_restricted_message()}
+                line_body={nil}
+              />
+
+              <div
+                :if={@can_add_agents?}
+                id="empty-state-add-grid"
+                class="grid w-full max-w-sm grid-cols-2 gap-3"
+              >
                 <button
                   id="empty-state-create-agent"
                   type="button"
@@ -1258,7 +1334,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 />
               </div>
               <Onboarding.admin_line_note
-                :if={!@can_create_ownerless?}
+                :if={@can_add_agents? and !@can_create_ownerless?}
                 id="empty-state-admin-line"
               />
             </div>
@@ -1563,7 +1639,9 @@ defmodule PlatformWeb.ControlCenterLive do
   # picker read it so a member sees those paths closed before typing
   # (task 01a1ae4b); the event policy stays the enforcement.
   defp assign_create_permission(socket, scope) do
-    assign(socket, :can_create_ownerless?, Platform.Access.Agents.may_create_ownerless?(scope))
+    socket
+    |> assign(:can_create_ownerless?, Platform.Access.Agents.may_create_ownerless?(scope))
+    |> assign(:can_add_agents?, Platform.Access.Agents.may_add?(scope))
   end
 
   defp assign_access_scope(socket, scope) do

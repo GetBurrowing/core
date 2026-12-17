@@ -212,6 +212,10 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
             {:noreply,
              put_flash(socket, :error, "You can't connect an agent in that organisation.")}
 
+          {:error, :adding_restricted} ->
+            {:noreply,
+             assign(socket, :sheet_refusal, Platform.Access.Agents.add_revoked_message())}
+
           {:error, %Ecto.Changeset{} = changeset} ->
             {:noreply,
              socket

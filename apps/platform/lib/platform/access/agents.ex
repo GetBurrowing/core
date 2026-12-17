@@ -5,7 +5,7 @@ defmodule Platform.Access.Agents do
 
   alias Platform.Access
   alias Platform.Access.Scope
-  alias Platform.Agents.{Agent, AgentRuntime}
+  alias Platform.Agents.{AddPolicy, Agent, AgentRuntime}
   alias Platform.Repo
   alias Platform.Tenancy.OrgMembership
 
@@ -35,6 +35,31 @@ defmodule Platform.Access.Agents do
   @spec may_federate?(Scope.t()) :: boolean()
   def may_federate?(%Scope{} = scope), do: Access.module_access?(scope, :agents)
   def may_federate?(_), do: false
+
+  @doc """
+  May `scope` add an agent on this install? `may_federate?/1`, and then the
+  install's `Platform.Agents.AddPolicy`: under `"everyone"` (the default,
+  also when no settings row exists) that is enough; under `"admins"` the
+  actor must also hold `agents.manage_all` somewhere or be an install admin.
+  """
+  @spec may_add?(Scope.t()) :: boolean()
+  def may_add?(%Scope{} = scope) do
+    may_federate?(scope) and
+      (not AddPolicy.admins_only?() or
+         Access.holds_anywhere?(scope, "agents.manage_all") or
+         Access.can?(scope, Access.install_permission()))
+  end
+
+  def may_add?(_), do: false
+
+  @doc "The one-line reason a member sees in place of Add under `\"admins\"`."
+  @spec add_restricted_message() :: String.t()
+  def add_restricted_message, do: "Only admins can add agents on this install."
+
+  @doc "The line a member sees when the server refuses an add under `\"admins\"`."
+  @spec add_revoked_message() :: String.t()
+  def add_revoked_message,
+    do: "Only admins can add agents on this install now, so this agent wasn't added."
 
   @spec may_create_ownerless?(Scope.t()) :: boolean()
   def may_create_ownerless?(%Scope{} = scope),
