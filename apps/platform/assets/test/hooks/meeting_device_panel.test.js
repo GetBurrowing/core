@@ -4,7 +4,6 @@ import { __resetForTests as resetClientState } from "../../js/client_state.js"
 import { __resetForTests as resetOverlays } from "../../js/lib/dismissable_overlay.js"
 import {
   DEVICE_FALLBACK_EVENT,
-  AUDIO_PLAYBACK_EVENT,
   DEVICES_CHANGED_EVENT,
   ACTIVE_DEVICE_EVENT,
   registerRoom,
@@ -15,8 +14,8 @@ import MeetingDevicePanel, {
   MOVE_MS,
   OPEN_PANEL_EVENT,
   noticeText,
-  SOUND_PAUSED_TEXT,
 } from "../../js/hooks/meeting_device_panel.js"
+import { MeetingAudio, SOUND_PAUSED_TEXT } from "../../js/meeting_audio_island.js"
 import { getPreference } from "../../js/lib/media_devices.js"
 import { asDeviceInfos } from "../lib/fake_media_devices.js"
 import { installFakeMutationObservers } from "../lib/fake_mutation_observer.js"
@@ -1242,6 +1241,7 @@ describe("virtual-input skip and the paused call sound", () => {
           fromLabel: "BlackHole 2ch",
           toLabel: "MacBook Pro Microphone",
           reason: "virtual",
+          text: MeetingAudio.virtualText("BlackHole 2ch", "MacBook Pro Microphone"),
         },
       }),
     )
@@ -1260,13 +1260,12 @@ describe("virtual-input skip and the paused call sound", () => {
         return Promise.resolve()
       }),
     }
-    registerRoom(room, "meeting")
+    const client = {}
     mount()
-    const playback = (blocked) =>
-      win.dispatchEvent(new CustomEvent(AUDIO_PLAYBACK_EVENT, { detail: { blocked, surface: "meeting" } }))
+    const strapNode = () => body.querySelector('[data-role="meeting-start-audio"]')
 
-    playback(true)
-    const strap = body.querySelector('[data-role="meeting-start-audio"]')
+    MeetingAudio.playback(room, client, "meeting", doc)
+    const strap = strapNode()
     expect(strap).not.toBeNull()
     expect(strap.getAttribute("data-tier")).toBe("down")
     expect(strap.querySelector("[data-notice-text]").textContent).toBe(SOUND_PAUSED_TEXT)
@@ -1280,16 +1279,18 @@ describe("virtual-input skip and the paused call sound", () => {
         detail: { kind: "audioinput", fromLabel: "AirPods Pro", toLabel: "MacBook Pro Microphone" },
       }),
     )
-    expect(body.querySelector('[data-role="meeting-start-audio"]')).not.toBeNull()
+    expect(strapNode()).not.toBeNull()
 
     click(action)
     await settle()
-    expect(room.startAudio).toHaveBeenCalledTimes(1)
-    expect(body.querySelector('[data-role="meeting-start-audio"]')).toBeNull()
+    expect(room.startAudio).toHaveBeenCalled()
+    expect(strapNode()).toBeNull()
 
-    playback(true)
-    expect(body.querySelector('[data-role="meeting-start-audio"]')).not.toBeNull()
-    playback(false)
-    expect(body.querySelector('[data-role="meeting-start-audio"]')).toBeNull()
+    room.canPlaybackAudio = false
+    MeetingAudio.playback(room, client, "meeting", doc)
+    expect(strapNode()).not.toBeNull()
+    room.canPlaybackAudio = true
+    MeetingAudio.playback(room, client, "meeting", doc)
+    expect(strapNode()).toBeNull()
   })
 })

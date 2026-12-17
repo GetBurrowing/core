@@ -17,8 +17,8 @@ import {
   refreshDevices,
   registerRoom,
   roomDefaults,
-  announceAudioPlayback,
-  announceVirtualSkip,
+  loadMeetingAudio,
+  meetingAudio,
   seedInUse,
   unregisterRoom,
 } from "../lib/media_devices"
@@ -110,6 +110,7 @@ export function leftPayload(reason) {
 
 const MeetingClient = {
   mounted() {
+    loadMeetingAudio()
     this._room = null
     // Reconnect state machine (see _handleDisconnected). `_leaving` is set by
     // every deliberate leave (_leave, pagehide) so none of them can start an
@@ -885,7 +886,7 @@ const MeetingClient = {
     // The call's sound could not autoplay (task 01a28136 stage 2): the
     // panel shows "Turn on sound", and the next click or key press (not Esc)
     // anywhere on the page starts it, since startAudio needs a gesture.
-    bind(RoomEvent.AudioPlaybackStatusChanged, () => this._onAudioPlayback(room))
+    bind(RoomEvent.AudioPlaybackStatusChanged, () => meetingAudio()?.play(room, this))
     bind(RoomEvent.ActiveDeviceChanged, (kind, deviceId) =>
       announceActiveDevice(kind, deviceId),
     )
@@ -898,34 +899,6 @@ const MeetingClient = {
     })
 
     bind(RoomEvent.Disconnected, (reason) => this._handleDisconnected(room, reason))
-  },
-
-  _onAudioPlayback(room) {
-    announceAudioPlayback(room)
-    if (room.canPlaybackAudio === false) this._armStartAudio(room)
-    else this._disarmStartAudio()
-  },
-
-  _armStartAudio(room) {
-    if (this._startAudioDisarm || typeof document === "undefined") return
-    if (typeof document.addEventListener !== "function") return
-    const start = (e) => {
-      if (e && e.type === "keydown" && e.key === "Escape") return
-      if (typeof room.startAudio !== "function") return
-      Promise.resolve(room.startAudio()).catch(() => {})
-    }
-    document.addEventListener("pointerdown", start, true)
-    document.addEventListener("keydown", start, true)
-    this._startAudioDisarm = () => {
-      document.removeEventListener("pointerdown", start, true)
-      document.removeEventListener("keydown", start, true)
-    }
-  },
-
-  _disarmStartAudio() {
-    const disarm = this._startAudioDisarm
-    this._startAudioDisarm = null
-    if (disarm) disarm()
   },
 
   // A Disconnected on the web call's Room. Deliberate reasons (and any
@@ -1418,7 +1391,7 @@ const MeetingClient = {
   // `_cleanupRoom()`, and `_bindRoomEvents()` (when re-binding to a
   // different Room object).
   _releaseRoomListeners() {
-    this._disarmStartAudio()
+    this._audioOff?.()
     const room = this._boundRoom
     if (room && typeof room.off === "function") {
       for (const [event, fn] of this._roomListeners) {
@@ -1666,8 +1639,9 @@ const MeetingClient = {
     this._joinCreds = { url, token, desired, roomName: room_name }
 
     // List devices first (never prompts) so a remembered device whose id
-    // rotated is still matched by label in `_newRoom`.
-    await refreshDevices().catch(() => {})
+    // rotated is still matched by label in `_newRoom`; the meeting-audio
+    // island decides the join's microphone there.
+    await Promise.all([refreshDevices().catch(() => {}), loadMeetingAudio()])
     const room = this._newRoom()
     if (!(await this._connectRoom(room, url, token))) return
 
@@ -1685,7 +1659,7 @@ const MeetingClient = {
     // `_reconcileLocalMedia` below only ever turns things ON from the same
     // server intent, so the two cannot disagree.
     // A virtual input skipped at join is said once, on this room's surface.
-    announceVirtualSkip(room)
+    meetingAudio()?.skip()
 
     let micFailed = false
     try {
@@ -2014,8 +1988,7 @@ const MeetingClient = {
   // committed intent and the mini bar OFF and shows why. Only the error's
   // name crosses: never its message or a device id.
   _pushMicFailed(err) {
-    const name = err && typeof err.name === "string" ? err.name : "Error"
-    Promise.resolve(this.pushEvent("meeting_mic_failed", { name })).catch(() => {})
+    this.pushEvent("meeting_mic_failed", { name: String(err?.name || "Error") })?.catch?.(() => {})
   },
 
   // Race the plugin's confirmed `setMuted` against NATIVE_MUTE_TIMEOUT_MS.

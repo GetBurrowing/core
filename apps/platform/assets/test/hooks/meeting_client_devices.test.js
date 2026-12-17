@@ -6,13 +6,13 @@ import {
   NAMESPACE,
   DEVICE_FALLBACK_EVENT,
   ACTIVE_DEVICE_EVENT,
-  AUDIO_PLAYBACK_EVENT,
   activeRoom,
   getPreference,
   selectDevice,
   __resetForTests,
 } from "../../js/lib/media_devices.js"
 import { asDeviceInfos } from "../lib/fake_media_devices.js"
+import { install as installMeetingAudio } from "../../js/meeting_audio_island.js"
 
 /**
  * MeetingClient on the shared media-device layer (task 01a1f4c5 stage 1).
@@ -175,10 +175,12 @@ beforeEach(() => {
     __livekitRoom: null,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   })
-  for (const name of [DEVICE_FALLBACK_EVENT, ACTIVE_DEVICE_EVENT, AUDIO_PLAYBACK_EVENT]) {
+  for (const name of [DEVICE_FALLBACK_EVENT, ACTIVE_DEVICE_EVENT]) {
     win.addEventListener(name, (e) => events.push([name, e.detail]))
   }
   vi.stubGlobal("window", win)
+  // The meeting-audio island, as the page would have it once loaded.
+  installMeetingAudio()
   vi.stubGlobal("document", {
     createElement: () => fakeNode(),
     querySelector: () => null,
@@ -648,6 +650,7 @@ describe("virtual microphones at join", () => {
         fromLabel: "BlackHole 2ch (Virtual)",
         toLabel: "MacBook Pro Microphone",
         reason: "virtual",
+        text: "Using MacBook Pro Microphone. BlackHole 2ch (Virtual) is a virtual input, so it was skipped.",
         surface: "meeting",
       },
     ])
@@ -676,7 +679,7 @@ describe("virtual microphones at join", () => {
 })
 
 describe("the call's sound blocked by autoplay", () => {
-  it("AudioPlaybackStatusChanged announces blocked playback and the next gesture calls startAudio", async () => {
+  it("AudioPlaybackStatusChanged arms the next gesture to call startAudio", async () => {
     const listeners = new Map()
     vi.stubGlobal("document", {
       createElement: () => fakeNode(),
@@ -693,11 +696,9 @@ describe("the call's sound blocked by autoplay", () => {
     await buildHook()._join({ ...PAYLOAD, mic_enabled: false, camera_enabled: false })
     const room = livekitFake.created[0]
     room.startAudio = vi.fn(() => Promise.resolve())
-    const playback = () => events.filter(([name]) => name === AUDIO_PLAYBACK_EVENT).map(([, d]) => d)
 
     room.canPlaybackAudio = false
     room.emit(RoomEvent.AudioPlaybackStatusChanged, false)
-    expect(playback()).toEqual([{ blocked: true, surface: "meeting" }])
 
     listeners.get("keydown")({ type: "keydown", key: "Escape" })
     expect(room.startAudio).not.toHaveBeenCalled()
@@ -706,7 +707,6 @@ describe("the call's sound blocked by autoplay", () => {
 
     room.canPlaybackAudio = true
     room.emit(RoomEvent.AudioPlaybackStatusChanged, true)
-    expect(playback()[1]).toEqual({ blocked: false, surface: "meeting" })
     expect(listeners.has("pointerdown")).toBe(false)
   })
 })

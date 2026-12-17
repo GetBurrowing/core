@@ -33,6 +33,7 @@
 
 import { Room, supportsAudioOutputSelection } from "livekit-client"
 import ClientState from "../client_state.js"
+import { loadIsland } from "./load_island.js"
 
 export const NAMESPACE = "meeting_devices"
 export const KINDS = Object.freeze(["audioinput", "videoinput", "audiooutput"])
@@ -40,9 +41,12 @@ export const KINDS = Object.freeze(["audioinput", "videoinput", "audiooutput"])
 export const DEVICES_CHANGED_EVENT = "meeting:devices-changed"
 export const ACTIVE_DEVICE_EVENT = "meeting:active-device"
 export const DEVICE_FALLBACK_EVENT = "meeting:device-fallback"
-// `{blocked, surface}`: the call's sound could not autoplay (task 01a28136
-// stage 2). MeetingClient emits it; the device panel draws the strap.
-export const AUDIO_PLAYBACK_EVENT = "meeting:audio-playback"
+// The meeting-audio island (js/meeting_audio_island.js, task 01a28136): the
+// virtual-mic skip, the "Turn on sound" strap and its gesture, kept out of
+// app.js. `loadMeetingAudio()` never rejects: without the island a join runs
+// exactly as before it existed.
+export const meetingAudio = () => globalThis.window?.__burrow_meeting_audio
+export const loadMeetingAudio = () => loadIsland("meeting_audio", "__burrow_meeting_audio").catch(() => {})
 
 const VIRTUAL_RE = /BlackHole|Loopback|Soundflower|VB-Audio|Virtual|Krisp|Teams Audio|ZoomAudio/i
 
@@ -215,66 +219,15 @@ export function supportsOutputSelection() {
   }
 }
 
-// The virtual input the last `roomDefaults` stepped over, if any:
-// `{fromLabel, toLabel}`. Read once by `announceVirtualSkip`.
-let virtualSkip = null
-
-const DEFAULT_PREFIX_RE = /^Default\s*-\s*/i
-
-// The microphone a join starts on (task 01a28136 stage 2). The person's OWN
-// pick (a stored preference still present, by id or label) is used as is,
-// virtual or not: people choose noise filters and loopbacks on purpose. Only
-// a virtual input the join would fall to WITHOUT that choice (the browser's
-// `default`, or the first input, after a missing preference) is skipped, for
-// the first real input. With no real input the virtual one is used.
-export function joinMicDeviceId(devices = cachedDevices("audioinput")) {
-  virtualSkip = null
-  const list = (devices || []).filter((d) => d && (!d.kind || d.kind === "audioinput"))
-  const pref = getPreference("audioinput")
-  const { device, substituted } = resolvePreferred("audioinput", list)
-  if (pref && device && !substituted) return device.deviceId
-  if (device && device.virtual) {
-    const real = list.find((d) => !d.virtual && d.deviceId !== "default")
-    if (real) {
-      virtualSkip = {
-        fromLabel: (device.label || "").replace(DEFAULT_PREFIX_RE, ""),
-        toLabel: real.label,
-      }
-      return real.deviceId
-    }
-  }
-  return preferredDeviceId("audioinput", list)
-}
-
-// Whether `room` can play the call's sound, on the room's surface.
-export function announceAudioPlayback(room) {
-  const surface = room ? surfaceOf(room) : null
-  emit(AUDIO_PLAYBACK_EVENT, {
-    blocked: !!room && room.canPlaybackAudio === false,
-    ...(surface ? { surface } : {}),
-  })
-}
-
-// Say once, on the joined room's surface, that a virtual input was skipped.
-export function announceVirtualSkip(room) {
-  const skip = virtualSkip
-  virtualSkip = null
-  if (!skip) return false
-  const surface = room ? surfaceOf(room) : null
-  emit(DEVICE_FALLBACK_EVENT, {
-    kind: "audioinput",
-    ...skip,
-    reason: "virtual",
-    ...(surface ? { surface } : {}),
-  })
-  return true
-}
-
 // Room options carrying the preferred devices. NON-exact deviceIds, so a
 // missing device never fails a join: the browser picks another.
 export function roomDefaults({ audio = true, video = true, output = true } = {}) {
   const opts = {}
-  const mic = audio ? joinMicDeviceId() : null
+  // The island returns null only when nothing is stored and nothing skipped,
+  // exactly when `preferredDeviceId` is null too.
+  const mic = audio
+    ? (meetingAudio()?.mic(cachedDevices("audioinput"), getPreference("audioinput")) ?? preferredDeviceId("audioinput"))
+    : null
   if (mic) opts.audioCaptureDefaults = { deviceId: mic }
   const cam = video ? preferredDeviceId("videoinput") : null
   if (cam) opts.videoCaptureDefaults = { deviceId: cam }
@@ -597,7 +550,6 @@ export function watchDevices() {
 
 // Test-only reset, mirroring client_state.js.
 export function __resetForTests() {
-  virtualSkip = null
   cache.clear()
   labels.clear()
   lastActive.clear()

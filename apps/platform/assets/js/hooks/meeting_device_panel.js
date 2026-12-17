@@ -158,18 +158,10 @@ export const INLINE_EXTRA_CHARS = 12
 
 const PUBLISHED_SOURCE = { audioinput: "microphone", videoinput: "camera" }
 
-export function noticeText(fromLabel, toLabel, reason) {
-  if (reason === "virtual") {
-    return `Using ${toLabel}. ${fromLabel || "That device"} is a virtual input, so it was skipped.`
-  }
+export function noticeText(fromLabel, toLabel) {
   const from = fromLabel || "Your device"
   return `${from} disconnected. Now using ${toLabel}.`
 }
-
-// The autoplay strap (design direction "an honest microphone", S-blocked).
-export const SOUND_PAUSED_TEXT = "The call's sound is paused, so you can't hear anyone."
-export const TURN_ON_SOUND = "Turn on sound"
-const START_AUDIO_ROLE = "meeting-start-audio"
 
 export function switchFailedText(label) {
   return `Couldn't switch to ${label || "that device"}.`
@@ -332,13 +324,6 @@ const MeetingDevicePanel = {
       }
       this.showNotice(d)
     }
-    this._onAudioPlayback = (e) => {
-      const d = (e && e.detail) || {}
-      if (d.surface && d.surface !== this._surface()) return
-      if (this._noticeDeferred()) return
-      if (d.blocked) this.showSoundPaused()
-      else this.clearSoundPaused()
-    }
     this._onOpenRequest = (e) => {
       const d = (e && e.detail) || {}
       if (d.id !== this.el.id) return
@@ -355,7 +340,6 @@ const MeetingDevicePanel = {
       w.addEventListener(MD.DEVICES_CHANGED_EVENT, this._onDevicesChanged)
       w.addEventListener(MD.ACTIVE_DEVICE_EVENT, this._onActiveDevice)
       w.addEventListener(MD.DEVICE_FALLBACK_EVENT, this._onFallback)
-      w.addEventListener(MD.AUDIO_PLAYBACK_EVENT, this._onAudioPlayback)
       w.addEventListener(OPEN_PANEL_EVENT, this._onOpenRequest)
     }
     this._observeMicToggle()
@@ -379,7 +363,6 @@ const MeetingDevicePanel = {
       w.removeEventListener(MD.DEVICES_CHANGED_EVENT, this._onDevicesChanged)
       w.removeEventListener(MD.ACTIVE_DEVICE_EVENT, this._onActiveDevice)
       w.removeEventListener(MD.DEVICE_FALLBACK_EVENT, this._onFallback)
-      w.removeEventListener(MD.AUDIO_PLAYBACK_EVENT, this._onAudioPlayback)
       w.removeEventListener(OPEN_PANEL_EVENT, this._onOpenRequest)
     }
     if (this._micObserver) this._micObserver.disconnect()
@@ -1157,7 +1140,8 @@ const MeetingDevicePanel = {
     )
   },
 
-  showNotice({ kind, fromLabel, toLabel, reason } = {}) {
+  // `text`: a line the sender wrote (the meeting-audio island's virtual-input skip).
+  showNotice({ kind, fromLabel, toLabel, text } = {}) {
     this._ensureMicObserved()
     const slot = this._slot()
     if (!slot || !toLabel) return
@@ -1177,7 +1161,7 @@ const MeetingDevicePanel = {
       [
         el(doc, "span", { class: SWITCHED_ICON_CLASS, "aria-hidden": "true" }),
         el(doc, "span", { "data-notice-text": "", class: "min-w-0 flex-1 break-words" }, [
-          noticeText(fromLabel, toLabel, reason),
+          text || noticeText(fromLabel, toLabel),
         ]),
         el(
           doc,
@@ -1232,62 +1216,6 @@ const MeetingDevicePanel = {
       this._micName = toLabel
       this._applyMicName()
     }
-  },
-
-  // The call's sound is blocked by autoplay. Its own node, in flow directly
-  // above the device slot, so a device strap replacing the slot's children
-  // never removes it; it leads, as the direction orders.
-  showSoundPaused() {
-    const slot = this._slot()
-    if (!slot || !slot.parentNode) return
-    if (this._soundStrap) return
-    const doc = this._doc()
-    const action = el(
-      doc,
-      "button",
-      {
-        type: "button",
-        "data-role": "meeting-start-audio-action",
-        class:
-          "btn btn-ghost btn-sm min-h-11 shrink-0 px-2 font-semibold text-base-content underline",
-      },
-      [TURN_ON_SOUND],
-    )
-    const strap = el(
-      doc,
-      "div",
-      {
-        "data-role": START_AUDIO_ROLE,
-        "data-tier": "down",
-        role: "alert",
-        class:
-          "mx-2 my-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-field border border-error border-l-4 bg-base-100 py-1.5 pr-1 pl-3 text-sm font-semibold text-base-content",
-      },
-      [
-        el(doc, "span", { class: "hero-x-circle size-4 shrink-0 text-error", "aria-hidden": "true" }),
-        el(doc, "span", { "data-notice-text": "", class: "min-w-0 flex-1 break-words" }, [
-          SOUND_PAUSED_TEXT,
-        ]),
-        action,
-      ],
-    )
-    action.addEventListener("click", () => {
-      const room = this._room()
-      if (!room || typeof room.startAudio !== "function") return
-      Promise.resolve(room.startAudio())
-        .then(() => {
-          if (room.canPlaybackAudio !== false) this.clearSoundPaused()
-        })
-        .catch((err) => console.warn("[MeetingDevicePanel] startAudio failed", err && err.message))
-    })
-    slot.parentNode.insertBefore(strap, slot)
-    this._soundStrap = strap
-  },
-
-  clearSoundPaused() {
-    const strap = this._soundStrap
-    this._soundStrap = null
-    if (strap && strap.parentNode) strap.parentNode.removeChild(strap)
   },
 
   _yieldToService(strap) {
