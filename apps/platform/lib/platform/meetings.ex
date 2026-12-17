@@ -614,9 +614,11 @@ defmodule Platform.Meetings do
   for `caller_user_id` (task 01a2391c stage 2). `{:ok, nil}` for any other
   space kind or with meetings disabled. See `Platform.Meetings.DmCall`.
   """
-  @spec ensure_dm_call(binary(), binary()) ::
+  @spec ensure_dm_call(binary(), binary(), keyword()) ::
           {:ok, nil} | {:ok, Meeting.t(), :created | :reused} | {:error, term()}
-  defdelegate ensure_dm_call(space_id, caller_user_id), to: Platform.Meetings.DmCall, as: :ensure
+  defdelegate ensure_dm_call(space_id, caller_user_id, opts \\ []),
+    to: Platform.Meetings.DmCall,
+    as: :ensure
 
   @doc """
   End every live `dm_call` whose room has been empty for longer than
@@ -1634,11 +1636,20 @@ defmodule Platform.Meetings do
         # A DM call has no scribe, triage, brief synthesis or briefing canvas
         # (ADR 0067), so it never opens a completion run.
         unless Meeting.dm_call?(updated), do: Platform.Meetings.Completion.resume(updated.id)
+        cancel_dm_call_rings(updated)
         ok
 
       error ->
         error
     end
+  end
+
+  # A DM call that ends or is cancelled stops ringing its callees: their
+  # open rings become missed and each gets a `ring_cancel` VoIP push
+  # (task 01a28136 stage 2).
+  defp cancel_dm_call_rings(%Meeting{} = meeting) do
+    if Meeting.dm_call?(meeting), do: Platform.Meetings.Ringing.cancel_for_meeting(meeting)
+    :ok
   end
 
   # The project lifecycle topic, for a row that has a project. A `dm_call`
@@ -1691,6 +1702,7 @@ defmodule Platform.Meetings do
     case result do
       {:ok, {updated, events}} ->
         broadcast_project_meeting(updated, {:meeting_cancelled, updated})
+        cancel_dm_call_rings(updated)
 
         Platform.Calendar.broadcast_changed(events)
 
@@ -5568,8 +5580,14 @@ defmodule Platform.Meetings do
   Returns `{:ok, %{token, room, participant, identity, name}}`,
   `{:error, :join_not_permitted}` on refusal, or the first failing step's
   error. The token is a bearer credential for the room: never log it.
+
+  `opts[:dm_call]` is passed to `ensure_dm_call/3`. A callee answering a
+  ring passes `dm_call: [only: meeting_id]` (task 01a28136 stage 1,
+  `Platform.Mobile.NativeCall.join/2`): when that call is over the join
+  fails with `{:error, :meeting_over}` before the joiner's live
+  participant row or token exist, and nothing is created or rung.
   """
-  @spec join_for_user(binary(), binary(), String.t() | nil) ::
+  @spec join_for_user(binary(), binary(), String.t() | nil, keyword()) ::
           {:ok,
            %{
              token: String.t(),
@@ -5579,7 +5597,9 @@ defmodule Platform.Meetings do
              name: String.t()
            }}
           | {:error, :join_not_permitted | :call_disabled | term()}
-  def join_for_user(space_id, user_id, display_name)
+  def join_for_user(space_id, user_id, display_name, opts \\ [])
+
+  def join_for_user(space_id, user_id, display_name, opts)
       when is_binary(space_id) and is_binary(user_id) do
     with :ok <- authorize_join(space_id, user_id),
          {:ok, participant} <-
@@ -5593,7 +5613,10 @@ defmodule Platform.Meetings do
          # 01a2391c stage 2, ADR 0067). BEFORE the caller's live participant
          # row below, so that row cannot make a stale call look active. A
          # no-op `{:ok, nil}` for every other space kind.
-         dm_call = dm_call_on_join(space_id, user_id),
+         dm_call = dm_call_on_join(space_id, user_id, Keyword.get(opts, :dm_call, [])),
+         # An answer to a ring on a call that is over joins nothing (task
+         # 01a28136 stage 1): refused here, before the live participant row.
+         :ok <- refuse_dm_call_over(dm_call),
          identity = "user:#{user_id}",
          # Prefer the caller's resolved name over a stale/blank participant
          # row name (legacy rows may carry the literal "User") so the
@@ -5630,12 +5653,18 @@ defmodule Platform.Meetings do
     end
   end
 
-  def join_for_user(_space_id, _user_id, _display_name), do: {:error, :invalid_join}
+  def join_for_user(_space_id, _user_id, _display_name, _opts), do: {:error, :invalid_join}
 
   # A DM-call failure never fails the join: the call still works on the web
-  # path, it just does not ring.
-  defp dm_call_on_join(space_id, user_id) do
-    case ensure_dm_call(space_id, user_id) do
+  # path, it just does not ring. The one exception is an answer
+  # (`only: meeting_id`) to a call that is over: that join must fail, or the
+  # callee would sit alone in an empty call.
+  defp dm_call_on_join(space_id, user_id, dm_call_opts) do
+    case ensure_dm_call(space_id, user_id, dm_call_opts) do
+      # Only the `only:` mode answers this.
+      {:error, :meeting_over} = over ->
+        over
+
       {:error, reason} ->
         Logger.warning("[Meetings] ensure_dm_call failed — space=#{space_id}: #{inspect(reason)}")
 
@@ -5645,6 +5674,9 @@ defmodule Platform.Meetings do
         result
     end
   end
+
+  defp refuse_dm_call_over({:error, :meeting_over}), do: {:error, :meeting_over}
+  defp refuse_dm_call_over(_dm_call), do: :ok
 
   # ── The join gate ────────────────────────────────────────────────────────
   #
