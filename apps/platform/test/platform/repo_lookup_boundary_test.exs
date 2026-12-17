@@ -2182,7 +2182,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # from the approved plan; dispatch_open?/1 reads a stage_id stamped by
     # reserve_dispatch/4 from that same plan (not caller prose). Task/lease
     # row locks use ids from persisted structs, never a boundary UUID string.
-    "platform/orchestration/runtime_supervision.ex" => 10,
+    # 10 -> 11 (GitHub issue #424 receipts): `dispatch_attempt_for/2` pins
+    # `task_id` to the `id` of the `%Task{}` `fetch_task/1` just loaded, and
+    # compares the correlation_id inside the jsonb payload as text, after
+    # `Platform.UUID.cast/1` has accepted it. Nothing there is cast to uuid.
+    "platform/orchestration/runtime_supervision.ex" => 11,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged

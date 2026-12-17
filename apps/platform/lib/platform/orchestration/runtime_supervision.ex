@@ -245,32 +245,27 @@ defmodule Platform.Orchestration.RuntimeSupervision do
   # correlation_id. The idempotency key is untouched: it was derived from the
   # frame as sent, so a replayed frame still finds its row.
   defp normalize_receipt(%{event_type: type} = attrs, task) when type in @receipt_event_types do
-    # Only the canonical 36-character form is accepted; `Ecto.UUID.cast/1`
-    # would also take a raw 16-byte binary, which is not text.
-    correlation = attrs.payload["correlation_id"]
+    # Only a canonical UUID string is accepted (`Platform.UUID.cast/1`, which
+    # also downcases it to the form `reserve_dispatch/5` minted).
+    sent = attrs.payload["correlation_id"]
 
-    cond do
-      not is_binary(correlation) ->
-        {:error, :correlation_id_required}
+    with {:sent, true} <- {:sent, is_binary(sent)},
+         {:ok, correlation} <- Platform.UUID.cast(sent) do
+      attempt = dispatch_attempt_for(task.id, correlation)
+      stage_id = attrs.stage_id || (attempt && attempt.payload["stage_id"])
 
-      byte_size(correlation) != 36 or Ecto.UUID.cast(correlation) == :error ->
-        {:error, :invalid_correlation_id}
+      payload =
+        %{"correlation_id" => correlation}
+        |> put_if_binary("stage_id", stage_id)
+        |> put_if_binary("runtime_worker_ref", bounded(attrs.runtime_worker_ref, 128))
+        |> put_rejection_reason(type, attrs.payload["reason"])
 
-      true ->
-        attempt = dispatch_attempt_for(attrs.task_id, correlation)
+      phase = if attrs.phase_given?, do: attrs.phase, else: Tasks.current_phase(task)
 
-        stage_id =
-          attrs.stage_id || (attempt && attempt.payload["stage_id"])
-
-        payload =
-          %{"correlation_id" => correlation}
-          |> put_if_binary("stage_id", stage_id)
-          |> put_if_binary("runtime_worker_ref", bounded(attrs.runtime_worker_ref, 128))
-          |> put_rejection_reason(type, attrs.payload["reason"])
-
-        phase = if attrs.phase_given?, do: attrs.phase, else: Tasks.current_phase(task)
-
-        {:ok, %{attrs | payload: payload, stage_id: stage_id, phase: phase}}
+      {:ok, %{attrs | payload: payload, stage_id: stage_id, phase: phase}}
+    else
+      {:sent, false} -> {:error, :correlation_id_required}
+      :error -> {:error, :invalid_correlation_id}
     end
   end
 
