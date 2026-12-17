@@ -820,6 +820,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "keyed `slug:`, a `prompt_templates.slug` string column — this is the lookup path actually used, and no UUID type participates in the comparison"},
     {"platform/orchestration/runtime_supervision.ex", :get_by, "RuntimeEvent", 1, :safe_internal,
      "keyed `idempotency_key:`, a string column"},
+    {"platform/orchestration/runtime_supervision.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "`normalize_receipt/2` casts a channel-supplied `correlation_id` with `Platform.UUID.cast/1` (strict 36-character check) and refuses anything else; only the cast value is stored and queried, as jsonb text"},
     # `task_router.ex — get(Platform.Agents.Agent)` was here, recorded as
     # sibling-owned against `resolve_stage_dispatch_assignee/1`. The ADR-0046
     # stack has now landed and member 9 (`66911d50`, "Strip the
