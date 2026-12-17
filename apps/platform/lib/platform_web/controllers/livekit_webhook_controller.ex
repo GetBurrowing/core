@@ -606,7 +606,10 @@ defmodule PlatformWeb.LivekitWebhookController do
         case Meetings.upsert_live_participant(room, %{
                identity: participant["identity"],
                name: participant["name"],
-               sid: participant["sid"]
+               sid: participant["sid"],
+               # LiveKit itself reports this joiner: the row is confirmed
+               # (task 01a28136, `Platform.Meetings.DmCall`'s unconfirmed cap).
+               livekit_seen_at: DateTime.utc_now() |> DateTime.to_iso8601()
              }) do
           {:ok, p} ->
             Logger.info(

@@ -607,14 +607,15 @@ defmodule Platform.Meetings.DmCallStartTest do
       |> Repo.insert!()
     end
 
-    defp participant!(room, user, joined_at, left_at) do
+    defp participant!(room, user, joined_at, left_at, metadata \\ %{}) do
       %Participant{}
       |> Participant.changeset(%{
         room_id: room.id,
         user_id: user.id,
         display_name: user.name,
         joined_at: joined_at,
-        left_at: left_at
+        left_at: left_at,
+        metadata: metadata
       })
       |> Repo.insert!()
     end
@@ -646,7 +647,12 @@ defmodule Platform.Meetings.DmCallStartTest do
     test "leaves alone a call that still has an active participant", ctx do
       grace = DmCall.stale_grace_seconds()
       call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
-      participant!(ctx.room, ctx.alice, ago(grace + 600), nil)
+
+      # LiveKit-confirmed: an unconfirmed row this old is a ghost (see
+      # "ghost human rows").
+      participant!(ctx.room, ctx.alice, ago(grace + 600), nil, %{
+        "livekit_seen_at" => DateTime.to_iso8601(ago(grace + 590))
+      })
 
       assert Meetings.end_stale_dm_calls() == 0
       assert status(call) == "live"
@@ -717,6 +723,229 @@ defmodule Platform.Meetings.DmCallStartTest do
 
       assert {:noreply, nil} = CompletionSweeper.handle_info(:tick, nil)
       assert status(call) == "ended"
+    end
+  end
+
+  # ── Ghost human rows (task 01a28136) ─────────────────────────────────────
+  #
+  # A human row `join_for_user/3` wrote whose client never connected stays
+  # un-left. It counts as "in the call" only while LiveKit confirmed it
+  # (`metadata["livekit_seen_at"]`, stamped by the `participant_joined`
+  # webhook) or it is younger than `DmCall.unconfirmed_row_cap_seconds/0`.
+
+  describe "ghost human rows" do
+    defp webhook_joined!(space, identity, name, sid) do
+      {:ok, room} = Meetings.ensure_room(space.id)
+
+      conn =
+        PlatformWeb.LivekitWebhookController.handle(Phoenix.ConnTest.build_conn(), %{
+          "event" => "participant_joined",
+          "room" => %{"name" => room.livekit_room_name, "sid" => "RM_test"},
+          "participant" => %{"identity" => identity, "name" => name, "sid" => sid}
+        })
+
+      conn
+    end
+
+    defp user_rows(space, user) do
+      Repo.all(
+        from(p in Participant,
+          join: r in Meetings.Room,
+          on: r.id == p.room_id,
+          where: r.space_id == ^space.id and p.user_id == ^user.id and is_nil(p.left_at)
+        )
+      )
+    end
+
+    defp backdate!(%Participant{} = row, seconds_ago) do
+      row
+      |> Ecto.Changeset.change(joined_at: DateTime.add(DateTime.utc_now(), -seconds_ago, :second))
+      |> Repo.update!()
+    end
+
+    defp seen_at(%Participant{metadata: metadata}), do: (metadata || %{})["livekit_seen_at"]
+
+    test "an un-left unconfirmed human row older than the cap does not block a new ringing call",
+         ctx do
+      join!(ctx.dm, ctx.alice)
+      [first] = dm_calls(ctx.dm)
+      _ = drain()
+
+      # A's client never connected: no webhook, no leave, row older than the cap.
+      [ghost] = user_rows(ctx.dm, ctx.alice)
+      assert seen_at(ghost) == nil
+      backdate!(ghost, DmCall.unconfirmed_row_cap_seconds() + 30)
+
+      join!(ctx.dm, ctx.alice)
+
+      assert [old, new] = dm_calls(ctx.dm)
+      assert old.id == first.id
+      assert old.status == "ended"
+      assert new.status == "live"
+      assert [ring] = rings_for(new.id)
+      assert ring.user_id == ctx.bob.id
+      assert [{bob_id, payload}] = voip(drain())
+      assert bob_id == ctx.bob.id
+      assert payload["meeting_id"] == new.id
+    end
+
+    test "a reused participant row gets a fresh joined_at, so B's answer does not end the caller's new call",
+         ctx do
+      join!(ctx.dm, ctx.alice)
+      _ = drain()
+      [ghost] = user_rows(ctx.dm, ctx.alice)
+      backdate!(ghost, DmCall.unconfirmed_row_cap_seconds() + 30)
+
+      # A presses call again: the ghost call ends, a new one rings B, and A's
+      # un-left row is reused with a fresh joined_at.
+      join!(ctx.dm, ctx.alice)
+      assert [_old, new] = dm_calls(ctx.dm)
+      assert new.status == "live"
+      [reused] = user_rows(ctx.dm, ctx.alice)
+      assert reused.id == ghost.id
+
+      assert DateTime.diff(DateTime.utc_now(), reused.joined_at) <
+               DmCall.unconfirmed_row_cap_seconds()
+
+      _ = drain()
+
+      # B answers before any webhook confirms A's row.
+      join!(ctx.dm, ctx.bob)
+
+      assert [_old, %Meeting{id: id, status: "live"}] = dm_calls(ctx.dm)
+      assert id == new.id
+      refute Enum.any?(rings_for(new.id), &(&1.user_id == ctx.alice.id))
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+    end
+
+    test "a fresh unconfirmed human row still counts: the join reuses and rings nobody", ctx do
+      join!(ctx.dm, ctx.alice)
+      [call] = dm_calls(ctx.dm)
+      rings_before = rings_for(call.id)
+      _ = drain()
+
+      [row] = user_rows(ctx.dm, ctx.alice)
+      assert seen_at(row) == nil
+
+      join!(ctx.dm, ctx.bob)
+
+      assert [%Meeting{id: id, status: "live"}] = dm_calls(ctx.dm)
+      assert id == call.id
+      assert rings_for(call.id) == rings_before
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+    end
+
+    test "a LiveKit-confirmed human row older than the cap still counts", ctx do
+      join!(ctx.dm, ctx.alice)
+      [call] = dm_calls(ctx.dm)
+      rings_before = rings_for(call.id)
+      _ = drain()
+
+      webhook_joined!(ctx.dm, "user:" <> ctx.alice.id, ctx.alice.name, "PA_alice")
+      [row] = user_rows(ctx.dm, ctx.alice)
+      assert is_binary(seen_at(row))
+      backdate!(row, DmCall.unconfirmed_row_cap_seconds() + 30)
+
+      join!(ctx.dm, ctx.bob)
+
+      assert [%Meeting{id: id, status: "live"}] = dm_calls(ctx.dm)
+      assert id == call.id
+      assert rings_for(call.id) == rings_before
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+    end
+
+    test "end_stale ends a call whose only un-left human row is an old unconfirmed ghost", ctx do
+      grace = DmCall.stale_grace_seconds()
+      started = DateTime.add(DateTime.utc_now(), -(grace + 600), :second)
+      {:ok, room} = Meetings.ensure_room(ctx.dm.id)
+
+      call =
+        %Meeting{}
+        |> Meeting.dm_call_changeset(%{
+          chat_space_id: ctx.dm.id,
+          name: "Call with someone",
+          livekit_room_name: "meeting-#{Ecto.UUID.generate()}",
+          status: "live",
+          started_at: started,
+          started_by_user_id: ctx.alice.id
+        })
+        |> Repo.insert!()
+
+      ghost =
+        %Participant{}
+        |> Participant.changeset(%{
+          room_id: room.id,
+          user_id: ctx.alice.id,
+          display_name: ctx.alice.name,
+          joined_at: started
+        })
+        |> Repo.insert!()
+
+      assert Meetings.end_stale_dm_calls() == 1
+      assert Repo.reload!(call).status == "ended"
+      # The cap decides "in the call"; it never stamps a human row left.
+      assert %Participant{left_at: nil} = Repo.reload!(ghost)
+    end
+
+    test "a native joiner's participant_joined webhook stamps the same row a web joiner's does",
+         ctx do
+      # Web: A presses call in the browser.
+      join!(ctx.dm, ctx.alice)
+      [call] = dm_calls(ctx.dm)
+      [alice_row] = user_rows(ctx.dm, ctx.alice)
+
+      # Native: B answers in the iOS app (`/api/app/meetings/:id/join`).
+      assert {:ok, %{identity: native_identity}} =
+               Platform.Mobile.NativeCall.join(ctx.bob, call.id)
+
+      [bob_row] = user_rows(ctx.dm, ctx.bob)
+      assert seen_at(alice_row) == nil
+      assert seen_at(bob_row) == nil
+
+      # Each connection's webhook stamps the row its join wrote, no new row.
+      webhook_joined!(ctx.dm, "user:" <> ctx.alice.id, ctx.alice.name, "PA_web")
+      webhook_joined!(ctx.dm, native_identity, ctx.bob.name, "PA_native")
+
+      assert [%Participant{id: alice_id} = alice_after] = user_rows(ctx.dm, ctx.alice)
+      assert alice_id == alice_row.id
+      assert is_binary(seen_at(alice_after))
+
+      assert [%Participant{id: bob_id} = bob_after] = user_rows(ctx.dm, ctx.bob)
+      assert bob_id == bob_row.id
+      assert is_binary(seen_at(bob_after))
+
+      # The native app's video-only companion connection is not the person's
+      # row: it writes and stamps nothing.
+      webhook_joined!(ctx.dm, Meetings.companion_identity(ctx.bob.id), ctx.bob.name, "PA_video")
+      assert [%Participant{id: ^bob_id}] = user_rows(ctx.dm, ctx.bob)
+    end
+
+    test "a reconnect re-upsert merges metadata: the LiveKit stamp survives", ctx do
+      join!(ctx.dm, ctx.alice)
+      webhook_joined!(ctx.dm, "user:" <> ctx.alice.id, ctx.alice.name, "PA_first")
+      [row] = user_rows(ctx.dm, ctx.alice)
+      stamp = seen_at(row)
+      assert is_binary(stamp)
+
+      # LiveKit re-fires participant_joined for a new session of the same identity.
+      webhook_joined!(ctx.dm, "user:" <> ctx.alice.id, ctx.alice.name, "PA_second")
+      assert [%Participant{id: id} = after_reconnect] = user_rows(ctx.dm, ctx.alice)
+      assert id == row.id
+      assert after_reconnect.metadata["sid"] == "PA_second"
+      assert seen_at(after_reconnect) == stamp
+
+      # The web-to-native hand-off re-upserts through join_for_user/3, which
+      # carries no stamp of its own.
+      join!(ctx.dm, ctx.alice)
+      assert [%Participant{id: ^id} = after_handoff] = user_rows(ctx.dm, ctx.alice)
+      assert seen_at(after_handoff) == stamp
+      assert after_handoff.metadata["identity"] == "user:" <> ctx.alice.id
     end
   end
 end
