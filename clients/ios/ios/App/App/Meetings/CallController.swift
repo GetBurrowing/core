@@ -39,6 +39,12 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     /// the ended screen until Done; "Open full meeting" hides it while the
     /// call keeps the audio.
     @Published private(set) var presented = false
+    /// "Open chat" / "Open full meeting" hid the screen on purpose, so
+    /// becoming active again (Control Center, the notification shade) must
+    /// not bring it back. Cleared by an explicit return: Recents, the Lock
+    /// Screen Burrow button or the app switcher (`enteredForeground()`), a
+    /// ring banner (`show()`), or a new call (task 01a28136).
+    @Published private(set) var hiddenByUser = false
     /// The call's duration when it ended, for the ended screen.
     @Published private(set) var endedElapsed: TimeInterval?
 
@@ -66,7 +72,15 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     private let callKit = CXCallController()
     /// CallKit has activated the audio session (an answered ring can
     /// activate it before the join returns).
-    private var audioActive = false
+    private(set) var audioActive = false
+    /// The CallKit call whose audio session CallKit last activated. CallKit's
+    /// activate/deactivate callbacks carry no call, so a deactivation that
+    /// arrives after that call ended (and a new one began) is told apart by
+    /// this (task 01a28136).
+    private var audioSessionCall: UUID?
+    /// One per call attempt (`beginCall`): an async failure from an earlier
+    /// attempt, even of the same meeting (Try again), must not end this one.
+    private var attempt = UUID()
     /// Whether the call should play through the loudspeaker when no headset,
     /// Bluetooth device or car is connected. On by default for every call;
     /// the page's Speaker button, the native route picker and Control
@@ -154,12 +168,8 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     @discardableResult
     func start(host: String, meetingID: String, donates: Bool = true, ifOver: (() -> Void)? = nil) -> StartOutcome {
         if let current = self.meetingID { return current == meetingID ? .alreadyInCall : .busy }
-        self.meetingID = meetingID
-        self.host = host
-        lastHost = host
-        endedElapsed = nil
-        presented = true
-        state = CallState.reduce(CallState(), .startConnecting(meetingName: nil))
+        beginCall(meetingID: meetingID, host: host)
+        let attempt = self.attempt
         Task {
             do {
                 let join = try await api.join(host: host, meetingID: meetingID)
@@ -167,6 +177,9 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
                 begin(join)
                 if donates { Self.donateJoin(join, host: host) }
             } catch MeetingAPI.Failure.meetingOver {
+                // A failure for a call that is no longer the current one
+                // (left, switched, Try again) ends nothing.
+                guard self.attempt == attempt else { return }
                 finish(.meetingOver, callLeave: false)
                 if let ifOver {
                     dismissEnded()
@@ -174,6 +187,7 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
                 }
             } catch {
                 Self.log.error("meeting join refused meeting=\(meetingID, privacy: .public)")
+                guard self.attempt == attempt else { return }
                 finish(.failed, callLeave: false)
             }
         }
@@ -245,15 +259,31 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     /// for a DM call ("Open chat") open its chat page instead, as a DM call
     /// has no meeting page. The native call keeps the audio; a meeting
     /// page's own join is a no-op.
-    func openFullMeeting() {
+    func openCallPage() {
         presented = false
+        if meetingID != nil { hiddenByUser = true }
         if let host = lastHost, let path = fullPagePath { openWeb?(host, path) }
     }
 
-    /// The Lock Screen Burrow button or a Recents tap brings the app back:
-    /// show the screen again while a call exists.
+    /// The app became active with a call up: show the screen again, unless
+    /// the person hid it with "Open chat" (`hiddenByUser`).
     func reopen() {
+        guard !hiddenByUser else { return }
         if meetingID != nil { presented = true }
+    }
+
+    /// The app came back from the background (the Lock Screen Burrow
+    /// button, the app switcher): an explicit return, so the next
+    /// `reopen()` shows the call again. Control Center and the
+    /// notification shade never background the app.
+    func enteredForeground() {
+        hiddenByUser = false
+    }
+
+    /// Shows the screen whatever hid it (a ring banner must be seen).
+    func show() {
+        hiddenByUser = false
+        reopen()
     }
 
     /// Done on the ended screen.
@@ -289,13 +319,11 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     /// audio session is activated here, as stage 3's fallback does).
     func answerRing(host: String, meetingID: String, callUUID uuid: UUID?, completion: @escaping (Bool) -> Void) {
         guard self.meetingID == nil else { return completion(false) }
-        self.meetingID = meetingID
-        self.host = host
-        lastHost = host
-        endedElapsed = nil
-        presented = true
+        beginCall(meetingID: meetingID, host: host)
         callUUID = uuid
-        state = CallState.reduce(CallState(), .startConnecting(meetingName: nil))
+        // CallKit can activate an answered ring's audio before we know the
+        // call: that activation is this call's.
+        if audioActive, audioSessionCall == nil { audioSessionCall = uuid }
         Task {
             do {
                 let join = try await api.join(host: host, meetingID: meetingID)
@@ -343,7 +371,7 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     func rejoinFromRecents(handle: String) {
         guard let recent = RecentCalls.lookup(handle: handle) else { return }
         if let current = meetingID {
-            if current == recent.meetingID { presented = true }
+            if current == recent.meetingID { show() }
             return
         }
         start(host: recent.host, meetingID: recent.meetingID) { [weak self] in
@@ -364,9 +392,7 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
         func startProbe(url: String, token: String, roomName: String, meetingName: String, useCallKit: Bool = true) {
             guard meetingID == nil else { return }
             probeSkipsCallKit = !useCallKit
-            meetingID = "probe"
-            presented = true
-            state = CallState.reduce(CallState(), .startConnecting(meetingName: nil))
+            beginCall(meetingID: "probe", host: nil)
             let join = MeetingJoin(
                 token: token, url: url, roomName: roomName, identity: "probe",
                 meeting: .init(id: "probe", slug: "probe", name: meetingName, spaceID: "probe", status: "live"))
@@ -374,7 +400,33 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
         }
     #endif
 
+    #if DEBUG
+        /// Tests only (task 01a28136 stage 2): a call without a join.
+        func setCallForTesting(meetingID: String?, callUUID: UUID?) {
+            self.meetingID = meetingID
+            self.callUUID = callUUID
+        }
+
+        func endCallForTesting() {
+            finish(.local, callLeave: false)
+        }
+    #endif
+
     // MARK: Lifecycle
+
+    /// What every new call (start, an answered ring, the probe) begins with.
+    private func beginCall(meetingID: String, host: String?) {
+        self.meetingID = meetingID
+        if let host {
+            self.host = host
+            lastHost = host
+        }
+        attempt = UUID()
+        endedElapsed = nil
+        presented = true
+        hiddenByUser = false
+        state = CallState.reduce(CallState(), .startConnecting(meetingName: nil))
+    }
 
     /// The session, observers and clock for a join, before connecting.
     private func prepare(_ join: MeetingJoin) {
@@ -391,7 +443,7 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
 
     /// What the last call's pages are, for "Open full meeting" / "Open
     /// chat" and "Open the space". Internal so the tests can drive
-    /// `openFullMeeting()` without a LiveKit session.
+    /// `openCallPage()` without a LiveKit session.
     func remember(_ meeting: MeetingJoin.Meeting, host: String? = nil) {
         if let host { lastHost = host }
         meetingSlug = meeting.slug
@@ -436,6 +488,7 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
 
     private func connect(reportingTo uuid: UUID?) {
         guard let session else { return }
+        let attempt = self.attempt
         Task {
             do {
                 try await session.connect(defaultURL: nil)
@@ -445,6 +498,7 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
             } catch {
                 Self.log.error("meeting connect failed kind=\(String(describing: type(of: error)), privacy: .public) code=\((error as NSError).code)")
                 if let uuid { provider.reportCall(with: uuid, endedAt: Date(), reason: .failed) }
+                guard self.attempt == attempt else { return }
                 finish(.failed, callLeave: true)
             }
         }
@@ -507,6 +561,10 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
         self.callUUID = nil
         self.host = nil
         self.meetingID = nil
+        // CallKit deactivates the ended call's session on its own;
+        // `audioSessionCall` keeps naming it so that late callback is known.
+        audioActive = false
+        hiddenByUser = false
         onCallEnded?(meetingID)
         if let next = pendingSwitch {
             pendingSwitch = nil
@@ -716,20 +774,47 @@ extension CallController: CXProviderDelegate {
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         Task { @MainActor in
             Self.log.info("callkit audio session activated")
-            MeetingTrace.append("callkit didActivate session=\(self.session != nil)")
-            self.audioActive = true
-            self.session?.audioActivated()
-            // The session is live now; an override set before activation
-            // does not stick.
-            if self.meetingID != nil { self.applyAudioRoute() }
+            self.audioSessionActivated()
         }
     }
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        Task { @MainActor in
-            MeetingTrace.append("callkit didDeactivate session=\(self.session != nil)")
-            self.audioActive = false
-            self.session?.audioDeactivated()
+        Task { @MainActor in self.audioSessionDeactivated() }
+    }
+}
+
+extension CallController {
+    /// CallKit activated the audio session. Recorded even with no call yet
+    /// (an answered ring activates before `answerRing` runs); the session
+    /// and route are touched only for a current call. Returns whether a
+    /// current call took it.
+    @discardableResult
+    func audioSessionActivated() -> Bool {
+        MeetingTrace.append("callkit didActivate session=\(session != nil)")
+        audioActive = true
+        audioSessionCall = callUUID
+        guard meetingID != nil else { return false }
+        session?.audioActivated()
+        // The session is live now; an override set before activation
+        // does not stick.
+        applyAudioRoute()
+        return true
+    }
+
+    /// CallKit deactivated the audio session. A deactivation for an ENDED
+    /// call's session that lands after a new call began is ignored: it
+    /// would turn the new call's engine off. Returns whether it applied.
+    @discardableResult
+    func audioSessionDeactivated() -> Bool {
+        MeetingTrace.append("callkit didDeactivate session=\(session != nil)")
+        let owner = audioSessionCall
+        audioSessionCall = nil
+        guard owner == callUUID else {
+            MeetingTrace.append("callkit didDeactivate ignored: an ended call's session")
+            return false
         }
+        audioActive = false
+        session?.audioDeactivated()
+        return true
     }
 }

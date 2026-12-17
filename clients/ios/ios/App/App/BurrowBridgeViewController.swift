@@ -24,6 +24,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private var callScreen: UIViewController?
     private var callObservation: AnyCancellable?
     private var activeObservation: NSObjectProtocol?
+    private var foregroundObservation: NSObjectProtocol?
     private var incomingObservation: AnyCancellable?
     private var incomingPrompt: UIViewController?
     private(set) var currentInstall: Install?
@@ -255,6 +256,14 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         CallController.shared.openWeb = { [weak self] host, path in
             self?.openCallPage(host: host, path: path)
         }
+        // Back from the background (the Lock Screen Burrow button, the app
+        // switcher): an explicit return, so a call hidden with "Open chat"
+        // shows again. Control Center does not background the app.
+        foregroundObservation = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in CallController.shared.enteredForeground() }
+        }
         // Back in the app (the Lock Screen Burrow button, Recents) with a
         // call up: show the call again.
         activeObservation = NotificationCenter.default.addObserver(
@@ -356,6 +365,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
         WebLoadLog.logger.notice("recovery replacing Capacitor shell")
         if let activeObservation { NotificationCenter.default.removeObserver(activeObservation) }
+        if let foregroundObservation { NotificationCenter.default.removeObserver(foregroundObservation) }
+        foregroundObservation = nil
         if let badgesObservation { NotificationCenter.default.removeObserver(badgesObservation) }
         activeObservation = nil
         badgesObservation = nil
