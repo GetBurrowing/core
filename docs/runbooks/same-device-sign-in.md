@@ -50,6 +50,18 @@ configure an SMTP relay, enroll devices, migrate identities or modify an
 external provider. Verify both the web and native app flows on an install
 before advertising it as ready for new users.
 
+Hosted installs: the sender can also arrive over the vendor's link
+(`Platform.Hosting.CloudLink`), so an existing hosted install picks it up after
+its normal Core update with no work on the server. The vendor runs the sending
+account (Amazon SES) and sets up one SMTP credential per install; the install
+holds it in one encrypted vault row (`hosting.system_mail`) and sends straight
+to the provider, so mail keeps going while the vendor's service is down. The
+`SYSTEM_SMTP_*` env above, when set, always wins, and an install with no link
+(self-hosted) never reads that row. Whoever operates the sending account can
+see that mail is sent from the install (at least sending volumes, bounces and
+complaints), so tell install owners that the vendor can see that sign-in and
+invite mail is being sent.
+
 On an install without SMTP, the first-time screen also accepts a pasted
 invitation/sign-in link. It recognises only the primary install's signed
 `/auth/link?token=...` or `/auth/handover?code=...`, or the configured provider's
