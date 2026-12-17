@@ -669,18 +669,24 @@ defmodule Platform.Federation do
       with {:ok, org_id} <- resolve_provision_org(owner_user_id, scope, opts),
            agent_attrs = put_provision_org(agent_attrs, org_id),
            roster = provision_roster(org_id, Keyword.get(opts, :roster, :org_channels)),
-           :ok <- detach_previous_runtimes(agent_attrs),
+           {:ok, detached} <- detach_previous_runtimes(agent_attrs),
            {:ok, runtime} <- register_runtime(owner_user_id, runtime_attrs),
            {:ok, agent} <- link_agent(runtime, agent_attrs, roster: roster, org_id: org_id),
            {:ok, runtime, raw_token} <- activate_runtime(runtime) do
-        {agent, %{runtime | agent_id: agent.id}, raw_token}
+        {agent, %{runtime | agent_id: agent.id}, raw_token, detached}
       else
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
     |> case do
-      {:ok, {agent, runtime, raw_token}} -> {:ok, agent, runtime, raw_token}
-      {:error, reason} -> {:error, reason}
+      {:ok, {agent, runtime, raw_token, detached}} ->
+        # Inside an outer transaction this runs before that commits; the
+        # disconnect is best-effort and the revoked token refuses a reconnect.
+        finalize_revoked_runtimes(detached, reason: "runtime_replaced")
+        {:ok, agent, runtime, raw_token}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -750,20 +756,20 @@ defmodule Platform.Federation do
     |> bound_runtimes_query()
     |> lock("FOR UPDATE")
     |> Repo.all()
-    |> Enum.reduce_while(:ok, fn runtime, :ok ->
+    |> Enum.reduce_while({:ok, []}, fn runtime, {:ok, acc} ->
       metadata =
         (runtime.metadata || %{})
         |> Map.put("revoked_agent_id", agent_id)
         |> Map.put("revoked_at", revoked_at)
 
       case runtime |> revoke_changeset(%{agent_id: nil, metadata: metadata}) |> Repo.update() do
-        {:ok, _} -> {:cont, :ok}
+        {:ok, revoked} -> {:cont, {:ok, [revoked | acc]}}
         {:error, changeset} -> {:halt, {:error, changeset}}
       end
     end)
   end
 
-  defp detach_previous_runtimes(_new_agent_attrs), do: :ok
+  defp detach_previous_runtimes(_new_agent_attrs), do: {:ok, []}
 
   # An existing agent's org is set by `link_agent/3` (`:org_id`), and only
   # when it has none.
