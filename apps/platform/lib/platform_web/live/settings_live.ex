@@ -152,6 +152,11 @@ defmodule PlatformWeb.SettingsLive do
   @admin_rows [
     %{label: "Access", path: "/access", view: PlatformWeb.AccessLive},
     %{
+      label: "Adding agents",
+      path: "/admin/agents-settings",
+      view: PlatformWeb.AdminAgentsSettingsLive
+    },
+    %{
       label: "Agent federation",
       path: "/admin/federation",
       view: PlatformWeb.AdminFederationLive

@@ -622,15 +622,27 @@ defmodule Platform.Federation do
       joins none. When no org resolves, the roster is `:none` whatever was
       asked (fail closed): an agent with no org is never placed in a
       channel at creation.
+
+  A `%Scope{}` caller must pass `Platform.Access.Agents.may_add?/1`: one
+  who may not federate gets `{:error, :unauthorized}`, and a member refused
+  only by the install's "Admins only" setting (`Platform.Agents.AddPolicy`)
+  gets `{:error, :adding_restricted}`. The binary-owner clause is the
+  system path (support sessions) and is not gated by the setting.
   """
   @spec provision_agent_runtime(binary() | Scope.t(), map(), map(), keyword()) ::
           {:ok, Agent.t(), AgentRuntime.t(), String.t()} | {:error, term()}
   def provision_agent_runtime(%Scope{} = scope, agent_attrs, runtime_attrs, opts)
       when is_list(opts) do
     cond do
-      not (Agents.may_federate?(scope) and
-               match?(%{id: id} when is_binary(id), scope.actor)) ->
+      not (Agents.may_federate?(scope) and match?(%{id: id} when is_binary(id), scope.actor)) ->
         {:error, :unauthorized}
+
+      # The install's "who can add agents" setting (`Platform.Agents.AddPolicy`):
+      # under "admins" a member who may federate is still refused here, so
+      # every Scope caller (Control Center federate, `NativeAgents.create/3`)
+      # is gated whatever its UI showed.
+      not Agents.may_add?(scope) ->
+        {:error, :adding_restricted}
 
       # Connecting a saved agent makes the actor its owner, so only someone
       # who already manages it may (an ownerless agent needs
