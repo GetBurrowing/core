@@ -64,7 +64,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooksMicFailedTest do
     # Each name gets its own line; an unknown one gets the generic line,
     # never the browser's message.
     for {name, line} <- [
-          {"NotAllowedError", "Microphone access is off for this site, so others can't hear you."},
+          {"NotAllowedError",
+           "Microphone access is off for this site, so others can't hear you."},
           {"NotFoundError", "No microphone found, so others can't hear you."},
           {"SomethingElse", "Your microphone didn't start, so others can't hear you."}
         ] do
