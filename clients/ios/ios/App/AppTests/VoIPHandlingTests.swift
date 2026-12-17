@@ -81,6 +81,8 @@ final class VoIPHandlingTests: XCTestCase {
     private var server: FakeServer!
     private var center: RingCenter!
     private var scheduled: [(TimeInterval, () -> Void)] = []
+    private var polls: [(TimeInterval, () -> Void)] = []
+    private var pollCancels = 0
     private var invites: [RingInvite] = []
     private var busy = false
     private var joins: [(String, String, UUID?)] = []
@@ -103,6 +105,10 @@ final class VoIPHandlingTests: XCTestCase {
         center.schedule = { [unowned self] after, work in
             self.scheduled.append((after, work))
             return {}
+        }
+        center.schedulePoll = { [unowned self] after, work in
+            self.polls.append((after, work))
+            return { self.pollCancels += 1 }
         }
         center.systemEndsIncomingCalls = false
         center.showIncoming = { [unowned self] invite, _ in self.prompts.append("show:\(invite.ringID)") }
@@ -348,6 +354,108 @@ final class VoIPHandlingTests: XCTestCase {
         push(payload())
         await center.settle()
         XCTAssertEqual(reporter.ended.map(\.1), [.remoteEnded])
+    }
+
+    // MARK: Cancel push, poll, failed answer (task 01a28136)
+
+    private func cancelPayload(_ ringID: String) -> [AnyHashable: Any] {
+        ["type": "ring_cancel", "ring_id": ringID, "meeting_id": "m1", "install_host": "burrow.example.com"]
+    }
+
+    func testRingCancelPushEndsKnownRingRemoteEnded() async {
+        push(payload())
+        await center.settle()
+        push(cancelPayload(ringID))
+        await center.settle()
+        XCTAssertEqual(reporter.ended.map(\.0), [uuid])
+        XCTAssertEqual(reporter.ended.map(\.1), [.remoteEnded])
+        XCTAssertEqual(center.phase(of: uuid), .ended)
+        XCTAssertEqual(server.statusCalls, 1, "the cancel push asks the server nothing")
+        XCTAssertGreaterThanOrEqual(pollCancels, 1, "the poll stops with the ring")
+    }
+
+    func testRingCancelPushForUnknownRingReportsAndEnds() async {
+        let other = "01a111f0-0000-7000-8000-0000000000ff"
+        let otherUUID = UUID(uuidString: other)!
+        push(cancelPayload(other))
+        await center.settle()
+        XCTAssertEqual(reporter.reported.map(\.0), [otherUUID], "PushKit's rule: the push reported a call")
+        XCTAssertEqual(reporter.ended.map(\.0), [otherUUID])
+        XCTAssertEqual(reporter.ended.map(\.1), [.remoteEnded])
+        XCTAssertTrue(reporter.active.isEmpty, "no call is left on screen")
+        XCTAssertEqual(server.statusCalls, 0)
+        XCTAssertTrue(server.transitions.isEmpty)
+    }
+
+    func testRingCancelAfterPollEndedStillReportsACall() async {
+        push(payload())
+        await center.settle()
+        server.status = RingStatus(id: ringID, state: "over", meetingID: "m1", meetingStatus: "ended", spaceID: "s1")
+        XCTAssertEqual(polls.count, 1)
+        guard polls.count == 1 else { return }
+        polls[0].1()
+        await center.settle()
+        XCTAssertEqual(reporter.ended.map(\.1), [.remoteEnded], "the poll ended it first")
+        push(cancelPayload(ringID))
+        await center.settle()
+        XCTAssertEqual(reporter.reported.map(\.0), [uuid, uuid], "the late cancel push still reported a call")
+        XCTAssertEqual(reporter.ended.map(\.1), [.remoteEnded, .remoteEnded], "and ended it at once")
+        XCTAssertTrue(reporter.active.isEmpty)
+    }
+
+    func testPollSeesAnsweredEndsAnsweredElsewhere() async {
+        push(payload())
+        await center.settle()
+        XCTAssertEqual(polls.map(\.0), [3])
+        guard polls.count == 1 else { return }
+        server.status = RingStatus(id: ringID, state: "answered", meetingID: "m1", meetingStatus: "live", spaceID: "s1")
+        polls[0].1()
+        await center.settle()
+        XCTAssertEqual(reporter.ended.map(\.1), [.answeredElsewhere])
+        XCTAssertEqual(center.phase(of: uuid), .ended)
+        XCTAssertEqual(polls.count, 1, "no poll after the ring ended")
+        XCTAssertTrue(server.transitions.isEmpty, "nothing posted for a ring answered elsewhere")
+    }
+
+    func testPollSeesOverEndsRemoteEnded() async {
+        push(payload())
+        await center.settle()
+        XCTAssertEqual(polls.count, 1)
+        guard polls.count == 1 else { return }
+        polls[0].1()
+        await center.settle()
+        XCTAssertTrue(reporter.ended.isEmpty, "still ringing on the server: keeps ringing")
+        XCTAssertEqual(polls.map(\.0), [3, 3], "and polls again")
+        guard polls.count == 2 else { return }
+        server.status = RingStatus(id: ringID, state: "missed", meetingID: "m1", meetingStatus: "ended", spaceID: "s1")
+        polls[1].1()
+        await center.settle()
+        XCTAssertEqual(reporter.ended.map(\.1), [.remoteEnded])
+        XCTAssertEqual(polls.count, 2)
+    }
+
+    func testRefusedAnswerReportsEndedFailed() async {
+        server.refuse = [.answer]
+        push(payload())
+        await center.settle()
+        var fulfilled: Bool?
+        center.answer(uuid) { fulfilled = $0 }
+        await center.settle()
+        XCTAssertEqual(fulfilled, false)
+        XCTAssertEqual(reporter.ended.map(\.0), [uuid])
+        XCTAssertEqual(reporter.ended.map(\.1), [.failed], "CallKit is told the call ended")
+        XCTAssertEqual(center.phase(of: uuid), .ended)
+        XCTAssertTrue(joins.isEmpty)
+    }
+
+    func testAFailedJoinAfterAnswerReportsEndedFailed() async {
+        joinResult = false
+        push(payload())
+        await center.settle()
+        center.answer(uuid) { _ in }
+        await center.settle()
+        XCTAssertEqual(reporter.ended.map(\.1), [.failed])
+        XCTAssertEqual(center.phase(of: uuid), .ended)
     }
 
     // MARK: Decline, timeout, answer
