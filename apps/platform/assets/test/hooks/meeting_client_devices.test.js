@@ -6,6 +6,7 @@ import {
   NAMESPACE,
   DEVICE_FALLBACK_EVENT,
   ACTIVE_DEVICE_EVENT,
+  AUDIO_PLAYBACK_EVENT,
   activeRoom,
   getPreference,
   selectDevice,
@@ -174,7 +175,7 @@ beforeEach(() => {
     __livekitRoom: null,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   })
-  for (const name of [DEVICE_FALLBACK_EVENT, ACTIVE_DEVICE_EVENT]) {
+  for (const name of [DEVICE_FALLBACK_EVENT, ACTIVE_DEVICE_EVENT, AUDIO_PLAYBACK_EVENT]) {
     win.addEventListener(name, (e) => events.push([name, e.detail]))
   }
   vi.stubGlobal("window", win)
@@ -620,5 +621,86 @@ describe("the strap when nobody picked a device and the join announced nothing (
     await settle()
 
     expect(straps()).toEqual([STRAP])
+  })
+})
+
+// Task 01a28136 stage 2. A virtual input the join would fall to WITHOUT the
+// person choosing it (the OS default set to a loopback, say) publishes
+// silence, so the join takes the first real input and says so. A virtual
+// input the person picked (a noise filter, a loopback on purpose) is theirs.
+describe("virtual microphones at join", () => {
+  const VIRTUAL_DEFAULT = [
+    { kind: "audioinput", deviceId: "default", label: "Default - BlackHole 2ch (Virtual)" },
+    { kind: "audioinput", deviceId: "bh-1", label: "BlackHole 2ch (Virtual)" },
+    { kind: "audioinput", deviceId: "mbp-1", label: "MacBook Pro Microphone" },
+  ]
+
+  const skips = () =>
+    events.filter(([name, d]) => name === DEVICE_FALLBACK_EVENT && d.reason === "virtual")
+
+  it("join skips a virtual default mic", async () => {
+    devices = [...VIRTUAL_DEFAULT, ...CAMS]
+    await buildHook()._join({ ...PAYLOAD, mic_enabled: true, camera_enabled: false })
+    expect(livekitFake.created[0].opts.audioCaptureDefaults).toEqual({ deviceId: "mbp-1" })
+    expect(skips().map(([, d]) => d)).toEqual([
+      {
+        kind: "audioinput",
+        fromLabel: "BlackHole 2ch (Virtual)",
+        toLabel: "MacBook Pro Microphone",
+        reason: "virtual",
+        surface: "meeting",
+      },
+    ])
+  })
+
+  it("an explicitly chosen virtual mic is still used", async () => {
+    devices = [...VIRTUAL_DEFAULT, ...CAMS]
+    ClientState.set(NAMESPACE, "audioinput", { deviceId: "bh-1", label: "BlackHole 2ch (Virtual)" })
+    await buildHook()._join({ ...PAYLOAD, mic_enabled: true, camera_enabled: false })
+    expect(livekitFake.created[0].opts.audioCaptureDefaults).toEqual({ deviceId: "bh-1" })
+    expect(skips()).toEqual([])
+  })
+
+  it("only virtual inputs: the virtual default is used, with no notice", async () => {
+    devices = [...VIRTUAL_DEFAULT.slice(0, 2), ...CAMS]
+    await buildHook()._join({ ...PAYLOAD, mic_enabled: true, camera_enabled: false })
+    expect(livekitFake.created[0].opts.audioCaptureDefaults).toBeUndefined()
+    expect(skips()).toEqual([])
+  })
+})
+
+describe("the call's sound blocked by autoplay", () => {
+  it("AudioPlaybackStatusChanged announces blocked playback and the next gesture calls startAudio", async () => {
+    const listeners = new Map()
+    vi.stubGlobal("document", {
+      createElement: () => fakeNode(),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type, fn) => {
+        if (listeners.get(type) === fn) listeners.delete(type)
+      },
+      dispatchEvent: () => true,
+      body: fakeNode(),
+    })
+    await buildHook()._join({ ...PAYLOAD, mic_enabled: false, camera_enabled: false })
+    const room = livekitFake.created[0]
+    room.startAudio = vi.fn(() => Promise.resolve())
+    const playback = () => events.filter(([name]) => name === AUDIO_PLAYBACK_EVENT).map(([, d]) => d)
+
+    room.canPlaybackAudio = false
+    room.emit(RoomEvent.AudioPlaybackStatusChanged, false)
+    expect(playback()).toEqual([{ blocked: true, surface: "meeting" }])
+
+    listeners.get("keydown")({ type: "keydown", key: "Escape" })
+    expect(room.startAudio).not.toHaveBeenCalled()
+    listeners.get("pointerdown")({ type: "pointerdown" })
+    expect(room.startAudio).toHaveBeenCalledTimes(1)
+
+    room.canPlaybackAudio = true
+    room.emit(RoomEvent.AudioPlaybackStatusChanged, true)
+    expect(playback()[1]).toEqual({ blocked: false, surface: "meeting" })
+    expect(listeners.has("pointerdown")).toBe(false)
   })
 })

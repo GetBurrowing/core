@@ -17,6 +17,8 @@ import {
   refreshDevices,
   registerRoom,
   roomDefaults,
+  announceAudioPlayback,
+  announceVirtualSkip,
   seedInUse,
   unregisterRoom,
 } from "../lib/media_devices"
@@ -880,6 +882,10 @@ const MeetingClient = {
         console.warn("[MeetingClient] device fallback failed", err && err.message),
       )
     })
+    // The call's sound could not autoplay (task 01a28136 stage 2): the
+    // panel shows "Turn on sound", and the next click or key press (not Esc)
+    // anywhere on the page starts it, since startAudio needs a gesture.
+    bind(RoomEvent.AudioPlaybackStatusChanged, () => this._onAudioPlayback(room))
     bind(RoomEvent.ActiveDeviceChanged, (kind, deviceId) =>
       announceActiveDevice(kind, deviceId),
     )
@@ -892,6 +898,34 @@ const MeetingClient = {
     })
 
     bind(RoomEvent.Disconnected, (reason) => this._handleDisconnected(room, reason))
+  },
+
+  _onAudioPlayback(room) {
+    announceAudioPlayback(room)
+    if (room.canPlaybackAudio === false) this._armStartAudio(room)
+    else this._disarmStartAudio()
+  },
+
+  _armStartAudio(room) {
+    if (this._startAudioDisarm || typeof document === "undefined") return
+    if (typeof document.addEventListener !== "function") return
+    const start = (e) => {
+      if (e && e.type === "keydown" && e.key === "Escape") return
+      if (typeof room.startAudio !== "function") return
+      Promise.resolve(room.startAudio()).catch(() => {})
+    }
+    document.addEventListener("pointerdown", start, true)
+    document.addEventListener("keydown", start, true)
+    this._startAudioDisarm = () => {
+      document.removeEventListener("pointerdown", start, true)
+      document.removeEventListener("keydown", start, true)
+    }
+  },
+
+  _disarmStartAudio() {
+    const disarm = this._startAudioDisarm
+    this._startAudioDisarm = null
+    if (disarm) disarm()
   },
 
   // A Disconnected on the web call's Room. Deliberate reasons (and any
@@ -1384,6 +1418,7 @@ const MeetingClient = {
   // `_cleanupRoom()`, and `_bindRoomEvents()` (when re-binding to a
   // different Room object).
   _releaseRoomListeners() {
+    this._disarmStartAudio()
     const room = this._boundRoom
     if (room && typeof room.off === "function") {
       for (const [event, fn] of this._roomListeners) {
@@ -1649,6 +1684,9 @@ const MeetingClient = {
     // a guest who muted in the lobby is muted from the first packet, and
     // `_reconcileLocalMedia` below only ever turns things ON from the same
     // server intent, so the two cannot disagree.
+    // A virtual input skipped at join is said once, on this room's surface.
+    announceVirtualSkip(room)
+
     let micFailed = false
     try {
       await room.localParticipant.setMicrophoneEnabled(desired.mic)
