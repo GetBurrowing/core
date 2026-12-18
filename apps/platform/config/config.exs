@@ -458,6 +458,17 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The meeting's audio helpers (task 01a28136): the virtual-mic skip at join and
+# the "Turn on sound" strap, fetched by js/lib/media_devices.js's
+# `loadMeetingAudio()` when a meeting client mounts. Separate so app.js stays
+# under its byte ceiling (test/no_excalidraw_in_app_bundle_test.mjs).
+config :esbuild,
+  meeting_audio: [
+    args:
+      ~w(js/meeting_audio_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
 # bridge and its capability seam, built SEPARATELY from js/app.js and fetched
 # by js/hooks/voice_tab.js only inside the iOS app with the plugin present.

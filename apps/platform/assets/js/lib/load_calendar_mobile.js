@@ -9,24 +9,12 @@
 // Kept small on purpose: this file ships in app.js, which has a byte ceiling
 // (test/no_excalidraw_in_app_bundle_test.mjs).
 
+import { loadIsland } from "./load_island"
+
 export const ISLAND_SRC = "/assets/js/calendar_mobile_island.js"
 
-let ready
-
-export function loadCalendarMobile(doc = document, win = window) {
-  if (win.__burrowCalendarMobile) return Promise.resolve(win.__burrowCalendarMobile)
-  ready ||= new Promise((resolve, reject) => {
-    const script = doc.createElement("script")
-    script.src = ISLAND_SRC
-    script.onload = () => (win.__burrowCalendarMobile ? resolve(win.__burrowCalendarMobile) : reject())
-    script.onerror = reject
-    doc.head.appendChild(script)
-  }).catch((error) => {
-    ready = null
-    throw error
-  })
-  return ready
-}
+export const loadCalendarMobile = (doc = document, win = window) =>
+  loadIsland("calendar_mobile", "__burrowCalendarMobile", doc, win)
 
 /** A stand-in hook for the island's hook `name`. */
 export function lazyHook(name, load = loadCalendarMobile) {

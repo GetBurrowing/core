@@ -81,6 +81,10 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     /// `requestMuted` callers waiting for the SDK's confirmation.
     private var micWaiters: [UUID: CheckedContinuation<Bool, Error>] = [:]
     private var observers: [NSObjectProtocol] = []
+    /// Test seams (task 01a28136 stage 3): how a session is made, and how a
+    /// CallKit transaction is requested. Nil uses the real ones.
+    var makeSession: ((MeetingJoin, @escaping (CallEvent) -> Void) -> MeetingSession)?
+    var requestCallKit: ((CXTransaction, @escaping (Error?) -> Void) -> Void)?
     #if DEBUG
         /// DEBUG measurement: run the probe call without CallKit.
         private var probeSkipsCallKit = false
@@ -274,11 +278,42 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     }
 
     /// "Try again" after the reconnect window: a fresh join of the same meeting.
+    /// CallKit allows one call (`maximumCallsPerCallGroup = 1`), so the old
+    /// CallKit call is ENDED first and the new one starts only once CallKit
+    /// has answered; if CallKit no longer knows it, it is reported ended.
     func tryAgain() {
         guard let meetingID, let host else { return }
+        let oldCall = callUUID
         finish(.failed, callLeave: false)
-        start(host: host, meetingID: meetingID)
+        guard let oldCall else {
+            start(host: host, meetingID: meetingID)
+            return
+        }
+        transact(CXTransaction(action: CXEndCallAction(call: oldCall))) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let error {
+                    Self.log.error("callkit end before try again refused code=\((error as NSError).code)")
+                    self.provider.reportCall(with: oldCall, endedAt: Date(), reason: .failed)
+                }
+                self.start(host: host, meetingID: meetingID)
+            }
+        }
     }
+
+    private func transact(_ transaction: CXTransaction, completion: @escaping (Error?) -> Void) {
+        if let requestCallKit { return requestCallKit(transaction, completion) }
+        callKit.request(transaction, completion: completion)
+    }
+
+    #if DEBUG
+        /// Tests only: put the controller in a call without a join.
+        func adoptCallForTesting(meetingID: String, host: String, callUUID: UUID?) {
+            self.meetingID = meetingID
+            self.host = host
+            self.callUUID = callUUID
+        }
+    #endif
 
     // MARK: Rings (stage 5)
 
@@ -377,13 +412,14 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     // MARK: Lifecycle
 
     /// The session, observers and clock for a join, before connecting.
-    private func prepare(_ join: MeetingJoin) {
+    func prepare(_ join: MeetingJoin) {
         state = CallState.reduce(state, .startConnecting(meetingName: join.meeting.name))
         speakerPreferred = true
         remember(join.meeting)
-        let session = MeetingSession(join: join) { [weak self] event in
+        let onEvent: (CallEvent) -> Void = { [weak self] event in
             self?.sessionEvent(event)
         }
+        let session = makeSession?(join, onEvent) ?? MeetingSession(join: join, onEvent: onEvent)
         self.session = session
         observeAudioSession()
         startTicker()
@@ -434,11 +470,16 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
         }
     }
 
-    private func connect(reportingTo uuid: UUID?) {
+    /// `activatesAudio`: the non-CallKit path, where no `didActivate` will
+    /// come, so the engine is enabled here, AFTER `connect` has returned:
+    /// `connect` turns the engine off first, and enabling it before that
+    /// left the call with no audio at all.
+    private func connect(reportingTo uuid: UUID?, activatesAudio: Bool = false) {
         guard let session else { return }
         Task {
             do {
-                try await session.connect(defaultURL: nil)
+                try await session.connect(defaultURL: nil, wantsMic: { [weak self] in !(self?.state.isMuted ?? false) })
+                if activatesAudio { session.audioActivated() }
                 if let uuid { provider.reportOutgoingCall(with: uuid, connectedAt: Date()) }
                 state = CallState.reduce(state, .connected)
                 applyAudioRoute()
@@ -450,12 +491,11 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
         }
     }
 
-    private func connectWithoutCallKit() {
+    func connectWithoutCallKit() {
         callUUID = nil
         Self.configureAudioSession(speaker: speakerPreferred)
         try? AVAudioSession.sharedInstance().setActive(true)
-        connect(reportingTo: nil)
-        session?.audioActivated()
+        connect(reportingTo: nil, activatesAudio: true)
     }
 
     private func sessionEvent(_ event: CallEvent) {
@@ -587,14 +627,18 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     private func routeChanged(_ rawReason: UInt?) {
         let reason: CallAudioRoute.ChangeReason =
             rawReason.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .override ? .override : .other
-        switch CallAudioRoute.onRouteChange(reason: reason, preferSpeaker: speakerPreferred, outputs: Self.currentOutputs()) {
+        let audio = AVAudioSession.sharedInstance()
+        let isCallCategory = audio.category == .playAndRecord && audio.mode == .voiceChat
+        switch CallAudioRoute.onRouteChange(
+            reason: reason, preferSpeaker: speakerPreferred, outputs: Self.currentOutputs(), isCallCategory: isCallCategory)
+        {
         case .adopt(let speaker):
             // The person picked iPhone or Speaker in the route picker or
             // Control Center: that is the preference now.
             speakerPreferred = speaker
             Self.configureAudioSession(speaker: speaker)
             publishRoute()
-        case .reassert:
+        case .reassert, .reassertCategory:
             applyAudioRoute()
         case .none:
             publishRoute()
