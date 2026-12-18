@@ -245,8 +245,10 @@ defmodule Platform.Agents.NativeAgents do
   (`Platform.Agents.Character.create/3` way `:none`), so this provisions
   a managed runtime for it through `Federation.provision_agent_runtime/3`'s
   existing-agent clause. That clause is the gate: the actor must pass
-  `Access.Agents.may_connect?/2` (manage the agent; connecting is not
-  adding, so "who can add agents" does not apply), and becomes its owner. The harness's instructions file is seeded with the character's
+  `Access.Agents.may_connect?/2` (manage the agent), and becomes its owner.
+  A native runtime spends the install's host and credits, so the actor
+  must also pass `Access.Agents.may_add?/1`: under "Admins only" a member
+  owner gets `{:error, :adding_restricted}` here (they may still federate). The harness's instructions file is seeded with the character's
   stored IDENTITY and SOUL inlined. `attrs` takes `harness` (default
   `"claude_code"`) or `usage: :metered` with `model`, as `create/3`.
 
@@ -256,7 +258,8 @@ defmodule Platform.Agents.NativeAgents do
   @spec connect(Agent.t(), binary(), map()) ::
           {:ok, Agent.t(), AgentRuntime.t()} | {:error, term()}
   def connect(%Agent{} = agent, actor_id, attrs) when is_binary(actor_id) and is_map(attrs) do
-    with {:ok, harness, usage} <- metered_usage(attrs, fetch(attrs, :harness)) do
+    with :ok <- authorize_native_connect(agent, actor_id),
+         {:ok, harness, usage} <- metered_usage(attrs, fetch(attrs, :harness)) do
       harness = harness || "claude_code"
 
       runtime_attrs = %{
@@ -289,6 +292,22 @@ defmodule Platform.Agents.NativeAgents do
         {:error, reason} -> {:error, reason}
       end
     end
+  end
+
+  # A native runtime spends this install's agent host and credits, so giving
+  # an existing agent one is adding as well as connecting (Moore's ruling,
+  # task 01a285ef review): whoever may connect it must also pass
+  # `Access.Agents.may_add?/1`, else `{:error, :adding_restricted}` and
+  # nothing is written. One who may not connect it at all is left to
+  # `Federation.provision_agent_runtime/3`'s `{:error, :unauthorized}`.
+  # Federating it stays on `may_connect?/2` alone.
+  defp authorize_native_connect(agent, actor_id) do
+    scope = Platform.Access.Scope.for_user(%{id: actor_id})
+
+    if Platform.Access.Agents.may_connect?(scope, agent) and
+         not Platform.Access.Agents.may_add?(scope),
+       do: {:error, :adding_restricted},
+       else: :ok
   end
 
   defp put_usage(agent, nil), do: {:ok, agent}

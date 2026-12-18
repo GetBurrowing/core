@@ -17,7 +17,11 @@ defmodule PlatformWeb.AgentStartLiveTest do
     * let a federated runtime fall back into the clock (stage 4) -> the
       "federated, never connected" DM and list tests go red;
     * gate an existing agent's ways on `may_add?/1` again (stage 4) -> "a
-      member owner under admins only still connects and retries" goes red.
+      member owner under admins only still connects and retries" goes red;
+    * offer an existing agent's owner the install-run ways without
+      `may_add?/1` (review fix) -> the three "leads to federate alone" /
+      "offers the owner federate alone" tests go red; the domain half
+      (`NativeAgents.connect/3`) is `NativeCharacterTest`'s "under admins".
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -284,6 +288,96 @@ defmodule PlatformWeb.AgentStartLiveTest do
       {:ok, list, _html} = live(as(conn, m), ~p"/control")
       assert has_element?(list, "#agent-row-#{agent.slug}-retry")
       refute render(list) =~ "No way to connect"
+    end
+
+    # Moore's ruling at review: running it on this install spends the
+    # install's host and credits, so it needs `may_add?/1` too. The owner
+    # is offered "Connect an agent you run" alone, on every surface.
+    defp owned_under_admins!(a, m) do
+      host!()
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "everyone"})
+
+      {:ok, %{agent: agent}} =
+        Character.create(%{Character.new("scout") | n: name()}, m, way: :federate)
+
+      agent
+    end
+
+    defp assert_federate_only(view) do
+      assert has_element?(
+               view,
+               ~s(label[for="character-connect-ways-federate"]),
+               "Connect an agent you run"
+             )
+
+      refute has_element?(view, ~s(label[for="character-connect-ways-install"]))
+      refute has_element?(view, ~s(label[for="character-connect-ways-metered"]))
+      refute render(view) =~ "Run it on this install"
+    end
+
+    test "B-choose offers the owner federate alone (install offered under everyone)", %{
+      conn: conn,
+      admin: a,
+      member: m
+    } do
+      agent = owned_under_admins!(a, m)
+
+      {:ok, list, _html} = live(as(conn, m), ~p"/control/#{agent.slug}?connect=1")
+
+      assert has_element?(
+               list,
+               ~s(label[for="character-connect-ways-install"]),
+               "Run it on this install"
+             )
+
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+      {:ok, list, _html} = live(as(conn, m), ~p"/control/#{agent.slug}?connect=1")
+      assert_federate_only(list)
+
+      before = Repo.aggregate(AgentRuntime, :count)
+      list |> form("#character-connect-form", %{"way" => "federate"}) |> render_submit()
+      assert has_element?(list, "#character-connect-federate-runtime-id")
+      assert Repo.aggregate(AgentRuntime, :count) == before + 1
+    end
+
+    test "the DM's Connect leads to federate alone", %{conn: conn, admin: a, member: m} do
+      agent = owned_under_admins!(a, m)
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+
+      view = dm(conn, m, agent)
+      assert has_element?(view, "#agent-start-connect", "Connect")
+
+      {:ok, chooser, _html} =
+        view |> element("#agent-start-connect") |> render_click() |> follow_redirect(as(conn, m))
+
+      assert_federate_only(chooser)
+    end
+
+    test "the list row's Connect leads to federate alone", %{conn: conn, admin: a, member: m} do
+      agent = owned_under_admins!(a, m)
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+
+      {:ok, list, _html} = live(as(conn, m), ~p"/control")
+      assert has_element?(list, "#agent-row-#{agent.slug}-connect")
+      list |> element("#agent-row-#{agent.slug}-connect") |> render_click()
+      assert_federate_only(list)
+    end
+
+    test "a forged install way is refused and writes no runtime", %{
+      conn: conn,
+      admin: a,
+      member: m
+    } do
+      agent = owned_under_admins!(a, m)
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+      {:ok, list, _html} = live(as(conn, m), ~p"/control/#{agent.slug}?connect=1")
+      before = Repo.aggregate(AgentRuntime, :count)
+
+      render_hook(list, "character_connect_submit", %{"way" => "install"})
+      render_hook(list, "character_connect_submit", %{"way" => "metered"})
+
+      assert Repo.aggregate(AgentRuntime, :count) == before
+      refute Platform.Agents.NativeAgents.managed?(Repo.reload!(agent))
     end
 
     test "a member who does not own the agent still gets no Connect", %{

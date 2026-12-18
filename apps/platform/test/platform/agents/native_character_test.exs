@@ -318,6 +318,37 @@ defmodule Platform.Agents.NativeCharacterTest do
       assert Repo.aggregate(AgentRuntime, :count) == before
     end
 
+    # Moore's ruling at review: a native runtime spends the install's host
+    # and credits, so giving an existing agent one is adding, not only
+    # connecting. Under "admins" the member owner keeps federate.
+    test "under admins, a member's own agent may not move to :native, but may federate" do
+      admin = Platform.TenancyFixtures.root_admin!()
+      m = member!()
+      {:ok, _} = Platform.Agents.AddPolicy.update(admin, %{who_can_add: "everyone"})
+      {:ok, %{agent: agent}} = Character.create(lark(), m, way: :federate)
+      {:ok, _} = Platform.Agents.AddPolicy.update(admin, %{who_can_add: "admins"})
+      agent = Repo.reload!(agent)
+      assert Agents.may_connect?(Scope.for_user(m), agent)
+      before = Repo.aggregate(from(r in AgentRuntime, where: r.agent_id == ^agent.id), :count)
+
+      assert {:error, :adding_restricted} = Character.connect(agent, m, :native)
+
+      assert {:error, :adding_restricted} =
+               Character.connect(agent, m, {:native, :metered, "anthropic/claude-sonnet-4-5"})
+
+      assert {:error, :adding_restricted} =
+               NativeAgents.connect(agent, m.id, %{harness: "claude_code"})
+
+      assert Repo.aggregate(from(r in AgentRuntime, where: r.agent_id == ^agent.id), :count) ==
+               before
+
+      refute NativeAgents.managed?(Repo.reload!(agent))
+
+      assert {:ok, %{runtime: runtime, token: token}} = Character.connect(agent, m, :federate)
+      assert runtime.owner_user_id == m.id
+      assert is_binary(token)
+    end
+
     test "way :none is not a way to connect" do
       {:ok, %{agent: agent}} = Character.create(lark(), Platform.TenancyFixtures.root_admin!())
 

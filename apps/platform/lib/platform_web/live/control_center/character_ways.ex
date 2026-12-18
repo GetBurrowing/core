@@ -25,7 +25,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   a member under "Admins only") is offered no way to run a new agent. For
   an agent that exists (`options/2` with the agent) the gate is
   `Access.Agents.may_connect?/2`: its owner may connect it under any
-  setting.
+  setting, but `install` and `metered` also need `may_add?/1` (a native
+  runtime spends the install's host and credits), so under "Admins only"
+  a member owner is offered `federate` alone.
 
   Every way with a runtime ends in an agent its creator owns
   (`Platform.Agents.Character.create/3`), so the sign-in line is always the
@@ -57,6 +59,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
     admin? = AccessAgents.may_create_ownerless?(scope)
     may_add? = may_open?(scope, agent)
     {ways, stopped?} = ways_for(AgentUsage.hosting_state(), AgentHost.connected?())
+    {ways, stopped?} = native_ways(scope, agent, ways, stopped?)
 
     %{
       ways: if(may_add?, do: ways, else: []),
@@ -71,6 +74,19 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   # still sees the ways to connect it (task 01a285ef stage 4).
   defp may_open?(scope, nil), do: AccessAgents.may_add?(scope)
   defp may_open?(scope, agent), do: AccessAgents.may_connect?(scope, agent)
+
+  # Running an existing agent on this install spends the install's host and
+  # credits, so it is adding too (`NativeAgents.connect/3` refuses it with
+  # `:adding_restricted`): one who may connect the agent but not add agents
+  # (a member owner under "Admins only") is offered only "Connect an agent
+  # you run", and no install-run stop line.
+  defp native_ways(_scope, nil, ways, stopped?), do: {ways, stopped?}
+
+  defp native_ways(scope, _agent, ways, stopped?) do
+    if AccessAgents.may_add?(scope),
+      do: {ways, stopped?},
+      else: {Enum.reject(ways, &(&1 in ["install", "metered"])), false}
+  end
 
   @doc """
   True when `scope` may add an agent but the builder could not end in one
