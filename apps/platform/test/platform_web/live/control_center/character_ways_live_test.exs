@@ -385,6 +385,26 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert agents() == before
     end
 
+    test "under admins only, a member's forged life with every runtime way writes no row", %{
+      conn: conn,
+      member: m,
+      admin: a
+    } do
+      host!()
+      set!("admins", a)
+      view = reveal(conn, m, name())
+      before = {agents(), Repo.aggregate(AgentRuntime, :count)}
+
+      for way <- ~w(install federate metered) do
+        view
+        |> with_target("#character-builder")
+        |> render_click("life", %{"way" => way, "model" => "anthropic/claude-sonnet-4-5"})
+
+        assert {agents(), Repo.aggregate(AgentRuntime, :count)} == before,
+               "forged life way=#{way} wrote a row"
+      end
+    end
+
     test "a forged choose_onboarding federate does not open the form under admins only", %{
       conn: conn,
       member: m,
