@@ -44,6 +44,14 @@ defmodule Platform.Meetings.CompletionTest do
         name: "Completion Owner"
       })
 
+    # The owner is a real org member, so the runtime can actually discover
+    # the meetings tools (meeting_scribe_complete / meeting_triage_file):
+    # completion dispatch now checks that before sending (01a28658 stage 2).
+    Platform.ExternalUserFixtures.plain_member!(
+      user,
+      Repo.get!(Platform.Tenancy.Org, Platform.TenancyFixtures.acme_org_id())
+    )
+
     {:ok, runtime} = Federation.register_runtime(user.id, %{runtime_id: "completion-#{n}"})
     {:ok, _} = Federation.link_agent(runtime, agent)
     :ok = Roles.unassign_role(role)
@@ -1163,8 +1171,12 @@ defmodule Platform.Meetings.CompletionTest do
 
     {:ok, _} = Roles.assign_role("meeting_scribe", offline.id)
     assert {:error, :runtime_unresolvable} = Completion.resume(meeting.id)
+    assert {:error, :runtime_unresolvable} = Completion.resume(meeting.id)
     assert run!(meeting).id == run.id
     assert run!(meeting).last_error =~ "runtime_unresolvable"
+    # Task 01a28658 stage 1: a failed delivery is retried and never counts
+    # toward the delivery cap.
+    assert run!(meeting).dispatch_attempts == 0
     :ok = Roles.unassign_role("meeting_scribe")
     {:ok, _} = Roles.assign_role("meeting_scribe", ctx.scribe.id)
 
@@ -1172,6 +1184,380 @@ defmodule Platform.Meetings.CompletionTest do
              Completion.resume(meeting.id)
 
     assert recovered_id == run.id
+    assert run!(meeting).dispatch_attempts == 1
+    assert run!(meeting).dispatched_agent_id == ctx.scribe.id
+  end
+
+  # ── Task 01a28658 stage 1: bounded redelivery ───────────────────────────
+  #
+  # Time moves by back-dating `dispatched_at`, never by sleeping. Frames are
+  # read from the runtime topics `role_agent!/1` subscribed this process to;
+  # the PubSub dispatch is local and synchronous, so a frame sent by a sweep
+  # is already in the mailbox when the sweep returns.
+
+  @scribe_reason "meeting_scribe_completion"
+  @triage_reason "meeting_triage_dispatch"
+
+  defp starter!(ctx) do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%Platform.Accounts.User{
+        email: "completion-starter-#{n}@example.com",
+        oidc_sub: "completion-starter-#{n}",
+        name: "Meeting Starter"
+      })
+
+    {:ok, _} =
+      Chat.add_participant(ctx.meeting.chat_space_id, %{
+        participant_type: "user",
+        participant_id: user.id,
+        display_name: "Meeting Starter",
+        joined_at: DateTime.utc_now()
+      })
+
+    meeting = ctx.meeting |> Ecto.Changeset.change(started_by_user_id: user.id) |> Repo.update!()
+    {meeting, user}
+  end
+
+  defp backdate!(meeting, seconds) do
+    Repo.update_all(from(r in CompletionRun, where: r.meeting_id == ^meeting.id),
+      set: [dispatched_at: DateTime.add(DateTime.utc_now(), -seconds)]
+    )
+  end
+
+  defp frames(reason) do
+    receive do
+      %Phoenix.Socket.Broadcast{payload: %{signal: %{reason: ^reason} = signal}} ->
+        [signal | frames(reason)]
+    after
+      0 -> []
+    end
+  end
+
+  defp parked_rows(meeting) do
+    Repo.all(
+      from(i in Platform.Inbox.Item,
+        where: i.kind == "meeting_completion_parked" and i.source_id == ^meeting.id
+      )
+    )
+  end
+
+  # Sweep `times`, each time first moving the last delivery past its backoff.
+  defp sweep_past_backoff!(meeting, times) do
+    for _ <- 1..times do
+      case run!(meeting) do
+        %{dispatch_attempts: n} when n > 0 ->
+          backdate!(meeting, Completion.backoff_seconds(n) + 1)
+
+        _ ->
+          :ok
+      end
+
+      :ok = Completion.sweep()
+    end
+  end
+
+  defp attempts(frames), do: Enum.map(frames, & &1.delivery_attempt)
+
+  describe "bounded completion redelivery" do
+    test "a scribe that never completes gets five frames, parks, and its starter is told once",
+         ctx do
+      {meeting, starter} = starter!(ctx)
+      {meeting, _run, _} = ready!(meeting)
+      first = frames(@scribe_reason)
+      assert attempts(first) == [1]
+
+      sweep_past_backoff!(meeting, 20)
+      delivered = first ++ frames(@scribe_reason)
+
+      assert attempts(delivered) == [1, 2, 3, 4, 5]
+      assert Enum.all?(delivered, &(&1.max_delivery_attempts == 5))
+
+      run = run!(meeting)
+      assert run.status == "scribe_failed"
+      assert run.dispatch_attempts == 5
+
+      assert run.parked_reason ==
+               "scribe could not finish: no meeting_scribe_complete after 5 deliveries"
+
+      assert %DateTime{} = run.parked_at
+      assert %DateTime{} = run.parked_notified_at
+
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == starter.id
+      assert row.source_type == "meeting"
+      assert row.title == "#{meeting.name}: notes could not be finished"
+      assert row.body =~ "scribe"
+      assert row.body =~ ctx.scribe.name
+      assert row.body =~ run.parked_reason
+      assert row.body =~ "reassign the role or fix the agent and it will retry"
+
+      sweep_past_backoff!(meeting, 5)
+      assert frames(@scribe_reason) == []
+      assert length(parked_rows(meeting)) == 1
+      assert run!(meeting).status == "scribe_failed"
+    end
+
+    test "a sweep before the backoff elapses sends nothing", ctx do
+      {meeting, _run, _} = ready!(ctx.meeting)
+      assert attempts(frames(@scribe_reason)) == [1]
+
+      backdate!(meeting, 119)
+      :ok = Completion.sweep()
+      assert frames(@scribe_reason) == []
+
+      backdate!(meeting, 121)
+      :ok = Completion.sweep()
+      assert attempts(frames(@scribe_reason)) == [2]
+
+      backdate!(meeting, 239)
+      :ok = Completion.sweep()
+      assert frames(@scribe_reason) == []
+
+      backdate!(meeting, 241)
+      :ok = Completion.sweep()
+      assert attempts(frames(@scribe_reason)) == [3]
+    end
+
+    test "the third frame's prompt starts with Delivery 3 of 5", ctx do
+      {meeting, run, _} = ready!(ctx.meeting)
+      [one] = frames(@scribe_reason)
+      assert String.starts_with?(one.prompt, "Delivery 1 of 5 for run #{run.id}.")
+
+      sweep_past_backoff!(meeting, 2)
+      assert [_two, three] = frames(@scribe_reason)
+
+      assert String.starts_with?(
+               three.prompt,
+               "Delivery 3 of 5 for run #{run.id}. This run is still not complete. " <>
+                 "If you cannot call meeting_scribe_complete, say why once in this space and stop; " <>
+                 "Burrow will stop sending after delivery 5."
+             )
+
+      # The template body still follows the line.
+      assert three.prompt =~ "meeting_scribe_complete"
+      assert three.prompt =~ run.snapshot_hash
+    end
+
+    test "a scribe that completes after delivery 2 gets no more frames; triage starts at 1",
+         ctx do
+      {meeting, _run, _} = ready!(ctx.meeting)
+      sweep_past_backoff!(meeting, 1)
+      assert attempts(frames(@scribe_reason)) == [1, 2]
+
+      canvas = canvas!(meeting.chat_space_id, ctx.scribe)
+
+      assert {:ok, %{status: "triage_dispatched"}} =
+               Completion.scribe_complete(ctx.scribe.id, params(meeting, run!(meeting), canvas))
+
+      assert [triage] = frames(@triage_reason)
+      assert triage.delivery_attempt == 1
+      assert String.starts_with?(triage.prompt, "Delivery 1 of 5 for run ")
+      assert triage.prompt =~ "If you cannot call meeting_triage_file"
+
+      run = run!(meeting)
+      assert run.dispatch_attempts == 1
+      assert run.dispatched_agent_id == ctx.triage.id
+
+      sweep_past_backoff!(meeting, 3)
+      assert frames(@scribe_reason) == []
+      refute run!(meeting).status == "scribe_failed"
+      assert is_nil(run!(meeting).parked_at)
+    end
+
+    test "a triage officer that never files gets five frames, then the run parks once", ctx do
+      {meeting, starter} = starter!(ctx)
+      {meeting, _run, _} = ready!(meeting)
+      assert attempts(frames(@scribe_reason)) == [1]
+      canvas = canvas!(meeting.chat_space_id, ctx.scribe)
+
+      assert {:ok, %{status: "triage_dispatched"}} =
+               Completion.scribe_complete(ctx.scribe.id, params(meeting, run!(meeting), canvas))
+
+      sweep_past_backoff!(meeting, 20)
+      assert attempts(frames(@triage_reason)) == [1, 2, 3, 4, 5]
+      assert frames(@scribe_reason) == []
+
+      run = run!(meeting)
+      assert run.status == "triage_failed"
+
+      assert run.parked_reason ==
+               "triage could not finish: no meeting_triage_file after 5 deliveries"
+
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == starter.id
+      assert row.body =~ "triage officer"
+      assert row.body =~ ctx.triage.name
+
+      sweep_past_backoff!(meeting, 5)
+      assert frames(@triage_reason) == []
+      assert length(parked_rows(meeting)) == 1
+    end
+
+    test "a new role holder un-parks the run at Delivery 1 of 5 with no second notice", ctx do
+      {meeting, _starter} = starter!(ctx)
+      {meeting, _run, _} = ready!(meeting)
+      sweep_past_backoff!(meeting, 20)
+      assert length(frames(@scribe_reason)) == 5
+      assert run!(meeting).status == "scribe_failed"
+      assert [_] = parked_rows(meeting)
+
+      replacement = role_agent!("meeting_scribe")
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@scribe_reason)
+      assert frame.delivery_attempt == 1
+      assert String.starts_with?(frame.prompt, "Delivery 1 of 5 for run ")
+
+      run = run!(meeting)
+      assert run.status == "scribe_dispatched"
+      assert run.dispatch_attempts == 1
+      assert run.dispatched_agent_id == replacement.id
+      assert is_nil(run.parked_at) and is_nil(run.parked_reason)
+      assert length(parked_rows(meeting)) == 1
+    end
+
+    test "with no starter or creator, the notice goes to the first install admin", ctx do
+      n = System.unique_integer([:positive])
+
+      admin =
+        Repo.insert!(%Platform.Accounts.User{
+          email: "completion-admin-#{n}@example.com",
+          oidc_sub: "completion-admin-#{n}",
+          name: "Install Admin"
+        })
+
+      {:ok, _} = Platform.Tenancy.promote_to_admin(admin)
+      [%{id: admin_id} | _] = Platform.Accounts.install_admins()
+      {meeting, _run, _} = ready!(ctx.meeting)
+      assert is_nil(meeting.started_by_user_id) and is_nil(meeting.created_by_user_id)
+      sweep_past_backoff!(meeting, 20)
+
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == admin_id
+    end
+
+    test "a scribe callback after the park is still accepted and hands off to triage", ctx do
+      {meeting, _run, _} = ready!(ctx.meeting)
+      sweep_past_backoff!(meeting, 20)
+      assert run!(meeting).status == "scribe_failed"
+      _ = frames(@scribe_reason)
+
+      canvas = canvas!(meeting.chat_space_id, ctx.scribe)
+
+      assert {:ok, %{status: "triage_dispatched"}} =
+               Completion.scribe_complete(ctx.scribe.id, params(meeting, run!(meeting), canvas))
+
+      assert attempts(frames(@triage_reason)) == [1]
+      run = run!(meeting)
+      assert is_nil(run.parked_at) and is_nil(run.parked_notified_at)
+    end
+  end
+
+  # Task 01a28658 stage 2: the role holder's tool profile decides whether a
+  # frame is worth sending at all (Responsibilities.RuntimeGate.missing_tool/2).
+  defp meetings_tool!(agent, present?) do
+    runtime = Agent |> Repo.get!(agent.id) |> Federation.get_runtime_for_agent()
+    base = Platform.Access.RuntimeProfiles.tool_profile(runtime) -- ["meetings"]
+    modules = if present?, do: base ++ ["meetings"], else: base
+    {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_profile(runtime, modules)
+    :ok
+  end
+
+  describe "a role holder that cannot call the completion tool" do
+    test "a scribe without meeting_scribe_complete parks at once, is told once, and resumes when fixed",
+         ctx do
+      {meeting, starter} = starter!(ctx)
+      :ok = meetings_tool!(ctx.scribe, false)
+      {meeting, _run, _} = ready!(meeting)
+
+      assert frames(@scribe_reason) == []
+      run = run!(meeting)
+      assert run.status == "scribe_failed"
+      assert run.parked_reason == "the scribe can't call meeting_scribe_complete"
+      assert run.dispatch_attempts == 0
+      assert run.dispatched_agent_id == ctx.scribe.id
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == starter.id
+      assert row.body =~ ctx.scribe.name
+      assert row.body =~ "the scribe can't call meeting_scribe_complete"
+
+      for _ <- 1..10, do: :ok = Completion.sweep()
+      assert frames(@scribe_reason) == []
+      assert run!(meeting).status == "scribe_failed"
+      assert run!(meeting).dispatch_attempts == 0
+      assert length(parked_rows(meeting)) == 1
+
+      :ok = meetings_tool!(ctx.scribe, true)
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@scribe_reason)
+      assert String.starts_with?(frame.prompt, "Delivery 1 of 5 for run ")
+      run = run!(meeting)
+      assert run.status == "scribe_dispatched"
+      assert run.dispatch_attempts == 1
+      assert is_nil(run.parked_at) and is_nil(run.parked_reason)
+      assert length(parked_rows(meeting)) == 1
+    end
+
+    test "a triage officer without meeting_triage_file parks at once and resumes when fixed",
+         ctx do
+      {meeting, starter} = starter!(ctx)
+      :ok = meetings_tool!(ctx.triage, false)
+      {meeting, _run, _} = ready!(meeting)
+      assert attempts(frames(@scribe_reason)) == [1]
+      canvas = canvas!(meeting.chat_space_id, ctx.scribe)
+
+      assert {:ok, %{status: "triage_failed"}} =
+               Completion.scribe_complete(ctx.scribe.id, params(meeting, run!(meeting), canvas))
+
+      assert frames(@triage_reason) == []
+      run = run!(meeting)
+      assert run.parked_reason == "the triage officer can't call meeting_triage_file"
+      assert run.dispatch_attempts == 0
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == starter.id
+      assert row.body =~ "triage officer"
+
+      for _ <- 1..10, do: :ok = Completion.sweep()
+      assert frames(@triage_reason) == []
+      assert run!(meeting).status == "triage_failed"
+      assert length(parked_rows(meeting)) == 1
+
+      :ok = meetings_tool!(ctx.triage, true)
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@triage_reason)
+      assert String.starts_with?(frame.prompt, "Delivery 1 of 5 for run ")
+      assert run!(meeting).status == "triage_dispatched"
+      assert length(parked_rows(meeting)) == 1
+    end
+
+    test "a capability park also clears when a capable agent takes the role", ctx do
+      :ok = meetings_tool!(ctx.scribe, false)
+      {meeting, _run, _} = ready!(ctx.meeting)
+      assert run!(meeting).status == "scribe_failed"
+
+      replacement = role_agent!("meeting_scribe")
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@scribe_reason)
+      assert frame.delivery_attempt == 1
+      assert run!(meeting).dispatched_agent_id == replacement.id
+    end
+
+    test "an attempt-exhausted park does not resume just because the holder can call the tool",
+         ctx do
+      {meeting, _run, _} = ready!(ctx.meeting)
+      sweep_past_backoff!(meeting, 20)
+      assert length(frames(@scribe_reason)) == 5
+      assert run!(meeting).status == "scribe_failed"
+
+      for _ <- 1..3, do: :ok = Completion.sweep()
+      assert frames(@scribe_reason) == []
+      assert run!(meeting).status == "scribe_failed"
+    end
   end
 
   defp accepted_action!(meeting, disposition \\ :accepted) do

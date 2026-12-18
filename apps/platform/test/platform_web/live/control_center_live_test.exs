@@ -1807,6 +1807,56 @@ defmodule PlatformWeb.ControlCenterLiveTest do
       assert assignment.agent_id == taken.id
     end
 
+    # Task 01a28658 stage 2: the scribe role refuses an agent whose tool
+    # profile cannot call meeting_scribe_complete.
+    test "assign_role refuses a scribe that can't call meeting_scribe_complete",
+         %{conn: conn} do
+      agent = create_agent(%{name: "Toolless Scribe"})
+      owner = Platform.TenancyFixtures.root_admin!()
+
+      {:ok, runtime} =
+        Platform.Federation.register_runtime(owner.id, %{
+          runtime_id: "cc-toolless-#{System.unique_integer([:positive])}"
+        })
+
+      {:ok, _} = Platform.Federation.link_agent(runtime, agent)
+
+      {:ok, _} =
+        Platform.Access.RuntimeProfiles.set_tool_profile(
+          runtime,
+          Platform.Access.RuntimeProfiles.tool_profile(runtime) -- ["meetings"]
+        )
+
+      :ok = Platform.Roles.unassign_role("meeting_scribe")
+
+      conn = authenticated_conn(conn)
+      {:ok, view, _html} = live(conn, ~p"/control")
+
+      render_change(view, "assign_role", %{
+        "role_key" => "meeting_scribe",
+        "agent_id" => agent.id
+      })
+
+      assert has_element?(
+               view,
+               "#flash-error",
+               "Toolless Scribe can't call meeting_scribe_complete, so it can't hold"
+             )
+
+      assert has_element?(
+               view,
+               "#flash-error",
+               "Add the meetings group to its tool profile first."
+             )
+
+      refute Repo.get_by(Platform.Roles.RoleAssignment, role_key: "meeting_scribe")
+
+      assert has_element?(
+               view,
+               ~s(form[phx-change="assign_role"] input[name="role_key"][value="meeting_scribe"])
+             )
+    end
+
     test "assign_role with an empty agent_id (picker placeholder) is a no-op",
          %{conn: conn} do
       conn = authenticated_conn(conn)
