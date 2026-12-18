@@ -81,6 +81,7 @@ import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
 import { agentPane, captureArgv, redactSandboxedOutput } from "./pane.ts";
 import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
+import { ensureAgentUser } from "./users.ts";
 import { assertNoSecretsInArgv, type Runner } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
 import type { Payload } from "./phoenix.ts";
@@ -423,11 +424,24 @@ export class Host {
    * `agent.claude_login_start` (claude_login.ts): a fresh `claude auth
    * login` as the agent, answered `agent.claude_login {ref, agent_id,
    * result: "url", url}`. The URL is in that reply and nowhere else.
+   *
+   * The login runs as the agent's own user, in its home: an agent that was
+   * never started on this host has neither, so the user is made first, as
+   * prepareAgent makes it for a claude_code start (AGENTS_GROUP; a Claude
+   * login is never the sandboxed harness). If that fails the reply is
+   * `failed` at once, so core does not wait out its timeout.
    */
   handleClaudeLoginStart(payload: Payload): Promise<void> {
     const t = loginTarget(payload);
     if (t === null) return Promise.resolve();
     return this.enqueue(t.agentId, async () => {
+      try {
+        await ensureAgentUser(this.deps.runner, t.agentId);
+      } catch (error) {
+        this.deps.log(`agent ${t.agentId}: claude login: could not create its user (${error instanceof Error ? error.name : "unknown"})`);
+        await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, result: "failed" });
+        return;
+      }
       const reply = await this.claude.start(t.agentId);
       await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, ...reply });
     });
