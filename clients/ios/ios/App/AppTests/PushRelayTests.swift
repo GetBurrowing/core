@@ -17,6 +17,7 @@ final class PushRelayTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        StubURLProtocol.begin(self)
         suiteName = "PushRelayTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
     }

@@ -5,6 +5,7 @@ final class MultipartFormTests: XCTestCase {
     private var dir: URL!
 
     override func setUpWithError() throws {
+        StubURLProtocol.begin(self)
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("MultipartFormTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }

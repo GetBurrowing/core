@@ -4,7 +4,7 @@ import XCTest
 final class BurrowAPIClientTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
     }
 
     private func client(_ tokens: [String: String]) -> BurrowAPIClient {

@@ -9,7 +9,7 @@ final class InstallSessionTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         host = "s-\(UUID().uuidString.lowercased()).test.invalid"
     }
 

@@ -20,7 +20,7 @@ final class CallAndMeetingTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         defaultsName = "CallAndMeetingTests.\(UUID().uuidString)"
         savedLauncher = MeetingLauncher.start
         launched = []
