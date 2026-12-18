@@ -166,9 +166,14 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
          |> refresh()
          |> maybe_start_claude()}
 
-      {:error, _reason} ->
+      {:error, reason} ->
         claude = socket.assigns.claude
-        {:noreply, assign(socket, :claude, %{claude | status: {:failed, :server}})}
+
+        {:noreply,
+         assign(socket, :claude, %{
+           claude
+           | status: {:failed, ConnectAiLive.claude_reason(reason)}
+         })}
     end
   end
 
@@ -217,10 +222,10 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
         {:ok, {:ok, url}} ->
           %{claude | url: url, link: :ready}
 
-        {:ok, {:error, :host_outdated}} ->
-          %{claude | url: nil, link: :unavailable, why: :host_outdated}
+        {:ok, {:error, reason}} ->
+          %{claude | url: nil, link: :unavailable, why: ConnectAiLive.claude_reason(reason)}
 
-        _error_or_exit ->
+        {:exit, _} ->
           %{claude | url: nil, link: :unavailable, why: :server}
       end
 
