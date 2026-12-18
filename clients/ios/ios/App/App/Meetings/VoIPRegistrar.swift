@@ -9,19 +9,45 @@ import os
 /// returns, so a VoIP push that launched the app is delivered. The VoIP
 /// push credential goes hex-encoded to `POST /api/app/voip_devices` on
 /// every install this app holds a bearer for, and nowhere else: it is
-/// never logged, stored or shown. Sign-out needs nothing here: the server
-/// drops the VoIP row with the session (stage 1).
+/// never logged, stored or shown. The server drops the VoIP row with the
+/// session on sign-out (and on an APNs 410) without the app learning of
+/// it, so sign-out calls `forget(host:)` and a host's registration expires
+/// after `reregisterInterval` (task 01a28136).
 @MainActor
 final class VoIPRegistrar: NSObject, PKPushRegistryDelegate {
     static let shared = VoIPRegistrar()
 
     private static let log = Logger(subsystem: "com.kobo-ai.burrow", category: "rings")
 
+    /// A host is told again once its last post is this old, which covers
+    /// a row the server deleted on its own.
+    static let reregisterInterval: TimeInterval = 12 * 3600
+
     private var registry: PKPushRegistry?
     /// The current credential, hex. In memory only.
-    private var hexCredential: String?
-    /// Installs already told about `hexCredential` in this process.
-    private var registeredHosts: Set<String> = []
+    var hexCredential: String?
+    /// Installs told about `hexCredential` in this process, with when.
+    private(set) var registeredHosts: [String: Date] = [:]
+
+    private let now: () -> Date
+    private let isSignedIn: (String) -> Bool
+    private let hosts: () -> [String]
+    private let post: (String, String) async throws -> Void
+
+    /// `post(hex, host)`. The defaults are the app's real clock, installs
+    /// and request; tests inject their own.
+    init(
+        now: @escaping () -> Date = Date.init,
+        isSignedIn: @escaping (String) -> Bool = { BurrowAPIClient.shared.isSignedIn(host: $0) },
+        hosts: @escaping () -> [String] = { InstallStore.shared.installs.map(\.host) },
+        post: @escaping (String, String) async throws -> Void = { try await VoIPRegistrar.post(hex: $0, host: $1) }
+    ) {
+        self.now = now
+        self.isSignedIn = isSignedIn
+        self.hosts = hosts
+        self.post = post
+        super.init()
+    }
 
     func start() {
         guard registry == nil else { return }
@@ -31,24 +57,41 @@ final class VoIPRegistrar: NSObject, PKPushRegistryDelegate {
         self.registry = registry
     }
 
-    /// Registers the credential with any signed-in install not yet told
-    /// (after a sign-in, and when the app becomes active).
-    func registerWithSignedInInstalls() {
-        guard let hexCredential else { return }
-        for install in InstallStore.shared.installs
-        where !registeredHosts.contains(install.host) && BurrowAPIClient.shared.isSignedIn(host: install.host) {
-            registeredHosts.insert(install.host)
-            let host = install.host
-            Task {
-                do {
-                    try await Self.post(hex: hexCredential, host: host)
-                    Self.log.info("voip device registered host=\(host, privacy: .public)")
-                } catch {
-                    Self.log.error("voip device registration failed host=\(host, privacy: .public)")
-                    self.registeredHosts.remove(host)
-                }
-            }
+    /// Registers the credential with any signed-in install not yet told,
+    /// or told more than `reregisterInterval` ago (after a sign-in, and
+    /// when the app becomes active). Returns the posts it started.
+    @discardableResult
+    func registerWithSignedInInstalls() -> [Task<Void, Never>] {
+        guard let hexCredential else { return [] }
+        var started: [Task<Void, Never>] = []
+        for host in hosts() where isDue(host) && isSignedIn(host) {
+            // Before the post, so a second call this turn does not post again.
+            let stamp = now()
+            registeredHosts[host] = stamp
+            let post = self.post
+            started.append(
+                Task {
+                    do {
+                        try await post(hexCredential, host)
+                        Self.log.info("voip device registered host=\(host, privacy: .public)")
+                    } catch {
+                        Self.log.error("voip device registration failed host=\(host, privacy: .public)")
+                        if self.registeredHosts[host] == stamp { self.registeredHosts[host] = nil }
+                    }
+                })
         }
+        return started
+    }
+
+    /// Sign-out: the server dropped this host's row, so the next sign-in
+    /// must post the credential again.
+    func forget(host: String) {
+        registeredHosts[host] = nil
+    }
+
+    private func isDue(_ host: String) -> Bool {
+        guard let last = registeredHosts[host] else { return true }
+        return now().timeIntervalSince(last) >= Self.reregisterInterval
     }
 
     /// The only request the credential travels in.
@@ -63,7 +106,7 @@ final class VoIPRegistrar: NSObject, PKPushRegistryDelegate {
 
     static let voipDevicesPath = "/api/app/voip_devices"
 
-    private static func post(hex: String, host: String) async throws {
+    static func post(hex: String, host: String) async throws {
         let response = try await BurrowAPIClient.shared.send(
             host: host, path: voipDevicesPath, method: "POST", json: voipDeviceBody(hex: hex))
         guard response.isSuccess else { throw BurrowAPIClient.Failure.status(response.status) }
@@ -75,7 +118,7 @@ final class VoIPRegistrar: NSObject, PKPushRegistryDelegate {
         guard type == .voIP else { return }
         let hex = PushRegistrar.hex(pushCredentials.token)
         MainActor.assumeIsolated {
-            if hex != self.hexCredential { self.registeredHosts = [] }
+            if hex != self.hexCredential { self.registeredHosts = [:] }
             self.hexCredential = hex
             self.registerWithSignedInInstalls()
         }
@@ -84,7 +127,7 @@ final class VoIPRegistrar: NSObject, PKPushRegistryDelegate {
     nonisolated func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
         MainActor.assumeIsolated {
             self.hexCredential = nil
-            self.registeredHosts = []
+            self.registeredHosts = [:]
         }
     }
 

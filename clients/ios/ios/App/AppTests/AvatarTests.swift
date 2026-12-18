@@ -156,13 +156,29 @@ final class AvatarTests: XCTestCase {
         XCTAssertEqual(AvatarStubProtocol.requests.map { $0.url?.host }, [host], "the redirect target got no request")
     }
 
+    /// The product bound is AvatarFetcher's: a 2.0 s request timeout inside
+    /// a 2.5 s total (`resourceTimeout`). The stub holds for 10 s, so a fetch
+    /// that is not abandoned takes at least 10 s and fails the elapsed check
+    /// with more than 4 s to spare; that is the falsifier, and it rests on
+    /// the hold, not on a tight clock.
+    ///
+    /// The limit is measured (task 01a27c51). Over 32 iOS-workflow runs
+    /// (47011373924 to 49780453647) this case passed 31 times in 2.006 to
+    /// 2.472 s (median 2.014 s, test-case duration, an upper bound on the
+    /// fetch). In 49780453647 the fetch took 3.093 s on a loaded simulator
+    /// and failed the old 3 s limit, an overrun of 1.093 s past the 2.0 s
+    /// timeout that fires. Limit = total bound + 2 x worst overrun + 0.5 s,
+    /// rounded up to 0.5 s: 2.5 + 2 x 1.093 + 0.5 = 5.19, so 5.5 s. It is a
+    /// literal, not `resourceTimeout + 3`, so lengthening the product
+    /// timeouts still fails here. The name's "within 3" is historical; it is
+    /// kept so this case's durations stay comparable across runs' logs.
     func testAHostThatHoldsTheResponseFor10SecondsIsAbandonedWithin3() async {
         AvatarStubProtocol.answer = { _ in .init(body: self.png(.red), delay: 10) }
         let start = Date()
         let data = await fetcher().fetch(agentURL, installHost: host)
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertNil(data)
-        XCTAssertLessThan(elapsed, 3, "took \(elapsed) s")
+        XCTAssertLessThan(elapsed, 5.5, "took \(elapsed) s")
     }
 
     func testABodyOver256KBAndBytesThatAreNotAnImageAreRefused() async {

@@ -157,8 +157,18 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             var config = WebLoadRecovery.Config()
             #if DEBUG
                 if UserDefaults.standard.string(forKey: "BurrowInjectNavigationFailure") == "double-commit" {
-                    config.finishBounds = [0.25, 0.25, 0.25]
-                    config.finishHardCaps = [1, 1, 1]
+                    // Index 2 is the rebuilt view's own load. Its finish is
+                    // genuine (nothing suppresses it), so it gets a measured
+                    // bound, not the 0.25 s that makes the original view's
+                    // two injected hangs fire quickly (task 01a27c51). In run
+                    // 49853265741 the rebuilt view finished 0.414 s (iphone)
+                    // and 0.347 s (ipad) after commit, and the 0.25 s bound
+                    // exhausted recovery on both. Across 28 rebuilt views in
+                    // iOS-workflow artifacts, commit to finish took 0.044 to
+                    // 0.414 s. Bound and hard cap: 0.414 + 23.5 s worst stall
+                    // excess (run 49754723188) = 23.9, rounded up to 25 s.
+                    config.finishBounds = [0.25, 0.25, 25]
+                    config.finishHardCaps = [1, 1, 25]
                     config.backoff = [0.05]
                 }
             #endif
@@ -256,11 +266,11 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             self?.openCallPage(host: host, path: path)
         }
         // Back in the app (the Lock Screen Burrow button, Recents) with a
-        // call up: show the call again.
+        // call up: show the call again (`handleBecameActive`).
         activeObservation = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in CallController.shared.reopen() }
+            Task { @MainActor in Self.handleBecameActive() }
         }
 
         NotificationRouter.shared.openHandler = { [weak self] install, url in
@@ -846,11 +856,27 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         cover.isHidden = true
     }
 
+    /// The app became active. Re-telling any install whose VoIP
+    /// registration is missing or expired (`VoIPRegistrar.reregisterInterval`)
+    /// is unconditional: whatever decides whether the call reopens must not
+    /// gate it (task 01a28136).
+    @discardableResult
+    static func handleBecameActive(
+        registrar: VoIPRegistrar = .shared, reopenCall: @MainActor () -> Void = { CallController.shared.reopen() }
+    ) -> [Task<Void, Never>] {
+        let posts = registrar.registerWithSignedInInstalls()
+        reopenCall()
+        return posts
+    }
+
     /// The web "Log out": revoke the device and the session, forget the
     /// bearer, then run the web `/auth/logout` in the view. Its redirect to
     /// the identity provider's end-session page is not opened in Safari;
     /// the sign-out ends on the install picker.
     func signOut(of install: Install) {
+        // The server drops this host's VoIP row with the session: the next
+        // sign-in must post the credential again (task 01a28136).
+        VoIPRegistrar.shared.forget(host: install.host)
         session.beginSignOut(host: install.host)
         cover.isHidden = false
         IntentAppHooks.forget(host: install.host)
