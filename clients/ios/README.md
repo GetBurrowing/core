@@ -488,6 +488,28 @@ the team prefix and are skipped there. Run them on the mac host:
 - `PushRelayTests`: `testNativeSignOutForgetsThePushKey`,
   `testOneKeyPerHostInTheSharedKeychainAndSignOutDeletesIt`
 
+**The application-state channel lag, detection only (task 01a27fa2).**
+XCUIApplication gets the app's PID and state only from testmanagerd's pushed
+state snapshots, and XCTest waits a fixed 60 s for them. In about 1.6% of CI
+jobs that push stream stalls for 46-117 s and a UI test fails with the app up.
+The "XCUITest app-state channel lag" step in `ios.yml` prints one line per job
+from `scripts/xctest-channel-lag.sh`, whose fixtures
+`scripts/xctest-channel-lag-test.sh` checks before the build:
+`xctest-channel: runner_state_lag_s first_app_pid_lag_s first_pid_wait_timed_out max_app_pid_lag_s runner_state_src`.
+`runner_state_lag_s` is the delay to the first pushed snapshot after the
+runner starts its tests; `first_app_pid_lag_s` is the delay from xcodebuild's
+first launch of the app to the snapshot carrying that PID, and
+`max_app_pid_lag_s` the largest such delay over every launch in the session.
+`runner_state_src` says where `runner_state_lag_s` came from: `runner` (the
+runner's own snapshot), `app` (no runner snapshot was pushed, so it falls back
+to `first_app_pid_lag_s`) or `none`. A value that cannot be computed prints as
+`na`. `first_pid_wait_timed_out=1` marks the 60 s "does not have a process ID"
+failure of the session's first launch. The step also repeats the
+`fixture-launch:` lines from `app-tests.log` and saves the testmanagerd,
+runningboardd and diagnosticd unified log as `xctest-channel.log`. The stall
+itself is NOT fixed: research ticket 01a288f8-64e1-7000-af89-7075d1c80927
+tracks its root cause.
+
 `project.yml` sets `settingPresets: none`, so CI's Homebrew xcodegen and the
 mac host's preset-less one generate the same project.
 
