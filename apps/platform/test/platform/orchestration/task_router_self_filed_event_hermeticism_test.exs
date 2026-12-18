@@ -204,6 +204,31 @@ defmodule Platform.Orchestration.TaskRouterSelfFiledEventHermeticismTest do
     end
   end
 
+  describe "a runtime receipt is not liveness (GitHub issue #424)" do
+    test "a :stalled router receiving the owner's execution.received stays :stalled", %{
+      project: project
+    } do
+      # The owner's receipt passes `event_matches_worker?/3`, so without its
+      # noop clause the generic arm would stamp liveness and reset the stall,
+      # exactly as the owner's heartbeat does in the healthy control below.
+      %{task: task} = fixture = stage_task(project)
+      %{pid: pid, runtime_id: owner} = start_router!(fixture)
+
+      stalled_at = stall!(pid, task, owner)
+
+      for type <- ["execution.received", "execution.delivery_rejected"] do
+        send(pid, {:runtime_event, %{foreign_event(task.id, type) | runtime_id: owner}})
+        status = TaskRouter.current_status(task.id)
+
+        assert status.status == :stalled,
+               "the owner's #{type} reset a :stalled router; a receipt is not an ack"
+
+        assert status.last_runtime_event_at == stalled_at,
+               "the owner's #{type} was stamped as runtime liveness"
+      end
+    end
+  end
+
   describe "healthy controls — the noop clauses did not over-match" do
     # (a) An ANSWERED stageless dispatch still produces no
     # `execution.dispatch_unanswered`. Already covered, and cited rather than

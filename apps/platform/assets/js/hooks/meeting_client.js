@@ -17,6 +17,8 @@ import {
   refreshDevices,
   registerRoom,
   roomDefaults,
+  loadMeetingAudio,
+  meetingAudio,
   seedInUse,
   unregisterRoom,
 } from "../lib/media_devices"
@@ -108,6 +110,7 @@ export function leftPayload(reason) {
 
 const MeetingClient = {
   mounted() {
+    loadMeetingAudio()
     this._room = null
     // Reconnect state machine (see _handleDisconnected). `_leaving` is set by
     // every deliberate leave (_leave, pagehide) so none of them can start an
@@ -880,6 +883,10 @@ const MeetingClient = {
         console.warn("[MeetingClient] device fallback failed", err && err.message),
       )
     })
+    // The call's sound could not autoplay (task 01a28136 stage 2): the
+    // panel shows "Turn on sound", and the next click or key press (not Esc)
+    // anywhere on the page starts it, since startAudio needs a gesture.
+    bind(RoomEvent.AudioPlaybackStatusChanged, () => meetingAudio()?.play(room, this))
     bind(RoomEvent.ActiveDeviceChanged, (kind, deviceId) =>
       announceActiveDevice(kind, deviceId),
     )
@@ -1384,6 +1391,7 @@ const MeetingClient = {
   // `_cleanupRoom()`, and `_bindRoomEvents()` (when re-binding to a
   // different Room object).
   _releaseRoomListeners() {
+    this._audioOff?.()
     const room = this._boundRoom
     if (room && typeof room.off === "function") {
       for (const [event, fn] of this._roomListeners) {
@@ -1631,8 +1639,9 @@ const MeetingClient = {
     this._joinCreds = { url, token, desired, roomName: room_name }
 
     // List devices first (never prompts) so a remembered device whose id
-    // rotated is still matched by label in `_newRoom`.
-    await refreshDevices().catch(() => {})
+    // rotated is still matched by label in `_newRoom`; the meeting-audio
+    // island decides the join's microphone there.
+    await Promise.all([refreshDevices().catch(() => {}), loadMeetingAudio()])
     const room = this._newRoom()
     if (!(await this._connectRoom(room, url, token))) {
       // The server already wrote this user's participant row on the join, and
@@ -1656,10 +1665,18 @@ const MeetingClient = {
     // a guest who muted in the lobby is muted from the first packet, and
     // `_reconcileLocalMedia` below only ever turns things ON from the same
     // server intent, so the two cannot disagree.
+    // A virtual input skipped at join is said once, on this room's surface.
+    meetingAudio()?.skip()
+
+    let micFailed = false
     try {
       await room.localParticipant.setMicrophoneEnabled(desired.mic)
     } catch (err) {
       console.warn("[MeetingClient] could not set initial mic state:", err)
+      if (desired.mic) {
+        micFailed = true
+        this._pushMicFailed(err)
+      }
     }
 
     try {
@@ -1716,7 +1733,9 @@ const MeetingClient = {
     // the join payload — not the dataset: the two come from the same
     // server assigns, but the payload is the value at the moment of Join
     // and is the one the lobby test pins.
-    this._reconcileLocalMedia(room, desired)
+    // A mic that failed to start was reported OFF above; the reconcile must
+    // not quietly retry it into a live mic the server now shows as off.
+    this._reconcileLocalMedia(room, micFailed ? { ...desired, mic: false } : desired)
   },
 
   // The Room both connections use: the web call's and the app's companion
@@ -1967,7 +1986,16 @@ const MeetingClient = {
       // Server already flipped :mic_enabled optimistically via meeting_toggle_mic.
     } catch (err) {
       console.warn("[MeetingClient] mic toggle failed:", err)
+      if (!enabled) this._pushMicFailed(err)
     }
+  },
+
+  // The mic could not start (NotReadableError: another app holds it), so
+  // nothing is published. Tell the server, which turns the button, the
+  // committed intent and the mini bar OFF and shows why. Only the error's
+  // name crosses: never its message or a device id.
+  _pushMicFailed(err) {
+    this.pushEvent("meeting_mic_failed", { name: String(err?.name || "Error") })?.catch?.(() => {})
   },
 
   // Race the plugin's confirmed `setMuted` against NATIVE_MUTE_TIMEOUT_MS.
@@ -2416,8 +2444,12 @@ const MeetingClient = {
           : null)
 
       // reparent, do not re-attach — `track.attach()` called repeatedly
-      // creates duplicate elements and doubled audio.
-      if (existing && existing.isConnected !== false && existing.parentElement) {
+      // creates duplicate elements and doubled audio. But only an element
+      // still playing THIS track: one left by an earlier connection under the
+      // same sid holds a dead stream, and re-adopting it is a silent call.
+      const current = existing?.srcObject?.getTracks?.().includes(track.mediaStreamTrack)
+      if (existing && !current) existing.remove()
+      else if (existing && existing.isConnected !== false && existing.parentElement) {
         sink.appendChild(existing)
         if (key) this._audioEls?.set(key, existing)
         return
