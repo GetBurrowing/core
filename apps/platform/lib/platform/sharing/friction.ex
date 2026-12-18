@@ -431,14 +431,13 @@ defmodule Platform.Sharing.Friction do
 
   defp bounded_code(_), do: "error"
 
-  defp context_tool_call_id(context) when is_map(context) do
+  # Only reached after context_agent/1 matched an agent, so context is a map.
+  defp context_tool_call_id(context) do
     case Map.get(context, :tool_call_id) do
       id when is_binary(id) -> if Platform.UUID.valid?(id), do: id, else: nil
       _ -> nil
     end
   end
-
-  defp context_tool_call_id(_context), do: nil
 
   defp context_agent(context) when is_map(context) do
     case Map.get(context, :agent) do
