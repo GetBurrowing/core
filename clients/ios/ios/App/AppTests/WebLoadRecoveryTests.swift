@@ -347,6 +347,211 @@ final class WebLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(reported, [1])
     }
 
+    // MARK: Settled (task 01a285d6)
+
+    /// Run 50143721849 (ipad), in its order: the fixture commits and does not
+    /// finish; the bound re-issues it; the OLD document then finishes late;
+    /// the re-issue commits and does not finish either; the shell is
+    /// recreated; its load commits and finishes. Settled fires once, on that
+    /// last finish, never on the late finish of the document being replaced.
+    func testSettledFiresOnceOnTheRecreatedLoadInTheFailingRunsOrder() {
+        let recovery = makeRecovery()
+        var settled: [(recovered: Int, recreated: Bool)] = []
+        recovery.onSettled = { settled.append((recovery.recoveredPages, recovery.hasRecreated)) }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)  // 20:19:08.4
+        fire()  // 20:19:18.5: the finish bound, no progress
+        XCTAssertTrue(loads.isEmpty)
+        fire()  // 20:19:19.05: the re-issue
+        XCTAssertEqual(loads.map(\.url), [fixture.url])
+        recovery.didFinish(url: fixture.url)  // 20:19:19.683: the old document finishes late
+        XCTAssertTrue(settled.isEmpty, "a finish after the re-issue is not the intended load settling")
+        recovery.didCommit(url: fixture.url)  // 20:19:21.8: the re-issue commits
+        fire()  // the shorter bound, no progress
+        fire()  // 20:19:28.99: recreate
+        XCTAssertEqual(recreates.map(\.url), [fixture.url])
+        XCTAssertTrue(settled.isEmpty)
+        recovery.didCommit(url: fixture.url)  // the recreated shell's load
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.recovered, 1)
+        XCTAssertEqual(settled.first?.recreated, true)
+        // Nothing left to run re-issues it or settles it again.
+        recovery.didFinish(url: fixture.url)
+        advance(120)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(loads.count, 1)
+        XCTAssertEqual(recreates.count, 1)
+    }
+
+    /// Stage 3, the gate's local run (testContractLight iteration 4): the
+    /// fixture commits; 10 s with no finish; the bound re-issues it; the OLD
+    /// document then finishes; after that nothing: no provisional start, no
+    /// commit. Before the fix only the 25 s no-commit watchdog moved it on,
+    /// past the UI test's 30 s wait. Now the swallowed re-issue escalates
+    /// within the attempt's finish bound, to a recreate (the view's second
+    /// hang), and settled fires once, on the recreated load only.
+    func testAReissueSwallowedByAStaleFinishEscalatesAndSettlesOnTheNewLoad() {
+        let recovery = makeRecovery()
+        var settled: [(recovered: Int, recreated: Bool)] = []
+        recovery.onSettled = { settled.append((recovery.recoveredPages, recovery.hasRecreated)) }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)  // didCommit
+        fire()  // +10 s: committed but did not finish (no progress)
+        XCTAssertEqual(clock, 10)
+        fire()  // the re-issue, attempt 1
+        XCTAssertEqual(loads.map(\.url), [fixture.url])
+        XCTAssertEqual(recovery.attempts, 1)
+        let reissuedAt = clock
+        clock += 1.76
+        recovery.didFinish(url: fixture.url)  // the stale document's finish (inFlight=0)
+        XCTAssertTrue(settled.isEmpty, "the stale document's finish is not the re-issued load settling")
+        // Then nothing at all. Recovery must not wait for the 25 s watchdog.
+        fire()
+        XCTAssertTrue(
+            lines.contains("recovery re-issue never started after a stale finish"),
+            "the swallowed re-issue escalates; log: \(lines)")
+        XCTAssertLessThan(clock - reissuedAt, 25, "escalated inside the no-commit watchdog")
+        fire()  // the backoff runs out: second hang of this view, recreate
+        XCTAssertEqual(recreates.map(\.url), [fixture.url])
+        XCTAssertEqual(loads.count, 1, "the swallowing view is not asked again")
+        XCTAssertEqual(recovery.attempts, 2)
+        XCTAssertFalse(recovery.exhausted)
+        XCTAssertTrue(settled.isEmpty)
+        // The recreated shell's load.
+        recovery.didStartProvisional()
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.recovered, 1)
+        XCTAssertEqual(settled.first?.recreated, true)
+        recovery.didFinish(url: fixture.url)
+        advance(120)
+        XCTAssertEqual(settled.count, 1, "exactly once")
+        XCTAssertEqual(recreates.count, 1)
+        XCTAssertEqual(loads.count, 1)
+        XCTAssertEqual(errors, 0)
+    }
+
+    /// The same stale finish, but the re-issue did start its own navigation:
+    /// that load keeps the ordinary no-commit watchdog, no early escalation.
+    func testAStaleFinishDoesNotEscalateOnceTheReissueHasStarted() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        fire()
+        fire()  // the re-issue
+        recovery.didStartProvisional()
+        recovery.didFinish(url: fixture.url)  // the stale document
+        advance(20)
+        XCTAssertFalse(lines.contains("recovery re-issue never started after a stale finish"))
+        XCTAssertTrue(recreates.isEmpty)
+        XCTAssertEqual(loads.count, 1)
+        recovery.didCommit(url: fixture.url)  // a slow commit, still inside the watchdog
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        XCTAssertTrue(recreates.isEmpty)
+    }
+
+    func testSettledFiresOnAPlainCommitThenFinish() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        XCTAssertEqual(settled, 0, "a commit is not settled")
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1, "at most once per epoch")
+    }
+
+    /// A finish inside the backoff of an already scheduled re-issue: the
+    /// re-issue still runs, so this document is not the settled one.
+    func testSettledDoesNotFireWhileAReissueIsPending() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        fire()  // the finish bound schedules the re-issue
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 0)
+        fire()  // the re-issue runs anyway
+        XCTAssertEqual(loads.map(\.url), [fixture.url])
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+    }
+
+    func testSettledDoesNotFireAfterExhaustion() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        for _ in 0..<4 {
+            fire()
+            fire()
+            recovery.didCommit(url: fixture.url)
+        }
+        XCTAssertTrue(recovery.exhausted)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 0)
+    }
+
+    /// Task 01a28836: an in-fixture navigation (a link to `?mode=silent`)
+    /// commits and finishes a new document after the shell's load settled.
+    /// It is settled once more, so the new page gets its own stamp.
+    func testAnInPageNavigationAfterASettledLoadSettlesOnceMore() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        let silent = URL(string: "capacitor://localhost/tabbar-fixture.html?mode=silent")!
+        recovery.didCommit(url: silent)
+        XCTAssertEqual(settled, 1, "the new page's commit is not settled")
+        recovery.didFinish(url: silent)
+        XCTAssertEqual(settled, 2, "the new page settles exactly once")
+        recovery.didFinish(url: silent)
+        XCTAssertEqual(settled, 2)
+    }
+
+    /// A second didFinish with no new commit is the same document: no
+    /// second stamp.
+    func testAFinishWithoutANewCommitDoesNotSettleAgain() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        recovery.didFinish(url: fixture.url)
+        recovery.didFinish(url: URL(string: "capacitor://localhost/tabbar-fixture.html?mode=auto")!)
+        XCTAssertEqual(settled, 1)
+    }
+
+    func testSettledDoesNotFireForTheCapacitorBootstrapPage() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        let bootstrap = URL(string: "capacitor://localhost/")!
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: bootstrap)
+        recovery.didFinish(url: bootstrap)
+        XCTAssertEqual(settled, 0)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+    }
+
     // MARK: Sign-out (task 01a1934d stage 7)
 
     private let logout = URLRequest(url: URL(string: "https://burrow.example.net/auth/logout")!)
