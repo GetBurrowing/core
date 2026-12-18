@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import App
 
 final class MultipartFormTests: XCTestCase {
@@ -57,7 +58,8 @@ final class MultipartFormTests: XCTestCase {
         let payload = SharePayload.pdf(.init(filename: "Q3 board deck.pdf", mimeType: "application/pdf", url: url))
         let form = payload.form(message: "", agentID: nil, boundary: "B")
 
-        var expected = Data("--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Q3 board deck.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".utf8)
+        var expected = Data(
+            "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Q3 board deck.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".utf8)
         expected += bytes
         expected += Data("\r\n--B--\r\n".utf8)
         XCTAssertEqual(try body(form), expected)
@@ -72,15 +74,17 @@ final class MultipartFormTests: XCTestCase {
         XCTAssertEqual(form.value(of: "text"), "worth a read\nhttps://example.com/a?b=c")
         XCTAssertEqual(try body(form), part("text", "worth a read\nhttps://example.com/a?b=c", boundary: "B") + Data("--B--\r\n".utf8))
 
-        XCTAssertEqual(payload.form(message: " ", agentID: nil).value(of: "text"), "https://example.com/a?b=c",
-                       "no message: just the URL")
+        XCTAssertEqual(
+            payload.form(message: " ", agentID: nil).value(of: "text"), "https://example.com/a?b=c",
+            "no message: just the URL")
     }
 
     func testTextKeepsUnicodeAndAddsTheAgent() throws {
         let payload = SharePayload.text("Café — naïve 日本")
         let form = payload.form(message: "", agentID: "agent-9", boundary: "B")
-        XCTAssertEqual(try body(form),
-                       part("text", "Café — naïve 日本", boundary: "B") + part("agent_id", "agent-9", boundary: "B") + Data("--B--\r\n".utf8))
+        XCTAssertEqual(
+            try body(form),
+            part("text", "Café — naïve 日本", boundary: "B") + part("agent_id", "agent-9", boundary: "B") + Data("--B--\r\n".utf8))
     }
 
     func testFilenameQuotesCannotBreakTheHeader() throws {
@@ -118,7 +122,8 @@ final class MultipartFormTests: XCTestCase {
         }
         wait(for: [done], timeout: 5)
         XCTAssertEqual(StubURLProtocol.requests.count, 0)
-        XCTAssertEqual(ShareSheetModel.Banner.tooLarge(bytes: 9_400_000).text,
-                       "This item is 9.4 MB. Burrow takes up to 8 MB from the share sheet.")
+        XCTAssertEqual(
+            ShareSheetModel.Banner.tooLarge(bytes: 9_400_000).text,
+            "This item is 9.4 MB. Burrow takes up to 8 MB from the share sheet.")
     }
 }

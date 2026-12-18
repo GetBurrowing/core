@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import App
 
 final class BurrowAPIClientTests: XCTestCase {
@@ -12,10 +13,11 @@ final class BurrowAPIClientTests: XCTestCase {
     }
 
     private func spacesJSON() -> Data {
-        Data("""
-        {"spaces":[{"id":"s1","name":"Internal Legacy Globex","slug":"globex","kind":"channel",
-          "agents":[{"id":"a1","name":"Saru","slug":"saru"}]}]}
-        """.utf8)
+        Data(
+            """
+            {"spaces":[{"id":"s1","name":"Internal Legacy Globex","slug":"globex","kind":"channel",
+              "agents":[{"id":"a1","name":"Saru","slug":"saru"}]}]}
+            """.utf8)
     }
 
     // MARK: Not signed in: no network
@@ -35,8 +37,9 @@ final class BurrowAPIClientTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { settle.fulfill() }
         wait(for: [settle], timeout: 2)
         XCTAssertEqual(StubURLProtocol.requests.count, 0, "a signed-out share sheet makes no network call")
-        XCTAssertEqual(ShareSheetModel.notSignedInText,
-                       "Sign in to Burrow first. Open the Burrow app, sign in, then share again.")
+        XCTAssertEqual(
+            ShareSheetModel.notSignedInText,
+            "Sign in to Burrow first. Open the Burrow app, sign in, then share again.")
     }
 
     func testNoSelectedInstallIsNotSignedIn() {
@@ -68,7 +71,8 @@ final class BurrowAPIClientTests: XCTestCase {
     /// in, every call to B is refused before a request exists; with both
     /// signed in, B's requests carry B's token and only B's.
     func testInstallATokenIsNeverSentToInstallB() {
-        let a = "a.example.com", b = "b.example.com"
+        let a = "a.example.com"
+        let b = "b.example.com"
 
         // A is used FIRST, so a client that remembered "the" session (a
         // static, a cached last token, a current-install field) would have
@@ -90,7 +94,8 @@ final class BurrowAPIClientTests: XCTestCase {
         StubURLProtocol.reset()
 
         StubURLProtocol.respond = { request in
-            request.url?.path == "/api/app/spaces" ? (200, self.spacesJSON()) : (200, Data(#"{"approvals":1,"tasks":2,"as_of":"2026-10-04T23:00:00.123456Z"}"#.utf8))
+            request.url?.path == "/api/app/spaces"
+                ? (200, self.spacesJSON()) : (200, Data(#"{"approvals":1,"tasks":2,"as_of":"2026-10-04T23:00:00.123456Z"}"#.utf8))
         }
         let both = client([a: "token-for-a", b: "token-for-b"])
         let sent = expectation(description: "sent")
@@ -115,7 +120,8 @@ final class BurrowAPIClientTests: XCTestCase {
 
     func testSpacesAndCountsDecode() {
         StubURLProtocol.respond = { request in
-            request.url?.path == "/api/app/spaces" ? (200, self.spacesJSON())
+            request.url?.path == "/api/app/spaces"
+                ? (200, self.spacesJSON())
                 : (200, Data(#"{"approvals":3,"tasks":12,"as_of":"2026-10-04T23:00:00.123456Z"}"#.utf8))
         }
         let api = client(["a.example.com": "tok"])
@@ -126,7 +132,8 @@ final class BurrowAPIClientTests: XCTestCase {
             XCTAssertEqual(try? result.get().first?.agents.first?.name, "Saru")
             done.fulfill()
         }
-        api.counts(host: "a.example.com", now: { fetched }) { result in
+        let now = { fetched }
+        api.counts(host: "a.example.com", now: now) { result in
             // `as_of` is read too since task 01a1261e (no `unread` from this server).
             XCTAssertEqual(
                 try? result.get(),
@@ -136,15 +143,17 @@ final class BurrowAPIClientTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 5)
-        XCTAssertEqual(StubURLProtocol.requests.compactMap { $0.url?.absoluteString }.sorted(),
-                       ["https://a.example.com/api/app/counts", "https://a.example.com/api/app/spaces"])
+        XCTAssertEqual(
+            StubURLProtocol.requests.compactMap { $0.url?.absoluteString }.sorted(),
+            ["https://a.example.com/api/app/counts", "https://a.example.com/api/app/spaces"])
     }
 
     // MARK: Share sheet states
 
     private func signedInModel(_ defaultsName: String) -> ShareSheetModel {
-        ShareSheetModel(install: Install(host: "a.example.com"), client: client(["a.example.com": "tok"]),
-                        lastSpace: UserDefaults(suiteName: defaultsName))
+        ShareSheetModel(
+            install: Install(host: "a.example.com"), client: client(["a.example.com": "tok"]),
+            lastSpace: UserDefaults(suiteName: defaultsName))
     }
 
     private func waitFor(_ condition: @escaping () -> Bool, timeout: TimeInterval = 5) {
