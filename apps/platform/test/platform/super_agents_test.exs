@@ -204,6 +204,16 @@ defmodule Platform.SuperAgentsTest do
       assert message.content =~ "Agent X needs a login"
     end
 
+    test "the inbox row body renders @[Name] as plain @Name", %{user: user} do
+      agent = agent!("Doctor")
+
+      assert {:ok, :asked} =
+               SuperAgents.escalate(agent.id, user.id, "@[Bob] approve the printer order?")
+
+      assert [item] = Inbox.list_unread_for_user(user.id)
+      assert item.body == "Needs you: @Bob approve the printer order?"
+    end
+
     test "with nobody configured it only logs" do
       assert capture_log(fn ->
                assert {:skipped, :no_escalate_user} =
