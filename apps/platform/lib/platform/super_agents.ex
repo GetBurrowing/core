@@ -236,7 +236,7 @@ defmodule Platform.SuperAgents do
       source_type: "chat_message",
       source_id: message.id,
       title: title,
-      body: String.slice(message.content || "", 0, 200),
+      body: Platform.Push.Notification.body_text(message.content),
       url: space && "/chat/#{Chat.space_path_segment(space)}?message=#{message.id}"
     })
   end
