@@ -9,7 +9,7 @@
 # This prints, per job, how long the stream took to deliver:
 #
 #   runner_state_lag_s   first `_XCT_applicationDidUpdateState:]` for the
-#                        runner (com.kobo-ai.burrow.tabbaruitests...) minus
+#                        runner (<app id>.tabbaruitests...) minus
 #                        the runner's 'Running tests...' line. In about half
 #                        of all sessions, on both devices, testmanagerd never
 #                        pushes the runner's own snapshot at all (stage 1
@@ -18,20 +18,24 @@
 #                        the next state that was due, and
 #                        runner_state_src says which one was used.
 #   first_app_pid_lag_s  for the first xcodebuild `Launched app with
-#                        identifier: com.kobo-ai.burrow (pid = N)`, the first
-#                        `Processing state snapshot com.kobo-ai.burrow@ ...
+#                        identifier: <app id> (pid = N)`, the first
+#                        `Processing state snapshot <app id>@ ...
 #                        pid: N` minus that launch line. Matching on N keeps
 #                        an instance started some other way (a URL open)
 #                        out of it. Can be slightly negative: the snapshot
 #                        may be logged before xcodebuild logs the launch.
 #   max_app_pid_lag_s    the same lag, largest over every xcodebuild launch
-#                        of com.kobo-ai.burrow in the session.
+#                        of <app id> in the session.
 #   first_pid_wait_timed_out
 #                        1 if the session's first `isProcessIDValid` wait
 #                        ended in XCUIAutomation's timed-out failure rather
 #                        than `fulfill=YES`, else 0.
 #   runner_state_src     `runner` (the runner's snapshot), `app` (fallback,
 #                        no runner snapshot in the session) or `none`.
+#
+# <app id> is read from the UI runner's own launch line, `Launched app with
+# identifier: <app id>.tabbaruitests.xctrunner`, so the script names no app. It is matched literally (grep -F, awk
+# index), never as a pattern.
 #
 # A value that cannot be computed (marker absent) prints as `na`.
 #
@@ -78,16 +82,23 @@ found=0
 while IFS= read -r session; do
   found=1
   running=$(first_time 'Running tests\.\.\.' "$session")
-  runner_state=$(first_time '_XCT_applicationDidUpdateState:\] com\.kobo-ai\.burrow\.tabbaruitests' "$session")
+  app_id=$(grep -m1 -oE 'Launched app with identifier: [^ ]+\.tabbaruitests\.xctrunner \(pid' "$session" \
+    | sed -E 's/^Launched app with identifier: //; s/\.tabbaruitests\.xctrunner \(pid$//')
+  runner_state=
+  if [ -n "$app_id" ]; then
+    runner_state=$(grep -m1 -F "_XCT_applicationDidUpdateState:] ${app_id}.tabbaruitests" "$session" \
+      | grep -oE '[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+' | head -n 1)
+  fi
   # Per launch: seconds from xcodebuild's launch line to the first snapshot
   # carrying that PID; "first max" (na when there was no launch).
-  app_lags=$(awk '
+  app_lags=$(awk -v id="$app_id" '
+    BEGIN { launch_key = "Launched app with identifier: " id " (pid = "; snap_key = "Processing state snapshot " id "@" }
     function secs(s, a) { split(s, a, ":"); return a[1] * 3600 + a[2] * 60 + a[3] }
     function pid_after(key, p) { p = substr($0, index($0, key) + length(key)); sub(/[^0-9].*/, "", p); return p }
-    /Launched app with identifier: com\.kobo-ai\.burrow \(pid = / {
+    id != "" && index($0, launch_key) > 0 {
       p = pid_after("(pid = "); if (!(p in launched)) { launched[p] = secs($1); order[++n] = p }
     }
-    /Processing state snapshot com\.kobo-ai\.burrow@/ {
+    id != "" && index($0, snap_key) > 0 {
       p = pid_after(" pid: "); if (p != "0" && !(p in seen)) seen[p] = secs($1)
     }
     END {
