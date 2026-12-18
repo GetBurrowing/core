@@ -126,8 +126,20 @@ if [ "${MODE}" != "--local" ]; then
   [ -n "${EXPECTED}" ] || die 3 "could not read the fingerprint of ${KEYS}/upload.crt"
 fi
 
-# Shell-quote one word for a command line the rig's shell parses.
-q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+# Shell-quote one word for a command line the rig's shell parses. Each ' in
+# the word becomes '\''. Written with case/%%/# rather than ${1//\'/...}:
+# macOS /bin/bash 3.2 expands quotes in that replacement differently and
+# emitted a command the rig could not parse (the upload never ran).
+q() {
+  local s="$1" out="" sq="'"
+  while :; do
+    case "${s}" in
+      *"${sq}"*) out="${out}${s%%"${sq}"*}${sq}\\${sq}${sq}"; s="${s#*"${sq}"}" ;;
+      *) break ;;
+    esac
+  done
+  printf "'%s'" "${out}${s}"
+}
 
 # rig_trapped <command> <path...>: the rig-side form of <command>, run under its
 # own `bash -c` whose EXIT/INT/TERM/HUP trap removes <path...>, so the rig

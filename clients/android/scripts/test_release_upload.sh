@@ -226,7 +226,7 @@ run_case() {
   : > "${T}/tracks.log"
   rm -rf "${WORK:?}/clients/android/android/app/build"
   local pid start
-  env "$@" bash "${DEV}/scripts/release.sh" --upload > "${T}/out.txt" 2>&1 &
+  env "$@" "${RELEASE_BASH:-bash}" "${DEV}/scripts/release.sh" --upload > "${T}/out.txt" 2>&1 &
   pid=$!
   start=${SECONDS}
   RC=""
@@ -356,6 +356,20 @@ for t in production beta; do
     ok "track_${t}_is_refused_with_exit_2: no ssh, no upload, counter unchanged"
   else
     bad "track_${t}_is_refused_with_exit_2: rc=${RC} uploads=$(uploads) calls=$(grep -c . "${T}/calls.log" || true) | $(tail_out)"
+  fi
+done
+
+# (j) The rig commands release.sh quotes parse whichever bash runs it: macOS
+# /bin/bash 3.2 expands quotes in ${var//pat/rep} differently from bash 5, and
+# an upload once never ran because of it.
+for b in $(printf '%s\n' /bin/bash "$(command -v bash)" | awk '!seen[$0]++'); do
+  [ -x "${b}" ] || continue
+  RELEASE_BASH="${b}" run_case committed BURROW_PLAY_TRACK=alpha
+  if [ "${RC}" = 0 ] && [ "$(uploads)" = 1 ] && [ "$(counter)" = 42 ] && [ "$(tracks)" = "upload alpha,read-track alpha," ] \
+    && ! grep -q "unexpected EOF" <<<"${OUT}"; then
+    ok "rig_commands_parse_under_${b}: upload and read-back ran, counter 41 -> 42"
+  else
+    bad "rig_commands_parse_under_${b}: rc=${RC} uploads=$(uploads) tracks='$(tracks)' counter=$(counter) | $(tail_out)"
   fi
 done
 

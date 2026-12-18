@@ -127,6 +127,14 @@ class PlayUploadTest(unittest.TestCase):
         self.assertEqual([b["releases"][0]["status"] for b in http.track_bodies], ["completed", "draft"])
         self.assertEqual(steps(http).count("commit"), 2)
 
+    def test_draft_action_names_the_console_page_of_the_track(self):
+        for track, page in (("internal", "Testing > Internal testing"), ("alpha", "Testing > Closed testing")):
+            http, logs = FakeHttp(commit_errors=[(400, "Only releases with status draft may be created on draft app.")]), []
+            summary = play_upload.run(self.play(http, logs), b"AAB", track, "", dry_run=False)
+            self.assertEqual(summary["status"], "draft")
+            self.assertIn(f"({page})", summary["action"])
+        self.assertNotIn("Internal testing", play_upload.console_path("alpha"))
+
     def test_dry_run_validates_and_deletes_the_edit_never_commits(self):
         http, logs = FakeHttp(), []
         summary = play_upload.run(self.play(http, logs), b"AAB", "internal", "", dry_run=True)

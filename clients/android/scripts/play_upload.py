@@ -219,6 +219,20 @@ def release_notes(path):
     return text[:NOTES_LIMIT]
 
 
+# Where each track lives in the Play Console menu.
+CONSOLE_PATHS = {
+    "internal": "Testing > Internal testing",
+    "alpha": "Testing > Closed testing",
+    "beta": "Testing > Open testing",
+    "production": "Production",
+}
+
+
+def console_path(track):
+    """The Play Console menu path of `track` (closed-testing tracks other than alpha are named as such)."""
+    return CONSOLE_PATHS.get(track, f"Testing > Closed testing > {track}")
+
+
 def shape_releases(track_state):
     """The releases of an edits.tracks.get payload as [{status, versionCodes}]."""
     return [
@@ -299,7 +313,7 @@ def run(play, aab_bytes, track, notes, dry_run):
     releases = shape_releases(play.get_track(track))
     summary = {"versionCode": version_code, "track": track, "status": status, "committed": True, "releases": releases}
     if status == "draft":
-        summary["action"] = "The first rollout must be pressed in the Play Console (Testing > Internal testing)."
+        summary["action"] = f"The first rollout must be pressed in the Play Console ({console_path(track)})."
     return summary
 
 
