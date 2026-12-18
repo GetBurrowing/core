@@ -77,7 +77,9 @@ defmodule Platform.Mobile.NativeCall do
          url: Meetings.livekit_url(),
          room_name: joined.room.livekit_room_name,
          identity: joined.identity,
-         meeting: meeting_summary(meeting, user)
+         # The row the join landed in, not the one loaded above: an emptied
+         # DM call is ended and replaced inside the join (task 01a285a2).
+         meeting: meeting_summary(joined.dm_call || meeting, user)
        }}
     end
   end
