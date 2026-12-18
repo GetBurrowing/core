@@ -504,7 +504,8 @@ does not have it, because xcodebuild installs the app at the first
 `launch()`. That case prints `xctest-warmup: skipped reason=not-installed`,
 goes on to the normal launch, and the next test's setUp warms up. In CI,
 AppTests installs the app first. The "XCUITest app-state channel lag" step
-repeats the `xctest-warmup:` lines and fails on a skipped one. It also
+repeats the `xctest-warmup:` and `fixture-launch:` lines in order and fails
+on a skipped warm-up. It also
 prints the `xctest-channel:` lags from `scripts/xctest-channel-lag.sh`, whose
 fixtures `scripts/xctest-channel-lag-test.sh` checks before the build.
 
