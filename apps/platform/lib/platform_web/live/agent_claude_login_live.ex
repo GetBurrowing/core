@@ -74,6 +74,7 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
       socket
       |> assign(:page_title, "#{agent.name} · Sign in to Claude")
       |> assign(:agent, agent)
+      |> assign(:character?, Platform.Agents.Character.from_agent(agent) != nil)
       |> assign(:claude, ConnectAiLive.claude_idle())
       |> refresh()
 
@@ -284,6 +285,16 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
         >
           <span class="hero-arrow-left size-4" aria-hidden="true" /> {@agent.name}
         </.link>
+
+        <%!-- Task 01a285ef stage 2: a builder character carries its strip here
+             until it runs. --%>
+        <div :if={@character? and !@running?} class="mt-4">
+          <PlatformWeb.ControlCenter.CharacterWays.strip
+            id="agent-claude-login-strip"
+            name={@agent.name}
+            agent={@agent}
+          />
+        </div>
 
         <h1 id="agent-claude-login-heading" class="mt-4 text-2xl font-semibold text-base-content">
           Sign {@agent.name} in to Claude

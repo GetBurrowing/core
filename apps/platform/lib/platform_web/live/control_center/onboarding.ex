@@ -32,6 +32,9 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   attr :agent_host_connected?, :boolean, default: false
   # Fail closed: without the flag the create paths render locked (task 01a1ae4b).
   attr :can_create_ownerless?, :boolean, default: false
+  # The install's "who can add agents" setting (Platform.Agents.AddPolicy):
+  # false locks Run on this server and Federate too. Fail closed.
+  attr :can_add_agents?, :boolean, default: false
   # A policy refusal raised while this overlay is open (task 01a1ae4b stage 2).
   attr :sheet_refusal, :string, default: nil
   # Metered agent usage (task 01a22e24 stage 4): the Model picker's state,
@@ -80,6 +83,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
             :if={is_nil(@onboarding_flow)}
             agent_host_connected?={@agent_host_connected?}
             can_create_ownerless?={@can_create_ownerless?}
+            can_add_agents?={@can_add_agents?}
           />
 
           <PlatformWeb.ControlCenter.MeteredPicker.form
@@ -129,22 +133,45 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
     """
   end
 
-  @admin_line_title "Only org admins can add external agents."
-  @admin_line_body "Ask an admin to add it or to grant you agent management."
+  # The chooser's ownerless options, by their own labels (task 01a285eb
+  # stage 2): a member under "All members" keeps Federate and Run on this
+  # server, and these stay with admins under either setting.
+  @admin_line_title Platform.Access.Agents.ownerless_locked_message([:import, :custom, :external])
+  @admin_line_body nil
 
   @doc """
-  The reason a member sees on the locked create paths (task 01a1ae4b).
+  The reason a member sees on the locked ownerless create paths (task
+  01a1ae4b; one line since task 01a285eb stage 2).
   """
-  def admin_line, do: @admin_line_title <> " " <> @admin_line_body
+  def admin_line, do: @admin_line_title
 
   attr :agent_host_connected?, :boolean, default: false
   attr :can_create_ownerless?, :boolean, default: false
+  attr :can_add_agents?, :boolean, default: false
 
   defp chooser_cards(assigns) do
     ~H"""
+    <p
+      :if={!@can_add_agents?}
+      id="add-chooser-restricted-line"
+      data-role="add-restricted-line"
+      class="mt-6 flex items-start gap-2 rounded-2xl bg-base-200 px-3 py-2 text-left text-[13px] leading-snug text-subtle"
+    >
+      <span class="hero-lock-closed mt-0.5 h-4 w-4 shrink-0 text-info" aria-hidden="true" />
+      <span>{Platform.Access.Agents.add_restricted_message()}</span>
+    </p>
     <div id="add-agent-chooser" class="mt-6 grid gap-4 sm:grid-cols-2">
+      <.locked_card
+        :if={@agent_host_connected? and !@can_add_agents?}
+        id="choose-native"
+        icon="hero-server"
+        title="Run on this server"
+        subtitle="Claude Code on this server. Start, stop and restart it from this page."
+        line_id="add-chooser-restricted-line"
+        class="sm:col-span-2"
+      />
       <button
-        :if={@agent_host_connected?}
+        :if={@agent_host_connected? and @can_add_agents?}
         id="choose-native"
         type="button"
         phx-click="choose_onboarding"
@@ -161,7 +188,16 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
       <%!-- "From a Template" is gone (task 01a1b6ad stage 2): the character
            builder's classes replace it, and the builder is the Add entry.
            These are the cards its Advanced link reveals. --%>
+      <.locked_card
+        :if={!@can_add_agents?}
+        id="choose-federate"
+        icon="hero-globe-alt"
+        title="Federate"
+        subtitle="Connect an agent from OpenClaw or Claude Code"
+        line_id="add-chooser-restricted-line"
+      />
       <button
+        :if={@can_add_agents?}
         id="choose-federate"
         type="button"
         phx-click="choose_onboarding"
@@ -193,8 +229,8 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         icon="hero-arrow-down-tray"
         title="Import"
         subtitle="From an OpenClaw or Claude Code workspace"
-        line_id="add-chooser-admin-line"
-        show_line
+        line_id={ownerless_line_id(@can_add_agents?)}
+        show_line={@can_add_agents?}
       />
 
       <button
@@ -215,7 +251,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         icon="hero-wrench-screwdriver"
         title="Create Custom"
         subtitle="Full manual setup"
-        line_id="add-chooser-admin-line"
+        line_id={ownerless_line_id(@can_add_agents?)}
       />
 
       <button
@@ -241,12 +277,17 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         icon="hero-bolt"
         title="External Agent"
         subtitle="OpenAI-compatible (vLLM / llama.cpp / etc.) or Ollama-native — no Burrow-managed runtime."
-        line_id="add-chooser-admin-line"
+        line_id={ownerless_line_id(@can_add_agents?)}
         class="sm:col-span-2"
       />
     </div>
     """
   end
+
+  # Under "Admins only" every card points at the one restricted line above
+  # the grid; under "All members" the ownerless cards point at their own.
+  defp ownerless_line_id(true), do: "add-chooser-admin-line"
+  defp ownerless_line_id(_), do: "add-chooser-restricted-line"
 
   @doc """
   A create path the user may not take (task 01a1ae4b). Visible so members
@@ -265,13 +306,12 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   attr :show_line, :boolean, default: false
   attr :compact, :boolean, default: false
   attr :class, :string, default: nil
+  # The reason, when `show_line` writes it here. The default is the admin
+  # line; the "who can add agents" lock passes its own one-line reason.
+  attr :line_title, :string, default: @admin_line_title
+  attr :line_body, :any, default: @admin_line_body
 
   def locked_card(assigns) do
-    assigns =
-      assigns
-      |> assign(:line_title, @admin_line_title)
-      |> assign(:line_body, @admin_line_body)
-
     ~H"""
     <button
       id={@id}
@@ -301,7 +341,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         class="flex flex-col text-[13px] font-normal leading-snug text-subtle"
       >
         <span>{@line_title}</span>
-        <span>{@line_body}</span>
+        <span :if={@line_body}>{@line_body}</span>
       </span>
     </button>
     """
@@ -312,13 +352,10 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   carry it (the empty-state grid). Rendered once; tiles reference `id`.
   """
   attr :id, :string, required: true
+  attr :line_title, :string, default: @admin_line_title
+  attr :line_body, :any, default: @admin_line_body
 
   def admin_line_note(assigns) do
-    assigns =
-      assigns
-      |> assign(:line_title, @admin_line_title)
-      |> assign(:line_body, @admin_line_body)
-
     ~H"""
     <p
       id={@id}
@@ -328,7 +365,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
       <span class="hero-lock-closed mt-0.5 h-4 w-4 shrink-0 text-info" aria-hidden="true" />
       <span class="flex flex-col">
         <span>{@line_title}</span>
-        <span>{@line_body}</span>
+        <span :if={@line_body}>{@line_body}</span>
       </span>
     </p>
     """

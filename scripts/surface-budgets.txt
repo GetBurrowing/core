@@ -40,8 +40,12 @@ SUM:tasks_live 1051
 # PlatformWeb.SettingsLive.MeetingRing. What stays here is the wiring: the
 # alias, the mount call, one handle_event clause, the component call and two
 # moduledoc lines.
-apps/platform/lib/platform_web/live/settings_live.ex 1551
-SUM:settings_live 1551
+# Raised 2026-12-17, 1551 -> 1556 (task 01a285eb, who can add agents): one
+# entry in the admin index list for /admin/agents-settings. The formatter
+# splits the map over five lines; the page itself is
+# PlatformWeb.AdminAgentsSettingsLive.
+apps/platform/lib/platform_web/live/settings_live.ex 1556
+SUM:settings_live 1556
 apps/platform/lib/platform_web/live/chat/messages_hooks.ex 2702
 SUM:chat_messages_hooks 2702
 # Added 2026-12-05 (task 01a2450d): plugins loader: peer code moved to

@@ -1140,7 +1140,8 @@ const MeetingDevicePanel = {
     )
   },
 
-  showNotice({ kind, fromLabel, toLabel } = {}) {
+  // `text`: a line the sender wrote (the meeting-audio island's virtual-input skip).
+  showNotice({ kind, fromLabel, toLabel, text } = {}) {
     this._ensureMicObserved()
     const slot = this._slot()
     if (!slot || !toLabel) return
@@ -1160,7 +1161,7 @@ const MeetingDevicePanel = {
       [
         el(doc, "span", { class: SWITCHED_ICON_CLASS, "aria-hidden": "true" }),
         el(doc, "span", { "data-notice-text": "", class: "min-w-0 flex-1 break-words" }, [
-          noticeText(fromLabel, toLabel),
+          text || noticeText(fromLabel, toLabel),
         ]),
         el(
           doc,
