@@ -52,6 +52,19 @@ defmodule Platform.Access.Agents do
 
   def may_add?(_), do: false
 
+  @doc """
+  May `scope` connect (or sign in) `agent`, an agent that already exists?
+  Connecting is not adding: whoever manages the agent (`manage?/2`, so its
+  owner, or a holder of `agents.manage_all` for an ownerless one) may, and
+  the install's "who can add agents" setting does not apply (task 01a285ef
+  stage 4). `may_federate?/1` still does.
+  """
+  @spec may_connect?(Scope.t() | any(), Agent.t() | any()) :: boolean()
+  def may_connect?(%Scope{} = scope, %Agent{} = agent),
+    do: may_federate?(scope) and manage?(scope, agent)
+
+  def may_connect?(_scope, _agent), do: false
+
   @doc "The one-line reason a member sees in place of Add under `\"admins\"`."
   @spec add_restricted_message() :: String.t()
   def add_restricted_message, do: "Only admins can add agents on this install."

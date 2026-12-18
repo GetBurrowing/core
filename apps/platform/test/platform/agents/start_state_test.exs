@@ -8,7 +8,11 @@ defmodule Platform.Agents.StartStateTest do
 
     * drop the runtime-row condition from `legacy_unconnected?/1` -> "a
       built_in character that has a runtime row is not legacy" goes red;
-    * drop `manage?` from `retry/2` -> "a member's retry is refused" goes red.
+    * drop `manage?` from `retry/2` -> "a member's retry is refused" goes red;
+    * let a federated runtime fall back into the clock (stage 4: the old
+      `never_connected(_agent, runtime, opts), do: clock(runtime, opts)`)
+      -> "a federated runtime that never connected stays unconnected" and
+      "Retry never applies to a federated runtime" go red.
   """
   use Platform.DataCase, async: false
 
@@ -39,6 +43,15 @@ defmodule Platform.Agents.StartStateTest do
     {:ok, %{agent: agent, runtime: runtime}} =
       Character.create(%{Character.new("scout") | n: name()}, admin, way: :federate)
 
+    {agent, runtime}
+  end
+
+  # A runtime this install runs, asked to run (the agent host's start).
+  defp native!(admin) do
+    {:ok, %{agent: agent, runtime: runtime}} =
+      Character.create(%{Character.new("scout") | n: name()}, admin, way: :native)
+
+    runtime = runtime |> AgentRuntime.changeset(%{desired_state: "running"}) |> Repo.update!()
     {agent, runtime}
   end
 
@@ -105,21 +118,45 @@ defmodule Platform.Agents.StartStateTest do
   end
 
   describe "states from the runtime" do
-    test "a never-connected runtime is starting inside the limit, then didn't start", %{
-      admin: a
-    } do
-      {agent, _runtime} = federated!(a)
+    test "a never-connected install-run runtime is starting inside the limit, then didn't start",
+         %{admin: a} do
+      {agent, _runtime} = native!(a)
 
       assert StartState.of(agent) == :starting
       assert StartState.remaining_ms(agent) <= StartState.start_limit_ms()
       assert StartState.of(agent, now: later(StartState.start_limit_ms() + 1_000)) == :startfail
     end
 
+    test "a federated runtime that never connected stays unconnected, also past the limit", %{
+      admin: a
+    } do
+      {agent, runtime} = federated!(a)
+
+      assert StartState.of(agent) == :unconnected
+      assert StartState.of(agent, now: later(StartState.start_limit_ms() + 1_000)) == :unconnected
+
+      # Even with a start request on the row (what Retry writes), nothing
+      # here starts it, so it never reads as starting or didn't start.
+      past =
+        DateTime.add(DateTime.utc_now(), -(StartState.start_limit_ms() + 60_000), :millisecond)
+
+      runtime
+      |> AgentRuntime.changeset(%{
+        metadata: %{"start_requested_at" => DateTime.to_iso8601(past)}
+      })
+      |> Repo.update!()
+
+      assert StartState.of(agent) == :unconnected
+
+      assert StartState.header_line(:unconnected, agent.name) ==
+               "#{agent.name} · Not connected yet"
+    end
+
     test "the limit comes from config", %{admin: a} do
       assert StartState.start_limit_ms() ==
                Application.fetch_env!(:platform, StartState)[:start_limit_ms]
 
-      {agent, _runtime} = federated!(a)
+      {agent, _runtime} = native!(a)
       assert StartState.of(agent, now: later(StartState.start_limit_ms() - 5_000)) == :starting
     end
 
@@ -139,9 +176,16 @@ defmodule Platform.Agents.StartStateTest do
     end
   end
 
+  test "Retry never applies to a federated runtime", %{admin: a} do
+    {agent, runtime} = federated!(a)
+    assert {:error, :not_failed} = StartState.retry(Scope.for_user(a), agent)
+    assert Repo.reload!(runtime).metadata == runtime.metadata
+    assert StartState.of(agent) == :unconnected
+  end
+
   describe "retry/2" do
     setup %{admin: a} do
-      {agent, runtime} = federated!(a)
+      {agent, runtime} = native!(a)
 
       past =
         DateTime.add(DateTime.utc_now(), -(StartState.start_limit_ms() + 60_000), :millisecond)

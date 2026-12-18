@@ -9,12 +9,15 @@ defmodule Platform.Agents.StartState do
   | State           | When                                                       |
   |-----------------|------------------------------------------------------------|
   | `:unconnected`  | `legacy_unconnected?/1` (a built_in character with no      |
-  |                 | `agent_runtimes` row), or an install-run runtime that was  |
-  |                 | never started (`desired_state` stopped, never connected)   |
+  |                 | `agent_runtimes` row), an install-run runtime that was     |
+  |                 | never started (`desired_state` stopped, never connected),  |
+  |                 | or a federated runtime that has never connected (the       |
+  |                 | person runs it; nothing here starts it, so it never shows  |
+  |                 | starting or didn't start, and has no Retry)                |
   | `:ready`        | the bound runtime is connected (`RuntimePresence.online?`) |
-  | `:starting`     | bound, never connected, inside the start limit             |
-  | `:startfail`    | bound, never connected, and the limit passed, or the agent |
-  |                 | host reported the start crashed                            |
+  | `:starting`     | install-run, never connected, inside the start limit       |
+  | `:startfail`    | install-run, never connected, and the limit passed, or the |
+  |                 | agent host reported the start crashed                      |
   | `nil`           | not a character agent; or a runtime that has connected     |
   |                 | before (its later failures are 01a22e24's lines); or one   |
   |                 | the host says needs a sign-in (Log in owns that)           |
@@ -119,7 +122,11 @@ defmodule Platform.Agents.StartState do
     end
   end
 
-  defp never_connected(_agent, runtime, opts), do: clock(runtime, opts)
+  # A federated runtime is one the person runs themselves: nothing on this
+  # install starts it, so until it first connects there is no start to wait
+  # for or to fail. It stays B-unconnected however long it has been, and
+  # Retry never applies (stage 4, review case 01a285fc).
+  defp never_connected(_agent, _runtime, _opts), do: :unconnected
 
   defp clock(runtime, opts) do
     if remaining_ms(runtime, opts) > 0, do: :starting, else: :startfail

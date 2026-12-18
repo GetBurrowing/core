@@ -341,7 +341,8 @@ defmodule PlatformWeb.ControlCenterLive do
   What this viewer may do about each character agent that has not answered
   yet (task 01a285ef stage 3): `%{agent_id => %{can_connect?, noway?,
   admin?, only_way?}}`. `can_connect?` is `Access.Agents.manage?/2`; the
-  ways are `CharacterWays.options/1`, the same ones B-choose offers. Also
+  ways are `CharacterWays.options/2` for that agent, the same ones B-choose
+  offers (its owner keeps them under "Admins only", stage 4). Also
   subscribes to each one's `StartState.topic/1` and sets one timer per
   starting agent for its limit.
   """
@@ -353,10 +354,9 @@ defmodule PlatformWeb.ControlCenterLive do
           StartState.blocks_composer?(state),
           do: {agent, state}
 
-    opts = if waiting != [], do: CharacterWays.options(scope)
-
     Map.new(waiting, fn {agent, state} ->
       can? = state in [:unconnected, :startfail] and may_connect?(scope, agent, socket)
+      opts = CharacterWays.options(scope, agent)
 
       {agent.id,
        %{
@@ -544,15 +544,17 @@ defmodule PlatformWeb.ControlCenterLive do
     "hide_add_space_modal" => :ui,
     "add_agent_to_space" => :manage_selected,
     # The way chooser of a saved character (task 01a285ef stage 2). Opening
-    # and picking read only; connecting adds a runtime, so it is the
-    # builder's owned create path, and `Character.connect/3` (through
-    # `Federation.provision_agent_runtime/3`) also requires managing it.
+    # and picking read only. Connecting gives an agent that already exists
+    # a runtime: that is connecting, not adding, so its gate is
+    # `Access.Agents.may_connect?/2` on the agent being connected (stage 4;
+    # its owner may under "Admins only"), and `Character.connect/3` (through
+    # `Federation.provision_agent_runtime/3`) checks the same.
     "character_connect_open" => :manage_selected,
     "character_connect_pick" => :ui,
     "character_connect_back" => :ui,
     "character_connect_close" => :ui,
-    "character_connect_submit" => {:create, :builder},
-    "character_connect_model" => {:create, :builder},
+    "character_connect_submit" => :connect_character,
+    "character_connect_model" => :connect_character,
     # Retry on a character agent that didn't start (task 01a285ef stage 3).
     # `StartState.retry/2` is the gate (`Access.Agents.manage?/2` on the
     # agent the param names), so a forged retry changes nothing.
@@ -605,6 +607,12 @@ defmodule PlatformWeb.ControlCenterLive do
         # ownerless paths: may_create_ownerless?/1).
         {:create, path} ->
           Platform.Access.Agents.may_create?(scope, path)
+
+        :connect_character ->
+          case socket.assigns[:character_connect] do
+            %{agent: %Agent{} = agent} -> Platform.Access.Agents.may_connect?(scope, agent)
+            _ -> false
+          end
 
         :access_admin ->
           GrantEvents.can_grant?(scope, socket.assigns[:selected_agent])
@@ -1445,7 +1453,7 @@ defmodule PlatformWeb.ControlCenterLive do
                   <span class="hero-user-group h-4 w-4" /> Roles
                 </button>
                 <button
-                  :if={@can_add_agents?}
+                  :if={@can_add_agents? and !@builder_noway?}
                   id="add-agent-btn-sidebar"
                   type="button"
                   phx-click="open_onboarding_chooser"
@@ -1457,7 +1465,7 @@ defmodule PlatformWeb.ControlCenterLive do
                      treatment, never a silent no-op. No phx-click, so a
                      tap sends nothing; the event policy stays the gate. --%>
                 <button
-                  :if={!@can_add_agents?}
+                  :if={!@can_add_agents? or @builder_noway?}
                   id="add-agent-btn-sidebar"
                   type="button"
                   aria-disabled="true"
@@ -1470,12 +1478,14 @@ defmodule PlatformWeb.ControlCenterLive do
               </div>
             </div>
             <p
-              :if={!@can_add_agents?}
+              :if={!@can_add_agents? or @builder_noway?}
               id="add-agent-restricted-line"
               data-role="add-restricted-line"
               class="mt-2 min-w-0 text-[13px] leading-snug text-subtle"
             >
-              {Platform.Access.Agents.add_restricted_message()}
+              {if @can_add_agents?,
+                do: CharacterWays.noway_entry_line(),
+                else: Platform.Access.Agents.add_restricted_message()}
             </p>
             <%!-- Task 01a1b84c stage 2: admin-only entry to the unattached
                  runtimes pane. The event policy stays the enforcement. --%>
@@ -1574,7 +1584,16 @@ defmodule PlatformWeb.ControlCenterLive do
                 id="empty-state-add-grid"
                 class="grid w-full max-w-sm grid-cols-2 gap-3"
               >
+                <Onboarding.locked_card
+                  :if={@builder_noway?}
+                  id="empty-state-create-agent"
+                  icon="hero-sparkles"
+                  title="Create"
+                  line_id="empty-state-noway-line"
+                  compact
+                />
                 <button
+                  :if={!@builder_noway?}
                   id="empty-state-create-agent"
                   type="button"
                   phx-click="open_onboarding_chooser"
@@ -1629,6 +1648,12 @@ defmodule PlatformWeb.ControlCenterLive do
                   compact
                 />
               </div>
+              <Onboarding.admin_line_note
+                :if={@can_add_agents? and @builder_noway?}
+                id="empty-state-noway-line"
+                line_title={CharacterWays.noway_entry_line()}
+                line_body={nil}
+              />
               <Onboarding.admin_line_note
                 :if={@can_add_agents? and !@can_create_ownerless?}
                 id="empty-state-admin-line"
@@ -1865,7 +1890,7 @@ defmodule PlatformWeb.ControlCenterLive do
       <button
         :if={
           @agents != [] && is_nil(@selected_agent) && !@mobile_roles_open? &&
-            !@show_onboarding_chooser
+            !@show_onboarding_chooser && !@builder_noway?
         }
         type="button"
         phx-click="open_onboarding_chooser"
@@ -1888,7 +1913,7 @@ defmodule PlatformWeb.ControlCenterLive do
   # ── Private: the way chooser (task 01a285ef stage 2) ──────────────
 
   defp choose(socket, %Agent{} = agent) do
-    opts = CharacterWays.options(socket.assigns.access_scope)
+    opts = CharacterWays.options(socket.assigns.access_scope, agent)
 
     %{
       phase: :choose,
@@ -1966,9 +1991,19 @@ defmodule PlatformWeb.ControlCenterLive do
     end
   end
 
+  # A member the builder could not end in an agent for (no way open, no
+  # Save for later: `CharacterWays.builder_noway?/1`) never opens it; the
+  # Add entry is locked with the B-noway line instead (task 01a285ef
+  # stage 4), so a forged open or `?create=1` is a no-op.
   defp open_builder(socket, opts) do
     scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
 
+    if CharacterWays.builder_noway?(scope),
+      do: socket,
+      else: do_open_builder(socket, scope, opts)
+  end
+
+  defp do_open_builder(socket, scope, opts) do
     socket
     |> assign(:show_onboarding_chooser, false)
     |> assign(:onboarding_flow, nil)
@@ -2007,6 +2042,7 @@ defmodule PlatformWeb.ControlCenterLive do
     socket
     |> assign(:can_create_ownerless?, Platform.Access.Agents.may_create_ownerless?(scope))
     |> assign(:can_add_agents?, Platform.Access.Agents.may_add?(scope))
+    |> assign(:builder_noway?, CharacterWays.builder_noway?(scope))
   end
 
   defp assign_access_scope(socket, scope) do

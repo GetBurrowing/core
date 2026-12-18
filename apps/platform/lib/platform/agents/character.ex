@@ -539,9 +539,9 @@ defmodule Platform.Agents.Character do
   (task 01a285ef stage 2, the way chooser): `:native`,
   `{:native, :metered, model}` or `:federate`. The actor becomes its
   owner. `Federation.provision_agent_runtime/3`'s existing-agent clause is
-  the one gate: `Access.Agents.may_add?/1` (`{:error, :adding_restricted}`
-  under "Admins only") and `Access.Agents.manage?/2` on the agent
-  (`{:error, :unauthorized}`). A success is broadcast on
+  the one gate: `Access.Agents.may_connect?/2` on the agent
+  (`{:error, :unauthorized}`). Connecting is not adding, so the install's
+  "who can add agents" setting does not stop the agent's owner (stage 4). A success is broadcast on
   `Platform.Agents.StartState.topic/1`.
 
   Returns `{:ok, %{agent: agent, runtime: runtime}}`, plus `:token` (the

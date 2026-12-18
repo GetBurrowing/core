@@ -22,7 +22,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   (credits on, no gateway token yet) reads as credits off.
 
   A person who may not add agents (`Access.Agents.may_add?/1` false, e.g.
-  a member under "Admins only") is offered no way at all.
+  a member under "Admins only") is offered no way to run a new agent. For
+  an agent that exists (`options/2` with the agent) the gate is
+  `Access.Agents.may_connect?/2`: its owner may connect it under any
+  setting.
 
   Every way with a runtime ends in an agent its creator owns
   (`Platform.Agents.Character.create/3`), so the sign-in line is always the
@@ -47,10 +50,12 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   may_add?: boolean}`. `admin?` is `Access.Agents.may_create_ownerless?/1`
   (who may "Save for later").
   """
-  @spec options(Scope.t()) :: map()
-  def options(%Scope{} = scope) do
+  @spec options(Scope.t(), Platform.Agents.Agent.t() | nil) :: map()
+  def options(scope, agent \\ nil)
+
+  def options(%Scope{} = scope, agent) do
     admin? = AccessAgents.may_create_ownerless?(scope)
-    may_add? = AccessAgents.may_add?(scope)
+    may_add? = may_open?(scope, agent)
     {ways, stopped?} = ways_for(AgentUsage.hosting_state(), AgentHost.connected?())
 
     %{
@@ -60,6 +65,32 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
       may_add?: may_add?
     }
   end
+
+  # A new agent answers to "who can add agents"; an agent that already
+  # exists answers to `may_connect?/2`, so under "Admins only" its owner
+  # still sees the ways to connect it (task 01a285ef stage 4).
+  defp may_open?(scope, nil), do: AccessAgents.may_add?(scope)
+  defp may_open?(scope, agent), do: AccessAgents.may_connect?(scope, agent)
+
+  @doc """
+  True when `scope` may add an agent but the builder could not end in one
+  for them: no way open, no stop to explain, and no "Save for later" (not
+  an admin). Hosted with agent credits off and no agent host is the case.
+  The Add entry is locked with `noway_entry_line/0` from the start rather
+  than letting them walk the builder to a final step with no button (task
+  01a285ef stage 4).
+  """
+  @spec builder_noway?(Scope.t()) :: boolean()
+  def builder_noway?(%Scope{} = scope) do
+    AccessAgents.may_add?(scope) and not AccessAgents.may_create_ownerless?(scope) and
+      match?(%{ways: [], stopped: nil}, options(scope))
+  end
+
+  def builder_noway?(_), do: false
+
+  @doc "The B-noway line on a locked Add entry, before any agent has a name."
+  def noway_entry_line,
+    do: "No way to run a new agent is open to you right now. Ask an admin to set one up."
 
   @doc "The ways an install kind offers, and whether its install-run way is stopped."
   @spec ways_for(atom(), boolean()) :: {[way()], boolean()}
@@ -121,8 +152,23 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   def noway_line(name),
     do: "No way to connect #{name} is open to you right now. Ask an admin to set one up."
 
-  @doc "The federate result's WebSocket URL."
-  def ws_url, do: "wss://#{PlatformWeb.Endpoint.host()}/runtime/ws"
+  @doc """
+  The federate result's WebSocket URL, from the endpoint's real URL config
+  (`PlatformWeb.Endpoint.struct_url/0`: scheme, host, port and path), with
+  http mapped to ws and https to wss. A default port is left out. Takes the
+  `%URI{}` for tests.
+  """
+  @spec ws_url(URI.t()) :: String.t()
+  def ws_url(uri \\ PlatformWeb.Endpoint.struct_url()) do
+    base = String.trim_trailing(uri.path || "", "/")
+
+    URI.to_string(%URI{
+      scheme: if(uri.scheme == "https", do: "wss", else: "ws"),
+      host: uri.host,
+      port: uri.port,
+      path: base <> "/runtime/ws"
+    })
+  end
 
   # ── Components ─────────────────────────────────────────────────────
 

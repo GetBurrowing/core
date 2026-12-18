@@ -13,7 +13,11 @@ defmodule PlatformWeb.AgentStartLiveTest do
     * drop the `manage?` gate on Connect (DM or list row) -> "a member sees
       the line only" goes red;
     * drop the runtime-row condition from the selector -> see
-      `Platform.Agents.StartStateTest`.
+      `Platform.Agents.StartStateTest`;
+    * let a federated runtime fall back into the clock (stage 4) -> the
+      "federated, never connected" DM and list tests go red;
+    * gate an existing agent's ways on `may_add?/1` again (stage 4) -> "a
+      member owner under admins only still connects and retries" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -66,6 +70,17 @@ defmodule PlatformWeb.AgentStartLiveTest do
 
     {agent, runtime}
   end
+
+  # A runtime this install runs, asked to run (the agent host's start).
+  defp native!(admin) do
+    {:ok, %{agent: agent, runtime: runtime}} =
+      Character.create(%{Character.new("scout") | n: name()}, admin, way: :native)
+
+    runtime = runtime |> AgentRuntime.changeset(%{desired_state: "running"}) |> Repo.update!()
+    {agent, runtime}
+  end
+
+  defp later(ms), do: DateTime.add(DateTime.utc_now(), ms, :millisecond)
 
   defp import! do
     n = System.unique_integer([:positive])
@@ -139,18 +154,18 @@ defmodule PlatformWeb.AgentStartLiveTest do
       assert has_element?(view, "#compose-form")
     end
 
-    test "a member owner with no way open gets the B-noway line", %{
+    test "a member owner on an install with no way open gets the B-noway line", %{
       conn: conn,
       admin: a,
       member: m
     } do
       {:ok, _} = AddPolicy.update(a, %{who_can_add: "everyone"})
 
-      {:ok, %{agent: agent, runtime: runtime}} =
+      {:ok, %{agent: agent}} =
         Character.create(%{Character.new("scout") | n: name()}, m, way: :federate)
 
-      failed!(runtime)
-      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+      # Hosted, agent credits off, no agent host: no way at all.
+      Platform.AgentUsageFixtures.link!(%{agent_credits: false}, %{})
       view = dm(conn, m, agent)
 
       assert text(view, "#agent-start-composer-line") ==
@@ -161,12 +176,135 @@ defmodule PlatformWeb.AgentStartLiveTest do
     end
   end
 
+  describe "DM and list, federated and never connected (stage 4)" do
+    test "B-unconnected with no Retry, also after the start limit", %{conn: conn, admin: a} do
+      {agent, runtime} = federated!(a)
+
+      for _round <- [:fresh, :past_the_limit] do
+        view = dm(conn, a, agent)
+
+        assert has_element?(view, "#agent-start[data-state=unconnected]")
+        assert text(view, "#agent-start-status") == "#{agent.name} · Not connected yet"
+
+        assert text(view, "#agent-start-composer-line") ==
+                 "#{agent.name} can't reply until it's connected."
+
+        refute render(view) =~ "is starting"
+        refute render(view) =~ "didn't start"
+        refute render(view) =~ "once it has started"
+        refute has_element?(view, "#agent-start-retry")
+        refute has_element?(view, "#compose-form")
+
+        {:ok, list, _html} = live(as(conn, a), ~p"/control")
+
+        assert has_element?(
+                 list,
+                 "#agent-row-#{agent.slug} [data-role=row-tag]",
+                 "· Not connected yet"
+               )
+
+        refute has_element?(list, "#agent-row-#{agent.slug}-retry")
+
+        # The start limit passes (as Retry or a stale clock would leave it).
+        failed!(runtime)
+      end
+
+      assert StartState.of(agent, now: later(StartState.start_limit_ms() * 2)) == :unconnected
+    end
+
+    test "once the runtime connects, B-ready and the composer, as before", %{
+      conn: conn,
+      admin: a
+    } do
+      {agent, runtime} = federated!(a)
+      view = dm(conn, a, agent)
+      refute has_element?(view, "#compose-form")
+
+      RuntimePresence.track(runtime.runtime_id)
+      on_exit(fn -> RuntimePresence.untrack(runtime.runtime_id) end)
+      StartState.broadcast(agent.id)
+
+      assert has_element?(view, "#compose-form")
+      assert text(view, "#agent-start-status[role=status]") == "#{agent.name} is ready."
+    end
+  end
+
+  describe "a member owner under admins only (stage 4)" do
+    test "still connects their own agent: ways in the DM, the row and B-choose agree", %{
+      conn: conn,
+      admin: a,
+      member: m
+    } do
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "everyone"})
+
+      {:ok, %{agent: agent, runtime: first}} =
+        Character.create(%{Character.new("scout") | n: name()}, m, way: :federate)
+
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+
+      view = dm(conn, m, agent)
+      refute render(view) =~ "No way to connect"
+      assert has_element?(view, "#agent-start-connect", "Connect")
+
+      {:ok, list, _html} = live(as(conn, m), ~p"/control")
+      refute render(list) =~ "No way to connect"
+      assert has_element?(list, "#agent-row-#{agent.slug}-connect")
+
+      {:ok, list, _html} = live(as(conn, m), ~p"/control/#{agent.slug}?connect=1")
+      assert has_element?(list, "#character-connect-ways-federate")
+      list |> form("#character-connect-form", %{"way" => "federate"}) |> render_submit()
+
+      assert has_element?(list, "#character-connect-federate-runtime-id")
+
+      [runtime] =
+        Repo.all(
+          from(r in AgentRuntime,
+            where: r.agent_id == ^agent.id and r.id != ^first.id and r.status == "active"
+          )
+        )
+
+      assert runtime.owner_user_id == m.id
+    end
+
+    test "still retries their own install-run agent that didn't start", %{
+      conn: conn,
+      admin: a,
+      member: m
+    } do
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "everyone"})
+      {agent, runtime} = native!(m)
+      failed!(runtime)
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+
+      view = dm(conn, m, agent)
+      assert text(view, "#agent-start-status") == "#{agent.name} didn't start."
+      assert has_element?(view, "#agent-start-retry")
+      refute render(view) =~ "No way to connect"
+
+      {:ok, list, _html} = live(as(conn, m), ~p"/control")
+      assert has_element?(list, "#agent-row-#{agent.slug}-retry")
+      refute render(list) =~ "No way to connect"
+    end
+
+    test "a member who does not own the agent still gets no Connect", %{
+      conn: conn,
+      admin: a,
+      member: m
+    } do
+      {:ok, _} = AddPolicy.update(a, %{who_can_add: "admins"})
+      {agent, _runtime} = federated!(a)
+      view = dm(conn, m, agent)
+      refute has_element?(view, "#agent-start-connect")
+      refute has_element?(view, "#agent-start-retry")
+    end
+  end
+
   describe "DM, starting to ready (B-starting, B-ready)" do
     test "no composer while starting; a connected runtime brings it, said once", %{
       conn: conn,
       admin: a
     } do
-      {agent, runtime} = federated!(a)
+      {agent, runtime} = native!(a)
       view = dm(conn, a, agent)
 
       assert has_element?(view, "#agent-start[data-state=starting]")
@@ -195,7 +333,7 @@ defmodule PlatformWeb.AgentStartLiveTest do
       admin: a
     } do
       host!()
-      {agent, runtime} = federated!(a)
+      {agent, runtime} = native!(a)
       failed!(runtime)
       view = dm(conn, a, agent)
 
@@ -213,7 +351,7 @@ defmodule PlatformWeb.AgentStartLiveTest do
       conn: conn,
       admin: a
     } do
-      {agent, runtime} = federated!(a)
+      {agent, runtime} = native!(a)
       failed!(runtime)
       view = dm(conn, a, agent)
 
@@ -226,7 +364,7 @@ defmodule PlatformWeb.AgentStartLiveTest do
       admin: a,
       member: m
     } do
-      {agent, runtime} = federated!(a)
+      {agent, runtime} = native!(a)
       runtime = failed!(runtime)
       view = dm(conn, m, agent)
 
@@ -268,10 +406,16 @@ defmodule PlatformWeb.AgentStartLiveTest do
 
       [runtime] = Repo.all(from(r in AgentRuntime, where: r.agent_id == ^agent.id))
       assert runtime.owner_user_id == a.id
-      assert StartState.of(Repo.reload!(agent)) == :starting
+      # A federated runtime waits on the person to run it (stage 4).
+      assert StartState.of(Repo.reload!(agent)) == :unconnected
 
       {:ok, view, _html} = live(as(conn, a), ~p"/control")
-      assert has_element?(view, "#agent-row-#{agent.slug} [data-role=row-tag]", "· Starting…")
+
+      assert has_element?(
+               view,
+               "#agent-row-#{agent.slug} [data-role=row-tag]",
+               "· Not connected yet"
+             )
     end
 
     test "a member sees the row's words only; ?connect=1 opens nothing", %{
@@ -299,7 +443,7 @@ defmodule PlatformWeb.AgentStartLiveTest do
       admin: a,
       member: m
     } do
-      {agent, runtime} = federated!(a)
+      {agent, runtime} = native!(a)
       runtime = failed!(runtime)
 
       {:ok, view, _html} = live(as(conn, m), ~p"/control")

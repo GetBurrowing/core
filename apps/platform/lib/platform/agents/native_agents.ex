@@ -245,8 +245,8 @@ defmodule Platform.Agents.NativeAgents do
   (`Platform.Agents.Character.create/3` way `:none`), so this provisions
   a managed runtime for it through `Federation.provision_agent_runtime/3`'s
   existing-agent clause. That clause is the gate: the actor must pass
-  `Access.Agents.may_add?/1` and already manage the agent, and becomes its
-  owner. The harness's instructions file is seeded with the character's
+  `Access.Agents.may_connect?/2` (manage the agent; connecting is not
+  adding, so "who can add agents" does not apply), and becomes its owner. The harness's instructions file is seeded with the character's
   stored IDENTITY and SOUL inlined. `attrs` takes `harness` (default
   `"claude_code"`) or `usage: :metered` with `model`, as `create/3`.
 

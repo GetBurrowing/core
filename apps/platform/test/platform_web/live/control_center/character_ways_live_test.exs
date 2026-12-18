@@ -16,7 +16,11 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
     * re-add the "is alive" flash -> "no is-alive flash" goes red;
     * drop the member unlock (builder `can_create?` back to
       `may_create_ownerless?`) -> "a member under everyone federates their
-      own agent" goes red.
+      own agent" goes red;
+    * drop the stage 4 lock (`builder_noway?/1` always false) -> "with no
+      way open, a member's Add entry is locked from the start" goes red;
+    * build the WebSocket URL from the host alone again -> the ws_url
+      tests go red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -314,13 +318,35 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert has_element?(view, "#character-connect-federate-runtime-id")
     end
 
-    test "a member never sees Save for later, even with no way open", %{conn: conn, member: m} do
+    test "with no way open, a member's Add entry is locked from the start", %{
+      conn: conn,
+      member: m
+    } do
+      # Hosted, agent credits off, no agent host: the builder could only
+      # end on a final step with no button (stage 4 closes that dead end).
       link!(%{agent_credits: false}, %{})
-      n = name()
-      view = reveal(conn, m, n)
-      refute has_element?(view, "#ba-life")
-      refute has_element?(view, "#ba-ways-setup")
-      assert text(view, "#ba-ways-noway") == CharacterWays.noway_line(n)
+      {:ok, view, _html} = live(as(conn, m), ~p"/control")
+
+      assert has_element?(view, ~s{#add-agent-btn-sidebar[aria-disabled="true"]})
+      refute has_element?(view, "#add-agent-btn-sidebar[phx-click]")
+      assert text(view, "#add-agent-restricted-line") == CharacterWays.noway_entry_line()
+
+      # A forged open and ?create=1 open nothing.
+      render_hook(view, "open_onboarding_chooser", %{})
+      refute has_element?(view, "#character-builder")
+      {:ok, view, _html} = live(as(conn, m), "/control?create=1&step=name")
+      refute has_element?(view, "#character-builder")
+    end
+
+    test "with no way open, an admin still gets the builder and Save for later", %{
+      conn: conn,
+      admin: a
+    } do
+      link!(%{agent_credits: false}, %{})
+      {:ok, view, _html} = live(as(conn, a), ~p"/control")
+      refute has_element?(view, ~s{#add-agent-btn-sidebar[aria-disabled="true"]})
+      view = reveal(conn, a, name())
+      assert has_element?(view, "#ba-life")
     end
 
     test "a member's forged Save for later writes no row and says why", %{conn: conn, member: m} do
@@ -369,6 +395,38 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       render_hook(view, "choose_onboarding", %{"flow" => "federate"})
       refute has_element?(view, "#federate-form")
       refute render(view) =~ "Federate an Agent"
+    end
+  end
+
+  # ── The federate result's WebSocket URL (stage 4) ───────────────────
+
+  describe "ws_url/1" do
+    test "keeps a non-default port and maps http to ws" do
+      assert CharacterWays.ws_url(URI.parse("http://localhost:4071")) ==
+               "ws://localhost:4071/runtime/ws"
+    end
+
+    test "maps https to wss and leaves the default port out" do
+      assert CharacterWays.ws_url(URI.parse("https://burrow.example.com")) ==
+               "wss://burrow.example.com/runtime/ws"
+
+      assert CharacterWays.ws_url(URI.parse("https://burrow.example.com:8443")) ==
+               "wss://burrow.example.com:8443/runtime/ws"
+    end
+
+    test "keeps the endpoint's path prefix" do
+      assert CharacterWays.ws_url(URI.parse("https://example.com/burrow/")) ==
+               "wss://example.com/burrow/runtime/ws"
+    end
+
+    test "defaults to the endpoint's own URL config" do
+      expected =
+        PlatformWeb.Endpoint.struct_url()
+        |> Map.update!(:scheme, &if(&1 == "https", do: "wss", else: "ws"))
+        |> Map.put(:path, "/runtime/ws")
+        |> URI.to_string()
+
+      assert CharacterWays.ws_url() == expected
     end
   end
 

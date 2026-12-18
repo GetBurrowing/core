@@ -626,7 +626,9 @@ defmodule Platform.Federation do
   A `%Scope{}` caller must pass `Platform.Access.Agents.may_add?/1`: one
   who may not federate gets `{:error, :unauthorized}`, and a member refused
   only by the install's "Admins only" setting (`Platform.Agents.AddPolicy`)
-  gets `{:error, :adding_restricted}`. The binary-owner clause is the
+  gets `{:error, :adding_restricted}`. An existing `%Agent{}` (connecting a
+  saved or owned agent) answers to `Platform.Access.Agents.may_connect?/2`
+  instead, so the setting does not stop its owner. The binary-owner clause is the
   system path (support sessions) and is not gated by the setting.
   """
   @spec provision_agent_runtime(binary() | Scope.t(), map(), map(), keyword()) ::
@@ -637,18 +639,21 @@ defmodule Platform.Federation do
       not (Agents.may_federate?(scope) and match?(%{id: id} when is_binary(id), scope.actor)) ->
         {:error, :unauthorized}
 
-      # The install's "who can add agents" setting (`Platform.Agents.AddPolicy`):
-      # under "admins" a member who may federate is still refused here, so
-      # every Scope caller (Control Center federate, `NativeAgents.create/3`)
-      # is gated whatever its UI showed.
-      not Agents.may_add?(scope) ->
-        {:error, :adding_restricted}
-
-      # Connecting a saved agent makes the actor its owner, so only someone
-      # who already manages it may (an ownerless agent needs
-      # `agents.manage_all`, another member's agent is refused).
-      match?(%Agent{}, agent_attrs) and not Agents.manage?(scope, agent_attrs) ->
+      # Connecting an agent that already exists makes the actor its owner,
+      # so only someone who already manages it may (an ownerless agent needs
+      # `agents.manage_all`, another member's agent is refused). It is not
+      # adding one, so "who can add agents" does not apply: the owner may
+      # still connect their own agent under "Admins only" (task 01a285ef
+      # stage 4; `Agents.may_connect?/2`).
+      match?(%Agent{}, agent_attrs) and not Agents.may_connect?(scope, agent_attrs) ->
         {:error, :unauthorized}
+
+      # The install's "who can add agents" setting (`Platform.Agents.AddPolicy`):
+      # under "admins" a member who may federate is still refused a NEW
+      # agent here, so every Scope caller (Control Center federate,
+      # `NativeAgents.create/3`) is gated whatever its UI showed.
+      not match?(%Agent{}, agent_attrs) and not Agents.may_add?(scope) ->
+        {:error, :adding_restricted}
 
       true ->
         do_provision(scope.actor.id, scope, agent_attrs, runtime_attrs, opts)
