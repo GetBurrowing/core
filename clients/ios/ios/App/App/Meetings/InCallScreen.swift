@@ -23,7 +23,7 @@ struct InCallScreen: View {
                 leave: { controller.leave() },
                 resume: { controller.resume() },
                 tryAgain: { controller.tryAgain() },
-                openFullMeeting: { controller.openFullMeeting() },
+                openCallPage: { controller.openCallPage() },
                 openSpace: { controller.openSpace() },
                 done: { controller.dismissEnded() }
             ),
@@ -47,6 +47,9 @@ struct InCallScreen: View {
         }
         .onChange(of: controller.state.micPausedSince) { old, new in
             if old != nil, new == nil { show(InCallCopy.siriPaused) }
+        }
+        .onChange(of: waiting.notice) { _, new in
+            if let new { show(new.text) }
         }
     }
 

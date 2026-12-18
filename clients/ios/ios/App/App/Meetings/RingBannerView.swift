@@ -6,6 +6,8 @@ enum RingBannerCopy {
     static let subtitle = "Invites you to join"
     static let notNow = "Not now"
     static let switchCall = "Switch"
+    /// "Switch" was refused: the invite's call is over.
+    static let callEnded = "That call has ended"
     /// The simulator's in-app incoming ring only (CallKit cannot show its
     /// incoming screen there; RingCenter.systemEndsIncomingCalls).
     static let decline = "Decline"

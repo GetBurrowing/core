@@ -1,4 +1,4 @@
-defmodule Platform.Meetings.CompletionSweeper do
+defmodule Platform.Meetings.MeetingSweeper do
   @moduledoc """
   The meeting sweep tick (every 30 s): retries persisted meeting completion
   runs after missing/offline roles or reconnects, and ends live DM calls whose

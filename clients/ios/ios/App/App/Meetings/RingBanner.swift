@@ -16,10 +16,12 @@ final class RingWaiting: ObservableObject {
     /// The simulator's in-app incoming ring (see
     /// `RingCenter.systemEndsIncomingCalls`): the call UUID it answers.
     @Published private(set) var incoming: (invite: RingInvite, uuid: UUID)?
+    /// A one-off line for the in-call screen's note (a refused "Switch").
+    @Published private(set) var notice: RingNotice?
 
     var haptic: () -> Void = { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
     /// Brings the in-call screen up so the banner is seen.
-    var reveal: () -> Void = { CallController.shared.reopen() }
+    var reveal: () -> Void = { CallController.shared.show() }
     var schedule: (_ after: TimeInterval, _ work: @escaping () -> Void) -> (() -> Void) = { after, work in
         let item = DispatchWorkItem(block: work)
         DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: item)
@@ -83,10 +85,22 @@ final class RingWaiting: ObservableObject {
         onSwitch(invite)
     }
 
+    /// The server refused "Switch" (the other call ended first): say so
+    /// instead of leaving the tap without an answer.
+    func switchRefused() {
+        notice = RingNotice(text: RingBannerCopy.callEnded)
+    }
+
     private func take() -> RingInvite? {
         cancelTimeout?()
         cancelTimeout = nil
         defer { current = nil }
         return current
     }
+}
+
+/// One shown line; a new one is a new value even with the same text.
+struct RingNotice: Equatable {
+    let id = UUID()
+    let text: String
 }

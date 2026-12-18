@@ -97,6 +97,8 @@ final class RingCenter: IncomingVoIPHandling {
     }
     /// Shows the in-call invite banner.
     var showInvite: (RingInvite) -> Void = { RingWaiting.shared.show($0) }
+    /// Tells the person a "Switch" was refused.
+    var switchRefused: () -> Void = { RingWaiting.shared.switchRefused() }
     /// Shows / clears the in-app incoming prompt (simulator degrade).
     var showIncoming: (RingInvite, UUID) -> Void = { RingWaiting.shared.showIncoming($0, uuid: $1) }
     var clearIncoming: (String) -> Void = { RingWaiting.shared.clearIncoming(ringID: $0) }
@@ -391,6 +393,7 @@ final class RingCenter: IncomingVoIPHandling {
                 try await self.server.transition(host: invite.installHost, ringID: invite.ringID, to: .answer)
             } catch {
                 Self.log.error("ring switch refused")
+                self.switchRefused()
                 return
             }
             CallController.shared.switchCall(host: invite.installHost, meetingID: invite.meetingID)
