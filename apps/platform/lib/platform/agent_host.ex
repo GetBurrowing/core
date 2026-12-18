@@ -81,6 +81,8 @@ defmodule Platform.AgentHost do
   alias Platform.AgentHost.{LoginCode, Reconciler, Redact, State}
   alias Platform.Agents.{Agent, NativeAgents}
 
+  require Logger
+
   @logs_timeout_ms 5_000
   # The host waits up to 90 s for the agent to come back, then probes.
   @restart_timeout_ms 120_000
@@ -464,6 +466,7 @@ defmodule Platform.AgentHost do
           end
       end
     end
+    |> log_login_failure(:claude_login_start, agent)
   end
 
   @doc """
@@ -526,6 +529,7 @@ defmodule Platform.AgentHost do
           {:error, reason}
       end
     end
+    |> log_login_failure(:claude_login_submit, agent)
   end
 
   @doc """
@@ -563,7 +567,20 @@ defmodule Platform.AgentHost do
           {:error, reason}
       end
     end
+    |> log_login_failure(:claude_logout, agent)
   end
+
+  # Every refused or failed Claude login step leaves one warning line with the
+  # agent and the reason, so "Burrow didn't answer" on a screen can be traced
+  # (task 01a289c9). The reason only when it is an atom; never the URL, the
+  # code, the host's reply or the actor.
+  defp log_login_failure({:error, reason} = error, step, %Agent{id: agent_id}) do
+    reason = if is_atom(reason), do: reason, else: :other
+    Logger.warning("[AgentHost] #{step} failed agent_id=#{agent_id} reason=#{reason}")
+    error
+  end
+
+  defp log_login_failure(result, _step, _agent), do: result
 
   defp login_gate(actor, agent) do
     with %Platform.Agents.AgentRuntime{harness: harness} <-

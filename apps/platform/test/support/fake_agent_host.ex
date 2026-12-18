@@ -15,6 +15,15 @@ defmodule Platform.FakeAgentHost do
   `owner@example.com` / `max`, anything else `bad_code`. The `:claude_login`
   option or `set_claude_login/2` switches a good code to `:no_subscription`,
   or the host to answering nothing (`:timeout`).
+
+  Starts (task 01a289c9): the fake records the agent ids it receives
+  `agent.start` for, and `agent.restart` without a ref, which the real host
+  treats as a start (services/agent-host host.ts). With the opt-in
+  `require_start: true` option (or `set_require_start/2`), an
+  `agent.claude_login_start` for an agent never started is answered
+  `%{"result" => "failed"}` through `PlatformWeb.AgentHostChannel`, as the
+  real host answers when the agent's user does not exist yet. Off by
+  default. `started/1` lists the recorded ids.
   """
   use GenServer
 
@@ -29,6 +38,13 @@ defmodule Platform.FakeAgentHost do
   @doc "Switch the stubbed Claude login: `:ok`, `:no_subscription` or `:timeout`."
   def set_claude_login(pid, mode), do: GenServer.call(pid, {:claude_login, mode})
 
+  @doc "Switch whether a Claude login start needs the agent started first."
+  def set_require_start(pid, on?) when is_boolean(on?),
+    do: GenServer.call(pid, {:require_start, on?})
+
+  @doc "The agent ids this fake host has been asked to start, in no order."
+  def started(pid), do: GenServer.call(pid, :started)
+
   @impl true
   def init(opts) do
     :ok =
@@ -38,12 +54,18 @@ defmodule Platform.FakeAgentHost do
      %{
        root: Keyword.get(opts, :root),
        restart: Keyword.get(opts, :restart, {"ready", [], []}),
-       claude_login: Keyword.get(opts, :claude_login, :ok)
+       claude_login: Keyword.get(opts, :claude_login, :ok),
+       require_start: Keyword.get(opts, :require_start, false),
+       started: MapSet.new()
      }}
   end
 
   @impl true
   def handle_call({:claude_login, mode}, _from, s), do: {:reply, :ok, %{s | claude_login: mode}}
+
+  def handle_call({:require_start, on?}, _from, s), do: {:reply, :ok, %{s | require_start: on?}}
+
+  def handle_call(:started, _from, s), do: {:reply, MapSet.to_list(s.started), s}
 
   def handle_call({:report, agent_id, state, extra}, _from, s) do
     payload = Map.merge(%{"agent_id" => agent_id, "state" => state}, extra)
@@ -101,9 +123,21 @@ defmodule Platform.FakeAgentHost do
     {:noreply, s}
   end
 
+  def handle_info({:agent_host_push, event, %{"agent_id" => id} = payload}, s)
+      when event == "agent.start" or
+             (event == "agent.restart" and not is_map_key(payload, "ref")) do
+    {:noreply, %{s | started: MapSet.put(s.started, id)}}
+  end
+
   def handle_info({:agent_host_push, event, %{"agent_id" => id, "ref" => ref} = payload}, s)
       when event in ["agent.claude_login_start", "agent.claude_login_code", "agent.claude_logout"] do
-    case FakeHost.claude_login_reply(event, payload, s.claude_login) do
+    reply =
+      if event == "agent.claude_login_start" and s.require_start and
+           not MapSet.member?(s.started, id),
+         do: %{"result" => "failed"},
+         else: FakeHost.claude_login_reply(event, payload, s.claude_login)
+
+    case reply do
       nil ->
         :ok
 

@@ -429,7 +429,11 @@ defmodule PlatformWeb.ConnectAiLiveTest do
       )
     end
 
-    test "a server that does not answer says to try again, then ask Burrow support", %{conn: conn} do
+    # Until task 01a289c9 a host that did not answer read "Burrow didn't
+    # answer ... ask Burrow support", like every other failure.
+    test "a host that does not answer a code says so, then step 1 offers Try again", %{
+      conn: conn
+    } do
       view = open_claude(conn)
       click_open(view)
       :ok = FakeHost.set_claude_login(:timeout)
@@ -439,12 +443,14 @@ defmodule PlatformWeb.ConnectAiLiveTest do
         fn ->
           has_element?(
             view,
-            "#connect-ai-claude-error.text-error",
-            "Burrow didn't answer. Try again in a minute. If it keeps happening, ask Burrow support."
+            ~s(#connect-ai-claude-error.text-error[data-reason="timeout"]),
+            "Burrow's agent server didn't answer in time. Try again."
           )
         end,
         3_000
       )
+
+      refute render(view) =~ "Burrow didn&#39;t answer"
 
       # The fresh start times out too: step 1 offers Try again.
       assert_eventually(fn -> has_element?(view, "#connect-ai-claude-retry-link") end, 3_000)
@@ -537,6 +543,171 @@ defmodule PlatformWeb.ConnectAiLiveTest do
       assert %{desired_state: "running"} = NativeAgents.get_managed_runtime(agent)
     end
 
+    # Task 01a289c9 stage 2: each reason the agent host gives for no sign-in
+    # link says what happened, not "Burrow didn't answer". Mutant:
+    # `claude_reason(:refused)` → `:server` turns the refused case red.
+    defp assert_link_error(view, text) do
+      assert_eventually(
+        fn -> has_element?(view, "#connect-ai-claude-link-error.text-error", text) end,
+        3_000
+      )
+
+      refute render(view) =~ "Burrow didn&#39;t answer"
+      assert has_element?(view, "#connect-ai-claude-retry-link")
+    end
+
+    # The reconciler starts Burrow as soon as it exists, so `FakeAgentHost`'s
+    # `require_start` never refuses here; this test process is the host and
+    # answers the start `failed` through the real channel, as the agent host
+    # does when it cannot start the sign-in.
+    test "a host that refuses to start the sign-in says the agent couldn't start it", %{
+      conn: conn
+    } do
+      :ok = stop_supervised(FakeHost)
+      assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+
+      :ok =
+        Reconciler.host_joined(self(), %{"profile" => "contained", "features" => ["claude_login"]})
+
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+      choose(view, "claude_subscription")
+
+      assert_receive {:agent_host_push, "agent.claude_login_start",
+                      %{"ref" => ref, "agent_id" => agent_id}},
+                     3_000
+
+      PlatformWeb.AgentHostChannel.handle_in(
+        "agent.claude_login",
+        %{"ref" => ref, "agent_id" => agent_id, "result" => "failed"},
+        %Phoenix.Socket{}
+      )
+
+      assert_link_error(
+        view,
+        "This agent couldn't start its Claude sign-in. Try again in a minute. If it keeps happening, ask your admin."
+      )
+    end
+
+    test "no agent host connected says the agent server is offline", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+      :ok = stop_supervised(FakeHost)
+      assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+      choose(view, "claude_subscription")
+
+      assert_link_error(
+        view,
+        "Burrow's agent server is offline, so it can't sign this agent in right now. Ask your admin to check it."
+      )
+    end
+
+    test "a host that does not answer the start says it didn't answer in time", %{conn: conn} do
+      :ok = FakeHost.set_claude_login(:timeout)
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+      choose(view, "claude_subscription")
+
+      assert_link_error(view, "Burrow's agent server didn't answer in time. Try again.")
+    end
+
+    test "a sign-in someone else has pending says to wait for them", %{conn: conn} do
+      view = open_claude(conn)
+      agent = Burrow.get()
+
+      # Another admin, on another page, while this one's login is pending.
+      other = VaultFixtures.admin!()
+
+      {:ok, other_view, _html} =
+        conn
+        |> Plug.Test.init_test_session(%{"current_user_id" => other.id})
+        |> live(~p"/setup/connect-ai")
+
+      assert Reconciler.claude_login_pending?(agent.id)
+      choose(other_view, "claude_subscription")
+
+      assert_link_error(
+        other_view,
+        "Someone else is signing this agent in right now. Try again once they're done."
+      )
+
+      assert has_element?(view, "a#connect-ai-claude-open")
+    end
+
+    # Connect your AI is for root admins, who may manage Burrow; an admin who
+    # does not own Burrow and is demoted while the page is open is refused at
+    # the next Try again. (Burrow's owner may always manage it.)
+    test "an admin no longer allowed to manage Burrow is told to ask its owner", %{
+      conn: conn
+    } do
+      :ok = FakeHost.set_claude_login(:timeout)
+      {:ok, owner_view, _html} = live(conn, ~p"/setup/connect-ai")
+      choose(owner_view, "claude_subscription")
+      assert_link_error(owner_view, "Burrow's agent server didn't answer in time. Try again.")
+
+      admin = VaultFixtures.admin!()
+
+      {:ok, view, _html} =
+        conn
+        |> Plug.Test.init_test_session(%{"current_user_id" => admin.id})
+        |> live(~p"/setup/connect-ai")
+
+      choose(view, "claude_subscription")
+      assert_link_error(view, "Burrow's agent server didn't answer in time. Try again.")
+
+      {1, _} =
+        Repo.update_all(
+          from(m in Platform.Tenancy.OrgMembership, where: m.user_id == ^admin.id),
+          set: [role: "member"]
+        )
+
+      :ok = FakeHost.set_claude_login(:ok)
+      view |> element("#connect-ai-claude-retry-link") |> render_click()
+
+      assert_link_error(view, "You can't sign this agent in. Ask its owner or an admin.")
+    end
+
+    test "a submit with no agent host connected says the agent server is offline", %{
+      conn: conn
+    } do
+      view = open_claude(conn)
+      click_open(view)
+      :ok = stop_supervised(FakeHost)
+      assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+      submit_code(view, FakeHost.claude_login_code())
+
+      assert_eventually(
+        fn ->
+          has_element?(
+            view,
+            ~s(#connect-ai-claude-error[data-reason="not_connected"]),
+            "Burrow's agent server is offline, so it can't sign this agent in right now."
+          )
+        end,
+        3_000
+      )
+
+      refute render(view) =~ "Burrow didn&#39;t answer"
+    end
+
+    test "a Disconnect with no agent host connected says the agent server is offline", %{
+      conn: conn
+    } do
+      view = open_claude(conn)
+      click_open(view)
+      submit_code(view, FakeHost.claude_login_code())
+      assert_eventually(fn -> has_element?(view, "#connect-ai-claude-disconnect") end, 3_000)
+
+      :ok = stop_supervised(FakeHost)
+      assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+      view |> element("#connect-ai-claude-disconnect") |> render_click()
+
+      assert has_element?(
+               view,
+               ~s(#connect-ai-claude-error[data-reason="not_connected"]),
+               "Burrow's agent server is offline, so it can't sign this agent in right now."
+             )
+
+      refute render(view) =~ "Burrow didn&#39;t answer"
+    end
+
     test "an unknown event is refused, and only its name is logged", %{conn: conn} do
       view = open_claude(conn)
       code = FakeHost.claude_login_code()
@@ -553,6 +724,49 @@ defmodule PlatformWeb.ConnectAiLiveTest do
       refute log =~ code
       refute log =~ "fake-claude-login-code"
       assert Process.alive?(view.pid)
+    end
+  end
+
+  describe "claude_reason/1 and claude_failure_text/1 (task 01a289c9 stage 2)" do
+    alias PlatformWeb.ConnectAiLive
+
+    test "each host reason has its own key; unknown ones, a host failure and an exit stay :server" do
+      assert ConnectAiLive.claude_reason(:bad_code) == :bad_code
+      assert ConnectAiLive.claude_reason(:no_session) == :bad_code
+      assert ConnectAiLive.claude_reason(:no_subscription) == :no_subscription
+      assert ConnectAiLive.claude_reason(:host_outdated) == :host_outdated
+
+      for reason <- [:not_connected, :busy, :timeout, :refused, :forbidden] do
+        assert ConnectAiLive.claude_reason(reason) == reason
+      end
+
+      assert ConnectAiLive.claude_reason(:not_managed) == :forbidden
+      assert ConnectAiLive.claude_reason(:unsupported_harness) == :forbidden
+
+      for reason <- [:failed, :something_new, {:exit, :boom}, "refused"] do
+        assert ConnectAiLive.claude_reason(reason) == :server
+      end
+
+      assert ConnectAiLive.submit_failure(:timeout) == :timeout
+    end
+
+    test "the existing texts are unchanged and no new one says Burrow didn't answer" do
+      assert ConnectAiLive.claude_failure_text(:server) ==
+               "Burrow didn't answer. Try again in a minute. If it keeps happening, ask Burrow support."
+
+      assert ConnectAiLive.claude_failure_text(:bad_code) ==
+               "That code didn't work. Codes expire after a few minutes. Open Claude sign-in again and paste the new code."
+
+      assert ConnectAiLive.claude_failure_text(:no_subscription) ==
+               "This account doesn't have Claude Pro or Max. Sign in with the account that does."
+
+      assert ConnectAiLive.claude_failure_text(:host_outdated) ==
+               "This install's agent host is older than Claude sign-in, so it can't make a sign-in link yet. " <>
+                 "Ask whoever runs this install to update its agent host, then try again."
+
+      for key <- [:not_connected, :forbidden, :busy, :timeout, :refused] do
+        refute ConnectAiLive.claude_failure_text(key) =~ "Burrow didn't answer"
+      end
     end
   end
 

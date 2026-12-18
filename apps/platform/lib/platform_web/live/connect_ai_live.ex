@@ -128,10 +128,12 @@ defmodule PlatformWeb.ConnectAiLive do
   }
 
   # The Claude card's state. `link`: :idle (no sign-in link asked for yet),
-  # :loading, :ready or :unavailable, and `why` it is unavailable (:server,
-  # or :host_outdated when the agent host predates Claude login). `status`: :idle, :connecting,
-  # {:failed, :bad_code | :no_subscription | :server} or :connected. `login`
-  # is a submit's `%{account, plan}`. Never the code.
+  # :loading, :ready or :unavailable, and `why` it is unavailable: a
+  # `claude_reason/1` key (:host_outdated when the agent host predates Claude
+  # login, :not_connected, :forbidden, :busy, :timeout, :refused, else
+  # :server). `status`: :idle, :connecting, {:failed, key} with a
+  # `claude_reason/1` key, or :connected. `login` is a submit's
+  # `%{account, plan}`. Never the code.
   @claude_idle %{url: nil, link: :idle, why: :server, opened?: false, status: :idle, login: nil}
 
   @doc false
@@ -442,9 +444,9 @@ defmodule PlatformWeb.ConnectAiLive do
          |> refresh()
          |> maybe_start_claude()}
 
-      {:error, _reason} ->
+      {:error, reason} ->
         claude = socket.assigns.claude
-        {:noreply, assign(socket, :claude, %{claude | status: {:failed, :server}})}
+        {:noreply, assign(socket, :claude, %{claude | status: {:failed, claude_reason(reason)}})}
     end
   end
 
@@ -598,10 +600,10 @@ defmodule PlatformWeb.ConnectAiLive do
         {:ok, {:ok, url}} ->
           %{claude | url: url, link: :ready}
 
-        {:ok, {:error, :host_outdated}} ->
-          %{claude | url: nil, link: :unavailable, why: :host_outdated}
+        {:ok, {:error, reason}} ->
+          %{claude | url: nil, link: :unavailable, why: claude_reason(reason)}
 
-        _error_or_exit ->
+        {:exit, _} ->
           %{claude | url: nil, link: :unavailable, why: :server}
       end
 
@@ -672,9 +674,29 @@ defmodule PlatformWeb.ConnectAiLive do
   end
 
   @doc false
-  def submit_failure(reason) when reason in [:bad_code, :no_session], do: :bad_code
-  def submit_failure(:no_subscription), do: :no_subscription
-  def submit_failure(_reason), do: :server
+  def submit_failure(reason), do: claude_reason(reason)
+
+  # From an `AgentHost` Claude login error (start, submit or logout) to the
+  # key `claude_failure_text/1` says it with. Shared by this screen and
+  # `PlatformWeb.AgentClaudeLoginLive`. Anything not named here, a host
+  # `:failed` included, is `:server`.
+  @doc false
+  def claude_reason(reason) when reason in [:bad_code, :no_session], do: :bad_code
+
+  def claude_reason(reason)
+      when reason in [
+             :no_subscription,
+             :host_outdated,
+             :not_connected,
+             :busy,
+             :timeout,
+             :refused,
+             :forbidden
+           ],
+      do: reason
+
+  def claude_reason(reason) when reason in [:not_managed, :unsupported_harness], do: :forbidden
+  def claude_reason(_reason), do: :server
 
   defp idle_unless_failed({:failed, _} = status), do: status
   defp idle_unless_failed(_status), do: :idle
@@ -1512,6 +1534,23 @@ defmodule PlatformWeb.ConnectAiLive do
 
   def claude_failure_text(:server),
     do: "Burrow didn't answer. Try again in a minute. If it keeps happening, ask Burrow support."
+
+  def claude_failure_text(:not_connected),
+    do:
+      "Burrow's agent server is offline, so it can't sign this agent in right now. Ask your admin to check it."
+
+  def claude_failure_text(:forbidden),
+    do: "You can't sign this agent in. Ask its owner or an admin."
+
+  def claude_failure_text(:busy),
+    do: "Someone else is signing this agent in right now. Try again once they're done."
+
+  def claude_failure_text(:timeout),
+    do: "Burrow's agent server didn't answer in time. Try again."
+
+  def claude_failure_text(:refused),
+    do:
+      "This agent couldn't start its Claude sign-in. Try again in a minute. If it keeps happening, ask your admin."
 
   def claude_failure_text(:host_outdated),
     do:

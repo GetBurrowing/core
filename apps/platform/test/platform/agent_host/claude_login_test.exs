@@ -476,6 +476,81 @@ defmodule Platform.AgentHost.ClaudeLoginTest do
       refute before_control =~ "fake-claude-login-code"
     end
 
+    # Task 01a289c9 stage 2: every failed step leaves one warning with the
+    # agent and the reason, and nothing else. Mutants: drop the warning in
+    # `claude_login_start/3` → the `reason=refused` assertion goes red; log
+    # the host's reply or the start's result → the URL assertions go red.
+    test "a failed step logs the agent and the reason, never the URL, the code or the actor",
+         %{owner: owner, agent: agent} do
+      host = fake_host!(require_start: true)
+      wrong = "SENTINEL-WRONG-01a289c9#state"
+      {:ok, wrong_code} = LoginCode.new(wrong)
+
+      {url, log} =
+        with_log([level: :debug], fn ->
+          assert {:error, :refused} = AgentHost.claude_login_start(owner, agent)
+
+          # Positive control: once started, the fake host hands out its URL,
+          # in the same capture.
+          :ok = FakeAgentHost.set_require_start(host, false)
+          assert {:ok, url} = AgentHost.claude_login_start(owner, agent)
+          assert {:error, :bad_code} = AgentHost.claude_login_submit(owner, agent, wrong_code)
+          assert {:error, :no_session} = AgentHost.claude_login_submit(owner, agent, good_code())
+
+          :ok = FakeAgentHost.set_claude_login(host, :timeout)
+
+          assert {:error, :timeout} =
+                   AgentHost.claude_logout(owner, agent, timeout: 200, stop: false)
+
+          url
+        end)
+
+      assert url =~ "fake-agent-host"
+      assert %{"url" => ^url} = FakeHost.claude_login_reply("agent.claude_login_start", %{}, :ok)
+
+      assert log =~
+               "[AgentHost] claude_login_start failed agent_id=#{agent.id} reason=refused"
+
+      assert log =~ "[AgentHost] claude_login_submit failed agent_id=#{agent.id} reason=bad_code"
+
+      assert log =~
+               "[AgentHost] claude_login_submit failed agent_id=#{agent.id} reason=no_session"
+
+      assert log =~ "[AgentHost] claude_logout failed agent_id=#{agent.id} reason=timeout"
+      assert log =~ "[warning]"
+
+      refute log =~ url
+      refute log =~ "fake-agent-host"
+      refute log =~ "claude.com"
+      refute log =~ wrong
+      refute log =~ "SENTINEL-WRONG"
+      refute log =~ FakeHost.claude_login_code()
+      # The query log at :debug carries ids; the AgentHost lines must not.
+      lines = agent_host_lines(log)
+      assert lines |> String.split("\n") |> length() == 4
+      refute lines =~ owner.id
+      refute lines =~ owner.email
+    end
+
+    test "a refusal before the host is asked logs too", %{agent: agent, stranger: stranger} do
+      log =
+        capture_log(fn ->
+          assert {:error, :forbidden} = AgentHost.claude_login_start(stranger, agent)
+          assert {:error, :forbidden} = AgentHost.claude_logout(stranger, agent)
+        end)
+
+      assert log =~ "claude_login_start failed agent_id=#{agent.id} reason=forbidden"
+      assert log =~ "claude_logout failed agent_id=#{agent.id} reason=forbidden"
+      refute agent_host_lines(log) =~ stranger.id
+    end
+
+    defp agent_host_lines(log) do
+      log
+      |> String.split("\n")
+      |> Enum.filter(&(&1 =~ "[AgentHost]"))
+      |> Enum.join("\n")
+    end
+
     test "a crash of the process holding the code does not print it" do
       sentinel = "SENTINEL-CRASH-01a1b365#state"
       {:ok, code} = LoginCode.new(sentinel)

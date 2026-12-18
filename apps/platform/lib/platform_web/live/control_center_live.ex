@@ -262,11 +262,15 @@ defmodule PlatformWeb.ControlCenterLive do
   # Task 01a285ef stage 2: no "is alive" flash. Arriving on the next
   # screen, under the character strip, is the confirmation: the Claude
   # sign-in, the federate result, or (metered, already started) the agent.
+  # The install way starts the agent too, before the sign-in screen: the
+  # host creates the agent's user on agent.start, and the Claude sign-in
+  # runs as that user, so a never-started agent cannot sign in.
   def handle_info({:character_builder, {:created, %Agent{} = agent, info}}, socket) do
     socket = assign(socket, :builder, nil)
 
     case info do
       %{way: "install"} ->
+        _ = AgentHost.start_agent(agent)
         {:noreply, push_navigate(socket, to: ~p"/control/#{agent.slug}/claude-login")}
 
       %{way: "federate", runtime: runtime, token: token} ->
@@ -1948,6 +1952,8 @@ defmodule PlatformWeb.ControlCenterLive do
         {:noreply, assign(socket, :character_connect, federated(agent, runtime, token))}
 
       {:ok, %{agent: agent}} when way_id == "install" ->
+        _ = AgentHost.start_agent(agent)
+
         {:noreply,
          socket
          |> assign(:character_connect, nil)
