@@ -24,6 +24,7 @@ final class TabBarUITests: XCTestCase {
     {
         let app = XCUIApplication()
         app.launchArguments = ["-BurrowTabBarFixture", "YES", "-BurrowTabBarFixtureAppearance", appearance] + extra
+        let settled = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'settled: '")).firstMatch
         // The shell loads the bundled fixture once, from viewDidAppear, and
         // WebLoadRecovery (task 01a17d1f) re-issues that load if it fails
         // provisionally, loses its WebContent process, or never commits. So a
@@ -32,6 +33,18 @@ final class TabBarUITests: XCTestCase {
         // normal: read it from the `fixture-launch:` line (relaunches=1) and
         // from webload.log, do not tolerate it. If the fixture is still
         // missing after the allowed attempts the test fails.
+        //
+        // Shown means SETTLED (task 01a285d6): the native `settled: ` line
+        // that BurrowBridgeViewController writes once WebLoadRecovery sees
+        // the load it is waiting on commit AND finish, quoting the fixture's
+        // last-statement `#ready` line. The h1 is a commit-time signal, not a
+        // settled one: a committed document paints it long before it
+        // finishes, and recovery may still replace that document. In run
+        // 50143721849 (ipad) the fixture committed and stalled; recovery
+        // re-issued it 10 s later, the stalled document painted its h1 just
+        // after that, and the 10 s wait for the plugin line then ran across
+        // the re-issue and the recreated shell. So the plugin line is checked
+        // at once on the settled page, never waited for.
         //
         // The blank first launch (run 40538916731): on a cold runner the
         // fixture committed (~16 s after the view appeared) but did not finish
@@ -52,11 +65,12 @@ final class TabBarUITests: XCTestCase {
                     app.webViews.staticTexts["Tab bar fixture"].exists
                         && app.webViews.staticTexts["plugin: tabBarState present"].exists
                         && app.webViews.staticTexts["recreated: 1; bridge: tabBarState round trip passed"].exists
+                        && settled.exists
                         && app.tabBars["native-tab-bar"].isHittable
                 }
                 shown = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: shownTimeout) == .completed
             } else {
-                shown = app.webViews.staticTexts["Tab bar fixture"].waitForExistence(timeout: shownTimeout)
+                shown = settled.waitForExistence(timeout: shownTimeout)
             }
             if shown { shownSeconds = ProcessInfo.processInfo.systemUptime - waitStart }
             if !shown { app.terminate() }
@@ -75,8 +89,46 @@ final class TabBarUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
         XCTAssertTrue(shown, "the tab bar fixture never rendered in \(maxAttempts) launches")
-        XCTAssertTrue(app.webViews.staticTexts["plugin: tabBarState present"].waitForExistence(timeout: 10))
+        let settledLabel = settled.exists ? settled.label : "no settled line"
+        XCTAssertTrue(settledLabel.hasPrefix("settled: ready: plugin: tabBarState present"), "the fixture settled without the plugin: \(settledLabel)")
         return app
+    }
+
+    /// The longest an in-fixture navigation may take to settle: the hard cap
+    /// on the first committed page that stalls (WebLoadRecovery.Config
+    /// finishHardCaps[0], 15 s; finishBounds[0], 10 s, is the earlier bound
+    /// for a page that stops progressing), then one re-issue of that page
+    /// (backoff[0], 0.5 s, plus the re-issued load's hard cap
+    /// finishHardCaps[1], 8 s): 23.5 s, rounded up to 25 s. Kept inside
+    /// launch()'s 30 s shownTimeout.
+    private let navigationSettledTimeout: TimeInterval = 25
+
+    /// Taps an in-fixture link and waits for the NEW page to settle (task
+    /// 01a28836). Run 1 of 01a285d6 stage 2 settled its launch under host
+    /// load and then failed at the bare 10 s wait for `mode: silent`: the
+    /// text wait could not tell a page that never finished loading from one
+    /// that finished and was not read. So this waits on the native
+    /// `settled: ` line whose `page=` suffix names the page the link loads
+    /// (the old page's line stays on screen until the new document commits,
+    /// so an unfiltered wait would pass on it), asserts the page reached its
+    /// `#ready` line, and only then checks the mode text on the settled page.
+    /// "never settled" is a load stall; "settled but mode text absent" is a
+    /// different fault, such as the accessibility server not answering, which
+    /// this names but does not cure.
+    private func navigate(_ link: String, page: String, expect modeText: String, _ app: XCUIApplication) {
+        app.webViews.links[link].tap()
+        let stamps = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'settled: '"))
+        let settled = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH 'settled: ' AND label ENDSWITH %@", "page=\(page)")
+        ).firstMatch
+        guard settled.waitForExistence(timeout: navigationSettledTimeout) else {
+            let last = stamps.firstMatch.exists ? stamps.firstMatch.label : "none"
+            XCTFail("settled: \(page) never settled after tapping \(link); last settled line: \(last)")
+            return
+        }
+        let label = settled.label
+        XCTAssertTrue(label.hasPrefix("settled: ready: plugin: "), "\(page) settled without its ready line: \(label)")
+        XCTAssertTrue(app.webViews.staticTexts[modeText].exists, "\(modeText) absent on the settled page: \(label)")
     }
 
     override func tearDown() {
@@ -398,13 +450,11 @@ final class TabBarUITests: XCTestCase {
 
         // A new document that sends no state hides the bar after didFinish
         // plus the grace; one that does keeps it.
-        app.webViews.links["Silent page"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: silent"].waitForExistence(timeout: 10))
+        navigate("Silent page", page: "mode=silent", expect: "mode: silent", app)
         XCTAssertTrue(gone(bar, timeout: 10), "a document with no state hides the bar")
         send("Chat, dot on", app)
         XCTAssertTrue(ready(bar, timeout: 5))
-        app.webViews.links["Stateful page"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: auto"].waitForExistence(timeout: 10))
+        navigate("Stateful page", page: "mode=auto", expect: "mode: auto", app)
         rendered(["selected=inbox", "hidden=false"], app)
         sleep(5)
         XCTAssertEqual(bar.buttons.count, tabs.count, "a document that sends a state keeps the bar")
@@ -546,8 +596,7 @@ final class TabBarUITests: XCTestCase {
     private var adaptiveStyle = true
 
     private func backdrop(_ colour: String, _ app: XCUIApplication, _ bar: XCUIElement) {
-        app.webViews.links["Backdrop \(colour)"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: buttons backdrop=\(colour)"].waitForExistence(timeout: 10))
+        navigate("Backdrop \(colour)", page: "backdrop=\(colour)", expect: "mode: buttons backdrop=\(colour)", app)
         XCTAssertTrue(bar.waitForExistence(timeout: 10))
         // Option 1 (task 01a174e8 stage 3): the bar takes the style of the
         // content behind it, whatever the page's scheme.

@@ -188,6 +188,14 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                         self?.webView?.evaluateJavaScript("window.burrowFixtureRecreated && window.burrowFixtureRecreated()")
                     }
                 }
+                // Task 01a285d6: the fixture's settled stamp, written by native
+                // code once the load recovery is waiting on has committed AND
+                // finished. A recreated controller runs viewDidLoad again and
+                // sets this hook on the shared recovery again.
+                recovery.onSettled = { [weak self, weak recovery] in
+                    guard UserDefaults.standard.string(forKey: "BurrowTabBarFixture") != nil else { return }
+                    self?.stampFixtureSettled(recovered: recovery?.recoveredPages ?? 0, recreated: recovery?.hasRecreated ?? false)
+                }
             #endif
             webRecovery = recovery
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak recovery] webView, _ in
@@ -804,6 +812,41 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             func name(_ traits: UITraitCollection?) -> String { traits.map { edges[$0.verticalBarEdge] ?? "?" } ?? "nil" }
             return "vbar bridge=\(name(traitCollection)) shell=\(name(duoShell?.traitCollection)) window=\(name(view.window?.traitCollection)) "
                 + "screen=\(name(view.window?.windowScene?.traitCollection))"
+        }
+
+        /// Appends `settled: <#ready text, or no ready line>; recovered=<n>;
+        /// recreated=<bool>; page=<query, or none>` to the fixture. The UI
+        /// tests wait on this line, not the h1: a committed document paints
+        /// its h1 long before it finishes, and in run 50143721849 the h1 came
+        /// from a document that recovery had already re-issued and then
+        /// replaced.
+        ///
+        /// `page=` (task 01a28836) is the query of the URL that settled, read
+        /// here rather than from the fixture's script, so an in-fixture
+        /// navigation's stamp is told apart from the previous page's, which
+        /// stays on screen until the new document commits. The fixture's
+        /// query is `mode=` or `backdrop=` only; this runs for the DEBUG
+        /// fixture alone, never for an install.
+        private func stampFixtureSettled(recovered: Int, recreated: Bool) {
+            let page = webView?.url?.query.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
+            let suffix = "; recovered=\(recovered); recreated=\(recreated); page=\(page)"
+            let script = """
+                (function () {
+                  var ready = document.getElementById("ready");
+                  var text = ready ? ready.textContent : "no ready line";
+                  var line = document.createElement("p");
+                  line.id = "settled";
+                  line.textContent = "settled: " + text + "\(suffix)";
+                  document.body.appendChild(line);
+                  return text;
+                })()
+                """
+            let url = WebLoadLog.describe(webView?.url)
+            webView?.evaluateJavaScript(script) { result, error in
+                let ready = result as? String ?? "none"
+                WebLoadLog.event(
+                    "fixture-settled url=\(url) ready=\(ready)\(suffix) error=\(error.map { WebLoadLog.describe($0) } ?? "none")")
+            }
         }
 
         /// Hands the fixture page the probe of what the system drew.
