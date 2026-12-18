@@ -279,18 +279,27 @@ defmodule Platform.Sharing do
 
   def parse_env(_value), do: false
 
-  @friction_defaults [threshold: 3, window_days: 7, max_reports_per_install_per_week: 5]
+  @friction_defaults [
+    threshold: 3,
+    window_days: 7,
+    max_reports_per_install_per_week: 5,
+    recovery_minutes: 10
+  ]
 
   @doc """
   The friction-report knobs (`config :platform, :friction_reports`):
   `threshold` repeats of one problem within `window_days` files a report, and
-  an install files at most `max_reports_per_install_per_week`. A missing or
-  non-positive value falls back to the default (3, 7, 5).
+  an install files at most `max_reports_per_install_per_week`. A failed tool
+  call followed by an `ok` call of the same tool, by the same agent on the
+  same task, within `recovery_minutes` is recovered and does not count
+  (`Platform.Sharing.Friction`). A missing or non-positive value falls back
+  to the default (3, 7, 5, 10).
   """
   @spec friction_settings() :: %{
           threshold: pos_integer(),
           window_days: pos_integer(),
-          max_reports_per_install_per_week: pos_integer()
+          max_reports_per_install_per_week: pos_integer(),
+          recovery_minutes: pos_integer()
         }
   def friction_settings do
     configured = Application.get_env(:platform, :friction_reports, [])

@@ -18,10 +18,25 @@ defmodule Platform.Sharing.Friction do
       normalized question is stored or sent; the question text never leaves
       the install, because the registry promises message text is never sent.
 
+  ## Recovered failures do not count
+
+  A `tool_failure` event keeps its call's ledger id (`context.tool_call_id`,
+  set by `Platform.Federation.ToolCall.invoke/4`). At threshold time an event
+  is RECOVERED, and left out of the count, when its ledger row exists and the
+  same agent made an `ok` call of the same tool (any name in its
+  `Platform.Federation.ToolAliases` family) on the same `task_id` within
+  `recovery_minutes` after it (`Platform.Federation.ToolCallLedger.recovered_ids/2`).
+  The `task_id` match treats nil as equal to nil: a failure attributed to no
+  task is recovered by a success attributed to no task, never by one on a
+  task. An event with no ledger id, or whose row is not written yet (the
+  current call's row is written after the call returns), is not recovered.
+  A refusal the agent reads, fixes and retries, such as `stage_list` with no
+  current plan, is therefore not reported. Question events have no ledger id.
+
   ## Threshold, window, rate limit
 
-  Each occurrence is one `sharing_friction_events` row. When the count for a
-  fingerprint within the last `window_days` reaches `threshold`
+  Each occurrence is one `sharing_friction_events` row. When the count of
+  unrecovered occurrences of a fingerprint within the last `window_days` reaches `threshold`
   (`Platform.Sharing.friction_settings/0`), the occurrence is submitted
   through `Platform.Feedback.Submission.submit/2`, which scrubs it
   (`Platform.Feedback.Redaction`) and dedupes it on the `feedback_submissions`
@@ -62,6 +77,7 @@ defmodule Platform.Sharing.Friction do
   alias Platform.Chat.Participant
   alias Platform.Feedback.Policy
   alias Platform.Feedback.Submission
+  alias Platform.Federation.ToolCallLedger
   alias Platform.Repo
   alias Platform.Sharing
   alias Platform.Sharing.{FrictionEvent, FrictionReport}
@@ -98,7 +114,13 @@ defmodule Platform.Sharing.Friction do
       with {:ok, tool} <- bounded_tool(tool),
            {:enabled, true} <- {:enabled, enabled?()},
            %Agent{} = agent <- context_agent(context) do
-        observe("tool_failure", "#{tool}:#{error_code(error)}", agent, opts)
+        observe(
+          "tool_failure",
+          "#{tool}:#{error_code(error)}",
+          agent,
+          context_tool_call_id(context),
+          opts
+        )
       else
         {:enabled, false} -> {:ok, :disabled}
         _ -> {:ok, :ignored}
@@ -118,7 +140,7 @@ defmodule Platform.Sharing.Friction do
       with normalized when is_binary(normalized) <- normalize_question(message.content),
            {:enabled, true} <- {:enabled, enabled?()},
            true <- person_author?(message) do
-        observe("question", "q:" <> short_hash(normalized), agent, opts)
+        observe("question", "q:" <> short_hash(normalized), agent, nil, opts)
       else
         {:enabled, false} -> {:ok, :disabled}
         _ -> {:ok, :ignored}
@@ -188,7 +210,7 @@ defmodule Platform.Sharing.Friction do
   # ── core ───────────────────────────────────────────────────────────────
 
   # Callers have checked `enabled?/0`.
-  defp observe(kind, subject, %Agent{} = agent, opts) do
+  defp observe(kind, subject, %Agent{} = agent, tool_call_id, opts) do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
     settings = Sharing.friction_settings()
     fingerprint = fingerprint(kind, subject)
@@ -199,6 +221,7 @@ defmodule Platform.Sharing.Friction do
       kind: kind,
       subject: subject,
       agent_id: agent.id,
+      tool_call_id: tool_call_id,
       occurred_at: now
     })
 
@@ -206,19 +229,30 @@ defmodule Platform.Sharing.Friction do
       from(e in FrictionEvent, where: e.fingerprint == ^fingerprint and e.occurred_at <= ^since)
     )
 
-    count =
-      Repo.aggregate(
+    in_window =
+      Repo.all(
         from(e in FrictionEvent,
           where:
-            e.fingerprint == ^fingerprint and e.occurred_at > ^since and e.occurred_at <= ^now
-        ),
-        :count
+            e.fingerprint == ^fingerprint and e.occurred_at > ^since and e.occurred_at <= ^now,
+          select: e.tool_call_id
+        )
       )
+
+    count = length(in_window) - recovered_count(kind, in_window, settings)
 
     if count < settings.threshold,
       do: {:ok, :below_threshold},
       else: report(kind, subject, fingerprint, agent, settings, now)
   end
+
+  # A failure the agent recovered from is not friction. The ledger owns the
+  # match (`ToolCallLedger.recovered_ids/2`); this only subtracts its ids.
+  defp recovered_count("tool_failure", tool_call_ids, settings) do
+    recovered = ToolCallLedger.recovered_ids(tool_call_ids, settings.recovery_minutes)
+    Enum.count(tool_call_ids, &MapSet.member?(recovered, &1))
+  end
+
+  defp recovered_count(_kind, _tool_call_ids, _settings), do: 0
 
   defp report(kind, subject, fingerprint, agent, settings, now) do
     if not filed?(fingerprint) and
@@ -331,6 +365,15 @@ defmodule Platform.Sharing.Friction do
   end
 
   defp bounded_code(_), do: "error"
+
+  defp context_tool_call_id(context) when is_map(context) do
+    case Map.get(context, :tool_call_id) do
+      id when is_binary(id) -> if Platform.UUID.valid?(id), do: id, else: nil
+      _ -> nil
+    end
+  end
+
+  defp context_tool_call_id(_context), do: nil
 
   defp context_agent(context) when is_map(context) do
     case Map.get(context, :agent) do

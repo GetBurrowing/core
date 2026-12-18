@@ -619,13 +619,16 @@ config :platform, :host_surface_enforcement, :on
 # Agent friction reports (task 01a1b678 stage 1): the knobs as data. An agent
 # files one report when it hits the same problem `threshold` times within
 # `window_days`, and an install files at most
-# `max_reports_per_install_per_week`. config/runtime.exs overrides each from
-# FRICTION_REPORT_THRESHOLD, FRICTION_REPORT_WINDOW_DAYS and
-# FRICTION_REPORTS_MAX_PER_WEEK outside :test. Read through
-# `Platform.Sharing.friction_settings/0`.
+# `max_reports_per_install_per_week`. A failed tool call the same agent
+# follows with an ok call of the same tool on the same task within
+# `recovery_minutes` is recovered and does not count. config/runtime.exs
+# overrides the first three from FRICTION_REPORT_THRESHOLD,
+# FRICTION_REPORT_WINDOW_DAYS and FRICTION_REPORTS_MAX_PER_WEEK outside :test.
+# Read through `Platform.Sharing.friction_settings/0`.
 config :platform, :friction_reports,
   threshold: 3,
   window_days: 7,
-  max_reports_per_install_per_week: 5
+  max_reports_per_install_per_week: 5,
+  recovery_minutes: 10
 
 import_config "#{config_env()}.exs"

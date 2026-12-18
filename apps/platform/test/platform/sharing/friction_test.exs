@@ -15,6 +15,7 @@ defmodule Platform.Sharing.FrictionTest do
   alias Platform.Agents.Agent
   alias Platform.Chat.Message
   alias Platform.Federation.ToolArguments
+  alias Platform.Federation.ToolCallRecord
   alias Platform.Repo
   alias Platform.Sharing
   alias Platform.Sharing.{Friction, FrictionEvent, FrictionReport}
@@ -264,6 +265,113 @@ defmodule Platform.Sharing.FrictionTest do
                    select: %{kind: r.kind, subject: r.subject}
                  )
                )
+    end
+  end
+
+  describe "recovered failures" do
+    # One refusal the agent recovers from, in the order the real path writes
+    # it: the friction event during dispatch, the call's own ledger row after
+    # it returns, then the agent's ok retry `ok_after` seconds later.
+    defp refusal(ctx, agent, at, opts) do
+      call_id = Platform.Types.UUIDv7.generate()
+      task_id = Keyword.get(opts, :task_id)
+      tool = Keyword.get(opts, :tool, "stage_list")
+      sent = Keyword.get(opts, :sent, tool)
+
+      outcome =
+        fail(Map.put(ctx, :tool_call_id, call_id), tool, %{code: :no_current_plan}, now: at)
+
+      ledger_row(call_id, agent.id, sent, "error", task_id, at)
+
+      ledger_row(
+        Platform.Types.UUIDv7.generate(),
+        Keyword.get(opts, :ok_agent_id, agent.id),
+        Keyword.get(opts, :ok_tool, sent),
+        "ok",
+        Keyword.get(opts, :ok_task_id, task_id),
+        DateTime.add(at, Keyword.get(opts, :ok_after, 60), :second)
+      )
+
+      outcome
+    end
+
+    defp ledger_row(id, agent_id, tool, status, task_id, at) do
+      Repo.insert!(%ToolCallRecord{
+        id: id,
+        runtime_id: "rt-friction",
+        agent_id: agent_id,
+        tool: tool,
+        status: status,
+        task_id: task_id,
+        attribution: if(task_id, do: "explicit_arg", else: "unattributed"),
+        inserted_at: at
+      })
+    end
+
+    defp three_refusals(ctx, agent, opts) do
+      base = DateTime.add(DateTime.utc_now(), -3600, :second)
+      for i <- 0..2, do: refusal(ctx, agent, DateTime.add(base, i * 1200, :second), opts)
+    end
+
+    test "three refusals each followed by an ok retry file nothing",
+         %{ctx: ctx, agent: agent} do
+      task_id = Ecto.UUID.generate()
+
+      assert three_refusals(ctx, agent, task_id: task_id) ==
+               [:below_threshold, :below_threshold, :below_threshold]
+
+      assert posts() == []
+      assert Repo.aggregate(FrictionReport, :count) == 0
+      # Every event keeps only its call's ledger id.
+      assert Repo.all(from(e in FrictionEvent, where: is_nil(e.tool_call_id))) == []
+    end
+
+    test "a nil task is recovered by a nil-task retry", %{ctx: ctx, agent: agent} do
+      assert three_refusals(ctx, agent, []) == List.duplicate(:below_threshold, 3)
+      assert posts() == []
+    end
+
+    test "an ok retry on a different task does not recover", %{ctx: ctx, agent: agent} do
+      assert [_, _, :filed] =
+               three_refusals(ctx, agent,
+                 task_id: Ecto.UUID.generate(),
+                 ok_task_id: Ecto.UUID.generate()
+               )
+
+      assert [_] = posts()
+    end
+
+    test "an ok call by a different agent does not recover", %{ctx: ctx, agent: agent} do
+      assert [_, _, :filed] =
+               three_refusals(ctx, agent, ok_agent_id: Ecto.UUID.generate())
+
+      assert [_] = posts()
+    end
+
+    test "an ok retry after recovery_minutes does not recover", %{ctx: ctx, agent: agent} do
+      assert [_, _, :filed] = three_refusals(ctx, agent, ok_after: 10 * 60 + 1)
+      assert [_] = posts()
+    end
+
+    test "an ok retry under the tool's alias name recovers", %{ctx: ctx, agent: agent} do
+      assert three_refusals(ctx, agent,
+               tool: "burrow_run",
+               sent: "suite_run",
+               ok_tool: "burrow_run"
+             ) ==
+               List.duplicate(:below_threshold, 3)
+
+      assert posts() == []
+    end
+
+    test "the dispatch hook stores the call's tool_call_id", %{ctx: ctx} do
+      call_id = Platform.Types.UUIDv7.generate()
+      args = %{"task_id" => Ecto.UUID.generate()}
+
+      assert {:error, _} =
+               ToolArguments.dispatch("task_get", args, Map.put(ctx, :tool_call_id, call_id))
+
+      assert [%FrictionEvent{tool_call_id: ^call_id}] = Repo.all(FrictionEvent)
     end
   end
 end

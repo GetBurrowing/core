@@ -256,9 +256,14 @@ defmodule Platform.SharingTest do
   end
 
   describe "friction_settings/0" do
-    test "defaults are 3 in 7 days, 5 per install per week" do
+    test "defaults are 3 in 7 days, 5 per install per week, 10 minutes to recover" do
       assert Sharing.friction_settings() ==
-               %{threshold: 3, window_days: 7, max_reports_per_install_per_week: 5}
+               %{
+                 threshold: 3,
+                 window_days: 7,
+                 max_reports_per_install_per_week: 5,
+                 recovery_minutes: 10
+               }
     end
 
     test "configured values are data and bad ones fall back" do
@@ -269,7 +274,12 @@ defmodule Platform.SharingTest do
       )
 
       assert Sharing.friction_settings() ==
-               %{threshold: 4, window_days: 7, max_reports_per_install_per_week: 2}
+               %{
+                 threshold: 4,
+                 window_days: 7,
+                 max_reports_per_install_per_week: 2,
+                 recovery_minutes: 10
+               }
     end
   end
 end
