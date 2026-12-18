@@ -21,7 +21,7 @@ final class ShortcutParameterRefreshTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         defaultsName = "ShortcutParameterRefreshTests.\(UUID().uuidString)"
         saved = (
             IntentEnvironment.current, IntentHooks.indexesSpotlight, IntentHooks.didFetchEntities, ShortcutParameterRefresh.shared,
@@ -127,7 +127,7 @@ final class ShortcutParameterRefreshTests: XCTestCase {
         _ = try await AgentQuery().suggestedEntities()
         XCTAssertEqual(hosts(StubURLProtocol.requests), [a, b])
 
-        StubURLProtocol.reset()
+        StubURLProtocol.reset(keepingSessions: true)
         StubURLProtocol.respond = { [unowned self] request in self.respond(request) }
         var agentQuery = AgentQuery()
         agentQuery.installScope = b

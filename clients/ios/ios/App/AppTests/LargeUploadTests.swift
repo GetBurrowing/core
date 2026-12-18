@@ -12,7 +12,7 @@ final class LargeUploadTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
     }
 
     // MARK: upload_config
