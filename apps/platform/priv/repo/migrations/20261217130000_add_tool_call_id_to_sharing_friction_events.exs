@@ -1,6 +1,6 @@
 defmodule Platform.Repo.Migrations.AddToolCallIdToSharingFrictionEvents do
   @moduledoc """
-  A `tool_failure` friction event remembers the `dispatch_tool_calls` row of
+  Task 01a287ba stage 1: a `tool_failure` friction event remembers the `dispatch_tool_calls` row of
   the call that failed (`tool_call_id`), so the threshold can leave out a
   failure the agent recovered from (`Platform.Sharing.Friction`). Only the id
   is stored: the ledger row holds no arguments or results, and its task is
