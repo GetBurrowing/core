@@ -706,3 +706,66 @@ describe("MeetingClient — media states group a companion onto its person", () 
     expect(JSON.stringify(pushed)).not.toContain("video:")
   })
 })
+
+// A browser mic that cannot start (another app holds the device: Chrome's
+// `NotReadableError`) used to be caught with only a console.warn, so the
+// server's `:mic_enabled` stayed ON while nothing was published. Both
+// catch sites now tell the server, with the error's NAME only.
+describe("MeetingClient — a mic that fails to start is reported", () => {
+  function deviceBusy() {
+    const err = new Error("Could not start audio source")
+    err.name = "NotReadableError"
+    return err
+  }
+
+  function failingRoom({ micEnabled = false } = {}) {
+    return {
+      localParticipant: {
+        identity: "user:me",
+        isMicrophoneEnabled: micEnabled,
+        isCameraEnabled: false,
+        trackPublications: new Map(),
+        setMicrophoneEnabled: () => Promise.reject(deviceBusy()),
+        setCameraEnabled: () => Promise.resolve(),
+      },
+      remoteParticipants: new Map(),
+    }
+  }
+
+  function micFailedPushes(hook) {
+    return hook.pushed.filter(([event]) => event === "meeting_mic_failed")
+  }
+
+  let priorWarn
+  beforeEach(() => {
+    priorWarn = console.warn
+    console.warn = () => {}
+  })
+  afterEach(() => {
+    console.warn = priorWarn
+  })
+
+  it("pushes meeting_mic_failed when the initial mic enable throws NotReadableError", async () => {
+    const hook = buildJoinHook()
+    hook._reconcileLocalVideo = () => {}
+    hook._pushMediaStates = () => {}
+    hook.reconciled = []
+    hook._reconcileLocalMedia = (_room, intent) => hook.reconciled.push(intent)
+
+    await hook._enterRoom(failingRoom(), { mic: true, camera: false })
+
+    expect(micFailedPushes(hook)).toEqual([["meeting_mic_failed", { name: "NotReadableError" }]])
+    // The reconcile must not quietly retry the mic the server now shows off.
+    expect(hook.reconciled).toEqual([{ mic: false, camera: false }])
+  })
+
+  it("pushes meeting_mic_failed when the mic toggle throws", async () => {
+    const hook = buildJoinHook()
+    hook._nativeMeetings = () => null
+    hook._room = failingRoom({ micEnabled: false })
+
+    await hook._toggleMic({})
+
+    expect(micFailedPushes(hook)).toEqual([["meeting_mic_failed", { name: "NotReadableError" }]])
+  })
+})

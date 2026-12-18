@@ -1,19 +1,8 @@
 // The meeting-only renderer is an island, so ordinary pages pay only for
 // this loader. A destroyed LiveView hook must never mount a late download.
-let ready
-function loadFace() {
-  if (window.__burrowCohostFace) return Promise.resolve(window.__burrowCohostFace)
-  if (ready) return ready
-  ready = new Promise((resolve, reject) => {
-    const script = document.createElement("script")
-    script.src = "/assets/js/cohost_face_island.js"
-    script.async = true
-    script.onload = () => window.__burrowCohostFace ? resolve(window.__burrowCohostFace) : reject()
-    script.onerror = reject
-    document.head.appendChild(script)
-  }).catch(error => { ready = null; throw error })
-  return ready
-}
+import { loadIsland } from "../lib/load_island"
+
+const loadFace = () => loadIsland("cohost_face", "__burrowCohostFace")
 export default {
   mounted() {
     loadFace().then(runtime => {
