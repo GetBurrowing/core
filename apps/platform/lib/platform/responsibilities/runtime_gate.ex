@@ -41,7 +41,20 @@ defmodule Platform.Responsibilities.RuntimeGate do
   Missing / nil `responsibility` or `agent` — `:ok`. This is a
   best-effort signal, not a validation, and we'd rather stay quiet than
   crash the write path over a lookup miss.
+
+  ## Required tools (task 01a28658 stage 2) — a hard rule
+
+  Some roles are only useful to an agent that can call one specific tool:
+  the scribe finishes by calling `meeting_scribe_complete`, the triage
+  officer by calling `meeting_triage_file`. `missing_tool/2` answers that
+  question over what the agent actually sees (`Platform.Access.Tools.tool_names/1`
+  on its runtime, which applies profile, experiment arm and permission
+  filtering). Unlike `compatible?/2` this is a refusal, not a signal:
+  `Roles.assign_role/3` refuses the assignment and meeting completion
+  parks instead of dispatching. It is the one place both ask.
   """
+
+  alias Platform.Access.Tools, as: AccessTools
 
   alias Platform.Agents.Agent
   alias Platform.Agents.Kind
@@ -49,6 +62,12 @@ defmodule Platform.Responsibilities.RuntimeGate do
 
   @type soft_fail_reason :: :conversational_agent_no_dispatch_handler
   @type result :: :ok | {:soft_fail, soft_fail_reason()}
+
+  # Role key → the tool the role's holder must be able to call to finish.
+  @required_tools %{
+    "meeting_scribe" => "meeting_scribe_complete",
+    "triage_officer" => "meeting_triage_file"
+  }
 
   # Responsibility keys that need a "responds to dispatch" runtime.
   # Kept as an explicit list so the gate stays opt-in per key.
@@ -122,4 +141,44 @@ defmodule Platform.Responsibilities.RuntimeGate do
   end
 
   defp dispatch_marker?(_), do: false
+
+  @doc """
+  The tool an agent must be able to call to hold `role_key`, or `nil` when
+  the role has no such requirement.
+
+      iex> Platform.Responsibilities.RuntimeGate.required_tool("meeting_scribe")
+      "meeting_scribe_complete"
+
+      iex> Platform.Responsibilities.RuntimeGate.required_tool("triage_officer")
+      "meeting_triage_file"
+
+      iex> Platform.Responsibilities.RuntimeGate.required_tool("designer")
+      nil
+  """
+  @spec required_tool(String.t() | nil) :: String.t() | nil
+  def required_tool(role_key) when is_binary(role_key), do: Map.get(@required_tools, role_key)
+  def required_tool(_), do: nil
+
+  @doc """
+  `nil` when the agent can hold `role_key`, otherwise the name of the
+  required tool it cannot call.
+
+  An unknown agent, or one with no linked runtime, returns `nil`: we cannot
+  see its tool list, so it is unknown rather than refused (an offline
+  runtime is already retried by the dispatch path).
+  """
+  @spec missing_tool(String.t() | nil, Agent.t() | binary() | nil) :: String.t() | nil
+  def missing_tool(role_key, agent) do
+    with tool when is_binary(tool) <- required_tool(role_key),
+         %Agent{} = agent <- resolve_agent(agent),
+         %{} = runtime <- Platform.Federation.get_runtime_for_agent(agent) do
+      if tool in AccessTools.tool_names(runtime), do: nil, else: tool
+    else
+      _ -> nil
+    end
+  end
+
+  defp resolve_agent(%Agent{} = agent), do: agent
+  defp resolve_agent(id) when is_binary(id), do: Platform.Agents.get_agent(id)
+  defp resolve_agent(_), do: nil
 end

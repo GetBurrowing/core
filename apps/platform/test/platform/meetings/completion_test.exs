@@ -44,6 +44,14 @@ defmodule Platform.Meetings.CompletionTest do
         name: "Completion Owner"
       })
 
+    # The owner is a real org member, so the runtime can actually discover
+    # the meetings tools (meeting_scribe_complete / meeting_triage_file):
+    # completion dispatch now checks that before sending (01a28658 stage 2).
+    Platform.ExternalUserFixtures.plain_member!(
+      user,
+      Repo.get!(Platform.Tenancy.Org, Platform.TenancyFixtures.acme_org_id())
+    )
+
     {:ok, runtime} = Federation.register_runtime(user.id, %{runtime_id: "completion-#{n}"})
     {:ok, _} = Federation.link_agent(runtime, agent)
     :ok = Roles.unassign_role(role)
@@ -1444,6 +1452,111 @@ defmodule Platform.Meetings.CompletionTest do
       assert attempts(frames(@triage_reason)) == [1]
       run = run!(meeting)
       assert is_nil(run.parked_at) and is_nil(run.parked_notified_at)
+    end
+  end
+
+  # Task 01a28658 stage 2: the role holder's tool profile decides whether a
+  # frame is worth sending at all (Responsibilities.RuntimeGate.missing_tool/2).
+  defp meetings_tool!(agent, present?) do
+    runtime = Agent |> Repo.get!(agent.id) |> Federation.get_runtime_for_agent()
+    base = Platform.Access.RuntimeProfiles.tool_profile(runtime) -- ["meetings"]
+    modules = if present?, do: base ++ ["meetings"], else: base
+    {:ok, _} = Platform.Access.RuntimeProfiles.set_tool_profile(runtime, modules)
+    :ok
+  end
+
+  describe "a role holder that cannot call the completion tool" do
+    test "a scribe without meeting_scribe_complete parks at once, is told once, and resumes when fixed",
+         ctx do
+      {meeting, starter} = starter!(ctx)
+      :ok = meetings_tool!(ctx.scribe, false)
+      {meeting, _run, _} = ready!(meeting)
+
+      assert frames(@scribe_reason) == []
+      run = run!(meeting)
+      assert run.status == "scribe_failed"
+      assert run.parked_reason == "the scribe can't call meeting_scribe_complete"
+      assert run.dispatch_attempts == 0
+      assert run.dispatched_agent_id == ctx.scribe.id
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == starter.id
+      assert row.body =~ ctx.scribe.name
+      assert row.body =~ "the scribe can't call meeting_scribe_complete"
+
+      for _ <- 1..10, do: :ok = Completion.sweep()
+      assert frames(@scribe_reason) == []
+      assert run!(meeting).status == "scribe_failed"
+      assert run!(meeting).dispatch_attempts == 0
+      assert length(parked_rows(meeting)) == 1
+
+      :ok = meetings_tool!(ctx.scribe, true)
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@scribe_reason)
+      assert String.starts_with?(frame.prompt, "Delivery 1 of 5 for run ")
+      run = run!(meeting)
+      assert run.status == "scribe_dispatched"
+      assert run.dispatch_attempts == 1
+      assert is_nil(run.parked_at) and is_nil(run.parked_reason)
+      assert length(parked_rows(meeting)) == 1
+    end
+
+    test "a triage officer without meeting_triage_file parks at once and resumes when fixed",
+         ctx do
+      {meeting, starter} = starter!(ctx)
+      :ok = meetings_tool!(ctx.triage, false)
+      {meeting, _run, _} = ready!(meeting)
+      assert attempts(frames(@scribe_reason)) == [1]
+      canvas = canvas!(meeting.chat_space_id, ctx.scribe)
+
+      assert {:ok, %{status: "triage_failed"}} =
+               Completion.scribe_complete(ctx.scribe.id, params(meeting, run!(meeting), canvas))
+
+      assert frames(@triage_reason) == []
+      run = run!(meeting)
+      assert run.parked_reason == "the triage officer can't call meeting_triage_file"
+      assert run.dispatch_attempts == 0
+      assert [row] = parked_rows(meeting)
+      assert row.user_id == starter.id
+      assert row.body =~ "triage officer"
+
+      for _ <- 1..10, do: :ok = Completion.sweep()
+      assert frames(@triage_reason) == []
+      assert run!(meeting).status == "triage_failed"
+      assert length(parked_rows(meeting)) == 1
+
+      :ok = meetings_tool!(ctx.triage, true)
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@triage_reason)
+      assert String.starts_with?(frame.prompt, "Delivery 1 of 5 for run ")
+      assert run!(meeting).status == "triage_dispatched"
+      assert length(parked_rows(meeting)) == 1
+    end
+
+    test "a capability park also clears when a capable agent takes the role", ctx do
+      :ok = meetings_tool!(ctx.scribe, false)
+      {meeting, _run, _} = ready!(ctx.meeting)
+      assert run!(meeting).status == "scribe_failed"
+
+      replacement = role_agent!("meeting_scribe")
+      :ok = Completion.sweep()
+
+      assert [frame] = frames(@scribe_reason)
+      assert frame.delivery_attempt == 1
+      assert run!(meeting).dispatched_agent_id == replacement.id
+    end
+
+    test "an attempt-exhausted park does not resume just because the holder can call the tool",
+         ctx do
+      {meeting, _run, _} = ready!(ctx.meeting)
+      sweep_past_backoff!(meeting, 20)
+      assert length(frames(@scribe_reason)) == 5
+      assert run!(meeting).status == "scribe_failed"
+
+      for _ <- 1..3, do: :ok = Completion.sweep()
+      assert frames(@scribe_reason) == []
+      assert run!(meeting).status == "scribe_failed"
     end
   end
 

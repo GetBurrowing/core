@@ -18,6 +18,7 @@ defmodule Platform.Meetings.Completion do
   }
 
   alias Platform.Chat.Canvas
+  alias Platform.Responsibilities.RuntimeGate
 
   # Task 01a28658 stage 1: redelivery is bounded. A role-phase (scribe, then
   # triage) gets at most this many DELIVERED frames; a failed delivery (role
@@ -510,6 +511,7 @@ defmodule Platform.Meetings.Completion do
           true ->
             dispatch(
               run,
+              meeting,
               "meeting_scribe",
               fn agent ->
                 payload = payload(run, meeting)
@@ -592,9 +594,10 @@ defmodule Platform.Meetings.Completion do
       (is_nil(meeting.ended_at) or DateTime.compare(started_at, meeting.ended_at) != :gt)
   end
 
-  defp dispatch_triage(run, _meeting) do
+  defp dispatch_triage(run, meeting) do
     dispatch(
       run,
+      meeting,
       "triage_officer",
       fn _agent ->
         Meetings.on_scribe_canvas_created(
@@ -673,24 +676,52 @@ defmodule Platform.Meetings.Completion do
 
   # A parked run whose role now has a different holder starts that phase over:
   # attempts back to zero, parked fields cleared, and it dispatches this sweep.
+  # A run parked because its holder could not call the completion tool is
+  # re-checked every sweep: once the same holder can call it, the run resumes
+  # with its delivery count untouched (the park never spent a delivery).
   defp maybe_unpark(%CompletionRun{status: status} = run) when status in @parked_statuses do
-    holder = Platform.Roles.agent_id_for_role(phase_role(status))
+    role = phase_role(status)
+    holder = Platform.Roles.agent_id_for_role(role)
+    resumed = if(status == "scribe_failed", do: "scribe_pending", else: "triage_pending")
 
-    if holder && holder != run.dispatched_agent_id do
-      save(
-        run,
-        [
-          status: if(status == "scribe_failed", do: "scribe_pending", else: "triage_pending"),
-          dispatch_attempts: 0,
-          dispatched_at: nil
-        ] ++ unparked()
-      )
-    else
-      run
+    cond do
+      holder && holder != run.dispatched_agent_id ->
+        save(
+          run,
+          [status: resumed, dispatch_attempts: 0, dispatched_at: nil] ++ unparked()
+        )
+
+      holder && capability_park?(run) && is_nil(RuntimeGate.missing_tool(role, holder)) ->
+        save(run, [status: resumed, dispatched_at: nil] ++ unparked())
+
+      true ->
+        run
     end
   end
 
   defp maybe_unpark(run), do: run
+
+  defp capability_park?(run),
+    do: run.parked_reason == capability_reason(phase_role(run.status))
+
+  defp capability_reason("triage_officer"),
+    do: "the triage officer can't call meeting_triage_file"
+
+  defp capability_reason(_), do: "the scribe can't call meeting_scribe_complete"
+
+  # The holder cannot call the phase's completion tool, so a frame would only
+  # loop. Park at once without spending a delivery; one notice, same guard.
+  defp park_incapable(run, meeting, role, agent_id) do
+    run
+    |> save(
+      status: if(role == "triage_officer", do: "triage_failed", else: "scribe_failed"),
+      dispatched_at: nil,
+      dispatched_agent_id: agent_id,
+      parked_at: DateTime.utc_now(),
+      parked_reason: capability_reason(role)
+    )
+    |> notify_parked(meeting)
+  end
 
   defp park(run, meeting) do
     {status, reason} =
@@ -755,16 +786,25 @@ defmodule Platform.Meetings.Completion do
     }
   end
 
-  defp dispatch(run, role, fun, status) do
+  defp dispatch(run, meeting, role, fun, status) do
     agent_id = Platform.Roles.agent_id_for_role(role)
 
     outcome =
       case agent_id do
-        nil -> {:error, :role_unassigned}
-        agent -> fun.(agent)
+        nil ->
+          {:error, :role_unassigned}
+
+        agent ->
+          case RuntimeGate.missing_tool(role, agent) do
+            nil -> fun.(agent)
+            tool -> {:missing_tool, tool}
+          end
       end
 
     case outcome do
+      {:missing_tool, _tool} ->
+        park_incapable(run, meeting, role, agent_id)
+
       :ok ->
         # Only a delivered frame counts toward the phase's budget.
         save(run,

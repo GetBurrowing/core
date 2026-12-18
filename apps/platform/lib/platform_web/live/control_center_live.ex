@@ -791,6 +791,9 @@ defmodule PlatformWeb.ControlCenterLive do
 
       {:error, :unauthorized} ->
         {:noreply, put_flash(socket, :error, "You can only manage your own agents.")}
+
+      {:error, {:missing_tool, tool}} ->
+        {:noreply, put_flash(socket, :error, missing_tool_flash(role_key, agent_id, tool))}
     end
   end
 
@@ -2073,6 +2076,25 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp assign_unattached_runtimes(socket) do
     socket |> assign(:unattached_runtimes, []) |> assign(:unattached_owners, %{})
+  end
+
+  # Task 01a28658 stage 2: the scribe / triage roles refuse an agent that
+  # cannot call their completion tool; say which tool and how to fix it.
+  defp missing_tool_flash(role_key, agent_id, tool) do
+    agent_name =
+      case Platform.Agents.get_agent(agent_id) do
+        %{name: name} when is_binary(name) and name != "" -> name
+        _ -> "This agent"
+      end
+
+    role_name =
+      case Platform.Roles.get_role(role_key) do
+        %{name: name} when is_binary(name) and name != "" -> name
+        _ -> role_key
+      end
+
+    "#{agent_name} can't call #{tool}, so it can't hold #{role_name}. " <>
+      "Add the meetings group to its tool profile first."
   end
 
   defp assign_roles_panel(socket) do

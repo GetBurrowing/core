@@ -210,10 +210,23 @@ defmodule Platform.Roles do
     |> broadcast_assignment_change(role_key)
   end
 
+  # The person-driven path (Control Center) also refuses an agent that cannot
+  # call the role's completion tool (task 01a28658 stage 2): the role is
+  # useless to it and the meeting would loop. `assign_role/2` stays
+  # unchecked for programmatic callers; completion dispatch is their backstop.
   def assign_role(role_key, agent_id, actor: %Scope{} = scope) do
-    if AgentAccess.may_assign?(scope, get_agent_if_valid(agent_id)),
-      do: assign_role(role_key, agent_id),
-      else: {:error, :unauthorized}
+    agent = get_agent_if_valid(agent_id)
+
+    cond do
+      not AgentAccess.may_assign?(scope, agent) ->
+        {:error, :unauthorized}
+
+      tool = RuntimeGate.missing_tool(Role.canonical_key(role_key), agent) ->
+        {:error, {:missing_tool, tool}}
+
+      true ->
+        assign_role(role_key, agent_id)
+    end
   end
 
   @doc """
