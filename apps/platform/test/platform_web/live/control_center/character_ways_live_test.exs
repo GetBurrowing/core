@@ -26,6 +26,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
 
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
+  import Platform.AsyncAssertions
   import Platform.AgentUsageFixtures, only: [link!: 0, link!: 2, unlink!: 0]
 
   alias Platform.Access.Agents, as: AccessAgents
@@ -511,6 +512,73 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       render_hook(view, "character_connect_open", %{})
       refute has_element?(view, "#character-connect")
       assert Repo.aggregate(AgentRuntime, :count) == before
+    end
+  end
+
+  # ── Install starts the agent before its sign-in ─────────────────────
+
+  # Task 01a289c9 stage 1: the host creates the agent's user on agent.start,
+  # and the Claude sign-in runs as that user. `require_start: true` makes
+  # the fake host answer a login start for a never-started agent `failed`,
+  # as the real one does, so the sign-in link only appears if the install
+  # way started the agent.
+  describe "install starts the agent" do
+    setup do
+      host = start_supervised!({Platform.FakeAgentHost, require_start: true})
+      %{host: host}
+    end
+
+    defp signs_in!(conn, user, agent, host) do
+      {:ok, login, _html} = live(as(conn, user), ~p"/control/#{agent.slug}/claude-login")
+      assert_eventually(fn -> has_element?(login, "a#connect-ai-claude-open") end, 3_000)
+      assert agent.id in Platform.FakeAgentHost.started(host)
+    end
+
+    test "an admin's Run it on this install lands on a ready Claude sign-in", %{
+      conn: conn,
+      admin: a,
+      host: host
+    } do
+      n = name()
+      view = reveal(conn, a, n)
+      life(view, "install")
+
+      agent = Repo.get_by!(Agent, name: n)
+      assert_redirect(view, ~p"/control/#{agent.slug}/claude-login")
+      signs_in!(conn, a, agent, host)
+    end
+
+    test "a member under everyone runs it on the install and gets a ready sign-in", %{
+      conn: conn,
+      admin: a,
+      member: m,
+      host: host
+    } do
+      set!("everyone", a)
+      n = name()
+      view = reveal(conn, m, n)
+      assert "install" in ways(view)
+      life(view, "install")
+
+      agent = Repo.get_by!(Agent, name: n)
+      assert Platform.Agents.NativeAgents.get_managed_runtime(agent).owner_user_id == m.id
+      assert_redirect(view, ~p"/control/#{agent.slug}/claude-login")
+      signs_in!(conn, m, agent, host)
+    end
+
+    test "a saved character connected later with install gets a ready sign-in", %{
+      conn: conn,
+      admin: a,
+      host: host
+    } do
+      {:ok, %{agent: saved}} = Character.create(%{Character.new("scout") | n: name()}, a)
+
+      {:ok, view, _html} = live(as(conn, a), ~p"/control/#{saved.slug}")
+      view |> element("#character-connect-open") |> render_click()
+      view |> form("#character-connect-form", %{"way" => "install"}) |> render_submit()
+
+      assert_redirect(view, ~p"/control/#{saved.slug}/claude-login")
+      signs_in!(conn, a, Repo.get!(Agent, saved.id), host)
     end
   end
 end
