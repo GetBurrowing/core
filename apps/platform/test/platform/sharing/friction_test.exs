@@ -658,21 +658,13 @@ defmodule Platform.Sharing.FrictionTest do
             ],
             do: stuck(ctx, agent, at)
 
-      assert recovered ++ stuck_five == List.duplicate(:deduped, 16)
-
-      assert %{filed: 1, deduped: deduped} = Friction.counts()
-      assert deduped >= 1
-      assert Repo.aggregate(Platform.Feedback.SubmissionRecord, :count) == 1
-
-      # Zero further broker calls.
-      assert :counters.get(broker_calls, 1) == 1
-      assert posts() == []
-
+      # Checked in this order so each mutant meets its own assertion first:
+      # the fingerprint and bucket, then the broker, then the outcomes.
       later = traced_submissions()
       assert length(later) == 16
       second_args = List.last(later)
 
-      # Same fingerprint, pinned for this subject; diagnostics excluded.
+      # Same fingerprint, pinned for this subject; diagnostics excluded...
       assert submission_fingerprint(second_args) == submission_fingerprint(first_args)
       assert submission_fingerprint(second_args) == @pinned_submission_fp
       for args <- later, do: assert(submission_fingerprint(args) == @pinned_submission_fp)
@@ -683,6 +675,15 @@ defmodule Platform.Sharing.FrictionTest do
       assert first_phrase =~ "none recovered"
       assert second_phrase =~ "most recovered within 10 min"
       refute first_phrase == second_phrase
+
+      # Zero further broker calls.
+      assert :counters.get(broker_calls, 1) == 1
+      assert posts() == []
+
+      assert recovered ++ stuck_five == List.duplicate(:deduped, 16)
+      assert %{filed: 1, deduped: deduped} = Friction.counts()
+      assert deduped >= 1
+      assert Repo.aggregate(Platform.Feedback.SubmissionRecord, :count) == 1
     end
   end
 end
