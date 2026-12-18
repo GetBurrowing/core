@@ -101,6 +101,7 @@ final class WebLoadTracingDelegate: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         inFlight += 1
         WebLoadLog.logger.notice("didStartProvisional url=\(WebLoadLog.describe(webView.url), privacy: .public) inFlight=\(self.inFlight)")
+        recovery.didStartProvisional()
         #if DEBUG
             if injection == "provisional", !injected, isFixture(webView.url) {
                 injected = true

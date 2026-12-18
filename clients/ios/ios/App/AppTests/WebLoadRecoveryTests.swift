@@ -384,6 +384,77 @@ final class WebLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(recreates.count, 1)
     }
 
+    /// Stage 3, the gate's local run (testContractLight iteration 4): the
+    /// fixture commits; 10 s with no finish; the bound re-issues it; the OLD
+    /// document then finishes; after that nothing: no provisional start, no
+    /// commit. Before the fix only the 25 s no-commit watchdog moved it on,
+    /// past the UI test's 30 s wait. Now the swallowed re-issue escalates
+    /// within the attempt's finish bound, to a recreate (the view's second
+    /// hang), and settled fires once, on the recreated load only.
+    func testAReissueSwallowedByAStaleFinishEscalatesAndSettlesOnTheNewLoad() {
+        let recovery = makeRecovery()
+        var settled: [(recovered: Int, recreated: Bool)] = []
+        recovery.onSettled = { settled.append((recovery.recoveredPages, recovery.hasRecreated)) }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)  // didCommit
+        fire()  // +10 s: committed but did not finish (no progress)
+        XCTAssertEqual(clock, 10)
+        fire()  // the re-issue, attempt 1
+        XCTAssertEqual(loads.map(\.url), [fixture.url])
+        XCTAssertEqual(recovery.attempts, 1)
+        let reissuedAt = clock
+        clock += 1.76
+        recovery.didFinish(url: fixture.url)  // the stale document's finish (inFlight=0)
+        XCTAssertTrue(settled.isEmpty, "the stale document's finish is not the re-issued load settling")
+        // Then nothing at all. Recovery must not wait for the 25 s watchdog.
+        fire()
+        XCTAssertTrue(
+            lines.contains("recovery re-issue never started after a stale finish"),
+            "the swallowed re-issue escalates; log: \(lines)")
+        XCTAssertLessThan(clock - reissuedAt, 25, "escalated inside the no-commit watchdog")
+        fire()  // the backoff runs out: second hang of this view, recreate
+        XCTAssertEqual(recreates.map(\.url), [fixture.url])
+        XCTAssertEqual(loads.count, 1, "the swallowing view is not asked again")
+        XCTAssertEqual(recovery.attempts, 2)
+        XCTAssertFalse(recovery.exhausted)
+        XCTAssertTrue(settled.isEmpty)
+        // The recreated shell's load.
+        recovery.didStartProvisional()
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertEqual(settled.first?.recovered, 1)
+        XCTAssertEqual(settled.first?.recreated, true)
+        recovery.didFinish(url: fixture.url)
+        advance(120)
+        XCTAssertEqual(settled.count, 1, "exactly once")
+        XCTAssertEqual(recreates.count, 1)
+        XCTAssertEqual(loads.count, 1)
+        XCTAssertEqual(errors, 0)
+    }
+
+    /// The same stale finish, but the re-issue did start its own navigation:
+    /// that load keeps the ordinary no-commit watchdog, no early escalation.
+    func testAStaleFinishDoesNotEscalateOnceTheReissueHasStarted() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        fire()
+        fire()  // the re-issue
+        recovery.didStartProvisional()
+        recovery.didFinish(url: fixture.url)  // the stale document
+        advance(20)
+        XCTAssertFalse(lines.contains("recovery re-issue never started after a stale finish"))
+        XCTAssertTrue(recreates.isEmpty)
+        XCTAssertEqual(loads.count, 1)
+        recovery.didCommit(url: fixture.url)  // a slow commit, still inside the watchdog
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        XCTAssertTrue(recreates.isEmpty)
+    }
+
     func testSettledFiresOnAPlainCommitThenFinish() {
         let recovery = makeRecovery()
         var settled = 0

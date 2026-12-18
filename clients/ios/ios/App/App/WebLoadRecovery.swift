@@ -61,6 +61,8 @@ final class WebLoadRecovery {
     private(set) var recoveredPages = 0
     private var awaitingRecoveredCommit = false
     private var recoveredCommitSeen = false
+    /// A main-frame provisional navigation started since the last re-issue.
+    private var provisionalSinceReissue = false
     /// Invalidates every scheduled backoff and watchdog it was captured before.
     private var epoch = 0
     /// The epoch a retry was scheduled in. The retry runs only while the
@@ -115,6 +117,7 @@ final class WebLoadRecovery {
         lastProgress = 0
         awaitingRecoveredCommit = false
         recoveredCommitSeen = false
+        provisionalSinceReissue = false
         armWatchdog()
     }
 
@@ -144,6 +147,7 @@ final class WebLoadRecovery {
         finished = false
         awaitingRecoveredCommit = false
         recoveredCommitSeen = false
+        provisionalSinceReissue = false
     }
 
     /// Capacitor's own bootstrap page (`capacitor://…/`), not a load the shell
@@ -151,6 +155,12 @@ final class WebLoadRecovery {
     private func isBootstrapOfAnotherLoad(_ url: URL?) -> Bool {
         guard let url, let intended, url.scheme == "capacitor", ["", "/", "/index.html"].contains(url.path) else { return false }
         return url.absoluteString != intended.url?.absoluteString
+    }
+
+    /// `didStartProvisionalNavigation`: a navigation is under way, so a
+    /// re-issue was not swallowed (see `armReissueStartBound`).
+    func didStartProvisional() {
+        if awaitingRecoveredCommit { provisionalSinceReissue = true }
     }
 
     func didCommit(url: URL?) {
@@ -181,6 +191,9 @@ final class WebLoadRecovery {
         // just after the finish) must still run. The finish bound checks
         // `finished` itself.
         finished = true
+        if awaitingRecoveredCommit, !committed, retryEpoch != epoch {
+            armReissueStartBound()
+        }
         if recoveredCommitSeen {
             recoveredCommitSeen = false
             recoveredPages += 1
@@ -250,6 +263,7 @@ final class WebLoadRecovery {
         finished = false
         lastProgress = 0
         awaitingRecoveredCommit = true
+        provisionalSinceReissue = false
         if committedHangs >= 2 {
             hasRecreated = true
             log("recovery recreate attempt=\(attempts) reason=\(reason)")
@@ -285,6 +299,29 @@ final class WebLoadRecovery {
         committedHangs += 1
         log("recovery committed but did not finish (\(reason))")
         scheduleRetry("commit without finish")
+    }
+
+    /// Task 01a285d6 stage 3: the document a re-issue replaces finished
+    /// late, after the re-issue ran. The re-issue normally starts its own
+    /// navigation and commits (run 50143721849). In the failing local run it
+    /// never did: the stale finish dropped `inFlight` to 0 and no provisional
+    /// start or commit followed, so nothing settled until the 25 s no-commit
+    /// watchdog, past the UI test's wait. If no provisional navigation has
+    /// started and nothing committed within this attempt's finish bound, the
+    /// view swallowed the re-issue: count it as a hang of this view (so the
+    /// next step of the ladder recreates the shell after two) and retry
+    /// under the usual attempt budget.
+    private func armReissueStartBound() {
+        let bounds = config.finishBounds
+        let bound = bounds.isEmpty ? 10 : bounds[min(attempts, bounds.count - 1)]
+        let captured = epoch
+        log("recovery stale finish while the re-issue is outstanding")
+        schedule(bound) { [weak self] in
+            guard let self, self.epoch == captured, !self.committed, !self.provisionalSinceReissue else { return }
+            self.committedHangs += 1
+            self.log("recovery re-issue never started after a stale finish")
+            self.scheduleRetry("re-issue did not start")
+        }
     }
 
     private func armFinishWatchdog(epoch captured: Int, ticks: Int, bound: TimeInterval) {
