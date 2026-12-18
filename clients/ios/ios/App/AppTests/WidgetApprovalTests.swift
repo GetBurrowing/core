@@ -15,7 +15,7 @@ final class WidgetApprovalTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         defaultsName = "WidgetApprovalTests.\(UUID().uuidString)"
         pendingDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(defaultsName, isDirectory: true)
     }

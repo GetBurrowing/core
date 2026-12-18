@@ -129,6 +129,22 @@ jobs:
           xcrun simctl spawn "$UDID" log show --style compact --info \
             --predicate 'subsystem == "burrow.webload"' > "$OUT/webload.log" 2>&1 || true
           wc -l "$OUT/webload.log"
+          # WebKit's own process-launch and navigation lines (task 01a27c51):
+          # which WebKit process (Networking, GPU, WebContent) logs when, to
+          # name what a slow navigation start waits on. On this image WebKit's
+          # message text does not compose ("<compose failure [shared UUID]>":
+          # the reader cannot resolve the shared cache's format strings;
+          # reading a `log collect` archive on the host fails the same way,
+          # runs 49754723188 and 49763619741), so each line carries the time,
+          # process, PID and category only. The count of such lines is
+          # printed; any text that does compose has its URLs cut to scheme
+          # and path, like the trace above.
+          xcrun simctl spawn "$UDID" log show --style compact --info \
+            --predicate 'subsystem == "com.apple.WebKit" AND category IN {"ProcessLaunch", "Loading", "Process"}' 2>&1 \
+            | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*)://[^/[:space:]"<>]*|\1://-|g; s|(://-[^?#[:space:]"<>]*)[?#][^[:space:]"<>]*|\1|g' \
+            > "$OUT/webkit.log" || true
+          wc -l "$OUT/webkit.log"
+          echo "uncomposed: $(grep -c 'compose failure' "$OUT/webkit.log" || true)"
 
       - name: Summaries
         if: always()

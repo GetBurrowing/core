@@ -9,7 +9,10 @@
 #   rig.sh push                  (dev box) rsync clients/android to RIG_HOST
 #   rig.sh build-image           build the image, install the SDK packages
 #   rig.sh gradle <args>         ./gradlew <args> in clients/android/android
-#   rig.sh emulator-up <api>     boot a headless emulator (35 or 32)
+#   rig.sh emulator-up <api> [phone|tablet]
+#                                boot a headless emulator (api 35 or 32);
+#                                phone is a Pixel 7 (the default), tablet a
+#                                Pixel Tablet, for store screenshots
 #   rig.sh emulator-down         stop it
 #   rig.sh adb <args>            adb inside the emulator container
 #   rig.sh bundletool <args>     the pinned bundletool jar (fetched once,
@@ -159,14 +162,26 @@ cmd_bundletool() {
 # volume, and two rigs booting one AVD fail with "Failed to get write lock"
 # on its cache.img (measured 2026-10-09, task 01a120be, while two other
 # prefixes held burrow_api35).
-avd_name() { echo "burrow_${PREFIX}_api$1"; }
+# The phone AVD keeps its old name; the tablet is a separate AVD beside it.
+avd_name() {
+  case "${2:-phone}" in
+    phone) echo "burrow_${PREFIX}_api$1" ;;
+    *) echo "burrow_${PREFIX}_api$1_$2" ;;
+  esac
+}
 
 cmd_emulator_up() {
   require_rig
   local api="${1:-35}"
   case "${api}" in 35|32) ;; *) die "api must be 35 or 32" ;; esac
+  local form="${2:-phone}" device
+  case "${form}" in
+    phone) device=pixel_7 ;;
+    tablet) device=pixel_tablet ;;
+    *) die "form must be phone or tablet" ;;
+  esac
   local avd
-  avd="$(avd_name "${api}")"
+  avd="$(avd_name "${api}" "${form}")"
   if podman container exists "${EMU_CONTAINER}"; then
     die "${EMU_CONTAINER} already exists; run emulator-down first"
   fi
@@ -184,7 +199,7 @@ cmd_emulator_up() {
       if [ ! -d \"\$ANDROID_AVD_HOME/${avd}.avd\" ]; then
         mkdir -p \"\$ANDROID_AVD_HOME\"
         echo no | avdmanager create avd -n ${avd} -k 'system-images;android-${api};google_apis;x86_64' \\
-          -d pixel_7 -p \"\$ANDROID_AVD_HOME/${avd}.avd\" --force
+          -d ${device} -p \"\$ANDROID_AVD_HOME/${avd}.avd\" --force
         # avdmanager takes its SDK root from its own install dir (/opt), not
         # ANDROID_HOME, so it writes android-sdk/system-images/...: make the
         # system image path relative to ANDROID_HOME.
@@ -200,7 +215,7 @@ cmd_emulator_up() {
   local serial="emulator-${EMU_PORT}"
   for _ in $(seq 1 180); do
     if podman exec "${EMU_CONTAINER}" adb -s "${serial}" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
-      echo "rig: ${serial} booted (api ${api})"
+      echo "rig: ${serial} booted (api ${api}, ${form})"
       return 0
     fi
     podman container exists "${EMU_CONTAINER}" || die "emulator container exited; see podman logs ${EMU_CONTAINER}"
@@ -234,5 +249,5 @@ case "${sub}" in
   emulator-down) cmd_emulator_down ;;
   adb) cmd_adb "$@" ;;
   bundletool) cmd_bundletool "$@" ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

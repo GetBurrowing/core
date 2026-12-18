@@ -19,7 +19,7 @@ final class MessagingTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         defaultsName = "MessagingTests.\(UUID().uuidString)"
         saved = IntentEnvironment.current
     }
@@ -131,7 +131,7 @@ final class MessagingTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.map { $0.url?.path ?? "" }, ["/api/app/people/\(personID)/dm", "/api/app/spaces/\(dmID)/messages"])
         XCTAssertEqual(sent, SentMessageRef(id: "\(a)|\(messageID)", conversationID: "\(a)|\(dmID)"))
 
-        StubURLProtocol.reset()
+        StubURLProtocol.reset(keepingSessions: true)
         StubURLProtocol.respond = { request in
             if request.url?.path.hasSuffix("/dm") == true { return (200, self.json(#"{"space_id":"\#(self.dmID)","path_segment":null}"#)) }
             return (201, self.json(#"{"message":{"id":"m2"}}"#))
@@ -258,7 +258,7 @@ final class MessagingTests: XCTestCase {
         XCTAssertEqual(afterA.first?.value(forHTTPHeaderField: "Authorization"), "Bearer token-for-b")
 
         // A person id on host B resolves only against host B.
-        StubURLProtocol.reset()
+        StubURLProtocol.reset(keepingSessions: true)
         StubURLProtocol.respond = { _ in (200, self.json(#"{"people":[]}"#)) }
         _ = try await MessagePersonEntityQuery().entities(for: ["\(b)|unknown-person"])
         XCTAssertEqual(StubURLProtocol.requests.map { $0.url?.host }, [b])

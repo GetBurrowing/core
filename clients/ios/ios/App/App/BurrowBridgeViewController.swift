@@ -157,8 +157,18 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             var config = WebLoadRecovery.Config()
             #if DEBUG
                 if UserDefaults.standard.string(forKey: "BurrowInjectNavigationFailure") == "double-commit" {
-                    config.finishBounds = [0.25, 0.25, 0.25]
-                    config.finishHardCaps = [1, 1, 1]
+                    // Index 2 is the rebuilt view's own load. Its finish is
+                    // genuine (nothing suppresses it), so it gets a measured
+                    // bound, not the 0.25 s that makes the original view's
+                    // two injected hangs fire quickly (task 01a27c51). In run
+                    // 49853265741 the rebuilt view finished 0.414 s (iphone)
+                    // and 0.347 s (ipad) after commit, and the 0.25 s bound
+                    // exhausted recovery on both. Across 28 rebuilt views in
+                    // iOS-workflow artifacts, commit to finish took 0.044 to
+                    // 0.414 s. Bound and hard cap: 0.414 + 23.5 s worst stall
+                    // excess (run 49754723188) = 23.9, rounded up to 25 s.
+                    config.finishBounds = [0.25, 0.25, 25]
+                    config.finishHardCaps = [1, 1, 25]
                     config.backoff = [0.05]
                 }
             #endif

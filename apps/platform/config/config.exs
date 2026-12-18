@@ -52,6 +52,10 @@ config :platform, :start_responsibilities_registry, true
 # Usage counts (task 01a1b678 stage 2): how often the batcher flushes, as data.
 config :platform, Platform.Sharing.UsageBatcher, interval_ms: 3_600_000
 
+# A character agent's runtime that has not first connected within this
+# long reads "didn't start" (task 01a285ef stage 3, Platform.Agents.StartState).
+config :platform, Platform.Agents.StartState, start_limit_ms: 180_000
+
 # Scheduled channel deletion (task 019e95ea stage 3): days a
 # deletion-flagged channel is retained (still cancellable) before
 # Platform.Chat.SpacePurger hard-deletes it. Read at sweep time via
