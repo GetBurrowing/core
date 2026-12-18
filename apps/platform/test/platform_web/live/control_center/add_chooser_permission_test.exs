@@ -21,7 +21,7 @@ defmodule PlatformWeb.ControlCenter.AddChooserPermissionTest do
   alias Platform.Tenancy.Org
   alias PlatformWeb.ControlCenter.Onboarding
 
-  @admin_line "Only org admins can add external agents. Ask an admin to add it or to grant you agent management."
+  @admin_line ~s(Only admins can use "Import", "Create Custom" and "External Agent".)
   @locked_flows ~w(import create external)
 
   describe "member" do
@@ -134,8 +134,8 @@ defmodule PlatformWeb.ControlCenter.AddChooserPermissionTest do
           "external_agent" => external_params("Member Forged")
         })
 
-      # Stage 2: the create refusal has its own message.
-      assert html =~ "You don&#39;t have permission to add agents to this org."
+      # The refusal names the option (task 01a285eb stage 2).
+      assert html =~ "Only admins can use &quot;External Agent&quot;."
       refute html =~ "You can only manage your own agents."
       refute Repo.get_by(Agent, slug: "member-forged")
     end
@@ -160,7 +160,7 @@ defmodule PlatformWeb.ControlCenter.AddChooserPermissionTest do
       end
 
       refute has_element?(view, ~s([data-role="admin-line"]))
-      refute render(view) =~ "Only org admins can add external agents."
+      refute render(view) =~ "Only admins can use"
     end
 
     test "chooses External Agent, fills it in and creates the agent", %{conn: conn} do

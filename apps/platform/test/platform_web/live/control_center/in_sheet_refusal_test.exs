@@ -18,8 +18,9 @@ defmodule PlatformWeb.ControlCenter.InSheetRefusalTest do
   alias Platform.Repo
   alias Platform.Tenancy.{Org, OrgMembership}
 
-  @create_refused "You don&#39;t have permission to add agents to this org."
-  @create_refused_text "You don't have permission to add agents to this org."
+  # A refused ownerless create names its option (task 01a285eb stage 2).
+  @create_refused "Only admins can use &quot;External Agent&quot;."
+  @create_refused_text ~s(Only admins can use "External Agent".)
   @ownership "You can only manage your own agents."
 
   describe "member with the Add overlay open" do
@@ -67,17 +68,17 @@ defmodule PlatformWeb.ControlCenter.InSheetRefusalTest do
     test "forged create_from_template and submit_import show the same in-sheet message", %{
       view: view
     } do
-      for {event, params} <- [
-            {"create_from_template", %{"template" => %{"name" => "Forged"}}},
-            {"submit_import", %{}},
-            {"create_agent", %{"create_agent" => %{"name" => "Forged"}}}
+      for {event, params, label} <- [
+            {"create_from_template", %{"template" => %{"name" => "Forged"}}, "From a Template"},
+            {"submit_import", %{}, "Import"},
+            {"create_agent", %{"create_agent" => %{"name" => "Forged"}}, "Create Custom"}
           ] do
         render_click(view, event, params)
 
         assert has_element?(
                  view,
                  ~s(#onboarding-overlay #sheet-refusal[role="alert"]),
-                 @create_refused_text
+                 ~s(Only admins can use "#{label}".)
                ),
                "#{event} did not render in the sheet"
 

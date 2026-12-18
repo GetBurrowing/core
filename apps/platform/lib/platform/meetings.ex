@@ -5594,7 +5594,8 @@ defmodule Platform.Meetings do
              room: %Room{},
              participant: %Platform.Chat.Participant{},
              identity: String.t(),
-             name: String.t()
+             name: String.t(),
+             dm_call: %Meeting{} | nil
            }}
           | {:error, :join_not_permitted | :call_disabled | term()}
   def join_for_user(space_id, user_id, display_name, opts \\ [])
@@ -5649,11 +5650,25 @@ defmodule Platform.Meetings do
       with {:ok, %Meeting{} = meeting, :created} <- dm_call,
            do: Platform.Meetings.DmCall.ring(meeting)
 
-      {:ok, %{token: token, room: room, participant: participant, identity: identity, name: name}}
+      # `dm_call` is the row this join landed in (task 01a285a2): when
+      # `DmCall.ensure/2` ended an emptied live row and created a new one, a
+      # caller that loaded the meeting before joining holds the OLD row.
+      {:ok,
+       %{
+         token: token,
+         room: room,
+         participant: participant,
+         identity: identity,
+         name: name,
+         dm_call: landed_dm_call(dm_call)
+       }}
     end
   end
 
   def join_for_user(_space_id, _user_id, _display_name, _opts), do: {:error, :invalid_join}
+
+  defp landed_dm_call({:ok, %Meeting{} = meeting, _created_or_reused}), do: meeting
+  defp landed_dm_call(_none), do: nil
 
   # A DM-call failure never fails the join: the call still works on the web
   # path, it just does not ring. The one exception is an answer

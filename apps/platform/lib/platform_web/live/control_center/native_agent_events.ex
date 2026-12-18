@@ -225,6 +225,10 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
              |> assign(:metered_picker, nil)
              |> put_flash(:error, "Agent usage is off for this install.")}
 
+          {:error, :adding_restricted} ->
+            {:noreply,
+             assign(socket, :sheet_refusal, Platform.Access.Agents.add_revoked_message())}
+
           {:error, reason} ->
             {:noreply,
              put_flash(socket, :error, "Could not create the agent: #{inspect(reason)}")}
@@ -339,6 +343,9 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
          |> assign(:onboarding_flow, nil)
          |> put_flash(:info, "Created #{agent.name}.")
          |> push_patch(to: ~p"/control/#{agent.slug}")}
+
+      {:error, :adding_restricted} ->
+        {:noreply, assign(socket, :sheet_refusal, Platform.Access.Agents.add_revoked_message())}
 
       {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply, put_flash(socket, :error, changeset_error_summary(changeset))}
