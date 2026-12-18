@@ -15,85 +15,8 @@ final class TabBarUITests: XCTestCase {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["EVIDENCE_DIR"] ?? NSTemporaryDirectory())
     }
 
-    /// True once `warmAppStateChannel()` has seen XCUITest's application-state
-    /// channel report the app running. Once per runner process (task 01a27fa2).
-    private static var appStateChannelWarm = false
-
-    /// Collects the issues the warm-up's URL open records while it is non-nil,
-    /// so a not-installed app can be told apart from any other open failure.
-    private var warmUpOpenIssues: [XCTIssue]?
-
     override func setUp() {
         continueAfterFailure = false
-        if !Self.appStateChannelWarm { warmAppStateChannel() }
-    }
-
-    override func record(_ issue: XCTIssue) {
-        if warmUpOpenIssues != nil {
-            warmUpOpenIssues?.append(issue)
-            return
-        }
-        super.record(issue)
-    }
-
-    /// Task 01a27fa2. XCUIApplication gets the app's PID only from
-    /// testmanagerd's pushed application-state snapshot, and `launch()` waits
-    /// for it a fixed 60 s ("does not have a process ID"). In failing CI jobs
-    /// that push stream stalled at the start of the UI runner's session, with
-    /// the app up. A URL open goes through SpringBoard, not
-    /// `_launchWithRequest`, so `wait(for:timeout:)` here watches the same
-    /// pushed snapshot with a bound we set. Once one app snapshot has arrived
-    /// the stall is over: in all 5 failing CI jobs every later launch got its
-    /// PID. The app is left running; the first `launch()` terminates it.
-    ///
-    /// Bound: the largest stall measured is 221.6 s, in task 01a27fa2's stage 1
-    /// spike on a local simulator (session log: "Wait for com.kobo-ai.burrow to
-    /// become Running Foreground (221.609s)"), above the CI maximum of 139.0 s
-    /// (run 46627671887, ipad). B = 2 x 221.6 s, rounded up to 450 s.
-    ///
-    /// xcodebuild installs the app under test lazily, at the first `launch()`.
-    /// A run of only TabBarUITests on a simulator without the app therefore
-    /// cannot open it (LSApplicationWorkspaceErrorDomain error 115). That case
-    /// prints `xctest-warmup: skipped reason=not-installed` and falls through
-    /// to the normal launch, leaving the flag unset so the next test's setUp
-    /// warms up. CI runs AppTests first with the app as host, so the app is
-    /// installed there, and ios.yml fails the job on a skipped line.
-    private func warmAppStateChannel() {
-        let bound: TimeInterval = 450
-        continueAfterFailure = true
-        warmUpOpenIssues = []
-        XCUIDevice.shared.system.open(URL(string: "burrow://")!)
-        let openIssues = warmUpOpenIssues ?? []
-        warmUpOpenIssues = nil
-        continueAfterFailure = false
-        func emit(_ line: String) {
-            print(line)
-            let attachment = XCTAttachment(string: line)
-            attachment.name = "xctest-warmup"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
-        if !openIssues.isEmpty {
-            let notInstalled = openIssues.allSatisfy { issue in
-                let text = issue.compactDescription + " " + (issue.detailedDescription ?? "") + " " + String(describing: issue.associatedError)
-                return text.contains("LSApplicationWorkspaceErrorDomain") && text.contains("115")
-            }
-            if notInstalled {
-                emit("xctest-warmup: skipped reason=not-installed bound_s=\(String(format: "%.0f", bound))")
-                return
-            }
-            for issue in openIssues { record(issue) }
-            return
-        }
-        let started = ProcessInfo.processInfo.systemUptime
-        let observed = XCUIApplication(bundleIdentifier: "com.kobo-ai.burrow").wait(for: .runningForeground, timeout: bound)
-        let observedSeconds = ProcessInfo.processInfo.systemUptime - started
-        emit("xctest-warmup: observed_s=\(String(format: "%.1f", observedSeconds)) bound_s=\(String(format: "%.0f", bound))")
-        XCTAssertTrue(
-            observed,
-            "XCUITest's application-state channel did not report com.kobo-ai.burrow running within \(String(format: "%.0f", bound)) s of a URL open;"
-                + " launch() would fail 'does not have a process ID' (task 01a27fa2)")
-        if observed { Self.appStateChannelWarm = true }
     }
 
     private func launch(_ appearance: String, extra: [String] = [], maxAttempts: Int = 2, shownTimeout: TimeInterval = 30, requireRecreatedBridge: Bool = false)

@@ -163,24 +163,14 @@ jobs:
       # goes to xctest-channel.log with URLs cut to scheme and path, like
       # webkit.log above.
       #
-      # TabBarUITests' setUp warms that channel once per runner with a URL
-      # open and a bounded wait, and prints `xctest-warmup:` into
-      # app-tests.log; those lines are repeated here, in order with the
-      # `fixture-launch:` lines, so the job log shows the warm-up ran before
-      # the first launch and how many relaunches each launch took. A
-      # `skipped` line means the app was not installed when the warm-up ran,
-      # so the first launch() went unguarded. AppTests installs the app first
-      # in this job, so that should never happen here: it fails the step
-      # rather than reading as a pass of the warm-up.
+      # Detection only: the stall itself is not fixed here (research ticket
+      # 01a288f8-64e1-7000-af89-7075d1c80927). The `fixture-launch:` lines
+      # from app-tests.log are repeated here, so the job log shows how many
+      # relaunches each launch took next to the channel lags.
       - name: XCUITest app-state channel lag
         if: always()
         run: |
-          grep -E '^(xctest-warmup|fixture-launch):' "$OUT/app-tests.log" || echo "xctest-warmup: none in app-tests.log"
-          warmup_skipped=0
-          if grep -qE '^xctest-warmup: skipped' "$OUT/app-tests.log"; then
-            echo "::error title=xctest-warmup skipped::the app-state channel warm-up did not run before the first TabBarUITests launch"
-            warmup_skipped=1
-          fi
+          grep -E '^fixture-launch:' "$OUT/app-tests.log" || echo "fixture-launch: none in app-tests.log"
           if [ -d "$OUT/App.xcresult" ]; then
             xcrun xcresulttool export diagnostics --path "$OUT/App.xcresult" \
               --output-path "$OUT/diagnostics" > /dev/null 2>&1 || true
@@ -194,7 +184,6 @@ jobs:
             | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*)://[^/[:space:]"<>]*|\1://-|g; s|(://-[^?#[:space:]"<>]*)[?#][^[:space:]"<>]*|\1|g' \
             > "$OUT/xctest-channel.log" || true
           wc -l "$OUT/xctest-channel.log"
-          [ "$warmup_skipped" -eq 0 ]
 
       - name: Summaries
         if: always()
