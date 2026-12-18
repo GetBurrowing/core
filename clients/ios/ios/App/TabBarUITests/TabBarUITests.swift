@@ -148,10 +148,35 @@ final class TabBarUITests: XCTestCase {
     /// Resolving five index-bound hit points in one predicate can consume the
     /// whole budget during accessibility updates (run 40691513968). Each tab's
     /// actionability is checked by real taps in repeatedVisibility instead.
+    ///
+    /// One greppable `ready-wait:` line per call (task 01a27ffb): how many
+    /// times the predicate was evaluated, the seconds from the wait starting
+    /// to its first evaluation and to its end, against the timeout. In the CI
+    /// failures one evaluation (two accessibility snapshots during app
+    /// main-thread stalls) took the whole 5 s window, which the old log only
+    /// showed by reading activity timestamps.
     private func ready(_ bar: XCUIElement, timeout: TimeInterval) -> Bool {
         let chat = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tabs[0])).firstMatch
-        let predicate = NSPredicate { _, _ in chat.exists && chat.isHittable }
-        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: timeout) == .completed
+        let start = ProcessInfo.processInfo.systemUptime
+        var polls = 0
+        var firstPoll: TimeInterval = -1
+        let predicate = NSPredicate { _, _ in
+            polls += 1
+            if firstPoll < 0 { firstPoll = ProcessInfo.processInfo.systemUptime - start }
+            return chat.exists && chat.isHittable
+        }
+        let passed = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: timeout) == .completed
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        let line =
+            "ready-wait: test=\(name) polls=\(polls) first_poll_s=\(String(format: "%.2f", firstPoll))"
+            + " elapsed_s=\(String(format: "%.2f", elapsed)) timeout_s=\(String(format: "%.0f", timeout))"
+            + " result=\(passed ? "pass" : "fail")"
+        print(line)
+        let attachment = XCTAttachment(string: line)
+        attachment.name = "ready-wait"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return passed
     }
 
     private func labels(_ bar: XCUIElement) -> [String] {
