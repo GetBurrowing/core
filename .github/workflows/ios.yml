@@ -146,6 +146,32 @@ jobs:
           wc -l "$OUT/webkit.log"
           echo "uncomposed: $(grep -c 'compose failure' "$OUT/webkit.log" || true)"
 
+      # XCUITest's application-state channel (task 01a27fa2). XCUIApplication
+      # gets the app's PID only from testmanagerd's pushed state snapshot; when
+      # that push stream stalls at session start, the first launch() fails
+      # "does not have a process ID" after a fixed 60 s with the app up. The
+      # script prints one `xctest-channel:` line of lags (seconds only) from
+      # the TabBarUITests session log. The exported diagnostics duplicate what
+      # App.xcresult already holds, so they are removed once read. The unified
+      # log of the three daemons on that path goes to xctest-channel.log with
+      # URLs cut to scheme and path, like webkit.log above.
+      - name: XCUITest app-state channel lag
+        if: always()
+        run: |
+          if [ -d "$OUT/App.xcresult" ]; then
+            xcrun xcresulttool export diagnostics --path "$OUT/App.xcresult" \
+              --output-path "$OUT/diagnostics" > /dev/null 2>&1 || true
+            clients/ios/scripts/xctest-channel-lag.sh "$OUT/diagnostics" || true
+            rm -rf "$OUT/diagnostics"
+          else
+            echo "xctest-channel: no App.xcresult"
+          fi
+          xcrun simctl spawn "$UDID" log show --style compact --info \
+            --predicate 'process IN {"testmanagerd", "runningboardd", "diagnosticd"}' 2>&1 \
+            | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*)://[^/[:space:]"<>]*|\1://-|g; s|(://-[^?#[:space:]"<>]*)[?#][^[:space:]"<>]*|\1|g' \
+            > "$OUT/xctest-channel.log" || true
+          wc -l "$OUT/xctest-channel.log"
+
       - name: Summaries
         if: always()
         run: |
