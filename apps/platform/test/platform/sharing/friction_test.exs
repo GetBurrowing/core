@@ -82,7 +82,7 @@ defmodule Platform.Sharing.FrictionTest do
       })
       |> Repo.insert!()
 
-    %{agent: agent, ctx: %{agent: agent}}
+    %{agent: agent, ctx: %{agent: agent}, broker_calls: counter}
   end
 
   defp posts do
@@ -533,7 +533,7 @@ defmodule Platform.Sharing.FrictionTest do
       assert diagnostics_content(body) =~ "most recovered within 10 min"
     end
 
-    test "a later report with a different bucket dedupes onto the same fingerprint",
+    test "with its SubmissionRecord deleted by hand, a later report reaches the broker with the same fingerprint and a new bucket",
          %{ctx: ctx, agent: agent, day0: day0, day1: day1} do
       for at <- [day0, minutes(day0, 30), minutes(day0, 60), day1, minutes(day1, 30)],
           do: stuck(ctx, agent, at)
@@ -555,6 +555,134 @@ defmodule Platform.Sharing.FrictionTest do
       assert again["fingerprint"] == first["fingerprint"]
       assert again["fingerprint"] == @pinned_submission_fp
       assert diagnostics_content(again) =~ "some recovered within 10 min"
+    end
+
+    # Every `Submission.submit/2` call made from this process, in order, by
+    # call tracing: a deduped report never reaches the broker, so tracing is
+    # the only way to see the args Friction built for it. A process is not
+    # its own tracer, so a forwarder relays the trace messages back.
+    defp trace_submissions do
+      test_pid = self()
+      forwarder = spawn_link(fn -> forward(test_pid) end)
+      Process.put(:submission_forwarder, forwarder)
+      Code.ensure_loaded!(Platform.Feedback.Submission)
+      assert :erlang.trace_pattern({Platform.Feedback.Submission, :submit, :_}, true, []) > 0
+      :erlang.trace(self(), true, [:call, {:tracer, forwarder}])
+
+      on_exit(fn ->
+        :erlang.trace_pattern({Platform.Feedback.Submission, :submit, :_}, false, [])
+      end)
+    end
+
+    defp forward(to) do
+      receive do
+        {:trace, _pid, :call, _} = message -> send(to, message)
+        {:sync, ref} -> send(to, {:synced, ref})
+      end
+
+      forward(to)
+    end
+
+    defp traced_submissions do
+      ref = :erlang.trace_delivered(self())
+
+      receive do
+        {:trace_delivered, _pid, ^ref} -> :ok
+      after
+        5_000 -> flunk("trace messages were not delivered")
+      end
+
+      # Every trace message is in the forwarder's mailbox now; its reply to
+      # a later sync comes after every relay it made before it.
+      sync = make_ref()
+      send(Process.get(:submission_forwarder), {:sync, sync})
+
+      receive do
+        {:synced, ^sync} -> :ok
+      after
+        5_000 -> flunk("the trace forwarder did not answer")
+      end
+
+      drain_submissions()
+    end
+
+    defp drain_submissions do
+      receive do
+        {:trace, _pid, :call, {Platform.Feedback.Submission, :submit, [args | _]}} ->
+          [args | drain_submissions()]
+      after
+        0 -> []
+      end
+    end
+
+    defp submission_fingerprint(args) do
+      {:ok, sanitized, _} = Platform.Feedback.Submission.normalize(args)
+      Platform.Feedback.Submission.fingerprint(sanitized)
+    end
+
+    # e2e 01a287bc-8d63-7002: a subject that already filed gets a second
+    # qualifying batch whose bucket differs. The SubmissionRecord of the
+    # first report dedupes it locally: outcome deduped, same fingerprint
+    # (diagnostics excluded), and the broker is never called again.
+    test "a second qualifying batch with a different bucket dedupes locally: same fingerprint, no broker call",
+         %{ctx: ctx, agent: agent, broker_calls: broker_calls} do
+      trace_submissions()
+
+      d = fn n ->
+        DateTime.new!(Date.add(Date.utc_today(), -n), ~T[10:00:00.000000], "Etc/UTC")
+      end
+
+      # First batch: 5 stuck over 2 days files once.
+      first_outcomes =
+        for at <- [d.(4), minutes(d.(4), 30), minutes(d.(4), 60), d.(3), minutes(d.(3), 30)],
+            do: stuck(ctx, agent, at)
+
+      assert first_outcomes == List.duplicate(:below_threshold, 4) ++ [:filed]
+      # Positive control: the stub counts the one POST it got.
+      assert :counters.get(broker_calls, 1) == 1
+      assert [first_post] = posts()
+      assert [first_args] = traced_submissions()
+      assert diagnostics_content(first_post) =~ "none recovered"
+
+      # Second batch, same subject, over 2 other days: 11 recovered refusals
+      # and 5 stuck failures, so 11 of 21 in-window recovered (most).
+      recovered = for i <- 0..10, do: refusal(ctx, agent, minutes(d.(2), i * 20), [])
+
+      stuck_five =
+        for at <- [
+              minutes(d.(2), 300),
+              minutes(d.(2), 320),
+              d.(1),
+              minutes(d.(1), 20),
+              minutes(d.(1), 40)
+            ],
+            do: stuck(ctx, agent, at)
+
+      assert recovered ++ stuck_five == List.duplicate(:deduped, 16)
+
+      assert %{filed: 1, deduped: deduped} = Friction.counts()
+      assert deduped >= 1
+      assert Repo.aggregate(Platform.Feedback.SubmissionRecord, :count) == 1
+
+      # Zero further broker calls.
+      assert :counters.get(broker_calls, 1) == 1
+      assert posts() == []
+
+      later = traced_submissions()
+      assert length(later) == 16
+      second_args = List.last(later)
+
+      # Same fingerprint, pinned for this subject; diagnostics excluded.
+      assert submission_fingerprint(second_args) == submission_fingerprint(first_args)
+      assert submission_fingerprint(second_args) == @pinned_submission_fp
+      for args <- later, do: assert(submission_fingerprint(args) == @pinned_submission_fp)
+
+      # ...while the bucket phrases differ.
+      first_phrase = first_args["diagnostics"]["content"]
+      second_phrase = second_args["diagnostics"]["content"]
+      assert first_phrase =~ "none recovered"
+      assert second_phrase =~ "most recovered within 10 min"
+      refute first_phrase == second_phrase
     end
   end
 end
