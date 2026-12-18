@@ -1177,7 +1177,7 @@ defmodule PlatformWeb.ControlCenterLive do
        when is_binary(id) do
     scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
 
-    case Repo.get(Agent, id) do
+    case Platform.UUID.valid?(id) && Repo.get(Agent, id) do
       %Agent{} = agent ->
         case StartState.retry(scope, agent) do
           :ok ->
@@ -1190,7 +1190,7 @@ defmodule PlatformWeb.ControlCenterLive do
             {:noreply, refresh_native(socket)}
         end
 
-      nil ->
+      _none ->
         {:noreply, socket}
     end
   end
