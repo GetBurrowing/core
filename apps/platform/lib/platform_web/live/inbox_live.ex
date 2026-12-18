@@ -1439,6 +1439,8 @@ defmodule PlatformWeb.InboxLive do
   defp section_for("meeting_invited"), do: :meetings
   # Same reason: a cancellation is meeting news, not something to review.
   defp section_for("meeting_cancelled"), do: :meetings
+  # Task 01a28658 stage 1: a meeting's unfinished notes are meeting news too.
+  defp section_for("meeting_completion_parked"), do: :meetings
   # Unknown/future kinds route to :review — a real, rendered section with a
   # stream, count and template — rather than a nil section that streams into no
   # `phx-update` container and silently vanishes. `InboxItem.kind_label/1` +

@@ -42,6 +42,33 @@ defmodule Platform.Meetings.CompletionPrompt do
     end
   end
 
+  @completion_tools %{scribe: "meeting_scribe_complete", triage: "meeting_triage_file"}
+
+  @doc """
+  Prepend the delivery line to a rendered completion prompt (task 01a28658
+  stage 1): "Delivery N of M for run <run_id>. ..." so the agent knows how
+  many frames it has had and that Burrow stops after the last one.
+
+  Done in code, not in the template, because live `dispatch.*` template rows
+  carry install-specific text. A blank prompt stays blank, so Federation's
+  `:empty_prompt` guard still refuses it; a payload without a delivery
+  attempt (no completion run) is returned unchanged.
+  """
+  @spec prepend_delivery(String.t(), :scribe | :triage, map()) :: String.t()
+  def prepend_delivery(prompt, kind, payload) when is_binary(prompt) and is_map(payload) do
+    with n when is_integer(n) <- Map.get(payload, :delivery_attempt),
+         max when is_integer(max) <- Map.get(payload, :max_delivery_attempts),
+         false <- String.trim(prompt) == "" do
+      tool = Map.fetch!(@completion_tools, kind)
+
+      "Delivery #{n} of #{max} for run #{str(Map.get(payload, :run_id))}. " <>
+        "This run is still not complete. If you cannot call #{tool}, say why once in this " <>
+        "space and stop; Burrow will stop sending after delivery #{max}.\n\n" <> prompt
+    else
+      _ -> prompt
+    end
+  end
+
   @doc "The string assigns both completion templates interpolate."
   @spec assigns(map(), Meeting.t() | nil) :: map()
   def assigns(payload, meeting) do
