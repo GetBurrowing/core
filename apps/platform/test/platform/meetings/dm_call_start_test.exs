@@ -26,7 +26,7 @@ defmodule Platform.Meetings.DmCallStartTest do
   alias Platform.Chat.Space
   alias Platform.Inbox.Item
   alias Platform.Meetings
-  alias Platform.Meetings.CompletionSweeper
+  alias Platform.Meetings.MeetingSweeper
   alias Platform.Meetings.DmCall
   alias Platform.Meetings.Invite
   alias Platform.Meetings.Meeting
@@ -798,7 +798,7 @@ defmodule Platform.Meetings.DmCallStartTest do
       grace = DmCall.stale_grace_seconds()
       call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
 
-      assert {:noreply, nil} = CompletionSweeper.handle_info(:tick, nil)
+      assert {:noreply, nil} = MeetingSweeper.handle_info(:tick, nil)
       assert status(call) == "ended"
     end
   end

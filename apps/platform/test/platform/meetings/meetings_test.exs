@@ -117,6 +117,21 @@ defmodule Platform.Meetings.PresenceTest do
     end
   end
 
+  describe "get_active_room/1" do
+    test "get_active_room returns a recording room" do
+      space = create_space()
+      room = space.id |> create_room() |> activate_room()
+      assert Meetings.get_active_room(space.id).id == room.id
+
+      room |> Ecto.Changeset.change(status: "recording") |> Repo.update!()
+      assert %{id: id, status: "recording"} = Meetings.get_active_room(space.id)
+      assert id == room.id
+
+      room |> Ecto.Changeset.change(status: "idle") |> Repo.update!()
+      assert Meetings.get_active_room(space.id) == nil
+    end
+  end
+
   describe "finish_room/1" do
     test "sets room to idle and marks participants as left" do
       space = create_space()

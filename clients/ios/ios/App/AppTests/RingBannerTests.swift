@@ -56,6 +56,37 @@ final class RingBannerTests: XCTestCase {
         XCTAssertEqual(switched, [sam])
     }
 
+    /// Task 01a28136 item 5: the server refused `/answer` (the invite's
+    /// call ended first): the person is told, not left with a dead tap.
+    func testRefusedSwitchShowsFeedback() async {
+        final class RefusingServer: RingServing {
+            var transitions: [RingAction] = []
+            func ring(host: String, ringID: String) async throws -> RingStatus {
+                RingStatus(id: ringID, state: "over", meetingID: "m2", meetingStatus: "ended", spaceID: "s2")
+            }
+            func transition(host: String, ringID: String, to action: RingAction) async throws {
+                transitions.append(action)
+                throw MeetingAPI.Failure.notRinging
+            }
+        }
+        let server = RefusingServer()
+        let center = RingCenter()
+        center.server = server
+        var refused = 0
+        center.switchRefused = { refused += 1 }
+
+        center.switchTo(sam)
+        await center.settle()
+        XCTAssertEqual(server.transitions, [.answer])
+        XCTAssertEqual(refused, 1)
+
+        waiting.switchRefused()
+        XCTAssertEqual(waiting.notice?.text, "That call has ended")
+        let first = waiting.notice
+        waiting.switchRefused()
+        XCTAssertNotEqual(waiting.notice, first, "a second refusal is shown again")
+    }
+
     func testThirtySecondsWithoutAChoiceIsAMissedInvite() {
         waiting.show(sam)
         scheduled[0].1()

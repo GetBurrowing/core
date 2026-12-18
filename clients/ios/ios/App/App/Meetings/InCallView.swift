@@ -41,7 +41,7 @@ struct InCallActions {
     var leave: () -> Void = {}
     var resume: () -> Void = {}
     var tryAgain: () -> Void = {}
-    var openFullMeeting: () -> Void = {}
+    var openCallPage: () -> Void = {}
     var openSpace: () -> Void = {}
     var done: () -> Void = {}
 }
@@ -192,7 +192,7 @@ struct InCallView: View {
                 }
                 .accessibilityIdentifier("incall-recovery")
             }
-            Button(action: actions.openFullMeeting) {
+            Button(action: actions.openCallPage) {
                 HStack(spacing: 4) {
                     Text(InCallCopy.openFull(chat: opensChat))
                     Image(systemName: "chevron.right")

@@ -71,6 +71,7 @@
 		2F49C1B6D44EDA758AA6506D /* AvatarNotificationDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 618BCA2EB96F819023727101 /* AvatarNotificationDelivery.swift */; };
 		2FC830F10025DBCED864D1B8 /* CommunicationNotification.swift in Sources */ = {isa = PBXBuildFile; fileRef = F43FE5292006537839BFC123 /* CommunicationNotification.swift */; };
 		30AA780AE48AF90960390DA8 /* DebugPersonalContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = C814CAF236371C316B1D8201 /* DebugPersonalContext.swift */; };
+		3101AFF398B9532F99DAC459 /* CallControllerRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5653E9A1982F6B73E67D35FF /* CallControllerRaceTests.swift */; };
 		3236F91765FD8551EDDF94A0 /* PersonalContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC7C5DC2BC35F7484C1EF57 /* PersonalContextTests.swift */; };
 		3264E6145086C032A8C51A47 /* Controls.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4964016B262558D0C51AE13 /* Controls.swift */; };
 		33894972445A547C53525D94 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 42299223C1270749CDB36540 /* PrivacyInfo.xcprivacy */; };
@@ -159,6 +160,7 @@
 		7DA31A31867F911F4F76145F /* BurrowVoicePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 549738BBABD458F3A8D4823A /* BurrowVoicePlugin.swift */; };
 		7DA97E079D00BCA359B1675F /* LargeUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B82BD29922E39E43FDDB8AA /* LargeUpload.swift */; };
 		7E3065BDEF8AF61D3DD306B7 /* VoIPHandlingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8238860C98E6B71B908E7B98 /* VoIPHandlingTests.swift */; };
+		F9D73CC22B550C89BDC8B5ED /* VoIPRegistrarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 753AB2B21E6988B51E07B5D7 /* VoIPRegistrarTests.swift */; };
 		7E7081A3201BC84F210CAC32 /* BurrowAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 093FAFBFF4FD069367820CB6 /* BurrowAPIClient.swift */; };
 		7EEB701150B0CD66C52AB210 /* BurrowWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACBED8EDACDD79A361322E49 /* BurrowWidgetBundle.swift */; };
 		7F913ED003E75592CA041E5D /* TaskReminderTrial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CAD421181524C41F26D5056 /* TaskReminderTrial.swift */; };
@@ -466,6 +468,7 @@
 		545206A9AA012E33A1746CDE /* BurrowVoiceContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurrowVoiceContractTests.swift; sourceTree = "<group>"; };
 		549738BBABD458F3A8D4823A /* BurrowVoicePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurrowVoicePlugin.swift; sourceTree = "<group>"; };
 		5651178A9C099BB8F95671C1 /* VoiceTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceTrace.swift; sourceTree = "<group>"; };
+		5653E9A1982F6B73E67D35FF /* CallControllerRaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallControllerRaceTests.swift; sourceTree = "<group>"; };
 		58A692265B6AB74DAC6E5767 /* Weights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Weights.swift; sourceTree = "<group>"; };
 		5A223C84769936A42214CF86 /* BurrowVoicePluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurrowVoicePluginTests.swift; sourceTree = "<group>"; };
 		5A2F52023B4B74556B971305 /* RingBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RingBanner.swift; sourceTree = "<group>"; };
@@ -501,6 +504,7 @@
 		7FA630FD8E066706A889F0EF /* IntentsSystemTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = IntentsSystemTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		80781FCEF80FCB24500BF867 /* TTSPipeline+Hub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TTSPipeline+Hub.swift"; sourceTree = "<group>"; };
 		8238860C98E6B71B908E7B98 /* VoIPHandlingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoIPHandlingTests.swift; sourceTree = "<group>"; };
+		753AB2B21E6988B51E07B5D7 /* VoIPRegistrarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoIPRegistrarTests.swift; sourceTree = "<group>"; };
 		836AD2615673CF01F0A69B5F /* ExtensionRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionRenderTests.swift; sourceTree = "<group>"; };
 		84AD5BD5C2783C3C5B5230A4 /* ShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		8776CD2CC1249496A6F18C86 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
@@ -640,6 +644,7 @@
 				5A223C84769936A42214CF86 /* BurrowVoicePluginTests.swift */,
 				728025E23490564FC94DD8C8 /* BurrowVoiceSettingsURLTests.swift */,
 				E2ED0BC0639B56B26AFCBE4D /* CallAndMeetingTests.swift */,
+				5653E9A1982F6B73E67D35FF /* CallControllerRaceTests.swift */,
 				D8B65AA253F5FA2E5F97CB45 /* CallStateReducerTests.swift */,
 				37544544D5D59A37BECF16A3 /* CompanionIdentityTests.swift */,
 				5AB72D587D4F0F2BF4D98D9D /* DeepLinkTests.swift */,
@@ -674,6 +679,7 @@
 				1BCA4F7949BCEADF89CA73DD /* TestSupport.swift */,
 				7F65F0C4F9A353203122D818 /* ThemeTests.swift */,
 				8238860C98E6B71B908E7B98 /* VoIPHandlingTests.swift */,
+				753AB2B21E6988B51E07B5D7 /* VoIPRegistrarTests.swift */,
 				C4D4CF0865764255E964E8FA /* WebLoadErrorViewTests.swift */,
 				C9ECA1CD164036E349C9C825 /* WebLoadRecoveryTests.swift */,
 				E26507FF9131EAF4510A3148 /* WebMediaCaptureTraceTests.swift */,
@@ -1640,6 +1646,7 @@
 				1A9A664C07AB3D55DDFD63B5 /* BurrowVoicePluginTests.swift in Sources */,
 				D68AB53A6ACD9DCDB41882E1 /* BurrowVoiceSettingsURLTests.swift in Sources */,
 				D7E19C30BC549C9294ABC389 /* CallAndMeetingTests.swift in Sources */,
+				3101AFF398B9532F99DAC459 /* CallControllerRaceTests.swift in Sources */,
 				10B73BA6108F3CEBF5D945D8 /* CallStateReducerTests.swift in Sources */,
 				D0874852BF63924FD5E1967B /* CompanionIdentityTests.swift in Sources */,
 				D811D6D8851C97B667406CC9 /* DeepLinkTests.swift in Sources */,
@@ -1674,6 +1681,7 @@
 				9746794DCAD03A86C6F9B107 /* TestSupport.swift in Sources */,
 				391B97A1B20A9B5853267828 /* ThemeTests.swift in Sources */,
 				7E3065BDEF8AF61D3DD306B7 /* VoIPHandlingTests.swift in Sources */,
+				F9D73CC22B550C89BDC8B5ED /* VoIPRegistrarTests.swift in Sources */,
 				299B0DB602350674B1AF56D2 /* WebLoadErrorViewTests.swift in Sources */,
 				205E1B547EE4A334C63EF7FB /* WebLoadRecoveryTests.swift in Sources */,
 				95B772122D10FAF8FE71BF9E /* WebMediaCaptureTraceTests.swift in Sources */,

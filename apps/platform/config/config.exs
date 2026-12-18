@@ -619,13 +619,26 @@ config :platform, :host_surface_enforcement, :on
 # Agent friction reports (task 01a1b678 stage 1): the knobs as data. An agent
 # files one report when it hits the same problem `threshold` times within
 # `window_days`, and an install files at most
-# `max_reports_per_install_per_week`. config/runtime.exs overrides each from
-# FRICTION_REPORT_THRESHOLD, FRICTION_REPORT_WINDOW_DAYS and
-# FRICTION_REPORTS_MAX_PER_WEEK outside :test. Read through
-# `Platform.Sharing.friction_settings/0`.
+# `max_reports_per_install_per_week`. A failed tool call the same agent
+# follows with an ok call of the same tool on the same task within
+# `recovery_minutes` is recovered and does not count. A tool failure also
+# reports only once `min_counted` unrecovered occurrences are in the window
+# AND they span `min_distinct_days` UTC days or `min_distinct_agents`
+# agents, so one agent's bad afternoon is not a product bug. The report
+# carries a bucketed recovered-vs-stuck phrase (none / some / most / all
+# recovered) as diagnostics, never a count. config/runtime.exs overrides
+# every knob but `recovery_minutes` from FRICTION_REPORT_THRESHOLD,
+# FRICTION_REPORT_WINDOW_DAYS, FRICTION_REPORTS_MAX_PER_WEEK,
+# FRICTION_REPORT_MIN_COUNTED, FRICTION_REPORT_MIN_DISTINCT_DAYS and
+# FRICTION_REPORT_MIN_DISTINCT_AGENTS outside :test.
+# Read through `Platform.Sharing.friction_settings/0`.
 config :platform, :friction_reports,
   threshold: 3,
   window_days: 7,
-  max_reports_per_install_per_week: 5
+  max_reports_per_install_per_week: 5,
+  recovery_minutes: 10,
+  min_counted: 5,
+  min_distinct_days: 2,
+  min_distinct_agents: 2
 
 import_config "#{config_env()}.exs"

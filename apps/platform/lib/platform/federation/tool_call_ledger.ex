@@ -51,6 +51,7 @@ defmodule Platform.Federation.ToolCallLedger do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Chat.Space
+  alias Platform.Federation.ToolAliases
   alias Platform.Federation.ToolCallRecord
   alias Platform.Orchestration.ExecutionLease
   alias Platform.Orchestration.RuntimeEvent
@@ -189,6 +190,77 @@ defmodule Platform.Federation.ToolCallLedger do
         %{attribution: "unattributed", task_id: nil, stage_id: nil, lease_id: nil}
     end
   end
+
+  @doc """
+  The ids among `tool_call_ids` whose call the agent RECOVERED from within
+  `within_minutes`, as a `MapSet`, in one query.
+
+  A row is recovered when a later row exists with status `"ok"`, the same
+  `agent_id`, the same `task_id` (nil matches nil: an unattributed failure is
+  recovered by an unattributed success), the same tool alias family
+  (`Platform.Federation.ToolAliases`: the `tool` column holds the name the
+  caller SENT, so `suite_run` and `burrow_run` are one tool), and
+  `inserted_at` in `(failed.inserted_at, failed.inserted_at + within_minutes]`.
+
+  An id with no row (the current call's row is written after it returns)
+  is not recovered. Malformed ids are dropped before the query.
+  """
+  @spec recovered_ids([String.t() | nil], pos_integer()) :: MapSet.t(String.t())
+  def recovered_ids(tool_call_ids, within_minutes)
+      when is_list(tool_call_ids) and is_integer(within_minutes) and within_minutes > 0 do
+    ids = tool_call_ids |> Enum.filter(&valid_uuid?/1) |> Enum.uniq()
+
+    if ids == [] do
+      MapSet.new()
+    else
+      {legacy, canonical} = alias_columns()
+
+      from(f in ToolCallRecord,
+        as: :failed,
+        where: f.id in ^ids,
+        where:
+          exists(
+            from(o in ToolCallRecord,
+              where:
+                o.status == "ok" and o.agent_id == parent_as(:failed).agent_id and
+                  fragment("? IS NOT DISTINCT FROM ?", o.task_id, parent_as(:failed).task_id) and
+                  fragment(
+                    "coalesce((?::text[])[array_position(?::text[], ?)], ?) = coalesce((?::text[])[array_position(?::text[], ?)], ?)",
+                    ^canonical,
+                    ^legacy,
+                    o.tool,
+                    o.tool,
+                    ^canonical,
+                    ^legacy,
+                    parent_as(:failed).tool,
+                    parent_as(:failed).tool
+                  ) and
+                  o.inserted_at > parent_as(:failed).inserted_at and
+                  o.inserted_at <=
+                    fragment(
+                      "? + make_interval(mins => ?)",
+                      parent_as(:failed).inserted_at,
+                      ^within_minutes
+                    )
+            )
+          ),
+        select: f.id
+      )
+      |> Repo.all()
+      |> MapSet.new()
+    end
+  end
+
+  def recovered_ids(_tool_call_ids, _within_minutes), do: MapSet.new()
+
+  # Two parallel arrays, legacy name i => canonical name i, so SQL maps a
+  # sent name to its canonical name without a table.
+  defp alias_columns do
+    pairs = Enum.sort(ToolAliases.aliases())
+    {Enum.map(pairs, &elem(&1, 0)), Enum.map(pairs, &elem(&1, 1))}
+  end
+
+  defp valid_uuid?(value), do: is_binary(value) and Platform.UUID.valid?(value)
 
   # ── rung 1 ─────────────────────────────────────────────────────────────
 

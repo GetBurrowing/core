@@ -24,6 +24,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     private var callScreen: UIViewController?
     private var callObservation: AnyCancellable?
     private var activeObservation: NSObjectProtocol?
+    private var foregroundObservation: NSObjectProtocol?
     private var incomingObservation: AnyCancellable?
     private var incomingPrompt: UIViewController?
     private(set) var currentInstall: Install?
@@ -265,12 +266,20 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         CallController.shared.openWeb = { [weak self] host, path in
             self?.openCallPage(host: host, path: path)
         }
+        // Back from the background (the Lock Screen Burrow button, the app
+        // switcher): an explicit return, so a call hidden with "Open chat"
+        // shows again. Control Center does not background the app.
+        foregroundObservation = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in CallController.shared.enteredForeground() }
+        }
         // Back in the app (the Lock Screen Burrow button, Recents) with a
-        // call up: show the call again.
+        // call up: show the call again (`handleBecameActive`).
         activeObservation = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in CallController.shared.reopen() }
+            Task { @MainActor in Self.handleBecameActive() }
         }
 
         NotificationRouter.shared.openHandler = { [weak self] install, url in
@@ -366,6 +375,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
         WebLoadLog.logger.notice("recovery replacing Capacitor shell")
         if let activeObservation { NotificationCenter.default.removeObserver(activeObservation) }
+        if let foregroundObservation { NotificationCenter.default.removeObserver(foregroundObservation) }
+        foregroundObservation = nil
         if let badgesObservation { NotificationCenter.default.removeObserver(badgesObservation) }
         activeObservation = nil
         badgesObservation = nil
@@ -856,11 +867,27 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         cover.isHidden = true
     }
 
+    /// The app became active. Re-telling any install whose VoIP
+    /// registration is missing or expired (`VoIPRegistrar.reregisterInterval`)
+    /// is unconditional: whatever decides whether the call reopens must not
+    /// gate it (task 01a28136).
+    @discardableResult
+    static func handleBecameActive(
+        registrar: VoIPRegistrar = .shared, reopenCall: @MainActor () -> Void = { CallController.shared.reopen() }
+    ) -> [Task<Void, Never>] {
+        let posts = registrar.registerWithSignedInInstalls()
+        reopenCall()
+        return posts
+    }
+
     /// The web "Log out": revoke the device and the session, forget the
     /// bearer, then run the web `/auth/logout` in the view. Its redirect to
     /// the identity provider's end-session page is not opened in Safari;
     /// the sign-out ends on the install picker.
     func signOut(of install: Install) {
+        // The server drops this host's VoIP row with the session: the next
+        // sign-in must post the credential again (task 01a28136).
+        VoIPRegistrar.shared.forget(host: install.host)
         session.beginSignOut(host: install.host)
         cover.isHidden = false
         IntentAppHooks.forget(host: install.host)
