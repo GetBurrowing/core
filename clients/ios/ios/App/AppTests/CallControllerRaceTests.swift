@@ -25,7 +25,7 @@ final class CallControllerRaceTests: XCTestCase {
         ended = []
         controller.openWeb = { _, _ in }
         controller.onCallEnded = { [weak self] in self?.ended.append($0) }
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
     }
 
     override func tearDown() async throws {
@@ -70,31 +70,71 @@ final class CallControllerRaceTests: XCTestCase {
     }
 
     /// Moore's binding note: the gate lives in `reopen()`, never in the
-    /// didBecomeActive observer, so everything else that observer does
-    /// (VoIP re-registration, task 01a28136-cc8a) runs on EVERY becoming
-    /// active. Before cc8a lands the observer calls only `reopen()`; the
-    /// scan still holds it to having no condition at all. Once cc8a's
-    /// `VoIPRegistrar.reregisterInterval` exists, the register call is
-    /// required in the observer too.
+    /// didBecomeActive path, so everything else it does (VoIP
+    /// re-registration, task 01a28136-cc8a) runs on EVERY becoming active.
+    /// Since cc8a the observer hands off to `handleBecameActive`, which
+    /// re-registers VoIP and then calls `reopen()`; the scan follows that
+    /// hand-off and holds both the observer and that function to having no
+    /// condition at all. Before cc8a the observer called `reopen()` itself.
     func testBecomingActiveAlwaysReRegistersVoIP() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let bridge = try String(contentsOf: app.appendingPathComponent("App/BurrowBridgeViewController.swift"), encoding: .utf8)
         let registrar = try String(contentsOf: app.appendingPathComponent("App/Meetings/VoIPRegistrar.swift"), encoding: .utf8)
         let controllerSource = try String(contentsOf: app.appendingPathComponent("App/Meetings/CallController.swift"), encoding: .utf8)
 
-        let block = try XCTUnwrap(Self.observerBlock(in: bridge, notification: "UIApplication.didBecomeActiveNotification"))
-        XCTAssertTrue(block.contains("CallController.shared.reopen()"), block)
-        XCTAssertFalse(block.contains("hiddenByUser"), "the gate belongs in reopen(), not the observer:\n\(block)")
-        for keyword in ["if ", "guard ", "switch ", "? "] {
-            XCTAssertFalse(block.contains(keyword), "the didBecomeActive observer must stay unconditional (\(keyword)):\n\(block)")
+        let observer = try XCTUnwrap(Self.observerBlock(in: bridge, notification: "UIApplication.didBecomeActiveNotification"))
+        var paths = [observer]
+        if observer.contains("Self.handleBecameActive()") {
+            let handler = try XCTUnwrap(
+                Self.functionSource(in: bridge, signature: "static func handleBecameActive("), "handleBecameActive not found")
+            XCTAssertTrue(
+                handler.signature.contains("reopenCall: @MainActor () -> Void = { CallController.shared.reopen() }"),
+                "handleBecameActive reopens the call by default:\n\(handler.signature)")
+            XCTAssertTrue(handler.body.contains("reopenCall()"), handler.body)
+            if registrar.contains("reregisterInterval") {
+                XCTAssertTrue(handler.signature.contains("registrar: VoIPRegistrar = .shared"), handler.signature)
+                XCTAssertTrue(
+                    handler.body.contains("registrar.registerWithSignedInInstalls()"),
+                    "cc8a is in: becoming active re-registers VoIP every time:\n\(handler.body)")
+            }
+            paths.append(handler.body)
+        } else {
+            XCTAssertTrue(observer.contains("CallController.shared.reopen()"), observer)
+            if registrar.contains("reregisterInterval") {
+                XCTAssertTrue(
+                    observer.contains("VoIPRegistrar.shared.registerWithSignedInInstalls()"),
+                    "cc8a is in: the observer re-registers VoIP on every becoming active:\n\(observer)")
+            }
+        }
+        for block in paths {
+            XCTAssertFalse(block.contains("hiddenByUser"), "the gate belongs in reopen(), not the observer:\n\(block)")
+            for keyword in ["if ", "guard ", "switch ", "? "] {
+                XCTAssertFalse(block.contains(keyword), "becoming active must stay unconditional (\(keyword)):\n\(block)")
+            }
         }
         XCTAssertTrue(controllerSource.contains("guard !hiddenByUser else { return }"), "reopen() holds the gate")
+    }
 
-        if registrar.contains("reregisterInterval") {
-            XCTAssertTrue(
-                block.contains("VoIPRegistrar.shared.registerWithSignedInInstalls()"),
-                "cc8a is in: the observer re-registers VoIP on every becoming active:\n\(block)")
+    /// A function's parameter list and body, found by its `signature`
+    /// prefix: the parameters run to the matching `)`, the body is the
+    /// first brace block after them (default-argument closures included in
+    /// the parameters, not mistaken for the body).
+    static func functionSource(in source: String, signature: String) -> (signature: String, body: String)? {
+        guard let start = source.range(of: signature) else { return nil }
+        var depth = 1
+        var index = start.upperBound
+        while index < source.endIndex, depth > 0 {
+            switch source[index] {
+            case "(": depth += 1
+            case ")": depth -= 1
+            default: break
+            }
+            index = source.index(after: index)
         }
+        guard depth == 0 else { return nil }
+        let parameters = String(source[start.lowerBound..<index])
+        guard let body = observerBlock(in: source, notification: parameters) else { return nil }
+        return (parameters, body)
     }
 
     /// The body of the `addObserver(forName: <notification>, ...)` closure.
@@ -151,7 +191,7 @@ final class CallControllerRaceTests: XCTestCase {
                 return (500, Data("{}".utf8))
             }
             if path.hasSuffix("/m2/join") {
-                Thread.sleep(forTimeInterval: 4)
+                Thread.sleep(forTimeInterval: 3)
                 return (500, Data("{}".utf8))
             }
             return (200, Data("{}".utf8))
@@ -160,12 +200,38 @@ final class CallControllerRaceTests: XCTestCase {
         XCTAssertEqual(controller.start(host: host, meetingID: "m1", donates: false), .starting)
         controller.leave()
         XCTAssertEqual(ended, ["m1"])
+        // Stub answers can share one loading thread (a sleeping answer
+        // holds up the rest), so m2 starts only once m1's join is in: its
+        // 0.3 s answer is then first in line, and lands while m2 is the call.
+        try await waitForRequest("/m1/join")
         XCTAssertEqual(controller.start(host: host, meetingID: "m2", donates: false), .starting)
 
         // m1's join fails while m2 is the call.
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
         XCTAssertEqual(controller.meetingID, "m2", "m1's late failure ended the new call")
         XCTAssertEqual(ended, ["m1"])
+
+        // Every request this test made is in, and m2's own failure (3 s)
+        // ends m2, before the test hands the stub to the next one.
+        try await waitForRequest("/m1/leave")
+        try await waitForRequest("/m2/join")
+        let deadline = Date().addingTimeInterval(10)
+        while controller.meetingID != nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertNil(controller.meetingID, "m2's own join failure ends m2")
+    }
+
+    /// Waits (up to 10 s) until a stub request whose path ends with
+    /// `suffix` has been made.
+    private func waitForRequest(_ suffix: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !StubURLProtocol.requests.contains(where: { ($0.url?.path ?? "").hasSuffix(suffix) }), Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(
+            StubURLProtocol.requests.contains(where: { ($0.url?.path ?? "").hasSuffix(suffix) }),
+            "no request to \(suffix)", file: file, line: line)
     }
 
     // MARK: Item 4: the first mute update after publishing
