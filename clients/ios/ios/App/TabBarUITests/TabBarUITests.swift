@@ -196,14 +196,67 @@ final class TabBarUITests: XCTestCase {
         bar.waitForNonExistence(timeout: timeout)
     }
 
+    /// The window ready() gets after a show (task 01a27ffb). XCUITest's
+    /// accessibility snapshots stall the app's main thread while the fixture
+    /// page is large, so one query can take seconds; the 5 s window held one
+    /// poll in both CI failures (runs 50262943231 ipad, 49852318764 iphone),
+    /// and both bars were correct at teardown. Sized for two full polls,
+    /// because a poll that starts just before UIKit restores the bar's
+    /// accessibility sees it hidden and the next one must finish in time:
+    ///
+    ///     first-poll delay   1.21 s  (XCTNSPredicateExpectation Waiting ->
+    ///                                 first Checking: median 1.03-1.04 s,
+    ///                                 max 1.21 s, 693 first polls measured)
+    ///   + show animation     0.30 s  (NativeTabBar setShown)
+    ///   + 2 x Qmax           6.02 s  (largest single XCUITest query, 3.01 s,
+    ///                                 iphone run 49852318764; ipad max 2.28 s)
+    ///   = 7.53 s, rounded up to 8 s.
+    ///
+    /// Margin: 0.47 s over the derivation, and 3 s (60%) over the 5 s window
+    /// both failures timed out in. Below 10 s, so start()'s first show keeps
+    /// its 10 s window.
+    ///
+    /// Each poll is one query: isHittable alone, not exists && isHittable.
+    /// On a missing element isHittable returns false and records no failure
+    /// (Xcode 27.2, iPad simulator, iOS 27.2); it costs one Find and two
+    /// retries, 2.2 s measured, which is inside one Qmax. The button is found
+    /// by its label: on that simulator it carries no `native-tab-chat`
+    /// identifier (the item's image has `tab-chat`).
+    private static let showBudget: TimeInterval = 8
+
     /// Wait on the next native tap target within the existing show budget.
     /// Resolving five index-bound hit points in one predicate can consume the
     /// whole budget during accessibility updates (run 40691513968). Each tab's
     /// actionability is checked by real taps in repeatedVisibility instead.
+    ///
+    /// One greppable `ready-wait:` line per call (task 01a27ffb): how many
+    /// times the predicate was evaluated, the seconds from the wait starting
+    /// to its first evaluation and to its end, against the timeout. In the CI
+    /// failures one evaluation (two accessibility snapshots during app
+    /// main-thread stalls) took the whole 5 s window, which the old log only
+    /// showed by reading activity timestamps.
     private func ready(_ bar: XCUIElement, timeout: TimeInterval) -> Bool {
         let chat = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tabs[0])).firstMatch
-        let predicate = NSPredicate { _, _ in chat.exists && chat.isHittable }
-        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: timeout) == .completed
+        let start = ProcessInfo.processInfo.systemUptime
+        var polls = 0
+        var firstPoll: TimeInterval = -1
+        let predicate = NSPredicate { _, _ in
+            polls += 1
+            if firstPoll < 0 { firstPoll = ProcessInfo.processInfo.systemUptime - start }
+            return chat.isHittable
+        }
+        let passed = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: timeout) == .completed
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        let line =
+            "ready-wait: test=\(name) polls=\(polls) first_poll_s=\(String(format: "%.2f", firstPoll))"
+            + " elapsed_s=\(String(format: "%.2f", elapsed)) timeout_s=\(String(format: "%.0f", timeout))"
+            + " result=\(passed ? "pass" : "fail")"
+        print(line)
+        let attachment = XCTAttachment(string: line)
+        attachment.name = "ready-wait"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return passed
     }
 
     private func labels(_ bar: XCUIElement) -> [String] {
@@ -250,7 +303,7 @@ final class TabBarUITests: XCTestCase {
         rendered(["hidden=true"], app)
         shot("stage2-\(appearance)-2-hidden")
         send("Show bar", app)
-        XCTAssertTrue(ready(bar, timeout: 5), "the native Chat button must be hittable after showing")
+        XCTAssertTrue(ready(bar, timeout: Self.showBudget), "the native Chat button must be hittable after showing")
     }
 
     private func fixture(_ appearance: String) {
@@ -330,16 +383,16 @@ final class TabBarUITests: XCTestCase {
         send("Hide then show", app)
         line("interrupted: ", ["hide then show acknowledged"], app)
         rendered(["hidden=false"], app)
-        XCTAssertTrue(ready(bar, timeout: 5))
+        XCTAssertTrue(ready(bar, timeout: Self.showBudget))
         send("Show bar", app)
-        XCTAssertTrue(ready(bar, timeout: 5))
+        XCTAssertTrue(ready(bar, timeout: Self.showBudget))
         send("Hide bar", app)
         XCTAssertTrue(gone(bar, timeout: 5))
         send("Hide bar", app)
         rendered(["hidden=true"], app)
         XCTAssertFalse(bar.exists)
         send("Show bar", app)
-        XCTAssertTrue(ready(bar, timeout: 5))
+        XCTAssertTrue(ready(bar, timeout: Self.showBudget))
         bar.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(event("chat reselect=true", app).waitForExistence(timeout: 5))
         app.terminate()

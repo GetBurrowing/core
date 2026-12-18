@@ -736,9 +736,12 @@ end
 # self-host installer renders them for NEW manifests only; hosted installs
 # get them from the hosted renderer.
 #
-# FRICTION_REPORT_THRESHOLD, FRICTION_REPORT_WINDOW_DAYS and
-# FRICTION_REPORTS_MAX_PER_WEEK override the friction-report knobs whose
-# defaults live in config/config.exs.
+# FRICTION_REPORT_THRESHOLD, FRICTION_REPORT_WINDOW_DAYS,
+# FRICTION_REPORTS_MAX_PER_WEEK, FRICTION_REPORT_MIN_COUNTED,
+# FRICTION_REPORT_MIN_DISTINCT_DAYS and FRICTION_REPORT_MIN_DISTINCT_AGENTS
+# override the friction-report knobs whose defaults live in
+# config/config.exs (positive integers only; anything else keeps the
+# default).
 #
 # Skipped under :test, which seeds nothing (every switch off) and keeps the
 # config.exs knob defaults.
@@ -775,6 +778,22 @@ if config_env() != :test do
       friction_int.(
         "FRICTION_REPORTS_MAX_PER_WEEK",
         Keyword.get(friction_defaults, :max_reports_per_install_per_week, 5)
+      ),
+    recovery_minutes: Keyword.get(friction_defaults, :recovery_minutes, 10),
+    min_counted:
+      friction_int.(
+        "FRICTION_REPORT_MIN_COUNTED",
+        Keyword.get(friction_defaults, :min_counted, 5)
+      ),
+    min_distinct_days:
+      friction_int.(
+        "FRICTION_REPORT_MIN_DISTINCT_DAYS",
+        Keyword.get(friction_defaults, :min_distinct_days, 2)
+      ),
+    min_distinct_agents:
+      friction_int.(
+        "FRICTION_REPORT_MIN_DISTINCT_AGENTS",
+        Keyword.get(friction_defaults, :min_distinct_agents, 2)
       )
 end
 

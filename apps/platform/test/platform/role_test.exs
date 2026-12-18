@@ -229,7 +229,7 @@ defmodule Platform.RoleTest do
                Platform.Mail.Inbound.Supervisor,
                Platform.Mail.Outbox,
                Platform.Plugins.Directory.Publisher,
-               Platform.Meetings.CompletionSweeper,
+               Platform.Meetings.MeetingSweeper,
                :canvas_search_backfill,
                :burrow_docs_seed,
                :default_space_seed,

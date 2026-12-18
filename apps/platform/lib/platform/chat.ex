@@ -7312,7 +7312,7 @@ defmodule Platform.Chat do
         source_type: "chat_message",
         source_id: msg.id,
         title: title,
-        body: String.slice(msg.content || "", 0, 200),
+        body: Platform.Push.Notification.body_text(human_content(msg)),
         url: "/chat/#{space_path_segment(space)}?message=#{msg.id}"
       })
     end)

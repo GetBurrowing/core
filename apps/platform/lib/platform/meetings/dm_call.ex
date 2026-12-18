@@ -6,7 +6,7 @@ defmodule Platform.Meetings.DmCall do
   Reached through `Platform.Meetings.ensure_dm_call/2` (from
   `Meetings.join_for_user/3`, the one join sequence every surface runs) and
   `Platform.Meetings.end_stale_dm_calls/1` (from the meeting sweep tick in
-  `Platform.Meetings.CompletionSweeper`).
+  `Platform.Meetings.MeetingSweeper`).
 
   ## ensure/2
 
@@ -295,15 +295,7 @@ defmodule Platform.Meetings.DmCall do
 
   defp blank?(name), do: not is_binary(name) or String.trim(name) == ""
 
-  defp account_name(user_id) when is_binary(user_id) do
-    case Platform.Accounts.get_user(user_id) do
-      %{name: name} when is_binary(name) and name != "" -> name
-      %{email: email} when is_binary(email) and email != "" -> email
-      _ -> nil
-    end
-  end
-
-  defp account_name(_), do: nil
+  defp account_name(user_id), do: Platform.Accounts.display_name_or_email(user_id)
 
   # ── Internals ────────────────────────────────────────────────────────────
 
@@ -359,15 +351,11 @@ defmodule Platform.Meetings.DmCall do
   end
 
   defp leave_worker_rows(space_id) do
-    human_ids =
-      human_participant_rows()
-      |> where([room: r], r.space_id == ^space_id)
-      |> select([participant: p], p.id)
-
+    # Worker rows: the complement of `human_participant_rows/0` (no `user_id`).
     from(p in Participant,
       join: r in Room,
       on: r.id == p.room_id,
-      where: r.space_id == ^space_id and is_nil(p.left_at) and p.id not in subquery(human_ids)
+      where: r.space_id == ^space_id and is_nil(p.left_at) and is_nil(p.user_id)
     )
     |> Repo.update_all(set: [left_at: DateTime.utc_now()])
   end

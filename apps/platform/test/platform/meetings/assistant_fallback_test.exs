@@ -575,7 +575,7 @@ defmodule Platform.Meetings.AssistantFallbackTest do
     test "a room that is recording still moves the assistant's tier",
          %{user: user, meeting: meeting, room: room} do
       {:ok, _} = room |> Meetings.Room.changeset(%{status: "recording"}) |> Repo.update()
-      assert Meetings.get_active_room(room.space_id) == nil
+      assert Meetings.get_active_room(room.space_id).id == room.id
 
       assistant = offline_assistant!(user)
       Application.put_env(:platform, :meeting_assistant_backup, :none)

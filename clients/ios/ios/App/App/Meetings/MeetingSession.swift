@@ -28,9 +28,10 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
     #endif
     private let join: MeetingJoin
     private let onEvent: (CallEvent) -> Void
-    /// Set when WE muted or unmuted, so the next mute update on our own
-    /// mic track is not mistaken for a host mute.
-    private var expectingLocalMuteChange = false
+    /// Our own mic changes in flight, so their mute updates on our track
+    /// are not mistaken for a host mute (task 01a28136: a token per change,
+    /// taken before the first publish too).
+    let localMute = LocalMuteTokens()
     private var leaving = false
     /// The last local `isSpeaking` traced, so the trace logs changes only.
     private var tracedLocalSpeaking: Bool?
@@ -74,6 +75,7 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
         }
         let micWanted = await wantsMic()
         if micWanted {
+            let publish = localMute.begin()
             do {
                 if let publishMic {
                     try await publishMic()
@@ -81,9 +83,11 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
                     try await room.localParticipant.setMicrophone(enabled: true)
                 }
             } catch {
+                localMute.end(publish)
                 MeetingTrace.append("mic enable failed")
                 throw error
             }
+            localMute.expire(publish)
         } else {
             MeetingTrace.append("mic left off: muted while connecting")
         }
@@ -127,11 +131,12 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
     /// returns the confirmed state, or nil on failure.
     @discardableResult
     func setMicrophone(enabled: Bool) async -> Bool? {
-        expectingLocalMuteChange = true
+        let change = localMute.begin()
+        defer { localMute.expire(change) }
         do {
             _ = try await room.localParticipant.setMicrophone(enabled: enabled)
         } catch {
-            expectingLocalMuteChange = false
+            localMute.end(change)
             MeetingTrace.append("mic set enabled=\(enabled) failed")
             emit(.micFailed)
             return nil
@@ -253,14 +258,12 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
 
     func room(_ room: Room, participant: Participant, trackPublication: TrackPublication, didUpdateIsMuted isMuted: Bool) {
         guard participant is LocalParticipant, trackPublication.source == .microphone else { return }
-        MeetingTrace.append("mic publication muted=\(isMuted) expected=\(expectingLocalMuteChange)")
+        let local = localMute.consume()
+        MeetingTrace.append("mic publication muted=\(isMuted) expected=\(local)")
         // Every confirmed change, whatever caused it: our call, CallKit
         // (Control Centre, AirPods, the lock screen) or a host mute.
         emit(.micConfirmed(!isMuted))
-        if expectingLocalMuteChange {
-            expectingLocalMuteChange = false
-            return
-        }
+        if local { return }
         // Nobody here asked: the host or the SFU muted our track.
         emit(.hostMuted(isMuted))
     }
@@ -294,6 +297,58 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
             }
         }
     #endif
+}
+
+/// Our own mic changes in flight (task 01a28136). Each change takes a
+/// token BEFORE it asks the SDK; the first mute update on our track while
+/// any token is held is ours and consumes the oldest. A failed change
+/// drops only its own token (an overlapping change keeps its), and a
+/// change whose update never came expires its token shortly after it
+/// returns, so a later host mute is never swallowed. Thread-safe: LiveKit
+/// calls the delegate off the main queue.
+final class LocalMuteTokens: @unchecked Sendable {
+    /// How long a returned change may still see its own update.
+    static let grace: TimeInterval = 2
+
+    private let lock = NSLock()
+    private var held: [UUID] = []
+    private let schedule: (TimeInterval, @escaping @Sendable () -> Void) -> Void
+
+    init(
+        schedule: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void = { after, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: work)
+        }
+    ) {
+        self.schedule = schedule
+    }
+
+    func begin() -> UUID {
+        let token = UUID()
+        lock.lock()
+        held.append(token)
+        lock.unlock()
+        return token
+    }
+
+    func end(_ token: UUID) {
+        lock.lock()
+        held.removeAll { $0 == token }
+        lock.unlock()
+    }
+
+    /// The change returned: its update may still be on its way.
+    func expire(_ token: UUID) {
+        schedule(Self.grace) { [weak self] in self?.end(token) }
+    }
+
+    /// A mute update on our track: true (and one token spent) if it is ours.
+    func consume() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !held.isEmpty else { return false }
+        held.removeFirst()
+        return true
+    }
 }
 
 /// Debug builds only (task 01a13c62 stage 1): what the native call did with

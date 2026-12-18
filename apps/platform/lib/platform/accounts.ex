@@ -49,6 +49,19 @@ defmodule Platform.Accounts do
   def get_user(_), do: nil
 
   @doc """
+  A user's display text: their `name` when set, else their `email`, else
+  nil (unknown id, malformed id, or neither field set).
+  """
+  @spec display_name_or_email(term()) :: String.t() | nil
+  def display_name_or_email(user_id) do
+    case get_user(user_id) do
+      %{name: name} when is_binary(name) and name != "" -> name
+      %{email: email} when is_binary(email) and email != "" -> email
+      _ -> nil
+    end
+  end
+
+  @doc """
   Whether the given user is a root-org user (gates the Admin slot in the icon-rail
   and the Admin section in the More sheet).
 

@@ -154,11 +154,11 @@ final class MeetingAPITests: XCTestCase {
             .init(id: "c1", slug: "call-abc123", name: "Call", spaceID: "s-dm", status: "live", kind: "dm_call", chatPath: "/chat/dm-seg"),
             host: "a.example.com")
         XCTAssertTrue(controller.fullPageIsChat)
-        controller.openFullMeeting()
+        controller.openCallPage()
 
         controller.remember(.init(id: "m1", slug: "design-review", name: "Design review", spaceID: "s1", status: "live", kind: "meeting"))
         XCTAssertFalse(controller.fullPageIsChat)
-        controller.openFullMeeting()
+        controller.openCallPage()
 
         XCTAssertEqual(opened, ["a.example.com/chat/dm-seg", "a.example.com/meetings/design-review"])
         XCTAssertFalse(controller.presented)
