@@ -244,8 +244,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "open_meeting_link/2 guards the ?meeting= URL param with Platform.UUID.valid?/1 before Meetings.get_meeting_for_user/2; a malformed or invisible id opens plain Calendar"},
     {"platform/sharing/friction.ex", :get, "Agent", 1, :must_cast,
      "task 01a1b678 stage 3: context_agent/1 reads a tool call's context agent_id, which a transport built from a runtime row; it is guarded with Platform.UUID.cast/1 first and a malformed id records nothing"},
-    {"platform/sharing/friction.ex", :platform_uuid_guard, "-", 1, :must_cast,
-     "task 01a1b678 stage 3: context_agent/1 casts context agent_id with Platform.UUID.cast/1 before Repo.get; a malformed id falls through to the runtime lookup"},
+    {"platform/sharing/friction.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a1b678 stage 3: context_agent/1 casts context agent_id with Platform.UUID.cast/1 before Repo.get; a malformed id falls through to the runtime lookup. context_tool_call_id/1 keeps context tool_call_id (ToolCall.invoke/4's UUIDv7) only when Platform.UUID.valid?/1 holds, so a malformed id is stored as nil and never reaches ToolCallLedger.recovered_ids/2"},
     {"platform/sharing/friction.ex", :get_by, "Agent", 1, :safe_internal,
      "task 01a1b678 stage 3: runtime_agent/1 looks up runtime_id: with the id field of the AgentRuntime row get_by_runtime_id/1 just loaded, a UUIDv7 primary key"},
     {"platform/sharing/help_channel.ex", :platform_uuid_guard, "-", 1, :must_cast,
@@ -473,8 +473,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/experiments/tools.ex", :get, "Agent", 1, :safe_internal,
      "load_agent/1 reads `context.agent_id` only after Platform.UUID.valid?/1 on the same line (counted above), mirroring ToolSurface.load_agent/1's get_by_uuid"},
     # ── Dispatch tool-call ledger and metrics (task 01a114a8 stage 1) ──
-    {"platform/federation/tool_call_ledger.ex", :platform_uuid_guard, "-", 4, :safe_internal,
-     "attribution_hints/1 keeps a call's `task_id` / `stage_id` / `plan_id` / `space_id` argument only when Platform.UUID.valid?/1 holds, so every id the ladder's three Repo.one (stage -> task, plan -> task, execution space -> task) and Repo.all pin has passed the guard; execution_space/1 checks the `metadata.task_id` it reads back, sole_acked_stage/2 filters the ack payloads' `stage_id` strings before `s.id in ^ids`, and valid_uuid_or_nil/1 folds a malformed `parent_run_id` into nil"},
+    {"platform/federation/tool_call_ledger.ex", :platform_uuid_guard, "-", 5, :safe_internal,
+     "recovered_ids/2 filters its ids (friction events' stored tool_call_id) with Platform.UUID.valid?/1 before `f.id in ^ids`; attribution_hints/1 keeps a call's `task_id` / `stage_id` / `plan_id` / `space_id` argument only when Platform.UUID.valid?/1 holds, so every id the ladder's three Repo.one (stage -> task, plan -> task, execution space -> task) and Repo.all pin has passed the guard; execution_space/1 checks the `metadata.task_id` it reads back, sole_acked_stage/2 filters the ack payloads' `stage_id` strings before `s.id in ^ids`, and valid_uuid_or_nil/1 folds a malformed `parent_run_id` into nil"},
     {"platform/orchestration/dispatch_metrics.ex", :platform_uuid_guard, "-", 4, :safe_internal,
      "run_tool/2's uuid_arg/2 (the MCP `agent_id` / `task_id` arguments: a malformed value is the invalid-arguments envelope), caller_org/1's `context.agent_id`, ack_units/2's filter on the ack payloads' `stage_id` before any `in ^ids` query, and for_tasks/2's filter on the task ids (experiment assignment subject_ids, task 01a114a8 stage 4) before the `in ^task_ids` queries"},
     {"platform/orchestration/dispatch_metrics.ex", :get, "Platform.Agents.Agent", 1,
@@ -820,6 +820,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "keyed `slug:`, a `prompt_templates.slug` string column — this is the lookup path actually used, and no UUID type participates in the comparison"},
     {"platform/orchestration/runtime_supervision.ex", :get_by, "RuntimeEvent", 1, :safe_internal,
      "keyed `idempotency_key:`, a string column"},
+    {"platform/orchestration/runtime_supervision.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "`normalize_receipt/2` casts a channel-supplied `correlation_id` with `Platform.UUID.cast/1` (strict 36-character check) and refuses anything else; only the cast value is stored and queried, as jsonb text"},
     # `task_router.ex — get(Platform.Agents.Agent)` was here, recorded as
     # sibling-owned against `resolve_stage_dispatch_assignee/1`. The ADR-0046
     # stack has now landed and member 9 (`66911d50`, "Strip the
@@ -1203,8 +1205,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform_web/live/control_center/runtime_events.ex", :platform_uuid_guard, "-", 1,
      :must_cast,
      "task 01a1b84c stage 1: revoke_unattached_runtime guards the LiveView params id with Platform.UUID.valid?/1 before Federation.get_runtime/1, and answers Runtime not found on a malformed id"},
-    {"platform_web/live/control_center_live.ex", :get, "Agent", 1, :safe_internal,
-     "`selected_agent.id` off the `%Agent{}` already in socket assigns"},
+    {"platform_web/live/control_center_live.ex", :get, "Agent", 2, :must_cast,
+     "task 01a285ef stage 3: `agent_start_retry`'s `agent_id` is a LiveView params value, guarded with `Platform.UUID.valid?/1` before the lookup (a malformed id is ignored). The other call is `selected_agent.id` off the `%Agent{}` already in socket assigns"},
+    {"platform_web/live/control_center_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "the guard itself, paired with the `:get \"Agent\"` entry above: `valid?/1` used as a boolean on the original string"},
+    {"platform_web/live/chat/agent_start_hooks.ex", :get, "Agent", 2, :safe_internal,
+     "task 01a285ef stage 3: `participant_id` of an agent row from `Chat.list_participants/1` (a binary_id column), and `agent.id` off the `%Agent{}` already in socket assigns"},
     {"platform_web/live/control_center_live.ex", :get!, "Agent", 1, :safe_internal,
      "`agent.id` off the `%Agent{}` already in socket assigns"},
     {"platform_web/live/org_memory_live/view.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1456,6 +1462,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written
     # by the runtime insert; never a boundary value.
     "platform/agents/native_agents.ex" => 1,
+    # Task 01a285eb: `AddPolicy.get/0` reads the install_agent_settings
+    # singleton with `limit: 1` and no where clause, so no id is ever pinned.
+    "platform/agents/add_policy.ex" => 1,
     # Canonical publication is keyed by id from a loaded %Canvas{} and locks
     # that same row, ordering its delivery before any ownership move.
     "platform/chat/canvas/broadcasts.ex" => 1,
@@ -2182,7 +2191,15 @@ defmodule Platform.RepoLookupBoundaryTest do
     # from the approved plan; dispatch_open?/1 reads a stage_id stamped by
     # reserve_dispatch/4 from that same plan (not caller prose). Task/lease
     # row locks use ids from persisted structs, never a boundary UUID string.
-    "platform/orchestration/runtime_supervision.ex" => 10,
+    # 10 -> 11 (GitHub issue #424 receipts): `dispatch_attempt_for/2` pins
+    # `task_id` to the `id` of the `%Task{}` `fetch_task/1` just loaded, and
+    # compares the correlation_id inside the jsonb payload as text, after
+    # `Platform.UUID.cast/1` has accepted it. Nothing there is cast to uuid.
+    # 11 -> 12 (#424 stage 2): `dispatch_receipt_state/3` pins `task_id` and
+    # `runtime_id` (a string column) and a correlation_id read off the latest
+    # persisted dispatch_attempt row; its only caller passes the router's own
+    # task id and the LeaseManager owner. Guarded by `is_binary` clauses.
+    "platform/orchestration/runtime_supervision.ex" => 12,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged

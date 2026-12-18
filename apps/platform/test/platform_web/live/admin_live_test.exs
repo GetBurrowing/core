@@ -37,6 +37,8 @@ defmodule PlatformWeb.AdminLiveTest do
     {"themes", "/admin/themes"},
     {"prototypes", "/admin/prototypes"},
     {"insights", "/admin/insights"},
+    # Task 01a285eb stage 1: who on this install may add agents.
+    {"agents-settings", "/admin/agents-settings"},
     {"link-unfurls", "/admin/link-unfurls"},
     # Task 01a23366 stage 4: the read-only cross-organisation agent report,
     # root admin only.

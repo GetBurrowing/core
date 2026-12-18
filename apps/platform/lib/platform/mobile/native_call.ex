@@ -15,7 +15,10 @@ defmodule Platform.Mobile.NativeCall do
       list uses), else `{:error, :not_found}`;
     * an `ended` or `cancelled` meeting is `{:error, :meeting_over}`;
     * a `scheduled` meeting is started, stamping `started_by_user_id`, exactly
-      as MeetingLive's auto-join does.
+      as MeetingLive's auto-join does;
+    * a callee who holds a ring on a `dm_call` is answering it: the join
+      reaches that call or fails `{:error, :meeting_over}`, and never
+      creates or rings a new one (task 01a28136 stage 1).
 
   The returned token is a bearer credential for the room: never log it.
   """
@@ -26,6 +29,7 @@ defmodule Platform.Mobile.NativeCall do
   alias Platform.Meetings
   alias Platform.Meetings.DmCall
   alias Platform.Meetings.Meeting
+  alias Platform.Meetings.Ringing
 
   @over_statuses ~w(ended cancelled)
 
@@ -61,14 +65,21 @@ defmodule Platform.Mobile.NativeCall do
          :ok <- refuse_call_off(meeting),
          {:ok, meeting} <- ensure_started(meeting, user),
          {:ok, joined} <-
-           Meetings.join_for_user(meeting.chat_space_id, user.id, display_name(user)) do
+           Meetings.join_for_user(
+             meeting.chat_space_id,
+             user.id,
+             display_name(user),
+             join_opts(meeting, user)
+           ) do
       {:ok,
        %{
          token: joined.token,
          url: Meetings.livekit_url(),
          room_name: joined.room.livekit_room_name,
          identity: joined.identity,
-         meeting: meeting_summary(meeting, user)
+         # The row the join landed in, not the one loaded above: an emptied
+         # DM call is ended and replaced inside the join (task 01a285a2).
+         meeting: meeting_summary(joined.dm_call || meeting, user)
        }}
     end
   end
@@ -96,6 +107,17 @@ defmodule Platform.Mobile.NativeCall do
 
   defp refuse_call_off(%Meeting{} = meeting),
     do: if(Meetings.call_enabled?(meeting), do: :ok, else: {:error, :call_disabled})
+
+  # A callee who was rung for this DM call is ANSWERING it (task 01a28136
+  # stage 1): the join reaches the rung call or fails `:meeting_over`, and
+  # never creates a new call that would ring the caller back. The caller's
+  # own join and the web-to-native hand-off hold no ring and keep the
+  # create-or-reuse path.
+  defp join_opts(%Meeting{kind: "dm_call", id: meeting_id}, %User{id: user_id}) do
+    if Ringing.rung?(meeting_id, user_id), do: [dm_call: [only: meeting_id]], else: []
+  end
+
+  defp join_opts(%Meeting{}, %User{}), do: []
 
   defp ensure_started(%Meeting{status: "scheduled"} = meeting, %User{id: user_id}) do
     Meetings.start_meeting(meeting, started_by_user_id: user_id)

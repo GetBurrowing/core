@@ -262,10 +262,16 @@ defmodule Platform.Meetings.DmCallCopyTest do
     test "DM, declined after the call ended", ctx do
       call = call!(ctx.dm, ctx.alice)
       ring = ring_for!(call, ctx.bob)
-      assert {:ok, _} = Meetings.end_meeting(call)
 
-      assert {:ok, _} = Ringing.decline(ring)
+      # Ending the call moves the open ring to missed and sends the one
+      # missed notice (task 01a28136 stage 2); a decline landing after it
+      # is refused and sends no second notice.
+      assert {:ok, _} = Meetings.end_meeting(call)
       notice = notif_for(ctx.bob, "meeting_ring_missed")
+
+      assert {:error, :not_ringing} = Ringing.decline(ring)
+      bob_id = ctx.bob.id
+      refute_received {:notif_user, ^bob_id, %{kind: "meeting_ring_missed"}}
 
       refute_own_name([notice.title, notice.body], ctx.bob)
       assert notice.title == "Missed call from Alice Park"

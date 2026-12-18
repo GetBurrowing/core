@@ -14,19 +14,25 @@ final class VirtualClock: IntentSleeper {
 }
 
 /// A virtual clock that cancels the running task once `after` seconds pass.
+/// `hook` runs after each sleep, with the virtual seconds elapsed, before
+/// the cancel check.
 final class CancellingClock: IntentSleeper {
     let virtual = VirtualClock()
     private let start: Date
     private let after: TimeInterval
+    private let hook: ((TimeInterval) async -> Void)?
 
-    init(after: TimeInterval) {
+    init(after: TimeInterval, hook: ((TimeInterval) async -> Void)? = nil) {
         self.after = after
+        self.hook = hook
         start = virtual.now
     }
 
     func sleep(seconds: Double) async throws {
         try await virtual.sleep(seconds: seconds)
-        if virtual.now.timeIntervalSince(start) >= after { withUnsafeCurrentTask { $0?.cancel() } }
+        let elapsed = virtual.now.timeIntervalSince(start)
+        await hook?(elapsed)
+        if elapsed >= after { withUnsafeCurrentTask { $0?.cancel() } }
     }
 }
 
@@ -60,7 +66,7 @@ final class IntentsTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         defaultsName = "IntentsTests.\(UUID().uuidString)"
         saved = (IntentEnvironment.current, IntentHooks.indexesSpotlight, IntentHooks.didFetchEntities)
         IntentHooks.indexesSpotlight = false
@@ -571,6 +577,40 @@ final class IntentsTests: XCTestCase {
         let result = await task.result
         XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
         XCTAssertEqual(StubURLProtocol.requests.count, 2 + 14)
+    }
+
+    /// The 17-for-16 CI failure of the test above (task 01a285d6): a request
+    /// an earlier test started on its own stub session and never awaited
+    /// lands while this ask polls. It must not count as one of the ask's
+    /// requests, and it is reported as a stray instead of hidden.
+    func testAStrayRequestFromAnEarlierTestDoesNotShiftTheAskCount() async throws {
+        let old = StubURLProtocol.session()
+        StubURLProtocol.reset()
+        let strayURL = URL(string: "https://\(a)/api/app/counts")!
+        let clock = CancellingClock(after: 30) { elapsed in
+            if elapsed == 10 { _ = try? await old.data(from: strayURL) }
+        }
+        let actions = IntentActions(env: env(tokens: [a: "token-for-a"], hosts: [a], clock: clock.virtual, sleeper: clock))
+        StubURLProtocol.respond = askResponder(polls: [])
+        let task = Task { try await actions.askAgent(agent(a), question: "Done?", window: AskAgent.window(longRunning: true)) }
+        let result = await task.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(StubURLProtocol.requests.count, 2 + 14)
+        XCTAssertEqual(StubURLProtocol.strays.map(\.path), ["/api/app/counts"])
+        XCTAssertEqual(StubURLProtocol.strays.count, 1)
+        StubURLProtocol.clearStrays()
+    }
+
+    /// A stray is red, not hidden: the stray check fails the test it lands
+    /// in, naming the request's method and path.
+    func testAStrayFailsTheTestItLandsInNamingItsMethodAndPath() async {
+        let old = StubURLProtocol.session()
+        StubURLProtocol.reset()
+        _ = try? await old.data(from: URL(string: "https://\(a)/api/app/counts")!)
+        XCTAssertEqual(StubURLProtocol.requests.count, 0)
+        XCTExpectFailure("the stray is reported") { $0.compactDescription.contains("GET /api/app/counts") }
+        StubURLProtocol.failOnStrays()
+        XCTAssertTrue(StubURLProtocol.strays.isEmpty, "reported once, then forgotten")
     }
 
     func testNoRequestAfterThe90SecondWindowAndProgressIsMonotonic() async throws {

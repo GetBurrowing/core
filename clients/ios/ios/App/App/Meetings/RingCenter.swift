@@ -42,6 +42,10 @@ final class RingCenter: IncomingVoIPHandling {
     /// Rings go unanswered after this long (the server's window is 45 s).
     static let ringTimeout: TimeInterval = 30
 
+    /// While a ring shows, the server is asked this often whether it still
+    /// rings (task 01a28136): the caller hung up, or another device answered.
+    static let pollInterval: TimeInterval = 3
+
     private static let log = Logger(subsystem: "com.kobo-ai.burrow", category: "rings")
 
     enum Phase: Equatable {
@@ -57,6 +61,7 @@ final class RingCenter: IncomingVoIPHandling {
         let payload: RingPayload?
         var phase: Phase
         var cancelTimeout: (() -> Void)?
+        var cancelPoll: (() -> Void)?
         /// CallKit dropped the call (simulator) and the ring carries on in
         /// the app's own prompt.
         var inApp = false
@@ -103,6 +108,12 @@ final class RingCenter: IncomingVoIPHandling {
         DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: item)
         return { item.cancel() }
     }
+    /// Runs the next ring poll `after` seconds later; returns a cancel.
+    var schedulePoll: (_ after: TimeInterval, _ work: @escaping () -> Void) -> (() -> Void) = { after, work in
+        let item = DispatchWorkItem(block: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: item)
+        return { item.cancel() }
+    }
     /// Keeps a POST alive while the phone locks: begin, then end.
     var backgroundTask: (_ name: String) -> (() -> Void) = { name in
         let id = UIApplication.shared.beginBackgroundTask(withName: name)
@@ -115,6 +126,7 @@ final class RingCenter: IncomingVoIPHandling {
     // MARK: The one entry point
 
     func handleIncomingVoIP(payload: [AnyHashable: Any], completion: @escaping () -> Void) {
+        if let cancel = RingCancel(payload) { return handleCancel(cancel, completion: completion) }
         let parsed = RingPayload(payload)
         let uuid = parsed?.callUUID ?? UUID()
         let previous = rings[uuid]
@@ -139,6 +151,39 @@ final class RingCenter: IncomingVoIPHandling {
             MainActor.assumeIsolated {
                 self?.reported(uuid: uuid, payload: parsed, duplicate: duplicate, previous: previous, error: error)
             }
+        }
+    }
+
+    /// A `ring_cancel` push. Like every VoIP push it reports a call FIRST
+    /// (PushKit stops delivering to an app that does not), then:
+    ///   * a ring still ringing here: CallKit refuses the duplicate report,
+    ///     and the ringing call ends `.remoteEnded`;
+    ///   * a ring this app does not know, or one already settled (the poll
+    ///     or the timeout ended it first): the report makes a new call,
+    ///     which is ended at once;
+    ///   * a ring mid-answer or answered: left alone, the answer settles it.
+    private func handleCancel(_ cancel: RingCancel, completion: @escaping () -> Void) {
+        let uuid = cancel.callUUID
+        let wasRinging = rings[uuid]?.phase == .ringing
+        Self.log.info("ring cancel push received known=\(self.rings[uuid] != nil) ringing=\(wasRinging)")
+        guard let reporter else {
+            Self.log.error("ring cancel push with no CallKit reporter")
+            completion()
+            return
+        }
+        if rings[uuid] == nil { rings[uuid] = Ring(payload: nil, phase: .ended) }
+        reporter.reportIncoming(uuid: uuid, callerName: RingPayload.fallbackCallerName) { [weak self] error in
+            completion()
+            MainActor.assumeIsolated { self?.cancelled(uuid, wasRinging: wasRinging, error: error) }
+        }
+    }
+
+    private func cancelled(_ uuid: UUID, wasRinging: Bool, error: Error?) {
+        if wasRinging, rings[uuid]?.phase == .ringing {
+            end(uuid, reason: .remoteEnded)
+        } else if error == nil {
+            // The report made a new call for a ring that is over: end it.
+            reporter?.reportEnded(uuid: uuid, reason: .remoteEnded)
         }
     }
 
@@ -189,6 +234,7 @@ final class RingCenter: IncomingVoIPHandling {
         rings[uuid]?.cancelTimeout = schedule(Self.ringTimeout) { [weak self] in
             MainActor.assumeIsolated { self?.timedOut(uuid) }
         }
+        armPoll(uuid)
         track {
             let status = try? await self.server.ring(host: payload.installHost, ringID: payload.ringID)
             guard let status, self.rings[uuid]?.phase == .ringing else { return }
@@ -197,6 +243,37 @@ final class RingCenter: IncomingVoIPHandling {
                 self.end(uuid, reason: .remoteEnded)
             }
         }
+    }
+
+    // MARK: The ring poll
+
+    private func armPoll(_ uuid: UUID) {
+        rings[uuid]?.cancelPoll = schedulePoll(Self.pollInterval) { [weak self] in
+            MainActor.assumeIsolated { self?.poll(uuid) }
+        }
+    }
+
+    /// One poll: "answered" means another device took it; any other state
+    /// that is not ringing means the call is over. Still ringing: poll again.
+    private func poll(_ uuid: UUID) {
+        guard var ring = rings[uuid], ring.phase == .ringing, let payload = ring.payload else { return }
+        ring.cancelPoll = nil
+        rings[uuid] = ring
+        track {
+            let status = try? await self.server.ring(host: payload.installHost, ringID: payload.ringID)
+            guard self.rings[uuid]?.phase == .ringing else { return }
+            guard let status, !status.isRinging else { return self.armPoll(uuid) }
+            Self.log.info("ring poll: over on the server state=\(status.state, privacy: .public)")
+            self.end(uuid, reason: status.state == "answered" ? .answeredElsewhere : .remoteEnded)
+        }
+    }
+
+    /// Stops the timeout and the poll: the ring left `.ringing`.
+    private func stopTimers(_ uuid: UUID) {
+        rings[uuid]?.cancelTimeout?()
+        rings[uuid]?.cancelTimeout = nil
+        rings[uuid]?.cancelPoll?()
+        rings[uuid]?.cancelPoll = nil
     }
 
     // MARK: CallKit actions on a ringing call
@@ -214,22 +291,28 @@ final class RingCenter: IncomingVoIPHandling {
         let viaCallKit = !ring.inApp
         if ring.inApp { clearIncoming(payload.ringID) }
         ring.phase = .answering
-        ring.cancelTimeout?()
-        ring.cancelTimeout = nil
         rings[uuid] = ring
+        stopTimers(uuid)
         track {
             do {
                 try await self.server.transition(host: payload.installHost, ringID: payload.ringID, to: .answer)
             } catch {
+                // The call is over (or the ring was taken): fail the action
+                // and tell CallKit the call ended, or it stays on screen.
                 Self.log.error("ring answer refused")
-                self.rings[uuid]?.phase = .ended
                 done(false)
+                self.end(uuid, reason: .failed)
                 return
             }
             self.join(payload.installHost, payload.meetingID, viaCallKit ? uuid : nil) { connected in
                 MainActor.assumeIsolated {
-                    self.rings[uuid]?.phase = connected ? .answered : .ended
-                    done(connected)
+                    if connected {
+                        self.rings[uuid]?.phase = .answered
+                        done(true)
+                    } else {
+                        done(false)
+                        self.end(uuid, reason: .failed)
+                    }
                 }
             }
         }
@@ -253,9 +336,8 @@ final class RingCenter: IncomingVoIPHandling {
     func decline(_ uuid: UUID) {
         guard var ring = rings[uuid], ring.phase == .ringing else { return }
         ring.phase = .declined
-        ring.cancelTimeout?()
-        ring.cancelTimeout = nil
         rings[uuid] = ring
+        stopTimers(uuid)
         guard let payload = ring.payload else { return }
         if ring.inApp { clearIncoming(payload.ringID) }
         let endTask = backgroundTask("burrow.ring.decline")
@@ -268,8 +350,8 @@ final class RingCenter: IncomingVoIPHandling {
     private func timedOut(_ uuid: UUID) {
         guard var ring = rings[uuid], ring.phase == .ringing else { return }
         ring.phase = .missed
-        ring.cancelTimeout = nil
         rings[uuid] = ring
+        stopTimers(uuid)
         reporter?.reportEnded(uuid: uuid, reason: .unanswered)
         guard let payload = ring.payload else { return }
         if ring.inApp { clearIncoming(payload.ringID) }
@@ -281,9 +363,9 @@ final class RingCenter: IncomingVoIPHandling {
     }
 
     private func end(_ uuid: UUID, reason: CXCallEndedReason) {
-        if rings[uuid]?.inApp == true, let ringID = rings[uuid]?.payload?.ringID { clearIncoming(ringID) }
-        rings[uuid]?.cancelTimeout?()
-        rings[uuid]?.cancelTimeout = nil
+        // The in-app prompt is still up only while ringing (answer clears it).
+        if rings[uuid]?.inApp == true, rings[uuid]?.phase == .ringing, let ringID = rings[uuid]?.payload?.ringID { clearIncoming(ringID) }
+        stopTimers(uuid)
         rings[uuid]?.phase = .ended
         reporter?.reportEnded(uuid: uuid, reason: reason)
     }

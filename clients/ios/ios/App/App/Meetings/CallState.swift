@@ -331,6 +331,10 @@ enum CallAudioRoute {
         case adopt(speaker: Bool)
         /// The route moved away from the preference: apply it again.
         case reassert
+        /// Something (often the web view's own media) moved the session off
+        /// the call's `.playAndRecord`/`.voiceChat`: put the category back,
+        /// on any route, a headset included, or the mic can stop capturing.
+        case reassertCategory
         case none
     }
 
@@ -345,7 +349,10 @@ enum CallAudioRoute {
     }
 
     /// What to do after a route change.
-    static func onRouteChange(reason: ChangeReason, preferSpeaker: Bool, outputs: [Output]) -> Action {
+    static func onRouteChange(
+        reason: ChangeReason, preferSpeaker: Bool, outputs: [Output], isCallCategory: Bool = true
+    ) -> Action {
+        if !isCallCategory { return .reassertCategory }
         if hasExternal(outputs) { return .none }
         let speaker = isSpeaker(outputs)
         if reason == .override { return speaker == preferSpeaker ? .none : .adopt(speaker: speaker) }

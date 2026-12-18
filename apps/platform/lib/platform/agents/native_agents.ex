@@ -56,6 +56,8 @@ defmodule Platform.Agents.NativeAgents do
   alias Platform.Tenancy
 
   @managed_by "install"
+  # Where a character's inlined section starts in its instructions file.
+  @character_heading "## Who you are\n"
   # The one list of harnesses (task 01a2337d), read from `AgentRuntime`.
   @harnesses AgentRuntime.valid_harnesses()
   @created_event "platform.agents.native_runtime_created"
@@ -110,6 +112,18 @@ defmodule Platform.Agents.NativeAgents do
   owner-transfer event (`platform.federation.runtime_owner_changed`) keeps
   the name a hand-written production row already uses. Do not "fix" either one.
 
+  ## From the character builder (task 01a285ef)
+
+  `attrs` may carry `character: b`, a `Platform.Agents.Character` builder
+  map. Then the agent's name is the character's, and the agent row carries
+  its colour, toolkit and `metadata["character"]`
+  (`Platform.Agents.Character.agent_attrs/1`, less the built-in model). Its
+  `SOUL.md`, `IDENTITY.md` and `TOOLS.md` rows are written in the same
+  transaction, and the IDENTITY and SOUL text is inlined into the seeded
+  instructions file (`character_section/1`). Inlined, not `@import`ed:
+  Codex's `AGENTS.md` has no imports, and one rule for every harness keeps
+  what the agent is told the same.
+
   ## Metered usage (task 01a22e24 stage 3)
 
   `attrs` may carry `usage: :metered` and `model: <id>`: the agent runs
@@ -128,14 +142,24 @@ defmodule Platform.Agents.NativeAgents do
           {:ok, Agent.t(), AgentRuntime.t()} | {:error, Ecto.Changeset.t() | atom()}
   def create(owner_user_id, attrs, opts \\ [])
       when is_binary(owner_user_id) and is_map(attrs) and is_list(opts) do
-    name = attrs |> fetch(:name) |> to_string() |> String.trim()
+    character = fetch(attrs, :character)
+
+    name =
+      case character do
+        %{n: n} -> n
+        _ -> fetch(attrs, :name)
+      end
+      |> to_string()
+      |> String.trim()
+
     harness = fetch(attrs, :harness)
     actor = Keyword.get(opts, :actor, :system)
     path = opts |> Keyword.get(:path, "unspecified") |> to_string()
 
     with :ok <- if(name == "", do: {:error, :name_required}, else: :ok),
+         {:ok, character} <- validate_character(character),
          {:ok, harness, usage} <- metered_usage(attrs, harness) do
-      do_create(owner_user_id, name, harness, usage, actor, path)
+      do_create(owner_user_id, name, harness, usage, actor, path, character)
     end
   end
 
@@ -173,13 +197,16 @@ defmodule Platform.Agents.NativeAgents do
     end
   end
 
-  defp do_create(owner_user_id, name, harness, usage, actor, path) do
+  defp do_create(owner_user_id, name, harness, usage, actor, path, character) do
     slug = slugify(name)
 
     agent_attrs =
       %{slug: slug, name: name, status: "active"}
+      |> Map.merge(character_agent_attrs(character))
       |> then(fn attrs ->
-        if usage, do: Map.put(attrs, :metadata, %{"usage" => usage}), else: attrs
+        if usage,
+          do: Map.put(attrs, :metadata, Map.put(attrs[:metadata] || %{}, "usage", usage)),
+          else: attrs
       end)
 
     runtime_attrs = %{
@@ -198,7 +225,7 @@ defmodule Platform.Agents.NativeAgents do
                agent_attrs,
                runtime_attrs
              ),
-           :ok <- seed_files(agent, harness),
+           :ok <- seed_files(agent, harness, character),
            {:ok, agent} <- mint_relay_key(agent, usage),
            {:ok, _event} <- record_created(agent, runtime, actor, path) do
         {agent, runtime}
@@ -209,6 +236,125 @@ defmodule Platform.Agents.NativeAgents do
     |> case do
       {:ok, {agent, runtime}} -> {:ok, agent, runtime}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Run a saved character agent on this install (task 01a285ef stage 2, the
+  way chooser's "Run it on this install"): the agent row exists already
+  (`Platform.Agents.Character.create/3` way `:none`), so this provisions
+  a managed runtime for it through `Federation.provision_agent_runtime/3`'s
+  existing-agent clause. That clause is the gate: the actor must pass
+  `Access.Agents.may_connect?/2` (manage the agent), and becomes its owner.
+  A native runtime spends the install's host and credits, so the actor
+  must also pass `Access.Agents.may_add?/1`: under "Admins only" a member
+  owner gets `{:error, :adding_restricted}` here (they may still federate). The harness's instructions file is seeded with the character's
+  stored IDENTITY and SOUL inlined. `attrs` takes `harness` (default
+  `"claude_code"`) or `usage: :metered` with `model`, as `create/3`.
+
+  Returns `{:ok, agent, runtime}` or `{:error, reason}`; nothing persists
+  on an error.
+  """
+  @spec connect(Agent.t(), binary(), map()) ::
+          {:ok, Agent.t(), AgentRuntime.t()} | {:error, term()}
+  def connect(%Agent{} = agent, actor_id, attrs) when is_binary(actor_id) and is_map(attrs) do
+    with :ok <- authorize_native_connect(agent, actor_id),
+         {:ok, harness, usage} <- metered_usage(attrs, fetch(attrs, :harness)) do
+      harness = harness || "claude_code"
+
+      runtime_attrs = %{
+        runtime_id: "#{agent.slug}-native-#{short_suffix()}",
+        display_name: agent.name,
+        transport: "websocket",
+        managed_by: @managed_by,
+        harness: harness,
+        desired_state: "stopped"
+      }
+
+      Repo.transaction(fn ->
+        with {:ok, agent, runtime, _raw_token} <-
+               Federation.provision_agent_runtime(
+                 Platform.Access.Scope.for_user(%{id: actor_id}),
+                 agent,
+                 runtime_attrs
+               ),
+             {:ok, agent} <- put_usage(agent, usage),
+             :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
+             {:ok, agent} <- mint_relay_key(agent, usage),
+             {:ok, _event} <- record_created(agent, runtime, actor_id, "character") do
+          {agent, runtime}
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+      |> case do
+        {:ok, {agent, runtime}} -> {:ok, agent, runtime}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  # A native runtime spends this install's agent host and credits, so giving
+  # an existing agent one is adding as well as connecting (Moore's ruling,
+  # task 01a285ef review): whoever may connect it must also pass
+  # `Access.Agents.may_add?/1`, else `{:error, :adding_restricted}` and
+  # nothing is written. One who may not connect it at all is left to
+  # `Federation.provision_agent_runtime/3`'s `{:error, :unauthorized}`.
+  # Federating it stays on `may_connect?/2` alone.
+  defp authorize_native_connect(agent, actor_id) do
+    scope = Platform.Access.Scope.for_user(%{id: actor_id})
+
+    if Platform.Access.Agents.may_connect?(scope, agent) and
+         not Platform.Access.Agents.may_add?(scope),
+       do: {:error, :adding_restricted},
+       else: :ok
+  end
+
+  defp put_usage(agent, nil), do: {:ok, agent}
+
+  defp put_usage(agent, usage) do
+    agent
+    |> Agent.changeset(%{metadata: Map.put(agent.metadata || %{}, "usage", usage)})
+    |> Repo.update()
+  end
+
+  @doc """
+  Re-inline a character agent's IDENTITY and SOUL into the instructions
+  file of the harness it runs (task 01a285ef stage 2): `Character.update/3`
+  calls it after rewriting `SOUL.md`/`IDENTITY.md`, so the agent is told
+  what its owner last saved. Only the "Who you are" section is replaced;
+  anything above it (the harness template and any edits to it) is kept.
+  `files` maps `"IDENTITY.md"` and `"SOUL.md"` to their new text. A no-op
+  for an agent this install does not run.
+  """
+  @spec reinline_character(Agent.t(), %{String.t() => String.t()}) :: :ok | {:error, term()}
+  def reinline_character(%Agent{} = agent, files) do
+    with %AgentRuntime{harness: harness} <- get_managed_runtime(agent),
+         key when is_binary(key) <- instructions_key(harness) do
+      current =
+        case MemoryContext.list_workspace_files(agent.id, keys: [key]) do
+          [%WorkspaceFile{content: content}] -> content
+          _ -> seed_instructions(agent.name, harness, nil)
+        end
+
+      head =
+        case String.split(current, @character_heading, parts: 2) do
+          [head, _old] -> head
+          [whole] -> String.trim_trailing(whole) <> "\n\n"
+        end
+
+      content = head <> character_section(files)
+
+      if content == current do
+        :ok
+      else
+        case MemoryContext.upsert_workspace_file(agent.id, key, content) do
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+      end
+    else
+      _ -> :ok
     end
   end
 
@@ -331,7 +477,7 @@ defmodule Platform.Agents.NativeAgents do
         Repo.transaction(fn ->
           with {:ok, updated} <-
                  runtime |> AgentRuntime.changeset(%{harness: harness}) |> Repo.update(),
-               :ok <- seed_files(agent, harness) do
+               :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)) do
             updated
           else
             {:error, reason} -> Repo.rollback(reason)
@@ -935,21 +1081,93 @@ defmodule Platform.Agents.NativeAgents do
   def live?(%{state: state}) when state in @live_states, do: true
   def live?(_), do: false
 
-  defp seed_instructions(name, harness)
+  defp seed_instructions(name, harness, nil)
        when name == "Burrow" and harness in @harnesses,
        do: Platform.Agents.Burrow.identity_template(name, harness)
 
-  defp seed_instructions(name, harness), do: identity_template(name, harness)
+  defp seed_instructions(name, harness, nil), do: identity_template(name, harness)
 
-  defp seed_files(%Agent{}, harness) when harness not in @harnesses,
+  defp seed_instructions(name, harness, character_files),
+    do: identity_template(name, harness) <> "\n" <> character_section(character_files)
+
+  @doc """
+  The section a character's native agent carries in its instructions file
+  (task 01a285ef): its `IDENTITY.md` then its `SOUL.md` text, inlined, each
+  heading demoted one level so the file keeps one top-level heading.
+  `files` maps those file names to their text.
+  """
+  @spec character_section(%{String.t() => String.t()}) :: String.t()
+  def character_section(files) do
+    """
+    ## Who you are
+
+    Your owner shaped you in the character builder. This is who you are and how
+    you talk.
+
+    #{demote_headings(files["IDENTITY.md"])}
+    #{demote_headings(files["SOUL.md"])}
+    """
+  end
+
+  defp demote_headings(text) do
+    text
+    |> String.split("\n")
+    |> Enum.map_join("\n", fn
+      "#" <> _ = line -> "#" <> line
+      line -> line
+    end)
+  end
+
+  defp validate_character(nil), do: {:ok, nil}
+
+  defp validate_character(character) do
+    case Platform.Agents.Character.validate(character) do
+      {:ok, b} -> {:ok, b}
+      {:error, reason} -> {:error, {:invalid_character, reason}}
+    end
+  end
+
+  defp character_agent_attrs(nil), do: %{}
+
+  defp character_agent_attrs(character) do
+    character
+    |> Platform.Agents.Character.agent_attrs()
+    |> Map.take([:slug, :name, :color, :tools_config, :metadata])
+  end
+
+  # A new agent: its harness's files, and a character's three files.
+  defp seed_files(agent, harness, character) do
+    files = character_files(character)
+
+    with :ok <- seed_runtime_files(agent, harness, files) do
+      write_seeds(agent, Enum.sort(files || %{}))
+    end
+  end
+
+  # A character agent switching harness keeps its inlined IDENTITY and SOUL,
+  # read from its stored rows (what its owner last saved).
+  defp stored_character_files(agent) do
+    stored =
+      agent.id
+      |> MemoryContext.list_workspace_files(keys: ["IDENTITY.md", "SOUL.md"])
+      |> Map.new(&{&1.file_key, &1.content})
+
+    if map_size(stored) == 2 and Platform.Agents.Character.from_agent(agent),
+      do: stored,
+      else: nil
+  end
+
+  defp seed_runtime_files(%Agent{}, harness, _character_files) when harness not in @harnesses,
     do: {:error, {:unsupported_harness, harness}}
 
-  defp seed_files(%Agent{id: id, name: name}, harness) do
-    seeds = [
-      {instructions_key(harness), seed_instructions(name, harness)},
+  defp seed_runtime_files(%Agent{name: name} = agent, harness, character_files) do
+    write_seeds(agent, [
+      {instructions_key(harness), seed_instructions(name, harness, character_files)},
       {settings_key(harness), settings_seed(harness)}
-    ]
+    ])
+  end
 
+  defp write_seeds(%Agent{id: id}, seeds) do
     Enum.reduce_while(seeds, :ok, fn {key, content}, :ok ->
       case MemoryContext.upsert_workspace_file(id, key, content) do
         {:ok, _} -> {:cont, :ok}
@@ -957,6 +1175,9 @@ defmodule Platform.Agents.NativeAgents do
       end
     end)
   end
+
+  defp character_files(nil), do: nil
+  defp character_files(character), do: Platform.Agents.Character.file_contents(character)
 
   defp fetch(attrs, key) do
     case Map.fetch(attrs, key) do

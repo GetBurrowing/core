@@ -1259,7 +1259,8 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
 
   attr(:media_error, :string,
     default: nil,
-    doc: "the one line shown after the native call failed to confirm a mute"
+    doc:
+      "the one line shown after the native call failed to confirm a mute, or the browser could not start the mic"
   )
 
   # ── Per-button identity overrides ────────────────────────────────
@@ -1391,7 +1392,7 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
     <div
       class={[
         "flex items-center justify-center gap-2",
-        @native && @media_error && "flex-wrap",
+        @media_error && "flex-wrap",
         @class
       ]}
       data-component="call-controls"
@@ -1559,7 +1560,7 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
            turns `flex-wrap` while it stands) and wraps there. Truncated, it
            read "Couldn't change the mic. Use th…" at 390px. --%>
       <p
-        :if={@native && @media_error}
+        :if={@media_error}
         role="alert"
         data-role="call-control-media-error"
         class="min-w-0 basis-full text-center text-sm leading-snug break-words text-base-content"

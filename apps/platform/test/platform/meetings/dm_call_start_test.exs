@@ -33,6 +33,7 @@ defmodule Platform.Meetings.DmCallStartTest do
   alias Platform.Meetings.MeetingNotifier
   alias Platform.Meetings.Participant
   alias Platform.Meetings.Ring
+  alias Platform.Mobile.NativeCall
   alias Platform.Repo
   alias Platform.Tasks
 
@@ -177,11 +178,18 @@ defmodule Platform.Meetings.DmCallStartTest do
   # earlier filter already emptied.
   defp drain, do: receive_all([])
 
+  # The RING pushes. A `ring_cancel` push (sent when a DM call ends with a
+  # ring still open, task 01a28136 stage 2) is read with `cancels/1`.
   defp voip(msgs) do
     Enum.flat_map(msgs, fn
+      {:voip, _user_id, %{"type" => "ring_cancel"}} -> []
       {:voip, user_id, payload} -> [{user_id, payload}]
       _ -> []
     end)
+  end
+
+  defp cancels(msgs) do
+    for {:voip, user_id, %{"type" => "ring_cancel"} = payload} <- msgs, do: {user_id, payload}
   end
 
   defp tagged(msgs, tag), do: Enum.filter(msgs, &(elem(&1, 0) == tag))
@@ -474,6 +482,75 @@ defmodule Platform.Meetings.DmCallStartTest do
       assert rings_for(call.id) == rings_before
       assert tagged(drain(), :ring_for_start) == []
       assert %Participant{left_at: nil} = Repo.reload!(transcriber)
+    end
+  end
+
+  # ── A callee answering a ring that outlived its call (task 01a28136) ─────
+
+  describe "a callee answering a stale ring" do
+    defp participant_rows_for(user),
+      do: Repo.all(from(p in Participant, where: p.user_id == ^user.id))
+
+    defp rings_of(user), do: Repo.all(from(r in Ring, where: r.user_id == ^user.id))
+
+    test "B answering after A hung up joins nothing: no new meeting, no new ring for A, :meeting_over",
+         ctx do
+      join!(ctx.dm, ctx.alice)
+      [call] = dm_calls(ctx.dm)
+      assert [%Ring{user_id: bob_id}] = rings_for(call.id)
+      assert bob_id == ctx.bob.id
+      _ = drain()
+
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.alice.id)
+      calls_before = length(dm_calls(ctx.dm))
+
+      assert {:error, :meeting_over} = NativeCall.join(ctx.bob, call.id)
+
+      assert length(dm_calls(ctx.dm)) == calls_before
+      assert rings_of(ctx.alice) == []
+      assert participant_rows_for(ctx.bob) == []
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+      assert [{^bob_id, %{"meeting_id" => cancelled_id}}] = cancels(msgs)
+      assert cancelled_id == call.id
+      assert %Meeting{status: "ended"} = Repo.reload!(call)
+    end
+
+    test "B answering while A is still in the call reuses it", ctx do
+      join!(ctx.dm, ctx.alice)
+      [call] = dm_calls(ctx.dm)
+      _ = drain()
+
+      assert {:ok, %{token: token, meeting: %{id: id}}} = NativeCall.join(ctx.bob, call.id)
+      assert is_binary(token)
+      assert id == call.id
+
+      assert [%Meeting{id: ^id, status: "live"}] = dm_calls(ctx.dm)
+      assert [%Participant{left_at: nil}] = participant_rows_for(ctx.bob)
+      assert rings_of(ctx.alice) == []
+      msgs = drain()
+      assert tagged(msgs, :ring_for_start) == []
+      assert voip(msgs) == []
+    end
+
+    test "A's own native join after leaving still creates a new ringing call", ctx do
+      join!(ctx.dm, ctx.alice)
+      [first] = dm_calls(ctx.dm)
+      _ = drain()
+
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.alice.id)
+
+      assert {:ok, _} = NativeCall.join(ctx.alice, first.id)
+
+      assert [old, new] = dm_calls(ctx.dm)
+      assert old.id == first.id
+      assert old.status == "ended"
+      assert new.status == "live"
+      assert [%Ring{user_id: bob_id}] = rings_for(new.id)
+      assert bob_id == ctx.bob.id
+      assert [{^bob_id, %{"meeting_id" => new_id}}] = voip(drain())
+      assert new_id == new.id
     end
   end
 

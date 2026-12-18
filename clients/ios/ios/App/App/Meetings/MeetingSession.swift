@@ -39,6 +39,13 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
         private var statsTimer: Timer?
     #endif
 
+    /// Test seams (task 01a28136 stage 3). Nil runs the real LiveKit call:
+    /// the room connect, the mic publish, and the engine availability
+    /// (true = `.default`, false = `.none`).
+    var connectRoom: ((_ url: String) async throws -> Void)?
+    var publishMic: (() async throws -> Void)?
+    var setEngine: ((_ available: Bool) throws -> Void)?
+
     init(join: MeetingJoin, onEvent: @escaping (CallEvent) -> Void) {
         self.join = join
         self.onEvent = onEvent
@@ -46,29 +53,44 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
         room.add(delegate: self)
     }
 
-    /// Connects and publishes the mic. The engine stays off until CallKit
-    /// activates the audio session.
-    func connect(defaultURL: String?) async throws {
+    /// Connects and publishes the mic, unless `wantsMic` (read once the
+    /// room is connected) says the person muted while it was connecting: a
+    /// mute chosen then stays muted, and the mic is published on the next
+    /// unmute. The engine stays off until the audio session is active.
+    func connect(defaultURL: String?, wantsMic: @MainActor () -> Bool = { true }) async throws {
         guard let url = join.url ?? defaultURL else { throw LiveKitError(.failedToParseUrl) }
-        try AudioManager.shared.setEngineAvailability(.none)
-        try await room.connect(
-            url: url, token: join.token,
-            connectOptions: ConnectOptions(autoSubscribe: false),
-            roomOptions: RoomOptions(adaptiveStream: false, dynacast: false, reportRemoteTrackStatistics: Self.reportsStatistics))
+        try engine(available: false)
+        if let connectRoom {
+            try await connectRoom(url)
+        } else {
+            try await room.connect(
+                url: url, token: join.token,
+                connectOptions: ConnectOptions(autoSubscribe: false),
+                roomOptions: RoomOptions(adaptiveStream: false, dynacast: false, reportRemoteTrackStatistics: Self.reportsStatistics))
+        }
         Self.log.info("meeting connected room=\(self.join.roomName, privacy: .public) remote=\(self.room.remoteParticipants.count)")
         MeetingTrace.append("connect ok remote=\(room.remoteParticipants.count)")
         for participant in room.remoteParticipants.values {
             subscribeAudio(of: participant)
         }
-        let publish = localMute.begin()
-        do {
-            try await room.localParticipant.setMicrophone(enabled: true)
-        } catch {
-            localMute.end(publish)
-            MeetingTrace.append("mic enable failed")
-            throw error
+        let micWanted = await wantsMic()
+        if micWanted {
+            let publish = localMute.begin()
+            do {
+                if let publishMic {
+                    try await publishMic()
+                } else {
+                    try await room.localParticipant.setMicrophone(enabled: true)
+                }
+            } catch {
+                localMute.end(publish)
+                MeetingTrace.append("mic enable failed")
+                throw error
+            }
+            localMute.expire(publish)
+        } else {
+            MeetingTrace.append("mic left off: muted while connecting")
         }
-        localMute.expire(publish)
         traceMicPublication("after-connect")
         emit(.micConfirmed(room.localParticipant.isMicrophoneEnabled()))
         publishParticipants()
@@ -80,12 +102,17 @@ final class MeetingSession: NSObject, RoomDelegate, @unchecked Sendable {
     /// CallKit activated the audio session: let the engine run.
     func audioActivated() {
         do {
-            try AudioManager.shared.setEngineAvailability(.default)
+            try engine(available: true)
             MeetingTrace.append("engine availability=default")
         } catch {
             MeetingTrace.append("engine availability=default failed")
         }
         traceMicPublication("after-activate")
+    }
+
+    private func engine(available: Bool) throws {
+        if let setEngine { return try setEngine(available) }
+        try AudioManager.shared.setEngineAvailability(available ? .default : .none)
     }
 
     /// CallKit deactivated it (the call ended, or another call took over).

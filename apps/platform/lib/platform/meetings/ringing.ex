@@ -351,14 +351,115 @@ defmodule Platform.Meetings.Ringing do
           DateTime.diff(now, ring.inserted_at, :second) > @ring_window_seconds ->
         "over"
 
+      ring.state == "ringing" and caller_hung_up?(ring) ->
+        "over"
+
       true ->
         ring.state
     end
   end
 
-  @doc "Mark the ring answered. CAS on `state = 'ringing'`."
+  @doc """
+  Mark the ring answered. CAS on `state = 'ringing'`.
+
+  A ring whose `effective_state/2` is `"over"` (its meeting is no longer
+  live, or the ring window passed) is refused with `{:error, :not_ringing}`
+  and left as it is (task 01a28136 stage 1): answering a call that is over
+  joins nothing.
+  """
   @spec answer(Ring.t()) :: {:ok, Ring.t()} | {:error, :not_ringing}
-  def answer(%Ring{} = ring), do: transition(ring, "answered", :answered_at)
+  def answer(%Ring{} = ring) do
+    if ring |> Repo.preload(:meeting, force: true) |> effective_state() == "over",
+      do: {:error, :not_ringing},
+      else: transition(ring, "answered", :answered_at)
+  end
+
+  @doc """
+  A DM call ended (task 01a28136 stage 2): every ring of `meeting` still
+  `ringing` becomes `missed` in ONE `update_all` (a CAS on
+  `state = 'ringing'`). Each row that update actually moved is reported
+  exactly as `missed/1` reports it (the `:ring_missed` broadcast and the
+  callee's missed-call notice), then gets a `ring_cancel` VoIP push, so the
+  callee's phone stops ringing. A ring that was answered, declined or
+  already missed is untouched: no notice, no push.
+  A push that raises is logged and swallowed, as in `deliver/2`. Returns
+  the rings it moved.
+  """
+  @spec cancel_for_meeting(Meeting.t()) :: [Ring.t()]
+  def cancel_for_meeting(%Meeting{id: meeting_id} = meeting) do
+    now = DateTime.utc_now()
+
+    {_count, rings} =
+      from(r in Ring, where: r.meeting_id == ^meeting_id and r.state == "ringing", select: r)
+      |> Repo.update_all(set: [state: "missed", missed_at: now, updated_at: now])
+
+    Enum.each(rings, fn ring ->
+      report(ring, :ring_missed)
+      deliver_cancel(meeting, ring)
+    end)
+
+    rings
+  end
+
+  defp deliver_cancel(%Meeting{} = meeting, %Ring{} = ring) do
+    voip_module().deliver_voip_to_user(ring.user_id, %{
+      "type" => "ring_cancel",
+      "ring_id" => ring.id,
+      "meeting_id" => meeting.id,
+      "install_host" => Notification.install_host()
+    })
+  rescue
+    error ->
+      Logger.warning(
+        "[Ringing] ring_cancel delivery raised — ring=#{ring.id} meeting=#{meeting.id}: " <>
+          Exception.message(error)
+      )
+
+      :error
+  end
+
+  # A still-ringing ring on a live DM call whose caller hung up (task
+  # 01a28136 stage 2): the inviter has a left row in the space's room and
+  # no human other than the callee is still in it. Read-only: the meeting
+  # itself is ended by `room_finished` or the stale sweep.
+  defp caller_hung_up?(%Ring{meeting: %Meeting{kind: "dm_call"} = meeting} = ring)
+       when is_binary(ring.inviter_user_id) do
+    space_id = meeting.chat_space_id
+
+    inviter_left =
+      from(p in Participant,
+        join: r in Room,
+        on: r.id == p.room_id,
+        where:
+          r.space_id == ^space_id and p.user_id == ^ring.inviter_user_id and
+            not is_nil(p.left_at)
+      )
+
+    other_human_in =
+      from(p in Participant,
+        join: r in Room,
+        on: r.id == p.room_id,
+        where:
+          r.space_id == ^space_id and is_nil(p.left_at) and not is_nil(p.user_id) and
+            p.user_id != ^ring.user_id
+      )
+
+    Repo.exists?(inviter_left) and not Repo.exists?(other_human_in)
+  end
+
+  defp caller_hung_up?(%Ring{}), do: false
+
+  @doc """
+  Does `user_id` hold a ring (in any state) on meeting `meeting_id`? A
+  callee's native join of a call they were rung for is an ANSWER, which
+  joins that call or nothing (`Platform.Mobile.NativeCall.join/2`).
+  """
+  @spec rung?(binary(), binary()) :: boolean()
+  def rung?(meeting_id, user_id) when is_binary(meeting_id) and is_binary(user_id) do
+    Repo.exists?(from(r in Ring, where: r.meeting_id == ^meeting_id and r.user_id == ^user_id))
+  end
+
+  def rung?(_meeting_id, _user_id), do: false
 
   @doc """
   Mark the ring declined (CAS on `state = 'ringing'`), report it to the

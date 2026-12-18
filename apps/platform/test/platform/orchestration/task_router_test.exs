@@ -1187,7 +1187,7 @@ defmodule Platform.Orchestration.TaskRouterTest do
       # The three-word ban lets any OTHER guessed cause through ("the agent probably
       # crashed"), so pin the whole sentence, anchored at both ends.
       assert reason =~
-               ~r/\AExecutor never acked the dispatch\. No `task_ack` runtime event received within \d+s of dispatch\. The cause is not known to the router\. Manual intervention required\.\z/
+               ~r/\AExecutor never acked the dispatch\. No `task_ack` runtime event received within \d+s of dispatch\. Delivery: runtime never reported receipt\. The cause is not known to the router\. Manual intervention required\.\z/
 
       assert {:ok, _, _} = DateTime.from_iso8601(stamped.metadata["blocked_reason_at"])
 
@@ -1201,6 +1201,175 @@ defmodule Platform.Orchestration.TaskRouterTest do
 
       # The dependency key is untouched.
       assert stamped.metadata["unmet_dependencies"] == ["dep-one"]
+    end
+
+    test "no-ack path: the park sentence and payload carry the runtime's receipt (GitHub issue #424)",
+         %{task: task, assignee: assignee, stage: stage} do
+      stage
+      |> Ecto.Changeset.change(%{status: "running", started_at: DateTime.utc_now()})
+      |> Platform.Repo.update!()
+
+      {:ok, pid} = TaskRouter.start_link(task_id: task.id, assignee: assignee)
+      :ok = sync_router(task.id)
+
+      attempt =
+        Platform.Repo.one!(
+          from(e in Platform.Orchestration.RuntimeEvent,
+            where:
+              e.task_id == ^task.id and e.event_type == "execution.dispatch_attempt" and
+                e.payload["stage_id"] == ^stage.id,
+            order_by: [desc: e.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert attempt.payload["addressed_runtime"] == assignee.id
+      received_at = ~U[2026-12-17 12:00:00.123456Z]
+
+      {:ok, _} =
+        RuntimeSupervision.record_event(%{
+          task_id: task.id,
+          runtime_id: assignee.id,
+          event_type: "execution.received",
+          occurred_at: received_at,
+          payload: %{
+            "stage_id" => stage.id,
+            "correlation_id" => attempt.payload["correlation_id"]
+          }
+        })
+
+      :ok = sync_router(task.id)
+      # A receipt is not an ack: the alarm is still armed and still fires.
+      assert %{ack_at: nil} = LeaseManager.get(task.id)
+
+      expire_no_ack_deadline!(task.id)
+      send(pid, :check_no_ack)
+      :ok = sync_router(task.id)
+
+      reason = Tasks.get_task_record(task.id).metadata["blocked_reason"]
+
+      assert reason =~
+               "Delivery: runtime received it at 2026-12-17T12:00:00Z but no worker acknowledged."
+
+      space = ExecutionSpace.find_by_task_id(task.id)
+
+      blocker =
+        space.id
+        |> ExecutionSpace.list_messages_with_participants()
+        |> Enum.find(&String.contains?(&1.content, "Executor never acked"))
+
+      assert get_in(blocker.metadata, ["runtime_receipt"]) == "received"
+    end
+
+    test "no-ack path: a delivery rejection is named by its code in the park sentence",
+         %{task: task, assignee: assignee, stage: stage} do
+      stage
+      |> Ecto.Changeset.change(%{status: "running", started_at: DateTime.utc_now()})
+      |> Platform.Repo.update!()
+
+      {:ok, pid} = TaskRouter.start_link(task_id: task.id, assignee: assignee)
+      :ok = sync_router(task.id)
+
+      attempt =
+        Platform.Repo.one!(
+          from(e in Platform.Orchestration.RuntimeEvent,
+            where:
+              e.task_id == ^task.id and e.event_type == "execution.dispatch_attempt" and
+                e.payload["stage_id"] == ^stage.id,
+            order_by: [desc: e.inserted_at],
+            limit: 1
+          )
+        )
+
+      {:ok, _} =
+        RuntimeSupervision.record_event(%{
+          task_id: task.id,
+          runtime_id: assignee.id,
+          event_type: "execution.delivery_rejected",
+          payload: %{
+            "stage_id" => stage.id,
+            "correlation_id" => attempt.payload["correlation_id"],
+            "reason" => "duplicate_in_window"
+          }
+        })
+
+      :ok = sync_router(task.id)
+      expire_no_ack_deadline!(task.id)
+      send(pid, :check_no_ack)
+      :ok = sync_router(task.id)
+
+      reason = Tasks.get_task_record(task.id).metadata["blocked_reason"]
+      assert reason =~ "Delivery: runtime rejected delivery: duplicate_in_window."
+
+      space = ExecutionSpace.find_by_task_id(task.id)
+
+      blocker =
+        space.id
+        |> ExecutionSpace.list_messages_with_participants()
+        |> Enum.find(&String.contains?(&1.content, "Executor never acked"))
+
+      assert get_in(blocker.metadata, ["runtime_receipt"]) == "rejected"
+    end
+
+    test "no-ack path: a receipt followed by a duplicate_in_window rejection reads as received",
+         %{task: task, assignee: assignee, stage: stage} do
+      # The first copy was received; only a second copy was rejected as a
+      # duplicate. The park sentence must carry the received clause, not the
+      # rejection (GitHub issue #424, receipt precedence).
+      stage
+      |> Ecto.Changeset.change(%{status: "running", started_at: DateTime.utc_now()})
+      |> Platform.Repo.update!()
+
+      {:ok, pid} = TaskRouter.start_link(task_id: task.id, assignee: assignee)
+      :ok = sync_router(task.id)
+
+      attempt =
+        Platform.Repo.one!(
+          from(e in Platform.Orchestration.RuntimeEvent,
+            where:
+              e.task_id == ^task.id and e.event_type == "execution.dispatch_attempt" and
+                e.payload["stage_id"] == ^stage.id,
+            order_by: [desc: e.inserted_at],
+            limit: 1
+          )
+        )
+
+      received_at = ~U[2026-12-17 12:00:00.123456Z]
+      correlation = attempt.payload["correlation_id"]
+
+      {:ok, _} =
+        RuntimeSupervision.record_event(%{
+          task_id: task.id,
+          runtime_id: assignee.id,
+          event_type: "execution.received",
+          occurred_at: received_at,
+          payload: %{"stage_id" => stage.id, "correlation_id" => correlation}
+        })
+
+      {:ok, _} =
+        RuntimeSupervision.record_event(%{
+          task_id: task.id,
+          runtime_id: assignee.id,
+          event_type: "execution.delivery_rejected",
+          occurred_at: DateTime.add(received_at, 5, :second),
+          payload: %{
+            "stage_id" => stage.id,
+            "correlation_id" => correlation,
+            "reason" => "duplicate_in_window"
+          }
+        })
+
+      :ok = sync_router(task.id)
+      expire_no_ack_deadline!(task.id)
+      send(pid, :check_no_ack)
+      :ok = sync_router(task.id)
+
+      reason = Tasks.get_task_record(task.id).metadata["blocked_reason"]
+
+      assert reason =~
+               "Delivery: runtime received it at 2026-12-17T12:00:00Z but no worker acknowledged."
+
+      refute reason =~ "duplicate_in_window"
     end
 
     test "safety-net path: stamps blocked_reason independently of the no-ack path",

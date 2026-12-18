@@ -232,6 +232,12 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # the caller (secret files arrive as names only). Only a caller of
     # `file_read/3` knows the ref.
     {"agent_host:file:<id>", :resource},
+    # Task 01a285ef stage 3. `Platform.Agents.StartState.topic/1`, keyed by ONE
+    # agent id. The payload is only `{:agent_start_changed, agent_id}`, no
+    # state and no content: a receiver re-reads the agent through its own
+    # gates. Subscribers are that agent's DM view and the Control Center
+    # rows of agents the viewer can already list.
+    {"agents:start_state:<id>", :resource},
     # Task 01a10322 stage 7. The same rendezvous for `AgentHost.check_auth/2`:
     # "ok" | "rejected" | "unknown" for ONE native agent's API key, never the
     # key. Only a caller of `check_auth/2` knows the ref.

@@ -52,6 +52,10 @@ config :platform, :start_responsibilities_registry, true
 # Usage counts (task 01a1b678 stage 2): how often the batcher flushes, as data.
 config :platform, Platform.Sharing.UsageBatcher, interval_ms: 3_600_000
 
+# A character agent's runtime that has not first connected within this
+# long reads "didn't start" (task 01a285ef stage 3, Platform.Agents.StartState).
+config :platform, Platform.Agents.StartState, start_limit_ms: 180_000
+
 # Scheduled channel deletion (task 019e95ea stage 3): days a
 # deletion-flagged channel is retained (still cancellable) before
 # Platform.Chat.SpacePurger hard-deletes it. Read at sweep time via
@@ -454,6 +458,17 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The meeting's audio helpers (task 01a28136): the virtual-mic skip at join and
+# the "Turn on sound" strap, fetched by js/lib/media_devices.js's
+# `loadMeetingAudio()` when a meeting client mounts. Separate so app.js stays
+# under its byte ceiling (test/no_excalidraw_in_app_bundle_test.mjs).
+config :esbuild,
+  meeting_audio: [
+    args:
+      ~w(js/meeting_audio_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
 # bridge and its capability seam, built SEPARATELY from js/app.js and fetched
 # by js/hooks/voice_tab.js only inside the iOS app with the plugin present.
@@ -604,13 +619,26 @@ config :platform, :host_surface_enforcement, :on
 # Agent friction reports (task 01a1b678 stage 1): the knobs as data. An agent
 # files one report when it hits the same problem `threshold` times within
 # `window_days`, and an install files at most
-# `max_reports_per_install_per_week`. config/runtime.exs overrides each from
-# FRICTION_REPORT_THRESHOLD, FRICTION_REPORT_WINDOW_DAYS and
-# FRICTION_REPORTS_MAX_PER_WEEK outside :test. Read through
-# `Platform.Sharing.friction_settings/0`.
+# `max_reports_per_install_per_week`. A failed tool call the same agent
+# follows with an ok call of the same tool on the same task within
+# `recovery_minutes` is recovered and does not count. A tool failure also
+# reports only once `min_counted` unrecovered occurrences are in the window
+# AND they span `min_distinct_days` UTC days or `min_distinct_agents`
+# agents, so one agent's bad afternoon is not a product bug. The report
+# carries a bucketed recovered-vs-stuck phrase (none / some / most / all
+# recovered) as diagnostics, never a count. config/runtime.exs overrides
+# every knob but `recovery_minutes` from FRICTION_REPORT_THRESHOLD,
+# FRICTION_REPORT_WINDOW_DAYS, FRICTION_REPORTS_MAX_PER_WEEK,
+# FRICTION_REPORT_MIN_COUNTED, FRICTION_REPORT_MIN_DISTINCT_DAYS and
+# FRICTION_REPORT_MIN_DISTINCT_AGENTS outside :test.
+# Read through `Platform.Sharing.friction_settings/0`.
 config :platform, :friction_reports,
   threshold: 3,
   window_days: 7,
-  max_reports_per_install_per_week: 5
+  max_reports_per_install_per_week: 5,
+  recovery_minutes: 10,
+  min_counted: 5,
+  min_distinct_days: 2,
+  min_distinct_agents: 2
 
 import_config "#{config_env()}.exs"

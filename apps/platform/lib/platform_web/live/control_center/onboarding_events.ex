@@ -20,7 +20,15 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
 
   # Onboarding flows that create an ownerless agent, gated like their submit
   # events on :create_ownerless (task 01a1ae4b).
-  @ownerless_flows ~w(external import template create)
+  # Each chooser flow's create path (`Platform.Access.Agents.may_create?/2`).
+  @flow_paths %{
+    "external" => :external,
+    "import" => :import,
+    "template" => :template,
+    "create" => :custom,
+    "federate" => :federate,
+    "native" => :native
+  }
 
   # The role templates live in the Agents context (task 01a1b6ad stage 1) so
   # `Platform.Agents.Character` can resolve a class's template without
@@ -72,9 +80,12 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   # The create paths need agents.manage_all (task 01a1ae4b). The chooser shows
   # them locked to members and sends no event; a forged one keeps the chooser
   # open on the locked cards rather than opening a form the member cannot save.
+  # Every flow that ends in an agent opens only for someone its create
+  # path's gate (`Access.Agents.may_create?/2`) lets through, so a forged
+  # choose never opens a form the submit would refuse.
   def handle("choose_onboarding", %{"flow" => flow}, socket)
-      when flow in @ownerless_flows do
-    if Platform.Access.Agents.may_create_ownerless?(socket.assigns[:access_scope]) do
+      when is_map_key(@flow_paths, flow) do
+    if Platform.Access.Agents.may_create?(socket.assigns[:access_scope], @flow_paths[flow]) do
       choose_flow(flow, socket)
     else
       {:noreply,
@@ -211,6 +222,10 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
           {:error, :org_not_permitted} ->
             {:noreply,
              put_flash(socket, :error, "You can't connect an agent in that organisation.")}
+
+          {:error, :adding_restricted} ->
+            {:noreply,
+             assign(socket, :sheet_refusal, Platform.Access.Agents.add_revoked_message())}
 
           {:error, %Ecto.Changeset{} = changeset} ->
             {:noreply,
