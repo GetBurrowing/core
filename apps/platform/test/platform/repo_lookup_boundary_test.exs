@@ -820,6 +820,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "keyed `slug:`, a `prompt_templates.slug` string column — this is the lookup path actually used, and no UUID type participates in the comparison"},
     {"platform/orchestration/runtime_supervision.ex", :get_by, "RuntimeEvent", 1, :safe_internal,
      "keyed `idempotency_key:`, a string column"},
+    {"platform/orchestration/runtime_supervision.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "`normalize_receipt/2` casts a channel-supplied `correlation_id` with `Platform.UUID.cast/1` (strict 36-character check) and refuses anything else; only the cast value is stored and queried, as jsonb text"},
     # `task_router.ex — get(Platform.Agents.Agent)` was here, recorded as
     # sibling-owned against `resolve_stage_dispatch_assignee/1`. The ADR-0046
     # stack has now landed and member 9 (`66911d50`, "Strip the
@@ -2189,7 +2191,15 @@ defmodule Platform.RepoLookupBoundaryTest do
     # from the approved plan; dispatch_open?/1 reads a stage_id stamped by
     # reserve_dispatch/4 from that same plan (not caller prose). Task/lease
     # row locks use ids from persisted structs, never a boundary UUID string.
-    "platform/orchestration/runtime_supervision.ex" => 10,
+    # 10 -> 11 (GitHub issue #424 receipts): `dispatch_attempt_for/2` pins
+    # `task_id` to the `id` of the `%Task{}` `fetch_task/1` just loaded, and
+    # compares the correlation_id inside the jsonb payload as text, after
+    # `Platform.UUID.cast/1` has accepted it. Nothing there is cast to uuid.
+    # 11 -> 12 (#424 stage 2): `dispatch_receipt_state/3` pins `task_id` and
+    # `runtime_id` (a string column) and a correlation_id read off the latest
+    # persisted dispatch_attempt row; its only caller passes the router's own
+    # task id and the LeaseManager owner. Guarded by `is_binary` clauses.
+    "platform/orchestration/runtime_supervision.ex" => 12,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged
