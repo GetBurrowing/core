@@ -61,6 +61,7 @@ clients/android/scripts/rig/rig.sh gradle testDebugUnitTest
 clients/android/scripts/rig/rig.sh gradle ktlintCheck lintDebug
 clients/android/scripts/rig/rig.sh gradle assembleDebug
 clients/android/scripts/rig/rig.sh emulator-up 35    # or 32 (pre-13 notification path)
+clients/android/scripts/rig/rig.sh emulator-up 35 tablet   # a Pixel Tablet instead of the Pixel 7 (store screenshots)
 clients/android/scripts/rig/rig.sh adb install -r /work/clients/android/android/app/build/outputs/apk/debug/app-debug.apk
 clients/android/scripts/rig/rig.sh adb exec-out screencap -p > shot.png
 clients/android/scripts/rig/rig.sh emulator-down
