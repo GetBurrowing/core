@@ -47,8 +47,12 @@ defmodule Platform.Agents.Character do
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Multi
-  alias Platform.Agents.{Agent, Archetypes, ColorPalette, MemoryContext, RoleTemplates}
+  alias Platform.Access
+  alias Platform.Access.Scope
+  alias Platform.Agents.{Agent, Archetypes, ColorPalette, MemoryContext, NativeAgents}
+  alias Platform.Agents.RoleTemplates
   alias Platform.Chat
+  alias Platform.Federation
   alias Platform.Repo
 
   @files ["SOUL.md", "IDENTITY.md", "TOOLS.md"]
@@ -447,7 +451,9 @@ defmodule Platform.Agents.Character do
     """
   end
 
-  defp file_contents(b) do
+  @doc "The three files' contents, keyed by file name."
+  @spec file_contents(map()) :: %{String.t() => String.t()}
+  def file_contents(b) do
     %{"SOUL.md" => soul_md(b), "IDENTITY.md" => identity_md(b), "TOOLS.md" => tools_md(b)}
   end
 
@@ -458,27 +464,52 @@ defmodule Platform.Agents.Character do
   `IDENTITY.md` and `TOOLS.md`, and open the creator's DM with it, as one
   transaction. If any step fails nothing persists.
 
-  `creator` is the user (anything with an `:id`). `:fail_after` names a step
-  (`:agent`, `:soul`, `:identity`, `:tools`, `:dm`) after which the
-  transaction is forced to fail; it exists so the rollback is testable.
+  `creator` is the user (anything with an `:id`). It is authorized through
+  `Platform.Access.Scope.for_user/1`.
 
-  Returns `{:ok, %{agent: agent, files: %{key => file}, dm: space}}`, or
+  ## How it runs: `:way` (task 01a285ef)
+
+    * `:native` - the install runs it on Claude Code. The runtime is created
+      in the same transaction by `NativeAgents.create/3` (which takes the
+      character and inlines its IDENTITY and SOUL into the instructions
+      file), owned by the creator through `agent_runtimes.owner_user_id`.
+    * `{:native, :metered, model}` - the same, on the install's agent
+      credits with `model` (`NativeAgents.create/3`'s metered usage).
+    * `:federate` - the creator runs it on their own machine. The runtime
+      is provisioned in the same transaction by
+      `Federation.provision_agent_runtime/3`, owned by the creator, with a
+      runtime_id generated server-side; the raw token is returned once as
+      `:token` and never stored.
+    * `:none` (the default) - today's `built_in` row with no runtime and no
+      owner. Only `Access.Agents.may_create_ownerless?/1` may.
+
+  The runtime ways need `Access.Agents.may_add?/1`, checked by
+  `Federation.provision_agent_runtime/3`: a refusal is
+  `{:error, :runtime, :adding_restricted}` (or `:unauthorized` for one who
+  may not federate at all) and writes nothing. `:none` refused is
+  `{:error, :authorize, :unauthorized}`. Ownership lives
+  only on `agent_runtimes`; the agent row has no owner column.
+
+  `:fail_after` names a step (`:agent`, `:soul`, `:identity`, `:tools`,
+  `:dm`) after which the transaction is forced to fail; it exists so the
+  rollback is testable. (`:native` writes the files inside its own step, so
+  only `:agent` and `:dm` apply there.)
+
+  Returns `{:ok, %{agent: agent, files: %{key => file}, dm: space}}`, plus
+  `:runtime` for a runtime way and `:token` for `:federate`, or
   `{:error, step, reason}`.
   """
   def create(attrs, creator, opts \\ []) do
-    with {:ok, b} <- validate(attrs) do
+    with {:ok, b} <- validate(attrs),
+         {:ok, way} <- validate_way(Keyword.get(opts, :way, :none)),
+         :ok <- authorize_way(Scope.for_user(creator), way) do
       b = %{b | n: unique_name(clean_name(b.n))}
       fail_after = Keyword.get(opts, :fail_after)
 
       Multi.new()
-      |> Multi.insert(:agent, Agent.changeset(%Agent{}, agent_attrs(b)))
+      |> bring_up(way, b, creator)
       |> maybe_fail(:agent, fail_after)
-      |> write_file(:soul, "SOUL.md", b)
-      |> maybe_fail(:soul, fail_after)
-      |> write_file(:identity, "IDENTITY.md", b)
-      |> maybe_fail(:identity, fail_after)
-      |> write_file(:tools, "TOOLS.md", b)
-      |> maybe_fail(:tools, fail_after)
+      |> write_files(way, b, fail_after)
       |> Multi.run(:dm, fn _repo, %{agent: agent} ->
         Chat.find_or_create_dm(creator.id, "agent", agent.id)
       end)
@@ -491,15 +522,165 @@ defmodule Platform.Agents.Character do
              agent: r.agent,
              files: %{"SOUL.md" => r.soul, "IDENTITY.md" => r.identity, "TOOLS.md" => r.tools},
              dm: r.dm
-           }}
+           }
+           |> put_runtime(r)}
 
         {:error, step, reason, _} ->
           {:error, step, reason}
       end
     else
+      {:error, :unauthorized} -> {:error, :authorize, :unauthorized}
       {:error, reason} -> {:error, :validate, reason}
     end
   end
+
+  @doc """
+  Give a saved character agent (way `:none`, no runtime) a way to run
+  (task 01a285ef stage 2, the way chooser): `:native`,
+  `{:native, :metered, model}` or `:federate`. The actor becomes its
+  owner. `Federation.provision_agent_runtime/3`'s existing-agent clause is
+  the one gate: `Access.Agents.may_connect?/2` on the agent
+  (`{:error, :unauthorized}`). Connecting is not adding, so the install's
+  "who can add agents" setting does not stop the agent's owner (stage 4). A success is broadcast on
+  `Platform.Agents.StartState.topic/1`.
+
+  Returns `{:ok, %{agent: agent, runtime: runtime}}`, plus `:token` (the
+  raw token, once) for `:federate`, or `{:error, reason}`.
+  """
+  def connect(%Agent{} = agent, %{id: actor_id}, way) when is_binary(actor_id) do
+    case do_connect(agent, actor_id, way) do
+      {:ok, %{agent: connected}} = ok ->
+        # Every open DM and Agents list row of it re-reads its start state.
+        Platform.Agents.StartState.broadcast(connected.id)
+        ok
+
+      error ->
+        error
+    end
+  end
+
+  defp do_connect(agent, actor_id, way) do
+    case validate_way(way) do
+      {:ok, :none} ->
+        {:error, {:invalid, :way}}
+
+      {:ok, :federate} ->
+        case Federation.provision_agent_runtime(
+               Scope.for_user(%{id: actor_id}),
+               agent,
+               %{display_name: agent.name, transport: "websocket"}
+             ) do
+          {:ok, agent, runtime, token} -> {:ok, %{agent: agent, runtime: runtime, token: token}}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, native} ->
+        attrs =
+          case native do
+            :native -> %{harness: "claude_code"}
+            {:native, :metered, model} -> %{usage: :metered, model: model}
+          end
+
+        case NativeAgents.connect(agent, actor_id, attrs) do
+          {:ok, agent, runtime} -> {:ok, %{agent: agent, runtime: runtime}}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc "The ways `create/3` accepts (see its `:way`)."
+  def ways, do: [:native, :federate, :none]
+
+  defp validate_way(way) when way in [:native, :federate, :none], do: {:ok, way}
+
+  defp validate_way({:native, :metered, model} = way) when is_binary(model) and model != "",
+    do: {:ok, way}
+
+  defp validate_way(_), do: {:error, {:invalid, :way}}
+
+  # Members never create ownerless agents: `:none` needs `agents.manage_all`.
+  # A way with a runtime gives the agent an owner, the creator; the install's
+  # add-agents rule (`Access.Agents.may_add?/1`) is enforced once, by
+  # `Federation.provision_agent_runtime/3`, which both runtime ways go
+  # through, and refuses with `{:error, :runtime, :adding_restricted}`.
+  defp authorize_way(scope, :none) do
+    if Access.Agents.may_create_ownerless?(scope), do: :ok, else: {:error, :unauthorized}
+  end
+
+  defp authorize_way(_scope, _runtime_way), do: :ok
+
+  defp bring_up(multi, :none, b, _creator),
+    do: Multi.insert(multi, :agent, Agent.changeset(%Agent{}, agent_attrs(b)))
+
+  defp bring_up(multi, :federate, b, creator) do
+    multi
+    |> Multi.run(:runtime, fn _repo, _ ->
+      case Federation.provision_agent_runtime(
+             Scope.for_user(creator),
+             Map.delete(agent_attrs(b), :model_config),
+             %{display_name: b.n, transport: "websocket"}
+           ) do
+        {:ok, agent, runtime, raw_token} -> {:ok, {agent, runtime, raw_token}}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+    |> Multi.run(:agent, fn _repo, %{runtime: {agent, _, _}} -> {:ok, agent} end)
+  end
+
+  defp bring_up(multi, native, b, creator) do
+    attrs =
+      case native do
+        :native -> %{harness: "claude_code"}
+        {:native, :metered, model} -> %{usage: :metered, model: model}
+      end
+
+    multi
+    |> Multi.run(:runtime, fn _repo, _ ->
+      case NativeAgents.create(creator.id, Map.put(attrs, :character, b),
+             actor: creator.id,
+             path: "character"
+           ) do
+        {:ok, agent, runtime} -> {:ok, {agent, runtime, nil}}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+    |> Multi.run(:agent, fn _repo, %{runtime: {agent, _, _}} -> {:ok, agent} end)
+  end
+
+  # `NativeAgents.create/3` wrote the three files with the runtime's; read
+  # them back so every way returns the same shape.
+  defp write_files(multi, way, _b, _fail_after) when is_tuple(way) or way == :native do
+    Enum.reduce([soul: "SOUL.md", identity: "IDENTITY.md", tools: "TOOLS.md"], multi, fn
+      {step, key}, multi ->
+        Multi.run(multi, step, fn _repo, %{agent: agent} ->
+          case MemoryContext.list_workspace_files(agent.id, keys: [key]) do
+            [file] -> {:ok, file}
+            _ -> {:error, {:missing_file, key}}
+          end
+        end)
+    end)
+  end
+
+  defp write_files(multi, _way, b, fail_after) do
+    multi
+    |> write_file(:soul, "SOUL.md", b)
+    |> maybe_fail(:soul, fail_after)
+    |> write_file(:identity, "IDENTITY.md", b)
+    |> maybe_fail(:identity, fail_after)
+    |> write_file(:tools, "TOOLS.md", b)
+    |> maybe_fail(:tools, fail_after)
+  end
+
+  defp put_runtime(result, %{runtime: {_agent, runtime, nil}}),
+    do: Map.put(result, :runtime, runtime)
+
+  defp put_runtime(result, %{runtime: {_agent, runtime, token}}),
+    do: Map.merge(result, %{runtime: runtime, token: token})
+
+  defp put_runtime(result, _), do: result
 
   @doc """
   Give a character the face its creator uploaded in the builder (stage 2):
@@ -580,6 +761,18 @@ defmodule Platform.Agents.Character do
             end
           end
         end)
+      end)
+      # A native character agent carries IDENTITY and SOUL inlined in its
+      # instructions file; rewrite that copy too, so it is told what was
+      # saved (a no-op for an agent this install does not run).
+      |> Multi.run(:instructions, fn _repo, _ ->
+        case NativeAgents.reinline_character(
+               agent,
+               Map.take(contents, ["IDENTITY.md", "SOUL.md"])
+             ) do
+          :ok -> {:ok, :ok}
+          {:error, reason} -> {:error, reason}
+        end
       end)
       |> Multi.update(:agent, Agent.changeset(agent, update_attrs(agent, b0, b)))
       |> Repo.transaction()
@@ -706,7 +899,12 @@ defmodule Platform.Agents.Character do
       else: name
   end
 
-  defp agent_attrs(b) do
+  @doc """
+  The agent row a character becomes: slug, name, colour, the class's model
+  and tools (with `"toolkit"`) and `metadata["character"]`.
+  """
+  @spec agent_attrs(map()) :: map()
+  def agent_attrs(b) do
     a = Archetypes.fetch(b.cls)
     template = RoleTemplates.get(a.template)
 

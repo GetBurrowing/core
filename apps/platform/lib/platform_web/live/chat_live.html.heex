@@ -190,6 +190,15 @@
           goal_panel={@goal_panel}
           details_panel={@details_panel}
           listening_eye={@listening_eye}
+          agent_start={@agent_start}
+        />
+
+        <%!-- A character agent's DM before it answers (task 01a285ef stage 3):
+           the status line, and its role=status region from load. --%>
+        <PlatformWeb.ChatLive.Partials.AgentStart.header
+          :if={!@embedded}
+          agent_start={@agent_start}
+          said={@agent_start_said}
         />
 
         <div
@@ -477,7 +486,19 @@
             agent_busy={@agent_busy}
           />
 
+          <%!-- No composer before a runtime connects (task 01a285ef stage 3):
+             the input is absent, not disabled; the line takes its place. --%>
+          <PlatformWeb.ChatLive.Partials.AgentStart.composer_line
+            :if={
+              @active_space && @agent_start &&
+                Platform.Agents.StartState.blocks_composer?(@agent_start.state)
+            }
+            agent_start={@agent_start}
+          />
           <.composer
+            :if={
+              !(@agent_start && Platform.Agents.StartState.blocks_composer?(@agent_start.state))
+            }
             active_space={@active_space}
             compose_form={@compose_form}
             current_participant={@current_participant}

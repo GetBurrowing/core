@@ -808,6 +808,7 @@ defmodule PlatformWeb.ChatLive do
       |> CanvasHooks.attach()
       |> Extensions.attach_live_hooks()
       |> AgentsSheetHooks.attach()
+      |> PlatformWeb.ChatLive.AgentStartHooks.attach()
       # The Members sheet's open flag and its component messages (task
       # 01a1557a-8f80 stage 3); `MembersComponent` renders it.
       |> PlatformWeb.ChatLive.MembersSheetHooks.attach()
@@ -938,6 +939,7 @@ defmodule PlatformWeb.ChatLive do
         |> PinHooks.load_for_space(space.id)
         |> CanvasHooks.load_for_space(space.id)
         |> AgentsSheetHooks.resolve_for_space(space.id, participants)
+        |> PlatformWeb.ChatLive.AgentStartHooks.resolve_for_space(space, participants)
         |> clear_unread(space.id)
     end
   end
@@ -1154,6 +1156,10 @@ defmodule PlatformWeb.ChatLive do
        |> span(:pins, &PinHooks.load_for_space(&1, space.id))
        |> span(:canvases, &CanvasHooks.load_for_space(&1, space.id))
        |> span(:agents_sheet, &AgentsSheetHooks.resolve_for_space(&1, space.id, participants))
+       |> span(
+         :agent_start,
+         &PlatformWeb.ChatLive.AgentStartHooks.resolve_for_space(&1, space, participants)
+       )
        |> assign(:channels, channels)
        |> assign(:archived_channels, archived_channels)
        |> assign(:restricted_channel_ids, restricted_channel_ids)
