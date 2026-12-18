@@ -94,6 +94,43 @@ final class TabBarUITests: XCTestCase {
         return app
     }
 
+    /// The longest an in-fixture navigation may take to settle: the hard cap
+    /// on the first committed page that stalls (WebLoadRecovery.Config
+    /// finishHardCaps[0], 15 s; finishBounds[0], 10 s, is the earlier bound
+    /// for a page that stops progressing), then one re-issue of that page
+    /// (backoff[0], 0.5 s, plus the re-issued load's hard cap
+    /// finishHardCaps[1], 8 s): 23.5 s, rounded up to 25 s. Kept inside
+    /// launch()'s 30 s shownTimeout.
+    private let navigationSettledTimeout: TimeInterval = 25
+
+    /// Taps an in-fixture link and waits for the NEW page to settle (task
+    /// 01a28836). Run 1 of 01a285d6 stage 2 settled its launch under host
+    /// load and then failed at the bare 10 s wait for `mode: silent`: the
+    /// text wait could not tell a page that never finished loading from one
+    /// that finished and was not read. So this waits on the native
+    /// `settled: ` line whose `page=` suffix names the page the link loads
+    /// (the old page's line stays on screen until the new document commits,
+    /// so an unfiltered wait would pass on it), asserts the page reached its
+    /// `#ready` line, and only then checks the mode text on the settled page.
+    /// "never settled" is a load stall; "settled but mode text absent" is a
+    /// different fault, such as the accessibility server not answering, which
+    /// this names but does not cure.
+    private func navigate(_ link: String, page: String, expect modeText: String, _ app: XCUIApplication) {
+        app.webViews.links[link].tap()
+        let stamps = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'settled: '"))
+        let settled = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH 'settled: ' AND label ENDSWITH %@", "page=\(page)")
+        ).firstMatch
+        guard settled.waitForExistence(timeout: navigationSettledTimeout) else {
+            let last = stamps.firstMatch.exists ? stamps.firstMatch.label : "none"
+            XCTFail("settled: \(page) never settled after tapping \(link); last settled line: \(last)")
+            return
+        }
+        let label = settled.label
+        XCTAssertTrue(label.hasPrefix("settled: ready: plugin: "), "\(page) settled without its ready line: \(label)")
+        XCTAssertTrue(app.webViews.staticTexts[modeText].exists, "\(modeText) absent on the settled page: \(label)")
+    }
+
     override func tearDown() {
         if (testRun?.failureCount ?? 0) > 0 {
             note("transition-failure-hierarchy", XCUIApplication().debugDescription)
@@ -360,13 +397,11 @@ final class TabBarUITests: XCTestCase {
 
         // A new document that sends no state hides the bar after didFinish
         // plus the grace; one that does keeps it.
-        app.webViews.links["Silent page"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: silent"].waitForExistence(timeout: 10))
+        navigate("Silent page", page: "mode=silent", expect: "mode: silent", app)
         XCTAssertTrue(gone(bar, timeout: 10), "a document with no state hides the bar")
         send("Chat, dot on", app)
         XCTAssertTrue(ready(bar, timeout: 5))
-        app.webViews.links["Stateful page"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: auto"].waitForExistence(timeout: 10))
+        navigate("Stateful page", page: "mode=auto", expect: "mode: auto", app)
         rendered(["selected=inbox", "hidden=false"], app)
         sleep(5)
         XCTAssertEqual(bar.buttons.count, tabs.count, "a document that sends a state keeps the bar")
@@ -508,8 +543,7 @@ final class TabBarUITests: XCTestCase {
     private var adaptiveStyle = true
 
     private func backdrop(_ colour: String, _ app: XCUIApplication, _ bar: XCUIElement) {
-        app.webViews.links["Backdrop \(colour)"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: buttons backdrop=\(colour)"].waitForExistence(timeout: 10))
+        navigate("Backdrop \(colour)", page: "backdrop=\(colour)", expect: "mode: buttons backdrop=\(colour)", app)
         XCTAssertTrue(bar.waitForExistence(timeout: 10))
         // Option 1 (task 01a174e8 stage 3): the bar takes the style of the
         // content behind it, whatever the page's scheme.
