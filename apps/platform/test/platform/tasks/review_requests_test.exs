@@ -716,9 +716,9 @@ defmodule Platform.Tasks.ReviewRequestsTest do
       assert requested_by(ctx, other.id) == "Requesting Human"
     end
 
-    test "a valid-but-absent UUID returns the raw id", ctx do
+    test "a valid-but-absent UUID renders as \"an agent\", never the raw id", ctx do
       absent = Ecto.UUID.generate()
-      assert requested_by(ctx, absent) == absent
+      assert requested_by(ctx, absent) == "an agent"
     end
   end
 

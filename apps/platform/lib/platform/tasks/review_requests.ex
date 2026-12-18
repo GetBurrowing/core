@@ -737,9 +737,22 @@ defmodule Platform.Tasks.ReviewRequests do
   defp sponsor_user_id(%{sponsor_user_id: uid}) when is_binary(uid), do: {:user, uid}
   defp sponsor_user_id(_), do: :skip
 
-  # Best-effort human-readable name for whoever submitted the request: a user's
-  # name/email, else an agent's name/slug, else the raw id. Handles nil.
-  #
+  @doc """
+  Human-readable name for whoever submitted a review request.
+
+  The ONE resolver shared by the sponsor's Inbox row ("Requested by …") and
+  the task-detail Pending Review card ("Submitted by …"). Resolution order:
+
+    * a user → `name`, else `email`, else `"a member"`
+    * an agent (by UUID, or by slug) → `name`, else `slug`
+    * the literal `"agent"` (what the tool surface stores when it has no
+      agent id) → `"an agent"`
+    * an unresolved UUID (a deleted agent or user) → `"an agent"` — never
+      the raw id, which is noise to a human
+    * any other unresolved string (e.g. `"system:auto"`) → returned unchanged
+    * `nil` → `"Unknown"`
+  """
+  @spec requester_display_name(term()) :: String.t()
   # Both arms are now TOTAL, so this carries no `rescue`. It used to end in a
   # bare `rescue _ -> submitted_by`, and that clause was not merely defensive:
   # `submitted_by` at an agent boundary is an agent slug or "system" /
@@ -749,22 +762,28 @@ defmodule Platform.Tasks.ReviewRequests do
   # higgins" rather than the agent's display name — a behaviour bug the rescue
   # hid, not just a crash it absorbed. Guarding the arm is what makes the slug
   # branch reachable at all. (Task 019fa129 stage 5.)
-  defp requester_display_name(nil), do: "Unknown"
+  def requester_display_name(nil), do: "Unknown"
 
-  defp requester_display_name(submitted_by) when is_binary(submitted_by) do
+  def requester_display_name(submitted_by) when is_binary(submitted_by) do
     cond do
       user = Accounts.get_user(submitted_by) ->
-        user.name || user.email || submitted_by
+        user.name || user.email || "a member"
 
       agent = fetch_agent_for_display(submitted_by) ->
-        agent.name || agent.slug || submitted_by
+        agent.name || agent.slug
+
+      submitted_by == "agent" ->
+        "an agent"
+
+      Platform.UUID.valid?(submitted_by) ->
+        "an agent"
 
       true ->
         submitted_by
     end
   end
 
-  defp requester_display_name(submitted_by), do: to_string(submitted_by)
+  def requester_display_name(submitted_by), do: to_string(submitted_by)
 
   # Mirrors the SHAPE of `Platform.Agents.Orchestration.fetch_agent/1` — UUID
   # branch, then a `slug:` fallback — but the predicate is `Platform.UUID.valid?/1`,

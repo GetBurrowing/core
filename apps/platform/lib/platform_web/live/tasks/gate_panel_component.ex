@@ -102,7 +102,8 @@ defmodule PlatformWeb.Tasks.GatePanelComponent do
      |> assign(:gate_feedback_text, %{})
      |> assign(:gate_feedback_error, %{})
      |> assign(:gate_superseded_expanded, false)
-     |> assign(:gate_canvas, nil)}
+     |> assign(:gate_canvas, nil)
+     |> assign(:gate_submitter_names, %{})}
   end
 
   @impl true
@@ -114,13 +115,31 @@ defmodule PlatformWeb.Tasks.GatePanelComponent do
   end
 
   def update(assigns, socket) do
-    socket = assign(socket, assigns)
+    socket =
+      socket
+      |> assign(assigns)
+      |> assign_submitter_names()
 
     # Keep an already-open review canvas pointing at the freshest struct
     # when the review set is reloaded; drop it if the reload removed it.
     # This is the logic that used to live in the shell's
     # `reload_selected_task/1`.
     {:ok, assign(socket, :gate_canvas, refresh_open_canvas(socket))}
+  end
+
+  # Resolve each distinct submitter ONCE per update, not per card in the
+  # template. Shares `ReviewRequests.requester_display_name/1` with the
+  # sponsor's Inbox row, so the card and the Inbox never disagree and
+  # neither prints a raw id.
+  defp assign_submitter_names(socket) do
+    names =
+      (socket.assigns[:pending_reviews] || [])
+      |> Enum.map(& &1.submitted_by)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Map.new(&{&1, ReviewRequests.requester_display_name(&1)})
+
+    assign(socket, :gate_submitter_names, names)
   end
 
   defp refresh_open_canvas(socket) do
@@ -145,11 +164,12 @@ defmodule PlatformWeb.Tasks.GatePanelComponent do
 
         <div
           :for={review <- @pending_reviews}
+          data-role="pending-review"
           class="rounded-box border border-warning bg-warning/5 p-3 space-y-3"
         >
           <div class="flex items-center justify-between text-xs text-subtle">
             <span :if={review.submitted_by}>
-              Submitted by {review.submitted_by}
+              Submitted by {Map.get(@gate_submitter_names, review.submitted_by)}
             </span>
             <span>{Calendar.strftime(review.inserted_at, "%b %d, %H:%M")}</span>
           </div>
