@@ -35,15 +35,36 @@ defmodule Platform.Sharing.Friction do
 
   ## Threshold, window, rate limit
 
-  Each occurrence is one `sharing_friction_events` row. When the count of
-  unrecovered occurrences of a fingerprint within the last `window_days` reaches `threshold`
-  (`Platform.Sharing.friction_settings/0`), the occurrence is submitted
-  through `Platform.Feedback.Submission.submit/2`, which scrubs it
+  Each occurrence is one `sharing_friction_events` row. The knobs are
+  `Platform.Sharing.friction_settings/0`. Within the last `window_days`, the
+  COUNTED occurrences of a fingerprint are those not recovered (above):
+
+    * `question`: reports when the count reaches `threshold`.
+    * `tool_failure`: reports when the counted occurrences reach both
+      `threshold` and `min_counted`, AND they are spread: they fall on at
+      least `min_distinct_days` distinct UTC days, OR they come from at least
+      `min_distinct_agents` distinct agents. One agent failing five times in
+      one afternoon is that agent's problem, not the product's.
+
+  Anything short of that is `:below_threshold`. A reporting occurrence is
+  submitted through `Platform.Feedback.Submission.submit/2`, which scrubs it
   (`Platform.Feedback.Redaction`) and dedupes it on the `feedback_submissions`
   fingerprint. The report text depends only on the fingerprint and the
-  settings, never on the running count, so the 4th and later occurrences map
-  to the same submission fingerprint and come back `duplicate`: one issue,
-  ever, per problem.
+  settings, never on the running count, so later occurrences map to the same
+  submission fingerprint and come back `duplicate`: one issue, ever, per
+  problem. The text renders `threshold`, which stays true because a
+  tool-failure report needs at least `min_counted` as well.
+
+  ## Recovered-vs-stuck bucket
+
+  A `tool_failure` report also says how often agents got past the failure,
+  over ALL its in-window occurrences (recovered / total), as a fixed phrase
+  with no count: `none recovered`, `some recovered within N min`, `most
+  recovered within N min` (more than half) or `all recovered within N min`,
+  where N is `recovery_minutes`. The phrase goes in the submission's
+  `diagnostics` (scope `tool_call`), which reaches the issue body but is
+  outside `Platform.Feedback.Submission.fingerprint/1`, so a report whose
+  bucket has moved still dedupes onto the first one's issue.
 
   An install files at most `max_reports_per_install_per_week` NEW reports in
   any 7 days. A fingerprint that already filed is not held back by the cap,
@@ -234,33 +255,60 @@ defmodule Platform.Sharing.Friction do
         from(e in FrictionEvent,
           where:
             e.fingerprint == ^fingerprint and e.occurred_at > ^since and e.occurred_at <= ^now,
-          select: e.tool_call_id
+          select: {e.tool_call_id, e.agent_id, e.occurred_at}
         )
       )
 
-    count = length(in_window) - recovered_count(kind, in_window, settings)
+    recovered = recovered_ids(kind, in_window, settings)
+    counted = Enum.reject(in_window, fn {id, _, _} -> MapSet.member?(recovered, id) end)
 
-    if count < settings.threshold,
-      do: {:ok, :below_threshold},
-      else: report(kind, subject, fingerprint, agent, settings, now)
+    if reportable?(kind, counted, settings) do
+      bucket = recovery_bucket(length(in_window) - length(counted), length(in_window))
+      report(kind, subject, fingerprint, agent, settings, bucket, now)
+    else
+      {:ok, :below_threshold}
+    end
   end
 
   # A failure the agent recovered from is not friction. The ledger owns the
   # match (`ToolCallLedger.recovered_ids/2`); this only subtracts its ids.
-  defp recovered_count("tool_failure", tool_call_ids, settings) do
-    recovered = ToolCallLedger.recovered_ids(tool_call_ids, settings.recovery_minutes)
-    Enum.count(tool_call_ids, &MapSet.member?(recovered, &1))
+  defp recovered_ids("tool_failure", in_window, settings) do
+    in_window
+    |> Enum.map(fn {id, _, _} -> id end)
+    |> ToolCallLedger.recovered_ids(settings.recovery_minutes)
   end
 
-  defp recovered_count(_kind, _tool_call_ids, _settings), do: 0
+  defp recovered_ids(_kind, _in_window, _settings), do: MapSet.new()
 
-  defp report(kind, subject, fingerprint, agent, settings, now) do
+  defp reportable?("tool_failure", counted, settings) do
+    length(counted) >= max(settings.threshold, settings.min_counted) and
+      (distinct(counted, fn {_, _, at} -> DateTime.to_date(at) end) >=
+         settings.min_distinct_days or
+         distinct(counted, fn {_, agent_id, _} -> agent_id end) >= settings.min_distinct_agents)
+  end
+
+  defp reportable?(_kind, counted, settings), do: length(counted) >= settings.threshold
+
+  defp distinct(events, key), do: events |> Enum.map(key) |> Enum.uniq() |> length()
+
+  # Recovered / total as a fixed phrase, never a count.
+  defp recovery_bucket(0, _total), do: :none
+  defp recovery_bucket(total, total), do: :all
+  defp recovery_bucket(recovered, total) when recovered * 2 > total, do: :most
+  defp recovery_bucket(_recovered, _total), do: :some
+
+  defp report(kind, subject, fingerprint, agent, settings, bucket, now) do
     if not filed?(fingerprint) and
          filed_since(DateTime.add(now, -@week_seconds, :second)) >=
            settings.max_reports_per_install_per_week do
       record_outcome(fingerprint, kind, :rate_limited, nil, nil)
     else
-      case Submission.submit(report_args(kind, subject, settings), %{
+      args =
+        kind
+        |> report_args(subject, settings)
+        |> put_bucket(kind, bucket, settings)
+
+      case Submission.submit(args, %{
              agent_id: agent.id,
              slug: agent.slug
            }) do
@@ -305,6 +353,23 @@ defmodule Platform.Sharing.Friction do
       "version_environment" => "Filed automatically by agent friction reports."
     }
   end
+
+  # Diagnostics are outside `Submission.fingerprint/1`, so the bucket never
+  # changes which issue a report dedupes onto. It must never move into a
+  # fingerprinted text field.
+  defp put_bucket(args, "tool_failure", bucket, settings) do
+    Map.put(args, "diagnostics", %{
+      "include" => true,
+      "scope" => "tool_call",
+      "content" =>
+        "Of the failures in the window, #{bucket_phrase(bucket, settings.recovery_minutes)} (an ok call of the same tool by the same agent on the same task)."
+    })
+  end
+
+  defp put_bucket(args, _kind, _bucket, _settings), do: args
+
+  defp bucket_phrase(:none, _minutes), do: "none recovered"
+  defp bucket_phrase(bucket, minutes), do: "#{bucket} recovered within #{minutes} min"
 
   defp filed?(fingerprint) do
     Repo.exists?(

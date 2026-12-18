@@ -22,6 +22,13 @@ defmodule Platform.Sharing.FrictionTest do
 
   @broker Platform.Feedback.GithubPublisher.Broker
 
+  # Pinned from unmodified origin/main (5b3e5121e): the submission
+  # fingerprint of the stage_list:no_current_plan report under threshold 3,
+  # window 7, and the friction event fingerprint of that subject. Literals,
+  # never recomputed: a change to either means existing issues stop deduping.
+  @pinned_submission_fp "36654068047d9bf8388e27edcea6e902c8597d2456ae994a870eb5152776567d"
+  @pinned_event_fp "cb171532174c9db6216e47949b82799bd989d19fb0822ac56079e20cf20f651f"
+
   setup do
     saved =
       for key <- [:feedback_policy, :feedback_rate_limits, :friction_reports],
@@ -39,10 +46,15 @@ defmodule Platform.Sharing.FrictionTest do
     Application.put_env(:platform, :feedback_policy, "quarantined")
     Application.put_env(:platform, :feedback_rate_limits, per_actor: 50, per_installation: 50)
 
+    # Most cases here file from 3 same-day failures by one agent, so they
+    # set the spread knobs explicitly; "the spread rule" runs on the defaults.
     Application.put_env(:platform, :friction_reports,
       threshold: 3,
       window_days: 7,
-      max_reports_per_install_per_week: 2
+      max_reports_per_install_per_week: 2,
+      min_counted: 3,
+      min_distinct_days: 1,
+      min_distinct_agents: 1
     )
 
     {:ok, _} = Sharing.set(:friction_reports, true, :system)
@@ -372,6 +384,177 @@ defmodule Platform.Sharing.FrictionTest do
                ToolArguments.dispatch("task_get", args, Map.put(ctx, :tool_call_id, call_id))
 
       assert [%FrictionEvent{tool_call_id: ^call_id}] = Repo.all(FrictionEvent)
+    end
+  end
+
+  describe "the spread rule and the recovery bucket (default knobs)" do
+    setup do
+      Application.put_env(:platform, :friction_reports,
+        threshold: 3,
+        window_days: 7,
+        max_reports_per_install_per_week: 5
+      )
+
+      day0 = DateTime.new!(Date.add(Date.utc_today(), -2), ~T[10:00:00.000000], "Etc/UTC")
+      %{day0: day0, day1: DateTime.add(day0, 86_400, :second)}
+    end
+
+    # A refusal the agent never got past: its event and its error ledger row,
+    # no ok call after it.
+    defp stuck(ctx, agent, at) do
+      call_id = Platform.Types.UUIDv7.generate()
+
+      outcome =
+        fail(Map.put(ctx, :tool_call_id, call_id), "stage_list", %{code: :no_current_plan},
+          now: at
+        )
+
+      ledger_row(call_id, agent.id, "stage_list", "error", nil, at)
+      outcome
+    end
+
+    defp minutes(at, n), do: DateTime.add(at, n * 60, :second)
+
+    defp other_agent do
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "friction-other-#{System.unique_integer([:positive])}",
+        name: "Other friction agent",
+        status: "active"
+      })
+      |> Repo.insert!()
+    end
+
+    defp diagnostics_content(body), do: get_in(body, ["submission", "diagnostics", "content"])
+
+    test "5 stuck failures over 2 days file one report saying none recovered, naming nobody",
+         %{ctx: ctx, agent: agent, day0: day0, day1: day1} do
+      times = [day0, minutes(day0, 30), minutes(day0, 60), day1, minutes(day1, 30)]
+
+      assert Enum.map(times, &stuck(ctx, agent, &1)) ==
+               List.duplicate(:below_threshold, 4) ++ [:filed]
+
+      assert [body] = posts()
+      submission = body["submission"]
+
+      assert submission["diagnostics"]["scope"] == "tool_call"
+      assert diagnostics_content(body) =~ "none recovered"
+
+      {:ok, hostname} = :inet.gethostname()
+
+      identifiers =
+        [agent.id, agent.slug, agent.name, to_string(hostname)] ++
+          Enum.filter(
+            [body["installation"], Platform.Feedback.GithubPublisher.config(:installation_label)],
+            &is_binary/1
+          )
+
+      text =
+        Enum.map_join(
+          ["title", "observed_behavior", "expected_behavior", "version_environment"],
+          "\n",
+          &submission[&1]
+        ) <> "\n" <> diagnostics_content(body)
+
+      for id <- identifiers, do: refute(text =~ id, "issue text carries #{inspect(id)}")
+    end
+
+    test "the fingerprints of an existing subject are unchanged (pinned literals)",
+         %{ctx: ctx, agent: agent, day0: day0, day1: day1} do
+      for at <- [day0, minutes(day0, 30), minutes(day0, 60), day1, minutes(day1, 30)],
+          do: stuck(ctx, agent, at)
+
+      assert [body] = posts()
+      assert body["fingerprint"] == @pinned_submission_fp
+
+      {:ok, sanitized, _} = Platform.Feedback.Submission.normalize(body["submission"])
+      assert Platform.Feedback.Submission.fingerprint(sanitized) == @pinned_submission_fp
+
+      assert Repo.all(from(e in FrictionEvent, distinct: true, select: e.fingerprint)) ==
+               [@pinned_event_fp]
+    end
+
+    test "5 failures on one day by one agent file nothing", %{ctx: ctx, agent: agent, day0: day0} do
+      outcomes = for i <- 0..4, do: stuck(ctx, agent, minutes(day0, i * 20))
+      assert outcomes == List.duplicate(:below_threshold, 5)
+      assert posts() == []
+      assert Repo.aggregate(FrictionReport, :count) == 0
+    end
+
+    test "5 failures on one day by two agents file a report",
+         %{ctx: ctx, agent: agent, day0: day0} do
+      other = other_agent()
+
+      outcomes =
+        for i <- 0..4 do
+          {c, a} = if rem(i, 2) == 0, do: {ctx, agent}, else: {%{agent: other}, other}
+          stuck(c, a, minutes(day0, i * 20))
+        end
+
+      assert outcomes == List.duplicate(:below_threshold, 4) ++ [:filed]
+      assert [_] = posts()
+    end
+
+    test "recovered failures do not count toward min_counted; the bucket reads some",
+         %{ctx: ctx, agent: agent, day0: day0, day1: day1} do
+      # 3 recovered refusals and 4 stuck failures over two days: 4 counted.
+      recovered = for i <- 0..2, do: refusal(ctx, agent, minutes(day0, i * 20), [])
+
+      stuck_four =
+        for at <- [minutes(day0, 120), minutes(day0, 140), day1, minutes(day1, 20)],
+            do: stuck(ctx, agent, at)
+
+      assert recovered ++ stuck_four == List.duplicate(:below_threshold, 7)
+      assert posts() == []
+
+      # The 5th stuck one qualifies; 3 of 8 recovered is some.
+      assert stuck(ctx, agent, minutes(day1, 40)) == :filed
+      assert [body] = posts()
+      assert diagnostics_content(body) =~ "some recovered within 10 min"
+      refute diagnostics_content(body) =~ "most"
+    end
+
+    test "more than half recovered reads most", %{ctx: ctx, agent: agent, day0: day0, day1: day1} do
+      for i <- 0..5, do: refusal(ctx, agent, minutes(day0, i * 20), [])
+
+      outcomes =
+        for at <- [
+              minutes(day0, 200),
+              minutes(day0, 220),
+              day1,
+              minutes(day1, 20),
+              minutes(day1, 40)
+            ],
+            do: stuck(ctx, agent, at)
+
+      assert List.last(outcomes) == :filed
+      assert [body] = posts()
+      # 6 of 11 recovered.
+      assert diagnostics_content(body) =~ "most recovered within 10 min"
+    end
+
+    test "a later report with a different bucket dedupes onto the same fingerprint",
+         %{ctx: ctx, agent: agent, day0: day0, day1: day1} do
+      for at <- [day0, minutes(day0, 30), minutes(day0, 60), day1, minutes(day1, 30)],
+          do: stuck(ctx, agent, at)
+
+      assert [first] = posts()
+      assert diagnostics_content(first) =~ "none recovered"
+
+      # Two recovered refusals: by the second, 1 of 7 is recovered (some),
+      # and it still dedupes onto the first issue.
+      assert refusal(ctx, agent, minutes(day1, 60), []) == :deduped
+      assert refusal(ctx, agent, minutes(day1, 80), []) == :deduped
+      assert posts() == []
+
+      # Make the broker see the next one: it carries the same fingerprint
+      # with the new bucket.
+      Repo.delete_all(Platform.Feedback.SubmissionRecord)
+      assert stuck(ctx, agent, minutes(day1, 100)) == :filed
+      assert [again] = posts()
+      assert again["fingerprint"] == first["fingerprint"]
+      assert again["fingerprint"] == @pinned_submission_fp
+      assert diagnostics_content(again) =~ "some recovered within 10 min"
     end
   end
 end

@@ -283,7 +283,10 @@ defmodule Platform.Sharing do
     threshold: 3,
     window_days: 7,
     max_reports_per_install_per_week: 5,
-    recovery_minutes: 10
+    recovery_minutes: 10,
+    min_counted: 5,
+    min_distinct_days: 2,
+    min_distinct_agents: 2
   ]
 
   @doc """
@@ -292,14 +295,19 @@ defmodule Platform.Sharing do
   an install files at most `max_reports_per_install_per_week`. A failed tool
   call followed by an `ok` call of the same tool, by the same agent on the
   same task, within `recovery_minutes` is recovered and does not count
-  (`Platform.Sharing.Friction`). A missing or non-positive value falls back
-  to the default (3, 7, 5, 10).
+  (`Platform.Sharing.Friction`). A tool failure also needs `min_counted`
+  unrecovered occurrences, spread over `min_distinct_days` UTC days or
+  `min_distinct_agents` agents. A missing or non-positive value falls back
+  to the default (3, 7, 5, 10, 5, 2, 2).
   """
   @spec friction_settings() :: %{
           threshold: pos_integer(),
           window_days: pos_integer(),
           max_reports_per_install_per_week: pos_integer(),
-          recovery_minutes: pos_integer()
+          recovery_minutes: pos_integer(),
+          min_counted: pos_integer(),
+          min_distinct_days: pos_integer(),
+          min_distinct_agents: pos_integer()
         }
   def friction_settings do
     configured = Application.get_env(:platform, :friction_reports, [])

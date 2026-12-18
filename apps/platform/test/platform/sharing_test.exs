@@ -256,13 +256,16 @@ defmodule Platform.SharingTest do
   end
 
   describe "friction_settings/0" do
-    test "defaults are 3 in 7 days, 5 per install per week, 10 minutes to recover" do
+    test "defaults are 3 in 7 days, 5 per install per week, 10 minutes to recover, 5 counted over 2 days or 2 agents" do
       assert Sharing.friction_settings() ==
                %{
                  threshold: 3,
                  window_days: 7,
                  max_reports_per_install_per_week: 5,
-                 recovery_minutes: 10
+                 recovery_minutes: 10,
+                 min_counted: 5,
+                 min_distinct_days: 2,
+                 min_distinct_agents: 2
                }
     end
 
@@ -270,7 +273,9 @@ defmodule Platform.SharingTest do
       Application.put_env(:platform, :friction_reports,
         threshold: 4,
         window_days: 0,
-        max_reports_per_install_per_week: 2
+        max_reports_per_install_per_week: 2,
+        min_counted: -1,
+        min_distinct_days: 3
       )
 
       assert Sharing.friction_settings() ==
@@ -278,7 +283,10 @@ defmodule Platform.SharingTest do
                  threshold: 4,
                  window_days: 7,
                  max_reports_per_install_per_week: 2,
-                 recovery_minutes: 10
+                 recovery_minutes: 10,
+                 min_counted: 5,
+                 min_distinct_days: 3,
+                 min_distinct_agents: 2
                }
     end
   end
