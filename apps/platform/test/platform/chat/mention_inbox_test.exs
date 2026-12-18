@@ -112,7 +112,7 @@ defmodule Platform.Chat.MentionInboxTest do
       assert row.source_type == "chat_message"
       assert row.source_id == msg.id
       assert row.title == "@Mention from Alice in #General"
-      assert row.body == "@[Bob] please review"
+      assert row.body == "@Bob please review"
       assert row.url == "/chat/#{space.slug}?message=#{msg.id}"
 
       assert_receive {:inbox_item_added, %Item{id: id, user_id: user_id}}
@@ -123,7 +123,7 @@ defmodule Platform.Chat.MentionInboxTest do
       assert inbox_rows(alice.id) == []
     end
 
-    test "body is sliced to the first 200 characters" do
+    test "body is rendered, then cut at a word boundary" do
       alice = create_user!("Alice")
       bob = create_user!("Bob")
 
@@ -142,8 +142,7 @@ defmodule Platform.Chat.MentionInboxTest do
         })
 
       [row] = inbox_rows(bob.id)
-      assert row.body == String.slice(long, 0, 200)
-      assert String.length(row.body) == 200
+      assert row.body == "@Bob…"
     end
 
     test "reaches the producer through post_message_with_attachments/3 as well" do
@@ -173,6 +172,172 @@ defmodule Platform.Chat.MentionInboxTest do
         )
 
       assert length(inbox_rows(bob.id)) == 1
+    end
+  end
+
+  # ── Body is the plain-text preview push uses (task 01a28803 stage 1) ──────
+  #
+  # The row body used to be the first 200 raw characters, so the Inbox showed
+  # `@[Bob]` tokens and a cut could end inside one. Expected strings are
+  # literals, never computed through the function under test.
+
+  describe "mention row body" do
+    defp post_as!(space_id, participant_id, content) do
+      {:ok, msg} =
+        Chat.post_message(%{
+          space_id: space_id,
+          participant_id: participant_id,
+          content_type: "text",
+          content: content
+        })
+
+      msg
+    end
+
+    test "a user mention renders as plain @Name" do
+      alice = create_user!("Alice")
+      bob = create_user!("Bob")
+      space = create_space("channel")
+      alice_p = add_user(space.id, alice, "Alice")
+      _bob_p = add_user(space.id, bob, "Bob")
+
+      post_as!(space.id, alice_p.id, "@[Bob] the printer needs paper")
+
+      [row] = inbox_rows(bob.id)
+      assert row.body == "@Bob the printer needs paper"
+    end
+
+    test "an agent mention in the text renders as plain @Name too" do
+      alice = create_user!("Alice")
+      bob = create_user!("Bob")
+      space = create_space("channel")
+      alice_p = add_user(space.id, alice, "Alice")
+      _bob_p = add_user(space.id, bob, "Bob")
+      _scout_p = add_agent(space.id, "Scout")
+
+      post_as!(space.id, alice_p.id, "@[Bob] can you ask @[Scout] about it")
+
+      [row] = inbox_rows(bob.id)
+      assert row.body == "@Bob can you ask @Scout about it"
+    end
+
+    test "an agent-authored mention renders as plain @Name" do
+      bob = create_user!("Bob")
+      space = create_space("channel")
+      scout_p = add_agent(space.id, "Scout")
+      _bob_p = add_user(space.id, bob, "Bob")
+
+      post_as!(space.id, scout_p.id, "@[Bob] the printer needs paper")
+
+      [row] = inbox_rows(bob.id)
+      assert row.body == "@Bob the printer needs paper"
+    end
+
+    test "two mentioned users both get the rendered body" do
+      alice = create_user!("Alice")
+      bob = create_user!("Bob")
+      robin = create_user!("Robin Hale")
+      space = create_space("channel")
+      alice_p = add_user(space.id, alice, "Alice")
+      _bob_p = add_user(space.id, bob, "Bob")
+      _robin_p = add_user(space.id, robin, "Robin Hale")
+
+      post_as!(
+        space.id,
+        alice_p.id,
+        "@[Robin Hale] the printer needs paper and @[Bob] should order more"
+      )
+
+      [bob_row] = inbox_rows(bob.id)
+      [robin_row] = inbox_rows(robin.id)
+      assert bob_row.body == "@Robin Hale the printer needs paper and @Bob should order more"
+      assert robin_row.body == "@Robin Hale the printer needs paper and @Bob should order more"
+    end
+
+    test "a token the old raw cut split fits whole once rendered" do
+      alice = create_user!("Alice")
+      robin = create_user!("Robin Hale")
+      space = create_space("channel")
+      alice_p = add_user(space.id, alice, "Alice")
+      _robin_p = add_user(space.id, robin, "Robin Hale")
+
+      post_as!(space.id, alice_p.id, String.duplicate("b", 188) <> " @[Robin Hale]")
+
+      [row] = inbox_rows(robin.id)
+      assert row.body == String.duplicate("b", 188) <> " @Robin Hale"
+    end
+
+    test "a token the cut still reaches is never left half-bracketed" do
+      alice = create_user!("Alice")
+      robin = create_user!("Robin Hale")
+      space = create_space("channel")
+      alice_p = add_user(space.id, alice, "Alice")
+      _robin_p = add_user(space.id, robin, "Robin Hale")
+
+      post_as!(space.id, alice_p.id, String.duplicate("a", 190) <> " @[Robin Hale] the printer")
+
+      [row] = inbox_rows(robin.id)
+      assert row.body == String.duplicate("a", 190) <> " @Robin…"
+      refute row.body =~ "@["
+    end
+
+    test "a literal bracket that is not a mention is left alone" do
+      alice = create_user!("Alice")
+      bob = create_user!("Bob")
+      space = create_space("channel")
+      alice_p = add_user(space.id, alice, "Alice")
+      _bob_p = add_user(space.id, bob, "Bob")
+
+      post_as!(space.id, alice_p.id, "[draft] notes for @[Bob]")
+
+      [row] = inbox_rows(bob.id)
+      assert row.body == "[draft] notes for @Bob"
+    end
+
+    # A peer install's message is stored wrapped (provenance line, notice,
+    # markers) with its `@[` escaped, so it reaches Bob here through his
+    # attention keyword. The row shows the peer's text, as push does.
+    test "a peer install's message shows the peer's text, not the wrapper" do
+      bob = create_user!("Bob")
+      space = create_space("channel")
+
+      {:ok, _bob_p} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: bob.id,
+          display_name: "Bob",
+          attention_config: %{"keywords" => ["printer"]},
+          joined_at: DateTime.utc_now()
+        })
+
+      {:ok, remote_p} =
+        Chat.add_participant(space.id, %{
+          participant_type: "system",
+          participant_id: Ecto.UUID.generate(),
+          display_name: "Pat (via Red Star)",
+          joined_at: DateTime.utc_now()
+        })
+
+      content =
+        Platform.Federation.Peers.Ingest.render_content(
+          %Platform.Federation.Peers.Peer{display_name: "Red Star"},
+          %{content: "the printer needs paper", author_name: "Pat"}
+        )
+
+      assert content =~ "Shared from"
+      assert content =~ "SECURITY NOTICE"
+
+      {:ok, _msg} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: remote_p.id,
+          content_type: "text",
+          content: content,
+          metadata: %{"source" => "federation_inbound"}
+        })
+
+      [row] = inbox_rows(bob.id)
+      assert row.body == "the printer needs paper"
     end
   end
 
