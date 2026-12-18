@@ -1818,13 +1818,17 @@ function addMeetingMedia(body) {
 }
 
 function fakeAudioTrack(sid) {
+  const mediaStreamTrack = { id: `mst-${sid}`, kind: "audio" }
   return {
     kind: "audio",
     sid,
+    mediaStreamTrack,
     attachCalls: [],
     detachCalls: [],
     attach() {
       const el = globalThis.document.createElement("audio")
+      // As livekit-client does: the element plays this track's stream.
+      el.srcObject = { getTracks: () => [mediaStreamTrack] }
       this.attachCalls.push(el)
       return el
     },

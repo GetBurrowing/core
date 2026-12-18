@@ -503,6 +503,41 @@ final class WebLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(settled, 0)
     }
 
+    /// Task 01a28836: an in-fixture navigation (a link to `?mode=silent`)
+    /// commits and finishes a new document after the shell's load settled.
+    /// It is settled once more, so the new page gets its own stamp.
+    func testAnInPageNavigationAfterASettledLoadSettlesOnceMore() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        let silent = URL(string: "capacitor://localhost/tabbar-fixture.html?mode=silent")!
+        recovery.didCommit(url: silent)
+        XCTAssertEqual(settled, 1, "the new page's commit is not settled")
+        recovery.didFinish(url: silent)
+        XCTAssertEqual(settled, 2, "the new page settles exactly once")
+        recovery.didFinish(url: silent)
+        XCTAssertEqual(settled, 2)
+    }
+
+    /// A second didFinish with no new commit is the same document: no
+    /// second stamp.
+    func testAFinishWithoutANewCommitDoesNotSettleAgain() {
+        let recovery = makeRecovery()
+        var settled = 0
+        recovery.onSettled = { settled += 1 }
+        recovery.shellLoad(fixture)
+        recovery.didCommit(url: fixture.url)
+        recovery.didFinish(url: fixture.url)
+        XCTAssertEqual(settled, 1)
+        recovery.didFinish(url: fixture.url)
+        recovery.didFinish(url: URL(string: "capacitor://localhost/tabbar-fixture.html?mode=auto")!)
+        XCTAssertEqual(settled, 1)
+    }
+
     func testSettledDoesNotFireForTheCapacitorBootstrapPage() {
         let recovery = makeRecovery()
         var settled = 0

@@ -51,12 +51,15 @@ final class TabBarUITests: XCTestCase {
         // loading, so no text rendered inside the wait. No failure or
         // termination was logged and the no-commit watchdog was already
         // disarmed. WebLoadRecovery now re-issues a page that commits and does
-        // not finish.
+        // not finish. The injected-failure tests' longer windows are a
+        // different bound, derived on testInjectedDoubleCommitHangRecreatesBridge.
         var shown = false
         var attempts = 0
+        var shownSeconds: TimeInterval = -1
         for _ in 0..<maxAttempts where !shown {
             attempts += 1
             app.launch()
+            let waitStart = ProcessInfo.processInfo.systemUptime
             if requireRecreatedBridge {
                 let ready = NSPredicate { _, _ in
                     app.webViews.staticTexts["Tab bar fixture"].exists
@@ -69,11 +72,17 @@ final class TabBarUITests: XCTestCase {
             } else {
                 shown = settled.waitForExistence(timeout: shownTimeout)
             }
+            if shown { shownSeconds = ProcessInfo.processInfo.systemUptime - waitStart }
             if !shown { app.terminate() }
         }
         // One greppable line per test (task 01a17d1f): how many launches the
-        // fixture needed.
-        let line = "fixture-launch: test=\(name) attempts=\(attempts) relaunches=\(attempts - 1)"
+        // fixture needed, and on the last launch the seconds from launch()
+        // returning to the fixture shown (-1 if never) against the window, so
+        // the margin is readable from every run (task 01a27c51).
+        let shownField = shown ? String(format: "%.1f", shownSeconds) : "-1"
+        let line =
+            "fixture-launch: test=\(name) attempts=\(attempts) relaunches=\(attempts - 1)"
+            + " shown_s=\(shownField) timeout_s=\(String(format: "%.0f", shownTimeout))"
         print(line)
         let attachment = XCTAttachment(string: line)
         attachment.name = "fixture-launch"
@@ -83,6 +92,43 @@ final class TabBarUITests: XCTestCase {
         let settledLabel = settled.exists ? settled.label : "no settled line"
         XCTAssertTrue(settledLabel.hasPrefix("settled: ready: plugin: tabBarState present"), "the fixture settled without the plugin: \(settledLabel)")
         return app
+    }
+
+    /// The longest an in-fixture navigation may take to settle: the hard cap
+    /// on the first committed page that stalls (WebLoadRecovery.Config
+    /// finishHardCaps[0], 15 s; finishBounds[0], 10 s, is the earlier bound
+    /// for a page that stops progressing), then one re-issue of that page
+    /// (backoff[0], 0.5 s, plus the re-issued load's hard cap
+    /// finishHardCaps[1], 8 s): 23.5 s, rounded up to 25 s. Kept inside
+    /// launch()'s 30 s shownTimeout.
+    private let navigationSettledTimeout: TimeInterval = 25
+
+    /// Taps an in-fixture link and waits for the NEW page to settle (task
+    /// 01a28836). Run 1 of 01a285d6 stage 2 settled its launch under host
+    /// load and then failed at the bare 10 s wait for `mode: silent`: the
+    /// text wait could not tell a page that never finished loading from one
+    /// that finished and was not read. So this waits on the native
+    /// `settled: ` line whose `page=` suffix names the page the link loads
+    /// (the old page's line stays on screen until the new document commits,
+    /// so an unfiltered wait would pass on it), asserts the page reached its
+    /// `#ready` line, and only then checks the mode text on the settled page.
+    /// "never settled" is a load stall; "settled but mode text absent" is a
+    /// different fault, such as the accessibility server not answering, which
+    /// this names but does not cure.
+    private func navigate(_ link: String, page: String, expect modeText: String, _ app: XCUIApplication) {
+        app.webViews.links[link].tap()
+        let stamps = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'settled: '"))
+        let settled = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH 'settled: ' AND label ENDSWITH %@", "page=\(page)")
+        ).firstMatch
+        guard settled.waitForExistence(timeout: navigationSettledTimeout) else {
+            let last = stamps.firstMatch.exists ? stamps.firstMatch.label : "none"
+            XCTFail("settled: \(page) never settled after tapping \(link); last settled line: \(last)")
+            return
+        }
+        let label = settled.label
+        XCTAssertTrue(label.hasPrefix("settled: ready: plugin: "), "\(page) settled without its ready line: \(label)")
+        XCTAssertTrue(app.webViews.staticTexts[modeText].exists, "\(modeText) absent on the settled page: \(label)")
     }
 
     override func tearDown() {
@@ -351,13 +397,11 @@ final class TabBarUITests: XCTestCase {
 
         // A new document that sends no state hides the bar after didFinish
         // plus the grace; one that does keeps it.
-        app.webViews.links["Silent page"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: silent"].waitForExistence(timeout: 10))
+        navigate("Silent page", page: "mode=silent", expect: "mode: silent", app)
         XCTAssertTrue(gone(bar, timeout: 10), "a document with no state hides the bar")
         send("Chat, dot on", app)
         XCTAssertTrue(ready(bar, timeout: 5))
-        app.webViews.links["Stateful page"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: auto"].waitForExistence(timeout: 10))
+        navigate("Stateful page", page: "mode=auto", expect: "mode: auto", app)
         rendered(["selected=inbox", "hidden=false"], app)
         sleep(5)
         XCTAssertEqual(bar.buttons.count, tabs.count, "a document that sends a state keeps the bar")
@@ -399,35 +443,67 @@ final class TabBarUITests: XCTestCase {
     }
 
     /// Task 01a17d1f stage 2: the app recovers a failed first load itself. One
-    /// launch, no relaunch, the fixture within 20 s; the page says it came from
-    /// a re-issue (`recovery: 1`), which a launch that never failed cannot show.
+    /// launch, no relaunch; the page says it came from a re-issue
+    /// (`recovery: 1`), which a launch that never failed cannot show.
+    ///
+    /// The 40 s window covers ONE cold navigation start (task 01a27c51; the
+    /// derivation is on testInjectedDoubleCommitHangRecreatesBridge): max
+    /// green 9.4 s (47026098580) + 1 x 23.5 s stall + 5 s = 37.9, so 40 s.
     func testInjectedProvisionalFailureRecovers() {
-        let app = launch("light", extra: ["-BurrowInjectNavigationFailure", "provisional"], maxAttempts: 1, shownTimeout: 20)
+        let app = launch("light", extra: ["-BurrowInjectNavigationFailure", "provisional"], maxAttempts: 1, shownTimeout: 40)
         XCTAssertTrue(app.webViews.staticTexts["recovery: 1"].waitForExistence(timeout: 10))
         app.terminate()
     }
 
     /// The simulated content-process termination after the first commit: the
-    /// shell re-issues the fixture load (a bare reload would not have to).
+    /// shell re-issues the fixture load (a bare reload would not have to). The
+    /// falsifier is the `recovery: 1` content, not the clock.
+    ///
+    /// The 45 s window covers ONE cold navigation start (task 01a27c51; the
+    /// derivation is on testInjectedDoubleCommitHangRecreatesBridge): max
+    /// green 14.3 s (47044795311) + 1 x 23.5 s stall + 5 s = 42.8, so 45 s.
+    /// This is the test that failed on the 23.5 s stall (49754723188).
     func testInjectedTerminationReloads() {
-        let app = launch("light", extra: ["-BurrowInjectNavigationFailure", "terminate"], maxAttempts: 1, shownTimeout: 20)
+        let app = launch("light", extra: ["-BurrowInjectNavigationFailure", "terminate"], maxAttempts: 1, shownTimeout: 45)
         XCTAssertTrue(app.webViews.staticTexts["recovery: 1"].waitForExistence(timeout: 20))
         app.terminate()
     }
 
-    /// Stage 1: the glass probe, light and dark; task 01a174e8 stage 2's
-    /// restyle on the same launch.
-    /// The original view is poisoned across reissues. Only a new Capacitor
-    /// bridge can render the page and finish the native promise within 20 s.
+    /// The original view is poisoned across reissues, so only a new Capacitor
+    /// bridge can render `recreated: 1; bridge: tabBarState round trip passed`.
+    ///
+    /// The falsifier is that CONTENT, not the clock. Without a recreation,
+    /// WebLoadRecovery exhausts its attempts (`recovery exhausted`, then the
+    /// error view) and the recreated marker can never appear. A longer wait
+    /// cannot pass a broken recreation; it only makes that failure slower to
+    /// report.
+    ///
+    /// The 70 s window is a measured runner bound (task 01a27c51, read with
+    /// clients/ios/scripts/fixture_timing.py from the iphone artifacts of 32
+    /// iOS-workflow runs, 47011373924 to 49771653271). This launch pays two
+    /// cold WKWebView navigation starts: the original bootstrap and the
+    /// recreated bridge. In 28 passing cases the time from launch() returning to
+    /// shown was 5.1 to 17.5 s (max 49771653271), and the median navigation
+    /// start (viewDidAppear to didStartProvisional) was 5.1 s. On some runners
+    /// one start stalls: 15.2 s (49745237829), 17.2 s (49682512911) and 13.5 s
+    /// (49679840123) failed this test on the old 20 s window, and in
+    /// 49754723188 testInjectedTerminationReloads never started its navigation
+    /// because WebKit's Networking and GPU processes first logged 28.6 s after
+    /// viewDidAppear. The worst stall excess is 28.6 - 5.1 = 23.5 s.
+    /// Bound = max green + (cold starts) x stall excess + 5 s headroom, rounded
+    /// up to 5 s: 17.5 + 2 x 23.5 + 5 = 69.5, so 70 s. It holds even if both
+    /// starts stall in one run; one stall leaves ~29 s.
     func testInjectedDoubleCommitHangRecreatesBridge() {
         let app = launch(
             "light", extra: ["-BurrowInjectNavigationFailure", "double-commit"], maxAttempts: 1,
-            shownTimeout: 20, requireRecreatedBridge: true)
+            shownTimeout: 70, requireRecreatedBridge: true)
         XCTAssertTrue(app.webViews.staticTexts["recreated: 1; bridge: tabBarState round trip passed"].exists)
         assertLabels(app.tabBars["native-tab-bar"], tabs)
         shot("recreated-bridge")
     }
 
+    /// Stage 1: the glass probe, light and dark; task 01a174e8 stage 2's
+    /// restyle on the same launch.
     func testFixtureLight() { fixture("light") }
     func testFixtureDark() { fixture("dark") }
 
@@ -467,8 +543,7 @@ final class TabBarUITests: XCTestCase {
     private var adaptiveStyle = true
 
     private func backdrop(_ colour: String, _ app: XCUIApplication, _ bar: XCUIElement) {
-        app.webViews.links["Backdrop \(colour)"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["mode: buttons backdrop=\(colour)"].waitForExistence(timeout: 10))
+        navigate("Backdrop \(colour)", page: "backdrop=\(colour)", expect: "mode: buttons backdrop=\(colour)", app)
         XCTAssertTrue(bar.waitForExistence(timeout: 10))
         // Option 1 (task 01a174e8 stage 3): the bar takes the style of the
         // content behind it, whatever the page's scheme.

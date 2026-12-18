@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import App
 
 /// Native sign-out and the stored-bearer launch, against the real shared
@@ -9,7 +10,7 @@ final class InstallSessionTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         host = "s-\(UUID().uuidString.lowercased()).test.invalid"
     }
 
@@ -37,8 +38,9 @@ final class InstallSessionTests: XCTestCase {
         wait(for: [done], timeout: 5)
 
         XCTAssertEqual(calls(), ["DELETE \(host) /api/app/devices/install-1", "DELETE \(host) /api/app/session"])
-        XCTAssertEqual(StubURLProtocol.requests.map { $0.value(forHTTPHeaderField: "Authorization") },
-                       ["Bearer bearer-so", "Bearer bearer-so"])
+        XCTAssertEqual(
+            StubURLProtocol.requests.map { $0.value(forHTTPHeaderField: "Authorization") },
+            ["Bearer bearer-so", "Bearer bearer-so"])
         XCTAssertNil(store.token(for: host), "the Keychain entry is removed")
     }
 
@@ -67,7 +69,10 @@ final class InstallSessionTests: XCTestCase {
         var step: LaunchStep?
         let done = expectation(description: "launch")
         InstallLauncher(client: client(), tokens: store)
-            .start(install: Install(host: host), destination: destination) { step = $0; done.fulfill() }
+            .start(install: Install(host: host), destination: destination) {
+                step = $0
+                done.fulfill()
+            }
         wait(for: [done], timeout: 5)
         return step
     }

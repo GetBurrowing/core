@@ -132,6 +132,10 @@ defmodule PlatformWeb.RuntimeChannel do
     # Notify the task board so the watcher can re-dispatch to this runtime
     Platform.Tasks.broadcast_board({:runtime_reconnected, runtime_id})
 
+    # A character agent's DM and Agents list row leave "is starting…" for
+    # ready on this event (task 01a285ef stage 3), with no poll.
+    Platform.Agents.StartState.broadcast(runtime && runtime.agent_id)
+
     # Drain anything that was dead-lettered while this runtime was away
     # (task 019fa56b-ca2d stage 3). A `cast`, so join/3 never blocks on a
     # Repo read — and deliberately here in join/3 rather than beside the

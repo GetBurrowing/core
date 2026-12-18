@@ -15,6 +15,7 @@ import MeetingDevicePanel, {
   OPEN_PANEL_EVENT,
   noticeText,
 } from "../../js/hooks/meeting_device_panel.js"
+import { MeetingAudio, SOUND_PAUSED_TEXT } from "../../js/meeting_audio_island.js"
 import { getPreference } from "../../js/lib/media_devices.js"
 import { asDeviceInfos } from "../lib/fake_media_devices.js"
 import { installFakeMutationObservers } from "../lib/fake_mutation_observer.js"
@@ -1225,5 +1226,71 @@ describe("blocked copy in a browser and in the Mac app", () => {
     await openBoth()
     expect(statusText("videoinput")).toBe(DESKTOP_CAM)
     expect(permQueries).toContain("camera")
+  })
+})
+
+// Task 01a28136 stage 2: the strap copy of the design direction "an honest
+// microphone" (V-skip and S-blocked).
+describe("virtual-input skip and the paused call sound", () => {
+  it("the virtual skip strap reads the direction's line", () => {
+    mount()
+    win.dispatchEvent(
+      new CustomEvent(DEVICE_FALLBACK_EVENT, {
+        detail: {
+          kind: "audioinput",
+          fromLabel: "BlackHole 2ch",
+          toLabel: "MacBook Pro Microphone",
+          reason: "virtual",
+          text: MeetingAudio.virtualText("BlackHole 2ch", "MacBook Pro Microphone"),
+        },
+      }),
+    )
+    const strap = body.querySelector('[data-role="meeting-device-notice"]')
+    expect(strap.querySelector("[data-notice-text]").textContent).toBe(
+      "Using MacBook Pro Microphone. BlackHole 2ch is a virtual input, so it was skipped.",
+    )
+    expect(strap.getAttribute("data-tier")).toBe("switched")
+  })
+
+  it("shows start-audio when playback is blocked and calls startAudio on click", async () => {
+    const room = {
+      canPlaybackAudio: false,
+      startAudio: vi.fn(function () {
+        this.canPlaybackAudio = true
+        return Promise.resolve()
+      }),
+    }
+    const client = {}
+    mount()
+    const strapNode = () => body.querySelector('[data-role="meeting-start-audio"]')
+
+    MeetingAudio.playback(room, client, "meeting", doc)
+    const strap = strapNode()
+    expect(strap).not.toBeNull()
+    expect(strap.getAttribute("data-tier")).toBe("down")
+    expect(strap.querySelector("[data-notice-text]").textContent).toBe(SOUND_PAUSED_TEXT)
+    expect(SOUND_PAUSED_TEXT).toBe("The call's sound is paused, so you can't hear anyone.")
+    const action = strap.querySelector('[data-role="meeting-start-audio-action"]')
+    expect(action.textContent).toBe("Turn on sound")
+
+    // A device strap replacing the slot's children leaves it standing.
+    win.dispatchEvent(
+      new CustomEvent(DEVICE_FALLBACK_EVENT, {
+        detail: { kind: "audioinput", fromLabel: "AirPods Pro", toLabel: "MacBook Pro Microphone" },
+      }),
+    )
+    expect(strapNode()).not.toBeNull()
+
+    click(action)
+    await settle()
+    expect(room.startAudio).toHaveBeenCalled()
+    expect(strapNode()).toBeNull()
+
+    room.canPlaybackAudio = false
+    MeetingAudio.playback(room, client, "meeting", doc)
+    expect(strapNode()).not.toBeNull()
+    room.canPlaybackAudio = true
+    MeetingAudio.playback(room, client, "meeting", doc)
+    expect(strapNode()).toBeNull()
   })
 })

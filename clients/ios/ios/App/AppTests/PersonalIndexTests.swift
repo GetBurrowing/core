@@ -78,7 +78,7 @@ final class PersonalIndexTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
         defaultsName = "PersonalIndexTests.\(UUID().uuidString)"
         saved = (IntentEnvironment.current, IntentHooks.indexesSpotlight, IntentHooks.didFetchEntities, SpotlightIndex.store)
         memory = MemorySearchableIndex()

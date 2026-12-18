@@ -35,6 +35,8 @@ struct InstallLauncher {
                 completion(.load(url))
             case .failure(BurrowAPIClient.Failure.status(401)):
                 tokens.remove(for: install.host)
+                // A revoked session took its VoIP row with it (task 01a28136).
+                Task { @MainActor in VoIPRegistrar.shared.forget(host: install.host) }
                 completion(.signIn)
             case .failure:
                 completion(.load(destination ?? install.baseURL))

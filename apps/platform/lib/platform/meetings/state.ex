@@ -165,7 +165,7 @@ defmodule Platform.Meetings.State do
     # (row rewritten, pair gone) this cache exists to close. The
     # broadcast payload is unchanged — the pair travels on the ETS row
     # and on `:meeting_media_state`, never on `:meeting_joined`.
-    ets_insert(user_id, Map.merge(media_intent(user_id) || %{}, state))
+    ets_insert(user_id, Map.merge(committed_intent(user_id), state))
 
     Phoenix.PubSub.broadcast(
       @pubsub,
@@ -233,7 +233,14 @@ defmodule Platform.Meetings.State do
       when is_binary(user_id) and is_boolean(mic) and is_boolean(camera) do
     case get_for_user(user_id) do
       %{} = row ->
-        ets_insert(user_id, Map.merge(row, %{mic_enabled: mic, camera_enabled: camera}))
+        ets_insert(
+          user_id,
+          Map.merge(row, %{
+            mic_enabled: mic,
+            camera_enabled: camera,
+            intent_at: DateTime.utc_now()
+          })
+        )
 
       nil ->
         :ok
@@ -270,6 +277,33 @@ defmodule Platform.Meetings.State do
   end
 
   def media_intent(_), do: nil
+
+  @doc """
+  When the committed pair on `user_id`'s row was last written, or `nil`
+  (no row, no pair yet, or a row written before the stamp existed).
+
+  `MeetingHooks` compares it with the live call's `started_at`: a dm_call
+  ended by the sweep or the webhook never runs `broadcast_left/1` for a
+  member whose socket was elsewhere, so the row outlives its call, and a
+  pair committed before the CURRENT call started is not an intent for it.
+  """
+  @spec media_intent_at(binary() | nil) :: DateTime.t() | nil
+  def media_intent_at(user_id) when is_binary(user_id) do
+    case get_for_user(user_id) do
+      %{intent_at: %DateTime{} = at} -> at
+      _ -> nil
+    end
+  end
+
+  def media_intent_at(_), do: nil
+
+  # The pair AND its stamp, carried across `broadcast_joined/5`'s rewrite.
+  defp committed_intent(user_id) do
+    case get_for_user(user_id) do
+      %{} = row -> Map.take(row, [:mic_enabled, :camera_enabled, :intent_at])
+      nil -> %{}
+    end
+  end
 
   @doc """
   Stable, non-reversible key for a guest's committed media intent. Derived
