@@ -24,6 +24,7 @@ final class TabBarUITests: XCTestCase {
     {
         let app = XCUIApplication()
         app.launchArguments = ["-BurrowTabBarFixture", "YES", "-BurrowTabBarFixtureAppearance", appearance] + extra
+        let settled = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'settled: '")).firstMatch
         // The shell loads the bundled fixture once, from viewDidAppear, and
         // WebLoadRecovery (task 01a17d1f) re-issues that load if it fails
         // provisionally, loses its WebContent process, or never commits. So a
@@ -32,6 +33,18 @@ final class TabBarUITests: XCTestCase {
         // normal: read it from the `fixture-launch:` line (relaunches=1) and
         // from webload.log, do not tolerate it. If the fixture is still
         // missing after the allowed attempts the test fails.
+        //
+        // Shown means SETTLED (task 01a285d6): the native `settled: ` line
+        // that BurrowBridgeViewController writes once WebLoadRecovery sees
+        // the load it is waiting on commit AND finish, quoting the fixture's
+        // last-statement `#ready` line. The h1 is a commit-time signal, not a
+        // settled one: a committed document paints it long before it
+        // finishes, and recovery may still replace that document. In run
+        // 50143721849 (ipad) the fixture committed and stalled; recovery
+        // re-issued it 10 s later, the stalled document painted its h1 just
+        // after that, and the 10 s wait for the plugin line then ran across
+        // the re-issue and the recreated shell. So the plugin line is checked
+        // at once on the settled page, never waited for.
         //
         // The blank first launch (run 40538916731): on a cold runner the
         // fixture committed (~16 s after the view appeared) but did not finish
@@ -52,11 +65,12 @@ final class TabBarUITests: XCTestCase {
                     app.webViews.staticTexts["Tab bar fixture"].exists
                         && app.webViews.staticTexts["plugin: tabBarState present"].exists
                         && app.webViews.staticTexts["recreated: 1; bridge: tabBarState round trip passed"].exists
+                        && settled.exists
                         && app.tabBars["native-tab-bar"].isHittable
                 }
                 shown = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: shownTimeout) == .completed
             } else {
-                shown = app.webViews.staticTexts["Tab bar fixture"].waitForExistence(timeout: shownTimeout)
+                shown = settled.waitForExistence(timeout: shownTimeout)
             }
             if shown { shownSeconds = ProcessInfo.processInfo.systemUptime - waitStart }
             if !shown { app.terminate() }
@@ -75,7 +89,8 @@ final class TabBarUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
         XCTAssertTrue(shown, "the tab bar fixture never rendered in \(maxAttempts) launches")
-        XCTAssertTrue(app.webViews.staticTexts["plugin: tabBarState present"].waitForExistence(timeout: 10))
+        let settledLabel = settled.exists ? settled.label : "no settled line"
+        XCTAssertTrue(settledLabel.hasPrefix("settled: ready: plugin: tabBarState present"), "the fixture settled without the plugin: \(settledLabel)")
         return app
     }
 
