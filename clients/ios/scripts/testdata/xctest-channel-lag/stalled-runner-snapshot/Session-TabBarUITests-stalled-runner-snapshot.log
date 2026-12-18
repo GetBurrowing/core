@@ -1,0 +1,153 @@
+10:55:17.121 xcodebuild[2685:78131] SIM: Launched app with identifier: com.kobo-ai.burrow.tabbaruitests.xctrunner (pid = 28520)
+2026-12-01 10:55:19.285422+0000 TabBarUITests-Runner[28520:83097] [Default] Running tests...
+10:55:37.035 TabBarUITests-Runner[28520:83207] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- pid: 0 state: not running
+10:55:37.036 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- pid: 0 state: not running
+10:55:37.040 TabBarUITests-Runner[28520:83207] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- pid: 0 state: not running
+10:55:37.047 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- pid: 0 state: not running
+10:55:41.158 xcodebuild[2685:82356] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 28862)
+10:55:41.844 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1': fulfill=NO
+10:55:41.872 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1': fulfill=NO
+10:55:41.876 TabBarUITests-Runner[28520:83097] <XCTWaiter: 0x10a2a7900> entering wait loop for 60.00s with expectations: `Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1'`
+10:56:05.627 TabBarUITests-Runner[28520:83319] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow.tabbaruitests.xctrunner@- processName: TabBarUITests-R pid: 28520 state: running background
+10:56:05.643 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow.tabbaruitests.xctrunner@- processName: TabBarUITests-R pid: 28520 state: running background
+10:56:41.919 TabBarUITests-Runner[28520:83097] <XCTWaiter: 0x10a2a7900> reporting timed out failure with Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1'
+10:56:41.920 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1'
+10:56:41.920 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1'
+10:57:38.289 TabBarUITests-Runner[28520:83208] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 28862 state: running foreground
+10:57:38.317 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 28862 state: running foreground
+10:58:39.268 TabBarUITests-Runner[28520:83208] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 28862 state: not running
+10:58:39.268 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 28862 state: not running
+10:58:53.549 xcodebuild[2685:82355] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 33694)
+10:58:53.866 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1': fulfill=NO
+10:58:53.867 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1': fulfill=NO
+10:58:53.867 TabBarUITests-Runner[28520:83097] <XCTWaiter: 0x10a364060> entering wait loop for 60.00s with expectations: `Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:0) to be '1'`
+10:58:53.799 TabBarUITests-Runner[28520:83207] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 33694 state: running foreground
+10:58:54.059 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 33694 state: running foreground
+10:58:54.059 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:33694) to be '1': fulfill=YES
+10:58:54.061 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:33694) to be '1'
+10:58:54.061 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:33694) to be '1'
+10:59:25.522 TabBarUITests-Runner[28520:83207] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.springboard@- 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app processName: SpringBoard pid: 1985 state: running foreground
+10:59:25.522 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.springboard@- 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app processName: SpringBoard pid: 1985 state: running foreground
+10:59:25.525 TabBarUITests-Runner[28520:83207] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.springboard@- 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app processName: SpringBoard pid: 1985 state: running foreground
+10:59:25.526 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.springboard@- 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app processName: SpringBoard pid: 1985 state: running foreground
+10:59:25.536 TabBarUITests-Runner[28520:83207] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.springboard@- 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app processName: SpringBoard pid: 1985 state: running foreground
+10:59:25.536 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.springboard@- 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app processName: SpringBoard pid: 1985 state: running foreground
+10:59:31.558 TabBarUITests-Runner[28520:99228] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 33694 state: not running
+10:59:31.559 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 33694 state: not running
+10:59:35.192 xcodebuild[2685:95922] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 34838)
+10:59:35.178 TabBarUITests-Runner[28520:83319] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 34838 state: running foreground
+10:59:35.182 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 34838 state: running foreground
+10:59:35.416 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:34838) to be '1': fulfill=YES
+10:59:35.417 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:34838) to be '1'
+10:59:35.417 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:34838) to be '1'
+11:00:20.742 TabBarUITests-Runner[28520:99228] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 34838 state: not running
+11:00:20.744 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 34838 state: not running
+11:00:22.113 xcodebuild[2685:91800] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 36560)
+11:00:21.973 TabBarUITests-Runner[28520:101742] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 36560 state: running foreground
+11:00:21.974 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 36560 state: running foreground
+11:00:22.476 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:36560) to be '1': fulfill=YES
+11:00:22.476 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:36560) to be '1'
+11:00:22.477 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:36560) to be '1'
+11:00:58.416 TabBarUITests-Runner[28520:101859] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 36560 state: not running
+11:00:58.416 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 36560 state: not running
+11:01:00.953 xcodebuild[2685:95922] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 38402)
+11:01:00.924 TabBarUITests-Runner[28520:101860] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 38402 state: running foreground
+11:01:00.925 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 38402 state: running foreground
+11:01:01.403 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:38402) to be '1': fulfill=YES
+11:01:01.404 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:38402) to be '1'
+11:01:01.404 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:38402) to be '1'
+11:01:35.253 TabBarUITests-Runner[28520:101860] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 38402 state: not running
+11:01:35.254 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 38402 state: not running
+11:01:40.945 xcodebuild[2685:101187] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 40043)
+11:01:40.941 TabBarUITests-Runner[28520:101742] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 40043 state: running foreground
+11:01:40.942 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 40043 state: running foreground
+11:01:41.191 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:40043) to be '1': fulfill=YES
+11:01:41.195 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:40043) to be '1'
+11:01:41.195 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:40043) to be '1'
+11:02:17.350 TabBarUITests-Runner[28520:101860] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 40043 state: not running
+11:02:17.354 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 40043 state: not running
+11:02:18.491 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 41239 state: running foreground
+11:02:18.491 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 41239 state: running foreground
+11:02:18.511 xcodebuild[2685:113407] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 41239)
+11:02:18.631 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:41239) to be '1': fulfill=YES
+11:02:18.631 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:41239) to be '1'
+11:02:18.631 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:41239) to be '1'
+11:02:41.672 TabBarUITests-Runner[28520:114933] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 41239 state: not running
+11:02:41.672 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 41239 state: not running
+11:02:45.712 xcodebuild[2685:117666] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 42102)
+11:02:45.712 TabBarUITests-Runner[28520:101860] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 42102 state: running foreground
+11:02:45.713 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 42102 state: running foreground
+11:02:45.818 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:42102) to be '1': fulfill=YES
+11:02:45.819 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:42102) to be '1'
+11:02:45.819 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:42102) to be '1'
+11:03:12.832 TabBarUITests-Runner[28520:114933] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 42102 state: not running
+11:03:12.832 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 42102 state: not running
+11:03:13.927 xcodebuild[2685:119414] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 43238)
+11:03:13.900 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 43238 state: running foreground
+11:03:13.913 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 43238 state: running foreground
+11:03:13.967 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:43238) to be '1': fulfill=YES
+11:03:13.968 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:43238) to be '1'
+11:03:13.968 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:43238) to be '1'
+11:03:41.221 TabBarUITests-Runner[28520:101860] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 43238 state: not running
+11:03:41.222 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 43238 state: not running
+11:03:42.421 xcodebuild[2685:119860] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 44750)
+11:03:42.412 TabBarUITests-Runner[28520:123367] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 44750 state: running foreground
+11:03:42.412 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 44750 state: running foreground
+11:03:42.609 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:44750) to be '1': fulfill=YES
+11:03:42.609 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:44750) to be '1'
+11:03:42.609 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:44750) to be '1'
+11:04:11.988 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 44750 state: not running
+11:04:11.989 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 44750 state: not running
+11:04:16.903 xcodebuild[2685:108256] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 45618)
+11:04:16.918 TabBarUITests-Runner[28520:114933] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 45618 state: running foreground
+11:04:16.919 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 45618 state: running foreground
+11:04:17.027 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:45618) to be '1': fulfill=YES
+11:04:17.027 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:45618) to be '1'
+11:04:17.027 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:45618) to be '1'
+11:04:58.817 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.Preferences pid: 0 state: not running
+11:04:58.817 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.Preferences pid: 0 state: not running
+11:04:58.818 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.Preferences pid: 0 state: not running
+11:04:58.826 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.Preferences pid: 0 state: not running
+11:04:59.554 TabBarUITests-Runner[28520:126263] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.Preferences@- 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app processName: Preferences pid: 47080 state: running foreground
+11:04:59.555 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.Preferences@- 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app processName: Preferences pid: 47080 state: running foreground
+11:05:00.119 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.apple.Preferences (pid:47080) to be '1': fulfill=YES
+11:05:00.120 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.apple.Preferences (pid:47080) to be '1'
+11:05:00.120 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.apple.Preferences (pid:47080) to be '1'
+11:05:23.986 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 45618 state: running background
+11:05:23.986 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 45618 state: running background
+11:05:45.860 TabBarUITests-Runner[28520:132148] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.apple.Preferences@- 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app processName: Preferences pid: 47080 state: not running
+11:05:46.067 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.apple.Preferences@- 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app processName: Preferences pid: 47080 state: not running
+11:05:47.261 TabBarUITests-Runner[28520:126264] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 45618 state: not running
+11:05:47.262 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 45618 state: not running
+11:05:48.289 xcodebuild[2685:127880] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 48007)
+11:05:48.264 TabBarUITests-Runner[28520:126264] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 48007 state: running foreground
+11:05:48.264 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 48007 state: running foreground
+11:05:50.278 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:48007) to be '1': fulfill=YES
+11:05:50.278 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:48007) to be '1'
+11:05:50.279 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:48007) to be '1'
+11:06:31.988 TabBarUITests-Runner[28520:132148] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 48007 state: not running
+11:06:31.989 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 48007 state: not running
+11:06:33.542 xcodebuild[2685:125584] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 49457)
+11:06:33.752 TabBarUITests-Runner[28520:83206] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 49457 state: running foreground
+11:06:33.753 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 49457 state: running foreground
+11:06:34.196 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:49457) to be '1': fulfill=YES
+11:06:34.196 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:49457) to be '1'
+11:06:34.196 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:49457) to be '1'
+11:07:12.954 TabBarUITests-Runner[28520:132148] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 49457 state: not running
+11:07:12.954 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 49457 state: not running
+11:07:23.209 xcodebuild[2685:137837] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 50461)
+11:07:23.295 TabBarUITests-Runner[28520:132862] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 50461 state: running foreground
+11:07:23.300 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 50461 state: running foreground
+11:07:23.643 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:50461) to be '1': fulfill=YES
+11:07:23.643 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:50461) to be '1'
+11:07:23.643 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:50461) to be '1'
+11:07:49.582 TabBarUITests-Runner[28520:132148] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 50461 state: not running
+11:07:49.593 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 50461 state: not running
+11:07:50.560 TabBarUITests-Runner[28520:138962] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 51894 state: running foreground
+11:07:50.563 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 51894 state: running foreground
+11:07:50.700 xcodebuild[2685:142861] SIM: Launched app with identifier: com.kobo-ai.burrow (pid = 51894)
+11:07:51.017 TabBarUITests-Runner[28520:83097] KVO change: checked status of Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:51894) to be '1': fulfill=YES
+11:07:51.019 TabBarUITests-Runner[28520:83097] cleaning up (during deallocation) Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:51894) to be '1'
+11:07:51.019 TabBarUITests-Runner[28520:83097] cleaning up Expect value of 'isProcessIDValid' of com.kobo-ai.burrow (pid:51894) to be '1'
+11:08:17.092 TabBarUITests-Runner[28520:143760] -[XCTRunnerDaemonSession(XCTMessagingRole_UIApplicationStateUpdating) _XCT_applicationDidUpdateState:] com.kobo-ai.burrow@- processName: App pid: 51894 state: not running
+11:08:17.094 TabBarUITests-Runner[28520:83097] [AM:0] Processing state snapshot com.kobo-ai.burrow@- processName: App pid: 51894 state: not running

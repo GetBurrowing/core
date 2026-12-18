@@ -10,7 +10,13 @@
 #
 #   runner_state_lag_s   first `_XCT_applicationDidUpdateState:]` for the
 #                        runner (com.kobo-ai.burrow.tabbaruitests...) minus
-#                        the runner's 'Running tests...' line.
+#                        the runner's 'Running tests...' line. In about half
+#                        of all sessions, on both devices, testmanagerd never
+#                        pushes the runner's own snapshot at all (stage 1
+#                        backfill: 13 of 25 passing jobs, and run 50247901526
+#                        iphone). Then this falls back to first_app_pid_lag_s,
+#                        the next state that was due, and
+#                        runner_state_src says which one was used.
 #   first_app_pid_lag_s  for the first xcodebuild `Launched app with
 #                        identifier: com.kobo-ai.burrow (pid = N)`, the first
 #                        `Processing state snapshot com.kobo-ai.burrow@ ...
@@ -24,6 +30,8 @@
 #                        1 if the session's first `isProcessIDValid` wait
 #                        ended in XCUIAutomation's timed-out failure rather
 #                        than `fulfill=YES`, else 0.
+#   runner_state_src     `runner` (the runner's snapshot), `app` (fallback,
+#                        no runner snapshot in the session) or `none`.
 #
 # A value that cannot be computed (marker absent) prints as `na`.
 #
@@ -104,10 +112,21 @@ while IFS= read -r session; do
   else
     timed_out=0
   fi
-  echo "xctest-channel: runner_state_lag_s=$(lag "$running" "$runner_state")" \
+  if [ -n "$runner_state" ]; then
+    runner_lag=$(lag "$running" "$runner_state")
+    runner_src=runner
+  elif [ "$first_app_lag" != na ]; then
+    runner_lag=$first_app_lag
+    runner_src=app
+  else
+    runner_lag=na
+    runner_src=none
+  fi
+  echo "xctest-channel: runner_state_lag_s=$runner_lag" \
     "first_app_pid_lag_s=$first_app_lag" \
     "first_pid_wait_timed_out=$timed_out" \
-    "max_app_pid_lag_s=$max_app_lag"
+    "max_app_pid_lag_s=$max_app_lag" \
+    "runner_state_src=$runner_src"
 done < <(find "$1" -type f -name 'Session-TabBarUITests-*.log' | sort)
 
 if [ "$found" -eq 0 ]; then

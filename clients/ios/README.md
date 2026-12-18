@@ -488,6 +488,26 @@ the team prefix and are skipped there. Run them on the mac host:
 - `PushRelayTests`: `testNativeSignOutForgetsThePushKey`,
   `testOneKeyPerHostInTheSharedKeychainAndSignOutDeletesIt`
 
+**The application-state channel warm-up (task 01a27fa2).** XCUIApplication
+gets the app's PID only from testmanagerd's pushed state snapshot, and
+`launch()` waits for it a fixed 60 s. In about 1.6% of CI jobs that push
+stream stalled at the start of the UI runner's session, and the first test
+failed "does not have a process ID" with the app up. `TabBarUITests.setUp`
+now warms the channel once per runner before the first launch: it opens
+`burrow://`, waits up to 450 s (2 x the longest stall measured, 221.6 s) for
+the app to show as running in the foreground, and prints and attaches
+`xctest-warmup: observed_s=X bound_s=450`. If the wait runs out, setUp fails
+with "XCUITest's application-state channel did not report com.kobo-ai.burrow
+running within 450 s of a URL open", not the 60 s PID message. The warm-up
+needs the app installed. A run of only TabBarUITests on a fresh simulator
+does not have it, because xcodebuild installs the app at the first
+`launch()`. That case prints `xctest-warmup: skipped reason=not-installed`,
+goes on to the normal launch, and the next test's setUp warms up. In CI,
+AppTests installs the app first. The "XCUITest app-state channel lag" step
+repeats the `xctest-warmup:` lines and fails on a skipped one. It also
+prints the `xctest-channel:` lags from `scripts/xctest-channel-lag.sh`, whose
+fixtures `scripts/xctest-channel-lag-test.sh` checks before the build.
+
 `project.yml` sets `settingPresets: none`, so CI's Homebrew xcodegen and the
 mac host's preset-less one generate the same project.
 
