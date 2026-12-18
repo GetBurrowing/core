@@ -11,11 +11,15 @@
 #   runner_state_lag_s   first `_XCT_applicationDidUpdateState:]` for the
 #                        runner (com.kobo-ai.burrow.tabbaruitests...) minus
 #                        the runner's 'Running tests...' line.
-#   first_app_pid_lag_s  first non-pid-0 `Processing state snapshot
-#                        com.kobo-ai.burrow@` minus the first xcodebuild
-#                        `Launched app with identifier: com.kobo-ai.burrow
-#                        (pid`. Can be slightly negative: the snapshot may be
-#                        logged before xcodebuild logs the launch.
+#   first_app_pid_lag_s  for the first xcodebuild `Launched app with
+#                        identifier: com.kobo-ai.burrow (pid = N)`, the first
+#                        `Processing state snapshot com.kobo-ai.burrow@ ...
+#                        pid: N` minus that launch line. Matching on N keeps
+#                        an instance started some other way (a URL open)
+#                        out of it. Can be slightly negative: the snapshot
+#                        may be logged before xcodebuild logs the launch.
+#   max_app_pid_lag_s    the same lag, largest over every xcodebuild launch
+#                        of com.kobo-ai.burrow in the session.
 #   first_pid_wait_timed_out
 #                        1 if the session's first `isProcessIDValid` wait
 #                        ended in XCUIAutomation's timed-out failure rather
@@ -31,7 +35,8 @@
 # others carry time of day only. Both are UTC on the CI runner, so only the
 # time of day is compared (a midnight crossing is unwrapped).
 #
-# Prints only the numbers: no paths, hosts or log text.
+# Prints only the numbers: no paths, hosts or log text. Fields are appended,
+# never reordered, so a grep on a field name keeps working.
 
 set -u
 
@@ -66,10 +71,33 @@ while IFS= read -r session; do
   found=1
   running=$(first_time 'Running tests\.\.\.' "$session")
   runner_state=$(first_time '_XCT_applicationDidUpdateState:\] com\.kobo-ai\.burrow\.tabbaruitests' "$session")
-  launched=$(first_time 'Launched app with identifier: com\.kobo-ai\.burrow \(pid' "$session")
-  app_snapshot=$(grep -E 'Processing state snapshot com\.kobo-ai\.burrow@' "$session" \
-    | grep -vE ' pid: 0 ' | head -n 1 \
-    | grep -oE '^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+')
+  # Per launch: seconds from xcodebuild's launch line to the first snapshot
+  # carrying that PID; "first max" (na when there was no launch).
+  app_lags=$(awk '
+    function secs(s, a) { split(s, a, ":"); return a[1] * 3600 + a[2] * 60 + a[3] }
+    function pid_after(key, p) { p = substr($0, index($0, key) + length(key)); sub(/[^0-9].*/, "", p); return p }
+    /Launched app with identifier: com\.kobo-ai\.burrow \(pid = / {
+      p = pid_after("(pid = "); if (!(p in launched)) { launched[p] = secs($1); order[++n] = p }
+    }
+    /Processing state snapshot com\.kobo-ai\.burrow@/ {
+      p = pid_after(" pid: "); if (p != "0" && !(p in seen)) seen[p] = secs($1)
+    }
+    END {
+      if (n == 0) { print "na na"; exit }
+      first = "na"; max = "na"
+      for (i = 1; i <= n; i++) {
+        p = order[i]
+        if (!(p in seen)) continue
+        d = seen[p] - launched[p]
+        if (d < -43200) d += 86400
+        if (d > -0.05 && d < 0.05) d = 0
+        if (i == 1) first = sprintf("%.1f", d)
+        if (max == "na" || d > maxv) { maxv = d; max = sprintf("%.1f", d) }
+      }
+      print first, max
+    }' "$session")
+  first_app_lag=${app_lags% *}
+  max_app_lag=${app_lags#* }
   if grep -m1 -E "timed out failure with Expect value of 'isProcessIDValid'|'isProcessIDValid'.*fulfill=YES" "$session" \
     | grep -q 'timed out'; then
     timed_out=1
@@ -77,8 +105,9 @@ while IFS= read -r session; do
     timed_out=0
   fi
   echo "xctest-channel: runner_state_lag_s=$(lag "$running" "$runner_state")" \
-    "first_app_pid_lag_s=$(lag "$launched" "$app_snapshot")" \
-    "first_pid_wait_timed_out=$timed_out"
+    "first_app_pid_lag_s=$first_app_lag" \
+    "first_pid_wait_timed_out=$timed_out" \
+    "max_app_pid_lag_s=$max_app_lag"
 done < <(find "$1" -type f -name 'Session-TabBarUITests-*.log' | sort)
 
 if [ "$found" -eq 0 ]; then
