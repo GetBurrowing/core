@@ -820,6 +820,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "keyed `slug:`, a `prompt_templates.slug` string column — this is the lookup path actually used, and no UUID type participates in the comparison"},
     {"platform/orchestration/runtime_supervision.ex", :get_by, "RuntimeEvent", 1, :safe_internal,
      "keyed `idempotency_key:`, a string column"},
+    {"platform/orchestration/runtime_supervision.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "`normalize_receipt/2` casts a channel-supplied `correlation_id` with `Platform.UUID.cast/1` (strict 36-character check) and refuses anything else; only the cast value is stored and queried, as jsonb text"},
     # `task_router.ex — get(Platform.Agents.Agent)` was here, recorded as
     # sibling-owned against `resolve_stage_dispatch_assignee/1`. The ADR-0046
     # stack has now landed and member 9 (`66911d50`, "Strip the
@@ -1200,8 +1202,15 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a10322 stage 4. `agent_id` is read from a chat message's `metadata`, which `ReplyFailure.notify/2` writes but which any message posted through the chat or MCP surface can also carry. Guarded with `Platform.UUID.valid?/1` in `load_agent/1`, returning nil (the row renders \"This agent\" and no action) instead of raising mid-render"},
     {"platform_web/components/reply_failure_row.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "the guard itself, paired with the `:get \"Agent\"` entry above: `valid?/1` used as a boolean on the original string, safe because it is the strict 36-character check"},
-    {"platform_web/live/control_center_live.ex", :get, "Agent", 1, :safe_internal,
-     "`selected_agent.id` off the `%Agent{}` already in socket assigns"},
+    {"platform_web/live/control_center/runtime_events.ex", :platform_uuid_guard, "-", 1,
+     :must_cast,
+     "task 01a1b84c stage 1: revoke_unattached_runtime guards the LiveView params id with Platform.UUID.valid?/1 before Federation.get_runtime/1, and answers Runtime not found on a malformed id"},
+    {"platform_web/live/control_center_live.ex", :get, "Agent", 2, :must_cast,
+     "task 01a285ef stage 3: `agent_start_retry`'s `agent_id` is a LiveView params value, guarded with `Platform.UUID.valid?/1` before the lookup (a malformed id is ignored). The other call is `selected_agent.id` off the `%Agent{}` already in socket assigns"},
+    {"platform_web/live/control_center_live.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "the guard itself, paired with the `:get \"Agent\"` entry above: `valid?/1` used as a boolean on the original string"},
+    {"platform_web/live/chat/agent_start_hooks.ex", :get, "Agent", 2, :safe_internal,
+     "task 01a285ef stage 3: `participant_id` of an agent row from `Chat.list_participants/1` (a binary_id column), and `agent.id` off the `%Agent{}` already in socket assigns"},
     {"platform_web/live/control_center_live.ex", :get!, "Agent", 1, :safe_internal,
      "`agent.id` off the `%Agent{}` already in socket assigns"},
     {"platform_web/live/org_memory_live/view.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1227,8 +1236,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # failures, each naming the file, derived from source rather than from
     # anyone remembering to write a behavioural test.
 
-    {"platform/accounts.ex", :platform_uuid_guard, "-", 6, :safe_internal,
-     "Accounts.get_user/1's guard, added by stage 2 of task 019fa129. Tracked as its own key so re-simplifying it back to a bare cast trips BOTH the unclassified-site test and the count-drift test. Count 1 -> 3 at task 01a1557a-e538 stage 1: `notification_level/1` (by id) guards before `where: u.id == ^user_id`, and `notification_levels/1` drops non-UUID ids before `where: u.id in ^ids`; both are public and take ids that are not read off a loaded row (Platform.Push and the AttentionRouter pass recipient ids). Count 3 -> 4 at task 01a19555: `clear_theme_preference/1` casts a binary user id with Platform.UUID.cast/1 before its `where: u.id == ^user_id` delete, so a malformed id returns `{:error, :not_found}` instead of raising. Count 4 -> 5 at task 01a1b6fd stage 1: `put_float_new_messages/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising Count 5 -> 6 at task 01a1934d stage 2: `delete_own_account/2` checks the `%User{}` id with Platform.UUID.valid?/1 before its `where: u.id == ^id` FOR UPDATE `Repo.one` (this file's `@repo_one_counts` entry); a malformed id answers {:error, :not_found}."},
+    {"platform/accounts.ex", :platform_uuid_guard, "-", 7, :safe_internal,
+     "Accounts.get_user/1's guard, added by stage 2 of task 019fa129. Tracked as its own key so re-simplifying it back to a bare cast trips BOTH the unclassified-site test and the count-drift test. Count 1 -> 3 at task 01a1557a-e538 stage 1: `notification_level/1` (by id) guards before `where: u.id == ^user_id`, and `notification_levels/1` drops non-UUID ids before `where: u.id in ^ids`; both are public and take ids that are not read off a loaded row (Platform.Push and the AttentionRouter pass recipient ids). Count 3 -> 4 at task 01a19555: `clear_theme_preference/1` casts a binary user id with Platform.UUID.cast/1 before its `where: u.id == ^user_id` delete, so a malformed id returns `{:error, :not_found}` instead of raising. Count 4 -> 5 at task 01a1b6fd stage 1: `put_float_new_messages/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising Count 5 -> 6 at task 01a1934d stage 2: `delete_own_account/2` checks the `%User{}` id with Platform.UUID.valid?/1 before its `where: u.id == ^id` FOR UPDATE `Repo.one` (this file's `@repo_one_counts` entry); a malformed id answers {:error, :not_found}. Count 6 -> 7 at task 01a2805f stage 1: `put_meeting_ring/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising."},
     {"platform/changelog.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "Changelog.get_entry/1's guard on an entry id with no in-repo caller pinning its provenance"},
     {"platform/chat.ex", :platform_uuid_guard, "-", 35, :safe_internal,
@@ -1453,6 +1462,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written
     # by the runtime insert; never a boundary value.
     "platform/agents/native_agents.ex" => 1,
+    # Task 01a285eb: `AddPolicy.get/0` reads the install_agent_settings
+    # singleton with `limit: 1` and no where clause, so no id is ever pinned.
+    "platform/agents/add_policy.ex" => 1,
     # Canonical publication is keyed by id from a loaded %Canvas{} and locks
     # that same row, ordering its delivery before any ownership move.
     "platform/chat/canvas/broadcasts.ex" => 1,
@@ -2179,7 +2191,15 @@ defmodule Platform.RepoLookupBoundaryTest do
     # from the approved plan; dispatch_open?/1 reads a stage_id stamped by
     # reserve_dispatch/4 from that same plan (not caller prose). Task/lease
     # row locks use ids from persisted structs, never a boundary UUID string.
-    "platform/orchestration/runtime_supervision.ex" => 10,
+    # 10 -> 11 (GitHub issue #424 receipts): `dispatch_attempt_for/2` pins
+    # `task_id` to the `id` of the `%Task{}` `fetch_task/1` just loaded, and
+    # compares the correlation_id inside the jsonb payload as text, after
+    # `Platform.UUID.cast/1` has accepted it. Nothing there is cast to uuid.
+    # 11 -> 12 (#424 stage 2): `dispatch_receipt_state/3` pins `task_id` and
+    # `runtime_id` (a string column) and a correlation_id read off the latest
+    # persisted dispatch_attempt row; its only caller passes the router's own
+    # task id and the LeaseManager owner. Guarded by `is_binary` clauses.
+    "platform/orchestration/runtime_supervision.ex" => 12,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged

@@ -14,6 +14,9 @@ the real machine. This module renders, into cloud-init user-data:
   ``contained`` runs) and install the tools pinned in ``versions.env``, through
   ``bin/burrow-agent-host-install``, the copy routine core's updater also runs
   (its text lives in updater/burrow_update.py);
+- ``burrow-agent-host-setup.timer``, which retries a failed setup every 15
+  minutes with no give-up; a setup that succeeds late starts the agent host
+  (core task 01a27d6c);
 - ``/etc/burrow-agent-host.env`` (0600 root): AGENT_HOST_TOKEN, the profile and
   the install's public URL. Agents reach core there, through Caddy, exactly as a
   federated agent does; an internal root CA is put in the system trust store.
@@ -105,6 +108,8 @@ WantedBy=multi-user.target
 
 HOST_UNIT_NAME = "burrow-agent-host.service"
 SETUP_UNIT_NAME = "burrow-agent-host-setup.service"
+# Retries a failed setup (core task 01a27d6c); enabled --now by runcmd.
+SETUP_TIMER_NAME = "burrow-agent-host-setup.timer"
 FULL_MACHINE_UNITS = (SETUP_UNIT_NAME, HOST_UNIT_NAME)
 AGENT_TEMPLATE_UNIT_NAME = "burrow-agent@.service"
 SETUP_SCRIPT = "burrow-agent-host-setup"
@@ -186,6 +191,8 @@ def setup_unit(plan):
         "Requires=docker.service",
         "After=docker.service network-online.target",
         "Wants=network-online.target",
+        # SETUP_TIMER_NAME retries a failed run; never start-limit it.
+        "StartLimitIntervalSec=0",
     ]
     if plan.images_preloaded:
         # The daemon is copied out of the agent-host image: wait for it.
@@ -196,10 +203,39 @@ def setup_unit(plan):
         "Type=oneshot",
         "RemainAfterExit=yes",
         f"ExecStart={INSTALL_ROOT}/bin/{SETUP_SCRIPT}",
+        # A failed setup fails the host's boot start job and nothing re-queues
+        # it, so a late success starts the host. --no-block: the host is
+        # After= this unit, so a blocking start here would deadlock.
+        f"ExecStartPost=/usr/bin/systemctl --no-block start {HOST_UNIT_NAME}",
         "TimeoutStartSec=30min",
         "",
         "[Install]",
         "WantedBy=multi-user.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def setup_timer(plan):
+    """Retry a failed setup every 15 minutes with no give-up (core task 01a27d6c).
+
+    A timer, not Restart= on the oneshot: a oneshot in auto-restart holds its
+    start job open across every retry, which keeps multi-user.target and the
+    updater's blocking restart of the agent host waiting. Each timer start is a
+    finite job, and starting the active RemainAfterExit unit is a no-op.
+    """
+    lines = [
+        f"# {_header(plan)}",
+        "[Unit]",
+        "Description=Retry Burrow's agent host install until it succeeds",
+        "",
+        "[Timer]",
+        "OnBootSec=15min",
+        "OnCalendar=*:0/15",
+        "AccuracySec=1min",
+        f"Unit={SETUP_UNIT_NAME}",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
     ]
     return "\n".join(lines) + "\n"
 
@@ -259,6 +295,8 @@ def full_machine_files(plan, host_env_text):
         ),
         f"/etc/systemd/system/{AGENT_TEMPLATE_UNIT_NAME}": (AGENT_TEMPLATE_UNIT, FILE_MODE),
         f"/etc/systemd/system/{SETUP_UNIT_NAME}": (setup_unit(plan), FILE_MODE),
+        # Rendered, not a repo file: inline in fetch mode too.
+        f"/etc/systemd/system/{SETUP_TIMER_NAME}": (setup_timer(plan), FILE_MODE),
         f"bin/{SETUP_SCRIPT}": (setup_script(plan, image), EXEC_MODE),
     }
     if getattr(plan, "updater_stub", None) or plan.fetch_host_files is not None:

@@ -1007,6 +1007,8 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     packages = ["docker.io", "docker-compose-v2"]
     if plan.agents == "full_machine":
         runcmd.append(["systemctl", "enable", *agents.FULL_MACHINE_UNITS])
+        # --now: a failed first-boot setup is retried without a reboot.
+        runcmd.append(["systemctl", "enable", "--now", agents.SETUP_TIMER_NAME])
         packages += agents.FULL_MACHINE_PACKAGES
     if plan.backup is not None:
         runcmd.append(["systemctl", "enable", "--now", BACKUP_TIMER_NAME])
@@ -1042,6 +1044,12 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
         )
         runcmd.insert(0, fetch_runcmd_line())
 
+    # A full_machine render with the full updater inline (no stub, no fetch:
+    # no published core commit) left a meetings droplet a few hundred bytes
+    # under DigitalOcean's 64 KiB cap, too little for the agent-host setup
+    # timer (core task 01a27d6c), so it ships compose.yaml gz+b64. No golden
+    # renders this way; test_droplet.py's 64 KiB check does.
+    full_updater_inline = not fetch and not getattr(plan, "updater_stub", None)
     write_files = []
     for rel in sorted(entries, key=lambda r: _abs(r)):
         text, mode = entries[rel]
@@ -1053,6 +1061,7 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
         if (
             rel in COMPRESSED_FILES
             or (rel in support.COMPRESSED_FILES and rel in support_files)
+            or (full_updater_inline and plan.agents == "full_machine" and rel == "compose.yaml")
             or (
                 support_files
                 and mode != SECRET_MODE

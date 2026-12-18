@@ -20,7 +20,15 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
 
   # Onboarding flows that create an ownerless agent, gated like their submit
   # events on :create_ownerless (task 01a1ae4b).
-  @ownerless_flows ~w(external import template create)
+  # Each chooser flow's create path (`Platform.Access.Agents.may_create?/2`).
+  @flow_paths %{
+    "external" => :external,
+    "import" => :import,
+    "template" => :template,
+    "create" => :custom,
+    "federate" => :federate,
+    "native" => :native
+  }
 
   # The role templates live in the Agents context (task 01a1b6ad stage 1) so
   # `Platform.Agents.Character` can resolve a class's template without
@@ -54,6 +62,7 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
      |> assign(:onboarding_flow, nil)
      |> assign(:selected_template, nil)
      |> assign(:federate_result, nil)
+     |> assign(:federate_conflict, nil)
      |> assign(:probe_result, nil)}
   end
 
@@ -64,15 +73,19 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
      |> assign(:onboarding_flow, nil)
      |> assign(:selected_template, nil)
      |> assign(:federate_result, nil)
+     |> assign(:federate_conflict, nil)
      |> assign(:probe_result, nil)}
   end
 
   # The create paths need agents.manage_all (task 01a1ae4b). The chooser shows
   # them locked to members and sends no event; a forged one keeps the chooser
   # open on the locked cards rather than opening a form the member cannot save.
+  # Every flow that ends in an agent opens only for someone its create
+  # path's gate (`Access.Agents.may_create?/2`) lets through, so a forged
+  # choose never opens a form the submit would refuse.
   def handle("choose_onboarding", %{"flow" => flow}, socket)
-      when flow in @ownerless_flows do
-    if Platform.Access.Agents.may_create_ownerless?(socket.assigns[:access_scope]) do
+      when is_map_key(@flow_paths, flow) do
+    if Platform.Access.Agents.may_create?(socket.assigns[:access_scope], @flow_paths[flow]) do
       choose_flow(flow, socket)
     else
       {:noreply,
@@ -203,14 +216,22 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
                ws_url: ws_url,
                agent: agent
              })
+             |> assign(:federate_conflict, nil)
              |> put_flash(:info, "Federated agent #{agent.name} created.")}
 
           {:error, :org_not_permitted} ->
             {:noreply,
              put_flash(socket, :error, "You can't connect an agent in that organisation.")}
 
+          {:error, :adding_restricted} ->
+            {:noreply,
+             assign(socket, :sheet_refusal, Platform.Access.Agents.add_revoked_message())}
+
           {:error, %Ecto.Changeset{} = changeset} ->
-            {:noreply, put_flash(socket, :error, federate_error_message(changeset, runtime_id))}
+            {:noreply,
+             socket
+             |> assign(:federate_conflict, federate_conflict(changeset, runtime_id))
+             |> put_flash(:error, federate_error_message(changeset, runtime_id))}
 
           {:error, reason} ->
             {:noreply, put_flash(socket, :error, "Federation failed: #{inspect(reason)}")}
@@ -671,18 +692,29 @@ defmodule PlatformWeb.ControlCenter.OnboardingEvents do
   # A revoked runtime's id is reused by `Federation.register_runtime/2` (task
   # 01a1b34b stage 3), so a unique-constraint error on runtime_id here means a
   # pending, active or suspended runtime still holds it.
-  defp federate_error_message(%Ecto.Changeset{errors: errors} = changeset, runtime_id) do
-    case Keyword.get(errors, :runtime_id) do
-      {_msg, opts} when is_list(opts) ->
-        if opts[:constraint] == :unique do
-          "Runtime ID \"#{runtime_id}\" is in use by an active runtime. " <>
-            "Revoke that runtime first, then federate again."
-        else
-          changeset_error_summary(changeset)
-        end
+  defp federate_error_message(%Ecto.Changeset{} = changeset, runtime_id) do
+    if runtime_id_taken?(changeset) do
+      "Runtime ID \"#{runtime_id}\" is in use by an active runtime. " <>
+        "Revoke that runtime first, then federate again."
+    else
+      changeset_error_summary(changeset)
+    end
+  end
 
-      _ ->
-        changeset_error_summary(changeset)
+  # Task 01a1b84c stage 2: who holds the id, and whether anyone can reach it.
+  # The flash above stays as it is; the form renders the pointer to
+  # /control/unattached-runtimes from this when the holder is unattached.
+  defp federate_conflict(%Ecto.Changeset{} = changeset, runtime_id) do
+    if runtime_id_taken?(changeset) do
+      holder = Federation.get_runtime_by_runtime_id(runtime_id)
+      %{runtime_id: runtime_id, unattached?: Federation.unattached_runtime?(holder)}
+    end
+  end
+
+  defp runtime_id_taken?(%Ecto.Changeset{errors: errors}) do
+    case Keyword.get(errors, :runtime_id) do
+      {_msg, opts} when is_list(opts) -> opts[:constraint] == :unique
+      _ -> false
     end
   end
 end

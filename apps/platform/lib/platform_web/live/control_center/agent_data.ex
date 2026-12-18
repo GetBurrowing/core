@@ -82,6 +82,7 @@ defmodule PlatformWeb.ControlCenter.AgentData do
 
     (configured_items ++ persisted_items)
     |> Enum.map(&attach_runtime_status/1)
+    |> Enum.map(&attach_start_state/1)
     |> attach_channel_counts()
     |> Enum.sort_by(&{&1.name, &1.slug})
   end
@@ -173,6 +174,14 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   end
 
   defp attach_runtime_status(entry), do: entry
+
+  # Task 01a285ef stage 3: a character agent that has not answered yet
+  # (`Platform.Agents.StartState.of/2`): :unconnected, :starting,
+  # :startfail, :ready, or nil.
+  defp attach_start_state(%{agent: %Agent{} = agent} = entry),
+    do: Map.put(entry, :start_state, Platform.Agents.StartState.of(agent))
+
+  defp attach_start_state(entry), do: entry
 
   # Task 01a23366 stage 5: how many channels each persisted agent is in, so
   # the row can say "In no channels" for an agent connected with "No

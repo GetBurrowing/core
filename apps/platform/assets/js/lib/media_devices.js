@@ -33,6 +33,7 @@
 
 import { Room, supportsAudioOutputSelection } from "livekit-client"
 import ClientState from "../client_state.js"
+import { loadIsland } from "./load_island.js"
 
 export const NAMESPACE = "meeting_devices"
 export const KINDS = Object.freeze(["audioinput", "videoinput", "audiooutput"])
@@ -40,6 +41,12 @@ export const KINDS = Object.freeze(["audioinput", "videoinput", "audiooutput"])
 export const DEVICES_CHANGED_EVENT = "meeting:devices-changed"
 export const ACTIVE_DEVICE_EVENT = "meeting:active-device"
 export const DEVICE_FALLBACK_EVENT = "meeting:device-fallback"
+// The meeting-audio island (js/meeting_audio_island.js, task 01a28136): the
+// virtual-mic skip, the "Turn on sound" strap and its gesture, kept out of
+// app.js. `loadMeetingAudio()` never rejects: without the island a join runs
+// exactly as before it existed.
+export const meetingAudio = () => globalThis.window?.__burrow_meeting_audio
+export const loadMeetingAudio = () => loadIsland("meeting_audio", "__burrow_meeting_audio").catch(() => {})
 
 const VIRTUAL_RE = /BlackHole|Loopback|Soundflower|VB-Audio|Virtual|Krisp|Teams Audio|ZoomAudio/i
 
@@ -216,7 +223,11 @@ export function supportsOutputSelection() {
 // missing device never fails a join: the browser picks another.
 export function roomDefaults({ audio = true, video = true, output = true } = {}) {
   const opts = {}
-  const mic = audio ? preferredDeviceId("audioinput") : null
+  // The island returns null only when nothing is stored and nothing skipped,
+  // exactly when `preferredDeviceId` is null too.
+  const mic = audio
+    ? (meetingAudio()?.mic(cachedDevices("audioinput"), getPreference("audioinput")) ?? preferredDeviceId("audioinput"))
+    : null
   if (mic) opts.audioCaptureDefaults = { deviceId: mic }
   const cam = video ? preferredDeviceId("videoinput") : null
   if (cam) opts.videoCaptureDefaults = { deviceId: cam }

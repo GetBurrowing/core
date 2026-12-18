@@ -5,7 +5,7 @@ import XCTest
 final class MeetingAPITests: XCTestCase {
     override func setUp() {
         super.setUp()
-        StubURLProtocol.reset()
+        StubURLProtocol.begin(self)
     }
 
     private func api(_ tokens: [String: String]) -> MeetingAPI {

@@ -12,15 +12,9 @@ defmodule Platform.Agents.CharacterTest do
   alias Platform.Chat.{Participant, Space}
   alias Platform.Repo
 
-  defp user! do
-    n = System.unique_integer([:positive])
-
-    Repo.insert!(%Platform.Accounts.User{
-      name: "Builder User #{n}",
-      email: "character-#{n}@example.com",
-      oidc_sub: "character-#{n}"
-    })
-  end
+  # An install admin: `create/3`'s default way, `:none`, makes an ownerless
+  # agent, which only `agents.manage_all` may (task 01a285ef).
+  defp user!, do: Platform.TenancyFixtures.root_admin!()
 
   defp lark do
     Character.new("scout")

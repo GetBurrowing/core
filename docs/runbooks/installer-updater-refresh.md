@@ -41,28 +41,30 @@ higher) does not need it: it keeps itself current.
 - **A re-render** writes the render's updater (or stub) back. Its next run
   self-updates again; no refresh is needed.
 
-## Fetch bootstrap.sh (never pull the image for it)
+## Copy bootstrap.sh to the server (never pull the image for it)
 
 Take the core commit that carries the updater you want (the merge commit of
-the change, or any later commit on `main`) and the sha256 of `bootstrap.sh`
-at that commit, read from a trusted checkout:
+the change, or any later commit on `main`). From a trusted checkout, write out
+`bootstrap.sh` at that commit and read its sha256:
 
 ```sh
-git show <commit>:deployment/installer/updater/bootstrap.sh | sha256sum
+git show <commit>:deployment/installer/updater/bootstrap.sh > burrow-bootstrap.sh
+sha256sum burrow-bootstrap.sh
 ```
 
-On the server, as root, fetch exactly that file and check it:
+Copy that file to the server (`scp` or whatever file copy you use for it), then
+on the server, as root, check it against the sha256 you just read:
 
 ```sh
-COMMIT=<40-hex core commit>
 SHA256=<the sha256 above>
-curl -fsSL --proto '=https' --tlsv1.2 -o /root/burrow-bootstrap.sh \
-  "https://raw.githubusercontent.com/getburrowing/core/$COMMIT/deployment/installer/updater/bootstrap.sh"
 echo "$SHA256  /root/burrow-bootstrap.sh" | sha256sum -c -
 ```
 
-Stop if the check fails. Do not pull the core image to `cat` the script out of
-it: that is about a gigabyte on a disk that may already be full.
+Stop if the check fails. Do not download it on the server with `curl` from
+`raw.githubusercontent.com`: that works only where the repository is publicly
+readable, and an install cannot count on that. Do not
+pull the core image to `cat` the script out of it either: that is about a
+gigabyte on a disk that may already be full.
 
 ## Dry run, then apply
 
@@ -147,6 +149,72 @@ those files stayed as they were on install day whatever core ran.
   (a tree whose agent restarts are still due), `agents_restarted_at` and
   `agents_restart_failed_count` (how many agent units failed to restart; the
   unit names stay in `status.json` on the host, since `/health` needs no key).
+
+## A failed agent-host setup (`UPDATER_VERSION` 4)
+
+On a full_machine install, `burrow-agent-host-setup.service` (a oneshot)
+installs the agent host at boot, and `burrow-agent-host.service` `Requires=` it.
+Before core task `01a27d6c` a setup that failed once (for example
+`npm error code ENOSPC` on a boot recovering from a full disk) stayed failed,
+and the host stayed down until someone started it by hand.
+
+- **The retry timer.** `burrow-agent-host-setup.timer` starts the setup unit
+  15 minutes after boot (`OnBootSec=15min`) and then every 15 minutes
+  (`OnCalendar=*:0/15`). There is no give-up and no burst cap: the setup unit
+  has `StartLimitIntervalSec=0`, so an outage that lasts hours is retried until
+  it clears, and the install recovers within about 15 minutes of it clearing.
+  Starting a setup that already succeeded is a no-op (`RemainAfterExit=yes`),
+  so the timer costs nothing afterwards. The render enables it with
+  `systemctl enable --now`, so a first-boot failure retries without a reboot.
+  It is a timer rather than `Restart=` on the oneshot on purpose: a oneshot in
+  auto-restart keeps its start job open across every retry, which would hold
+  the boot and the updater's blocking restart of the agent host.
+- **The late start.** A failed setup fails the host's boot start job, and
+  nothing re-queues it. So the setup unit carries
+  `ExecStartPost=/usr/bin/systemctl --no-block start burrow-agent-host.service`:
+  the run that finally succeeds starts the host. `--no-block` is required, since
+  the host is `After=` setup and a blocking start there would deadlock. On a
+  normal boot it merges into the host job that is already queued.
+- **The updater heal.** Timer runs of updater version 4 and later also call
+  `heal_agent_host_setup` at the end of every run, whatever the run's result
+  (also when holding, pinned or low on disk). It does nothing unless
+  `/etc/systemd/system/burrow-agent-host-setup.service` exists, and every start
+  it makes is `--no-block`. It records `status.agent_host.setup_heal` in
+  `status.json`:
+  - `setup_restarted`: setup was `failed`; it ran `reset-failed`, then started
+    setup.
+  - `host_started`: setup was `active` and the host was enabled but
+    `inactive` (older units have no late start); it started the host.
+  - `ok`: anything else; nothing was touched. A host an operator disabled is
+    left alone.
+  - `failed`: a `systemctl` call failed; the error is in
+    `status.agent_host.setup_heal_error`. The updater run itself is unaffected.
+
+  Path-mode runs (an admin "Update now") do not heal.
+- **Which installs get what.**
+  - New installs get the timer, the late start and the heal.
+  - Existing installs get the heal only, and only when their updater already
+    self-updates (version 2 and later) and their channel publishes a release
+    carrying `UPDATER_VERSION` 4. Self-update never runs on the `pinned`
+    channel, so a pinned install needs the bootstrap refresh above.
+  - An install whose updater predates self-update gets neither. Its operator
+    runs the bootstrap refresh above; until then a failed setup there needs
+    `systemctl reset-failed burrow-agent-host-setup.service` and
+    `systemctl start burrow-agent-host-setup.service burrow-agent-host.service`.
+- **Field check.** On a real server whose setup had failed on a full disk, once
+  the disk had space a single start of the setup unit succeeded and the agent
+  host joined. The retry only has to start it again; nothing needs cleaning up
+  first (the setup and install-tools scripts are safe to re-run after a partial
+  run).
+- **The user-data size limit.** The full_machine render that carries the full
+  updater inline (the self-hosted meetings droplet) is 61,915 B at the commit
+  that added this section, against the 65,024 B guard
+  (`DO_USER_DATA_GUARD`, under DigitalOcean's 64 KiB user-data cap). That
+  leaves 3,109 B (about 3.1 KB). The updater change after next, or about
+  3 KB more of anything inline, will need another plain file in that render
+  written gz+b64, the way `compose.yaml` is. When it runs out, `test_droplet`
+  fails with `... not less than or equal to 65024` in
+  `DropletMeetingsRenderTest.test_user_data_fits_digitaloceans_64_kib_cap`.
 
 ## A disk that is already 100% full
 

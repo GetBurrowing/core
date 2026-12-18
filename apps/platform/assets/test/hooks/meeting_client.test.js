@@ -7,7 +7,7 @@ import { createElement, installFakeDocument, serialize } from "../lib/fake_dom.j
 // livekit-client when it has no room to adopt. Swap ONLY the Room class for
 // a recording fake (RoomEvent / Track stay real) so the reconnect tests can
 // assert that a fresh connection was made, and with which token.
-const livekitFake = vi.hoisted(() => ({ created: [], connectedName: null }))
+const livekitFake = vi.hoisted(() => ({ created: [], connectedName: null, connectError: null }))
 
 vi.mock("livekit-client", async (importOriginal) => {
   const actual = await importOriginal()
@@ -61,6 +61,9 @@ vi.mock("livekit-client", async (importOriginal) => {
     connect(url, token) {
       this.connectCalls += 1
       this.connectArgs = [url, token]
+      // A test that sets `connectError` gets a rejected connect, as LiveKit
+      // gives for an unreachable server (task 01a28136 stage 2).
+      if (livekitFake.connectError) return Promise.reject(livekitFake.connectError)
       this.state = "connected"
       // LiveKit reports the granted room's name after connect; the test
       // declares which room the token it hands over was minted for.
@@ -1208,12 +1211,52 @@ describe("MeetingClient — _join honours committed mic intent (01a08d5a)", () =
   })
 
   afterEach(() => {
+    livekitFake.connectError = null
     delete globalThis.document
     delete globalThis.CustomEvent
     globalThis.window = priorWindow
   })
 
   const payload = { token: "tok", url: "wss://livekit.test", room_name: "space-room" }
+
+  // Task 01a28136 stage 2: `join_for_user/3` wrote the user's participant row
+  // before the connect, and a rejected `room.connect` emits no Disconnected,
+  // so without this push the row stays un-left and the server counts a person
+  // in a call they never reached.
+  it("pushes meeting_left once when the first connect fails", async () => {
+    const hook = buildReconnectHook(fakeHookEl({ cameraEnabled: "false", micEnabled: "false" }))
+    hook.pushedEvents = []
+    hook.pushEvent = (event, body) => hook.pushedEvents.push([event, body])
+    livekitFake.connectError = new Error("could not establish signal connection")
+    const priorError = console.error
+    console.error = () => {}
+
+    try {
+      await hook._join(payload)
+    } finally {
+      console.error = priorError
+    }
+
+    expect(livekitFake.created).toHaveLength(1)
+    expect(livekitFake.created[0].connectCalls).toBe(1)
+    expect(hook.pushedEvents.filter(([event]) => event === "meeting_left")).toEqual([
+      ["meeting_left", {}],
+    ])
+    expect(hook._room).toBe(null)
+    expect(hook._joinCreds).toBe(null)
+  })
+
+  it("does not push meeting_left when the first connect succeeds", async () => {
+    const hook = buildReconnectHook(fakeHookEl({ cameraEnabled: "false", micEnabled: "false" }))
+    hook.pushedEvents = []
+    hook.pushEvent = (event, body) => hook.pushedEvents.push([event, body])
+
+    await hook._join(payload)
+
+    expect(livekitFake.created[0].connectCalls).toBe(1)
+    expect(hook.pushedEvents.filter(([event]) => event === "meeting_left")).toEqual([])
+    expect(hook._room).toBe(livekitFake.created[0])
+  })
 
   // T1. Intent off (dataset "false", payload omits the pair) → fresh _join
   // enters the room muted: exactly one `setMicrophoneEnabled(false)`. Still
@@ -1775,13 +1818,17 @@ function addMeetingMedia(body) {
 }
 
 function fakeAudioTrack(sid) {
+  const mediaStreamTrack = { id: `mst-${sid}`, kind: "audio" }
   return {
     kind: "audio",
     sid,
+    mediaStreamTrack,
     attachCalls: [],
     detachCalls: [],
     attach() {
       const el = globalThis.document.createElement("audio")
+      // As livekit-client does: the element plays this track's stream.
+      el.srcObject = { getTracks: () => [mediaStreamTrack] }
       this.attachCalls.push(el)
       return el
     },

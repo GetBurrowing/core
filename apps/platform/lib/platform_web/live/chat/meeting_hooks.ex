@@ -230,16 +230,69 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # `reconnect_mount?/1`: a `live_navigate` remount (`_mounts == 0`)
   # adopts the surviving Room through the same dataset-reading path and
   # must not un-mute either; the row's existence is the gate.
+  #
+  # A pair committed BEFORE the space's live call started belongs to an
+  # earlier call whose row outlived it (a dm_call ended by the sweep or the
+  # webhook, with no `meeting_leave` from this socket), so it is skipped.
   defp seed_media_intent(socket) do
-    case MeetingState.media_intent(socket.assigns[:user_id]) do
+    user_id = socket.assigns[:user_id]
+
+    case MeetingState.media_intent(user_id) do
       %{mic_enabled: mic, camera_enabled: camera} ->
-        socket
-        |> assign(:mic_enabled, mic)
-        |> assign(:camera_enabled, camera)
+        if intent_predates_live_call?(user_id) do
+          socket
+        else
+          socket
+          |> assign(:mic_enabled, mic)
+          |> assign(:camera_enabled, camera)
+          |> assign(:media_intent_seeded_at, MeetingState.media_intent_at(user_id))
+        end
 
       nil ->
         socket
     end
+  end
+
+  # The JOIN-time half of the check above (task 01a28136 stage 4). At mount
+  # there may be no live call yet: the sweep ended the old one, and the person
+  # whose row is stale is about to start the next one themselves. So a pair
+  # this socket only SEEDED from the row (never toggled here) is dropped back
+  # to the first-join defaults when the call being joined started after that
+  # pair was committed, which a call this join just created always did. A
+  # mute made in this socket (the lobby, or the same call) cleared the marker
+  # and stands.
+  defp drop_stale_seeded_intent(socket, %{started_at: %DateTime{} = started}) do
+    case socket.assigns[:media_intent_seeded_at] do
+      %DateTime{} = at ->
+        if DateTime.compare(at, started) == :lt do
+          socket
+          |> assign(:mic_enabled, true)
+          |> assign(:camera_enabled, true)
+          |> assign(:media_intent_seeded_at, nil)
+        else
+          socket
+        end
+
+      _ ->
+        socket
+    end
+  end
+
+  defp drop_stale_seeded_intent(socket, _call), do: socket
+
+  defp intent_predates_live_call?(user_id) do
+    with %DateTime{} = at <- MeetingState.media_intent_at(user_id),
+         %{space_id: space_id} when is_binary(space_id) <- MeetingState.get_for_user(user_id),
+         %{started_at: %DateTime{} = started} <- live_call_for_space(space_id) do
+      DateTime.compare(at, started) == :lt
+    else
+      _ -> false
+    end
+  end
+
+  defp live_call_for_space(space_id) do
+    Meetings.get_live_meeting_for_space(space_id) ||
+      Meetings.get_live_dm_call_for_space(space_id)
   end
 
   # Guest twin. A guest has no user_id and no row; the pair is cached
@@ -794,6 +847,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
     socket
     |> assign(:mic_enabled, new_mic)
+    |> assign(:media_error, nil)
+    |> assign(:media_intent_seeded_at, nil)
     |> push_event("toggle-mic", %{})
     |> broadcast_media(new_mic, socket.assigns.camera_enabled)
   end
@@ -820,6 +875,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
     socket
     |> assign(:camera_enabled, new_camera)
+    |> assign(:media_intent_seeded_at, nil)
     |> push_event("toggle-camera", %{})
     |> broadcast_media(socket.assigns.mic_enabled, new_camera)
   end
@@ -1022,6 +1078,43 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   def apply_native_media_state(socket, _params), do: socket
 
+  # Copy from the design direction "an honest microphone": the cause, then
+  # the one consequence every down line shares ("so others can't hear you").
+  @mic_in_use "Another app may be using your microphone, so others can't hear you."
+  @mic_not_allowed "Microphone access is off for this site, so others can't hear you."
+  @mic_not_found "No microphone found, so others can't hear you."
+  @mic_did_not_start "Your microphone didn't start, so others can't hear you."
+
+  @doc """
+  `meeting_mic_failed` from `meeting_client.js`: the browser could not start
+  the mic (`setMicrophoneEnabled` threw on join or on a toggle), so nothing
+  is published. The button, the committed intent on the `MeetingState` row,
+  and the `:meeting_media_state` broadcast the mini bar and the viewer's own
+  roster row read all go OFF, and the one-line error explains why. Only the
+  error's `name` is sent (`NotReadableError`: another app holds the device).
+
+  The native call reports its own confirmed state through
+  `apply_native_media_state/2`, so this is a no-op there.
+  """
+  @spec apply_mic_failed(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def apply_mic_failed(%{assigns: %{native_call: %{}}} = socket, _params), do: socket
+
+  def apply_mic_failed(socket, params) do
+    camera = socket.assigns[:camera_enabled] != false
+
+    socket
+    |> assign(:mic_enabled, false)
+    |> assign(:media_error, mic_failed_error(params))
+    |> broadcast_native(false, camera)
+  end
+
+  defp mic_failed_error(%{"name" => name}) when name in ["NotReadableError", "AbortError"],
+    do: @mic_in_use
+
+  defp mic_failed_error(%{"name" => "NotAllowedError"}), do: @mic_not_allowed
+  defp mic_failed_error(%{"name" => "NotFoundError"}), do: @mic_not_found
+  defp mic_failed_error(_params), do: @mic_did_not_start
+
   # With the companion the native snapshot's `camera` (always false) says
   # nothing about the camera: only `companion_media_state` moves it.
   defp native_media_params(%{assigns: %{native_call: %{camera: true}}}, params),
@@ -1199,6 +1292,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp handle_event("native_media_state", params, socket) do
     {:halt, apply_native_media_state(socket, params)}
+  end
+
+  defp handle_event("meeting_mic_failed", params, socket) when is_map(params) do
+    {:halt, apply_mic_failed(socket, params)}
   end
 
   defp handle_event("companion_media_state", params, socket) do
@@ -1966,9 +2063,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   def apply_media_state(socket, %{user_id: uid, mic_enabled: mic, camera_enabled: camera})
       when is_binary(uid) and is_boolean(mic) and is_boolean(camera) do
     if uid == socket.assigns[:user_id] do
+      # A change made on another surface (the shell bar) is a choice for now,
+      # not a seed from an earlier call: the join keeps it.
       socket
       |> assign(:mic_enabled, mic)
       |> assign(:camera_enabled, camera)
+      |> assign(:media_intent_seeded_at, nil)
     else
       socket
     end
@@ -2401,6 +2501,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # call shell and the deep-link slug below keep `live_meeting` (nil in a
       # DM), because a dm_call has no /meetings page.
       call_meeting = live_meeting || Meetings.get_live_dm_call_for_space(space.id)
+
+      # Before the pipeline below: its `join-meeting` payload reads the
+      # pair from `socket`.
+      socket = drop_stale_seeded_intent(socket, call_meeting)
 
       socket =
         socket

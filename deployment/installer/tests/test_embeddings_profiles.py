@@ -29,6 +29,7 @@ DO_DROPLET = os.path.join(HERE, "render_fixtures", "do-droplet.toml")
 DO_AUTH = os.path.join(HERE, "render_fixtures", "do-droplet-registry-auth.json")
 
 sys.path.insert(0, INSTALLER)
+sys.path.insert(0, HERE)
 
 from burrow_install import registry
 from burrow_install.manifest import SIZE_TIERS, load
@@ -240,11 +241,13 @@ class EmbeddingsRenderTest(unittest.TestCase):
             raise AssertionError("positive control failed: no embeddings command rendered")
 
     def check(self, files, row):
-        compose, user_data = files["compose.yaml"][0], files["user-data"][0]
-        # From the host copy of compose.yaml on (compose.override.yaml, which
-        # sorts before it, names core-platform too).
-        user_data = user_data.split('\n  - path: "/opt/burrow/compose.yaml"', 1)[1]
-        for text, indent in ((compose, "  "), (user_data, "        ")):
+        from test_host_files import write_files
+
+        compose = files["compose.yaml"][0]
+        # The host copy in user-data, decoded: a full_machine render with the
+        # full updater inline ships it gz+b64 (core task 01a27d6c).
+        host = write_files(files["user-data"][0])["/opt/burrow/compose.yaml"][0]
+        for text, indent in ((compose, "  "), (host, "  ")):
             emb = service_block(text, "embeddings", indent)
             self.assertEqual(list_under(emb, "command"), expected_command(row))
             self.assertEqual(scalar(emb, "mem_limit"), f"{row['mem_limit']}m")

@@ -614,9 +614,11 @@ defmodule Platform.Meetings do
   for `caller_user_id` (task 01a2391c stage 2). `{:ok, nil}` for any other
   space kind or with meetings disabled. See `Platform.Meetings.DmCall`.
   """
-  @spec ensure_dm_call(binary(), binary()) ::
+  @spec ensure_dm_call(binary(), binary(), keyword()) ::
           {:ok, nil} | {:ok, Meeting.t(), :created | :reused} | {:error, term()}
-  defdelegate ensure_dm_call(space_id, caller_user_id), to: Platform.Meetings.DmCall, as: :ensure
+  defdelegate ensure_dm_call(space_id, caller_user_id, opts \\ []),
+    to: Platform.Meetings.DmCall,
+    as: :ensure
 
   @doc """
   End every live `dm_call` whose room has been empty for longer than
@@ -1634,11 +1636,20 @@ defmodule Platform.Meetings do
         # A DM call has no scribe, triage, brief synthesis or briefing canvas
         # (ADR 0067), so it never opens a completion run.
         unless Meeting.dm_call?(updated), do: Platform.Meetings.Completion.resume(updated.id)
+        cancel_dm_call_rings(updated)
         ok
 
       error ->
         error
     end
+  end
+
+  # A DM call that ends or is cancelled stops ringing its callees: their
+  # open rings become missed and each gets a `ring_cancel` VoIP push
+  # (task 01a28136 stage 2).
+  defp cancel_dm_call_rings(%Meeting{} = meeting) do
+    if Meeting.dm_call?(meeting), do: Platform.Meetings.Ringing.cancel_for_meeting(meeting)
+    :ok
   end
 
   # The project lifecycle topic, for a row that has a project. A `dm_call`
@@ -1691,6 +1702,7 @@ defmodule Platform.Meetings do
     case result do
       {:ok, {updated, events}} ->
         broadcast_project_meeting(updated, {:meeting_cancelled, updated})
+        cancel_dm_call_rings(updated)
 
         Platform.Calendar.broadcast_changed(events)
 
@@ -5259,11 +5271,27 @@ defmodule Platform.Meetings do
   Match key: `(room_id, user_id)` when a user FK is present, else
   `(room_id, agent_id)`, else `(room_id, display_name)` so identityless
   rows still dedupe by name.
+
+  `:livekit_seen_at` (an ISO8601 string) is passed ONLY by the LiveKit
+  `participant_joined` webhook: it is stored as `metadata["livekit_seen_at"]`
+  and marks the row as confirmed by LiveKit, which is what keeps a DM call
+  counted as occupied past `Platform.Meetings.DmCall`'s unconfirmed-row cap
+  (task 01a28136). A row already stamped keeps its first stamp, and every
+  later upsert (a reconnect, or `join_for_user/3` again) MERGES `metadata`,
+  so the stamp is never dropped.
+
+  `refresh_joined_at: true` (passed only by `join_for_user/3`) moves an
+  existing un-left row's `joined_at` to now when LiveKit has not confirmed
+  it: a person pressing join again is a fresh, unconfirmed join, and an old
+  `joined_at` would read as an aged-out ghost to `DmCall`'s cap, so the
+  callee's answer would end the call the caller just started.
   """
   @spec upsert_live_participant(Room.t(), %{
           required(:identity) => String.t() | nil,
           required(:name) => String.t() | nil,
-          optional(:sid) => String.t() | nil
+          optional(:sid) => String.t() | nil,
+          optional(:livekit_seen_at) => String.t() | nil,
+          optional(:refresh_joined_at) => boolean()
         }) ::
           {:ok, Participant.t()} | {:error, Ecto.Changeset.t() | :companion_identity}
   def upsert_live_participant(%Room{} = room, %{identity: identity} = attrs) do
@@ -5309,6 +5337,13 @@ defmodule Platform.Meetings do
           metadata
       end
 
+    # Task 01a28136: the webhook's LiveKit confirmation (see the @doc).
+    metadata =
+      case Map.get(attrs, :livekit_seen_at) do
+        seen when is_binary(seen) and seen != "" -> Map.put(metadata, "livekit_seen_at", seen)
+        _ -> metadata
+      end
+
     existing =
       case voice_worker_row(room, parsed, identity, name) do
         %Participant{} = row -> row
@@ -5317,7 +5352,7 @@ defmodule Platform.Meetings do
 
     case existing do
       %Participant{} = existing ->
-        maybe_backfill_identity(room, existing, metadata)
+        maybe_backfill_identity(room, existing, metadata, Map.get(attrs, :refresh_joined_at))
 
       nil ->
         case participant_joined(
@@ -5386,13 +5421,32 @@ defmodule Platform.Meetings do
   # A changed `"sid"` alone also writes (task 01a1117f stage 2): the same
   # identity joining again as a new LiveKit session must move the row to that
   # session, or the old session's late leave would close it.
-  defp maybe_backfill_identity(%Room{} = room, %Participant{} = existing, metadata) do
+  defp maybe_backfill_identity(%Room{} = room, %Participant{} = existing, metadata, refresh) do
     current = existing.metadata || %{}
+    # A row LiveKit already confirmed keeps its first `livekit_seen_at`, so a
+    # reconnect re-stamping it is not a write of its own (task 01a28136).
+    metadata =
+      if Map.has_key?(current, "livekit_seen_at"),
+        do: Map.delete(metadata, "livekit_seen_at"),
+        else: metadata
+
     merged = Map.merge(current, metadata)
 
-    if map_size(metadata) > 0 and merged != current do
+    # Task 01a28136: a re-join through `join_for_user/3` on a row LiveKit
+    # never confirmed restarts its unconfirmed window (see the @doc).
+    changes =
+      if refresh == true and not Map.has_key?(current, "livekit_seen_at"),
+        do: %{joined_at: DateTime.utc_now()},
+        else: %{}
+
+    changes =
+      if map_size(metadata) > 0 and merged != current,
+        do: Map.put(changes, :metadata, merged),
+        else: changes
+
+    if changes != %{} do
       case existing
-           |> Participant.changeset(%{metadata: merged})
+           |> Participant.changeset(changes)
            |> Repo.update() do
         {:ok, updated} ->
           MeetingsPubSub.broadcast_room(room.id, {:participant_updated, updated})
@@ -5526,18 +5580,27 @@ defmodule Platform.Meetings do
   Returns `{:ok, %{token, room, participant, identity, name}}`,
   `{:error, :join_not_permitted}` on refusal, or the first failing step's
   error. The token is a bearer credential for the room: never log it.
+
+  `opts[:dm_call]` is passed to `ensure_dm_call/3`. A callee answering a
+  ring passes `dm_call: [only: meeting_id]` (task 01a28136 stage 1,
+  `Platform.Mobile.NativeCall.join/2`): when that call is over the join
+  fails with `{:error, :meeting_over}` before the joiner's live
+  participant row or token exist, and nothing is created or rung.
   """
-  @spec join_for_user(binary(), binary(), String.t() | nil) ::
+  @spec join_for_user(binary(), binary(), String.t() | nil, keyword()) ::
           {:ok,
            %{
              token: String.t(),
              room: %Room{},
              participant: %Platform.Chat.Participant{},
              identity: String.t(),
-             name: String.t()
+             name: String.t(),
+             dm_call: %Meeting{} | nil
            }}
           | {:error, :join_not_permitted | :call_disabled | term()}
-  def join_for_user(space_id, user_id, display_name)
+  def join_for_user(space_id, user_id, display_name, opts \\ [])
+
+  def join_for_user(space_id, user_id, display_name, opts)
       when is_binary(space_id) and is_binary(user_id) do
     with :ok <- authorize_join(space_id, user_id),
          {:ok, participant} <-
@@ -5551,7 +5614,10 @@ defmodule Platform.Meetings do
          # 01a2391c stage 2, ADR 0067). BEFORE the caller's live participant
          # row below, so that row cannot make a stale call look active. A
          # no-op `{:ok, nil}` for every other space kind.
-         dm_call = dm_call_on_join(space_id, user_id),
+         dm_call = dm_call_on_join(space_id, user_id, Keyword.get(opts, :dm_call, [])),
+         # An answer to a ring on a call that is over joins nothing (task
+         # 01a28136 stage 1): refused here, before the live participant row.
+         :ok <- refuse_dm_call_over(dm_call),
          identity = "user:#{user_id}",
          # Prefer the caller's resolved name over a stale/blank participant
          # row name (legacy rows may carry the literal "User") so the
@@ -5572,7 +5638,11 @@ defmodule Platform.Meetings do
          # identity it returns the SAME row — no duplicate. The insert path
          # broadcasts `{:participant_joined, p}` + presence_change internally.
          {:ok, _live_participant} <-
-           upsert_live_participant(room, %{identity: identity, name: name}),
+           upsert_live_participant(room, %{
+             identity: identity,
+             name: name,
+             refresh_joined_at: true
+           }),
          {:ok, token} <- generate_token(room, %{identity: identity, name: name}) do
       # Ring only a call this join CREATED, and only now that the token step
       # succeeded: a failed join rings nobody, and the callee's answer or the
@@ -5580,16 +5650,36 @@ defmodule Platform.Meetings do
       with {:ok, %Meeting{} = meeting, :created} <- dm_call,
            do: Platform.Meetings.DmCall.ring(meeting)
 
-      {:ok, %{token: token, room: room, participant: participant, identity: identity, name: name}}
+      # `dm_call` is the row this join landed in (task 01a285a2): when
+      # `DmCall.ensure/2` ended an emptied live row and created a new one, a
+      # caller that loaded the meeting before joining holds the OLD row.
+      {:ok,
+       %{
+         token: token,
+         room: room,
+         participant: participant,
+         identity: identity,
+         name: name,
+         dm_call: landed_dm_call(dm_call)
+       }}
     end
   end
 
-  def join_for_user(_space_id, _user_id, _display_name), do: {:error, :invalid_join}
+  def join_for_user(_space_id, _user_id, _display_name, _opts), do: {:error, :invalid_join}
+
+  defp landed_dm_call({:ok, %Meeting{} = meeting, _created_or_reused}), do: meeting
+  defp landed_dm_call(_none), do: nil
 
   # A DM-call failure never fails the join: the call still works on the web
-  # path, it just does not ring.
-  defp dm_call_on_join(space_id, user_id) do
-    case ensure_dm_call(space_id, user_id) do
+  # path, it just does not ring. The one exception is an answer
+  # (`only: meeting_id`) to a call that is over: that join must fail, or the
+  # callee would sit alone in an empty call.
+  defp dm_call_on_join(space_id, user_id, dm_call_opts) do
+    case ensure_dm_call(space_id, user_id, dm_call_opts) do
+      # Only the `only:` mode answers this.
+      {:error, :meeting_over} = over ->
+        over
+
       {:error, reason} ->
         Logger.warning("[Meetings] ensure_dm_call failed — space=#{space_id}: #{inspect(reason)}")
 
@@ -5599,6 +5689,9 @@ defmodule Platform.Meetings do
         result
     end
   end
+
+  defp refuse_dm_call_over({:error, :meeting_over}), do: {:error, :meeting_over}
+  defp refuse_dm_call_over(_dm_call), do: :ok
 
   # ── The join gate ────────────────────────────────────────────────────────
   #

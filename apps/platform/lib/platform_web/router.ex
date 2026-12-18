@@ -1115,6 +1115,9 @@ defmodule PlatformWeb.Router do
       # live_session expresses "anyone may read, admins may write".
       live("/control/experiments", ExperimentsLive, :index)
       live("/control/experiments/:slug", ExperimentsLive, :show)
+      # Task 01a1b84c stage 2: runtimes no agent can reach, admin-only inside
+      # the LiveView. Static, so it also MUST stay above the catch-all.
+      live("/control/unattached-runtimes", ControlCenterLive, :unattached_runtimes)
       live("/control/:agent_slug", ControlCenterLive, :show)
       # Task 01a17b1c stage 5: the agent's configuration files and session strip.
       live("/control/:agent_slug/config", AgentConfigLive, :show)
@@ -1257,6 +1260,7 @@ defmodule PlatformWeb.Router do
       # previews, install-wide for the same reason as insights.
       # `Platform.Chat.LinkUnfurls.Settings.update/2` re-checks root admin.
       live("/admin/link-unfurls", AdminLinkUnfurlsLive, :index)
+      live("/admin/agents-settings", AdminAgentsSettingsLive, :index)
       # Task 01a1b7b6 stage 3: the host updater. The view re-checks root
       # admin on mount and on every event.
       live("/admin/updates", AdminUpdatesLive, :index)

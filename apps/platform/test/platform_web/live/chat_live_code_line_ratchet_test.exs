@@ -696,7 +696,12 @@ defmodule PlatformWeb.ChatLiveCodeLineRatchetTest do
   # `:unread_counts` assigns (mount, one line; `mark_all_read`, four lines as
   # formatted), as the stage spec requires. The re-reads after a set, an undo
   # and `:sidebar_changed` live in `NotificationModeHooks`.
-  @chat_live_code_line_count 2053
+  # Task 01a285ef stage 3 (character agents' start states): +6, measured by
+  # this guard (2053 -> 2059). `AgentStartHooks` is attached at mount (one
+  # line) and resolved on both space-entry paths (one line in the embed, four
+  # as formatted in `handle_params/3`). The state, the events and the
+  # PubSub/timer handling live in `PlatformWeb.ChatLive.AgentStartHooks`.
+  @chat_live_code_line_count 2059
 
   @doc """
   Count the CODE lines of a source file.

@@ -17,6 +17,8 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
   use PlatformWeb, :verified_routes
 
   alias Platform.Agents.Burrow
+  alias Platform.Agents.StartState
+  alias PlatformWeb.ControlCenter.CharacterWays
   alias PlatformWeb.ControlCenter.NativeStatus
 
   attr :agent, :map, required: true
@@ -25,13 +27,21 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
   # (`NativeAgents.can_manage?/2`). The server re-checks on every event; this
   # only decides whether the button is enabled.
   attr :can_manage?, :boolean, default: false
+  # Task 01a285ef stage 3: what the viewer may do about a character agent
+  # that has not answered yet (`%{can_connect?, noway?, admin?, only_way?}`,
+  # see `ControlCenterLive.start_rows/1`), or nil. The row's state itself is
+  # the entry's `:start_state` (`Platform.Agents.StartState.of/2`).
+  attr :start, :map, default: nil
 
   def card(assigns) do
+    start_state = assigns.agent[:start_state]
+
     assigns =
       assigns
-      |> assign(:view, NativeStatus.row(assigns.agent))
-      |> assign(:meta, NativeStatus.meta_line(assigns.agent))
+      |> assign(:view, start_view(start_state) || NativeStatus.row(assigns.agent))
+      |> assign(:meta, start_meta(start_state, assigns.start, assigns.agent))
       |> assign(:login_path, login_path(assigns.agent))
+      |> assign(:start_state, start_state)
 
     ~H"""
     <article
@@ -59,8 +69,16 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
         <%!-- Line 1 is the name and the exception tag; line 2, the meta line,
              runs the full width under both, as the canvas draws it. --%>
         <span class="min-w-0 flex-1">
-          <span class="flex min-w-0 items-center gap-2">
-            <span class="min-w-0 flex-1 truncate text-sm font-semibold leading-5 text-base-content">
+          <%!-- A start state's name and status wrap and never truncate;
+               below sm the status drops under the name (task 01a285ef). --%>
+          <span class={[
+            "flex min-w-0 items-center gap-2",
+            @start_state && "flex-col items-start gap-0 sm:flex-row sm:items-center sm:gap-2"
+          ]}>
+            <span class={[
+              "min-w-0 text-sm font-semibold leading-5 text-base-content",
+              if(@start_state, do: "break-words", else: "flex-1 truncate")
+            ]}>
               {@agent.name}
             </span>
             <.status_tag :if={@view.tag} tag={@view.tag} />
@@ -84,8 +102,15 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
         </span>
       </.link>
 
+      <.start_action
+        :if={(@view.action == :start_state and @start) && @start.can_connect?}
+        state={@start_state}
+        start={@start}
+        agent={@agent}
+      />
+
       <.row_action
-        :if={@view.action}
+        :if={@view.action && @view.action != :start_state}
         view={@view}
         agent={@agent}
         can_manage?={@can_manage?}
@@ -215,6 +240,74 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
     </button>
     """
   end
+
+  # A character agent before its first answer (task 01a285ef stage 3,
+  # canvas 01a285f7 rev 4): "· Starting…", "· Didn't start" + Retry, "· Not
+  # connected yet" + Connect. Never the green dot.
+  defp start_view(state) do
+    case StartState.row_label(state) do
+      nil ->
+        nil
+
+      label ->
+        %{state: state, tag: {:muted, "· " <> label}, action: :start_state, running?: false}
+    end
+  end
+
+  # B-noway for a member owner: the line, on their row.
+  defp start_meta(state, %{noway?: true, admin?: false}, entry) when state != nil,
+    do: CharacterWays.noway_line(entry.name)
+
+  defp start_meta(_state, _start, entry), do: NativeStatus.meta_line(entry)
+
+  attr :state, :atom, required: true
+  attr :start, :map, required: true
+  attr :agent, :map, required: true
+
+  defp start_action(%{start: %{noway?: true, admin?: true}} = assigns) do
+    ~H"""
+    <.link
+      navigate={~p"/admin/agents-settings"}
+      data-role="row-action"
+      id={"agent-row-#{@agent.slug}-setup"}
+      class="shrink-0 text-sm font-medium underline"
+    >
+      Set up how agents run
+    </.link>
+    """
+  end
+
+  defp start_action(%{start: %{noway?: true}} = assigns), do: ~H""
+
+  defp start_action(%{state: :unconnected} = assigns) do
+    ~H"""
+    <.link
+      patch={~p"/control/#{@agent.slug}?connect=1"}
+      data-role="row-action"
+      id={"agent-row-#{@agent.slug}-connect"}
+      class="btn btn-primary btn-sm min-h-11 shrink-0"
+    >
+      Connect
+    </.link>
+    """
+  end
+
+  defp start_action(%{state: :startfail} = assigns) do
+    ~H"""
+    <button
+      type="button"
+      data-role="row-action"
+      id={"agent-row-#{@agent.slug}-retry"}
+      phx-click="agent_start_retry"
+      phx-value-agent_id={@agent.agent.id}
+      class="btn btn-primary btn-sm min-h-11 shrink-0"
+    >
+      Retry
+    </button>
+    """
+  end
+
+  defp start_action(assigns), do: ~H""
 
   defp login_path(entry) do
     agent = Map.get(entry, :agent)

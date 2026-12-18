@@ -846,6 +846,83 @@ defmodule Platform.Accounts do
     end
   end
 
+  # ── Meetings: ring for meetings I'm invited to (task 01a2805f stage 1) ──
+
+  @meeting_ring_key "meeting_ring"
+
+  @doc """
+  The `users.preferences` key the "ring me for meetings I'm invited to"
+  setting lives under.
+  """
+  @spec meeting_ring_key() :: String.t()
+  def meeting_ring_key, do: @meeting_ring_key
+
+  @doc """
+  True unless the person has turned ringing for meeting starts off.
+
+  Default ON is the owner's decision: only a stored literal `false` is off. A
+  missing key, nil, an unknown id, a malformed id and any non-boolean stored
+  value all read as `true`. A `%User{}` is read from the struct with no query;
+  an id costs one query.
+
+  Read by `Platform.Meetings.Ringing` only. DM calls (`kind: "dm_call"`)
+  never read it: a direct call always rings.
+  """
+  @spec meeting_ring?(User.t() | binary() | nil) :: boolean()
+  def meeting_ring?(%User{preferences: prefs}),
+    do: Map.get(prefs || %{}, @meeting_ring_key) != false
+
+  def meeting_ring?(user_id) when is_binary(user_id) do
+    Map.get(get_user_preferences(user_id), @meeting_ring_key) != false
+  end
+
+  def meeting_ring?(_user), do: true
+
+  @doc """
+  Turn ringing for meeting starts on (`true`) or off (`false`).
+
+  Writes the ONE key atomically with `jsonb_set`, never the whole map, so a
+  sibling key written concurrently survives. Broadcasts nothing: no open
+  session renders from this key. Returns `{:ok, user}`; `{:error, :invalid}`
+  with nothing written when `enabled` is not a boolean; `{:error, :not_found}`
+  when no user has that id (or the id is not a binary UUID).
+  """
+  @spec put_meeting_ring(binary(), boolean()) ::
+          {:ok, User.t()} | {:error, :not_found | :invalid}
+  def put_meeting_ring(user_id, enabled) when is_binary(user_id) and is_boolean(enabled) do
+    if Platform.UUID.valid?(user_id) do
+      now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_naive()
+
+      query =
+        from(u in User,
+          where: u.id == ^user_id,
+          select: u,
+          update: [
+            set: [
+              preferences:
+                fragment(
+                  "jsonb_set(coalesce(?, '{}'::jsonb), '{meeting_ring}', to_jsonb(?::boolean))",
+                  u.preferences,
+                  ^enabled
+                ),
+              updated_at: ^now
+            ]
+          ]
+        )
+
+      case Repo.update_all(query, []) do
+        {1, [user]} -> {:ok, user}
+        {0, _} -> {:error, :not_found}
+      end
+    else
+      {:error, :not_found}
+    end
+  end
+
+  def put_meeting_ring(user_id, _enabled) when is_binary(user_id), do: {:error, :invalid}
+
+  def put_meeting_ring(_user_id, _enabled), do: {:error, :not_found}
+
   # ── Tasks project and epic (task 01a161fd stage 2) ─────────────────────
   #
   # Stored as `preferences["tasks_project"] = %{"project_id" => uuid | nil,

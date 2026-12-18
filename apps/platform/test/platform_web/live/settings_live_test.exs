@@ -1188,6 +1188,183 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
   end
 
+  describe "meeting ring (task 01a2805f stage 3)" do
+    @ring_label "Ring my phone for meetings I'm invited to"
+    @ring_on "Rings when a meeting you're invited to starts, or when you're added to one that's live."
+    @ring_off "You'll get a notification with a Join link instead."
+    @ring_dm "Calls from a direct message ring as usual, whatever this is set to."
+    @ring_noperm "Notifications are off for Burrow, so you won't get meeting alerts on this device."
+
+    defp squish(text), do: text |> String.replace(~r/\s+/, " ") |> String.trim()
+
+    defp ring_text(view, role) do
+      view |> render() |> query("[data-role=#{role}]") |> LazyHTML.text() |> squish()
+    end
+
+    defp ring_switch(view) do
+      [el] =
+        view |> render() |> query("[data-role=settings-meeting-ring-switch]") |> Enum.to_list()
+
+      el
+    end
+
+    defp ring_checked(view), do: LazyHTML.attribute(ring_switch(view), "aria-checked")
+
+    test "meeting ring row: a person with no stored choice sees the switch ON with the ON helper and the DM line" do
+      user = member!()
+      refute Map.has_key?(Accounts.get_user(user.id).preferences, "meeting_ring")
+      view = notifications(user)
+
+      # Inside the Notifications sheet, after "Notify me about"; no new heading.
+      html = render(view)
+      assert html =~ ~r/settings-level-label.*settings-meeting-ring-switch/s
+
+      assert [_] =
+               html
+               |> query("#settings-notifications-sheet [data-role=settings-meeting-ring]")
+               |> Enum.to_list()
+
+      assert ring_checked(view) == ["true"]
+      assert LazyHTML.attribute(ring_switch(view), "role") == ["switch"]
+      assert ring_text(view, "settings-meeting-ring-label") == @ring_label
+      assert ring_text(view, "settings-meeting-ring-helper") == @ring_on
+      assert ring_text(view, "settings-meeting-ring-dm") == @ring_dm
+      assert has_element?(view, "[data-role=settings-meeting-ring][data-state=on]")
+    end
+
+    test "meeting ring row: toggling off stores false, shows the OFF helper, and the DM line is unchanged" do
+      user = member!()
+      view = notifications(user)
+      view |> element("[data-role=settings-meeting-ring-switch]") |> render_click()
+
+      assert Accounts.get_user(user.id).preferences["meeting_ring"] == false
+      refute Accounts.meeting_ring?(user.id)
+      assert ring_checked(view) == ["false"]
+      assert ring_text(view, "settings-meeting-ring-helper") == @ring_off
+      assert ring_text(view, "settings-meeting-ring-dm") == @ring_dm
+      assert ring_text(view, "settings-meeting-ring-error") == ""
+
+      # The stored value survives a remount, and toggling back restores it.
+      fresh = notifications(user)
+      assert ring_checked(fresh) == ["false"]
+      assert ring_text(fresh, "settings-meeting-ring-helper") == @ring_off
+      fresh |> element("[data-role=settings-meeting-ring-switch]") |> render_click()
+      assert Accounts.meeting_ring?(user.id)
+      assert ring_checked(fresh) == ["true"]
+      assert ring_text(fresh, "settings-meeting-ring-helper") == @ring_on
+      assert ring_text(fresh, "settings-meeting-ring-dm") == @ring_dm
+    end
+
+    test "meeting ring row: the accessible name is the label only, and aria-describedby names the helper and the DM line" do
+      view = notifications(member!())
+
+      for _state <- [:on, :off] do
+        switch = ring_switch(view)
+        # Everything else in the button is aria-hidden and empty: its text is its name.
+        assert switch |> LazyHTML.text() |> squish() == @ring_label
+
+        assert LazyHTML.attribute(switch, "aria-describedby") == [
+                 "settings-meeting-ring-helper settings-meeting-ring-dm"
+               ]
+
+        html = render(view)
+        helper = if ring_checked(view) == ["true"], do: @ring_on, else: @ring_off
+
+        assert html |> query("#settings-meeting-ring-helper") |> LazyHTML.text() |> squish() ==
+                 helper
+
+        assert html |> query("#settings-meeting-ring-dm") |> LazyHTML.text() |> squish() ==
+                 @ring_dm
+
+        # Neither described line sits inside the button.
+        assert html |> query("[role=switch] #settings-meeting-ring-helper") |> Enum.count() == 0
+        assert html |> query("[role=switch] #settings-meeting-ring-dm") |> Enum.count() == 0
+
+        view |> element("[data-role=settings-meeting-ring-switch]") |> render_click()
+      end
+    end
+
+    test "meeting ring row: a failed save moves the switch back and writes the matching R-fail line into the status region" do
+      for stored <- [true, false] do
+        user = member!()
+        {:ok, _} = Accounts.put_meeting_ring(user.id, stored)
+        view = notifications(user)
+
+        # The write targets a user row that does not exist, so
+        # `Accounts.put_meeting_ring/2` answers {:error, :not_found}.
+        :sys.replace_state(view.pid, fn state ->
+          socket = state.socket
+          ghost = %{socket.assigns.current_user_record | id: Ecto.UUID.generate()}
+          %{state | socket: Phoenix.Component.assign(socket, :current_user_record, ghost)}
+        end)
+
+        view |> element("[data-role=settings-meeting-ring-switch]") |> render_click()
+
+        assert ring_checked(view) == [to_string(stored)]
+        assert Accounts.meeting_ring?(user.id) == stored
+
+        line =
+          if stored,
+            do: "Couldn't save. Meetings will still ring your phone.",
+            else: "Couldn't save. Meetings still won't ring your phone."
+
+        assert has_element?(
+                 view,
+                 "#settings-meeting-ring-status[role=status][data-role=settings-meeting-ring-error]",
+                 line
+               )
+
+        assert ring_text(view, "settings-meeting-ring-error") == line
+        # Only the icon is error-coloured; the text is base-content.
+        assert has_element?(view, "#settings-meeting-ring-status .text-error[aria-hidden=true]")
+        refute has_element?(view, "#settings-meeting-ring-status.text-error")
+      end
+    end
+
+    test "meeting ring row: the status region is present and empty on mount" do
+      html = render(notifications(member!()))
+      assert [status] = html |> query("#settings-meeting-ring-status") |> Enum.to_list()
+      assert LazyHTML.attribute(status, "role") == ["status"]
+      assert status |> LazyHTML.text() |> squish() == ""
+      assert html |> query("#settings-meeting-ring-status *") |> Enum.count() == 0
+    end
+
+    test "meeting ring row: R-noperm shows only for ios_off with the setting off" do
+      noperm = "[data-role=settings-meeting-ring-noperm]"
+
+      ios = notifications(member!())
+
+      render_hook(ios, "push_permission_state", %{"state" => "denied", "native_platform" => "ios"})
+
+      # ios_off and ON: no line.
+      refute has_element?(ios, noperm)
+
+      ios |> element("[data-role=settings-meeting-ring-switch]") |> render_click()
+      # ios_off and OFF: the line and its Open Settings control, outside the switch.
+      assert ring_text(ios, "settings-meeting-ring-noperm") =~ @ring_noperm
+      assert has_element?(ios, "#settings-meeting-ring-open-settings", "Open Settings")
+      refute has_element?(ios, "[role=switch] #settings-meeting-ring-open-settings")
+      refute has_element?(ios, "[data-role=settings-meeting-ring-switch] " <> noperm)
+
+      ios |> element("[data-role=settings-meeting-ring-switch]") |> render_click()
+      refute has_element?(ios, noperm)
+
+      # Setting OFF but the device is not ios_off: no line.
+      for hook <- [
+            %{"state" => "denied"},
+            %{"state" => "granted", "native_platform" => "ios"},
+            %{"state" => "denied", "native_platform" => "android"}
+          ] do
+        user = member!()
+        {:ok, _} = Accounts.put_meeting_ring(user.id, false)
+        view = notifications(user)
+        render_hook(view, "push_permission_state", hook)
+        assert ring_checked(view) == ["false"]
+        refute has_element?(view, noperm), inspect(hook)
+      end
+    end
+  end
+
   describe "?sheet= (the command palette's Settings items)" do
     @sheets ~w(settings-notifications-sheet settings-admin-sheet settings-sign-out-sheet)
 

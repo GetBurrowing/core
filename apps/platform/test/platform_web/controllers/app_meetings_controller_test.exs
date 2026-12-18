@@ -7,6 +7,7 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
   # async: false: the log test raises the global Logger level.
   use PlatformWeb.ConnCase, async: false
 
+  import Ecto.Query
   import ExUnit.CaptureLog
   import Platform.ExternalUserFixtures
 
@@ -56,6 +57,28 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
       })
 
     meeting
+  end
+
+  defp dm_call_env! do
+    meetings_enabled = Application.get_env(:platform, :meetings_enabled)
+    Application.put_env(:platform, :meetings_enabled, true)
+    Application.put_env(:platform, :notifications_module, __MODULE__.Recorder)
+    Application.put_env(:platform, :voip_push_module, __MODULE__.Recorder)
+
+    on_exit(fn ->
+      Application.put_env(:platform, :meetings_enabled, meetings_enabled)
+      Application.delete_env(:platform, :notifications_module)
+      Application.delete_env(:platform, :voip_push_module)
+    end)
+  end
+
+  defp dm_call_rows(space_id) do
+    Repo.all(
+      from(m in Meeting,
+        where: m.chat_space_id == ^space_id and m.kind == "dm_call",
+        order_by: [asc: m.inserted_at]
+      )
+    )
   end
 
   defp voip_params(overrides \\ %{}) do
@@ -171,6 +194,65 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
 
       assert body["meeting"]["chat_path"] ==
                "/chat/" <> Chat.space_path_segment(Chat.get_space(dm.id))
+    end
+
+    # Task 01a285a2 stage 1: a dm_call row still `live` with an empty room
+    # (both left, the sweep has not run) is ended by `DmCall.ensure/2` and
+    # replaced; the native join must describe the row it actually rang.
+    test "rejoining an emptied DM call returns the new live row, not the old one", ctx do
+      dm_call_env!()
+
+      callee = create_user!()
+      plain_member!(callee, ctx.org)
+      {:ok, dm} = Chat.find_or_create_dm(ctx.user.id, "user", callee.id)
+
+      assert {:ok, _} = Meetings.join_for_user(dm.id, ctx.user.id, ctx.user.name)
+      assert {:ok, _} = Meetings.join_for_user(dm.id, callee.id, callee.name)
+      assert [old] = dm_call_rows(dm.id)
+      :ok = Meetings.leave_for_user(dm.id, ctx.user.id)
+      :ok = Meetings.leave_for_user(dm.id, callee.id)
+      assert Repo.get!(Meeting, old.id).status == "live"
+
+      body =
+        ctx.conn
+        |> bearer(ctx.token)
+        |> post("/api/app/meetings/#{old.id}/join")
+        |> json_response(200)
+
+      assert Repo.get!(Meeting, old.id).status == "ended"
+      assert [new] = dm_call_rows(dm.id) |> Enum.filter(&(&1.status == "live"))
+      assert new.id != old.id
+
+      assert body["meeting"]["id"] == new.id
+      assert body["meeting"]["id"] != old.id
+      assert body["meeting"]["status"] == "live"
+      assert body["meeting"]["kind"] == "dm_call"
+      assert body["meeting"]["slug"] == new.slug
+      assert body["meeting"]["space_id"] == dm.id
+
+      assert [ring] = Repo.all(from(r in Ring, where: r.meeting_id == ^new.id))
+      assert ring.user_id == callee.id
+    end
+
+    test "the callee joining a live DM call reuses the row and keeps its id", ctx do
+      dm_call_env!()
+
+      caller = create_user!()
+      plain_member!(caller, ctx.org)
+      {:ok, dm} = Chat.find_or_create_dm(caller.id, "user", ctx.user.id)
+      assert {:ok, _} = Meetings.join_for_user(dm.id, caller.id, caller.name)
+      assert [call] = dm_call_rows(dm.id)
+
+      body =
+        ctx.conn
+        |> bearer(ctx.token)
+        |> post("/api/app/meetings/#{call.id}/join")
+        |> json_response(200)
+
+      assert [%Meeting{id: id, status: "live"}] = dm_call_rows(dm.id)
+      assert id == call.id
+      assert body["meeting"]["id"] == call.id
+      assert body["meeting"]["status"] == "live"
     end
 
     test "another org's meeting is 404 and is not started", ctx do
