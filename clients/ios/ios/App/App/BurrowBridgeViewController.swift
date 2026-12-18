@@ -804,12 +804,21 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
 
         /// Appends `settled: <#ready text, or no ready line>; recovered=<n>;
-        /// recreated=<bool>` to the fixture. The UI tests wait on this line,
-        /// not the h1: a committed document paints its h1 long before it
-        /// finishes, and in run 50143721849 the h1 came from a document that
-        /// recovery had already re-issued and then replaced.
+        /// recreated=<bool>; page=<query, or none>` to the fixture. The UI
+        /// tests wait on this line, not the h1: a committed document paints
+        /// its h1 long before it finishes, and in run 50143721849 the h1 came
+        /// from a document that recovery had already re-issued and then
+        /// replaced.
+        ///
+        /// `page=` (task 01a28836) is the query of the URL that settled, read
+        /// here rather than from the fixture's script, so an in-fixture
+        /// navigation's stamp is told apart from the previous page's, which
+        /// stays on screen until the new document commits. The fixture's
+        /// query is `mode=` or `backdrop=` only; this runs for the DEBUG
+        /// fixture alone, never for an install.
         private func stampFixtureSettled(recovered: Int, recreated: Bool) {
-            let suffix = "; recovered=\(recovered); recreated=\(recreated)"
+            let page = webView?.url?.query.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
+            let suffix = "; recovered=\(recovered); recreated=\(recreated); page=\(page)"
             let script = """
                 (function () {
                   var ready = document.getElementById("ready");
