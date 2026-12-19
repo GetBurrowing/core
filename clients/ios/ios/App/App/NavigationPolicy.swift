@@ -32,7 +32,14 @@ enum NavigationDecision: Equatable {
 ///   the rule above hands to Safari, so run in the view the sign-in would
 ///   leave the app. The sheet's own copy of these pages is not the web view
 ///   and never reaches this policy. Paths match exactly (one trailing slash
-///   allowed), never by prefix.
+///   allowed), never by prefix. A web view holding no install page never
+///   shows these pages: with no bearer the app opens the sheet first. They
+///   are reached from a page already in the view, through a link to them
+///   (the code page's own "use another sign-in option" link, or one posted
+///   in chat) or a server redirect to them. WebKit puts main-frame
+///   redirects through this policy too, so a redirect to `/auth/sign-in` is
+///   cancelled like a link to it. The native sheet always starts at
+///   `/auth/login`, never at the cancelled URL.
 /// - The install's own `/auth/logout` in the main frame is the web "Log
 ///   out" link. The app's bearer and APNs device outlive the web cookie, so
 ///   the shell signs out natively first.
