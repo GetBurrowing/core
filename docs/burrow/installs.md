@@ -66,6 +66,8 @@ If the owner has switched on vendor support access, the vendor's support can run
 
 Run again on an install the updater already manages, the bootstrap refreshes `/opt/burrow/bin/burrow-update` and keeps the install's channel (and the optional `DISK_FLOOR_BYTES` and `UPDATER_SOURCE_URL` lines) unless `--channel` says otherwise. After it writes anything it runs `burrow-update --prune-only` once, which removes every core image except the running one and the rollback target. To refresh an install whose disk is full, fetch `bootstrap.sh` at a named commit and check its sha256 rather than pulling the image: see [`installer-updater-refresh.md`](../runbooks/installer-updater-refresh.md). From updater version 2 on the updater replaces itself from the channel release, so this is needed once per install.
 
+Uploads made before core task `01a15070` may sit in dangling Docker volumes rather than in `core-data`. Do not prune volumes on such an install; recover them with `bin/burrow-recover-uploads`: see [`installer-chat-uploads.md`](../runbooks/installer-chat-uploads.md#recovering-uploads-lost-before-the-fix).
+
 ## When to use it
 
 - **Bringing a new agent onto an install:** register the runtime, then run `burrow claude` (or another harness command) in the agent's folder.

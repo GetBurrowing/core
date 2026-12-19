@@ -812,6 +812,7 @@ class HostedFetchScriptRun(FetchScriptRun):
                 f"{root}/bin/burrow-migrate",
                 f"{root}/bin/burrow-backup",
                 f"{root}/bin/burrow-restore-drill",
+                f"{root}/bin/burrow-recover-uploads",
                 "/etc/sudoers.d/burrow-agents",
                 "/etc/systemd/system/burrow-agent-host.service",
                 "/etc/systemd/system/burrow-agent@.service",
@@ -1018,7 +1019,7 @@ class GateAndResolution(unittest.TestCase):
                         self.assertIn("a hosted render", ctx.exception.message)
 
     def test_hosted_render_without_support_fetches(self):
-        backup = ("bin/burrow-backup", "bin/burrow-restore-drill")
+        backup = ("bin/burrow-backup", "bin/burrow-restore-drill", "bin/burrow-recover-uploads")
         for name, render, raw, extra in (
             ("release-shaped", render_release, release_raw(), ()),
             ("hosted with backup", render_user_data, hosted_raw(), backup),

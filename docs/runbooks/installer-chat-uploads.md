@@ -86,3 +86,89 @@ fix:
 
 Run that line on the host, then start the stack again. For a bind-mounted
 host folder, `chown 1000:1000` the host folder itself instead.
+
+## Recovering uploads lost before the fix
+
+### Why it happened
+
+Core images before task `01a15070` declared `VOLUME /data/platform/chat_uploads`.
+Docker gave that path its own anonymous volume, so uploads never reached
+`core-data` and no backup carried them. The stack unit's `ExecStop` runs
+`docker compose down`, and every `down` left that anonymous volume dangling
+with its uploads inside; the next `up` made a fresh, empty one. The first
+`up -d` onto a fixed image does the same to the volume in use at that moment
+(measured on Docker 29.8 / compose 5.5: a recreate onto an image without the
+`VOLUME` drops the anonymous mount). After that, uploads written before the
+fix sit in one or more dangling volumes with 64-hex names. Nothing copies
+them forward on its own, so an operator does it with
+`bin/burrow-recover-uploads`. Nothing runs that script automatically.
+
+The script ships with the backup job. An install with no backup job has no
+`bin/burrow-recover-uploads`; run the repo copy instead,
+`deployment/installer/backup/burrow-recover-uploads.sh`, with
+`BURROW_CORE_DATA_VOLUME` set.
+
+### List the candidates
+
+    sudo /opt/burrow/bin/burrow-recover-uploads
+
+It mounts each dangling volume read-only in a throwaway helper container and
+prints the ones whose top level holds an uploads directory (`chat`, `files`,
+`agent-avatars`, `install-branding` or `prototypes`), one line each:
+
+    <volume> files <n> kib <size> newest <utc time>
+
+then `candidates <n>` and the copy target. List mode writes nothing.
+
+The copy target is `STATUS_VOLUME` from `/opt/burrow/backup.conf`
+(`<install>_core-data`). To name it yourself, set
+`BURROW_CORE_DATA_VOLUME=<install>_core-data`. The helper image is
+`HELPER_IMAGE` from the same file; `BURROW_RECOVER_HELPER_IMAGE` overrides it.
+
+### Copy one back
+
+Run it once for each listed volume. The stack can stay up, because upload
+paths are id-unique:
+
+    sudo /opt/burrow/bin/burrow-recover-uploads --copy <volume>
+
+It copies into `<install>_core-data` under `chat_uploads/`, file by file,
+with `cp -an`: no-clobber, so a file already in `core-data` is skipped and
+never replaced, and owner, mode and mtime are kept (uid 1000 stays 1000). It
+prints
+
+    copied <n> skipped <n> failed <n>
+
+and exits non-zero if any file failed. It refuses (exit 2) when the core-data
+volume does not exist, when the source is the core-data volume itself, and
+when the source does not look like an uploads root. Running it again is safe:
+everything already copied is skipped.
+
+### Check an attachment loads again
+
+1. Count what landed, and check the owner:
+
+       sudo docker run --rm -v <install>_core-data:/dst:ro --entrypoint sh <helper image> \
+         -c 'stat -c "%u:%g" /dst/chat_uploads; find /dst/chat_uploads -type f | wc -l'
+
+2. Pick an attachment from before the fix and check its file is on disk:
+
+       cd /opt/burrow && sudo docker compose exec core-postgres \
+         psql -U <postgres user> -d <core database> -Atc \
+         "select id, storage_key from chat_attachments order by inserted_at limit 5"
+       sudo docker compose exec core-platform \
+         test -f /data/platform/chat_uploads/<storage key> && echo present
+
+3. Open `https://<your install>/chat/attachments/<id>` signed in as a member
+   of that space (or click the attachment in its message). It should load,
+   not 404.
+
+### Do not prune these volumes
+
+Do not run `docker volume prune` or `docker system prune --volumes` on an
+install that ran an image from before the fix: those dangling volumes may be
+the only copy of the uploads. `bin/burrow-recover-uploads` never deletes
+anything. Delete a recovered volume by hand, by its exact name, and only after
+you have checked the copy as above:
+
+    sudo docker volume rm <volume>
