@@ -174,7 +174,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                :ceiling
     end
 
-    test "prepaid before purchases: the balance and Add credits (contact the provider)" do
+    test "prepaid: the balance and Add credits (the owner buys on the install-status page)" do
       assert Copy.limit_sentence(%{"mode" => "prepaid", "balance_millicredits" => 18_200}, :admin) ==
                %{
                  text:
@@ -183,9 +183,18 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                  action: :add_credits
                }
 
-      assert Copy.add_credits_line() == "To add credits, contact Acme Hosting."
-      Application.delete_env(:platform, :agent_usage_provider)
-      assert Copy.add_credits_line() == "To add credits, contact your hosting provider."
+      owner_line =
+        "The install's owner adds credits on the install-status page; the link is in the " <>
+          "email they got when the install was set up."
+
+      assert Copy.add_credits_line() == owner_line
+      refute Copy.add_credits_line() =~ "Acme Hosting"
+
+      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
+      assert Copy.add_credits_line() == owner_line <> " Questions: help@example.test."
+
+      Application.put_env(:platform, :agent_credits_contact, "")
+      assert Copy.add_credits_line() == owner_line
     end
 
     test "unavailable: never a figure" do
