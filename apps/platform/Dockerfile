@@ -192,12 +192,21 @@ WORKDIR /app
 
 RUN useradd -m -u 1000 app
 
-# Chat attachment storage root. Operators must mount a persistent volume at
-# /data/platform/chat_uploads in their deployment manifest — otherwise
+# Chat attachment storage root (CHAT_ATTACHMENTS_ROOT, default
+# /data/platform/chat_uploads) lives under /data/platform. Mount a persistent
+# volume at /data/platform (the installer mounts the core-data named volume
+# there, which backups snapshot) or at the uploads path itself; otherwise
 # attachments are written to the container's ephemeral layer and vanish on
-# every restart/redeploy. See Platform.Chat.AttachmentStorage.
+# every redeploy. See Platform.Chat.AttachmentStorage.
+#
+# The directory is created here, owned by the app user, so a fresh volume
+# mounted at /data/platform inherits it writable by uid 1000.
+#
+# No VOLUME instruction: a VOLUME below a parent mount gives every new
+# container a fresh anonymous volume at that path, hiding the files the
+# previous container wrote (#195). deployment/installer/tests/
+# test_core_uploads_volume.py fails if one comes back.
 RUN mkdir -p /data/platform/chat_uploads && chown -R app:app /data/platform
-VOLUME ["/data/platform/chat_uploads"]
 
 USER app
 

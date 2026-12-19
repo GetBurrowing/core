@@ -565,6 +565,9 @@ def backup_files(plan):
         "backup.conf": (backup_conf(plan), FILE_MODE),
         "bin/burrow-backup": (_read_backup("burrow-backup.sh"), EXEC_MODE),
         "bin/burrow-restore-drill": (_read_backup("burrow-restore-drill.sh"), EXEC_MODE),
+        # Operator-run only (task 01a15070): nothing in setup, the updater or
+        # boot calls it.
+        "bin/burrow-recover-uploads": (_read_backup("burrow-recover-uploads.sh"), EXEC_MODE),
     }
 
 
@@ -704,6 +707,7 @@ COMPRESSED_FILES = (
     "bin/burrow-update",
     "bin/burrow-backup",
     "bin/burrow-restore-drill",
+    "bin/burrow-recover-uploads",
     "bin/burrow-vapid",
     "bin/burrow-agent-host-setup",
     "bin/burrow-agent-host-install",

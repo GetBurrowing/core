@@ -85,6 +85,11 @@ BUNDLE = (
     ("bin/burrow-migrate", "deployment/installer/migrate/suite-to-burrow.sh", 0o755),
     ("bin/burrow-backup", "deployment/installer/backup/burrow-backup.sh", 0o755),
     ("bin/burrow-restore-drill", "deployment/installer/backup/burrow-restore-drill.sh", 0o755),
+    (
+        "bin/burrow-recover-uploads",
+        "deployment/installer/backup/burrow-recover-uploads.sh",
+        0o755,
+    ),
     (support.SHELL_BIN, "deployment/installer/support/burrow-support-shell", 0o755),
     (support.PRINCIPALS_BIN, "deployment/installer/support/burrow-support-principals", 0o755),
     (support.SETUP_BIN, "deployment/installer/support/burrow-support-setup.sh", 0o755),

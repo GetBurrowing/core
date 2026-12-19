@@ -15,10 +15,13 @@ defmodule Platform.Chat.AttachmentStorage.BootCheck do
   dev/test config so those environments don't need a writable
   `/data/platform/chat_uploads`.
 
-  On Linux, also emits a warning if the storage root is NOT a filesystem
-  mountpoint — the path being writable doesn't prove it's persistent
-  (tmpfs and container overlay layers both pass sentinel writes). The
-  warning is a loud signal for ops without blocking non-Linux dev
+  On Linux, also emits a warning if neither the storage root nor any parent
+  of it (other than `/`) is a filesystem mountpoint — the path being
+  writable doesn't prove it's persistent (tmpfs and container overlay layers
+  both pass sentinel writes). A parent counts: the installer mounts the
+  core-data volume at `/data/platform` and the root sits below it, with no
+  mount of its own (the image's old `VOLUME` on the root was removed, #195).
+  The warning is a loud signal for ops without blocking non-Linux dev
   machines.
   """
 
@@ -52,10 +55,10 @@ defmodule Platform.Chat.AttachmentStorage.BootCheck do
           |> Enum.map(fn line -> line |> String.split(" ", parts: 3) |> Enum.at(1) end)
           |> Enum.reject(&is_nil/1)
 
-        unless normalized in mountpoints do
+        if persistent_mount(normalized, mountpoints) == nil do
           Logger.warning(
-            "[chat.attachment_storage] #{normalized} is writable but not a filesystem mountpoint. " <>
-              "Attachments will NOT survive container restarts unless a persistent volume is mounted at this path. " <>
+            "[chat.attachment_storage] #{normalized} is writable but neither it nor a parent of it is a filesystem mountpoint. " <>
+              "Attachments will NOT survive container restarts unless a persistent volume is mounted at this path or a parent of it (e.g. /data/platform). " <>
               "This is the failure mode that caused the blank-grey-box attachment bug. " <>
               "Ignore this warning only on dev machines; in prod this is an ops issue."
           )
@@ -66,5 +69,21 @@ defmodule Platform.Chat.AttachmentStorage.BootCheck do
         # Skip the mountpoint check silently on those platforms.
         :ok
     end
+  end
+
+  @doc """
+  The deepest mountpoint in `mountpoints` that is `root` or a parent of it,
+  ignoring `/` (the container's own layer, never persistent); `nil` when
+  there is none.
+  """
+  @spec persistent_mount(binary(), [binary()]) :: binary() | nil
+  def persistent_mount(root, mountpoints) do
+    root = String.trim_trailing(root, "/")
+
+    mountpoints
+    |> Enum.map(&String.trim_trailing(&1, "/"))
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.filter(&(&1 == root or String.starts_with?(root, &1 <> "/")))
+    |> Enum.max_by(&String.length/1, fn -> nil end)
   end
 end
