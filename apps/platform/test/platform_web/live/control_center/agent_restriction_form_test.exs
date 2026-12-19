@@ -207,6 +207,44 @@ defmodule PlatformWeb.ControlCenter.AgentRestrictionFormTest do
         assert has_element?(view, ~s(#{status} [data-role="agent-access-allowed"]), "chat.read")
       end
     end
+
+    test "an inheriting agent whose owner has no membership is warned, with the reason", %{
+      conn: conn
+    } do
+      stray = World.create_user!()
+      admin = user_in_org!("admin")
+      {agent, runtime} = agent_with_runtime!(stray.id)
+      assert RuntimeProfiles.restrictions(runtime) == nil
+      assert length(Tools.effective_tools(runtime)) == 0
+
+      {:ok, view, _} = live(as_user(conn, admin), ~p"/control/#{agent.slug}")
+      status = ~s([data-role="agent-access-status"])
+
+      assert has_element?(view, ~s(#{status}.text-warning[data-tool-count="0"]))
+      assert has_element?(view, status, "Inherits owner's access")
+
+      assert has_element?(
+               view,
+               ~s(#{status} [data-role="agent-access-reason"]),
+               "Owner has no access to inherit"
+             )
+    end
+
+    test "an owned inheriting agent with more than 4 tools is not warned", %{conn: conn} do
+      owner = user_in_org!("member")
+      {agent, runtime} = agent_with_runtime!(owner.id)
+      assert RuntimeProfiles.restrictions(runtime) == nil
+      count = length(Tools.effective_tools(runtime))
+      assert count > 4
+
+      {:ok, view, _} = live(as_user(conn, owner), ~p"/control/#{agent.slug}")
+      status = ~s([data-role="agent-access-status"])
+
+      assert has_element?(view, ~s(#{status}.text-subtle[data-tool-count="#{count}"]))
+      assert has_element?(view, status, "Inherits owner's access")
+      refute has_element?(view, ~s(#{status}.text-warning))
+      refute has_element?(view, ~s([data-role="agent-access-reason"]))
+    end
   end
 
   defp status_count(view) do
