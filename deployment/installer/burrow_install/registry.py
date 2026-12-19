@@ -857,11 +857,16 @@ def meetings_render_env(m):
     Read by core's config/runtime.exs into `Platform.Meetings.Readiness`.
     Empty while meetings are off, so those renders are byte-unchanged. No key
     and no key reference ever appears here; a hosted base URL is a host only.
+
+    MEETINGS_ENABLED (core task 01a28642 stage 2): every render with a call
+    server states core's meetings switch explicitly, rather than leaning on
+    core deriving it from LIVEKIT_URL. A non-secret name, so compose env.
     """
     if not m["services"]["meetings"]:
         return {}
     route = stt_route(m)
     env = {
+        "MEETINGS_ENABLED": "true",
         "MEETINGS_TRANSCRIPTION": route["mode"],
         "MEETINGS_STT_PRIMARY": route["primary"]["source"] if route["primary"] else "none",
         "MEETINGS_STT_BACKUP": route["backup"]["source"] if route["backup"] else "none",

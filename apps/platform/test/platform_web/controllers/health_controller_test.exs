@@ -480,8 +480,16 @@ defmodule PlatformWeb.HealthControllerTest do
     @livekit_secret "health-livekit-secret-abcdef0123456789"
 
     setup do
-      saved = Map.new([:livekit, :meetings_rendered], &{&1, Application.fetch_env(:platform, &1)})
+      saved =
+        Map.new(
+          [:livekit, :meetings_rendered, :meetings_enabled],
+          &{&1, Application.fetch_env(:platform, &1)}
+        )
+
       Application.put_env(:platform, :sign_in_admin_api_key, @key)
+      # A complete call server reads ok only with the meetings switch on
+      # (task 01a28642 stage 3); config/test.exs pins it off.
+      Application.put_env(:platform, :meetings_enabled, true)
 
       Application.put_env(:platform, :livekit,
         api_key: "health-livekit-key",
@@ -545,6 +553,23 @@ defmodule PlatformWeb.HealthControllerTest do
 
       text = Jason.encode!(body)
       for code <- @reason_codes, do: refute(text =~ code)
+      refute text =~ "livekit.health.test"
+      refute text =~ "health-livekit-key"
+      refute text =~ @livekit_secret
+    end
+
+    test "meetings switched off: livekit reads down in words, no code, no host or key", %{
+      conn: conn
+    } do
+      Application.put_env(:platform, :meetings_enabled, false)
+
+      body = conn |> raw("/health") |> Jason.decode!()
+      assert body["status"] == "ok"
+      assert body["meetings"]["pieces"]["livekit"] == "down"
+
+      text = Jason.encode!(body)
+      refute text =~ "meetings_switched_off"
+      refute text =~ "MEETINGS_ENABLED"
       refute text =~ "livekit.health.test"
       refute text =~ "health-livekit-key"
       refute text =~ @livekit_secret

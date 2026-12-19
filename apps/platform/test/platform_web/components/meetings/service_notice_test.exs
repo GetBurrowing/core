@@ -325,6 +325,23 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     refute strap =~ "Spoken replies are using the system voice."
   end
 
+  test "the admin row: a switched-off install says so, other livekit reasons stay not set up" do
+    switched_off = %{
+      status: :down,
+      pieces: %{livekit: %{state: :down, reason: :meetings_switched_off}}
+    }
+
+    assert ServiceNotice.admin_line(switched_off) ==
+             "Meetings: calls are set up but meetings are switched off on this install"
+
+    for {state, reason} <- [missing: :livekit_not_rendered, down: :livekit_keys_unset] do
+      assert ServiceNotice.admin_line(%{
+               status: state,
+               pieces: %{livekit: %{state: state, reason: reason}}
+             }) == "Meetings: calls are not set up"
+    end
+  end
+
   test "the admin row names the assistant offline unless a backup is ok" do
     offline = %{
       status: :missing,

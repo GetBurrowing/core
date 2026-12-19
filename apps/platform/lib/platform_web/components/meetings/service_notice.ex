@@ -459,6 +459,11 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
        when is_map_key(@refusal_phrases, reason),
        do: Map.fetch!(@refusal_phrases, reason)
 
+  # A complete call server with the meetings switch off (task 01a28642
+  # stage 3): not "not set up", which would send the owner to the keys.
+  defp admin_phrase(:livekit, %{reason: :meetings_switched_off}, _pieces),
+    do: "calls are set up but meetings are switched off on this install"
+
   defp admin_phrase(piece, %{state: state}, _pieces), do: admin_phrase(piece, state)
 
   defp admin_phrase(:livekit, _), do: "calls are not set up"

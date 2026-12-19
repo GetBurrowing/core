@@ -32,7 +32,8 @@ defmodule Platform.Meetings.ReadinessTest do
     :meetings_readiness_cache_ttl_ms,
     :meetings_transcriber_backup_supported,
     :meetings_intent_model,
-    :meetings_intent_provider
+    :meetings_intent_provider,
+    :meetings_enabled
   ]
   @os_keys ~w(LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET STT_API_KEY OLLAMA_BASE_URL
               MEETINGS_TRANSCRIPTION MEETINGS_STT_PRIMARY MEETINGS_STT_BACKUP MEETINGS_TURN)
@@ -46,6 +47,9 @@ defmodule Platform.Meetings.ReadinessTest do
     Application.delete_env(:platform, :meetings_intent_provider)
     Application.put_env(:platform, :meetings_rendered, %{})
     Application.put_env(:platform, :meetings_readiness_req_options, plug: {Req.Test, @stub})
+    # The meetings switch on, so a complete call server reads ok; the
+    # switched-off tests below flip it (task 01a28642 stage 3).
+    Application.put_env(:platform, :meetings_enabled, true)
     Cache.clear()
 
     on_exit(fn ->
@@ -200,6 +204,31 @@ defmodule Platform.Meetings.ReadinessTest do
 
       livekit!()
       assert %{state: :ok, reason: nil} = Readiness.pieces().livekit
+    end
+
+    test "livekit: a complete call server with the meetings switch off is down, switched off" do
+      livekit!()
+      Application.put_env(:platform, :meetings_enabled, false)
+
+      assert Readiness.pieces().livekit == %{state: :down, reason: :meetings_switched_off}
+
+      line = PlatformWeb.Components.Meetings.ServiceNotice.admin_line(Readiness.summary())
+      assert line =~ "calls are set up but meetings are switched off on this install"
+      refute line =~ "calls are not set up"
+      refute line == "Meetings: all working"
+    end
+
+    test "livekit: a complete call server with the meetings switch on is ok" do
+      livekit!()
+      Application.put_env(:platform, :meetings_enabled, true)
+
+      assert Readiness.pieces().livekit == %{state: :ok, reason: nil}
+    end
+
+    test "livekit: nothing set with the meetings switch off is still missing, not rendered" do
+      Application.put_env(:platform, :meetings_enabled, false)
+
+      assert Readiness.pieces().livekit == %{state: :missing, reason: :livekit_not_rendered}
     end
 
     test "media_reach follows livekit, then TURN" do
