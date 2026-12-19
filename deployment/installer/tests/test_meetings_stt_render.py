@@ -115,6 +115,9 @@ RENDER_NAMES = (
     "MEETINGS_STT_PRIMARY_KEY",
     "MEETINGS_TURN",
 )
+# Names the goldens may gain over PRE_STAGE2_SHA256: RENDER_NAMES plus core
+# task 01a28642 stage 2's MEETINGS_ENABLED (same function, meetings-on only).
+STRIPPED_NAMES = (*RENDER_NAMES, "MEETINGS_ENABLED")
 # The fixture's own values, read rather than restated.
 FIXTURE_STT_BASE = load(DO_MEETINGS)["models"]["endpoints"][0]["base_url"]
 with open(DO_MEETINGS_CUSTOMER, encoding="utf-8") as _handle:
@@ -137,7 +140,7 @@ def without_render_names(text):
     keep = [
         line
         for line in text.splitlines(keepends=True)
-        if not any(line.lstrip().startswith(f"{name}:") for name in RENDER_NAMES)
+        if not any(line.lstrip().startswith(f"{name}:") for name in STRIPPED_NAMES)
     ]
     return "".join(keep)
 
