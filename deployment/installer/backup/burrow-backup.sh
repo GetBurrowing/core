@@ -5,8 +5,9 @@
 # One run writes <dest>/<utc stamp>/ holding
 #   <db>.dump         pg_dump -Fc of every database in the postgres container
 #   <volume>.tar.gz   a snapshot of each named volume (and host dir) in the conf
-#   MANIFEST          `db <name>`, `volume <name> files <n>` lines the restore
-#                     drill checks against
+#   MANIFEST          `db <name>`, `volume <name> files <n>` and (when the
+#                     volume holds chat_uploads/) `uploads <name> files <n>`
+#                     lines the restore drill checks against
 # then keeps the newest KEEP stamp directories and deletes the rest.
 #
 # Configuration is backup.conf (KEY=value, rendered by burrow_install), path in
@@ -54,6 +55,12 @@ for vol in $VOLUMES; do
   files=$(tar -tzf "$snap/$vol.tar.gz" | grep -vc '/$' || true)
   echo "volume $vol files ${files:-0}" >>"$snap/MANIFEST"
   echo "volume $vol files=${files:-0}"
+  # Chat uploads live in core-data under chat_uploads/: count them on their own.
+  if tar -tzf "$snap/$vol.tar.gz" | grep -Eq '^(\./)?chat_uploads/$'; then
+    up=$(tar -tzf "$snap/$vol.tar.gz" | grep -E '^(\./)?chat_uploads/' | grep -vc '/$' || true)
+    echo "uploads $vol files ${up:-0}" >>"$snap/MANIFEST"
+    echo "uploads $vol files=${up:-0}"
+  fi
 done
 
 for dir in $HOST_DIRS; do
