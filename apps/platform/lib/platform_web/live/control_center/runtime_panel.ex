@@ -81,7 +81,9 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
     modules = if runtime, do: RuntimeProfiles.tool_profile(runtime, profile), else: []
     listing = if runtime, do: RuntimeProfiles.tool_listing(runtime, profile), else: :full
     restrictions = if runtime, do: RuntimeProfiles.restrictions(runtime, profile), else: nil
-    owner_scope = if runtime, do: Scope.for_user(%{id: runtime.owner_user_id}), else: nil
+    # The same owner cap Scope.for_runtime/2 enforces (task 01a285ec), so the
+    # grid never offers what the runtime could not use, nor hides what it can.
+    owner_scope = if runtime, do: Scope.runtime_owner_scope(runtime), else: nil
 
     owner_permissions =
       if owner_scope,
@@ -280,6 +282,13 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
           />
           <label for="agent-inherit-access" class="ml-2 text-xs">Inherit owner's access</label>
           <div class="grid grid-cols-1 gap-2 peer-checked:hidden sm:grid-cols-2">
+            <p
+              :if={@owner_permissions == []}
+              class="text-xs text-subtle"
+              data-role="agent-restrict-empty"
+            >
+              There are no permissions to choose from: this agent's owner holds none it could pass on.
+            </p>
             <label :for={permission <- @owner_permissions} class="flex items-center gap-2 text-xs">
               <input
                 type="checkbox"
