@@ -859,5 +859,34 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       assert :ok = EmailSetup.remember_redirect(pending, "https://idp.example.test/lc/X", %{})
       assert {:ok, "https://idp.example.test/lc/X", %{}} = Task.await(waiting, 3_000)
     end
+
+    test "the sweep drops redeemed redirects and closed tombstones once their deadline passes" do
+      alias Platform.SignIn.{EmailSetupRateLimit, RedeemedRedirect}
+      table = EmailSetupRateLimit.redirects_table()
+      now_ms = System.system_time(:millisecond)
+      [past, live, closed] = for _ <- 1..3, do: Ecto.UUID.generate()
+
+      entry = fn id, expires_at ->
+        %RedeemedRedirect{
+          challenge_id: id,
+          binding_digest: "d",
+          expires_at: expires_at,
+          location: "/lc/x",
+          session: %{}
+        }
+      end
+
+      # Deadlines stored as the real path stores them: unix milliseconds.
+      :ok = EmailSetupRateLimit.store_redirect(entry.(past, now_ms - 1_000))
+      :ok = EmailSetupRateLimit.store_redirect(entry.(live, now_ms + 120_000))
+      :ok = EmailSetupRateLimit.close_redirect(closed, now_ms - 1_000)
+
+      send(EmailSetupRateLimit, :sweep)
+      _ = :sys.get_state(EmailSetupRateLimit)
+
+      assert :ets.lookup(table, past) == []
+      assert :ets.lookup(table, closed) == []
+      assert [{^live, _, %RedeemedRedirect{}}] = :ets.lookup(table, live)
+    end
   end
 end

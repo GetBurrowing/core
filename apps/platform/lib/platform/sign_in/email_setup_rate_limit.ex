@@ -69,8 +69,9 @@ defmodule Platform.SignIn.EmailSetupRateLimit do
   def handle_info(:sweep, state) do
     window = div(System.system_time(:second), @window)
     :ets.select_delete(@table, [{{{:_, :"$1"}, :_}, [{:<, :"$1", window}], [true]}])
-    now = System.system_time(:second)
-    :ets.select_delete(@redirects, [{{:_, :"$1", :_}, [{:<, :"$1", now}], [true]}])
+    # Redirect deadlines are unix milliseconds (EmailSetup.repeat_deadline/1).
+    now_ms = System.system_time(:millisecond)
+    :ets.select_delete(@redirects, [{{:_, :"$1", :_}, [{:<, :"$1", now_ms}], [true]}])
     Process.send_after(self(), :sweep, 60_000)
     {:noreply, state}
   end
