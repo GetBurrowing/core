@@ -9,7 +9,8 @@ defmodule Platform.Hosting.SystemMail do
 
       "system_mail": null | {"smtp_host", "smtp_port", "smtp_tls", "from",
                              "username", "password": string | null,
-                             "password_sha256_prefix"}
+                             "password_sha256_prefix",
+                             "configuration_set": string | absent}
 
     * A non-null `password` stores every field in ONE encrypted vault row
       (`Platform.Vault.put_inline/2`, slug `hosting.system_mail`, as
@@ -20,6 +21,12 @@ defmodule Platform.Hosting.SystemMail do
       password keeps that password (the non-secret fields follow the
       answer) and returns `{:held, prefix}`. Without a match nothing changes
       (`:password_missing`).
+    * `configuration_set` (the SES configuration set the vendor attributes
+      this install's sends to) is held with the other fields only when it
+      is a valid SES set name (`[A-Za-z0-9_-]`, 1-64 after trim). Absent,
+      blank or invalid, the row has no such key, exactly as before. It
+      follows the answer on every poll, `password: null` included, and a
+      change to it alone is never acked (acks go by password prefix).
     * `system_mail: null`, or no key at all, changes nothing: a link outage
       or an older cloud never removes a working sender.
 
@@ -39,7 +46,15 @@ defmodule Platform.Hosting.SystemMail do
   @lock {__MODULE__, :write}
   @cache_ttl_ms 30_000
 
-  @fields ["smtp_host", "smtp_port", "smtp_tls", "from", "username", "password"]
+  @fields [
+    "smtp_host",
+    "smtp_port",
+    "smtp_tls",
+    "from",
+    "username",
+    "password",
+    "configuration_set"
+  ]
 
   @type outcome :: {:stored, String.t()} | {:held, String.t()} | :unchanged | :password_missing
 
@@ -87,7 +102,8 @@ defmodule Platform.Hosting.SystemMail do
 
   @doc """
   The held sender as `Platform.Mail.System` settings (`from`, `host`,
-  `port`, `username`, `password`, `tls`), or nil when none is held. Reads
+  `port`, `username`, `password`, `tls`, `configuration_set` — nil when the
+  answer named none), or nil when none is held. Reads
   the vault (cached), never Burrow Cloud.
   """
   @spec relay_settings() :: keyword() | nil
@@ -100,7 +116,8 @@ defmodule Platform.Hosting.SystemMail do
           port: held["smtp_port"],
           username: held["username"],
           password: held["password"],
-          tls: held["smtp_tls"]
+          tls: held["smtp_tls"],
+          configuration_set: held["configuration_set"]
         ]
 
       nil ->
@@ -192,7 +209,7 @@ defmodule Platform.Hosting.SystemMail do
   defp valid?(mail), do: present?(value(mail, "smtp_host")) and present?(value(mail, "from"))
 
   defp fields(mail, password) do
-    %{
+    base = %{
       "smtp_host" => String.trim(value(mail, "smtp_host")),
       "smtp_port" => port(value(mail, "smtp_port")),
       "smtp_tls" => tls(value(mail, "smtp_tls")),
@@ -200,7 +217,23 @@ defmodule Platform.Hosting.SystemMail do
       "username" => blank_to_nil(value(mail, "username")),
       "password" => password
     }
+
+    case configuration_set(value(mail, "configuration_set")) do
+      nil -> base
+      name -> Map.put(base, "configuration_set", name)
+    end
   end
+
+  @configuration_set ~r/\A[A-Za-z0-9_-]{1,64}\z/
+
+  # A valid SES configuration set name, trimmed, or nil. Anything else
+  # (CR/LF included) is dropped so it can never reach a mail header.
+  defp configuration_set(name) when is_binary(name) do
+    trimmed = String.trim(name)
+    if Regex.match?(@configuration_set, trimmed), do: trimmed
+  end
+
+  defp configuration_set(_), do: nil
 
   defp port(port) when is_integer(port) and port > 0 and port < 65_536, do: port
 
