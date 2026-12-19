@@ -62,13 +62,17 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
 
   # One line, shown to every viewer, saying what a save actually left the
   # agent with (task 01a285ec stage 2). `tool_count` is computed by the caller
-  # from `Platform.Access.Tools.effective_tools/1`.
+  # from `Platform.Access.Tools.effective_tools/1`. Four tools or fewer is shown
+  # in the warning style whether the agent inherits or is restricted (task
+  # 01a28ebc); an inheriting agent left with none says it is because its owner
+  # holds nothing to pass on. `owner_empty?` is the caller's
+  # `@owner_permissions == []`, never a fresh membership read.
   attr(:restrictions, :map, default: nil)
   attr(:tool_count, :integer, required: true)
+  attr(:owner_empty?, :boolean, default: false)
 
   defp agent_access_status(assigns) do
-    assigns =
-      assign(assigns, :low?, not is_nil(assigns.restrictions) and assigns.tool_count <= 4)
+    assigns = assign(assigns, :low?, assigns.tool_count <= 4)
 
     ~H"""
     <p
@@ -83,6 +87,9 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
     >
       <%= if is_nil(@restrictions) do %>
         <span>Inherits owner's access · {tool_label(@tool_count)}</span>
+        <span :if={@tool_count == 0 and @owner_empty?} data-role="agent-access-reason">
+          · Owner has no access to inherit
+        </span>
       <% else %>
         <span
           class={["badge badge-sm", @low? && "badge-warning", !@low? && "badge-neutral"]}
@@ -323,7 +330,11 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
 
       <div class="rounded-2xl border border-edge bg-base-200/40 p-4 text-sm">
         <h3 class="font-semibold">Restrict this agent</h3>
-        <.agent_access_status restrictions={@restrictions} tool_count={@tool_count} />
+        <.agent_access_status
+          restrictions={@restrictions}
+          tool_count={@tool_count}
+          owner_empty?={@owner_permissions == []}
+        />
         <form :if={@can_manage?} phx-submit="save_agent_restrictions" class="mt-3 space-y-3">
           <input type="hidden" name="inherit" value="false" />
           <input
