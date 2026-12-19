@@ -52,12 +52,13 @@ done
 
 for vol in $VOLUMES; do
   docker run --rm -v "$vol:/src:ro" --entrypoint tar "$HELPER_IMAGE" -C /src -czf - . >"$snap/$vol.tar.gz"
-  files=$(tar -tzf "$snap/$vol.tar.gz" | grep -vc '/$' || true)
+  tar -tzf "$snap/$vol.tar.gz" >"$stage/list"
+  files=$(grep -vc '/$' "$stage/list" || true)
   echo "volume $vol files ${files:-0}" >>"$snap/MANIFEST"
   echo "volume $vol files=${files:-0}"
   # Chat uploads live in core-data under chat_uploads/: count them on their own.
-  if tar -tzf "$snap/$vol.tar.gz" | grep -Eq '^(\./)?chat_uploads/$'; then
-    up=$(tar -tzf "$snap/$vol.tar.gz" | grep -E '^(\./)?chat_uploads/' | grep -vc '/$' || true)
+  if grep -Eq '^(\./)?chat_uploads/$' "$stage/list"; then
+    up=$(grep -E '^(\./)?chat_uploads/' "$stage/list" | grep -vc '/$' || true)
     echo "uploads $vol files ${up:-0}" >>"$snap/MANIFEST"
     echo "uploads $vol files=${up:-0}"
   fi

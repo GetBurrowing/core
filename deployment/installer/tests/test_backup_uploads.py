@@ -117,7 +117,9 @@ class BackupUploads(unittest.TestCase):
         self.assertIn(f"uploads {CORE} files 3", lines)
         self.assertIn(f"uploads {CORE} files=3", proc.stdout.splitlines())
         # The uploads line follows its volume line, so the drill has extracted it.
-        self.assertLess(lines.index(f"volume {CORE} files 5"), lines.index(f"uploads {CORE} files 3"))
+        self.assertLess(
+            lines.index(f"volume {CORE} files 5"), lines.index(f"uploads {CORE} files 3")
+        )
         # A volume with no chat_uploads/ gets no uploads line.
         self.assertIn(f"volume {OTHER} files 1", lines)
         self.assertFalse([line for line in lines if line.startswith(f"uploads {OTHER}")], lines)
