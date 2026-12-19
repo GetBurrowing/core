@@ -672,8 +672,9 @@ defmodule Platform.Application do
     end
   end
 
-  # Turns on pocket-id's email login code on an existing install, once per
-  # install (task 01a1e65e stage 2). A one-shot `Task`, `restart: :transient`,
+  # Turns pocket-id's own email login code OFF on an existing install, once
+  # per install (task 01a1e6c9; was the turn-on step of 01a1e65e stage 2).
+  # The child id is unchanged. A one-shot `Task`, `restart: :transient`,
   # like the seeds above; it starts asynchronously, so boot never waits on
   # pocket-id, and `run_at_boot/0` never raises. Disabled in config/test.exs;
   # tests call `EmailLoginCodeBoot.run_at_boot/1` directly.

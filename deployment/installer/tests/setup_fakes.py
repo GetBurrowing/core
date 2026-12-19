@@ -280,6 +280,20 @@ class FakePocketId(_Server):
         self.config_puts = []
         self.logos = []
 
+        # v2.18.0 defaults (appconfig/model.go) for the keys above: the PUT
+        # replaces the whole config, so a key left out of the body falls back to
+        # these ("" when not listed), the way the real server resets it
+        # (model.go:200-226). A body carrying only the changed key therefore
+        # wipes the admin's settings here too.
+        self.config_defaults = {
+            "appName": "Pocket ID",
+            "sessionDuration": "60",
+            "homePageUrl": "/settings/account",
+            "emailsVerified": "false",
+            "accentColor": "default",
+            "emailOneTimeAccessAsUnauthenticatedEnabled": "false",
+        }
+
     # The keys the public, unauthenticated GET /api/application-configuration
     # serves (appconfig/model.go `public:"true"`); secrets are never among them.
     PUBLIC_CONFIG_KEYS = (
@@ -327,7 +341,7 @@ class FakePocketId(_Server):
             if getattr(self, "config_put_status", None):
                 return self.config_put_status, {"error": "refused"}, None
             self.config_puts.append(dict(data))
-            self.config = dict(data)
+            self.config = {k: self.config_defaults.get(k, "") for k in self.config} | dict(data)
             return 200, [{"key": k, "value": v} for k, v in self.config.items()], None
         if p == "/api/application-images/logo" and method == "PUT":
             self.logos.append(

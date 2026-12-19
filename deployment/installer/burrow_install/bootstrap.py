@@ -53,14 +53,19 @@ For an install provisioned by someone else (a droplet), where the Mac-oriented
    says ``"branding": "failed"`` with ``branding_error`` instead, so a cosmetic
    problem never strands the customer. With none of the three flags the
    document has ``"branding": "skipped"`` and nothing is sent.
-7. Email login code (core task 01a1e65e), before the appearance step: turn on
-   pocket-id's ``emailOneTimeAccessAsUnauthenticatedEnabled`` with
-   ``pocketid.ensure_email_login_code`` (a read-merge-write of the whole
-   config, one key changed). Like branding it runs after the link is written
-   and never fails the hand-over: the document says ``"email_login_code":
+7. Email login code (core task 01a1e6c9), before the appearance step: keep
+   pocket-id's ``emailOneTimeAccessAsUnauthenticatedEnabled`` OFF with
+   ``pocketid.ensure_email_login_code_off`` (a read-merge-write of the whole
+   config, one key changed, nothing written when it is already ``"false"``).
+   Burrow mails its own sign-in code, so pocket-id's "Email login" option
+   stays hidden. Like branding it runs after the link is written and never
+   fails the hand-over: the document says ``"email_login_code":
    "present"|"applied"|"failed"``, with ``email_login_code_error`` set to the
-   SetupError code on failure. Core's own once-per-install boot step
-   converges a failed install later.
+   SetupError code on failure. Existing installs are converged by core, not
+   by this installer: core's once-per-install boot step
+   (``Platform.SignInAdmin.EmailLoginCodeBoot``, boot marker
+   ``:pocket_id_email_login_code_off``) turns the flag off, including on an
+   install where this step failed.
 
 The link is a credential until it is used or expires, and the API key is the
 pocket-id admin credential, so neither is EVER printed. stdout carries exactly
@@ -261,13 +266,13 @@ def apply_branding(client, args, logo):
 
 
 def apply_email_login_code(client):
-    """Turn on pocket-id's email login code. Returns the document fields.
+    """Keep pocket-id's own email login code off. Returns the document fields.
 
     A failure is reported, not raised: the hand-over link is already written,
-    and core's boot step turns the flag on later.
+    and core's boot step turns the flag off later.
     """
     try:
-        return {"email_login_code": pocketid.ensure_email_login_code(client)}
+        return {"email_login_code": pocketid.ensure_email_login_code_off(client)}
     except SetupError as exc:
         return {"email_login_code": "failed", "email_login_code_error": exc.code}
 

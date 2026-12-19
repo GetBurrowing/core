@@ -1,11 +1,15 @@
 defmodule PlatformWeb.SignInSetupControllerTest do
   use PlatformWeb.ConnCase, async: false
+  import Ecto.Query, only: [from: 2]
   require Logger
   alias Platform.{Accounts, Repo}
   alias Platform.SignInAdmin.PocketId
   alias Platform.SignIn.EmailSetup
   alias Platform.Mail.System, as: SystemMail
   @code "AbCd1234EfGh"
+  # The one sent-copy every address sees (task 01a1e6c9): no admin sentence,
+  # nothing that tells an eligible address from any other.
+  @neutral "If this address belongs to an active account with a verified email, a code is on its way."
 
   setup do
     keys = [
@@ -73,11 +77,13 @@ defmodule PlatformWeb.SignInSetupControllerTest do
           Req.Test.json(conn, %{
             id: user.oidc_sub,
             email: opts[:email] || user.email,
-            emailVerified: true,
+            emailVerified: Keyword.get(opts, :email_verified, true),
             disabled: opts[:disabled] || false
           })
 
         "/api/application-configuration" ->
+          # Eligibility must never read this (task 01a1e6c9); answered
+          # only so a regression shows up as a sent code, not a crash.
           case opts[:email_login] do
             :error ->
               conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{error: "down"})
@@ -164,7 +170,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       |> init_test_session(app_challenge: challenge)
       |> post("/auth/email/setup", %{email: " NEW@example.test "})
 
-    assert html_response(conn, 200) =~ "If an eligible account exists"
+    assert html_response(conn, 200) =~ @neutral
     refute conn.resp_body =~ @code
     pending = get_session(conn, :email_setup)
     assert Map.keys(pending) |> Enum.sort() == [:binding, :id]
@@ -229,30 +235,138 @@ defmodule PlatformWeb.SignInSetupControllerTest do
     assert replay.status == 400
   end
 
-  test "unknown, archived, disabled, enrolled and mismatched-email accounts never get codes", %{
+  test "unknown, archived, disabled, unverified and mismatched-email accounts never get codes", %{
     conn: conn,
     user: user
   } do
     generic = post(conn, "/auth/email/setup", %{email: "unknown@example.test"})
-    assert html_response(generic, 200) =~ "If an eligible account exists"
+    assert html_response(generic, 200) =~ @neutral
     assert delivered(generic) == :skipped
     refute_received {:provider_request, _}
 
-    for opts <- [[disabled: true], [enrolled: true], [email: "other@example.test"]] do
+    for opts <- [[disabled: true], [email_verified: false], [email: "other@example.test"]] do
       :ets.delete_all_objects(:sign_in_email_setup_rate)
       provider(user, opts)
       result = post(build_conn(), "/auth/email/setup", %{email: user.email})
-      assert html_response(result, 200) =~ "If an eligible account exists"
-      assert delivered(result) == :skipped
+      assert html_response(result, 200) =~ @neutral
+      assert delivered(result) == :skipped, "#{inspect(opts)} was mailed a code"
       refute_received {:mail_test_adapter, _, _}
     end
 
     Repo.update!(Ecto.Changeset.change(user, archived_at: DateTime.utc_now()))
     :ets.delete_all_objects(:sign_in_email_setup_rate)
+    provider(user)
     result = post(build_conn(), "/auth/email/setup", %{email: user.email})
-    assert html_response(result, 200) =~ "If an eligible account exists"
+    assert html_response(result, 200) =~ @neutral
     assert delivered(result) == :skipped
     refute_received {:mail_test_adapter, _, _}
+  end
+
+  test "a code mailed before the account was archived or unverified cannot be redeemed", %{
+    user: user
+  } do
+    for change <- [:archived, :unverified, :disabled] do
+      :ets.delete_all_objects(:sign_in_email_setup_rate)
+      Repo.update!(Ecto.Changeset.change(Repo.reload!(user), archived_at: nil))
+      provider(user)
+      sent = post(build_conn(), "/auth/email/setup", %{email: user.email})
+      assert delivered(sent) == :sent
+      assert_receive {:mail_test_adapter, mail, _}, 2_000
+
+      case change do
+        :archived ->
+          Repo.update!(Ecto.Changeset.change(Repo.reload!(user), archived_at: DateTime.utc_now()))
+
+        :unverified ->
+          provider(user, email_verified: false)
+
+        :disabled ->
+          provider(user, disabled: true)
+      end
+
+      assert {:error, :invalid} =
+               EmailSetup.complete(get_session(sent, :email_setup), mailed_code(mail)),
+             "#{change} account redeemed a code"
+
+      refute_received :provider_token_minted
+    end
+  end
+
+  test "the sent page is identical for unknown, eligible, archived and unverified addresses" do
+    archived =
+      Repo.insert!(%Accounts.User{
+        email: "gone@example.test",
+        name: "Gone",
+        oidc_sub: Ecto.UUID.generate(),
+        archived_at: DateTime.utc_now()
+      })
+
+    unverified =
+      Repo.insert!(%Accounts.User{
+        email: "unverified@example.test",
+        name: "Unverified",
+        oidc_sub: Ecto.UUID.generate()
+      })
+
+    eligible = Repo.one!(from(u in Accounts.User, where: u.email == "new@example.test"))
+    pid = self()
+
+    Req.Test.stub(PocketId, fn conn ->
+      send(pid, {:provider_request, conn.request_path})
+
+      found =
+        Enum.find([eligible, archived, unverified], fn u ->
+          conn.request_path == "/api/users/" <> u.oidc_sub
+        end)
+
+      cond do
+        found ->
+          Req.Test.json(conn, %{
+            id: found.oidc_sub,
+            email: found.email,
+            emailVerified: found.id != unverified.id,
+            disabled: false
+          })
+
+        String.ends_with?(conn.request_path, "/webauthn-credentials") ->
+          Req.Test.json(conn, [])
+
+        true ->
+          Req.Test.json(conn, %{token: @code})
+      end
+    end)
+
+    results =
+      for email <- [
+            "unknown@example.test",
+            eligible.email,
+            archived.email,
+            unverified.email
+          ] do
+        :ets.delete_all_objects(:sign_in_email_setup_rate)
+        sent = post(build_conn(), "/auth/email/setup", %{email: email})
+        result = delivered(sent)
+
+        section =
+          sent.resp_body
+          |> LazyHTML.from_document()
+          |> LazyHTML.query("#email-setup-code")
+          |> LazyHTML.to_html()
+          |> String.replace(~r/<input name="_csrf_token"[^>]*>/, "")
+
+        {email, sent.status, section, result}
+      end
+
+    assert [
+             {_, 200, page, :skipped},
+             {_, 200, page, :sent},
+             {_, 200, page, :skipped},
+             {_, 200, page, :skipped}
+           ] = results
+
+    assert page =~ @neutral
+    refute page =~ "_csrf_token"
+    refute page =~ "admin"
   end
 
   test "email request limits prevent repeated sends and wrong or expired codes are refused", %{
@@ -271,7 +385,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
 
     result = post(conn, "/auth/email/setup", %{email: user.email})
     refute_received {:mail_test_adapter, _, _}
-    assert html_response(result, 200) =~ "If an eligible account exists"
+    assert html_response(result, 200) =~ @neutral
     {pending, code} = List.first(attempts)
     for _ <- 1..5, do: assert({:error, :invalid} == EmailSetup.complete(pending, "WRONG123"))
     assert {:error, :invalid} = EmailSetup.complete(pending, code)
@@ -346,7 +460,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
     refute get_session(result, :oidc_session_params)
   end
 
-  test "adding a passkey after code delivery ends eligibility before a provider token is minted",
+  test "adding a passkey after code delivery does not end eligibility; the notice is sent",
        %{conn: conn, user: user} do
     provider(user)
     sent = post(conn, "/auth/email/setup", %{email: user.email})
@@ -354,10 +468,12 @@ defmodule PlatformWeb.SignInSetupControllerTest do
     assert_receive {:mail_test_adapter, mail, _}, 2_000
     provider(user, enrolled: true)
 
-    assert {:error, :invalid} =
+    assert {:ok, %PocketId.Token{}} =
              EmailSetup.complete(get_session(sent, :email_setup), mailed_code(mail))
 
-    refute_received :provider_token_minted
+    assert_received :provider_token_minted
+    assert_receive {:mail_test_adapter, notice, _}, 2_000
+    assert notice.subject == "New sign-in to your Burrow by email code"
   end
 
   test "a pasted owner link retains owner onboarding and the app continuation", %{
@@ -431,7 +547,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
     refute_received :provider_token_minted
   end
 
-  describe "a passkey-enrolled account on a device with no passkey (task 01a1e58b)" do
+  describe "a passkey-enrolled account on a device with no passkey (tasks 01a1e58b, 01a1e6c9)" do
     defp interaction_stub do
       Req.Test.stub(Platform.OIDC, fn conn ->
         conn
@@ -445,21 +561,8 @@ defmodule PlatformWeb.SignInSetupControllerTest do
 
     defp request_code(conn, user) do
       sent = post(conn, "/auth/email/setup", %{email: user.email})
-      assert html_response(sent, 200) =~ "If an eligible account exists"
+      assert html_response(sent, 200) =~ @neutral
       sent
-    end
-
-    defp refused?(sent) do
-      delivered(sent) == :skipped and
-        not match?({:mail_test_adapter, _, _}, receive_mail(300))
-    end
-
-    defp receive_mail(timeout) do
-      receive do
-        {:mail_test_adapter, _, _} = msg -> msg
-      after
-        timeout -> nil
-      end
     end
 
     test "with IdP email login on, the app flow signs in by code and keeps the PKCE challenge",
@@ -533,24 +636,42 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       refute log =~ binding
     end
 
-    test "with IdP email login off, or its config unreadable, the enrolled account is refused alike",
+    test "with IdP email login off, or its config unreadable, the enrolled account still gets a code",
          %{user: user} do
       for email_login <- [false, :error] do
         :ets.delete_all_objects(:sign_in_email_setup_rate)
         provider(user, passkeys: 2, email_login: email_login)
         sent = request_code(build_conn(), user)
-        assert refused?(sent), "email_login #{inspect(email_login)} sent a code"
-        assert_received {:provider_request, "/api/application-configuration"}
-        refute_received :provider_token_minted
+        assert delivered(sent) == :sent, "email_login #{inspect(email_login)} sent no code"
+        assert_receive {:mail_test_adapter, _, _}, 2_000
+        refute_received {:provider_request, "/api/application-configuration"}
       end
     end
 
-    test "an enrolled root admin is refused even when the IdP allows email codes", %{user: user} do
+    # Security behaviour change (task 01a1e6c9, sponsor ruling 19 Dec): this test used to
+    # be "an enrolled root admin is refused even when the IdP allows email
+    # codes". Root admins can now sign in by emailed code like every other
+    # active, verified account; the no-link notice still goes out.
+    test "an enrolled root admin is mailed a code, redeems it, and gets the notice", %{
+      user: user
+    } do
       {:ok, _} = Platform.Tenancy.promote_to_admin(user)
       assert Platform.Tenancy.root_admin?(user)
-      provider(user, passkeys: 1, email_login: true)
+      provider(user, passkeys: 1, email_login: false)
+      interaction_stub()
       sent = request_code(build_conn(), user)
-      assert refused?(sent)
+      assert delivered(sent) == :sent
+      assert_receive {:mail_test_adapter, mail, _}, 2_000
+      assert mail.subject == "Your Burrow sign-in code"
+
+      completed = sent |> recycle() |> post("/auth/email/complete", %{code: mailed_code(mail)})
+      assert redirected_to(completed) =~ "https://issuer.example.com/lc/" <> @code
+      assert_received :provider_token_minted
+
+      assert_receive {:mail_test_adapter, notice, _}, 2_000
+      assert notice.subject == "New sign-in to your Burrow by email code"
+      assert notice.to == [{"", user.email}]
+      refute notice.text_body =~ "http"
       refute_received {:provider_request, "/api/application-configuration"}
     end
 
@@ -561,7 +682,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       assert delivered(sent) == :sent
     end
 
-    test "a passkey-less account is unchanged: no IdP config call and no notice", %{
+    test "a passkey-less account gets no notice and no IdP config call", %{
       conn: conn,
       user: user
     } do
