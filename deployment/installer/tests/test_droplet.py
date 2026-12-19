@@ -1183,10 +1183,11 @@ class BootstrapBrandingTest(unittest.TestCase):
         self.logo = os.path.join(self.tmp, "logo.svg")
         with open(self.logo, "wb") as handle:
             handle.write(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
-        # The email login code step (core task 01a1e65e) runs before branding.
+        # The email login code step (core task 01a1e6c9) runs before branding.
         # These cases are about branding, so they start from an install where
-        # that step has nothing to write; BootstrapEmailLoginCodeTest covers it.
-        self.fake.config[pocketid.EMAIL_LOGIN_CODE_KEY] = "true"
+        # that step has nothing to write (the flag already off, v2.18.0's
+        # default); BootstrapEmailLoginCodeTest covers it.
+        self.fake.config[pocketid.EMAIL_LOGIN_CODE_KEY] = "false"
 
     def bootstrap(self, *extra):
         return run_main(
@@ -1206,27 +1207,20 @@ class BootstrapBrandingTest(unittest.TestCase):
         return [r for r in self.fake.requests if "application-" in r[1]]
 
     def test_no_flags_sends_nothing_and_says_skipped(self):
-        # Changed deliberately in core task 01a1e65e: with no branding flags,
-        # branding still sends nothing, but the email login code step now reads
-        # the config once and writes it once, changing only that one key.
-        self.fake.config[pocketid.EMAIL_LOGIN_CODE_KEY] = "false"
+        # Core task 01a1e6c9: with no branding flags, branding sends nothing, and
+        # on a fresh install (flag already "false", v2.18.0's default) the email
+        # login code step only reads the config: nothing is written.
         before = dict(self.fake.config)
+        self.assertEqual(before[pocketid.EMAIL_LOGIN_CODE_KEY], "false")
         code, out, _err = self.bootstrap()
         self.assertEqual(code, 0, out)
         doc = json.loads(out)
         self.assertEqual(doc["branding"], "skipped")
-        self.assertEqual(doc["email_login_code"], "applied")
-        self.assertEqual(
-            self.config_requests(),
-            [
-                ("GET", "/api/application-configuration/all"),
-                ("PUT", "/api/application-configuration"),
-            ],
-        )
+        self.assertEqual(doc["email_login_code"], "present")
+        self.assertEqual(self.config_requests(), [("GET", "/api/application-configuration/all")])
         self.assertEqual(self.fake.logos, [])
-        self.assertEqual(
-            self.fake.config_puts, [dict(before, **{pocketid.EMAIL_LOGIN_CODE_KEY: "true"})]
-        )
+        self.assertEqual(self.fake.config_puts, [])
+        self.assertEqual(self.fake.config, before)
 
     def test_name_and_accent_are_set_and_every_other_setting_is_kept(self):
         before = dict(self.fake.config)
@@ -1329,11 +1323,12 @@ class BootstrapBrandingTest(unittest.TestCase):
 
 
 class BootstrapEmailLoginCodeTest(unittest.TestCase):
-    """bootstrap-admin's email login code step (core task 01a1e65e).
+    """bootstrap-admin's email login code step (core task 01a1e6c9).
 
-    Against the in-process fake, which starts at pocket-id v2.18.0's default
-    (the flag "false"). The PUT replaces the whole config, so the step must
-    send every setting back with only the one key changed.
+    Burrow mails its own sign-in code, so pocket-id's own "Email login" option
+    stays off. Against the in-process fake, which starts at pocket-id v2.18.0's
+    default (the flag "false"). The PUT replaces the whole config, so a write
+    must send every setting back with only the one key changed.
     """
 
     FLAG = pocketid.EMAIL_LOGIN_CODE_KEY
@@ -1348,29 +1343,49 @@ class BootstrapEmailLoginCodeTest(unittest.TestCase):
         # An admin customised the name, the way an existing install would have.
         self.fake.config["appName"] = "Legacy Pie Auth"
 
+    def turned_on(self):
+        """An install where an earlier installer turned the flag on."""
+        self.fake.config[self.FLAG] = "true"
+
     def bootstrap(self):
         return run_main(
             "bootstrap-admin", "--base", self.fake.url, "--api-key-file", self.key_file,
             "--email", EMAIL, "--link-file", self.link_file,
         )  # fmt: skip
 
-    def test_applied_and_every_other_setting_survives(self):
+    def test_a_fresh_install_leaves_the_flag_off_and_writes_nothing(self):
         before = dict(self.fake.config)
         self.assertEqual(before[self.FLAG], "false")
+        code, out, err = self.bootstrap()
+        self.assertEqual(code, 0, out)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["email_login_code"]), (True, "present"))
+        self.assertNotIn("email_login_code_error", doc)
+        self.assertEqual(self.fake.config_puts, [])
+        self.assertEqual(self.fake.config, before)
+        self.assertNotIn("smtp-secret-kept-exactly", out + err)
+        self.assertNotIn(API_KEY, out + err)
+
+    def test_a_flag_that_is_on_is_turned_off_and_every_other_setting_survives(self):
+        self.turned_on()
+        before = dict(self.fake.config)
         code, out, err = self.bootstrap()
         self.assertEqual(code, 0, out)
         doc = json.loads(out)
         self.assertEqual((doc["ok"], doc["email_login_code"]), (True, "applied"))
         self.assertNotIn("email_login_code_error", doc)
         self.assertEqual(len(self.fake.config_puts), 1)
-        self.assertEqual(self.fake.config_puts[0], dict(before, **{self.FLAG: "true"}))
-        # Positive control: the admin's customisation survives the full replace.
+        self.assertEqual(self.fake.config_puts[0], dict(before, **{self.FLAG: "false"}))
+        # Positive control: the admin's customisation and the secret survive the
+        # full replace (the fake resets a key left out of the body to its default).
+        self.assertEqual(self.fake.config, dict(before, **{self.FLAG: "false"}))
         self.assertEqual(self.fake.config["appName"], "Legacy Pie Auth")
-        self.assertEqual(self.fake.config[self.FLAG], "true")
+        self.assertEqual(self.fake.config["smtpPassword"], "smtp-secret-kept-exactly")
         self.assertNotIn("smtp-secret-kept-exactly", out + err)
         self.assertNotIn(API_KEY, out + err)
 
     def test_a_second_run_says_present_and_writes_nothing(self):
+        self.turned_on()
         self.bootstrap()
         self.assertEqual(len(self.fake.config_puts), 1)
         code, out, _err = self.bootstrap()
@@ -1379,6 +1394,7 @@ class BootstrapEmailLoginCodeTest(unittest.TestCase):
         self.assertEqual(len(self.fake.config_puts), 1)
 
     def test_a_refused_put_is_reported_and_does_not_strand_the_hand_over(self):
+        self.turned_on()
         self.fake.config_put_status = 500
         code, out, _err = self.bootstrap()
         self.assertEqual(code, 0, out)
@@ -1386,9 +1402,10 @@ class BootstrapEmailLoginCodeTest(unittest.TestCase):
         self.assertEqual((doc["ok"], doc["email_login_code"]), (True, "failed"))
         self.assertEqual(doc["email_login_code_error"], "pocketid_api_error")
         self.assertTrue(os.path.exists(self.link_file))
-        self.assertEqual(self.fake.config[self.FLAG], "false")
+        self.assertEqual(self.fake.config[self.FLAG], "true")
 
     def test_a_locked_config_is_never_written(self):
+        self.turned_on()
         self.fake.config["smtpPassword"] = pocketid.REDACTED
         code, out, _err = self.bootstrap()
         self.assertEqual(code, 0, out)
@@ -1397,15 +1414,17 @@ class BootstrapEmailLoginCodeTest(unittest.TestCase):
             (doc["ok"], doc["email_login_code"], doc["email_login_code_error"]),
             (True, "failed", "pocketid_config_locked"),
         )
+        self.assertTrue(os.path.exists(self.link_file))
         self.assertEqual(self.fake.count("PUT"), 0)
-        self.assertEqual(self.fake.config[self.FLAG], "false")
+        self.assertEqual(self.fake.config[self.FLAG], "true")
 
-    def test_a_put_that_does_not_keep_the_flag_is_not_saved(self):
+    def test_a_put_that_does_not_keep_the_flag_off_is_not_saved(self):
+        self.turned_on()
         original = self.fake.dispatch
 
         def forgetful(method, path, headers, data):
             if method == "PUT" and path == "/api/application-configuration":
-                data = dict(data, **{self.FLAG: "false"})
+                data = dict(data, **{self.FLAG: "true"})
             return original(method, path, headers, data)
 
         self.fake.dispatch = forgetful
@@ -1413,9 +1432,10 @@ class BootstrapEmailLoginCodeTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         doc = json.loads(out)
         self.assertEqual(
-            (doc["email_login_code"], doc["email_login_code_error"]),
-            ("failed", "pocketid_email_login_code_not_saved"),
+            (doc["ok"], doc["email_login_code"], doc["email_login_code_error"]),
+            (True, "failed", "pocketid_email_login_code_not_saved"),
         )
+        self.assertTrue(os.path.exists(self.link_file))
 
 
 if __name__ == "__main__":
