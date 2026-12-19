@@ -648,7 +648,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       end
     end
 
-    # Security behaviour change (task 01a1e6c9, Ryan 19 Dec): this test used to
+    # Security behaviour change (task 01a1e6c9, sponsor ruling 19 Dec): this test used to
     # be "an enrolled root admin is refused even when the IdP allows email
     # codes". Root admins can now sign in by emailed code like every other
     # active, verified account; the no-link notice still goes out.

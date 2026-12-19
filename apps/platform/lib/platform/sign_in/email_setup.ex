@@ -7,7 +7,7 @@ defmodule Platform.SignIn.EmailSetup do
   again before a provider token is minted. Provider tokens are never emailed.
   This does not provision accounts.
 
-  Eligibility (Ryan, 19 Dec, task 01a1e6c9): every ACTIVE account with a
+  Eligibility (sponsor ruling, 19 Dec, task 01a1e6c9): every ACTIVE account with a
   VERIFIED email, admins included. Active means not archived in Burrow and
   not disabled in pocket-id; verified means pocket-id's `email_verified` is
   true and pocket-id's email matches the account's. Having passkeys does not
