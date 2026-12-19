@@ -234,6 +234,10 @@ defmodule Platform.Feedback.GithubPublisherTest do
       put_publisher(installation_label: nil)
       label = GithubPublisher.installation_label()
 
+      previous = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
       log =
         capture_log([level: :info], fn ->
           assert GithubPublisher.log_installation_label() == :ok
