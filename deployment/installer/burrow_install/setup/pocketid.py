@@ -18,12 +18,14 @@ same image digest on 2026-10-05):
   PUT fail and reset every other setting to its default, so it is NOT used.
   The logo has no setting: ``PUT /api/application-images/logo?light=true|false``
   (multipart, field ``file``; the type comes from the file name's extension).
-- Email login code, verified at v2.18.0 (core task 01a1e65e):
-  ``ensure_email_login_code`` turns on
-  ``emailOneTimeAccessAsUnauthenticatedEnabled`` (default ``"false"``,
-  backend/internal/appconfig/model.go:145) with the same read-merge-write as
-  ``ensure_branding``: one key changed, every other setting written back as
-  read. Core repeats this once per existing install at boot
+- Email login code, verified at v2.18.0 (core task 01a1e6c9): Burrow mails its
+  own sign-in code, so pocket-id's own "Email login" option stays hidden.
+  ``ensure_email_login_code_off`` keeps
+  ``emailOneTimeAccessAsUnauthenticatedEnabled`` at ``"false"`` (also the
+  default, backend/internal/appconfig/model.go:145) with the same
+  read-merge-write as ``ensure_branding``: one key changed, every other setting
+  written back as read, nothing written when it is already ``"false"``. Core
+  turns it off once per existing install at boot
   (``Platform.SignInAdmin.EmailLoginCodeBoot``).
 - ``STATIC_API_KEY`` (backend/internal/common/env_config.go:64, min 16 chars)
   creates the synthetic admin "Static API User" (id 0000...0000,
@@ -73,15 +75,14 @@ CLIENT_NAME = "Burrow"
 # 6-character code when ttl <= 15m and a 12-character code otherwise. Its
 # frontend (routes/login/alternative/code/+page.svelte:21-29) computes
 # longCodeRequested = code.length > 6 || !emailOneTimeAccessAsUnauthenticatedEnabled.
-# This installer now turns that flag ON (ensure_email_login_code, core task
-# 01a1e65e), and a 12-character code arriving through /lc/<code> still selects
-# long mode and auto-submits (+page.svelte:24-26), so these links keep working.
-# The 30m pin is still required: an admin can turn the flag off again (core
-# turns it on once per install and never forces it back), and with the flag
-# off the page always expects 12 characters, so a 6-character code never
-# auto-submits and Submit stays disabled. "15m" sits exactly on that boundary
-# and was the bug that task 01a0d6ab's behavioural gate caught. Pinned by
-# tests/test_setup_pocketid.py LoginTtlTest.
+# This installer keeps that flag OFF (ensure_email_login_code_off, core task
+# 01a1e6c9; core's boot step turns it off on existing installs), and with the
+# flag off the page always expects 12 characters: a 6-character code never
+# auto-submits and Submit stays disabled. A 12-character code arriving through
+# /lc/<code> selects long mode and auto-submits (+page.svelte:24-26). So the
+# 30m pin is REQUIRED, not belt and braces. "15m" sits exactly on that
+# boundary and was the bug that task 01a0d6ab's behavioural gate caught.
+# Pinned by tests/test_setup_pocketid.py LoginTtlTest.
 LOGIN_TTL = "30m"
 CALLBACK_PATH = "/auth/oidc/callback"  # core router.ex:332
 
@@ -342,23 +343,25 @@ def _writable_settings(client):
 EMAIL_LOGIN_CODE_KEY = "emailOneTimeAccessAsUnauthenticatedEnabled"
 
 
-def ensure_email_login_code(client):
-    """Turn on pocket-id's unauthenticated email login code. Returns "present" or "applied".
+def ensure_email_login_code_off(client):
+    """Turn off pocket-id's unauthenticated email login code. Returns "present" or "applied".
 
-    Idempotent: nothing is written when it is already "true". Otherwise the whole
-    config is written back with only this key changed, because the update replaces
-    the config (appconfig/model.go:200-226 resets a missing key to its default).
+    Burrow mails its own sign-in code (core task 01a1e6c9), so pocket-id's own
+    "Email login" option stays hidden. Idempotent: nothing is written when it is
+    already "false". Otherwise the whole config is written back with only this
+    key changed, because the update replaces the config (appconfig/model.go:200-226
+    resets a missing key to its default).
     """
     current = _writable_settings(client)
-    if current.get(EMAIL_LOGIN_CODE_KEY) == "true":
+    if current.get(EMAIL_LOGIN_CODE_KEY) == "false":
         return "present"
     desired = dict(current)
-    desired[EMAIL_LOGIN_CODE_KEY] = "true"
+    desired[EMAIL_LOGIN_CODE_KEY] = "false"
     _s, saved = client.call("PUT", "/api/application-configuration", body=desired)
-    if _settings(saved).get(EMAIL_LOGIN_CODE_KEY) != "true":
+    if _settings(saved).get(EMAIL_LOGIN_CODE_KEY) != "false":
         raise SetupError(
             "pocketid_email_login_code_not_saved",
-            f"pocket-id did not keep {EMAIL_LOGIN_CODE_KEY}",
+            f"pocket-id did not keep {EMAIL_LOGIN_CODE_KEY} off",
             "see pocket-id's logs: docker compose logs pocket-id",
         )
     return "applied"
