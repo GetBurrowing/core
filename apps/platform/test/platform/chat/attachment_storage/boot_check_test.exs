@@ -21,6 +21,48 @@ defmodule Platform.Chat.AttachmentStorage.BootCheckTest do
     {:ok, root: root}
   end
 
+  describe "persistent_mount/2 (task 01a15070: the root sits below core-data, with no mount of its own)" do
+    @container_mounts ["/", "/proc", "/dev", "/etc/hosts", "/data/platform", "/sys"]
+
+    test "a parent mount counts: the installer mounts core-data at /data/platform" do
+      assert BootCheck.persistent_mount("/data/platform/chat_uploads", @container_mounts) ==
+               "/data/platform"
+    end
+
+    test "the root's own mount wins over a parent's" do
+      assert BootCheck.persistent_mount(
+               "/data/platform/chat_uploads/",
+               ["/data/platform/chat_uploads" | @container_mounts]
+             ) == "/data/platform/chat_uploads"
+    end
+
+    test "/ is the container layer, not a persistent mount" do
+      assert BootCheck.persistent_mount("/data/platform/chat_uploads", ["/", "/proc", "/dev"]) ==
+               nil
+    end
+
+    test "a sibling whose name only shares a prefix is not a parent" do
+      assert BootCheck.persistent_mount("/data/platform/chat_uploads", ["/", "/data/plat"]) ==
+               nil
+    end
+  end
+
+  describe "the not-writable error names the operator's fix" do
+    alias Platform.Chat.AttachmentStorage.Adapter.LocalDisk
+
+    test "a root on the core-data volume gets the one-line chown" do
+      fix = LocalDisk.core_data_fix("/data/platform/chat_uploads")
+
+      assert fix =~
+               "docker run --rm -v <install name>_core-data:/data/platform alpine chown 1000:1000 /data/platform /data/platform/chat_uploads"
+    end
+
+    test "a root elsewhere gets no core-data command" do
+      assert LocalDisk.core_data_fix("/srv/chat_uploads") == ""
+      assert LocalDisk.core_data_fix("/data/platformx/chat_uploads") == ""
+    end
+  end
+
   describe "init/1" do
     test "returns :ignore when storage is writable" do
       assert BootCheck.init(:ok) == :ignore

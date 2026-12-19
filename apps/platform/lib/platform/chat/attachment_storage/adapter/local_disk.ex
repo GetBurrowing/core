@@ -337,13 +337,42 @@ defmodule Platform.Chat.AttachmentStorage.Adapter.LocalDisk do
           reason: #{inspect(reason)}
 
         This usually means the deployment manifest is missing a persistent
-        volume mount at this path, or the app user (UID 1000) cannot write
-        to it. Files written here must survive container restarts —
-        otherwise attachments go 404 on the next redeploy.
+        volume mount at this path (or at a parent of it, such as
+        /data/platform), or the app user (UID 1000) cannot write to it.
+        Files written here must survive container restarts — otherwise
+        attachments go 404 on the next redeploy.
 
-        Fix: mount a persistent volume at #{root} and ensure it is owned
-        by UID 1000 (the `app` user).
+        Fix: mount a persistent volume at #{root} or at a parent of it, and
+        make the path owned by UID 1000 (the `app` user).#{core_data_fix(root)}
         """
+    end
+  end
+
+  @core_data_mount "/data/platform"
+
+  @doc """
+  The operator's one-line ownership fix when `root` sits on the installer's
+  core-data volume (mounted at `/data/platform`), else `""`.
+
+  A volume made before the image created `/data/platform/chat_uploads` can hold
+  a root-owned mountpoint Docker created for the old anonymous uploads volume
+  (#195); the app runs as uid 1000 and cannot fix that itself.
+  """
+  @spec core_data_fix(binary()) :: binary()
+  def core_data_fix(root) do
+    root = Path.expand(root)
+
+    if String.starts_with?(root, @core_data_mount <> "/") do
+      """
+
+
+      On an installer-rendered host core-data is mounted at #{@core_data_mount}.
+      Run (the volume is <install name>_core-data; `docker volume ls` shows it):
+
+        docker run --rm -v <install name>_core-data:#{@core_data_mount} alpine chown 1000:1000 #{@core_data_mount} #{root}\
+      """
+    else
+      ""
     end
   end
 
