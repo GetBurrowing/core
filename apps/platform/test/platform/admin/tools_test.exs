@@ -264,7 +264,15 @@ defmodule Platform.Admin.ToolsTest do
 
   describe "admin_health meetings_readiness (task 01a223a2 stage 1)" do
     setup do
-      saved = Map.new([:livekit, :meetings_rendered], &{&1, Application.fetch_env(:platform, &1)})
+      saved =
+        Map.new(
+          [:livekit, :meetings_rendered, :meetings_enabled],
+          &{&1, Application.fetch_env(:platform, &1)}
+        )
+
+      # A complete call server reads ok only with the meetings switch on
+      # (task 01a28642 stage 3); config/test.exs pins it off.
+      Application.put_env(:platform, :meetings_enabled, true)
       Platform.Meetings.Readiness.Cache.clear()
 
       on_exit(fn ->

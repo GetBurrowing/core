@@ -16,10 +16,19 @@ defmodule Platform.Meetings.Readiness do
     * `:missing` - never set up on this install.
 
   Each entry is `%{state: state, reason: atom | nil}`. A reason is a CODE
-  (`:livekit_keys_unset`, `:stt_not_rendered`, ...), never a host, a model
-  name, a key or a key's value, so the codes are safe in a log line and in
-  the authenticated deep check. The public `/health` body carries only the
-  state WORDS (`PlatformWeb.HealthController`).
+  (`:livekit_keys_unset`, `:meetings_switched_off`, `:stt_not_rendered`,
+  ...), never a host, a model name, a key or a key's value, so the codes
+  are safe in a log line and in the authenticated deep check. The public
+  `/health` body carries only the state WORDS
+  (`PlatformWeb.HealthController`).
+
+  The `livekit` piece's codes: `:livekit_not_rendered` (`:missing`, no call
+  server set at all), `:livekit_keys_unset` (`:down`, a key withheld),
+  `:meetings_switched_off` (`:down`, the call server is complete but
+  `Platform.Meetings.Config.enabled?/0` is false, i.e. `MEETINGS_ENABLED`
+  holds something other than "true"; task 01a28642 stage 3), and from the
+  active probe `:livekit_keys_rejected`, `:livekit_error` and
+  `:livekit_unreachable`.
 
   ## Functions
 
@@ -274,7 +283,10 @@ defmodule Platform.Meetings.Readiness do
 
   # Mirrors the runtime.exs rule: meetings are inert unless LIVEKIT_API_KEY
   # AND LIVEKIT_API_SECRET are set. Nothing at all means meetings were never
-  # rendered on this install; a partial set means a key was withheld.
+  # rendered on this install; a partial set means a key was withheld. A
+  # complete call server with the meetings switch off (`MEETINGS_ENABLED` set
+  # to anything but "true", task 01a28642 stage 3) is `:down`, so admin never
+  # reads "all working" for an install whose meetings are off.
   defp livekit_piece do
     cfg = livekit_settings()
 
@@ -282,9 +294,17 @@ defmodule Platform.Meetings.Readiness do
       Enum.count([cfg[:url], cfg[:api_key], cfg[:api_secret]], &(blank(&1) != nil))
 
     cond do
-      Meetings.enabled?() -> entry(:ok)
-      present == 0 -> entry(:missing, :livekit_not_rendered)
-      true -> entry(:down, :livekit_keys_unset)
+      Meetings.enabled?() and not Meetings.Config.enabled?() ->
+        entry(:down, :meetings_switched_off)
+
+      Meetings.enabled?() ->
+        entry(:ok)
+
+      present == 0 ->
+        entry(:missing, :livekit_not_rendered)
+
+      true ->
+        entry(:down, :livekit_keys_unset)
     end
   end
 
