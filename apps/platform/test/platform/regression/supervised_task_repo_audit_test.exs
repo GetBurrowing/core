@@ -272,6 +272,10 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # Experiments one: subscribes to "mail:inbound" and reconciles at start.
     :start_mail_triage_subscriber,
     :start_usage_batcher,
+    # Task 01a28f20 stage 1 — one-shot boot Task that logs the feedback
+    # installation label. Reads the install_sharing row (and may seed it), so
+    # it must not run outside a sandbox at suite boot.
+    :start_feedback_installation_label_log,
     # Task 01a07402 stage 3 — the canvas body search backfill's boot-time
     # one-shot. A `Task`, not a ticker, but the same hazard: left on it would
     # run `CanvasSearchBackfill.run/1` from its own process at suite boot,
