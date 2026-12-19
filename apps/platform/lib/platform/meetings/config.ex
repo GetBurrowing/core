@@ -28,8 +28,19 @@ defmodule Platform.Meetings.Config do
 
   `enabled?/0` uses the identical mechanism against `:meetings_enabled`,
   short-circuiting a read of the `MEETINGS_ENABLED` OS environment
-  variable. Same reason: a test that depended on the host's environment
-  would pass or fail according to who ran it.
+  variable and of the LiveKit settings. Same reason: a test that depended
+  on the host's environment would pass or fail according to who ran it.
+
+  ## One meetings switch (task 01a28642)
+
+  `enabled?/0` and `Platform.Meetings.enabled?/0` (LiveKit url, key and
+  secret all present) used to disagree on every install rendered with a
+  call server, because nothing renders `MEETINGS_ENABLED`: the call button
+  showed while invites, booking links and DM calls stayed off. Core's
+  updater only moves images, so the fix has to be a core-side default.
+  With `MEETINGS_ENABLED` unset or blank the switch now follows the call
+  server; an explicitly set value still decides on its own (see
+  `resolve/2`).
   """
 
   @default_summary %{
@@ -67,19 +78,30 @@ defmodule Platform.Meetings.Config do
   @doc """
   Master switch for the meetings subsystem's outbound behaviour.
 
-  Reads the `MEETINGS_ENABLED` environment variable, which must be exactly
-  the string `"true"` to enable. Anything else — including absence — means
-  disabled: the flag is **fail-closed**, so a deploy that forgets to set it
-  sends nothing rather than sending on a half-configured path.
+  Resolution, in order:
 
-  Modelled on `Platform.Application.maybe_add_node_client/1`, which gates
-  the node client on `System.get_env("OPENCLAW_NODE_ENABLED") == "true"`.
+    1. `config :platform, :meetings_enabled, true | false` short-circuits
+       everything (see "Injected config" above). `config/test.exs` sets it
+       to `false`.
+    2. Otherwise the `MEETINGS_ENABLED` environment variable and
+       `Platform.Meetings.enabled?/0` (LiveKit url, key and secret all
+       present) go through `resolve/2`.
+
+  Why the call server is the default (task 01a28642): installs rendered
+  with a call server never get `MEETINGS_ENABLED`, so the old
+  "absent means off" rule left their meetings half on — the call button
+  (gated on LiveKit) showed while invites, booking links and DM calls
+  (gated here) did not. An unset or blank variable now follows LiveKit.
+
+  The flag stays **fail-closed** where that word applies: any explicitly
+  set value other than exactly `"true"` (`"false"`, `"0"`, `"off"`,
+  `"TRUE"`…) means off, so an operator's off always wins; and with the
+  variable unset, a half-configured LiveKit (any of url/key/secret
+  missing) means off, so nothing sends on a half-configured path.
+
+  Modelled on `Platform.Application.maybe_add_node_client/1`.
   Deliberately NOT added to `Platform.Config.@required_in_prod`: an absent
-  optional flag is a valid disabled state, not a boot error.
-
-  Setting `config :platform, :meetings_enabled, true | false`
-  short-circuits the environment read entirely (see "Injected config"
-  above). `config/test.exs` sets it to `false`.
+  optional flag is a valid state, not a boot error.
 
   The name is plural because it names the *module*, not an individual
   meeting — unlike the per-resource `MEETING_GUEST_SIGNING_KEY` /
@@ -92,8 +114,24 @@ defmodule Platform.Meetings.Config do
   def enabled? do
     case Application.fetch_env(:platform, :meetings_enabled) do
       {:ok, injected} -> injected == true
-      :error -> System.get_env("MEETINGS_ENABLED") == "true"
+      :error -> resolve(System.get_env("MEETINGS_ENABLED"), Platform.Meetings.enabled?())
     end
+  end
+
+  @doc """
+  Pure resolution of the meetings switch from the raw `MEETINGS_ENABLED`
+  value and whether LiveKit is completely configured (task 01a28642).
+
+    * `"true"` → `true`.
+    * `nil`, or a blank/whitespace-only string → `livekit_complete?`.
+    * any other value (`"false"`, `"0"`, `"off"`, `"TRUE"`…) → `false`.
+  """
+  @spec resolve(String.t() | nil, boolean()) :: boolean()
+  def resolve("true", _livekit_complete?), do: true
+  def resolve(nil, livekit_complete?), do: livekit_complete? == true
+
+  def resolve(value, livekit_complete?) when is_binary(value) do
+    if String.trim(value) == "", do: livekit_complete? == true, else: false
   end
 
   # ── Private ──────────────────────────────────────────────────────────────
