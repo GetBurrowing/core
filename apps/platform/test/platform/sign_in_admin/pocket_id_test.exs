@@ -263,52 +263,7 @@ defmodule Platform.SignInAdmin.PocketIdTest do
     end
   end
 
-  describe "email_login_code_enabled?/0 (task 01a1e58b)" do
-    # The shape pocket-id v2.18.0 serves at GET /api/application-configuration:
-    # a list of public {key, type, value} entries, values as strings.
-    defp app_config(value) do
-      [
-        %{"key" => "appName", "type" => "string", "value" => "Pocket ID"},
-        %{
-          "key" => "emailOneTimeAccessAsUnauthenticatedEnabled",
-          "type" => "bool",
-          "value" => value
-        },
-        %{"key" => "emailOneTimeAccessAsAdminEnabled", "type" => "bool", "value" => "true"}
-      ]
-    end
-
-    test "is true only when the IdP's unauthenticated email login code is on" do
-      stub(fn conn, _ -> json(conn, 200, app_config("true")) end)
-      assert PocketId.email_login_code_enabled?() == true
-
-      assert [%{method: "GET", path: "/api/application-configuration"}] =
-               requests() |> assert_every_request_keyed()
-
-      stub(fn conn, _ -> json(conn, 200, app_config("false")) end)
-      assert PocketId.email_login_code_enabled?() == false
-    end
-
-    test "fails closed on errors, odd shapes, a missing key or a non-\"true\" value" do
-      for responder <- [
-            fn conn, _ -> json(conn, 503, %{"error" => "down"}) end,
-            fn conn, _ -> json(conn, 404, %{"error" => "missing"}) end,
-            fn conn, _ -> json(conn, 200, %{"unexpected" => true}) end,
-            fn conn, _ -> json(conn, 200, [%{"key" => "appName", "value" => "x"}]) end,
-            fn conn, _ -> json(conn, 200, app_config(true)) end,
-            fn conn, _ -> json(conn, 200, app_config("TRUE ")) end,
-            fn conn, _ -> Req.Test.transport_error(conn, :econnrefused) end
-          ] do
-        stub(responder)
-        assert PocketId.email_login_code_enabled?() == false
-      end
-
-      Application.delete_env(:platform, :sign_in_admin_url)
-      assert PocketId.email_login_code_enabled?() == false
-    end
-  end
-
-  describe "ensure_email_login_code/0 (task 01a1e65e)" do
+  describe "ensure_email_login_code_off/0 (task 01a1e6c9)" do
     @smtp_sentinel "smtp-SENTINEL-must-never-print-7f3a"
     @flag "emailOneTimeAccessAsUnauthenticatedEnabled"
 
@@ -318,7 +273,7 @@ defmodule Platform.SignInAdmin.PocketIdTest do
     # and sessionDuration, the way an existing install would have.
     defp all_config(flag, overrides \\ %{}) do
       %{
-        "appName" => "Legacy Pie Auth",
+        "appName" => "Example Auth",
         "sessionDuration" => "120",
         "emailsVerified" => "false",
         "smtpHost" => "smtp.example.test",
@@ -352,28 +307,28 @@ defmodule Platform.SignInAdmin.PocketIdTest do
 
     defp puts(reqs), do: Enum.filter(reqs, &(&1.method == "PUT"))
 
-    test "(a) flag off: one PUT whose body is the GET map with only the flag changed" do
-      all = all_config("false")
+    test "(a) flag on: one PUT whose body is the GET map with only the flag changed" do
+      all = all_config("true")
       config_stub(all)
 
-      assert PocketId.ensure_email_login_code() == {:ok, :enabled}
+      assert PocketId.ensure_email_login_code_off() == {:ok, :disabled}
 
       reqs = requests() |> assert_every_request_keyed()
 
       assert [%{method: "GET", path: "/api/application-configuration/all"}, put] = reqs
       assert [^put] = puts(reqs)
       assert put.path == "/api/application-configuration"
-      assert put.body == Map.put(as_map(all), @flag, "true")
+      assert put.body == Map.put(as_map(all), @flag, "false")
       # Positive control: the admin's customisation survives the full replace.
-      assert put.body["appName"] == "Legacy Pie Auth"
+      assert put.body["appName"] == "Example Auth"
       assert put.body["sessionDuration"] == "120"
       assert map_size(put.body) == map_size(as_map(all))
     end
 
-    test "(b) flag already on: zero PUTs" do
-      config_stub(all_config("true"))
+    test "(b) flag already off: zero PUTs" do
+      config_stub(all_config("false"))
 
-      assert PocketId.ensure_email_login_code() == {:ok, :present}
+      assert PocketId.ensure_email_login_code_off() == {:ok, :present}
 
       reqs = requests() |> assert_every_request_keyed()
       assert [%{method: "GET", path: "/api/application-configuration/all"}] = reqs
@@ -381,31 +336,31 @@ defmodule Platform.SignInAdmin.PocketIdTest do
     end
 
     test "(c) a locked config (redaction placeholder) sends zero PUTs" do
-      config_stub(all_config("false", %{"smtpPassword" => "XXXXXXXXXX"}))
+      config_stub(all_config("true", %{"smtpPassword" => "XXXXXXXXXX"}))
 
-      assert PocketId.ensure_email_login_code() == {:error, :config_locked}
+      assert PocketId.ensure_email_login_code_off() == {:error, :config_locked}
 
       reqs = requests() |> assert_every_request_keyed()
       assert [%{method: "GET"}] = reqs
       assert puts(reqs) == []
     end
 
-    test "(d) a 200 PUT whose answer does not carry the flag as true is not saved" do
-      config_stub(all_config("false"), fn conn, _body -> json(conn, 200, all_config("false")) end)
-      assert PocketId.ensure_email_login_code() == {:error, :not_saved}
+    test "(d) a 200 PUT whose answer does not carry the flag as false is not saved" do
+      config_stub(all_config("true"), fn conn, _body -> json(conn, 200, all_config("true")) end)
+      assert PocketId.ensure_email_login_code_off() == {:error, :not_saved}
       assert [_put] = requests() |> puts()
 
-      config_stub(all_config("false"), fn conn, _body -> json(conn, 200, %{"ok" => true}) end)
-      assert PocketId.ensure_email_login_code() == {:error, :not_saved}
+      config_stub(all_config("true"), fn conn, _body -> json(conn, 200, %{"ok" => true}) end)
+      assert PocketId.ensure_email_login_code_off() == {:error, :not_saved}
 
-      config_stub(all_config("false"), fn conn, _body -> json(conn, 400, %{"error" => "x"}) end)
-      assert PocketId.ensure_email_login_code() == {:error, {:http, 400}}
+      config_stub(all_config("true"), fn conn, _body -> json(conn, 400, %{"error" => "x"}) end)
+      assert PocketId.ensure_email_login_code_off() == {:error, {:http, 400}}
     end
 
     test "(e) GET 401: http error, zero PUTs" do
       stub(fn conn, _ -> json(conn, 401, %{"error" => "unauthorized"}) end)
 
-      assert PocketId.ensure_email_login_code() == {:error, {:http, 401}}
+      assert PocketId.ensure_email_login_code_off() == {:error, {:http, 401}}
 
       reqs = requests() |> assert_every_request_keyed()
       assert [%{method: "GET", path: "/api/application-configuration/all"}] = reqs
@@ -414,21 +369,21 @@ defmodule Platform.SignInAdmin.PocketIdTest do
     test "(e2) an empty or non-list /all is a bad response, zero PUTs" do
       for body <- [[], %{"unexpected" => true}, [%{"value" => "x"}]] do
         stub(fn conn, _ -> json(conn, 200, body) end)
-        assert PocketId.ensure_email_login_code() == {:error, :bad_response}
+        assert PocketId.ensure_email_login_code_off() == {:error, :bad_response}
         assert requests() |> puts() == []
       end
     end
 
     test "(f) transport error on the GET or on the PUT" do
       stub(fn conn, _ -> Req.Test.transport_error(conn, :econnrefused) end)
-      assert PocketId.ensure_email_login_code() == {:error, :transport}
+      assert PocketId.ensure_email_login_code_off() == {:error, :transport}
 
-      config_stub(all_config("false"), fn conn, _ -> Req.Test.transport_error(conn, :closed) end)
-      assert PocketId.ensure_email_login_code() == {:error, :transport}
+      config_stub(all_config("true"), fn conn, _ -> Req.Test.transport_error(conn, :closed) end)
+      assert PocketId.ensure_email_login_code_off() == {:error, :transport}
       assert [_put] = requests() |> puts()
 
       Application.delete_env(:platform, :sign_in_admin_url)
-      assert PocketId.ensure_email_login_code() == {:error, :not_configured}
+      assert PocketId.ensure_email_login_code_off() == {:error, :not_configured}
     end
 
     test "(g) no config value reaches a log or the result" do
@@ -437,14 +392,14 @@ defmodule Platform.SignInAdmin.PocketIdTest do
       on_exit(fn -> Logger.configure(level: previous) end)
 
       outcomes = [
-        fn -> config_stub(all_config("false")) end,
         fn -> config_stub(all_config("true")) end,
-        fn -> config_stub(all_config("false", %{"ldapBindPassword" => "XXXXXXXXXX"})) end,
+        fn -> config_stub(all_config("false")) end,
+        fn -> config_stub(all_config("true", %{"ldapBindPassword" => "XXXXXXXXXX"})) end,
         fn ->
-          config_stub(all_config("false"), fn conn, _ -> json(conn, 200, all_config("false")) end)
+          config_stub(all_config("true"), fn conn, _ -> json(conn, 200, all_config("true")) end)
         end,
         fn ->
-          config_stub(all_config("false"), fn conn, _ -> json(conn, 500, all_config("false")) end)
+          config_stub(all_config("true"), fn conn, _ -> json(conn, 500, all_config("true")) end)
         end
       ]
 
@@ -452,12 +407,12 @@ defmodule Platform.SignInAdmin.PocketIdTest do
         with_log(fn ->
           for setup <- outcomes do
             setup.()
-            PocketId.ensure_email_login_code()
+            PocketId.ensure_email_login_code_off()
           end
         end)
 
       assert results == [
-               {:ok, :enabled},
+               {:ok, :disabled},
                {:ok, :present},
                {:error, :config_locked},
                {:error, :not_saved},
@@ -477,12 +432,12 @@ defmodule Platform.SignInAdmin.PocketIdTest do
              )
 
       refute log =~ @smtp_sentinel
-      refute log =~ "Legacy Pie Auth"
+      refute log =~ "Example Auth"
       refute log =~ @key
 
       for result <- results do
         refute inspect(result) =~ @smtp_sentinel
-        refute inspect(result) =~ "Legacy Pie Auth"
+        refute inspect(result) =~ "Example Auth"
       end
     end
   end

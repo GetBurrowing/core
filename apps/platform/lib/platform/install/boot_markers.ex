@@ -18,9 +18,11 @@ defmodule Platform.Install.BootMarkers do
 
   alias Platform.Repo
 
-  @keys [:pocket_id_email_login_code]
+  # `:pocket_id_email_login_code` is no longer written (task 01a1e6c9) but
+  # rows for it exist on installs, so it stays a known key.
+  @keys [:pocket_id_email_login_code, :pocket_id_email_login_code_off]
 
-  @type key :: :pocket_id_email_login_code
+  @type key :: :pocket_id_email_login_code | :pocket_id_email_login_code_off
 
   @primary_key {:id, Platform.Types.UUIDv7, autogenerate: true}
 

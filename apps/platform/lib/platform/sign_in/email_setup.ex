@@ -7,13 +7,14 @@ defmodule Platform.SignIn.EmailSetup do
   again before a provider token is minted. Provider tokens are never emailed.
   This does not provision accounts.
 
-  An account with no passkey is eligible (first sign-in). An account that
-  already has passkeys on other devices (task 01a1e58b: a new laptop with no
-  passkey on it) is eligible ONLY when the install's pocket-id itself lets an
-  unauthenticated user email themselves a login code
-  (`PocketId.email_login_code_enabled?/0`), and never for a root admin. Burrow
-  grants no email route the IdP refuses. Any provider error fails closed.
-  When such an account redeems a code, it is mailed a notice with no link.
+  Eligibility (Ryan, 19 Dec, task 01a1e6c9): every ACTIVE account with a
+  VERIFIED email, admins included. Active means not archived in Burrow and
+  not disabled in pocket-id; verified means pocket-id's `email_verified` is
+  true and pocket-id's email matches the account's. Having passkeys does not
+  matter, being a root admin does not matter, and pocket-id's own
+  unauthenticated email-login flag is never read. Any provider error fails
+  closed. When an account that already has passkeys redeems a code, it is
+  mailed a notice with no link.
   """
   import Ecto.Query
   alias Platform.{Accounts, Repo}
@@ -142,15 +143,14 @@ defmodule Platform.SignIn.EmailSetup do
         result: result
       })
 
-  defp eligible(%Accounts.User{archived_at: nil, oidc_sub: sub, email: email} = user)
+  defp eligible(%Accounts.User{archived_at: nil, oidc_sub: sub, email: email})
        when is_binary(sub) and is_binary(email) do
     with {:ok, identity} <- PocketId.get_user(sub),
          true <- identity.disabled == false and identity.email_verified == true,
          true <-
            is_binary(identity.email) and
              String.downcase(String.trim(identity.email)) == String.downcase(String.trim(email)),
-         {:ok, passkeys} <- PocketId.passkey_count(sub),
-         true <- passkeys == 0 or enrolled_recovery_allowed?(user) do
+         {:ok, passkeys} <- PocketId.passkey_count(sub) do
       {:ok, identity, passkeys}
     else
       _ -> {:error, :ineligible}
@@ -158,12 +158,6 @@ defmodule Platform.SignIn.EmailSetup do
   end
 
   defp eligible(_), do: {:error, :invalid}
-
-  # A passkey-enrolled account: never a root admin, and only when the IdP
-  # itself allows an unauthenticated email login code. Checked in this order
-  # so a root admin costs no provider call.
-  defp enrolled_recovery_allowed?(user),
-    do: not Platform.Tenancy.root_admin?(user) and PocketId.email_login_code_enabled?()
 
   # Sent after a passkey-enrolled account redeems a code. It carries no link
   # and no code, so it cannot itself be used to sign in.

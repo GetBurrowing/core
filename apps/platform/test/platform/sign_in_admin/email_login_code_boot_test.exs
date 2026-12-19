@@ -1,7 +1,7 @@
 defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
   @moduledoc """
-  Task 01a1e65e stage 2: the once-per-install boot step that turns on
-  pocket-id's email login code. Every request goes to the `Req.Test` stub
+  Task 01a1e6c9 (was 01a1e65e stage 2): the once-per-install boot step that
+  turns OFF pocket-id's own email login code. Every request goes to the `Req.Test` stub
   named `Platform.SignInAdmin.PocketId` (`config/test.exs`); the marker lives
   in `install_boot_markers` inside the DataCase sandbox.
   """
@@ -17,7 +17,7 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
 
   @key "pid-boot-test-key-0123456789-SECRET"
   @flag "emailOneTimeAccessAsUnauthenticatedEnabled"
-  @summary ~r/^pocket_id\.email_login_code result=(skipped|present|enabled|failed reason=[a-z_0-9]+)$/
+  @summary ~r/^pocket_id\.email_login_code_off result=(skipped|present|disabled|failed reason=[a-z_0-9]+)$/
 
   setup do
     keys = [
@@ -52,7 +52,7 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
 
   defp all_config(flag) do
     [
-      %{"key" => "appName", "type" => "string", "value" => "Legacy Pie Auth"},
+      %{"key" => "appName", "type" => "string", "value" => "Example Auth"},
       %{"key" => "sessionDuration", "type" => "number", "value" => "120"},
       %{"key" => @flag, "type" => "bool", "value" => flag}
     ]
@@ -66,7 +66,7 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
     Req.Test.stub(PocketId, fn conn ->
       {:ok, raw, conn} = Plug.Conn.read_body(conn)
       body = if raw == "", do: nil, else: Jason.decode!(raw)
-      send(pid, {:pocket_id_req, %{method: conn.method, path: conn.request_path}})
+      send(pid, {:pocket_id_req, %{method: conn.method, path: conn.request_path, body: body}})
       responder.(conn, body)
     end)
   end
@@ -100,12 +100,12 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
   defp summary_lines(log) do
     log
     |> String.split("\n")
-    |> Enum.filter(&(&1 =~ "pocket_id.email_login_code"))
+    |> Enum.filter(&(&1 =~ "pocket_id.email_login_code_off"))
   end
 
   # The summary line without the logger's time/level prefix.
   defp summary_message(line) do
-    [_, message] = Regex.run(~r/(pocket_id\.email_login_code.*)$/, line)
+    [_, message] = Regex.run(~r/(pocket_id\.email_login_code_off.*)$/, line)
     String.trim(message)
   end
 
@@ -124,7 +124,7 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
           "GET" ->
             case Agent.get_and_update(gets, &{&1, &1 + 1}) do
               n when n < 2 -> Req.Test.transport_error(conn, :econnrefused)
-              _ -> json(conn, 200, all_config("false"))
+              _ -> json(conn, 200, all_config("true"))
             end
 
           "PUT" ->
@@ -132,7 +132,7 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
         end
       end)
 
-      assert EmailLoginCodeBoot.run(delay_ms: 0) == {:ok, :enabled}
+      assert EmailLoginCodeBoot.run(delay_ms: 0) == {:ok, :disabled}
 
       reqs = requests()
       assert count(reqs, "GET") == 3
@@ -178,13 +178,16 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
 
       assert [line] = summary_lines(log)
       assert line =~ "[warning]"
-      assert summary_message(line) == "pocket_id.email_login_code result=failed reason=http_503"
+
+      assert summary_message(line) ==
+               "pocket_id.email_login_code_off result=failed reason=http_503"
+
       assert summary_message(line) =~ @summary
       refute log =~ @key
     end
 
-    test "(d) flag already on: one info line result=present, zero PUTs" do
-      pocket_id("true")
+    test "(d) flag already off: one info line result=present, zero PUTs" do
+      pocket_id("false")
 
       {result, log} = boot()
 
@@ -195,7 +198,7 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
 
       assert [line] = summary_lines(log)
       assert line =~ "[info]"
-      assert summary_message(line) == "pocket_id.email_login_code result=present"
+      assert summary_message(line) == "pocket_id.email_login_code_off result=present"
     end
 
     test "(e) a raise anywhere in the step still returns :ok, with one failed line" do
@@ -208,8 +211,11 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
 
       assert result == :ok
       assert [line] = summary_lines(log)
-      assert summary_message(line) == "pocket_id.email_login_code result=failed reason=exception"
-      refute BootMarkers.set?(:pocket_id_email_login_code)
+
+      assert summary_message(line) ==
+               "pocket_id.email_login_code_off result=failed reason=exception"
+
+      refute BootMarkers.set?(:pocket_id_email_login_code_off)
     end
 
     test "(e2) a stub that raises is a transport failure, and returns :ok" do
@@ -220,25 +226,27 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
       assert result == :ok
 
       assert [line] = summary_lines(log)
-      assert summary_message(line) == "pocket_id.email_login_code result=failed reason=transport"
+
+      assert summary_message(line) ==
+               "pocket_id.email_login_code_off result=failed reason=transport"
     end
 
     test "(f) sign-in admin off: zero requests, no marker, :ok" do
       Application.put_env(:platform, :sign_in_admin_enabled, false)
-      pocket_id("false")
+      pocket_id("true")
 
       {result, log} = boot()
 
       assert result == :ok
       assert requests() == []
       assert summary_lines(log) == []
-      refute BootMarkers.set?(:pocket_id_email_login_code)
+      refute BootMarkers.set?(:pocket_id_email_login_code_off)
     end
 
-    test "(h) marker set and the admin turned the flag off: zero requests, result=skipped" do
-      assert BootMarkers.put(:pocket_id_email_login_code) == :ok
-      # The admin turned email login codes off after the first boot enabled them.
-      pocket_id("false")
+    test "(h) marker set and the admin turned the flag back on: zero requests, result=skipped" do
+      assert BootMarkers.put(:pocket_id_email_login_code_off) == :ok
+      # The admin turned pocket-id's email login back on after the first boot.
+      pocket_id("true")
 
       {result, log} = boot()
 
@@ -249,57 +257,81 @@ defmodule Platform.SignInAdmin.EmailLoginCodeBootTest do
 
       assert [line] = summary_lines(log)
       assert line =~ "[info]"
-      assert summary_message(line) == "pocket_id.email_login_code result=skipped"
-
-      # The flag stays off: nothing asked pocket-id to change it.
-      assert PocketId.email_login_code_enabled?() == false
+      assert summary_message(line) == "pocket_id.email_login_code_off result=skipped"
     end
 
     test "(i) an error writes no marker, so the next boot retries" do
       stub(fn conn, _ -> json(conn, 401, %{"error" => "unauthorized"}) end)
 
       {:ok, _log} = boot()
-      refute BootMarkers.set?(:pocket_id_email_login_code)
+      refute BootMarkers.set?(:pocket_id_email_login_code_off)
       assert count(requests(), "GET") == 1
 
-      pocket_id("false")
+      pocket_id("true")
       {:ok, log} = boot()
 
       reqs = requests()
       assert count(reqs, "GET") == 1
       assert count(reqs, "PUT") == 1
       assert [line] = summary_lines(log)
-      assert summary_message(line) == "pocket_id.email_login_code result=enabled"
-      assert BootMarkers.set?(:pocket_id_email_login_code)
+      assert summary_message(line) == "pocket_id.email_login_code_off result=disabled"
+      assert BootMarkers.set?(:pocket_id_email_login_code_off)
     end
 
     test "(j) a success writes the marker, and the next boot sends nothing" do
-      refute BootMarkers.set?(:pocket_id_email_login_code)
-      pocket_id("false")
+      refute BootMarkers.set?(:pocket_id_email_login_code_off)
+      pocket_id("true")
 
       {:ok, log} = boot()
 
       assert [line] = summary_lines(log)
-      assert summary_message(line) == "pocket_id.email_login_code result=enabled"
-      assert BootMarkers.set?(:pocket_id_email_login_code)
+      assert summary_message(line) == "pocket_id.email_login_code_off result=disabled"
+      assert BootMarkers.set?(:pocket_id_email_login_code_off)
       assert count(requests(), "PUT") == 1
 
       {:ok, log} = boot()
       assert requests() == []
       assert [line] = summary_lines(log)
-      assert summary_message(line) == "pocket_id.email_login_code result=skipped"
+      assert summary_message(line) == "pocket_id.email_login_code_off result=skipped"
     end
 
     test "result=present also writes the marker" do
-      pocket_id("true")
+      pocket_id("false")
       {:ok, _log} = boot()
+      assert BootMarkers.set?(:pocket_id_email_login_code_off)
+    end
+
+    test "(k) the old turn-on marker does not suppress the off step; other keys survive" do
+      # Installs that ran the 01a1e65e turn-on step hold this row.
+      assert BootMarkers.put(:pocket_id_email_login_code) == :ok
+      refute BootMarkers.set?(:pocket_id_email_login_code_off)
+      pocket_id("true")
+
+      {:ok, log} = boot()
+
+      assert [%{method: "GET"}, %{method: "PUT", body: put_body}] = requests()
+
+      assert put_body == %{
+               "appName" => "Example Auth",
+               "sessionDuration" => "120",
+               @flag => "false"
+             }
+
+      assert [line] = summary_lines(log)
+      assert summary_message(line) == "pocket_id.email_login_code_off result=disabled"
+      assert BootMarkers.set?(:pocket_id_email_login_code_off)
       assert BootMarkers.set?(:pocket_id_email_login_code)
+
+      {:ok, _log} = boot()
+      assert requests() == []
     end
 
     test "BootMarkers.put/1 is idempotent" do
-      assert BootMarkers.put(:pocket_id_email_login_code) == :ok
-      assert BootMarkers.put(:pocket_id_email_login_code) == :ok
-      assert BootMarkers.set?(:pocket_id_email_login_code)
+      for key <- BootMarkers.keys() do
+        assert BootMarkers.put(key) == :ok
+        assert BootMarkers.put(key) == :ok
+        assert BootMarkers.set?(key)
+      end
     end
   end
 

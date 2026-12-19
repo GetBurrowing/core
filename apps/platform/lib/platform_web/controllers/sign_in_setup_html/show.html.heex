@@ -68,7 +68,7 @@
       </section>
       <section :if={@sent?} id="email-setup-code" class="space-y-4" aria-live="polite">
         <p>
-          If an eligible account exists for that address, we’ll email a code. Return here to enter it. Codes expire in 30 minutes.
+          If this address belongs to an active account with a verified email, a code is on its way. Return here to enter it. Codes expire in 30 minutes.
         </p>
         <p :if={@error?} role="alert">
           That code could not be used. Check it or request a new one.

@@ -51,10 +51,10 @@ defmodule Platform.SignInAdmin.PocketId do
 
   ## Application configuration writes
 
-  `ensure_email_login_code/0` (task 01a1e65e) turns on
+  `ensure_email_login_code_off/0` (task 01a1e6c9) turns off
   `emailOneTimeAccessAsUnauthenticatedEnabled`, which pocket-id v2.18.0
-  defaults to `"false"` (`backend/internal/appconfig/model.go:145`). Facts it
-  rests on, all at tag v2.18.0:
+  defaults to `"false"` (`backend/internal/appconfig/model.go:145`) and which
+  an earlier Burrow release turned on. Facts it rests on, all at tag v2.18.0:
 
     * `GET /api/application-configuration/all` and
       `PUT /api/application-configuration` both accept the static API key as
@@ -177,68 +177,39 @@ defmodule Platform.SignInAdmin.PocketId do
   end
 
   @doc """
-  Does this install's pocket-id let an unauthenticated user email themselves a
-  login code? Reads the public `GET /api/application-configuration` list and
-  its `emailOneTimeAccessAsUnauthenticatedEnabled` entry (task 01a1e58b).
-
-  Verified against pocket-id v2.18.0, the image the installer deploys:
-  `backend/internal/appconfig/model.go:39` declares the key
-  (`json:"emailOneTimeAccessAsUnauthenticatedEnabled" ... type:"bool"
-  public:"true"`), `backend/internal/controller/app_config_controller.go:36`
-  serves the public list at `/api/application-configuration` as
-  `[%{"key", "type", "value"}]` with string values, and
-  `backend/internal/onetimeaccess/service.go:66` refuses the unauthenticated
-  email request unless the key is true.
-
-  Fails closed: any transport error, non-200, unexpected shape, missing key or
-  a value other than the string `"true"` answers `false`.
-  """
-  @spec email_login_code_enabled?() :: boolean()
-  def email_login_code_enabled? do
-    case request(:get, "/api/application-configuration") do
-      {:ok, 200, list} when is_list(list) ->
-        Enum.any?(list, fn
-          %{"key" => "emailOneTimeAccessAsUnauthenticatedEnabled", "value" => "true"} -> true
-          _ -> false
-        end)
-
-      _ ->
-        false
-    end
-  end
-
-  @doc """
-  Turns on pocket-id's unauthenticated email login code
-  (`emailOneTimeAccessAsUnauthenticatedEnabled`) if it is off (task
-  01a1e65e). Answers `{:ok, :present}` when it was already on and no write
-  was sent, `{:ok, :enabled}` when this call turned it on.
+  Turns OFF pocket-id's unauthenticated email login code
+  (`emailOneTimeAccessAsUnauthenticatedEnabled`) if it is on (task 01a1e6c9).
+  Burrow's own emailed code (`Platform.SignIn.EmailSetup`) is the email
+  sign-in path; pocket-id's own "Email login" option is hidden by leaving
+  this flag off. Answers `{:ok, :present}` when it was already `"false"` and
+  no write was sent, `{:ok, :disabled}` when this call turned it off.
 
   Read-merge-write: `PUT /api/application-configuration` is a full replace
   that resets any missing key to its default, so the whole `/all` map is
   sent back with only this one key changed. A config served with the
   redaction placeholder (`UI_CONFIG_DISABLED`) answers
   `{:error, :config_locked}` and sends no write. A 200 whose list does not
-  carry the key as `"true"` answers `{:error, :not_saved}`.
+  carry the key as `"false"` answers `{:error, :not_saved}`.
 
   Never returns or logs the configuration or any value in it: the map holds
   secrets such as `smtpPassword`.
   """
-  @spec ensure_email_login_code() :: {:ok, :present} | {:ok, :enabled} | error()
-  def ensure_email_login_code do
+  @spec ensure_email_login_code_off() :: {:ok, :present} | {:ok, :disabled} | error()
+  def ensure_email_login_code_off do
     with {:ok, config} <- app_config_all() do
       cond do
         Enum.any?(config, fn {_key, value} -> value == @redacted_value end) ->
           {:error, :config_locked}
 
-        config[@email_login_code_key] == "true" ->
+        config[@email_login_code_key] == "false" ->
           {:ok, :present}
 
         true ->
-          body = Map.put(config, @email_login_code_key, "true")
+          body = Map.put(config, @email_login_code_key, "false")
 
           case request(:put, "/api/application-configuration", json: body) do
             {:ok, 200, list} when is_list(list) ->
-              if email_login_code_saved?(list), do: {:ok, :enabled}, else: {:error, :not_saved}
+              if email_login_code_off?(list), do: {:ok, :disabled}, else: {:error, :not_saved}
 
             {:ok, 200, _} ->
               {:error, :not_saved}
@@ -253,8 +224,8 @@ defmodule Platform.SignInAdmin.PocketId do
     end
   end
 
-  defp email_login_code_saved?(list),
-    do: Enum.any?(list, &match?(%{"key" => @email_login_code_key, "value" => "true"}, &1))
+  defp email_login_code_off?(list),
+    do: Enum.any?(list, &match?(%{"key" => @email_login_code_key, "value" => "false"}, &1))
 
   # `GET /api/application-configuration/all` as a `%{key => value}` map. The
   # map carries secrets: it never leaves this module.
