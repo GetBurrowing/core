@@ -238,6 +238,27 @@ defmodule Platform.Access.Scope do
   end
 
   @doc """
+  The owner-side cap of an agent runtime: the Scope `for_runtime/2` intersects
+  the runtime's own permissions with. An owner with no org membership caps to
+  nothing; an ownerless runtime bound to an agent is capped by the built-in
+  member vocabulary. Anything that offers a runtime's permissions to choose
+  from reads this, so it offers exactly what the enforcer would allow.
+  """
+  @spec runtime_owner_scope(AgentRuntime.t()) :: t()
+  def runtime_owner_scope(%AgentRuntime{} = runtime) do
+    case {runtime.owner_user_id, runtime.agent_id} do
+      {owner_id, _} when is_binary(owner_id) ->
+        %{id: owner_id} |> for_user() |> empty_if_no_membership()
+
+      {nil, agent_id} when is_binary(agent_id) ->
+        ownerless_member_scope()
+
+      _ ->
+        %__MODULE__{}
+    end
+  end
+
+  @doc """
   The Scope for an agent runtime: tool permissions from the runtime profile,
   intersected with its owner's permissions.
 
@@ -280,17 +301,7 @@ defmodule Platform.Access.Scope do
             else: Map.take(base, ["chat.read" | Map.keys(restriction) ++ compatibility_keys])
       end
 
-    owner =
-      case {runtime.owner_user_id, runtime.agent_id} do
-        {owner_id, _} when is_binary(owner_id) ->
-          %{id: owner_id} |> for_user() |> empty_if_no_membership()
-
-        {nil, agent_id} when is_binary(agent_id) ->
-          ownerless_member_scope()
-
-        _ ->
-          %__MODULE__{}
-      end
+    owner = runtime_owner_scope(runtime)
 
     role_keys = if guest?(owner), do: owner.role_keys, else: %{}
 

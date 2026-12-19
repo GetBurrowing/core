@@ -14,6 +14,7 @@ defmodule PlatformWeb.ControlCenter.RuntimeEvents do
   alias Platform.Federation
   alias PlatformWeb.ControlCenter.{NativeAgentEvents, RuntimePanel}
 
+  @empty_restriction_refusal "Not saved: this agent would not be able to use any tools. Tick at least one permission, or turn Inherit owner's access back on."
   @invalid_owner "That person can't own this agent. Pick someone who belongs to this install and hasn't been archived."
 
   def handle(
@@ -207,6 +208,12 @@ defmodule PlatformWeb.ControlCenter.RuntimeEvents do
       end
 
     case Federation.get_runtime(rid) do
+      # A restricted save with nothing ticked (a browser posts no
+      # `permissions` key at all) would leave the agent with no tools. Refuse
+      # it here; RuntimeProfiles.restrict/2's own contract is unchanged.
+      %{} when permissions == %{} ->
+        {:noreply, put_flash(socket, :error, @empty_restriction_refusal)}
+
       %{} = runtime ->
         case RuntimeProfiles.restrict(socket.assigns.access_scope, runtime, permissions) do
           {:ok, _} ->
