@@ -6,7 +6,7 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
   use Phoenix.Component
 
   alias Platform.Agents.{Agent, NativeAgents}
-  alias Platform.Access.{Caps, Registry, RuntimeProfiles, Scope}
+  alias Platform.Access.{Caps, Registry, RuntimeProfiles, Scope, Tools}
   alias Platform.Federation.ToolSurface
   alias Platform.Federation
 
@@ -58,6 +58,55 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
     """
   end
 
+  # ── Agent access status ────────────────────────────────────────────
+
+  # One line, shown to every viewer, saying what a save actually left the
+  # agent with (task 01a285ec stage 2). `tool_count` is computed by the caller
+  # from `Platform.Access.Tools.effective_tools/1`.
+  attr(:restrictions, :map, default: nil)
+  attr(:tool_count, :integer, required: true)
+
+  defp agent_access_status(assigns) do
+    assigns =
+      assign(assigns, :low?, not is_nil(assigns.restrictions) and assigns.tool_count <= 4)
+
+    ~H"""
+    <p
+      class={[
+        "mt-2 flex flex-wrap items-center gap-2 text-xs",
+        @low? && "text-warning",
+        !@low? && "text-subtle"
+      ]}
+      data-role="agent-access-status"
+      data-tool-count={@tool_count}
+      data-restricted={to_string(not is_nil(@restrictions))}
+    >
+      <%= if is_nil(@restrictions) do %>
+        <span>Inherits owner's access · {tool_label(@tool_count)}</span>
+      <% else %>
+        <span
+          class={["badge badge-sm", @low? && "badge-warning", !@low? && "badge-neutral"]}
+          data-role="agent-access-restricted"
+        >
+          Restricted
+        </span>
+        <span data-role="agent-access-tool-count">{tool_label(@tool_count)}</span>
+        <span class="break-all" data-role="agent-access-allowed">
+          · Allowed: {allowed_label(@restrictions)}
+        </span>
+      <% end %>
+    </p>
+    """
+  end
+
+  defp tool_label(1), do: "1 tool"
+  defp tool_label(n), do: "#{n} tools"
+
+  defp allowed_label(restrictions) when map_size(restrictions) == 0, do: "nothing"
+
+  defp allowed_label(restrictions),
+    do: restrictions |> Map.keys() |> Enum.sort() |> Enum.join(", ")
+
   # ── Federation connection panel ────────────────────────────────────
 
   attr(:agent, Agent, required: true)
@@ -96,6 +145,10 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
 
     module_choices = modules ++ (ToolSurface.all_bundles() -- modules)
 
+    # What the runtime can actually call after any restriction (task 01a285ec
+    # stage 2): the enforcer's own list, counted once here and never recomputed.
+    tool_count = if runtime, do: length(Tools.effective_tools(runtime)), else: 0
+
     # The owner cap, read from the same runtime Scope ToolAuthorization uses
     # (task 01a1a2e4-9265 stage 2). Never recomputed here.
     caps = if runtime, do: Caps.for_runtime(runtime), else: %{}
@@ -109,6 +162,7 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
       |> assign(:module_choices, module_choices)
       |> assign(:restrictions, restrictions)
       |> assign(:owner_permissions, owner_permissions)
+      |> assign(:tool_count, tool_count)
       |> assign(:caps, caps)
       |> assign(:owner_name, owner_name(owner))
       |> assign_owner_control()
@@ -269,6 +323,7 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
 
       <div class="rounded-2xl border border-edge bg-base-200/40 p-4 text-sm">
         <h3 class="font-semibold">Restrict this agent</h3>
+        <.agent_access_status restrictions={@restrictions} tool_count={@tool_count} />
         <form :if={@can_manage?} phx-submit="save_agent_restrictions" class="mt-3 space-y-3">
           <input type="hidden" name="inherit" value="false" />
           <input
@@ -303,11 +358,6 @@ defmodule PlatformWeb.ControlCenter.RuntimePanel do
           </div>
           <button type="submit" class="btn btn-primary btn-sm">Save restriction</button>
         </form>
-        <p :if={!@can_manage?} class="mt-2 text-xs text-subtle">
-          {if is_nil(@restrictions),
-            do: "Inherits owner's access",
-            else: "Allowed: " <> (@restrictions |> Map.keys() |> Enum.sort() |> Enum.join(", "))}
-        </p>
       </div>
 
       <%!-- Regenerated token display --%>

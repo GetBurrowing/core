@@ -121,6 +121,105 @@ defmodule PlatformWeb.ControlCenter.AgentRestrictionFormTest do
     assert length(Tools.effective_tools(runtime)) == before
   end
 
+  describe "access status line (stage 2)" do
+    test "an inheriting agent says so, with the enforcer's tool count, to manager and member",
+         %{conn: conn} do
+      owner = user_in_org!("member")
+      viewer = user_in_org!("member")
+      {agent, runtime} = agent_with_runtime!(owner.id)
+      count = length(Tools.effective_tools(runtime))
+      assert count > 4
+
+      for user <- [owner, viewer] do
+        {:ok, view, _} = live(as_user(conn, user), ~p"/control/#{agent.slug}")
+        status = ~s([data-role="agent-access-status"])
+
+        assert has_element?(view, status, "Inherits owner's access")
+        assert has_element?(view, ~s(#{status}[data-tool-count="#{count}"]))
+        refute has_element?(view, ~s([data-role="agent-access-restricted"]))
+        assert status_count(view) == count
+      end
+    end
+
+    test "a browser-style partial save shows Restricted and the recomputed, lower count", %{
+      conn: conn
+    } do
+      owner = user_in_org!("member")
+      {agent, runtime} = agent_with_runtime!(owner.id)
+      before = length(Tools.effective_tools(runtime))
+
+      {:ok, view, _} = live(as_user(conn, owner), ~p"/control/#{agent.slug}")
+      assert status_count(view) == before
+
+      offered =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s([data-role="agent-restrict-permission"]))
+        |> LazyHTML.attribute("value")
+
+      [p1, p2] = offered |> Enum.reject(&(&1 == "chat.read")) |> Enum.take(2)
+
+      html =
+        view
+        |> form(@form, %{"inherit" => "false", "permissions" => [p1, p2]})
+        |> render_submit()
+
+      assert html =~ "Agent access updated."
+      assert RuntimeProfiles.restrictions(runtime) == %{p1 => "all", p2 => "all"}
+
+      after_count = length(Tools.effective_tools(runtime))
+      assert after_count < before
+      assert status_count(view) == after_count
+
+      status = ~s([data-role="agent-access-status"])
+      assert has_element?(view, ~s(#{status} [data-role="agent-access-restricted"]), "Restricted")
+      assert has_element?(view, ~s(#{status} [data-role="agent-access-allowed"]), p1)
+      assert has_element?(view, ~s(#{status} [data-role="agent-access-allowed"]), p2)
+      refute has_element?(view, status, "Inherits owner's access")
+
+      ticked =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s([data-role="agent-restrict-permission"][checked]))
+        |> LazyHTML.attribute("value")
+
+      assert Enum.sort(ticked) == Enum.sort([p1, p2])
+    end
+
+    test "a near-empty restricted agent is shown in the warning style to every viewer", %{
+      conn: conn
+    } do
+      owner = user_in_org!("member")
+      viewer = user_in_org!("member")
+      {agent, runtime} = agent_with_runtime!(owner.id)
+      {:ok, _} = RuntimeProfiles.restrict(runtime, %{"chat.read" => "all"})
+      count = length(Tools.effective_tools(runtime))
+      assert count <= 4
+
+      for user <- [owner, viewer] do
+        {:ok, view, _} = live(as_user(conn, user), ~p"/control/#{agent.slug}")
+        status = ~s([data-role="agent-access-status"])
+
+        assert has_element?(view, ~s(#{status}.text-warning[data-tool-count="#{count}"]))
+        assert has_element?(view, ~s(#{status} .badge-warning), "Restricted")
+        assert has_element?(view, ~s(#{status} [data-role="agent-access-allowed"]), "chat.read")
+      end
+    end
+  end
+
+  defp status_count(view) do
+    [count] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(~s([data-role="agent-access-status"]))
+      |> LazyHTML.attribute("data-tool-count")
+
+    String.to_integer(count)
+  end
+
   defp user_in_org!(role) do
     user = World.create_user!()
     World.plain_member!(user, Repo.get!(Org, acme_org_id()), role)
