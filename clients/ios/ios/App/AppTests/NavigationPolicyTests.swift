@@ -50,6 +50,10 @@ final class NavigationPolicyTests: XCTestCase {
         // Exact paths, not prefixes.
         XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in-help"), isMainFrame: true), .allow)
         XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/signin"), isMainFrame: true), .allow)
+        // Foundation's `URL.path` already drops a trailing slash, so the URL
+        // case above cannot catch a missing normaliser; pin it directly.
+        XCTAssertEqual(NavigationPolicy.normalisedPath("/auth/sign-in/"), "/auth/sign-in")
+        XCTAssertEqual(NavigationPolicy.normalisedPath("/"), "/")
     }
 
     func testAnotherHostsSignInStillOpensExternally() {

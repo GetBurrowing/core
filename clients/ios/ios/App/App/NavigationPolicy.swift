@@ -25,6 +25,14 @@ enum NavigationDecision: Equatable {
 ///   third-party WKWebView (README, Login), so the shell runs the native
 ///   flow instead. A URL already carrying `app_challenge` is that native
 ///   flow's own URL and is left alone.
+/// - The emailed-code sign-in page (`/auth/sign-in`) and its own form posts
+///   (`/auth/email/setup`, `/auth/email/complete`, `/auth/invitation`) are
+///   taken over the same way (`nativeLoginPaths`). Spending a code ends in a
+///   redirect to the identity provider's one-time-login URL, a foreign host
+///   the rule above hands to Safari, so run in the view the sign-in would
+///   leave the app. The sheet's own copy of these pages is not the web view
+///   and never reaches this policy. Paths match exactly (one trailing slash
+///   allowed), never by prefix.
 /// - The install's own `/auth/logout` in the main frame is the web "Log
 ///   out" link. The app's bearer and APNs device outlive the web cookie, so
 ///   the shell signs out natively first.
@@ -32,6 +40,22 @@ struct NavigationPolicy {
     let installHost: String
 
     static let inViewSchemes: Set<String> = ["about", "data", "blob", "capacitor"]
+
+    /// Main-frame paths on the install host that start the native sign-in.
+    static let nativeLoginPaths: Set<String> = [
+        "/auth/login",
+        "/auth/sign-in",
+        "/auth/email/setup",
+        "/auth/email/complete",
+        "/auth/invitation",
+    ]
+
+    /// `path` with at most one trailing slash removed (`/` stays `/`).
+    /// `URL.path` already drops it today; this keeps the match exact if the
+    /// caller moves to an accessor that keeps it.
+    static func normalisedPath(_ path: String) -> String {
+        path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
 
     func decide(url: URL?, isMainFrame: Bool, isNewWindow: Bool = false) -> NavigationDecision {
         let isMainFrame = isMainFrame || isNewWindow
@@ -47,8 +71,9 @@ struct NavigationPolicy {
         if isMainFrame, url.path == "/auth/logout" {
             return .signOut
         }
-        if isMainFrame, url.path == "/auth/login",
-           !(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).contains(where: { $0.name == "app_challenge" }) {
+        if isMainFrame, Self.nativeLoginPaths.contains(Self.normalisedPath(url.path)),
+            !(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).contains(where: { $0.name == "app_challenge" })
+        {
             return .startNativeLogin
         }
         return isNewWindow ? .loadInMainView : .allow
