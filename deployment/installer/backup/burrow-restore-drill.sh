@@ -10,6 +10,9 @@
 # into a temp dir, then checks them against MANIFEST. It prints
 #   restored <db> <rows>       rows summed over every restored table
 #   verified volume <name> <n> the extracted file count equals MANIFEST's
+#   verified uploads <name> <n> the same, for files under chat_uploads/ (only
+#                              when MANIFEST has an `uploads` line; older
+#                              backups without one drill as before)
 # and exits non-zero if a database restored no tables or a count differs.
 #
 # The throwaway postgres is a database created inside $DRILL_PG_CONTAINER
@@ -87,6 +90,19 @@ while read -r kind name rest; do
         echo "verified volume $name $got"
       else
         echo "error: volume $name has $got files, manifest says $want" >&2
+        status=1
+      fi
+      ;;
+    uploads)
+      want=${rest#files }
+      got=0
+      if [ -d "$work/vol-$name/chat_uploads" ]; then
+        got=$(find "$work/vol-$name/chat_uploads" -type f | wc -l | tr -d ' ')
+      fi
+      if [ "$got" = "$want" ]; then
+        echo "verified uploads $name $got"
+      else
+        echo "error: uploads $name has $got files, manifest says $want" >&2
         status=1
       fi
       ;;

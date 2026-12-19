@@ -49,3 +49,8 @@ rollback, verification.
   image for it), dry run, apply, read `updater.version` and `last_prune`
   (task `01a25c59`). How the render's updater stub and self-update interact
   with it, and what to do on a 100% full disk.
+- [`installer-chat-uploads.md`](installer-chat-uploads.md)
+  — Chat uploads on an installer install: the `uploads` MANIFEST line and
+  restore drill check, restoring uploads into the `core-data` volume by hand
+  (uid 1000 kept), installs that bind a host folder at the uploads path, and
+  the boot check's `chown` fix (task `01a15070`).

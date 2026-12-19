@@ -306,3 +306,6 @@ there.
 - Updates and the host updater: [docs/burrow/installs.md](burrow/installs.md), "Updates".
 - Every other manifest setting (memory, voice, meetings, backups, agents, mail):
   [deployment/schema/install-manifest.md](../deployment/schema/install-manifest.md).
+- Chat uploads made before core task `01a15070` that went missing after a restart or
+  update: [docs/runbooks/installer-chat-uploads.md](runbooks/installer-chat-uploads.md),
+  "Recovering uploads lost before the fix". Do not prune Docker volumes first.
