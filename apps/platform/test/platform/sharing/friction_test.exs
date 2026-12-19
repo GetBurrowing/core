@@ -445,7 +445,7 @@ defmodule Platform.Sharing.FrictionTest do
       identifiers =
         [agent.id, agent.slug, agent.name, to_string(hostname)] ++
           Enum.filter(
-            [body["installation"], Platform.Feedback.GithubPublisher.config(:installation_label)],
+            [body["installation"], Platform.Feedback.GithubPublisher.installation_label()],
             &is_binary/1
           )
 
