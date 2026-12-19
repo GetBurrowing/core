@@ -31,6 +31,7 @@ services:
       FILES_SERVICE_URL: "http://files-service:8200"
       LIVEKIT_API_KEY: "suite"
       LIVEKIT_URL: "wss://livekit.burrow-01a0d69d.test"
+      MEETINGS_ENABLED: "true"
       MEETINGS_STT_BACKUP: "none"
       MEETINGS_STT_CUSTOMER_BASE_URL: "https://stt.example.test/v1"
       MEETINGS_STT_PRIMARY: "relay"

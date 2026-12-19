@@ -197,7 +197,8 @@ fits yet, see `registry.SPEACHES_PEAK_MB`). An explicit value, `--meetings off`,
 install's manifest are kept as they are.
 
 **What core is told.** With meetings on, core-platform's env carries non-secret names only, read
-by core's `config/runtime.exs` into its meetings readiness check: `MEETINGS_TRANSCRIPTION`
+by core's `config/runtime.exs` into its meetings readiness check: `MEETINGS_ENABLED=true` (core's
+meetings switch, stated explicitly next to `LIVEKIT_URL`; core task 01a28642), `MEETINGS_TRANSCRIPTION`
 (`on` | `device` | `off`), `MEETINGS_STT_PRIMARY` and `MEETINGS_STT_BACKUP` (`hosted` | `local`
 | `none`), `MEETINGS_STT_PRIMARY_BASE_URL` / `MEETINGS_STT_BACKUP_BASE_URL` for a declared
 endpoint, `MEETINGS_TRANSCRIPTION_OFF_REASON` or `MEETINGS_TRANSCRIPTION_REDUCED_REASON`
