@@ -649,10 +649,12 @@ defmodule PlatformWeb.HealthControllerTest do
       _ = :sys.get_state(redispatcher)
 
       body = conn |> raw("/health?deep=meetings", "Bearer " <> @key) |> Jason.decode!()
-      redispatch = body["meetings"]["transcriber_redispatch"]
 
-      assert redispatch["rooms_waiting"] >= 1
-      assert [row] = Enum.filter(redispatch["rooms"], &(&1["room_id"] == room.id))
+      assert %{"rooms_waiting" => waiting, "rooms" => rooms} =
+               body["meetings"]["transcriber_redispatch"]
+
+      assert is_integer(waiting) and waiting >= 1
+      assert [row] = Enum.filter(rooms, &(&1["room_id"] == room.id))
 
       assert Map.keys(row) |> Enum.sort() ==
                ~w(attempts last_result room_id waiting_since)
