@@ -38,7 +38,7 @@ pg=${DRILL_PG_CONTAINER:-}
 own_container=
 cleanup() {
   if [ -n "$own_container" ]; then
-    docker rm -f "$own_container" >/dev/null 2>&1 || true
+    docker rm -f -v "$own_container" >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
 }

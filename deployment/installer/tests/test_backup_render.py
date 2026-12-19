@@ -207,5 +207,89 @@ class Scripts(unittest.TestCase):
         self.assertIn('echo "restored $name $rows"', text)
 
 
+# A stand-in for the docker CLI: logs each call's argv on one line and answers
+# the drill's postgres calls. FAKE_TABLES is what the table count returns.
+FAKE_DOCKER = """#!/bin/sh
+printf '%s\\n' "$*" >>"$FAKE_DOCKER_LOG"
+case "$*" in
+  *"count(*) from pg_tables"*) echo "$FAKE_TABLES" ;;
+  *"quote_ident(tablename)"*) [ "$FAKE_TABLES" -gt 0 ] && echo t ;;
+  *"from public."*) echo 3 ;;
+esac
+exit 0
+"""
+
+
+class DrillCleanup(unittest.TestCase):
+    """The drill's own throwaway postgres is removed with its anonymous volume."""
+
+    def run_drill(self, tables):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp], check=False)
+        bindir = os.path.join(tmp, "bin")
+        os.mkdir(bindir)
+        shim = os.path.join(bindir, "docker")
+        with open(shim, "w", encoding="utf-8") as handle:
+            handle.write(FAKE_DOCKER)
+        os.chmod(shim, 0o755)
+        root = os.path.join(tmp, "backups")
+        snap = os.path.join(root, "20261219T000000Z")
+        os.makedirs(snap)
+        with open(os.path.join(snap, "MANIFEST"), "w", encoding="utf-8") as handle:
+            handle.write("db fakedb\n")
+        open(os.path.join(snap, "fakedb.dump"), "wb").close()
+        conf = os.path.join(tmp, "backup.conf")
+        with open(conf, "w", encoding="utf-8") as handle:
+            handle.write("HELPER_IMAGE=fake-image\n")
+        scratch = os.path.join(tmp, "scratch")
+        os.mkdir(scratch)
+        log = os.path.join(tmp, "docker.log")
+        env = dict(os.environ)
+        env.pop("DRILL_PG_CONTAINER", None)
+        env.update(
+            PATH=bindir + os.pathsep + env.get("PATH", ""),
+            BURROW_BACKUP_CONF=conf,
+            BURROW_BACKUP_TMP=scratch,
+            FAKE_DOCKER_LOG=log,
+            FAKE_TABLES=str(tables),
+        )
+        result = subprocess.run(
+            ["bash", os.path.join(BACKUP_DIR, "burrow-restore-drill.sh"), root],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        with open(log, encoding="utf-8") as handle:
+            calls = [line.split() for line in handle.read().splitlines()]
+        return result, calls
+
+    def assert_removed_with_volume(self, calls):
+        runs = [c for c in calls if c[:2] == ["run", "-d"]]
+        self.assertEqual(len(runs), 1, calls)
+        container = runs[0][runs[0].index("--name") + 1]
+        self.assertRegex(container, r"^burrow-drill-\d+$")
+        rms = [c for c in calls if c[:1] == ["rm"]]
+        self.assertEqual(len(rms), 1, calls)
+        self.assertIn("-f", rms[0])
+        self.assertIn("-v", rms[0])
+        self.assertEqual(rms[0][-1], container)
+        for call in calls:
+            self.assertNotIn("prune", call)
+            self.assertNotIn("volume", call)
+
+    def test_success_removes_container_and_volume(self):
+        result, calls = self.run_drill(tables=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("restored fakedb 3", result.stdout)
+        self.assert_removed_with_volume(calls)
+
+    def test_failure_still_removes_container_and_volume(self):
+        result, calls = self.run_drill(tables=0)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("restored no tables", result.stderr)
+        self.assert_removed_with_volume(calls)
+
+
 if __name__ == "__main__":
     unittest.main()
