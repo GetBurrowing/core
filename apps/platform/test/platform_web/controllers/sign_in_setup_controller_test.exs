@@ -820,6 +820,41 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       refute_received :interaction_begun
     end
 
+    test "a foreign browser holding the redeemed code burns nothing and leaves the owner's repeat open",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      pending = get_session(sent, :email_setup)
+      first = redeem(sent, code)
+      assert first.status == 302
+      [location] = get_resp_header(first, "location")
+      table = Platform.SignIn.EmailSetupRateLimit.redirects_table()
+      before = attempts(sent)
+      assert [{_, _, %Platform.SignIn.RedeemedRedirect{}}] = :ets.lookup(table, pending.id)
+
+      # No :email_setup session at all.
+      assert post(build_conn(), "/auth/email/complete", %{code: code}).status == 400
+
+      # Another challenge's binding, same challenge id, same correct code.
+      other_binding = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      foreign =
+        build_conn()
+        |> init_test_session(email_setup: %{pending | binding: other_binding})
+        |> post("/auth/email/complete", %{code: code})
+
+      assert foreign.status == 400
+      assert attempts(sent) == before
+      assert [{_, _, %Platform.SignIn.RedeemedRedirect{}}] = :ets.lookup(table, pending.id)
+
+      again = redeem(sent, code)
+      assert again.status == 302
+      assert get_resp_header(again, "location") == [location]
+      assert attempts(sent) == before
+
+      assert_received :provider_token_minted
+      refute_received :provider_token_minted
+    end
+
     test "after the 120 s window the repeat is refused", %{conn: conn, user: user} do
       {sent, code} = code_requested(conn, user)
       assert redeem(sent, code).status == 302
